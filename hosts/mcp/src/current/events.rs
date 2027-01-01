@@ -378,702 +378,309 @@ fn budget_refusal(id: &Value, budget: usize, name: &str, needed: usize) -> Refus
 }
 
 #[cfg(test)]
-use super::event_reads::{ASK_OPEN, EventKind};
-
-#[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::OwnKey;
-    use crate::current::builder::sample_id as id_hex;
-    use host_node::forms::Forms;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::{
+        OwnKey, Replies, Server,
+        door_tests::{Door, current, current_line, id_hex},
+    };
+    use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
-    use std::thread;
 
-    const EVENTS_META: &str = concat!(
-        r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}"#
-    );
-
-    const PLAIN_META: &str = concat!(
-        r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{}}"#
-    );
-
-    fn req_with(meta: &str, id: u64, method: &str, params: &str) -> String {
-        let comma = if params.is_empty() { "" } else { "," };
-        format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{{params}{comma}{meta}}}}}"#
-        )
+    fn capabilities() -> Value {
+        json!({"extensions":{"io.modelcontextprotocol/events":{}}})
     }
 
-    fn events_req(id: u64, method: &str, params: &str) -> String {
-        req_with(EVENTS_META, id, method, params)
+    fn done(output: Value, at: u64) -> Value {
+        json!({"result":{"answer":"done","output":output,"receipt":{"at":at}}})
     }
 
-    fn plain_req(id: u64, method: &str, params: &str) -> String {
-        req_with(PLAIN_META, id, method, params)
+    fn events() -> (Door, Server, Arc<Mutex<Value>>) {
+        let script = Arc::new(Mutex::new(json!({
+            "pack.list_verbs":done(json!([
+                {"name":"gpu.order.bound","granted":true,"writes":false},
+                {"name":"tasks.list","granted":true,"writes":false},
+                {"name":"talk.read.asks","granted":true,"writes":false},
+            ]),10000),
+            "setting.read":{"error":{"code":1,"message":"unknown","data":{"word":"setting.unknown_key"}}},
+        })));
+        let responses = script.clone();
+        let door = Door::scripted(move |p| {
+            let verb = p["verb"].as_str().unwrap();
+            responses
+                .lock()
+                .unwrap()
+                .get(verb)
+                .unwrap_or_else(|| panic!("unexpected {verb}"))
+                .clone()
+        });
+        let server = door.at(json!({"world":"a"}));
+        (door, server, script)
     }
 
-    fn call_json(server: &Server, replies: &Replies, line: &str) -> Value {
-        serde_json::from_str(&server.answer_within(replies, line).unwrap()).unwrap()
-    }
-
-    struct MockDoor {
-        path: PathBuf,
-        dir: PathBuf,
-        calls: Arc<AtomicUsize>,
-        handler: Arc<Mutex<Box<dyn Fn(&str, &Value) -> Value + Send>>>,
-    }
-
-    impl MockDoor {
-        fn start(name: &str, handler: impl Fn(&str, &Value) -> Value + Send + 'static) -> MockDoor {
-            let dir = std::env::temp_dir().join(format!(
-                "host-mcp-events-{name}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join("door");
-            let listener = UnixListener::bind(&path).unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let counted = calls.clone();
-            let shared: Arc<Mutex<Box<dyn Fn(&str, &Value) -> Value + Send>>> =
-                Arc::new(Mutex::new(Box::new(handler)));
-            let serve = shared.clone();
-            thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { return };
-                    let mut line = String::new();
-                    if BufReader::new(&stream).read_line(&mut line).is_err() {
-                        continue;
-                    }
-                    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    if msg["method"] == "stop" {
-                        let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {}});
-                        let _ = writeln!(stream, "{reply}");
-                        return;
-                    }
-                    let verb = msg["params"]["verb"].as_str().unwrap_or_default();
-                    let args = &msg["params"]["args"];
-                    if msg["method"] == "beat" {
-                        let reply =
-                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"beat": true}});
-                        let _ = writeln!(stream, "{reply}");
-                        continue;
-                    }
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    let body = (serve.lock().unwrap())(verb, args);
-                    let reply = if body.get("error").is_some() {
-                        json!({"jsonrpc": "2.0", "id": msg["id"], "error": body["error"]})
-                    } else {
-                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": body})
-                    };
-                    let _ = writeln!(stream, "{reply}");
-                }
-            });
-            MockDoor {
-                path,
-                dir,
-                calls,
-                handler: shared,
-            }
-        }
-
-        fn set_handler(&self, handler: impl Fn(&str, &Value) -> Value + Send + 'static) {
-            *self.handler.lock().unwrap() = Box::new(handler);
-        }
-
-        fn server(&self, place: Option<&str>) -> Server {
-            Server {
-                door: self.path.clone(),
-                key: None,
-                folder: None,
-                place: place.map(str::to_string),
-                forms: Forms::walked(&[]),
-            }
-        }
-    }
-
-    impl Drop for MockDoor {
-        fn drop(&mut self) {
-            let _ = host_node::door::ask(&self.path, "stop", &json!({}));
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn done_out(output: Value, at: u64) -> Value {
-        json!({"answer": "done", "output": output, "receipt": {"at": at}})
-    }
-
-    fn verb_entry(name: &str, granted: bool, not_here: Value, writes: bool) -> Value {
-        json!({
-            "name": name,
-            "owner": "pack",
-            "input": "pack.in",
-            "output": "pack.out",
-            "writes": writes,
-            "power": name,
-            "granted": granted,
-            "not_here": not_here,
-        })
-    }
-
-    fn setting_poll(ms: i64) -> Value {
-        done_out(
-            json!({
-                "mark": "Risky",
-                "source": "Default",
-                "value": {"Map": {"mcp": {"Map": {"poll_ms": {"Int": ms}}}}}
-            }),
-            1_700_000_000_000,
-        )
+    fn poll(server: &Server, params: Value, budget: usize) -> Value {
+        let request = current_line("events/poll", params, capabilities());
+        let reply = server
+            .answer_within(&Replies::new(budget), &request)
+            .unwrap();
+        assert!(budget == 0 || reply.len() <= budget, "{reply}");
+        assert!(!reply.contains("SECRET_BODY"), "{reply}");
+        serde_json::from_str(&reply).unwrap()
     }
 
     #[test]
-    fn undeclared_addon_refuses_events_without_calling_door() {
-        let door = MockDoor::start("undeclared", |_, _| {
-            panic!("door must never be touched without events add-on")
-        });
-        let server = door.server(Some(r#"{"world":"a"}"#));
-        let replies = Replies::new(0);
+    fn undeclared_or_unsupported_events_never_reach_the_door() {
+        let (door, server, _) = events();
         for (method, params) in [
-            ("events/list", ""),
-            ("events/poll", r#""name":"ask.open","arguments":{}"#),
+            ("events/list", json!({})),
+            ("events/poll", json!({"name":"ask.open","arguments":{}})),
         ] {
-            let ans = call_json(&server, &replies, &plain_req(1, method, params));
-            assert_eq!(ans["error"]["code"], -32601, "{method}: {ans}");
-            assert!(ans.get("result").is_none());
+            let answer = current(&server, method, params, json!({}));
+            assert_eq!(answer["error"]["code"], -32601);
+            assert!(answer.get("result").is_none());
         }
         for method in ["events/stream", "events/subscribe", "events/unsubscribe"] {
-            let ans = call_json(&server, &replies, &events_req(2, method, ""));
-            assert_eq!(ans["error"]["code"], -32601, "{method}: {ans}");
+            assert_eq!(
+                current(&server, method, json!({}), capabilities())["error"]["code"],
+                -32601
+            );
         }
         for raw in [
             r#"{"jsonrpc":"2.0","id":3,"method":"events/list"}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"events/poll","params":{"name":"ask.open"}}"#,
         ] {
-            let ans = call_json(&server, &replies, raw);
-            assert_eq!(ans["error"]["code"], -32602, "{raw}: {ans}");
+            let answer: Value = serde_json::from_str(&server.answer(raw).unwrap()).unwrap();
+            assert_eq!(answer["error"]["code"], -32602);
         }
-        assert_eq!(door.calls.load(Ordering::SeqCst), 0);
+        assert!(door.calls().is_empty());
     }
 
     #[test]
-    fn events_list_filters_grants_availability_and_sorts() {
-        let door = MockDoor::start("list-filter", |verb, _| match verb {
-            "pack.list_verbs" => done_out(
-                json!([
-                    verb_entry("gpu.order.bound", true, Value::Null, false),
-                    verb_entry("tasks.list", false, Value::Null, false),
-                    verb_entry("talk.read.asks", true, json!({"in_force": "0.3.0"}), false),
-                ]),
-                1_700_000_000_000,
-            ),
-            other => panic!("unexpected verb {other}"),
-        });
-        let server = door.server(Some(r#"{"world":"a"}"#));
-        let replies = Replies::new(0);
-        let listed = call_json(&server, &replies, &events_req(1, "events/list", ""));
-        assert_eq!(listed["result"]["resultType"], "complete");
+    fn listing_and_polling_recheck_current_grants_and_host_availability() {
+        let (_door, server, script) = events();
+        let list = |params| current(&server, "events/list", params, capabilities());
+        let listed = list(json!({}));
         let events = listed["result"]["events"].as_array().unwrap();
-        assert_eq!(events.len(), 1, "{listed}");
-        assert_eq!(events[0]["name"], "job.changed");
-        assert_eq!(events[0]["delivery"], json!(["poll"]));
-        assert_eq!(events[0]["inputSchema"]["type"], "object");
-        assert!(events[0]["payloadSchema"].is_object());
-
-        door.set_handler(|verb, _| match verb {
-            "pack.list_verbs" => done_out(
-                json!([
-                    verb_entry("gpu.order.bound", true, Value::Null, false),
-                    verb_entry("talk.read.asks", true, Value::Null, false),
-                    verb_entry("tasks.list", true, Value::Null, false),
-                ]),
-                1_700_000_000_000,
-            ),
-            other => panic!("unexpected verb {other}"),
-        });
-        let listed = call_json(&server, &replies, &events_req(2, "events/list", ""));
-        let names: Vec<&str> = listed["result"]["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["ask.open", "board.changed", "job.changed"]);
-
-        let bad_cursor = call_json(
-            &server,
-            &replies,
-            &events_req(3, "events/list", r#""cursor":"x""#),
+        assert_eq!(listed["result"]["resultType"], "complete");
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["ask.open", "board.changed", "job.changed"]
         );
-        assert_eq!(bad_cursor["error"]["code"], -32602);
+        for event in events {
+            assert_eq!(event["delivery"], json!(["poll"]));
+            assert_eq!(event["inputSchema"]["type"], "object");
+            assert!(event["payloadSchema"].is_object());
+        }
+        assert_eq!(list(json!({"cursor":"x"}))["error"]["code"], -32602);
+        {
+            let mut script = script.lock().unwrap();
+            let verbs = &mut script["pack.list_verbs"]["result"]["output"];
+            verbs[1]["granted"] = json!(false);
+            verbs[2]["not_here"] = json!({"in_force":"0.3.0"});
+        }
+        let filtered = list(json!({}));
+        assert_eq!(filtered["result"]["events"], json!([events[2]]));
+        for name in ["ask.open", "board.changed"] {
+            assert_eq!(
+                poll(&server, json!({"name":name}), 0)["error"]["code"],
+                -32602
+            );
+        }
     }
 
     #[test]
     fn poll_rejects_arbitrary_params_unknown_names_and_door_refusals() {
-        let door = MockDoor::start("reject-poll", |verb, _| match verb {
-            "pack.list_verbs" => done_out(
-                json!([
-                    verb_entry("talk.read.asks", true, Value::Null, false),
-                    verb_entry("tasks.list", true, Value::Null, false),
-                    verb_entry("gpu.order.bound", true, Value::Null, false),
-                ]),
-                1_700_000_000_000,
-            ),
-            "talk.read.asks" => json!({
-                "error": {"code": 1, "message": "grant.missing_power: denied"}
-            }),
-            "tasks.list" => json!({"answer": "held", "held": {"ask": "x"}, "receipt": {"at": 1}}),
-            other => panic!("unexpected verb {other}"),
-        });
-        let server = door.server(Some(r#"{"world":"a"}"#));
-        let replies = Replies::new(0);
+        let (door, server, script) = events();
         for bad in [
-            r#""name":"ask.open","verb":"notes.create""#,
-            r#""name":"ask.open","place":{"world":"other"}"#,
-            r#""name":"ask.open","who":"someone""#,
-            r#""name":"ask.open","table":"memory.entity""#,
-            r#""name":"ask.open","filter":"true""#,
-            r#""name":"ask.open","handler":"shell""#,
-            r#""name":"notes.list","arguments":{}"#,
-            r#""name":"ask.open","arguments":{"who":"alice"}"#,
-            r#""name":"board.changed","arguments":{"asked":"0100"}"#,
-            r#""name":"board.changed","arguments":{"after":"not-hex"}"#,
-            r#""name":"job.changed","arguments":{}"#,
-            r#""name":"job.changed","arguments":{"order":"not-hex"}"#,
-            r#""name":"ask.open","maxEvents":0"#,
-            r#""name":"ask.open","maxEvents":-1"#,
-            r#""name":"ask.open","maxAgeMs":-5"#,
-            r#""name":"ask.open","arguments":null"#,
+            json!({"name":"ask.open","verb":"notes.create"}),
+            json!({"name":"ask.open","place":{"world":"other"}}),
+            json!({"name":"ask.open","who":"someone"}),
+            json!({"name":"ask.open","table":"memory.entity"}),
+            json!({"name":"ask.open","filter":"true"}),
+            json!({"name":"ask.open","handler":"shell"}),
+            json!({"name":"notes.list","arguments":{}}),
+            json!({"name":"ask.open","arguments":{"who":"alice"}}),
+            json!({"name":"board.changed","arguments":{"asked":"0100"}}),
+            json!({"name":"board.changed","arguments":{"after":"not-hex"}}),
+            json!({"name":"job.changed","arguments":{}}),
+            json!({"name":"job.changed","arguments":{"order":"not-hex"}}),
+            json!({"name":"ask.open","maxEvents":0}),
+            json!({"name":"ask.open","maxEvents":-1}),
+            json!({"name":"ask.open","maxAgeMs":-5}),
+            json!({"name":"ask.open","arguments":null}),
         ] {
-            let ans = call_json(&server, &replies, &events_req(1, "events/poll", bad));
-            assert_eq!(ans["error"]["code"], -32602, "{bad}: {ans}");
-        }
-        // Door refusal and held answers must NEVER become empty successful polls.
-        let refused = call_json(
-            &server,
-            &replies,
-            &events_req(2, "events/poll", r#""name":"ask.open","arguments":{}"#),
-        );
-        assert!(refused.get("result").is_none() && refused["error"]["code"] == -32603);
-        let held = call_json(
-            &server,
-            &replies,
-            &events_req(3, "events/poll", r#""name":"board.changed","arguments":{}"#),
-        );
-        assert!(held.get("result").is_none() && held["error"]["code"] == -32603);
-    }
-
-    #[test]
-    fn ask_open_rebases_on_late_or_answered_and_respects_budget_and_max_age() {
-        let t1 = id_hex(0x11);
-        let t2 = id_hex(0x22);
-        let t0 = id_hex(0x05);
-        let room = id_hex(0xaa);
-        let asker = id_hex(0xbb);
-        let m1 = id_hex(0xc1);
-        let m2 = id_hex(0xc2);
-        let m0 = id_hex(0xc0);
-        let make_ask = |turn: &str, at: u64, msg: &str, secret: &str| {
-            json!({
-                "turn": turn,
-                "room": room,
-                "thread": null,
-                "asker": asker,
-                "at": at,
-                "messages": [msg],
-                "text": secret,
-            })
-        };
-        let asks_state = Arc::new(Mutex::new(vec![
-            make_ask(&t2, 2_000, &m2, "SECRET_BODY_TWO"),
-            make_ask(&t1, 1_000, &m1, "SECRET_BODY_ONE"),
-        ]));
-        let state_ref = asks_state.clone();
-        let door = MockDoor::start("asks-flow", move |verb, _| match verb {
-            "pack.list_verbs" => done_out(
-                json!([verb_entry("talk.read.asks", true, Value::Null, false)]),
-                10_000,
-            ),
-            "talk.read.asks" => done_out(json!({"asks": *state_ref.lock().unwrap()}), 10_000),
-            "setting.read" => setting_poll(7_500),
-            other => panic!("unexpected verb {other}"),
-        });
-        let server = door.server(Some(r#"{"world":"a"}"#));
-        let replies = Replies::new(0);
-
-        // First poll with maxEvents: 1 yields oldest ask (t1), no body leaked.
-        let p1 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                1,
-                "events/poll",
-                r#""name":"ask.open","arguments":{},"cursor":null,"maxEvents":1"#,
-            ),
-        );
-        let p1_text = p1.to_string();
-        assert!(!p1_text.contains("SECRET_BODY"), "body leaked: {p1_text}");
-        assert_eq!(p1["result"]["nextPollMs"], 7_500);
-        assert_eq!(p1["result"]["hasMore"], true);
-        assert_eq!(p1["result"]["truncated"], false);
-        assert_eq!(p1["result"]["events"].as_array().unwrap().len(), 1);
-        assert_eq!(p1["result"]["events"][0]["data"]["turn"], t1);
-        assert_eq!(p1["result"]["events"][0]["timestamp"], format_moment(1_000));
-        let c1 = p1["result"]["cursor"].as_str().unwrap().to_string();
-
-        // Late older ask t0 (at=500) appears before watermark t1 (at=1000) -> rebase delivers t0!
-        asks_state
-            .lock()
-            .unwrap()
-            .push(make_ask(&t0, 500, &m0, "SECRET_BODY_ZERO"));
-        let p2 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                2,
-                "events/poll",
-                &format!(r#""name":"ask.open","arguments":{{}},"cursor":"{c1}""#),
-            ),
-        );
-        let turns: Vec<&str> = p2["result"]["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["data"]["turn"].as_str().unwrap())
-            .collect();
-        assert_eq!(turns, vec![t0.as_str(), t1.as_str(), t2.as_str()]);
-        assert_eq!(p2["result"]["hasMore"], false);
-        assert_eq!(p2["result"]["truncated"], false);
-        let c2 = p2["result"]["cursor"].as_str().unwrap().to_string();
-
-        // Unchanged -> empty occurrences.
-        let p3 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                3,
-                "events/poll",
-                &format!(r#""name":"ask.open","arguments":{{}},"cursor":"{c2}""#),
-            ),
-        );
-        assert_eq!(p3["result"]["events"], json!([]));
-        assert_eq!(p3["result"]["hasMore"], false);
-
-        // maxAgeMs on non-null cursor when rebase occurs skips asks older than floor and signals truncated.
-        asks_state.lock().unwrap().remove(0); // remove t2 so prefix disagrees
-        let p4 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                4,
-                "events/poll",
-                &format!(r#""name":"ask.open","arguments":{{}},"cursor":"{c2}","maxAgeMs":9200"#),
-            ),
-        );
-        // receipt_at = 10_000, floor = 800 -> t0 (500) skipped, t1 (1_000) kept!
-        assert_eq!(p4["result"]["truncated"], true, "{p4}");
-        let kept: Vec<&str> = p4["result"]["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["data"]["turn"].as_str().unwrap())
-            .collect();
-        assert_eq!(kept, vec![t1.as_str()]);
-
-        // Tiny reply budget that cannot fit one ask -> actionable error within budget, position preserved.
-        let tiny = Replies::new(220);
-        let raw_err = server
-            .answer_within(
-                &tiny,
-                &events_req(5, "events/poll", r#""name":"ask.open","arguments":{}"#),
-            )
-            .unwrap();
-        assert!(raw_err.len() <= 220, "{} > 220: {raw_err}", raw_err.len());
-        let parsed_err: Value = serde_json::from_str(&raw_err).unwrap();
-        assert_eq!(parsed_err["error"]["code"], -32602, "{parsed_err}");
-
-        // Foreign place or keyed reader cannot use cursor c2.
-        let other_place = door.server(Some(r#"{"world":"b"}"#));
-        let foreign = call_json(
-            &other_place,
-            &replies,
-            &events_req(
-                6,
-                "events/poll",
-                &format!(r#""name":"ask.open","arguments":{{}},"cursor":"{c2}""#),
-            ),
-        );
-        assert_eq!(foreign["error"]["code"], -32602, "{foreign}");
-
-        let key_dir_a = door.dir.join("key-a");
-        let key_dir_b = door.dir.join("key-b");
-        let keyed_a = Server {
-            key: Some(OwnKey::make(&key_dir_a).unwrap()),
-            ..door.server(Some(r#"{"world":"a"}"#))
-        };
-        let keyed_b = Server {
-            key: Some(OwnKey::make(&key_dir_b).unwrap()),
-            ..door.server(Some(r#"{"world":"a"}"#))
-        };
-        let bind_a = cursor_bind(&keyed_a, ASK_OPEN, "{}");
-        let bind_b = cursor_bind(&keyed_b, ASK_OPEN, "{}");
-        assert_ne!(bind_a, bind_b);
-        assert!(decode_cursor(&c2, &bind_a, EventKind::AskOpen).is_err());
-        let cursor_a = encode_cursor(
-            &bind_a,
-            &CursorState::Ask(AskCursor::Empty {
-                digest: ask_prefix_digest(&[]),
-            }),
-        );
-        assert!(decode_cursor(&cursor_a, &bind_b, EventKind::AskOpen).is_err());
-        assert!(decode_cursor(&cursor_a, &bind_a, EventKind::AskOpen).is_ok());
-
-        // Mid-sized budget fits 1 ask at a time (not truncated), advancing cursor per event across restarts.
-        let one_line = server
-            .answer_within(
-                &replies,
-                &events_req(
-                    8,
-                    "events/poll",
-                    r#""name":"ask.open","arguments":{},"cursor":null,"maxEvents":1"#,
-                ),
-            )
-            .unwrap();
-        let mid_budget = one_line.len() + 20;
-        let mid = Replies::new(mid_budget);
-        let first_page_raw = server
-            .answer_within(
-                &mid,
-                &events_req(9, "events/poll", r#""name":"ask.open","arguments":{}"#),
-            )
-            .unwrap();
-        assert!(first_page_raw.len() <= mid_budget);
-        let first_page: Value = serde_json::from_str(&first_page_raw).unwrap();
-        assert_eq!(first_page["result"]["events"].as_array().unwrap().len(), 1);
-        assert_eq!(first_page["result"]["hasMore"], true);
-        assert_eq!(first_page["result"]["truncated"], false);
-        let mid_c1 = first_page["result"]["cursor"].as_str().unwrap().to_string();
-        // Fresh server instance (simulating restart) resumes at the second ask.
-        let restarted = door.server(Some(r#"{"world":"a"}"#));
-        let second_page_raw = restarted
-            .answer_within(
-                &Replies::new(mid_budget),
-                &events_req(
-                    10,
-                    "events/poll",
-                    &format!(r#""name":"ask.open","arguments":{{}},"cursor":"{mid_c1}""#),
-                ),
-            )
-            .unwrap();
-        assert!(second_page_raw.len() <= mid_budget);
-        let second_page: Value = serde_json::from_str(&second_page_raw).unwrap();
-        assert_eq!(second_page["result"]["events"].as_array().unwrap().len(), 1);
-        assert_eq!(second_page["result"]["hasMore"], false);
-        assert_eq!(second_page["result"]["truncated"], false);
-        assert_eq!(second_page["result"]["events"][0]["data"]["turn"], t1);
-    }
-
-    #[test]
-    fn board_and_job_snapshots_distinguish_return_to_earlier_state_and_strip_private_fields() {
-        let task_id = id_hex(0x33);
-        let order_id = id_hex(0x44);
-        let board_state = Arc::new(Mutex::new((
-            json!({"tasks": [], "more": false, "unreadable": 0, "next": null}),
-            1_700_000_001_000u64,
-        )));
-        let job_state = Arc::new(Mutex::new((
-            json!({
-                "order": {
-                    "order": order_id,
-                    "row": {"workload": id_hex(0x99), "secret_field": "PRIVATE_WORKLOAD"},
-                    "state": {"state": {"Placed": {"n": 1}}, "tries_by_cause": {}, "retry_not_before": null},
-                    "cancelled": null,
-                    "placements": [[1, {"machine": id_hex(0x88), "devices": ["gpu0"], "key": id_hex(0x77)}]],
-                    "attempts": [],
-                    "outputs": [[1, "report.md", {"bytes": 123}]]
-                },
-                "ticket": {"secret": "PRIVATE_TICKET"},
-                "authorised_by": id_hex(0x66)
-            }),
-            1_700_000_002_000u64,
-        )));
-        let b_ref = board_state.clone();
-        let j_ref = job_state.clone();
-        let door = MockDoor::start("snap-flow", move |verb, _| match verb {
-            "pack.list_verbs" => done_out(
-                json!([
-                    verb_entry("tasks.list", true, Value::Null, false),
-                    verb_entry("gpu.order.bound", true, Value::Null, false),
-                ]),
-                1_700_000_000_000,
-            ),
-            "tasks.list" => {
-                let (out, at) = b_ref.lock().unwrap().clone();
-                done_out(out, at)
-            }
-            "gpu.order.bound" => {
-                let (out, at) = j_ref.lock().unwrap().clone();
-                done_out(out, at)
-            }
-            "setting.read" => json!({
-                "error": {"code": 1, "message": "unknown", "data": {"word": "setting.unknown_key"}}
-            }),
-            other => panic!("unexpected verb {other}"),
-        });
-        let server = door.server(Some(r#"{"world":"a"}"#));
-        let replies = Replies::new(0);
-
-        // First poll on empty board -> 1 snapshot, fallback nextPollMs 5000.
-        let b0 = call_json(
-            &server,
-            &replies,
-            &events_req(1, "events/poll", r#""name":"board.changed","arguments":{}"#),
-        );
-        assert_eq!(b0["result"]["nextPollMs"], 5_000);
-        assert_eq!(b0["result"]["events"].as_array().unwrap().len(), 1);
-        assert_eq!(b0["result"]["events"][0]["data"]["count"], 0);
-        let ev0 = b0["result"]["events"][0]["eventId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let bc0 = b0["result"]["cursor"].as_str().unwrap().to_string();
-
-        // Add one task -> change fires; changing ONLY `line` does NOT fire.
-        *board_state.lock().unwrap() = (
-            json!({
-                "tasks": [[0, {"task": task_id, "line": "TITLE_ONE", "state": "Open", "assignee": null, "holder": null, "ready": true}]],
-                "more": false, "unreadable": 0, "next": null
-            }),
-            1_700_000_003_000,
-        );
-        let b1 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                2,
-                "events/poll",
-                &format!(r#""name":"board.changed","arguments":{{}},"cursor":"{bc0}""#),
-            ),
-        );
-        assert!(!b1.to_string().contains("TITLE_ONE"));
-        assert_eq!(b1["result"]["events"].as_array().unwrap().len(), 1);
-        let ev1 = b1["result"]["events"][0]["eventId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        // Repeatable eventId if re-polled with bc0.
-        let b1_retry = call_json(
-            &server,
-            &replies,
-            &events_req(
-                3,
-                "events/poll",
-                &format!(r#""name":"board.changed","arguments":{{}},"cursor":"{bc0}""#),
-            ),
-        );
-        assert_eq!(b1_retry["result"]["events"][0]["eventId"], ev1);
-        let bc1 = b1["result"]["cursor"].as_str().unwrap().to_string();
-
-        // Edit only `line` -> unchanged!
-        *board_state.lock().unwrap() = (
-            json!({
-                "tasks": [[0, {"task": task_id, "line": "TITLE_TWO", "state": "Open", "assignee": null, "holder": null, "ready": true}]],
-                "more": false, "unreadable": 0, "next": null
-            }),
-            1_700_000_004_000,
-        );
-        let b_same = call_json(
-            &server,
-            &replies,
-            &events_req(
-                4,
-                "events/poll",
-                &format!(r#""name":"board.changed","arguments":{{}},"cursor":"{bc1}""#),
-            ),
-        );
-        assert_eq!(b_same["result"]["events"], json!([]));
-
-        // Return to empty board -> fires with NEW eventId (generation distinguishes A -> B -> A).
-        *board_state.lock().unwrap() = (
-            json!({"tasks": [], "more": false, "unreadable": 0, "next": null}),
-            1_700_000_005_000,
-        );
-        let b2 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                5,
-                "events/poll",
-                &format!(r#""name":"board.changed","arguments":{{}},"cursor":"{bc1}""#),
-            ),
-        );
-        assert_eq!(b2["result"]["events"].as_array().unwrap().len(), 1);
-        assert!(!b2.to_string().contains(&task_id), "no deleted id leaked");
-        let ev2 = b2["result"]["events"][0]["eventId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_ne!(
-            ev2, ev0,
-            "return to earlier state must have distinct eventId"
-        );
-
-        // job.changed: Placed with no attempt is `placed` (not `running`), no private fields leaked.
-        let j0 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                6,
-                "events/poll",
-                &format!(r#""name":"job.changed","arguments":{{"order":"{order_id}"}}"#),
-            ),
-        );
-        let j0_text = j0.to_string();
-        for forbidden in [
-            "PRIVATE_WORKLOAD",
-            "PRIVATE_TICKET",
-            "report.md",
-            "gpu0",
-            &id_hex(0x88),
-        ] {
-            assert!(
-                !j0_text.contains(forbidden),
-                "leaked {forbidden}: {j0_text}"
+            assert_eq!(
+                poll(&server, bad.clone(), 0)["error"]["code"],
+                -32602,
+                "{bad}"
             );
         }
-        assert_eq!(j0["result"]["events"][0]["data"]["status"], "placed");
-        let jc0 = j0["result"]["cursor"].as_str().unwrap().to_string();
+        assert!(door.calls().is_empty());
+        script.lock().unwrap()["talk.read.asks"] =
+            json!({"error":{"code":1,"message":"grant.missing_power: denied"}});
+        script.lock().unwrap()["tasks.list"] =
+            json!({"result":{"answer":"held","held":{"ask":"x"},"receipt":{"at":1}}});
+        for name in ["ask.open", "board.changed"] {
+            let answer = poll(&server, json!({"name":name,"arguments":{}}), 0);
+            assert_eq!(answer["error"]["code"], -32603, "{answer}");
+            assert!(answer.get("result").is_none());
+        }
+    }
 
-        // Transition to Unconfirmed attempt -> fires with `unconfirmed`.
-        job_state.lock().unwrap().0["order"]["attempts"] = json!([[1, {"phase": "Unconfirmed"}]]);
-        job_state.lock().unwrap().1 = 1_700_000_006_000;
-        let j1 = call_json(
-            &server,
-            &replies,
-            &events_req(
-                7,
-                "events/poll",
-                &format!(
-                    r#""name":"job.changed","arguments":{{"order":"{order_id}"}},"cursor":"{jc0}""#
-                ),
-            ),
+    #[test]
+    fn asks_rebase_on_late_or_answered_items_and_resume_only_for_the_same_reader() {
+        let (door, s, script) = events();
+        let ask = |turn: u8, at: u64, msg: u8| {
+            json!({
+                "turn":id_hex(turn),"room":id_hex(0xaa),"thread":null,"asker":id_hex(0xbb),
+                "at":at,"messages":[id_hex(msg)],"text":"SECRET_BODY",
+            })
+        };
+        let (a, b, c) = (
+            ask(5, 500, 0xc0),
+            ask(0x11, 1000, 0xc1),
+            ask(0x22, 2000, 0xc2),
         );
-        assert_eq!(j1["result"]["events"][0]["data"]["status"], "unconfirmed");
+        let show =
+            |asks| script.lock().unwrap()["talk.read.asks"] = done(json!({"asks":asks}), 10000);
+        script.lock().unwrap()["setting.read"] = done(
+            json!({"value":{"Map":{"mcp":{"Map":{"poll_ms":{"Int":7500}}}}}}),
+            10000,
+        );
+        let read = |s: &Server, cursor: &Value, budget| {
+            poll(
+                s,
+                json!({"name":"ask.open","arguments":{},"cursor":cursor}),
+                budget,
+            )
+        };
+        let one = || {
+            poll(
+                &s,
+                json!({"name":"ask.open","arguments":{},"cursor":null,"maxEvents":1}),
+                0,
+            )
+        };
+        let check = |answer: &Value, wanted: Value, more: bool, truncated: bool| {
+            let result = &answer["result"];
+            let events = result["events"].as_array().unwrap();
+            let turns: Vec<_> = events.iter().map(|e| &e["data"]["turn"]).collect();
+            assert_eq!(json!(turns), wanted);
+            assert_eq!(result["hasMore"], more);
+            assert_eq!(result["truncated"], truncated);
+            assert_eq!(result["nextPollMs"], 7500);
+            assert!(result["cursor"].is_string());
+        };
+        show(json!([c, b]));
+        let first = one();
+        check(&first, json!([b["turn"]]), true, false);
         assert_eq!(
-            j1["result"]["events"][0]["timestamp"],
-            format_moment(1_700_000_006_000)
+            first["result"]["events"][0]["timestamp"],
+            "1970-01-01T00:00:01.000Z"
         );
+        show(json!([c, b, a]));
+        let late = read(&s, &first["result"]["cursor"], 0);
+        check(
+            &late,
+            json!([a["turn"], b["turn"], c["turn"]]),
+            false,
+            false,
+        );
+        let cursor = &late["result"]["cursor"];
+        check(&read(&s, cursor, 0), json!([]), false, false);
+        show(json!([b, a]));
+        let aged = poll(
+            &s,
+            json!({"name":"ask.open","arguments":{},"cursor":cursor,"maxAgeMs":9200}),
+            0,
+        );
+        check(&aged, json!([b["turn"]]), false, true);
+
+        let mut other = door.at(json!({"world":"b"}));
+        assert_eq!(read(&other, cursor, 0)["error"]["code"], -32602);
+        other.place = s.place.clone();
+        other.key = Some(OwnKey::in_memory());
+        assert_eq!(read(&other, cursor, 0)["error"]["code"], -32602);
+        let keyed = read(&other, &Value::Null, 0);
+        let bound = &keyed["result"]["cursor"];
+        check(&read(&other, bound, 0), json!([]), false, false);
+        other.key = Some(OwnKey::in_memory());
+        assert_eq!(read(&other, bound, 0)["error"]["code"], -32602);
+
+        assert_eq!(read(&s, &Value::Null, 220)["error"]["code"], -32602);
+        let budget = one().to_string().len() + 20;
+        let first = read(&s, &Value::Null, budget);
+        check(&first, json!([a["turn"]]), true, false);
+        let restarted = door.at(json!({"world":"a"}));
+        let next = read(&restarted, &first["result"]["cursor"], budget);
+        check(&next, json!([b["turn"]]), false, false);
+    }
+
+    #[test]
+    fn board_cycles_and_job_transitions_distinguish_occurrences_and_hide_private_details() {
+        let (_door, s, script) = events();
+        let task = id_hex(0x33);
+        let board = |tasks, at, cursor: &Value| {
+            let output = json!({"tasks":tasks,"more":false,"unreadable":0,"next":null});
+            script.lock().unwrap()["tasks.list"] = done(output, at);
+            let answer = poll(
+                &s,
+                json!({"name":"board.changed","arguments":{},"cursor":cursor}),
+                0,
+            );
+            assert!(!answer.to_string().contains("TITLE"));
+            assert_eq!(answer["result"]["nextPollMs"], 5000);
+            answer["result"].clone()
+        };
+        let named = |title: &str| json!([[0,{"task":task,"line":title,"state":"Open","assignee":null,"holder":null,"ready":true}]]);
+        let event = |result: &Value| {
+            let events = result["events"].as_array().unwrap();
+            assert_eq!(events.len(), 1);
+            events[0].clone()
+        };
+        let empty = board(json!([]), 1000, &Value::Null);
+        assert_eq!(event(&empty)["data"]["count"], 0);
+        let changed = || board(named("TITLE_ONE"), 3000, &empty["cursor"]);
+        let added = changed();
+        assert_eq!(event(&added)["eventId"], event(&changed())["eventId"]);
+        assert_eq!(
+            board(named("TITLE_TWO"), 4000, &added["cursor"])["events"],
+            json!([])
+        );
+        let removed = board(json!([]), 5000, &added["cursor"]);
+        assert!(!removed.to_string().contains(&task));
+        assert_ne!(event(&removed)["eventId"], event(&empty)["eventId"]);
+
+        let order = id_hex(0x44);
+        let job = |attempts, at, cursor: &Value| {
+            let output = json!({
+                "order":{"order":order,"row":{"workload":id_hex(0x99),"secret_field":"PRIVATE_WORKLOAD"},
+                    "state":{"state":{"Placed":{"n":1}},"tries_by_cause":{},"retry_not_before":null},
+                    "cancelled":null,"placements":[[1,{"machine":id_hex(0x88),"devices":["gpu0"],"key":id_hex(0x77)}]],
+                    "attempts":attempts,"outputs":[[1,"report.md",{"bytes":123}]]},
+                "ticket":{"secret":"PRIVATE_TICKET"},"authorised_by":id_hex(0x66),
+            });
+            script.lock().unwrap()["gpu.order.bound"] = done(output, at);
+            let answer = poll(
+                &s,
+                json!({"name":"job.changed","arguments":{"order":order},"cursor":cursor}),
+                0,
+            );
+            for hidden in ["PRIVATE", "report.md", "gpu0", &id_hex(0x88), &id_hex(0x77)] {
+                assert!(!answer.to_string().contains(hidden), "{hidden}: {answer}");
+            }
+            answer["result"].clone()
+        };
+        let placed = job(json!([]), 1_700_000_002_000, &Value::Null);
+        assert_eq!(event(&placed)["data"]["status"], "placed");
+        let next = job(
+            json!([[1,{"phase":"Unconfirmed"}]]),
+            1_700_000_006_000,
+            &placed["cursor"],
+        );
+        assert_eq!(event(&next)["data"]["status"], "unconfirmed");
+        assert_eq!(event(&next)["timestamp"], "2023-11-14T22:13:26.000Z");
     }
 }

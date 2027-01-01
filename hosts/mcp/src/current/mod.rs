@@ -545,73 +545,31 @@ fn canonical(place: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{MORE_TOOL, OwnKey, START_MAP};
-    use host_node::forms::Forms;
+    use crate::door_tests::{
+        Door,
+        Wire::{Current, Legacy},
+        board, current, current_line, cursor, pages, server, text,
+    };
+    use crate::{DoorStart, OwnKey, Replies, START_FIELD, START_MAP, Server, door_start_text};
+    use proofs_host::Machine;
+    use serde_json::{Value, json};
 
-    use std::path::PathBuf;
+    const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+    const CAPS: &str = "io.modelcontextprotocol/clientCapabilities";
+    const CLIENT: &str = "io.modelcontextprotocol/clientInfo";
+    const VERSIONS: [&str; 5] = [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+    ];
 
-    /// The envelope of revision 2026-07-28 that declares nothing more.
-    const META: &str = concat!(
-        r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{}}"#
-    );
-
-    fn server() -> Server {
-        Server {
-            door: PathBuf::from("/nonexistent/door"),
-            key: None,
-            folder: None,
-            place: None,
-            forms: Forms::walked(&[]),
-        }
-    }
-
-    /// A request of this revision: `params` (the fields of the params, none or more) and the envelope.
-    fn request(id: u64, method: &str, params: &str) -> String {
-        let comma = if params.is_empty() { "" } else { "," };
-        format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{{params}{comma}{META}}}}}"#
-        )
-    }
-
-    /// A request with the envelope `meta` (the fields of `_meta`) and no other params.
-    fn declaring(method: &str, meta: &str) -> String {
-        format!(
-            r#"{{"jsonrpc":"2.0","id":"m","method":"{method}","params":{{"_meta":{{{meta}}}}}}}"#
-        )
-    }
-
-    fn answer(server: &Server, replies: &Replies, line: &str) -> Value {
-        serde_json::from_str(
-            &server
-                .answer_within(replies, line)
-                .expect("a request is answered"),
-        )
-        .unwrap()
-    }
-
-    /// A folder of this test's own under the system's temporary one, empty.
-    fn folder(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("host-mcp-current-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
-    /// The cursor a page's first line names; `None` on the last page.
-    fn cursor(text: &str) -> Option<String> {
-        let head = text.split_once('\n').map_or(text, |(head, _)| head);
-        let named = head.split_once(", cursor ")?.1.split_once(':')?.0;
-        (named != "none").then(|| named.to_string())
-    }
-
-    /// A long text with quotes, backslashes and characters of more than one byte, as a start's map may hold.
-    fn map_text() -> String {
-        (0..60)
-            .map(|n| format!("part {n}: \"read\" \\ é 日本 {}\n", "x".repeat(n % 7)))
-            .collect()
+    fn declaring(s: &Server, method: &str, meta: Value) -> Value {
+        let request = json!({"jsonrpc":"2.0","id":"m","method":method,"params":{"_meta":meta}});
+        let reply: Value = serde_json::from_str(&s.answer(&request.to_string()).unwrap()).unwrap();
+        assert_eq!(reply["id"], "m");
+        reply
     }
 
     #[test]
@@ -623,48 +581,53 @@ mod tests {
         for n in 0..5_000u64 {
             let id = format!("会話🦀\n\"\\{n}");
             let ping = json!({"jsonrpc":"2.0", "id":id, "method":"ping"});
-            let current = request(n, "ping", "");
-            // No reply to the notification or blank line. The final request may end at EOF.
-            let input = format!("{current}\r\n\n{notification}\n{ping}");
+            let current = json!({"jsonrpc":"2.0","id":n,"method":"ping","params":{"_meta":{VERSION:VERSIONS[0],CAPS:{}}}});
+            // The malformed lines each need their own refusal. A notification and a blank
+            // line produce no response, and the final request may end at EOF.
+            let input = format!("{{\n[]\n{current}\r\n\n{notification}\n{ping}");
             let mut bytes = Vec::new();
             let chunk = 1 + (n as usize % input.len());
-            server.serve(BufReader::with_capacity(chunk, input.as_bytes()), &mut bytes).unwrap();
+            let reader = BufReader::with_capacity(chunk, input.as_bytes());
+            server.serve(reader, &mut bytes).unwrap();
             let output = std::str::from_utf8(&bytes).unwrap();
             assert!(output.ends_with('\n'));
-            let mut lines = output.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-            let first = lines.next().unwrap();
-            assert_eq!(first["id"], n);
-            assert_eq!(first["error"]["code"], -32601); // No ping in the current revision.
-            assert_eq!(lines.next().unwrap(), json!({"jsonrpc":"2.0", "id":id, "result":{}}));
-            assert!(lines.next().is_none());
+            let replies: Vec<Value> = output
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(replies.len(), 4);
+            assert_eq!(replies[0]["error"]["code"], -32700);
+            assert_eq!(replies[1]["error"]["code"], -32600);
+            assert_eq!(replies[2]["id"], n);
+            assert_eq!(replies[2]["error"]["code"], -32601);
+            assert_eq!(replies[3], json!({"jsonrpc":"2.0", "id":id, "result":{}}));
         }
     }
 
     #[test]
-    fn a_bad_line_reports_its_own_error_and_the_next_line_still_answers() {
-        let input = "{\n[]\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n";
-        let mut output = Vec::new();
-        server().serve(input.as_bytes(), &mut output).unwrap();
-        let replies: Vec<Value> = std::str::from_utf8(&output).unwrap().lines()
-            .map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(replies.len(), 3);
-        assert_eq!(replies[0]["error"]["code"], -32700);
-        assert_eq!(replies[1]["error"]["code"], -32600);
-        assert_eq!(replies[2], json!({"jsonrpc":"2.0", "id":7, "result":{}}));
-    }
-
-    #[test]
-    fn each_message_decides_its_own_revision_and_nothing_is_kept() {
-        let (s, replies) = (server(), Replies::new(0));
+    fn discovery_is_static_and_each_message_chooses_its_own_revision() {
+        let mut s = server();
+        let replies = Replies::new(500);
         let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-        let legacy = s.answer_within(&replies, ping).unwrap();
-        assert_eq!(legacy, r#"{"id":1,"jsonrpc":"2.0","result":{}}"#);
-        let found = answer(&s, &replies, &request(2, "server/discover", ""));
-        assert_eq!(found["result"]["resultType"], "complete", "{found}");
+        let legacy = r#"{"id":1,"jsonrpc":"2.0","result":{}}"#;
+        let discover = current_line("server/discover", json!({}), json!({}));
+        assert_eq!(s.answer_within(&replies, ping).unwrap(), legacy);
+        let first = s.answer(&discover).unwrap();
+        s.place = Some(r#"{"room":"a"}"#.into());
+        assert_eq!(s.answer_within(&replies, &discover).unwrap(), first);
+        assert_eq!(s.answer_within(&replies, ping).unwrap(), legacy);
+        let addon = json!({"extensions":{"io.modelcontextprotocol/tasks":{}}});
+        let found = current(&s, "server/discover", json!({}), addon);
+        assert_eq!(serde_json::from_str::<Value>(&first).unwrap(), found);
         assert_eq!(
-            s.answer_within(&replies, ping).unwrap(),
-            legacy,
-            "a message of this revision leaves no mode behind"
+            found["result"],
+            json!({
+                "supportedVersions":VERSIONS,"resultType":"complete","ttlMs":3600000,"cacheScope":"public",
+                "capabilities":{"tools":{"listChanged":false},"extensions":{
+                    "io.modelcontextprotocol/events":{},"io.modelcontextprotocol/tasks":{}
+                }},
+                "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"oneiron","version":env!("CARGO_PKG_VERSION")}}
+            })
         );
         for method in [
             "ping",
@@ -673,365 +636,112 @@ mod tests {
             "prompts/list",
             "logging/setLevel",
         ] {
-            let refused = answer(&s, &replies, &request(3, method, ""));
-            assert_eq!(refused["error"]["code"], -32601, "{method}: {refused}");
+            let refused = current(&s, method, json!({}), json!({}));
+            assert_eq!(refused["error"]["code"], -32601, "{method}");
             assert!(refused.get("result").is_none());
         }
-        let params = json!({"protocolVersion": REVISION, "capabilities": {}});
-        let line = json!({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": params});
-        let initialized = answer(&s, &replies, &line.to_string());
-        assert_eq!(
-            initialized["result"]["protocolVersion"], PROTOCOL_VERSIONS[0],
-            "no revision is read off initialize"
-        );
-        assert!(
-            initialized["result"].get("resultType").is_none(),
-            "{initialized}"
-        );
-        let told = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"#
-            .to_string()
-            + META + "}}";
-        assert!(
-            s.answer_within(&replies, &told).is_none(),
-            "a notification is answered by nothing"
-        );
+        let init = json!({"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":VERSIONS[0],"capabilities":{}}});
+        let initialized: Value =
+            serde_json::from_str(&s.answer(&init.to_string()).unwrap()).unwrap();
+        assert_eq!(initialized["result"]["protocolVersion"], VERSIONS[1]);
+        assert!(initialized["result"].get("resultType").is_none());
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"_meta":{VERSION:VERSIONS[0],CAPS:{}}}});
+        assert!(s.answer_within(&replies, &cancel.to_string()).is_none());
     }
 
     #[test]
-    fn discovery_is_static_and_the_same_for_every_caller() {
-        let first = server()
-            .answer_within(&Replies::new(0), &request(1, "server/discover", ""))
-            .unwrap();
-        let placed = Server {
-            place: Some(r#"{"room":"a"}"#.into()),
-            ..server()
-        };
-        let replies = Replies::new(500);
-        assert_eq!(
-            placed
-                .answer_within(&replies, &request(1, "server/discover", ""))
-                .unwrap(),
-            first
-        );
-        let add_on = r#"{"extensions":{"io.modelcontextprotocol/tasks":{}}}"#;
-        let tasks = format!(r#""io.modelcontextprotocol/clientCapabilities":{add_on}"#);
-        let meta = format!(r#""io.modelcontextprotocol/protocolVersion":"2026-07-28",{tasks}"#);
-        let later: Value = answer(&placed, &replies, &declaring("server/discover", &meta));
-        let found: Value = serde_json::from_str(&first).unwrap();
-        assert_eq!(
-            later["result"], found["result"],
-            "an add-on declared changes nothing of the discovery"
-        );
-        let result = &found["result"];
-        let revisions = json!([
-            "2026-07-28",
-            "2025-11-25",
-            "2025-06-18",
-            "2025-03-26",
-            "2024-11-05"
-        ]);
-        assert_eq!(result["supportedVersions"], revisions);
-        assert!(result["capabilities"]["tools"].is_object(), "{result}");
-        assert_eq!(
-            result["capabilities"]["extensions"],
-            json!({
-                "io.modelcontextprotocol/events": {},
-                "io.modelcontextprotocol/tasks": {},
-            }),
-            "discovery lists the implemented add-ons and no other"
-        );
-        assert_eq!(result["_meta"][SERVER_KEY], identity());
-        assert_eq!(
-            (&result["resultType"], &result["cacheScope"]),
-            (&json!("complete"), &json!("public"))
-        );
-        assert!(result["ttlMs"].is_u64());
-    }
-
-    #[test]
-    fn a_revision_this_server_does_not_speak_is_refused_before_anything() {
+    fn unsupported_revisions_and_malformed_envelopes_never_fall_back_to_legacy() {
+        let folder = Machine::new();
+        let door = Door::new(json!([]), Value::Null);
         let s = Server {
-            folder: Some(folder("revision")),
-            ..server()
+            door: door.path(),
+            ..reader(&folder)
         };
-        std::fs::write(s.folder.as_ref().unwrap().join(START_MAP), "the map").unwrap();
         for method in ["tools/call", "tools/list", "server/discover", "initialize"] {
-            for revision in ["2025-11-25", "2099-01-01", ""] {
-                let meta = format!(
-                    r#""io.modelcontextprotocol/protocolVersion":"{revision}","io.modelcontextprotocol/clientCapabilities":{{}}"#
-                );
-                let refused = answer(&s, &Replies::new(0), &declaring(method, &meta));
+            for version in ["2025-11-25", "2099-01-01", ""] {
+                let reply = declaring(&s, method, json!({VERSION:version,CAPS:{}}));
+                assert_eq!(reply["error"]["code"], -32022);
                 assert_eq!(
-                    refused["error"]["code"], -32022,
-                    "{method} {revision}: {refused}"
+                    reply["error"]["data"],
+                    json!({"requested":version,"supported":VERSIONS})
                 );
-                assert_eq!(refused["error"]["data"]["requested"], revision);
-                assert_eq!(refused["error"]["data"]["supported"], json!(supported()));
-                assert_eq!(refused["id"], "m");
             }
         }
-        let _ = std::fs::remove_dir_all(s.folder.as_ref().unwrap());
-    }
-
-    #[test]
-    fn a_partial_or_malformed_envelope_is_refused_and_never_served_as_legacy() {
-        let (s, replies) = (server(), Replies::new(0));
-        let version = r#""io.modelcontextprotocol/protocolVersion":"2026-07-28""#;
-        let none = r#""io.modelcontextprotocol/clientCapabilities":{}"#;
-        let wrong = [
-            none.to_string(),
-            r#""io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}"#.to_string(),
-            version.to_string(),
-            format!(r#""io.modelcontextprotocol/protocolVersion":20260728,{none}"#),
-            format!(r#"{version},"io.modelcontextprotocol/clientCapabilities":[]"#),
-            format!(
-                r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"extensions":{{"tasks":{{}}}}}}"#
-            ),
-            format!(
-                r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"extensions":{{"io.x/y":true}}}}"#
-            ),
-            format!(r#"{version},"io.modelcontextprotocol/clientCapabilities":{{"sampling":1}}"#),
-            format!(r#"{version},{none},"io.modelcontextprotocol/clientInfo":{{"name":"c"}}"#),
-            format!(r#"{version},{none},"traceparent":"00-abc-def-01""#),
-        ];
-        for meta in &wrong {
+        let v = VERSIONS[0];
+        for meta in [
+            json!({CAPS:{}}),
+            json!({CLIENT:{"name":"c","version":"1"}}),
+            json!({VERSION:v}),
+            json!({VERSION:20260728,CAPS:{}}),
+            json!({VERSION:v,CAPS:[]}),
+            json!({VERSION:v,CAPS:{"extensions":{"tasks":{}}}}),
+            json!({VERSION:v,CAPS:{"extensions":{"io.x/y":true}}}),
+            json!({VERSION:v,CAPS:{"sampling":1}}),
+            json!({VERSION:v,CAPS:{},CLIENT:{"name":"c"}}),
+            json!({VERSION:v,CAPS:{},"traceparent":"00-abc-def-01"}),
+        ] {
             for method in ["tools/list", "ping"] {
-                let refused = answer(&s, &replies, &declaring(method, meta));
                 assert_eq!(
-                    refused["error"]["code"], -32602,
-                    "{method} {meta}: {refused}"
+                    declaring(&s, method, meta.clone())["error"]["code"],
+                    -32602,
+                    "{method}: {meta}"
                 );
             }
         }
-        for line in [
-            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#,
-            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{}}}"#,
-        ] {
-            assert_eq!(
-                answer(&s, &replies, line)["error"]["code"],
-                -32602,
-                "{line}: a method of this revision alone"
-            );
+        let mut discover = json!({"jsonrpc":"2.0","id":1,"method":"server/discover"});
+        for params in [None, Some(json!({})), Some(json!({"_meta":{}}))] {
+            if let Some(params) = params {
+                discover["params"] = params;
+            }
+            let reply: Value =
+                serde_json::from_str(&s.answer(&discover.to_string()).unwrap()).unwrap();
+            assert_eq!(reply["error"]["code"], -32602, "{discover}");
         }
-        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let meta = format!(
-            r#"{version},{none},"io.modelcontextprotocol/clientInfo":{{"name":"c","version":"1"}},"traceparent":"{trace}","tracestate":"k=v","baggage":"user=root""#
-        );
-        let sent = s
-            .answer_within(&replies, &declaring("server/discover", &meta))
-            .unwrap();
-        assert!(sent.contains(r#""resultType":"complete""#), "{sent}");
-        for echo in [trace, "k=v", "user=root", "\"c\""] {
-            assert!(
-                !sent.contains(echo),
-                "nothing of the envelope is echoed: {echo}"
-            );
+        assert!(door.calls().is_empty());
+        let listed = Current.ask(&s, &Replies::new(8000), 1, "tools/list", json!({}));
+        let result = &listed["result"];
+        assert_eq!(result["cacheScope"], "private");
+        assert_eq!(result["ttlMs"], 0);
+        let tools = result["tools"].as_array().unwrap();
+        for name in ["reply_more", "start_map"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(Server::tool_schema_fault(tool), None);
         }
     }
 
     #[test]
-    fn a_tool_error_and_a_failed_list_are_answered_in_this_revision() {
-        let (s, replies) = (server(), Replies::new(0));
-        let failed = answer(
-            &s,
-            &replies,
-            &request(
-                1,
-                "tools/call",
-                r#""name":"notes.create","arguments":{"args":{}}"#,
-            ),
-        );
-        assert_eq!(failed["result"]["isError"], true, "{failed}");
-        assert_eq!(failed["result"]["resultType"], "complete");
-        let map = answer(
-            &s,
-            &replies,
-            &request(2, "tools/call", r#""name":"start_map""#),
-        );
-        assert_eq!(
-            map["result"]["structuredContent"]["error"]["word"], "start_map.refused",
-            "{map}"
-        );
-        assert_eq!(map["result"]["resultType"], "complete");
-        let listed = answer(&s, &replies, &request(3, "tools/list", ""));
-        assert_eq!(
-            listed["error"]["code"], -32603,
-            "the door gives no listing here: {listed}"
-        );
-        let paged = answer(&s, &replies, &request(4, "tools/list", r#""cursor":"r1""#));
-        assert_eq!(paged["error"]["code"], -32602, "{paged}");
-        for params in [
-            r#""arguments":{}"#,
-            r#""name":1"#,
-            r#""name":"x","arguments":"{}""#,
-            r#""name":"x","arguments":null"#,
-        ] {
-            let refused = answer(&s, &replies, &request(5, "tools/call", params));
-            assert_eq!(refused["error"]["code"], -32602, "{params}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_scope_is_the_seat_and_the_place() {
-        let placed = |place: &str| Server {
-            place: Some(place.into()),
-            ..server()
-        };
-        assert_eq!(
-            scope(&placed(r#"{"room":"a"}"#)),
-            scope(&placed(r#"{ "room" : "a" }"#))
-        );
-        assert_ne!(
-            scope(&placed(r#"{"room":"a"}"#)),
-            scope(&placed(r#"{"room":"b"}"#))
-        );
-        assert_ne!(
-            scope(&placed("null")),
-            scope(&server()),
-            "a place of null is a place, none is none"
-        );
-        let keys = folder("scope-key");
-        let keyed = Server {
-            key: Some(OwnKey::make(&keys).unwrap()),
-            place: Some(r#"{"room":"a"}"#.into()),
-            ..server()
-        };
-        assert_ne!(scope(&keyed), scope(&placed(r#"{"room":"a"}"#)));
-        assert_eq!(scope(&keyed).len(), SCOPE_HEX);
-        assert!(scope(&keyed).bytes().all(|b| b.is_ascii_hexdigit()));
-        let keyed_with_folder = Server {
-            key: Some(OwnKey::open(&keys).unwrap()),
-            folder: Some(keys.clone()),
-            place: Some(r#"{"room":"a"}"#.into()),
-            ..server()
-        };
-        assert_eq!(
-            scope(&keyed),
-            scope(&keyed_with_folder),
-            "keyed scope is independent of unrelated local map folder"
-        );
-        let _ = std::fs::remove_dir_all(&keys);
-    }
-
-    // Guards against a keyless page released to another folder or door.
-    #[test]
-    fn a_page_is_released_to_the_reader_it_was_cut_for_alone() {
-        let at = folder("pages");
-        let map = map_text();
-        std::fs::write(at.join(START_MAP), &map).unwrap();
-        let reader = Server {
-            folder: Some(at.clone()),
-            place: Some(r#"{"room":"a"}"#.into()),
-            ..server()
-        };
-        let elsewhere = Server {
-            folder: Some(at.clone()),
-            place: Some(r#"{"room":"b"}"#.into()),
-            ..server()
-        };
-        let other_folder_at = folder("pages-other-folder");
-        let other_folder = Server {
-            folder: Some(other_folder_at.clone()),
-            place: reader.place.clone(),
-            ..server()
-        };
-        let other_door = Server {
-            door: PathBuf::from("/nonexistent/other-door"),
-            folder: Some(at.clone()),
-            place: reader.place.clone(),
-            ..server()
-        };
-        let keys = folder("pages-key");
-        let keyed = Server {
-            key: Some(OwnKey::make(&keys).unwrap()),
-            ..Server {
-                place: reader.place.clone(),
-                ..server()
+    fn discovery_validates_trace_and_extension_ids_without_echoing_client_metadata() {
+        let s = server();
+        let check = |trace: &str, extension: &str| {
+            let meta = json!({
+                VERSION:VERSIONS[0],CAPS:{"extensions":{extension:{}}},CLIENT:{"name":"c","version":"1"},
+                "traceparent":trace,"tracestate":"k=v","baggage":"user=root"
+            });
+            let reply = declaring(&s, "server/discover", meta);
+            if reply["result"]["resultType"] == "complete" {
+                for hidden in [trace, "k=v", "user=root", "\"c\""] {
+                    assert!(!reply.to_string().contains(hidden));
+                }
+                true
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+                false
             }
         };
-        let budget = 700;
-        let replies = Replies::new(budget);
-        let first = reader
-            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
-            .unwrap();
-        assert!(first.len() <= budget, "{} > {budget}: {first}", first.len());
-        let first: Value = serde_json::from_str(&first).unwrap();
-        assert_eq!(first["result"]["resultType"], "complete");
-        let text = first["result"]["content"][0]["text"].as_str().unwrap();
-        let handle = cursor(text).expect("a long reply comes in pages");
-        assert!(
-            handle.split('@').next().unwrap().ends_with(&scope(&reader)),
-            "{handle}"
-        );
-        let more = |id: u64, handle: &str| {
-            request(
-                id,
-                "tools/call",
-                &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#),
-            )
-        };
-        for (label, other) in [
-            ("another place", &elsewhere),
-            ("keyed", &keyed),
-            ("another folder", &other_folder),
-            ("another door", &other_door),
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let later = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later";
+        for id in [
+            "io.modelcontextprotocol/tasks",
+            "io.modelcontextprotocol/events",
+            "com.example-1/a_b.c",
+            "io/",
         ] {
-            let refused = answer(other, &replies, &more(2, &handle));
-            assert_eq!(refused["result"]["isError"], true, "{label}: {refused}");
-            assert_eq!(refused["result"]["resultType"], "complete");
-            assert_eq!(
-                refused["result"]["structuredContent"]["error"]["word"],
-                "reply_more.refused"
-            );
-            assert!(
-                refused["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("names no page cut for this reader")
-            );
+            assert!(check(trace, id) && check(later, id), "{id}");
         }
-        let legacy = format!(
-            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}}}}}"#
-        );
-        let refused = answer(&reader, &replies, &legacy);
-        assert_eq!(
-            refused["result"]["isError"], true,
-            "the legacy server holds no page of this revision: {refused}"
-        );
-        assert!(refused["result"].get("resultType").is_none());
-        let mut joined = text.split_once('\n').unwrap().1.to_string();
-        let (mut next, mut id) = (Some(handle), 10);
-        while let Some(handle) = next {
-            let sent = reader.answer_within(&replies, &more(id, &handle)).unwrap();
-            assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
-            let page: Value = serde_json::from_str(&sent).unwrap();
-            assert_eq!(
-                (&page["result"]["isError"], &page["result"]["resultType"]),
-                (&json!(false), &json!("complete"))
-            );
-            let text = page["result"]["content"][0]["text"].as_str().unwrap();
-            joined.push_str(text.split_once('\n').unwrap().1);
-            next = cursor(text);
-            id += 1;
+        for id in ["tasks", "1io/x", "io./x", "io-/x", "io/_x", "io/x."] {
+            assert!(!check(trace, id), "{id}");
         }
-        assert_eq!(joined, map, "the pages joined are the reply byte for byte");
-        let _ = (
-            std::fs::remove_dir_all(&at),
-            std::fs::remove_dir_all(&other_folder_at),
-            std::fs::remove_dir_all(&keys),
-        );
-    }
-
-    #[test]
-    fn a_trace_parent_and_an_add_on_id_are_read_as_their_rules_write_them() {
-        assert!(trace_parent(
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-        ));
-        assert!(trace_parent(
-            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later"
-        ));
-        for wrong in [
+        for invalid in [
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later",
             "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
             "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
@@ -1039,456 +749,292 @@ mod tests {
             "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
         ] {
-            assert!(!trace_parent(wrong), "{wrong}");
-        }
-        for id in [
-            "io.modelcontextprotocol/tasks",
-            "io.modelcontextprotocol/events",
-            "com.example-1/a_b.c",
-            "io/",
-        ] {
-            assert!(namespaced(id), "{id}");
-        }
-        for id in ["tasks", "1io/x", "io./x", "io-/x", "io/_x", "io/x."] {
-            assert!(!namespaced(id), "{id}");
+            assert!(!check(invalid, "io.example/test"), "{invalid}");
         }
     }
 
     #[test]
-    fn reply_more_refusals_obey_the_reply_budget() {
-        let dir = folder("refusal-budget");
-        let map = map_text();
-        std::fs::write(dir.join(START_MAP), &map).unwrap();
-        let reader = Server {
-            folder: Some(dir.clone()),
+    fn tool_and_listing_errors_keep_their_protocol_shapes() {
+        let s = server();
+        let call = |params| current(&s, "tools/call", params, json!({}));
+        let missing = call(json!({"name":"notes.create","arguments":{"args":{}}}));
+        assert_eq!(missing["result"]["isError"], true);
+        assert_eq!(missing["result"]["resultType"], "complete");
+        let map = call(json!({"name":"start_map"}));
+        assert_eq!(
+            map["result"]["structuredContent"]["error"]["word"],
+            "start_map.refused"
+        );
+        assert_eq!(map["result"]["resultType"], "complete");
+        for (params, code) in [(json!({}), -32603), (json!({"cursor":"r1"}), -32602)] {
+            assert_eq!(
+                current(&s, "tools/list", params, json!({}))["error"]["code"],
+                code
+            );
+        }
+        for params in [
+            json!({"arguments":{}}),
+            json!({"name":1}),
+            json!({"name":"x","arguments":"{}"}),
+            json!({"name":"x","arguments":null}),
+        ] {
+            assert_eq!(call(params)["error"]["code"], -32602);
+        }
+    }
+
+    fn map_text() -> String {
+        (0..60)
+            .map(|n| format!("part {n}: \"read\" \\ é 日本 {}\n", "x".repeat(n % 7)))
+            .collect()
+    }
+
+    fn reader(folder: &Machine) -> Server {
+        std::fs::write(folder.folder().join(START_MAP), map_text()).unwrap();
+        Server {
+            folder: Some(folder.folder().to_owned()),
+            place: Some(r#"{"room":"a"}"#.into()),
             ..server()
-        };
-        let budget = 600;
-        let replies = Replies::new(budget);
-        let first = reader
-            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
+        }
+    }
+
+    #[test]
+    fn a_page_is_released_to_the_reader_it_was_cut_for_alone() {
+        let (home, other) = (Machine::new(), Machine::new());
+        let mut s = reader(&home);
+        let r = Replies::new(700);
+        let first = Current.tool(&s, &r, 1, "start_map", json!({}));
+        let handle = cursor(&first["result"]).unwrap();
+        let args = json!({"cursor":handle});
+        let scope = handle
+            .split('@')
+            .next()
+            .unwrap()
+            .rsplit('-')
+            .next()
             .unwrap();
-        let first: Value = serde_json::from_str(&first).unwrap();
-        let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
-        let handle = cursor(first_text).unwrap();
-
-        let long_id = "a".repeat(300);
-        let call = format!(
-            r#"{{"jsonrpc":"2.0","id":"{long_id}","method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"x@0"}},{META}}}}}"#
+        assert_eq!(scope.len(), 32);
+        assert!(scope.bytes().all(|b| b.is_ascii_hexdigit()));
+        for stranger in [
+            Server {
+                place: Some(r#"{"room":"b"}"#.into()),
+                ..reader(&home)
+            },
+            Server {
+                key: Some(OwnKey::in_memory()),
+                ..reader(&home)
+            },
+            reader(&other),
+            Server {
+                door: "/nonexistent/other-door".into(),
+                ..reader(&home)
+            },
+        ] {
+            let reply = Current.tool(&stranger, &r, 2, "reply_more", args.clone());
+            let result = &reply["result"];
+            assert_eq!(result["isError"], true);
+            assert_eq!(
+                result["structuredContent"]["error"]["word"],
+                "reply_more.refused"
+            );
+            assert!(text(result).contains("names no page cut for this reader"));
+        }
+        assert_eq!(
+            Legacy.tool(&s, &r, 3, "reply_more", args)["result"]["isError"],
+            true
         );
-        let sent = reader.answer_within(&replies, &call).unwrap();
-        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
-        let refused: Value = serde_json::from_str(&sent).unwrap();
-        assert_eq!(refused["id"], long_id);
-        assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(refused["result"]["resultType"], "complete");
-        assert!(refused["result"].get("structuredContent").is_none());
-        let msg = refused["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(msg.starts_with("reply_more.refused:"), "{msg}");
+        s.place = Some(r#"{ "room" : "a" }"#.into());
+        let (joined, _) = pages(first["result"].clone(), |cursor| {
+            Current.more(&s, &r, 4, cursor)["result"].take()
+        });
+        assert_eq!(joined, map_text());
+    }
 
-        let huge_cursor = format!("{}@0", "x".repeat(450));
-        let tight_call = request(
-            2,
-            "tools/call",
-            &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{huge_cursor}"}}"#),
-        );
-        let sent = reader.answer_within(&replies, &tight_call).unwrap();
-        assert!(sent.len() <= budget, "{} > {budget}: {sent}", sent.len());
-        let refused: Value = serde_json::from_str(&sent).unwrap();
-        assert_eq!(refused["result"]["isError"], true);
-        assert!(refused["result"].get("structuredContent").is_none());
+    #[test]
+    fn a_keyed_reader_can_resume_after_moving_folders_but_null_and_absent_places_differ() {
+        let home = Machine::new();
+        let mut s = reader(&home);
+        s.place = Some("null".into());
+        s.key = Some(OwnKey::make(&home.keys()).unwrap());
+        let r = Replies::new(700);
+        let first = Current.tool(&s, &r, 1, "start_map", json!({}));
+        let args = json!({"cursor":cursor(&first["result"]).unwrap()});
+        s.key = Some(OwnKey::open(&home.keys()).unwrap());
+        s.folder = None;
+        s.place = None;
+        let more = |s: &Server| {
+            Current.tool(s, &r, 2, "reply_more", args.clone())["result"]["isError"].clone()
+        };
+        assert_eq!(more(&s), true);
+        s.place = Some("null".into());
+        assert_eq!(more(&s), false);
+    }
+
+    fn refused_more(rpc: &Value) {
+        assert!(rpc.get("result").is_none());
+        assert_eq!(rpc["error"]["code"], -32602);
         assert!(
-            !refused["result"]["content"][0]["text"]
+            rpc["error"]["message"]
                 .as_str()
                 .unwrap()
-                .is_empty()
+                .starts_with("reply_more.refused:")
         );
+    }
 
-        let zero_room_id = "b".repeat(487);
-        let zero_room_call = format!(
-            r#"{{"jsonrpc":"2.0","id":"{zero_room_id}","method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"x@0"}},{META}}}}}"#
-        );
-        let zero_room_sent = reader.answer_within(&replies, &zero_room_call).unwrap();
-        assert!(
-            zero_room_sent.len() <= budget,
-            "{} > {budget}: {zero_room_sent}",
-            zero_room_sent.len()
-        );
-        let zero_room: Value = serde_json::from_str(&zero_room_sent).unwrap();
-        assert_eq!(zero_room["id"], zero_room_id);
-        assert!(zero_room.get("result").is_none(), "{zero_room}");
-        assert_eq!(zero_room["error"]["code"], -32602, "{zero_room}");
-        assert!(
-            zero_room["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("reply_more.refused:")),
-            "{zero_room}"
-        );
+    #[test]
+    fn a_malformed_cursor_refusal_still_fits_and_keeps_the_page() {
+        let home = Machine::new();
+        let s = reader(&home);
+        let r = Replies::new(600);
+        let first = Current.tool(&s, &r, 1, "start_map", json!({}));
+        let more = |id, cursor: &str| Current.more(&s, &r, id, cursor);
+        for (id, invalid) in [
+            (json!("a".repeat(300)), "x@0"),
+            (json!(2), &format!("{}@0", "x".repeat(450))),
+        ] {
+            let refusal = more(id, invalid);
+            let result = &refusal["result"];
+            assert_eq!(result["isError"], true);
+            assert!(result.get("structuredContent").is_none());
+            assert!(text(result).starts_with("reply_more.refused:"));
+        }
+        let rpc = more(json!("b".repeat(487)), "x@0");
+        refused_more(&rpc);
+        let next = more(json!(3), cursor(&first["result"]).unwrap());
+        assert_eq!(next["result"]["isError"], false);
+    }
 
-        let next = reader
-            .answer_within(
-                &replies,
-                &request(
-                    3,
-                    "tools/call",
-                    &format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#),
-                ),
-            )
-            .unwrap();
-        let next: Value = serde_json::from_str(&next).unwrap();
-        assert_eq!(
-            next["result"]["isError"], false,
-            "held reply intact: {next}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    fn board_door() -> Door {
+        Door::scripted(|p| {
+            let output = match p["verb"].as_str().unwrap() {
+                "board.frame.build" => board(&p["args"]["base"]),
+                "board.frame.read" => json!({"frame":p["args"]["frame"]}),
+                "notes.find" => json!({"text":p["args"]["q"]}),
+                other => panic!("unexpected verb {other}"),
+            };
+            json!({"result":{"answer":"done","output":output}})
+        })
+    }
+
+    fn find(wire: crate::door_tests::Wire, s: &Server, r: &Replies, payload: &str) -> Value {
+        wire.tool(s, r, 1, "notes.find", json!({"args":{"q":payload}}))
     }
 
     #[test]
     fn reply_budget_refuses_when_envelope_leaves_no_room_without_advancing_board() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixListener;
-        use std::sync::mpsc::channel;
-
-        let dir = folder("budget-no-room-board");
-        let door_path = dir.join("door.sock");
-        let listener = UnixListener::bind(&door_path).unwrap();
-        let (base_tx, base_rx) = channel::<Value>();
-        let payload_text = "x".repeat(420);
-        std::thread::spawn(move || {
-            for stream in listener.incoming().map_while(Result::ok) {
-                let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
-                    continue;
-                }
-                let req: Value = serde_json::from_str(&line).unwrap_or_default();
-                let params = &req["params"];
-                let mut ans = match params["verb"].as_str() {
-                    Some("board.frame.build") => {
-                        let base = params["args"]["base"].clone();
-                        let _ = base_tx.send(base.clone());
-                        let delta = (!base.is_null()).then(|| json!({"base": base, "lines": []}));
-                        json!({"result": {"answer": "done", "output": {
-                            "frame": "f1",
-                            "none": false,
-                            "state_text": "one task",
-                            "sections": [],
-                            "delta": delta,
-                            "cut": {"sections_left_out": []}
-                        }}})
-                    }
-                    Some("board.frame.read") => {
-                        json!({"result": {"answer": "done", "output": {"frame": params["args"]["frame"]}}})
-                    }
-                    _ => json!({"result": {"answer": "done", "output": {"text": payload_text}}}),
-                };
-                ans["jsonrpc"] = json!("2.0");
-                ans["id"] = json!(1);
-                let _ = writeln!(&stream, "{ans}");
-            }
-        });
-
-        let reader = Server {
-            door: door_path,
-            place: Some(r#"{"world":"w"}"#.into()),
-            ..server()
+        let door = board_door();
+        let s = door.at(json!({"world":"w"}));
+        let base = || {
+            let frames = door.calls_to("board.frame.build");
+            assert_eq!(frames.len(), 1);
+            frames[0]["args"]["base"].clone()
         };
-        let make_call = |current_rev: bool, id_json: &str, name: &str, args: &str| {
-            if current_rev {
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":{id_json},"method":"tools/call","params":{{"name":"{name}","arguments":{args},{META}}}}}"#
-                )
-            } else {
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":{id_json},"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
-                )
-            }
-        };
-
-        for (label, current_rev, tight_id_len, zero_id_len) in [
-            ("current", true, 360usize, 490usize),
-            ("legacy", false, 380, 515),
-        ] {
-            while base_rx.try_recv().is_ok() {}
-
-            // 1. Cut page 1 under a normal budget so the stdio board has a pending cursor `c1`.
-            let budget = 600;
-            let mut replies = Replies::new(budget);
-            let first_line = reader
-                .answer_within(
-                    &replies,
-                    &make_call(current_rev, "1", "notes.find", r#"{"args":{"q":"a"}}"#),
-                )
-                .unwrap();
-            assert!(
-                first_line.len() <= budget,
-                "{label}: first page {} > {budget}: {first_line}",
-                first_line.len()
-            );
-            let first: Value = serde_json::from_str(&first_line).unwrap();
-            assert_eq!(first["result"]["isError"], false, "{label}: {first}");
-            let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
-            let c1 = cursor(first_text).expect("page 1 carries a continuation cursor");
-            assert_eq!(base_rx.try_recv().unwrap(), Value::Null, "{label}");
-            assert_eq!(
-                replies.lock_board().pending_cursor(),
-                Some(c1.as_str()),
-                "{label}: board must wait on page 1 cursor"
-            );
-            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
-
-            // 2. Call `reply_more` with a long request id leaving no room for the pagination
-            //    header + 1 char: must refuse within budget and leave `Board` unadvanced.
-            let tight_id = format!(r#""{}""#, "a".repeat(tight_id_len));
-            let tight_line = reader
-                .answer_within(
-                    &replies,
-                    &make_call(
-                        current_rev,
-                        &tight_id,
-                        MORE_TOOL,
-                        &format!(r#"{{"cursor":"{c1}"}}"#),
-                    ),
-                )
-                .unwrap();
-            assert!(
-                tight_line.len() <= budget,
-                "{label}: tight refusal {} > {budget}: {tight_line}",
-                tight_line.len()
-            );
-            let tight: Value = serde_json::from_str(&tight_line).unwrap();
-            assert_eq!(tight["result"]["isError"], true, "{label}: {tight}");
-            let tight_msg = tight["result"]["content"][0]["text"].as_str().unwrap();
-            assert!(
-                tight_msg.starts_with("reply_more.refused:"),
-                "{label}: expected refusal, got {tight_msg}"
-            );
-            assert_eq!(
-                replies.lock_board().pending_cursor(),
-                Some(c1.as_str()),
-                "{label}: tight budget refusal must not advance board cursor"
-            );
-            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
-
-            // 3. Call `reply_more` with an even longer id leaving zero room for a tool-result
-            //    envelope: must fall back to a compact JSON-RPC error within budget without
-            //    advancing `Board`.
-            let zero_id = format!(r#""{}""#, "b".repeat(zero_id_len));
-            let zero_line = reader
-                .answer_within(
-                    &replies,
-                    &make_call(
-                        current_rev,
-                        &zero_id,
-                        MORE_TOOL,
-                        &format!(r#"{{"cursor":"{c1}"}}"#),
-                    ),
-                )
-                .unwrap();
-            assert!(
-                zero_line.len() <= budget,
-                "{label}: zero-room refusal {} > {budget}: {zero_line}",
-                zero_line.len()
-            );
-            let zero: Value = serde_json::from_str(&zero_line).unwrap();
-            assert!(zero.get("result").is_none(), "{label}: {zero}");
-            assert_eq!(zero["error"]["code"], -32602, "{label}: {zero}");
-            assert!(
-                zero["error"]["message"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("reply_more.refused:")),
-                "{label}: {zero}"
-            );
-            assert_eq!(
-                replies.lock_board().pending_cursor(),
-                Some(c1.as_str()),
-                "{label}: zero-room refusal must not advance board cursor"
-            );
-            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
-
-            // 4. Retrying the exact same cursor `c1` with normal request ids must succeed,
-            //    reconstruct the full reply byte-for-byte, and advance the board to frame `f1`.
-            let mut joined = first_text.split_once('\n').unwrap().1.to_string();
-            let (mut next, mut req_id) = (Some(c1), 10u64);
-            while let Some(handle) = next {
-                let page_line = reader
-                    .answer_within(
-                        &replies,
-                        &make_call(
-                            current_rev,
-                            &req_id.to_string(),
-                            MORE_TOOL,
-                            &format!(r#"{{"cursor":"{handle}"}}"#),
-                        ),
-                    )
-                    .unwrap();
-                assert!(
-                    page_line.len() <= budget,
-                    "{label}: retry page {} > {budget}: {page_line}",
-                    page_line.len()
-                );
-                let page: Value = serde_json::from_str(&page_line).unwrap();
-                assert_eq!(page["result"]["isError"], false, "{label}: {page}");
-                let body = page["result"]["content"][0]["text"].as_str().unwrap();
-                joined.push_str(body.split_once('\n').unwrap().1);
-                next = cursor(body);
-                req_id += 1;
-            }
+        for (wire, tight, zero) in [(Current, 360, 490), (Legacy, 380, 515)] {
+            let mut r = Replies::new(600);
+            let payload = "é".repeat(210);
+            let first = find(wire, &s, &r, &payload);
+            assert_eq!(base(), Value::Null);
+            let handle = cursor(&first["result"]).unwrap();
+            let more = |id, cursor: &str| wire.more(&s, &r, id, cursor);
+            let pending = || {
+                let stream = r.lock_board();
+                assert_eq!(stream.pending_cursor(), Some(handle));
+                assert_eq!(stream.delivered_frame(), None);
+            };
+            pending();
+            let refused = more(json!("a".repeat(tight)), handle);
+            assert_eq!(refused["result"]["isError"], true);
+            assert!(text(&refused["result"]).starts_with("reply_more.refused:"));
+            pending();
+            let rpc = more(json!("b".repeat(zero)), handle);
+            refused_more(&rpc);
+            pending();
+            let (joined, _) = pages(first["result"].clone(), |cursor| {
+                more(json!(10), cursor)["result"].take()
+            });
             let whole: Value = serde_json::from_str(&joined).unwrap();
-            assert_eq!(whole["board"]["frame"], "f1", "{label}");
-            assert_eq!(whole["output"]["text"], "x".repeat(420), "{label}");
-            assert_eq!(replies.lock_board().pending_cursor(), None, "{label}");
+            assert_eq!(whole["board"]["frame"], "f1");
             assert_eq!(
-                replies.lock_board().delivered_frame(),
-                Some("f1"),
-                "{label}: completing the retry chain must advance board"
+                whole["output"],
+                json!({"text":payload,"chars":210,"bytes":420})
             );
-            replies.budget = 0;
-            let _ = reader
-                .answer_within(
-                    &replies,
-                    &make_call(current_rev, "99", "notes.find", r#"{"args":{"q":"b"}}"#),
-                )
-                .unwrap();
-            assert_eq!(
-                base_rx.try_recv().unwrap(),
-                json!("f1"),
-                "{label}: subsequent call sees delivered board frame f1"
-            );
+            assert_eq!(r.lock_board().pending_cursor(), None);
+            assert_eq!(r.lock_board().delivered_frame(), Some("f1"));
+            r.budget = 0;
+            wire.tool(&s, &r, 99, "notes.find", json!({"args":{"q":"b"}}));
+            assert_eq!(base(), "f1");
 
-            // 5. Small positive budgets on an initial call that cannot fit even page 1 must
-            //    refuse within budget without holding a page or advancing `Board`.
-            for small_budget in [180usize, 80] {
-                let small_replies = Replies::new(small_budget);
-                let refused_line = reader
-                    .answer_within(
-                        &small_replies,
-                        &make_call(current_rev, "1", "notes.find", r#"{"args":{"q":"c"}}"#),
-                    )
-                    .unwrap();
-                assert!(
-                    refused_line.len() <= small_budget,
-                    "{label} budget {small_budget}: {} > {small_budget}: {refused_line}",
-                    refused_line.len()
-                );
-                let refused: Value = serde_json::from_str(&refused_line).unwrap();
-                let is_refusal =
-                    refused["result"]["isError"] == true || refused["error"]["code"] == -32602;
-                assert!(is_refusal, "{label} budget {small_budget}: {refused}");
-                assert!(small_replies.lock_pages().1.is_empty(), "{label}");
-                assert!(small_replies.lock_held().1.is_empty(), "{label}");
-                assert_eq!(small_replies.lock_board().pending_cursor(), None, "{label}");
-                assert_eq!(
-                    small_replies.lock_board().delivered_frame(),
-                    None,
-                    "{label}"
-                );
+            for budget in [180, 80] {
+                let r = Replies::new(budget);
+                let reply = find(wire, &s, &r, &payload);
+                if budget == 180 {
+                    assert_eq!(reply["result"]["isError"], true);
+                    assert!(text(&reply["result"]).starts_with("reply_budget.refused:"));
+                } else {
+                    assert_eq!(reply["error"]["code"], -32602);
+                }
+                assert!(r.lock_pages().1.is_empty() && r.lock_held().1.is_empty());
+                assert_eq!(r.lock_board().pending_cursor(), None);
+                assert_eq!(r.lock_board().delivered_frame(), None);
+                assert_eq!(base(), Value::Null);
             }
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn reply_budget_with_pending_start_delivers_bare_reply_at_600_and_keeps_start_owed() {
-        use crate::{DoorStart, START_FIELD, door_start_text};
-        use proofs_host::{Machine, seats::at_a_door};
-
-        let answer = |request: &Value| {
-            if request["method"] == crate::door::BEAT {
-                return Some(json!({"jsonrpc": "2.0", "id": request["id"], "result": {}}));
-            }
-            let params = &request["params"];
-            let output = match params["verb"].as_str()? {
-                "notes.find" => json!({"text": params["args"]["q"]}),
-                "board.frame.build" => json!({
-                    "frame": "f1", "none": false, "state_text": "one task",
-                    "sections": [], "cut": {"sections_left_out": []}
-                }),
-                "board.frame.read" => json!({"frame": params["args"]["frame"]}),
-                _ => return None,
-            };
-            Some(json!({"jsonrpc": "2.0", "id": request["id"],
-                "result": {"answer": "done", "output": output}}))
-        };
-        at_a_door(Machine::new().folder(), answer, |door| {
-            let reader = Server {
-                door: door.to_owned(),
-                place: Some(r#"{"world":"w"}"#.into()),
-                ..server()
-            };
-            let start = door_start_text(&map_text(), true);
-            let owed = DoorStart::Owed(start.clone());
-            for (revision, meta) in [("current", META), ("legacy", "")] {
-                let call = |replies: &Replies, name: &str, args: Value| {
-                    let comma = if meta.is_empty() { "" } else { "," };
-                    let line = format!(
-                        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}{comma}{meta}}}}}"#
-                    );
-                    let sent = reader.answer_within(replies, &line).unwrap();
-                    assert!(
-                        replies.budget == 0 || sent.len() <= replies.budget,
-                        "{revision}: {sent}"
-                    );
-                    serde_json::from_str::<Value>(&sent).unwrap()["result"].take()
-                };
-                // Whole with and without the structured copy, paged, and no room for a page.
-                for (budget, size) in [(600, 5), (600, 100), (600, 700), (180, 700)] {
-                    let mut replies = Replies::new(budget);
-                    replies.lock_start().door = owed.clone();
-                    let payload = "x".repeat(size);
-                    let mut result = call(&replies, "notes.find", json!({"args": {"q": payload}}));
-                    assert_eq!(replies.door_start(), owed, "{revision}");
-                    let paged = budget == 600 && size == 700;
-                    for (kind, held) in [
-                        ("current", replies.lock_pages()),
-                        ("legacy", replies.lock_held()),
-                    ] {
-                        // No cursor or sequence number left over from the discarded start.
-                        let count = usize::from(paged && kind == revision);
-                        assert_eq!(held.0, count as u64);
-                        assert_eq!(held.1.len(), count);
-                    }
-                    let first = result["content"][0]["text"].as_str().unwrap();
-                    if budget == 180 {
-                        assert_eq!(result["isError"], true, "{revision}: {result}");
-                        assert!(first.starts_with("reply_budget.refused:"), "{first}");
-                        assert_eq!(replies.lock_board().pending_cursor(), None);
-                        assert_eq!(replies.lock_board().delivered_frame(), None);
-                        continue;
-                    }
-
-                    assert_eq!(result["isError"], false, "{revision}: {result}");
-                    assert_eq!(result["content"].as_array().unwrap().len(), 1);
-                    assert!(result["structuredContent"].get(START_FIELD).is_none());
-                    assert_eq!(cursor(first).is_some(), paged, "{revision}: {first}");
-                    assert_eq!(result.get("structuredContent").is_some(), size == 5);
-                    let mut joined = String::new();
-                    if paged {
-                        loop {
-                            let text = result["content"][0]["text"].as_str().unwrap();
-                            joined.push_str(text.split_once('\n').unwrap().1);
-                            let Some(next) = cursor(text) else { break };
-                            assert_eq!(replies.lock_board().pending_cursor(), Some(next.as_str()));
-                            result = call(&replies, MORE_TOOL, json!({"cursor": next}));
-                            assert_eq!(result["isError"], false, "{revision}: {result}");
-                        }
-                    } else {
-                        joined.push_str(first);
-                    }
-                    let whole: Value = serde_json::from_str(&joined).unwrap();
-                    assert_eq!(whole["output"]["text"], payload, "{revision}");
-                    assert_eq!(whole["board"]["frame"], "f1");
-                    assert_eq!(replies.lock_board().delivered_frame(), Some("f1"));
-                    assert_eq!(replies.door_start(), owed);
-
-                    replies.budget = 0;
-                    let follow = call(&replies, "notes.find", json!({"args": {"q": "next"}}));
-                    assert_eq!(follow["isError"], false);
-                    assert_eq!(follow["content"][1]["text"], start);
-                    assert_eq!(follow["structuredContent"][START_FIELD], start);
-                    assert_eq!(replies.door_start(), DoorStart::Done);
+    fn a_pending_start_is_still_due_after_bare_whole_paged_or_refused_replies() {
+        let door = board_door();
+        let s = door.at(json!({"world":"w"}));
+        let start = door_start_text(&map_text(), true);
+        let owed = DoorStart::Owed(start.clone());
+        for wire in [Current, Legacy] {
+            for (budget, size) in [(600, 5), (600, 100), (600, 700), (180, 700)] {
+                let mut r = Replies::new(budget);
+                r.lock_start().door = owed.clone();
+                let payload = "x".repeat(size);
+                let result = find(wire, &s, &r, &payload)["result"].take();
+                assert_eq!(r.door_start(), owed);
+                let paged = budget == 600 && size == 700;
+                for (kind, held) in [(Current, r.lock_pages()), (Legacy, r.lock_held())] {
+                    let count = usize::from(paged && wire == kind);
+                    assert_eq!(held.0, count as u64);
+                    assert_eq!(held.1.len(), count);
                 }
+                if budget == 180 {
+                    assert_eq!(result["isError"], true);
+                    assert!(text(&result).starts_with("reply_budget.refused:"));
+                    assert_eq!(r.lock_board().pending_cursor(), None);
+                    assert_eq!(r.lock_board().delivered_frame(), None);
+                    continue;
+                }
+                assert_eq!(result["isError"], false);
+                assert_eq!(result["content"].as_array().unwrap().len(), 1);
+                assert!(result["structuredContent"].get(START_FIELD).is_none());
+                assert_eq!(cursor(&result).is_some(), paged);
+                assert_eq!(result.get("structuredContent").is_some(), size == 5);
+                let joined = if paged {
+                    pages(result, |next| {
+                        assert_eq!(r.lock_board().pending_cursor(), Some(next));
+                        wire.more(&s, &r, 2, next)["result"].take()
+                    })
+                    .0
+                } else {
+                    text(&result).to_owned()
+                };
+                let whole: Value = serde_json::from_str(&joined).unwrap();
+                assert_eq!(
+                    whole["output"],
+                    json!({"text":payload,"chars":size,"bytes":size})
+                );
+                assert_eq!(whole["board"]["frame"], "f1");
+                assert_eq!(r.lock_board().delivered_frame(), Some("f1"));
+                assert_eq!(r.door_start(), owed);
+                r.budget = 0;
+                let next = find(wire, &s, &r, "next")["result"].take();
+                assert_eq!(next["isError"], false);
+                assert_eq!(next["content"][1]["text"], start);
+                assert_eq!(next["structuredContent"][START_FIELD], start);
+                assert_eq!(r.door_start(), DoorStart::Done);
             }
-        });
+        }
     }
 }

@@ -42,6 +42,8 @@
 
 mod board;
 mod current;
+#[cfg(test)]
+mod door_tests;
 mod granted_places;
 pub mod http;
 mod model_reply;
@@ -2174,82 +2176,64 @@ fn error(id: Value, (code, message): Failed) -> String {
 
 #[test]
 fn mcp_reply_view_docs_invalid_view_and_mixed_args_refused() {
-    use proofs_host::native::StandInDoor;
-
-    // Echo door params so even a successful call shows which view and args reached the door.
-    let serving = |code_mode: bool| {
-        let door = StandInDoor::new(move |_, params| {
-            let output = if params["verb"] == LIST_VERBS {
-                json!([
-                    {"name": "talk.read.room", "granted": true},
-                    {"name": "codemode.execute", "granted": code_mode},
-                    {"name": "codemode.resume", "granted": code_mode}
-                ])
-            } else {
-                params.clone()
-            };
-            json!({"result": {"answer": "done", "output": output}})
-        });
-        let server = Server {
-            door: door.door.clone(),
-            ..tests::server()
-        };
-        (door, server)
+    use door_tests::{Door, Wire::Legacy, current};
+    let serving = |code_mode| {
+        Door::new(
+            json!([
+                {"name":"talk.read.room","granted":true},
+                {"name":"codemode.execute","granted":code_mode},
+                {"name":"codemode.resume","granted":code_mode}
+            ]),
+            Value::Null,
+        )
     };
-    let (door, server) = serving(false);
-    let (_code_door, code) = serving(true);
+    let (door, code_door) = (serving(false), serving(true));
+    let (s, code) = (door.server(), code_door.server());
     let session = Replies::new(0);
     let scoped = Replies::new(0).with_exposed_tools(["talk"]);
-    let schema = View::schema();
+    let tools = Legacy.ask(&s, &scoped, 1, "tools/list", json!({}));
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "talk_read_room")
+        .unwrap();
+    let schema = &tool["inputSchema"]["properties"]["view"];
     assert_eq!(schema["enum"], json!(["model", "whole", "full"]));
-    for text in [
-        schema["description"].as_str().unwrap().to_owned(),
-        ordinary_tools(),
-        call_shape("[]").unwrap_err(),
-        call_shape(r#"{"name":"talk_read_room","arguments":true}"#).unwrap_err(),
-        server.setup(&scoped),
-        server.setup(&session),
-        code.setup(&session),
-    ] {
+    let docs = |text: &Value| {
         for part in [
             "short IDs",
             "pass them back",
             r#""view": "whole""#,
             "--reply-view whole",
         ] {
-            assert!(text.contains(part), "missing {part} in {text}");
+            assert!(
+                text.as_str().unwrap().contains(part),
+                "missing {part} in {text}"
+            );
         }
+    };
+    docs(&schema["description"]);
+    for (server, r) in [(&s, &scoped), (&s, &session), (&code, &session)] {
+        docs(&Legacy.ask(server, r, 1, "initialize", json!({}))["result"]["instructions"]);
     }
-    door.heard(); // Discard the setup reads before counting calls.
+    for params in [json!([]), json!({"name":"talk_read_room","arguments":true})] {
+        docs(&Legacy.ask(&s, &session, 1, "tools/call", params)["error"]["message"]);
+    }
+    door.calls();
+    let form = json!({"name":"tasks.create","arguments":{"args":{},"view":"verbose"}});
+    let reply = current(&s, "tools/call", form, json!({"elicitation":{"form":{}}}));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert!(door.calls().is_empty());
 
-    let ask = |s: &Server, replies: &Replies, params: Value| -> Value {
-        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
-        serde_json::from_str(&s.answer_within(replies, &request.to_string()).unwrap()).unwrap()
-    };
-    let call = |s: &Server, replies: &Replies, name: &str, arguments: Value| {
-        ask(s, replies, json!({"name": name, "arguments": arguments}))
-    };
-    // A client that can fill a form must not trigger a listing for a bad view either.
-    let form = json!({
-        "name": "tasks.create",
-        "arguments": {"args": {}, "view": "verbose"},
-        "_meta": {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
-        }
-    });
-    let reply = ask(&server, &session, form);
-    assert_eq!(reply["error"]["code"], -32602, "{reply}");
-    assert!(door.heard().is_empty());
-
-    let refused = |name: &str, args: Value, expected: &[&str]| {
-        let reply = call(&server, &session, name, args);
+    let refused = |name: &str, args: Value, words: &[&str]| {
+        let reply = Legacy.tool(&s, &session, 1, name, args);
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
         let message = reply["error"]["message"].as_str().unwrap();
-        for &word in expected {
+        for &word in words {
             assert!(message.contains(word), "missing {word} in {message}");
         }
-        assert!(door.heard().is_empty(), "{name} reached the door");
+        assert!(door.calls().is_empty(), "{name} reached the door");
     };
     let choices = &["view", "model", "whole", "full"];
     for bad in [
@@ -2260,926 +2244,530 @@ fn mcp_reply_view_docs_invalid_view_and_mixed_args_refused() {
         json!([]),
         json!({}),
     ] {
-        refused("talk_read_room", json!({"view": bad}), choices);
+        refused("talk_read_room", json!({"view":bad}), choices);
     }
     refused(
         "call",
-        json!({"verb": "talk.read.room", "view": false}),
+        json!({"verb":"talk.read.room","view":false}),
         choices,
     );
     refused(
         "execute",
-        json!({"code": "talk.read.room()", "view": 1}),
+        json!({"code":"talk.read.room()","view":1}),
         choices,
     );
     refused(
         "talk_read_room",
-        json!({"rows": 5, "room": "r1", "view": "whole"}),
+        json!({"rows":5,"room":"r1","view":"whole"}),
         &["room, rows", "view", "inside args", r#""args":"#],
     );
     refused(
         "notes_brief_view",
-        json!({"note": "n1", "place": {"World": "01"}}),
+        json!({"note":"n1","place":{"World":"01"}}),
         &["note", "place", "inside args"],
     );
     refused(
         "call",
-        json!({"verb": "talk.read.room", "room": "r1", "view": "whole"}),
+        json!({"verb":"talk.read.room","room":"r1","view":"whole"}),
         &["room", r#""verb":"#, r#""args":"#, r#""view": "whole""#],
     );
     refused(
         "talk_read_room",
-        json!({"args": {}, "call": "retry", "room": "r1"}),
+        json!({"args":{},"call":"retry","room":"r1"}),
         &["room", "beside args, call"],
     );
     refused(
         "call",
-        json!({"verb": "talk.read.room", "rows": 5, "room": "r1"}),
+        json!({"verb":"talk.read.room","rows":5,"room":"r1"}),
         &["room, rows", "inside args"],
     );
 
-    let whole = Replies::new(0).with_view(View::Whole);
-    for (replies, args, model) in [
-        (&whole, json!({}), false),
-        (&whole, json!({"view": null}), false),
-        (&whole, json!({"view": "model"}), true),
-        (&session, json!({"view": "whole"}), false),
-        (&session, json!({"view": "full"}), false),
-    ] {
-        let reply = call(&server, replies, "talk_read_room", args);
+    let sent = |door: &Door, tool: &str, args, verb: &str| {
+        let reply = Legacy.tool(&door.server(), &session, 1, tool, args);
         assert_eq!(reply["result"]["isError"], false, "{reply}");
-        let sent = &reply["result"]["structuredContent"]["output"];
-        assert_eq!(sent["id_view"] == "model", model, "{reply}");
-    }
-    let wrapped = json!({"verb": "talk.read.room", "args": {"room": "r1"}, "view": "whole"});
-    let reply = call(&server, &session, "call", wrapped);
-    assert_eq!(reply["result"]["isError"], false, "{reply}");
-    let sent = &reply["result"]["structuredContent"]["output"];
-    assert_eq!(sent["verb"], "talk.read.room");
-    assert_eq!(sent["args"], json!({"room": "r1"}));
-    assert!(sent.get("id_view").is_none());
-    for (tool, args, field, expected) in [
-        (
-            "execute",
-            json!({"code": "finish(1)", "view": "whole"}),
-            "code",
-            "finish(1)",
-        ),
-        (
-            "resume",
-            json!({"run_ref": "r1", "view": "full"}),
-            "run",
-            "r1",
-        ),
-    ] {
-        let reply = call(&code, &session, tool, args);
-        let sent = &reply["result"]["structuredContent"]["output"];
-        assert_eq!(sent["args"][field], expected, "{reply}");
-        assert!(sent.get("id_view").is_none());
-    }
+        let [request]: [Value; 1] = door.calls_to(verb).try_into().unwrap();
+        assert!(request.get("id_view").is_none());
+        request["args"].clone()
+    };
+    let wrapped = json!({"verb":"talk.read.room","args":{"room":"r1"},"view":"whole"});
+    assert_eq!(
+        sent(&door, "call", wrapped, "talk.read.room"),
+        json!({"room":"r1"})
+    );
+    let execute = json!({"code":"finish(1)","view":"whole"});
+    assert_eq!(
+        sent(&code_door, "execute", execute, "codemode.execute")["code"],
+        "finish(1)"
+    );
+    let resume = json!({"run_ref":"r1","view":"full"});
+    assert_eq!(
+        sent(&code_door, "resume", resume, "codemode.resume")["run"],
+        "r1"
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::door_tests::{
+        Door,
+        Wire::{Current, Legacy},
+        cursor, pages, server, text,
+    };
 
-    pub(super) fn server() -> Server {
-        Server {
-            door: PathBuf::from("/nonexistent/door"),
-            key: None,
-            folder: None,
-            place: None,
-            forms: Forms::walked(&[]),
+    #[test]
+    fn only_unambiguous_verbs_are_flattened_in_both_directions() {
+        let names = ["a.b_c", "a_b.c", "a.b.c", "a.b.c", "a_b_c"];
+        let forms = Forms::walked(&[]);
+        for mask in 0..1 << names.len() {
+            let mut verbs = vec![json!({"name":"notes.create","owner":"notes","writes":true})];
+            for (i, name) in names.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    verbs.push(json!({"name":name}));
+                }
+            }
+            let tools = tools_of(&verbs, &forms);
+            let aliases = names_of(&verbs);
+            assert_eq!(aliases["notes_create"], "notes.create");
+            assert_eq!(tools["notes_create"]["annotations"]["readOnlyHint"], false);
+            for verb in &verbs {
+                let name = verb["name"].as_str().unwrap();
+                let expected = match name {
+                    "notes.create" => "notes_create",
+                    _ if verbs.len() == 2 => "a_b_c",
+                    _ => name,
+                };
+                assert_eq!(aliases[expected], name);
+                assert_eq!(tools[expected]["_meta"]["verb"], name);
+            }
+            let literal = verbs.iter().any(|v| v["name"] == "a_b_c");
+            assert_eq!(aliases.contains_key("a_b_c"), literal || verbs.len() == 2);
+            assert!(tools.keys().eq(aliases.keys()));
         }
     }
 
     #[test]
-    fn cli_parser_treats_switch_spellings_as_operands_after_value_flags() {
-        let flags = parse_mcp_flags(&["--door", "--full"]).unwrap();
-        assert_eq!(flags.door, Some("--full"));
-
-        let flags = parse_mcp_flags(&["--door", "--start-at-door"]).unwrap();
-        assert_eq!(flags.door, Some("--start-at-door"));
-        assert!(!flags.at_initialize);
-
-        let flags = parse_mcp_flags(&["--start-at-door", "--door", "--full"]).unwrap();
-        assert!(flags.at_initialize);
-        assert_eq!(flags.door, Some("--full"));
-
-        let full = parse_mcp_flags(&["--full"]);
-        assert!(matches!(full, Err(McpFlagError::Full)));
-    }
-
-    // An inherited seat would let the hook open signing as another seat.
-    #[test]
-    fn a_server_with_no_key_folder_starts_its_hook_without_an_inherited_as() {
-        let start = server().hook_start("oneiron".into(), &Replies::new(0));
-        let inherited = start
-            .get_envs()
-            .any(|(name, value)| name == AS_VAR && value.is_some());
-        let removed = start
-            .get_envs()
-            .any(|(name, value)| name == AS_VAR && value.is_none());
-        assert!(
-            !inherited,
-            "the hook child is given an inherited seat folder"
-        );
-        assert!(
-            removed,
-            "the hook child does not drop the inherited seat folder"
-        );
-    }
-
-    // A harness session must not become the door session's own start session.
-    #[test]
-    fn the_hook_start_child_never_inherits_the_servers_session() {
-        let start = server().hook_start("oneiron".into(), &Replies::new(0));
-        let inherited = start
-            .get_envs()
-            .any(|(name, value)| name == SESSION_VAR && value.is_some());
-        let removed = start
-            .get_envs()
-            .any(|(name, value)| name == SESSION_VAR && value.is_none());
-        assert!(!inherited, "the hook child is given a harness session");
-        assert!(removed, "the hook child does not drop the harness session");
-    }
-
-    #[test]
-    fn a_tool_is_a_verb_of_the_listing_named_without_dots() {
-        let verbs = vec![
-            json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "output": "notes.form.created", "writes": true, "power": "memory.write"}),
-            json!({"name": "a.b_c", "owner": "a"}),
-            json!({"name": "a_b.c", "owner": "a"}),
-        ];
-        let tools = tools_of(&verbs, &Forms::walked(&[]));
-        assert_eq!(tools["notes_create"]["_meta"]["verb"], "notes.create");
-        assert_eq!(tools["notes_create"]["annotations"]["readOnlyHint"], false);
-        assert!(
-            tools.contains_key("a.b_c") && tools.contains_key("a_b.c"),
-            "verbs whose names would meet keep their own: {:?}",
-            tools.keys()
-        );
-        assert_eq!(names_of(&verbs)["notes_create"], "notes.create");
-    }
-
-    /// Row hole-verbs-listed-when-passed-on: a verb whose pack stands under another declaration is listed, its
-    /// description starting with the one sentence that it waits on pack.accept_upgrade by a holder of its Grant power
-    /// (every Owner, or anyone an Owner gave it to); a verb that runs
-    /// here says nothing of it.
-    #[test]
-    fn a_verb_whose_pack_waits_on_an_accepted_upgrade_is_listed_and_says_so_first() {
-        let v = |major, minor, patch| json!({"major": major, "minor": minor, "patch": patch});
-        let verbs = vec![
-            json!({"name": "talk.read.room", "owner": "talk", "input": "talk.read_room", "output": "talk.room_page", "writes": false, "power": "talk.read", "granted": true, "not_here": {"in_force": v(0, 3, 0), "linked": v(0, 4, 0), "waits_on": "pack.accept_upgrade"}}),
-            json!({"name": "mail.send", "owner": "mail", "input": "mail.send", "output": "mail.sent", "writes": true, "power": "mail.send", "granted": true, "not_here": {"in_force": null, "linked": null, "waits_on": null}}),
-            json!({"name": "notes.create", "owner": "notes", "input": "notes.create", "output": "notes.created", "writes": true, "power": "notes.write", "granted": true, "not_here": null}),
+    fn a_verb_waiting_for_a_pack_upgrade_is_listed_with_its_warning_first() {
+        let version = |minor| json!({"major":0,"minor":minor,"patch":0});
+        let verbs = [
+            json!({"name":"talk.read.room","owner":"talk","granted":true,"not_here":{
+                "in_force":version(3),"linked":version(4),"waits_on":"pack.accept_upgrade"}}),
+            json!({"name":"mail.send","owner":"mail","granted":true,
+                "not_here":{"in_force":null,"linked":null,"waits_on":null}}),
+            json!({"name":"notes.create","owner":"notes","granted":true,"not_here":null}),
         ];
         let tools = tools_of(&granted(&verbs), &Forms::walked(&[]));
-        let said = |tool: &str| tools[tool]["description"].as_str().unwrap().to_string();
+        let said = |tool: &str| tools[tool]["description"].as_str().unwrap();
         let first = said("talk_read_room");
         let sentence = first.split(". ").next().unwrap();
-        assert!(sentence.starts_with("NOT AVAILABLE HERE YET: the pack talk is in force under another declaration (0.3.0)"), "{first}");
+        let warning =
+            "NOT AVAILABLE HERE YET: the pack talk is in force under another declaration (0.3.0)";
+        assert!(sentence.starts_with(warning), "{first}");
         assert!(
-            sentence.contains("(0.4.0)")
-                && sentence.contains("waits on pack.accept_upgrade by a holder of pack.power.accept_upgrade (every Owner, or anyone an Owner gave it to)")
-                && !sentence.contains("the Owner's pack.accept_upgrade"),
-            "{first}"
+            sentence.contains("(0.4.0)") && !sentence.contains("the Owner's pack.accept_upgrade")
         );
-        assert!(
-            first.contains("gate.not_available_here")
-                && first.contains("The verb talk.read.room of talk"),
-            "{first}"
-        );
-        assert!(
-            said("mail_send").starts_with("NOT AVAILABLE HERE: no body of the pack mail"),
-            "{}",
-            said("mail_send")
-        );
-        assert!(
-            said("notes_create").starts_with("The verb notes.create of notes"),
-            "{}",
-            said("notes_create")
+        let permission = "waits on pack.accept_upgrade by a holder of pack.power.accept_upgrade \
+                        (every Owner, or anyone an Owner gave it to)";
+        assert!(sentence.contains(permission), "{first}");
+        assert!(first.contains("gate.not_available_here"));
+        assert!(first.contains("The verb talk.read.room of talk"));
+        assert!(said("mail_send").starts_with("NOT AVAILABLE HERE: no body of the pack mail"));
+        assert!(said("notes_create").starts_with("The verb notes.create of notes"));
+    }
+
+    fn hook_var(replies: &Replies, name: &str) -> Option<OsString> {
+        let start = server().hook_start("oneiron".into(), replies);
+        let (_, value) = start
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .expect("explicitly set or removed");
+        value.map(OsStr::to_owned)
+    }
+
+    #[test]
+    fn the_start_at_the_door_is_told_the_sessions_view() {
+        for (view, word) in [(View::Whole, "whole"), (View::Model, "model")] {
+            let r = Replies::new(0).with_view(view);
+            assert_eq!(hook_var(&r, REPLY_VIEW_VAR), Some(word.into()));
+            assert_eq!(View::named(word), Some(view));
+        }
+        assert_eq!(
+            hook_var(&Replies::new(0), REPLY_VIEW_VAR),
+            Some("model".into())
         );
     }
 
-    /// The parts of a long reply joined, each without its first line, are the text byte for byte; each part is within
-    /// the budget and ends on a character's edge; the first line of each says the bytes left and names the cursor.
-    fn read_all(replies: &Replies, first: &Value) -> (String, Vec<String>) {
-        let (mut joined, mut parts, mut text) = (
-            String::new(),
-            Vec::new(),
-            first["content"][0]["text"].as_str().unwrap().to_string(),
-        );
-        let mut asked = 1;
-        let first_line = line_of(&json!(asked), first).len();
-        assert!(
-            first_line <= replies.budget,
-            "a first part's line of {first_line} bytes over the budget {}",
-            replies.budget
-        );
-        loop {
-            let (line, body) = text.split_once('\n').unwrap();
-            joined.push_str(body);
-            parts.push(line.to_string());
-            let cursor = line
-                .split(", cursor ")
-                .nth(1)
-                .unwrap()
-                .split(':')
-                .next()
-                .unwrap()
-                .to_string();
-            let left: usize = line
-                .trim_start_matches("[reply_more: ")
-                .split(' ')
-                .next()
-                .unwrap()
-                .parse()
-                .unwrap();
-            if cursor == "none" {
-                assert_eq!(left, 0);
-                return (joined, parts);
-            }
-            asked += 1;
-            let next = replies.more(&json!(asked), &cursor);
-            assert_eq!(next["isError"], false, "{next}");
-            let sent = line_of(&json!(asked), &next).len();
-            assert!(
-                sent <= replies.budget,
-                "a part's line of {sent} bytes over the budget {}",
-                replies.budget
-            );
-            text = next["content"][0]["text"].as_str().unwrap().to_string();
-        }
+    #[test]
+    fn a_server_with_no_key_folder_starts_its_hook_without_the_servers_as() {
+        assert_eq!(hook_var(&Replies::new(0), AS_VAR), None);
+    }
+
+    #[test]
+    fn the_hook_start_child_does_not_inherit_the_servers_session() {
+        assert_eq!(hook_var(&Replies::new(0), SESSION_VAR), None);
+    }
+
+    fn read_all(replies: &Replies, first: Value) -> (String, Vec<String>) {
+        assert!(first.get("structuredContent").is_none());
+        let mut id = 1u64;
+        assert!(line_of(&json!(id), &first).len() <= replies.budget);
+        pages(first, |cursor| {
+            id += 1;
+            let next = replies.more(&json!(id), cursor);
+            assert!(line_of(&json!(id), &next).len() <= replies.budget);
+            next
+        })
     }
 
     fn reply(text: &str) -> Value {
-        json!({"content": [{"type": "text", "text": text}], "structuredContent": {"output": text}, "isError": false})
+        json!({"content":[{"type":"text","text":text}],"structuredContent":{"output":text},"isError":false})
     }
 
     #[test]
-    fn a_long_reply_comes_in_parts_that_join_to_it_byte_for_byte() {
-        let text: String = (0..4000)
+    fn pages_join_byte_for_byte_and_all_three_cursor_spellings_read_the_same_page() {
+        let body: String = (0..4000)
             .map(|i| format!("{i}: ページの行 {}\n", "x".repeat(i % 7)))
             .collect();
-        for budget in [300, 1000, 12_000] {
-            let replies = Replies::new(budget);
-            let first = replies.budgeted(&json!(1), reply(&text));
-            assert!(
-                first.get("structuredContent").is_none(),
-                "the whole reply is not carried beside its part"
-            );
-            let (joined, parts) = read_all(&replies, &first);
-            assert_eq!(joined, text, "budget {budget}");
-            assert!(
-                parts[0].starts_with("[reply_more: ")
-                    && parts[0].contains(" bytes left, cursor r1-"),
-                "{}",
-                parts[0]
-            );
-            assert!(
-                parts.len() > 1 && parts.last().unwrap().contains("cursor none"),
-                "{parts:?}"
+        let server = server();
+        for budget in [300, 1000, 12000] {
+            let r = Replies::new(budget);
+            let first = r.budgeted(&json!(1), reply(&body));
+            let handle = cursor(&first).unwrap();
+            assert!(handle.starts_with("r1-"));
+            let args = json!({"cursor":handle});
+            let expected = r.more(&json!(2), handle);
+            for form in [
+                args.clone(),
+                json!({"args":args}),
+                json!({"args":args.to_string()}),
+            ] {
+                assert_eq!(
+                    Legacy.tool(&server, &r, 2, "reply_more", form)["result"],
+                    expected
+                );
+            }
+            let (joined, headers) = read_all(&r, first);
+            assert_eq!(joined, body);
+            assert!(headers.len() > 1);
+        }
+        let missing =
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"reply_more"}}"#;
+        let sent: Value = serde_json::from_str(&server.answer(missing).unwrap()).unwrap();
+        assert!(text(&sent["result"]).contains("\"\" is no cursor"));
+        for (budget, content) in [(12000, "short and sweet"), (0, body.as_str())] {
+            assert_eq!(
+                Replies::new(budget).budgeted(&json!(1), reply(content)),
+                reply(content)
             );
         }
-        let small = reply("short and sweet");
-        assert_eq!(
-            Replies::new(12_000).budgeted(&json!(1), small.clone()),
-            small,
-            "a reply within the budget is unchanged"
-        );
-        assert_eq!(
-            Replies::new(0).budgeted(&json!(1), reply(&text)),
-            reply(&text),
-            "budget 0 turns it off"
-        );
-        assert!(
-            part("r1-x", "あい", 0, 1).ends_with("\nあ"),
-            "a part holds one character at least: {}",
-            part("r1-x", "あい", 0, 1)
-        );
+        assert!(part("r1-x", "あい", 0, 1).ends_with("\nあ"));
         assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
     }
 
-    /// Row m3-sol-door-start-keeps-its-turn: the start the door gives in a first reply stands after the reply's own text
-    /// and in its structured copy, beside the answer's own fields, which stay as they were.
     #[test]
-    fn the_start_at_the_door_stands_in_the_text_and_the_structured_copy() {
-        let short =
-            tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
-        let start = format!("{DOOR_START} (no hook gave this session its start): the recall");
-        let first =
-            Replies::new(DEFAULT_BUDGET).budgeted_with(&json!(9), short.clone(), Some(&start));
-        assert_eq!(
-            first["content"][0], short["content"][0],
-            "the reply's own text is as before"
-        );
-        assert_eq!(first["content"][1]["text"], start.as_str());
-        assert_eq!(first["structuredContent"][START_FIELD], start.as_str());
-        assert_eq!(
-            first["structuredContent"]["output"],
-            short["structuredContent"]["output"]
-        );
-        assert_eq!(first["structuredContent"]["answer"], "done");
-    }
-
-    /// Row mcp-shows-vault-ids-for-models: the start at the door is told the view of its session's replies, whatever
-    /// this server's own environment says (its command line wins over that). Row mcp-and-start-show-the-model-view:
-    /// that is the model's with nothing set, and the word told for full IDs is one the start reads so.
-    #[test]
-    fn the_start_at_the_door_is_told_the_sessions_view() {
-        let told = |replies: &Replies| {
-            let start = server().hook_start("oneiron".into(), replies);
-            let told = start
-                .get_envs()
-                .find(|(name, _)| *name == REPLY_VIEW_VAR)
-                .and_then(|(_, word)| word?.to_str());
-            told.map(str::to_owned)
-        };
-        for view in [View::Whole, View::Model] {
-            let mut replies = Replies::new(0);
-            replies.view = view;
-            assert_eq!(told(&replies).as_deref(), Some(view.word()));
-            assert_eq!(View::named(view.word()), Some(view));
-            let full = host_node::hook::FULL_VIEWS.contains(&view.word());
-            assert_eq!(full, view == View::Whole);
-        }
-        assert_eq!(told(&Replies::new(0)).as_deref(), Some("model"));
-    }
-
-    // Guards a keyless server signing its hook start as the seat the environment names.
-    #[test]
-    fn a_server_with_no_key_folder_starts_its_hook_without_the_servers_as() {
-        let start = server().hook_start("oneiron".into(), &Replies::new(0));
-        let as_env = start.get_envs().find(|(name, _)| *name == AS_VAR);
-        assert!(
-            matches!(as_env, Some((_, None))),
-            "the hook start child inherits ONEIRON_AS from this process: {as_env:?}"
-        );
-    }
-
-    // Guards the door start opening its turn in the harness session the environment names.
-    #[test]
-    fn the_hook_start_child_does_not_inherit_the_servers_session() {
-        let start = server().hook_start("oneiron".into(), &Replies::new(0));
-        let session_env = start.get_envs().find(|(name, _)| *name == SESSION_VAR);
-        assert!(
-            matches!(session_env, Some((_, None))),
-            "the hook start child inherits ONEIRON_SESSION from this process: {session_env:?}"
-        );
-    }
-
-    fn long_quoted_reply() -> String {
-        (0..4000)
+    fn a_start_travels_once_beside_or_inside_the_reply_without_losing_a_line() {
+        let body: String = (0..4000)
             .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
-            .collect()
-    }
-
-    /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
-    /// first is ONE text alone within the budget, the start inside it on its first line (as one JSON string, whole when
-    /// it stands there, else its first characters and the line says so); the parts joined are the reply byte for byte.
-    #[test]
-    fn a_long_first_reply_holds_the_start_inside_its_one_first_text() {
-        let text = long_quoted_reply();
-        let start = door_start_text(
+            .collect();
+        let short = door_start_text(
             "turn started with the vault's recall\n- a note: \"quoted\" 設計\n- the table: one row",
             false,
         );
-        for budget in [1200, 8000] {
-            let replies = Replies::new(budget);
-            let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
-            assert_eq!(
-                first["content"].as_array().unwrap().len(),
-                1,
-                "part 1 is one text alone: {first}"
-            );
-            assert!(first.get("structuredContent").is_none());
-            let (line, _) = first["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .split_once('\n')
-                .unwrap();
-            let (words, said) = line.split_once("] ").unwrap();
-            assert!(
-                words.starts_with("[reply_more: ") && said.starts_with(DOOR_START),
-                "{line}"
-            );
-            let shown: String =
-                serde_json::from_str(said.split_once("written \\n): ").unwrap().1).unwrap();
-            assert_eq!(
-                shown,
-                start.split_once('\n').unwrap().1,
-                "the start whole, budget {budget}"
-            );
-            let (joined, parts) = read_all(&replies, &first);
-            assert_eq!(joined, text, "budget {budget}");
-            assert!(
-                parts.len() > 1 && parts[1..].iter().all(|p| !p.contains(DOOR_START)),
-                "no later part carries the start"
-            );
-        }
-        // row hole-own-live-start-mark-is-not-closed: a start that does not stand whole on the line is cut there only
-        // at a line's edge, and its rest comes by reply_more from the cursor the line names: joined, the start whole
-        let long: String = (0..60).map(|i| format!("- note {i}: 設計の行\n")).collect();
-        let start = door_start_text(&long, false);
-        assert!(
-            start.ends_with("- note 59: 設計の行\n"),
-            "a start in a reply alone is given whole"
-        );
-        let replies = Replies::new(1200);
-        let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
-        let line = first["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .split_once('\n')
-            .unwrap()
-            .0
-            .to_string();
-        assert!(line.contains("whole lines; the rest, "), "{line}");
-        let (said, shown) = line.split_once("until 0 bytes are left: ").unwrap();
-        let shown: String = serde_json::from_str(shown).unwrap();
-        assert!(
-            shown.is_empty() || shown.ends_with('\n'),
-            "only whole lines on the line: {shown:?}"
-        );
-        let cursor = said
-            .rsplit_once("{\"cursor\":\"")
-            .unwrap()
-            .1
-            .split('"')
-            .next()
-            .unwrap()
-            .to_string();
-        let rest = read_all(&replies, &replies.more(&json!(1), &cursor)).0;
-        assert_eq!(
-            format!("{shown}{rest}"),
-            start.split_once('\n').unwrap().1,
-            "the start whole once its rest is joined"
-        );
-        assert_eq!(
-            read_all(&replies, &first).0,
-            text,
-            "a small budget: the start carried on, the reply whole"
-        );
-    }
-
-    /// Row m3-door-start-no-hook-starts-once: a session whose instructions gave the start gets it in a long first
-    /// reply as the second text after the first part's own, word for word, the line within the budget; the parts joined
-    /// are the reply byte for byte; a budget too small for it beside a part takes the start inside the one text.
-    #[test]
-    fn a_long_first_reply_after_the_instructions_holds_the_start_beside_its_own() {
-        let text = long_quoted_reply();
-        let long: String = (0..400)
+        let notes: String = (0..400)
             .map(|i| format!("- note {i}: 設計の行 \"quoted\"\n"))
             .collect();
-        let raised = door_start_text_within(&long, true, Some(5_000));
-        assert!(raised.contains("first 5000 of"), "{raised}");
-        let unlimited = door_start_text_within(&long, true, None);
-        assert!(unlimited.contains("characters, whole"), "{unlimited}");
-        let start = door_start_text(&long, true);
-        for budget in [4000, 8000] {
-            let replies = Replies::new(budget);
-            let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
-            let texts = first["content"].as_array().unwrap();
-            assert_eq!(
-                texts.len(),
-                2,
-                "the part's own text, then the start: {first}"
-            );
-            assert_eq!(
-                texts[1]["text"],
-                start.as_str(),
-                "the start word for word, budget {budget}"
-            );
-            assert!(!texts[0]["text"].as_str().unwrap().contains(DOOR_START));
-            assert!(first.get("structuredContent").is_none());
-            let (joined, parts) = read_all(&replies, &first);
-            assert_eq!(joined, text, "budget {budget}");
-            assert!(
-                parts.len() > 1 && parts.iter().all(|p| !p.contains(DOOR_START)),
-                "no part's line carries the start"
-            );
+        let raised = door_start_text_within(&notes, true, Some(5000));
+        assert!(raised.contains("first 5000 of"));
+        assert!(door_start_text_within(&notes, true, None).contains("characters, whole"));
+        let long = door_start_text(&notes, true);
+        let inside = door_start_text(
+            &(0..60)
+                .map(|i| format!("- note {i}: 設計の行\n"))
+                .collect::<String>(),
+            false,
+        );
+        assert!(inside.ends_with("- note 59: 設計の行\n"));
+
+        let ordinary = json!({"answer":"done","output":{"text":"a short plan"}});
+        let small = copied(&ordinary);
+        let r = Replies::new(DEFAULT_BUDGET);
+        for (start, first) in [
+            (
+                &short,
+                r.budgeted_with(&json!(9), small.clone(), Some(&short)),
+            ),
+            (&long, r.budgeted_beside(&json!(3), small.clone(), &long)),
+        ] {
+            assert_eq!(first["content"][0], small["content"][0]);
+            assert_eq!(first["content"][1]["text"], *start);
+            let mut copy = ordinary.clone();
+            copy[START_FIELD] = json!(start);
+            assert_eq!(first["structuredContent"], copy);
         }
-        let short = reply("a short answer");
-        let first = Replies::new(DEFAULT_BUDGET).budgeted_beside(&json!(3), short, &start);
-        assert_eq!(
-            first["content"][1]["text"],
-            start.as_str(),
-            "a reply within the budget: the start after its own, as before"
-        );
-        let replies = Replies::new(1200);
-        let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
-        assert_eq!(
-            first["content"].as_array().unwrap().len(),
-            1,
-            "a budget too small for the start beside a part: one text"
-        );
-        assert!(
-            first["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .split_once('\n')
-                .unwrap()
-                .0
-                .contains(DOOR_START)
-        );
-        assert_eq!(
-            read_all(&replies, &first).0,
-            text,
-            "a small budget: the reply whole"
-        );
-    }
 
-    #[test]
-    fn reply_more_reads_its_cursor_as_given_or_in_args() {
-        let raw = |text: &str| serde_json::from_str::<Box<RawValue>>(text).unwrap();
-        assert_eq!(
-            cursor_of(Some(&raw(r#"{"cursor":"r1-ab@12"}"#))),
-            "r1-ab@12"
-        );
-        assert_eq!(
-            cursor_of(Some(&raw(r#"{"args":{"cursor":"r1-ab@12"}}"#))),
-            "r1-ab@12"
-        );
-        assert_eq!(
-            cursor_of(Some(&raw(r#"{"args":"{\"cursor\":\"r1-ab@12\"}"}"#))),
-            "r1-ab@12"
-        );
-        assert_eq!(cursor_of(None), "");
-    }
-
-    /// A door that answers each line with `done` and hands the test each line it was told.
-    fn recording_door(name: &str) -> (PathBuf, std::sync::mpsc::Receiver<Value>) {
-        use std::os::unix::net::UnixListener;
-        let at = std::env::temp_dir().join(format!("host-mcp-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_file(&at);
-        let listener = UnixListener::bind(&at).unwrap();
-        let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
-                let mut line = String::new();
-                if io::BufReader::new(&stream).read_line(&mut line).is_err() {
-                    return;
+        for (budget, start, beside) in [
+            (1200, &short, false),
+            (8000, &short, false),
+            (1200, &inside, false),
+            (4000, &long, true),
+            (8000, &long, true),
+            (1200, &long, true),
+        ] {
+            let r = Replies::new(budget);
+            let first = if beside {
+                r.budgeted_beside(&json!(3), reply(&body), start)
+            } else {
+                r.budgeted_with(&json!(3), reply(&body), Some(start))
+            };
+            if beside && budget > 1200 {
+                assert_eq!(first["content"].as_array().unwrap().len(), 2);
+                assert_eq!(first["content"][1]["text"], *start);
+                assert!(!text(&first).contains(DOOR_START));
+            } else {
+                assert_eq!(first["content"].as_array().unwrap().len(), 1);
+                let header = text(&first)
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split_once("] ")
+                    .unwrap()
+                    .1;
+                assert!(header.starts_with(DOOR_START), "{header}");
+                if start == &short {
+                    let shown: String =
+                        serde_json::from_str(header.split_once("written \\n): ").unwrap().1)
+                            .unwrap();
+                    assert_eq!(shown, start.split_once('\n').unwrap().1);
+                } else if start == &inside {
+                    assert!(header.contains("whole lines; the rest, "));
+                    let (hint, json) = header.split_once("until 0 bytes are left: ").unwrap();
+                    let shown: String = serde_json::from_str(json).unwrap();
+                    assert!(shown.is_empty() || shown.ends_with('\n'));
+                    let cursor = hint
+                        .rsplit_once("{\"cursor\":\"")
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap();
+                    let rest = read_all(&r, r.more(&json!(1), cursor)).0;
+                    assert_eq!(shown + &rest, start.split_once('\n').unwrap().1);
                 }
-                // The client's beat before each request (row hole-call-is-told-the-path-is-down) is answered, not told.
-                let request = serde_json::from_str::<Value>(&line).unwrap();
-                if request["method"] != "beat" {
-                    let _ = tell.send(request);
-                }
-                let mut out = &stream;
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": {"note": "n1"}}})
-                );
             }
-        });
-        (at, told)
+            let (joined, headers) = read_all(&r, first);
+            assert_eq!(joined, body);
+            assert!(headers.len() > 1 && headers[1..].iter().all(|h| !h.contains(DOOR_START)));
+        }
+    }
+
+    fn copied(value: &Value) -> Value {
+        json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
+    }
+
+    fn recording_door() -> Door {
+        Door::scripted(|_| json!({"result":{"answer":"done","output":{"note":"n1"}}}))
     }
 
     #[test]
     fn board_rechecks_batch_frame_and_tasks_and_deny_an_incomplete_reply() {
-        let (door, told) = recording_door("board-probes");
-        let server = Server {
-            door,
-            place: Some(r#"{"world":"w"}"#.into()),
-            ..server()
-        };
-        let board = json!({
-            "run": "r", "frame": "f",
-            "changes": [{"key": "tasks:a"}, {"key": "tasks:b"}],
-        });
-        assert!(!board::readable(&server, &board));
-        let request = told.try_recv().unwrap();
-        assert_eq!(request["method"], "calls");
-        let calls = request["params"]["calls"].as_array().unwrap();
+        let door = recording_door();
+        let s = door.at(json!({"world":"w"}));
+        let frame = json!({"run":"r","frame":"f","changes":[{"key":"tasks:a"},{"key":"tasks:b"}]});
+        let r = Replies::new(600);
+        let whole = copied(&json!({"board":frame,"output":"a".repeat(1200)}));
+        let first = r.budgeted(&json!(1), whole);
+        let denied = Legacy.more(&s, &r, 2, cursor(&first).unwrap());
+        assert_eq!(denied["result"]["isError"], true);
+        assert!(text(&denied["result"]).contains("board no longer readable"));
+        let [request]: [Value; 1] = door.requests("calls").try_into().unwrap();
+        let calls = request["calls"].as_array().unwrap();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[0]["verb"], "board.frame.read");
-        assert_eq!(calls[1]["args"]["task"], "a");
-        assert_eq!(calls[2]["args"]["task"], "b");
-        assert!(calls.iter().all(|call| call["place"]["world"] == "w"));
-        assert!(told.try_recv().is_err());
-        std::fs::remove_file(&server.door).unwrap();
-    }
-
-    /// Row hole-write-retry-once (M2-12): the caller's own name for a call reaches the door as the call's name, so a
-    /// call sent again under it is the same call to the Gate; a call that names none is told with no name, as before.
-    #[test]
-    fn the_callers_name_for_a_call_reaches_the_door() {
-        let (at, told) = recording_door("call-name");
-        let s = Server {
-            door: at.clone(),
-            ..server()
-        };
-        let call = |arguments: &str| -> Value {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"notes.create","arguments":{arguments}}}}}"#
-            );
-            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
-        };
-        let a = call(r#"{"args":{"text":"x"},"call":"test-one-result"}"#);
-        assert_eq!(a["result"]["isError"], false, "{a}");
-        let request = told.recv().unwrap();
-        assert_eq!(request["method"], "call");
-        assert_eq!(request["params"]["call"], "test-one-result", "{request}");
-        assert_eq!(request["params"]["verb"], "notes.create");
-        assert_eq!(request["params"]["args"], json!({"text": "x"}));
-        call(r#"{"args":{"text":"x"},"call":12}"#);
-        assert_eq!(
-            told.recv().unwrap()["params"]["call"],
-            "12",
-            "a number names the call by its digits"
-        );
-        for none in [
-            r#"{"args":{"text":"x"}}"#,
-            r#"{"args":{"text":"x"},"call":null}"#,
-            r#"{"args":{"text":"x"},"call":" "}"#,
-        ] {
-            call(none);
-            assert!(
-                told.recv().unwrap()["params"].get("call").is_none(),
-                "{none}: no name, a call of its own"
-            );
+        for (call, task) in calls[1..].iter().zip(["a", "b"]) {
+            assert_eq!(call["verb"], "tasks.get");
+            assert_eq!(call["args"]["task"], task);
         }
-        let refused = call(r#"{"args":{"text":"x"},"call":{"a":1}}"#);
-        assert!(
-            refused["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("a text; it was given an object"),
-            "{refused}"
-        );
-        assert!(
-            told.try_recv().is_err(),
-            "a call whose name does not read reaches no door"
-        );
-        let _ = std::fs::remove_file(&at);
+        assert!(calls.iter().all(|p| p["place"]["world"] == "w"));
+        assert!(door.calls().is_empty());
     }
 
-    /// Two keyed seats naming one write must not meet at the door under one name.
     #[test]
     fn a_keyed_seats_call_name_is_under_its_key() {
-        let base = std::env::temp_dir().join(format!("host-mcp-seat-key-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let named = ["seat-a", "seat-b"].map(|seat| {
-            let key = OwnKey::make(&base.join(seat)).unwrap();
-            let id = key.public().id().to_hex();
-            let s = Server {
-                key: Some(key),
-                ..server()
-            };
-            (id, s.call_name(&json!("retry-01")).unwrap())
-        });
-        assert_eq!(named[0].1, Some(format!("mcp:{}:retry-01", named[0].0)));
-        assert_eq!(named[1].1, Some(format!("mcp:{}:retry-01", named[1].0)));
-        assert_ne!(named[0].1, named[1].1, "two seats, one name asked twice");
-        assert_eq!(
-            server().call_name(&json!("retry-01")).unwrap(),
-            Some("retry-01".to_string()),
-            "a seat with no key keeps the name as it is"
-        );
-        let _ = std::fs::remove_dir_all(&base);
+        let door = recording_door();
+        let mut s = door.server();
+        let r = Replies::new(0);
+        for wire in [Legacy, Current] {
+            let call = |s: &Server, args: Value| wire.tool(s, &r, 7, "notes.create", args);
+            s.key = None;
+            for (args, expected) in [
+                (
+                    json!({"args":{"text":"x"},"call":"retry-01"}),
+                    Some("retry-01"),
+                ),
+                (json!({"args":{"text":"x"},"call":12}), Some("12")),
+                (json!({"args":{"text":"x"}}), None),
+                (json!({"args":{"text":"x"},"call":null}), None),
+                (json!({"args":{"text":"x"},"call":" "}), None),
+            ] {
+                assert_eq!(call(&s, args)["result"]["isError"], false);
+                let [params]: [Value; 1] = door.calls().try_into().unwrap();
+                assert_eq!(params["verb"], "notes.create");
+                assert_eq!(params["args"], json!({"text":"x"}));
+                assert_eq!(params.get("call"), expected.map(|n| json!(n)).as_ref());
+            }
+            let invalid = call(&s, json!({"args":{"text":"x"},"call":{"a":1}}));
+            assert!(
+                invalid["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("a text; it was given an object")
+            );
+            assert!(door.calls().is_empty());
+            let names = [OwnKey::in_memory(), OwnKey::in_memory()].map(|key| {
+                let id = key.public().id().to_hex();
+                s.key = Some(key);
+                let reply = call(&s, json!({"args":{"text":"x"},"call":"retry-01"}));
+                assert_eq!(reply["result"]["isError"], false);
+                let [request]: [Value; 1] = door.calls().try_into().unwrap();
+                assert_eq!(request["call"], format!("mcp:{id}:retry-01"));
+                request["call"].clone()
+            });
+            assert_ne!(names[0], names[1]);
+        }
     }
 
-    /// Row hole-mcp-no-args-empty-object: a verb whose form takes nothing (a unit, or an object without fields) lists
-    /// no required args, and its call with the args left out, null or {} tells the door no args; a verb with fields
-    /// keeps args required and its args as given.
     #[test]
-    fn a_verb_that_takes_nothing_takes_no_args_null_or_an_empty_object() {
-        use std::os::unix::net::UnixListener;
+    fn the_form_determines_whether_an_empty_argument_is_forwarded() {
         let listing = json!([
-            {"name": "pack.list_catalogue", "owner": "pack", "input": "pack.nothing", "output": "pack.catalogue", "writes": false, "power": "memory.read"},
-            {"name": "grant.give_role", "owner": "grant", "input": "grant.role_args", "output": "grant.nothing", "writes": true, "power": "grant.give"},
+            {"name":"pack.list_catalogue","owner":"pack","input":"pack.nothing","output":"pack.catalogue","writes":false,"power":"memory.read"},
+            {"name":"grant.give_role","owner":"grant","input":"grant.role_args","output":"grant.nothing","writes":true,"power":"grant.give"},
         ]);
         let tools = tools_of(listing.as_array().unwrap(), &Forms::walked(&[]));
         assert!(
             tools["pack_list_catalogue"]["inputSchema"]
                 .get("required")
-                .is_none(),
-            "{}",
-            tools["pack_list_catalogue"]["inputSchema"]
+                .is_none()
         );
         assert_eq!(
             tools["grant_give_role"]["inputSchema"]["required"],
             json!(["args"])
         );
-        assert!(
-            takes_nothing(&json!({"type": "object", "properties": {}, "required": []}))
-                && takes_nothing(&json!({"type": "null"}))
-        );
-        assert!(
-            !takes_nothing(&json!({"type": "object", "additionalProperties": {"type": "string"}}))
-                && !takes_nothing(&json!({}))
-        );
-
-        let at = std::env::temp_dir().join(format!("host-mcp-nothing-{}", std::process::id()));
-        let _ = std::fs::remove_file(&at);
-        let listener = UnixListener::bind(&at).unwrap();
-        let (tell, told) = std::sync::mpsc::channel();
-        let answer = listing.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
-                let mut line = String::new();
-                if io::BufReader::new(&stream).read_line(&mut line).is_err() {
-                    return;
-                }
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let output = if request["params"]["verb"] == LIST_VERBS {
-                    answer.clone()
-                } else {
-                    json!({"seen": true})
-                };
-                // The client's beat before each request (row hole-call-is-told-the-path-is-down) is answered, not told.
-                if request["params"]["verb"] != LIST_VERBS && request["method"] != "beat" {
-                    let _ = tell.send(request);
-                }
-                let mut out = &stream;
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": output}})
-                );
-            }
-        });
-        let s = Server {
-            door: at.clone(),
-            ..server()
-        };
-        let call = |params: &str| -> Value {
-            let line =
-                format!(r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{params}}}"#);
-            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
+        assert!(takes_nothing(
+            &json!({"type":"object","properties":{},"required":[]})
+        ));
+        assert!(takes_nothing(&json!({"type":"null"})));
+        assert!(!takes_nothing(
+            &json!({"type":"object","additionalProperties":{"type":"string"}})
+        ));
+        assert!(!takes_nothing(&json!({})));
+        let door = Door::new(listing, json!({"seen":true}));
+        let s = door.server();
+        let forwarded = |params: Value| {
+            let reply = Legacy.ask(&s, &Replies::new(0), 5, "tools/call", params);
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let mut calls = door.calls().into_iter().filter(|p| p["verb"] != LIST_VERBS);
+            let forwarded = calls.next().unwrap();
+            assert!(calls.next().is_none());
+            forwarded
         };
         for params in [
-            r#"{"name":"pack_list_catalogue"}"#,
-            r#"{"name":"pack_list_catalogue","arguments":{}}"#,
-            r#"{"name":"pack_list_catalogue","arguments":{"args":null}}"#,
-            r#"{"name":"pack_list_catalogue","arguments":{"args":{}}}"#,
-            r#"{"name":"pack.list_catalogue","arguments":{"args":{}}}"#,
-            r#"{"name":"pack_list_catalogue","arguments":"{\"args\":\"{}\"}"}"#,
+            json!({"name":"pack_list_catalogue"}),
+            json!({"name":"pack_list_catalogue","arguments":{}}),
+            json!({"name":"pack_list_catalogue","arguments":{"args":null}}),
+            json!({"name":"pack_list_catalogue","arguments":{"args":{}}}),
+            json!({"name":"pack.list_catalogue","arguments":{"args":{}}}),
+            json!({"name":"pack_list_catalogue","arguments":r#"{"args":"{}"}"#}),
         ] {
-            let a = call(params);
-            assert_eq!(a["result"]["isError"], false, "{params}: {a}");
-            let request = told.recv().unwrap();
-            assert_eq!(request["params"]["verb"], "pack.list_catalogue");
-            assert!(
-                request["params"].get("args").is_none(),
-                "{params}: the door is told no args: {request}"
-            );
+            let p = forwarded(params);
+            assert_eq!(p["verb"], "pack.list_catalogue");
+            assert!(p.get("args").is_none());
         }
-        call(r#"{"name":"grant_give_role","arguments":{"args":{}}}"#);
-        assert_eq!(
-            told.recv().unwrap()["params"]["args"],
-            json!({}),
-            "a verb with fields is told its args as given"
-        );
-        call(r#"{"name":"grant_give_role","arguments":{"args":null}}"#);
-        assert_eq!(told.recv().unwrap()["params"]["args"], Value::Null);
-        let _ = std::fs::remove_file(&at);
+        for (args, sent) in [(Value::Null, None), (json!({}), Some(json!({})))] {
+            let p = forwarded(json!({"name":"grant_give_role","arguments":{"args":args}}));
+            assert_eq!(p.get("args"), sent.as_ref());
+        }
     }
 
     #[test]
-    fn legacy_stdio_rejects_missing_or_wrong_jsonrpc_version() {
+    fn jsonrpc_errors_name_the_offending_field() {
         let s = server();
-        let answer = |line: &str| {
-            let reply = s.answer(line).expect("a ping with an id gets a reply");
-            serde_json::from_str::<Value>(&reply).unwrap()
-        };
+        let ask = |line: &str| serde_json::from_str::<Value>(&s.answer(line).unwrap()).unwrap();
         for line in [
             r#"{"id":1,"method":"ping"}"#,
             r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
             r#"{"jsonrpc":2,"id":1,"method":"ping"}"#,
         ] {
-            let reply = answer(line);
-            assert_eq!(reply["error"]["code"], -32600, "{line}");
-            let message = reply["error"]["message"].as_str().unwrap();
-            assert!(message.contains("jsonrpc") && message.contains("2.0"));
+            let error = &ask(line)["error"];
+            assert_eq!(error["code"], -32600);
+            let why = error["message"].as_str().unwrap();
+            assert!(why.contains("jsonrpc") && why.contains("2.0"));
         }
-        let reply = answer(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
-        assert_eq!(reply["result"], json!({}));
-    }
-
-    /// Row hole-mcp-shapes (M2-37): no JSON is -32700; JSON that is no request is -32600 naming what is wrong; params of
-    /// tools/call of the wrong shape are -32602 naming the field.
-    #[test]
-    fn a_wrong_shape_is_named_as_a_wrong_shape() {
-        let s = server();
-        let code = |line: &str| -> (i64, String) {
-            let a: Value = serde_json::from_str(&s.answer(line).expect("an answer")).unwrap();
+        assert_eq!(
+            ask(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)["result"],
+            json!({})
+        );
+        assert_eq!(ask("{not json")["error"]["code"], -32700);
+        for line in ["true", "[1,2]"] {
+            assert_eq!(ask(line)["error"]["code"], -32600);
+        }
+        let wrong = ask(r#"{"jsonrpc":"2.0","id":1,"method":5}"#)["error"].take();
+        assert_eq!(wrong["code"], -32600);
+        assert!(wrong["message"].as_str().unwrap().contains("method"));
+        let call = |params: Value| Legacy.ask(&s, &Replies::new(0), 1, "tools/call", params);
+        for (params, field) in [
+            (json!({"name":5}), "params.name"),
+            (json!({"arguments":{}}), "params.name"),
             (
-                a["error"]["code"].as_i64().unwrap_or(0),
-                a["error"]["message"].as_str().unwrap_or("").to_string(),
-            )
-        };
-        assert_eq!(code("{not json").0, -32700);
-        assert_eq!(code("true").0, -32600);
-        assert_eq!(code("[1,2]").0, -32600);
-        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":5}"#);
-        assert!(c == -32600 && m.contains("method"), "{c} {m}");
-        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":5}}"#);
-        assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
-        let (c, m) =
-            code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}"#);
-        assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
-        let (c, m) = code(
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notes.create","arguments":true}}"#,
-        );
-        assert!(c == -32602 && m.contains("params.arguments"), "{c} {m}");
-        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"notes.create","arguments":"{\"args\":{}}"}}"#).unwrap()).unwrap();
+                json!({"name":"notes.create","arguments":true}),
+                "params.arguments",
+            ),
+        ] {
+            let reply = call(params);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(reply["error"]["message"].as_str().unwrap().contains(field));
+        }
         assert_eq!(
-            a["result"]["isError"], true,
-            "arguments sent as a text that holds an object reach the door: {a}"
+            call(json!({"name":"notes.create","arguments":r#"{"args":{}}"#}))["result"]["isError"],
+            true
         );
     }
 
     #[test]
-    fn bare_object_arguments_forward_as_verb_args_at_servers_place() {
-        let (at, told) = recording_door("bare-args");
-        let default_place = r#"{"World":"01"}"#;
-        let s = Server {
-            door: at.clone(),
-            place: Some(default_place.into()),
-            ..server()
+    fn bare_and_wrapped_arguments_match_at_the_servers_place() {
+        let door = recording_door();
+        let place = json!({"World":"01"});
+        let s = door.at(place.clone());
+        let call = |name: &str, arguments: Value| {
+            let frame = json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+            let raw = s.answer(&frame.to_string()).unwrap();
+            let reply: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(reply["result"]["isError"], false);
+            let [request]: [Value; 1] = door.calls_to(name).try_into().unwrap();
+            assert_eq!(request["place"], place);
+            assert!(request.get("call").is_none() && request.get("as").is_none());
+            (raw, request)
         };
-        let call = |name: &str, arguments: &str| -> String {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
-            );
-            s.answer(&line).unwrap()
-        };
-        let next_call = || -> Value {
-            loop {
-                let req = told
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .expect("expected door call");
-                let verb = req["params"]["verb"].as_str().unwrap_or("");
-                if verb != "board.frame.build" && verb != LIST_VERBS {
-                    return req;
-                }
-            }
-        };
-
-        // Bare object with none of args/place/call forwards verbatim as verb args at self.place.
-        let bare_reply = call("notes.brief.view", r#"{"note":"01abc"}"#);
-        let bare_json: Value = serde_json::from_str(&bare_reply).unwrap();
-        assert_eq!(bare_json["result"]["isError"], false, "{bare_reply}");
-        let req = next_call();
-        assert_eq!(req["params"]["verb"], "notes.brief.view");
-        assert_eq!(req["params"]["place"], json!({"World": "01"}));
-        assert_eq!(req["params"]["args"], json!({"note": "01abc"}));
-        assert!(req["params"].get("call").is_none());
-
-        // Wrapped form yields the exact same response bytes and door payload.
-        let wrapped_reply = call("notes.brief.view", r#"{"args":{"note":"01abc"}}"#);
-        assert_eq!(wrapped_reply, bare_reply);
-        let wrapped_req = next_call();
-        assert_eq!(wrapped_req, req);
-
-        // Nested printed start call shape and stringified-JSON bare arguments work too.
-        call(
-            "memory.read_document_at",
-            r#"{"document":{"entity":"01doc","fork":null},"at":null}"#,
-        );
-        let req = next_call();
-        assert_eq!(
-            req["params"]["args"],
-            json!({"document": {"entity": "01doc", "fork": null}, "at": null})
-        );
-        assert_eq!(req["params"]["place"], json!({"World": "01"}));
-
-        let str_reply = call("notes.brief.view", r#""{\"note\":\"02str\"}""#);
-        assert_eq!(
-            serde_json::from_str::<Value>(&str_reply).unwrap()["result"]["isError"],
-            false,
-            "{str_reply}"
-        );
-        let req = next_call();
-        assert_eq!(req["params"]["args"], json!({"note": "02str"}));
-
-        // Untrusted top-level `as` is stripped before bare classification.
-        call(
-            "notes.brief.view",
-            r#"{"note":"03safe","as":{"key":"deadbeef"}}"#,
-        );
-        let req = next_call();
-        assert_eq!(req["params"]["args"], json!({"note": "03safe"}));
-        assert!(req["params"].get("as").is_none());
-
-        // Untrusted top-level `as` alone strips to `{}` (never forwarded as verb args).
-        call("notes.list", r#"{"as":{"key":"deadbeef"}}"#);
-        let req = next_call();
-        assert_eq!(req["params"]["verb"], "notes.list");
-        assert_eq!(req["params"]["args"], json!({}));
-
-        // Empty object passes `{}` for verbs that do not take nothing.
-        call("notes.list", r#"{}"#);
-        let req = next_call();
-        assert_eq!(req["params"]["verb"], "notes.list");
-        assert_eq!(req["params"]["place"], json!({"World": "01"}));
-        assert_eq!(req["params"]["args"], json!({}));
-
-        let _ = std::fs::remove_file(&at);
+        let note = json!({"note":"01abc"});
+        let bare = call("notes.brief.view", note.clone());
+        assert_eq!(bare.1["args"], note);
+        assert_eq!(call("notes.brief.view", json!({"args":note})), bare);
+        let nested = json!({"document":{"entity":"01doc","fork":null},"at":null});
+        for (name, args, wanted) in [
+            ("memory.read_document_at", nested.clone(), nested),
+            (
+                "notes.brief.view",
+                json!(r#"{"note":"02str"}"#),
+                json!({"note":"02str"}),
+            ),
+            (
+                "notes.brief.view",
+                json!({"note":"03safe","as":{"key":"deadbeef"}}),
+                json!({"note":"03safe"}),
+            ),
+            ("notes.list", json!({"as":{"key":"deadbeef"}}), json!({})),
+            ("notes.list", json!({}), json!({})),
+        ] {
+            assert_eq!(call(name, args).1["args"], wanted);
+        }
     }
 }

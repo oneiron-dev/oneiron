@@ -452,16 +452,6 @@ fn inspect_form(
     let form_str = entry.get("input").and_then(Value::as_str)?;
     let form_id = host_node::forms::form_name(form_str)?;
     let schema = server.forms.schema(&form_id)?;
-    inspect_with_schema(resolved, form_str.to_string(), granted, schema, args_map)
-}
-
-fn inspect_with_schema(
-    verb: String,
-    form_name: String,
-    granted: bool,
-    schema: Value,
-    args_map: &Map<String, Value>,
-) -> Option<PreparedForm> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return None;
     }
@@ -502,8 +492,8 @@ fn inspect_with_schema(
         }
     }
     Some(PreparedForm {
-        verb,
-        form_name,
+        verb: resolved,
+        form_name: form_str.to_owned(),
         schema,
         granted,
         holes,
@@ -846,228 +836,180 @@ fn valid_object(value: &Value, obj: &Map<String, Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::OwnKey;
-    use host_node::forms::Forms;
-    use serde::{Deserialize, Serialize};
-    use std::path::PathBuf;
+    use crate::{
+        Server,
+        door_tests::{Door, current, id_hex},
+    };
+    use serde_json::{Value, json};
+    const FORM: &str = "tasks.form.create_args";
+    const ARGS: &str = r#"{"role":"Task","brief":{"objective":"obj-1","intent":""}}"#;
 
-    #[derive(Serialize, Deserialize)]
-    enum FakeRole {
-        Task,
-        Goal,
+    fn server(input: &str) -> (Door, Server) {
+        let verbs = json!([{"name":"tasks.create","input":input,"granted":true}]);
+        let answer = json!({"result":{"answer":"done","output":"whole","model_output":"short"}});
+        let door = Door::answering(verbs, answer);
+        let server = door.server();
+        let mut pack =
+            proofs_host::running_pack::Runs::of(host_node::forms::form_name("tasks").unwrap())
+                .declaration();
+        let fields = json!([
+            {"name":"line","shape":"text"},{"name":"watch","shape":"bool"},
+            {"name":"role","shape":{"one_of":[
+                {"name":"Task","shape":"nothing"},{"name":"Goal","shape":"nothing"}
+            ]}},
+            {"name":"brief","shape":{"record":[
+                {"name":"objective","shape":"text"},{"name":"intent","shape":"text"}
+            ]}},
+            {"name":"open_to_take","shape":{"optional":"bool"}},
+        ]);
+        let forms = json!([{"name":FORM,"shape":{"record":fields}}]);
+        pack.forms = serde_json::from_value(forms).unwrap();
+        server.forms.register_declaration(&pack);
+        (door, server)
     }
 
-    #[derive(Serialize, Deserialize)]
-    struct FakeBrief {
-        objective: String,
-        intent: String,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct FakeCreateArgs {
-        line: String,
-        role: FakeRole,
-        brief: FakeBrief,
-        open_to_take: Option<bool>,
-        watch: bool,
-    }
-
-    fn fake_schema() -> Value {
-        host_node::shape::schema::<FakeCreateArgs>()
-    }
-
-    fn fake_server(key: Option<OwnKey>, place: Option<&str>) -> Server {
-        Server {
-            door: PathBuf::from("/nonexistent/door"),
-            key,
-            folder: None,
-            place: place.map(str::to_string),
-            forms: Forms::walked(&[]),
-        }
-    }
-
-    #[test]
-    fn inspect_schema_orders_holes_and_rejects_invalid_or_unknown_fields() {
-        let schema = fake_schema();
-        let check = |args: &Map<String, Value>| {
-            inspect_with_schema(
-                TASKS_CREATE_VERB.into(),
-                "tasks.form.create_args".into(),
-                true,
-                schema.clone(),
-                args,
-            )
-        };
-
-        let both: Map<String, Value> = serde_json::from_value(json!({
-            "role": "Task",
-            "brief": {"objective": "ship", "intent": "ok"}
-        }))
-        .unwrap();
-        let form = check(&both).unwrap();
-        assert_eq!(form.holes, vec![("line", "string"), ("watch", "boolean")]);
-
-        let mut only_line = both.clone();
-        only_line.insert("watch".into(), json!(false));
-        assert_eq!(check(&only_line).unwrap().holes, vec![("line", "string")]);
-
-        let mut only_watch = both.clone();
-        only_watch.insert("line".into(), json!("already set"));
-        assert_eq!(
-            check(&only_watch).unwrap().holes,
-            vec![("watch", "boolean")]
+    fn offer(s: &Server, args: &str) -> Value {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{
+            "name":"tasks_create","arguments":{{"args":{args}}},"_meta":{{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{{"elicitation":{{"form":{{}}}}}}
+        }} }} }}"#
         );
-
-        let mut complete = only_watch.clone();
-        complete.insert("watch".into(), json!(true));
-        assert!(check(&complete).is_none());
-
-        let mut missing_role = both.clone();
-        missing_role.remove("role");
-        assert!(check(&missing_role).is_none());
-
-        let mut unknown = both.clone();
-        unknown.insert("extra".into(), json!(1));
-        assert!(check(&unknown).is_none());
-
-        let mut bad_line = both.clone();
-        bad_line.insert("line".into(), json!(42));
-        assert!(check(&bad_line).is_none());
+        let answer: Value = serde_json::from_str(&s.answer(&request).unwrap()).unwrap();
+        assert_eq!(answer["result"]["resultType"], "input_required", "{answer}");
+        answer["result"]["requestState"].clone()
     }
 
-    /// Row mcp-shows-vault-ids-for-models: a call that names its reply's view is offered the form as one that names
-    /// none, under the same state, and the call that the answers complete names that view.
-    #[test]
-    fn a_completed_call_has_the_view_its_caller_named() {
-        let server = fake_server(None, None);
-        let parsed = |view: Option<&str>| {
-            let brief = json!({"objective": "obj-1", "intent": ""});
-            let mut arguments = json!({"args": {"role": "Task", "brief": brief}});
-            if let Some(view) = view {
-                arguments[VIEW_FIELD] = json!(view);
-            }
-            let call = CallParams {
-                name: TASKS_CREATE_TOOL.into(),
-                arguments: Some(RawValue::from_string(arguments.to_string()).unwrap()),
-            };
-            parse_call(&server, &call).expect("a call that may be offered the form")
-        };
-        let (bare, viewed) = (parsed(None), parsed(Some("model")));
-        let form = inspect_with_schema(
-            TASKS_CREATE_VERB.into(),
-            "tasks.form.create_args".into(),
-            true,
-            fake_schema(),
-            &viewed.args_map,
-        )
-        .unwrap();
-        let state = |parsed| request_state(&server, TASKS_CREATE_TOOL, parsed, &form);
-        assert_eq!(state(&bare), state(&viewed));
-
-        let line = format!("01{}", "a0".repeat(32));
-        let answers = Map::from_iter([("line".into(), json!(line)), ("watch".into(), json!(true))]);
-        let completed = |parsed| {
-            let call = apply_answers(parsed, &form, &answers).ok().unwrap();
-            serde_json::from_str::<Value>(call.arguments.unwrap().get()).unwrap()
-        };
-        assert_eq!(completed(&viewed)[VIEW_FIELD], "model");
-        assert_eq!(completed(&viewed)["args"], completed(&bare)["args"]);
-        assert!(completed(&bare).get(VIEW_FIELD).is_none());
-    }
-
-    // Approval for one effect must not complete a call carrying another.
     #[test]
     fn request_state_changes_with_the_exact_effect_bytes_of_the_call() {
-        let server = fake_server(None, None);
-        let call = |raw: &str| CallParams {
-            name: TASKS_CREATE_TOOL.into(),
-            arguments: Some(RawValue::from_string(raw.to_string()).unwrap()),
-        };
-        let base_raw = r#"{"args":{"role":"Task","brief":{"objective":"obj-1","intent":""}}}"#;
-        let base = call(base_raw);
-        let parsed = parse_call(&server, &base).expect("a call that may be offered the form");
-        let form = inspect_with_schema(
-            TASKS_CREATE_VERB.into(),
-            "tasks.form.create_args".into(),
-            true,
-            fake_schema(),
-            &parsed.args_map,
-        )
-        .unwrap();
-        let state = request_state(&server, &base.name, &parsed, &form);
-        let same = call(base_raw);
-        let parsed_same = parse_call(&server, &same).unwrap();
-        assert_eq!(
-            state,
-            request_state(&server, &same.name, &parsed_same, &form)
-        );
-
-        // Another effect under the same call name and form, and the same effect
-        // in other bytes, are other calls than the one the state was issued for.
-        for raw in [
-            r#"{"args":{"role":"Task","brief":{"objective":"obj-2","intent":""}}}"#,
-            r#"{"args": {"brief": {"intent": "", "objective": "obj-1"}, "role": "Task"}}"#,
+        let (door, s) = server(FORM);
+        let state = offer(&s, ARGS);
+        assert_eq!(state, offer(&s, ARGS));
+        for args in [
+            r#"{"role":"Task","brief":{"objective":"obj-2","intent":""}}"#,
+            r#"{"brief": {"intent": "", "objective": "obj-1"}, "role": "Task"}"#,
         ] {
-            let other = call(raw);
-            let parsed_other = parse_call(&server, &other).expect("the other bytes still parse");
-            assert_ne!(
-                state,
-                request_state(&server, &other.name, &parsed_other, &form),
-                "the state also binds these effect bytes: {raw}"
-            );
+            assert_ne!(state, offer(&s, args), "{args}");
+        }
+        assert!(door.calls().iter().all(|p| p["verb"] == "pack.list_verbs"));
+    }
+
+    #[test]
+    fn request_state_binds_the_effective_place() {
+        let (_door, mut s) = server(FORM);
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let params = json!({"name":"tasks_create","arguments":{"args":args}});
+        let state = |s: &Server, req: Value| submit(s, req)["result"]["requestState"].clone();
+        let [a, b] = ["a", "b"].map(|world| {
+            let mut explicit = params.clone();
+            explicit["arguments"]["place"] = json!({"world":world});
+            let given = state(&s, explicit);
+            s.place = Some(json!({"world":world}).to_string());
+            assert_eq!(given, state(&s, params.clone()));
+            given
+        });
+        assert_ne!(a, b);
+    }
+
+    fn submit(server: &Server, params: Value) -> Value {
+        current(
+            server,
+            "tools/call",
+            params,
+            json!({"elicitation":{"form":{}},"extensions":{"io.modelcontextprotocol/tasks":{}}}),
+        )
+    }
+
+    #[test]
+    fn the_form_asks_only_for_missing_audited_fields_on_an_eligible_call() {
+        let (_door, s) = server(FORM);
+        let base: Value = serde_json::from_str(ARGS).unwrap();
+        for (fields, required) in [
+            (json!({}), json!(["line", "watch"])),
+            (json!({"watch":false}), json!(["line"])),
+            (json!({"line":"already set"}), json!(["watch"])),
+            (json!({"watch":true,"line":"complete"}), Value::Null),
+            (json!({"role":null}), Value::Null),
+            (json!({"extra":1}), Value::Null),
+            (json!({"line":42}), Value::Null),
+        ] {
+            let mut args = base.clone();
+            args.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            if fields.get("role").is_some() {
+                args.as_object_mut().unwrap().remove("role");
+            }
+            let reply = submit(&s, json!({"name":"tasks_create","arguments":{"args":args}}));
+            let form =
+                &reply["result"]["inputRequests"]["missing_facts"]["params"]["requestedSchema"];
+            assert_eq!(form["required"], required, "{reply}");
+            if required.is_null() {
+                assert_eq!(reply["result"]["resultType"], "complete");
+            } else {
+                for key in required.as_array().unwrap() {
+                    let kind = if key == "line" { "string" } else { "boolean" };
+                    assert_eq!(form["properties"][key.as_str().unwrap()]["type"], kind);
+                }
+            }
         }
     }
 
     #[test]
-    fn id_validation_accepts_rule_one_hex_or_bytes_only() {
-        let valid_hex = format!("01{}", "a0".repeat(32));
-        assert!(is_valid_id(&json!(valid_hex)));
-        assert!(!is_valid_id(&json!(format!("00{}", "a0".repeat(32)))));
-        assert!(!is_valid_id(&json!(format!("02{}", "a0".repeat(32)))));
-        assert!(!is_valid_id(&json!(format!("01{}", "A0".repeat(32)))));
-        assert!(!is_valid_id(&json!("not-an-id")));
-
-        let mut bytes = vec![1u8];
-        bytes.extend(std::iter::repeat_n(7u8, 32));
-        assert!(is_valid_id(&json!(bytes)));
-        bytes[0] = 0;
-        assert!(!is_valid_id(&json!(bytes)));
+    fn only_an_accepted_form_dispatches_once_with_the_callers_view() {
+        let (door, s) = server(FORM);
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let mut params = json!({"name":"tasks_create","arguments":{"args":args}});
+        let state = submit(&s, params.clone())["result"]["requestState"].clone();
+        for (view, output) in [("model", "short"), ("whole", "whole")] {
+            params["arguments"]["view"] = json!(view);
+            assert_eq!(submit(&s, params.clone())["result"]["requestState"], state);
+            let mut retry = params.clone();
+            retry["requestState"] = state.clone();
+            for action in ["decline", "cancel"] {
+                retry["inputResponses"] = json!({"missing_facts":{"action":action}});
+                assert_eq!(submit(&s, retry.clone())["result"]["isError"], true);
+            }
+            assert!(door.calls().iter().all(|p| p["verb"] == "pack.list_verbs"));
+            let content = json!({"line":id_hex(0xa0),"watch":true});
+            retry["inputResponses"] =
+                json!({"missing_facts":{"action":"accept","content":content}});
+            let reply = submit(&s, retry);
+            assert_eq!(
+                reply["result"]["structuredContent"]["output"], output,
+                "{reply}"
+            );
+            let writes = door.calls_to("tasks.create");
+            assert_eq!(writes.len(), 1);
+            let mut wanted = args.clone();
+            wanted["line"] = content["line"].clone();
+            wanted["watch"] = json!(true);
+            assert_eq!(writes[0]["args"], wanted);
+        }
     }
 
-    /// Answers given for one place must not complete the call at another place.
     #[test]
-    fn request_state_binds_the_effective_place() {
-        let server = fake_server(None, None);
-        let state_at = |place: &str| {
-            let arguments = json!({
-                "args": {"role": "Task", "brief": {"objective": "obj-1", "intent": ""}},
-                "place": serde_json::from_str::<Value>(place).unwrap(),
-            });
-            let call = CallParams {
-                name: TASKS_CREATE_TOOL.into(),
-                arguments: Some(RawValue::from_string(arguments.to_string()).unwrap()),
-            };
-            let parsed = parse_call(&server, &call).expect("a call that may be offered the form");
-            let form = inspect_with_schema(
-                TASKS_CREATE_VERB.into(),
-                "tasks.form.create_args".into(),
-                true,
-                fake_schema(),
-                &parsed.args_map,
-            )
-            .unwrap();
-            request_state(&server, TASKS_CREATE_TOOL, &parsed, &form)
-        };
-        assert_eq!(
-            state_at(r#"{"world":"a"}"#),
-            state_at(r#"{"world":"a"}"#),
-            "the same place, the same state"
-        );
-        assert_ne!(
-            state_at(r#"{"world":"a"}"#),
-            state_at(r#"{"world":"b"}"#),
-            "answers for one place do not complete a call at another"
-        );
+    fn existing_id_fields_accept_rule_one_hex_or_bytes_only() {
+        let (_door, s) = server("line.spend_ask");
+        let mut bytes = vec![7u8; 33];
+        bytes[0] = 1;
+        for (under, eligible) in [
+            (json!(id_hex(0xa0)), true),
+            (json!(bytes), true),
+            (json!(format!("00{}", "a0".repeat(32))), false),
+            (json!(format!("02{}", "a0".repeat(32))), false),
+            (json!(id_hex(0xa0).to_uppercase()), false),
+            (json!("not-an-id"), false),
+            (json!(vec![0u8; 33]), false),
+        ] {
+            let args = json!({"from":0,"to":10,"size":1,"under":under});
+            let reply = submit(&s, json!({"name":"tasks_create","arguments":{"args":args}}));
+            assert_eq!(
+                reply["result"]["resultType"] == "input_required",
+                eligible,
+                "{under}: {reply}"
+            );
+        }
     }
 }

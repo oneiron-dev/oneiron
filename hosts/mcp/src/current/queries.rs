@@ -65,27 +65,21 @@ fn listed(
         )));
     }
     let tools = server.catalogue(replies).map_err(Refusal::of)?;
-    match tools.iter().find_map(tool_fault) {
+    match tools.iter().find_map(Server::tool_schema_fault) {
         Some(fault) => Err(Refusal::Internal(fault)),
         None => Ok(json!({"tools": tools, "ttlMs": 0, "cacheScope": "private"})),
     }
 }
 
-/// What makes a tool's schemas no JSON Schema 2020-12 (both roots objects in that dialect; its input with type
-/// `"object"` at the root), by name.
-fn tool_fault(tool: &Value) -> Option<String> {
-    let fault = root_fault(&tool["inputSchema"], "inputSchema", true).or_else(|| {
-        tool.get("outputSchema")
-            .and_then(|output| root_fault(output, "outputSchema", false))
-    });
-    let name = tool["name"].as_str().unwrap_or("-");
-    fault.map(|why| format!("the tool {name} has no JSON Schema 2020-12 to list: {why}"))
-}
-
 impl Server {
     /// Checks one tool entry against the JSON Schema 2020-12 rules enforced by `tools/list`.
     pub fn tool_schema_fault(tool: &Value) -> Option<String> {
-        tool_fault(tool)
+        let fault = root_fault(&tool["inputSchema"], "inputSchema", true).or_else(|| {
+            tool.get("outputSchema")
+                .and_then(|output| root_fault(output, "outputSchema", false))
+        });
+        let name = tool["name"].as_str().unwrap_or("-");
+        fault.map(|why| format!("the tool {name} has no JSON Schema 2020-12 to list: {why}"))
     }
 }
 
@@ -443,7 +437,13 @@ fn list_fault(value: &Value, at: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::Server;
+    use serde_json::{Value, json};
+
+    fn accepts(input: Value) -> bool {
+        let tool = json!({"name":"tool","inputSchema":input});
+        Server::tool_schema_fault(&tool).is_none()
+    }
 
     #[test]
     fn a_schema_is_checked_by_the_rules_of_2020_12() {
@@ -459,7 +459,7 @@ mod tests {
             "$defs": {"one": {"oneOf": [{"type": "string"}, {"enum": [1]}], "not": {"const": 2}}},
             "allOf": [{"$ref": "#/$defs/one"}],
         });
-        assert_eq!(schema_fault(&fits, "inputSchema"), None);
+        assert!(accepts(fits));
         for wrong in [
             json!({"type": "object", "oneOf": []}),
             json!({"type": "object", "prefixItems": []}),
@@ -476,41 +476,47 @@ mod tests {
             json!({"$ref": 1}),
             json!({"properties": {"deep": {"additionalProperties": {"type": 5}}}}),
         ] {
-            assert!(schema_fault(&wrong, "inputSchema").is_some(), "{wrong}");
+            assert!(
+                !accepts(json!({"type":"object","properties":{"x":wrong}})),
+                "{wrong}"
+            );
         }
     }
 
     #[test]
-    fn a_tool_is_listed_with_an_object_at_the_root_of_its_input() {
-        assert_eq!(tool_fault(&crate::more_tool(8_000)), None);
-        assert_eq!(tool_fault(&crate::map_tool()), None);
-        let draft = "http://json-schema.org/draft-07/schema#";
-        for wrong in [
-            json!({"name": "a", "inputSchema": {"type": "string"}}),
-            json!({"name": "a", "inputSchema": {"type": "object", "$schema": draft}}),
-            json!({"name": "a", "inputSchema": {"type": "object"}, "outputSchema": {"type": 1}}),
-        ] {
-            assert!(tool_fault(&wrong).is_some(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn nonnegative_integer_accepts_large_finite_json_schema_bounds() {
+    fn tool_roots_and_nested_schema_bounds_use_the_same_dialect() {
+        assert!(!accepts(json!({"type":"string"})));
+        assert!(!accepts(
+            json!({"type":"object","$schema":"http://json-schema.org/draft-07/schema#"})
+        ));
         let mut tool = json!({
-            "name": "large_bounds",
-            "inputSchema": {"type": "object"},
-            "outputSchema": {"type": "array", "minItems": 1e30}
+            "name":"payload","inputSchema":{"type":"object","minProperties":0.0,"maxProperties":5.0,
+            "properties":{"payload":{"type":"string","minLength":1.0,"maxLength":100.0,
+                "contentMediaType":"application/json","contentSchema":{"type":"array","minItems":1.0,
+                "maxItems":10.0,"minContains":1.0,"maxContains":2.0}}}},
+            "outputSchema":{"type":"array","minItems":1e30}
         });
-        assert_eq!(tool_fault(&tool), None);
-        for bad in [json!(-1), json!(-1.0), json!(1.5), json!("1"), json!(true)] {
-            tool["outputSchema"]["minItems"] = bad;
-            assert!(tool_fault(&tool).is_some(), "{tool}");
+        assert_eq!(Server::tool_schema_fault(&tool), None);
+        for at in [
+            "/inputSchema/properties/payload/contentSchema/minItems",
+            "/outputSchema/minItems",
+        ] {
+            for bad in [json!(-1), json!(-1.0), json!(1.5), json!("1"), json!(true)] {
+                let mut invalid = tool.clone();
+                *invalid.pointer_mut(at).unwrap() = bad;
+                assert!(Server::tool_schema_fault(&invalid).is_some(), "{invalid}");
+            }
         }
+        tool["outputSchema"] = json!({"type":1});
+        assert!(Server::tool_schema_fault(&tool).is_some());
     }
 
     #[test]
-    fn rfc3986_uri_authority_port_and_integer_valued_floats() {
-        for bad_uri in [
+    fn uri_authorities_are_checked_in_references_and_vocabulary_keys() {
+        let reference =
+            |uri: &str| accepts(json!({"type":"object","properties":{"x":{"$ref":uri}}}));
+        let vocabulary = |uri: &str| accepts(json!({"type":"object","$vocabulary":{uri:true}}));
+        for uri in [
             "https://example.com:bad/vocab",
             "https://example.com:bad",
             "https://example.com:80:90/vocab",
@@ -523,30 +529,10 @@ mod tests {
             "https://",
             "http:",
         ] {
-            let vocab_tool = json!({
-                "name": "bad_vocab",
-                "inputSchema": {"type": "object", "$vocabulary": {bad_uri: true}}
-            });
-            assert!(
-                tool_fault(&vocab_tool).is_some(),
-                "expected $vocabulary rejection: {bad_uri}"
-            );
-            let ref_tool = json!({
-                "name": "bad_ref",
-                "inputSchema": {"type": "object", "properties": {"x": {"$ref": bad_uri}}}
-            });
-            assert!(
-                tool_fault(&ref_tool).is_some(),
-                "expected $ref rejection: {bad_uri}"
-            );
+            assert!(!reference(uri) && !vocabulary(uri), "{uri}");
         }
-        let bad_netpath_ref = json!({
-            "name": "bad_netpath_ref",
-            "inputSchema": {"type": "object", "properties": {"x": {"$ref": "//example.com:bad/vocab"}}}
-        });
-        assert!(tool_fault(&bad_netpath_ref).is_some());
-
-        for good_uri in [
+        assert!(!reference("//example.com:bad/vocab"));
+        for uri in [
             "https://example.com:8080/vocab",
             "https://example.com:/vocab",
             "https://[::1]:8443/vocab?a=1#frag",
@@ -555,79 +541,15 @@ mod tests {
             "file:///etc/hosts",
             "urn:isbn:0451450523",
         ] {
-            let vocab_tool = json!({
-                "name": "good_vocab",
-                "inputSchema": {"type": "object", "$vocabulary": {good_uri: true}}
-            });
-            assert_eq!(
-                tool_fault(&vocab_tool),
-                None,
-                "good $vocabulary: {good_uri}"
-            );
-            let ref_tool = json!({
-                "name": "good_ref",
-                "inputSchema": {"type": "object", "properties": {"x": {"$ref": good_uri}}}
-            });
-            assert_eq!(tool_fault(&ref_tool), None, "good $ref: {good_uri}");
+            assert!(reference(uri) && vocabulary(uri), "{uri}");
         }
-        for good_ref in [
+        for uri in [
             "",
             "#/$defs/one",
             "//example.com:8080/vocab",
             "schemas/a:b.json#x",
         ] {
-            let ref_tool = json!({
-                "name": "good_rel_ref",
-                "inputSchema": {"type": "object", "properties": {"x": {"$ref": good_ref}}}
-            });
-            assert_eq!(
-                tool_fault(&ref_tool),
-                None,
-                "good relative $ref: {good_ref}"
-            );
-        }
-
-        let float_tool: Value = serde_json::from_str(
-            r#"{
-                "name": "float_int_tool",
-                "inputSchema": {
-                    "type": "object",
-                    "minProperties": 0.0,
-                    "maxProperties": 5.0,
-                    "properties": {
-                        "payload": {
-                            "type": "string",
-                            "minLength": 1.0,
-                            "maxLength": 100.0,
-                            "contentMediaType": "application/json",
-                            "contentSchema": {
-                                "type": "array",
-                                "minItems": 1.0,
-                                "maxItems": 10.0,
-                                "minContains": 1.0,
-                                "maxContains": 2.0
-                            }
-                        }
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        assert!(
-            !float_tool["inputSchema"]["properties"]["payload"]["contentSchema"]["minItems"]
-                .is_u64()
-        );
-        assert_eq!(tool_fault(&float_tool), None);
-
-        for bad_num in ["-1", "-1.0", "1.5", r#""1""#, "true"] {
-            let tool: Value = serde_json::from_str(&format!(
-                r#"{{"name":"bad_n","inputSchema":{{"type":"object","properties":{{"a":{{"type":"string","contentMediaType":"application/json","contentSchema":{{"type":"array","minItems":{bad_num}}}}}}}}}}}"#
-            ))
-            .unwrap();
-            assert!(
-                tool_fault(&tool).is_some(),
-                "expected minItems rejection: {bad_num}"
-            );
+            assert!(reference(uri), "{uri}");
         }
     }
 }

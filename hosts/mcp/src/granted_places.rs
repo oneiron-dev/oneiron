@@ -11,13 +11,6 @@ use std::time::{Duration, Instant};
 const DECISION_TTL: Duration = Duration::from_secs(15);
 const MAX_PER_DECISION: usize = 64;
 
-#[cfg(test)]
-const GRANTED_PLACE_TTL: Duration = DECISION_TTL;
-#[cfg(test)]
-const DENIED_PLACE_TTL: Duration = DECISION_TTL;
-#[cfg(test)]
-const MAX_GRANTED_PLACES: usize = MAX_PER_DECISION;
-
 const REQUEST_OPENING_VERB: &str = "checkin.request_opening";
 
 /// Self-service and introspection verbs do not prove a grant at the requested place.
@@ -114,16 +107,6 @@ impl GrantedPlaces {
         }
         cache.insert(asked, now);
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.yes.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn denied_len(&self) -> usize {
-        self.no.len()
-    }
 }
 
 /// Whether a `pack.list_verbs` output gives the caller at least one verb by a grant: some verb not in
@@ -186,170 +169,43 @@ impl KeyedServer<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn asked(place: &str) -> PlaceAsked {
-        PlaceAsked {
-            door: "/door".into(),
-            key: (1, [7; 32]),
-            bound: r#"{"facet":"Whole","project":"Whole","relationship":"Whole","world":"home"}"#
-                .into(),
-            asked: place.into(),
+#[test]
+fn decisions_are_isolated_bounded_and_expire_after_fifteen_seconds() {
+    let now = Instant::now();
+    let asked = |n| PlaceAsked {
+        door: "/door".into(),
+        key: (1, [7; 32]),
+        bound: "home".into(),
+        asked: format!("p{n}"),
+    };
+    for granted in [true, false] {
+        let mut decisions = GrantedPlaces::default();
+        let mut a = asked(0);
+        decisions.keep(a.clone(), !granted, now);
+        decisions.keep(a.clone(), granted, now);
+        assert_eq!(
+            decisions.lookup(&a, now + Duration::from_secs(14)),
+            Some(granted)
+        );
+        a.key.1[0] += 1;
+        assert_eq!(decisions.lookup(&a, now), None);
+        a = asked(0);
+        a.door.push("other");
+        assert_eq!(decisions.lookup(&a, now), None);
+        a = asked(0);
+        a.bound.push('x');
+        assert_eq!(decisions.lookup(&a, now), None);
+        let expires = now + Duration::from_secs(15);
+        assert_eq!(decisions.lookup(&asked(0), expires), None);
+        assert_eq!(decisions.lookup(&asked(0), now), None);
+        decisions.keep(asked(75), !granted, now);
+        for n in 0..74 {
+            decisions.keep(asked(n), granted, now + Duration::from_millis(n));
         }
-    }
-
-    fn whole_world(world: &str) -> Value {
-        json!({
-            "world": world,
-            "facet": "Whole",
-            "relationship": "Whole",
-            "project": "Whole",
-        })
-    }
-
-    #[test]
-    fn bound_place_containment_blocks_other_worlds_siblings_widening_and_malformed_json() {
-        let work_world = whole_world("world_work");
-        let owner_home = whole_world("world_owner_home");
-        let other_world = whole_world("world_other");
-        let proj_a = json!({
-            "world": "world_work",
-            "facet": "Whole",
-            "relationship": "Whole",
-            "project": {"One": "proj_a"},
-        });
-        let proj_b = json!({
-            "world": "world_work",
-            "facet": "Whole",
-            "relationship": "Whole",
-            "project": {"One": "proj_b"},
-        });
-        let proj_a_facet = json!({
-            "world": "world_work",
-            "facet": {"One": "facet_1"},
-            "relationship": "Whole",
-            "project": {"One": "proj_a"},
-        });
-
-        // Narrowing inside the bound place is admitted and canonicalized deterministically.
-        assert!(canonical_contained_place(&proj_a, &work_world).is_some());
-        assert!(canonical_contained_place(&proj_a_facet, &proj_a).is_some());
-
-        // Cross-world escapes (Owner Home / Other World) are always refused.
-        assert!(canonical_contained_place(&owner_home, &work_world).is_none());
-        assert!(canonical_contained_place(&other_world, &work_world).is_none());
-        assert!(canonical_contained_place(&owner_home, &proj_a).is_none());
-
-        // Widening out of a project-bound seat or jumping to a sibling project is always refused.
-        assert!(canonical_contained_place(&work_world, &proj_a).is_none());
-        assert!(canonical_contained_place(&proj_b, &proj_a).is_none());
-
-        // Malformed objects (extra unknown keys, missing keys, non-object, bad axis) are refused.
-        let mut with_extra = proj_a.clone();
-        with_extra["junk"] = json!(1);
-        assert!(canonical_contained_place(&with_extra, &work_world).is_none());
-        assert!(canonical_contained_place(&json!({"world": "world_work"}), &work_world).is_none());
-        assert!(canonical_contained_place(&json!({}), &work_world).is_none());
-        assert!(
-            canonical_contained_place(
-                &json!({
-                    "world": "world_work",
-                    "facet": "Whole",
-                    "relationship": "Whole",
-                    "project": {"One": ""},
-                }),
-                &work_world
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn yes_and_no_decisions_are_cached_within_ttl_and_bounded() {
-        let start = Instant::now();
-        let mut places = GrantedPlaces::default();
-        let a = asked(
-            r#"{"facet":"Whole","project":{"One":"a"},"relationship":"Whole","world":"home"}"#,
-        );
-        let b = asked(
-            r#"{"facet":"Whole","project":{"One":"b"},"relationship":"Whole","world":"home"}"#,
-        );
-        assert_eq!(places.lookup(&a, start), None);
-        places.keep(a.clone(), true, start);
-        assert_eq!(
-            places.lookup(&a, start + GRANTED_PLACE_TTL - Duration::from_secs(1)),
-            Some(true)
-        );
-        assert_eq!(places.lookup(&a, start + GRANTED_PLACE_TTL), None);
-        assert_eq!(places.len(), 0, "a stale yes is dropped when looked at");
-
-        // Denials are negative-cached for DENIED_PLACE_TTL to stop repeated IPC probes.
-        places.keep(b.clone(), false, start);
-        assert_eq!(
-            places.lookup(&b, start + DENIED_PLACE_TTL - Duration::from_secs(1)),
-            Some(false)
-        );
-        assert_eq!(places.lookup(&b, start + DENIED_PLACE_TTL), None);
-        assert_eq!(places.denied_len(), 0);
-
-        // Another key, binding or door is another seat: no decision carries over.
-        places.keep(a.clone(), true, start);
-        for other in [
-            PlaceAsked {
-                key: (1, [8; 32]),
-                ..a.clone()
-            },
-            PlaceAsked {
-                bound:
-                    r#"{"facet":"Whole","project":"Whole","relationship":"Whole","world":"other"}"#
-                        .into(),
-                ..a.clone()
-            },
-            PlaceAsked {
-                door: "/other-door".into(),
-                ..a.clone()
-            },
-        ] {
-            assert_eq!(places.lookup(&other, start), None);
+        assert_eq!(decisions.lookup(&asked(75), now), Some(!granted));
+        for n in 0..74 {
+            let actual = decisions.lookup(&asked(n), now + Duration::from_secs(1));
+            assert_eq!(actual, (n >= 10).then_some(granted), "p{n}");
         }
-
-        for i in 0..(MAX_GRANTED_PLACES + 10) {
-            let at = start + Duration::from_millis(i as u64);
-            places.keep(asked(&format!(r#"{{"world":"w{i}"}}"#)), true, at);
-        }
-        assert_eq!(places.len(), MAX_GRANTED_PLACES);
-        let newest = asked(&format!(r#"{{"world":"w{}"}}"#, MAX_GRANTED_PLACES + 9));
-        assert_eq!(
-            places.lookup(&newest, start + Duration::from_secs(1)),
-            Some(true)
-        );
-        assert_eq!(
-            places.lookup(&a, start + Duration::from_secs(1)),
-            None,
-            "the oldest went first"
-        );
-    }
-
-    #[test]
-    fn only_an_explicit_grant_of_a_granted_verb_counts() {
-        assert!(!grants_any_verb(None));
-        assert!(!grants_any_verb(Some(&json!({"name": "notes.list"}))));
-        assert!(!grants_any_verb(Some(&json!([]))));
-        assert!(!grants_any_verb(Some(&json!([
-            {"name": "notes.list", "granted": false},
-            {"name": "notes.create"},
-            {"name": "tasks.list", "granted": "true"},
-            {"name": REQUEST_OPENING_VERB, "granted": true},
-            {"name": "people.accept", "granted": true},
-            {"name": "pack.list_verbs", "granted": true},
-            {"name": "custom.self_verb", "granted": true, "requires_grant": false},
-        ]))));
-        assert!(grants_any_verb(Some(&json!([
-            {"name": REQUEST_OPENING_VERB, "granted": true},
-            {"name": "notes.list", "granted": true},
-        ]))));
     }
 }
