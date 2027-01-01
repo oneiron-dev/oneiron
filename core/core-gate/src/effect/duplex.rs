@@ -877,14 +877,22 @@ enum PumpOutcome {
 }
 
 impl PumpOutcome {
-    fn unknown(sent_any: bool) -> Self {
+    fn without_reply(end_rec: DuplexEndRecord, sent_any: bool, socket: SocketAction) -> Self {
         Self::Finish {
-            end_rec: DuplexEndRecord::Unknown,
+            end_rec,
             finished: None,
             sent_any,
-            socket: SocketAction::RetireSocket,
+            socket,
             cursor: None,
         }
+    }
+
+    fn unknown(sent_any: bool) -> Self {
+        Self::without_reply(
+            DuplexEndRecord::Unknown,
+            sent_any,
+            SocketAction::RetireSocket,
+        )
     }
 
     fn stopped(end_rec: DuplexEndRecord, sent_any: bool) -> Self {
@@ -894,13 +902,20 @@ impl PumpOutcome {
             }
             _ => SocketAction::RetireSocket,
         };
-        Self::Finish {
-            end_rec,
-            finished: None,
-            sent_any,
-            socket,
-            cursor: None,
-        }
+        Self::without_reply(end_rec, sent_any, socket)
+    }
+
+    fn disconnected(sent_any: bool) -> Self {
+        let end = if sent_any {
+            DuplexEndRecord::CutAfterSend {
+                word: duplex::words::CUT_AFTER_SEND,
+            }
+        } else {
+            DuplexEndRecord::Unavailable {
+                word: duplex::words::UNAVAILABLE,
+            }
+        };
+        Self::without_reply(end, sent_any, SocketAction::RetireSocket)
     }
 }
 
@@ -1062,99 +1077,31 @@ fn handle_connection_end(
     times: Times,
 ) -> PumpOutcome {
     match end {
-        DuplexEnd::BeforeCreate { .. } if !pending.sent_any => {
-            if pending.plan.fallback == Fallback::Http {
-                PumpOutcome::FallbackHttp
-            } else {
-                PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Unavailable {
-                        word: duplex::words::UNAVAILABLE,
-                    },
-                    finished: None,
-                    sent_any: false,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                }
-            }
+        DuplexEnd::Cancelled => send_failure(pending, duplex::words::CANCELLED),
+        DuplexEnd::BeforeCreate { .. } => send_failure(pending, duplex::words::UNAVAILABLE),
+        // The transport may have written bytes before acknowledging the send.
+        DuplexEnd::CutAfterSend { .. } => PumpOutcome::disconnected(true),
+        DuplexEnd::Closed if !pending.opened && !pending.sent_any => {
+            send_failure(pending, duplex::words::UNAVAILABLE)
         }
-        DuplexEnd::BeforeCreate { .. } | DuplexEnd::CutAfterSend { .. } => PumpOutcome::Finish {
-            end_rec: DuplexEndRecord::CutAfterSend {
-                word: duplex::words::CUT_AFTER_SEND,
-            },
-            finished: None,
-            sent_any: true,
-            socket: SocketAction::RetireSocket,
-            cursor: None,
+        DuplexEnd::Closed => match step_codec(gate, row, pending, CleanEvent::Closed, times) {
+            Some(
+                done @ PumpOutcome::Finish {
+                    end_rec: DuplexEndRecord::Terminal { .. },
+                    ..
+                },
+            ) => done,
+            Some(PumpOutcome::Finish {
+                end_rec: DuplexEndRecord::Unknown,
+                ..
+            }) => PumpOutcome::unknown(true),
+            Some(PumpOutcome::Finish {
+                end_rec: end @ DuplexEndRecord::Cancelled { .. },
+                sent_any,
+                ..
+            }) => PumpOutcome::without_reply(end, sent_any, SocketAction::RetireSocket),
+            _ => PumpOutcome::disconnected(pending.sent_any),
         },
-        DuplexEnd::Cancelled => PumpOutcome::Finish {
-            end_rec: DuplexEndRecord::Cancelled {
-                word: duplex::words::CANCELLED,
-            },
-            finished: None,
-            sent_any: pending.sent_any,
-            socket: SocketAction::ReleaseLane,
-            cursor: None,
-        },
-        DuplexEnd::Closed => {
-            if !pending.opened && !pending.sent_any {
-                if pending.plan.fallback == Fallback::Http {
-                    return PumpOutcome::FallbackHttp;
-                }
-                return PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Unavailable {
-                        word: duplex::words::UNAVAILABLE,
-                    },
-                    finished: None,
-                    sent_any: false,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                };
-            }
-            match step_codec(gate, row, pending, CleanEvent::Closed, times) {
-                Some(PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Terminal { via_fallback },
-                    finished,
-                    sent_any,
-                    ..
-                }) => PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Terminal { via_fallback },
-                    finished,
-                    sent_any,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                },
-                Some(PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Unknown,
-                    ..
-                }) => PumpOutcome::unknown(true),
-                Some(PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Cancelled { word },
-                    sent_any,
-                    ..
-                }) => PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Cancelled { word },
-                    finished: None,
-                    sent_any,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                },
-                _ => PumpOutcome::Finish {
-                    end_rec: if pending.sent_any {
-                        DuplexEndRecord::CutAfterSend {
-                            word: duplex::words::CUT_AFTER_SEND,
-                        }
-                    } else {
-                        DuplexEndRecord::Unavailable {
-                            word: duplex::words::UNAVAILABLE,
-                        }
-                    },
-                    finished: None,
-                    sent_any: pending.sent_any,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                },
-            }
-        }
     }
 }
 
@@ -1263,7 +1210,7 @@ fn step_codec(
             .refresh_write_window(gate, Some(times.authority));
         let queued = pending.permit.dispatch(|| pending.conn.send(msg));
         if let Err(refusal) = queued.and_then(|r| r) {
-            return Some(send_failure(pending, refusal));
+            return Some(send_failure(pending, refusal.word));
         }
         pending.sent_any = true;
     }
@@ -1290,59 +1237,37 @@ fn step_codec(
     }
 }
 
-fn send_failure(pending: &PendingDuplex, refusal: Refusal) -> PumpOutcome {
-    if refusal.word == duplex::words::CANCELLED {
-        return PumpOutcome::Finish {
-            end_rec: DuplexEndRecord::Cancelled {
-                word: duplex::words::CANCELLED,
-            },
-            finished: None,
-            sent_any: pending.sent_any,
-            socket: SocketAction::ReleaseLane,
-            cursor: None,
-        };
+fn send_failure(pending: &PendingDuplex, word: Name) -> PumpOutcome {
+    if word == duplex::words::CANCELLED {
+        return PumpOutcome::without_reply(
+            DuplexEndRecord::Cancelled { word },
+            pending.sent_any,
+            SocketAction::ReleaseLane,
+        );
     }
-    if !pending.sent_any {
-        if pending.plan.fallback == Fallback::Http {
-            return PumpOutcome::FallbackHttp;
-        }
-        let word = if refusal.word == duplex::words::CUT_AFTER_SEND {
-            duplex::words::UNAVAILABLE
-        } else {
-            refusal.word
-        };
-        return PumpOutcome::Finish {
-            end_rec: DuplexEndRecord::Unavailable { word },
-            finished: None,
-            sent_any: false,
-            socket: SocketAction::RetireSocket,
-            cursor: None,
-        };
+    if pending.sent_any {
+        return PumpOutcome::disconnected(true);
     }
-    PumpOutcome::Finish {
-        end_rec: DuplexEndRecord::CutAfterSend {
-            word: duplex::words::CUT_AFTER_SEND,
-        },
-        finished: None,
-        sent_any: true,
-        socket: SocketAction::RetireSocket,
-        cursor: None,
+    if pending.plan.fallback == Fallback::Http {
+        return PumpOutcome::FallbackHttp;
     }
+    if word == duplex::words::CUT_AFTER_SEND {
+        return PumpOutcome::disconnected(false);
+    }
+    PumpOutcome::without_reply(
+        DuplexEndRecord::Unavailable { word },
+        false,
+        SocketAction::RetireSocket,
+    )
 }
 
 fn step_failure(sent_any: bool, word: Name) -> PumpOutcome {
-    let end_rec = if sent_any {
+    let end = if sent_any {
         DuplexEndRecord::CutAfterSend { word }
     } else {
         DuplexEndRecord::Unavailable { word }
     };
-    PumpOutcome::Finish {
-        end_rec,
-        finished: None,
-        sent_any,
-        socket: SocketAction::ReleaseLane,
-        cursor: None,
-    }
+    PumpOutcome::without_reply(end, sent_any, SocketAction::ReleaseLane)
 }
 
 /// Cancels ONE specific awaited duplex call (by its own `CallId` or its outer waiting `CallId`)
