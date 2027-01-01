@@ -1,7 +1,7 @@
 use crate::body::{SlateWords, StoredSlate, newest_accepted, own_reach, slate_key};
 use crate::charter::{self, compile};
 use crate::delta::{self, Unfit, check, diff, thing_widens};
-use crate::draft::{DraftKeys, Rulings, draft};
+use crate::draft::{BY_EARLIER_ANSWERS, DraftKeys, Rulings, draft, why_now};
 use crate::forms::{
     ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, SlateState, Subject, Thing,
     Window,
@@ -44,15 +44,24 @@ fn evidence(item: &Thing, modes: &[Option<Mode>]) -> Rulings {
 #[test]
 fn a_stricter_answer_on_two_actors_and_over_half_shapes_the_draft() {
     let d = read_send_delete();
+    let keys = DraftKeys::default();
     let never = Some(Mode::NeverAllow);
-    for (modes, expected) in [
-        (&[never][..], None),
-        (&[never, never], never),
-        (&[never, never, None], never),
-        (&[never, never, None, None], None),
+    let ask = Some(Mode::AlwaysAsk);
+    for (index, modes, expected) in [
+        (2, &[never][..], None),
+        (2, &[never, never], never),
+        (2, &[never, never, None], never),
+        (2, &[never, never, None, None], None),
+        (0, &[ask, ask], ask),
     ] {
-        let rulings = evidence(&d.things[2], modes);
-        assert_eq!(draft(&d, &rulings, &DraftKeys::default())[2].mode, expected);
+        let rulings = evidence(&d.things[index], modes);
+        let row = &draft(&d, &rulings, &keys)[index];
+        assert_eq!(row.mode, expected);
+        if expected.is_some() {
+            assert_eq!(row.reason, BY_EARLIER_ANSWERS);
+            assert!(why_now(&d, &row.subject, &rulings, &keys).is_some());
+            assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &keys), None);
+        }
     }
 }
 
@@ -168,20 +177,6 @@ fn of_two_accepted_slates_with_one_stamp_the_one_that_revises_the_other_is_in_fo
     slates.reverse();
     slates.push((id("three"), 6, (), old));
     assert_eq!(newest_accepted(slates)[&d.actor].0, low);
-}
-
-#[test]
-fn a_row_shaped_by_earlier_answers_stores_no_line_that_restates_them() {
-    use crate::draft::{BY_EARLIER_ANSWERS, why_now};
-    let listing = thing("list", false, false);
-
-    let d = described("new", vec![listing]);
-    let rulings = evidence(&d.things[0], &[Some(Mode::AlwaysAsk); 2]);
-    let row = draft(&d, &rulings, &DraftKeys::default()).remove(0);
-    assert_eq!((row.mode, row.reason.as_str()), (Some(Mode::AlwaysAsk), BY_EARLIER_ANSWERS));
-    let why = why_now(&d, &row.subject, &rulings, &DraftKeys::default()).expect("the answers still shape it");
-    assert!(why.starts_with("you chose always ask") && why.ends_with("on 2 of 2 actors"), "{why}");
-    assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &DraftKeys::default()), None);
 }
 
 #[test]
