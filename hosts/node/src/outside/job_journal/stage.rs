@@ -1476,10 +1476,10 @@ mod tests {
     #[test]
     fn locked_session_drop_rolls_back_under_held_dir_lock_without_deadlock() {
         let holder = tempfile::tempdir().unwrap();
-        let (parent, root) = (
-            holder.path().join("parent"),
-            holder.path().join("parent/root"),
-        );
+        // Darwin's temporary directory can traverse /var, a symlink the stage must reject.
+        let base = holder.path().canonicalize().unwrap();
+        let parent = base.join("parent");
+        let root = parent.join("root");
         let entry = Input {
             path: "run".into(),
             digest: ContentHash::of(b""),
@@ -1508,7 +1508,7 @@ mod tests {
         assert!(!parent.exists());
 
         for replaced in [false, true] {
-            let folder = holder.path().join(format!("replaced {replaced}"));
+            let folder = base.join(format!("replaced {replaced}"));
             let CreateOutcome::Ready(guard) =
                 prepare_root_dirs(std::slice::from_ref(&folder)).unwrap()
             else {
@@ -1516,8 +1516,8 @@ mod tests {
             };
             if replaced {
                 // Another folder at first, so that the new one does not take the inode of the one that went.
-                fs::create_dir(holder.path().join("another")).unwrap();
-                fs::rename(&folder, holder.path().join("away")).unwrap();
+                fs::create_dir(base.join("another")).unwrap();
+                fs::rename(&folder, base.join("away")).unwrap();
                 fs::create_dir(&folder).unwrap();
             } else {
                 fs::write(folder.join("keep"), "busy").unwrap();
