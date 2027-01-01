@@ -326,227 +326,123 @@ impl RosterDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alpn;
-    use crate::identity::TransportIdentity;
-    use core_replica::path::{PURPOSE_TRANSPORT_BINDING, transport_binding_message};
-    use core_secret::Keystore;
-    use iroh::SecretKey;
-
-    fn fresh_binding() -> (core_secret::PurposeSigner, EndpointBinding) {
-        let mut ks = Keystore::in_memory();
-        let handle = ks.generate();
-        let signer = ks.signer_for(&handle, PURPOSE_TRANSPORT_BINDING).unwrap();
-        let id = TransportIdentity::of_machine(&signer).unwrap();
-        (signer, id.binding().clone())
-    }
+    use crate::{
+        TransportIdentity,
+        alpn::{BIND, REPLICA},
+        identity::{test_identity, test_signer},
+    };
+    use core_replica::path::transport_binding_message;
 
     #[test]
-    fn revoked_machine_cannot_reset_standing_with_a_fresh_endpoint_binding() {
-        let desk = RosterDesk::new();
-        let (signer, binding1) = fresh_binding();
-        let machine = binding1.machine;
-        assert_eq!(desk.offer(&binding1, false), Ok((machine, true)));
-
-        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
-        assert!(
-            desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()))
-                .is_empty()
-        );
-        assert!(desk.admits_machine(machine, alpn::REPLICA).is_ok());
-
-        // Revoke the machine.
-        assert_eq!(
-            desk.follow(&mut |_, _| Judgement::Refused("machine.removed".into())),
-            vec![machine]
-        );
-        assert_eq!(
-            desk.admits_machine(machine, alpn::REPLICA),
-            Err(words::MACHINE_REVOKED.into())
-        );
-
-        // The revoked machine signs a brand-new endpoint id using its own machine key and offers it.
-        let alt_secret = SecretKey::from_bytes(&[42u8; 32]);
-        let alt_endpoint = *alt_secret.public().as_bytes();
-        let alt_sig = signer.sign(&transport_binding_message(machine, &alt_endpoint));
-        let binding2 = EndpointBinding {
-            machine,
-            key: signer.public(),
-            endpoint: alt_endpoint,
-            signature: alt_sig,
-        };
-        assert!(binding2.check().is_ok());
-
-        assert_eq!(desk.offer(&binding2, false), Ok((machine, false)));
-        assert!(
-            matches!(desk.standing(machine), Some(Standing::Revoked(_))),
-            "MA-2: revocation must remain sticky"
-        );
-        assert!(
-            desk.machine_of(&alt_secret.public()).is_none(),
-            "revoked machine must not bind a new endpoint"
-        );
-        assert_eq!(
-            desk.admits_machine(machine, alpn::REPLICA),
-            Err(words::MACHINE_REVOKED.into())
-        );
-    }
-
-    #[test]
-    fn admitted_machine_remains_revocable_after_repeated_endpoint_rotations() {
-        let desk = RosterDesk::new();
-        let (signer, binding1) = fresh_binding();
-        let machine = binding1.machine;
-        assert_eq!(desk.offer(&binding1, false), Ok((machine, true)));
-
-        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
-        assert!(
-            desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()))
-                .is_empty()
-        );
-        assert!(desk.admits_machine(machine, alpn::REPLICA).is_ok());
-
-        // Rotate endpoint twice before the host judges again (Admitted -> Waiting -> Waiting).
-        for seed in [51u8, 52u8] {
-            let alt_secret = SecretKey::from_bytes(&[seed; 32]);
-            let alt_endpoint = *alt_secret.public().as_bytes();
-            let rotated = EndpointBinding {
-                machine,
-                key: signer.public(),
-                endpoint: alt_endpoint,
-                signature: signer.sign(&transport_binding_message(machine, &alt_endpoint)),
+    fn revocation_survives_any_number_of_pending_rotations_and_later_grants() {
+        for rotations in 0..=3 {
+            let desk = RosterDesk::new();
+            let signer = test_signer();
+            let id = TransportIdentity::of_machine(&signer).unwrap();
+            let original = id.binding();
+            let machine = original.machine;
+            let rotate = |seed| {
+                let id = iroh::SecretKey::from_bytes(&[seed; 32]).public();
+                let endpoint = *id.as_bytes();
+                EndpointBinding {
+                    machine,
+                    endpoint,
+                    key: signer.public(),
+                    signature: signer.sign(&transport_binding_message(machine, &endpoint)),
+                }
             };
-            assert_eq!(desk.offer(&rotated, false), Ok((machine, true)));
-            assert_eq!(desk.standing(machine), Some(Standing::Waiting));
+            assert_eq!(desk.offer(original, false), Ok((machine, true)));
+            let grant = || Judgement::Admitted(BTreeSet::from([REPLICA.to_vec()]));
+            assert!(desk.follow(&mut |_, _| grant()).is_empty());
+            assert_eq!(desk.admits_machine(machine, REPLICA), Ok(()));
+            for i in 0..rotations {
+                assert_eq!(desk.offer(&rotate(51 + i), false), Ok((machine, true)));
+                assert_eq!(desk.standing(machine), Some(Standing::Waiting));
+            }
+            let why = "machine.removed";
+            assert_eq!(
+                desk.follow(&mut |_, _| Judgement::Refused(why.into())),
+                [machine]
+            );
+            let revoked = || {
+                assert_eq!(desk.standing(machine), Some(Standing::Revoked(why.into())));
+                assert_eq!(
+                    desk.admits_machine(machine, REPLICA),
+                    Err(words::MACHINE_REVOKED.into())
+                );
+            };
+            revoked();
+            let next = rotate(42);
+            assert_eq!(desk.offer(&next, false), Ok((machine, false)));
+            assert_eq!(desk.machine_of(&next.check().unwrap()), None);
+            revoked();
+            assert!(desk.follow(&mut |_, _| grant()).is_empty());
+            revoked();
         }
-
-        // Removing the machine now must still revoke it (MA-2) and report it in `lost`.
-        assert_eq!(
-            desk.follow(&mut |_, _| Judgement::Refused("machine.removed".into())),
-            vec![machine]
-        );
-        assert_eq!(
-            desk.standing(machine),
-            Some(Standing::Revoked("machine.removed".into()))
-        );
-        assert_eq!(
-            desk.admits_machine(machine, alpn::REPLICA),
-            Err(words::MACHINE_REVOKED.into())
-        );
-
-        // A third rotated endpoint and a later Admitted judgement cannot clear MA-2 revocation.
-        let alt3_secret = SecretKey::from_bytes(&[53u8; 32]);
-        let alt3_endpoint = *alt3_secret.public().as_bytes();
-        let rotated3 = EndpointBinding {
-            machine,
-            key: signer.public(),
-            endpoint: alt3_endpoint,
-            signature: signer.sign(&transport_binding_message(machine, &alt3_endpoint)),
-        };
-        assert_eq!(desk.offer(&rotated3, false), Ok((machine, false)));
-        assert!(desk.machine_of(&alt3_secret.public()).is_none());
-        assert!(
-            desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()))
-                .is_empty()
-        );
-        assert!(matches!(desk.standing(machine), Some(Standing::Revoked(_))));
     }
 
     #[test]
     fn unpinned_strangers_are_bounded_and_not_rejudged_every_tick() {
         let desk = RosterDesk::new();
-        for _ in 0..MAX_WAITING_STRANGERS {
-            let (_, b) = fresh_binding();
-            assert!(desk.offer(&b, false).is_ok());
+        for _ in 0..2 {
+            for _ in 0..MAX_WAITING_STRANGERS {
+                assert!(desk.offer(test_identity().binding(), false).is_ok());
+            }
+            assert_eq!(
+                desk.offer(test_identity().binding(), false),
+                Err(OfferFault::DeskFull)
+            );
+            for expected in [MAX_WAITING_STRANGERS, 0] {
+                let mut calls = 0;
+                desk.follow(&mut |_, _| {
+                    calls += 1;
+                    Judgement::Refused("machine.unknown_machine".into())
+                });
+                assert_eq!(calls, expected);
+            }
+            let held = desk.desk();
+            assert!(held.bound.len() <= MAX_REFUSED_STRANGERS);
+            assert_eq!(held.bound.len(), held.machine_of.len());
         }
-        let (_, overflow) = fresh_binding();
-        assert_eq!(desk.offer(&overflow, false), Err(OfferFault::DeskFull));
-
-        let mut judge_calls = 0usize;
-        desk.follow(&mut |_, _| {
-            judge_calls += 1;
-            Judgement::Refused("machine.unknown_machine".into())
-        });
-        assert_eq!(judge_calls, MAX_WAITING_STRANGERS);
-
-        // Next tick does NOT re-judge the refused unpinned strangers.
-        judge_calls = 0;
-        desk.follow(&mut |_, _| {
-            judge_calls += 1;
-            Judgement::Refused("machine.unknown_machine".into())
-        });
-        assert_eq!(judge_calls, 0);
-
-        // Another wave of strangers evicts older refused ones so memory remains strictly capped.
-        for _ in 0..MAX_WAITING_STRANGERS {
-            let (_, b) = fresh_binding();
-            assert!(desk.offer(&b, false).is_ok());
-        }
-        desk.follow(&mut |_, _| Judgement::Refused("machine.unknown_machine".into()));
-        let locked = desk.desk();
-        assert!(locked.bound.len() <= MAX_REFUSED_STRANGERS);
-        assert_eq!(locked.bound.len(), locked.machine_of.len());
     }
 
     #[test]
-    fn outbound_dial_authorization_fails_closed_on_unknown_waiting_refused_and_revoked_peers() {
+    fn bind_requires_a_grant_and_replica_requires_that_specific_grant() {
         let desk = RosterDesk::new();
-        let (_, binding) = fresh_binding();
-        let machine = binding.machine;
+        let peer = test_identity();
+        let binding = peer.binding();
+        let id = binding.machine;
         let endpoint = binding.check().unwrap();
-
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::BIND),
-            Err((None, words::ENDPOINT_UNKNOWN.into()))
-        );
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::REPLICA),
-            Err((None, words::ENDPOINT_UNKNOWN.into()))
-        );
-
-        assert_eq!(desk.offer(&binding, true), Ok((machine, true)));
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::BIND),
-            Err((Some(machine), words::AWAITING_JUDGEMENT.into()))
-        );
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::REPLICA),
-            Err((Some(machine), words::AWAITING_JUDGEMENT.into()))
-        );
-
-        desk.follow(&mut |_, _| Judgement::Refused("machine.unknown_machine".into()));
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::BIND),
-            Err((Some(machine), "machine.unknown_machine".into()))
-        );
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::REPLICA),
-            Err((Some(machine), "machine.unknown_machine".into()))
-        );
-
-        let other_only = BTreeSet::from([b"oneiron/other/1".to_vec()]);
-        desk.follow(&mut |_, _| Judgement::Admitted(other_only.clone()));
-        assert_eq!(desk.allows_dial(&endpoint, alpn::BIND), Ok(machine));
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::REPLICA),
-            Err((Some(machine), words::PROTOCOL_NOT_GRANTED.into()))
-        );
-
-        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
-        desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()));
-        assert_eq!(desk.allows_dial(&endpoint, alpn::BIND), Ok(machine));
-        assert_eq!(desk.allows_dial(&endpoint, alpn::REPLICA), Ok(machine));
-
+        let refused = |owner, word: &str| {
+            for protocol in [BIND, REPLICA] {
+                assert_eq!(
+                    desk.allows_dial(&endpoint, protocol),
+                    Err((owner, word.to_owned()))
+                );
+            }
+        };
+        refused(None, words::ENDPOINT_UNKNOWN);
+        assert_eq!(desk.offer(binding, true), Ok((id, true)));
+        refused(Some(id), words::AWAITING_JUDGEMENT);
+        let why = "machine.unknown_machine";
+        desk.follow(&mut |_, _| Judgement::Refused(why.into()));
+        refused(Some(id), why);
+        desk.follow(&mut |_, _| Judgement::Admitted(BTreeSet::new()));
+        refused(Some(id), words::PROTOCOL_NOT_GRANTED);
+        for protocol in [b"oneiron/other/1".as_slice(), REPLICA] {
+            desk.follow(&mut |_, _| Judgement::Admitted(BTreeSet::from([protocol.to_vec()])));
+            assert_eq!(desk.allows_dial(&endpoint, BIND), Ok(id));
+            let expected = if protocol == REPLICA {
+                Ok(id)
+            } else {
+                Err((Some(id), words::PROTOCOL_NOT_GRANTED.into()))
+            };
+            assert_eq!(desk.allows_dial(&endpoint, REPLICA), expected);
+        }
         assert_eq!(
             desk.follow(&mut |_, _| Judgement::Refused("machine.removed".into())),
-            vec![machine]
+            [id]
         );
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::BIND),
-            Err((Some(machine), words::MACHINE_REVOKED.into()))
-        );
-        assert_eq!(
-            desk.allows_dial(&endpoint, alpn::REPLICA),
-            Err((Some(machine), words::MACHINE_REVOKED.into()))
-        );
+        refused(Some(id), words::MACHINE_REVOKED);
     }
 }

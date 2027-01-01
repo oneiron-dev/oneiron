@@ -70,11 +70,6 @@ fn wrapper(bytes: &[u8]) -> io::Result<Option<(&str, &[u8])>> {
 /// (3.1.1.1.2) recommends that decoders support and encoders stay within.
 const WINDOW_LOG_MAX: u32 = 23;
 
-#[cfg(test)]
-fn decompress(frame: &[u8], limit: usize) -> io::Result<Vec<u8>> {
-    decompress_with_limit(frame, Some(limit))
-}
-
 /// The bytes of exactly one zstd frame, at most `limit` of them when set. They are counted as they
 /// come out, so nothing rests on the size a frame names or leaves out.
 fn decompress_with_limit(frame: &[u8], limit: Option<usize>) -> io::Result<Vec<u8>> {
@@ -203,80 +198,4 @@ pub(super) fn peer_hello(frame: Frame) -> io::Result<Vec<String>> {
     list.into_iter()
         .map(|name| text(name).map(str::to_owned))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{ErrorKind, Write};
-    use zstd::stream::write::Encoder;
-    use zstd::zstd_safe::get_frame_content_size;
-
-    /// One checksummed frame of `plain`, which names its size or leaves it out.
-    fn compress(plain: &[u8], named: bool, window_log: u32) -> Vec<u8> {
-        let mut encoder = Encoder::new(Vec::new(), 3).unwrap();
-        encoder.include_checksum(true).unwrap();
-        encoder.window_log(window_log).unwrap();
-        encoder
-            .set_pledged_src_size(named.then_some(plain.len() as u64))
-            .unwrap();
-        encoder.write_all(plain).unwrap();
-        let frame = encoder.finish().unwrap();
-        assert_eq!(get_frame_content_size(&frame).unwrap().is_some(), named);
-        frame
-    }
-
-    /// Several of zstd's 128 KiB blocks.
-    fn long() -> Vec<u8> {
-        (0..400_000u32).map(|i| (i / 7) as u8).collect()
-    }
-
-    fn refused(result: io::Result<Vec<u8>>, reason: &str) {
-        let error = result.unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert_eq!(error.to_string(), reason);
-    }
-
-    #[test]
-    fn the_limit_holds_whether_or_not_a_frame_names_its_size() {
-        let plain = long();
-        for named in [true, false] {
-            let frame = compress(&plain, named, 20);
-            for limit in [plain.len(), plain.len() + 1, usize::MAX] {
-                assert_eq!(decompress(&frame, limit).unwrap(), plain);
-            }
-            for limit in [0, 1, plain.len() - 1] {
-                refused(
-                    decompress(&frame, limit),
-                    "zstd frame exceeds the decoded limit",
-                );
-            }
-        }
-        assert!(decompress(&compress(b"", true, 20), 0).unwrap().is_empty());
-    }
-
-    #[test]
-    fn anything_but_one_whole_frame_is_invalid_data() {
-        let frame = compress(b"inner bytes", true, 20);
-        assert_eq!(decompress(&frame, 64).unwrap(), b"inner bytes");
-        for end in 0..frame.len() {
-            refused(decompress(&frame[..end], 64), "invalid zstd frame");
-        }
-        let mut damaged = frame.clone();
-        *damaged.last_mut().unwrap() ^= 1;
-        refused(decompress(&damaged, 64), "invalid zstd frame");
-        refused(decompress(b"no frame at all", 64), "invalid zstd frame");
-
-        let skippable = [0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0xff];
-        for two in [
-            [&frame[..], &[0]].concat(),
-            [&frame[..], &frame].concat(),
-            [&frame[..], &skippable].concat(),
-            [&skippable[..], &frame].concat(),
-        ] {
-            refused(decompress(&two, 64), "trailing data after the zstd frame");
-        }
-        // A skippable frame alone holds nothing, and nothing is no envelope.
-        assert!(Frame::decode(&decompress(&skippable, 64).unwrap()).is_err());
-    }
 }

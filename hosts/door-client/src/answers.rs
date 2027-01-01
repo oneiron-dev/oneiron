@@ -358,42 +358,34 @@ fn with_first(first: &Value, params: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/unix/mod.rs"]
+mod unix;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::BufRead;
-    use std::os::unix::net::UnixListener;
+    use serde_json::json;
 
-    // A done reply with no receipt must not be acted on as a committed call.
     #[test]
     fn a_done_reply_with_a_null_receipt_is_not_reached() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = dir.path().join("door.sock");
-        let listener = UnixListener::bind(&door).unwrap();
-        let server = std::thread::spawn(move || {
-            for receipt in ["null", "{\"row\":1}"] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = String::new();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut request)
-                    .unwrap();
-                writeln!(
-                    stream,
-                    "{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"answer\":\"done\",\"receipt\":{receipt},\"held\":null,\"output_raw\":\"6869\"}}}}"
-                )
-                .unwrap();
+        for receipt in [Value::Null, json!({"row":1})] {
+            let reply = json!({"jsonrpc":"2.0","id":1,"result":{
+                "answer":"done","receipt":receipt,"held":null,"output_raw":"6869"
+            }});
+            let (answer, calls) = unix::exchange(
+                |door| raw_call(door, r#"{"call":"one-call"}"#),
+                |_| Some(reply.to_string()),
+            );
+            assert_eq!(calls.len(), 1);
+            if receipt.is_null() {
+                assert_eq!(answer.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            } else {
+                let RawAnswer::Reached { line, output } = answer.unwrap() else {
+                    panic!("missing receipt")
+                };
+                assert_eq!(line, format!("{reply}\n").as_bytes());
+                assert_eq!(output.as_deref(), Some(b"hi".as_slice()));
             }
-        });
-        let refused = raw_call(&door, "{\"call\":\"one-call\"}");
-        assert!(
-            matches!(&refused, Err(e) if e.kind() == io::ErrorKind::InvalidData),
-            "a done reply with a null receipt was taken as reached: {refused:?}"
-        );
-        match raw_call(&door, "{\"call\":\"one-call\"}") {
-            Ok(RawAnswer::Reached { output, .. }) => {
-                assert_eq!(output, Some(b"hi".to_vec()), "the receipted output differs")
-            }
-            other => panic!("a done reply with a receipt was not reached: {other:?}"),
         }
-        server.join().unwrap();
     }
 }

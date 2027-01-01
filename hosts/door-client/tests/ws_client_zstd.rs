@@ -1,42 +1,21 @@
-//! The peer shares RFC 6455, MessagePack and zstd with the client. It writes every envelope, bare
-//! or wrapped, by hand: in particular it never uses Frame to read or write the wire.
-
-use core_people::Challenge;
-use core_secret::PublicKey;
-use host_door_client::OwnKey;
-use host_door_client::ws::Wire;
+mod peer;
+use host_door_client::{
+    OwnKey,
+    ws::{Wire, codec},
+};
+use peer::*;
 use rmpv::Value;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::thread;
-use std::time::Duration;
-use tungstenite::protocol::frame::Frame as RawFrame;
-use tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
-use tungstenite::{Message, WebSocket, accept};
-
-const URI: &str = "ws://localhost/door";
-const LIMIT: usize = 4 * 1024 * 1024;
-
-type Peer = WebSocket<TcpStream>;
-
-fn pair() -> (TcpStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (server, _) = listener.accept().unwrap();
-    for stream in [&client, &server] {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-    }
-    (client, server)
-}
-
-fn pack(value: Value) -> Vec<u8> {
-    let mut data = Vec::new();
-    rmpv::encode::write_value(&mut data, &value).unwrap();
-    data
-}
-
+use std::{
+    io::{ErrorKind, Write},
+    thread,
+};
+use tungstenite::{
+    Message,
+    protocol::frame::{
+        Frame as RawFrame,
+        coding::{CloseCode, Data, OpCode},
+    },
+};
 fn bin(bytes: &[u8]) -> Value {
     Value::Binary(bytes.to_vec())
 }
@@ -47,13 +26,7 @@ fn map(fields: &[(&str, Value)]) -> Vec<u8> {
 }
 
 fn answer(id: u64, seq: u64, last: bool, payload: &[u8]) -> Vec<u8> {
-    map(&[
-        ("type", "rpc.response".into()),
-        ("id", id.into()),
-        ("seq", seq.into()),
-        ("last", last.into()),
-        ("payload", bin(payload)),
-    ])
+    envelope("rpc.response", id, seq, Some(last), payload)
 }
 
 /// One zstd frame, which leaves out the size of what it holds.
@@ -67,55 +40,6 @@ fn named(codec: &str, compressed: &[u8]) -> Vec<u8> {
 
 fn wrap(envelope: &[u8]) -> Vec<u8> {
     named("zstd", &compress(envelope))
-}
-
-/// The client's next message is one bare envelope, whatever its peer can read.
-fn expect(peer: &mut Peer, kind: &str, id: u64, payload: &[u8]) {
-    let Message::Binary(bytes) = peer.read().unwrap() else {
-        panic!("expected binary")
-    };
-    let mut input = &bytes[..];
-    let envelope = rmpv::decode::read_value(&mut input).unwrap();
-    assert!(input.is_empty());
-    assert_eq!(envelope.as_map().unwrap().len(), 4);
-    assert_eq!(envelope["type"].as_str(), Some(kind));
-    assert_eq!(envelope["id"].as_u64(), Some(id));
-    assert_eq!(envelope["seq"].as_u64(), Some(0));
-    assert_eq!(envelope["payload"], bin(payload));
-}
-
-fn expect_close(peer: &mut Peer, code: CloseCode) {
-    let Message::Close(Some(close)) = peer.read().unwrap() else {
-        panic!("expected close")
-    };
-    assert_eq!(close.code, code);
-    let _ = peer.flush();
-}
-
-fn challenge(stream: &mut TcpStream, key: PublicKey) {
-    let challenge = Challenge {
-        vault: None,
-        machine: key.id(),
-        nonce: host_door_client::fresh_bytes(),
-        at: Default::default(),
-    };
-    writeln!(stream, "{}", serde_json::to_string(&challenge).unwrap()).unwrap();
-}
-
-/// Both hellos of one new connection. Each end offers to read zstd.
-fn peer(mut stream: TcpStream, key: PublicKey) -> Peer {
-    challenge(&mut stream, key);
-    let mut peer = accept(stream).unwrap();
-    let offer = pack(Value::Array(vec!["zstd".into()]));
-    expect(&mut peer, "hello", 0, &offer);
-    let hello = map(&[
-        ("type", "hello".into()),
-        ("id", 0.into()),
-        ("seq", 0.into()),
-        ("payload", bin(&offer)),
-    ]);
-    peer.send(Message::binary(hello)).unwrap();
-    peer
 }
 
 /// What is wrong with a message, and the message. The good one is `wrap(&rest)`.
@@ -175,15 +99,14 @@ fn bad_messages() -> Vec<(&'static str, Message)> {
 
 #[test]
 fn a_bad_message_closes_with_1002_and_delivers_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
+    let own = OwnKey::in_memory();
     let key = own.public();
     for (why, message) in bad_messages() {
         for raw in [false, true] {
             let (client, server) = pair();
             let message = message.clone();
             let host = thread::spawn(move || {
-                let mut ws = peer(server, key);
+                let mut ws = peer(server, key, &["zstd"]);
                 expect(&mut ws, "rpc.request", 7, b"act");
                 // The first part is good. It must not be delivered without the rest.
                 let part = wrap(&answer(7, 0, false, b"part"));
@@ -202,5 +125,71 @@ fn a_bad_message_closes_with_1002_and_delivers_nothing() {
             assert!(wire.call(&own, 8, b"act").is_err(), "{why}");
             assert!(host.join().is_ok(), "{why}");
         }
+    }
+}
+
+// A single checksummed frame crossing several 128 KiB blocks. The envelope
+// must fit both before and after decoding, even when zstd omits its size.
+#[test]
+fn both_limits_hold_with_or_without_a_pledged_size() {
+    let bytes: Vec<_> = (0..400_000u32).map(|i| (i / 7) as u8).collect();
+    let plain = answer(7, 0, true, &bytes);
+    for named_size in [true, false] {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.include_checksum(true).unwrap();
+        encoder.window_log(20).unwrap();
+        encoder
+            .set_pledged_src_size(named_size.then_some(plain.len() as u64))
+            .unwrap();
+        encoder.write_all(&plain).unwrap();
+        let frame = encoder.finish().unwrap();
+        let size = zstd::zstd_safe::get_frame_content_size(&frame).unwrap();
+        assert_eq!(size, named_size.then_some(plain.len() as u64));
+        let wrapped = named("zstd", &frame);
+        let read = |limit| codec::decode(&wrapped, &["zstd".into()], limit);
+        for limit in [plain.len(), plain.len() + 1, usize::MAX] {
+            assert!(read(limit).unwrap().payload == bytes);
+        }
+        for limit in [0, 1, wrapped.len() - 1, wrapped.len(), plain.len() - 1] {
+            let err = read(limit).unwrap_err();
+            let why = if limit < wrapped.len() {
+                "frame exceeds the decoded limit"
+            } else {
+                "zstd frame exceeds the decoded limit"
+            };
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), why);
+        }
+        let mut damaged = frame;
+        *damaged.last_mut().unwrap() ^= 1;
+        assert_invalid(&damaged, "invalid zstd frame");
+    }
+}
+
+fn assert_invalid(frame: &[u8], reason: &str) {
+    let wrapper = named("zstd", frame);
+    let err = codec::decode(&wrapper, &["zstd".into()], LIMIT).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert_eq!(err.to_string(), reason);
+}
+
+#[test]
+fn exactly_one_complete_frame_must_hold_an_envelope() {
+    let frame = compress(&answer(7, 0, true, b"inner bytes"));
+    for end in 0..frame.len() {
+        assert_invalid(&frame[..end], "invalid zstd frame");
+    }
+    assert_invalid(b"no frame at all", "invalid zstd frame");
+    let skippable = [0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0xff];
+    for two in [
+        [&frame[..], &[0]].concat(),
+        [&frame[..], &frame].concat(),
+        [&frame[..], &skippable].concat(),
+        [&skippable[..], &frame].concat(),
+    ] {
+        assert_invalid(&two, "trailing data after the zstd frame");
+    }
+    for empty in [&skippable[..], &compress(b"")] {
+        assert_invalid(empty, "invalid MessagePack");
     }
 }

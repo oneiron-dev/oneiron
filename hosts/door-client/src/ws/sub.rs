@@ -341,180 +341,94 @@ fn parse_sub_reply(line: &[u8]) -> io::Result<SubReply<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ws::rpc::Inbox as RpcInbox;
+    use crate::ws::rpc;
+    use serde_json::json;
 
-    #[test]
-    fn sub_inbox_reassembles_multiple_chunked_answers_and_separates_id_space_from_rpc() {
-        let mut rpc = RpcInbox::with_limit(Some(4096));
-        let mut subs = Inbox::with_limit(Some(4096));
-
-        // Same numeric id=5 in BOTH namespaces without colliding.
-        rpc.begin(5).unwrap();
-        subs.open(5).unwrap();
-
-        let answer_1 = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":1,"#,
-            r#""output_raw":"01","receipt":null},"commit":10}"#,
-        )
-        .as_bytes()
-        .to_vec();
-        let split = answer_1.len() / 2;
-        assert_eq!(
-            subs.accept(Frame {
-                kind: "sub.data".into(),
-                id: 5,
-                seq: 0,
-                last: Some(false),
-                payload: answer_1[..split].to_vec(),
-            })
-            .unwrap(),
-            None
-        );
-        // Interleaved rpc.response on the same id=5 does not touch sub.data.
-        assert_eq!(
-            subs.accept(Frame {
-                kind: "rpc.response".into(),
-                id: 5,
-                seq: 0,
-                last: Some(true),
-                payload: b"rpc".to_vec(),
-            })
-            .unwrap(),
-            None
-        );
-        let u1 = subs
-            .accept(Frame {
-                kind: "sub.data".into(),
-                id: 5,
-                seq: 1,
-                last: Some(true),
-                payload: answer_1[split..].to_vec(),
-            })
-            .unwrap()
-            .expect("first sub.data completes");
-        assert_eq!(u1.id, 5);
-        assert_eq!(u1.commit, 10);
-        assert_eq!(u1.line, answer_1);
-
-        // Second answer on id=5 restarts at seq=0 and carries an error reply (refusal as answer).
-        let answer_2 = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"denied","#,
-            r#""data":{"word":"grant.missing_power","receipt":null}},"commit":11}"#,
-        )
-        .as_bytes()
-        .to_vec();
-        let u2 = subs
-            .accept(Frame {
-                kind: "sub.data".into(),
-                id: 5,
-                seq: 0,
-                last: Some(true),
-                payload: answer_2.clone(),
-            })
-            .unwrap()
-            .expect("second sub.data completes");
-        assert_eq!(u2.id, 5);
-        assert_eq!(u2.commit, 11);
-        assert!(subs.is_open(5));
-
-        // Closing id=5 ignores in-flight draining frames while rejecting never-opened ids.
-        assert!(subs.close(5));
-        assert_eq!(
-            subs.accept(Frame {
-                kind: "sub.data".into(),
-                id: 5,
-                seq: 0,
-                last: Some(true),
-                payload: answer_2,
-            })
-            .unwrap(),
-            None
-        );
-        assert!(
-            subs.accept(Frame {
-                kind: "sub.data".into(),
-                id: 99,
-                seq: 0,
-                last: Some(true),
-                payload: answer_1,
-            })
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn beat_config_validates_holder_thresholds() {
-        assert!(Beat::new(Duration::ZERO).is_err());
-        assert!(
-            Beat::with_interval(Duration::from_millis(100), Duration::from_millis(100)).is_err()
-        );
-        assert!(Beat::with_interval(Duration::from_millis(100), Duration::ZERO).is_err());
-        let b = Beat::new(Duration::from_millis(300)).unwrap();
-        assert_eq!(b.silent_after, Duration::from_millis(300));
-        assert!(b.every > Duration::ZERO && b.every < b.silent_after);
-    }
-
-    #[test]
-    fn a_batched_answer_has_the_same_decoded_bound_as_sub_data() {
-        let data = serde_json::json!({"jsonrpc":"2.0", "id":1, "commit":1, "result":{}});
-        let line = format!("{data}\n");
-        let batch = serde_json::json!({"jsonrpc":"2.0", "items":[{"id":1, "data":data}]});
-        for limit in [line.len() - 1, line.len()] {
-            let mut subs = Inbox::with_limit(Some(limit));
-            subs.open(1).unwrap();
-            let answer = subs.accept_batch(Frame {
-                kind: "sub.batch".into(),
-                id: 1,
-                seq: 0,
-                last: Some(true),
-                payload: serde_json::to_vec(&batch).unwrap(),
-            });
-            assert_eq!(answer.is_ok(), line.len() <= limit);
+    fn frame(kind: &str, id: u64, seq: u64, last: bool, payload: &[u8]) -> Frame {
+        Frame {
+            kind: kind.into(),
+            id,
+            seq,
+            last: Some(last),
+            payload: payload.to_vec(),
         }
     }
 
     #[test]
-    fn sub_inbox_reassembles_chunked_sub_batch_and_skips_draining_ids() {
-        let mut subs = Inbox::with_limit(Some(4096));
-        subs.open(1).unwrap();
-        subs.open(2).unwrap();
-        subs.open(3).unwrap();
-        assert!(subs.close(2));
+    fn a_shared_id_routes_to_both_inboxes_across_any_split() {
+        let done = br#"{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":1,"output_raw":"01","receipt":null},"commit":10}"#;
+        let refused = br#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"denied","data":{"word":"grant.missing_power","receipt":null}},"commit":11}"#;
+        let rpc_reply = || frame("rpc.response", 5, 0, true, b"rpc");
+        let data = |id, seq, last, bytes: &[u8]| frame("sub.data", id, seq, last, bytes);
+        for split in 0..=done.len() {
+            let mut rpc = rpc::Inbox::with_limit(Some(4096));
+            let mut subs = Inbox::with_limit(Some(4096));
+            rpc.begin(5).unwrap();
+            subs.open(5).unwrap();
+            let first = || data(5, 0, false, &done[..split]);
+            assert_eq!(rpc.accept(first()).unwrap(), None);
+            assert_eq!(subs.accept(first()).unwrap(), None);
+            assert_eq!(subs.accept(rpc_reply()).unwrap(), None);
+            assert_eq!(rpc.accept(rpc_reply()).unwrap(), Some((5, b"rpc".to_vec())));
+            for (part, line, commit) in [
+                (data(5, 1, true, &done[split..]), &done[..], 10),
+                (data(5, 0, true, refused), &refused[..], 11),
+            ] {
+                let update = subs.accept(part).unwrap().unwrap();
+                assert_eq!(
+                    (update.id, update.commit, update.line.as_slice()),
+                    (5, commit, line)
+                );
+            }
+            assert!(subs.is_open(5));
+            assert!(subs.close(5));
+            assert_eq!(subs.accept(data(5, 0, true, refused)).unwrap(), None);
+            assert!(subs.accept(data(99, 0, true, done)).is_err());
+        }
+    }
 
-        let payload = concat!(
-            r#"{"jsonrpc":"2.0","items":["#,
-            r#"{"id":1,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":1,"output_raw":"01","receipt":null},"commit":20}},"#,
-            r#"{"id":2,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":2,"output_raw":"02","receipt":null},"commit":20}},"#,
-            r#"{"id":3,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":3,"output_raw":"03","receipt":null},"commit":20}}"#,
-            r#"]}"#,
-        )
-        .as_bytes()
-        .to_vec();
-        let split = payload.len() / 2;
-        assert!(
-            subs.accept_batch(Frame {
-                kind: "sub.batch".into(),
-                id: 1,
-                seq: 0,
-                last: Some(false),
-                payload: payload[..split].to_vec(),
-            })
-            .unwrap()
-            .is_empty()
-        );
-        let updates = subs
-            .accept_batch(Frame {
-                kind: "sub.batch".into(),
-                id: 1,
-                seq: 1,
-                last: Some(true),
-                payload: payload[split..].to_vec(),
-            })
-            .unwrap();
-        assert_eq!(updates.len(), 2);
-        assert_eq!(updates[0].id, 1);
-        assert_eq!(updates[0].commit, 20);
-        assert_eq!(updates[1].id, 3);
-        assert_eq!(updates[1].commit, 20);
+    #[test]
+    fn beat_config_validates_holder_thresholds() {
+        let ms = Duration::from_millis;
+        assert!(Beat::new(Duration::ZERO).is_err());
+        for interval in [0, 100, 101] {
+            assert!(Beat::with_interval(ms(100), ms(interval)).is_err());
+        }
+        let b = Beat::new(ms(300)).unwrap();
+        assert_eq!(b.silent_after, ms(300));
+        assert!(b.every > Duration::ZERO && b.every < b.silent_after);
+    }
+
+    #[test]
+    fn batched_answers_respect_the_individual_limit_and_skip_draining_ids() {
+        let item = |id| {
+            json!({"id":id, "data":{"jsonrpc":"2.0","id":1,"commit":20,
+            "result":{"answer":"done","output":id,"output_raw":format!("0{id}"),"receipt":null}}})
+        };
+        let payload =
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","items":[item(1),item(2),item(3)]}))
+                .unwrap();
+        let line = format!("{}\n", item(1)["data"]);
+        let length = line.len();
+        for limit in [length - 1, length, 4096] {
+            let mut subs = Inbox::with_limit(Some(limit));
+            for id in 1..=3 {
+                subs.open(id).unwrap();
+            }
+            assert!(subs.close(2));
+            let (a, b) = payload.split_at(payload.len() / 2);
+            assert!(
+                subs.accept_batch(frame("sub.batch", 1, 0, false, a))
+                    .unwrap()
+                    .is_empty()
+            );
+            let result = subs.accept_batch(frame("sub.batch", 1, 1, true, b));
+            assert_eq!(result.is_ok(), limit >= length);
+            if let Ok(updates) = result {
+                let heads: Vec<_> = updates.iter().map(|u| (u.id, u.commit)).collect();
+                assert_eq!(heads, [(1, 20), (3, 20)]);
+                assert_eq!(updates[0].line, line.as_bytes());
+            }
+        }
     }
 }

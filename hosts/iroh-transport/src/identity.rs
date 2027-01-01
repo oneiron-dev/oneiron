@@ -109,3 +109,15 @@ impl fmt::Debug for TransportIdentity {
         )
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_signer() -> PurposeSigner {
+    let mut keys = core_secret::Keystore::in_memory();
+    let handle = keys.generate();
+    keys.signer_for(&handle, PURPOSE_TRANSPORT_BINDING).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn test_identity() -> TransportIdentity {
+    TransportIdentity::of_machine(&test_signer()).unwrap()
+}
