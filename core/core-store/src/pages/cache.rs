@@ -30,6 +30,9 @@ pub(crate) enum Memory {
     Most(u64),
 }
 
+/// The number a store begins with, until whoever drives it says another: a vault of any size opens and answers in it.
+pub(crate) const DEFAULT_CACHE_BYTES: u64 = 192 * 1024 * 1024;
+
 /// What the cache holds now and what it did since it was made, by part.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counted {

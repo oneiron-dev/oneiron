@@ -58,6 +58,16 @@ pub(crate) const PART_LARGE: u8 = 10;
 /// `a-program-names-the-tier-of-a-thing`). The row's entry stays in its page without the body and names the
 /// body's hash and length ([`file::Held::away`]); the body's entry has the commit of the row's.
 pub(crate) const PART_BODY: u8 = 11;
+/// In the file of the words: the sums of the word index ([`crate::word_rows`]), one entry.
+pub(crate) const PART_WORD_META: u8 = 12;
+/// In the file of the words: what a search reads of 256 documents, in columns.
+pub(crate) const PART_WORD_COLS: u8 = 13;
+/// In the file of the words: what is said of one document beside its words, by its number.
+pub(crate) const PART_WORD_DOC: u8 = 14;
+/// In the file of the words: the numbers of the documents of one row.
+pub(crate) const PART_WORD_BY_ROW: u8 = 15;
+/// In the file of the words: a stretch of the postings of one term.
+pub(crate) const PART_WORD_LOTS: u8 = 16;
 
 /// One copy, an entry of the list: where it lies, how it is packed, its file and its bytes there, and when it was
 /// last read good. The list's head is laid out with all of them from format 9 on, also where only a later piece

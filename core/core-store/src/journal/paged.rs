@@ -29,7 +29,7 @@ use crate::pages::{List, Listed, PART_FEED, PART_INDEX, PART_ROWS, entry_at};
 use crate::state::over::Written;
 use crate::state::over::row_slot;
 use crate::state::{Cursor, State};
-use crate::word_rows::Words;
+use crate::word_rows::{WORDS_PIECE_BYTES, Words};
 use crate::words;
 use crate::{BlobHash, RowKey};
 use core_base::register::{Name, Refusal};
@@ -329,6 +329,8 @@ pub(super) struct Wrote {
     rows_new: Option<FileWritten>,
     made_new: Option<FileWritten>,
     words_new: Option<FileWritten>,
+    /// True when the words are what their file says already: it stays in the list, and none was written.
+    words_stay: bool,
     rows_taken: usize,
     made_taken: usize,
     /// True when the new file of rows holds a row, or a mark of one gone, whose older body lies in a file of bodies.
@@ -767,40 +769,19 @@ impl JournalEngine {
         Ok((Some(written), taken))
     }
 
-    /// Writes the file of the words whole under its temporary name: every row the words stand
-    /// for, as a store writes them, and beside them what an open would else read from the rows
-    /// of the vault to count them ([`Words::sides`]). None for a vault with no words.
+    /// Writes the file of the words under its temporary name: every row the words stand for, as a store writes them,
+    /// and beside them the word index in pages ([`Words::run`]). What the file of before says and nothing changed is
+    /// carried over as it lies. None for a vault with no words.
     fn write_words(&self, words: &Words, name: FileName) -> Result<Option<FileWritten>, Refusal> {
-        let mut rows = words.written();
-        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let rows = rows.iter().map(|(key, which)| {
-            let (row, seq) = words.row_written(*which);
-            let slot = Slot {
-                part: PART_ROWS,
-                table: key.table.clone(),
-                key: key.key.clone(),
-            };
-            (
-                slot,
-                Entry {
-                    seq,
-                    held: Held::Row(row),
-                },
-            )
-        });
-        let side = |(part, table, key, bytes): (u8, Name, Vec<u8>, Vec<u8>)| {
-            (
-                Slot { part, table, key },
-                Entry {
-                    seq: 0,
-                    held: Held::Bytes(bytes),
-                },
-            )
+        let words = words.to_write();
+        // A read of the file of before that failed on the way, and was answered as if nothing were there, ends the
+        // file it was for.
+        let failed = std::iter::once_with(|| words.unread()).flatten().map(Err);
+        let mut run = words.run().chain(failed).map(|next| next.map_err(refused));
+        let packing = Packing {
+            piece_bytes: WORDS_PIECE_BYTES,
+            ..Packing::of(self.compress.load(Ordering::SeqCst))
         };
-        let mut sides: Vec<(Slot, Entry)> = words.sides().into_iter().map(side).collect();
-        sides.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut run = rows.chain(sides).map(Ok);
-        let packing = Packing::of(self.compress.load(Ordering::SeqCst));
         let written = write_run(
             self.files.as_ref(),
             &self.key,
@@ -870,7 +851,7 @@ impl JournalEngine {
             kinds,
             rows,
             made: list(&stand.made),
-            words: stand.words.as_ref().map(|words| words.listed.clone()),
+            words: stand.words.as_ref().map(|words| words.lying.listed.clone()),
             large,
             indexes: facts
                 .indexes
@@ -990,7 +971,12 @@ impl JournalEngine {
             )?,
             false => (None, 0),
         };
-        let words_new = self.write_words(job.words, words_name)?;
+        // An erase writes them again whatever they say: nothing of a file from before it stays.
+        let words_stay = !job.at_once && job.words.stand_in(old);
+        let words_new = match words_stay {
+            true => None,
+            false => self.write_words(job.words, words_name)?,
+        };
         self.step(beside, CompactionStep::ImagePartWritten)?;
         self.step(beside, CompactionStep::ImageWritten)?;
         let all_new = [&rows_new, &made_new, &words_new];
@@ -1002,6 +988,7 @@ impl JournalEngine {
             rows_new,
             made_new,
             words_new,
+            words_stay,
             rows_taken,
             made_taken,
             bodies_shadowed: shadowed.get(),
@@ -1017,6 +1004,7 @@ impl JournalEngine {
             rows_new,
             made_new,
             words_new,
+            words_stay,
             rows_taken,
             made_taken,
             bodies_shadowed,
@@ -1031,8 +1019,10 @@ impl JournalEngine {
             files.extend(rest.iter().cloned());
             Ok::<_, Refusal>(files)
         };
-        let lying = |written: &FileWritten| {
-            Arc::new(Lying::new(&self.files, &self.cache, Listed::here(written)))
+        let words = match (&words_new, words_stay) {
+            (Some(written), _) => Some(self.open_written(written)?),
+            (None, true) => old.words.clone(),
+            (None, false) => None,
         };
         let stand = Arc::new(Stand {
             files: self.files.clone(),
@@ -1040,7 +1030,7 @@ impl JournalEngine {
             cache: self.cache.clone(),
             rows: with_new(&rows_new, &old.rows[rows_taken..])?,
             made: with_new(&made_new, &old.made[made_taken..])?,
-            words: words_new.as_ref().map(lying),
+            words,
             bodies: old.bodies.clone(),
         });
         let was = matches!(&before, Head::List(head) if head.superseded);
@@ -1070,10 +1060,10 @@ impl JournalEngine {
                 false => self.doom_file(&open.lying),
             }
         }
-        if let Some(words) = &old.words {
+        if let Some(words) = old.words.as_ref().filter(|_| !words_stay) {
             match job.at_once {
-                true => self.wrote("remove the old file of the words", words.remove_now())?,
-                false => self.doom_file(words),
+                true => self.wrote("remove the old file of the words", words.lying.remove_now())?,
+                false => self.doom_file(&words.lying),
             }
         }
         if job.at_once {

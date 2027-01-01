@@ -366,8 +366,9 @@ pub(crate) struct Stand {
     pub rows: Vec<Arc<Open>>,
     /// The files made from rows (the entries of the kept indexes), newest first.
     pub made: Vec<Arc<Open>>,
-    /// The file of the words: read whole at open, written whole by each compaction.
-    pub words: Option<Arc<Lying>>,
+    /// The file of the words: read a page at a time like the files of rows, written again by each compaction that
+    /// finds the words changed.
+    pub words: Option<Arc<Open>>,
     /// The files of bodies that left their pages, newest first, each packed as the pair of its tier says. A merge
     /// takes none of them along: only a move of texts and an erase write one again.
     pub bodies: Vec<Arc<Open>>,

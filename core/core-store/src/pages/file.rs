@@ -1584,6 +1584,20 @@ impl PageFile {
         }
     }
 
+    /// [`PageFile::ahead_part`], and no page is read that can hold no entry of `part`.
+    pub fn ahead_part_alone<'a>(
+        &'a self,
+        files: &'a dyn StoreFiles,
+        key: &'a FileKey,
+        part: u8,
+    ) -> Ahead<'a> {
+        let past = self.pages.partition_point(|page| page.first.part <= part);
+        Ahead {
+            end: past as u32,
+            ..self.ahead_part(files, key, part)
+        }
+    }
+
     /// The range of pages that could hold a slot of this table, from the first keys alone.
     fn pages_of_table(&self, part: u8, table: &Name) -> Option<(u32, u32)> {
         let first = Slot {

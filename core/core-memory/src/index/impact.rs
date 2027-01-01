@@ -208,8 +208,7 @@ impl<'a> Search<'a> {
 
     /// The row `document` stands for: the row the view reads whole to say whether it gives the document.
     fn row_of(&self, document: u32) -> Option<RowKey> {
-        let (row, _) = self.index.named(document)?;
-        Some(row.clone())
+        self.index.named(document).map(|(row, _)| row)
     }
 
     /// The page of `document` and its place in the page.
@@ -408,7 +407,7 @@ impl<'a> Search<'a> {
     /// The hits of `ranked`, each with its document, handed to `take` until it says false: by the score at the answer's
     /// precision, then the newest, then the smallest key.
     fn rank(&self, mut ranked: BinaryHeap<(u32, u32)>, take: &mut dyn FnMut((Hit, u32)) -> bool) {
-        let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
+        let mut tied: Vec<(Moment, Reverse<RowKey>, u32)> = Vec::new();
         while let Some((bits, document)) = ranked.pop() {
             tied.clear();
             let mut next = Some(document);
@@ -419,8 +418,8 @@ impl<'a> Search<'a> {
                 next = ranked.peek().is_some_and(|(more, _)| *more == bits).then(|| ranked.pop()).flatten().map(|(_, document)| document);
             }
             tied.sort_unstable_by(|a, b| b.cmp(a));
-            for (_, Reverse(row), document) in &tied {
-                if !take((Hit { row: (*row).clone(), score: f32::from_bits(bits) }, *document)) {
+            for (_, Reverse(row), document) in tied.drain(..) {
+                if !take((Hit { row, score: f32::from_bits(bits) }, document)) {
                     return;
                 }
             }

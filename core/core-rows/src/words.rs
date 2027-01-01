@@ -61,7 +61,7 @@ pub type Ground = (Name, Place, u8);
 
 /// Moment-free marks. The last three fields keep changes of rule, holders and
 /// row-specific restrictions from making an open count cover a restricted row.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Facet {
     pub ground: Ground,
     pub sources: BTreeSet<(Place, u8)>,
@@ -157,5 +157,5 @@ pub trait WordIndex {
     /// of them; and whether it counts as a word document in the corpus.
     fn witness(&self, document: u32) -> Option<(RowKey, bool)>;
     /// The row a document is of and when that row was written, as its postings say.
-    fn named(&self, document: u32) -> Option<(&RowKey, Moment)>;
+    fn named(&self, document: u32) -> Option<(RowKey, Moment)>;
 }
