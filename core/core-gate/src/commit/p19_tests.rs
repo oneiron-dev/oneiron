@@ -163,7 +163,6 @@ pub(crate) fn page_req(
     tag: &str,
     key_bytes: &[u8],
     body: &[u8],
-    expected: Expected,
     write_class: WriteClass,
     ms: u64,
     place: Place,
@@ -175,7 +174,7 @@ pub(crate) fn page_req(
         place,
         body.to_vec(),
     );
-    let batch = Batch::new().expect(row_key, expected).put(draft);
+    let batch = Batch::new().expect(row_key, Expected::Absent).put(draft);
     let actor = Holder::machine(gate.machine);
     let call = CallId::of(&[b"p19-call", tag.as_bytes()]);
 
@@ -193,7 +192,6 @@ fn page(gate: &Gate, key: &str, body: &[u8], ms: u64) -> GroupWriteRequest {
         key,
         key.as_bytes(),
         body,
-        Expected::Absent,
         WriteClass::PageData,
         ms,
         vault_place(),
@@ -292,7 +290,6 @@ fn p19_fake_clock_group_commit_cas_window_zero_opt_out_and_presence_lane() {
         "non-page",
         b"non-page-1",
         b"direct-body",
-        Expected::Absent,
         WriteClass::DeclaredBatchEligible,
         500,
         place,
@@ -324,7 +321,6 @@ fn p19_fake_clock_group_commit_cas_window_zero_opt_out_and_presence_lane() {
         "w1-cas-loser",
         b"page-w1",
         b"loser-payload",
-        Expected::Absent,
         WriteClass::PageData,
         1_140,
         place,
@@ -569,7 +565,6 @@ fn p19_direct_commit_preserves_acts_and_slh_dsa_and_fails_closed_without_signing
         "direct-slh-dsa",
         b"direct-slh-key",
         b"slh-payload",
-        Expected::Absent,
         WriteClass::DirectOnly,
         500,
         place,
@@ -621,7 +616,6 @@ fn p19_direct_commit_preserves_acts_and_slh_dsa_and_fails_closed_without_signing
             label,
             label.as_bytes(),
             b"body",
-            Expected::Absent,
             WriteClass::DirectOnly,
             ms,
             place,

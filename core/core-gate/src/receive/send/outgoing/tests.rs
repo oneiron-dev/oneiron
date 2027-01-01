@@ -46,7 +46,6 @@ fn page(
         tag,
         key,
         body,
-        Expected::Absent,
         WriteClass::PageData,
         ms,
         place,
