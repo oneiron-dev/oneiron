@@ -2683,6 +2683,25 @@ def cmd_self_test() -> int:
         assert entries[2].break_kind == "delete_line" and entries[2].guard_kind == "unit"
         assert entries[3].break_kind == "delete_arm"
 
+        # Two suites may export a same-named function. Only a unique qualified
+        # registration can satisfy a guard after a move.
+        def suite(name: str, test: str) -> CompiledTestBinary:
+            binary = CompiledTestBinary(
+                "demo-crate", name, "test", f"tests/{name}/main.rs", "", str(cdir), {}
+            )
+            binary.test_names = {test}
+            return binary
+
+        first = suite("first", "demo::empty_refused")
+        other = suite("other", "elsewhere::empty_refused")
+        assert find_guard(entries[0], [first]) is None
+        (cdir / "tests").mkdir()
+        (cdir / "tests" / "demo.rs").touch()
+        assert find_guard(entries[0], [other]) is None
+        assert find_guard(entries[0], [other, first]) == (first, "demo::empty_refused")
+        duplicate = suite("duplicate", "demo::empty_refused")
+        assert find_guard(entries[0], [first, duplicate]) is None
+
         # Function scoping disambiguates `if empty {` (present in both Foo::check and other, plus comment!)
         r0 = resolve_break(cdir, entries[0])
         assert r0.ok and len(r0.spans) == 1 and not r0.is_const_fn
