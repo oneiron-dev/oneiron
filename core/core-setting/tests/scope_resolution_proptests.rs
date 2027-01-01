@@ -2,9 +2,11 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueBound};
+use core_decls::setting::{
+    ChangeSigner, CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueBound,
+};
 use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
-use core_rows::store::{Change, Stamp};
+use core_rows::store::{Batch, Draft};
 use core_scope::acts::Rosters;
 use core_scope::disclosure::{Clamp, Presence, Tier};
 use core_scope::roles::RoomRoles;
@@ -12,22 +14,31 @@ use core_scope::room::RoomRoster;
 use core_scope::{
     ActorKind, Axis, Moment, ParentChain, Place, ScopeValue, ScopeValueRules, Sight, Window, level,
 };
+use core_setting::SettingPlace::Vault;
 use core_setting::{
     ACT_MOVE_MARK, ACT_SET, ActProofs, Actor, Caller, CircleAccess, CircleRecord, Combination,
-    Doubt, GovernanceAt, GovernanceProof, GovernanceReviewPayload, Governors, KeyTable, Kin,
-    MarkMove, MayChange, OwnerGrant, ReadAt, ReadContext, SettingActPayload, SettingFold,
-    SettingHanded, SettingPart, SettingPlace, SlotId, SlotStanding, SlotWrite, Source,
-    first_commit, may_change, move_mark, no_wider_of, set, value_in_force, words,
+    Direction, Doubt, GovernanceAt, GovernanceProof, GovernanceReviewPayload, Governors, InForce,
+    KIND_MARK, KIND_VALUE, KeyTable, Kin, MarkMove, MayChange, OwnerGrant, ReadAt, ReadContext,
+    SettingActPayload, SettingFold, SettingHanded, SettingPart, SettingPlace, SlotId, SlotStanding,
+    SlotWrite, Source, classify_change, classify_pin_change, clear, clear_pin_as, first_commit,
+    mark_in_force, mark_row_key, may_change, move_mark, no_wider_of, pin_as, pin_value_row_key,
+    projection, set, store_place, value_in_force, value_row_key, words,
 };
-use core_store::{Snapshot, Store};
+use core_store::Snapshot;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseResult;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod support;
+use support::Settings;
 
 const NORMAL_CAP: Name = Name::new("test.normal_cap");
 const RISKY_CAP: Name = Name::new("test.risky_cap");
 const RISKY_MODE: Name = Name::new("test.risky_mode");
 const CIRCLE_CAP: Name = Name::new("test.circle_cap");
+const PREFER_LOCAL: Name = Name::new("test.prefer_local");
+const RISKY_GUARD: Name = Name::new("test.risky_guard");
+const UNORDERED_MODE: Name = Name::new("test.unordered_mode");
 const DEFAULT_CAP: i64 = 1_200;
 
 fn id(label: &str) -> Id {
@@ -40,32 +51,45 @@ fn mode_value(index: u8) -> Value {
 
 fn keys() -> KeyTable {
     use PlaceKind::{Circle, Person, Project, Vault};
-    let cap = |name| {
+    let cap = |name, strictest| {
         KeyDecl::new(
             name,
             Value::Int(DEFAULT_CAP),
-            Value::Int(0),
+            Value::Int(strictest),
             CompareRule::SmallerIsStricter,
         )
         .at(&[Vault, Project, Person])
     };
-    let mode = KeyDecl::new(
-        RISKY_MODE,
-        mode_value(0),
-        mode_value(1),
-        CompareRule::NotComparable,
-    )
-    .at(&[Vault, Project])
-    .risky();
-    let circles = cap(CIRCLE_CAP)
+    let mode = |name| {
+        KeyDecl::new(
+            name,
+            mode_value(0),
+            mode_value(1),
+            CompareRule::NotComparable,
+        )
+        .at(&[Vault, Project])
+    };
+    let flag = |name| {
+        KeyDecl::new(
+            name,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .at(&[Vault, Project, PlaceKind::Machine])
+    };
+    let circles = cap(CIRCLE_CAP, 0)
         .at(&[Vault, Circle])
         .combination(Combination::StrictestWithinArea)
         .risky();
     const PACK: Name = Name::new("test");
     KeyTable::build([
-        (PACK, cap(NORMAL_CAP)),
-        (PACK, cap(RISKY_CAP).risky()),
-        (PACK, mode),
+        (PACK, cap(NORMAL_CAP, DEFAULT_CAP)),
+        (PACK, cap(RISKY_CAP, 0).risky()),
+        (PACK, mode(RISKY_MODE).risky()),
+        (PACK, mode(UNORDERED_MODE)),
+        (PACK, flag(PREFER_LOCAL)),
+        (PACK, flag(RISKY_GUARD).risky()),
         (PACK, circles),
     ])
     .unwrap()
@@ -75,21 +99,19 @@ fn snapshot(
     keys: &KeyTable,
     rows: impl IntoIterator<Item = (Name, SettingPlace, Value)>,
 ) -> Snapshot {
-    let (store, mut writer) = Store::open_in_memory();
-    let stamp = Stamp {
-        who: id("owner"),
-        when: Moment(1),
-        basis: id("set"),
-        machine: id("machine"),
-    };
-    let mut apply = |batch| {
-        writer.apply(Change::from_batch(batch, &stamp)).unwrap();
-    };
-    apply(first_commit(keys));
+    let mut settings = Settings::new(keys);
     for (key, place, value) in rows {
-        apply(set(&store.snapshot(), keys, &key, place, value).unwrap());
+        settings.set(key, place, value);
     }
-    store.snapshot()
+    settings.store.snapshot()
+}
+
+fn settled(value: Value, source: Source) -> InForce {
+    InForce {
+        value,
+        source,
+        standing: SlotStanding::Settled,
+    }
 }
 
 fn project(label: &str) -> SettingPlace {
@@ -130,7 +152,15 @@ fn circles() -> (Rosters, [SettingPlace; 3]) {
     (scope, slots)
 }
 
-// Install the reviewed delegation, then try each candidate at the very same revision.
+fn live_power(who: Id) -> ActProofs {
+    ActProofs {
+        decider: Some(Actor::Person(who)),
+        power_live: true,
+        doubt: Doubt::None,
+        kin: Kin::default(),
+    }
+}
+
 fn check_steward(
     owner: &GovernanceAt<'_>,
     steward: Id,
@@ -161,15 +191,9 @@ fn check_steward(
             },
         ),
     };
-    let proofs = |who| ActProofs {
-        decider: Some(Actor::Person(who)),
-        power_live: true,
-        doubt: Doubt::None,
-        kin: Kin::default(),
-    };
     let handed = SettingHanded {
         keys: owner.keys,
-        proofs: &proofs(owner.signer),
+        proofs: &live_power(owner.signer),
         signer_is_owner: true,
         owner_grants: &[],
         ancestors: owner.ancestors,
@@ -223,7 +247,7 @@ fn check_steward(
         ..delegate
     };
     let holder = SettingHanded {
-        proofs: &proofs(steward),
+        proofs: &live_power(steward),
         signer_is_owner: false,
         ancestors: at.ancestors,
         ..handed
@@ -233,101 +257,352 @@ fn check_steward(
     Ok(())
 }
 
+#[test]
+fn a_pin_releases_only_wider_values_in_its_own_branch() {
+    let keys = keys();
+    let mut s = Settings::new(&keys);
+    let (p, c) = (project("P"), project("C"));
+    let parent = at(&[(0, "P")]);
+    let child = at(&[(0, "C"), (1, "P")]);
+    let default = settled(Value::Int(DEFAULT_CAP), Source::Default);
+    let inherited = settled(Value::Int(5000), Source::Pin(p));
+
+    s.set(NORMAL_CAP, p, Value::Int(5000));
+    s.set(NORMAL_CAP, c, Value::Int(8000));
+    for reader in [&parent, &child] {
+        assert_eq!(s.read(NORMAL_CAP, reader), default);
+    }
+    s.pin(NORMAL_CAP, p, Value::Int(5000));
+    for reader in [&parent, &child] {
+        assert_eq!(s.read(NORMAL_CAP, reader), inherited);
+    }
+    for reader in [ReadAt::vault(), at(&[(0, "Q")])] {
+        assert_eq!(s.read(NORMAL_CAP, &reader), default);
+    }
+    s.set(NORMAL_CAP, c, Value::Int(3000));
+    assert_eq!(
+        s.read(NORMAL_CAP, &child),
+        settled(Value::Int(3000), Source::Row(c))
+    );
+    s.clear(NORMAL_CAP, c);
+    assert_eq!(s.read(NORMAL_CAP, &child), inherited);
+    s.pin(NORMAL_CAP, c, Value::Int(8000));
+    assert_eq!(
+        s.read(NORMAL_CAP, &child),
+        settled(Value::Int(8000), Source::Pin(c))
+    );
+    s.unpin(NORMAL_CAP, c);
+    assert_eq!(s.read(NORMAL_CAP, &child), inherited);
+    s.unpin(NORMAL_CAP, p);
+    assert_eq!(s.read(NORMAL_CAP, &child), default);
+}
+
+#[test]
+fn unreadable_ancestor_or_pin_fails_closed_and_is_explained() {
+    let keys = keys();
+    let (p, c) = (project("P"), project("C"));
+    let reader = at(&[(0, "C"), (1, "P")]);
+    let scope = Rosters::default();
+    let cx = ReadContext::new(None, Place::whole_world(id("w")), None, &scope);
+    for (place, pin) in [
+        (Vault, false),
+        (p, false),
+        (Vault, true),
+        (p, true),
+        (c, true),
+    ] {
+        let mut s = Settings::new(&keys);
+        let row = if pin {
+            s.pin(NORMAL_CAP, c, Value::Int(8000));
+            assert_eq!(s.read(NORMAL_CAP, &reader).value, Value::Int(8000));
+            pin_value_row_key(&NORMAL_CAP, &place)
+        } else {
+            s.set(NORMAL_CAP, c, Value::Int(8000));
+            assert_eq!(s.read(NORMAL_CAP, &reader).value, Value::Int(DEFAULT_CAP));
+            value_row_key(&NORMAL_CAP, &place)
+        };
+        s.apply(Batch::new().put(Draft::new(row, KIND_VALUE, store_place(&place), vec![0xff])));
+        let effective = s.read(NORMAL_CAP, &reader);
+        assert_eq!(effective.source, Source::Unreadable(Some(place)));
+        assert_eq!(effective.standing, SlotStanding::Unreadable);
+        assert_eq!(effective.value, Value::Int(DEFAULT_CAP));
+        let why = cx
+            .explain(&s.store.snapshot(), &keys, &NORMAL_CAP, &reader)
+            .unwrap();
+        assert!(why.sources.contains(&effective.source));
+        assert_eq!(why.effective, effective);
+    }
+}
+
+#[test]
+fn true_is_stricter_with_both_marks_and_only_the_pin_can_release_it() {
+    let keys = keys();
+    let mut s = Settings::new(&keys);
+    let p = project("P");
+    let here = at(&[(0, "P")]);
+    let locked = settled(Value::Bool(true), Source::Row(Vault));
+    let released = settled(Value::Bool(false), Source::Pin(p));
+
+    for key in [PREFER_LOCAL, RISKY_GUARD] {
+        s.set(key.clone(), Vault, Value::Bool(true));
+        s.set(key.clone(), p, Value::Bool(false));
+        assert_eq!(s.read(key, &here), locked);
+    }
+    s.pin(PREFER_LOCAL, p, Value::Bool(false));
+    assert_eq!(s.read(PREFER_LOCAL, &here), released);
+    for reader in [ReadAt::vault(), at(&[(0, "Q")])] {
+        assert_eq!(s.read(PREFER_LOCAL, &reader), locked);
+    }
+    s.set(PREFER_LOCAL, p, Value::Bool(true));
+    assert_eq!(
+        s.read(PREFER_LOCAL, &here),
+        settled(Value::Bool(true), Source::Row(p))
+    );
+    s.clear(PREFER_LOCAL, p);
+    assert_eq!(s.read(PREFER_LOCAL, &here), released);
+    s.unpin(PREFER_LOCAL, p);
+    assert_eq!(s.read(PREFER_LOCAL, &here), locked);
+    s.set(PREFER_LOCAL, p, Value::Bool(false));
+    s.mark(PREFER_LOCAL, SetBy::Risky);
+    assert_eq!(s.read(PREFER_LOCAL, &here), locked);
+}
+
+#[test]
+fn a_risky_or_unreadable_mark_keeps_the_numeric_ceiling() {
+    let keys = keys();
+    let mut s = Settings::new(&keys);
+    let p = project("P");
+    let here = at(&[(0, "P")]);
+    s.set(RISKY_CAP, p, Value::Int(5000));
+    assert_eq!(s.read(RISKY_CAP, &here).value, Value::Int(DEFAULT_CAP));
+    s.set(RISKY_CAP, Vault, Value::Int(600));
+    assert_eq!(s.read(RISKY_CAP, &here).value, Value::Int(600));
+    s.set(RISKY_CAP, p, Value::Int(300));
+    assert_eq!(s.read(RISKY_CAP, &here).value, Value::Int(300));
+
+    s.set(NORMAL_CAP, p, Value::Int(5000));
+    s.pin(NORMAL_CAP, p, Value::Int(5000));
+    assert_eq!(s.read(NORMAL_CAP, &here).value, Value::Int(5000));
+    s.unpin(NORMAL_CAP, p);
+    for mark in [SetBy::Risky, SetBy::Normal] {
+        s.mark(NORMAL_CAP, mark);
+        assert_eq!(s.read(NORMAL_CAP, &here).value, Value::Int(DEFAULT_CAP));
+    }
+    let broken = Draft::new(
+        mark_row_key(&NORMAL_CAP),
+        KIND_MARK,
+        store_place(&Vault),
+        vec![0xff],
+    );
+    s.apply(Batch::new().put(broken));
+    assert_eq!(
+        mark_in_force(&s.store.snapshot(), &keys, &NORMAL_CAP).unwrap(),
+        SetBy::Risky
+    );
+    assert_eq!(s.read(NORMAL_CAP, &here).value, Value::Int(DEFAULT_CAP));
+}
+
+#[test]
+fn an_ordinary_holder_can_tighten_a_pin_but_a_looser_value_does_not_release_the_limit() {
+    let keys = keys();
+    let mut s = Settings::new(&keys);
+    let p = project("P");
+    let reader = at(&[(0, "P")]);
+    let holder = Actor::Person(id("member"));
+    let member = Caller {
+        is_owner: false,
+        owner_grants: &[],
+    };
+    let mark = mark_in_force(&s.store.snapshot(), &keys, &NORMAL_CAP).unwrap();
+    assert_eq!(
+        may_change(&NORMAL_CAP, mark, &member),
+        Ok(MayChange::Ordinary)
+    );
+    let direction = |s: &Settings, n| {
+        classify_change(
+            &s.store.snapshot(),
+            &keys,
+            &holder,
+            &Kin::default(),
+            &NORMAL_CAP,
+            p,
+            Some(&Value::Int(n)),
+        )
+        .unwrap()
+        .direction
+    };
+    s.set(NORMAL_CAP, p, Value::Int(5000));
+    assert_eq!(s.read(NORMAL_CAP, &reader).value, Value::Int(DEFAULT_CAP));
+    assert_eq!(direction(&s, 9000), Direction::Loosens);
+    let pin = classify_pin_change(&keys, &holder, &Kin::default(), &NORMAL_CAP, p).unwrap();
+    assert_eq!(pin.direction, Direction::Loosens);
+
+    let proofs = live_power(id("member"));
+    let mut signed = Settings::new(&keys);
+    let mut part = SettingPart::new();
+    let mut ancestors = BTreeSet::new();
+    let mut parents = Vec::new();
+    let mut step = |s: &Settings, name: &str, write, expected: &InForce| {
+        let seq = ancestors.len() as u64 + 1;
+        let payload = SettingActPayload { writes: vec![write] };
+        let act = ActParts {
+            id: id(name),
+            vault: None,
+            kind: ACT_SET,
+            signer: id("member-key"),
+            seq,
+            parents: std::mem::take(&mut parents),
+            at: Moment(seq),
+            payload: payload.encode(),
+        };
+        let handed = SettingHanded {
+            keys: &keys,
+            proofs: &proofs,
+            signer_is_owner: false,
+            owner_grants: &[],
+            ancestors: &ancestors,
+            rows: &BTreeMap::new(),
+            rootings_batch: false,
+        };
+        SettingFold.fold_act(&mut part, &act, &handed).unwrap();
+        ancestors.insert(act.id);
+        parents.push(ParentRef(act.id));
+        signed.apply(projection(&signed.store.snapshot(), &part, &keys));
+        assert_eq!(&s.read(NORMAL_CAP, &reader), expected);
+        assert_eq!(&signed.read(NORMAL_CAP, &reader), expected);
+        act.id
+    };
+    let default = settled(Value::Int(DEFAULT_CAP), Source::Default);
+    let pinned = settled(Value::Int(9000), Source::Pin(p));
+    let narrowed = settled(Value::Int(400), Source::Row(p));
+    let set = |n, seen| SlotWrite::set(NORMAL_CAP, p, &Value::Int(n), seen);
+    s.set(NORMAL_CAP, p, Value::Int(9000));
+    let loose = step(&s, "loosen", set(9000, vec![]), &default);
+    s.pin(NORMAL_CAP, p, Value::Int(9000));
+    let pin = SlotWrite::pin_set(NORMAL_CAP, p, &Value::Int(9000), vec![]);
+    let override_id = step(&s, "pin", pin, &pinned);
+
+    assert_eq!(direction(&s, 400), Direction::Tightens);
+    s.set(NORMAL_CAP, p, Value::Int(400));
+    let tight = step(&s, "tighten", set(400, vec![loose]), &narrowed);
+    s.clear(NORMAL_CAP, p);
+    step(&s, "clear", SlotWrite::clear(NORMAL_CAP, p, vec![tight]), &pinned);
+    s.unpin(NORMAL_CAP, p);
+    let unpin = SlotWrite::pin_clear(NORMAL_CAP, p, vec![override_id]);
+    step(&s, "unpin", unpin, &default);
+}
+
+#[test]
+fn equally_distant_parents_meet_ordered_values_and_conflict_on_unordered_values() {
+    let keys = keys();
+    let (left, right, c) = (project("L"), project("R"), project("C"));
+    for (a, b) in [("L", "R"), ("R", "L")] {
+        let mut s = Settings::new(&keys);
+        let reader = at(&[(0, "C"), (1, a), (1, b)]);
+        s.set(NORMAL_CAP, left, Value::Int(5000));
+        s.set(NORMAL_CAP, right, Value::Int(3000));
+        assert_eq!(
+            s.read(NORMAL_CAP, &reader),
+            settled(Value::Int(DEFAULT_CAP), Source::Default)
+        );
+        s.pin(NORMAL_CAP, left, Value::Int(5000));
+        s.pin(NORMAL_CAP, right, Value::Int(3000));
+        assert_eq!(
+            s.read(NORMAL_CAP, &reader),
+            settled(Value::Int(3000), Source::Pin(right))
+        );
+        s.set(NORMAL_CAP, c, Value::Int(2000));
+        assert_eq!(
+            s.read(NORMAL_CAP, &reader),
+            settled(Value::Int(2000), Source::Row(c))
+        );
+        s.clear(NORMAL_CAP, c);
+        s.pin(NORMAL_CAP, c, Value::Int(4000));
+        assert_eq!(
+            s.read(NORMAL_CAP, &reader),
+            settled(Value::Int(4000), Source::Pin(c))
+        );
+        s.set(PREFER_LOCAL, left, Value::Bool(true));
+        s.set(PREFER_LOCAL, right, Value::Bool(false));
+        assert_eq!(
+            s.read(PREFER_LOCAL, &reader),
+            settled(Value::Bool(true), Source::Row(left))
+        );
+        s.set(UNORDERED_MODE, left, mode_value(0));
+        s.set(UNORDERED_MODE, right, mode_value(2));
+        let conflict = s.read(UNORDERED_MODE, &reader);
+        assert_eq!(conflict.value, mode_value(1));
+        assert_eq!(conflict.source, Source::Conflict);
+        assert_eq!(conflict.standing, SlotStanding::Conflict);
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(192))]
 
     #[test]
-    fn ordinary_nearest_against_risky_meet_on_identical_rows(
+    fn only_the_nearest_pin_releases_wider_ordered_values(
         vault in proptest::option::of(1i64..10_000),
         parent in proptest::option::of(1i64..10_000),
         child in proptest::option::of(1i64..10_000),
         person in proptest::option::of(1i64..10_000),
+        pin_p in proptest::option::of(1i64..10_000),
         pin_c in proptest::option::of(1i64..10_000),
     ) {
         let keys = keys();
-        let (store, mut writer) = Store::open_in_memory();
-        let stamp = Stamp {
-            who: id("owner"),
-            when: Moment(1),
-            basis: id("set"),
-            machine: id("machine"),
-        };
-        let apply = |writer: &mut core_store::WriteHandle, batch| {
-            writer.apply(Change::from_batch(batch, &stamp)).unwrap();
-        };
-        apply(&mut writer, first_commit(&keys));
-        for (place, value) in [
-            (SettingPlace::Vault, vault),
-            (project("P"), parent),
-            (project("C"), child),
-            (SettingPlace::Person(id("ana")), person),
-        ] {
-            if let Some(v) = value {
-                let n = set(&store.snapshot(), &keys, &NORMAL_CAP, place, Value::Int(v)).unwrap();
-                let r = set(&store.snapshot(), &keys, &RISKY_CAP, place, Value::Int(v)).unwrap();
-                apply(&mut writer, n);
-                apply(&mut writer, r);
+        let mut s = Settings::new(&keys);
+        let (p, c) = (project("P"), project("C"));
+        let reader = ReadAt { person: Some(id("ana")), ..at(&[(0, "C"), (1, "P")]) };
+        for (place, value) in [(Vault, vault), (p, parent), (c, child), (SettingPlace::Person(id("ana")), person)] {
+            if let Some(n) = value {
+                s.set(NORMAL_CAP, place, Value::Int(n));
+                s.set(RISKY_CAP, place, Value::Int(n));
             }
         }
-        let view = store.snapshot();
-        let reader = ReadAt {
-            person: Some(id("ana")),
-            ..at(&[(0, "C"), (1, "P")])
-        };
-        let start = vault.unwrap_or(DEFAULT_CAP);
-        let bounds = [Some(start), parent, child, person].into_iter().flatten();
-        let expected_meet = bounds.clone().min().unwrap();
-
-        // 1. Without Pins: BOTH Normal and Risky ordered keys enforce the exact same strict meet.
-        let normal = value_in_force(&view, &keys, &NORMAL_CAP, &reader).unwrap();
-        let risky_read = value_in_force(&view, &keys, &RISKY_CAP, &reader).unwrap();
-        prop_assert_eq!(&normal.value, &Value::Int(expected_meet));
-        prop_assert_eq!(&risky_read.value, &Value::Int(expected_meet));
+        let limits = [Some(vault.unwrap_or(DEFAULT_CAP)), parent, child, person];
+        let unpinned = limits.into_iter().flatten().min().unwrap();
+        let normal = s.read(NORMAL_CAP, &reader);
+        prop_assert_eq!(&normal.value, &Value::Int(unpinned));
+        prop_assert_eq!(s.read(RISKY_CAP, &reader).value, Value::Int(unpinned));
         let decl = keys.require(&NORMAL_CAP).unwrap();
-        for v in bounds.map(Value::Int) {
-            prop_assert!(no_wider_of(decl, &normal.value, &v));
+        for bound in limits.into_iter().flatten() {
+            prop_assert!(no_wider_of(decl, &normal.value, &Value::Int(bound)));
         }
 
-        // 2. With explicit Pin at child C: releases Vault and parent P, meets with C and Person;
-        // clearing the Pin restores the strict ceiling.
-        if let Some(pv) = pin_c {
-            apply(
-                &mut writer,
-                core_setting::pin_as(
-                    &store.snapshot(),
-                    &keys,
-                    &NORMAL_CAP,
-                    project("C"),
-                    Value::Int(pv),
-                    core_decls::setting::ChangeSigner::Owner,
-                    None,
-                )
-                .unwrap(),
-            );
-            let pinned = value_in_force(&store.snapshot(), &keys, &NORMAL_CAP, &reader).unwrap();
-            let expected_pinned = [Some(pv), child, person].into_iter().flatten().min().unwrap();
-            prop_assert_eq!(pinned.value, Value::Int(expected_pinned));
-            if expected_pinned == pv {
-                prop_assert_eq!(pinned.source, Source::Pin(project("C")));
+        for (place, pin) in [(p, pin_p), (c, pin_c)] {
+            if let Some(n) = pin {
+                s.pin(NORMAL_CAP, place, Value::Int(n));
+            }
+        }
+        let active = match (pin_c, pin_p) {
+            (Some(n), _) => [Some(n), None, child, person],
+            (_, Some(n)) => [Some(n), parent, child, person],
+            _ => limits,
+        };
+        let expected = active.into_iter().flatten().min().unwrap();
+        let pinned = s.read(NORMAL_CAP, &reader);
+        prop_assert_eq!(pinned.value, Value::Int(expected));
+        if let Some(pin) = pin_c.or(pin_p) {
+            if expected == pin {
+                prop_assert_eq!(pinned.source, Source::Pin(if pin_c.is_some() { c } else { p }));
             } else {
                 prop_assert!(matches!(pinned.source, Source::Row(_)));
             }
-            apply(
-                &mut writer,
-                core_setting::clear_pin_as(
-                    &store.snapshot(),
-                    &keys,
-                    &NORMAL_CAP,
-                    project("C"),
-                    core_decls::setting::ChangeSigner::Owner,
-                    None,
-                )
-                .unwrap(),
-            );
-            let restored = value_in_force(&store.snapshot(), &keys, &NORMAL_CAP, &reader).unwrap();
-            prop_assert_eq!(restored.value, Value::Int(expected_meet));
         }
+        prop_assert_eq!(s.read(RISKY_CAP, &reader).value, Value::Int(unpinned));
+        for (place, pin) in [(c, pin_c), (p, pin_p)] {
+            if pin.is_some() {
+                s.unpin(NORMAL_CAP, place);
+            }
+        }
+        prop_assert_eq!(s.read(NORMAL_CAP, &reader), normal.clone());
+        s.mark(NORMAL_CAP, SetBy::Risky);
+        prop_assert_eq!(s.read(NORMAL_CAP, &reader), normal);
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
     fn risky_mode_nearest_rank_and_area_isolation(

@@ -1,20 +1,24 @@
-//! The ONE read of the values an act replaced (the switch's readings, SETTING-ONE-JUDGE): what Setting's judge hands a
-//! supplied check is what [`SettingPart::values_replaced`] answers, through refused acts, so the Gate's early check of
-//! an act on the crypto policy, which reads that answer, can never judge the act on other values.
+//! An owner's concurrent act can override a grant at a read, but cannot change what a
+//! successor of the grant alone replaced. The Gate judges that successor before folding.
 
-use super::supplied_rule::{POLICY, folded_after, level};
+use super::supplied_rule::{POLICY, level, policy_table};
 use super::*;
-/// The Gate's early check refuses an act outright, once: what it reads must not hang on an act the act was not written
-/// after. Here an Owner's act beside an act under a Grant overrules it at a read; the act that followed the Grant's act
-/// alone is handed the Grant's value on a machine that holds the Owner's act and on one that does not yet.
+
 #[test]
 fn the_values_an_act_replaced_are_the_same_whatever_act_beside_its_ancestry_is_held() {
-    let keys = supplied_rule::policy_table();
-    let (k0, g1, o1) = (level("k0", 7, &[]), level("g1", 9, &["k0"]), level("o1", 8, &["k0"]));
-    let ancestors: BTreeSet<Id> = ["k0", "g1"].iter().map(|n| id(n)).collect();
-    let without = folded_after(&keys, &[(&k0, true, &[]), (&g1, false, &[])]);
-    let with = folded_after(&keys, &[(&k0, true, &[]), (&g1, false, &[]), (&o1, true, &[])]);
-    let slot = vault_slot(&POLICY);
-    assert_eq!(without.values_replaced(&slot, &keys, &[id("g1")], &ancestors), Some(vec![Value::Int(9)]));
-    assert_eq!(with.values_replaced(&slot, &keys, &[id("g1")], &ancestors), Some(vec![Value::Int(9)]));
+    let keys = policy_table();
+    let proofs = owner_proofs();
+    let owner = owner_hand(&keys, &proofs);
+    let grant = [OwnerGrant { grant: id("grant"), keys: vec![POLICY] }];
+    let next = SettingHanded { ancestors: &BTreeSet::from([id("k0")]), owner_grants: &grant, ..owner };
+    let holder = SettingHanded { signer_is_owner: false, ..next };
+    let mut part = SettingPart::new();
+    SettingFold.fold_act(&mut part, &level("k0", 7, &[]), &owner).unwrap();
+    SettingFold.fold_act(&mut part, &level("g1", 9, &["k0"]), &holder).unwrap();
+
+    let ancestors = BTreeSet::from([id("k0"), id("g1")]);
+    let replaced = |part: &SettingPart| part.values_replaced(&vault_slot(&POLICY), &keys, &[id("g1")], &ancestors);
+    assert_eq!(replaced(&part), Some(vec![Value::Int(9)]));
+    SettingFold.fold_act(&mut part, &level("o1", 8, &["k0"]), &next).unwrap();
+    assert_eq!(replaced(&part), Some(vec![Value::Int(9)]));
 }

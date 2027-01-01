@@ -6,7 +6,7 @@
 use super::*;
 
 /// Folds `acts` in every order, each with its proofs, and gives the read of the vault's slot of `key` each time.
-fn read_in_every_order(keys: &KeyTable, key: &Name, acts: &[(TestAct, ActProofs)], empty: &SlotRead) -> Vec<(SlotRead, SlotStanding)> {
+fn read_in_every_order(keys: &KeyTable, key: &Name, acts: &[(ActParts, ActProofs)], empty: &SlotRead) -> Vec<(SlotRead, SlotStanding)> {
     ORDERS
         .iter()
         .map(|order| {

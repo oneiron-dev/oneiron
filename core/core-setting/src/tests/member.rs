@@ -1,5 +1,3 @@
-//! The single-kind read follows the existing Setting walk, including its evidence.
-
 use super::*;
 use proptest::prelude::*;
 
@@ -11,19 +9,12 @@ fn empty() -> Value {
     Value::Map(Default::default())
 }
 
-fn decl(name: Name) -> KeyDecl {
+fn templates() -> KeyTable {
     use PlaceKind::{Person, Project, Vault};
-    KeyDecl::new(name, empty(), empty(), CompareRule::NotComparable)
+    let decl = |name| KeyDecl::new(name, empty(), empty(), CompareRule::NotComparable)
         .at(&[Vault, Project, Person])
-        .sync(Sync::Install)
-}
-
-fn vault() -> (Store, WriteHandle, KeyTable) {
-    let keys = [(TASKS, decl(KEY).map_holds_names()), (CORE, decl(ONE))];
-    let keys = KeyTable::build(keys).unwrap();
-    let (store, mut w) = Store::open_in_memory();
-    apply(&mut w, first_commit(&keys), "defaults");
-    (store, w, keys)
+        .sync(Sync::Install);
+    KeyTable::build([(TASKS, decl(KEY).map_holds_names()), (CORE, decl(ONE))]).unwrap()
 }
 
 fn reader() -> ReadAt {
@@ -39,7 +30,8 @@ proptest! {
     fn unrelated_members_never_change_the_decider(
         rows in prop::array::uniform5((prop::option::of(1..4u8), any::<bool>()))
     ) {
-        let (store, mut w, keys) = vault();
+        let keys = templates();
+        let mut s = Settings::new(&keys);
         let places = [
             SettingPlace::Vault,
             project("a"),
@@ -48,81 +40,60 @@ proptest! {
             SettingPlace::Person(id("agent")),
         ];
         for (place, (name, other)) in places.into_iter().zip(rows) {
-            let mut map = std::collections::BTreeMap::new();
+            let mut map = BTreeMap::new();
             if let Some(n) = name {
                 map.insert("solo".to_string(), text(&n.to_string()));
-                set_now(&store, &mut w, &keys, &ONE, place, Value::Map(map.clone()));
+                s.set(ONE, place, Value::Map(map.clone()));
             }
             if other {
                 map.insert("review".to_string(), text(&format!("{place:?}")));
             }
-            set_now(&store, &mut w, &keys, &KEY, place, Value::Map(map));
+            s.set(KEY, place, Value::Map(map));
         }
-        let mut expected = read(&store, &keys, &ONE, &reader());
+        let mut expected = s.read(ONE, &reader());
         if expected.source == Source::Default {
             expected.value = Value::Absent;
         } else if let Source::Row(_) = expected.source {
             expected.value = expected.value.as_map().unwrap()["solo"].clone();
         }
-        let got = reader().member_in_force(&store.snapshot(), &keys, &KEY, "solo").unwrap();
+        let got = reader().member_in_force(&s.store.snapshot(), &keys, &KEY, "solo").unwrap();
         prop_assert_eq!(got, expected);
     }
 }
 
 #[test]
 fn disagreement_and_unreadable_standing_do_not_fall_back() {
-    let (store, mut w, keys) = vault();
-    let map = |name| Value::Map([("solo".into(), text(name))].into());
-    let get = || {
-        reader()
-            .member_in_force(&store.snapshot(), &keys, &KEY, "solo")
-            .unwrap()
+    let keys = templates();
+    let mut s = Settings::new(&keys);
+    let b = project("b");
+    for (slot, value) in [(SettingPlace::Vault, "wide"), (project("a"), "first"), (b, "second")] {
+        s.set(KEY, slot, Value::Map([("solo".into(), text(value))].into()));
+    }
+    let check = |s: &Settings, source, standing| {
+        let got = reader().member_in_force(&s.store.snapshot(), &keys, &KEY, "solo").unwrap();
+        assert_eq!(got, InForce { value: empty(), source, standing });
     };
-    set_now(
-        &store,
-        &mut w,
-        &keys,
-        &KEY,
-        SettingPlace::Vault,
-        map("wide"),
-    );
-    set_now(&store, &mut w, &keys, &KEY, project("a"), map("first"));
-    set_now(&store, &mut w, &keys, &KEY, project("b"), map("second"));
-    assert_eq!(
-        get(),
-        InForce {
-            value: empty(),
-            source: Source::Conflict,
-            standing: SlotStanding::Conflict,
-        }
-    );
-    let place = project("b");
-    let body = ValueRow {
+    check(&s, Source::Conflict, SlotStanding::Conflict);
+    let damaged = ValueRow {
         key: KEY,
-        place,
+        place: b,
         standing: SlotStanding::Unreadable,
         value: RowValue::Set(empty()),
     };
-    let draft = crate::row::value_draft(keys.get(&KEY).unwrap(), &body);
-    apply(&mut w, Batch::new().put(draft), "damaged");
-    assert_eq!(
-        get(),
-        InForce {
-            value: empty(),
-            source: Source::Unreadable(Some(place)),
-            standing: SlotStanding::Unreadable,
-        }
-    );
+    let row = Draft::of(value_row_key(&KEY, &b), KIND_VALUE, store_place(&b), &damaged);
+    s.apply(Batch::new().put(row));
+    check(&s, Source::Unreadable(Some(b)), SlotStanding::Unreadable);
 }
 
 #[test]
 fn only_the_name_family_rejects_structured_values() {
-    let (store, mut w, keys) = vault();
+    let keys = templates();
+    let mut s = Settings::new(&keys);
     let slot = SettingPlace::Vault;
     let map = Value::Map([("function".into(), list(&["instructions"]))].into());
-    let err = set(&store.snapshot(), &keys, &KEY, slot, map.clone()).unwrap_err();
+    let err = set(&s.store.snapshot(), &keys, &KEY, slot, map.clone()).unwrap_err();
     assert_eq!(err.word, words::WRONG_TYPE);
-    set_now(&store, &mut w, &keys, &ONE, slot, map.clone());
-    assert_eq!(read(&store, &keys, &ONE, &reader()).value, map);
-    assert_eq!(read(&store, &keys, &KEY, &reader()).value, empty());
+    s.set(ONE, slot, map.clone());
+    assert_eq!(s.read(ONE, &reader()).value, map);
+    assert_eq!(s.read(KEY, &reader()).value, empty());
 }
