@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 
 const NAME: &str = "Search hit head version";
 
-/// The create of a task with this short name, as the caller wrote it.
 fn named(create: CreateArgs, short_name: &str) -> ReviewedCreateArgs {
     ReviewedCreateArgs {
         short_name: Some(short_name.into()),
@@ -23,7 +22,6 @@ fn named(create: CreateArgs, short_name: &str) -> ReviewedCreateArgs {
     }
 }
 
-/// A steering change of nothing but the short name (`None`: of nothing at all).
 fn renamed(task: Id, short_name: Option<&str>) -> SteerArgs {
     SteerArgs::Change(SteerChange {
         short_name: short_name.map(String::from),
@@ -31,7 +29,6 @@ fn renamed(task: Id, short_name: Option<&str>) -> SteerArgs {
     })
 }
 
-/// The short name the task's row holds, as Memory keeps it.
 fn stored(t: &mut Tasks, task: Id) -> Option<String> {
     let key = RowKey::by_id(TABLE_ENTITY, task);
     let rows = t.v.rows_and_reopen();
@@ -48,7 +45,6 @@ fn got(t: &mut Tasks, who: Option<&LetIn>, task: Id) -> (Vec<u8>, TaskSeen, Task
     (output, seen, review)
 }
 
-/// A page of `tasks.list` or `tasks.tree`, and its bytes.
 fn page(t: &mut Tasks, verb: Name, args: &impl Serialize) -> (Vec<u8>, ListSeen) {
     let output = done(t.v.owner_answer(verb.clone(), args, project()), &verb).0;
     let page = postcard::from_bytes(&output).expect("the page reads");
@@ -67,7 +63,6 @@ fn short_names(page: &ListSeen) -> BTreeMap<Id, String> {
     names
 }
 
-/// Every read of a page: the list, the ready list, the newest first, and the tree.
 fn every_page(t: &mut Tasks) -> Vec<(Vec<u8>, ListSeen)> {
     let ready = ListArgs {
         ready_only: true,
@@ -85,12 +80,9 @@ fn every_page(t: &mut Tasks) -> Vec<(Vec<u8>, ListSeen)> {
     ]
 }
 
-/// A caller from before names no short name, in every form `tasks.create` and `tasks.steer` had: each is made and
-/// steered as before, its reads are the reads from before byte for byte, and its row holds no short name.
 #[test]
 fn callers_from_before_the_short_name_are_answered_as_before_and_their_tasks_have_none() {
-    let mut t = Tasks::open();
-    let rae = t.member("Rae");
+    let (mut t, [rae]) = Tasks::open().with_members(["Rae"]);
     let first = CreateArgsFirst {
         line: "the first form".into(),
         role: Role::Task,
@@ -125,7 +117,7 @@ fn callers_from_before_the_short_name_are_answered_as_before_and_their_tasks_hav
         let created: Created = postcard::from_bytes(&output).expect("the answer reads");
         plain.push(created.task);
     }
-    let reviewed_task = t.create_reviewed(&reviewed(open("the reviewed form"), &rae));
+    let reviewed_task = t.create(None, &reviewed(open("the reviewed form"), &rae));
     for &task in &plain {
         let (output, seen, review) = got(&mut t, None, task);
         assert_eq!(output, bytes(&seen), "nothing is said after the task");
@@ -142,8 +134,7 @@ fn callers_from_before_the_short_name_are_answered_as_before_and_their_tasks_hav
         assert_eq!(bytes(&landed), output, "the page ends where the landed one ends");
     }
 
-    // A steering change from before, with no short name: the form before, byte for byte, and the task keeps its name.
-    let task = t.create_reviewed(&named(open("a named task"), NAME));
+    let task = t.create(None, &named(open("a named task"), NAME));
     let objective = "steered as before";
     let change = [
         &[1][..],
@@ -161,19 +152,16 @@ fn callers_from_before_the_short_name_are_answered_as_before_and_their_tasks_hav
     assert_eq!(review.short_name.as_deref(), Some(NAME));
 }
 
-/// A short name is kept trimmed, `tasks.get` gives it after the task, and every page that holds the task gives it in
-/// the page's order; a steering change sets it again, one that names none keeps it, and a blank one takes it away.
 #[test]
 fn a_short_name_is_kept_trimmed_read_by_get_list_and_tree_and_a_steer_sets_keeps_or_takes_it_away() {
-    let mut t = Tasks::open();
-    let rae = t.member("Rae");
-    let task = t.create_reviewed(&named(open("find the head version of a search hit"), &format!("  {NAME}\t ")));
+    let (mut t, [rae]) = Tasks::open().with_members(["Rae"]);
+    let line = open("find the head version of a search hit");
+    let task = t.create(None, &named(line, &format!("  {NAME}\t ")));
     let plain = t.create(None, &open("a task with no short name"));
     let transport = "Iroh P2P transport";
-    let reviewed_task = t.create_reviewed(&ReviewedCreateArgs {
-        short_name: Some(transport.into()),
-        ..reviewed(open("move the transport to iroh"), &rae)
-    });
+    let mut args = reviewed(open("move the transport to iroh"), &rae);
+    args.short_name = Some(transport.into());
+    let reviewed_task = t.create(None, &args);
     assert_eq!(stored(&mut t, task).as_deref(), Some(NAME), "kept trimmed");
 
     let (_, seen, review) = got(&mut t, None, task);
@@ -189,12 +177,10 @@ fn a_short_name_is_kept_trimmed_read_by_get_list_and_tree_and_a_steer_sets_keeps
         assert_eq!(short_names(&page), both);
     }
 
-    // Set again, trimmed.
     let again = "Head version of a hit";
     t.steer(&renamed(task, Some(&format!(" {again} "))));
     assert_eq!(got(&mut t, None, task).2.short_name.as_deref(), Some(again));
     assert_eq!(stored(&mut t, task).as_deref(), Some(again));
-    // A change that names none keeps it, whatever else it changes.
     let line = SteerArgs::Change(SteerChange {
         line: Some("find the head version of a hit".into()),
         ..unchanged(task)
@@ -202,10 +188,8 @@ fn a_short_name_is_kept_trimmed_read_by_get_list_and_tree_and_a_steer_sets_keeps
     t.steer(&line);
     let (_, seen, review) = got(&mut t, None, task);
     assert_eq!((seen.line.as_str(), review.short_name.as_deref()), ("find the head version of a hit", Some(again)));
-    // A change of nothing at all keeps it too.
     t.steer(&renamed(task, None));
     assert_eq!(stored(&mut t, task).as_deref(), Some(again));
-    // A blank one takes it away: the task then reads as one that never had one, byte for byte.
     t.steer(&renamed(task, Some("  ")));
     let (output, seen, review) = got(&mut t, None, task);
     assert_eq!((output, review), (bytes(&seen), TaskReview::default()));
@@ -213,18 +197,15 @@ fn a_short_name_is_kept_trimmed_read_by_get_list_and_tree_and_a_steer_sets_keeps
     for (_, page) in every_page(&mut t) {
         assert_eq!(short_names(&page), BTreeMap::from([(reviewed_task, transport.to_string())]));
     }
-    // And one is set on a task that had none.
     t.steer(&renamed(plain, Some(NAME)));
     assert_eq!(got(&mut t, None, plain).2.short_name.as_deref(), Some(NAME));
 }
 
-/// A short name over 40 characters, or with a control character or a line break inside, is refused in the pack's
-/// words, at a create and at a steering change, and nothing is written. Characters are counted, not bytes; the
-/// ceiling holds of the name once trimmed; a blank one at a create is no short name.
+/// The 40-character limit applies after trimming and counts Unicode characters.
 #[test]
 fn a_short_name_over_forty_characters_or_with_a_control_character_is_refused_and_nothing_is_written() {
     let mut t = Tasks::open();
-    let task = t.create_reviewed(&named(open("a named task"), NAME));
+    let task = t.create(None, &named(open("a named task"), NAME));
     let forty = "é".repeat(40);
     let refused = [
         ("a".repeat(41), words::INPUT_TOO_LARGE),
@@ -239,19 +220,20 @@ fn a_short_name_over_forty_characters_or_with_a_control_character_is_refused_and
         ("Mark\u{200F}bidi".to_string(), words::INPUT_UNREADABLE),
     ];
     let before = t.stored();
-    for (name, word) in &refused {
-        assert_eq!(t.no(None, verbs::CREATE, &named(open("refused"), name)), *word, "{name:?}");
-        assert_eq!(t.no(None, verbs::STEER, &renamed(task, Some(name))), *word, "{name:?}");
+    for (name, word) in refused {
+        let create = named(open("refused"), &name);
+        t.refuses(None, verbs::CREATE, &create, word.clone());
+        t.refuses(None, verbs::STEER, &renamed(task, Some(&name)), word);
     }
     assert_eq!(t.stored(), before, "nothing is written");
     assert_eq!(got(&mut t, None, task).2.short_name.as_deref(), Some(NAME));
 
-    let wide = t.create_reviewed(&named(open("wide"), &forty));
+    let wide = t.create(None, &named(open("wide"), &forty));
     assert_eq!((forty.len(), stored(&mut t, wide)), (80, Some(forty.clone())));
     let padded = "b".repeat(40);
-    let padded_task = t.create_reviewed(&named(open("padded"), &format!("\n  {padded}  \n")));
+    let padded_task = t.create(None, &named(open("padded"), &format!("\n  {padded}  \n")));
     assert_eq!(stored(&mut t, padded_task), Some(padded));
-    let blank = t.create_reviewed(&named(open("blank"), " \t "));
+    let blank = t.create(None, &named(open("blank"), " \t "));
     assert_eq!(stored(&mut t, blank), None);
     let (output, seen, _) = got(&mut t, None, blank);
     assert_eq!(output, bytes(&seen));

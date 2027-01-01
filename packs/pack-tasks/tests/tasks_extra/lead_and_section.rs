@@ -19,8 +19,12 @@ use proofs_host::openings::overlaid;
 use proofs_host::{Build, LetIn, decode, refused};
 
 fn bind(t: &mut Tasks, agent: LetIn, member: LetIn) {
-    let bind = BindCompanionArgs { agent: agent.person, behind: member.person };
-    let answer = t.v.owner_answer(BIND_COMPANION, &bind, core_vault::log::log_place());
+    let bind = BindCompanionArgs {
+        agent: agent.person,
+        behind: member.person,
+    };
+    let answer =
+        t.v.owner_answer(BIND_COMPANION, &bind, core_vault::log::log_place());
     t.v.done_or_confirmed(answer, &BIND_COMPANION);
 }
 
@@ -33,8 +37,8 @@ fn project_lead_manages_member_task_and_create_populates_partner() {
     let seen = t.get(task);
     assert_eq!(seen.owner, Some(who(&member)));
     assert_eq!(seen.partner, Some(who(&lead)));
-    let assign = AssignArgs { task, to: who(&agent) };
-    assert_eq!(t.no(Some(&agent), verbs::ASSIGN, &assign), words::NOT_OWNER);
+    let assign = give(task, &agent);
+    t.refuses(Some(&agent), verbs::ASSIGN, &assign, words::NOT_OWNER);
     t.moved(Some(&lead), verbs::ASSIGN, &assign);
     let revise = ReviseArgs {
         line: Some("plant early peas".into()),
@@ -45,7 +49,7 @@ fn project_lead_manages_member_task_and_create_populates_partner() {
     assert_eq!(seen.assignee, Some(who(&agent)));
     assert_eq!(seen.state, TaskState::Assigned);
     assert_eq!(seen.line, "plant early peas");
-    t.moved(Some(&lead), verbs::CANCEL, &note(task, "too late"));
+    t.moved(Some(&lead), verbs::CANCEL, &NoteArgs::new(task, "too late"));
     assert_eq!(t.state(task), TaskState::Cancelled);
 
     let mut ids = vec![task];
@@ -83,8 +87,7 @@ fn project_lead_manages_member_task_and_create_populates_partner() {
 #[test]
 fn an_agents_default_refusal_gives_back_a_personal_bond_but_only_objects_elsewhere() {
     let mut t = Tasks::open();
-    let agent = t.v.let_in_agent("Pip", Some(project()));
-    t.v.name_agent(agent.person);
+    let agent = t.named_agent("Pip");
     t.v.never_ask_for_reversible_work();
     let bond = Place {
         relationship: Axis::One(id("bond")),
@@ -97,7 +100,7 @@ fn an_agents_default_refusal_gives_back_a_personal_bond_but_only_objects_elsewhe
         t.moved(
             Some(&agent),
             verbs::REFUSE,
-            &note(made.task, "not comfortable"),
+            &NoteArgs::new(made.task, "not comfortable"),
         );
         assert_eq!(t.state(made.task), expected);
     }
@@ -203,14 +206,8 @@ fn tasks_board_section_honors_who_filters_and_ask_consult_recovery() {
     let spec = question(&["yes"], &[owner], Some(Decide::First), None);
     let asked: Asked = t.call(Some(&member), verbs::ASK, &AskArgs { task: None, spec });
     let due = Moment(t.v.now() + HOUR);
-    let consult = ConsultArgs {
-        task: None,
-        what: "Is it time?".into(),
-        context: vec![],
-        who: who(&agent),
-        until: Some(due),
-    };
-    let consulted: Asked = t.call(None, verbs::CONSULT, &consult);
+    let query = consult("Is it time?", who(&agent), vec![], Some(due));
+    let consulted: Asked = t.call(None, verbs::CONSULT, &query);
     request.layout = SectionLayoutState {
         who: Some(WhoFilter::Mine),
         ..Default::default()
@@ -253,8 +250,8 @@ fn lead_assignment_survives_lead_change_and_clear() {
     let (mut t, lead, mira, pip) = seats::garden();
     let next = t.member("Bea");
     let task = t.create(Some(&mira), &open("plant peas"));
-    t.moved(Some(&lead), verbs::ASSIGN, &AssignArgs { task, to: who(&pip) });
-    let attempt = Some(t.begin(Some(&pip), verbs::ACCEPT, task));
+    t.moved(Some(&lead), verbs::ASSIGN, &give(task, &pip));
+    let attempt = t.begin(Some(&pip), verbs::ACCEPT, task);
     let members = [mira.person, pip.person];
     for replacement in [Some(next.person), None] {
         t.v.set_project_seats(t.place, &members, replacement);
@@ -265,17 +262,15 @@ fn lead_assignment_survives_lead_change_and_clear() {
         );
         assert_eq!(
             (seen.state, seen.attempt),
-            (TaskState::Taken, attempt)
+            (TaskState::Taken, Some(attempt))
         );
     }
-    let finish = result(task, attempt, "planted");
-    let done = t.moved(Some(&pip), verbs::FINISH, &finish);
-    assert_eq!(done.state, TaskState::Done);
+    t.finish(&pip, task, attempt, "planted", TaskState::Done);
     for replacement in [Some(next.person), None] {
         t.v.set_project_seats(t.place, &members, replacement);
         let seen = t.get(task);
         assert_eq!(seen.state, TaskState::Done);
-        assert_eq!(seen.result.unwrap().attempt, attempt);
+        assert_eq!(seen.result.unwrap().attempt, Some(attempt));
     }
 }
 
@@ -286,7 +281,7 @@ fn held_or_refused_seats_never_silently_drop_lead_authority() {
 
     let (mut t, lead, mira, pip) = seats::garden();
     let task = t.create(Some(&mira), &open("plant peas"));
-    let give = AssignArgs { task, to: who(&pip) };
+    let assignment = give(task, &pip);
     let revise = ReviseArgs {
         line: Some("plant early".into()),
         ..ReviseArgs::of(task)
@@ -303,19 +298,20 @@ fn held_or_refused_seats_never_silently_drop_lead_authority() {
         assert_eq!(refusal.unwrap_err(), reason);
     };
     let before = seats::Replay::new(&mut t);
-    blocked(&before, verbs::ASSIGN, bytes(&give));
+    blocked(&before, verbs::ASSIGN, bytes(&assignment));
     blocked(&before, verbs::REVISE, bytes(&revise));
-    blocked(&before, verbs::CANCEL, bytes(&note(task, "too late")));
+    let cancel = NoteArgs::new(task, "too late");
+    blocked(&before, verbs::CANCEL, bytes(&cancel));
     blocked(&before, verbs::CREATE, bytes(&open("needs a partner")));
     let owner = before.call(
         mira,
         verbs::CANCEL,
-        bytes(&note(task, "")),
+        bytes(&NoteArgs::new(task, "")),
         InnerCall::Held(held),
     );
     assert_eq!(owner.unwrap().waits_on, None);
 
-    t.moved(Some(&lead), verbs::ASSIGN, &give);
+    t.moved(Some(&lead), verbs::ASSIGN, &assignment);
     let mut rows = seats::Replay::new(&mut t);
     let seen = rows
         .call(mira, verbs::GET, bytes(&of(task)), InnerCall::Held(held))

@@ -30,34 +30,22 @@ fn settled(t: &mut Tasks, ask: Id) -> (Option<Settled>, Vec<WordSeen>, Option<Qu
 
 #[test]
 fn tasks_answer_in_own_words() {
-    let mut t = Tasks::open();
-    let (iris, remy) = (t.member("Iris"), t.member("Remy"));
+    let (mut t, [iris, remy]) = Tasks::open().with_members(["Iris", "Remy"]);
     let by = who(&iris);
-    let first = || Some(Decide::First);
     let until = Some(Moment(t.v.now() + HOUR));
-    let ask = t.ask(question(&OPTIONS, &[by], first(), until));
+    let first = |options: &[&str]| question(options, &[by], Some(Decide::First), until);
+    let own = |ask, text: &str| says(ask, "", vec![], Some(text));
+    let ask = t.ask(first(&OPTIONS));
     let args = says(ask, "", vec![ask], Some(TEXT));
     let long = "é".repeat(ASK_LIMITS.text_bytes / 2 + 1);
     let before = t.stored();
-    for (who, bad, word) in [
-        (&remy, args.clone(), words::NOT_ASKED),
-        (
-            &iris,
-            says(ask, "", vec![], Some("   ")),
-            words::INPUT_UNREADABLE,
-        ),
-        (
-            &iris,
-            says(ask, "", vec![], Some(&long)),
-            words::INPUT_TOO_LARGE,
-        ),
-        (
-            &iris,
-            says(ask, "C", vec![], Some(TEXT)),
-            words::ASK_MALFORMED,
-        ),
+    t.refuses(Some(&remy), verbs::ANSWER, &args, words::NOT_ASKED);
+    for (bad, word) in [
+        (own(ask, "   "), words::INPUT_UNREADABLE),
+        (own(ask, &long), words::INPUT_TOO_LARGE),
+        (says(ask, "C", vec![], Some(TEXT)), words::ASK_MALFORMED),
     ] {
-        assert_eq!(t.no(Some(who), verbs::ANSWER, &bad), word);
+        t.refuses(Some(&iris), verbs::ANSWER, &bad, word);
     }
     assert_eq!(t.stored(), before);
     let told: Answered = t.call(Some(&iris), verbs::ANSWER, &args);
@@ -76,7 +64,6 @@ fn tasks_answer_in_own_words() {
         (said.len(), &said[0].evidence, said[0].counted),
         (1, &vec![ask], true)
     );
-    // The cutoff of a settled ask is not due any more.
     let cutoff = jobs::ASK_CUTOFF;
     let due = t.v.rows_and_reopen();
     assert!(
@@ -84,60 +71,37 @@ fn tasks_answer_in_own_words() {
             .all(|(key, _)| key.table.as_str() != "schedule.due"
                 || !holds(&key.key, cutoff.as_str().as_bytes()))
     );
-    // A later word is kept and changes nothing.
-    let later: Answered = t.call(
-        Some(&iris),
-        verbs::ANSWER,
-        &says(ask, "", vec![], Some("or not")),
-    );
+    let later: Answered = t.call(Some(&iris), verbs::ANSWER, &own(ask, "or not"));
     let (how, said, closing) = settled(&mut t, ask);
     assert_eq!(
         (later.counted, how, said.len(), closing),
         (false, Some(Settled::InWords), 2, Some(answer))
     );
 
-    // Own words settle a first answer alone, and never a consult or a withdrawn ask.
     let all = Some(Decide::All { answer: "A".into() });
     let most = Some(Decide::AtLeast {
         count: 1,
         answer: "B".into(),
     });
+    let reject = |t: &mut Tasks, ask, word| {
+        t.refuses(Some(&iris), verbs::ANSWER, &own(ask, TEXT), word);
+    };
     for decide in [all, most, None] {
         let ask = t.ask(question(&OPTIONS, &[by], decide, until));
-        let own = says(ask, "", vec![], Some(TEXT));
-        assert_eq!(
-            t.no(Some(&iris), verbs::ANSWER, &own),
-            words::NO_SUCH_OPTION
-        );
+        reject(&mut t, ask, words::NO_SUCH_OPTION);
     }
-    let what = "which?".into();
-    let consult = ConsultArgs {
-        task: None,
-        what,
-        context: vec![],
-        who: by,
-        until: None,
-    };
-    let consult: Asked = t.call(None, verbs::CONSULT, &consult);
-    let own = says(consult.ask, "", vec![], Some(TEXT));
-    assert_eq!(
-        t.no(Some(&iris), verbs::ANSWER, &own),
-        words::NO_SUCH_OPTION
-    );
-    let gone = t.ask(question(&OPTIONS, &[by], first(), until));
+    let query = consult("which?", by, vec![], None);
+    let consult: Asked = t.call(None, verbs::CONSULT, &query);
+    reject(&mut t, consult.ask, words::NO_SUCH_OPTION);
+    let gone = t.ask(first(&OPTIONS));
     t.moved(None, verbs::ASK_WITHDRAW, &of(gone));
-    let own = says(gone, "", vec![], Some(TEXT));
-    assert_eq!(
-        t.no(Some(&iris), verbs::ANSWER, &own),
-        words::NOT_IN_THAT_STATE
-    );
+    reject(&mut t, gone, words::NOT_IN_THAT_STATE);
 
-    // The Owner's answer for them: his words, and the one option where there is no other.
     for (options, option, how) in [
         (&["A"][..], "A", Settled::Decided { option: "A".into() }),
         (&OPTIONS, "", Settled::InWords),
     ] {
-        let ask = t.ask(question(options, &[by], first(), until));
+        let ask = t.ask(first(options));
         t.steer(&SteerArgs::Answer {
             ask,
             text: TEXT.into(),
@@ -148,7 +112,7 @@ fn tasks_answer_in_own_words() {
     }
 
     // The three fields of an older caller: an option and its evidence, with no closing text.
-    let ask = t.ask(question(&OPTIONS, &[by], first(), until));
+    let ask = t.ask(first(&OPTIONS));
     let old = (ask, "B".to_string(), vec![ask]);
     let now = says(ask, "B", vec![ask], None);
     assert_eq!(
@@ -167,8 +131,7 @@ fn tasks_answer_in_own_words() {
 /// uncounted, though the cutoff's job has not run.
 #[test]
 fn tasks_answer_own_words_respects_until_cutoff() {
-    let mut t = Tasks::open();
-    let iris = t.member("Iris");
+    let (mut t, [iris]) = Tasks::open().with_members(["Iris"]);
     let branch = DefaultBranch::Hold;
     for (late, how) in [(0, Settled::InWords), (1, Settled::ByDefault { branch })] {
         let until = Moment(t.v.now() + HOUR);

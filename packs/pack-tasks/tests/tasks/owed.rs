@@ -8,8 +8,7 @@ use pack_tasks::{kinds, verbs, words};
 
 #[test]
 fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused() {
-    let mut t = Tasks::open();
-    let (bea, cal) = (t.member("Bea"), t.member("Cal"));
+    let (mut t, [bea, cal]) = Tasks::open().with_members(["Bea", "Cal"]);
     let (b, c) = (Some(&bea), Some(&cal));
     let part = |role, parent, line: &str| CreateArgs {
         role,
@@ -22,7 +21,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     dig.parent = Some(milestone);
     let task = t.create(None, &dig);
     let child = part(Role::Task, Some(task), "a task under a task");
-    assert_eq!(t.no(None, verbs::CREATE, &child), words::ROLE_NOT_A_CHILD);
+    t.refuses(None, verbs::CREATE, &child, words::ROLE_NOT_A_CHILD);
     let past = Some(Moment(t.v.now() - 1));
     let due = Some(Moment(t.v.now() + HOUR));
     let mut yesterday = CreateArgs::line("due yesterday");
@@ -33,13 +32,13 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     assigned.watch = true;
     assigned.due = due;
     for bad in [CreateArgs::line("  "), yesterday, unscheduled, assigned] {
-        assert_eq!(t.no(None, verbs::CREATE, &bad), words::INPUT_UNREADABLE);
+        t.refuses(None, verbs::CREATE, &bad, words::INPUT_UNREADABLE);
     }
     let spec = question(&["yes"], &[who(&bea)], None, past);
     let late = AskArgs { task: None, spec };
-    assert_eq!(t.no(None, verbs::ASK, &late), words::ASK_MALFORMED);
+    t.refuses(None, verbs::ASK, &late, words::ASK_MALFORMED);
 
-    let decline = note(task, "not this week");
+    let decline = NoteArgs::new(task, "not this week");
     let check_decline = |t: &mut Tasks| {
         for (reader, allowed) in [(b, true), (c, false), (None, false)] {
             let tries = t.tries(reader, task);
@@ -47,49 +46,43 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
             assert_eq!(actual, allowed.then_some(decline.text.as_str()).as_slice());
         }
     };
-    assert_eq!(t.moved(b, verbs::DECLINE, &decline).state, Assigned);
+    t.moves_to(b, verbs::DECLINE, &decline, Assigned);
     check_decline(&mut t);
-    assert_eq!(t.no(c, verbs::ACCEPT, &of(task)), words::NOT_ASSIGNEE);
+    t.refuses(c, verbs::ACCEPT, &of(task), words::NOT_ASSIGNEE);
     let first = t.begin(b, verbs::ACCEPT, task);
     let wait = WaitArgs {
         task,
         on: vec![goal],
     };
-    assert_eq!(t.moved(b, verbs::WAIT, &wait).state, Blocked);
+    t.moves_to(b, verbs::WAIT, &wait, Blocked);
     let report = ReportArgs {
         task,
         text: "the frost is out".into(),
         blocked_on: vec![],
     };
-    assert_eq!(t.moved(b, verbs::REPORT, &report).state, Taken);
+    t.moves_to(b, verbs::REPORT, &report, Taken);
     for (reader, reason, word) in [
         (c, "not mine", words::NOT_HOLDER),
         (b, " ", words::INPUT_UNREADABLE),
     ] {
-        assert_eq!(t.no(reader, verbs::GIVE_BACK, &note(task, reason)), word);
+        t.refuses(reader, verbs::GIVE_BACK, &NoteArgs::new(task, reason), word);
         assert_eq!(t.state(task), Taken);
     }
-    let back = t.moved(b, verbs::GIVE_BACK, &note(task, "my back"));
-    assert_eq!(back.state, Assigned);
-    let give = |person| AssignArgs {
-        task,
-        to: who(person),
-    };
-    assert_eq!(t.no(b, verbs::REASSIGN, &give(&cal)), words::NOT_OWNER);
-    t.moved(None, verbs::ASSIGN, &give(&bea));
-    t.moved(None, verbs::REASSIGN, &give(&cal));
-    assert_eq!(t.no(b, verbs::ACCEPT, &of(task)), words::NOT_ASSIGNEE);
+    let reason = NoteArgs::new(task, "my back");
+    t.moves_to(b, verbs::GIVE_BACK, &reason, Assigned);
+    t.refuses(b, verbs::REASSIGN, &give(task, &cal), words::NOT_OWNER);
+    t.moved(None, verbs::ASSIGN, &give(task, &bea));
+    t.moved(None, verbs::REASSIGN, &give(task, &cal));
+    t.refuses(b, verbs::ACCEPT, &of(task), words::NOT_ASSIGNEE);
     check_decline(&mut t);
     let complete = |t: &mut Tasks, text: &str| {
-        let attempt = t.begin(c, verbs::ACCEPT, task);
-        t.moved(c, verbs::FINISH, &result(task, Some(attempt), text));
+        let attempt = t.hand_in(&cal, task, text, Done);
         let shown = t.get(task).result.unwrap();
         assert_eq!((shown.text.as_str(), shown.attempt), (text, Some(attempt)));
         attempt
     };
     let second = complete(&mut t, "dug");
-    let redone = t.moved(None, verbs::REDO, &note(task, "deeper"));
-    assert_eq!(redone.state, Assigned);
+    t.moves_to(None, verbs::REDO, &NoteArgs::new(task, "deeper"), Assigned);
     assert!(t.get(task).result.is_none());
     let third = complete(&mut t, "deeper");
     let attempts = std::collections::BTreeSet::from([first, second, third]);
@@ -97,33 +90,22 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     t.v.reopen();
     check_decline(&mut t);
     let failing = t.create(None, &given("order the netting", &bea));
-    let failure = note(failing, "no stock");
-    assert_eq!(t.no(b, verbs::FAIL, &failure), words::NOT_OWNER);
-    assert_eq!(
-        t.no(None, verbs::FAIL, &note(failing, "")),
-        words::INPUT_UNREADABLE
-    );
-    assert_eq!(t.moved(None, verbs::FAIL, &failure).state, Failed);
-    assert_eq!(
-        t.no(b, verbs::ACCEPT, &of(failing)),
-        words::NOT_IN_THAT_STATE
-    );
+    let failure = NoteArgs::new(failing, "no stock");
+    t.refuses(b, verbs::FAIL, &failure, words::NOT_OWNER);
+    let blank = NoteArgs::new(failing, "");
+    t.refuses(None, verbs::FAIL, &blank, words::INPUT_UNREADABLE);
+    t.moves_to(None, verbs::FAIL, &failure, Failed);
+    t.refuses(b, verbs::ACCEPT, &of(failing), words::NOT_IN_THAT_STATE);
     let cancelled = t.create(None, &given("hire a digger", &bea));
     t.moved(b, verbs::ACCEPT, &of(cancelled));
-    assert_eq!(
-        t.moved(None, verbs::CANCEL, &note(cancelled, "")).state,
-        Cancelled
-    );
+    let cancel = NoteArgs::new(cancelled, "");
+    t.moves_to(None, verbs::CANCEL, &cancel, Cancelled);
 
-    // An ask its asker withdrew takes no answer, and its cutoff writes nothing.
     let ask = t.ask(question(&["yes"], &[who(&bea)], Some(Decide::First), due));
-    assert_eq!(t.no(b, verbs::ASK_WITHDRAW, &of(ask)), words::NOT_OWNER);
-    assert_eq!(
-        t.moved(None, verbs::ASK_WITHDRAW, &of(ask)).state,
-        Withdrawn
-    );
+    t.refuses(b, verbs::ASK_WITHDRAW, &of(ask), words::NOT_OWNER);
+    t.moves_to(None, verbs::ASK_WITHDRAW, &of(ask), Withdrawn);
     let yes = says(ask, "yes", vec![], None);
-    assert_eq!(t.no(b, verbs::ANSWER, &yes), words::NOT_IN_THAT_STATE);
+    t.refuses(b, verbs::ANSWER, &yes, words::NOT_IN_THAT_STATE);
     t.v.tick_after(2 * HOUR);
     assert_eq!(t.state(ask), Withdrawn);
     assert!(
@@ -132,7 +114,6 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
             .all(|(key, _)| key.table != kinds::SETTLEMENT)
     );
 
-    // A habit's streak is made of its check-ins' days.
     let habit = t.create(None, &part(Role::Habit, None, "water"));
     let checkin = CheckinArgs {
         habit,
@@ -147,7 +128,6 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     );
     assert_eq!(t.state(two.checkin), Done);
 
-    // A watcher is done at its due time, by its job, and what waits on it is ready.
     let mut watch = CreateArgs::line("the frost date");
     watch.watch = true;
     watch.due = Some(Moment(t.v.now() + HOUR));
@@ -156,11 +136,8 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     let mut beans = CreateArgs::line("plant the beans");
     beans.waits_on.push(watcher);
     let waiting = t.create(None, &beans);
-    let give = AssignArgs {
-        task: watcher,
-        to: who(&bea),
-    };
-    assert_eq!(t.no(None, verbs::ASSIGN, &give), words::NOT_IN_THAT_STATE);
+    let assign = give(watcher, &bea);
+    t.refuses(None, verbs::ASSIGN, &assign, words::NOT_IN_THAT_STATE);
     assert!(!t.get(waiting).ready);
     t.v.tick_after(2 * HOUR);
     t.v.tick_after(HOUR);
@@ -199,29 +176,20 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
 #[test]
 fn a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_writes_no_answer_came()
  {
-    let mut t = Tasks::open();
-    let (bea, cal) = (t.member("Bea"), t.member("Cal"));
+    let (mut t, [bea, cal]) = Tasks::open().with_members(["Bea", "Cal"]);
     let test = t.create(None, &CreateArgs::line("the soil test"));
     let until = Some(Moment(t.v.now() + HOUR));
-    let consult = |context: &[_]| ConsultArgs {
-        task: None,
-        what: "is it too acid?".into(),
-        context: context.to_vec(),
-        who: who(&bea),
-        until,
-    };
-    assert_eq!(
-        t.no(None, verbs::CONSULT, &consult(&[test, test])),
-        words::ASK_MALFORMED
-    );
+    let soil = |context| consult("is it too acid?", who(&bea), context, until);
+    let repeated = soil(vec![test, test]);
+    t.refuses(None, verbs::CONSULT, &repeated, words::ASK_MALFORMED);
     let [first, second, third] = [(); 3].map(|()| {
-        let asked: Asked = t.call(None, verbs::CONSULT, &consult(&[test]));
+        let asked: Asked = t.call(None, verbs::CONSULT, &soil(vec![test]));
         asked.ask
     });
     let answer = says(first, "answer", vec![test], None);
-    assert_eq!(t.no(Some(&cal), verbs::ANSWER, &answer), words::NOT_ASKED);
+    t.refuses(Some(&cal), verbs::ANSWER, &answer, words::NOT_ASKED);
     let bare = says(first, "answer", vec![], None);
-    assert_eq!(t.no(Some(&bea), verbs::ANSWER, &bare), words::ASK_MALFORMED);
+    t.refuses(Some(&bea), verbs::ANSWER, &bare, words::ASK_MALFORMED);
     for answer in [answer, says(second, "cannot_tell", vec![], None)] {
         let told: Answered = t.call(Some(&bea), verbs::ANSWER, &answer);
         assert!(told.counted);

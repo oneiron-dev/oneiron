@@ -1,9 +1,11 @@
 //! A project's tasks in a rooted vault, and the people who make, take and answer them.
 #![allow(dead_code)]
 
+use core_grant::Reach;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
@@ -12,6 +14,7 @@ use pack_tasks::{body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault, openings::plain, refused};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::fmt::Debug;
 
 pub const HOUR: u64 = 3_600_000;
 
@@ -46,12 +49,26 @@ pub fn who(member: &LetIn) -> Id {
     member.person.into()
 }
 
-pub fn note(task: Id, text: &str) -> NoteArgs {
-    NoteArgs::new(task, text)
+pub fn give(task: Id, to: &LetIn) -> AssignArgs {
+    AssignArgs { task, to: who(to) }
 }
 
 pub fn of(task: Id) -> TaskRef {
     TaskRef { task }
+}
+
+pub fn close(task: Id, reason: &str) -> SteerArgs {
+    SteerArgs::Close {
+        task,
+        reason: reason.into(),
+    }
+}
+
+pub fn reopen(task: Id, left: &str) -> SteerArgs {
+    SteerArgs::Reopen {
+        task,
+        left: left.into(),
+    }
 }
 
 pub fn unchanged(task: Id) -> SteerChange {
@@ -141,6 +158,16 @@ pub fn question(
     }
 }
 
+pub fn consult(what: &str, who: Id, context: Vec<Id>, until: Option<Moment>) -> ConsultArgs {
+    ConsultArgs {
+        task: None,
+        what: what.into(),
+        context,
+        who,
+        until,
+    }
+}
+
 pub fn says(ask: Id, option: &str, evidence: Vec<Id>, text: Option<&str>) -> AnswerArgs {
     AnswerArgs {
         ask,
@@ -155,14 +182,17 @@ impl Tasks {
         Tasks::of(Build::default())
     }
 
-    /// The same beside the pack that keeps the wakes. Each wake is this pack's own act under its standing Grant:
-    /// in a vault as made it goes with no ask; under an Owner's row that asks, it waits for a yes of the members who
-    /// hold the power to wake first and then of the Owner.
     pub fn beside_wakes() -> Tasks {
         Tasks::of(Build::default().with_pack(
             pack_agent_dispatch::declaration(),
             pack_agent_dispatch::body(),
         ))
+    }
+
+    pub fn automatic_wakes() -> Tasks {
+        let mut t = Self::beside_wakes();
+        t.v.never_ask_for_reversible_work();
+        t
     }
 
     pub fn of(build: Build) -> Tasks {
@@ -171,7 +201,10 @@ impl Tasks {
         for pack in others.iter().chain([&declaration()]) {
             v.install(pack);
         }
-        Tasks { v, place: project() }
+        Tasks {
+            v,
+            place: project(),
+        }
     }
 
     pub fn in_project(mut self, name: &str) -> Self {
@@ -181,6 +214,22 @@ impl Tasks {
 
     pub fn member(&mut self, label: &str) -> LetIn {
         self.v.let_in(label, Some(self.place))
+    }
+
+    pub fn with_members<const N: usize>(mut self, labels: [&str; N]) -> (Self, [LetIn; N]) {
+        let members = labels.map(|label| self.member(label));
+        (self, members)
+    }
+
+    pub fn named_agent(&mut self, label: &str) -> LetIn {
+        let agent = self.v.let_in_agent(label, Some(self.place));
+        self.v.name_agent(agent.person);
+        agent
+    }
+
+    pub fn grant(&mut self, member: &LetIn, power: Name) {
+        let holder = Holder::person(member.person);
+        self.v.give(holder, None, &[power], Reach::At(self.place));
     }
 
     pub fn call<T: Serialize, O: DeserializeOwned>(&mut self, who: Who, verb: Name, args: &T) -> O {
@@ -200,20 +249,36 @@ impl Tasks {
     }
 
     #[track_caller]
-    pub fn no<T: Serialize>(&mut self, who: Who, verb: Name, args: &T) -> Name {
-        let answer = self
-            .v
-            .call(who.map(|p| p.key), verb, plain(args), self.place);
-        refused(answer).word
+    pub fn finish(&mut self, holder: &LetIn, task: Id, attempt: Id, text: &str, state: TaskState) {
+        let args = result(task, Some(attempt), text);
+        let moved = self.moved(Some(holder), verbs::FINISH, &args);
+        assert_eq!(
+            (moved.task, moved.state, moved.attempt),
+            (task, state, Some(attempt))
+        );
     }
 
-    pub fn create(&mut self, who: Who, args: &CreateArgs) -> Id {
+    #[track_caller]
+    pub fn hand_in(&mut self, holder: &LetIn, task: Id, text: &str, state: TaskState) -> Id {
+        let attempt = self.begin(Some(holder), verbs::ACCEPT, task);
+        self.finish(holder, task, attempt, text, state);
+        attempt
+    }
+
+    #[track_caller]
+    pub fn refuses(&mut self, who: Who, verb: Name, args: &(impl Serialize + Debug), word: Name) {
+        let key = who.map(|p| p.key);
+        let answer = self.v.call(key, verb.clone(), plain(args), self.place);
+        assert_eq!(refused(answer).word, word, "{verb} {args:?}");
+    }
+
+    #[track_caller]
+    pub fn moves_to(&mut self, who: Who, verb: Name, args: &impl Serialize, state: TaskState) {
+        assert_eq!(self.moved(who, verb, args).state, state);
+    }
+
+    pub fn create(&mut self, who: Who, args: &impl Serialize) -> Id {
         let made: Created = self.call(who, verbs::CREATE, args);
-        made.task
-    }
-
-    pub fn create_reviewed(&mut self, args: &ReviewedCreateArgs) -> Id {
-        let made: Created = self.call(None, verbs::CREATE, args);
         made.task
     }
 
@@ -257,24 +322,16 @@ impl Tasks {
 
     pub fn wakes(&mut self) -> Vec<(Id, Id)> {
         self.v.ticks(9);
-        let mut wakes: Vec<_> = self
-            .v
-            .rows_and_reopen()
-            .into_iter()
-            .filter(|(key, _)| key.table == pack_agent_dispatch::kinds::CURSOR)
-            .map(|(_, row)| {
+        let mut wakes = Vec::new();
+        for (key, row) in self.v.rows_and_reopen() {
+            if key.table == pack_agent_dispatch::kinds::CURSOR {
                 let Cursor::Wake(wake) = row.read_in_form().unwrap();
-                wake
-            })
-            .collect();
-        wakes.sort_by_key(|wake| wake.woken_at);
-        wakes
-            .into_iter()
-            .map(|wake| {
                 let task = Id::from_stored(&wake.from.unwrap().key).unwrap();
-                (wake.agent, task)
-            })
-            .collect()
+                wakes.push((wake.woken_at, (wake.agent, task)));
+            }
+        }
+        wakes.sort_by_key(|(at, _)| *at);
+        wakes.into_iter().map(|(_, wake)| wake).collect()
     }
 
     pub fn asks_of(&mut self, who: Who) -> Vec<Id> {

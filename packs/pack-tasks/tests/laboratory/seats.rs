@@ -18,11 +18,10 @@ use proofs_host::LetIn;
 use proofs_host::models::{BodyAlone, Rows, call_of_a_person};
 
 pub fn garden() -> (Tasks, LetIn, LetIn, LetIn) {
-    let mut t = Tasks::open().in_project("Garden");
-    let lead = t.member("Lee");
-    let mira = t.member("Mira");
-    let pip = t.v.let_in_agent("Pip", Some(t.place));
-    t.v.name_agent(pip.person);
+    let (mut t, [lead, mira]) = Tasks::open()
+        .in_project("Garden")
+        .with_members(["Lee", "Mira"]);
+    let pip = t.named_agent("Pip");
     t.v.never_ask_for_reversible_work();
     t.v.set_project_seats(t.place, &[mira.person, pip.person], Some(lead.person));
     (t, lead, mira, pip)
