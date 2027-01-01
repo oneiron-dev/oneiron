@@ -183,3 +183,11 @@ fn a_read_of_the_labels_that_was_not_served_deletes_no_fit_and_says_so() {
     assert_eq!(fits.run(None), (0, 1, 0));
     fits.check(&[]);
 }
+
+#[test]
+fn a_group_of_a_dozen_labelled_answers_is_fitted_by_the_structural_floor() {
+    let mut fits = Fits::default();
+    fits.seed("home", 12);
+    assert_eq!(fits.run(None), (1, 0, 0));
+    fits.check(&[("home", 12)]);
+}

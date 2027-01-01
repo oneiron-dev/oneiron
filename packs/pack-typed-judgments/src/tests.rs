@@ -323,22 +323,14 @@ fn label_scores_must_cover_each_candidate_once_and_sum_to_one_within_tolerance()
 }
 
 #[test]
-fn a_yes_no_label_read_requests_both_labels_in_order() {
+fn yes_no_scores_follow_the_requested_label_order() {
     let rung = Rung::LabelRead;
-    let asked = crate::rung_read::score_request(rung, &noul_q(), &[], 256, "{}", rung.name(), None)
-        .unwrap();
-    let labels: Vec<_> = asked.messages[1..]
-        .iter()
-        .map(|message| match message.parts.as_slice() {
-            [Part::Text { text, .. }] => text.as_str(),
-            _ => panic!("one text part per label"),
-        })
-        .collect();
-    assert_eq!(labels, ["yes", "no"]);
-}
-
-#[test]
-fn a_yes_no_label_read_reports_the_chance_of_yes_and_breaks_ties_in_its_favour() {
+    let asked = crate::rung_read::score_request(rung, &noul_q(), &[], 256, "{}", rung.name(), None).unwrap();
+    let labels = asked.messages[1..].iter().map(|message| match message.parts.as_slice() {
+        [Part::Text { text, .. }] => text.as_str(),
+        _ => panic!("one text part per label"),
+    });
+    assert!(labels.eq(["yes", "no"]));
     let read = |yes, no| label_read(&noul_q(), &[(1, no), (0, yes)]);
     for (yes, no, answer, chance) in [(0.25, 0.75, false, 250), (0.5, 0.5, true, 500)] {
         let Read::Answer(r) = read(yes, no) else {
@@ -553,21 +545,6 @@ fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
 
 /// An "enough" somebody hands the rule; the job itself hands in the structural floor (`fit::MIN_FIT_PAIRS`).
 const FIT_PAIRS_ENOUGH: usize = 50;
-
-/// The job's own number: a group far under the old bar of 50 is fitted, and the fit says how many pairs it rests on.
-#[test]
-fn a_group_of_a_dozen_labelled_answers_is_fitted_by_the_structural_floor() {
-    let dozen: Vec<_> = (0..12u32)
-        .map(|i| labelled(i, i % 3 != 0, (i * 80) as u16))
-        .collect();
-    let rows = fit::fit_all(&dozen, fit::MIN_FIT_PAIRS, Moment(5));
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.fit_pairs + row.check_pairs)
-            .sum::<u32>(),
-        12
-    );
-}
 
 #[test]
 fn only_contributing_pairs_count_towards_the_fit_floor_and_the_reported_count() {
