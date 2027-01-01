@@ -343,41 +343,21 @@ impl Drop for Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ws::Limits;
-    use host_door_client::ws::Frame as ClientFrame;
+
+    use crate::ws::tests::{Peer, envelope, pair, receive, send};
     use proptest::prelude::*;
     use std::collections::BTreeMap;
-    use std::num::NonZeroUsize;
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
     use tungstenite::error::ProtocolError;
-    use tungstenite::protocol::Role;
     use tungstenite::protocol::frame::Frame as Fragment;
     use tungstenite::protocol::frame::coding::{Data, OpCode};
-    use tungstenite::{Message, WebSocket};
 
-    type Peer = WebSocket<UnixStream>;
+    use tungstenite::Message;
     type Calls = mpsc::Receiver<(Vec<u8>, Complete)>;
 
     /// How long a test waits for what a broken pump never sends.
     const WAIT: Duration = Duration::from_secs(10);
-
-    /// One real socket pair, both ends admitted here: no listener and no authenticator.
-    fn pair() -> (Peer, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        client.set_read_timeout(Some(WAIT)).unwrap();
-        let limits = Limits {
-            decoded: Some(1024),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(64).unwrap(),
-        };
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        (client, Wire::new(server, limits, Vec::new()))
-    }
-
-    /// The pump on its own thread. The test stands in for the host's loop: it takes the calls and
-    /// ends each when it likes.
     fn serve(mut wire: Wire<UnixStream>) -> (Calls, JoinHandle<io::Result<()>>) {
         let (send, calls) = mpsc::channel();
         let queue = move |call, complete| send.send((call, complete)).map_err(|_| closed());
@@ -385,41 +365,17 @@ mod tests {
     }
 
     /// An envelope as the door client writes it.
-    fn envelope(kind: &str, id: u64, payload: &[u8]) -> Vec<u8> {
-        let frame = ClientFrame {
-            kind: kind.into(),
-            id,
-            seq: 0,
-            last: None,
-            payload: payload.to_vec(),
-        };
-        frame.encode().unwrap()
-    }
 
-    fn send(client: &mut Peer, kind: &str, id: u64, payload: &[u8]) {
-        let bytes = envelope(kind, id, payload);
-        client.send(Message::binary(bytes)).unwrap();
-    }
-
-    /// The next message the client reads is the whole answer to the call `id`.
-    fn answered(client: &mut Peer, id: u64, payload: &[u8]) {
-        let message = client.read().unwrap();
-        let Message::Binary(bytes) = message else {
-            panic!("expected a binary answer, got {message:?}");
-        };
-        let expected = ClientFrame {
-            kind: "rpc.response".into(),
-            id,
-            seq: 0,
-            last: Some(true),
-            payload: payload.to_vec(),
-        };
-        assert_eq!(ClientFrame::decode(&bytes).unwrap(), expected);
+    fn answered(peer: &mut Peer, id: u64, bytes: &[u8]) {
+        let frame = receive(peer);
+        assert_eq!(frame.kind, "rpc.response");
+        assert_eq!((frame.id, frame.seq, frame.last), (id, 0, Some(true)));
+        assert_eq!(frame.payload, bytes);
     }
 
     #[test]
     fn ws_server_route_overlapping_replies_by_id_public() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, server) = serve(wire);
 
         send(&mut client, "rpc.request", 71, b"slow");
@@ -450,7 +406,7 @@ mod tests {
 
     #[test]
     fn an_answer_goes_out_while_the_peer_is_inside_its_next_message() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, _server) = serve(wire);
         send(&mut client, "rpc.request", 1, b"one");
         let (_, finish) = calls.recv_timeout(WAIT).unwrap();
@@ -473,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_pong_that_found_the_socket_full_goes_out_once_the_peer_reads() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = pair(1024, 64, &[]);
         let event = Frame {
             kind: "event".into(),
             payload: vec![0; 512],
@@ -499,7 +455,7 @@ mod tests {
 
     #[test]
     fn a_call_dropped_unanswered_ends_the_connection() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, server) = serve(wire);
         send(&mut client, "rpc.request", 1, b"");
         drop(calls.recv_timeout(WAIT).unwrap());
@@ -513,7 +469,7 @@ mod tests {
 
     #[test]
     fn buffered_answer_flushes_before_dropped_call_ends_connection() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = pair(1024, 64, &[]);
         let server = thread::spawn(move || {
             let mut first: Option<Complete> = None;
             wire.pump_queued(move |payload, complete: Complete| {
@@ -546,7 +502,7 @@ mod tests {
     /// before it, and a call that is still open has no way back.
     #[test]
     fn the_last_answer_goes_out_and_the_connection_is_closed_behind_it() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = pair(1024, 64, &[]);
         let (send_on, calls) = mpsc::channel();
         let server = thread::spawn(move || {
             wire.pump_queued(|call, complete: Complete<Answer>| {
@@ -573,7 +529,7 @@ mod tests {
     /// that the reply to its close finds nobody is no fault of the connection.
     #[test]
     fn a_peer_that_closes_and_leaves_at_once_has_closed_the_connection() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         client.close(None).unwrap();
         drop(client);
         let (_calls, server) = serve(wire);

@@ -140,12 +140,6 @@ impl VerifiedRuntime {
         Ok(Self { build, pins })
     }
 
-    /// Constructs the verified runtime explicitly for in-memory unit tests without a real binary.
-    #[cfg(test)]
-    pub(crate) fn for_test(build: PinnedBuild, pins: RuntimePins) -> Self {
-        Self { build, pins }
-    }
-
     /// Lease policy follows the release pin, never a request or a worker's self-report.
     pub(super) fn needs_cuda_lease(&self) -> bool {
         self.pins.backend == "cuda"

@@ -1,4 +1,4 @@
-use super::Forms;
+use super::{Forms, tests::request};
 use core_base::register::Name;
 use core_gate::core_body::part_a::setting::{MOVE_MARK, MarkMove, READ, SET, SlotValue};
 use core_pack_api::decls::setting::{SetBy, Value};
@@ -10,12 +10,9 @@ const PUBLIC: Name = Name::new("models.responses_store");
 const DECLARED: Name = Name::new("wire_responses.store_at_provider");
 
 fn check(forms: &Forms, verb: Name, args: Json, expected: &impl serde::Serialize) {
-    let bytes = postcard::to_allocvec(expected).unwrap();
-    let typed = forms.args(&verb, &args.to_string(), None).unwrap().unwrap();
-    assert_eq!(typed, bytes);
     assert_eq!(
-        forms.rpc_request_bytes(&verb, args).unwrap().unwrap(),
-        bytes
+        request(forms, &verb, args),
+        postcard::to_allocvec(expected).unwrap()
     );
 }
 

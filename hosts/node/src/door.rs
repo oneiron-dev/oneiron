@@ -4739,10 +4739,148 @@ pub(crate) fn memory_parts(held: Vec<(String, u64, u64, u64)>) -> Vec<(&'static 
 }
 
 #[cfg(test)]
+pub(crate) mod live {
+    use super::{ask, door_in, fresh_name};
+    use crate::outside::{DoorPath, SharedPath};
+    use crate::{Host, Opening};
+    use core_machine::MachineId;
+    use proofs_host::{Machine, program::wait_within};
+    use serde_json::{Value, json};
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::thread;
+    use std::time::Duration;
+
+    pub const WAIT: Duration = Duration::from_secs(30);
+
+    pub struct Door {
+        pub machine: Machine,
+        pub path: PathBuf,
+        pub seats: PathBuf,
+        pub id: MachineId,
+        host: thread::JoinHandle<std::io::Result<()>>,
+    }
+
+    impl Door {
+        pub fn start(route: DoorPath, join: Option<MachineId>) -> Self {
+            let machine = Machine::new();
+            let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
+            opening.path = SharedPath::new(route.clone());
+            if join.is_some() {
+                opening.start = core_gate::open::Start::Joining;
+            } else {
+                opening.first_person = "Ann".into();
+            }
+            let mut host = Host::open(opening).unwrap();
+            host.hear_at_door(route.given());
+            if let Some(peer) = join {
+                host.meet(peer);
+            }
+
+            Self::serve(machine, host)
+        }
+
+        pub fn serve(machine: Machine, host: Host) -> Self {
+            Self::with_sockets(machine, host, |_| Ok(()))
+        }
+
+        pub fn with_sockets(
+            machine: Machine,
+            mut host: Host,
+            setup: impl FnOnce(super::ws_rpc::Route) -> std::io::Result<()> + Send + 'static,
+        ) -> Self {
+            let path = door_in(&machine.keys());
+            let seats = machine.keys().join("seats");
+            let side = seats.clone();
+            let id = host.machine();
+            let socket = path.clone();
+            let host = thread::spawn(move || host.serve_with_sockets(&socket, Some(&side), setup));
+            for at in [&path, &seats] {
+                wait_within(WAIT, "listening door", || UnixStream::connect(at).ok());
+            }
+            Self {
+                machine,
+                path,
+                seats,
+                id,
+                host,
+            }
+        }
+
+        pub fn ask(&self, method: &str, params: Value) -> Value {
+            let mut answer = ask(&self.path, method, &params).unwrap();
+            assert!(answer.get("error").is_none(), "{method}: {answer}");
+            answer["result"].take()
+        }
+
+        pub fn act(&self, verb: &str, args: Value) -> Value {
+            approved(
+                |params| self.ask("call", params),
+                json!({"verb":verb,"args":args}),
+            )
+        }
+        pub fn invite(&self, label: &str) -> Value {
+            let mut invited = self.act(
+                "people.invite",
+                json!({
+                    "kind":"Human","label":label,"lasts":86_400_000,
+                    "by_link":false,"asks_account":false
+                }),
+            );
+            self.act("people.accept", json!({"invitation":invited["invitation"]}));
+            invited["person"].take()
+        }
+
+        pub fn stop(self) {
+            assert_eq!(self.ask("stop", json!({}))["stopping"], true);
+            self.host.join().unwrap().unwrap();
+        }
+    }
+
+    pub fn approved(mut send: impl FnMut(Value) -> Value, mut request: Value) -> Value {
+        request["call"] = json!(fresh_name());
+        for _ in 0..20 {
+            let mut reply = send(request.clone());
+            match reply["answer"].as_str() {
+                Some("done") => return reply["output"].take(),
+                Some("held") => {}
+                _ => panic!("{}: {reply}", request["verb"]),
+            }
+            let asks = send(json!({"verb":"checkin.open_asks"}));
+            for open in asks["output"].as_array().unwrap() {
+                let answer = send(json!({"verb":"checkin.answer","args":{
+                    "ask": open["ask"], "effect": open["effect"],
+                    "reply": "ApproveOnce", "proof": "ConfirmByHand"
+                }}));
+                assert_eq!(answer["answer"], "done", "{answer}");
+            }
+        }
+        panic!("{} never finished", request["verb"])
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::refused_call;
     use core_base::register::{Name, Refusal};
     use core_gate::words::{OPENING_REQUIRED, STALE};
+
+    use super::{Side, ask, live::Door};
+    use crate::{Host, Opening, outside::DoorPath};
+    use proofs_host::{
+        Machine,
+        models::{encode, id},
+    };
+    use serde_json::{Value, json};
+
+    fn seats_refusal(door: &Door, method: &str, params: Value) -> Value {
+        let mut reply = ask(&door.seats, method, &params).unwrap();
+        assert_eq!(
+            reply["error"]["data"]["word"], "host.door_not_the_owners_side",
+            "{method}: {reply}"
+        );
+        reply["error"].take()
+    }
 
     #[test]
     fn unix_door_acceptor_sleeps_on_non_wouldblock_accept_error() {
@@ -4763,7 +4901,6 @@ mod tests {
         );
     }
 
-    // Guards against a second host taking the door socket of a living host.
     #[test]
     fn binding_the_door_refuses_a_living_hosts_socket_but_takes_a_stale_one() {
         use super::bind;
@@ -4800,25 +4937,23 @@ mod tests {
         assert_eq!(data["word"], "gate.stale");
     }
 
-    // Guards against learning an opening key from an unrelated refusal receipt.
     #[test]
     fn an_opening_key_needs_a_matching_opening_required_receipt() {
+        use super::{CallId, Place};
         use core_gate::types::{Receipt, ReceiptEnd, ReceiptId};
         use core_pack_api::decls::grant::Holder;
         use core_rows::scope::Moment;
-        use serde_json::json;
-        use super::{CallId, Id, Place, Purpose};
-        let person = Id::of(Purpose::new("test.door.opening_receipt"), &[b"person"]);
+        let person = id("person");
         let receipt = |verb: Name, word: Option<Name>| Receipt {
             versions_beside: Vec::new(),
-            id: ReceiptId(person.clone()),
+            id: ReceiptId(person),
             call: CallId::of(&[b"a call"]),
             verb,
-            actor: Holder::person(person.clone()),
-            for_whom: Holder::person(person.clone()),
-            place: Place::whole_world(person.clone()),
+            actor: Holder::person(person),
+            for_whom: Holder::person(person),
+            place: Place::whole_world(person),
             at: Moment(1),
-            machine: person.clone(),
+            machine: person,
             under: Vec::new(),
             end: ReceiptEnd::Refused,
             word,
@@ -4836,14 +4971,19 @@ mod tests {
         let required = Refusal::new(OPENING_REQUIRED, why);
         let opening_key = |with: Option<Receipt>| {
             let (_, _, data) = refused_call(&called, required.clone(), with);
-            data.expect("a refused call has data").get("opening_key").cloned()
+            data.expect("a refused call has data")
+                .get("opening_key")
+                .cloned()
         };
         assert_eq!(
             opening_key(Some(receipt(called.clone(), Some(OPENING_REQUIRED)))),
             Some(json!("opening_probe.owner_open.write"))
         );
         assert_eq!(
-            opening_key(Some(receipt(Name::new("opening_probe.other"), Some(OPENING_REQUIRED)))),
+            opening_key(Some(receipt(
+                Name::new("opening_probe.other"),
+                Some(OPENING_REQUIRED)
+            ))),
             None
         );
         assert_eq!(
@@ -4853,56 +4993,20 @@ mod tests {
         assert_eq!(opening_key(Some(receipt(called.clone(), None))), None);
     }
 
-    // Guards against a seats caller sealing a row to its machine or speaking with the machine's key.
     #[test]
     fn the_seats_side_never_seals_a_row_or_lends_the_machines_key() {
-        use crate::{Host, Opening};
-        use serde_json::{Value, json};
-        use super::Side;
-        let dir = tempfile::tempdir().unwrap();
-        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
-        let mut host = Host::open(Opening {
-            first_person: "Ann".into(),
-            ..opening
-        })
-        .unwrap();
-        let mut ask = |method: &str, params: Value| {
-            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-            let (reply, stop) = host.answer_line(&line.to_string(), Side::Seats, None);
-            assert!(stop.is_none());
-            serde_json::from_str::<Value>(&reply).unwrap()
-        };
-        let sealed = ask("seal_row", json!({}));
-        assert_eq!(sealed["error"]["data"]["word"], "host.door_not_the_owners_side", "{sealed}");
-        assert!(
-            sealed["error"]["message"].as_str().unwrap().contains("seal_row"),
-            "{sealed}"
-        );
-        let called = ask("call", json!({"verb": "people.read_own", "call": "seats probe"}));
-        assert_eq!(called["error"]["data"]["word"], "host.door_not_the_owners_side", "{called}");
-        assert!(
-            called["error"]["message"].as_str().unwrap().contains("never lends this machine's key"),
-            "{called}"
-        );
+        let door = Door::start(DoorPath::new(), None);
+        let probe = json!({"verb":"people.read_own","call":"seats probe"});
+        for (method, params, why) in [
+            ("seal_row", json!({}), "seal_row"),
+            ("call", probe, "never lends this machine's key"),
+        ] {
+            let err = seats_refusal(&door, method, params);
+            assert!(err["message"].as_str().unwrap().contains(why), "{err}");
+        }
+        door.stop();
     }
 
-    #[test]
-    fn door_stop_wait_decodes_absent_as_unbounded_and_int_as_duration() {
-        use super::{Duration, door_stop_wait_from_value};
-        use core_pack_api::decls::setting::Value as SettingValue;
-        assert_eq!(door_stop_wait_from_value(&SettingValue::Absent), None);
-        assert_eq!(
-            door_stop_wait_from_value(&SettingValue::Int(1_500)),
-            Some(Duration::from_millis(1_500))
-        );
-        assert_eq!(
-            door_stop_wait_from_value(&SettingValue::Int(0)),
-            Some(Duration::ZERO)
-        );
-    }
-
-    /// Smaller is stricter to the end: a wait below zero is no wait, and only an absent one has no
-    /// deadline.
     #[test]
     fn a_door_stop_wait_below_zero_is_no_wait_and_never_no_deadline() {
         use super::{Duration, door_stop_wait_from_value};
@@ -4910,6 +5014,7 @@ mod tests {
         for (set, wait) in [
             (SettingValue::Int(-10), Some(Duration::ZERO)),
             (SettingValue::Int(0), Some(Duration::ZERO)),
+            (SettingValue::Int(1500), Some(Duration::from_millis(1500))),
             (SettingValue::Int(250), Some(Duration::from_millis(250))),
             (SettingValue::Absent, None),
         ] {
@@ -4943,7 +5048,6 @@ mod tests {
         }
     }
 
-    // Guards against any local process reaching the Owner side through a world-accessible socket.
     #[test]
     fn a_supplied_door_listener_is_served_only_when_its_socket_is_mode_0600() {
         use super::supplied;
@@ -4974,118 +5078,36 @@ mod tests {
         assert!(!super::needs_report_reconcile(&Name::new("notes.find")));
     }
 
-    // A caller on the seats socket must not be able to stop the serving host.
     #[test]
     fn only_the_owners_side_may_stop_the_host() {
-        use super::Side;
-        use crate::{Host, Opening};
-        use serde_json::{Value, json};
-        let dir = tempfile::tempdir().unwrap();
-        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
-        let mut host = Host::open(Opening {
-            first_person: "Owner".into(),
-            ..opening
-        })
-        .unwrap();
+        let door = Door::start(DoorPath::new(), None);
         for method in ["stop", "stop_if_idle"] {
-            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method}).to_string();
-            let (reply, stop) = host.answer_line(&line, Side::Seats, None);
-            assert!(
-                stop.is_none(),
-                "{method} from the seats side must not stop the host"
-            );
-            let reply: Value = serde_json::from_str(&reply).unwrap();
-            assert_eq!(
-                reply["error"]["data"]["word"],
-                super::NOT_THE_OWNERS_SIDE,
-                "{method} from the seats side: {reply}"
-            );
+            seats_refusal(&door, method, json!({}));
         }
-        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "stop"}).to_string();
-        let (_, stop) = host.answer_line(&line, Side::Owners, None);
-        assert!(stop.is_some(), "stop from the Owner's side is taken");
+        door.stop();
     }
 
-    // A seats caller must not feed machine units or take this machine's peer proof.
     #[test]
     fn the_seats_side_has_no_give_or_prove_channel() {
-        use crate::outside::Given;
-        use crate::{Host, Opening};
-        use serde_json::{Value, json};
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
-        use std::path::Path;
-        use std::time::{Duration, Instant};
-        let dir = tempfile::tempdir().unwrap();
-        let keys = dir.path().join("keys");
-        let owner = super::door_in(&keys);
-        let seats = dir.path().join("seats-door");
-        let given = Given::default();
-        let opening = Opening::on_this_machine(dir.path().join("data"), keys);
+        let machine = Machine::new();
         let mut host = Host::open(Opening {
             first_person: "Owner".into(),
-            ..opening
+            ..Opening::on_this_machine(machine.data(), machine.keys())
         })
         .unwrap();
+        let given = crate::outside::Given::default();
         host.hear_at_door(given.clone());
-        let (owner_at, seats_at) = (owner.clone(), seats.clone());
-        let serving =
-            std::thread::spawn(move || host.serve_with_seats(&owner_at, Some(&seats_at)));
-        let open_by = Instant::now() + Duration::from_secs(10);
-        while UnixStream::connect(&owner).is_err() || UnixStream::connect(&seats).is_err() {
-            assert!(Instant::now() < open_by, "the doors did not open");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let ask = |at: &Path, method: &str, params: Value| -> Value {
-            let mut stream = UnixStream::connect(at).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            writeln!(
-                stream,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-            )
-            .unwrap();
-            stream.flush().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(!line.is_empty(), "{method} got no answer");
-            serde_json::from_str(&line).unwrap()
-        };
-        let from = core_machine::MachineId(core_base::fingerprint::Id::of(
-            core_base::fingerprint::Purpose::new("test.peer"),
-            &[b"sender"],
-        ));
-        let from = serde_json::to_value(from).unwrap();
-        let units = json!({"from": from.clone(), "units": ["ab"]});
-        let taken = ask(&owner, "give", units.clone());
-        assert_eq!(taken["result"]["taken"], 1, "give on the Owner's side: {taken}");
-        let _ = given.take();
-        let refused = ask(&seats, "give", units);
-        assert_eq!(
-            refused["error"]["data"]["word"],
-            super::NOT_THE_OWNERS_SIDE,
-            "give on the seats side: {refused}"
-        );
-        assert!(given.take().is_empty(), "a seats give handed in units");
-        let proof = ask(
-            &seats,
-            "prove",
-            json!({"from": from, "nonce": "aa".repeat(32)}),
-        );
-        assert_eq!(
-            proof["error"]["data"]["word"],
-            super::NOT_THE_OWNERS_SIDE,
-            "prove on the seats side: {proof}"
-        );
-        let stopped = ask(&owner, "stop", json!({}));
-        assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
-        let _ = serving.join();
+        let door = Door::serve(machine, host);
+        let from = core_machine::MachineId(id("sender"));
+        let units = json!({"from":from,"units":["ab"]});
+        assert_eq!(door.ask("give", units.clone())["taken"], 1);
+        assert_eq!(given.take(), [(from, vec![0xab])]);
+        seats_refusal(&door, "give", units);
+        assert!(given.take().is_empty());
+        seats_refusal(&door, "prove", json!({"from":from,"nonce":"aa".repeat(32)}));
+        door.stop();
     }
 
-    // Guards against telling a caller to set a key no declaration admits for its verb.
     #[test]
     fn a_refused_call_tells_no_opening_key_no_declaration_admits_for_the_verb_called() {
         use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
@@ -5132,7 +5154,8 @@ mod tests {
             .expect("data")
         };
         assert_eq!(
-            refused(write)["opening_key"], "opening_probe.owner_open.write",
+            refused(write)["opening_key"],
+            "opening_probe.owner_open.write",
             "the key the verb's declaration admits"
         );
         assert_eq!(
@@ -5142,218 +5165,128 @@ mod tests {
         );
     }
 
-    // Guards against a seats-side caller reaching the Owner-only sealed-row and pairing methods.
     #[test]
     fn open_sealed_row_and_answer_pairing_are_refused_on_the_seats_side_of_the_door() {
-        use serde_json::{Value, json};
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut host = crate::Host::open(crate::Opening {
-            first_person: "Ann".into(),
-            ..crate::Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"))
-        })
-        .expect("host opens");
+        let door = Door::start(DoorPath::new(), None);
         for method in ["open_sealed_row", "answer_pairing"] {
-            let line =
-                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).to_string();
-            let (seats, _) = host.answer_line(&line, super::Side::Seats, None);
-            let seats: Value = serde_json::from_str(&seats).expect("seats reply reads");
-            assert_eq!(
-                seats["error"]["data"]["word"].as_str(),
-                Some(super::NOT_THE_OWNERS_SIDE),
-                "{method} on the seats side: {seats}"
-            );
-            let (owners, _) = host.answer_line(&line, super::Side::Owners, None);
-            let owners: Value = serde_json::from_str(&owners).expect("owners reply reads");
-            assert_eq!(
-                owners["error"]["code"], -32602,
-                "{method} on the owners side reaches its params: {owners}"
+            seats_refusal(&door, method, json!({}));
+            let answer = ask(&door.path, method, &json!({})).unwrap();
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        }
+        door.stop();
+    }
+
+    fn rpc(host: &mut Host, side: Side, method: &str, params: Value) -> Value {
+        let line = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        let (reply, stop) = host.answer_line(&line.to_string(), side, None);
+        assert!(stop.is_none());
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    fn enroll_machine(host: &mut Host) {
+        use core_gate::core_body::part_b::people::EnrolPinnedKeyArgs;
+        use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+        let gate = &host.gate;
+        let key = gate.folded.machine.record(&host.machine()).unwrap().key;
+        let handle = core_secret::KeyHandle(key.id());
+        let vault = gate.folded.vault.vault().unwrap();
+        let person = gate.first_person().unwrap();
+        let class = KeyClass::Device;
+        let msg = possession_message(Some(vault), person, key, class);
+        let proof = gate
+            .keystore
+            .sign(&handle, PURPOSE_KEY_POSSESSION, &msg)
+            .unwrap();
+        let args = EnrolPinnedKeyArgs {
+            person,
+            key,
+            class,
+            possession: Some(proof),
+            pinned: core_vault::signer_pinned(&gate.keystore, &handle, vault).unwrap(),
+        };
+        let raw = core_base::hex::encode(&encode(&args));
+        let send = |params| rpc(host, Side::Owners, "call", params)["result"].take();
+        super::live::approved(send, json!({"verb":"people.enrol_key","args_raw":raw}));
+        assert!(host.gate.folded.vault.pins_of(&key).is_some());
+    }
+
+    fn queue_pages(host: &mut Host, tags: std::ops::RangeInclusive<u64>) {
+        use core_gate::commit::{GroupWriteRequest, SubmitOutcome, WriteClass};
+        use core_gate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd};
+        use core_pack_api::decls::grant::Holder;
+        use core_rows::store::{Batch, Draft, Expected, RowKey};
+
+        let enqueued_at = host.clock.now();
+        let actor = Holder::machine(host.gate.machine());
+        let place = core_gate::open::vault_place();
+        for tag in tags {
+            let key = RowKey::by_id(core_memory::TABLE_ENTITY, id(&format!("page-{tag}")));
+            let payload = format!("page-data-payload-{tag}").into_bytes();
+            let draft = Draft::new(key.clone(), core_memory::KIND_CONTACT, place, payload);
+            let batch = Batch::new().expect(key, Expected::Absent).put(draft);
+            let header = ActHeader {
+                call: CallId::of(&[b"p19-door-call", &tag.to_le_bytes()]),
+                verb: Name::new("gate.page_data.put"),
+                actor,
+                for_whom: actor,
+                place,
+                origin: Origin::Host,
+                under: vec![],
+                proved: None,
+            };
+            let plan = CommitPlan {
+                header,
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: vec![],
+                arrived: vec![],
+                batch,
+                clear: vec![],
+                keep_answer: None,
+            };
+            let request = GroupWriteRequest {
+                logical_write_id: id(&format!("logical-{tag}")),
+                request_digest: id(&format!("req-{tag}")),
+                plan,
+                write_class: WriteClass::PageData,
+                enqueued_at,
+                payload_commitment: None,
+            };
+            let answer = host.gate.submit_group_write(request).unwrap();
+            assert!(
+                matches!(
+                    answer,
+                    SubmitOutcome::QueuedProvisional {
+                        persisted: false,
+                        ..
+                    }
+                ),
+                "{answer:?}"
             );
         }
     }
 
     #[test]
     fn p19_door_ephemeral_presence_lane_and_group_flush_status() {
-        use super::{Side, ask, bind};
-        use crate::{Host, Opening};
-        use core_base::fingerprint::{Id, Purpose};
-        use core_gate::commit::{GroupWriteRequest, SubmitOutcome, WriteClass};
-        use core_gate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd};
-        use core_pack_api::decls::grant::Holder;
-        use core_rows::scope::Moment;
-        use core_rows::store::{Batch, Draft, Expected, RowKey};
-        use serde_json::{Value, json};
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{Duration, Instant};
-
-        struct FakeClock(Arc<AtomicU64>);
-        impl core_gate::types::Clock for FakeClock {
-            fn now(&self) -> core_gate::types::Times {
-                let m = Moment(self.0.load(Ordering::SeqCst));
-                core_gate::types::Times {
-                    authority: m,
-                    recording: m,
-                }
-            }
-        }
-
-        let p = Purpose::new("test.door.p19");
-        let clock_ms = Arc::new(AtomicU64::new(10_000));
-        let dir = tempfile::tempdir().unwrap();
-        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let machine = Machine::new();
+        machine.at(10_000);
         let mut host = Host::open(Opening {
             first_person: "Ann".into(),
-            clock: Arc::new(FakeClock(Arc::clone(&clock_ms))),
             line_raise_allowed: true,
-            ..opening
+            clock: machine.opening().clock,
+            ..Opening::on_this_machine(machine.data(), machine.keys())
         })
         .unwrap();
-
-        // Enroll this machine's post-quantum pins (ML-DSA-87 + SLH-DSA-SHA2-256s) in the vault's
-        // folded state via the canonical `people.enrol_key` verb so strict folded-pin verification
-        // succeeds for both hot ML-DSA-87 and archival SLH-DSA-SHA2-256s signatures.
-        {
-            let machine = core_machine::MachineId(host.gate.machine());
-            let machine_pub = host
-                .gate
-                .folded
-                .machine
-                .record(&machine)
-                .expect("machine record")
-                .key;
-            let machine_handle = core_secret::KeyHandle(machine_pub.id());
-            let vault = host.gate.folded.vault.vault().expect("rooted vault");
-            let first = host
-                .gate
-                .folded
-                .people
-                .first_person()
-                .expect("first person");
-            let owner_key = host.gate.signing_key.expect("owner key");
-            let owner_pub = host.gate.keystore.public(&owner_key).expect("owner pub");
-            let pinned = core_vault::signer_pinned(&host.gate.keystore, &machine_handle, vault)
-                .expect("machine PQ pins");
-            let pos_msg = core_people::acts::possession_message(
-                Some(vault),
-                first,
-                machine_pub,
-                core_people::acts::KeyClass::Device,
-            );
-            let possession = host
-                .gate
-                .keystore
-                .sign(
-                    &machine_handle,
-                    core_people::acts::PURPOSE_KEY_POSSESSION,
-                    &pos_msg,
-                )
-                .expect("possession sig");
-            let args = core_gate::core_body::part_b::people::EnrolPinnedKeyArgs {
-                person: first,
-                key: machine_pub,
-                class: core_people::acts::KeyClass::Device,
-                possession: Some(possession),
-                pinned,
-            };
-            let enrol_call = CallId::of(&[b"p19-door-enroll-machine-pq-pins"]);
-            let now = host.clock.now();
-            let input = core_pack_api::ActInput {
-                args: postcard::to_allocvec(&args).expect("args encode"),
-                ..Default::default()
-            }
-            .encode();
-            let call_as_owner = |gate: &mut core_gate::Gate,
-                                 call: CallId,
-                                 verb: core_base::register::Name,
-                                 input: Vec<u8>| {
-                let msg = gate.challenge_for(call, now).message();
-                let sig = gate
-                    .keystore
-                    .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                    .expect("caller proof");
-                gate.call(
-                    core_gate::types::CallReq {
-                        call,
-                        verb,
-                        input,
-                        presented: core_people::Presented::Key {
-                            key: owner_pub,
-                            signature: sig,
-                        },
-                        for_whom: None,
-                        place: core_vault::log::log_place(),
-                    },
-                    now,
-                )
-            };
-            let first_ans = call_as_owner(
-                &mut host.gate,
-                enrol_call,
-                core_gate::core_body::part_b::people::ENROL_KEY,
-                input.clone(),
-            );
-            let final_ans = match first_ans {
-                core_gate::types::CallAnswer::Done { .. } => first_ans,
-                core_gate::types::CallAnswer::Held { .. } => {
-                    let asks = core_checkin::open_asks(&host.gate.store.snapshot(), first);
-                    for (idx, ask) in asks.into_iter().enumerate() {
-                        let ans_args = core_gate::core_body::part_b::checkin::AnswerArgs {
-                            ask: ask.id,
-                            reply: core_checkin::Reply::ApproveOnce,
-                            proof: core_checkin::ProofKind::ConfirmByHand,
-                            effect: ask.effect,
-                        };
-                        let ans_input = core_pack_api::ActInput {
-                            args: postcard::to_allocvec(&ans_args).expect("answer args encode"),
-                            ..Default::default()
-                        }
-                        .encode();
-                        let ans_call = CallId::of(&[
-                            b"p19-door-approve-enrol",
-                            &(idx as u64).to_le_bytes(),
-                        ]);
-                        let approved = call_as_owner(
-                            &mut host.gate,
-                            ans_call,
-                            core_gate::core_body::part_b::checkin::ANSWER,
-                            ans_input,
-                        );
-                        assert!(
-                            matches!(approved, core_gate::types::CallAnswer::Done { .. }),
-                            "approving enrol ask must succeed: {approved:?}"
-                        );
-                    }
-                    call_as_owner(
-                        &mut host.gate,
-                        enrol_call,
-                        core_gate::core_body::part_b::people::ENROL_KEY,
-                        input,
-                    )
-                }
-                other => other,
-            };
-            assert!(
-                matches!(final_ans, core_gate::types::CallAnswer::Done { .. }),
-                "machine PQ pin enrolment must succeed: {final_ans:?}"
-            );
-            assert!(
-                host.gate.folded.vault.pins_of(&machine_pub).is_some(),
-                "folded vault must hold enrolled machine PQ pins"
-            );
-        }
+        enroll_machine(&mut host);
         host.state_keys_once();
-
-        let rpc = |host: &mut Host, side: Side, method: &str, params: Value| -> Value {
-            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-            let (reply, stop) = host.answer_line(&line.to_string(), side, None);
-            assert!(stop.is_none());
-            serde_json::from_str::<Value>(&reply).unwrap()
-        };
-
-        // 1. Ephemeral presence/cursor lane: high-volume updates across both sides mutate ZERO Store rows.
         let seq_before = host.gate.seq();
         for i in 0..40u64 {
-            let side = if i % 2 == 0 { Side::Owners } else { Side::Seats };
+            let side = if i % 2 == 0 {
+                Side::Owners
+            } else {
+                Side::Seats
+            };
             let resp = rpc(
                 &mut host,
                 side,
@@ -5370,112 +5303,32 @@ mod tests {
             assert_eq!(resp["result"]["store_mutated"], false, "{resp}");
             assert_eq!(resp["result"]["commit"], seq_before, "{resp}");
         }
-        assert_eq!(
-            host.gate.seq(),
-            seq_before,
-            "ephemeral presence flood must cause ZERO Store commits"
-        );
-        let listed = rpc(
-            &mut host,
-            Side::Seats,
-            "presence",
-            json!({"action": "list", "room": "room-alpha"}),
-        );
-        assert_eq!(listed["result"]["active"], 4, "{listed}");
-        assert_eq!(listed["result"]["events"], 40, "{listed}");
+
+        assert_eq!(host.gate.seq(), seq_before);
+        let query = json!({"action":"list","room":"room-alpha"});
+        let listed = rpc(&mut host, Side::Seats, "presence", query);
+        assert_eq!(listed["result"]["active"], 4);
+        assert_eq!(listed["result"]["events"], 40);
         assert_eq!(host.gate.seq(), seq_before);
 
-        // 2. Submit compatible batch-eligible page_data writes without blocking on any timer.
-        let place = core_gate::open::vault_place();
-        let actor = Holder::machine(host.gate.machine());
-        let make_req = |tag: u64, times: core_gate::types::Times| -> GroupWriteRequest {
-            let key = RowKey::new(
-                core_memory::TABLE_ENTITY,
-                Id::of(p, &[b"page-key", &tag.to_le_bytes()]).to_stored().to_vec(),
-            );
-            let payload = format!("page-data-payload-{tag}").into_bytes();
-            let draft = Draft::new(key.clone(), core_memory::KIND_CONTACT, place, payload);
-            let batch = Batch::new().expect(key, Expected::Absent).put(draft);
-            let call = CallId::of(&[b"p19-door-call", &tag.to_le_bytes()]);
-            let plan = CommitPlan {
-                header: ActHeader {
-                    call,
-                    verb: Name::new("gate.page_data.put"),
-                    actor,
-                    for_whom: actor,
-                    place,
-                    origin: Origin::Host,
-                    under: Vec::new(),
-                    proved: None,
-                },
-                end: ReceiptEnd::Applied,
-                word: None,
-                acts: Vec::new(),
-                arrived: Vec::new(),
-                batch,
-                clear: Vec::new(),
-                keep_answer: None,
-            };
-            GroupWriteRequest {
-                logical_write_id: Id::of(p, &[b"logical", &tag.to_le_bytes()]),
-                request_digest: Id::of(p, &[b"req", &tag.to_le_bytes()]),
-                plan,
-                write_class: WriteClass::PageData,
-                enqueued_at: times,
-                payload_commitment: None,
-            }
-        };
-
-        let t0 = host.clock.now();
-        let enqueue_start = Instant::now();
-        for tag in 1..=3u64 {
-            let outcome = host
-                .gate
-                .submit_group_write(make_req(tag, t0))
-                .expect("eligible page_data write queues cleanly");
-            match outcome {
-                SubmitOutcome::QueuedProvisional { persisted, .. } => {
-                    assert!(
-                        !persisted,
-                        "provisional queue response must never report persisted=true"
-                    );
-                }
-                other => panic!("expected QueuedProvisional, got {other:?}"),
-            }
-        }
-        assert!(
-            enqueue_start.elapsed() < Duration::from_millis(200),
-            "enqueue must never block the writer waiting on the 250ms commit window"
-        );
-        assert_eq!(host.gate.seq(), seq_before, "unflushed volatile writes are not in Store yet");
-
-        // Visible telemetry shows queued state accurately.
-        let status_queued = rpc(&mut host, Side::Owners, "group_commit_status", json!({}));
-        assert_eq!(status_queued["result"]["queued_entries"], 3, "{status_queued}");
-        assert_eq!(status_queued["result"]["group_commits"], 0, "{status_queued}");
-        assert_eq!(status_queued["result"]["ephemeral_presence_events"], 40, "{status_queued}");
-
-        // Seats side cannot invoke group_commit_flush; Owner side flushes with CL-4=A barrier.
-        let seats_flush = rpc(&mut host, Side::Seats, "group_commit_flush", json!({}));
-        assert_eq!(
-            seats_flush["error"]["data"]["word"],
-            super::NOT_THE_OWNERS_SIDE,
-            "{seats_flush}"
-        );
-        let flushed = rpc(
-            &mut host,
-            Side::Owners,
-            "group_commit_flush",
-            json!({"barrier": true}),
-        );
-        assert_eq!(
-            flushed["result"]["flush_reason"],
-            "publish_push_release_barrier",
-            "{flushed}"
-        );
-        assert_eq!(flushed["result"]["outcomes"], 3, "{flushed}");
-        assert_eq!(flushed["result"]["archival_flushed"], 1, "{flushed}");
-        let st = &flushed["result"]["status"];
+        let start = Instant::now();
+        queue_pages(&mut host, 1..=3);
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert_eq!(host.gate.seq(), seq_before);
+        let queued = rpc(&mut host, Side::Owners, "group_commit_status", json!({}));
+        let queued = &queued["result"];
+        assert_eq!(queued["queued_entries"], 3);
+        assert_eq!(queued["group_commits"], 0);
+        assert_eq!(queued["ephemeral_presence_events"], 40);
+        let refused = rpc(&mut host, Side::Seats, "group_commit_flush", json!({}));
+        assert_eq!(refused["error"]["data"]["word"], super::NOT_THE_OWNERS_SIDE);
+        let barrier = json!({"barrier":true});
+        let reply = rpc(&mut host, Side::Owners, "group_commit_flush", barrier);
+        let result = &reply["result"];
+        assert_eq!(result["flush_reason"], "publish_push_release_barrier");
+        assert_eq!(result["outcomes"], 3);
+        assert_eq!(result["archival_flushed"], 1);
+        let st = &result["status"];
         assert_eq!(st["queued_entries"], 0, "{st}");
         assert_eq!(st["pending_archival_batches"], 0, "{st}");
         assert_eq!(st["group_commits"], 1, "{st}");
@@ -5484,8 +5337,7 @@ mod tests {
         assert_eq!(st["archival_signatures"], 1, "{st}");
         assert_eq!(st["last_proof_status"], "group_v2_archival_sealed", "{st}");
 
-        // Drain any background startup/feed-cursor upkeep before queuing step 3's writes so
-        // WriterFence does not flush them during startup tick upkeep before orderly stop arrives.
+        // Drain startup work so the writer fence cannot be the cause of the final flush.
         for _ in 0..8 {
             let turn = host.turn(core_gate::tick::TickBudget::default());
             if !turn.tick.more && !host.gate.owes_work() && turn.tick.receipts.is_empty() {
@@ -5493,57 +5345,28 @@ mod tests {
             }
         }
 
-        // 3. Orderly close on live `serve_on` door loop flushes queued writes immediately without blocking on timer.
         let t1 = host.clock.now();
-        for tag in 10..=11u64 {
-            let outcome = host
-                .gate
-                .submit_group_write(make_req(tag, t1))
-                .expect("queues before serve_on orderly close");
-            assert!(matches!(
-                outcome,
-                SubmitOutcome::QueuedProvisional { persisted: false, .. }
-            ));
-        }
+        queue_pages(&mut host, 10..=11);
         assert_eq!(host.gate.pending_group_writes(), 2);
-
-        let door_path = dir.path().join("door");
-        let listener = bind(&door_path).expect("bind test door");
-        let door_for_client = door_path.clone();
+        let at = machine.folder().join("door");
+        let listener = super::bind(&at).unwrap();
+        let path = at.clone();
         let server = std::thread::spawn(move || {
-            host.serve_with_prebound_door(&door_path, listener, None)
-                .expect("serve_with_prebound_door exits cleanly");
+            host.serve_with_prebound_door(&path, listener, None)
+                .unwrap();
             host
         });
-
-        // Send ephemeral presence over live socket, check status, then send orderly stop.
-        let live_pres = ask(
-            &door_for_client,
-            "presence",
-            &json!({"action": "update", "room": "room-beta", "actor": "bob", "cursor": "0:5", "state": "viewing"}),
-        )
-        .expect("presence over socket");
-        assert_eq!(live_pres["result"]["store_mutated"], false, "{live_pres}");
-
-        let stop_start = Instant::now();
-        let stopped = ask(&door_for_client, "stop", &json!({})).expect("stop over socket");
-        assert!(stopped.get("error").is_none(), "{stopped}");
-        let host = server.join().expect("door thread finishes");
-        // Real archival signing can be slow in debug builds. Wall time only guards against stalls.
-        assert!(
-            stop_start.elapsed() < Duration::from_secs(30),
-            "orderly close took {:?} (limit: 30s)",
-            stop_start.elapsed()
-        );
-
-        // The commit window cannot expire while the clock is still at enqueue time.
+        let bob = json!({"action":"update","room":"room-beta","actor":"bob","cursor":"0:5","state":"viewing"});
+        let live = ask(&at, "presence", &bob).unwrap();
+        assert_eq!(live["result"]["store_mutated"], false);
+        let start = Instant::now();
+        let stopped = ask(&at, "stop", &json!({})).unwrap();
+        assert_eq!(stopped["result"]["stopping"], true);
+        let host = server.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30));
         assert_eq!(host.clock.now(), t1);
-        assert_eq!(host.gate.pending_group_writes(), 0, "orderly close flushed queued batch");
-        assert_eq!(
-            host.gate.pending_archival_batches(),
-            0,
-            "orderly close flushed archival SLH-DSA"
-        );
+        assert_eq!(host.gate.pending_group_writes(), 0);
+        assert_eq!(host.gate.pending_archival_batches(), 0);
         let final_t = host.gate.group_commit_telemetry();
         assert_eq!(final_t.group_commits, 2);
         assert_eq!(final_t.group_entries, 5);
@@ -5555,11 +5378,8 @@ mod tests {
         );
         assert_eq!(final_t.ephemeral_presence_events, 41);
         for tag in [1u64, 2, 3, 10, 11] {
-            let lid = Id::of(p, &[b"logical", &tag.to_le_bytes()]);
-            assert!(
-                host.gate.lookup_recovered_slot(&lid).is_some(),
-                "logical write {tag} durably recovered after orderly close"
-            );
+            let lid = id(&format!("logical-{tag}"));
+            assert!(host.gate.lookup_recovered_slot(&lid).is_some(), "{tag}");
         }
     }
 }
@@ -5578,3 +5398,6 @@ fn needs_report_reconcile(verb: &Name) -> bool {
             | "checkin.answer"
     )
 }
+
+#[cfg(test)]
+mod lines;

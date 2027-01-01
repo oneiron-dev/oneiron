@@ -1125,21 +1125,15 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests {
+
+    use super::super::tests::{endpoint, isolated};
     use super::super::{Network, Resolver, unchunked};
     use super::*;
     use core_base::fingerprint::Purpose;
-    use core_pack_api::decls::setting::Value;
     use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 
     const ROOM: usize = 1_000;
 
-    fn endpoint(url: &str) -> Endpoint {
-        let entry = [("url", url), ("transport", "sse")];
-        let entry = entry.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
-        Endpoint::parse(&Value::Map(entry.into())).unwrap()
-    }
-
-    /// Whether the body is whole and the data handed on, or why the bytes are no chunked body.
     fn fed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Result<(bool, Vec<u8>), &'static str> {
         let (mut decoder, mut data, mut whole) = (Dechunk::new(ROOM), Vec::new(), false);
         for part in parts {
@@ -1209,22 +1203,12 @@ mod tests {
             ("127.0.0.1:8081", None, false),
             ("127.0.0.1:8080", Some("Host"), false),
         ] {
-            let mut wire = WireRequest {
-                act,
-                number: 0,
-                destination: destination.into(),
-                method: "POST".into(),
-                path: "/infer/v1/chat".into(),
-                query: Vec::new(),
-                headers: own
-                    .map(|name| (name.to_string(), "elsewhere".to_string()))
-                    .into_iter()
-                    .collect(),
-                header: Some(("authorization".into(), login.to_vec())),
-                payload: b"refresh_token=stand-in".to_vec(),
-                is_look_up: false,
-                within_ms: None,
-            };
+            let body = b"refresh_token=stand-in".to_vec();
+            let mut wire = crate::outside::post(act, destination, "/infer/v1/chat", body);
+            if let Some(name) = own {
+                wire.headers.push((name.into(), "elsewhere".into()));
+            }
+            wire.header = Some(("authorization".into(), login.to_vec()));
             let checked = checked(&port, &endpoint, act, &mut wire).ok();
             assert!(wire.header.unwrap().1.is_empty() && wire.payload.is_empty());
             let head = checked.map(|leaving| {
@@ -1245,21 +1229,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let line = Arc::new(Line::default());
         drop(Live(line.clone()));
-        let leaving = Leaving {
-            server_name: "127.0.0.1".into(),
-            port: listener.local_addr().unwrap().port(),
-            session: None,
-            method: "POST".into(),
-            until: Instant::now() + Duration::from_secs(10),
-            request: Request {
-                head: Zeroizing::new(Vec::new()),
-                payload: Zeroizing::new(Vec::new()),
-            },
-        };
-        let bounds = Bounds {
-            resolver: Resolver::Fixed(Default::default()),
-            largest_answer: 1024,
-        };
+
+        let (leaving, bounds) = leaving_for(&listener);
         let end = exchange(leaving, &bounds, &line);
         assert!(matches!(end, Err(Lost::BeforeAnyByte(why)) if why == STOPPED_BEFORE_CONNECT));
         assert!(listener.accept().is_err());
@@ -1329,8 +1300,8 @@ mod tests {
     fn a_permit_gone_before_the_first_byte_lets_no_byte_leave() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         for stands in 0..6 {
-            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-                .expect("a loopback listener");
+            let listener =
+                TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback listener");
             let asked = AtomicUsize::new(0);
             let line = under(move || asked.fetch_add(1, Ordering::Relaxed) < stands);
             let (leaving, bounds) = leaving_for(&listener);
@@ -1353,8 +1324,7 @@ mod tests {
     #[test]
     fn a_permit_gone_during_the_wait_shuts_the_connection() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .expect("a loopback listener");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback listener");
         let stands = Arc::new(AtomicBool::new(true));
         let still = stands.clone();
         let line = under(move || still.load(Ordering::Acquire));
@@ -1408,26 +1378,12 @@ mod tests {
         let mut endpoint = endpoint("https://mail.example:8443/infer/v1");
         endpoint.tls = false;
         let act = Id::of(Purpose::new("test.host.named"), &[b"one act"]);
-        let request = WireRequest {
-            act,
-            number: 0,
-            destination: endpoint.host.clone(),
-            method: "POST".into(),
-            path: "/infer/v1/chat".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            header: Some(("authorization".into(), b"Bearer stand-in".to_vec())),
-            payload: b"payload".to_vec(),
-            is_look_up: false,
-            within_ms: None,
-        };
+
+        let mut request =
+            crate::outside::post(act, &endpoint.host, "/infer/v1/chat", b"payload".to_vec());
+        request.header = Some(("authorization".into(), b"Bearer stand-in".to_vec()));
         let wire = postcard::to_allocvec(&request).unwrap();
-        let port = HttpPort::new(Network {
-            deadline: Duration::from_secs(5),
-            largest_answer: 1_024,
-            resolver: Resolver::Fixed(Default::default()),
-            ..Network::reaching_nothing()
-        });
+        let port = isolated();
         let mut job = start(&port, &endpoint, act, &wire);
         let events = job.drain();
         assert!(

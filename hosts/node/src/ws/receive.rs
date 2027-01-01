@@ -183,56 +183,38 @@ fn binary(value: Option<ValueRef<'_>>) -> io::Result<Vec<u8>> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::{Complete, Limits};
+
     use super::*;
+    use crate::ws::{
+        Complete, Limits,
+        tests::{Peer, masked, pair, receive},
+    };
     use host_door_client::ws::Frame as ClientFrame;
     use proptest::prelude::*;
     use proptest::sample::Index;
     use rmpv::Value;
     use std::io::Write;
-    use std::num::NonZeroUsize;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
     use tungstenite::protocol::frame::Frame as RawFrame;
     use tungstenite::protocol::frame::coding::{Data, OpCode};
-    use tungstenite::protocol::{Role, WebSocketConfig};
-    use tungstenite::{Message, WebSocket};
+
+    use tungstenite::{Message, protocol::WebSocketConfig};
     use zstd::stream::write::Encoder;
-
-    type Peer = WebSocket<UnixStream>;
-
-    /// The catalogue's default for [`Limits::decoded`].
     const DEFAULT: usize = 4 << 20;
 
     /// The reason an envelope over the limit is refused with, whatever else is wrong with it.
     const OVER: &str = "app envelope over the decoded limit";
 
-    /// This end of a connection on `stream`, whose peer advertised `codecs`.
-    fn wire<S: Read + Write>(stream: S, decoded: usize, codecs: &[&str]) -> Wire<S> {
-        let limits = Limits {
-            decoded: Some(decoded),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(1024).unwrap(),
-        };
-        let codecs = codecs.iter().map(|codec| codec.to_string()).collect();
-        let socket = WebSocket::from_raw_socket(stream, Role::Server, None);
-        Wire::new(socket, limits, codecs)
-    }
-
-    /// Such a peer and this end, over one real local socket pair.
     fn connected(limit: usize, codecs: &[&str]) -> (Peer, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        for end in [&client, &server] {
-            end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            end.set_write_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-        }
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        (client, wire(server, limit, codecs))
+        let (peer, mut wire) = pair(limit, 1024, codecs);
+        // Exercise the decoded envelope limit independently of the transport limit.
+        wire.tx
+            .socket
+            .set_config(|config| *config = WebSocketConfig::default());
+        (peer, wire)
     }
 
-    /// The calls that one message from such a peer brings to the route, how the pump ended and the
-    /// peer's end. The peer closes behind its message, so that a pump that goes on ends as well.
     fn pumped(
         limit: usize,
         codecs: &[&str],
@@ -265,16 +247,21 @@ mod tests {
         }
     }
 
-    /// Asserts that one message is one call with this payload.
     fn read(limit: usize, codecs: &[&str], message: Vec<u8>, payload: &[u8]) {
-        let (calls, end, _) = pumped(limit, codecs, message);
+        let (calls, end, mut peer) = pumped(limit, codecs, message);
         end.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].payload == payload, "another payload");
+        let [call] = &calls[..] else {
+            panic!("expected one call")
+        };
+        assert_eq!(
+            (call.kind.as_str(), call.id, call.seq, call.last),
+            ("rpc.request", 7, 0, None)
+        );
+        assert!(call.payload == payload, "wrong payload");
+        let response = receive(&mut peer);
+        assert_eq!((response.id, &response.payload[..]), (7, &b"answer"[..]));
     }
 
-    /// Asserts that one message is refused, that nothing of it reaches the route and that it closes
-    /// the connection with a protocol error. Gives the reason.
     fn refused(limit: usize, codecs: &[&str], message: impl Into<Message>, why: &str) -> String {
         let (calls, end, mut client) = pumped(limit, codecs, message);
         assert!(calls.is_empty(), "{why}: reached the route");
@@ -341,34 +328,13 @@ mod tests {
 
     #[test]
     fn ws_server_bound_negotiated_zstd_decode_public() {
-        let (sent, envelope) = call(DEFAULT);
-        let message = wrapper(&named(&envelope));
-        assert!(message.len() < DEFAULT / 64, "{}", message.len());
-
-        let (calls, end, mut client) = pumped(DEFAULT, &["zstd"], message);
-        end.unwrap();
-        assert_eq!(calls.len(), 1);
-        let read = &calls[0];
-        assert_eq!((&read.kind, read.id, read.seq), (&sent.kind, 7, 0));
-        assert_eq!(read.last, None);
-        assert!(read.payload == sent.payload, "another payload");
-        // The answer is under the threshold of what is sent in a codec, so it comes plain.
-        let answer = ClientFrame::decode(&client.read().unwrap().into_data()).unwrap();
-        assert_eq!((answer.id, &answer.payload[..]), (7, &b"answer"[..]));
-
-        // One byte more closes the connection with a protocol error, and no call is routed.
-        let (_, over) = call(DEFAULT + 1);
-        let over = wrapper(&named(&over));
-        assert_eq!(refused(DEFAULT, &["zstd"], over, "one byte over"), OVER);
-    }
-
-    #[test]
-    fn the_default_and_an_owners_limit_hold_to_the_byte_of_the_decoded_envelope() {
         for limit in [DEFAULT, 1 << 20, 6 << 20] {
             let (call, at) = call(limit);
             let (_, over) = self::call(limit + 1);
             for frame in [named, |bytes: &[u8]| unnamed(bytes, 23)] {
-                read(limit, &["zstd"], wrapper(&frame(&at)), &call.payload);
+                let message = wrapper(&frame(&at));
+                assert!(message.len() < limit / 64, "{}", message.len());
+                read(limit, &["zstd"], message, &call.payload);
                 let over = wrapper(&frame(&over));
                 assert_eq!(refused(limit, &["zstd"], over, "one byte over"), OVER);
             }
@@ -558,7 +524,12 @@ mod tests {
             let frame = if names_its_length { named(&envelope) } else { unnamed(&envelope, 21) };
             let message = wrapper(&frame);
             let limit = envelope.len().max(message.len()).saturating_add_signed(by);
-            let read = wire(io::Cursor::new(Vec::new()), limit, &["zstd"]).decode(&message);
+            let limits = Limits { decoded: Some(limit), ..Limits::default() };
+            let mut wire = Wire::from_buffered(
+                io::Cursor::new(Vec::new()), WebSocketConfig::default(),
+                masked(message), limits, vec!["zstd".into()],
+            );
+            let read = wire.receive();
             if by < 0 {
                 prop_assert_eq!(read.unwrap_err().kind(), io::ErrorKind::InvalidData);
             } else {

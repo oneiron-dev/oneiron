@@ -81,17 +81,12 @@ fn pack_with_capacity(
 mod tests {
     use super::super::{Limits, decoders};
     use super::*;
-    use host_door_client::ws::Frame as ClientFrame;
-    use proptest::prelude::*;
-    use rmpv::Value;
-    use std::io::{Read, Write};
-    use std::num::NonZeroUsize;
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    use tungstenite::protocol::Role;
-    use tungstenite::{Message, WebSocket};
 
-    /// The catalogue's threshold.
+    use crate::ws::tests::{pair_with, theirs, wrapped};
+    use proptest::prelude::*;
+    use std::num::NonZeroUsize;
+    use tungstenite::Message;
+
     const THRESHOLD: usize = 16 * 1024;
 
     /// Bytes that look drawn at random and are the same in every run.
@@ -133,64 +128,28 @@ mod tests {
         frame
     }
 
-    /// The plain envelope as the door client writes it, not the encoder under test.
     fn plain(frame: &Frame) -> Vec<u8> {
-        let frame = ClientFrame {
-            kind: frame.kind.clone(),
-            id: frame.id,
-            seq: frame.seq,
-            last: frame.last,
-            payload: frame.payload.clone(),
-        };
-        frame.encode().unwrap()
+        theirs(frame).encode().unwrap()
     }
 
-    /// The server's end of a connection of its own, whose peer advertised `peer`.
-    fn wire<S: Read + Write>(stream: S, threshold: usize, peer: &[&str]) -> Wire<S> {
+    fn sent(frame: &Frame, threshold: usize, peer: &[&str]) -> Vec<u8> {
         let limits = Limits {
             decoded: Some(4 << 20),
             threshold,
             chunk: NonZeroUsize::MIN,
         };
-        let peer = peer.iter().map(|name| name.to_string()).collect();
-        let socket = WebSocket::from_raw_socket(stream, Role::Server, None);
-        Wire::new(socket, limits, peer)
-    }
-
-    /// The body of the binary message that a peer which advertised `peer` reads when `frame` is
-    /// sent to it, over a connection of its own: one real socket pair.
-    fn sent(frame: &Frame, threshold: usize, peer: &[&str]) -> Vec<u8> {
-        let (client, server) = UnixStream::pair().unwrap();
-        let timeout = Some(Duration::from_secs(10));
-        client.set_read_timeout(timeout).unwrap();
-        server.set_write_timeout(timeout).unwrap();
+        let (mut peer, mut wire) = pair_with(limits, peer);
         let message = std::thread::scope(|scope| {
-            let read =
-                scope.spawn(|| WebSocket::from_raw_socket(client, Role::Client, None).read());
-            wire(server, threshold, peer).send(frame).unwrap();
-            read.join().unwrap()
+            let read = scope.spawn(|| peer.read());
+            wire.send(frame).unwrap();
+            read.join().unwrap().unwrap()
         });
-        let Ok(Message::Binary(bytes)) = message else {
-            panic!("expected a binary WebSocket message, got {message:?}");
+        let Message::Binary(bytes) = message else {
+            panic!("expected binary")
         };
+        let counts = (plain(frame).len() as u128, bytes.len() as u128);
+        assert_eq!(wire.tx.totals(&frame.kind), counts);
         bytes.to_vec()
-    }
-
-    /// The compressed bytes when `message` is one map of exactly `codec`, naming zstd, and a binary
-    /// `payload`, read with rmpv alone. `None`: another map, so no codec wraps it.
-    fn wrapped(message: &[u8]) -> Option<Vec<u8>> {
-        let mut rest = message;
-        let Value::Map(entries) = rmpv::decode::read_value(&mut rest).unwrap() else {
-            panic!("expected one MessagePack map");
-        };
-        assert!(rest.is_empty());
-        let [(codec, name), (payload, Value::Binary(bytes))] = &entries[..] else {
-            return None;
-        };
-        assert_eq!(codec.as_str(), Some("codec"));
-        assert_eq!(name.as_str(), Some("zstd"));
-        assert_eq!(payload.as_str(), Some("payload"));
-        Some(bytes.clone())
     }
 
     /// What a wrapper around `original` takes, counted by hand from the MessagePack format: the
@@ -221,7 +180,6 @@ mod tests {
     fn an_envelope_goes_plain_when_any_one_condition_is_missing() {
         let frame = at_threshold();
         let original = plain(&frame);
-        // A capable connection first: what its peer reads says nothing of the next one's.
         assert!(wrapped(&sent(&frame, THRESHOLD, &["zstd"])).is_some());
         for peer in [&[][..], &["gzip"], &["ZSTD"], &["zstd-19"]] {
             assert_eq!(sent(&frame, THRESHOLD, peer), original, "{peer:?}");
@@ -230,20 +188,6 @@ mod tests {
         let random = mixed(THRESHOLD, 0);
         assert_eq!(sent(&random, THRESHOLD, &["zstd"]), plain(&random));
     }
-
-    #[test]
-    fn the_kind_and_the_plain_size_stay_beside_the_bytes_that_are_sent() {
-        let frame = at_threshold();
-        for (peer, wraps) in [(&["zstd"][..], true), (&[], false)] {
-            let stream = io::Cursor::new(Vec::new());
-            let packet = wire(stream, THRESHOLD, peer).prepare(&frame).unwrap();
-            assert_eq!(packet.kind, "rpc.response");
-            assert_eq!(packet.raw, THRESHOLD);
-            assert_eq!(packet.bytes.len() < packet.raw, wraps);
-            assert_eq!(packet.bytes, sent(&frame, THRESHOLD, peer));
-        }
-    }
-
     #[test]
     fn the_whole_wrapper_is_weighed_and_a_tie_goes_plain() {
         let (mut ties, mut lost_to_the_wrapper) = (0, 0);

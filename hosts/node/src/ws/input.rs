@@ -580,45 +580,17 @@ impl<S: Read + Write> Wire<S> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::ws::Limits;
+
+    use crate::ws::tests::{Peer, pair, theirs};
     use host_door_client::ws::{Frame as ClientFrame, rpc::Inbox};
     use proptest::collection::vec;
     use proptest::prelude::*;
-    use std::num::NonZeroUsize;
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    use tungstenite::WebSocket;
-    use tungstenite::protocol::Role;
 
-    type Peer = WebSocket<UnixStream>;
-
-    /// One real Linux socket pair, admitted at both ends. A read that finds nothing is `WouldBlock`
-    /// at the server's end, so one thread holds a call open and still serves what comes after it.
-    fn pair() -> (Peer, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        server.set_nonblocking(true).unwrap();
-        let limits = Limits {
-            decoded: Some(1024),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(64).unwrap(),
-        };
-        let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        (client, Wire::new(server, limits, Vec::new()))
-    }
-
-    /// The envelope as the door client holds it: the peer writes and reads with its codec.
-    fn theirs(frame: &Frame) -> ClientFrame {
-        ClientFrame {
-            kind: frame.kind.clone(),
-            id: frame.id,
-            seq: frame.seq,
-            last: frame.last,
-            payload: frame.payload.clone(),
-        }
+    fn ready() -> (Peer, Wire<UnixStream>) {
+        let (peer, wire) = pair(1024, 64, &[]);
+        wire.stream().set_nonblocking(true).unwrap();
+        (peer, wire)
     }
 
     fn send(client: &mut Peer, frame: &Frame) {
@@ -649,7 +621,7 @@ mod tests {
 
     #[test]
     fn ws_server_ping_never_enters_the_gate_public() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = ready();
         let mut waiting = Inbox::default();
         waiting.begin(7).unwrap();
         let call = Frame {
@@ -708,7 +680,7 @@ mod tests {
         // In any order and under any ids: calls alone go up, pings alone come back, each as sent.
         #[test]
         fn calls_alone_go_up_and_pings_alone_come_back(sent in vec(envelopes(), 0..12)) {
-            let (mut client, mut wire) = pair();
+            let (mut client, mut wire) = ready();
             for frame in &sent {
                 send(&mut client, frame);
             }

@@ -921,651 +921,424 @@ impl Host {
 }
 
 #[cfg(test)]
-pub(in crate::door) mod tests {
+mod tests {
     use super::*;
-    use crate::door::ws_rpc::tests::Bench;
-    use crate::ws::{Answer, Complete, DoorHandler, Limits, Sink, Wire};
+    use crate::door::{
+        Asked, What,
+        read_pool::tests::put_record,
+        ws_rpc::{
+            Route,
+            tests::{Bench, Frames, connected, invitation},
+        },
+    };
+    use crate::ws::tests::read_whole;
     use core_gate::core_body::part_b::people::{
-        INVITE, InviteArgs, READ as PEOPLE_READ, READ_INVITATIONS, REMOVE_KEY, RemoveKeyArgs,
+        INVITE, READ as PEOPLE_READ, READ_INVITATIONS, REMOVE_KEY, RemoveKeyArgs,
     };
     use core_people::PersonKind;
-    use host_door_client::ws::Frame as ClientFrame;
-    use std::io;
-    use std::num::NonZeroUsize;
-    use std::os::unix::net::UnixStream;
-    use std::sync::mpsc;
-    use std::thread;
-    use tungstenite::protocol::Role;
-    use tungstenite::{Message, WebSocket};
+    use std::{
+        io,
+        sync::{Arc, mpsc},
+        thread,
+    };
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+    use tungstenite::{Message, protocol::frame::coding::CloseCode};
 
-    impl Bench {
-        fn invite_agent(&mut self, label: &str) {
-            let invite = InviteArgs {
-                kind: PersonKind::Agent,
-                label: label.into(),
-                lasts: 86_400_000,
-                by_link: false,
-                asks_account: false,
+    // Serve the real peer but keep the writer queue under the test clock.
+    struct Readers {
+        bench: Bench,
+        revoke: RemoveKeyArgs,
+        key: BoundKey,
+        route: Route,
+        requests: mpsc::Receiver<Asked>,
+        peers: BTreeMap<u64, (Frames, thread::JoinHandle<io::Result<()>>)>,
+        book: SubBook,
+        seq: u64,
+    }
+
+    impl Readers {
+        fn new() -> Self {
+            let mut bench = Bench::open();
+            let (person, key, bound) = bench.subscriber();
+            let (send, requests) = mpsc::channel();
+            let seq = bench.host.gate.seq();
+            let route = Route::with_commit(
+                send,
+                Arc::default(),
+                bench.host.forms.clone(),
+                Arc::new(seq.into()),
+            );
+            Self {
+                bench,
+                revoke: RemoveKeyArgs {
+                    person,
+                    key: key.public(),
+                },
+                key: bound,
+                route,
+                requests,
+                peers: BTreeMap::new(),
+                book: SubBook::default(),
+                seq,
+            }
+        }
+
+        fn peer(&mut self, conn: u64) -> &mut Frames {
+            &mut self
+                .peers
+                .entry(conn)
+                .or_insert_with(|| connected(&self.route, self.key.clone()))
+                .0
+        }
+
+        fn open(&mut self, conn: u64, id: u64, verb: Name, ms: Option<u64>) -> SubOpen {
+            let request = json!({"verb": verb.as_str(), "coalesce_ms": ms});
+            self.peer(conn).send("sub.open", id, request);
+            let asked = self.requests.recv_timeout(Duration::from_secs(10)).unwrap();
+            let What::SubOpen(open) = asked.what else {
+                panic!("expected sub.open")
             };
-            self.ann(INVITE, invite);
+            assert_eq!((open.conn, open.id), (ConnId(conn), id));
+            *open
         }
-    }
 
-    pub(in crate::door) fn socket_pair() -> (WebSocket<UnixStream>, Wire<UnixStream>) {
-        let (client_s, server_s) = UnixStream::pair().expect("pair");
-        for s in [&client_s, &server_s] {
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        fn read(&mut self, conn: u64, kind: &str, id: u64) -> Value {
+            let frame = read_whole(&mut self.peer(conn).0);
+            assert_eq!((frame.kind.as_str(), frame.id), (kind, id));
+            serde_json::from_slice(&frame.payload).unwrap()
         }
-        let limits = Limits {
-            decoded: Some(1 << 20),
-            threshold: 1 << 20,
-            chunk: NonZeroUsize::new(64 * 1024).unwrap(),
-        };
-        let wire = Wire::new(
-            WebSocket::from_raw_socket(server_s, Role::Server, None),
-            limits,
-            Vec::new(),
-        );
-        let client = WebSocket::from_raw_socket(client_s, Role::Client, None);
-        (client, wire)
-    }
 
-    fn spawn_sink_pump() -> (WebSocket<UnixStream>, Sink, thread::JoinHandle<()>) {
-        let (mut client, mut wire) = socket_pair();
-        let (sink_tx, sink_rx) = mpsc::channel();
-        struct GrabSink(Option<mpsc::Sender<Sink>>);
-        impl DoorHandler for GrabSink {
-            fn on_rpc(&mut self, _: Vec<u8>, c: Complete<Answer>) -> io::Result<()> {
-                c(Vec::new().into())
-            }
-            fn on_sub_open(
-                &mut self,
-                id: u64,
-                gen_id: u64,
-                _: Vec<u8>,
-                sink: Sink,
-            ) -> io::Result<()> {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(sink.clone());
-                }
-                sink.push_sub(
-                    id,
-                    gen_id,
-                    br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true},"commit":0}"#.to_vec(),
-                    true,
-                    false,
-                )
-            }
-            fn on_sub_close(&mut self, _: u64, _: u64) -> io::Result<()> {
-                Ok(())
-            }
-            fn on_close(&mut self) {}
+        fn update(&mut self, conn: u64, id: u64) -> Value {
+            let data = self.read(conn, "sub.data", id);
+            assert_eq!(data["commit"], self.bench.host.gate.seq());
+            assert_eq!(data["result"]["answer"], "done", "{data}");
+            data["result"]["output"].clone()
         }
-        let handle = thread::spawn(move || {
-            let mut h = GrabSink(Some(sink_tx));
-            let _ = wire.pump_door(&mut h);
-        });
-        // Register ids 1..=3 on DoorRoute so sub.data and sub.batch frames pass generation checks.
-        for id in 1..=3u64 {
-            let f = ClientFrame {
-                kind: "sub.open".into(),
-                id,
-                seq: 0,
-                last: None,
-                payload: Vec::new(),
-            };
-            client.send(Message::binary(f.encode().unwrap())).unwrap();
-            let _ = client.read().unwrap();
-        }
-        let sink = sink_rx.recv().expect("sink");
-        (client, sink, handle)
-    }
 
-    /// Runs `turn` until no subscription is dirty, and tells how many turns that took. A timer turn
-    /// yields once its budget is spent, on a loaded host after every single subscription: so this
-    /// allows one turn for each subscription and one more, and never spins.
-    fn drain_turns(subs: &mut SubBook, mut turn: impl FnMut(&mut SubBook)) -> usize {
-        let most = subs.active.len() + 1;
-        let mut turns = 0;
-        while subs.has_dirty() && turns < most {
-            turn(subs);
-            turns += 1;
+        fn listen(&mut self, id: u64, verb: Name, ms: Option<u64>) {
+            let open = self.open(1, id, verb, ms);
+            self.answer(open);
+            self.update(1, id);
         }
-        turns
+
+        fn answer(&mut self, open: SubOpen) {
+            self.bench.host.answer_sub_open(
+                open,
+                &mut self.book,
+                &mut self.seq,
+                &self.route.commit,
+            );
+        }
+
+        fn invite(&mut self, label: &str) {
+            self.bench.ann(INVITE, invitation(PersonKind::Agent, label));
+        }
+
+        fn capture(&mut self, now: Instant) {
+            self.bench.host.capture_dirty_commits(
+                &mut self.book,
+                &mut self.seq,
+                &self.route.commit,
+                now,
+            );
+        }
+
+        fn notify(&mut self, now: Instant) {
+            self.bench.host.notify_subscriptions_at(
+                &mut self.book,
+                &mut self.seq,
+                &self.route.commit,
+                None,
+                false,
+                now,
+            );
+        }
+
+        fn flush(&mut self) {
+            self.bench.host.flush_all_subscriptions(
+                &mut self.book,
+                &mut self.seq,
+                &self.route.commit,
+            );
+        }
+
+        fn turn(&mut self, now: Instant, budget: Duration) {
+            self.bench.host.flush_due_subscriptions_at_with_budget(
+                &mut self.book,
+                &mut self.seq,
+                &self.route.commit,
+                now,
+                budget,
+            );
+        }
+
+        fn stop(self) {
+            for (mut peer, server) in self.peers.into_values() {
+                peer.0.close(None).unwrap();
+                server.join().unwrap().unwrap();
+            }
+        }
     }
 
     #[test]
     fn plain_sub_open_without_batch_opt_in_sends_sub_data_not_sub_batch() {
-        let mut bench = Bench::open();
-        let (_, _key, bound) = bench.subscriber();
-        let (mut client, sink, server) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut seq = bench.host.gate.seq();
-        let commit = AtomicU64::new(seq);
+        let mut readers = Readers::new();
         for (id, ms) in [(1, Some(0)), (2, Some(0)), (3, None)] {
-            let open = SubOpen {
-                conn: ConnId(1),
-                id,
-                generation: id,
-                key: bound.clone(),
-                verb: READ_INVITATIONS,
-                args: Vec::new(),
-                place: core_vault::log::log_place(),
-                policy: CoalescePolicy::from_options(ms, None).unwrap(),
-                omit_raw: false,
-                sink: sink.clone(),
-            };
-            bench
-                .host
-                .answer_sub_open(open, &mut subs, &mut seq, &commit);
-            client.read().unwrap(); // initial snapshot
+            readers.listen(id, READ_INVITATIONS, ms);
         }
-        bench.invite_agent("LegacyAgent");
-        bench
-            .host
-            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
+        readers.invite("LegacyAgent");
+        readers.flush();
         for id in 1..=3 {
-            let Message::Binary(raw) = client.read().unwrap() else {
-                panic!("missing subscription update");
-            };
-            let frame = ClientFrame::decode(&raw).unwrap();
-            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", id));
-            let data: Value = serde_json::from_slice(&frame.payload).unwrap();
-            assert_eq!(data["commit"], bench.host.gate.seq());
+            readers.update(1, id);
         }
-        client.close(None).unwrap();
-        server.join().unwrap();
+        readers.stop();
     }
 
     #[test]
     fn oversized_sub_close_returns_an_rpc_error_and_keeps_subscriptions_live() {
-        let (mut client, sink, server) = spawn_sink_pump();
-        let close = ClientFrame {
-            kind: "sub.close_batch".into(),
-            id: 42,
-            seq: 0,
-            last: None,
-            payload: serde_json::to_vec(&json!({"ids":(1..=257).collect::<Vec<_>>()})).unwrap(),
-        };
-        client
-            .send(Message::binary(close.encode().unwrap()))
-            .unwrap();
-        let Message::Binary(raw) = client.read().unwrap() else {
-            panic!("expected an RPC error");
-        };
-        let error = ClientFrame::decode(&raw).unwrap();
-        assert_eq!((error.kind.as_str(), error.id), ("rpc.response", 42));
-        let reply: Value = serde_json::from_slice(&error.payload).unwrap();
-        assert_eq!(reply["error"]["code"], -32600);
-        sink.push_sub(1, 1, sub_line(Ok(json!({})), 7).into_bytes(), true, false)
-            .unwrap();
-        let Message::Binary(raw) = client.read().unwrap() else {
-            panic!("subscription lost after refusal");
-        };
-        let frame = ClientFrame::decode(&raw).unwrap();
-        assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", 1));
-        client.close(None).unwrap();
-        server.join().unwrap();
+        let mut readers = Readers::new();
+        readers.listen(1, READ_INVITATIONS, None);
+        let close = json!({"ids": (1..=257).collect::<Vec<_>>()});
+        readers.peer(1).send("sub.close_batch", 42, close);
+        assert_eq!(readers.read(1, "rpc.response", 42)["error"]["code"], -32600);
+        readers.invite("Still live");
+        readers.flush();
+        readers.update(1, 1);
+        readers.stop();
     }
 
     #[test]
     fn large_updates_split_into_ordered_individual_answers_on_a_batch_wire() {
-        let (mut client, sink, server) = spawn_sink_pump();
-        sink.enable_sub_batch();
-        let bytes = sub_line(Ok(json!({"text":"x".repeat(600 * 1024)})), 1).into_bytes();
-        let entries = (1..=2)
-            .map(|id| SubBatchEntry {
+        let mut readers = Readers::new();
+        let mut entries = Vec::new();
+        let bytes = sub_line(Ok(json!({"text":"x".repeat(600*1024)})), 1).into_bytes();
+        for id in 1..=2 {
+            readers.listen(id, READ_INVITATIONS, Some(16));
+            let sub = &readers.book.active[&(ConnId(1), id)];
+            entries.push(SubBatchEntry {
                 id,
-                generation: id,
+                generation: sub.generation,
                 bytes: bytes.clone(),
                 keep_open: true,
-            })
-            .collect();
+            });
+        }
+        let sink = &readers.book.active[&(ConnId(1), 1)].sink;
         sink.push_sub_batch(entries, false).unwrap();
         for id in 1..=2 {
-            let mut size = 0;
-            loop {
-                let Message::Binary(raw) = client.read().unwrap() else {
-                    panic!("missing update");
-                };
-                let part = ClientFrame::decode(&raw).unwrap();
-                assert_eq!((part.kind.as_str(), part.id), ("sub.data", id));
-                size += part.payload.len();
-                if part.last == Some(true) {
-                    break;
-                }
-            }
-            assert_eq!(size, bytes.len());
+            let frame = read_whole(&mut readers.peer(1).0);
+            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", id));
+            assert_eq!(frame.payload, bytes);
         }
-        client.close(None).unwrap();
-        server.join().unwrap();
+        readers.stop();
     }
 
     #[test]
     fn burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame() {
-        let mut bench = Bench::open();
-        let (mia, mia_key, bound) = bench.subscriber();
-        let (mut client, sink, server) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut subs_seq = bench.host.gate.seq();
-        let commit_seq = AtomicU64::new(subs_seq);
-
-        // Open 2 debounced subscriptions (ids 1 & 2) with 16ms debounce / 50ms max_wait.
-        for (id, verb) in [(1u64, READ_INVITATIONS), (2u64, PEOPLE_READ)] {
-            let open = SubOpen {
-                conn: ConnId(1),
-                id,
-                generation: id,
-                key: bound.clone(),
-                verb,
-                args: Vec::new(),
-                place: core_vault::log::log_place(),
-                policy: CoalescePolicy::default(),
-                omit_raw: false,
-                sink: sink.clone(),
-            };
-            bench
-                .host
-                .answer_sub_open(open, &mut subs, &mut subs_seq, &commit_seq);
-            let Message::Binary(raw) = client.read().unwrap() else {
-                panic!("initial sub.data");
-            };
-            assert_eq!(ClientFrame::decode(&raw).unwrap().kind, "sub.data");
-        }
-
-        // Rapid burst of 10 commits spaced 2 ms apart (all within debounce window -> 0 evaluations yet!).
-        let t0 = Instant::now();
-        for i in 0..10u64 {
-            bench.invite_agent(&format!("BurstAgent-{i}"));
-            bench.host.notify_subscriptions_at(
-                &mut subs,
-                &mut subs_seq,
-                &commit_seq,
-                None,
-                false,
-                t0 + Duration::from_millis(i * 2),
-            );
-        }
-        assert_eq!(
-            subs.stats().evaluations,
-            0,
-            "rapid commits within debounce window must coalesce without eager re-evaluation"
-        );
-        assert!(subs.stats().dirty_marks >= 10);
-        assert!(subs.has_dirty());
-
-        // Advance past debounce window -> single evaluation & single flush!
-        // One turn may spend its budget on the first sub and leave the second for the next turn.
-        drain_turns(&mut subs, |subs| {
-            bench.host.flush_due_subscriptions_at(
-                subs,
-                &mut subs_seq,
-                &commit_seq,
-                t0 + Duration::from_millis(40),
-            );
-        });
-        assert!(!subs.has_dirty());
-        assert_eq!(
-            subs.stats().evaluations,
-            2,
-            "1 eval per affected sub for all 10 commits"
-        );
-        // READ_INVITATIONS changed while PEOPLE_READ stayed semantically identical (deduped!).
-        assert_eq!(subs.stats().pushes_sent, 1);
-        assert_eq!(subs.stats().dedup_skips, 1);
-        let Message::Binary(raw) = client.read().unwrap() else {
-            panic!("coalesced push");
-        };
-        let frame = ClientFrame::decode(&raw).unwrap();
-        assert_eq!(frame.kind, "sub.data");
-        assert_eq!(frame.id, 1);
-        let body: Value = serde_json::from_slice(&frame.payload).unwrap();
-        assert_eq!(
-            body["result"]["output"]["invitations"]
-                .as_array()
-                .unwrap()
-                .len(),
-            10
-        );
-
-        // Continuous burst exceeding 50ms max_wait cap forces flush even while commits keep arriving.
-        let t1 = t0 + Duration::from_millis(100);
-        let mut flushed_before_cap = false;
-        for step in 0..=6u64 {
-            bench.invite_agent(&format!("CapAgent-{step}"));
-            let now = t1 + Duration::from_millis(step * 10);
-            let evals_before = subs.stats().evaluations;
-            bench.host.notify_subscriptions_at(
-                &mut subs,
-                &mut subs_seq,
-                &commit_seq,
-                None,
-                false,
-                now,
-            );
-            if step < 5 {
-                assert_eq!(subs.stats().evaluations, evals_before);
-            } else if step == 5 {
-                assert!(
-                    subs.stats().evaluations > evals_before,
-                    "max_wait cap must flush at 50ms"
-                );
-                flushed_before_cap = true;
-                // This flush has no turn budget today. Should it ever yield between the two due
-                // subs, the rest leaves here, before step 6 marks them again.
-                drain_turns(&mut subs, |subs| {
-                    bench
-                        .host
-                        .flush_due_subscriptions_at(subs, &mut subs_seq, &commit_seq, now);
-                });
-                assert!(!subs.has_dirty());
+        for budget in [FLUSH_TURN_BUDGET, Duration::ZERO] {
+            let mut readers = Readers::new();
+            readers.listen(1, READ_INVITATIONS, None);
+            readers.listen(2, PEOPLE_READ, None);
+            let start = Instant::now();
+            for (round, count, gap, due, total) in [(1, 10, 2, 40, 10), (2, 6, 10, 50, 16)] {
+                let at = start + ms(round * 100);
+                for i in 0..count {
+                    let now = at + ms(i * gap);
+                    readers.invite(&format!("Agent-{round}-{i}"));
+                    let before = readers.book.stats().evaluations;
+                    if budget.is_zero() {
+                        readers.capture(now);
+                    } else {
+                        readers.notify(now);
+                        let hit_cap = round == 2 && i == 5;
+                        assert_eq!(readers.book.stats().evaluations > before, hit_cap);
+                    }
+                }
+                if round == 1 {
+                    assert!(readers.book.stats().dirty_marks >= 10);
+                    assert!(readers.book.has_dirty());
+                }
+                let mut turns = 0;
+                while readers.book.has_dirty() && turns < 2 {
+                    readers.turn(at + ms(due), budget);
+                    turns += 1;
+                }
+                if budget.is_zero() {
+                    assert_eq!(turns, 2);
+                }
+                assert!(!readers.book.has_dirty());
+                let stats = readers.book.stats();
+                assert_eq!(stats.evaluations, round * 2);
+                assert_eq!(stats.pushes_sent, round);
+                assert_eq!(stats.dedup_skips, round);
+                let list = readers.update(1, 1);
+                assert_eq!(list["invitations"].as_array().unwrap().len(), total);
             }
-        }
-        assert!(flushed_before_cap);
-        let _ = client.read().unwrap();
 
-        // Open a second READ_INVITATIONS sub on id=3 so 2 subs change together -> ONE `sub.batch` frame!
-        let open3 = SubOpen {
-            conn: ConnId(1),
-            id: 3,
-            generation: 3,
-            key: bound.clone(),
-            verb: READ_INVITATIONS,
-            args: Vec::new(),
-            place: core_vault::log::log_place(),
-            policy: CoalescePolicy::from_options(Some(16), None).unwrap(),
-            omit_raw: false,
-            sink: sink.clone(),
-        };
-        bench
-            .host
-            .answer_sub_open(open3, &mut subs, &mut subs_seq, &commit_seq);
-        let _ = client.read().unwrap(); // drain pending from step 6
-        let _ = client.read().unwrap(); // initial snapshot for sub 3
-
-        let before = subs.stats().evaluations;
-        bench.invite_agent("TogetherAgent");
-        bench
-            .host
-            .flush_all_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
-        let Message::Binary(raw) = client.read().unwrap() else {
-            panic!("coalesced sub.batch");
-        };
-        let frame = ClientFrame::decode(&raw).unwrap();
-        assert_eq!(
-            frame.kind, "sub.batch",
-            "2+ changed subs on same connection must flush in ONE sub.batch frame"
-        );
-        let batch: Value = serde_json::from_slice(&frame.payload).unwrap();
-        let items = batch["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], 1);
-        assert_eq!(items[1]["id"], 3);
-        assert_eq!(subs.stats().batch_frames_sent, 1);
-        // Both copies of READ_INVITATIONS share one evaluation; PEOPLE_READ needs the other.
-        assert_eq!(subs.stats().evaluations - before, 2);
-
-        // Revoking Mia's key + immediate flush evicts ALL her subs and closes the wire.
-        bench.ann(
-            REMOVE_KEY,
-            RemoveKeyArgs {
-                person: mia,
-                key: mia_key.public(),
-            },
-        );
-        bench
-            .host
-            .notify_subscriptions_after(&mut subs, &mut subs_seq, &commit_seq, None, true);
-        assert!(subs.is_empty(), "revoked connection evicted from SubBook");
-        let Message::Binary(raw) = client.read().unwrap() else {
-            panic!("revocation refusal");
-        };
-        let revoked = ClientFrame::decode(&raw).unwrap();
-        let revoked_json: Value = serde_json::from_slice(&revoked.payload).unwrap();
-        assert_eq!(
-            revoked_json["error"]["data"]["word"],
-            "people.key_not_bound"
-        );
-        assert!(matches!(client.read().unwrap(), Message::Close(_)));
-        server.join().unwrap();
-    }
-
-    fn invitations(conn: u64, id: u64, key: &BoundKey, sink: &Sink) -> SubOpen {
-        SubOpen {
-            conn: ConnId(conn),
-            id,
-            generation: id,
-            key: key.clone(),
-            verb: READ_INVITATIONS,
-            args: Vec::new(),
-            place: core_vault::log::log_place(),
-            policy: CoalescePolicy::default(),
-            omit_raw: false,
-            sink: sink.clone(),
-        }
-    }
-
-    /// Both drains of `burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame`, on a
-    /// host so loaded that every turn yields after one subscription.
-    #[test]
-    fn burst_drains_identically_when_every_turn_yields_after_one_subscription() {
-        let mut bench = Bench::open();
-        let (_, _, key) = bench.subscriber();
-        let (mut client, sink, server) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut seq = bench.host.gate.seq();
-        let commit = AtomicU64::new(seq);
-        for (id, verb) in [(1, READ_INVITATIONS), (2, PEOPLE_READ)] {
-            let mut open = invitations(1, id, &key, &sink);
-            open.verb = verb;
-            bench.host.register_sub_for_batch(open, &mut subs, &commit);
-        }
-        let t0 = Instant::now();
-        let mut invited = 0;
-        // Round, commits, ms between them, ms to the drain: after the debounce, then at max_wait.
-        for (round, commits, gap, due) in [(1, 10, 2, 40), (2, 6, 10, 50)] {
-            let start = t0 + Duration::from_millis(round * 100);
-            for i in 0..commits {
-                bench.invite_agent(&format!("Agent-{round}-{i}"));
-                let now = start + Duration::from_millis(i * gap);
-                bench
-                    .host
-                    .capture_dirty_commits(&mut subs, &mut seq, &commit, now);
+            readers.invite("At sixty");
+            readers.notify(start + ms(260));
+            let open = readers.open(1, 3, READ_INVITATIONS, Some(16));
+            readers.answer(open);
+            // The pending push precedes the new snapshot.
+            for id in [1, 3] {
+                readers.update(1, id);
             }
-            let turns = drain_turns(&mut subs, |subs| {
-                bench.host.flush_due_subscriptions_at_with_budget(
-                    subs,
-                    &mut seq,
-                    &commit,
-                    start + Duration::from_millis(due),
-                    Duration::ZERO,
-                );
-            });
-            assert_eq!(turns, 2, "one turn for each due subscription");
-            assert!(!subs.has_dirty());
-            assert_eq!(subs.stats().evaluations, round * 2);
-            assert_eq!(subs.stats().pushes_sent, round);
-            assert_eq!(subs.stats().dedup_skips, round);
-            let Message::Binary(raw) = client.read().unwrap() else {
-                panic!("coalesced push");
+            let before = readers.book.stats().evaluations;
+            readers.invite("Together");
+            readers.flush();
+            let batch = readers.peer(1).read("sub.batch");
+            let items = batch["items"].as_array().unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0]["id"], 1);
+            assert_eq!(items[1]["id"], 3);
+            let stats = readers.book.stats();
+            assert_eq!(stats.batch_frames_sent, 1);
+            assert_eq!(stats.evaluations - before, 2);
+
+            readers.bench.ann(REMOVE_KEY, &readers.revoke);
+            readers.bench.host.notify_subscriptions_after(
+                &mut readers.book,
+                &mut readers.seq,
+                &readers.route.commit,
+                None,
+                true,
+            );
+            assert!(readers.book.is_empty());
+            let (mut peer, server) = readers.peers.remove(&1).unwrap();
+            let revoked = read_whole(&mut peer.0);
+            let refusal: Value = serde_json::from_slice(&revoked.payload).unwrap();
+            assert_eq!(refusal["error"]["data"]["word"], "people.key_not_bound");
+            let Message::Close(Some(close)) = peer.0.read().unwrap() else {
+                panic!("missing policy close")
             };
-            let frame = ClientFrame::decode(&raw).unwrap();
-            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", 1));
-            let body: Value = serde_json::from_slice(&frame.payload).unwrap();
-            let listed = body["result"]["output"]["invitations"].as_array().unwrap();
-            invited += commits;
-            assert_eq!(listed.len() as u64, invited);
+            assert_eq!(close.code, CloseCode::Policy);
+            server.join().unwrap().unwrap();
         }
-        client.close(None).unwrap();
-        server.join().unwrap();
     }
 
     #[test]
     fn tight_turns_deliver_every_due_subscription_oldest_first() {
-        let mut bench = Bench::open();
-        let (_, _, key) = bench.subscriber();
-        let (mut a, first, server_a) = spawn_sink_pump();
-        let (mut b, second, server_b) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut seq = bench.host.gate.seq();
-        let commit = AtomicU64::new(seq);
-        // Interleave the connections and make the higher subscription ids due first.
+        let mut readers = Readers::new();
         let order = [(2, 2, 5), (1, 2, 10), (2, 1, 10), (1, 1, 20)];
-        for (conn, id, ms) in order {
-            let sink = if conn == 1 { &first } else { &second };
-            let mut open = invitations(conn, id, &key, sink);
-            open.policy = CoalescePolicy::from_options(Some(ms), None).unwrap();
-            bench.host.register_sub_for_batch(open, &mut subs, &commit);
-        }
-        bench.invite_agent("Burst");
-        let at = Instant::now();
-        bench
-            .host
-            .capture_dirty_commits(&mut subs, &mut seq, &commit, at);
-        let now = at + Duration::from_millis(20);
-        for (n, (conn, id, ms)) in order.into_iter().enumerate() {
-            let key = (ConnId(conn), id);
-            let mark = subs.active[&key].dirty.unwrap();
-            assert_eq!(mark.first_dirty, at);
-            assert_eq!(mark.due_at, at + Duration::from_millis(ms));
-            assert_eq!(subs.next_due, Some(mark.due_at));
-            bench.host.flush_due_subscriptions_at_with_budget(
-                &mut subs,
-                &mut seq,
-                &commit,
-                now,
-                Duration::ZERO,
+        for (conn, id, delay) in order.into_iter().rev() {
+            let open = readers.open(conn, id, READ_INVITATIONS, Some(delay));
+            readers.bench.host.register_sub_for_batch(
+                open,
+                &mut readers.book,
+                &readers.route.commit,
             );
-            assert_eq!(subs.stats().evaluations, n as u64 + 1);
-            assert_eq!(subs.stats().pushes_sent, n as u64 + 1);
-            assert!(subs.active[&key].dirty.is_none());
-            if n + 1 < order.len() {
-                assert!(subs.has_dirty());
-                assert_eq!(subs.next_flush_in(now), Some(Duration::ZERO));
-            }
-            let client = if conn == 1 { &mut a } else { &mut b };
-            let Message::Binary(raw) = client.read().unwrap() else {
-                panic!("missing update");
-            };
-            let frame = ClientFrame::decode(&raw).unwrap();
-            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", id));
         }
-        assert!(!subs.has_dirty());
-        a.close(None).unwrap();
-        b.close(None).unwrap();
-        server_a.join().unwrap();
-        server_b.join().unwrap();
+        readers.invite("Burst");
+        let at = Instant::now();
+        readers.capture(at);
+        let now = at + ms(20);
+        for (n, (conn, id, delay)) in order.into_iter().enumerate() {
+            let key = (ConnId(conn), id);
+            let mark = readers.book.active[&key].dirty.unwrap();
+            assert_eq!(mark.first_dirty, at);
+            assert_eq!(mark.due_at, at + ms(delay));
+            assert_eq!(readers.book.next_due, Some(mark.due_at));
+            readers.turn(now, Duration::ZERO);
+            let stats = readers.book.stats();
+            assert_eq!(stats.evaluations, n as u64 + 1);
+            assert_eq!(stats.pushes_sent, n as u64 + 1);
+            assert!(readers.book.active[&key].dirty.is_none());
+            if n + 1 < order.len() {
+                assert_eq!(readers.book.next_flush_in(now), Some(Duration::ZERO));
+            }
+            readers.update(conn, id);
+        }
+        assert!(!readers.book.has_dirty());
+        readers.stop();
     }
 
     #[test]
     fn connection_and_global_barriers_drain_their_entire_backlog_after_a_yield() {
-        let mut bench = Bench::open();
-        let (_, _, key) = bench.subscriber();
-        let (mut a, first, server_a) = spawn_sink_pump();
-        let (mut b, second, server_b) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut seq = bench.host.gate.seq();
-        let commit = AtomicU64::new(seq);
-        for (conn, sink) in [(1, &first), (2, &second)] {
+        let mut readers = Readers::new();
+        for conn in 1..=2 {
             for id in 1..=3 {
-                let open = invitations(conn, id, &key, sink);
-                bench.host.register_sub_for_batch(open, &mut subs, &commit);
+                let open = readers.open(conn, id, READ_INVITATIONS, None);
+                readers.answer(open);
+                readers.update(conn, id);
             }
         }
-        bench.invite_agent("Barrier");
+        readers.invite("Barrier");
         let at = Instant::now();
-        bench
-            .host
-            .capture_dirty_commits(&mut subs, &mut seq, &commit, at);
-        bench.host.flush_due_subscriptions_at_with_budget(
-            &mut subs,
-            &mut seq,
-            &commit,
-            at + Duration::from_millis(DEFAULT_COALESCE_MS),
-            Duration::ZERO,
+        readers.capture(at);
+        readers.turn(at + ms(DEFAULT_COALESCE_MS), Duration::ZERO);
+        assert_eq!(readers.book.stats().pushes_sent, 1);
+        readers.bench.host.flush_conn_subscriptions(
+            ConnId(1),
+            &mut readers.book,
+            &mut readers.seq,
+            &readers.route.commit,
         );
-        assert_eq!(subs.stats().pushes_sent, 1);
-        bench
-            .host
-            .flush_conn_subscriptions(ConnId(1), &mut subs, &mut seq, &commit);
-        assert_eq!(subs.stats().pushes_sent, 3);
-        for (&(conn, _), sub) in &subs.active {
+        assert_eq!(readers.book.stats().pushes_sent, 3);
+        for (&(conn, _), sub) in &readers.book.active {
             assert_eq!(sub.dirty.is_some(), conn == ConnId(2));
         }
-        bench
-            .host
-            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
-        assert_eq!(subs.stats().pushes_sent, 6);
-        assert!(!subs.has_dirty());
-        a.close(None).unwrap();
-        b.close(None).unwrap();
-        server_a.join().unwrap();
-        server_b.join().unwrap();
+        for id in 1..=3 {
+            readers.update(1, id);
+        }
+        readers.flush();
+        assert_eq!(readers.book.stats().pushes_sent, 6);
+        assert!(!readers.book.has_dirty());
+        for id in 1..=3 {
+            readers.update(2, id);
+        }
+        readers.stop();
     }
 
     #[test]
     fn unrelated_record_commit_neither_marks_nor_reevaluates_an_active_subscription() {
-        use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-        use core_rows::memory::{Source, TABLE_RECORD};
-
-        let mut bench = Bench::open();
-        let (_, _, key) = bench.subscriber();
-        let (mut client, sink, server) = spawn_sink_pump();
-        let mut subs = SubBook::default();
-        let mut seq = bench.host.gate.seq();
-        let commit = AtomicU64::new(seq);
+        let mut readers = Readers::new();
         let place = Place::whole_world(proofs_host::seats::id("subscriber"));
-        let mut open = invitations(1, 1, &key, &sink);
+        let mut open = readers.open(1, 1, READ_INVITATIONS, None);
         open.place = place;
-        bench.host.register_sub_for_batch(open, &mut subs, &commit);
-        assert!(matches!(
-            subs.active[&(ConnId(1), 1)].last_sent,
-            SubBody::Done { .. }
-        ));
-        bench.ann(
-            PUT_RECORD,
-            PutRecordInput {
-                kind: Name::new("memory.record"),
-                text: "unrelated record".into(),
-                fields: Default::default(),
-                source: Source::UserStated,
-                level: 0,
-                written_from: Vec::new(),
-                origin: b"unrelated".to_vec(),
-                occurred: None,
-            },
-        );
-        let items = bench.host.gate.feed_items_since(seq);
+        readers.answer(open);
+        readers.update(1, 1);
+        readers.bench.act(put_record("unrelated"));
+        let items = readers.bench.host.gate.feed_items_since(readers.seq);
         assert!(
             items
                 .iter()
-                .any(|i| i.entry.key.table == TABLE_RECORD && i.place != place)
+                .any(|i| i.entry.key.table == core_rows::memory::TABLE_RECORD && i.place != place)
         );
-        bench
-            .host
-            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
-        assert_eq!(seq, bench.host.gate.seq());
-        assert_eq!(subs.stats().dirty_marks, 0);
-        assert_eq!(subs.stats().evaluations, 0);
-        client.close(None).unwrap();
-        server.join().unwrap();
+        readers.flush();
+        assert_eq!(readers.seq, readers.bench.host.gate.seq());
+        assert_eq!(readers.book.stats().dirty_marks, 0);
+        assert_eq!(readers.book.stats().evaluations, 0);
+        readers.stop();
     }
 
     #[test]
     fn coalesce_policy_validates_bounds_and_zero_immediate_mode() {
-        assert!(
-            CoalescePolicy::from_options(Some(0), None)
-                .unwrap()
-                .is_immediate()
-        );
-        assert_eq!(
-            CoalescePolicy::from_options(None, None).unwrap(),
-            CoalescePolicy::default()
-        );
-        let long = CoalescePolicy::from_options(Some(100), None).unwrap();
-        assert_eq!(long.debounce, Duration::from_millis(DEFAULT_MAX_WAIT_MS));
-        assert!(CoalescePolicy::from_options(Some(MAX_COALESCE_MS + 1), None).is_err());
-        assert!(CoalescePolicy::from_options(None, Some(MAX_MAX_WAIT_MS + 1)).is_err());
+        let mut readers = Readers::new();
+        for (id, delay, policy) in [
+            (1, Some(0), CoalescePolicy::immediate()),
+            (2, None, CoalescePolicy::default()),
+        ] {
+            let open = readers.open(1, id, READ_INVITATIONS, delay);
+            assert_eq!(open.policy, policy);
+            readers.answer(open);
+            readers.update(1, id);
+        }
+        let long = readers.open(1, 3, READ_INVITATIONS, Some(100));
+        assert_eq!(long.policy.debounce, ms(DEFAULT_MAX_WAIT_MS));
+        readers.answer(long);
+        readers.update(1, 3);
+        for (name, limit) in [
+            ("coalesce_ms", MAX_COALESCE_MS),
+            ("max_wait_ms", MAX_MAX_WAIT_MS),
+        ] {
+            let request = json!({"verb": READ_INVITATIONS.as_str(), (name): limit+1});
+            readers.peer(1).send("sub.open", 4, request);
+            let reply = readers.read(1, "sub.data", 4);
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(reply["error"]["message"].as_str().unwrap().contains(name));
+            assert!(readers.requests.try_recv().is_err());
+        }
+        readers.stop();
     }
 }

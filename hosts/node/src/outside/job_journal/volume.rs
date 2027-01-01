@@ -1001,18 +1001,107 @@ fn exclude_erased(
 }
 
 #[cfg(test)]
-mod workspace_tests {
+pub(in crate::outside) mod workspace_tests {
     use super::*;
     use pack_sandbox_runner::proposal_receiver::LayMode;
-    use proofs_host::Machine;
-    use std::os::unix::fs::MetadataExt;
 
-    #[test]
-    fn p29_delta_lay_same_len_edit_mtime_rollback_and_crash_replay() {
-        let vault = Machine::new();
-        let disk = Machine::new();
-        let id = Id::of(START_ON_VOLUME, &[b"root"]);
-        let row = RowKey::by_id(Name::new("test.source"), id);
+    use core_pack_api::decls::setting::Value as SettingValue;
+    use pack_sandbox_runner::{keys, values};
+    use proofs_host::{Build, Machine, Vault, models::id};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    pub(in crate::outside) fn build_vault() -> Vault {
+        let mut vault = Vault::open(Build::default().with_pack(
+            pack_sandbox_runner::declaration(),
+            pack_sandbox_runner::body(),
+        ));
+        vault.install(&pack_sandbox_runner::declaration());
+        vault.put_setting(
+            keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+            SettingValue::Bool(true),
+        );
+        vault.put_setting(
+            keys::WORKSPACE_RESCUE_RESERVE_BYTES,
+            SettingValue::Int(4096),
+        );
+        vault
+    }
+
+    fn sandbox() -> Vault {
+        let mut vault = build_vault();
+        vault.put_setting(keys::WORKSPACE_HEADROOM_MIN_BYTES, SettingValue::Int(0));
+        vault
+    }
+
+    pub(in crate::outside) fn open(vault: &mut Vault, disk: &Path) -> WorkspacePool {
+        let data = vault.machine.data();
+        WorkspacePool::open(vault.host().gate(), &data, disk).unwrap()
+    }
+
+    struct Project {
+        owner: FolderLease,
+        root: Id,
+        files: WorkspaceInputs<'static>,
+    }
+
+    impl Project {
+        fn new(row: &RowKey, root: &str) -> Self {
+            Self {
+                owner: FolderLease {
+                    row: row.clone(),
+                    machine: id("machine"),
+                    attempt: id("attempt"),
+                },
+                root: id(root),
+                files: [("base".into(), (row.clone(), b"base".as_slice()))].into(),
+            }
+        }
+
+        fn build(&self, pool: &WorkspacePool) -> Result<Workspace, WorkspaceError> {
+            pool.materialize(self.owner.clone(), self.root, id("local"), &self.files)
+        }
+
+        fn dirty(&self, pool: &WorkspacePool, slot: Id) {
+            assert!(matches!(self.build(pool), Err(WorkspaceError::Dirty(found)) if found==slot));
+        }
+    }
+
+    fn slot(work: Workspace) -> (Id, PathBuf) {
+        (work.metadata().slot_id, work.metadata().root())
+    }
+
+    fn metadata(vault: &Path, slot: Id) -> Option<MaterializationLeaseV1> {
+        MaterializationLeaseV1::metadata(vault, slot).unwrap()
+    }
+
+    fn interrupt_retirement(vault: &Path, slot: Id) -> PathBuf {
+        let lock = WorkspaceJournal::acquire(vault, slot).unwrap();
+        let mut lease = lock.read().unwrap().unwrap();
+        lease.state = WorkspaceState::Retired;
+        lock.publish(&lease).unwrap();
+        lock.reservoir()
+    }
+
+    fn pinned(events: &[Pressure], slot: Id) {
+        assert!(
+            events
+                .iter()
+                .any(|p| matches!(p, Pressure::Pinned(id, why) if *id == slot && !why.is_empty())),
+            "{events:?}"
+        );
+    }
+
+    fn rescued(events: &[Pressure], slot: Id) -> BlobHash {
+        events
+            .iter()
+            .find_map(|p| match p {
+                Pressure::RescueAck(id, digest) if *id == slot => Some(*digest),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing rescue for {slot:?}: {events:?}"))
+    }
+
+    fn policy() -> WorkspacePolicy {
         let declaration = pack_sandbox_runner::declaration();
         let mut policy = WorkspacePolicy::read(|key| {
             declaration
@@ -1025,6 +1114,17 @@ mod workspace_tests {
         policy.headroom_min_bytes = 0;
         policy.rescue_reserve_bytes = 4096;
         policy.allow_degraded_placement = true;
+        policy
+    }
+
+    #[test]
+    fn p29_delta_lay_same_len_edit_mtime_rollback_and_crash_replay() {
+        let vault = Machine::new();
+        let disk = Machine::new();
+        let id = Id::of(START_ON_VOLUME, &[b"root"]);
+        let row = RowKey::by_id(Name::new("test.source"), id);
+
+        let mut policy = policy();
         let base: WorkspaceInputs<'_> = [
             ("old".into(), (row.clone(), b"gone".as_slice())),
             ("lib/a".into(), (row.clone(), b"one".as_slice())),
@@ -1104,123 +1204,72 @@ mod workspace_tests {
 
     #[test]
     fn p29_enospc_rescue_reservoir_and_failed_rescue_pins_dirty() {
-        let vault = Machine::new();
+        let mut vault = sandbox();
         let disk = Machine::new();
-        let domain = Id::of(START_ON_VOLUME, &[b"local"]);
-        let other = Id::of(START_ON_VOLUME, &[b"foreign"]);
-        let row = RowKey::by_id(Name::new("test.source"), domain);
-        let who = FolderLease {
-            row: row.clone(),
-            machine: domain,
-            attempt: domain,
-        };
-        let declaration = pack_sandbox_runner::declaration();
-        let mut policy = WorkspacePolicy::read(|key| {
-            declaration
-                .keys
-                .iter()
-                .find(|k| k.name == *key)
-                .map(|k| k.default.clone())
-        })
-        .unwrap();
-        policy.headroom_min_bytes = 0;
-        policy.rescue_reserve_bytes = 4096;
-        policy.allow_degraded_placement = true;
-        let pool = WorkspacePool::placed(policy, vault.folder(), disk.folder()).unwrap();
-        let files: WorkspaceInputs<'_> = [
-            ("gone".into(), (row.clone(), b"source".as_slice())),
-            ("edit".into(), (row, b"was".as_slice())),
-        ]
-        .into();
+        let pool = open(&mut vault, disk.folder());
+        let row = vault.keep_record("source", Place::whole_world(id("world")));
+        let mut project = Project::new(&row, "source");
+        project.files.insert("gone".into(), (row, b"source"));
         let clean = pool
-            .materialize(who.clone(), domain, other, &files)
+            .materialize(
+                project.owner.clone(),
+                project.root,
+                id("foreign"),
+                &project.files,
+            )
             .unwrap();
-        let finished = clean.lease.slot_id;
-        let layer = clean.lease.root();
+        let (finished, layer) = slot(clean);
         fs::write(layer.join("run/target/object"), b"cache").unwrap();
-        drop(clean);
-        let mut work = pool
-            .materialize(who.clone(), domain, domain, &files)
-            .unwrap();
-        let slot = work.lease.slot_id;
-        assert_ne!(finished, slot);
-        let root = work.lease.root();
+        let mut work = project.build(&pool).unwrap();
         let src = work.start_build().unwrap().join("src");
-        fs::write(src.join("edit"), b"now").unwrap();
+        fs::write(src.join("base"), b"now").unwrap();
         fs::write(src.join("created"), [0, 255, 7]).unwrap();
         fs::remove_file(src.join("gone")).unwrap();
         work.checkpoint().unwrap();
-        assert_eq!(work.lease.state, WorkspaceState::Dirty);
-        drop(work);
-        let events = pool.reclaim(Pressure::Enospc).unwrap();
-        assert_eq!(events[1], Pressure::CleanReclaimed(finished));
-        let Pressure::RescueAck(saved, digest) = events[2] else {
-            panic!("{events:?}")
-        };
-        assert_eq!(saved, slot);
+        assert_eq!(work.metadata().state, WorkspaceState::Dirty);
+        let (dirty, root) = slot(work);
+        assert_ne!(dirty, finished);
+        let events = pool.build_full().unwrap();
+        let digest = rescued(&events, dirty);
+        assert_eq!(
+            events,
+            [
+                Pressure::Enospc,
+                Pressure::CleanReclaimed(finished),
+                Pressure::RescueAck(dirty, digest)
+            ]
+        );
         assert!(!layer.exists() && !root.exists());
         let expected: DirtyDelta = [
             ("gone".into(), None),
-            ("edit".into(), Some(b"now".to_vec())),
+            ("base".into(), Some(b"now".to_vec())),
             ("created".into(), Some(vec![0, 255, 7])),
         ]
         .into();
-        assert_eq!(pool.restore(slot).unwrap(), expected);
-        pool.restored(slot, digest).unwrap();
-        let mut full = pool.materialize(who, domain, domain, &files).unwrap();
-        let path = full.start_build().unwrap().join("src/edit");
-        let huge = vec![42; policy.rescue_reserve_bytes as usize + 1];
+        assert_eq!(pool.restore(dirty).unwrap(), expected);
+        pool.restored(dirty, digest).unwrap();
+
+        let mut full = project.build(&pool).unwrap();
+        let path = full.start_build().unwrap().join("src/base");
+        let huge = vec![42; 4097];
         fs::write(&path, &huge).unwrap();
         full.checkpoint().unwrap();
         drop(full);
-        let events = pool.reclaim(Pressure::Enospc).unwrap();
-        assert!(
-            matches!(&events[..],[Pressure::Enospc,Pressure::Pinned(id,reason)] if *id==slot && !reason.is_empty())
-        );
-        assert_eq!(fs::read(&path).unwrap(), huge);
-        policy.evict_on_failed_rescue = true;
-        let authorized = WorkspacePool::placed(policy, vault.folder(), disk.folder()).unwrap();
-        let evidence = authorized.build_full().unwrap();
-        assert!(matches!(&evidence[1], Pressure::EvictedWithoutRescue(id, _) if *id == slot));
-        assert!(!path.exists());
-        fs::write(vault.folder().join("journal-still-writable"), b"ok").unwrap();
-    }
-
-    fn p29_test_policy() -> WorkspacePolicy {
-        let declaration = pack_sandbox_runner::declaration();
-        let mut policy = WorkspacePolicy::read(|key| {
-            declaration
-                .keys
-                .iter()
-                .find(|k| k.name == *key)
-                .map(|k| k.default.clone())
-        })
-        .unwrap();
-        policy.headroom_min_bytes = 0;
-        policy.rescue_reserve_bytes = 4096;
-        policy.allow_degraded_placement = true;
-        policy
-    }
-
-    fn p29_vault_with_sandbox() -> proofs_host::Vault {
-        use core_pack_api::decls::setting::Value as SettingValue;
-        use pack_sandbox_runner::keys;
-
-        let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(
-            pack_sandbox_runner::declaration(),
-            pack_sandbox_runner::body(),
+        let events = pool.build_full().unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [Pressure::Enospc, Pressure::Pinned(_, _)]
         ));
-        vault.install(&pack_sandbox_runner::declaration());
+        pinned(&events, dirty);
+        assert_eq!(fs::read(&path).unwrap(), huge);
         vault.put_setting(
-            keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+            keys::WORKSPACE_EVICT_ON_FAILED_RESCUE,
             SettingValue::Bool(true),
         );
-        vault.put_setting(keys::WORKSPACE_HEADROOM_MIN_BYTES, SettingValue::Int(0));
-        vault.put_setting(
-            keys::WORKSPACE_RESCUE_RESERVE_BYTES,
-            SettingValue::Int(4096),
-        );
-        vault
+        let events = open(&mut vault, disk.folder()).build_full().unwrap();
+        assert!(matches!(&events[1], Pressure::EvictedWithoutRescue(found, _) if *found == dirty));
+        assert!(!path.exists());
+        fs::write(vault.machine.data().join("journal-still-writable"), b"ok").unwrap();
     }
 
     #[test]
@@ -1229,40 +1278,33 @@ mod workspace_tests {
         // making build_full skip the slot as active. Run the whole sequence alone.
         let name = "p29_acknowledged_rescue_survives_a_smaller_reserve_and_source_retirement";
         proofs_host::program::in_a_home_of_its_own(module_path!(), name, |_| {
-            let mut vault = proofs_host::Vault::open(proofs_host::Build::default());
+            let mut vault = Vault::open(Build::default());
             let vault_dir = vault.machine.data();
             let disk = Machine::new();
-            let mut policy = p29_test_policy();
+            let mut policy = policy();
             let pool = WorkspacePool::placed(policy, &vault_dir, disk.folder()).unwrap();
-            let id = Id::of(START_ON_VOLUME, &[b"rescue"]);
-            let home = Place::whole_world(id);
+
+            let home = Place::whole_world(id("world"));
             let old = vault.keep_record("old", home);
-            let keep = vault.keep_record("keep", home);
-            let who = FolderLease {
-                row: keep.clone(),
-                machine: id,
-                attempt: id,
-            };
-            let inputs: WorkspaceInputs<'_> = [
-                ("old".into(), (old.clone(), b"old".as_slice())),
-                ("keep".into(), (keep, b"keep".as_slice())),
-            ]
-            .into();
-            let mut work = pool.materialize(who, id, id, &inputs).unwrap();
-            let slot = work.lease.slot_id;
+            let mut project = Project::new(&vault.keep_record("base", home), "rescue");
+            project.files.insert("old".into(), (old.clone(), b"old"));
+            let mut work = project.build(&pool).unwrap();
+            let slot = work.metadata().slot_id;
             let reservoir = work.lock.reservoir();
             let src = work.start_build().unwrap().join("src");
             fs::write(src.join("old"), b"old edit").unwrap();
             fs::write(src.join("new"), b"new edit").unwrap();
-            fs::remove_file(src.join("keep")).unwrap();
+            fs::remove_file(src.join("base")).unwrap();
             work.checkpoint().unwrap();
             drop(work);
 
             let events = pool.build_full().unwrap();
-            let [Pressure::Enospc, Pressure::RescueAck(saved, original)] = events.as_slice() else {
-                panic!("{events:?}")
-            };
-            assert_eq!(*saved, slot);
+
+            let original = rescued(&events, slot);
+            assert_eq!(
+                events,
+                [Pressure::Enospc, Pressure::RescueAck(slot, original)]
+            );
             assert!(!src.exists());
             assert_eq!(
                 pool.restore(slot).unwrap()["old"].as_deref(),
@@ -1270,7 +1312,7 @@ mod workspace_tests {
             );
             vault.erase(&old, home);
             let expected: DirtyDelta = [
-                ("keep".into(), None),
+                ("base".into(), None),
                 ("new".into(), Some(b"new edit".to_vec())),
             ]
             .into();
@@ -1283,721 +1325,318 @@ mod workspace_tests {
             for evict in [false, true] {
                 next.policy.evict_on_failed_rescue = evict;
                 let events = next.settle().unwrap();
-                assert!(matches!(
-                    events.as_slice(),
-                    [Pressure::Pinned(id, reason)] if *id == slot && !reason.is_empty()
-                ));
-                let lease = MaterializationLeaseV1::metadata(&vault_dir, slot)
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(lease.state, WorkspaceState::Rescued(*original));
+
+                assert_eq!(events.len(), 1);
+                pinned(&events, slot);
+                assert_eq!(
+                    metadata(&vault_dir, slot).unwrap().state,
+                    WorkspaceState::Rescued(original)
+                );
                 assert_eq!(next.restore(slot).unwrap(), expected);
             }
-
             fs::remove_dir(blocked).unwrap();
             let events = next.settle().unwrap();
-            let [Pressure::RescueAck(saved, digest)] = events.as_slice() else {
-                panic!("{events:?}")
-            };
-            assert_eq!(*saved, slot);
+            assert_eq!(events.len(), 1);
+            let digest = rescued(&events, slot);
             assert_ne!(digest, original);
             assert_eq!(next.restore(slot).unwrap(), expected);
             assert!(next.settle().unwrap().is_empty());
-            next.restored(slot, *digest).unwrap();
+            next.restored(slot, digest).unwrap();
         });
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn read_only(run: &Path, name: &str, link: Option<&Path>) {
+        let path = run.join(name).join("ro");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("edit"), b"keep-me").unwrap();
+        if let Some(link) = link {
+            symlink(link, path.join("outside")).unwrap();
+        }
+        mode(&path, 0o555);
     }
 
     #[test]
     fn p29_readonly_guest_dir_is_removed_by_erase_rescue_and_retire() {
-        use core_rows::scope::Moment;
-        use core_secret::FileKey;
-        use core_store::{Batch, Change, Draft, Op, Stamp, Store};
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        use std::sync::Arc;
-
-        let vault = Machine::new();
+        let mut vault = sandbox();
         let disk = Machine::new();
-        let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("outside-file");
-        fs::write(&outside_file, b"untouched-file").unwrap();
-        fs::set_permissions(&outside_file, fs::Permissions::from_mode(0o400)).unwrap();
-        let outside_dir = outside.path().join("outside-dir");
-        fs::create_dir(&outside_dir).unwrap();
-        fs::write(outside_dir.join("precious"), b"untouched-dir").unwrap();
-        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o555)).unwrap();
-
-        let policy = p29_test_policy();
-        let pool = WorkspacePool::placed(policy, vault.folder(), disk.folder()).unwrap();
-        let id = Id::of(START_ON_VOLUME, &[b"ro-root"]);
-        let row = RowKey::by_id(Name::new("test.source"), id);
-        let files: WorkspaceInputs<'_> =
-            [("base".into(), (row.clone(), b"base".as_slice()))].into();
-
-        // 1. Checkout invalidates run/target even when guest left 0555 directories + symlink inside.
-        let who_inv = FolderLease {
-            row: row.clone(),
-            machine: id,
-            attempt: Id::of(START_ON_VOLUME, &[b"inv"]),
+        let outside = Machine::new();
+        let file = outside.folder().join("file");
+        let dir = outside.folder().join("dir");
+        fs::write(&file, b"untouched").unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("precious"), b"safe").unwrap();
+        mode(&file, 0o400);
+        mode(&dir, 0o555);
+        let pool = open(&mut vault, disk.folder());
+        let home = Place::whole_world(id("world"));
+        let row = vault.keep_record("base", home);
+        let interrupted = Project::new(&row, "interrupted");
+        let mut work = interrupted.build(&pool).unwrap();
+        let run = work.start_build().unwrap();
+        read_only(&run, "target", Some(&file));
+        mode(&run.join("target"), 0o555);
+        drop(work);
+        let (clean, clean_root) = {
+            let restarted = interrupted.build(&pool).unwrap();
+            assert_eq!(restarted.report().provenance, CacheProvenance::Invalidated);
+            assert!(!run.join("target/ro").exists());
+            read_only(&run, "home", Some(&file));
+            read_only(&run, "target", Some(&dir));
+            slot(restarted)
         };
-        let mut ws_inv = pool.materialize(who_inv.clone(), id, id, &files).unwrap();
-        let inv_target = ws_inv.start_build().unwrap().join("target");
-        fs::create_dir_all(inv_target.join("ro_sub")).unwrap();
-        fs::write(inv_target.join("ro_sub/obj"), b"stale").unwrap();
-        symlink(&outside_file, inv_target.join("ro_sub/out")).unwrap();
-        fs::set_permissions(inv_target.join("ro_sub"), fs::Permissions::from_mode(0o555)).unwrap();
-        fs::set_permissions(&inv_target, fs::Permissions::from_mode(0o555)).unwrap();
-        // Drop without checkpoint so lease stays Running with clean run/src -> next checkout invalidates target.
-        drop(ws_inv);
-        let ws_inv2 = pool.materialize(who_inv, id, id, &files).unwrap();
-        assert_eq!(ws_inv2.report.provenance, CacheProvenance::Invalidated);
-        assert!(!inv_target.join("ro_sub").exists());
-        drop(ws_inv2);
+        let mut work = Project::new(&row, "dirty").build(&pool).unwrap();
+        let run = work.start_build().unwrap();
+        read_only(&run, "src", None);
+        read_only(&run, "home", None);
+        work.checkpoint().unwrap();
+        assert_eq!(work.metadata().state, WorkspaceState::Dirty);
+        let (dirty, dirty_root) = slot(work);
+        let events = pool.build_full().unwrap();
+        assert!(events.contains(&Pressure::CleanReclaimed(clean)));
+        let digest = rescued(&events, dirty);
+        assert!(!clean_root.exists() && !dirty_root.exists());
+        assert_eq!(
+            pool.restore(dirty).unwrap()["ro/edit"].as_deref(),
+            Some(b"keep-me".as_slice())
+        );
+        pool.restored(dirty, digest).unwrap();
 
-        // 2. reclaim_one retires clean slot and rescues dirty slot containing 0555 dirs under src/home/target.
-        let who_clean = FolderLease {
-            row: row.clone(),
-            machine: id,
-            attempt: Id::of(START_ON_VOLUME, &[b"clean-ro"]),
-        };
-        let ws_clean = pool.materialize(who_clean, id, id, &files).unwrap();
-        let clean_id = ws_clean.lease.slot_id;
-        let clean_root = ws_clean.lease.root();
-        for sub in ["run/home/ro_home", "run/target/ro_target"] {
-            fs::create_dir_all(clean_root.join(sub)).unwrap();
-            fs::write(clean_root.join(sub).join("f"), b"x").unwrap();
+        let secret = vault.keep_record("secret", home);
+        let work = Project::new(&secret, "erase").build(&pool).unwrap();
+        let run = work.metadata().root().join("run");
+        read_only(&run, "src", None);
+        read_only(&run, "home", Some(&file));
+        read_only(&run, "target", Some(&dir));
+        let (erased, path) = slot(work);
+        vault.erase(&secret, home);
+        vault.close();
+        let (_store, writer) = vault.machine.closed_store_with_writer();
+        let data = vault.machine.data();
+        assert!(writer.folder_copies_of(&secret).unwrap().is_empty());
+        assert!(!data.join("folders/erase-debt").exists());
+        assert!(!path.exists());
+        assert_eq!(metadata(&data, erased), None);
+        for (target, expected) in [(&file, 0o400), (&dir, 0o555)] {
+            assert_eq!(target.metadata().unwrap().mode() & 0o777, expected);
         }
-        symlink(&outside_file, clean_root.join("run/home/ro_home/link_f")).unwrap();
-        symlink(&outside_dir, clean_root.join("run/target/ro_target/link_d")).unwrap();
-        for sub in ["run/home/ro_home", "run/target/ro_target"] {
-            fs::set_permissions(clean_root.join(sub), fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        drop(ws_clean);
-
-        let who_dirty = FolderLease {
-            row: row.clone(),
-            machine: id,
-            attempt: Id::of(START_ON_VOLUME, &[b"dirty-ro"]),
-        };
-        let mut ws_dirty = pool.materialize(who_dirty, id, id, &files).unwrap();
-        let dirty_id = ws_dirty.lease.slot_id;
-        let dirty_root = ws_dirty.lease.root();
-        let run_dir = ws_dirty.start_build().unwrap();
-        fs::create_dir_all(run_dir.join("src/ro_src")).unwrap();
-        fs::write(run_dir.join("src/ro_src/edit"), b"keep-me").unwrap();
-        fs::set_permissions(
-            run_dir.join("src/ro_src"),
-            fs::Permissions::from_mode(0o555),
-        )
-        .unwrap();
-        fs::create_dir_all(run_dir.join("home/ro_home")).unwrap();
-        fs::write(run_dir.join("home/ro_home/cfg"), b"tmp").unwrap();
-        fs::set_permissions(
-            run_dir.join("home/ro_home"),
-            fs::Permissions::from_mode(0o555),
-        )
-        .unwrap();
-        ws_dirty.checkpoint().unwrap();
-        assert_eq!(ws_dirty.lease.state, WorkspaceState::Dirty);
-        drop(ws_dirty);
-
-        let events = pool.reclaim(Pressure::Enospc).unwrap();
-        assert!(events.contains(&Pressure::CleanReclaimed(clean_id)));
-        assert!(!clean_root.exists());
-        let digest = events
-            .iter()
-            .find_map(|ev| match ev {
-                Pressure::RescueAck(slot, hash) if *slot == dirty_id => Some(*hash),
-                _ => None,
-            })
-            .expect("dirty slot rescued despite 0555 directories");
-        assert!(!dirty_root.exists());
-        assert_eq!(
-            pool.restore(dirty_id).unwrap().get("ro_src/edit"),
-            Some(&Some(b"keep-me".to_vec()))
-        );
-        pool.restored(dirty_id, digest).unwrap();
-
-        // 3. Erase settlement (Store::open -> settle_workspaces) removes 0555 trees and clears debt.
-        let erase_vault = Machine::new();
-        let erase_disk = Machine::new();
-        let fk = Arc::new(FileKey::generate());
-        let erased_row = RowKey::by_id(
-            Name::new("test.source"),
-            Id::of(START_ON_VOLUME, &[b"erased"]),
-        );
-        let place = Place::whole_world(Id::of(START_ON_VOLUME, &[b"world"]));
-        let stamp = Stamp {
-            who: id,
-            when: Moment(1),
-            basis: id,
-            machine: id,
-        };
-        let erase_root;
-        let erase_slot_id;
-        {
-            let (_store, mut w) = Store::open(erase_vault.folder(), fk.clone(), "p29-ro").unwrap();
-            let draft = Draft::of(
-                erased_row.clone(),
-                Name::new("test.kind"),
-                place,
-                &"secret".to_string(),
-            );
-            w.apply(Change::from_batch(Batch::new().put(draft), &stamp))
-                .unwrap();
-
-            let erase_pool =
-                WorkspacePool::placed(policy, erase_vault.folder(), erase_disk.folder()).unwrap();
-            let erase_files: WorkspaceInputs<'_> = [(
-                "secret.txt".into(),
-                (erased_row.clone(), b"secret".as_slice()),
-            )]
-            .into();
-            let who_erase = FolderLease {
-                row: erased_row.clone(),
-                machine: id,
-                attempt: Id::of(START_ON_VOLUME, &[b"erase-ro"]),
-            };
-            let ws_erase = erase_pool
-                .materialize(who_erase, id, id, &erase_files)
-                .unwrap();
-            erase_slot_id = ws_erase.lease.slot_id;
-            erase_root = ws_erase.lease.root();
-            for sub in ["run/src/ro_src", "run/home/ro_home", "run/target/ro_target"] {
-                fs::create_dir_all(erase_root.join(sub)).unwrap();
-                fs::write(erase_root.join(sub).join("f"), b"secret").unwrap();
-            }
-            symlink(&outside_file, erase_root.join("run/home/ro_home/sym_f")).unwrap();
-            symlink(&outside_dir, erase_root.join("run/target/ro_target/sym_d")).unwrap();
-            for sub in ["run/src/ro_src", "run/home/ro_home", "run/target/ro_target"] {
-                fs::set_permissions(erase_root.join(sub), fs::Permissions::from_mode(0o555))
-                    .unwrap();
-            }
-            drop(ws_erase);
-
-            w.apply(Change {
-                expects: vec![],
-                ops: vec![Op::Delete {
-                    key: erased_row.clone(),
-                }],
-            })
-            .unwrap();
-        }
-        let (_store, w) = Store::open(erase_vault.folder(), fk, "p29-ro").unwrap();
-        assert!(w.folder_copies_of(&erased_row).unwrap().is_empty());
-        assert!(!erase_vault.folder().join("folders/erase-debt").exists());
-        assert!(!erase_root.exists());
-        assert_eq!(
-            MaterializationLeaseV1::metadata(erase_vault.folder(), erase_slot_id).unwrap(),
-            None
-        );
-
-        // Outside symlink targets were never followed or chmodded.
-        assert_eq!(fs::read(&outside_file).unwrap(), b"untouched-file");
-        assert_eq!(
-            fs::metadata(&outside_file).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-        assert_eq!(
-            fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o777,
-            0o555
-        );
-        assert_eq!(
-            fs::read(outside_dir.join("precious")).unwrap(),
-            b"untouched-dir"
-        );
-        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"untouched");
+        assert_eq!(fs::read(dir.join("precious")).unwrap(), b"safe");
+        mode(&dir, 0o700);
     }
 
     #[test]
     fn p29_guest_symlink_in_src_isolates_slot_keeps_receipt_and_pool_open() {
-        use core_pack_api::decls::setting::Value as SettingValue;
-        use pack_sandbox_runner::keys;
-        use std::os::unix::fs::symlink;
-
-        let mut vault = p29_vault_with_sandbox();
+        let mut vault = sandbox();
         let disk = Machine::new();
-        let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("host-secret");
-        fs::write(&outside_file, b"do-not-follow").unwrap();
-
-        let home = Place::whole_world(Id::of(START_ON_VOLUME, &[b"symlink-home"]));
-        let row_a = vault.keep_record("slot-a-source", home);
-        let row_h = vault.keep_record("slot-h-source", home);
-        let row_b = vault.keep_record("slot-b-source", home);
-        let vault_dir = vault.machine.data();
-
-        let pool = WorkspacePool::open(vault.host().gate(), &vault_dir, disk.folder()).unwrap();
-        let domain = Id::of(START_ON_VOLUME, &[b"domain"]);
-        let root_a = Id::of(START_ON_VOLUME, &[b"root-a"]);
-        let root_h = Id::of(START_ON_VOLUME, &[b"root-h"]);
-        let root_b = Id::of(START_ON_VOLUME, &[b"root-b"]);
-
-        let who_a = FolderLease {
-            row: row_a.clone(),
-            machine: domain,
-            attempt: root_a,
-        };
-        let who_h = FolderLease {
-            row: row_h.clone(),
-            machine: domain,
-            attempt: root_h,
-        };
-        let who_b = FolderLease {
-            row: row_b.clone(),
-            machine: domain,
-            attempt: root_b,
-        };
-        let inputs_a: WorkspaceInputs<'_> =
-            [("a.txt".into(), (row_a.clone(), b"alpha".as_slice()))].into();
-        let inputs_h: WorkspaceInputs<'_> =
-            [("h.txt".into(), (row_h.clone(), b"hotel".as_slice()))].into();
-        let inputs_b: WorkspaceInputs<'_> =
-            [("b.txt".into(), (row_b.clone(), b"bravo".as_slice()))].into();
-
-        // Guest leaves a symlink in slot A's run/src.
-        let mut ws_a = pool
-            .materialize(who_a.clone(), root_a, domain, &inputs_a)
-            .unwrap();
-        let slot_a = ws_a.lease.slot_id;
-        let path_a = ws_a.lease.root();
-        let src_a = ws_a.start_build().unwrap().join("src");
-        symlink(&outside_file, src_a.join("escape")).unwrap();
-        ws_a.checkpoint().unwrap();
-        assert_eq!(ws_a.metadata().state, WorkspaceState::Dirty);
-        assert!(
-            ws_a.report()
-                .pressure
-                .iter()
-                .any(|p| matches!(p, Pressure::Pinned(id, _) if *id == slot_a))
-        );
-        drop(ws_a);
-
-        // Guest leaves a hardlink in slot H's run/src.
-        let mut ws_h = pool
-            .materialize(who_h.clone(), root_h, domain, &inputs_h)
-            .unwrap();
-        let slot_h = ws_h.lease.slot_id;
-        let path_h = ws_h.lease.root();
-        let src_h = ws_h.start_build().unwrap().join("src");
-        fs::hard_link(src_h.join("h.txt"), src_h.join("alias.txt")).unwrap();
-        ws_h.checkpoint().unwrap();
-        assert_eq!(ws_h.metadata().state, WorkspaceState::Dirty);
-        assert!(
-            ws_h.report()
-                .pressure
-                .iter()
-                .any(|p| matches!(p, Pressure::Pinned(id, _) if *id == slot_h))
-        );
-        drop(ws_h);
-
-        // Healthy slot B.
-        let ws_b = pool
-            .materialize(who_b.clone(), root_b, domain, &inputs_b)
-            .unwrap();
-        drop(ws_b);
-
-        // Erase source rows of slots A and H; reopen pool under default evict_on_failed_rescue=false.
-        vault.erase(&row_a, home);
-        vault.erase(&row_h, home);
-        let pool_default =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, disk.folder()).unwrap();
-        assert!(
-            pool_default
-                .startup_pressure()
-                .iter()
-                .any(|p| matches!(p, Pressure::Pinned(id, _) if *id == slot_a))
-        );
-        assert!(
-            pool_default
-                .startup_pressure()
-                .iter()
-                .any(|p| matches!(p, Pressure::Pinned(id, _) if *id == slot_h))
-        );
-
-        // Healthy slot B still checks out and runs normally while A and H refuse checkout as Dirty.
-        let mut ws_b2 = pool_default
-            .materialize(who_b, root_b, domain, &inputs_b)
-            .unwrap();
-        let _ = ws_b2.start_build().unwrap();
-        ws_b2.checkpoint().unwrap();
-        assert_eq!(ws_b2.metadata().state, WorkspaceState::Clean);
-        drop(ws_b2);
-
-        assert!(matches!(
-            pool_default.materialize(who_a, root_a, domain, &inputs_a),
-            Err(WorkspaceError::Dirty(id)) if id == slot_a
-        ));
-        assert!(matches!(
-            pool_default.materialize(who_h, root_h, domain, &inputs_h),
-            Err(WorkspaceError::Dirty(id)) if id == slot_h
-        ));
-        assert!(
-            MaterializationLeaseV1::metadata(&vault_dir, slot_a)
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            MaterializationLeaseV1::metadata(&vault_dir, slot_h)
-                .unwrap()
-                .is_some()
-        );
-        assert!(vault_dir.join("folders/erase-debt").exists());
-
-        // Under authorized evict_on_failed_rescue=true, both bad slots are cleanly evicted and erase debt settles.
+        let outside = Machine::new();
+        let file = outside.folder().join("untouched");
+        fs::write(&file, b"do-not-follow").unwrap();
+        let data = vault.machine.data();
+        let home = Place::whole_world(id("world"));
+        let pool = open(&mut vault, disk.folder());
+        let damaged = ["symlink", "hardlink"].map(|kind| {
+            let project = Project::new(&vault.keep_record(kind, home), kind);
+            let mut work = project.build(&pool).unwrap();
+            let src = work.start_build().unwrap().join("src");
+            let link = src.join("alias");
+            if kind == "symlink" {
+                symlink(&file, link).unwrap();
+            } else {
+                fs::hard_link(src.join("base"), link).unwrap();
+            }
+            work.checkpoint().unwrap();
+            assert_eq!(work.metadata().state, WorkspaceState::Dirty);
+            pinned(&work.report().pressure, work.metadata().slot_id);
+            let (id, path) = slot(work);
+            (project, id, path)
+        });
+        let normal = Project::new(&vault.keep_record("clean", home), "clean");
+        drop(normal.build(&pool).unwrap());
+        for (project, _, _) in &damaged {
+            vault.erase(&project.owner.row, home);
+        }
+        let reopened = open(&mut vault, disk.folder());
+        let mut live = normal.build(&reopened).unwrap();
+        live.start_build().unwrap();
+        live.checkpoint().unwrap();
+        assert_eq!(live.metadata().state, WorkspaceState::Clean);
+        drop(live);
+        for (project, id, _) in &damaged {
+            pinned(reopened.startup_pressure(), *id);
+            project.dirty(&reopened, *id);
+            assert!(metadata(&data, *id).is_some());
+        }
+        assert!(data.join("folders/erase-debt").exists());
         vault.put_setting(
             keys::WORKSPACE_EVICT_ON_FAILED_RESCUE,
             SettingValue::Bool(true),
         );
-        let pool_evict =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, disk.folder()).unwrap();
-        assert!(
-            pool_evict
-                .startup_pressure()
-                .iter()
-                .any(|p| matches!(p, Pressure::EvictedWithoutRescue(id, _) if *id == slot_a))
-        );
-        assert!(
-            pool_evict
-                .startup_pressure()
-                .iter()
-                .any(|p| matches!(p, Pressure::EvictedWithoutRescue(id, _) if *id == slot_h))
-        );
-        assert!(!path_a.exists() && !path_h.exists());
-        assert_eq!(
-            MaterializationLeaseV1::metadata(&vault_dir, slot_a).unwrap(),
-            None
-        );
-        assert_eq!(
-            MaterializationLeaseV1::metadata(&vault_dir, slot_h).unwrap(),
-            None
-        );
-
+        let evict = open(&mut vault, disk.folder());
+        for (_, id, path) in &damaged {
+            let events = evict.startup_pressure();
+            assert!(
+                events
+                    .iter()
+                    .any(|p| matches!(p, Pressure::EvictedWithoutRescue(found, _) if found == id))
+            );
+            assert!(!path.exists());
+            assert_eq!(metadata(&data, *id), None);
+        }
         vault.reopen();
         vault.close();
-        let (_store, w) = vault.machine.closed_store_with_writer();
-        assert!(w.folder_copies_of(&row_a).unwrap().is_empty());
-        assert!(w.folder_copies_of(&row_h).unwrap().is_empty());
-        assert!(!vault_dir.join("folders/erase-debt").exists());
-        assert_eq!(fs::read(&outside_file).unwrap(), b"do-not-follow");
+        let (_store, writer) = vault.machine.closed_store_with_writer();
+        for (project, _, _) in damaged {
+            assert!(
+                writer
+                    .folder_copies_of(&project.owner.row)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(!data.join("folders/erase-debt").exists());
+        assert_eq!(fs::read(&file).unwrap(), b"do-not-follow");
     }
 
     #[test]
     fn p29_volume_identity_survives_remount_rejects_swap_and_handles_placement_change() {
-        use core_pack_api::decls::setting::Value as SettingValue;
-        use pack_sandbox_runner::{keys, values};
-
-        // Part A: Marker-based VolumePlacement::verify survives remount (new inode) and fails closed on swap.
-        let probe_vault = Machine::new();
-        let probe_disk = Machine::new();
-        let mount = probe_disk.folder().join("mount");
+        let disk = Machine::new();
+        let probe = Machine::new();
+        let mount = disk.folder().join("mount");
+        let remount = disk.folder().join("remount");
+        let saved = disk.folder().join("saved");
+        let gone = disk.folder().join("gone");
+        let marker = mount.join(".oneiron-volume-id");
         fs::create_dir(&mount).unwrap();
-        let placed = VolumePlacement::probe(probe_vault.folder(), &mount).unwrap();
-        let build_marker = mount.join(".oneiron-volume-id");
-        let marker_bytes = fs::read(&build_marker).unwrap();
-
-        let remount = probe_disk.folder().join("remount");
+        let placed = VolumePlacement::probe(probe.folder(), &mount).unwrap();
         fs::create_dir(&remount).unwrap();
-        fs::write(remount.join(".oneiron-volume-id"), &marker_bytes).unwrap();
+        fs::copy(&marker, remount.join(".oneiron-volume-id")).unwrap();
         assert_ne!(
-            fs::metadata(&mount).unwrap().ino(),
-            fs::metadata(&remount).unwrap().ino()
+            mount.metadata().unwrap().ino(),
+            remount.metadata().unwrap().ino()
         );
-        let saved = probe_disk.folder().join("saved");
         fs::rename(&mount, &saved).unwrap();
         fs::rename(&remount, &mount).unwrap();
-        placed.verify(probe_vault.folder()).unwrap();
-
-        // Missing build directory fails closed.
-        let gone = probe_disk.folder().join("gone");
+        placed.verify(probe.folder()).unwrap();
+        let changed = || {
+            let err = placed.verify(probe.folder()).unwrap_err();
+            assert!(
+                err.to_string().contains("workspace volume changed"),
+                "{err}"
+            );
+        };
         fs::rename(&mount, &gone).unwrap();
-        assert!(
-            placed
-                .verify(probe_vault.folder())
-                .unwrap_err()
-                .to_string()
-                .contains("workspace volume changed")
-        );
-
-        // Fresh empty replacement fails closed without creating a marker.
+        changed();
         fs::create_dir(&mount).unwrap();
-        assert!(
-            placed
-                .verify(probe_vault.folder())
-                .unwrap_err()
-                .to_string()
-                .contains("workspace volume changed")
-        );
-        assert!(!build_marker.exists());
-
-        // Swapped directory carrying a different volume marker fails closed.
-        let other_vault = Machine::new();
-        let other = VolumePlacement::probe(other_vault.folder(), &mount).unwrap();
+        changed();
+        assert!(!marker.exists());
+        let other = VolumePlacement::probe(Machine::new().folder(), &mount).unwrap();
         assert_ne!(other.build_volume, placed.build_volume);
-        assert!(
-            placed
-                .verify(probe_vault.folder())
-                .unwrap_err()
-                .to_string()
-                .contains("workspace volume changed")
-        );
-
-        // Restoring original directory succeeds.
+        changed();
         fs::remove_dir_all(&mount).unwrap();
         fs::rename(&saved, &mount).unwrap();
-        placed.verify(probe_vault.folder()).unwrap();
+        placed.verify(probe.folder()).unwrap();
 
-        // Part B: Switching sandbox.workspace.placement (SplitBuildVolume <-> VaultBesideStore).
-        let mut vault = p29_vault_with_sandbox();
-        let build_disk = Machine::new();
-        let build_mount = build_disk.folder().join("split-build");
-        fs::create_dir(&build_mount).unwrap();
-        let vault_dir = vault.machine.data();
-        let home = Place::whole_world(Id::of(START_ON_VOLUME, &[b"placement-home"]));
-        let row_kept = vault.keep_record("kept-row", home);
-        let row_revoked = vault.keep_record("revoked-row", home);
-
-        let domain = Id::of(START_ON_VOLUME, &[b"domain"]);
-        let root_main = Id::of(START_ON_VOLUME, &[b"root-main"]);
-        let root_retired = Id::of(START_ON_VOLUME, &[b"root-retired"]);
-        let root_revoked = Id::of(START_ON_VOLUME, &[b"root-revoked"]);
-        let who = FolderLease {
-            row: row_kept.clone(),
-            machine: domain,
-            attempt: Id::of(START_ON_VOLUME, &[b"attempt"]),
+        let mut vault = sandbox();
+        let build = disk.folder().join("build");
+        fs::create_dir(&build).unwrap();
+        let data = vault.machine.data();
+        let home = Place::whole_world(id("world"));
+        let kept = vault.keep_record("base", home);
+        let revoked = vault.keep_record("revoked", home);
+        let project = Project::new(&kept, "main");
+        let mut mixed = Project::new(&kept, "mixed");
+        mixed
+            .files
+            .insert("secret".into(), (revoked.clone(), b"erase-me"));
+        let pool = open(&mut vault, &build);
+        let (clean, clean_path) = slot(project.build(&pool).unwrap());
+        let (retired, retired_path) = slot(Project::new(&kept, "retired").build(&pool).unwrap());
+        let mut work = mixed.build(&pool).unwrap();
+        fs::write(work.start_build().unwrap().join("src/base"), b"edited").unwrap();
+        work.checkpoint().unwrap();
+        let (dirty, dirty_path) = slot(work);
+        vault.erase(&revoked, home);
+        let place = |vault: &mut Vault, where_: &str| {
+            let name = SettingValue::Name(Name::parse(where_).unwrap());
+            vault.put_setting(keys::WORKSPACE_PLACEMENT, name);
         };
-        let files: WorkspaceInputs<'_> =
-            [("kept.txt".into(), (row_kept.clone(), b"base".as_slice()))].into();
-        let mixed_files: WorkspaceInputs<'_> = [
-            ("kept.txt".into(), (row_kept.clone(), b"base".as_slice())),
-            (
-                "secret.txt".into(),
-                (row_revoked.clone(), b"erase-me".as_slice()),
-            ),
-        ]
-        .into();
-
-        // 1. Start on SplitBuildVolume: create clean slot, interrupted Retired slot, and revoked Dirty slot.
-        let pool_split =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, &build_mount).unwrap();
-        let ws_clean = pool_split
-            .materialize(who.clone(), root_main, domain, &files)
-            .unwrap();
-        let split_clean_id = ws_clean.lease.slot_id;
-        let split_clean_root = ws_clean.lease.root();
-        drop(ws_clean);
-
-        let ws_retired = pool_split
-            .materialize(who.clone(), root_retired, domain, &files)
-            .unwrap();
-        let split_retired_id = ws_retired.lease.slot_id;
-        let split_retired_root = ws_retired.lease.root();
-        drop(ws_retired);
-
-        let mut ws_revoked = pool_split
-            .materialize(who.clone(), root_revoked, domain, &mixed_files)
-            .unwrap();
-        let split_revoked_id = ws_revoked.lease.slot_id;
-        let split_revoked_root = ws_revoked.lease.root();
-        let rev_src = ws_revoked.start_build().unwrap().join("src");
-        fs::write(rev_src.join("kept.txt"), b"edited-before-switch").unwrap();
-        ws_revoked.checkpoint().unwrap();
-        drop(ws_revoked);
-        vault.erase(&row_revoked, home);
-
-        // 2. Owner switches placement to VaultBesideStore; publish interrupted Retired right before open.
-        vault.put_setting(
-            keys::WORKSPACE_PLACEMENT,
-            SettingValue::Name(Name::parse(values::VAULT_BESIDE_STORE).unwrap()),
-        );
-        {
-            let lock = WorkspaceJournal::acquire(&vault_dir, split_retired_id).unwrap();
-            let mut lease = lock.read().unwrap().unwrap();
-            lease.state = WorkspaceState::Retired;
-            lock.publish(&lease).unwrap();
-        }
-        let pool_beside =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, &build_mount).unwrap();
-        // Settle finished both prior-placement Retired and revoked Dirty leases!
+        place(&mut vault, values::VAULT_BESIDE_STORE);
+        interrupt_retirement(&data, retired);
+        let beside = open(&mut vault, &build);
+        let events = beside.startup_pressure();
+        assert!(events.contains(&Pressure::CleanReclaimed(retired)));
+        assert_eq!(metadata(&data, retired), None);
+        let digest = rescued(events, dirty);
+        assert!(!retired_path.exists() && !dirty_path.exists());
+        let restored = beside.restore(dirty).unwrap();
+        assert_eq!(restored["base"].as_deref(), Some(b"edited".as_slice()));
+        assert!(!restored.contains_key("secret"));
+        beside.restored(dirty, digest).unwrap();
+        assert_ne!(slot(project.build(&beside).unwrap()).0, clean);
         assert!(
-            pool_beside
-                .startup_pressure()
-                .contains(&Pressure::CleanReclaimed(split_retired_id))
-        );
-        assert!(!split_retired_root.exists());
-        assert_eq!(
-            MaterializationLeaseV1::metadata(&vault_dir, split_retired_id).unwrap(),
-            None
-        );
-        let rescue_digest = pool_beside
-            .startup_pressure()
-            .iter()
-            .find_map(|p| match p {
-                Pressure::RescueAck(id, hash) if *id == split_revoked_id => Some(*hash),
-                _ => None,
-            })
-            .expect("prior-placement revoked slot rescued");
-        assert!(!split_revoked_root.exists());
-        assert_eq!(
-            pool_beside
-                .restore(split_revoked_id)
+            beside
+                .build_full()
                 .unwrap()
-                .get("kept.txt"),
-            Some(&Some(b"edited-before-switch".to_vec()))
+                .contains(&Pressure::CleanReclaimed(clean))
         );
-        pool_beside
-            .restored(split_revoked_id, rescue_digest)
-            .unwrap();
+        assert!(!clean_path.exists());
 
-        // Same (lease, root, domain) materializes cleanly on VaultBesideStore with a distinct slot_id.
-        let ws_beside = pool_beside
-            .materialize(who.clone(), root_main, domain, &files)
-            .unwrap();
-        assert_ne!(ws_beside.lease.slot_id, split_clean_id);
-        drop(ws_beside);
-
-        // Reclaim can also reclaim clean leases from the prior placement.
-        let reclaimed = pool_beside.reclaim(Pressure::Enospc).unwrap();
-        assert!(reclaimed.contains(&Pressure::CleanReclaimed(split_clean_id)));
-        assert!(!split_clean_root.exists());
-
-        // 3. Switch back to SplitBuildVolume and verify unmounted prior placement pins without locking out open.
-        vault.put_setting(
-            keys::WORKSPACE_PLACEMENT,
-            SettingValue::Name(Name::parse(values::SPLIT_BUILD_VOLUME).unwrap()),
-        );
-        let pool_split2 =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, &build_mount).unwrap();
-        let ws_back = pool_split2
-            .materialize(who.clone(), root_main, domain, &files)
-            .unwrap();
-        let back_id = ws_back.lease.slot_id;
-        drop(ws_back);
-
-        vault.put_setting(
-            keys::WORKSPACE_PLACEMENT,
-            SettingValue::Name(Name::parse(values::VAULT_BESIDE_STORE).unwrap()),
-        );
-        {
-            let lock = WorkspaceJournal::acquire(&vault_dir, back_id).unwrap();
-            let mut lease = lock.read().unwrap().unwrap();
-            lease.state = WorkspaceState::Retired;
-            lock.publish(&lease).unwrap();
-        }
-        let unmounted = build_disk.folder().join("unmounted");
-        fs::rename(&build_mount, &unmounted).unwrap();
-        let pool_beside2 =
-            WorkspacePool::open(vault.host().gate(), &vault_dir, &build_mount).unwrap();
-        assert!(
-            pool_beside2
-                .startup_pressure()
-                .iter()
-                .any(|p| matches!(p, Pressure::Pinned(id, _) if *id == back_id))
-        );
-        assert!(
-            MaterializationLeaseV1::metadata(&vault_dir, back_id)
-                .unwrap()
-                .is_some()
-        );
-
-        fs::rename(&unmounted, &build_mount).unwrap();
-        let settled = pool_beside2.settle().unwrap();
-        assert_eq!(settled, vec![Pressure::CleanReclaimed(back_id)]);
-        assert_eq!(
-            MaterializationLeaseV1::metadata(&vault_dir, back_id).unwrap(),
-            None
-        );
+        place(&mut vault, values::SPLIT_BUILD_VOLUME);
+        let split = open(&mut vault, &build);
+        let (back, _) = slot(project.build(&split).unwrap());
+        place(&mut vault, values::VAULT_BESIDE_STORE);
+        interrupt_retirement(&data, back);
+        let offline = disk.folder().join("offline");
+        fs::rename(&build, &offline).unwrap();
+        let beside = open(&mut vault, &build);
+        pinned(beside.startup_pressure(), back);
+        assert!(metadata(&data, back).is_some());
+        fs::rename(&offline, &build).unwrap();
+        assert_eq!(beside.settle().unwrap(), [Pressure::CleanReclaimed(back)]);
+        assert_eq!(metadata(&data, back), None);
     }
 
     #[test]
     fn p29_interrupted_retire_finishes_on_store_open_without_folders_dir_and_on_pool_settle() {
         use core_secret::FileKey;
+
         use core_store::Store;
         use std::sync::Arc;
-
-        let policy = p29_test_policy();
-        let id = Id::of(START_ON_VOLUME, &[b"retire-root"]);
-        let row = RowKey::by_id(Name::new("test.source"), id);
-        let who = FolderLease {
-            row: row.clone(),
-            machine: id,
-            attempt: id,
-        };
-        let files: WorkspaceInputs<'_> = [("a".into(), (row, b"data".as_slice()))].into();
-
-        // (a) Store::open alone finishes an interrupted Retired slot even when `folders/` never existed.
-        let vault_a = Machine::new();
-        let disk_a = Machine::new();
-        let fk = Arc::new(FileKey::generate());
-        {
-            let (_store, _w) = Store::open(vault_a.folder(), fk.clone(), "p29-retire").unwrap();
+        for on_open in [true, false] {
+            let vault = Machine::new();
+            let data = vault.folder();
+            let key = Arc::new(FileKey::generate());
+            let reopen = || Store::open(data, key.clone(), "p29-retire").unwrap();
+            if on_open {
+                drop(reopen());
+            }
+            let disk = Machine::new();
+            let pool = WorkspacePool::placed(policy(), data, disk.folder()).unwrap();
+            let row = RowKey::by_id(Name::new("test.source"), id("row"));
+            let project = Project::new(&row, "retire");
+            let (slot, root) = slot(project.build(&pool).unwrap());
+            let rescue = interrupt_retirement(data, slot);
+            let reserve = rescue.with_extension("reserve");
+            fs::write(&rescue, b"stale-rescue").unwrap();
+            let paths = [root, rescue, reserve];
+            assert!(paths.iter().all(|path| path.exists()));
+            assert!(!data.join("folders").exists());
+            if on_open {
+                drop(reopen());
+            } else {
+                project.dirty(&pool, slot);
+                assert_eq!(pool.settle().unwrap(), [Pressure::CleanReclaimed(slot)]);
+            }
+            assert!(paths.iter().all(|path| !path.exists()));
+            assert_eq!(metadata(data, slot), None);
+            assert!(!data.join("folders").exists());
+            let reused = project.build(&pool).unwrap();
+            assert_eq!(reused.metadata().slot_id, slot);
+            assert_eq!(reused.report().provenance, CacheProvenance::Cold);
         }
-        assert!(!vault_a.folder().join("folders").exists());
-
-        let pool_a = WorkspacePool::placed(policy, vault_a.folder(), disk_a.folder()).unwrap();
-        let ws_a = pool_a.materialize(who.clone(), id, id, &files).unwrap();
-        let slot_a = ws_a.lease.slot_id;
-        let root_a = ws_a.lease.root();
-        drop(ws_a);
-
-        let (rescue_a, reserve_a) = {
-            let lock = WorkspaceJournal::acquire(vault_a.folder(), slot_a).unwrap();
-            let rescue = lock.reservoir();
-            let reserve = rescue.with_extension("reserve");
-            fs::write(&rescue, b"stale-rescue").unwrap();
-            let mut lease = lock.read().unwrap().unwrap();
-            lease.state = WorkspaceState::Retired;
-            lock.publish(&lease).unwrap();
-            (rescue, reserve)
-        };
-        assert!(!vault_a.folder().join("folders").exists());
-        assert!(root_a.exists() && rescue_a.exists() && reserve_a.exists());
-
-        let (_store, _w) = Store::open(vault_a.folder(), fk, "p29-retire").unwrap();
-        assert!(!root_a.exists());
-        assert!(!rescue_a.exists());
-        assert!(!reserve_a.exists());
-        assert_eq!(
-            MaterializationLeaseV1::metadata(vault_a.folder(), slot_a).unwrap(),
-            None
-        );
-        assert!(!vault_a.folder().join("folders").exists());
-
-        // (b) Without reopening Store, WorkspacePool::settle() finishes interrupted Retired and frees slot for reuse.
-        let vault_b = Machine::new();
-        let disk_b = Machine::new();
-        let pool_b = WorkspacePool::placed(policy, vault_b.folder(), disk_b.folder()).unwrap();
-        let ws_b = pool_b.materialize(who.clone(), id, id, &files).unwrap();
-        let slot_b = ws_b.lease.slot_id;
-        let root_b = ws_b.lease.root();
-        drop(ws_b);
-
-        let (rescue_b, reserve_b) = {
-            let lock = WorkspaceJournal::acquire(vault_b.folder(), slot_b).unwrap();
-            let rescue = lock.reservoir();
-            let reserve = rescue.with_extension("reserve");
-            fs::write(&rescue, b"stale-rescue").unwrap();
-            let mut lease = lock.read().unwrap().unwrap();
-            lease.state = WorkspaceState::Retired;
-            lock.publish(&lease).unwrap();
-            (rescue, reserve)
-        };
-        assert!(matches!(
-            pool_b.materialize(who.clone(), id, id, &files),
-            Err(WorkspaceError::Dirty(found)) if found == slot_b
-        ));
-
-        let settled = pool_b.settle().unwrap();
-        assert_eq!(settled, vec![Pressure::CleanReclaimed(slot_b)]);
-        assert!(!root_b.exists());
-        assert!(!rescue_b.exists());
-        assert!(!reserve_b.exists());
-        assert_eq!(
-            MaterializationLeaseV1::metadata(vault_b.folder(), slot_b).unwrap(),
-            None
-        );
-
-        let reused = pool_b.materialize(who, id, id, &files).unwrap();
-        assert_eq!(reused.lease.slot_id, slot_b);
-        assert_eq!(reused.report.provenance, CacheProvenance::Cold);
     }
 }

@@ -52,8 +52,9 @@ impl Forms {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::WalkForms;
+    use crate::forms::tests::{answers, request};
     use core_base::Id;
+    use core_pack_api::VerbDecl;
     use core_pack_api::forms::FormWalker;
     use pack_recall_ranking::forms::names::{ASK_ARGS, PLAN_SAVE_ARGS, STEP_ARGS};
     use pack_recall_ranking::verbs::ASK;
@@ -62,21 +63,25 @@ mod tests {
 
     /// The forms of a host that links the recall pack and four more.
     fn forms() -> Forms {
-        let core = core_gate::tables::core_decl().unwrap();
-        let recall = pack_recall_ranking::declaration();
-        let walks: [WalkForms; 5] = [
-            pack_recall_ranking::forms,
-            pack_gpu_jobs::forms,
-            pack_notes::forms,
-            pack_talk::forms,
-            pack_tasks::forms,
-        ];
-        Forms::of(&core, &[recall], &walks)
+        let mut core = core_gate::tables::core_decl().unwrap();
+        // A typed echo exposes each walked form through all three doors, even input-only forms.
+        core.verbs.extend(UNITS.iter().map(|&(form, _)| {
+            let name = Name::new(form);
+            VerbDecl::read(name.clone(), name.clone(), name)
+        }));
+        Forms::of(
+            &core,
+            &[pack_recall_ranking::declaration()],
+            &[
+                pack_recall_ranking::forms,
+                pack_gpu_jobs::forms,
+                pack_notes::forms,
+                pack_talk::forms,
+                pack_tasks::forms,
+            ],
+        )
     }
 
-    /// Wherever one of these forms holds a plan, the legs of a round, the legs its process asks for next and the blend
-    /// say the unit of their weights. Beside that the form's other numbers say theirs, and nothing else of the schema
-    /// is changed.
     #[test]
     fn every_weight_of_a_plan_says_its_unit() {
         let written = "/properties/plan/anyOf/0/oneOf/1/properties/Written";
@@ -108,7 +113,7 @@ mod tests {
                     "{form} at {at} says {says}"
                 );
             }
-            let mut others = forms.typed[&form].fields().clone();
+            let mut others = forms.type_schema(&form).unwrap().clone();
             let (_, units) = UNITS
                 .iter()
                 .find(|(name, _)| *name == form.as_str())
@@ -134,8 +139,10 @@ mod tests {
         let plan = json!({"Written": {"name": "mine", "rounds": [round]}});
         let ask = json!({"question": "heron", "kinds": [], "seeds": [], "plan": plan});
         let forms = forms();
-        let bytes = forms.args(&ASK, &ask.to_string(), None).unwrap().unwrap();
-        let read = (forms.typed[&ASK_ARGS].to_text)(&bytes).unwrap();
+        let bytes = request(&forms, &ASK, ask);
+        let read = json!(proofs_host::decode::<pack_recall_ranking::forms::AskArgs>(
+            &bytes
+        ));
         let round = &read["plan"]["Written"]["rounds"][0];
         assert_eq!(round["gather"][0]["weight"], 2);
         let blend = &round["process"]["Fixed"]["operations"][0]["Blend"];
@@ -218,7 +225,7 @@ mod tests {
         let card = json!({
             "kind": "gpu", "count": 1, "memory_mib": 1, "features": [], "sharing": "Exclusive",
         });
-        let request = json!({
+        let resources = json!({
             "threads": 1, "memory_mib": 1, "disk_mib": 1, "devices": [card], "tools": [],
             "whole_machine": false,
         });
@@ -254,7 +261,7 @@ mod tests {
             (
                 "gpu.form.workload_pin",
                 json!({
-                    "spec": [], "scope_form": "test.scope", "args": [], "request": request,
+                    "spec": [], "scope_form": "test.scope", "args": [], "request": resources,
                     "network": "none", "require": [], "outputs": [], "retry_safe": false,
                     "resumable": false,
                 }),
@@ -269,11 +276,13 @@ mod tests {
             ),
         ] {
             let form = Name::new(form);
-            let typed = &forms.typed[&form];
-            assert_ne!(forms.schema(&form).as_ref(), Some(typed.fields()), "{form}");
-            let bytes = (typed.to_bytes)(&value);
-            let read = bytes.and_then(|bytes| (typed.to_text)(&bytes));
-            assert_eq!(read, Ok(value), "{form}");
+            assert_ne!(
+                forms.schema(&form).as_ref(),
+                forms.type_schema(&form),
+                "{form}"
+            );
+            let bytes = request(&forms, &form, value.clone());
+            answers(&forms, &form, &bytes, Some(value));
         }
     }
 }

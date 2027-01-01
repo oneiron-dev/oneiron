@@ -1244,185 +1244,83 @@ fn poll_readable(fd: RawFd, wait: Duration) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::door::{OwnKey, ask, door_in, fresh_name, read_ws_door};
-    use crate::{Host, Opening};
+
+    use crate::door::{
+        OwnKey,
+        live::{Door, WAIT},
+        read_ws_door,
+    };
+    use crate::outside::DoorPath;
     use core_gate::core_body::part_a::setting::{SET, SlotValue};
-    use core_gate::core_body::part_b::checkin::{ANSWER, OPEN_ASKS};
     use core_gate::core_body::part_b::grant::GIVE;
-    use core_gate::core_body::part_b::people::{ACCEPT, ENROL_KEY, INVITE, InviteArgs, READ_OWN};
-    use core_grant::fold::Give;
-    use core_grant::{GrantKind, Reach};
+    use core_gate::core_body::part_b::people::{ENROL_KEY, READ_OWN};
+    use core_grant::{GrantKind, Reach, fold::Give};
     use core_machine::KEY_WS_LISTEN;
-    use core_pack_api::decls::grant::{Holder, powers};
-    use core_pack_api::decls::setting::Value as SettingValue;
-    use core_people::PersonKind;
+    use core_pack_api::decls::{
+        grant::{Holder, powers},
+        setting::Value as SettingValue,
+    };
     use core_setting::SettingPlace;
     use host_door_client::ws::Wire as ClientWire;
+    use proofs_host::program::read;
     use serde_json::{Value, json};
-
-    const WAIT: Duration = Duration::from_secs(30);
-
-    fn owner_act(door: &Path, verb: &str, args: Value) -> Value {
-        let params = json!({"verb": verb, "args": args, "call": fresh_name()});
-        for _ in 0..20 {
-            let answer = ask(door, "call", &params).expect("door answers");
-            match answer["result"]["answer"].as_str() {
-                Some("done") => return answer["result"]["output"].clone(),
-                Some("held") => {
-                    let asks =
-                        ask(door, "call", &json!({"verb": OPEN_ASKS.as_str()})).expect("open asks");
-                    for open in asks["result"]["output"].as_array().expect("asks array") {
-                        let yes = json!({
-                            "ask": open["ask"],
-                            "reply": "ApproveOnce",
-                            "proof": "ConfirmByHand",
-                            "effect": open["effect"],
-                        });
-                        ask(door, "call", &json!({"verb": ANSWER.as_str(), "args": yes}))
-                            .expect("confirm ask");
-                    }
-                }
-                _ => panic!("{verb}: {answer}"),
-            }
-        }
-        panic!("{verb}: never done");
-    }
-
-    fn wait_door(door: &Path) {
-        let start = Instant::now();
-        while UnixStream::connect(door).is_err() {
-            assert!(start.elapsed() < WAIT, "door never appeared");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
 
     #[test]
     fn failed_bind_keeps_host_serving_and_unix_ws_setting_rebinds_and_cleans_up() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let data = dir.path().join("data");
-        let keys = dir.path().join("keys");
-        let door = door_in(&keys);
-        let opening = Opening {
-            first_person: "Ann".into(),
-            ..Opening::on_this_machine(data, keys.clone())
+        let door = Door::start(DoorPath::new(), None);
+        let keys = door.machine.keys();
+        let status = door.ask("status", json!({}));
+        assert_eq!(status["ws_door"], read_ws_door(&keys).unwrap());
+
+        let key = OwnKey::make(&door.machine.folder().join("mia")).unwrap();
+        let mia = read(&door.invite("Mia"));
+        let enrol = key.enrol_args(read(&status["vault"]), mia);
+        door.act(ENROL_KEY.as_str(), json!(enrol));
+        let grant = Give::new(
+            Holder::person(mia),
+            None,
+            [powers::READ].into(),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        door.act(GIVE.as_str(), json!(grant));
+
+        let listen = |addr| {
+            let slot = SlotValue {
+                key: KEY_WS_LISTEN,
+                place: SettingPlace::Machine(read(&status["machine"])),
+                value: SettingValue::Text(addr),
+            };
+            door.act(SET.as_str(), json!(slot));
         };
-        let mut host = Host::open(opening).expect("open host");
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        listen(occupied.local_addr().unwrap().to_string());
+        assert!(door.ask("status", json!({}))["ws_door"].is_null());
+        assert!(!ws_door_in(&keys).exists());
+        drop(occupied);
 
-        // Enrol a caller key for WS RPC verification.
-        let member_dir = dir.path().join("mia");
-        let mia_key = OwnKey::make(&member_dir).expect("mia key");
+        let socket = door.machine.folder().join("custom-ws.sock");
+        listen(socket.to_string_lossy().into_owned());
+        assert_eq!(read_ws_door(&keys).unwrap(), socket.to_string_lossy());
+        let stream = UnixStream::connect(&socket).unwrap();
+        let mut wire = ClientWire::open_with_options(
+            stream,
+            "ws://localhost/door",
+            Some("https://app.example"),
+            &key,
+            None,
+        )
+        .unwrap();
+        let req = json!({"verb":READ_OWN.as_str(),"call":"unix-ws-read"}).to_string();
+        let reply = wire.call(&key, 1, req.as_bytes()).unwrap();
+        let reply: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(reply["result"]["answer"], "done");
+        assert_eq!(reply["result"]["output"], json!(mia));
+        wire.close().unwrap();
 
-        let door_c = door.clone();
-        let keys_c = keys.clone();
-        let unix_ws = dir.path().join("custom-ws.sock");
-        let unix_ws_c = unix_ws.clone();
-
-        thread::scope(|scope| {
-            let client = scope.spawn(move || {
-                wait_door(&door_c);
-
-                // Default listener is up with nothing configured.
-                let status = ask(&door_c, "status", &json!({})).expect("status")["result"].clone();
-                let default_addr = read_ws_door(&keys_c).expect("ws-door written");
-                assert_eq!(status["ws_door"], json!(default_addr));
-                let machine_id: core_base::fingerprint::Id =
-                    serde_json::from_value(status["machine"].clone()).expect("machine id");
-                let vault_id = serde_json::from_value(status["vault"].clone()).expect("vault id");
-
-                // Invite Mia and enrol her key.
-                let invited = owner_act(
-                    &door_c,
-                    INVITE.as_str(),
-                    json!(InviteArgs {
-                        kind: PersonKind::Human,
-                        label: "Mia".into(),
-                        lasts: 86_400_000,
-                        by_link: false,
-                        asks_account: false,
-                    }),
-                );
-                owner_act(
-                    &door_c,
-                    ACCEPT.as_str(),
-                    json!({"invitation": invited["invitation"]}),
-                );
-                let mia_person = serde_json::from_value(invited["person"].clone()).expect("person");
-                owner_act(
-                    &door_c,
-                    ENROL_KEY.as_str(),
-                    json!(mia_key.enrol_args(vault_id, mia_person)),
-                );
-                owner_act(
-                    &door_c,
-                    GIVE.as_str(),
-                    json!(Give::new(
-                        Holder::person(mia_person),
-                        None,
-                        [powers::READ].into_iter().collect(),
-                        Reach::Vault,
-                        GrantKind::Ordinary,
-                    )),
-                );
-
-                // 1. Set machine.ws_listen to an occupied TCP port: bind fails, logged, host stays up!
-                let blocker = TcpListener::bind("127.0.0.1:0").expect("blocker");
-                let occupied = blocker.local_addr().expect("occupied addr").to_string();
-                owner_act(
-                    &door_c,
-                    SET.as_str(),
-                    json!(SlotValue {
-                        key: KEY_WS_LISTEN,
-                        place: SettingPlace::Machine(machine_id),
-                        value: SettingValue::Text(occupied),
-                    }),
-                );
-                let after_fail =
-                    ask(&door_c, "status", &json!({})).expect("host still answers")["result"]
-                        .clone();
-                assert!(after_fail["ws_door"].is_null());
-                assert!(!ws_door_in(&keys_c).exists());
-                drop(blocker);
-
-                // 2. Rebind live to a Unix socket path: binds cleanly and serves WS RPC!
-                owner_act(
-                    &door_c,
-                    SET.as_str(),
-                    json!(SlotValue {
-                        key: KEY_WS_LISTEN,
-                        place: SettingPlace::Machine(machine_id),
-                        value: SettingValue::Text(unix_ws_c.to_string_lossy().into_owned()),
-                    }),
-                );
-                assert_eq!(
-                    read_ws_door(&keys_c).expect("unix ws-door"),
-                    unix_ws_c.to_string_lossy()
-                );
-                let stream = UnixStream::connect(&unix_ws_c).expect("connect unix ws");
-                let mut wire = ClientWire::open_with_options(
-                    stream,
-                    "ws://localhost/door",
-                    Some("https://app.example"),
-                    &mia_key,
-                    None,
-                )
-                .expect("unix ws handshake");
-                let req = json!({"verb": READ_OWN.as_str(), "call": "unix-ws-read"}).to_string();
-                let reply = wire.call(&mia_key, 1, req.as_bytes()).expect("unix ws rpc");
-                let reply: Value = serde_json::from_slice(&reply).expect("json reply");
-                assert_eq!(reply["result"]["answer"], "done");
-                assert_eq!(reply["result"]["output"], json!(mia_person));
-                wire.close().expect("close wire");
-
-                // Stop host: both ws-door and Unix WS socket are cleaned up.
-                let _ = ask(&door_c, "stop", &json!({}));
-            });
-
-            host.serve(&door).expect("host serves cleanly");
-            client.join().expect("client finishes");
-        });
-
-        assert!(!ws_door_in(&keys).exists(), "ws-door removed on stop");
-        assert!(!unix_ws.exists(), "unix ws socket removed on stop");
+        door.stop();
+        assert!(!ws_door_in(&keys).exists());
+        assert!(!socket.exists());
     }
 
     #[test]

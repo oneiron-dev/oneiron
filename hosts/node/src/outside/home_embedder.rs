@@ -1799,6 +1799,10 @@ fn held_by(_group: u32, _sockets: &BTreeSet<u64>) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/embed.rs"]
+pub(crate) mod fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
@@ -1924,6 +1928,12 @@ mod tests {
             ),
         ) {
             let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, target_port);
+
+            let ids: BTreeSet<_> = entries.iter()
+                .filter(|(_, ip, port, _)| *ip == Ipv4Addr::LOCALHOST && *port == target_port)
+                .map(|e| e.0).collect();
+            let expected = !ids.is_empty() && entries.iter()
+                .all(|(id, _, _, pgid)| !ids.contains(id) || *pgid == group);
             let observed: Vec<ObservedListener> = entries
                 .into_iter()
                 .map(|(socket_id, ip, port, pgid)| ObservedListener {
@@ -1933,52 +1943,33 @@ mod tests {
                 })
                 .collect();
             let matching = matching_listener_ids(at, &observed);
-            let expected = !matching.is_empty()
-                && matching.iter().all(|&id| {
-                    let holders: Vec<u32> = observed
-                        .iter()
-                        .filter(|entry| entry.socket_id == id)
-                        .map(|entry| entry.pgid)
-                        .collect();
-                    !holders.is_empty() && holders.iter().all(|&pgid| pgid == group)
-                });
+
+            prop_assert_eq!(&matching, &ids);
             prop_assert_eq!(all_sockets_held_by(group, &matching, &observed), expected);
         }
     }
 
     #[test]
     fn parse_host_distinguishes_loopback_remote_and_refuses_plaintext_scheme() {
-        let local = parse_host("127.0.0.1:8080").expect("loopback");
-        assert!(local.is_loopback);
-        assert_eq!(local.server_name, "127.0.0.1");
-        assert_eq!(local.explicit_port, Some(8080));
-
-        let localhost = parse_host("localhost:8080").expect("localhost");
-        assert!(localhost.is_loopback);
-
-        let v6_local = parse_host("[::1]:8080").expect("v6 loopback");
-        assert!(v6_local.is_loopback);
-
-        let remote_dns = parse_host("Embed.Example.Test").expect("remote dns");
-        assert!(!remote_dns.is_loopback);
-        assert_eq!(remote_dns.server_name, "embed.example.test");
-        assert_eq!(remote_dns.explicit_port, None);
-
-        let remote_dns_port = parse_host("embed.example.test:8443").expect("remote dns:port");
-        assert!(!remote_dns_port.is_loopback);
-        assert_eq!(remote_dns_port.server_name, "embed.example.test");
-        assert_eq!(remote_dns_port.explicit_port, Some(8443));
-
-        let remote_ip = parse_host("10.0.0.5:8443").expect("remote ip:port");
-        assert!(!remote_ip.is_loopback);
-        assert_eq!(remote_ip.server_name, "10.0.0.5");
-        assert_eq!(remote_ip.explicit_port, Some(8443));
-
-        let remote_v6 = parse_host("[2001:db8::1]:8443").expect("remote v6:port");
-        assert!(!remote_v6.is_loopback);
-        assert_eq!(remote_v6.server_name, "2001:db8::1");
-        assert_eq!(remote_v6.explicit_port, Some(8443));
-
+        for (input, name, port, local) in [
+            ("127.0.0.1:8080", "127.0.0.1", Some(8080), true),
+            ("localhost:8080", "localhost", Some(8080), true),
+            ("[::1]:8080", "::1", Some(8080), true),
+            ("Embed.Example.Test", "embed.example.test", None, false),
+            (
+                "embed.example.test:8443",
+                "embed.example.test",
+                Some(8443),
+                false,
+            ),
+            ("10.0.0.5:8443", "10.0.0.5", Some(8443), false),
+            ("[2001:db8::1]:8443", "2001:db8::1", Some(8443), false),
+        ] {
+            let host = parse_host(input).unwrap();
+            assert_eq!(host.server_name, name);
+            assert_eq!(host.explicit_port, port);
+            assert_eq!(host.is_loopback, local);
+        }
         for bad in [
             "",
             "http://embed.example.test:8080",
@@ -1996,54 +1987,22 @@ mod tests {
 
     #[test]
     fn route_of_refuses_plaintext_leads_to_and_computes_canonical_remote_target() {
-        use core_gate::open::{OpenArgs, Start, StoreAt};
-        use core_gate::types::Times;
-        use core_rows::scope::Moment;
-        use core_secret::Keystore;
-        use pack_model_routing::forms::{CacheWindows, PaidBy};
-
-        let gate = OpenArgs::new(
-            StoreAt::InMemory,
-            Keystore::in_memory(),
-            Times {
-                recording: Moment(1),
-                authority: Moment(1),
-            },
-        )
-        .start(Start::OwnersKey)
-        .first_person("Owner")
-        .open()
-        .expect("open gate");
-
-        let provider = Provider {
-            name: "remote".into(),
-            filler: Wire::Embed.pack(),
-            locality: Locality::OwnServer,
-            host: Some("embed.example.test:8443".into()),
-            base_path: "/v1/".into(),
-            login: None,
-            codecs: BTreeMap::from([(CallKind::Embed, "openai.embed".into())]),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: true,
-            max_output_tokens: 0,
+        let machine = proofs_host::Machine::new();
+        let host = machine.open();
+        let mut provider =
+            fixtures::provider("remote", "embed.example.test:8443", "openai.embed", None);
+        provider.base_path = "/v1/".into();
+        let (_, offer) = fixtures::entry(&provider, "remote-one");
+        let route = |network: &Network, local_only| {
+            route_of(
+                host.gate(),
+                &offer,
+                Some(&provider),
+                &Programs::new(),
+                network,
+                local_only,
+            )
         };
-        let offer = OfferRow {
-            name: "remote-one".into(),
-            model: "fam/m".into(),
-            provider: "remote".into(),
-            wire_model: "m".into(),
-            kinds: vec![CallKind::Embed],
-            paid: PaidBy::Free,
-            outside_agent: false,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: BTreeMap::new(),
-            document_fields: BTreeMap::new(),
-        };
-
-        // Plaintext leads_to off loopback is refused even with leaves_in_the_clear_beyond_this_machine.
         let mut plaintext_net = Network::reaching_nothing();
         plaintext_net.leads_to.insert(
             "embed.example.test".into(),
@@ -2054,41 +2013,12 @@ mod tests {
                 leaves_in_the_clear_beyond_this_machine: true,
             },
         );
-        let err = route_of(
-            &gate,
-            &offer,
-            Some(&provider),
-            &Programs::new(),
-            &plaintext_net,
-            false,
-        )
-        .err()
-        .expect("plaintext off loopback must fail");
+
+        let err = route(&plaintext_net, false).err().unwrap();
         assert!(err.contains("TLS"), "{err}");
-
-        // local_only stops remote embedder.
-        assert!(
-            route_of(
-                &gate,
-                &offer,
-                Some(&provider),
-                &Programs::new(),
-                &Network::reaching_nothing(),
-                true,
-            )
-            .is_err()
-        );
-
-        // Valid remote HTTPS route resolves with zero local programs and matches remote_target().
-        let (resolved, placed) = route_of(
-            &gate,
-            &offer,
-            Some(&provider),
-            &Programs::new(),
-            &Network::reaching_nothing(),
-            false,
-        )
-        .expect("valid remote HTTPS route");
+        let network = Network::reaching_nothing();
+        assert!(route(&network, true).is_err());
+        let (resolved, placed) = route(&network, false).unwrap();
         assert!(placed.is_none());
         let expected_target = remote_target(&provider, "openai.embed").expect("remote_target");
         assert_eq!(
@@ -2127,6 +2057,13 @@ mod tests {
         info
     }
 
+    fn listener(at: SocketAddrV4, handle: u64, generation: u64, pid: i32, fd: i32) -> u64 {
+        let info = darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, handle, generation);
+        let (id, addr) = darwin_proc_info::listening_ipv4_tcp(&info, pid, fd).unwrap();
+        assert_eq!(addr, at);
+        assert_ne!(id, 0);
+        id
+    }
     #[test]
     fn embedder_socket_ownership_accepts_group_listener_and_rejects_foreign_or_mixed_listeners() {
         let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18_443);
@@ -2135,151 +2072,47 @@ mod tests {
         let group = 42_000u32;
         let foreign_group = group + 1;
 
-        let own_info =
-            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xfeed_0001, 101);
-        let (own_id, decoded_addr) =
-            darwin_proc_info::listening_ipv4_tcp(&own_info, 1001, 7).expect("listening IPv4 TCP");
-        assert_eq!(decoded_addr, at);
-        assert_ne!(own_id, 0);
+        let make = |socket_id, addr, pgid| ObservedListener {
+            socket_id,
+            addr,
+            pgid,
+        };
+        let own = listener(at, 0xfeed_0001, 101, 1001, 7);
+        let foreign = listener(at, 0xfeed_0003, 103, 2002, 4);
+        assert_ne!(foreign, own);
+        let established = darwin_tcp_socket_fdinfo(at, 4, 0xfeed_0002, 102);
+        assert!(darwin_proc_info::listening_ipv4_tcp(&established, 1001, 8).is_none());
 
-        // Non-listening sockets must be ignored by the Darwin socket decoder.
-        let established_info = darwin_tcp_socket_fdinfo(at, 4, 0xfeed_0002, 102);
-        assert!(darwin_proc_info::listening_ipv4_tcp(&established_info, 1001, 8).is_none());
-
-        let foreign_info =
-            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xfeed_0003, 103);
-        let (foreign_id, _) =
-            darwin_proc_info::listening_ipv4_tcp(&foreign_info, 2002, 4).expect("foreign listener");
-        assert_ne!(foreign_id, own_id);
-
-        // Single listener at `at` owned by `group`, alongside unrelated listeners on another IP or port.
-        let own_observed = vec![
-            ObservedListener {
-                socket_id: own_id,
-                addr: at,
-                pgid: group,
-            },
-            ObservedListener {
-                socket_id: 9_001,
-                addr: other_ip,
-                pgid: foreign_group,
-            },
-            ObservedListener {
-                socket_id: 9_002,
-                addr: other_port,
-                pgid: foreign_group,
-            },
+        let ours = make(own, at, group);
+        let theirs = make(foreign, at, foreign_group);
+        let alongside = [
+            ours,
+            make(9001, other_ip, foreign_group),
+            make(9002, other_port, foreign_group),
         ];
-        let own_matching = matching_listener_ids(at, &own_observed);
-        assert_eq!(own_matching, BTreeSet::from([own_id]));
-        assert!(all_sockets_held_by(group, &own_matching, &own_observed));
-
-        // Unrelated process group listening at `at` is rejected.
-        let foreign_observed = vec![ObservedListener {
-            socket_id: foreign_id,
-            addr: at,
-            pgid: foreign_group,
-        }];
-        let foreign_matching = matching_listener_ids(at, &foreign_observed);
-        assert_eq!(foreign_matching, BTreeSet::from([foreign_id]));
-        assert!(!all_sockets_held_by(
-            group,
-            &foreign_matching,
-            &foreign_observed
-        ));
-
-        // SO_REUSEPORT hijack (one listener in `group`, one in `group + 1`) is rejected.
-        let mixed_observed = vec![
-            ObservedListener {
-                socket_id: own_id,
-                addr: at,
-                pgid: group,
-            },
-            ObservedListener {
-                socket_id: foreign_id,
-                addr: at,
-                pgid: foreign_group,
-            },
-        ];
-        let mixed_matching = matching_listener_ids(at, &mixed_observed);
-        assert_eq!(mixed_matching, BTreeSet::from([own_id, foreign_id]));
-        assert!(!all_sockets_held_by(
-            group,
-            &mixed_matching,
-            &mixed_observed
-        ));
-
-        // Shared descriptor held by both `group` and a foreign process group is also rejected.
-        let shared_fd_observed = vec![
-            ObservedListener {
-                socket_id: own_id,
-                addr: at,
-                pgid: group,
-            },
-            ObservedListener {
-                socket_id: own_id,
-                addr: at,
-                pgid: foreign_group,
-            },
-        ];
-        assert!(!all_sockets_held_by(
-            group,
-            &BTreeSet::from([own_id]),
-            &shared_fd_observed
-        ));
-
-        // Empty socket set and vanished sockets fail closed.
-        assert!(!all_sockets_held_by(group, &BTreeSet::new(), &own_observed));
-        assert!(!all_sockets_held_by(group, &BTreeSet::new(), &[]));
-        assert!(!all_sockets_held_by(group, &own_matching, &[]));
+        let check = |observed: &[ObservedListener], ids: &[u64], expected| {
+            let actual = matching_listener_ids(at, observed);
+            assert_eq!(actual, ids.iter().copied().collect());
+            assert_eq!(all_sockets_held_by(group, &actual, observed), expected);
+        };
+        check(&alongside, &[own], true);
+        check(&[theirs], &[foreign], false);
+        check(&[ours, theirs], &[own, foreign], false);
+        check(&[ours, make(own, at, foreign_group)], &[own], false);
+        check(&[], &[], false);
+        assert!(!all_sockets_held_by(group, &BTreeSet::new(), &alongside));
+        assert!(!all_sockets_held_by(group, &BTreeSet::from([own]), &[]));
         assert!(!held_by(group, &BTreeSet::new()));
     }
 
     #[test]
     fn embedder_socket_ownership_detects_listener_swap_on_same_loopback_port() {
         let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 19_443);
-
-        let first_info =
-            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xaaaa_1111, 500);
-        let (first_id, first_addr) =
-            darwin_proc_info::listening_ipv4_tcp(&first_info, 2001, 5).expect("initial listener");
-        assert_eq!(first_addr, at);
-        let previous_sockets = matching_listener_ids(
-            at,
-            &[ObservedListener {
-                socket_id: first_id,
-                addr: first_addr,
-                pgid: 2001,
-            }],
-        );
-        assert!(!previous_sockets.is_empty());
-
-        // Replacement listener on the exact same loopback port with a new socket/PID produces a
-        // distinct set so `sent()`'s `process.sockets != listening` check refuses to send.
-        let second_info =
-            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xbbbb_2222, 501);
-        let (second_id, second_addr) = darwin_proc_info::listening_ipv4_tcp(&second_info, 2002, 5)
-            .expect("replacement listener");
-        assert_eq!(second_addr, at);
-        let next_sockets = matching_listener_ids(
-            at,
-            &[ObservedListener {
-                socket_id: second_id,
-                addr: second_addr,
-                pgid: 2002,
-            }],
-        );
-        assert!(!next_sockets.is_empty());
-        assert_ne!(previous_sockets, next_sockets);
-
-        // Even if the kernel reuses the same socket slab slot (`soi_so`), a new `inpcb` generation
-        // count still produces a distinct identity.
-        let slab_reused_info =
-            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xaaaa_1111, 502);
-        let (slab_reused_id, _) = darwin_proc_info::listening_ipv4_tcp(&slab_reused_info, 2003, 5)
-            .expect("slab-reused listener");
-        assert_ne!(first_id, slab_reused_id);
-
+        let id = listener(at, 0xaaaa_1111, 500, 2001, 5);
+        let other = listener(at, 0xbbbb_2222, 501, 2002, 5);
+        let reused = listener(at, 0xaaaa_1111, 502, 2003, 5);
+        assert_ne!(id, other);
+        assert_ne!(id, reused);
         // Fallback `(pid, fd)` identity when kernel handles are zero is still distinct and non-zero.
         let fallback_a = darwin_socket_id(0, 0, 2001, 5);
         let fallback_b = darwin_socket_id(0, 0, 2002, 5);
@@ -2297,12 +2130,8 @@ mod tests {
             #[allow(unsafe_code)]
             // SAFETY: `getpgrp()` takes no arguments and returns the calling process group ID.
             let own_group = u32::try_from(unsafe { libc::getpgrp() }).expect("non-negative pgid");
-            let wrong_group = if own_group == u32::MAX {
-                own_group - 1
-            } else {
-                own_group + 1
-            };
 
+            let wrong_group = own_group + 1;
             let first_live = listening_at(live_at);
             assert!(
                 !first_live.is_empty(),

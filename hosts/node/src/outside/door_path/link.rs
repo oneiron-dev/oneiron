@@ -2044,502 +2044,227 @@ fn poll_wake(wake_fd: RawFd, wait: Duration) -> io::Result<bool> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/tls.rs"]
+mod tls;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::door::{ask, door_in, fresh_name, read_ws_door};
-    use crate::outside::{DoorPath, SharedPath};
+    use crate::door::{
+        OwnKey, call_as, fresh_name,
+        live::{Door, WAIT},
+        read_ws_door,
+    };
+    use crate::outside::DoorPath;
     use crate::{Host, Opening};
     use core_base::hex;
-    use host_door_client::ws::{
-        PEER_PROOF_HEADER, PeerLinkProof, WS_PEER_SEAL_REQUIRED, connect_peer_stream, refusal_word,
+    use host_door_client::ws::{WS_PEER_SEAL_REQUIRED, connect_peer_stream, refusal_word};
+    use proofs_host::{
+        Machine,
+        program::{read, wait_within},
     };
-    use rcgen::{
-        BasicConstraints, CertificateParams, DnType, IsCa, Issuer as CaIssuer, KeyPair,
-        KeyUsagePurpose,
-    };
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ServerConfig, ServerConnection};
     use serde_json::{Value, json};
     use std::io::BufRead;
     use std::net::TcpListener;
-    use std::path::Path;
-    use tungstenite::client::IntoClientRequest;
-
-    const WAIT: Duration = Duration::from_secs(30);
-
-    fn wait_door(door: &Path) {
-        let start = Instant::now();
-        while UnixStream::connect(door).is_err() {
-            assert!(start.elapsed() < WAIT, "door never appeared");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn owner_act(door: &Path, verb: &str, args: Value) -> Value {
-        let params = json!({"verb": verb, "args": args, "call": fresh_name()});
-        for _ in 0..20 {
-            let answer = ask(door, "call", &params).expect("door answers");
-            match answer["result"]["answer"].as_str() {
-                Some("done") => return answer["result"]["output"].clone(),
-                Some("held") => {
-                    let asks =
-                        ask(door, "call", &json!({"verb": "checkin.open_asks"})).expect("asks");
-                    for open in asks["result"]["output"].as_array().expect("asks array") {
-                        let yes = json!({
-                            "ask": open["ask"],
-                            "reply": "ApproveOnce",
-                            "proof": "ConfirmByHand",
-                            "effect": open["effect"],
-                        });
-                        ask(
-                            door,
-                            "call",
-                            &json!({"verb": "checkin.answer", "args": yes}),
-                        )
-                        .expect("confirm");
-                    }
-                }
-                _ => panic!("{verb}: {answer}"),
-            }
-        }
-        panic!("{verb}: never done");
-    }
 
     #[test]
     fn peer_target_parses_network_wss_and_unix_addresses() {
-        assert_eq!(
-            PeerTarget::parse("127.0.0.1:9000").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "127.0.0.1:9000".into(),
-                host: "127.0.0.1".into(),
-                uri: "wss://127.0.0.1:9000/door".into(),
+        for (address, host) in [
+            ("127.0.0.1:9000", "127.0.0.1"),
+            ("[::1]:9000", "::1"),
+            ("box.example.com:9443", "box.example.com"),
+        ] {
+            let expected = PeerTarget::Network(NetworkPeer {
+                connect: address.into(),
+                host: host.into(),
+                uri: format!("wss://{address}/door"),
                 allow_outer_tls: false,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("[::1]:9000").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "[::1]:9000".into(),
-                host: "::1".into(),
-                uri: "wss://[::1]:9000/door".into(),
-                allow_outer_tls: false,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("box.example.com:9443").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "box.example.com:9443".into(),
-                host: "box.example.com".into(),
-                uri: "wss://box.example.com:9443/door".into(),
-                allow_outer_tls: false,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("wss://box.example.com/door").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "box.example.com:443".into(),
-                host: "box.example.com".into(),
-                uri: "wss://box.example.com/door".into(),
-                allow_outer_tls: true,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("wss://[::1]:8443/custom").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "[::1]:8443".into(),
-                host: "::1".into(),
-                uri: "wss://[::1]:8443/custom".into(),
-                allow_outer_tls: true,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("ws://127.0.0.1:9000").unwrap(),
-            PeerTarget::Network(NetworkPeer {
-                connect: "127.0.0.1:9000".into(),
-                host: "127.0.0.1".into(),
-                uri: "wss://127.0.0.1:9000/door".into(),
-                allow_outer_tls: false,
-            })
-        );
-        assert_eq!(
-            PeerTarget::parse("/tmp/door.sock").unwrap(),
-            PeerTarget::Unix(PathBuf::from("/tmp/door.sock"))
-        );
-        assert_eq!(
-            PeerTarget::parse("./door.sock").unwrap(),
-            PeerTarget::Unix(PathBuf::from("./door.sock"))
-        );
-        assert_eq!(
-            PeerTarget::parse("unix:/tmp/other.sock").unwrap(),
-            PeerTarget::Unix(PathBuf::from("/tmp/other.sock"))
-        );
-        assert!(PeerTarget::parse("https://box.example.com/door").is_err());
-        assert!(PeerTarget::parse("wss://").is_err());
-        assert!(PeerTarget::parse("   ").is_err());
+            });
+            assert_eq!(PeerTarget::parse(address).unwrap(), expected);
+            assert_eq!(
+                PeerTarget::parse(&format!("ws://{address}")).unwrap(),
+                expected
+            );
+        }
+        for (address, connect, host) in [
+            (
+                "box.example.com/door",
+                "box.example.com:443",
+                "box.example.com",
+            ),
+            ("[::1]:8443/custom", "[::1]:8443", "::1"),
+        ] {
+            let uri = format!("wss://{address}");
+            let peer = PeerTarget::parse(&uri).unwrap();
+            assert_eq!(
+                peer,
+                PeerTarget::Network(NetworkPeer {
+                    uri,
+                    connect: connect.into(),
+                    host: host.into(),
+                    allow_outer_tls: true
+                })
+            );
+        }
+        for path in ["/tmp/door.sock", "./door.sock", "/tmp/other.sock"] {
+            let peer = PeerTarget::Unix(path.into());
+            assert_eq!(PeerTarget::parse(path).unwrap(), peer);
+            assert_eq!(PeerTarget::parse(&format!("unix:{path}")).unwrap(), peer);
+        }
+        for bad in ["https://box.example.com/door", "wss://", " "] {
+            assert!(PeerTarget::parse(bad).is_err());
+        }
     }
 
-    /// Point 6: `wss://` through an outer WebPKI TLS carrier (TLS as a carrier only, inner seal
-    /// row TLS 1.3 RPK + mutual proof run inside it; even the TLS terminator sees no plaintext of
-    /// what crosses).
+    fn offer(owner: &Door) -> Value {
+        let status = owner.ask("status", json!({}));
+        let mut link = owner.ask(
+            "call",
+            json!({
+                "verb":"machine.show_link","call":fresh_name(),
+                "args":{"reach":"Vault","temporary":null,
+                        "answer":{"owner":status["first_person"],"class":"Yours"}}
+            }),
+        );
+        assert_eq!(link["answer"], "done");
+        link["output_raw"].take()
+    }
+    fn redeem(owner: &Door, answer: Value) {
+        let result = owner.ask(
+            "call",
+            json!({"verb":"machine.redeem","args_raw":answer,"call":fresh_name()}),
+        );
+        assert_eq!(result["answer"], "done", "{result}");
+    }
+
+    // Capture exactly what a WebPKI terminator sees, after stripping the outer TLS.
+    fn forward(from: &mut impl Read, to: &mut impl Write, seen: &mut Vec<u8>) -> io::Result<()> {
+        let mut buf = [0; 4096];
+        match from.read(&mut buf) {
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                seen.extend_from_slice(&buf[..n]);
+                to.write_all(&buf[..n])?;
+                to.flush()
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn terminate(
+        listener: TcpListener,
+        config: Arc<ServerConfig>,
+        address: String,
+        stop: Arc<AtomicBool>,
+    ) -> Vec<u8> {
+        let mut seen = Vec::new();
+        listener.set_nonblocking(true).unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            let (mut client, _) = match listener.accept() {
+                Ok(peer) => peer,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Err(e) => panic!("accept: {e}"),
+            };
+            client.set_nonblocking(false).unwrap();
+            client.set_read_timeout(Some(WAIT)).unwrap();
+            client.set_write_timeout(Some(WAIT)).unwrap();
+            let mut tls = ServerConnection::new(config.clone()).unwrap();
+            // The first connection may try the direct raw-public-key handshake.
+            if tls.complete_io(&mut client).is_err() {
+                continue;
+            }
+            let mut inner = TcpStream::connect(&address).unwrap();
+            for socket in [&inner, &client] {
+                socket.set_nodelay(true).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_millis(2)))
+                    .unwrap();
+                socket.set_write_timeout(Some(WAIT)).unwrap();
+            }
+            let mut outer = StreamOwned::new(tls, client);
+            while !stop.load(Ordering::SeqCst)
+                && forward(&mut outer, &mut inner, &mut seen).is_ok()
+                && forward(&mut inner, &mut outer, &mut seen).is_ok()
+            {}
+        }
+        seen
+    }
+
     #[test]
     fn wss_outer_tls_carrier_runs_inner_seal_and_mutual_proof() {
-        let ca_key = KeyPair::generate().expect("ca key");
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![
-            KeyUsagePurpose::KeyCertSign,
-            KeyUsagePurpose::DigitalSignature,
-        ];
-        ca_params
-            .distinguished_name
-            .push(DnType::CommonName, "peer-carrier-test-ca");
-        let root_der = ca_params.self_signed(&ca_key).unwrap().der().to_vec();
-        let issuer = CaIssuer::new(ca_params, ca_key);
-
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let leaf_params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
-        let leaf_cert = leaf_params
-            .signed_by(&leaf_key, &issuer)
-            .unwrap()
-            .der()
-            .to_vec();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![CertificateDer::from(leaf_cert)],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-                )
-                .unwrap(),
-        );
-
-        let dir_a = tempfile::tempdir().unwrap();
-        let path_a = DoorPath::new();
-        let mut host_a = Host::open(Opening {
-            first_person: "Ann".into(),
-            path: SharedPath::new(path_a.clone()),
-            ..Opening::on_this_machine(dir_a.path().join("data"), dir_a.path().join("keys"))
-        })
-        .unwrap();
-        host_a.hear_at_door(path_a.given());
-        let machine_a = host_a.machine();
-        let keys_a = dir_a.path().join("keys");
-        let door_a = door_in(&keys_a);
-
-        let door_a_bg = door_a.clone();
-        let thread_a = thread::spawn(move || {
-            let _ = host_a.serve(&door_a_bg);
-        });
-        wait_door(&door_a);
-        let ws_door_a = read_ws_door(&keys_a).expect("ws-door A");
-        let status_a = ask(&door_a, "status", &json!({})).unwrap()["result"].clone();
-
-        // Outer WebPKI TLS terminator proxying raw bytes to A's outside door, recording everything
-        // inside the outer TLS tunnel.
-        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let proxy_addr = proxy_listener.local_addr().unwrap();
-        let proxy_stop = Arc::new(AtomicBool::new(false));
-        let terminator_saw = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let saw_bg = Arc::clone(&terminator_saw);
-        let stop_bg = Arc::clone(&proxy_stop);
-        let server_cfg_bg = Arc::clone(&server_cfg);
-        let proxy_thread = thread::spawn(move || {
-            proxy_listener.set_nonblocking(true).unwrap();
-            while !stop_bg.load(Ordering::SeqCst) {
-                match proxy_listener.accept() {
-                    Ok((mut client_tcp, _)) => {
-                        let _ = client_tcp.set_nodelay(true);
-                        let mut conn = ServerConnection::new(Arc::clone(&server_cfg_bg)).unwrap();
-                        let ok = loop {
-                            if !conn.is_handshaking() {
-                                break true;
-                            }
-                            match conn.complete_io(&mut client_tcp) {
-                                Ok(_) => {}
-                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                                Err(_) => break false,
-                            }
-                        };
-                        if !ok {
-                            // Direct RPK probe cleanly failed against X.509 server; accept outer TLS next.
-                            continue;
-                        }
-                        let mut outer_tls = StreamOwned::new(conn, client_tcp);
-                        let mut backend = TcpStream::connect(&ws_door_a).unwrap();
-                        let _ = backend.set_nodelay(true);
-                        let _ = outer_tls.get_ref().set_nonblocking(true);
-                        let _ = backend.set_nonblocking(true);
-                        let mut buf = [0u8; 4096];
-                        while !stop_bg.load(Ordering::SeqCst) {
-                            let mut idle = true;
-                            match outer_tls.read(&mut buf) {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    idle = false;
-                                    saw_bg.lock().unwrap().extend_from_slice(&buf[..n]);
-                                    if write_all_nb(&mut backend, &buf[..n], &stop_bg).is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                                Err(_) => break,
-                            }
-                            match backend.read(&mut buf) {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    idle = false;
-                                    saw_bg.lock().unwrap().extend_from_slice(&buf[..n]);
-                                    if write_all_nb(&mut outer_tls, &buf[..n], &stop_bg).is_err() {
-                                        break;
-                                    }
-                                    let _ = flush_nb(&mut outer_tls, &stop_bg);
-                                }
-                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                                Err(_) => break,
-                            }
-                            if idle {
-                                thread::sleep(Duration::from_millis(2));
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(_) => break,
-                }
-            }
+        let owner = Door::start(DoorPath::new(), None);
+        let address = read_ws_door(&owner.machine.keys()).unwrap();
+        let tls::TestCa {
+            root_der,
+            server_config,
+        } = tls::TestCa::new("127.0.0.1");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let uri = format!("wss://{}/door", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let capture = thread::spawn(move || terminate(listener, server_config, address, done));
+        let route = DoorPath::new();
+        route.given().links.add_outer_tls_root(root_der);
+        route.peer_addr(owner.id, &uri).unwrap();
+        let peer = Door::start(route, Some(owner.id));
+        let answer = peer.ask("answer_pairing", json!({"offer_raw":offer(&owner)}));
+        redeem(&owner, answer["output_raw"].clone());
+        wait_within(WAIT, "joined peer", || {
+            let status = peer.ask("status", json!({}));
+            (status["joined"] == true && status["rooted"] == true).then_some(())
         });
 
-        // Start joining host B pointed at the outer WebPKI TLS carrier via `wss://`.
-        let dir_b = tempfile::tempdir().unwrap();
-        let path_b = DoorPath::new();
-        path_b.given().links.add_outer_tls_root(root_der);
-        path_b
-            .peer_addr(machine_a, &format!("wss://{proxy_addr}/door"))
-            .unwrap();
-        let mut host_b = Host::open(Opening {
-            start: core_gate::open::Start::Joining,
-            path: SharedPath::new(path_b.clone()),
-            ..Opening::on_this_machine(dir_b.path().join("data"), dir_b.path().join("keys"))
-        })
-        .unwrap();
-        host_b.hear_at_door(path_b.given());
-        host_b.meet(machine_a);
-        let door_b = door_in(&dir_b.path().join("keys"));
-        let door_b_bg = door_b.clone();
-        let thread_b = thread::spawn(move || {
-            let _ = host_b.serve(&door_b_bg);
-        });
-        wait_door(&door_b);
-
-        // Pair B to A through the doors.
-        let link = ask(
-            &door_a,
-            "call",
-            &json!({
-                "verb": "machine.show_link",
-                "args": {
-                    "reach": "Vault",
-                    "answer": {"owner": status_a["first_person"], "class": "Yours"},
-                    "temporary": null
-                },
-                "call": fresh_name(),
-            }),
-        )
-        .unwrap();
-        let answer = ask(
-            &door_b,
-            "answer_pairing",
-            &json!({"offer_raw": link["result"]["output_raw"]}),
-        )
-        .unwrap();
-        let redeem = ask(
-            &door_a,
-            "call",
-            &json!({
-                "verb": "machine.redeem",
-                "args_raw": answer["result"]["output_raw"],
-                "call": fresh_name(),
-            }),
-        )
-        .unwrap();
-        assert_eq!(redeem["result"]["answer"], json!("done"), "{redeem}");
-
-        // Wait for B to join through the outer WebPKI TLS carrier.
-        let start = Instant::now();
-        loop {
-            let st = ask(&door_b, "status", &json!({})).unwrap()["result"].clone();
-            if st["joined"] == json!(true) && st["rooted"] == json!(true) {
-                break;
-            }
-            assert!(start.elapsed() < WAIT, "B never joined over wss:// carrier");
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        let owner_key = crate::door::OwnKey::make(&dir_a.path().join("owner_key")).unwrap();
-        let vault_id = serde_json::from_value(status_a["vault"].clone()).unwrap();
-        let owner_person = serde_json::from_value(status_a["first_person"].clone()).unwrap();
-        owner_act(
-            &door_a,
-            "people.enrol_key",
-            json!(owner_key.enrol_args(vault_id, owner_person)),
-        );
+        let key = OwnKey::make(&owner.machine.folder().join("owner")).unwrap();
+        let status = owner.ask("status", json!({}));
+        let args = key.enrol_args(read(&status["vault"]), read(&status["first_person"]));
+        owner.act("people.enrol_key", json!(args));
         let marker = "outer-tls-carrier-inner-seal-marker-551923";
-        let invited = owner_act(
-            &door_a,
-            "people.invite",
-            json!({
-                "kind": "Human",
-                "label": marker,
-                "lasts": 86_400_000,
-                "by_link": false,
-                "asks_account": false,
-            }),
-        );
-        owner_act(
-            &door_a,
-            "people.accept",
-            json!({"invitation": invited["invitation"]}),
-        );
-        let start = Instant::now();
-        loop {
-            let (found, _) = crate::door::call_as(
-                &door_b,
-                &owner_key,
-                &json!({"verb": "people.read", "args": null}).to_string(),
-            )
-            .unwrap();
-            if found.to_string().contains(marker) {
-                break;
-            }
-            assert!(
-                start.elapsed() < WAIT,
-                "marker never crossed wss:// carrier"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        // Even INSIDE the outer TLS carrier (after outer TLS was stripped by the proxy), the inner
-        // TLS 1.3 RPK seal hides every byte of the marker.
-        let inside_outer = terminator_saw.lock().unwrap().clone();
-        assert!(
-            !inside_outer.is_empty(),
-            "outer TLS terminator forwarded bytes"
-        );
-        assert!(
-            !inside_outer
-                .windows(marker.len())
-                .any(|w| w == marker.as_bytes()),
-            "outer TLS carrier saw plaintext marker inside outer TLS"
-        );
-
-        let _ = ask(&door_b, "stop", &json!({}));
-        let _ = ask(&door_a, "stop", &json!({}));
-        proxy_stop.store(true, Ordering::SeqCst);
-        let _ = thread_b.join();
-        let _ = thread_a.join();
-        let _ = proxy_thread.join();
+        owner.invite(marker);
+        wait_within(WAIT, "marker across sealed link", || {
+            let (found, _) =
+                call_as(&peer.path, &key, r#"{"verb":"people.read","args":null}"#).unwrap();
+            found.to_string().contains(marker).then_some(())
+        });
+        peer.stop();
+        owner.stop();
+        stop.store(true, Ordering::SeqCst);
+        let inside = capture.join().unwrap();
+        assert!(!inside.is_empty());
+        assert!(!inside.windows(marker.len()).any(|w| w == marker.as_bytes()));
     }
 
-    fn write_all_nb(w: &mut impl Write, mut data: &[u8], stop: &AtomicBool) -> io::Result<()> {
-        while !data.is_empty() && !stop.load(Ordering::SeqCst) {
-            match w.write(data) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "eof")),
-                Ok(n) => data = &data[n..],
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    fn flush_nb(w: &mut impl Write, stop: &AtomicBool) -> io::Result<()> {
-        while !stop.load(Ordering::SeqCst) {
-            match w.flush() {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    /// Law L1/L2/L3 boundary: an unsealed plain-TCP peer-link attempt is refused with
-    /// `host.ws_peer_seal_required`, and a machine that was paired and then removed from the vault
-    /// is refused with `gate.machine_not_standing`.
     #[test]
     fn unsealed_peer_link_and_removed_machine_are_refused() {
-        let dir_a = tempfile::tempdir().unwrap();
-        let path_a = DoorPath::new();
-        let mut host_a = Host::open(Opening {
-            first_person: "Ann".into(),
-            path: SharedPath::new(path_a.clone()),
-            ..Opening::on_this_machine(dir_a.path().join("data"), dir_a.path().join("keys"))
-        })
-        .unwrap();
-        host_a.hear_at_door(path_a.given());
-        let machine_a = host_a.machine();
-        let keys_a = dir_a.path().join("keys");
-        let door_a = door_in(&keys_a);
-
-        let door_a_bg = door_a.clone();
-        let thread_a = thread::spawn(move || {
-            let _ = host_a.serve(&door_a_bg);
-        });
-        wait_door(&door_a);
-        let ws_door_a = read_ws_door(&keys_a).unwrap();
-        let status_a = ask(&door_a, "status", &json!({})).unwrap()["result"].clone();
-
-        // Make a joining host B, answer A's pairing link, redeem it on A.
-        let dir_b = tempfile::tempdir().unwrap();
+        let owner = Door::start(DoorPath::new(), None);
+        let ws_door_a = read_ws_door(&owner.machine.keys()).unwrap();
+        let peer = Machine::new();
         let mut host_b = Host::open(Opening {
             start: core_gate::open::Start::Joining,
-            ..Opening::on_this_machine(dir_b.path().join("data"), dir_b.path().join("keys"))
+            ..Opening::on_this_machine(peer.data(), peer.keys())
         })
         .unwrap();
-        let link = ask(
-            &door_a,
-            "call",
-            &json!({
-                "verb": "machine.show_link",
-                "args": {
-                    "reach": "Vault",
-                    "answer": {"owner": status_a["first_person"], "class": "Yours"},
-                    "temporary": null
-                },
-                "call": fresh_name(),
-            }),
-        )
-        .unwrap();
-        let offer_bytes =
-            hex::decode_vec_any_case(link["result"]["output_raw"].as_str().expect("offer_raw"))
-                .unwrap();
-        let offer: core_machine::pairing::ChallengeBoundPin =
-            postcard::from_bytes(&offer_bytes).unwrap();
+        let bytes = hex::decode_vec_any_case(offer(&owner).as_str().unwrap()).unwrap();
+        let offer: core_machine::pairing::ChallengeBoundPin = postcard::from_bytes(&bytes).unwrap();
         let answer = host_b.answer_pairing(&offer).unwrap();
         let b_signer = host_b.gate().ws_door_signer().expect("B ws door signer");
         let b_id = host_b.machine();
         let answer_raw = hex::encode(&postcard::to_allocvec(&answer).unwrap());
-        let redeem = ask(
-            &door_a,
-            "call",
-            &json!({
-                "verb": "machine.redeem",
-                "args_raw": answer_raw,
-                "call": fresh_name(),
-            }),
-        )
-        .unwrap();
-        assert_eq!(redeem["result"]["answer"], json!("done"), "{redeem}");
 
-        // 1. Plain (unsealed) loopback TCP peer-link upgrade is refused with WS_PEER_SEAL_REQUIRED.
+        redeem(&owner, json!(answer_raw));
         let mut plain = TcpStream::connect(&ws_door_a).unwrap();
         plain.set_read_timeout(Some(WAIT)).unwrap();
         plain.set_write_timeout(Some(WAIT)).unwrap();
@@ -2577,15 +2302,13 @@ mod tests {
             other => panic!("expected HTTP 401 with {WS_PEER_SEAL_REQUIRED}, got {other:?}"),
         }
 
-        // 2. Remove B from A's vault, then have B dial A over sealed TLS 1.3 -> refused with
-        //    `gate.machine_not_standing`.
-        owner_act(&door_a, "machine.remove", json!({"machine": b_id}));
+        owner.act("machine.remove", json!({"machine": b_id}));
         let (tls, binding) = SealedStream::connect_tcp(&ws_door_a, Some(WAIT)).unwrap();
         let err = match connect_peer_stream(
             tls,
             binding,
             &format!("wss://{ws_door_a}/door"),
-            machine_a,
+            owner.id,
             &b_signer,
         ) {
             Err(err) => err,
@@ -2597,7 +2320,6 @@ mod tests {
             "removed machine must be refused with gate.machine_not_standing, got: {err}"
         );
 
-        let _ = ask(&door_a, "stop", &json!({}));
-        let _ = thread_a.join();
+        owner.stop();
     }
 }

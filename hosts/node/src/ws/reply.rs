@@ -63,42 +63,27 @@ impl<S: Read + Write> Wire<S> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use crate::ws::{Limits, Wire};
-    use host_door_client::ws::Frame as ClientFrame;
+
+    use crate::ws::tests::{pair, receive};
     use proptest::prelude::*;
-    use std::num::NonZeroUsize;
-    use std::os::unix::net::UnixStream;
     use std::thread;
-    use tungstenite::protocol::Role;
-    use tungstenite::{Message, WebSocket};
 
     /// Sends the answers over one socket pair and reads at the peer exactly the parts each is due:
     /// an ending too many or too few runs into the id of the next answer.
     fn check_replies(chunk: usize, answers: &[(u64, &[u8])]) {
-        let limits = Limits {
-            decoded: Some(4096),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(chunk).unwrap(),
-        };
-        let (server, client) = UnixStream::pair().unwrap();
+        let (mut peer, mut wire) = pair(4096, chunk, &[]);
         thread::scope(|scope| {
             scope.spawn(move || {
-                let socket = WebSocket::from_raw_socket(server, Role::Server, None);
-                let mut wire = Wire::new(socket, limits, Vec::new());
                 for &(id, bytes) in answers {
                     wire.reply(id, bytes).unwrap();
                 }
             });
 
-            let mut peer = WebSocket::from_raw_socket(client, Role::Client, None);
             for &(id, expected) in answers {
                 let mut received = Vec::new();
                 let count = expected.len().div_ceil(chunk).max(1);
                 for seq in 0..count {
-                    let Message::Binary(raw) = peer.read().unwrap() else {
-                        panic!("expected a binary response");
-                    };
-                    let frame = ClientFrame::decode(&raw).unwrap();
+                    let frame = receive(&mut peer);
                     assert_eq!(frame.kind, "rpc.response");
                     assert_eq!(frame.id, id);
                     assert_eq!(frame.seq, seq as u64);

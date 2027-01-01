@@ -153,3 +153,25 @@ impl Port for SharedPath {
         self.port().peer_bulk_bytes_in(from)
     }
 }
+
+#[cfg(test)]
+fn post(
+    act: core_base::Id,
+    destination: &str,
+    path: &str,
+    payload: Vec<u8>,
+) -> core_gate::effect::WireRequest {
+    core_gate::effect::WireRequest {
+        act,
+        number: 0,
+        destination: destination.into(),
+        method: "POST".into(),
+        path: path.into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload,
+        is_look_up: false,
+        within_ms: None,
+    }
+}
