@@ -17,7 +17,7 @@
 
 use super::{Held, Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::carrier::requests_named;
-use crate::body::{Call, done};
+use crate::body::{Call, REQUEST_ANSWER, done};
 use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark};
 use crate::kept_forms::{
     conversation_of, conversation_row_key, conversation_row_key_in, message_ended_of, message_of,
@@ -2394,8 +2394,6 @@ fn direct_answer(ask: &Turn, author: Id, to: &[Id], mark: Option<TurnMark>, end:
         && to == [ask.author]
         && ask.addressed_to.contains(&author)
 }
-
-const REQUEST_ANSWER: &str = "answer to request ";
 
 /// All the pieces of a post share one answer link. Follow the planned link, not the input
 /// (a stream can drop it), to the shown turn that actually holds that message.

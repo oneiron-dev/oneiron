@@ -9,7 +9,7 @@ mod wake_decision;
 
 use super::kept::{self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRoom};
 use super::watch;
-use super::{Call, done, refuse};
+use super::{ASK_ANSWER, Call, REQUEST_ANSWER, done, refuse};
 use crate::forms::{
     Addressed, CarryArgs, Decision, End, Handler, ItemDecision, PartArgs, PlaceAsk, PlaceAsksArgs,
     PostArgs, RoomAfter, RoutedAsks, Turn, TurnMark, TurnPlacing, WaitReason, WakeArgs, WakeClock,
@@ -38,6 +38,7 @@ const NOTE_KINDS: [Name; 2] = [Name::new("notes.note"), Name::new("notes.private
 /// The kinds of a request, as `tools/m3/company_asks.sh request` writes them.
 const REQUEST_KINDS: [&str; 5] = ["fetch", "job", "queue-order", "publish", "picture"];
 const PERSON_KINDS: [&str; 4] = ["fetch", "queue-order", "picture", "publish"];
+const CARRIED: &str = ", carried, not signed by the Owner";
 const REASON: &str = "the next wake's reason: ";
 
 /// The former room-wide mark. Old writers must stop at upgrade: this is now a frozen
@@ -406,59 +407,70 @@ impl WakeEval {
 /// `talk.read.place_asks`: every visible open ask and request at the act's ONE place, oldest first;
 /// when `talk.carry` is non-empty, projects each open item's routing decision and rule revision.
 pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer, Refusal> {
-    let configured = configured_carry(call.cx.settings.get(&keys::CARRY));
-    let (room_data, unconf_answered) = read_room_turns(call, &args, configured.is_some());
-    let Some(effective_val) = configured else {
-        let mut items = collect_unconfigured(call, room_data.asks, &unconf_answered);
-        sort_and_dedup_items(&mut items, |item| item);
-        return Ok(done(
-            &RoutedAsks {
-                items,
-                decisions: Vec::new(),
-            },
-            Batch::new(),
-        ));
+    let configured = call
+        .cx
+        .settings
+        .get(&keys::CARRY)
+        .filter(|value| !matches!(value, Value::Map(map) if map.is_empty()));
+    let indexed = args
+        .room
+        .and_then(|room| kept::asks_by_index(call, room, configured.is_some()));
+    let (room, whole_answers) = match indexed {
+        Some(room) => (room, None),
+        None => {
+            let (room, answers) = asks_whole(call, &args);
+            (room, Some(answers))
+        }
     };
-    let rule = resolve_carry_rule(call, effective_val);
-    let mut routed = collect_configured(call, &args, room_data, &unconf_answered, &rule);
-    sort_and_dedup_items(&mut routed, |(item, _)| item);
-    let (items, decisions): (Vec<PlaceAsk>, Vec<ItemDecision>) = routed.into_iter().unzip();
+    let wait = match configured.map(|value| resolve_carry_rule(call, value)) {
+        Some(CarryRule::Valid { revision, entry }) => {
+            let routed = collect_bound(call, &args, room, &entry, revision);
+            return Ok(done(&routed, Batch::new()));
+        }
+        Some(CarryRule::Invalid { revision }) => Some((revision, WaitReason::InvalidRule)),
+        Some(CarryRule::NoRule) => Some((None, WaitReason::NoRule)),
+        None => None,
+    };
+    // The whole-room scan also sees answers from turns that aren't ask candidates.
+    let answered = whole_answers.unwrap_or_else(|| first_request_answers(&room.asks));
+    let mut items: Vec<_> = open_asks(call, room.asks, |ask| ask.answered)
+        .map(ask_to_place_ask)
+        .collect();
+    for request in requests(call) {
+        let note = &request.note;
+        if answered.get(&note.id).is_none_or(|by| *by == note.writer) {
+            items.push(request.into_item(call));
+        }
+    }
+    sort_and_dedup_items(&mut items, |item| item);
+    let decisions = match wait {
+        None => Vec::new(),
+        Some((revision, reason)) => items
+            .iter()
+            .map(|item| ItemDecision {
+                id: item.id,
+                revision,
+                decision: Decision::Wait(reason.clone()),
+            })
+            .collect(),
+    };
     Ok(done(&RoutedAsks { items, decisions }, Batch::new()))
 }
 
-fn configured_carry(value: Option<&Value>) -> Option<&Value> {
-    match value {
-        None => None,
-        Some(Value::Map(m)) if m.is_empty() => None,
-        Some(v) => Some(v),
-    }
-}
-
-fn read_room_turns(
-    call: &Call<'_>,
-    args: &PlaceAsksArgs,
-    detailed: bool,
-) -> (IndexedRoom, BTreeMap<String, Id>) {
-    if let Some(indexed) = args
-        .room
-        .and_then(|room| kept::asks_by_index(call, room, detailed))
-    {
-        let answered = request_answers_from_asks(&indexed.asks);
-        return (indexed, answered);
-    }
-    asks_whole(call, args)
-}
-
-fn request_answers_from_asks(asks: &[IndexedAsk]) -> BTreeMap<String, Id> {
-    let mut out = BTreeMap::new();
+fn first_request_answers(asks: &[IndexedAsk]) -> BTreeMap<Id, Id> {
+    let mut answered = BTreeMap::new();
     for ask in asks {
-        let first = first_line_of(&ask.messages);
-        if let Some(rest) = first.and_then(|l| l.strip_prefix("answer to request ")) {
-            let named = rest.split(' ').next().unwrap_or_default().to_string();
-            out.entry(named).or_insert(ask.turn.author);
+        if let Some((id, _)) = first_line_of(&ask.messages).and_then(request_answer) {
+            answered.entry(id).or_insert(ask.turn.author);
         }
     }
-    out
+    answered
+}
+
+// An unbound answer can name just the request. A bound answer must also name its kind.
+fn request_answer(line: &str) -> Option<(Id, Option<&str>)> {
+    let mut fields = line.strip_prefix(REQUEST_ANSWER)?.splitn(2, ' ');
+    Some((parse_id_hex(fields.next()?)?, fields.next()))
 }
 
 fn first_line_of(messages: &[(u32, Id, String)]) -> Option<&str> {
@@ -479,32 +491,64 @@ fn ask_to_place_ask(ask: IndexedAsk) -> PlaceAsk {
     }
 }
 
-fn request_text(call: &Call<'_>, note: &Noted) -> String {
-    match call
-        .core
-        .memory()
-        .read_document(call.view, EntityId(note.id))
-    {
-        Some(doc) if !doc.is_empty() => doc,
-        _ => note
-            .title
-            .split_once(": ")
-            .map_or(note.title.as_str(), |(_, rest)| rest)
-            .to_string(),
+fn request_kind(name: &str) -> Option<&'static str> {
+    REQUEST_KINDS.into_iter().find(|&kind| kind == name)
+}
+
+struct Request {
+    note: Noted,
+    kind: &'static str,
+    ambiguous: bool,
+}
+
+impl Request {
+    // Display and carry use the first known kind in tag order. Routing needs a unique kind.
+    fn from_tagged_note(note: Noted) -> Option<Self> {
+        let mut kinds = note
+            .tags
+            .iter()
+            .filter_map(|tag| request_kind(tag.strip_prefix("request-")?));
+        let kind = kinds.next()?;
+        let ambiguous = kinds.any(|other| other != kind);
+        Some(Self {
+            note,
+            kind,
+            ambiguous,
+        })
+    }
+
+    fn eligible_at(&self, place: Place) -> bool {
+        !self.ambiguous && self.note.kind == NOTE_KINDS[0] && self.note.place == place
+    }
+
+    fn into_item(self, call: &Call<'_>) -> PlaceAsk {
+        let note = self.note;
+        let text = match call
+            .core
+            .memory()
+            .read_document(call.view, EntityId(note.id))
+        {
+            Some(doc) if !doc.is_empty() => doc,
+            _ => match note.title.split_once(": ") {
+                Some((_, rest)) => rest.to_owned(),
+                None => note.title,
+            },
+        };
+        PlaceAsk {
+            id: note.id,
+            kind: self.kind.into(),
+            at: note.written,
+            asker: note.writer,
+            text,
+            messages: Vec::new(),
+        }
     }
 }
 
-fn request_kinds(note: &Noted) -> Vec<&str> {
-    let mut kinds = Vec::new();
-    for tag in &note.tags {
-        if let Some(k) = tag.strip_prefix("request-")
-            && REQUEST_KINDS.contains(&k)
-            && !kinds.contains(&k)
-        {
-            kinds.push(k);
-        }
-    }
-    kinds
+fn requests(call: &Call<'_>) -> impl Iterator<Item = Request> {
+    tagged(call, "request", true, &mut 0)
+        .into_iter()
+        .filter_map(Request::from_tagged_note)
 }
 
 fn open_asks(
@@ -536,38 +580,6 @@ fn open_asks(
     })
 }
 
-fn collect_unconfigured(
-    call: &Call<'_>,
-    asks: Vec<IndexedAsk>,
-    request_answered: &BTreeMap<String, Id>,
-) -> Vec<PlaceAsk> {
-    let mut items: Vec<_> = open_asks(call, asks, |ask| ask.answered)
-        .map(ask_to_place_ask)
-        .collect();
-    for note in tagged(call, "request", true, &mut 0) {
-        let kinds = request_kinds(&note);
-        let Some(&kind) = kinds.first() else {
-            continue;
-        };
-        if request_answered
-            .get(&note.id.to_hex())
-            .is_some_and(|by| *by != note.writer)
-        {
-            continue;
-        }
-        let text = request_text(call, &note);
-        items.push(PlaceAsk {
-            id: note.id,
-            kind: kind.to_string(),
-            at: note.written,
-            asker: note.writer,
-            text,
-            messages: Vec::new(),
-        });
-    }
-    items
-}
-
 fn sort_and_dedup_items<T>(items: &mut Vec<T>, ask: impl Fn(&T) -> &PlaceAsk) {
     items.sort_by_key(|item| {
         let ask = ask(item);
@@ -594,16 +606,6 @@ enum CarryRule {
     NoRule,
     Invalid { revision: Option<Id> },
     Valid { revision: Id, entry: ParsedEntry },
-}
-
-struct RequestAnswerTurn {
-    room: Id,
-    place: Place,
-    author: Id,
-    mark: Option<TurnMark>,
-    addressed_to: Vec<Id>,
-    effective_end: End,
-    first_line: String,
 }
 
 #[derive(Default)]
@@ -752,21 +754,6 @@ fn resolve_carry_rule(call: &Call<'_>, effective: &Value) -> CarryRule {
     CarryRule::Valid { revision, entry }
 }
 
-fn person_handler_permitted(
-    call: &Call<'_>,
-    owners: &[Id],
-    cache: &mut PermCache,
-    room: Id,
-    lead: Id,
-    receiver: Id,
-) -> bool {
-    if receiver == lead {
-        return false;
-    }
-    let in_room = owners.contains(&receiver) || cache.room_has_member(call, room, receiver);
-    in_room && cache.has_post_power(call, receiver)
-}
-
 fn caller_reaches_room(call: &Call<'_>, owners: &[Id], cache: &mut PermCache, room: Id) -> bool {
     let Some(actor) = call.cx.actor.person_id() else {
         return false;
@@ -816,7 +803,7 @@ fn ask_closed_bound(ask: &IndexedAsk, entry: &ParsedEntry, place: Place, owners:
 /// no other; any other line names each id that stands alone in it.
 pub(super) fn requests_named(text: &str) -> Vec<Id> {
     let first = text.lines().next().unwrap_or_default();
-    let Some(rest) = first.strip_prefix("answer to request ") else {
+    let Some(rest) = first.strip_prefix(REQUEST_ANSWER) else {
         let words = first.split(|c: char| !c.is_ascii_hexdigit());
         return words.filter_map(parse_id_hex).collect();
     };
@@ -827,9 +814,6 @@ pub(super) fn requests_named(text: &str) -> Vec<Id> {
         .collect()
 }
 
-/// Pre-indexed `TurnMark::JobEnd` turns for one room & place, replacing O(R × J) scans and
-/// per-pair `to_hex`/`format!` allocations with O(log J) lookups: each under the session it ends
-/// and under each request its first line names.
 struct JobEndIndex<'a> {
     by_request: BTreeMap<Id, Vec<&'a IndexedJobEnd>>,
 }
@@ -863,87 +847,57 @@ impl<'a> JobEndIndex<'a> {
     }
 }
 
-/// Pre-indexed `"answer to request ..."` turns for one room & place, keyed by 66-hex note id.
-struct RequestAnswerIndex<'a> {
-    by_hex: BTreeMap<&'a str, Vec<(&'a RequestAnswerTurn, &'a str)>>,
+enum AnsweredBy {
+    Direct(Id),
+    Carried(Id),
 }
 
-impl<'a> RequestAnswerIndex<'a> {
-    fn build(answers: &'a [RequestAnswerTurn], room: Id, place: Place) -> Self {
-        let mut by_hex: BTreeMap<&'a str, Vec<(&'a RequestAnswerTurn, &'a str)>> = BTreeMap::new();
-        for ans in answers {
-            if ans.room != room
-                || ans.place != place
-                || ans.effective_end != End::Complete
-                || ans.mark == Some(TurnMark::JobEnd)
-            {
-                continue;
-            }
-            let Some(rest) = ans.first_line.strip_prefix("answer to request ") else {
-                continue;
-            };
-            if let Some((hex, tail)) = rest.split_once(' ')
-                && hex.len() == 66
-            {
-                by_hex.entry(hex).or_default().push((ans, tail));
-            }
-        }
-        Self { by_hex }
-    }
+struct RequestAnswer {
+    writer: Id,
+    kind: &'static str,
+    by: AnsweredBy,
+}
 
-    fn is_closed(&self, note: &Noted, kind: &str, receiver: Id) -> bool {
-        if self.by_hex.is_empty() {
-            return false;
+impl RequestAnswer {
+    fn read(ask: &IndexedAsk, room: Id, place: Place) -> Option<(Id, Self)> {
+        let turn = &ask.turn;
+        if turn.room != room || ask.place != place || ask.effective_end != End::Complete {
+            return None;
         }
-        let hex = note.id.to_hex();
-        let Some(list) = self.by_hex.get(hex.as_str()) else {
-            return false;
+        let [writer] = turn.addressed_to.as_slice() else {
+            return None;
         };
-        list.iter().any(|(ans, tail)| {
-            ans.addressed_to == [note.writer]
-                && match ans.mark {
-                    None | Some(TurnMark::HostEnded) => {
-                        ans.author == receiver
-                            && tail
-                                .strip_prefix('(')
-                                .and_then(|s| s.strip_prefix(kind))
-                                .and_then(|s| s.strip_prefix("): "))
-                                .is_some_and(|rest| !rest.trim().is_empty())
-                    }
-                    Some(TurnMark::Carried) => {
-                        ans.author != note.writer
-                            && tail
-                                .strip_prefix('(')
-                                .and_then(|s| s.strip_prefix(kind))
-                                .is_some_and(|s| {
-                                    s.starts_with(", carried, not signed by the Owner): ")
-                                })
-                    }
-                    Some(TurnMark::JobEnd) => false,
+        let (id, tail) = request_answer(first_line_of(&ask.messages)?)?;
+        let (label, words) = tail?.strip_prefix('(')?.split_once("): ")?;
+        let (kind, by) = match turn.mark {
+            None | Some(TurnMark::HostEnded) => {
+                if words.trim().is_empty() {
+                    return None;
                 }
-        })
-    }
-}
-
-fn extract_request_answer_turns(asks: &[IndexedAsk]) -> Vec<RequestAnswerTurn> {
-    let mut out = Vec::new();
-    for ask in asks {
-        let Some(first) = first_line_of(&ask.messages) else {
-            continue;
+                (label, AnsweredBy::Direct(turn.author))
+            }
+            Some(TurnMark::Carried) => (
+                label.strip_suffix(CARRIED)?,
+                AnsweredBy::Carried(turn.author),
+            ),
+            Some(TurnMark::JobEnd) => return None,
         };
-        if first.starts_with("answer to request ") {
-            out.push(RequestAnswerTurn {
-                room: ask.turn.room,
-                place: ask.place,
-                author: ask.turn.author,
-                mark: ask.turn.mark,
-                addressed_to: ask.turn.addressed_to.clone(),
-                effective_end: ask.effective_end,
-                first_line: first.to_string(),
-            });
-        }
+        let answer = Self {
+            writer: *writer,
+            kind: request_kind(kind)?,
+            by,
+        };
+        Some((id, answer))
     }
-    out
+
+    fn closes(&self, request: &Request, receiver: Id) -> bool {
+        self.writer == request.note.writer
+            && self.kind == request.kind
+            && match self.by {
+                AnsweredBy::Direct(author) => author == receiver,
+                AnsweredBy::Carried(carrier) => carrier != self.writer,
+            }
+    }
 }
 
 fn decide_ask(
@@ -977,196 +931,134 @@ fn decide_ask(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn decide_request(
-    call: &Call<'_>,
-    args: &PlaceAsksArgs,
-    note: &Noted,
-    kind: &str,
-    ambiguous: bool,
-    entry: &ParsedEntry,
-    owners: &[Id],
-    cache: &mut PermCache,
-) -> Decision {
-    if args.room != Some(entry.room) {
-        return Decision::Wait(WaitReason::WrongRoom);
-    }
-    if note.writer != entry.lead
-        || note.kind != NOTE_KINDS[0]
-        || note.place != call.cx.place
-        || ambiguous
-    {
-        return Decision::Wait(WaitReason::NotEligible);
-    }
-    let Some(parsed) = entry.handlers.get(kind) else {
-        return Decision::Wait(WaitReason::NoHandler);
-    };
-    let accepts = parsed.accepts.iter().any(|k| k == kind);
-    let reaches = caller_reaches_room(call, owners, cache, entry.room);
-    let handler_ok = match &parsed.handler {
-        Handler::Ticket => kind == "job",
-        Handler::Person(receiver) => {
-            PERSON_KINDS.contains(&kind)
-                && person_handler_permitted(call, owners, cache, entry.room, entry.lead, *receiver)
+struct BoundRequests<'a> {
+    entry: &'a ParsedEntry,
+    owners: &'a [Id],
+    cache: PermCache,
+    job_ends: JobEndIndex<'a>,
+    answers: BTreeMap<Id, Vec<RequestAnswer>>,
+}
+
+impl BoundRequests<'_> {
+    fn person_handler_permitted(&mut self, call: &Call<'_>, receiver: Id) -> bool {
+        if receiver == self.entry.lead {
+            return false;
         }
-        Handler::Relay => false,
-    };
-    if !accepts || !reaches || !handler_ok {
-        return Decision::Wait(WaitReason::NotPermitted);
+        let in_room = self.owners.contains(&receiver)
+            || self.cache.room_has_member(call, self.entry.room, receiver);
+        in_room && self.cache.has_post_power(call, receiver)
     }
-    Decision::Route {
-        room: entry.room,
-        lead: entry.lead,
-        handler: parsed.handler.clone(),
+
+    fn closed(&mut self, call: &Call<'_>, request: &Request) -> bool {
+        if !request.eligible_at(call.cx.place) {
+            return false;
+        }
+        if request.kind == "job" {
+            return self.job_ends.is_closed(&request.note);
+        }
+        let Some(ParsedHandler {
+            handler: Handler::Person(receiver),
+            ..
+        }) = self.entry.handlers.get(request.kind)
+        else {
+            return false;
+        };
+        let receiver = *receiver;
+        self.person_handler_permitted(call, receiver)
+            && self.answers.get(&request.note.id).is_some_and(|answers| {
+                answers
+                    .iter()
+                    .any(|answer| answer.closes(request, receiver))
+            })
+    }
+
+    fn decision_if_open(
+        &mut self,
+        call: &Call<'_>,
+        args: &PlaceAsksArgs,
+        request: &Request,
+    ) -> Option<Decision> {
+        if self.closed(call, request) {
+            return None;
+        }
+        let entry = self.entry;
+        if args.room != Some(entry.room) {
+            return Some(Decision::Wait(WaitReason::WrongRoom));
+        }
+        if request.note.writer != entry.lead || !request.eligible_at(call.cx.place) {
+            return Some(Decision::Wait(WaitReason::NotEligible));
+        }
+        let kind = request.kind;
+        let Some(parsed) = entry.handlers.get(kind) else {
+            return Some(Decision::Wait(WaitReason::NoHandler));
+        };
+        let accepts = parsed.accepts.iter().any(|k| k == kind);
+        let reaches = caller_reaches_room(call, self.owners, &mut self.cache, entry.room);
+        let handler_ok = match &parsed.handler {
+            Handler::Ticket => kind == "job",
+            Handler::Person(receiver) => {
+                PERSON_KINDS.contains(&kind) && self.person_handler_permitted(call, *receiver)
+            }
+            Handler::Relay => false,
+        };
+        if !accepts || !reaches || !handler_ok {
+            return Some(Decision::Wait(WaitReason::NotPermitted));
+        }
+        Some(Decision::Route {
+            room: entry.room,
+            lead: entry.lead,
+            handler: parsed.handler.clone(),
+        })
     }
 }
 
-fn collect_configured(
+fn collect_bound(
     call: &Call<'_>,
     args: &PlaceAsksArgs,
-    room_data: IndexedRoom,
-    unconf_answered: &BTreeMap<String, Id>,
-    rule: &CarryRule,
-) -> Vec<(PlaceAsk, ItemDecision)> {
-    let (revision, entry) = match rule {
-        CarryRule::Valid { revision, entry } => (*revision, entry),
-        CarryRule::NoRule => {
-            return wait_all_unconfigured(
-                call,
-                room_data.asks,
-                unconf_answered,
-                None,
-                WaitReason::NoRule,
-            );
-        }
-        CarryRule::Invalid { revision } => {
-            return wait_all_unconfigured(
-                call,
-                room_data.asks,
-                unconf_answered,
-                *revision,
-                WaitReason::InvalidRule,
-            );
-        }
-    };
+    room: IndexedRoom,
+    entry: &ParsedEntry,
+    revision: Id,
+) -> RoutedAsks {
     let owners = call.core.owners().unwrap_or_default();
     let mut cache = PermCache::default();
-    let req_answers = extract_request_answer_turns(&room_data.asks);
-    let mut out = Vec::new();
-    for ask in open_asks(call, room_data.asks, |ask| {
+    let mut answers: BTreeMap<Id, Vec<RequestAnswer>> = BTreeMap::new();
+    for ask in &room.asks {
+        if let Some((id, answer)) = RequestAnswer::read(ask, entry.room, call.cx.place) {
+            answers.entry(id).or_default().push(answer);
+        }
+    }
+    let mut routed = Vec::new();
+    for ask in open_asks(call, room.asks, |ask| {
         ask_closed_bound(ask, entry, call.cx.place, &owners)
     }) {
         let decision = decide_ask(call, args, &ask, entry, &owners, &mut cache);
-        let item = ask_to_place_ask(ask);
-        let id = item.id;
-        out.push((
-            item,
-            ItemDecision {
-                id,
-                revision: Some(revision),
-                decision,
-            },
-        ));
+        routed.push((ask_to_place_ask(ask), decision));
     }
-    let job_index = JobEndIndex::build(&room_data.job_ends, entry.room, call.cx.place);
-    let answer_index = RequestAnswerIndex::build(&req_answers, entry.room, call.cx.place);
-    let closure = RequestClosure {
+    let mut bound = BoundRequests {
         entry,
-        job_ends: &job_index,
-        req_answers: &answer_index,
         owners: &owners,
+        cache,
+        job_ends: JobEndIndex::build(&room.job_ends, entry.room, call.cx.place),
+        answers,
     };
-    for note in tagged(call, "request", true, &mut 0) {
-        let kinds = request_kinds(&note);
-        let Some(&kind) = kinds.first() else {
-            continue;
-        };
-        let ambiguous = kinds.len() > 1;
-        if request_closed_under_entry(call, &note, kind, ambiguous, &closure, &mut cache) {
-            continue;
+    for request in requests(call) {
+        if let Some(decision) = bound.decision_if_open(call, args, &request) {
+            routed.push((request.into_item(call), decision));
         }
-        let decision = decide_request(
-            call, args, &note, kind, ambiguous, entry, &owners, &mut cache,
-        );
-        let item = PlaceAsk {
-            id: note.id,
-            kind: kind.to_string(),
-            at: note.written,
-            asker: note.writer,
-            text: request_text(call, &note),
-            messages: Vec::new(),
-        };
-        out.push((
-            item,
-            ItemDecision {
-                id: note.id,
+    }
+    sort_and_dedup_items(&mut routed, |(item, _)| item);
+    let (items, decisions) = routed
+        .into_iter()
+        .map(|(item, decision)| {
+            let decision = ItemDecision {
+                id: item.id,
                 revision: Some(revision),
                 decision,
-            },
-        ));
-    }
-    out
-}
-
-fn wait_all_unconfigured(
-    call: &Call<'_>,
-    asks: Vec<IndexedAsk>,
-    unconf_answered: &BTreeMap<String, Id>,
-    revision: Option<Id>,
-    reason: WaitReason,
-) -> Vec<(PlaceAsk, ItemDecision)> {
-    collect_unconfigured(call, asks, unconf_answered)
-        .into_iter()
-        .map(|item| {
-            let dec = ItemDecision {
-                id: item.id,
-                revision,
-                decision: Decision::Wait(reason.clone()),
             };
-            (item, dec)
+            (item, decision)
         })
-        .collect()
-}
-
-struct RequestClosure<'a, 'b> {
-    entry: &'a ParsedEntry,
-    job_ends: &'b JobEndIndex<'a>,
-    req_answers: &'b RequestAnswerIndex<'a>,
-    owners: &'a [Id],
-}
-
-fn request_closed_under_entry(
-    call: &Call<'_>,
-    note: &Noted,
-    kind: &str,
-    ambiguous: bool,
-    closure: &RequestClosure<'_, '_>,
-    cache: &mut PermCache,
-) -> bool {
-    if ambiguous || note.kind != NOTE_KINDS[0] || note.place != call.cx.place {
-        return false;
-    }
-    if kind == "job" {
-        return closure.job_ends.is_closed(note);
-    }
-    let Some(ParsedHandler {
-        handler: Handler::Person(receiver),
-        ..
-    }) = closure.entry.handlers.get(kind)
-    else {
-        return false;
-    };
-    if !person_handler_permitted(
-        call,
-        closure.owners,
-        cache,
-        closure.entry.room,
-        closure.entry.lead,
-        *receiver,
-    ) {
-        return false;
-    }
-    closure.req_answers.is_closed(note, kind, *receiver)
+        .unzip();
+    RoutedAsks { items, decisions }
 }
 
 type WholeMsg = (u32, Id, String, Option<End>);
@@ -1175,7 +1067,6 @@ struct WholeScan {
     turns: BTreeMap<Id, (Place, Turn)>,
     rooms: BTreeSet<Id>,
     answer_sources: BTreeMap<Id, BTreeSet<Id>>,
-    any_answered: BTreeSet<Id>,
 }
 
 fn scan_turns_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> WholeScan {
@@ -1184,7 +1075,6 @@ fn scan_turns_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> WholeScan {
         turns: BTreeMap::new(),
         rooms: BTreeSet::new(),
         answer_sources: BTreeMap::new(),
-        any_answered: BTreeSet::new(),
     };
     let prefix = args.room.map(conversation_prefix).unwrap_or_default();
     for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
@@ -1199,7 +1089,6 @@ fn scan_turns_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> WholeScan {
         }
         scan.rooms.insert(turn.room);
         if let Some(answered_msg) = turn.answers {
-            scan.any_answered.insert(answered_msg);
             scan.answer_sources
                 .entry(answered_msg)
                 .or_default()
@@ -1213,30 +1102,25 @@ fn scan_turns_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> WholeScan {
 fn scan_messages_whole(
     call: &Call<'_>,
     scan: &mut WholeScan,
-) -> (BTreeMap<Id, Vec<WholeMsg>>, BTreeMap<String, Id>) {
+) -> (BTreeMap<Id, Vec<WholeMsg>>, BTreeMap<Id, Id>) {
     let mut messages: BTreeMap<Id, Vec<WholeMsg>> = BTreeMap::new();
-    let mut request_answered: BTreeMap<String, Id> = BTreeMap::new();
+    let mut request_answered = BTreeMap::new();
     for room in &scan.rooms {
         for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(*room)) {
             let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else {
                 continue;
             };
             if let Some(answered_msg) = message.answers {
-                scan.any_answered.insert(answered_msg);
                 scan.answer_sources
                     .entry(answered_msg)
                     .or_default()
                     .insert(message.turn);
             }
             if message.order == 0
-                && let Some(rest) = text
-                    .lines()
-                    .next()
-                    .and_then(|l| l.strip_prefix("answer to request "))
+                && let Some((request, _)) = text.lines().next().and_then(request_answer)
                 && let Some((_, turn)) = scan.turns.get(&message.turn)
             {
-                let named = rest.split(' ').next().unwrap_or_default().to_string();
-                request_answered.entry(named).or_insert(turn.author);
+                request_answered.entry(request).or_insert(turn.author);
             }
             messages
                 .entry(message.turn)
@@ -1252,7 +1136,7 @@ fn scan_messages_whole(
 
 /// The room turns read whole: every turn of the named room (or at the place) and every message of
 /// their rooms, returning the same `IndexedRoom` structure as the indexed read.
-fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (IndexedRoom, BTreeMap<String, Id>) {
+fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (IndexedRoom, BTreeMap<Id, Id>) {
     let mut scan = scan_turns_whole(call, args);
     let (mut messages, request_answered) = scan_messages_whole(call, &mut scan);
     let ends: BTreeMap<Id, End> = scan
@@ -1293,7 +1177,7 @@ fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (IndexedRoom, BTreeMap<S
                 msgs.into_iter().map(|(o, mid, t, _)| (o, mid, t)).collect();
             let answered = plain
                 .iter()
-                .any(|(_, mid, _)| scan.any_answered.contains(mid));
+                .any(|(_, mid, _)| scan.answer_sources.contains_key(mid));
             let answers_from =
                 whole_answering_turns(&plain, &scan.answer_sources, &scan.turns, &ends);
             asks.push(IndexedAsk {
@@ -1345,21 +1229,16 @@ pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal
     kept::room_head(call, room)
 }
 
-/// `talk.turn.carry_answer` (q84; row m3-carried-answer-on-one-ask): the Owner's answer on ONE ask or request at the
-/// act's ONE place, CARRIED: a turn of the carrier's own (its key signs it), marked `TurnMark::Carried`, addressed to
-/// who asked, its first line "answer to <ask|request> <id> (<kind>, carried, not signed by the Owner): ..." as
-/// tools/m3/company_asks.sh answer writes it. An ask's answer names the ask's last message. The ask is looked up
-/// through the act's view, so a held ask the carrier is not shown is no ask to it (q39). It is a new turn each time:
-/// a second answer on the same ask is a new carried row, never an edit.
+/// The carrier signs a new turn for each answer, even when answering the same ask twice.
+/// An ask's answer names its last message. A request is linked by the first line alone
+/// (`tools/m3/company_asks.sh`).
 pub(crate) fn carry(
     call: &Call<'_>,
     args: CarryArgs,
     ceilings: crate::turn_plan::Ceilings,
 ) -> Result<Ask, Refusal> {
     let place = call.cx.place;
-    let mut found: Option<(String, Id, Option<Id>)> = None; // kind, asker, the message an answer names
-    // The ask by its key in the room (row m3-asks-read-flat-in-old-vault: one read, not a scan of every turn), and its
-    // messages by the turn's own prefix, not every message of the room.
+    let mut found = None;
     let asked = call
         .view
         .get(&turn_row_key(args.room, args.ask))
@@ -1392,7 +1271,7 @@ pub(crate) fn carry(
                     last = Some((message.order, mid));
                 }
             }
-            found = Some(("ask".into(), turn.author, last.map(|(_, m)| m)));
+            found = Some(("ask", turn.author, last.map(|(_, m)| m)));
         }
     }
     if found.is_none() {
@@ -1400,13 +1279,9 @@ pub(crate) fn carry(
         if let Some(row) = call.core.memory().read_row(call.view, &key)
             && let Some(n) = noted(call, Seen { key, row })
             && n.tags.iter().any(|t| t == "request")
-            && let Some(kind) = n
-                .tags
-                .iter()
-                .filter_map(|t| t.strip_prefix("request-"))
-                .find(|k| REQUEST_KINDS.contains(k))
+            && let Some(request) = Request::from_tagged_note(n)
         {
-            found = Some((kind.to_string(), n.writer, None));
+            found = Some((request.kind, request.note.writer, None));
         }
     }
     let Some((kind, asker, answers)) = found else {
@@ -1418,9 +1293,13 @@ pub(crate) fn carry(
             ),
         ));
     };
-    let what = if kind == "ask" { "ask" } else { "request" };
+    let prefix = if kind == "ask" {
+        ASK_ANSWER
+    } else {
+        REQUEST_ANSWER
+    };
     let first = format!(
-        "answer to {what} {} ({kind}, carried, not signed by the Owner): {}",
+        "{prefix}{} ({kind}{CARRIED}): {}",
         args.ask.to_hex(),
         one_line(&args.text, 120)
     );

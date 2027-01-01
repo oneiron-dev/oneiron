@@ -32,6 +32,10 @@ use kept::{Ask, ReadAsk, board_section};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+// First-line prefixes shared with tools/m3/company_asks.sh.
+const ASK_ANSWER: &str = "answer to ask ";
+const REQUEST_ANSWER: &str = "answer to request ";
+
 /// The compiled body of the pack `talk`.
 pub struct TalkBody {
     decl: Declaration,

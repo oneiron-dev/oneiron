@@ -792,7 +792,7 @@ fn visible_choice(scope: &RelayScope, row: &Row) -> Option<choice::StoredChoice>
 }
 
 pub(super) fn is_unlinked_answer_header(text: &str) -> bool {
-    text.starts_with("answer to ask ") || text.starts_with("answer to request ")
+    text.starts_with(super::ASK_ANSWER) || text.starts_with(super::REQUEST_ANSWER)
 }
 
 fn open_ask(
