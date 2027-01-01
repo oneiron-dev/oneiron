@@ -14,6 +14,9 @@ use proofs_host::models::id;
 use proofs_host::refused;
 use serde_json::json;
 
+/// One change to a request's own context.
+type Change = fn(&mut RequestCtx);
+
 #[test]
 fn each_workspace_is_asked_with_its_own_token_alone() {
     let mut b = Bench::new();
@@ -190,7 +193,7 @@ fn another_pack_another_account_and_another_enrolment_are_refused() {
     let by_hand = b.v.owner_frame(verbs::QUOTE, ActInput::default(), home());
     assert_ne!(refused(by_hand).word, words::UNREADABLE);
 
-    let asks: [(fn(&mut RequestCtx), Name); 4] = [
+    let asks: [(Change, Name); 4] = [
         (|ctx| ctx.account = id("nobody's"), words::NO_SUCH_ACCOUNT),
         (
             |ctx| ctx.binding_commit = id("an older one"),

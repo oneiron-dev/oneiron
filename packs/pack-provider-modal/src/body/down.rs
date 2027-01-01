@@ -84,13 +84,13 @@ impl Entry<'_> {
     /// Only a scratch volume of this vault that no box holds. Another one is the Owner's own to delete, at Modal.
     fn end_of_volume(&self, bound: &super::account::Bound, ask: &Down) -> Result<Step, Refusal> {
         let (meter, _) = self.reading(bound, self.cx.at)?;
-        let refused = |word: Name| Err(RentState::Refused { word });
+        let refused = |word: Name| RentState::Refused { word };
         let name = &ask.resource.id;
         Ok(match meter.volumes.iter().find(|one| one.name == *name) {
             None => Err(self.no_volume(&meter)),
-            Some(one) if !one.scratch => refused(words::NOT_SCRATCH),
-            Some(one) if one.vault_tag != bound.tag => refused(words::NOT_ITS_OWN),
-            Some(one) if one.mounted != Some(false) => refused(said::VOLUME_HELD),
+            Some(one) if !one.scratch => Err(refused(words::NOT_SCRATCH)),
+            Some(one) if one.vault_tag != bound.tag => Err(refused(words::NOT_ITS_OWN)),
+            Some(one) if one.mounted != Some(false) => Err(refused(said::VOLUME_HELD)),
             Some(_) => {
                 let request = wire::delete_volume(name, self.cx.at);
                 Ok(request.ok_or_else(|| unreadable("the time"))?)
