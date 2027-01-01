@@ -68,8 +68,8 @@ impl Vault {
         }
     }
 
-    fn view(&self, window: Window) -> NarrowedView {
-        let read = ReadState {
+    fn read(&self) -> ReadState {
+        ReadState {
             snapshot: self.store.snapshot(),
             folded: std::sync::Arc::new(Folded::empty()),
             tables: self.tables.clone(),
@@ -83,7 +83,11 @@ impl Vault {
                 recording: Moment(100),
                 authority: Moment(100),
             },
-        };
+        }
+    }
+
+    fn view(&self, window: Window) -> NarrowedView {
+        let read = self.read();
         let scope = ScopeValue {
             reader: id("outside"),
             at: Moment(100),
@@ -109,6 +113,10 @@ impl Vault {
     }
 
     fn put(&mut self, kind: Name, at: u64, text: &str) -> RowKey {
+        self.put_at(kind, at, text, place())
+    }
+
+    fn put_at(&mut self, kind: Name, at: u64, text: &str, place: Place) -> RowKey {
         let kind = self.tables.kinds.get(&kind).unwrap();
         let cx = WriteContext {
             writer: Writer {
@@ -118,7 +126,7 @@ impl Vault {
             at: Moment(at),
         };
         let new = NewRecord {
-            place: place(),
+            place,
             text: text.into(),
             fields: Default::default(),
             source: Source::UserStated,
@@ -131,6 +139,118 @@ impl Vault {
         self.apply(at, batch);
         RowKey::by_id(TABLE_RECORD, rid.0)
     }
+}
+
+fn owner() -> Reader {
+    Reader::Everything {
+        reader: id("owner"),
+        at: Moment(100),
+    }
+}
+
+#[test]
+fn corpus_stats_use_packed_postings_for_the_owner_and_a_restricted_reader() {
+    let mut v = Vault::new();
+    let project = Place {
+        project: Axis::One(id("orchard")),
+        ..place()
+    };
+    v.put(NOTE, 10, "alder secret");
+    v.put_at(NOTE, 30, "alder tree", project);
+    v.put_at(NOTE, 40, "cedar", project);
+    let recent = Window {
+        from: Some(Moment(20)),
+        until: None,
+    };
+    let restricted = Reader::Value(ScopeValue {
+        reader: id("outside"),
+        at: Moment(100),
+        sights: vec![Sight {
+            place: place(),
+            window: recent,
+            floor: 1,
+        }],
+    });
+    let terms = ["alder", "alder tree", "secret"].map(String::from);
+    for (reader, inside, documents, secret) in [
+        (owner(), vec![], 3, 1),
+        (owner(), vec![project], 2, 0),
+        (restricted, vec![], 2, 0),
+    ] {
+        let act = || NarrowedView::new(&v.read(), BodyOf::Pack(NOTES), reader.clone(), vec![]);
+        let view = act();
+        assert!(view.whole().word_index().is_some());
+        let got = view
+            .memory()
+            .word_corpus_stats(&view, &[TABLE_RECORD], &inside, &terms)
+            .unwrap();
+        assert!(
+            view.weighed()
+                .iter()
+                .all(|key| key.table != ix::TABLE_POSTING)
+        );
+        let oracle = narrowed::word_corpus_stats(&act(), &[TABLE_RECORD], &inside, &terms);
+        assert_eq!(got, oracle);
+        assert_eq!(got.documents, documents);
+        assert_eq!(got.term_df["secret"], secret);
+        assert_eq!(got.term_df["alder tree"], 1);
+    }
+}
+
+#[test]
+fn corpus_stats_for_multiple_judges_exclude_held_rows_without_serving_candidates() {
+    use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
+
+    let mut v = Vault::new();
+    v.put(NOTE, 10, "alder tree");
+    let row = v.put(OTHER, 20, "alder secret");
+    let mut named = vec![Holder::Person(id("author")), Holder::Person(id("owner"))];
+    named.sort();
+    let holders = Draft::of(
+        core_memory::holders_key(&row),
+        KIND_HOLDERS,
+        place(),
+        &Holders { named },
+    );
+    v.apply(30, Batch::new().put(holders));
+    let act = || {
+        let other = Reader::EveryWorld {
+            reader: id("outside"),
+            at: Moment(100),
+        };
+        NarrowedView::new(&v.read(), BodyOf::Core, owner(), vec![other])
+            .judging_writes_by(&[true, true])
+            .core_rows_seen_by_every_reader()
+    };
+    let view = act();
+    let terms = ["secret", "alder", "alder secret"].map(String::from);
+    let got = view
+        .memory()
+        .word_corpus_stats(&view, &[], &[], &terms)
+        .unwrap();
+    assert!(view.served().is_empty());
+    assert_eq!(got, narrowed::word_corpus_stats(&act(), &[], &[], &terms));
+    assert_eq!(got.documents, 1);
+    assert_eq!(got.term_df["alder"], 1);
+    assert_eq!(got.term_df["secret"], 0);
+    assert_eq!(got.term_df["alder secret"], 0);
+}
+
+#[test]
+fn corpus_stats_with_another_view_cannot_use_the_doors_wider_index() {
+    let mut v = Vault::new();
+    v.put(NOTE, 10, "alder secret");
+    let door = v.view(Window::ALWAYS);
+    let later = v.view(Window {
+        from: Some(Moment(20)),
+        until: None,
+    });
+    let got = door
+        .memory()
+        .word_corpus_stats(&later, &[], &[], &["secret".into()])
+        .unwrap();
+    assert_eq!(got.documents, 0);
+    assert_eq!(got.term_df["secret"], 0);
 }
 
 fn check(view: &NarrowedView, documents: usize, df: usize) -> Vec<Hit> {

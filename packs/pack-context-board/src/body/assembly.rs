@@ -137,13 +137,14 @@ fn fenced(call: &Call<'_>) -> bool {
     fenced.and_then(Value::as_bool).unwrap_or(true)
 }
 
-/// What one build is drawn by, read once from its view (and, for the fence, from the act's Settings).
+/// What one build is drawn by, read once from its view and the act's Settings.
 struct Settings {
     shares: BTreeMap<String, u32>,
     rows: BTreeMap<String, usize>,
     order: Vec<CollapseRank>,
     fenced: bool,
     attention_rows: usize,
+    recall_deadline_ms: u64,
 }
 
 impl Settings {
@@ -168,6 +169,11 @@ impl Settings {
         let shares = ints("budget.section").into_iter();
         let rows = ints("rows.section").into_iter();
         let attention = int("fold.attention_rows", &keys::FOLD_ATTENTION_ROWS);
+        let millis = |key: &Name, default| {
+            call.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default)
+        };
+        let rank_ms = millis(&keys::START_RANK_MS, 5_000);
+        let deadline_ms = millis(&keys::START_DEADLINE_MS, 10_000);
         Settings {
             shares: shares
                 .map(|(name, share)| (name, share.clamp(0, 100) as u32))
@@ -180,6 +186,7 @@ impl Settings {
                 .unwrap_or_default(),
             fenced: fenced(call),
             attention_rows: usize::try_from(attention).unwrap_or(0),
+            recall_deadline_ms: rank_ms.min(deadline_ms).max(1) as u64,
         }
     }
     fn rows_of(&self, section: &str) -> usize {
@@ -493,6 +500,7 @@ fn memories_section(
         inside: vec![call.cx.place],
         rows: Some(u32::try_from(rows).unwrap_or(u32::MAX)),
         reader_tokens: Some(tokens as u64),
+        deadline_ms: Some(asked.settings.recall_deadline_ms),
         ..Default::default()
     };
     let input = postcard::to_allocvec(&args).expect("plain data");

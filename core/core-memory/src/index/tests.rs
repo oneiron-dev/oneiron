@@ -1454,6 +1454,146 @@ fn a_narrowed_search_counts_only_rows_the_reader_may_see() {
     assert_ne!(search(&with, &sees_all(), &query), search(&without, &sees_all(), &query), "the test can tell: a reader who sees the row gets other scores");
 }
 
+/// The fast path can consult individual witnesses, but never a document or posting scan.
+struct PackedWords<'a>(&'a Snapshot);
+
+impl View for PackedWords<'_> {
+    fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
+        self.0.word_index()
+    }
+
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.get(key)
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.0.kind_of(kind)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        assert!(*table != TABLE_DOCUMENT && *table != TABLE_POSTING);
+        self.0.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+}
+
+#[test]
+fn corpus_stats_by_facet_match_the_scan_and_ignore_hidden_and_removed_rows() {
+    use core_rows::memory::{Holders, KIND_HOLDERS, TABLE_RECORD};
+    use core_rows::readers::Readers;
+    use core_rows::store::Draft;
+
+    let (store, mut w) = Store::open_in_memory();
+    let a = room("a");
+    let b = room("b");
+    for (table, label, place, at, text) in [
+        (NOTE, "one", a, 30, "river mill"),
+        (NOTE, "two", b, 10, "river upstream"),
+        (LETTER, "three", a, 40, "river"),
+        (LETTER, "four", b, 50, "mill"),
+    ] {
+        index(&store, &mut w, &doc(&key(&table, label), place, at, 0, text, &[]));
+    }
+    let terms = [" River ", "river", "  ", "!!!", "river mill", "mill mill", "upstream", "secret"]
+        .map(String::from);
+    let full = sees_all();
+    let recent = reader(vec![sight(world(), Some(20), 1)]);
+    let public = store.snapshot();
+    assert!(public.word_index().is_some());
+    let visible = corpus_stats(&PackedWords(&public), &full, &[], &[], &terms);
+    assert_eq!(visible.documents, 4);
+    assert_eq!(visible.term_df["river mill"], 1);
+
+    let restricted = key(&NOTE, "restricted");
+    let held = key(&NOTE, "held");
+    for row in [&restricted, &held] {
+        index(&store, &mut w, &doc(row, a, 30, 0, "secret river mill", &[]));
+    }
+    let guarded = Draft::new(restricted, NOTE, a, vec![])
+        .with_readers(Some(Readers::named([id("alice")])));
+    let holders = Draft::of(
+        crate::holders_key(&held),
+        KIND_HOLDERS,
+        a,
+        &Holders::of_writer(id("bob")),
+    );
+    apply(&mut w, Batch::new().put(guarded).put(holders)).unwrap();
+
+    let mut kind = KindDecl::new(NOTE, TABLE_RECORD, Shape::Record);
+    kind.indexed.words = true;
+    let cx = crate::WriteContext {
+        writer: crate::Writer { id: stamp(1).who, class: crate::WriterClass::Human },
+        at: Moment(1),
+    };
+    for origin in ["archive", "delete"] {
+        let new = crate::NewRecord {
+            place: a,
+            text: "secret river mill".into(),
+            fields: Default::default(),
+            source: crate::Source::UserStated,
+            level: 0,
+            written_from: vec![],
+            origin: origin.as_bytes().to_vec(),
+            occurred: None,
+        };
+        let (rid, batch) = crate::put_record(&store.snapshot(), &kind, &cx, new).unwrap();
+        apply(&mut w, batch).unwrap();
+        let row = crate::record_key(rid);
+        let snap = store.snapshot();
+        let remove = if origin == "archive" {
+            crate::archive(&snap, &cx, &row)
+        } else {
+            crate::delete(&snap, &cx, &row, crate::DeleteCause::Asked)
+        };
+        apply(&mut w, remove.unwrap()).unwrap();
+    }
+
+    let snap = store.snapshot();
+    for scope in [&full, &recent] {
+        for tables in [vec![], vec![NOTE], vec![LETTER]] {
+            let selected = tables.iter().cloned().collect();
+            for inside in [vec![], vec![a], vec![b]] {
+                let got = corpus_stats(&PackedWords(&snap), scope, &tables, &inside, &terms);
+                let oracle = |view: &Snapshot| {
+                    words::corpus_stats(view, Narrowing::Scope(scope), &selected, &inside, &terms)
+                };
+                assert_eq!(got, oracle(&snap));
+                assert_eq!(got, oracle(&public));
+                assert_eq!(got.term_df["secret"], 0);
+            }
+        }
+    }
+    assert_eq!(corpus_stats(&PackedWords(&snap), &full, &[], &[], &terms), visible);
+}
+
+#[test]
+fn corpus_stats_drop_a_term_cut_between_packed_posting_chunks() {
+    let (store, mut w) = Store::open_in_memory();
+    let before = store.snapshot();
+    let mut batch = Batch::new();
+    for i in 0..256 {
+        let row = key(&NOTE, &i.to_string());
+        let d = doc(&row, world(), 1, 0, "river mill", &[]);
+        batch = batch.and(entries_for(&before, &d, &ALL));
+    }
+    apply(&mut w, batch).unwrap();
+    let snap = store.snapshot();
+    let scope = sees_all();
+    for (term, looks) in [("river", 2), ("river mill", 6)] {
+        let view = WalkDeadline { store: &snap, left: looks.into(), cut: false.into() };
+        let stats = word_corpus_stats(
+            &snap, &view, &[], &[], &[term.into()], Some(&scope), &|_| true, &|_| true,
+        )
+        .unwrap();
+        assert_eq!(stats.documents, 256);
+        assert!(view.cut.get());
+        assert!(stats.term_df.is_empty());
+    }
+}
+
 #[test]
 fn index_admitted_now_excludes_row_with_row_readers_field() {
     use crate::lineage::{Lineage, lineage_draft};

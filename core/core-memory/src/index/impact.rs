@@ -12,16 +12,18 @@
 //! Between the documents it counts and the parts of a term's postings it asks the view for the time
 //! ([`View::past_deadline`]). Past the act's deadline it adds up no more, and gives the best of what it scored by then.
 
-use super::words::{add_document, channel_terms, contribution, idf, means, term_id};
+use super::words::{add_document, channel_terms, contribution, idf, means, term_id, tokenise};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};
 use crate::read::{HitRead, HowFar, in_order, read_back};
 use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_rows::memory::WordCorpusStats;
 use core_rows::scope::{Moment, Place, ScopeValue, Window};
 use core_rows::store::{ReaderRule, RowKey, View};
 use core_rows::words::{Corpus, Facet, Impact, LARGE, Lot, NO_FACET, PAGE, Page, WordIndex, unpacked};
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 
 pub fn whole_sight(scope: &ScopeValue, facet: &Facet) -> bool {
     let sees = |(place, level): &(Place, u8)| {
@@ -33,14 +35,27 @@ pub fn whole_sight(scope: &ScopeValue, facet: &Facet) -> bool {
     sees(&(facet.ground.1, facet.ground.2)) && facet.sources.iter().all(sees)
 }
 
+// A scoped call without the Gate has no declaration history to prove a
+// current Holders kind was always held.
+fn scoped_whole<'a>(
+    view: &'a dyn View,
+    scope: &'a ScopeValue,
+    index: &'a dyn WordIndex,
+) -> impl Fn(&Facet) -> bool + 'a {
+    move |facet| {
+        whole_sight(scope, facet)
+            && index
+                .kinds_at(&facet.ground.0, facet.ground.1)
+                .into_iter()
+                .all(|kind| view.kind_of(kind) != Some(ReaderRule::Holders))
+    }
+}
+
 /// The search of a whole snapshot for one reader's scope value; `None`: the snapshot keeps no counts, or the query asks
 /// for a vector too.
 pub(super) fn scoped(view: &dyn View, scope: &ScopeValue, query: &Query) -> Option<Vec<Hit>> {
     let mut hits = Vec::new();
-    let index = view.word_index()?;
-    // A scoped call without the Gate has no declaration history to prove a
-    // current Holders kind was always held.
-    let whole = |f: &Facet| whole_sight(scope, f) && index.kinds_at(&f.ground.0, f.ground.1).into_iter().all(|kind| view.kind_of(kind) != Some(ReaderRule::Holders));
+    let whole = scoped_whole(view, scope, view.word_index()?);
     walk_words(view, view, query, Some(scope), &sights_reach(scope), &whole, &mut |hit| {
         hits.push(hit);
         hits.len() < query.limit
@@ -68,10 +83,81 @@ pub fn walk_words(
     let index = base.word_index()?;
     let words = channel_terms(query.words.as_deref().filter(|_| query.vector.is_none())?).0;
     let terms: Vec<Id> = words.keys().map(|word| term_id(word)).collect();
-    let narrowing = scope.map_or(Narrowing::View, Narrowing::Scope);
-    let search = Search { index, base, view, narrowing, pages: index.pages(), judged: RefCell::default() };
+    let search = Search::new(index, base, view, scope);
     search.walk(query, &terms, possible, whole, each);
     Some(())
+}
+
+pub(super) fn corpus_stats_scoped(
+    view: &dyn View,
+    scope: &ScopeValue,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+) -> Option<WordCorpusStats> {
+    let whole = scoped_whole(view, scope, view.word_index()?);
+    word_corpus_stats(view, view, tables, inside, terms, Some(scope), &sights_reach(scope), &whole)
+}
+
+// The same bound and normalization as words::corpus_stats, before sorting the keys.
+const MAX_CORPUS_STATS_TERMS: usize = 256;
+
+/// The corpus and document frequencies over the same admitted facets as [`walk_words`].
+/// `None` leaves the table scan to a caller whose snapshot has no packed index.
+pub fn word_corpus_stats(
+    base: &dyn View,
+    view: &dyn View,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+    scope: Option<&ScopeValue>,
+    possible: &dyn Fn(&Place) -> bool,
+    whole: &dyn Fn(&Facet) -> bool,
+) -> Option<WordCorpusStats> {
+    let search = Search::new(base.word_index()?, base, view, scope);
+    // As in words::corpus, only a complete sum over the view can score a later search.
+    let keep = (scope.is_none() && inside.is_empty()).then(|| {
+        let mut what = b"memory.index.words.corpus".to_vec();
+        for table in tables.iter().collect::<BTreeSet<_>>() {
+            what.push(0);
+            what.extend_from_slice(table.as_str().as_bytes());
+        }
+        what
+    });
+    let keep = keep.filter(|what| view.kept(what).is_none());
+    let (counts, corpus) = search.plan(tables, inside, possible, whole);
+    if let Some(what) = keep && !view.past_deadline() {
+        view.keep(&what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
+    }
+    let mut keys = BTreeSet::new();
+    for term in terms {
+        let key = term.trim().to_lowercase();
+        if !key.is_empty() && keys.insert(key) && keys.len() == MAX_CORPUS_STATS_TERMS {
+            break;
+        }
+    }
+    let mut term_df = BTreeMap::new();
+    let mut witness = None;
+    for key in keys {
+        if view.past_deadline() {
+            break;
+        }
+        let Some(df) = search.term_df(&counts, &key, &mut witness) else {
+            break;
+        };
+        term_df.insert(key, df);
+    }
+    // A narrowed view records evidence of the count as weighed, not handed to the act.
+    // One admitted witness suffices even when the plan used only facet sums.
+    if scope.is_none()
+        && let Some(document) = witness
+        && !search.asked(document)
+        && !view.past_deadline()
+        && let Some((key, _)) = search.index.witness(document)
+    {
+        view.get(&key);
+    }
+    Some(WordCorpusStats { documents: corpus.documents, term_df })
 }
 
 /// How the documents of one facet are counted.
@@ -104,7 +190,17 @@ struct Search<'a> {
     judged: RefCell<Vec<u8>>,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    fn new(
+        index: &'a dyn WordIndex,
+        base: &'a dyn View,
+        view: &'a dyn View,
+        scope: Option<&'a ScopeValue>,
+    ) -> Self {
+        let narrowing = scope.map_or(Narrowing::View, Narrowing::Scope);
+        Self { index, base, view, narrowing, pages: index.pages(), judged: RefCell::default() }
+    }
+
     fn usable(&self, facet: &Facet) -> bool {
         !facet.individual
             && facet.held_by.is_none()
@@ -158,13 +254,19 @@ impl Search<'_> {
     }
 
     /// How each facet is counted, by its number, and the corpus the reader sees.
-    fn plan(&self, query: &Query, possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool) -> (Vec<Count>, Corpus) {
+    fn plan(
+        &self,
+        tables: &[Name],
+        inside: &[Place],
+        possible: &dyn Fn(&Place) -> bool,
+        whole: &dyn Fn(&Facet) -> bool,
+    ) -> (Vec<Count>, Corpus) {
         let mut counts = Vec::new();
         let mut corpus = Corpus::default();
         for (number, facet, sum) in self.index.numbered() {
             let count = match () {
-                () if !query.tables.is_empty() && !query.tables.contains(&facet.ground.0) => Count::Not,
-                () if !facet.ground.1.is_inside_one_of(&query.inside) => Count::Not,
+                () if !tables.is_empty() && !tables.contains(&facet.ground.0) => Count::Not,
+                () if !facet.ground.1.is_inside_one_of(inside) => Count::Not,
                 () if !possible(&facet.ground.1) => Count::Not,
                 () if self.usable(facet) && whole(facet) => Count::Whole,
                 () => Count::Each,
@@ -231,8 +333,65 @@ impl Search<'_> {
         })
     }
 
+    /// Visit only live, admitted postings. A cut part invalidates the entire frequency.
+    fn postings(
+        &self,
+        counts: &[Count],
+        term: &str,
+        mut each: impl FnMut(u32, u32),
+    ) -> Option<()> {
+        for lot in self.index.lots(&term_id(term)) {
+            for part in lot.documents.chunks(POSTINGS_A_LOOK) {
+                if self.view.past_deadline() {
+                    return None;
+                }
+                for &document in part {
+                    let (page, at) = self.at(document);
+                    match counted(counts, page.facet[at]) {
+                        Count::Not => continue,
+                        Count::Each if !self.gives(document) => continue,
+                        _ => each(document, page.scored_as[at]),
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn term_df(&self, counts: &[Count], key: &str, witness: &mut Option<u32>) -> Option<u64> {
+        let tokens = tokenise(key);
+        if tokens.iter().any(|t| t == key) {
+            let mut df = 0;
+            self.postings(counts, key, |document, _| {
+                witness.get_or_insert(document);
+                df += 1;
+            })?;
+            return Some(df);
+        }
+        // Intersect by row as the scan does, even for older postings split across documents.
+        // Check each posting's own visibility before using its common number.
+        let mut rows: Option<HashSet<u32>> = None;
+        for part in tokens.into_iter().collect::<BTreeSet<_>>() {
+            if self.view.past_deadline() {
+                return None;
+            }
+            let mut next = HashSet::new();
+            self.postings(counts, &part, |document, row| {
+                witness.get_or_insert(document);
+                if rows.as_ref().is_none_or(|previous| previous.contains(&row)) {
+                    next.insert(row);
+                }
+            })?;
+            if next.is_empty() {
+                return Some(0);
+            }
+            rows = Some(next);
+        }
+        Some(rows.map_or(0, |rows| rows.len() as u64))
+    }
+
     fn walk(&self, query: &Query, terms: &[Id], possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool, each: &mut dyn FnMut(Hit) -> bool) {
-        let (counts, corpus) = self.plan(query, possible, whole);
+        let (counts, corpus) = self.plan(&query.tables, &query.inside, possible, whole);
         let mean = means(&corpus);
         let any_each = counts.contains(&Count::Each);
         let mut scores = vec![0f64; self.pages.len() * PAGE];

@@ -1651,6 +1651,11 @@ impl MemoryCalls for ActMemory<'_> {
         self.0.note_searched();
         let steps = self.0.steps();
         let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Words));
+        if std::ptr::addr_eq(view, self.0 as &dyn View)
+            && let Some(stats) = self.0.word_corpus_stats(tables, inside, terms)
+        {
+            return Some(stats);
+        }
         Some(narrowed::word_corpus_stats(view, tables, inside, terms))
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {

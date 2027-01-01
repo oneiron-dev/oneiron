@@ -32,7 +32,7 @@ use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
 use core_memory::read::{HitRead, HowFar, in_order, read_back};
 use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
-use core_rows::memory::{EntityBody, EntityId, RecordBody};
+use core_rows::memory::{EntityBody, EntityId, RecordBody, WordCorpusStats};
 use core_rows::scope::level;
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{
@@ -385,6 +385,8 @@ pub struct NarrowedView {
     own_pack_alone: Option<bool>,
     /// `Some` while a sum is computed that this view will keep ([`View::kept`]): the held rows read for it so far.
     summing: RefCell<Option<Vec<ServedRow>>>,
+    /// Facet sums depend on the whole snapshot, not just the tables read for individual rows.
+    packed_sum: std::cell::Cell<bool>,
     /// Row hook-start-flat-with-notes: for each row an index entry of this act named, what its judgement asks of the
     /// row as it stands, whoever reads ([`IndexRowNow`]): read once per row and act, not once per entry and reader. It
     /// goes when the act sees its own inner commit (`base` changes).
@@ -522,6 +524,7 @@ impl KeptScope<'_> {
 /// tables it was made with (the same ones, not ones like them), the sum, and the held rows that were read for it.
 struct KeptSum {
     tables: Arc<Tables>,
+    snapshot: Option<u64>,
     sum: Vec<u8>,
     held: Vec<ServedRow>,
 }
@@ -742,6 +745,7 @@ struct AllHoldersWordView<'a> {
     base: &'a Snapshot,
     view: &'a NarrowedView,
     all_holders: bool,
+    without_scope: bool,
     admitted: RefCell<HashMap<RowKey, bool>>,
 }
 
@@ -750,6 +754,7 @@ impl<'a> AllHoldersWordView<'a> {
         Self {
             base,
             view,
+            without_scope: false,
             all_holders,
             admitted: RefCell::new(HashMap::new()),
         }
@@ -771,6 +776,12 @@ impl<'a> AllHoldersWordView<'a> {
             return false;
         };
         if !self.view.gives_in(self.base, self.base, key, row) {
+            return false;
+        }
+        if self.without_scope
+            && !self.view.core_rows_seen_by_every_reader
+            && !self.view.core_memory_admits_in(self.base, key, row)
+        {
             return false;
         }
         !self.all_holders || self.admits(&of.row)
@@ -953,6 +964,7 @@ impl NarrowedView {
             packs: Vec::new(),
             own_pack_alone: None,
             summing: RefCell::new(None),
+            packed_sum: std::cell::Cell::new(false),
             index_rows_now: RefCell::new(BTreeMap::new()),
             shown_kept: RefCell::new(None),
             documents_given: RefCell::new(BTreeMap::new()),
@@ -3927,6 +3939,40 @@ impl NarrowedView {
             .all(|reader| reader.admits_place_any_time_in(Some(&*base), place))
     }
 
+    /// Like a word walk, a count uses the snapshot's sums only for facets seen whole.
+    /// There is no separate caller scope here: individual entries must pass the view.
+    pub(crate) fn word_corpus_stats(
+        &self,
+        tables: &[Name],
+        inside: &[Place],
+        terms: &[String],
+    ) -> Option<WordCorpusStats> {
+        let base = self.whole();
+        let possible = |place: &Place| self.possible_word_ground(place);
+        let whole = |facet: &core_rows::words::Facet| self.whole_word_facet(&base, facet);
+        let stats = |view: &dyn View| {
+            core_memory::index::word_corpus_stats(
+                &base, view, tables, inside, terms, None, &possible, &whole,
+            )
+        };
+        match &self.body {
+            BodyOf::Pack(_) => {
+                self.weighs(true);
+                self.packed_sum.set(true);
+                let answer = stats(self);
+                self.packed_sum.set(false);
+                self.weighs(false);
+                answer
+            }
+            BodyOf::Core => {
+                let multi_judge = self.has_multiple_judging_holders();
+                let mut guard = AllHoldersWordView::new(&base, self, multi_judge);
+                guard.without_scope = true;
+                stats(&guard)
+            }
+        }
+    }
+
     /// The search by words of this view, over the counts its snapshot keeps ([`core_memory::index::walk_words`]): for a
     /// pack's body narrowed to the act's readers; for a core body, whose reads are its own to judge, by the `scope` it
     /// names, and when `core_rows_seen_by_every_reader` is set or any reader carries narrowed grants, narrowed on
@@ -4934,7 +4980,8 @@ impl View for NarrowedView {
             .borrow()
             .kept(&self.kept_scope()?.kept_name(what))
             .and_then(|value| value.downcast::<KeptSum>().ok())
-            .filter(|kept| Arc::ptr_eq(&kept.tables, &self.tables));
+            .filter(|kept| Arc::ptr_eq(&kept.tables, &self.tables))
+            .filter(|kept| kept.snapshot.is_none_or(|seq| seq == self.seq()));
         match kept {
             Some(kept) => {
                 // The rows of a sum were weighed for it, not handed (objective 52).
@@ -4980,6 +5027,7 @@ impl View for NarrowedView {
             &read,
             Arc::new(KeptSum {
                 tables: self.tables.clone(),
+                snapshot: self.packed_sum.get().then(|| self.seq()),
                 sum: sum.to_vec(),
                 held,
             }),

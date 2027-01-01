@@ -36,7 +36,7 @@
 pub mod graph;
 mod doc_head;
 mod impact;
-pub use impact::{sights_reach, walk_words, whole_sight};
+pub use impact::{sights_reach, walk_words, whole_sight, word_corpus_stats};
 mod order;
 pub mod physics_embed;
 mod upkeep;
@@ -317,6 +317,9 @@ pub fn corpus_stats(
     inside: &[Place],
     terms: &[String],
 ) -> core_rows::memory::WordCorpusStats {
+    if let Some(stats) = impact::corpus_stats_scoped(view, scope, tables, inside, terms) {
+        return stats;
+    }
     let tables: BTreeSet<Name> = tables.iter().cloned().collect();
     words::corpus_stats(view, Narrowing::Scope(scope), &tables, inside, terms)
 }
