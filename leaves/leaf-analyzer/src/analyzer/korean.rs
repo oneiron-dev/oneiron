@@ -171,6 +171,3 @@ pub enum DictLoadError {
         source: std::io::Error,
     },
 }
-
-#[cfg(test)]
-mod tests {}

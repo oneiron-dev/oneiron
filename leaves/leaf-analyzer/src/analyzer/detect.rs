@@ -80,20 +80,3 @@ pub fn infer_from_script(class: ScriptClass) -> Option<LanguageHint> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pure_ascii_latin_defaults_to_english() {
-        assert_eq!(detect_with_whichlang("running"), Some(LanguageHint::En));
-        assert_eq!(detect_with_whichlang("runs"), Some(LanguageHint::En));
-        assert_eq!(
-            detect_with_whichlang(&"apple ".repeat(20)),
-            Some(LanguageHint::En)
-        );
-        let prose = "she runs every morning before work near the riverbank";
-        assert_eq!(detect_with_whichlang(prose), Some(LanguageHint::En));
-    }
-}

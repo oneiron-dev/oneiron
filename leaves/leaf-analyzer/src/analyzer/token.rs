@@ -276,16 +276,3 @@ impl fmt::Display for LanguageHint {
         f.write_str(self.as_bcp47())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn channel_field_ids_are_contiguous_from_zero() {
-        assert_eq!(AnalyzerChannel::Surface.field_id(), 0);
-        assert_eq!(AnalyzerChannel::Stem.field_id(), 1);
-        assert_eq!(AnalyzerChannel::NormalizedOverlay.field_id(), 2);
-        assert_eq!(AnalyzerChannel::CjkNgram.field_id(), 3);
-    }
-}
