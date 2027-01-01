@@ -1,30 +1,30 @@
 # Untangle scoreboard
 
-At `8639cfa9e4`, the branch has removed **265,407 test lines (31.29%)** and **28,561 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **293.968 KLOC removed**. The target is 45–55% fewer test lines.
+At `e532957d97`, the branch has removed **266,361 test lines (31.41%)** and **28,820 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **295.181 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +35 other text lines, excluding this scoreboard. The net change across all those files is **-291,683 lines**.
+Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +29 other text lines, excluding this scoreboard. The net change across all those files is **-292,902 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leaves | 29,981 | 28,876 | 12,310 | 8,129 | 4,181 | 206 → 161 |
-| core | 334,197 | 323,816 | 319,331 | 197,854 | 121,477 | 3,331 → 3,172 |
-| packs | 310,233 | 303,274 | 218,038 | 161,009 | 57,029 | 3,695 → 3,218 |
-| hosts | 202,288 | 194,917 | 234,104 | 165,717 | 68,387 | 2,385 → 2,023 |
+| leaves | 29,981 | 28,870 | 12,310 | 8,129 | 4,181 | 206 → 161 |
+| core | 334,197 | 323,771 | 319,331 | 197,125 | 122,206 | 3,331 → 3,170 |
+| packs | 310,233 | 303,193 | 218,038 | 160,890 | 57,148 | 3,695 → 3,216 |
+| hosts | 202,288 | 194,795 | 234,104 | 165,611 | 68,493 | 2,385 → 2,022 |
 | proofs | 0 | 0 | 36,883 | 29,266 | 7,617 | 108 → 104 |
-| components | 42,063 | 39,516 | 25,670 | 19,181 | 6,489 | 438 → 278 |
+| components | 42,063 | 39,511 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | import | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 892,960 | 848,121 | 582,714 | 265,407 | 10,209 → 8,993 |
+| **All Rust** | 921,521 | 892,701 | 848,121 | 581,760 | 266,361 | 10,209 → 8,988 |
 
 ## Production changes
 
-At `8639cfa9e412`, the production and other Rust files have **22,343 fewer lines containing code**, 5,741 fewer comment-only lines and 477 fewer blank lines. The test reduction includes 220,619 lines containing code. The same source comparison found 1,584 fewer `if` expressions and 1,102 fewer `match` arms outside tests.
+At `e532957d9702`, the production and other Rust files have **22,417 fewer lines containing code**, 5,955 fewer comment-only lines and 448 fewer blank lines. The test reduction includes 221,408 lines containing code. The same source comparison found 1,604 fewer `if` expressions and 1,133 fewer `match` arms outside tests.
 
 | Selected area | Code before | Code now | Code lines cut |
 | --- | ---: | ---: | ---: |
-| `hosts/node` | 125,095 | 121,209 | 3,886 |
-| `core/core-gate` | 96,572 | 92,877 | 3,695 |
+| `hosts/node` | 125,095 | 121,162 | 3,933 |
+| `core/core-gate` | 96,572 | 92,850 | 3,722 |
 | `components/neon-decode` | 33,582 | 31,310 | 2,272 |
 | `hosts/home` | 16,186 | 15,210 | 976 |
 | `packs/pack-talk` | 21,150 | 20,177 | 973 |
@@ -32,21 +32,15 @@ At `8639cfa9e412`, the production and other Rust files have **22,343 fewer lines
 
 The split uses the same Rust test regions as the totals. A blank line has no non-whitespace bytes. On other lines the Rust syntax tree identifies comment spans. A line with any remaining code counts once, including a line with a trailing comment. Syntax counts are before macro expansion. They describe the source and do not measure runtime cost.
 
-The most recent changes bring together decisions that used to live in several callers.
-
-- Gate checks a quoted charge in one place for both preview and reservation. Duplex connections settle through one path. Gate reads keep the original snapshot beside the staged rows, so newer staged data still goes through the original disclosure checks.
-- Both memory search paths share term selection and frequency counts. A timed scan moves one page of pending rows at a time. GPU job placement and service both reserve the same card and capacity amounts.
-- Node handles local job replay and receipt lookup together. It uses one request decoder and reply format for the shared parts of the door protocols. Session hooks read and write one mark format. Talk classifies a request the same way when reading and posting it.
-
 ## Next pass for Nixi
 
-Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `8fab312c3b72` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
+Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `e532957d9702` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
 
 Start with `host-node` (1,716), `core-gate` (1,365), `core-pack-api` (1,202), `pack-gpu-jobs` (1,108), `core-memory` (1,064) and `proofs-host` (978). Group aliases by definition. Check downstream, feature-specific, generated and platform callers. Separate test-only exposure from supported public contracts. Prefer private or `pub(crate)` for proven internal details. Review breaking changes separately. Preserve CLI, wire, declaration, authority and refusal contracts.
 
 ### Targeted reviews after the concurrent work lands
 
-The hard fence contains **19,761 test lines** in this inventory. At `8639cfa9e4`, another 84,593 lines would be needed to reach even 350,000 lines of savings. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
+The hard fence contains **19,761 test lines** in this inventory. At `e532957d9702`, another 83,639 lines would be needed to reach even 350,000 lines of savings. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
 
 | Suggested owner | Scope at `70058be01d` | What to check |
 | --- | --- | --- |
@@ -101,8 +95,26 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Gate, Replica and packs | Gate reuses membership and traversal setups. Replica checks current and historical images together. Talk tests literal exchanges at the room boundary. Inference checks codecs at the peer. | The 12-package selection passed 2,058 tests with eight existing ignores. The 45 changed files matched both source snapshots. |
 | Board and memory fixtures | The first run found incomplete fixture data in Notes, Memory and Board. The next run isolated forwarded child acknowledgments and a stale executable. | The second run passed 1,417 tests with 14 ignored. All six Memory and claim cases passed. Seven Board fork tests failed, then all eight passed after repair. The Board memory query still needs a fresh Home binary with the matching source stamp. |
 | Gate and duplex | Proposal checks now live beside caller replay. Preview and reservation use the same quota checks. Active exchanges have one cleanup path. | Gate and Gate Tests passed 953 tests with eight ignored. A test-only import was corrected while the build ran. |
-| Test dependencies | Removed 72 direct development dependencies across 43 crates. The lockfile lost only those edges. | Cargo showed identical workspace package versions and enabled features for Apple Silicon macOS and x86-64 Linux. The locked all-targets check passed on macOS. |
+| Test dependencies | Removed 74 direct development dependencies across 43 crates. Other fixture changes added 16 across 11 crates. The branch has 58 fewer direct development dependencies overall. The store pilot also dropped an unused runtime dependency on Scope. | Cargo showed identical workspace package versions and enabled features for Apple Silicon macOS and x86-64 Linux. The locked all-targets check passed on macOS. |
 | Search, GPU, Node and Talk | The seven refactors above removed 696 lines in 21 files. | The locked all-targets workspace check passed after each group of production changes. Runtime results are being collected separately. |
+| Node startup and Gate writes | Startup keeps replies with the task that produced them and renders a page once. Awaited and completed calls share journal evidence and write preconditions. | The functions fell from 1,313 to 837 lines and 958 to 796 lines. The files together shrank by 76 lines. The remaining difference moved to named helpers. |
+| Node on macOS | Process inspection now shares buffer sizing and registration across its consumers. | One duplicate unsafe block was removed. The locked all-targets workspace check passed. |
+| Node fixtures | JavaScript checks the original trap location and strict-mode overflow. Wasm updates only successful results. Socket tests use matching limits and check for an actual end of stream. The duplicate delivery test sends the original request. | The five failures in the wider library run passed together in three consecutive reruns. |
+| Form pairs | One test helper pairs 164 same-name published forms with independent values in 12 packages. The direct declaration assertions in Lens and Document Editing stay separate. | All 18 selected tests passed. The inventory of literal and type pairs matched. |
+| Private comments | Removed 147 comments that repeated the adjacent declarations. | The Rust syntax trees of all 96 files matched after comments were excluded. |
+| Proof inputs | Restored the complete Gate Read types source required by Wave 8 after a fixture edit changed its digest. | All 16 file digests matched. The saved Linux results were checked again against the selected inputs. |
+
+### Integration checks
+
+At `e532957d9702` the locked macOS workspace check of all targets passed. The full native workspace runtime run is in progress. The form, package order and guard checks passed. All 1,885 tracked selectors remain accounted for relative to the base, with 14 cases flagged for manual review.
+
+The API inventory found the same 32,269 public names, 4,676 pack identities, 996 form walks and 50 declaration test bindings. Two retry constants use the existing shared values 5 and 60. The public SHA-256 text predicate reexports the matching implementation. Name counts alone do not establish API compatibility.
+
+Three checks remain open.
+
+- The lane's per-file guard rejects 28 changed files, including 22 test module moves, two original files containing NUL bytes, two changes to test visibility or lint attributes and both ends of a moved lane fixture. The checker is unchanged. These exceptions require review before a lane hand-in.
+- The boundary linter reports 346 hard findings against 431 at the base. Some are new. They include direct Gate access from Node fixtures as well as unrelated functions named `worker`.
+- The repository's 40,000-line budget still fails for `core-gate` and `host-node`, the same two crates as the base. The budget tool counts a different set of files from this scoreboard.
 
 ### Guard evidence
 
@@ -130,7 +142,7 @@ The pinned Anneal fork is `3271719cf1c85ee5730dc9a7789bfcfa999d080b`. Rust captu
 | Wave 8 | All 14 historical Gate projections verified. | 31 of 31 |
 | Additional local predicates | Tensor extent, nearest-even rounding, renewal deadlines, HTTP deletion evidence and training cost. | 12 of 12 |
 
-The Linux evidence index at `8fab312c3b72` matched 108 selected verification units and 110 distinct rejected mutations, including 59 original units without a new mutation count. The totals include the rows above. Wave 6 and Wave 8 runner sources differ from the archived runs. The selected Rust, Lean and mutation inputs matched. This verifies the selected functions only. A full proof replay on the final branch is pending. The temporary Agent37 VM was deleted after collecting its logs. Its baseline workspace build yielded no completed runtime result.
+The Linux evidence index at `e532957d9702` matched 108 selected verification units and 110 distinct rejected mutations, including 59 original units without a new mutation count. The totals include the rows above. Wave 6 and Wave 8 runner sources differ from the archived runs. The selected Rust, Lean and mutation inputs matched. This verifies the selected functions only. A full proof replay on the final branch is pending. The temporary Agent37 VM was deleted after collecting its logs. Its baseline workspace build yielded no completed runtime result.
 
 ### Platform inventory
 
@@ -142,97 +154,105 @@ The table includes crates with committed Rust changes. A negative cut means the 
 
 | Crate or path | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `components/neon-decode` | 39,665 | 37,118 | 25,670 | 19,181 | 6,489 | 438 → 278 |
+| `components/neon-decode` | 39,665 | 37,113 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | `core/core-base` | 1,267 | 1,231 | 717 | 531 | 186 | 27 → 24 |
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
 | `core/core-checkin` | 6,264 | 6,094 | 6,132 | 3,427 | 2,705 | 94 → 88 |
 | `core/core-decls` | 2,767 | 2,719 | 669 | 569 | 100 | 29 → 27 |
-| `core/core-gate` | 112,648 | 108,363 | 87,535 | 49,566 | 37,969 | 548 → 526 |
-| `core/core-gate-bodies` | 27,332 | 26,511 | 20,417 | 11,029 | 9,388 | 195 → 178 |
-| `core/core-gate-read` | 33,214 | 30,898 | 37,989 | 18,974 | 19,015 | 238 → 235 |
+| `core/core-gate` | 112,648 | 108,332 | 87,535 | 49,122 | 38,413 | 548 → 525 |
+| `core/core-gate-bodies` | 27,332 | 26,509 | 20,417 | 10,987 | 9,430 | 195 → 177 |
+| `core/core-gate-read` | 33,214 | 30,898 | 37,989 | 18,997 | 18,992 | 238 → 236 |
 | `core/core-gate-tests` | 11 | 0 | 57,445 | 35,513 | 21,932 | 444 → 428 |
 | `core/core-grant` | 10,401 | 10,352 | 7,758 | 5,654 | 2,104 | 97 → 96 |
 | `core/core-line` | 1,996 | 1,965 | 1,343 | 1,087 | 256 | 40 → 40 |
-| `core/core-machine` | 4,613 | 4,430 | 2,796 | 1,992 | 804 | 62 → 54 |
-| `core/core-memory` | 24,931 | 24,401 | 17,808 | 12,701 | 5,107 | 235 → 210 |
-| `core/core-pack` | 6,720 | 6,451 | 7,284 | 5,658 | 1,626 | 141 → 138 |
-| `core/core-pack-api` | 12,540 | 12,439 | 4,248 | 2,048 | 2,200 | 66 → 53 |
+| `core/core-machine` | 4,613 | 4,429 | 2,796 | 1,992 | 804 | 62 → 54 |
+| `core/core-memory` | 24,931 | 24,397 | 17,808 | 12,701 | 5,107 | 235 → 210 |
+| `core/core-pack` | 6,720 | 6,451 | 7,284 | 5,606 | 1,678 | 141 → 137 |
+| `core/core-pack-api` | 12,540 | 12,437 | 4,248 | 2,048 | 2,200 | 66 → 53 |
 | `core/core-people` | 5,149 | 5,088 | 2,689 | 1,969 | 720 | 63 → 61 |
 | `core/core-project` | 2,708 | 2,666 | 2,060 | 1,433 | 627 | 48 → 43 |
-| `core/core-replica` | 16,677 | 15,756 | 20,538 | 10,940 | 9,598 | 212 → 200 |
+| `core/core-replica` | 16,677 | 15,754 | 20,538 | 10,815 | 9,723 | 212 → 200 |
 | `core/core-rows` | 5,336 | 5,326 | 1,319 | 1,008 | 311 | 46 → 40 |
-| `core/core-run` | 5,858 | 5,834 | 2,387 | 1,972 | 415 | 55 → 56 |
-| `core/core-schedule` | 2,083 | 2,063 | 921 | 841 | 80 | 34 → 35 |
+| `core/core-run` | 5,858 | 5,833 | 2,387 | 1,972 | 415 | 55 → 56 |
+| `core/core-schedule` | 2,083 | 2,061 | 921 | 841 | 80 | 34 → 35 |
 | `core/core-scope` | 5,585 | 5,513 | 3,830 | 2,964 | 866 | 86 → 85 |
 | `core/core-secret` | 15,722 | 15,500 | 13,041 | 10,123 | 2,918 | 245 → 235 |
-| `core/core-setting` | 6,437 | 6,352 | 6,942 | 4,612 | 2,330 | 105 → 102 |
+| `core/core-setting` | 6,437 | 6,352 | 6,942 | 4,523 | 2,419 | 105 → 102 |
 | `core/core-vault` | 2,664 | 2,614 | 1,135 | 915 | 220 | 35 → 32 |
 | `hosts` | 0 | 107 | 0 | 76 | -76 | 0 → 0 |
 | `hosts/built-from` | 537 | 536 | 0 | 0 | 0 | 0 → 0 |
 | `hosts/door-client` | 7,719 | 7,394 | 2,834 | 2,206 | 628 | 52 → 40 |
-| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,508 | 33,517 | 811 → 715 |
+| `hosts/home` | 18,415 | 17,154 | 104,025 | 70,508 | 33,517 | 811 → 715 |
 | `hosts/host-swarm-history` | 1,415 | 1,316 | 1,479 | 1,097 | 382 | 31 → 9 |
-| `hosts/iroh-transport` | 4,306 | 4,241 | 3,088 | 1,964 | 1,124 | 57 → 45 |
+| `hosts/iroh-transport` | 4,306 | 4,238 | 3,088 | 1,964 | 1,124 | 57 → 45 |
 | `hosts/job-unit` | 3,045 | 2,743 | 4,310 | 1,893 | 2,417 | 40 → 15 |
-| `hosts/mcp` | 19,867 | 18,695 | 14,895 | 9,616 | 5,279 | 162 → 117 |
+| `hosts/mcp` | 19,867 | 18,691 | 14,895 | 9,613 | 5,282 | 162 → 117 |
 | `hosts/native-tools` | 1,512 | 1,507 | 1,513 | 1,210 | 303 | 18 → 15 |
-| `hosts/node` | 145,472 | 141,221 | 101,960 | 77,147 | 24,813 | 1,214 → 1,067 |
+| `hosts/node` | 145,472 | 141,109 | 101,960 | 77,044 | 24,916 | 1,214 → 1,066 |
 | `import/old` | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
-| `leaves/leaf-analyzer` | 4,765 | 4,351 | 921 | 692 | 229 | 18 → 11 |
+| `leaves/leaf-analyzer` | 4,765 | 4,346 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
 | `leaves/leaf-cuda` | 1,553 | 1,531 | 427 | 190 | 237 | 11 → 8 |
 | `leaves/leaf-fixed-shape-runtime` | 5,482 | 5,003 | 602 | 425 | 177 | 10 → 11 |
 | `leaves/leaf-keystore` | 5,471 | 5,288 | 3,899 | 2,239 | 1,660 | 85 → 53 |
-| `leaves/leaf-temporal` | 1,023 | 1,049 | 367 | 231 | 136 | 12 → 8 |
-| `packs` | 0 | 1,048 | 219 | 1,732 | -1,513 | 0 → 7 |
-| `packs/forms-board` | 271 | 274 | 46 | 46 | 0 | 1 → 1 |
-| `packs/forms-model-call` | 1,201 | 1,042 | 918 | 498 | 420 | 8 → 8 |
+| `leaves/leaf-temporal` | 1,023 | 1,048 | 367 | 231 | 136 | 12 → 8 |
+| `packs` | 0 | 1,048 | 219 | 1,741 | -1,522 | 0 → 7 |
+| `packs/forms-agentdef` | 257 | 257 | 49 | 43 | 6 | 1 → 1 |
+| `packs/forms-board` | 271 | 274 | 46 | 36 | 10 | 1 → 1 |
+| `packs/forms-dispatch` | 626 | 626 | 60 | 47 | 13 | 1 → 1 |
+| `packs/forms-experiment-loop` | 241 | 241 | 40 | 34 | 6 | 1 → 1 |
+| `packs/forms-gpu` | 1,075 | 1,075 | 105 | 83 | 22 | 1 → 1 |
+| `packs/forms-grant-slate` | 328 | 328 | 48 | 46 | 2 | 1 → 1 |
+| `packs/forms-lens` | 315 | 315 | 25 | 20 | 5 | 1 → 1 |
+| `packs/forms-model-call` | 1,201 | 1,042 | 918 | 495 | 423 | 8 → 8 |
+| `packs/forms-model-slot` | 209 | 209 | 26 | 22 | 4 | 1 → 1 |
 | `packs/forms-recall-ranking` | 1,136 | 1,137 | 176 | 215 | -39 | 3 → 4 |
-| `packs/forms-talk` | 745 | 763 | 156 | 156 | 0 | 3 → 3 |
-| `packs/forms-tasks` | 1,119 | 1,120 | 310 | 288 | 22 | 6 → 6 |
+| `packs/forms-tag` | 188 | 188 | 34 | 32 | 2 | 1 → 1 |
+| `packs/forms-talk` | 745 | 763 | 156 | 152 | 4 | 3 → 3 |
+| `packs/forms-tasks` | 1,119 | 1,120 | 310 | 282 | 28 | 6 → 6 |
 | `packs/forms-themes` | 438 | 438 | 135 | 117 | 18 | 5 → 4 |
-| `packs/pack-agent-definitions` | 6,349 | 6,286 | 4,526 | 3,628 | 898 | 56 → 53 |
-| `packs/pack-agent-dispatch` | 5,645 | 5,301 | 10,888 | 6,255 | 4,633 | 62 → 55 |
-| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,014 | 1,929 | 75 → 59 |
+| `packs/pack-agent-definitions` | 6,349 | 6,280 | 4,526 | 3,602 | 924 | 56 → 53 |
+| `packs/pack-agent-dispatch` | 5,645 | 5,301 | 10,888 | 6,220 | 4,668 | 62 → 54 |
+| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,033 | 1,910 | 75 → 59 |
 | `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 440 | 20 | 7 → 7 |
 | `packs/pack-budget-presets` | 1,543 | 1,524 | 1,835 | 1,199 | 636 | 31 → 27 |
-| `packs/pack-claim-extraction` | 5,620 | 5,517 | 4,546 | 2,452 | 2,094 | 73 → 65 |
+| `packs/pack-claim-extraction` | 5,620 | 5,516 | 4,546 | 2,452 | 2,094 | 73 → 65 |
 | `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,629 | 953 | 80 → 65 |
-| `packs/pack-context-board` | 6,839 | 6,789 | 4,812 | 3,892 | 920 | 88 → 83 |
-| `packs/pack-context-folding` | 8,497 | 8,335 | 3,606 | 2,534 | 1,072 | 88 → 70 |
-| `packs/pack-document-editing` | 5,577 | 5,481 | 4,068 | 3,251 | 817 | 74 → 61 |
-| `packs/pack-entity-resolution` | 2,521 | 2,482 | 2,504 | 1,822 | 682 | 44 → 37 |
-| `packs/pack-experiment-loop` | 10,535 | 10,428 | 4,422 | 3,049 | 1,373 | 93 → 85 |
-| `packs/pack-gpu-jobs` | 30,727 | 30,233 | 22,828 | 17,622 | 5,206 | 228 → 214 |
+| `packs/pack-context-board` | 6,839 | 6,784 | 4,812 | 3,860 | 952 | 88 → 83 |
+| `packs/pack-context-folding` | 8,497 | 8,332 | 3,606 | 2,534 | 1,072 | 88 → 70 |
+| `packs/pack-document-editing` | 5,577 | 5,478 | 4,068 | 3,268 | 800 | 74 → 62 |
+| `packs/pack-entity-resolution` | 2,521 | 2,479 | 2,504 | 1,822 | 682 | 44 → 37 |
+| `packs/pack-experiment-loop` | 10,535 | 10,425 | 4,422 | 3,049 | 1,373 | 93 → 85 |
+| `packs/pack-gpu-jobs` | 30,727 | 30,231 | 22,828 | 17,622 | 5,206 | 228 → 214 |
 | `packs/pack-grant-slate` | 1,717 | 1,706 | 577 | 525 | 52 | 22 → 19 |
-| `packs/pack-hubs` | 4,483 | 4,497 | 2,429 | 1,755 | 674 | 65 → 58 |
-| `packs/pack-lane-economy` | 5,132 | 4,998 | 1,331 | 1,216 | 115 | 42 → 39 |
-| `packs/pack-lens` | 15,281 | 15,004 | 6,342 | 5,113 | 1,229 | 121 → 95 |
+| `packs/pack-hubs` | 4,483 | 4,494 | 2,429 | 1,755 | 674 | 65 → 58 |
+| `packs/pack-lane-economy` | 5,132 | 4,995 | 1,331 | 1,216 | 115 | 42 → 39 |
+| `packs/pack-lens` | 15,281 | 15,004 | 6,342 | 5,152 | 1,190 | 121 → 96 |
 | `packs/pack-linux-scope` | 711 | 697 | 1,610 | 907 | 703 | 17 → 12 |
-| `packs/pack-local-inference` | 5,309 | 4,983 | 2,431 | 2,125 | 306 | 113 → 92 |
+| `packs/pack-local-inference` | 5,309 | 4,983 | 2,431 | 2,128 | 303 | 113 → 92 |
 | `packs/pack-memory-consolidation` | 4,492 | 4,413 | 3,352 | 2,648 | 704 | 80 → 76 |
 | `packs/pack-model-library` | 1,905 | 1,909 | 1,490 | 1,321 | 169 | 24 → 20 |
-| `packs/pack-model-routing` | 5,738 | 5,452 | 6,143 | 4,032 | 2,111 | 122 → 106 |
-| `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 5,687 | 2,424 | 99 → 85 |
-| `packs/pack-model-wire` | 9,312 | 9,113 | 5,796 | 4,499 | 1,297 | 144 → 121 |
-| `packs/pack-notes` | 6,886 | 6,734 | 6,899 | 5,043 | 1,856 | 111 → 100 |
-| `packs/pack-personal-asr` | 2,562 | 2,586 | 1,424 | 1,149 | 275 | 38 → 28 |
-| `packs/pack-program` | 6,696 | 6,681 | 2,997 | 2,196 | 801 | 38 → 31 |
+| `packs/pack-model-routing` | 5,738 | 5,451 | 6,143 | 4,032 | 2,111 | 122 → 106 |
+| `packs/pack-model-training` | 17,624 | 17,578 | 8,111 | 5,687 | 2,424 | 99 → 85 |
+| `packs/pack-model-wire` | 9,312 | 9,106 | 5,796 | 4,499 | 1,297 | 144 → 121 |
+| `packs/pack-notes` | 6,886 | 6,732 | 6,899 | 5,043 | 1,856 | 111 → 100 |
+| `packs/pack-personal-asr` | 2,562 | 2,585 | 1,424 | 1,149 | 275 | 38 → 28 |
+| `packs/pack-program` | 6,696 | 6,675 | 2,997 | 2,196 | 801 | 38 → 31 |
 | `packs/pack-recall-graph` | 4,222 | 3,256 | 1,138 | 535 | 603 | 31 → 21 |
 | `packs/pack-recall-physics` | 3,385 | 2,470 | 919 | 439 | 480 | 27 → 13 |
-| `packs/pack-recall-ranking` | 16,233 | 16,056 | 16,185 | 13,379 | 2,806 | 358 → 296 |
-| `packs/pack-rented-machine-providers` | 5,194 | 5,105 | 2,893 | 2,150 | 743 | 33 → 31 |
-| `packs/pack-room-participation` | 4,674 | 4,535 | 4,767 | 3,017 | 1,750 | 81 → 75 |
+| `packs/pack-recall-ranking` | 16,233 | 16,051 | 16,185 | 13,370 | 2,815 | 358 → 295 |
+| `packs/pack-rented-machine-providers` | 5,194 | 5,103 | 2,893 | 2,150 | 743 | 33 → 31 |
+| `packs/pack-room-participation` | 4,674 | 4,534 | 4,767 | 3,017 | 1,750 | 81 → 75 |
 | `packs/pack-sandbox-runner` | 2,838 | 2,816 | 2,154 | 1,365 | 789 | 51 → 46 |
 | `packs/pack-seat-attach` | 1,632 | 1,609 | 1,134 | 912 | 222 | 29 → 25 |
 | `packs/pack-seat-endpoint` | 676 | 632 | 1,311 | 784 | 527 | 26 → 20 |
 | `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 4,126 | 1,054 | 102 → 91 |
-| `packs/pack-source-import` | 18,092 | 17,943 | 7,667 | 5,854 | 1,813 | 132 → 120 |
+| `packs/pack-source-import` | 18,092 | 17,939 | 7,667 | 5,854 | 1,813 | 132 → 120 |
 | `packs/pack-storage-tiers` | 1,678 | 1,607 | 4,177 | 2,483 | 1,694 | 70 → 53 |
 | `packs/pack-tagging` | 2,348 | 2,349 | 1,290 | 988 | 302 | 27 → 25 |
-| `packs/pack-talk` | 24,670 | 23,581 | 22,987 | 16,528 | 6,459 | 321 → 270 |
-| `packs/pack-tasks` | 8,980 | 8,922 | 4,444 | 4,036 | 408 | 80 → 75 |
-| `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 738 | 765 | 25 → 17 |
+| `packs/pack-talk` | 24,670 | 23,570 | 22,987 | 16,528 | 6,459 | 321 → 270 |
+| `packs/pack-tasks` | 8,980 | 8,918 | 4,444 | 4,024 | 420 | 80 → 74 |
+| `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 729 | 774 | 25 → 16 |
 | `packs/pack-timers` | 1,584 | 1,488 | 2,740 | 1,487 | 1,253 | 19 → 18 |
 | `packs/pack-typed-judgments` | 2,751 | 2,598 | 1,620 | 1,301 | 319 | 52 → 49 |
 | `packs/pack-vault-federation` | 4,812 | 4,535 | 5,711 | 3,526 | 2,185 | 71 → 78 |
@@ -257,7 +277,7 @@ Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 f
 <details>
 <summary>Named tests unavailable on Apple Silicon macOS</summary>
 
-At `8639cfa9e412`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
+At `e532957d9702`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
 
 ## Workspace Linux targets (165)
 
