@@ -124,15 +124,16 @@ fn an_accelerator_is_offered_by_name_or_by_memory() {
     assert_eq!(b.far.bodies(On::Create)[0]["gpu"], "t4");
 }
 
+/// Where a report is cut off is no word on what may still be posted before it.
 #[test]
-fn a_charge_is_final_once_its_box_ended_within_what_is_posted() {
+fn a_charge_is_final_only_when_modal_says_so() {
     let mut b = Bench::new();
     let resource = b.a_box("a box");
     b.far.far().of(WS_A).beside = 1_234;
     b.later(600_000);
     let page = b.meter();
     assert!(page.whole && page.flags.is_empty(), "{:?}", page.flags);
-    assert_eq!(page.through, Moment(page.as_of.0.saturating_sub(HOUR)));
+    assert_eq!(page.through, Moment(0));
     assert_eq!((page.boxes.len(), page.postings.len()), (1, 2));
     assert_eq!(page.boxes[0].lease_tag, b.label_of("a box"));
 
@@ -140,8 +141,15 @@ fn a_charge_is_final_once_its_box_ended_within_what_is_posted() {
     b.down(&delete);
     let young = b.meter();
     assert!(young.boxes.is_empty() && !young.postings[0].settled);
-    b.later(HOUR);
+    for _ in 0..3 {
+        b.later(30 * 24 * HOUR);
+        let page = b.meter();
+        assert!(page.whole && page.through == Moment(0));
+        assert!(page.postings.iter().all(|posting| !posting.settled));
+    }
+    b.far.far().of(WS_A).certifies = true;
     let page = b.meter();
+    assert_eq!(page.through, Moment(page.as_of.0 - HOUR));
     let [lease, beside] = page.postings.as_slice() else {
         panic!("one lease, and what is beside it");
     };
@@ -238,6 +246,7 @@ fn a_reading_that_is_not_whole_proves_nothing_and_one_that_does_not_read_is_none
     let delete = b.down_ask(&resource, DownAction::DeleteBox, "an end");
     b.down(&delete);
     b.later(2 * HOUR);
+    b.far.far().of(WS_A).certifies = true;
     assert!(b.meter().postings[0].settled);
     b.far.far().of(WS_A).whole = false;
     let page = b.meter();
@@ -256,7 +265,15 @@ fn a_reading_that_is_not_whole_proves_nothing_and_one_that_does_not_read_is_none
     };
     assert!(read(&|_| {}).is_ok());
     assert!(read(&|one| one["a new field"] = json!(1)).is_ok());
-    for field in ["billing", "whole", "tariff", "as_of", "volumes", "by_lease"] {
+    for field in [
+        "billing",
+        "whole",
+        "tariff",
+        "as_of",
+        "volumes",
+        "by_lease",
+        "pending_bytes",
+    ] {
         let heard = read(&|one| drop(one.as_object_mut().unwrap().remove(field)));
         assert_eq!(heard, Err(words::UNREADABLE), "{field}");
     }
@@ -265,8 +282,14 @@ fn a_reading_that_is_not_whole_proves_nothing_and_one_that_does_not_read_is_none
     assert_eq!(heard, Err(words::UNREADABLE));
     let heard = read(&|one| one["billing"]["metered_usd"] = json!("-1.00"));
     assert_eq!(heard, Err(words::UNREADABLE));
-    let heard = read(&|one| one["billing"]["through"] = one["cycle"]["end"].clone());
-    assert_eq!(heard, Err(words::UNREADABLE));
+    for field in ["through", "report_end"] {
+        let heard = read(&|one| one["billing"][field] = one["cycle"]["end"].clone());
+        assert_eq!(heard, Err(words::UNREADABLE), "{field}");
+    }
+    for last in [json!(null), json!("true")] {
+        let heard = read(&|one| one["by_lease"][0]["final"] = last.clone());
+        assert_eq!(heard, Err(words::UNREADABLE));
+    }
     let heard = read(&|one| one["workspace"] = json!("ws-b"));
     assert_eq!(heard, Err(words::WRONG_WORKSPACE));
     // A clock that runs an hour before ours.

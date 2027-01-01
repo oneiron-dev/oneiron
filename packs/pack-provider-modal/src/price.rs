@@ -59,15 +59,11 @@ pub fn tariff_id(name: &str) -> Id {
 
 /// What a box bills by the hour. A part that has no price has no sum.
 pub fn per_hour(tariff: &Tariff, size: &Size) -> Option<u64> {
-    let gpu = match size.gpu {
-        Some(name) => *tariff.gpu_hour.get(name)?,
-        None => 0,
-    };
-    money::sum([
-        tariff.vcpu_hour.checked_mul(u64::from(size.vcpus))?,
-        money::mul_div_up(tariff.gib_hour, size.memory_mib, 1_024)?,
-        gpu,
-    ])
+    let of_gpu = |name| tariff.gpu_hour.get(name).copied();
+    let gpu = size.gpu.map_or(Some(0), of_gpu)?;
+    let cpu = tariff.vcpu_hour.checked_mul(size.vcpus.into())?;
+    let memory = money::mul_div_up(tariff.gib_hour, size.memory_mib, 1_024)?;
+    money::sum([cpu, memory, gpu])
 }
 
 /// From the create to surely gone.
@@ -103,12 +99,8 @@ pub fn facts(tariff: &Tariff, size: &Size, run_ms: u64, as_of: Moment) -> Option
 }
 
 pub fn maximum(facts: &OfferFacts) -> Option<u64> {
-    money::sum([
-        facts.run_max,
-        facts.startup_max,
-        facts.storage_max,
-        facts.teardown_max,
-    ])
+    let around = money::sum([facts.startup_max, facts.teardown_max])?;
+    money::sum([facts.run_max, facts.storage_max, around])
 }
 
 /// The most so many calls to the control app cost, each rounded up by itself: what the workspace uses beside its

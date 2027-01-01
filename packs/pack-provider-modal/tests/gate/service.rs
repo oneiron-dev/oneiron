@@ -3,6 +3,7 @@
 //! One fault at a time is laid on a request, and what was TAKEN is counted apart from what was asked. The prices are
 //! made up.
 
+use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
 use forms_compute::kit::moment;
 use pack_provider_modal::wire;
@@ -51,8 +52,10 @@ pub enum Fault {
 }
 
 pub struct Volume {
-    pub size_mib: Option<u64>,
-    pub peak_mib: u64,
+    /// The id Modal gave it.
+    pub id: String,
+    pub size: Option<u64>,
+    pub most: u64,
     /// The vault and the lease it was made for; `None`: not by the control app.
     pub made_for: Option<(String, String)>,
 }
@@ -72,6 +75,8 @@ pub struct Workspace {
     /// By key: what the app wrote down of each create.
     pub boxes: BTreeMap<String, Value>,
     pub volumes: BTreeMap<String, Volume>,
+    /// The bytes the app holds for volumes it did not confirm, by name.
+    pub pending: BTreeMap<String, u64>,
     pub commands: BTreeMap<(String, String), Command>,
     /// Modal refuses the next creates for its usage limit.
     pub at_its_limit: bool,
@@ -84,11 +89,13 @@ pub struct Workspace {
     pub whole: bool,
     /// How far what is posted trails.
     pub lag_ms: u64,
+    /// Modal says of each charge that it is final, and up to when nothing changes.
+    pub certifies: bool,
     pub creates: usize,
     pub ends: usize,
 }
 
-const CAP_MIB: u64 = 1 << 20;
+const CAP_BYTES: u64 = 1 << 40;
 
 pub fn tariff() -> Value {
     json!({
@@ -112,22 +119,6 @@ fn error(status: u16, word: &str) -> Answer {
     Answer::new(status, json!({ "error": word }).to_string())
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let group = |three: &[u8]| {
-        let mut all = [0u8; 3];
-        all[..three.len()].copy_from_slice(three);
-        let held = u32::from_be_bytes([0, all[0], all[1], all[2]]);
-        (0..4)
-            .map(|at| match at <= three.len() {
-                true => char::from(DIGITS[(held >> (18 - 6 * at)) as usize & 63]),
-                false => '=',
-            })
-            .collect::<String>()
-    };
-    bytes.chunks(3).map(group).collect()
-}
-
 impl Workspace {
     fn new(name: &'static str) -> Workspace {
         Workspace {
@@ -136,6 +127,7 @@ impl Workspace {
             tariff: tariff(),
             boxes: BTreeMap::new(),
             volumes: BTreeMap::new(),
+            pending: BTreeMap::new(),
             commands: BTreeMap::new(),
             at_its_limit: false,
             billed: "0.00",
@@ -144,6 +136,7 @@ impl Workspace {
             beside: 0,
             whole: true,
             lag_ms: 3_600_000,
+            certifies: false,
             creates: 0,
             ends: 0,
         }
@@ -181,6 +174,9 @@ impl Workspace {
     fn create(&mut self, asked: &Value, id: String, now: u64) -> Answer {
         let text = |field: &str| asked[field].as_str().unwrap().to_owned();
         let key = text("key");
+        if asked["expected_ctl_digest"] != self.digest {
+            return error(409, "version_mismatch");
+        }
         if let Some(before) = self.boxes.get(&key) {
             if before["_asked"] != *asked {
                 return error(409, "key_conflict");
@@ -188,11 +184,15 @@ impl Workspace {
             return Answer::new(200, before.to_string());
         }
         let volumes = asked["volumes"].as_array().unwrap();
-        let growth = |one: &Value| one["growth_mib"].as_u64().unwrap();
-        let held = |one: &Volume| one.size_mib.unwrap().max(one.peak_mib);
+        let growth = |one: &Value| one["growth_bytes"].as_u64().unwrap();
+        let held = |one: &Volume| one.size.unwrap().max(one.most);
+        let number = |field: &str| asked[field].as_u64().unwrap();
         let stands: u64 = self.volumes.values().map(held).sum();
-        let total = stands + volumes.iter().map(growth).sum::<u64>();
-        let refusal = if !volumes.is_empty() && total >= CAP_MIB {
+        let pending = asked["pending_bytes"].as_object().unwrap().values();
+        let pending: u64 = pending.map(|bytes| bytes.as_u64().unwrap()).sum();
+        let asked_for = volumes.iter().map(growth).sum::<u64>();
+        let total = stands + pending + asked_for + number("margin_bytes");
+        let refusal = if !volumes.is_empty() && total >= CAP_BYTES.min(number("owner_cap_bytes")) {
             Some((409, "volume_cap"))
         } else if now > moment::read(&text("accept_by")).unwrap().0 {
             Some((409, "too_late"))
@@ -204,18 +204,21 @@ impl Workspace {
             self.boxes.insert(key, row);
             return error(status, word);
         }
-        for one in volumes {
+        let mut made = json!({});
+        for (at, one) in volumes.iter().enumerate() {
             let volume = Volume {
-                size_mib: Some(0),
-                peak_mib: growth(one),
+                id: format!("vo-{id}-{at}"),
+                size: Some(0),
+                most: growth(one),
                 made_for: Some((text("vault"), key.clone())),
             };
-            let name = one["name"].as_str().unwrap().into();
-            assert!(self.volumes.insert(name, volume).is_none());
+            let name = one["name"].as_str().unwrap();
+            made[name] = json!(volume.id);
+            assert!(self.volumes.insert(name.into(), volume).is_none());
         }
         let row = json!({
             "id": id, "tags": { "oneiron-vault": text("vault"), "oneiron-lease": key },
-            "state": "ready", "created_at": written(now), "_asked": asked, "_made": now, "_touched": now,
+            "state": "ready", "created_at": written(now), "volumes": made, "_asked": asked, "_made": now, "_touched": now,
         });
         self.creates += 1;
         self.boxes.insert(key, row.clone());
@@ -258,17 +261,20 @@ impl Workspace {
             "exec": name, "state": if one.end.is_some() { "ended" } else { "running" },
             "exit_code": one.end.map(|end| end.0), "timed_out": one.end.is_some_and(|end| end.1),
             "took_ms": one.end.map(|_| 412), "out_len": one.out.len(),
-            "out": base64(&one.out[from..to]), "truncated": to < one.out.len(),
+            "out": hex::encode(&one.out[from..to]), "truncated": to < one.out.len(),
         });
         Answer::new(200, said.to_string())
     }
 
-    fn end_volume(&mut self, name: &str) -> Answer {
-        let Some(Volume {
-            made_for: Some((_, lease)),
-            ..
-        }) = self.volumes.get(name)
-        else {
+    fn end_volume(&mut self, name: &str, seen: &Seen) -> Answer {
+        let incarnation = seen.path.split_once("?incarnation=").map(|(_, id)| id);
+        let Some(one) = self.volumes.get(name) else {
+            return Answer::new(200, r#"{"state":"deleted"}"#);
+        };
+        if incarnation != Some(&one.id) {
+            return error(409, "incarnation_mismatch");
+        }
+        let Some((_, lease)) = &one.made_for else {
             return error(403, "not_scratch");
         };
         if self.stands(lease) {
@@ -289,21 +295,24 @@ impl Workspace {
     }
 
     pub fn meter(&self, now: u64) -> Value {
-        let through = now.saturating_sub(self.lag_ms);
+        let report_end = now.saturating_sub(self.lag_ms);
         let made = || self.boxes.iter().filter(|(_, one)| one["_made"].is_u64());
-        let spent = made().map(|(_, one)| Self::cost(one, through)).sum::<u64>() + self.beside;
+        let spent = made()
+            .map(|(_, one)| Self::cost(one, report_end))
+            .sum::<u64>()
+            + self.beside;
         let by_lease = made().map(|(key, one)| {
-            json!({ "oneiron-lease": key, "cost_usd": usd(if self.unnamed { 0 } else { Self::cost(one, through) }),
-                "ended_at": one["ended_at"] })
+            json!({ "oneiron-lease": key, "cost_usd": usd(if self.unnamed { 0 } else { Self::cost(one, report_end) }),
+                "ended_at": one["ended_at"], "final": self.certifies })
         });
         let standing = made().filter(|(key, _)| self.stands(key));
         let volume = |(name, one): (&String, &Volume)| {
             let (vault, lease) = one.made_for.clone().unzip();
             json!({
-                "name": name, "scratch": one.made_for.is_some(),
+                "name": name, "incarnation": one.id, "scratch": one.made_for.is_some(),
                 "mounted": lease.as_ref().map(|lease| self.stands(lease)),
                 "tags": { "oneiron-vault": vault, "oneiron-lease": lease },
-                "size_mib": one.size_mib, "peak_mib": one.peak_mib,
+                "size_bytes": one.size, "max_bytes": one.most,
                 "created_at": "2026-11-02T09:00:00Z", "last_used_at": null,
             })
         };
@@ -311,11 +320,12 @@ impl Workspace {
             "workspace": self.name, "as_of": written(now),
             "cycle": { "start": written(0), "end": written(now + 86_400_000) },
             "billing": { "metered_usd": usd(spent), "credits_applied_usd": self.credits_applied,
-                "billed_usd": self.billed, "through": written(through) },
+                "billed_usd": self.billed, "report_end": written(report_end),
+                "through": self.certifies.then(|| written(report_end)) },
             "by_lease": by_lease.collect::<Vec<_>>(),
             "sandboxes": standing.map(|(_, one)| one.clone()).collect::<Vec<_>>(),
             "volumes": self.volumes.iter().map(volume).collect::<Vec<_>>(),
-            "whole": self.whole && self.volumes.values().all(|one| one.size_mib.is_some()),
+            "pending_bytes": self.pending, "whole": self.whole,
             "tariff": self.tariff["tariff"],
         })
     }
@@ -332,6 +342,11 @@ pub struct Far {
 impl Far {
     pub fn lay(&mut self, on: On, fault: Fault) {
         self.faults.push_back((on, fault));
+    }
+
+    /// No fault is laid any more.
+    pub fn calm(&mut self) {
+        self.faults.clear();
     }
 
     pub fn of(&mut self, workspace: &str) -> &mut Workspace {
@@ -382,7 +397,7 @@ impl Far {
             },
             On::Exec => one.exec(named, asked()),
             On::ExecRead => one.exec_read(named, parts[3], seen),
-            On::EndVolume => one.end_volume(named),
+            On::EndVolume => one.end_volume(named, seen),
         };
         match fault {
             Some(Fault::ReplyLost) => Answer::as_written(vec![]),

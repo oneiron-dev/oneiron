@@ -16,7 +16,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.1.0 95e51ceb810f98aac4c894113a1dab46ba473f54c1cb95499b3c0ae63a0fdcba",
+        "0.1.0 794b0f90f7df681a76e54120b6a8f57c3ebdb222973a5d0a8fed2dd30edae539",
     );
 }
 
@@ -260,7 +260,7 @@ proptest! {
     }
 }
 
-/// A command's output is read by its bytes, and a text that is no base64 is no output.
+/// A command's output is read by its bytes, and a text that is no hex is no output.
 #[test]
 fn an_output_is_read_whole_or_not_at_all() {
     let read = |out: &str| {
@@ -272,14 +272,13 @@ fn an_output_is_read_whole_or_not_at_all() {
     };
     for (text, expected) in [
         ("", Some(vec![])),
-        ("Zg==", Some(b"f".to_vec())),
-        ("Zm8=", Some(b"fo".to_vec())),
-        ("Zm9v", Some(b"foo".to_vec())),
-        ("+/8=", Some(vec![0xfb, 0xff])),
-        ("Zg", None),
-        ("Zg=", None),
-        ("Z===", None),
-        ("Zm9v!AAA", None),
+        ("66", Some(b"f".to_vec())),
+        ("666f6f", Some(b"foo".to_vec())),
+        ("00fbff", Some(vec![0, 0xfb, 0xff])),
+        ("6", None),
+        ("666", None),
+        ("6g", None),
+        ("66 6f", None),
     ] {
         assert_eq!(read(text), expected, "{text}");
     }
@@ -293,5 +292,6 @@ fn the_control_app_speaks_of_the_same_things() {
         assert_eq!(app.matches(&format!("\"{name}\": \"")).count(), 2, "{name}");
     }
     assert!(app.contains("CAP_BYTES = 1 << 40 ") && guard::VOLUME_CAP_BYTES == 1 << 40);
-    assert!(app.contains("if total >= CAP_BYTES:"));
+    assert!(app.contains("cap = min(CAP_BYTES, owner_cap)"));
+    assert!(app.contains("if total >= cap:"));
 }

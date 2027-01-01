@@ -2,16 +2,7 @@
 //! end too. Gone is said on the control app's word alone.
 
 use super::look_up::{box_is, gone};
-use super::{Entry, answer, unreadable};
-use crate::forms::About;
-use crate::wire::{self, Made};
-use crate::{ports, words};
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::Batch;
-use core_pack_api::{Answer, RequestFrame};
-use forms_compute::kit::whole;
-use forms_compute::names::words as said;
-use forms_compute::rent::{Down, DownAction, RentState, ResourceKind};
+use super::*;
 
 /// The longest id of a thing at Modal.
 const ID_MAX: usize = 64;
@@ -23,78 +14,92 @@ impl Entry<'_> {
     /// An end is never kept back for the sake of the control app's version: what stands costs.
     pub(super) fn down(&self, ask: Down) -> Result<Answer, Refusal> {
         let bound = self.bound(&ask.ctx)?;
-        self.app_of(&bound)?;
-        let refused = |word: Name| answer(&RentState::Refused { word }, Batch::new());
+        self.is_ours(&bound)?;
         let resource = ask.resource.clone();
         whole::resource_id(&resource.id, ID_MAX).ok_or_else(|| unreadable("the id"))?;
-        if resource.owner_tag != bound.tag || resource.incarnation != resource.id {
-            return refused(words::NOT_ITS_OWN);
+        if resource.owner_tag != bound.tag {
+            return say(&refused(words::NOT_ITS_OWN));
         }
         let step = match (ask.action, resource.kind) {
             (DownAction::Stop | DownAction::DeleteBox, ResourceKind::Box) => {
-                self.end_of_box(&bound, &ask)?
+                self.end_of_box(&bound, &resource)?
             }
-            (DownAction::DeleteVolume, ResourceKind::Volume) => self.end_of_volume(&bound, &ask)?,
-            _ => return refused(said::UNSUPPORTED),
+            (DownAction::DeleteVolume, ResourceKind::Volume) => {
+                self.end_of_volume(&bound, &resource)?
+            }
+            _ => return say(&refused(said::UNSUPPORTED)),
         };
         let request = match step {
             Ok(request) => request,
-            Err(state) => return answer(&state, Batch::new()),
+            Err(state) => {
+                let box_gone = matches!(state, RentState::Gone { .. });
+                let proved = box_gone && resource.kind == ResourceKind::Box;
+                return answer(&state, self.ended(&ask, proved)?);
+            }
         };
+        let stopping = RentState::Stopping { resource };
         // This end is on its way: a repeat of the ask is the same end.
-        if self
-            .request(&ask.op_id)
-            .is_some_and(|(_, row)| row.told.is_none())
-        {
-            return answer(&RentState::Stopping { resource }, Batch::new());
+        let same = self.request(&ask.op_id);
+        if same.is_some_and(|(_, row)| row.told.is_none()) {
+            return say(&stopping);
         }
         if self.cx.at > ask.not_after {
-            return refused(words::TOO_LATE);
+            return say(&refused(words::TOO_LATE));
         }
-        let about = About::End {
-            account: ask.ctx.account,
-        };
-        let request = bound.with_login(request);
-        let batch = self.send(ports::END, request, ask.op_id, about)?;
-        answer(&RentState::Stopping { resource }, batch)
+        let about = About::End(ask.ctx.account);
+        let batch = self.send(&bound, ports::END, request, ask.op_id, about)?;
+        answer(&stopping, batch)
     }
 
-    fn end_of_box(&self, bound: &super::account::Bound, ask: &Down) -> Result<Step, Refusal> {
-        let key = &ask.resource.create_key;
+    /// Writes down that the box of a create is proved gone: nothing of it needs the account's token any more.
+    fn ended(&self, ask: &Down, proved: bool) -> Result<Batch, Refusal> {
+        let key = ask.resource.create_key;
+        match self.request(&key).filter(|_| proved) {
+            Some((was, mut row)) if row.about.account() == ask.ctx.account && !row.ended => {
+                row.ended = true;
+                let was = Expected::Version(was.version());
+                self.keep(RowKey::by_id(kinds::REQUEST, key), was, &row)
+            }
+            _ => Ok(Batch::new()),
+        }
+    }
+
+    fn end_of_box(&self, bound: &Bound, resource: &ResourceRef) -> Result<Step, Refusal> {
+        let key = &resource.create_key;
+        if resource.incarnation != resource.id {
+            return Ok(Err(refused(words::NOT_ITS_OWN)));
+        }
         let far = self.read(bound, wire::sandbox(key))?;
         if far.status == 404 {
             let row = self.request(key).map(|(_, row)| row);
             return Ok(Err(self.forgotten(row.as_ref())));
         }
-        Ok(match wire::made(&far) {
-            Some(Made::Box(one)) if !box_is(&one, &ask.resource, bound) => {
-                Err(RentState::Refused {
-                    word: words::NOT_ITS_OWN,
-                })
-            }
-            Some(Made::Box(one)) if one.phase.is_none() => Err(gone(&one, self.cx.at)),
-            Some(Made::Box(_)) => Ok(wire::delete_sandbox(key)),
-            Some(_) => Err(RentState::CannotTell {
-                word: said::IN_DOUBT,
-            }),
-            None => return Err(unreadable("the sandbox")),
+        let made = wire::made(&far).ok_or_else(|| unreadable("the sandbox"))?;
+        Ok(match made {
+            Made::Box(one) if !box_is(&one, resource, bound) => Err(refused(words::NOT_ITS_OWN)),
+            Made::Box(one) if one.over => Err(gone(&one, self.cx.at)),
+            Made::Box(_) => Ok(wire::delete_sandbox(key)),
+            _ => Err(cannot_tell(said::IN_DOUBT)),
         })
     }
 
-    /// Only a scratch volume of this vault that no box holds. Another one is the Owner's own to delete, at Modal.
-    fn end_of_volume(&self, bound: &super::account::Bound, ask: &Down) -> Result<Step, Refusal> {
+    /// Only the one scratch volume of this vault that was asked for, by the id Modal gave it, and that no box holds.
+    /// Another one is the Owner's own to delete, at Modal.
+    fn end_of_volume(&self, bound: &Bound, resource: &ResourceRef) -> Result<Step, Refusal> {
         let (meter, _) = self.reading(bound, self.cx.at)?;
-        let refused = |word: Name| RentState::Refused { word };
-        let name = &ask.resource.id;
-        Ok(match meter.volumes.iter().find(|one| one.name == *name) {
-            None => Err(self.no_volume(&meter)),
-            Some(one) if !one.scratch => Err(refused(words::NOT_SCRATCH)),
-            Some(one) if one.vault_tag != bound.tag => Err(refused(words::NOT_ITS_OWN)),
-            Some(one) if one.mounted != Some(false) => Err(refused(said::VOLUME_HELD)),
-            Some(_) => {
-                let request = wire::delete_volume(name, self.cx.at);
-                Ok(request.ok_or_else(|| unreadable("the time"))?)
+        let name = &resource.id;
+        let Some(one) = meter.volumes.iter().find(|one| one.id == *name) else {
+            return Ok(Err(self.no_volume(&meter)));
+        };
+        Ok(match one {
+            one if !one.scratch => Err(refused(words::NOT_SCRATCH)),
+            one if one.vault_tag != bound.tag || one.incarnation != resource.incarnation => {
+                Err(refused(words::NOT_ITS_OWN))
             }
+            one if one.mounted != Some(false) => Err(refused(said::VOLUME_HELD)),
+            one => wire::delete_volume(name, &one.incarnation, self.cx.at)
+                .map(Ok)
+                .ok_or_else(|| unreadable("the time"))?,
         })
     }
 }

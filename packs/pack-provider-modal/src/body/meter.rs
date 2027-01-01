@@ -1,29 +1,9 @@
 //! `compute.rent.meter`: what the workspace used, what stands in it and what its credits have left, in one page.
 
-use super::{Entry, answer, unreadable};
-use crate::forms::Terms;
-use crate::price::tariff_id;
-use crate::wire::{BoxSeen, Meter, Spent, VolumeSeen};
-use crate::{guard, words};
-use core_pack_api::Answer;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::Batch;
-use forms_compute::kit::money;
-use forms_compute::names::{unit, words as said};
-use forms_compute::rent::{
-    BoxObs, BoxPhase, FundReading, MeterAsk, MeterPage, PostingObs, VolumeObs,
-};
-use forms_compute::{BillUnit, BillUnitClass, CashRisk, Switch, V1};
+use super::*;
 
 /// How far the clock of the control app may run before this one.
 const SKEW_MS: u64 = 5_000;
-
-fn dollars() -> BillUnit {
-    BillUnit {
-        class: BillUnitClass::Credit,
-        name: unit::USD_MICRO,
-    }
-}
 
 impl Entry<'_> {
     pub(super) fn meter(&self, ask: MeterAsk) -> Result<Answer, Refusal> {
@@ -46,45 +26,40 @@ impl Entry<'_> {
         if !whole {
             flags.push(said::PARTIAL_READING);
         }
-        let mut postings: Vec<_> = meter.spent.iter().map(|one| lease(one, &meter)).collect();
+        let mut postings = meter.spent.clone();
         postings.push(beside(&meter));
         for posting in &mut postings {
             posting.settled &= whole;
         }
         let as_of = meter.as_of.min(now);
-        let page = MeterPage {
+        say(&MeterPage {
             v: V1,
             sequence: as_of.0,
             as_of,
-            through: meter.through.min(as_of),
+            // Modal says of no moment that nothing before it will change.
+            through: meter.through.unwrap_or(ask.period_start).min(as_of),
             funds: funds(&meter, &bound.terms),
             postings,
             quota: Vec::new(),
-            boxes: meter.boxes.iter().map(a_box).collect(),
-            volumes: meter.volumes.iter().map(a_volume).collect(),
+            boxes: meter.boxes,
+            volumes: meter.volumes,
             flags,
             cash: match meter.billed {
                 0 => CashRisk::Unknown,
                 _ => CashRisk::Possible,
             },
             auto_top_up: Switch::Unknown,
-            tariff: tariff_id(&meter.tariff),
+            tariff: price::tariff_id(&meter.tariff),
             whole,
             next: None,
             evidence,
-        };
-        answer(&page, Batch::new())
+        })
     }
-}
-
-fn bytes(one: &VolumeSeen) -> u64 {
-    let peak_mib = one.size_mib.unwrap_or(0).max(one.peak_mib);
-    peak_mib.saturating_mul(guard::MIB)
 }
 
 /// Whether the volumes that stand are at the cap already.
 fn over_cap(meter: &Meter, terms: &Terms) -> bool {
-    let peaks: Vec<u64> = meter.volumes.iter().map(bytes).collect();
+    let peaks: Vec<u64> = meter.volumes.iter().map(|one| one.bytes).collect();
     !guard::volumes_fit(&peaks, 0, 0, 0, terms.volume_cap_bytes)
 }
 
@@ -94,36 +69,18 @@ fn funds(meter: &Meter, terms: &Terms) -> Vec<FundReading> {
     let used = meter.metered.max(meter.credits_applied);
     let fund = |tranche: &str, granted, remaining, drain_order, ends_at| FundReading {
         tranche: format!("{}/{tranche}", meter.workspace),
-        unit: dollars(),
+        unit: wire::usd_micro(),
         granted,
         remaining,
         drain_order,
         ends_at,
     };
     let left = terms.monthly_credit.map(|all| all.saturating_sub(used));
-    let month = fund(
-        "monthly",
-        terms.monthly_credit,
-        left,
-        1,
-        Some(meter.cycle_end),
-    );
+    let ends_at = Some(meter.cycle_end);
+    let month = fund("monthly", terms.monthly_credit, left, 1, ends_at);
     let promo = terms.promo_credit;
     let promo = promo.map(|(all, ends_at)| fund("promo", Some(all), None, 2, Some(ends_at)));
     std::iter::once(month).chain(promo).collect()
-}
-
-/// What one lease cost. It is final once its box ended within what is posted. Every box costs something: nothing at all
-/// means that the report does not name the lease.
-fn lease(one: &Spent, meter: &Meter) -> PostingObs {
-    PostingObs {
-        id: format!("lease/{}", one.lease_tag),
-        lease_tag: one.lease_tag.clone(),
-        unit: dollars(),
-        amount: one.amount,
-        at: one.ended.unwrap_or(meter.through).min(meter.through),
-        settled: one.amount > 0 && one.ended.is_some_and(|ended| ended <= meter.through),
-    }
 }
 
 /// What the cycle cost beside the leases: the control app's own time, and whatever else runs in the workspace. It
@@ -133,39 +90,9 @@ fn beside(meter: &Meter) -> PostingObs {
     PostingObs {
         id: format!("beside/{}", meter.cycle_start.0),
         lease_tag: String::new(),
-        unit: dollars(),
+        unit: wire::usd_micro(),
         amount: meter.metered.saturating_sub(leases),
-        at: meter.through,
+        at: meter.report_end,
         settled: false,
-    }
-}
-
-fn a_box(one: &BoxSeen) -> BoxObs {
-    BoxObs {
-        id: one.id.clone(),
-        incarnation: one.id.clone(),
-        vault_tag: one.vault_tag.clone(),
-        lease_tag: one.lease_tag.clone(),
-        class: String::new(),
-        region: String::new(),
-        phase: one.phase.unwrap_or(BoxPhase::Deleting),
-        created_at: one.created,
-        last_activity: one.touched,
-    }
-}
-
-fn a_volume(one: &VolumeSeen) -> VolumeObs {
-    VolumeObs {
-        id: one.name.clone(),
-        incarnation: one.name.clone(),
-        vault_tag: one.vault_tag.clone(),
-        lease_tag: one.lease_tag.clone(),
-        // The most it may be, and not what Modal holds it to: Modal holds a volume to nothing.
-        bytes: bytes(one),
-        bytes_max: None,
-        mounted: one.mounted,
-        scratch: one.scratch,
-        created_at: one.created,
-        last_used_at: one.used,
     }
 }

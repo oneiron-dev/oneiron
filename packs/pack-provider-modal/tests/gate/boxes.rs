@@ -33,9 +33,10 @@ fn one_key_makes_one_box_with_every_bound_in_its_create() {
 
     let accept_by = forms_compute::kit::moment::write(ask.offer.latest_accept);
     let expected = json!({
-        "key": b.label_of("a box"), "vault": resource.owner_tag, "image": "", "cpu": 8,
+        "expected_ctl_digest": pack_provider_modal::wire::control_app(), "key": b.label_of("a box"), "vault": resource.owner_tag, "image": "", "cpu": 8,
         "memory_mib": 16_384, "gpu": null, "timeout_s": 3_610, "idle_timeout_s": 900,
-        "accept_by": accept_by, "volumes": [], "block_network": true, "cidr_allowlist": null,
+        "accept_by": accept_by, "volumes": [], "owner_cap_bytes": 1u64 << 40, "margin_bytes": 1u64 << 34,
+        "pending_bytes": {}, "block_network": true, "cidr_allowlist": null,
     });
     assert_eq!(b.far.bodies(On::Create), [expected]);
     // The token stands in its header alone: in no address, no body, and no row.
@@ -54,7 +55,23 @@ fn one_key_makes_one_box_with_every_bound_in_its_create() {
 fn an_offer_that_is_not_exactly_this_packs_own_makes_nothing() {
     let mut b = Bench::new();
     let good = b.up_ask("a box");
-    let changes: [fn(&mut Up); 9] = [
+    let changes: [fn(&mut Up); 13] = [
+        |up| up.offer.provider_pin = id("an older pack"),
+        |up| up.offer.latest_accept.0 += 1,
+        |up| up.offer.expires.0 += 1,
+        // A whole offer of a moment that has not come.
+        |up| {
+            let offer = &mut up.offer;
+            for at in [
+                &mut offer.quoted_at,
+                &mut offer.expires,
+                &mut offer.latest_accept,
+                &mut offer.ends_at,
+                &mut offer.facts.tariff_as_of,
+            ] {
+                at.0 += 60_000;
+            }
+        },
         |up| up.offer.maximum += 1,
         |up| up.offer.facts.run_max -= 1,
         |up| up.spec.ext.run_ms += 1,
@@ -98,6 +115,45 @@ fn an_offer_that_is_not_exactly_this_packs_own_makes_nothing() {
     };
     let word = said::OFFER_EXPIRED;
     assert_eq!(b.up(&late), RentState::Refused { word });
+}
+
+/// The workspace got another control app after the act: it does nothing for a request that was made for this one.
+#[test]
+fn a_create_for_another_version_of_the_control_app_makes_nothing() {
+    let mut b = Bench::new();
+    let ask = b.up_with_volume("a box", "a volume", 1);
+    b.up_then(&ask, |far| far.of(WS_A).digest = "blake3:00".into());
+    b.later(60_000);
+    b.ticks();
+    let mut far = b.far.far();
+    let one = far.of(WS_A);
+    assert!(one.creates == 0 && one.boxes.is_empty() && one.volumes.is_empty());
+}
+
+/// A box that the control app shows under another vault's tag, or with none, may be ours and may bill: no word says
+/// that it is not there, and nobody is given it.
+#[test]
+fn a_box_under_another_tag_stays_in_doubt() {
+    for tag in [json!("vanother"), json!(null)] {
+        let mut b = Bench::new();
+        b.a_box("a box");
+        let key = b.label_of("a box");
+        let mut one = b.far.far().of(WS_A).boxes[&key].clone();
+        one["tags"]["oneiron-vault"] = tag;
+        b.far.far().lay(On::OneBox, Fault::Says(one.clone()));
+        let word = words::NOT_ITS_OWN;
+        assert_eq!(b.look_up("a box").state, RentState::CannotTell { word });
+
+        let ask = b.up_ask("another box");
+        one["tags"]["oneiron-lease"] = json!(b.label_of("another box"));
+        b.far.far().lay(On::Create, Fault::Says(one));
+        b.up(&ask);
+        let told = b.told();
+        assert_eq!(
+            (told.outcome, told.resource),
+            (UpOutcome::NotConfirmed, None)
+        );
+    }
 }
 
 /// Modal ends a box at its time and one that nobody uses. Neither is "taken away", and each is gone by Modal's word.

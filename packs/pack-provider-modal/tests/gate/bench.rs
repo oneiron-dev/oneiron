@@ -1,9 +1,9 @@
 //! A vault with the pack installed, an account for each of two workspaces and a line of credit, beside Modal.
 
 use crate::calling_pack::{CallingBody, Heard, caller};
-use crate::service::{Far, Modal, WS_A, WS_B, token_of};
+use crate::service::{Far, Modal, On, WS_A, WS_B, token_of};
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
-use core_gate::meter::{Mode, Quote};
+use core_gate::meter::{Mode, Quote, Reading};
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_line::{HeldFor, HoldRequest, IssuerRequest};
 use core_pack_api::base::fingerprint::Id;
@@ -28,6 +28,11 @@ use std::sync::MutexGuard;
 
 pub const RUN_MS: u64 = 3_600_000;
 
+pub use pack_provider_modal::purposes;
+
+/// What a look-up of a box reads.
+pub const LOOKED_UP_BY: On = On::OneBox;
+
 pub fn home() -> Place {
     Place::whole_world(id("home"))
 }
@@ -41,6 +46,8 @@ pub struct Bench {
     pub other: RequestCtx,
     compute: CallingBody,
     line: LineId,
+    /// Every answer and refusal of a call, as it came.
+    said: Vec<Vec<u8>>,
 }
 
 impl Bench {
@@ -78,6 +85,7 @@ impl Bench {
             other,
             compute,
             line,
+            said: Vec::new(),
         }
     }
 
@@ -126,10 +134,43 @@ impl Bench {
         ask: &impl Serialize,
     ) -> Result<T, Name> {
         self.together();
-        match self.v.owner_answer(caller(pack, &operation), ask, home()) {
+        let answer = self.v.owner_answer(caller(pack, &operation), ask, home());
+        self.hear(&answer);
+        match answer {
             CallAnswer::Done { output, .. } => Ok(postcard::from_bytes(&output).unwrap()),
             CallAnswer::Refused { refusal, .. } => Err(refusal.word),
             other => panic!("the call waits: {other:?}"),
+        }
+    }
+
+    fn hear(&mut self, answer: &CallAnswer) {
+        self.said.push(format!("{answer:?}").into_bytes());
+        if let CallAnswer::Done { output, .. } = answer {
+            self.said.push(output.clone());
+        }
+    }
+
+    /// What the issuer and the journal hold of an effect.
+    pub fn metered(&mut self, effect: &str) -> Option<Reading> {
+        let effect = id(effect);
+        let read = self
+            .v
+            .with_gate(|gate, times| gate.read_metered(effect, times));
+        read.unwrap()
+    }
+
+    /// No answer, no refusal, no address, no body and no row shows the token of either account. It closes the vault.
+    pub fn no_token_shows(&mut self) {
+        let asked = self.far.seen().into_iter();
+        let asked = asked.flat_map(|seen| [seen.path.into_bytes(), seen.body]);
+        let shown: Vec<Vec<u8>> = asked.chain(self.said.iter().cloned()).collect();
+        self.v.close();
+        for name in [WS_A, WS_B] {
+            let token = token_of(name);
+            let token = token.as_bytes();
+            let shows = |text: &Vec<u8>| text.windows(token.len()).any(|part| part == token);
+            assert!(!shown.iter().any(shows), "{name}");
+            assert!(!self.v.machine.a_stored_row_holds(token), "{name}");
         }
     }
 
@@ -206,6 +247,15 @@ impl Bench {
 
     /// As [`Bench::up`], with a change at Modal after the act and before its request leaves.
     pub fn up_then(&mut self, ask: &Up, change: impl FnOnce(&mut Far)) -> RentState {
+        let state = self.up_act(ask);
+        change(&mut self.far.far());
+        self.ticks();
+        state
+    }
+
+    /// The act of [`Bench::up`] alone: its request is journalled and did not leave. An effect has one hold: when it
+    /// comes again the issuer refuses another one, and the call runs under none, as a repeat does.
+    pub fn up_act(&mut self, ask: &Up) -> RentState {
         self.together();
         let line = self.line;
         let input = proofs_host::frame(postcard::to_allocvec(ask).unwrap());
@@ -232,7 +282,7 @@ impl Bench {
                     generation: paying.generation,
                     hold,
                 },
-                effect: call.0,
+                effect: ask.effect,
                 client: paying.issuer,
                 person: paying.payer,
                 provider: PACK.to_string(),
@@ -243,12 +293,19 @@ impl Bench {
                 units: 1,
                 restrictions: Vec::new(),
             };
-            let admission = gate.reserve_metered(&request, &quote, times).unwrap();
-            gate.call_metered(request, &quote, &admission, times)
+            match gate.reserve_metered(&request, &quote, times) {
+                Ok(admission) => Some(gate.call_metered(request, &quote, &admission, times)),
+                Err(refusal) => {
+                    assert_eq!(refusal.word.as_str(), "gate.meter_conflict");
+                    None
+                }
+            }
         });
+        let Some(answer) = answer else {
+            return self.ask(op::UP, ask).expect("a repeat");
+        };
+        self.hear(&answer);
         let (output, _) = proofs_host::done(answer, &op::UP);
-        change(&mut self.far.far());
-        self.ticks();
         postcard::from_bytes(&output).unwrap()
     }
 

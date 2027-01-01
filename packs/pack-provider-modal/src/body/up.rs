@@ -1,18 +1,7 @@
 //! `compute.rent.up`: one box for one key. The create leaves after the act, once, and never again.
 
-use super::quote::{class, growth, never, offer, sizes};
-use super::{Entry, answer, unreadable};
-use crate::forms::About;
-use crate::price::{self, Size, Tariff};
-use crate::wire::{self, Create};
-use crate::{guard, ports, words};
-use core_pack_api::Answer;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::Batch;
-use forms_compute::NetworkEgress;
-use forms_compute::kit::idem;
-use forms_compute::names::words as said;
-use forms_compute::rent::{ComputeOffer, RentState, Up, UpOutcome};
+use super::quote::{class, never, offer, sizes};
+use super::*;
 
 impl Entry<'_> {
     pub(super) fn up(&self, ask: Up) -> Result<Answer, Refusal> {
@@ -27,64 +16,49 @@ impl Entry<'_> {
                 let why = "the create of this key left under another account";
                 return Err(Refusal::new(words::WRONG_ACCOUNT, why));
             }
-            let state = match row.told {
+            return say(&match row.told {
                 None | Some(UpOutcome::Sent) => RentState::Requested,
-                Some(UpOutcome::NotConfirmed) => RentState::CannotTell {
-                    word: said::NOT_CONFIRMED,
-                },
-                Some(UpOutcome::DefinitelyUnsent | UpOutcome::RejectedFinal) => {
-                    RentState::NeverCreated
-                }
-            };
-            return answer(&state, Batch::new());
+                Some(UpOutcome::NotConfirmed) => cannot_tell(said::NOT_CONFIRMED),
+                Some(_) => RentState::NeverCreated,
+            });
         }
-        let refused = |word: Name| answer(&RentState::Refused { word }, Batch::new());
         let (ext, now) = (&ask.spec.ext, self.cx.at);
         // The core hands on no status of a refused create: so what would refuse it is read first.
-        let open = match self.open(&bound)? {
+        let (tariff, meter) = match self.open(&bound)? {
             Ok(open) => open,
-            Err(word) => return refused(word),
+            Err(word) => return say(&refused(word)),
         };
-        let Some(size) = offered_size(&ask, &open.tariff) else {
-            return refused(said::OFFER_CHANGED);
+        let size = offered_size(&ask, &tariff).filter(|_| ask.offer.quoted_at <= now);
+        let Some(size) = size else {
+            return say(&refused(said::OFFER_CHANGED));
         };
         if now >= ask.offer.expires || now >= ask.offer.latest_accept {
-            return refused(said::OFFER_EXPIRED);
+            return say(&refused(said::OFFER_EXPIRED));
         }
-        if let Err(why) = self.room(&bound, &open.meter, &ext.volume_mounts) {
-            return refused(why.word);
-        }
+        let pending = match self.room(&bound, &meter, &ext.volume_mounts)? {
+            Ok(pending) => pending,
+            Err(why) => return say(&refused(why.word)),
+        };
         // Something is known of this key there and no row here knows it: it is not taken up.
         match self.read(&bound, wire::sandbox(&ask.create_key))?.status {
             404 => {}
-            200..=299 => return refused(words::NOT_ITS_OWN),
+            200..=299 => return say(&refused(words::NOT_ITS_OWN)),
             _ => return Err(unreadable("the sandbox")),
         }
-        let request = price::timeout_s(ext.run_ms).and_then(|timeout_s| {
-            wire::create(&Create {
-                key: &ask.create_key,
-                tag: &bound.tag,
-                image: &ext.image,
-                size: &size,
-                timeout_s,
-                idle_s: guard::IDLE_S,
-                volumes: &ext.volume_mounts,
-                offline: ext.network_egress == NetworkEgress::None,
-                accept_by: ask.offer.latest_accept,
-            })
-        });
-        let request = bound.with_login(request.ok_or_else(|| unreadable("the offer's times"))?);
-        let names = ext.volume_mounts.iter();
-        let about = About::Create {
+        let cap = guard::cap(bound.terms.volume_cap_bytes);
+        let request = wire::create(&ask, &bound.tag, &size, cap, &pending);
+        let request = request.ok_or_else(|| unreadable("the offer's times"))?;
+        let reserved: Option<Reserved> = ext.volume_mounts.iter().map(wire::growth).collect();
+        let about = About::Create(CreateRow {
             offer_digest: idem::offer_digest(&ask.offer),
+            accept_by: ask.offer.latest_accept,
             ends_at: ask.offer.ends_at,
-            volumes: names.map(|one| wire::volume_name(&one.volume)).collect(),
-            growth_bytes: growth(&ext.volume_mounts).ok_or_else(|| unreadable("the volumes"))?,
+            reserved: reserved.ok_or_else(|| unreadable("the volumes"))?,
             ctx: ask.ctx,
             create_key: ask.create_key,
             effect: ask.effect,
-        };
-        let batch = self.send(ports::CREATE, request, ask.create_key, about)?;
+        });
+        let batch = self.send(&bound, ports::CREATE, request, ask.create_key, about)?;
         answer(&RentState::Requested, batch)
     }
 }
@@ -99,9 +73,8 @@ fn offered_size(ask: &Up, tariff: &Tariff) -> Option<Size> {
     };
     let (spec, funding) = (&ask.spec, &asked.funding);
     let held = ask.link.is_empty() && never(spec, &asked.unit, funding).is_empty();
-    let size = sizes(spec)
-        .into_iter()
-        .find(|size| class(size) == asked.class)?;
+    let mut sizes = sizes(spec).into_iter();
+    let size = sizes.find(|size| class(size) == asked.class)?;
     let ours = offer(&ask.ctx, spec, &size, tariff, funding, asked.quoted_at).ok()?;
     (held && ours == asked).then_some(size)
 }

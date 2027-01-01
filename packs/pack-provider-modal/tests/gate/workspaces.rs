@@ -264,6 +264,18 @@ fn the_owner_alone_binds_an_account_and_lets_it_go() {
         b.v.owner_answer(verbs::ACCOUNT_UNBIND, &unbind(account), home());
     assert_eq!(refused(kept).word, said::IN_DOUBT);
 
+    // A box that stands needs it too, and so does one whose time is over without a word that it ever stood.
+    b.later(120_000);
+    b.ticks();
+    let word = |b: &mut Bench| {
+        let heard =
+            b.v.owner_answer(verbs::ACCOUNT_UNBIND, &unbind(account), home());
+        refused(heard).word
+    };
+    assert_eq!(word(&mut b), said::IN_DOUBT);
+    b.later(10 * 86_400_000);
+    assert_eq!(word(&mut b), said::IN_DOUBT);
+
     let other = b.other.account;
     let () = b.v.owner(verbs::ACCOUNT_UNBIND, &unbind(other), home());
     assert_eq!(list(&mut b).len(), 1);
@@ -276,4 +288,23 @@ fn the_owner_alone_binds_an_account_and_lets_it_go() {
     let again =
         b.v.owner_answer(verbs::ACCOUNT_UNBIND, &unbind(other), home());
     assert_eq!(refused(again).word, words::NO_SUCH_ACCOUNT);
+}
+
+/// An account is let go once its box is proved gone, and not while it stands.
+#[test]
+fn an_account_is_let_go_once_its_box_is_gone() {
+    let mut b = Bench::new();
+    let resource = b.a_box("a box");
+    let args = UnbindArgs {
+        v: V1,
+        account: b.ctx.account,
+    };
+    let kept = b.v.owner_answer(verbs::ACCOUNT_UNBIND, &args, home());
+    assert_eq!(refused(kept).word, said::IN_DOUBT);
+    let delete = b.down_ask(&resource, DownAction::DeleteBox, "its end");
+    assert!(matches!(b.down(&delete), RentState::Stopping { .. }));
+    let kept = b.v.owner_answer(verbs::ACCOUNT_UNBIND, &args, home());
+    assert_eq!(refused(kept).word, said::IN_DOUBT);
+    assert!(matches!(b.down(&delete), RentState::Gone { .. }));
+    let () = b.v.owner(verbs::ACCOUNT_UNBIND, &args, home());
 }

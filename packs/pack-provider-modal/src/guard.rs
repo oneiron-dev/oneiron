@@ -19,8 +19,8 @@ pub const IDLE_S: u64 = 900;
 
 /// The bytes of a workspace's volumes stay strictly under it.
 pub const VOLUME_CAP_BYTES: u64 = 1 << 40;
-pub const MIB: u64 = 1 << 20;
-/// What volumes that are not ours may have grown by since their sizes were added up.
+/// What the volumes may grow by unseen: one that is not ours since its size was added up, and one of ours between two
+/// looks of the process that ends its box.
 pub const UNSEEN_MARGIN_BYTES: u64 = 1 << 34;
 
 /// The most one call to the control app may cost, in millionths of a dollar. Nothing is offered under a dearer one.
@@ -36,7 +36,8 @@ pub fn cap(owner_cap_bytes: u64) -> u64 {
 }
 
 /// Whether `growth` more bytes may be made beside the volumes at their peaks, those that were asked for and not seen
-/// yet, and the margin. Exactly the cap is over it, and so is a sum that does not fit a number.
+/// yet, and the margin. Exactly the cap is over it, and so is a sum that does not fit a number. The control app adds up
+/// the same again (`check_cap`) before it makes one.
 pub fn volumes_fit(
     peaks: &[u64],
     pending: u64,
@@ -50,10 +51,8 @@ pub fn volumes_fit(
 
 /// What a meter says once Modal billed the workspace money: every box on it is ended.
 pub fn billed_flags(billed: u64) -> Vec<Name> {
-    if billed == 0 {
-        return Vec::new();
-    }
-    vec![words::BILLED, said::UNCOVERED_COST, said::END_ALL]
+    let all = [words::BILLED, said::UNCOVERED_COST, said::END_ALL];
+    all.into_iter().filter(|_| billed > 0).collect()
 }
 
 /// Whether what a call to the control app costs is bounded, and small.

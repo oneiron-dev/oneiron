@@ -1,22 +1,7 @@
 //! `compute.rent.quote`: the exact offers for a workload, priced to the end of the box, and why there is none.
 
-use super::account::Bound;
-use super::{Entry, answer, unreadable};
-use crate::price::{self, GPUS, Size, Tariff};
-use crate::wire::{self, Meter};
-use crate::{PACK, declaration, guard, words};
-use core_pack_api::Answer;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::Batch;
-use forms_compute::kit::{idem, moment, money, whole};
-use forms_compute::names::{unit, words as said};
-use forms_compute::rent::{Caps, ComputeOffer, QuoteAsk, QuoteReply, RequestCtx, UpOutcome};
-use forms_compute::seen::Blocked;
-use forms_compute::{
-    Arch, BillUnit, BillUnitClass, Capacity, CashRisk, ComputeSpec, DeviceClaim, DeviceSlot,
-    FundingTier, MountMode, NetworkEgress, Os, Preemptible, V1, VolumeMount, WorkloadKind,
-};
+use super::*;
+use std::collections::BTreeMap;
 
 /// Modal ends every box within a day of its create.
 const RUN_MS_MAX: u64 = 86_400_000 - price::STARTUP_MS;
@@ -44,78 +29,62 @@ pub(super) fn blocked(word: Name, needs: Option<u64>, has: Option<u64>) -> Block
     }
 }
 
-fn dollars() -> BillUnit {
-    BillUnit {
-        class: BillUnitClass::Credit,
-        name: unit::USD_MICRO,
-    }
-}
-
 /// What no box here ever has.
 pub(super) fn never(spec: &ComputeSpec, unit: &BillUnit, funding: &FundingTier) -> Vec<Blocked> {
     let (ext, res) = (&spec.ext, &spec.resources);
-    let no = |has_not: bool, word: Name| has_not.then(|| blocked(word, None, None));
-    let over = |needs: u64, has: u64, word: Name| {
+    let too_much = |(needs, has, word): (u64, u64, Name)| {
         (needs > has).then(|| blocked(word, Some(needs), Some(has)))
     };
-    let disk = res.disk_mib.saturating_add(ext.scratch_mib);
-    [
-        no(ext.isolation_tier != guard::ISOLATION, said::ISOLATION),
+    let egress = &ext.network_egress;
+    let known_egress = matches!(egress, NetworkEgress::None | NetworkEgress::Direct);
+    let pool = ext.workload_kind == WorkloadKind::WarmPoolSlot;
+    let cash = matches!(funding, FundingTier::OnDemandCash { .. });
+    let held = [
+        (ext.isolation_tier == guard::ISOLATION, said::ISOLATION),
         // A list of addresses stands under an id this pack cannot read.
-        no(
-            !matches!(
-                ext.network_egress,
-                NetworkEgress::None | NetworkEgress::Direct
-            ),
-            said::EGRESS,
-        ),
+        (known_egress, said::EGRESS),
         // Modal may take any sandbox back, and sells none that it may not.
-        no(
-            ext.preemptible == Preemptible::Required,
+        (
+            ext.preemptible != Preemptible::Required,
             said::INTERRUPTIBLE,
         ),
-        no(
-            ext.workload_kind == WorkloadKind::WarmPoolSlot || !res.tools.is_empty(),
-            said::UNSUPPORTED,
-        ),
-        no(ext.arch == Arch::Aarch64 || ext.os == Os::Macos, said::ARCH),
-        no(!IMAGES.contains(&ext.image.as_str()), said::IMAGE),
-        no(!mounts_held(&ext.volume_mounts), said::MOUNT),
+        (!pool && res.tools.is_empty(), said::UNSUPPORTED),
+        (ext.arch != Arch::Aarch64 && ext.os != Os::Macos, said::ARCH),
+        (IMAGES.contains(&ext.image.as_str()), said::IMAGE),
+        (mounts_held(&ext.volume_mounts), said::MOUNT),
         // Nothing here proves that Modal stops before it bills money.
-        no(
-            matches!(funding, FundingTier::OnDemandCash { .. }),
-            said::UNSUPPORTED,
-        ),
-        no(*unit != dollars(), said::UNPRICED),
-        no(ext.cold_start_ms_max.is_some(), said::NO_START_BOUND),
-        no(ext.run_ms == 0, said::BAD_FORM),
-        over(ext.run_ms, RUN_MS_MAX, said::DEADLINE),
-        over(res.threads.into(), VCPUS_MAX.into(), said::TOO_LARGE),
-        over(res.memory_mib, MEMORY_MIB_MAX, said::TOO_LARGE),
-        over(disk, DISK_MIB_MAX, said::TOO_LARGE),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+        (!cash, said::UNSUPPORTED),
+        (*unit == wire::usd_micro(), said::UNPRICED),
+        (ext.cold_start_ms_max.is_none(), said::NO_START_BOUND),
+        (ext.run_ms > 0, said::BAD_FORM),
+    ];
+    let disk = res.disk_mib.saturating_add(ext.scratch_mib);
+    let most = [
+        (ext.run_ms, RUN_MS_MAX, said::DEADLINE),
+        (res.threads.into(), VCPUS_MAX.into(), said::TOO_LARGE),
+        (res.memory_mib, MEMORY_MIB_MAX, said::TOO_LARGE),
+        (disk, DISK_MIB_MAX, said::TOO_LARGE),
+    ];
+    let not_held = held.into_iter().filter(|(held, _)| !held);
+    let not_held = not_held.map(|(_, word)| blocked(word, None, None));
+    not_held
+        .chain(most.into_iter().filter_map(too_much))
+        .collect()
 }
 
-/// Scratch volumes made with the box, each in a place of its own. No other volume is known here by its id.
+/// Scratch volumes made with the box, each in a place of its own and with a bound on what is written to it, which the
+/// control app holds it to. No other volume is known here by its id.
 fn mounts_held(mounts: &[VolumeMount]) -> bool {
     let held = |(at, one): (usize, &VolumeMount)| {
         one.scratch
             && one.mode == MountMode::ReadWrite
-            && one.write_growth_mib > 0
+            && wire::growth(one).is_some_and(|(_, bytes)| bytes > 0)
             && whole::guest_path(&one.target).is_some()
             && mounts[..at].iter().all(|other| {
                 other.volume != one.volume && !whole::paths_overlap(&other.target, &one.target)
             })
     };
     mounts.iter().enumerate().all(held)
-}
-
-/// What the scratch volumes of a workload may grow to in sum.
-pub(super) fn growth(mounts: &[VolumeMount]) -> Option<u64> {
-    money::sum(mounts.iter().map(|one| one.write_growth_mib))?.checked_mul(guard::MIB)
 }
 
 /// The boxes that hold a workload: one size, with each accelerator that meets its claim.
@@ -146,44 +115,46 @@ pub(super) fn class(size: &Size) -> &'static str {
     size.gpu.unwrap_or(CPU_CLASS)
 }
 
-/// A workspace whose own control app answers, and which Modal billed nothing.
-pub(super) struct Open {
-    pub tariff: Tariff,
-    pub meter: Meter,
-}
+/// The bytes held for volumes that nobody confirmed, or why no more are made.
+type Room = Result<Result<BTreeMap<String, u64>, Blocked>, Refusal>;
 
 impl Entry<'_> {
     pub(super) fn quote(&self, ask: QuoteAsk) -> Result<Answer, Refusal> {
         let bound = self.bound(&ask.ctx)?;
         let mut denials = never(&ask.spec, &ask.unit, &ask.funding);
         let mut offers = Vec::new();
+        if denials.is_empty() && !ask.region.is_empty() {
+            denials.push(blocked(said::REGION, None, None));
+        }
         if denials.is_empty() {
             match self.open(&bound)? {
-                Ok(open) => match self.room(&bound, &open.meter, &ask.spec.ext.volume_mounts) {
-                    Ok(()) => (offers, denials) = offered(&ask, &open.tariff, self.cx.at),
-                    Err(why) => denials.push(why),
-                },
+                Ok((tariff, meter)) => {
+                    match self.room(&bound, &meter, &ask.spec.ext.volume_mounts)? {
+                        Ok(_) => (offers, denials) = offered(&ask, &tariff, self.cx.at),
+                        Err(why) => denials.push(why),
+                    }
+                }
                 Err(word) => denials.push(blocked(word, None, None)),
             }
         }
         offers.truncate(ask.offers_max as usize);
-        let reply = QuoteReply {
+        say(&QuoteReply {
             v: V1,
             capabilities: caps(&bound),
             capacity: offers.iter().map(|one| one.capacity.clone()).collect(),
             offers,
             denials,
             as_of: self.cx.at,
-        };
-        answer(&reply, Batch::new())
+        })
     }
 
-    /// The prices and the meter of the workspace, or why nothing is made in it.
-    pub(super) fn open(&self, bound: &Bound) -> Result<Result<Open, Name>, Refusal> {
+    /// The prices and the meter of the workspace, when its own control app answers and Modal billed it nothing; or why
+    /// nothing is made in it.
+    pub(super) fn open(&self, bound: &Bound) -> Result<Result<(Tariff, Meter), Name>, Refusal> {
         if !self.is_ours(bound)? {
             return Ok(Err(words::WRONG_CONTROL_APP));
         }
-        let far = self.read(bound, wire::tariff())?;
+        let far = self.read(bound, wire::request("GET", "/v1/tariff"))?;
         let tariff = wire::tariff_seen(&far).ok_or_else(|| unreadable("the tariff"))?;
         let (meter, _) = self.reading(bound, self.cx.at)?;
         if meter.billed > 0 {
@@ -192,76 +163,74 @@ impl Entry<'_> {
         if meter.tariff != tariff.id || !guard::control_app_bounded(&tariff) {
             return Ok(Err(said::UNPRICED));
         }
-        Ok(Ok(Open { tariff, meter }))
+        Ok(Ok((tariff, meter)))
     }
 
-    /// Whether the app at the account's address is the one this pack carries.
-    pub(super) fn is_ours(&self, bound: &Bound) -> Result<bool, Refusal> {
-        let app = self.app_of(bound)?;
-        Ok(app.api == 1 && app.digest == wire::control_app())
-    }
-
-    /// Whether the volumes of a workload fit under the cap, beside all that stand and all that were asked for.
-    pub(super) fn room(
-        &self,
-        bound: &Bound,
-        meter: &Meter,
-        mounts: &[VolumeMount],
-    ) -> Result<(), Blocked> {
+    /// The bytes that were asked for and are not confirmed yet, when the volumes of a workload fit under the cap beside
+    /// them and all that stand.
+    pub(super) fn room(&self, bound: &Bound, meter: &Meter, mounts: &[VolumeMount]) -> Room {
         if mounts.is_empty() {
-            return Ok(());
+            return Ok(Ok(BTreeMap::new()));
         }
-        let named = |name: &String| meter.volumes.iter().any(|one| one.name == *name);
-        if mounts
-            .iter()
-            .any(|one| named(&wire::volume_name(&one.volume)))
-        {
-            return Err(blocked(said::VOLUME_HELD, None, None));
+        let pending = self.pending(bound, meter)?;
+        let held = |one: &VolumeMount| {
+            let name = wire::volume_name(&one.volume);
+            pending.contains_key(&name) || meter.lists(&name)
+        };
+        if mounts.iter().any(held) {
+            return Ok(Err(blocked(said::VOLUME_HELD, None, None)));
         }
         // A volume whose size nobody knows may be any.
-        let peaks = meter.volumes.iter().map(|one| {
-            let peak_mib = one.size_mib?.max(one.peak_mib);
-            peak_mib.checked_mul(guard::MIB)
-        });
-        let peaks: Option<Vec<u64>> = peaks.collect();
-        let peaks = peaks
-            .filter(|_| meter.whole)
-            .ok_or_else(|| blocked(said::PARTIAL_READING, None, None))?;
-        let cap = bound.terms.volume_cap_bytes;
-        let over = |needs| blocked(words::VOLUME_CAP, needs, Some(guard::cap(cap)));
-        let growth = growth(mounts).ok_or_else(|| over(None))?;
-        let rows = self.requests().into_iter();
-        let pending = rows.filter_map(|(_, _, row)| match row.about {
-            crate::forms::About::Create {
-                ctx,
-                ends_at,
-                volumes,
-                growth_bytes,
-                ..
-            } if ctx.account == bound.account
-                && ends_at > self.cx.at
-                && !volumes.iter().all(named)
-                && !matches!(
-                    row.told,
-                    Some(UpOutcome::DefinitelyUnsent | UpOutcome::RejectedFinal)
-                ) =>
-            {
-                Some(growth_bytes)
-            }
-            _ => None,
-        });
-        let pending = money::sum(pending).ok_or_else(|| over(None))?;
-        match guard::volumes_fit(&peaks, pending, growth, guard::UNSEEN_MARGIN_BYTES, cap) {
-            true => Ok(()),
-            false => Err(over(Some(growth))),
+        if !meter.whole {
+            return Ok(Err(blocked(said::PARTIAL_READING, None, None)));
         }
+        let peaks: Vec<u64> = meter.volumes.iter().map(|one| one.bytes).collect();
+        let growths = mounts.iter().map(|one| wire::growth(one).map(|one| one.1));
+        let growth = growths.collect::<Option<Vec<_>>>().and_then(money::sum);
+        let waits = money::sum(pending.values().copied());
+        let cap = bound.terms.volume_cap_bytes;
+        let fits = growth.zip(waits).is_some_and(|(growth, waits)| {
+            guard::volumes_fit(&peaks, waits, growth, guard::UNSEEN_MARGIN_BYTES, cap)
+        });
+        Ok(match fits {
+            true => Ok(pending),
+            false => Err(blocked(words::VOLUME_CAP, growth, Some(guard::cap(cap)))),
+        })
+    }
+
+    /// The bytes held for volumes that nobody confirmed, by name: what the control app holds, and what this vault's own
+    /// creates may still make. A create's are let go on the app's word alone: it made them, each under an id of Modal's,
+    /// or it made none. One that it knows nothing of made none once it comes too late and no volume has the name.
+    fn pending(&self, bound: &Bound, meter: &Meter) -> Result<BTreeMap<String, u64>, Refusal> {
+        let mut pending = meter.pending.clone();
+        for (_, _, row) in self.requests() {
+            let none = row.made_none() || row.about.account() != bound.account;
+            let create = row
+                .about
+                .create()
+                .filter(|one| !none && !one.reserved.is_empty());
+            let Some(create) = create else {
+                continue;
+            };
+            let far = self.read(bound, wire::sandbox(&create.create_key))?;
+            let listed = create.reserved.iter().any(|(name, _)| meter.lists(name));
+            let late = create.accept_by < meter.as_of;
+            let proved = match wire::made(&far) {
+                Some(Made::Box(one)) => one.confirms(&create.reserved),
+                Some(Made::Refused(_)) => true,
+                Some(Made::Asked) => false,
+                None => far.status == 404 && meter.whole && !listed && late,
+            };
+            for (name, bytes) in create.reserved.iter().filter(|_| !proved) {
+                let held = pending.entry(name.clone()).or_default();
+                *held = (*held).max(*bytes);
+            }
+        }
+        Ok(pending)
     }
 }
 
 fn offered(ask: &QuoteAsk, tariff: &Tariff, now: Moment) -> (Vec<ComputeOffer>, Vec<Blocked>) {
-    if !ask.region.is_empty() {
-        return (Vec::new(), vec![blocked(said::REGION, None, None)]);
-    }
     let (mut offers, mut denials) = (Vec::new(), Vec::new());
     for size in sizes(&ask.spec) {
         if ask.class.is_empty() || ask.class == class(&size) {
@@ -335,7 +304,7 @@ pub(super) fn offer(
             os: Os::Linux,
             empty: true,
         },
-        unit: dollars(),
+        unit: wire::usd_micro(),
         maximum,
         facts,
         funding: funding.clone(),

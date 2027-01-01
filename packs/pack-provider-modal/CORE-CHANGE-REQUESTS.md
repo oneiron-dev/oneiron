@@ -7,4 +7,4 @@ COMPUTE-N2 | a login of two kept values, each placed in its own header (`Modal-K
 
 Of `forms-compute`, not of the core:
 
-COMPUTE-N3 | `MeterPage` carries a provider's own running cost beside the leases, with its bound for one call | the control app costs, and no field says how much | none: it is read in the posting with an empty lease tag
+COMPUTE-N3 | `MeterPage` carries a provider's own running cost beside the leases, with its bound for one call | the control app costs, and no field says how much | the scheduler holds the cost of the calls it makes before it makes them; today it is read afterwards in the posting with an empty lease tag

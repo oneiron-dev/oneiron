@@ -83,62 +83,84 @@ pub struct RequestRow {
     pub told: Option<UpOutcome>,
     /// A box is known to have stood for it.
     pub stood: bool,
+    /// Its box is proved gone.
+    pub ended: bool,
+}
+
+/// The names of volumes and the bytes each may grow to.
+pub type Reserved = Vec<(String, u64)>;
+
+impl RequestRow {
+    /// It is proved that the request did nothing.
+    pub fn made_none(&self) -> bool {
+        use UpOutcome::{DefinitelyUnsent, RejectedFinal};
+        matches!(self.told, Some(DefinitelyUnsent | RejectedFinal))
+    }
+
+    /// Whether the account's token is still needed for it: its box may stand, or it has no end yet. A box that is known
+    /// to have stood is ended by Modal at its time; one that nobody confirmed stays open until it is proved.
+    pub fn is_open(&self, now: Moment) -> bool {
+        let Some(create) = self.about.create() else {
+            return self.told.is_none();
+        };
+        let over = self.ended || (self.stood && create.ends_at <= now);
+        !over && !self.made_none()
+    }
 }
 
 /// What a request was for, as its outcome is told by it.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum About {
-    Create {
-        ctx: RequestCtx,
-        create_key: Id,
-        effect: Id,
-        offer_digest: Id,
-        /// By then nothing of it stands: Modal ends the box.
-        ends_at: Moment,
-        /// The volumes made with it, and what they may grow to in sum.
-        volumes: Vec<String>,
-        growth_bytes: u64,
-    },
-    End {
-        account: Id,
-    },
-    Exec {
-        ctx: RequestCtx,
-        exec_id: Id,
-        lease: RowKey,
-    },
+    Create(CreateRow),
+    End(Id),
+    Exec(ExecRow),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRow {
+    pub ctx: RequestCtx,
+    pub create_key: Id,
+    /// Its hold pays for the box.
+    pub effect: Id,
+    pub offer_digest: Id,
+    /// By then nothing of it stands: Modal ends the box.
+    pub ends_at: Moment,
+    /// The control app makes nothing after this moment.
+    pub accept_by: Moment,
+    /// What is held for its volumes until each is confirmed under the id Modal gave it.
+    pub reserved: Reserved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRow {
+    pub ctx: RequestCtx,
+    pub exec_id: Id,
+    pub lease: RowKey,
 }
 
 impl About {
-    /// The effect of a create, whose hold pays for the box.
-    pub fn effect(&self) -> Option<Id> {
+    pub fn create(&self) -> Option<&CreateRow> {
         match self {
-            About::Create { effect, .. } => Some(*effect),
+            About::Create(one) => Some(one),
             _ => None,
         }
     }
 
     pub fn account(&self) -> Id {
         match self {
-            About::Create { ctx, .. } | About::Exec { ctx, .. } => ctx.account,
-            About::End { account } => *account,
+            About::Create(one) => one.ctx.account,
+            About::Exec(one) => one.ctx.account,
+            About::End(account) => *account,
         }
     }
 }
 
 /// An input of the pack's own says its version, as one of the port does.
-impl Versioned for BindArgs {
-    fn v(&self) -> u16 {
-        self.v
-    }
+macro_rules! versioned {
+    ($($form:ty),+) => { $(impl Versioned for $form { fn v(&self) -> u16 { self.v } })+ };
 }
-
-impl Versioned for UnbindArgs {
-    fn v(&self) -> u16 {
-        self.v
-    }
-}
+versioned!(BindArgs, UnbindArgs);
 
 /// Every form the declaration names, once each.
 pub fn walk<W: FormWalker>(w: &mut W) {

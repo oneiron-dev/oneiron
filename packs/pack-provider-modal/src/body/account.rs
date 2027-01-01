@@ -1,19 +1,6 @@
 //! The accounts: each is one workspace at Modal and the handle of the one token its control app takes.
 
-use super::{Entry, answer, ask, unreadable};
-use crate::forms::{AccountBindingRow, AccountSeen, BindArgs, Terms, UnbindArgs};
-use crate::wire::{self, Meter, Version};
-use crate::{PACK, kinds, purposes, words};
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::decls::secret::Destination;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
-use core_pack_api::{Answer, FarAnswer, LoginUse, RequestFrame};
-use forms_compute::kit::{label, whole};
-use forms_compute::names::words as said;
-use forms_compute::rent::RequestCtx;
-use forms_compute::{V1, encode};
+use super::*;
 
 /// The longest name of a workspace: it is a part of one label of an address.
 const WORKSPACE_MAX: usize = 40;
@@ -45,17 +32,13 @@ pub(super) struct Bound {
 }
 
 impl Entry<'_> {
-    /// One read under the account's token, at its own control app.
-    pub(super) fn read(&self, bound: &Bound, request: RequestFrame) -> Result<FarAnswer, Refusal> {
-        self.get(bound.with_login(request))
-    }
-
-    /// Who answers at the account's address. An app in another workspace answers and does nothing for this account.
-    pub(super) fn app_of(&self, bound: &Bound) -> Result<Version, Refusal> {
-        let far = self.read(bound, wire::version())?;
-        let app = wire::version_seen(&far).ok_or_else(|| unreadable("the control app's word"))?;
-        bound.is_of(&app.workspace)?;
-        Ok(app)
+    /// Whether the app at the account's address is the one this pack carries. An app in another workspace answers and
+    /// does nothing for this account.
+    pub(super) fn is_ours(&self, bound: &Bound) -> Result<bool, Refusal> {
+        let far = self.read(bound, wire::request("GET", "/v1/version"))?;
+        let seen = wire::version_seen(&far).ok_or_else(|| unreadable("the control app's word"))?;
+        bound.is_of(&seen.0)?;
+        Ok(seen.1)
     }
 
     /// One reading of the account's workspace, and the digest of its answer.
@@ -67,16 +50,16 @@ impl Entry<'_> {
         Ok((meter, wire::evidence(&far.body)))
     }
 
+    fn account(&self, account: Id, at: impl Fn(&Place) -> bool) -> Result<Row, Refusal> {
+        let row = self.view.get(&RowKey::by_id(kinds::ACCOUNT, account));
+        let row = row.filter(|row| row.kind == kinds::ACCOUNT && at(&row.place));
+        row.ok_or_else(|| Refusal::new(words::NO_SUCH_ACCOUNT, "the account is not bound"))
+    }
+
     pub(super) fn bound(&self, ctx: &RequestCtx) -> Result<Bound, Refusal> {
-        let no_account = || Refusal::new(words::NO_SUCH_ACCOUNT, "the account is not bound");
-        let row = self
-            .view
-            .get(&RowKey::by_id(kinds::ACCOUNT, ctx.account))
-            .filter(|row| row.kind == kinds::ACCOUNT && self.cx.place.is_inside(&row.place))
-            .ok_or_else(no_account)?;
-        let kept = row
-            .read_in_form::<AccountBindingRow>()
-            .map_err(|_| unreadable("the account's row"))?;
+        let row = self.account(ctx.account, |place| self.cx.place.is_inside(place))?;
+        let kept = row.read_in_form::<AccountBindingRow>();
+        let kept = kept.map_err(|_| unreadable("the account's row"))?;
         // One account is one workspace, and the port asks for no project in it: the three ids are one.
         let same = ctx.v == V1
             && ctx.provider == PACK
@@ -120,43 +103,38 @@ impl Entry<'_> {
             terms: asked.terms,
         };
         let key = RowKey::by_id(kinds::ACCOUNT, account);
-        let before = self.view.get(&key);
-        let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let draft = Draft::in_form(key.clone(), kinds::ACCOUNT, self.cx.place, &row)
-            .map_err(|_| unreadable("the account's row"))?;
-        let batch = Batch::new().expect(key, expected).put(draft);
+        let was = self.view.get(&key).map(|row| row.version());
+        let was = was.map_or(Expected::Absent, Expected::Version);
+        let draft = Draft::in_form(key.clone(), kinds::ACCOUNT, self.cx.place, &row);
+        let draft = draft.map_err(|_| unreadable("the account's row"))?;
+        let batch = Batch::new().expect(key, was).put(draft);
         answer(&seen(&self.cx.place, account, row), batch)
     }
 
-    /// Lets an account go. One that a request still waits for an end of is kept: its box could not be deleted.
+    /// Lets an account go, once nothing of it can need its token: each create is known to have made nothing or its box
+    /// is over, and each request has its end.
     pub(super) fn unbind(&self, args: &[u8]) -> Result<Answer, Refusal> {
         self.by_the_owner()?;
         let asked: UnbindArgs = ask(args)?;
         let key = RowKey::by_id(kinds::ACCOUNT, asked.account);
-        let row = self
-            .view
-            .get(&key)
-            .filter(|row| row.kind == kinds::ACCOUNT && row.place == self.cx.place)
-            .ok_or_else(|| Refusal::new(words::NO_SUCH_ACCOUNT, "the account is not bound"))?;
-        let mut waits = self.requests().into_iter();
-        if waits.any(|(_, _, row)| row.about.account() == asked.account && row.told.is_none()) {
-            let why = "a request of the account has no end yet";
+        let row = self.account(asked.account, |place| *place == self.cx.place)?;
+        let was = Expected::Version(row.version());
+        let open = |row: &RequestRow| row.is_open(self.cx.at);
+        if (self.requests()).any(|(_, _, row)| row.about.account() == asked.account && open(&row)) {
+            let why = "a box of the account may stand, or a request has no end yet";
             return Err(Refusal::new(said::IN_DOUBT, why));
         }
-        let expected = Expected::Version(row.version());
-        answer(&(), Batch::new().expect(key.clone(), expected).delete(key))
+        answer(&(), Batch::new().expect(key.clone(), was).delete(key))
     }
 
     pub(super) fn accounts(&self) -> Result<Answer, Refusal> {
         let rows = self.view.scan(&kinds::ACCOUNT, b"").into_iter();
-        let here = rows
-            .filter(|(_, row)| row.kind == kinds::ACCOUNT && row.place.is_inside(&self.cx.place));
-        let read = |row: Row| {
+        let seen = |(_, row): (_, Row)| {
+            let ours = row.kind == kinds::ACCOUNT && row.place.is_inside(&self.cx.place);
             let kept = row.read_in_form::<AccountBindingRow>().ok()?;
-            Some(seen(&row.place, account_id(&kept.workspace), kept))
+            ours.then(|| seen(&row.place, account_id(&kept.workspace), kept))
         };
-        let all: Vec<AccountSeen> = here.filter_map(|(_, row)| read(row)).collect();
-        answer(&all, Batch::new())
+        say(&rows.filter_map(seen).collect::<Vec<AccountSeen>>())
     }
 }
 
