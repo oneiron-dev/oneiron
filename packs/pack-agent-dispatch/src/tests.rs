@@ -5,6 +5,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{Callers, CompiledBody, FormNames, PlaceFrom};
+use pack_tasks::forms::{CreateArgs, Created, TaskRef};
+use proofs_host::{Build, LetIn, Vault, done};
 
 #[test]
 fn declaration_validates_and_matches_body_pin() {
@@ -82,15 +84,60 @@ fn every_form_the_declaration_names_is_walked_once() {
     assert!(against.is_ok(), "{against:?}");
 }
 
+fn dispatch_and_tasks() -> Build {
+    Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+}
+
+fn opened(build: Build, place: Place) -> (Vault, LetIn) {
+    let mut vault = Vault::open(build.clone());
+    for pack in &build.compiled {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    let resident = vault.let_in_agent("resident", Some(place));
+    vault.name_agent(resident.person);
+    (vault, resident)
+}
+
+fn wake_for(agent: Id, kind: Name, row: RowKey) -> WakeArgs {
+    WakeArgs {
+        agent,
+        cause: Cause { kind, row },
+        line: None,
+        class: None,
+        job: None,
+        from: None,
+    }
+}
+
+fn assigned(vault: &mut Vault, resident: LetIn, desk: Place, line: &str) -> Id {
+    let args = CreateArgs {
+        assignee: Some(resident.person.0),
+        ..CreateArgs::line(line)
+    };
+    let made: Created = vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &args, desk);
+    made.task
+}
+
+fn accepted(vault: &mut Vault, resident: LetIn, desk: Place, task: Id) -> WakeArgs {
+    let take = pack_tasks::verbs::ACCEPT;
+    let answer = vault.call_as(&resident.key, take.clone(), &TaskRef { task }, desk);
+    let changed = done(answer, &take).1.changed;
+    let fact = changed
+        .into_iter()
+        .find(|key| key.table == pack_tasks::kinds::FACT)
+        .expect("acceptance writes a fact");
+    wake_for(resident.person.0, pack_tasks::kinds::FACT, fact)
+}
+
 #[test]
 fn a_standing_vaults_update_asks_the_owners_yes_for_the_wake_power() {
     use core_pack_api::decls::grant::roles;
-    use pack_tasks::forms::{CreateArgs, Created, TaskRef};
-    use proofs_host::{Build, Vault, done, refused};
+    use proofs_host::refused;
 
-    let now = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let now = dispatch_and_tasks();
     let before = now.linked_before(|pack| {
         if pack.name == PACK {
             pack.version = core_pack_api::Version::new(0, 0, 1);
@@ -99,36 +146,10 @@ fn a_standing_vaults_update_asks_the_owners_yes_for_the_wake_power() {
             }
         }
     });
-    let mut vault = Vault::open(before.clone());
-    for pack in &before.compiled {
-        vault.install(pack);
-    }
-    vault.never_ask_for_reversible_work();
     let desk = Place::whole_world(Id::of(Purpose::new("dispatch.tests.update"), &[b"desk"]));
-    let resident = vault.let_in_agent("resident", Some(desk));
-    vault.name_agent(resident.person);
-    let given = CreateArgs {
-        assignee: Some(resident.person.0),
-        ..CreateArgs::line("mend the lock")
-    };
-    let made: Created = vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &given, desk);
-    let accept = TaskRef { task: made.task };
-    let taken = vault.call_as(&resident.key, pack_tasks::verbs::ACCEPT, &accept, desk);
-    let changed = done(taken, &pack_tasks::verbs::ACCEPT).1.changed;
-    let fact = changed
-        .into_iter()
-        .find(|key| key.table == pack_tasks::kinds::FACT);
-    let wake = WakeArgs {
-        agent: resident.person.0,
-        cause: Cause {
-            kind: pack_tasks::kinds::FACT,
-            row: fact.expect("the fact the accept wrote"),
-        },
-        line: None,
-        class: None,
-        job: None,
-        from: None,
-    };
+    let (mut vault, resident) = opened(before, desk);
+    let task = assigned(&mut vault, resident, desk, "mend the lock");
+    let wake = accepted(&mut vault, resident, desk, task);
     let asks = |vault: &mut Vault| vault.call_as(&resident.key, verbs::WAKE, &wake, desk);
     assert_eq!(
         refused(asks(&mut vault)).word,
@@ -301,56 +322,26 @@ fn the_inbox_keeps_order_visibility_and_legacy_pages_across_index_upgrades() {
     use crate::body::wake::WAKES_BY_AGENT;
     use core_pack_api::rows::memory::TABLE_ENTITY;
     use core_pack_api::rows::store::View;
-    use pack_tasks::forms::{CreateArgs, Created, TaskRef};
+    use proofs_host::decode;
     use proofs_host::models::{encode, id};
-    use proofs_host::{Build, Vault, decode, done};
 
     let desk = Place::whole_world(id("desk"));
     let elsewhere = Place::whole_world(id("elsewhere"));
-    let now = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let now = dispatch_and_tasks();
     let before = now.keeping_no_index();
     for (kept_by, filed) in [(now.clone(), Some(4)), (before.clone(), None)] {
-        let mut vault = Vault::open(kept_by.clone());
-        for pack in &kept_by.compiled {
-            vault.install(pack);
-        }
-        vault.never_ask_for_reversible_work();
-        let resident = vault.let_in_agent("resident", Some(desk));
-        vault.name_agent(resident.person);
+        let (mut vault, resident) = opened(kept_by, desk);
         let agent = resident.person.0;
-        let wake = |kind, row| WakeArgs {
-            agent,
-            cause: Cause { kind, row },
-            line: None,
-            class: None,
-            job: None,
-            from: None,
-        };
         let mut wakes = ["lock", "lamp", "door"].map(|line| {
-            let given = CreateArgs {
-                assignee: Some(agent),
-                ..CreateArgs::line(line)
-            };
-            let made: Created =
-                vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &given, desk);
+            let task = assigned(&mut vault, resident, desk, line);
             let args = if line == "door" {
                 let kind = Name::new("dispatch.tests.order");
                 WakeArgs {
-                    from: Some(RowKey::by_id(TABLE_ENTITY, made.task)),
-                    ..wake(kind.clone(), RowKey::new(kind, [0]))
+                    from: Some(RowKey::by_id(TABLE_ENTITY, task)),
+                    ..wake_for(agent, kind.clone(), RowKey::new(kind, [0]))
                 }
             } else {
-                let accept = TaskRef { task: made.task };
-                let taken = vault.call_as(&resident.key, pack_tasks::verbs::ACCEPT, &accept, desk);
-                let receipt = done(taken, &pack_tasks::verbs::ACCEPT).1;
-                let row = receipt
-                    .changed
-                    .into_iter()
-                    .find(|key| key.table == pack_tasks::kinds::FACT)
-                    .unwrap();
-                wake(pack_tasks::kinds::FACT, row)
+                accepted(&mut vault, resident, desk, task)
             };
             (crate::wake_id(&agent, &args.cause), args)
         });
@@ -371,7 +362,8 @@ fn the_inbox_keeps_order_visibility_and_legacy_pages_across_index_upgrades() {
             &CreateArgs::line("keys"),
             elsewhere,
         );
-        let invisible = wake(
+        let invisible = wake_for(
+            agent,
             pack_tasks::kinds::TASK,
             RowKey::by_id(TABLE_ENTITY, unseen.task),
         );

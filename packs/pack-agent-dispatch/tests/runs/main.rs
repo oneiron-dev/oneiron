@@ -1,7 +1,6 @@
 mod checkin_notifier;
 mod exhaust;
 mod hold_defects;
-mod labelled_definition;
 mod seat;
 mod team_recipe;
 #[path = "../../../test_model.rs"]
@@ -12,6 +11,7 @@ use core_gate::types::ReceiptEnd;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, powers};
+use pack_agent_definitions::forms::{DefinitionWithEntries, EntryLabel};
 use pack_agent_dispatch::child_id;
 use pack_agent_dispatch::forms::{Narrowing, SpawnArgs};
 use pack_agent_loop::forms::SeatEnd;
@@ -20,28 +20,27 @@ use proofs_host::models::{encode, id};
 use seat::*;
 
 #[test]
-fn the_child_id_is_derived_from_the_asker_and_repeat_key() {
-    let (asker, key) = (id("asker"), id("repeat"));
-    let expected = Id::of(
-        Purpose::new("dispatch.run.id"),
-        &[&asker.to_stored(), &key.to_stored()],
-    );
-    assert_eq!(child_id(&asker, &key), expected);
-}
-
-#[test]
 fn dispatch_starts_one_bound_child() {
     for restart in [false, true] {
         let script = ScriptedSeat::default();
         let mut vault = open_vault(script.clone());
         let place = home();
         let prompt = create_note(&mut vault, "Brief", "write an observation", place);
-        let mut powers = vec![CREATE, powers::READ];
-        if !restart {
-            powers.push(ARCHIVE);
-        }
-        let fields = definition_fields("worker", powers, Some(pack_agent_loop::PACK));
-        let (saved, agent) = save_and_admit(&mut vault, fields, place);
+        let (saved, agent) = if restart {
+            let mut fields = definition_fields("worker", vec![CREATE, powers::READ], None);
+            fields.models = vec!["fixture-ink".into(), "fixture-oak".into()];
+            let labels = ["plan", "run"].map(|name| EntryLabel {
+                name: name.into(),
+                when: format!("Choose {name}"),
+            });
+            let fields = DefinitionWithEntries::labelled(fields, labels.into()).unwrap();
+            save_and_admit(&mut vault, fields, place)
+        } else {
+            let verbs = vec![CREATE, powers::READ, ARCHIVE];
+            let fields = definition_fields("worker", verbs, Some(pack_agent_loop::PACK));
+            save_and_admit(&mut vault, fields, place)
+        };
+        assert_eq!(saved.made.version, 1);
         let key = id("repeat");
         let args = SpawnArgs {
             definition: saved.made.definition,
@@ -54,7 +53,12 @@ fn dispatch_starts_one_bound_child() {
             }),
             id: Some(key),
         };
-        let child = child_id(&vault.owner_person().0, &key);
+        let asker = vault.owner_person().0;
+        let child = Id::of(
+            Purpose::new("dispatch.run.id"),
+            &[&asker.to_stored(), &key.to_stored()],
+        );
+        assert_eq!(child_id(&asker, &key), child);
         let park = |marker| SeatEnd::Parked {
             after_ms: 0,
             left: vec![marker],
