@@ -22,17 +22,9 @@ impl Reader for Count {
         self.0.push(rung);
         let rule = rung == Rung::Rule;
         Read::Answer(RungAnswer {
-            answer: if rule {
-                DecisionAnswer::Abstain
-            } else {
-                DecisionAnswer::Noul(false)
-            },
+            answer: if rule { DecisionAnswer::Abstain } else { DecisionAnswer::Noul(false) },
             chance_permille: (!rule).then_some(23),
-            pin: ProviderPin {
-                rung,
-                model: rung.name().into(),
-                version: "1".into(),
-            },
+            pin: ProviderPin { rung, model: rung.name().into(), version: "1".into() },
             ask_up_permille: None,
             think_more_permille: None,
         })
@@ -41,13 +33,7 @@ impl Reader for Count {
 #[test]
 fn disabled_or_escalated_once() {
     let mut reader = Count::default();
-    let policy = Policy {
-        band: DecisionBand::default(),
-        band_enforced: false,
-        more_thought_permille: 277,
-        ask_up_permille: 900,
-        one_way: false,
-    };
+    let policy = Policy { one_way: false, ..pack_typed_judgments::sureness::default_policy() };
     let list = [Rung::Rule, Rung::DecisionWire];
     assert!(decide(false, &list, &policy, &mut reader).is_none());
     assert!(reader.0.is_empty());
@@ -58,19 +44,12 @@ fn disabled_or_escalated_once() {
     assert_eq!(w.chance_permille, Some(23));
 }
 
-const WINDOWS: Windows = Windows {
-    calibration_from: 4,
-    blind_from: 8,
-};
+const WINDOWS: Windows = Windows { calibration_from: 4, blind_from: 8 };
 fn history() -> Vec<Case> {
     (0..12)
         .map(|i| {
-            let (raw, bears, sufficient) = [
-                (100, false, Title),
-                (500, false, Snippet),
-                (500, true, Snippet),
-                (900, true, Whole),
-            ][i % 4];
+            let (raw, bears, sufficient) =
+                [(100, false, Title), (500, false, Snippet), (500, true, Snippet), (900, true, Whole)][i % 4];
             Case {
                 group: Group {
                     question: NAME.into(),
@@ -86,12 +65,7 @@ fn history() -> Vec<Case> {
                 turn: format!("t{i}"),
                 fact: format!("f{i}"),
                 answer_id: format!("a{i}"),
-                label: Some(Label {
-                    bears,
-                    sufficient,
-                    essential: bears,
-                    weight_permille: 1000,
-                }),
+                label: Some(Label { bears, sufficient, essential: bears, weight_permille: 1000 }),
                 raw: Some(raw),
                 answer: Some(raw >= 500),
                 in_band: raw == 500,
@@ -107,33 +81,29 @@ fn history() -> Vec<Case> {
 }
 
 #[test]
-fn empty_ids_on_incomplete_rows_do_not_join_train_and_blind_cases() {
-    let mut rows = history();
-    rows[1].fact = rows[0].answer_id.clone();
-    rows[1].answer_id.clear();
-    rows[8].answer_id = rows[9].fact.clone();
-    rows[8].fact.clear();
-    for i in [1, 8] {
-        rows[i].session.clear();
-        rows[i].turn.clear();
+fn an_incomplete_bridge_links_real_keys_across_windows_but_never_empty_keys() {
+    for bridge in [false, true] {
+        let mut rows = history();
+        rows[1].session.clear();
+        rows[1].turn.clear();
+        rows[1].fact = rows[0].answer_id.clone();
+        rows[8].fact = rows[1].answer_id.clone();
+        if !bridge {
+            rows[1].answer_id.clear();
+            rows[8].fact.clear();
+            rows[8].answer_id = rows[9].fact.clone();
+            rows[8].session.clear();
+            rows[8].turn.clear();
+        }
+        let groups = split(&rows, WINDOWS);
+        let cases = &groups[&rows[0].group];
+        assert!(cases.train.iter().any(|c| c.at == 0));
+        assert!(cases.calibration.iter().any(|c| c.at == 4));
+        assert!(cases.blind.iter().any(|c| c.at == 9));
+        if bridge {
+            assert!(!cases.blind.iter().any(|c| c.at == 8));
+        }
     }
-    let groups = split(&rows, WINDOWS);
-    let cases = &groups[&rows[0].group];
-    assert!(cases.train.iter().any(|c| c.at == rows[0].at));
-    assert!(cases.blind.iter().any(|c| c.at == rows[9].at));
-}
-
-#[test]
-fn real_ids_link_cases_across_windows_even_through_a_dropped_row() {
-    let mut rows = history();
-    rows[1].fact = rows[0].answer_id.clone();
-    rows[1].session.clear();
-    rows[8].fact = rows[1].answer_id.clone();
-    let groups = split(&rows, WINDOWS);
-    let cases = &groups[&rows[0].group];
-    assert!(cases.train.iter().any(|c| c.at == rows[0].at));
-    assert!(!cases.blind.iter().any(|c| c.at == rows[8].at));
-    assert!(cases.blind.iter().any(|c| c.at == rows[9].at));
 }
 
 #[test]
@@ -142,8 +112,9 @@ fn blind_labels_cannot_train_the_cuts() {
     let (reports, accepted) = evaluate(&rows, WINDOWS, 4);
     assert!(accepted.is_some());
     assert_eq!(reports[0].cuts, Some((500, 1000)));
+    let before = rows[8].label.take();
     rows[8].label = rows[11].label.take();
-    rows[11].label = history()[8].label;
+    rows[11].label = before;
     let (permuted, _) = evaluate(&rows, WINDOWS, 4);
     assert_eq!(reports[0].cuts, permuted[0].cuts);
 }
