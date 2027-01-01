@@ -1,16 +1,6 @@
-//! A put-out of an Owner is an owning act: it counts only from an owner key, as PE-11 has it for
-//! an Owner's key. Each test proves that promise at one door of the fold: a key that is no owner
-//! key, the word of a machine that signs people in, and both arrival orders.
-
 use super::*;
 use core_vault::Ancestry;
 
-fn remove(person: PersonId) -> ActDraft {
-    ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove })
-}
-
-/// A vault of start A with a second Owner `bob`, who holds an owner key, and a member `dana`, who
-/// holds a device key that is no owner key.
 struct TwoOwners {
     v: Vault,
     /// The first Owner's key and recovery root.
@@ -22,33 +12,19 @@ struct TwoOwners {
 
 fn two_owners_and_a_member() -> TwoOwners {
     let (mut v, oh, rh) = start_a();
-    let bob = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (bh, bk) = v.enrol(&oh, bob, KeyClass::Device, &Handed { power: Power::Holds, ..v.as_owner() }).unwrap();
+    let (bob, bh, bk) = v.member_with_device(&oh, &Handed { power: Power::Holds, ..v.as_owner() });
     assert!(v.part.key_record(&bk).unwrap().owner_grade);
-    let dana = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (dh, dk) = v.enrol(&oh, dana, KeyClass::Device, &v.with_power()).unwrap();
+    let (dana, dh, dk) = v.member_with_device(&oh, &v.with_power());
     assert!(!v.part.key_record(&dk).unwrap().owner_grade);
     TwoOwners { v, oh, rh, bob: (bob, bh), dana: (dana, dh) }
 }
 
-/// What the Gate hands for a removal of an Owner by a signer who holds the power to remove: an
-/// Admin or a Deputy of the default role table holds it.
-fn removing_an_owner(v: &Vault) -> Handed {
-    Handed { power: Power::Holds, ..v.as_owner() }
-}
-
-/// A proved end that LANDS (the second reading's second line): the signer of a removal picks its
-/// parents, so the removal of dana is proved where she is a member and lands where she is an Owner.
-/// `fold_proved_end` judges that one rule again with Grant's answers of the landing: by a key of no
-/// owner grade, and by a former Owner's old key, the removal counts for nothing and the part is as
-/// it was; with the strictest values nothing is asked, as before. An Owner's own removal lands,
-/// also beside the removal of the key that signed it, in either order with one part (card T2: the
-/// grade is read of the roster's record, whatever the key's state).
+/// Grant may change its answer between the proof and the landing. T2 still reads the key's
+/// grade if another end has already retired the key.
 #[test]
 fn a_proved_removal_lands_on_an_owner_only_when_an_owner_signed_it_with_an_owner_key() {
     let TwoOwners { mut v, oh, bob: (bob, bh), dana: (dana, dh), .. } = two_owners_and_a_member();
-    let erin = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (eh, _) = v.enrol(&oh, erin, KeyClass::Device, &v.with_power()).unwrap();
+    let (_, eh, _) = v.member_with_device(&oh, &v.with_power());
     // Proved on its own branch, where dana is a member: erin's key holds the power to remove.
     let by_no_owner_key = v.w.sign(&eh, remove(dana), 5);
     fold_act(&mut v.part.clone(), &by_no_owner_key, &v.with_power()).expect("proved where dana is a member");
@@ -83,33 +59,27 @@ fn a_proved_removal_lands_on_an_owner_only_when_an_owner_signed_it_with_an_owner
     assert!(!landed[0].is_in(&bob) && landed[0].person_of_key(&ok).is_none());
 }
 
-/// The audit's H4 with the second reading's first line: a key keeps its owner grade when Grant
-/// takes its person's role as Owner back. A FORMER Owner made an Admin holds the power to remove
-/// and an old key of owner grade; Grant's answer "the signer is no Owner at the act's parents" is
-/// handed in, and neither owning act on an Owner counts: not the put-out, not the removal of a key
-/// of theirs, not by the former Owner's kit. The same key still removes a member, and an Owner who
-/// is one still does both.
+/// A demoted Admin keeps both the grade of the old key and the power to remove members.
 #[test]
 fn a_former_owner_puts_no_owner_out_and_removes_no_key_of_an_owner_with_the_old_owner_key() {
     let TwoOwners { mut v, oh, rh, bob: (bob, bh), dana: (dana, _) } = two_owners_and_a_member();
-    let bk = v.w.ks.public(&bh).unwrap();
-    assert!(v.part.key_record(&bk).unwrap().owner_grade, "bob's key was bound as an Owner's and keeps its grade");
-    // Grant's answers once bob's role as Owner is taken back and he is an Admin: he holds the power
-    // to remove, the first person is an Owner, bob is none.
-    let former = Handed { signer_is_owner: Some(false), ..removing_an_owner(&v) };
+    let former = Handed { signer_is_owner: Some(false), power: Power::Holds, ..v.as_owner() };
+    let owner = Handed { signer_is_owner: Some(true), ..former };
     let ok = v.w.ks.public(&oh).unwrap();
-    let before = v.part.clone();
-    assert_eq!(word(v.fold(&bh, remove(v.first), &former)), words::NOT_AN_OWNER_KEY);
-    assert_eq!(word(v.fold(&bh, remove_key(&before, v.first, ok).unwrap(), &former)), words::NOT_AN_OWNER_KEY);
-    assert!(v.part == before, "a refused owning act leaves the part as it was");
-    // The first Owner, were THEY the former Owner: their kit signs as an owner key and counts no more.
+    for draft in [remove(v.first), remove_key(&v.part, v.first, ok).unwrap()] {
+        let act = v.w.sign(&bh, draft, 5);
+        let mut part = v.part.clone();
+        assert_eq!(word(fold_act(&mut part, &act, &former)), words::NOT_AN_OWNER_KEY);
+        assert_eq!(part, v.part);
+        fold_act(&mut part, &act, &owner).unwrap();
+        if act.body.kind == KIND_PERSON_PUT_OUT {
+            assert!(!part.is_in(&v.first));
+        } else {
+            assert!(part.person_of_key(&ok).is_none());
+        }
+    }
     let by_kit = v.w.sign_kit_on(&rh, remove(bob), vec![], 0);
-    assert_eq!(word(fold_act(&mut v.part.clone(), &by_kit, &former)), words::NOT_AN_OWNER_KEY);
-    // The rule does not reach a member: the former Owner's key removes one, as an Admin's does.
-    fold_act(&mut v.part.clone(), &v.w.sign(&bh, remove(dana), 5), &Handed { signer_is_owner: Some(false), ..v.with_power() }).unwrap();
-    // An Owner who is one puts the first Owner out, and removes a key of theirs, with the same key.
-    let owner = Handed { signer_is_owner: Some(true), ..removing_an_owner(&v) };
-    fold_act(&mut v.part.clone(), &v.w.sign(&bh, remove_key(&before, v.first, ok).unwrap(), 5), &owner).unwrap();
-    v.fold(&bh, remove(v.first), &owner).unwrap();
-    assert!(!v.part.is_in(&v.first));
+    assert_eq!(word(fold_act(&mut v.part, &by_kit, &former)), words::NOT_AN_OWNER_KEY);
+    v.fold(&bh, remove(dana), &Handed { person_is_owner: false, ..former }).unwrap();
+    assert!(!v.part.is_in(&dana));
 }

@@ -2,7 +2,7 @@
 //! the account's subject (join line D16), and an invitee who holds no key accepts on our host's
 //! vouch. Each proves a promise or a door.
 
-use super::sign_in::{SECRET, account_accept, challenge_here, hosted_with_account_invitation, presented, subject};
+use super::sign_in::{SECRET, account_accept, challenge_here, hosted_member, hosted_with_account_invitation, presented, subject};
 use super::*;
 use crate::invitee::*;
 
@@ -18,9 +18,7 @@ fn invitee_of(v: &Vault, id: &InvitationId) -> PersonId {
 // Guards a vouch naming no account proving a member whose record binds one.
 #[test]
 fn d16_a_vouch_naming_no_account_proves_no_member_whose_record_binds_one() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    let (v, hh, member, _) = hosted_member();
     let ch = challenge(40);
     assert_eq!(prove(&v.part, &v.rooting, &ch, &v.w.sign_in_to(&hh, member, subject("member"), &ch)).unwrap().person, member);
     assert_eq!(word(prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, member, &ch))), words::OTHER_ACCOUNT);
@@ -48,12 +46,7 @@ fn t23_an_invitee_with_our_hosts_vouch_accepts_once_and_is_in_with_the_account_b
     assert_eq!((proved.person, proved.invitation, proved.subject), (invitee, id, subject("member")));
     // The machine signs the accept for the invitee; it lands as rows and in the fold.
     let draft = account_accept_draft(&v.store.snapshot(), &proved, SECRET).unwrap();
-    v.w.actor = Some(invitee);
-    let act = v.w.sign(&hh, draft, 20);
-    v.w.actor = None;
-    let accepted = accept_by_account(&v.store.snapshot(), &proved, Some(act.clone()), machine("here"), Moment(20), place()).unwrap();
-    fold_act(&mut v.part, &act, &here).unwrap();
-    apply(&mut v.wh, accepted.batch).unwrap();
+    let act = v.land_account(&hh, draft, &proved);
     assert!(v.part.is_in(&invitee) && v.part.keys_of(&invitee).is_empty());
     assert_eq!(v.part.account_of(&invitee), Some(&AccountBound { machine: machine("here"), subject: subject("member"), by: Some(act.id()) }));
     // In, she is proved by a sign-in to that account.
@@ -70,7 +63,7 @@ fn t23_an_invitee_with_our_hosts_vouch_accepts_once_and_is_in_with_the_account_b
 #[test]
 fn t23_a_vouch_for_another_person_invitation_account_or_vault_proves_no_invitee() {
     let (mut v, hh, id) = hosted_with_account_invitation();
-    let other = v.invite_asking_account(&hh, ProofAsked::Account);
+    let other = v.invite_link(&hh, ProofAsked::Account, None);
     let (invitee, ch, first) = (invitee_of(&v, &id), challenge_here(&v), v.first);
     let prove_with = |v: &Vault, person: PersonId, vouch: &Signature| word(prove_invitee_by_vouch(&v.store.snapshot(), &v.rooting, &ch, &presented(id, "member"), person, vouch));
     // Another person: a vouch for them does not verify for the invitee, and for themselves they are not the one invited.
@@ -99,8 +92,7 @@ fn t23_a_vouch_for_another_person_invitation_account_or_vault_proves_no_invitee(
 fn t23_the_bytes_of_the_old_form_of_the_accepts_arguments_refuse() {
     let (mut v, hh, id) = hosted_with_account_invitation();
     let (draft, proved) = account_accept(&v, id);
-    v.w.actor = Some(proved.person);
-    let act = v.w.sign(&hh, draft, 20);
+    let act = v.sign_accept(&hh, draft, proved.person);
     for signed in [None, Some(act)] {
         let old = postcard::to_allocvec(&(id, SECRET, KeyClass::Device, signed.clone())).unwrap();
         assert!(postcard::from_bytes::<AcceptArgs>(&old).is_err(), "the old form read as the new one");

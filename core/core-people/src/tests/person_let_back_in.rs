@@ -1,39 +1,24 @@
-//! A person who left or was put out is let back in by an Owner (the owner's ruling on removal; the
-//! design's ARCH-0043: what a leaver wrote stays in the vault as theirs). The same identity comes
-//! back: their record, and the keys bound to them, which speak for them again. Each test proves one
-//! door of the fold: an Owner's own key lets them in; a key of an Admin or a Deputy (the power to
-//! remove, no owner key), and a former Owner's key, are refused; a person never in the vault is
-//! refused; a second let-back-in changes nothing; a removed key stays removed (PE-9).
+//! Readmission restores standing only until the next removal.
 
 use super::*;
 use core_vault::Ancestry;
-
-fn remove(person: PersonId) -> ActDraft {
-    ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove })
-}
 
 fn back(person: PersonId) -> ActDraft {
     ActDraft::of(KIND_PERSON_LET_BACK_IN, &LetBackIn { person })
 }
 
-/// Start A, a member `dana` with a device key, and `ada`, who holds the power to remove (an Admin
-/// or a Deputy of the default roles) and a device key that is no owner key. Dana is put out.
 struct DanaOut {
     v: Vault,
     oh: KeyHandle,
     dana: (PersonId, KeyHandle, PublicKey),
     ada: KeyHandle,
-    /// Dana's key's enrolment and the act that put her out.
-    enrolled: core_vault::ActId,
     out: SignedAct,
 }
 
 fn dana_put_out() -> DanaOut {
     let (mut v, oh, _) = start_a();
-    let dana = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (dh, dk) = v.enrol(&oh, dana, KeyClass::Device, &v.with_power()).unwrap();
-    let ada = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (ah, _) = v.enrol(&oh, ada, KeyClass::Device, &v.with_power()).unwrap();
+    let (dana, dh, dk) = v.member_with_device(&oh, &v.with_power());
+    let (_, ah, _) = v.member_with_device(&oh, &v.with_power());
     let enrolled = v.part.key_standing_acts(&dk).0.unwrap();
     let mv = put_out(&v.store.snapshot(), &v.part, dana, PutOutHow::Remove, place(), true).unwrap();
     apply(&mut v.wh, mv.batch).unwrap();
@@ -41,7 +26,7 @@ fn dana_put_out() -> DanaOut {
     let h = v.with_power();
     fold_act(&mut v.part, &out, &h).unwrap();
     assert!(!v.part.is_in(&dana) && v.part.person_of_key(&dk).is_none(), "out, her key speaks for nobody");
-    DanaOut { v, oh, dana: (dana, dh, dk), ada: ah, enrolled, out }
+    DanaOut { v, oh, dana: (dana, dh, dk), ada: ah, out }
 }
 
 #[test]
@@ -61,11 +46,7 @@ fn act_of(signer: &KeyHandle, v: &mut Vault, parents: Vec<core_vault::ActId>, at
     v.w.sign_after(signer, ActDraft { kind: KIND_SIGN_IN_SWITCH, payload: vec![] }, parents, at)
 }
 
-/// Out, back in, out again: every put-out is kept with its lift. The second put-out ends her key
-/// again for an act that had seen it; an act between the let-back-in and the second put-out stands.
-/// `held_a_key` and `erased_before` read the same lifts: a person let back in holds her key and is
-/// not erased for an act that had seen the let-back-in, and is again for one that had seen the
-/// second put-out.
+/// Both historical queries must see the interval between the lift and the second removal.
 #[test]
 fn a_second_put_out_after_a_let_back_in_ends_the_person_again() {
     let DanaOut { mut v, oh, dana: (dana, dh, dk), out, .. } = dana_put_out();

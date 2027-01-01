@@ -5,10 +5,8 @@ use super::*;
 // Guards one person's key counting as another named actor's act.
 #[test]
 fn t23_a_persons_key_proves_nobody_for_an_act_naming_another_actor() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
-    let other = v.invite_and_accept(&hh, v.first, PersonKind::Human);
+    let (mut v, hh, member, _) = hosted_member();
+    let other = v.invite_and_accept(&hh, PersonKind::Human);
     let h = v.handed();
     let (kh, kk) = v.w.key();
     let poss = v.w.possession(&kh, other, KeyClass::Device);
@@ -27,12 +25,9 @@ fn t23_a_persons_key_proves_nobody_for_an_act_naming_another_actor() {
 // Guards a removed roster key speaking for a named actor as a machine's word.
 #[test]
 fn pe_13_a_roster_key_handed_in_as_a_machines_word_proves_nobody() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
-    let other = v.invite_and_accept(&hh, v.first, PersonKind::Human);
+    let (mut v, hh, member, accept) = hosted_member();
     let h = v.handed();
-    let (kh, kk) = v.enrol(&hh, other, KeyClass::Device, &h).unwrap();
+    let (other, kh, kk) = v.member_with_device(&hh, &h);
     v.fold(&kh, remove_key(&v.part, other, kk).unwrap(), &h).unwrap();
     assert!(v.part.key_record(&kk).is_some() && v.part.person_of_key(&kk).is_none());
     let (mh, _) = v.w.key();
@@ -48,9 +43,7 @@ fn pe_13_a_roster_key_handed_in_as_a_machines_word_proves_nobody() {
 /// are both "the machine's word", and they differ in the one fact a rule about owning reads.
 #[test]
 fn t23_the_two_proofs_by_a_machines_word_are_told_apart_by_owner_grade() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
+    let (mut v, hh, member, accept) = hosted_member();
     let hers = v.act_for(&hh, member, vec![accept.id()]);
     let firsts = v.w.sign_after(&hh, ActDraft::of(Name::new("grant.give"), &1u8), vec![accept.id()], 30);
     let ancestry = Ancestry::of([&accept, &hers, &firsts]);

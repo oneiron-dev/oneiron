@@ -1,27 +1,5 @@
-//! Tests of the design mend of 1 Dec 2026: the recovery wait kept by the vault (card T24) and the
-//! one answer "whom does this signer prove" (card T23). Each proves a promise of VA-5 or a door.
-
 use super::*;
 use crate::whom::{ProvedBy, SignerSeen, whom_signer_proves};
-
-/// Start B with the owner's first key and kit. Returns the host's key, the owner's device key and
-/// the recovery root's authority key.
-fn hosted_with_kit() -> (Vault, KeyHandle, KeyHandle, KeyHandle) {
-    let (mut v, hh) = start_b();
-    let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
-    (v, hh, dh, rh)
-}
-
-/// What the opener of a hold asks: a new key, and `lost` to remove.
-fn ask(v: &mut Vault, lost: Vec<PublicKey>) -> (WayBackAsk, PublicKey) {
-    let (nh, nk) = v.w.key();
-    let possession = v.w.possession(&nh, v.first, KeyClass::Device);
-    (WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession, remove: lost }, nk)
-}
-
-// ---------------------------------------------------------------------------------------------
-// Card T23: whom a signer proves
-// ---------------------------------------------------------------------------------------------
 
 fn proves(v: &Vault, key: PublicKey) -> Option<(PersonId, ProvedBy)> {
     let seen = SignerSeen::key_now(key);
@@ -58,10 +36,6 @@ fn pe_13_a_key_our_host_holds_is_nobodys() {
     assert_eq!(v.part.person_of_key(&host), None);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Card T2: ends, and the joins with Vault, Project and Scope
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn t2_each_end_says_what_it_took_and_the_holder_of_the_root_is_always_among_the_taken() {
     assert_eq!(ends(&KIND_KEY_REMOVED), Some(STANDING_KEY));
@@ -78,11 +52,9 @@ fn t2_each_end_says_what_it_took_and_the_holder_of_the_root_is_always_among_the_
         for _ in 0..extra_keys {
             v.enrol(&oh, v.first, KeyClass::Device, &power).unwrap();
         }
-        let second = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-        let (sh, sk) = v.enrol(&oh, second, KeyClass::Device, &power).unwrap();
-        let out = |who| ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: who, how: PutOutHow::Remove });
-        let removes_first = v.w.sign(&sh, out(v.first), 0);
-        let removes_second = v.w.sign(&oh, out(second), 0);
+        let (second, sh, sk) = v.member_with_device(&oh, &power);
+        let removes_first = v.w.sign(&sh, remove(v.first), 0);
+        let removes_second = v.w.sign(&oh, remove(second), 0);
         let taken = standing_taken(&v.part, &removes_first);
         assert!(taken.contains(&root) && taken.len() == extra_keys + 2, "every key of the root's holder, the kit's too");
         assert_eq!(standing_taken(&v.part, &removes_second), vec![sk]);
@@ -96,10 +68,6 @@ fn t2_each_end_says_what_it_took_and_the_holder_of_the_root_is_always_among_the_
         assert_eq!(ended, vec![Ended::Key(sk), Ended::Person(second)]);
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Old fixes kept as properties
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
@@ -115,24 +83,22 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
         let (store, mut wh) = Store::open_in_memory();
         let stamp = Stamp { machine: machine(name), ..stamp() };
         wh.apply(Change::from_batch(first_person(agent, PersonKind::Agent, "the assistant", place()), &stamp)).unwrap();
-        let snapshot = store.snapshot();
-        let row = snapshot.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, agent.0)).expect("the row is stored");
-        (row.kind.clone(), row.place.clone(), row.body.clone(), row.stamp.clone())
+        store.snapshot().get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, agent.0)).unwrap()
     };
     let (here, there) = (stored("here"), stored("there"));
-    assert_eq!((&here.0, &here.1, &here.2), (&there.0, &there.1, &there.2));
-    assert_ne!(here.3, there.3);
+    assert_eq!((&here.kind, here.place, &here.body), (&there.kind, there.place, &there.body));
+    assert_ne!(here.stamp, there.stamp);
 }
 
 // Guards against a hold ending at its own stamp, landing at once and enrolling and removing keys with no wait.
 #[test]
 fn a_hold_ends_at_its_stamp_plus_the_wait_in_force() {
-    let (mut v, _, _, rh) = hosted_with_kit();
+    let (mut v, _, rh) = hosted_with_kit();
     let h = Handed { now: Moment(0), recovery_wait: Some(1_000), ..v.as_owner() };
-    let (a, _) = ask(&mut v, vec![]);
+    let a = way_back_ask(&mut v, vec![]);
     let start = open_hold(&v.part, a, Moment(0), 0, machine("here")).unwrap();
     assert_eq!(word(v.fold(&rh, start.act, &h)), words::WAIT_NOT_IN_FORCE);
-    let (a, _) = ask(&mut v, vec![]);
+    let a = way_back_ask(&mut v, vec![]);
     let start = open_hold(&v.part, a, Moment(0), 1_000, machine("here")).unwrap();
     assert!(v.fold(&rh, start.act, &h).is_ok());
 }
@@ -140,7 +106,7 @@ fn a_hold_ends_at_its_stamp_plus_the_wait_in_force() {
 // Guards against the box-released key alone enrolling a new owner key or removing the owner's keys at once.
 #[test]
 fn the_boxs_key_alone_enrols_nothing_and_removes_nothing() {
-    let (mut v, _, dh, rh) = hosted_with_kit();
+    let (mut v, dh, rh) = hosted_with_kit();
     let h = v.as_owner();
     let device = v.w.ks.public(&dh).unwrap();
     let (nh, nk) = v.w.key();
