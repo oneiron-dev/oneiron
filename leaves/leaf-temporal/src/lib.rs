@@ -232,7 +232,6 @@ impl TemporalExpression {
         calendar::resolve(self, reference).ok_or(TemporalRefusal::BeforeEpoch)
     }
 
-    /// Whether this expression points after `now`, given its resolved `range`.
     fn looks_ahead(self, range: TimeRange, now: u64) -> bool {
         matches!(self, Self::Rolling { ahead: true, .. }) || range.start > now
     }

@@ -42,15 +42,10 @@ const DA: char = '\u{178A}';
 const TA: char = '\u{178F}';
 /// The vowel sign E (U+17C1), the first half of the "do not use" sequences.
 const VOWEL_E: char = '\u{17C1}';
-/// The vowel sign OE (U+17BE).
 const VOWEL_OE: char = '\u{17BE}';
-/// The vowel sign OO (U+17C4).
 const VOWEL_OO: char = '\u{17C4}';
-/// The vowel sign AA (U+17B6).
 const VOWEL_AA: char = '\u{17B6}';
-/// The vowel sign II (U+17B8).
 const VOWEL_II: char = '\u{17B8}';
-/// The vowel sign U (U+17BB).
 const VOWEL_U: char = '\u{17BB}';
 
 /// A character's place in a canonical syllable, in sort order (the
