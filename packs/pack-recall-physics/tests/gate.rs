@@ -103,6 +103,7 @@ fn corpus(texts: &[&str], spacing: u64) -> (Vault, Vec<RowKey>) {
 fn search(v: &mut Vault, arm: Name, q: &str, seeds: Vec<RowKey>) -> ArmRows {
     let ask = ArmAsked {
         question: q.into(),
+        kinds: vec![RECORD],
         seeds,
         ..query()
     };
@@ -170,12 +171,10 @@ fn stopwords_supply_no_evidence_even_after_centering() {
             PHYS_EMBED_SLATER,
         ] {
             let hits = search(&mut v, arm.clone(), q, vec![]);
-            assert!(
-                hits.rows
-                    .iter()
-                    .map(|r| &r.key)
-                    .eq(expected.map(|i| &keys[i])),
-                "{arm} {q}"
+            assert_eq!(
+                hits.rows.iter().map(|r| &r.key).collect::<Vec<_>>(),
+                expected.map(|i| &keys[i]).as_slice(),
+                "{arm} for {q} against {docs:?}"
             );
         }
     }
@@ -187,12 +186,17 @@ fn distinct_evidence_gaps_and_duplicate_margins() {
     let (mut partial, _) = corpus(&["cedar", "cedar atlas"], 7_200_000);
     let mut ask = ArmAsked {
         question: "cedar".into(),
+        kinds: vec![RECORD],
         ..Default::default()
     };
     for arm in [PHYSICS_FAST, PHYSICS_TRIBAND] {
         let scores = |v: &mut Vault| {
             let hits: ArmRows = v.owner_at(arm.clone(), &ask, home());
-            assert!(hits.rows.iter().map(|r| &r.key).eq(&keys), "{arm}");
+            assert_eq!(
+                hits.rows.iter().map(|r| &r.key).collect::<Vec<_>>(),
+                keys.iter().collect::<Vec<_>>(),
+                "{arm}"
+            );
             let (hi, lo) = (hits.rows[0].score, hits.rows[1].score);
             assert!(0.0 < lo && lo < hi && hi < 2.0);
             (hi, lo)
