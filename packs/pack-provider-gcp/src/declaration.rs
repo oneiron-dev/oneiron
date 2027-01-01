@@ -12,6 +12,7 @@ use core_pack_api::{
     Reach, Undo, VerbDecl, Words,
 };
 use forms_compute::names::{RENT, form, op};
+use std::collections::BTreeMap;
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -81,12 +82,17 @@ fn api_port() -> PortDecl {
         look_up: true,
         ..request(name, Reach::EffectOutside)
     };
+    // A message that was pulled comes again until it is acknowledged, and one is acknowledged twice as well as once.
+    let again = |name: Name| PortOperation {
+        safe_to_repeat: true,
+        ..request(name, Reach::EffectOutside)
+    };
     PortDecl::new(ports::API, own::REQUEST_FRAME, own::FAR_ANSWER)
         .with(request(ports::GET, Reach::ReadOutside))
         .with(effect(ports::CREATE))
         .with(effect(ports::END))
-        .with(request(ports::PULL, Reach::EffectOutside))
-        .with(request(ports::ACKNOWLEDGE, Reach::EffectOutside))
+        .with(again(ports::PULL))
+        .with(again(ports::ACKNOWLEDGE))
 }
 
 /// The verb, allowed to call these operations of the port to Google Cloud.
@@ -155,11 +161,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
             effects::ROWS,
         )
     }
-    .calling(RENT, op::UP_TOLD);
-    // A message that was taken and not kept comes again until it is acknowledged.
+    .calling(RENT, op::UP_TOLD)
+    // What a pull brought is kept and acknowledged in one act: the acknowledgement leaves only after the figure stands.
+    .calling(ports::API, ports::ACKNOWLEDGE);
     let mut collect = asking(
         own(verbs::COLLECT, own::NOTHING, own::NOTHING, effects::ROWS),
-        &[ports::PULL, ports::ACKNOWLEDGE],
+        &[ports::PULL],
     );
     collect.on_outcome = Some(verbs::OUTCOME);
     vec![
@@ -193,7 +200,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         first: None,
     }
     .to_value();
+    let none = Value::Map(BTreeMap::new());
     vec![
+        KeyDecl::new(
+            keys::CLASSES,
+            none.clone(),
+            none,
+            CompareRule::NotComparable,
+        ),
         KeyDecl::new(
             keys::BOOT_IMAGE,
             unset.clone(),

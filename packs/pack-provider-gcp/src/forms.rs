@@ -1,9 +1,12 @@
 //! The pack's own forms: what names an account at Google Cloud, and the core's frames under this pack's names.
 
+use crate::wire::Budget;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
-use forms_compute::rent;
+use forms_compute::Versioned;
+use forms_compute::rent::{self, RequestCtx, UpOutcome};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms that are not the port's.
@@ -42,6 +45,73 @@ pub struct AccountSeen {
     pub project: String,
     pub billing_account: String,
     pub sku_policy: Name,
+}
+
+/// The row of an account: one project on one billing account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRow {
+    pub project: String,
+    /// As Google names it: `billingAccounts/` and the number.
+    pub billing_account: String,
+    pub login: Id,
+    pub sku_policy: Name,
+}
+
+/// The row of a request that was journalled. It stays when the request is told: one key makes one machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRow {
+    /// The act it left under and its number in it.
+    pub request: Id,
+    pub about: About,
+    /// When it was asked for; it leaves after that act.
+    pub asked_at: Moment,
+    /// What the core said of it; `None`: nothing yet.
+    pub told: Option<UpOutcome>,
+}
+
+/// What a request was for, as its outcome is told by it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum About {
+    Create {
+        ctx: RequestCtx,
+        create_key: Id,
+        effect: Id,
+        offer_digest: Id,
+    },
+    End {
+        op_id: Id,
+    },
+    Pull {
+        account: Id,
+        budget: Budget,
+    },
+}
+
+/// The last figures the cost messages of an account told.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadoutRow {
+    pub readout: Option<Figure>,
+    pub stop: Option<Figure>,
+}
+
+/// One budget's month up to a moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Figure {
+    /// The unit of credit its currency is counted in.
+    pub unit: Name,
+    pub cost: u64,
+    /// The amount the Owner gave the budget.
+    pub amount: u64,
+    pub published: Moment,
+    /// A message came after it that did not read: what it says may be less than what stands.
+    pub in_doubt: bool,
+}
+
+/// An input of the pack's own says its version, as one of the port does.
+impl Versioned for ConnectArgs {
+    fn v(&self) -> u16 {
+        self.v
+    }
 }
 
 /// Every form the declaration names, once each.
