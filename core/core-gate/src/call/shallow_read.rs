@@ -171,37 +171,10 @@ fn fetch_from_peer(
     Ok((peer, resp))
 }
 
-fn remote_body_out(
-    output: Vec<u8>,
-    sources: core_scope::reader::Sources,
-    served: Vec<ServedWire>,
-    read_inside: Vec<RowKey>,
-    shown: Vec<core_scope::audience::Shown>,
-    floor: Option<core_rows::readers::Readers>,
-    partial: bool,
-) -> BodyOut {
-    // Objective 52: a row the peer does not say it handed whole is no use of it here.
-    let weighed = served
-        .iter()
-        .filter(|row| !row.handed)
-        .map(|row| row.key.clone())
-        .collect();
-    BodyOut {
-        shown,
-        served: served.into_iter().map(Into::into).collect(),
-        weighed,
-        read_inside,
-        floor,
-        partial,
-        ..BodyOut::new(output, sources)
-    }
-}
-
 fn finish_remote(
     judged: &Judged,
     times: Times,
     outcome: PeerReadOutcome,
-    partial: bool,
 ) -> Result<BodyOut, Refusal> {
     match outcome {
         PeerReadOutcome::Done {
@@ -217,15 +190,20 @@ fn finish_remote(
             // or caching any Replica units.
             judged.audience.bind_sources(&sources, times.authority)?;
             let shown = shown.into_iter().map(Into::into).collect();
-            Ok(remote_body_out(
-                output,
-                sources,
-                served,
-                read_inside,
+            // Rows the peer did not hand over whole contribute weight but no usable contents.
+            let weighed = served
+                .iter()
+                .filter(|row| !row.handed)
+                .map(|row| row.key.clone())
+                .collect();
+            Ok(BodyOut {
                 shown,
+                served: served.into_iter().map(Into::into).collect(),
+                weighed,
+                read_inside,
                 floor,
-                partial,
-            ))
+                ..BodyOut::new(output, sources)
+            })
         }
         PeerReadOutcome::Refused { refusal } => Err(refusal),
     }
@@ -259,7 +237,7 @@ fn run_shallow_body_or_fetch(
     // Read verb whose pack body is not compiled on this shallow machine: forward to peer that has it.
     if matches!(f.row.body, VerbBody::NotHere) {
         return match fetch_from_peer(gate, f, judged, false) {
-            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome).map(Ran::Answered),
             Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
             Err(_) => room_seat::run_body_guarded(gate, read, f, judged, times),
         };
@@ -271,7 +249,7 @@ fn run_shallow_body_or_fetch(
 
     if is_search {
         return match fetch_from_peer(gate, f, judged, false) {
-            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome).map(Ran::Answered),
             Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
             Err(_) => match local {
                 Ok(Ran::Answered(mut out)) => {
@@ -310,7 +288,7 @@ fn run_shallow_body_or_fetch(
         Err(_) => return local,
     };
 
-    let body_out = finish_remote(judged, times, resp.outcome, false)?;
+    let body_out = finish_remote(judged, times, resp.outcome)?;
     if !resp.units.is_empty() {
         let _ = gate.receive(peer, resp.units, times);
     }
