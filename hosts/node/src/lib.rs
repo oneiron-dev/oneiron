@@ -2509,7 +2509,9 @@ mod tests {
         wire.lanes().in_flight = Some((*peer, key));
         give(host, vec![asks[0].clone()]);
         assert!(host.owed.is_empty());
-        assert!(host.turn(TickBudget::default()).sent.is_empty());
+        // A normal turn can commit unrelated tick work and start a new handover.
+        let send = |host: &mut Host| host.carry_out(Carry::All, &mut Vec::new(), &|| false);
+        assert!(send(host).is_empty());
         assert!(wire.lanes().bulk.is_empty());
 
         // The same valid ask needs a piece once the writer finishes. Another writer wins
@@ -2518,7 +2520,7 @@ mod tests {
         give(host, vec![asks[0].clone()]);
         assert!(frame::answers(&host.owed[peer][0], ask));
         wire.lanes().in_flight = Some((*peer, key));
-        assert_eq!(host.turn(TickBudget::default()).sent, [(*peer, Ok(0))]);
+        assert_eq!(send(host), [(*peer, Ok(0))]);
         assert_eq!(wire.lanes().bulk[0].0, key);
         assert!(host.owed.is_empty());
         assert_eq!(host.handed[peer].retry_at, 0);
