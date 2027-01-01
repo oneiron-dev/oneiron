@@ -28,15 +28,15 @@ PAIRS = {
                "counts.insert(line.id, ", ");", "footing_fell", "met_an_end"),
     "claimant": ("core/core-scope/src/reader.rs", 203,
                  "(", ") && !readable(reader, [at_its_place]).is_empty()", "named", "the_owner"),
-    "taint": ("core/core-setting/src/mark.rs", 805,
+    "taint": ("core/core-setting/src/mark.rs", 806,
               "(", ").then(|| RelaxedRisky {", "mark_now_normal", "value_looser"),
-    "preserve": ("core/core-setting/src/shape.rs", 45,
+    "preserve": ("core/core-setting/src/shape.rs", 46,
                  "if ", " {", "later_edit", "from_the_fold"),
-    "skip": ("core/core-setting/src/slot.rs", 929,
+    "skip": ("core/core-setting/src/slot.rs", 1063,
              "if ", " {", "new", "walk_behind"),
-    "area": ("core/core-setting/src/read.rs", 310,
+    "area": ("core/core-setting/src/read.rs", 402,
              "if ", " || !self.active(room, Some(person)) {", "here", "ancestor"),
-    "rooting": ("core/core-setting/src/slot.rs", 1197,
+    "rooting": ("core/core-setting/src/slot.rs", 1340,
                 "let rooting = ", " && *act.kind == ACT_BATCH && w.seen.is_empty() && also_saw.is_empty();", "rootings_batch", "checked"),
 }
 PROOFS = {name: (f"auth_{name}::{name}", ["Scalar"]) for name in PAIRS}
@@ -103,21 +103,21 @@ def copy_items(tree, module):
         return f"mod core_rows {{ pub mod scope {{\n{levels}\n}} }}\n\n{tier}\n\n{function}\n"
     if name == "thread_basis":
         basis = lines("core/core-scope/src/log.rs", 97, 103)
-        body = lines("core/core-scope/src/thread.rs", 345, 348)
+        body = lines("core/core-scope/src/thread.rs", 348, 351)
         return f"{basis}\n\nfn basis(on_the_roster: bool) -> Basis {{\n{body}\n}}\n"
     if name == "weight":
         # Only the table after a decider is known. Lift the three tuple inputs;
         # no substitute relation(), actor or kin model, no rewritten match arms.
         file = "core/core-setting/src/slot.rs"
-        doubt, count = lines(file, 265, 271), lines(file, 287, 296)
-        head = lines(file, 311, 311)
+        doubt, count = lines(file, 288, 294), lines(file, 310, 319)
+        head = lines(file, 334, 334)
         if head.strip() != "match (proofs.power_live, own, proofs.doubt) {":
             raise check.NotChecked("review the inputs to counts_for")
         signature = "fn weight(power_live: bool, own: bool, doubt: Doubt) -> CountsFor {"
-        return "\n".join([doubt, "", count, "", signature, head.replace("proofs.", ""), lines(file, 312, 317), ""])
+        return "\n".join([doubt, "", count, "", signature, head.replace("proofs.", ""), lines(file, 335, 340), ""])
     if name == "seat":
         standing = lines("core/core-decls/src/setting.rs", 646, 659)
-        body = between("core/core-setting/src/slot.rs", 559, "if ", " {")
+        body = between("core/core-setting/src/slot.rs", 663, "if ", " {")
         return f"{standing}\n\nfn seat(standing: SlotStanding) -> bool {{\n    {body}\n}}\n"
     file, n, left, right, a, b = PAIRS[name]
     body = between(file, n, left, right)

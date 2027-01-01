@@ -25,16 +25,16 @@ All input combinations are covered, whether reachable together in the caller or 
 | `binding` | grant/circles.rs:183, `Binding::state_at` | Neither expiry nor a proved end may be present at the first two checks. The local ends search still follows. |
 | `legacy` | grant/act_power.rs:2370, `judge_act_power` | Either legacy route triggers ordinary evaluation on this path. Not a grant of power. |
 | `tier` | scope/disclosure.rs:32, `effective_tier` | At band 3 or above, including 255, force A. Preserve either request at 0–2. |
-| `thread_basis` | scope/thread.rs:345, `PrivateThread::basis` | A roster member gets Roster, otherwise Outside. This does not establish membership or outside authority. |
+| `thread_basis` | scope/thread.rs:348, `PrivateThread::basis` | A roster member gets Roster, otherwise Outside. This does not establish membership or outside authority. |
 | `roster` | scope/log.rs:448, `ChangeLog::judged` | A line counts iff neither a fallen footing nor a concurrent end defeats it. |
 | `claimant` | scope/reader.rs:203, `held_row_readable_as` | Named holder or owner passes the claimant term. Reader and source checks are separate. |
-| `weight` | setting/slot.rs:311, `counts_for` | With a decider, no power and no own row means Proposal; otherwise own-counting doubt means Held, undoubted power means Full, the rest SafeMove. No proof of relation or decider selection. |
-| `seat` | setting/slot.rs:559, `plan_seat_slot` | The standing guard stops all but Empty and Settled. An earlier unreadable check may already have refused. |
-| `rooting` | setting/slot.rs:1197, `fold_act_per_key` | The first two rooting requirements are a proved batch and a checked key. Kind and both history tests are separate. |
-| `skip` | setting/slot.rs:929, `Reading::contribution` | Skip this visit iff neither new nor walking behind. Not a termination proof of the fold. |
-| `area` | setting/read.rs:310, `ReadContext::circles` | Exclude as unrelated iff neither here nor ancestor. Active membership is still required. |
-| `taint` | setting/mark.rs:805, `relaxation` | On the risky-key path, either a softened mark or looser value triggers a report. |
-| `preserve` | setting/shape.rs:45, `moved_at_open` | Protect an existing edit when newer or from the fold. Not a proof of the write. |
+| `weight` | setting/slot.rs:334, `counts_for` | For ordinary values with a decider, no power and no own row means Proposal. Otherwise own-counting doubt means Held, undoubted power means Full, the rest SafeMove. Excludes relation, decider selection and Pin counting. |
+| `seat` | setting/slot.rs:663, `plan_seat_slot` | The standing guard stops all but Empty and Settled. An earlier unreadable check may already have refused. |
+| `rooting` | setting/slot.rs:1340, `fold_act_per_key` | The first two rooting requirements are a proved batch and a checked key. Kind and both history tests are separate. |
+| `skip` | setting/slot.rs:1063, `Reading::contribution` | Skip this visit iff neither new nor walking behind. Not a termination proof of the fold. |
+| `area` | setting/read.rs:402, `ReadContext::circles` | Exclude as unrelated iff neither here nor ancestor. Active membership is still required. |
+| `taint` | setting/mark.rs:806, `relaxation` | On the risky-key path, either a softened mark or looser value triggers a report. |
+| `preserve` | setting/shape.rs:46, `moved_at_open` | Skip a value write if an edit is at least as recent or the rooted fold holds the slot. Excludes the separate Pin branch. |
 
 ## Source and proof checks
 
