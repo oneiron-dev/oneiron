@@ -105,6 +105,13 @@ pub struct Stands {
     pub end_ms: u64,
 }
 
+impl Stands {
+    /// From its create to surely gone.
+    pub fn whole_ms(&self) -> Option<u64> {
+        money::sum([self.startup_ms, self.run_ms, self.end_ms])
+    }
+}
+
 /// Each part of the maximum by itself, rounded up, and the maximum. The prepaid balance is in US dollars and pays alone:
 /// no other unit has a price.
 pub fn facts(
@@ -115,7 +122,7 @@ pub fn facts(
 ) -> Option<(OfferFacts, u64)> {
     let credit = unit.class == BillUnitClass::Credit && unit.name == unit::USD_MICRO;
     let (compute, disk) = size.month(class).filter(|_| credit)?;
-    let whole = money::sum([stands.startup_ms, stands.run_ms, stands.end_ms])?;
+    let whole = stands.whole_ms()?;
     let run_max = for_time(compute, stands.run_ms)?;
     let startup_max = for_time(compute, stands.startup_ms)?;
     let storage_max = for_time(disk, whole)?;

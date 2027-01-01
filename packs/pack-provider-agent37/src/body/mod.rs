@@ -16,6 +16,7 @@ use crate::forms::{About, RequestRow};
 use crate::{PACK, guard, kinds, ports, purposes, verbs, wire, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint,
@@ -70,18 +71,17 @@ impl CompiledBody for ProviderBody {
         }
     }
 
-    /// The question after a create shows every instance, and which one is the create's its outcome finds by the name
-    /// (`outcome`). The question after an end shows the instance itself.
+    /// The question after a create shows every instance, and nobody says here which create it is asked for (COMPUTE-N5): a
+    /// list proves nothing, be it empty or full, and `look_up` finds the one. The question after an end shows the instance
+    /// itself.
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
         let seen = wire::instance_seen(answer).map(|one| one.seen.phase);
-        match (answer.status, operation) {
-            (200, op) if op == &ports::CREATE && wire::instances_seen(answer).is_some() => {
-                LookUpVerdict::Taken(answer.clone())
-            }
-            (404, op) if op == &ports::END => LookUpVerdict::Taken(answer.clone()),
-            _ if seen == Some(BoxPhase::Deleting) => LookUpVerdict::Taken(answer.clone()),
-            (200, op) if op == &ports::END && seen.is_some() => LookUpVerdict::NotThere,
-            _ => LookUpVerdict::CannotTell,
+        match seen {
+            _ if operation != &ports::END => LookUpVerdict::CannotTell,
+            _ if answer.status == 404 => LookUpVerdict::Taken(answer.clone()),
+            Some(BoxPhase::Deleting) => LookUpVerdict::Taken(answer.clone()),
+            Some(_) => LookUpVerdict::NotThere,
+            None => LookUpVerdict::CannotTell,
         }
     }
 
@@ -159,13 +159,22 @@ impl Entry<'_> {
         ours.then_some((row, form))
     }
 
-    /// Journals one request and writes the row by which its outcome is told, in the same commit.
+    /// The row of the create a box is said to come from, when it is that create's: its account, its effect, and its id where
+    /// the create was answered with one.
+    fn create_of(&self, held: &ResourceRef, tag: &str) -> Option<RequestRow> {
+        let (_, row) = self.request(&held.create_key)?;
+        let known = row.made.as_ref().is_none_or(|made| *made == held.id);
+        let same = held.owner_tag == tag && held.incarnation == held.id;
+        (known && same && effect_of(&row) == Some(&held.original_effect)).then_some(row)
+    }
+
+    /// Journals one request and writes, in the same commit, the row that holds its last moment and by which it is told.
     fn send(
         &self,
         operation: Name,
         request: RequestFrame,
         subject: Id,
-        about: About,
+        (about, not_after): (About, Moment),
     ) -> Result<Batch, Refusal> {
         let call = PortCall::new(ports::API, operation);
         let request = request.encode();
@@ -173,8 +182,9 @@ impl Entry<'_> {
         let row = RequestRow {
             request: request_id(&sent.act, sent.number),
             about,
-            asked_at: self.cx.at,
+            not_after,
             told: None,
+            made: None,
         };
         let before = self.request(&subject).map(|(row, _)| row);
         let key = RowKey::by_id(kinds::REQUEST, subject);
@@ -192,6 +202,14 @@ impl Entry<'_> {
         let draft = Draft::in_form(key.clone(), key.table.clone(), self.cx.place, form);
         let draft = draft.map_err(|_| unreadable("a row"))?;
         Ok(Batch::new().expect(key, before).put(draft))
+    }
+}
+
+/// The effect a create was paid under.
+fn effect_of(row: &RequestRow) -> Option<&Id> {
+    match &row.about {
+        About::Create(create) => Some(&create.effect),
+        About::End(_) => None,
     }
 }
 

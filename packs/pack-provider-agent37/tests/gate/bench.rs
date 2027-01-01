@@ -3,13 +3,14 @@
 use crate::agent37::{Agent37, KEYS, WORKSPACES};
 use crate::calling_pack::{CallingBody, Heard, SENDS, caller};
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
-use core_gate::meter::{Mode, Quote};
+use core_gate::meter::{Mode, Quote, Stage};
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_line::{HeldFor, HoldRequest, IssuerRequest};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{RowKey, View};
 use core_secret::broker::{Binding, Destination, Placement};
 use forms_compute::kit::{idem, label};
 use forms_compute::names::{PACK_COMPUTE, data, op, unit};
@@ -19,11 +20,12 @@ use forms_compute::{
     NetworkEgress, Os, Preemptible, SpecExt, V1, WorkloadKind, read_whole,
 };
 use pack_provider_agent37::body::account_id;
-use pack_provider_agent37::forms::{AccountRow, AccountSeen, ConnectArgs};
-use pack_provider_agent37::{PACK, body, declaration, verbs, wire};
+use pack_provider_agent37::forms::{AccountRow, AccountSeen, ConnectArgs, RequestRow};
+use pack_provider_agent37::{PACK, body, declaration, kinds, verbs, wire};
 use proofs_host::models::id;
 use proofs_host::{Build, LineId, Unit, UnitClass, Vault};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeSet;
 use std::sync::MutexGuard;
 
 pub const RUN_MS: u64 = 600_000;
@@ -38,6 +40,8 @@ pub struct Bench {
     /// The context of the account in use: the first at the start ([`Bench::turn_to`]).
     pub ctx: RequestCtx,
     contexts: Vec<RequestCtx>,
+    /// The effects a maximum was held for.
+    paid: BTreeSet<Id>,
     compute: CallingBody,
     line: LineId,
 }
@@ -99,6 +103,7 @@ impl Bench {
             far,
             ctx: contexts[0].clone(),
             contexts,
+            paid: BTreeSet::new(),
             compute,
             line,
         }
@@ -224,9 +229,20 @@ impl Bench {
         }
     }
 
-    /// The create as the issuer of the line makes it: its maximum is held first, and the act runs under that hold.
+    /// The create, and what it journalled leaves.
     pub fn up(&mut self, ask: &Up) -> RentState {
+        let state = self.up_held(ask);
+        self.ticks();
+        state
+    }
+
+    /// The create as the issuer of the line makes it: its maximum is held first, under the effect it names, and the act
+    /// runs under that hold. A repeat holds nothing again. Nothing leaves yet.
+    pub fn up_held(&mut self, ask: &Up) -> RentState {
         self.together();
+        if !self.paid.insert(ask.effect) {
+            return self.ask(op::UP, ask).expect("a create again");
+        }
         let line = self.line;
         let input = proofs_host::frame(postcard::to_allocvec(ask).unwrap());
         let answer = self.v.with_gate(|gate, times| {
@@ -252,11 +268,11 @@ impl Bench {
                     generation: paying.generation,
                     hold,
                 },
-                effect: call.0,
+                effect: ask.effect,
                 client: paying.issuer,
                 person: paying.payer,
                 provider: PACK.to_string(),
-                account: "acct-0001".into(),
+                account: ask.ctx.account.to_hex(),
                 parents: Vec::new(),
                 mode: Mode::Measured,
                 quantum_ms: 1_000,
@@ -267,8 +283,33 @@ impl Bench {
             gate.call_metered(request, &quote, &admission, times)
         });
         let (output, _) = proofs_host::done(answer, &op::UP);
-        self.ticks();
         postcard::from_bytes(&output).unwrap()
+    }
+
+    /// What the Gate says of the money held for a create.
+    pub fn stage(&mut self, effect: &str) -> Stage {
+        let read = self
+            .v
+            .with_gate(|gate, times| gate.read_metered(id(effect), times));
+        read.unwrap().expect("a hold of this effect").stage
+    }
+
+    /// The last moment a request of this subject may leave at, as its row keeps it.
+    pub fn not_after(&mut self, subject: Id) -> Option<Moment> {
+        let key = RowKey::by_id(kinds::REQUEST, subject);
+        let row = self
+            .v
+            .with_gate(|gate, _| gate.store_snapshot().get(&key))?;
+        Some(row.read_in_form::<RequestRow>().unwrap().not_after)
+    }
+
+    /// Whether any stored row holds one of these, looked for where the rows lie, and the vault opened again.
+    pub fn rows_hold(&mut self, secrets: &[&str]) -> bool {
+        self.v.close();
+        let held = |one: &&str| self.v.machine.a_stored_row_holds(one.as_bytes());
+        let found = secrets.iter().any(held);
+        self.v.reopen();
+        found
     }
 
     /// A box that stands, by its create's effect.

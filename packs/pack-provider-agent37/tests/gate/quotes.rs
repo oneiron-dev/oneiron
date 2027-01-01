@@ -7,7 +7,8 @@ use core_pack_api::rows::scope::Moment;
 use forms_compute::names::{unit, words as said};
 use forms_compute::rent::{OfferFacts, QuoteAsk, RentState};
 use forms_compute::{
-    BillUnitClass, CashRisk, IsolationTier, NetworkEgress, Preemptible, Switch, TerminationMode,
+    BillUnitClass, CashRisk, FundingTier, IsolationTier, NetworkEgress, Preemptible, Switch,
+    TerminationMode,
 };
 use pack_provider_agent37::words;
 use serde_json::{Value, json};
@@ -45,7 +46,8 @@ fn a_quote_is_the_tariff_exactly_for_both_types() {
         );
         assert_eq!(
             offer.ends_at,
-            Moment(offer.latest_accept.0 + RUN_MS + 120_000)
+            // The same start, run and end that are paid for.
+            Moment(offer.latest_accept.0 + 120_000 + RUN_MS + 4_500_000)
         );
     }
 }
@@ -72,6 +74,14 @@ fn what_it_has_not_is_said_and_asks_nothing() {
             said::INTERRUPTIBLE,
         ),
         (|ask| ask.region = "eu".into(), said::REGION),
+        (
+            |ask| {
+                ask.funding = FundingTier::OnDemandCash {
+                    billing_stop_proved: true,
+                }
+            },
+            said::UNSUPPORTED,
+        ),
         (|ask| ask.spec.ext.run_ms = 0, said::DEADLINE),
     ] {
         let mut ask = good.clone();
@@ -161,6 +171,37 @@ fn a_wallet_that_is_not_plainly_clean_makes_nothing_at_the_quote_and_at_the_crea
         assert_eq!((page.cash, page.auto_top_up), (cash, switch), "{value}");
     }
     assert_eq!((b.far.creates().len(), b.far.far().made), (0, 0));
+}
+
+/// What is left must be known and cover the most a box may cost, at the quote and again at the create. Exactly enough is
+/// enough, and a dearer type is refused beside a cheaper one that is covered.
+#[test]
+fn a_box_the_balance_does_not_cover_is_not_made() {
+    let mut b = Bench::new();
+    b.far.far().first().billing["balance_usd"] = json!("0.02066");
+    let quote = b.quote_ask();
+    let reply = b.quote(&quote);
+    assert_eq!((reply.offers.len(), reply.offers[0].maximum), (1, 20_660));
+    let denied = &reply.denials[0];
+    assert_eq!(denied.word, words::BALANCE_TOO_LOW);
+    assert_eq!((denied.needs, denied.has), (Some(46_879), Some(20_660)));
+    let ask = b.up_ask("a box");
+    for (left, word) in [
+        (json!("0.0206599"), words::BALANCE_TOO_LOW),
+        (json!(-1), said::PARTIAL_READING),
+        (Value::Null, said::PARTIAL_READING),
+    ] {
+        b.far.far().first().billing["balance_usd"] = left.clone();
+        let state = b.up(&ask);
+        assert_eq!(state, RentState::Refused { word: word.clone() }, "{left}");
+        assert!(words_of(&mut b, &quote).contains(&word), "{left}");
+    }
+    assert_eq!(b.meter("").flags, [said::PARTIAL_READING, said::STOP_NEW]);
+    assert_eq!(b.far.creates().len(), 0);
+    b.far.far().first().billing["balance_usd"] = json!("0.02066");
+    let ask = b.up_ask("a covered box");
+    assert_eq!(b.up(&ask), RentState::Requested);
+    assert_eq!(b.far.creates().len(), 1);
 }
 
 /// What is awake counts, what is of an unknown state too, and what sleeps does not. Exactly enough is enough.

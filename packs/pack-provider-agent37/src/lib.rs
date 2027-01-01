@@ -24,7 +24,7 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::AGENT37;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
@@ -131,6 +131,8 @@ pub mod words {
     pub const AUTO_TOP_UP_ON: Name = Name::new("provider.agent37.auto_top_up_on");
     /// The account owes money: nothing is made.
     pub const PAST_DUE: Name = Name::new("provider.agent37.past_due");
+    /// What is left in the wallet does not cover the most the box may cost.
+    pub const BALANCE_TOO_LOW: Name = Name::new("provider.agent37.balance_too_low");
     /// The request names an account, or an enrolment of it, that this pack does not hold.
     pub const WRONG_ACCOUNT: Name = Name::new("provider.agent37.wrong_account");
     /// What stands there is of another create, or nobody here knows who made it.
@@ -139,7 +141,7 @@ pub mod words {
     pub const TOO_LATE: Name = Name::new("provider.agent37.too_late");
     /// The create's key does not follow from the offer and the effect.
     pub const WRONG_KEYS: Name = Name::new("provider.agent37.wrong_keys");
-    pub const ALL: [Name; 12] = [
+    pub const ALL: [Name; 13] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
@@ -148,6 +150,7 @@ pub mod words {
         LOGIN_REFUSED,
         AUTO_TOP_UP_ON,
         PAST_DUE,
+        BALANCE_TOO_LOW,
         WRONG_ACCOUNT,
         NOT_ITS_OWN,
         TOO_LATE,

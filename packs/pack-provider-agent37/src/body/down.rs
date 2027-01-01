@@ -1,6 +1,6 @@
 //! `compute.rent.down`: deletes an instance. Agent37 has no request here that only stops one, and no volumes of their own.
 
-use super::{Entry, answer, refused, say, unreadable};
+use super::{Entry, answer, cannot, refused, say, unreadable};
 use crate::forms::About;
 use crate::{ports, wire, words};
 use core_pack_api::Answer;
@@ -19,9 +19,9 @@ impl Entry<'_> {
         if !wire::plain(&resource.id) {
             return Err(unreadable("the id"));
         }
-        if resource.owner_tag != tag || resource.incarnation != resource.id {
+        let Some(create) = self.create_of(&resource, &tag) else {
             return refused(words::NOT_ITS_OWN);
-        }
+        };
         let far = self.get(bound.with_login(wire::instance(&resource.id)))?;
         if far.status == 404 {
             // Agent37 keeps no record of when it went.
@@ -29,20 +29,27 @@ impl Entry<'_> {
             return say(&RentState::Gone { at, billed_ms });
         }
         let one = wire::instance_seen(&far).ok_or_else(|| unreadable("the instance"))?;
-        if one.seen.id != resource.id || !one.is_of(&tag, &label::key_label(&resource.create_key)) {
+        let (name, made) = (label::key_label(&resource.create_key), create.made);
+        if one.seen.id != resource.id || !one.is_of(&tag, &name, made.as_deref()) {
             return refused(words::NOT_ITS_OWN);
         }
-        // This end is on its way: a repeat of the ask is the same end.
-        let sent = self.request(&ask.op_id);
-        let on_its_way = sent.is_some_and(|(_, row)| row.told.is_none());
-        if on_its_way || one.seen.phase == BoxPhase::Deleting {
+        if one.seen.phase == BoxPhase::Deleting {
             return say(&RentState::Stopping { resource });
         }
-        if self.cx.at > ask.not_after {
+        // This end is on its way, and a repeat of the ask is the same end. Past its time nobody can say whether it left.
+        let sent = self.request(&ask.op_id).map(|(_, row)| row);
+        if let Some(row) = sent.filter(|row| row.told.is_none()) {
+            return say(&match self.cx.at < row.not_after {
+                true => RentState::Stopping { resource },
+                false => cannot(said::IN_DOUBT),
+            });
+        }
+        if self.cx.at >= ask.not_after {
             return refused(words::TOO_LATE);
         }
         let request = bound.with_login(wire::delete(&resource.id));
-        let batch = self.send(ports::END, request, ask.op_id, About::End(ask.op_id))?;
+        let about = (About::End(ask.op_id), ask.not_after);
+        let batch = self.send(ports::END, request, ask.op_id, about)?;
         answer(&RentState::Stopping { resource }, batch)
     }
 }

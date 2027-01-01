@@ -24,6 +24,10 @@ impl Standing {
     pub fn fits(&self, size: &Size) -> Result<(), (Name, u64, u64)> {
         guard::fits(&self.billing, &self.listed, size.memory_gb)
     }
+
+    pub fn covers(&self, maximum: u64) -> Result<(), (Name, u64, u64)> {
+        guard::covers(&self.billing, maximum)
+    }
 }
 
 impl Entry<'_> {

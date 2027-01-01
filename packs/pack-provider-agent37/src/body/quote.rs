@@ -16,6 +16,14 @@ use forms_compute::{Arch, Capacity, CashRisk, NetworkEgress, Os, Preemptible, V1
 /// An offer stands for this long: the rates do not move in it, and the wallet may.
 const STANDS_MS: u64 = 600_000;
 
+fn short((word, needs, has): (Name, u64, u64)) -> Blocked {
+    Blocked {
+        needs: Some(needs),
+        has: Some(has),
+        ..no(word)
+    }
+}
+
 fn no(word: Name) -> Blocked {
     Blocked {
         word,
@@ -37,6 +45,7 @@ fn never(ask: &QuoteAsk) -> Vec<Blocked> {
         (warm || !res.tools.is_empty(), said::UNSUPPORTED),
         (other_system, said::ARCH),
         (!ext.image.is_empty(), said::IMAGE),
+        (guard::is_cash(&ask.funding), said::UNSUPPORTED),
         (!res.devices.is_empty(), said::UNSUPPORTED),
         (
             !["", wire::REGION].contains(&ask.region.as_str()),
@@ -71,18 +80,15 @@ impl Entry<'_> {
             let standing = self.standing(&bound)?;
             let size = Size::of(&ask.spec);
             denials.extend(standing.flags.iter().cloned().map(no));
-            if let Err((word, needs, has)) = standing.fits(&size) {
-                denials.push(Blocked {
-                    needs: Some(needs),
-                    has: Some(has),
-                    ..no(word)
-                });
-            }
+            denials.extend(standing.fits(&size).err().map(short));
             if denials.is_empty() {
+                let (template, cash) = (self.template(), standing.cash);
                 let asked = |one: &Class| ask.class.is_empty() || ask.class == one.name();
                 for class in Class::ALL.into_iter().filter(asked) {
-                    match offer(&ask, class, size, standing.cash, self.cx.at) {
-                        Ok(offer) => offers.push(offer),
+                    let offer = offer(&ask, (class, size), &template, cash, self.cx.at);
+                    match offer.map(|one| (standing.covers(one.maximum), one)) {
+                        Ok((Ok(()), offer)) => offers.push(offer),
+                        Ok((Err(why), _)) => denials.push(short(why)),
                         Err(why) => denials.push(why),
                     }
                 }
@@ -101,11 +107,12 @@ impl Entry<'_> {
     }
 }
 
-/// The exact offer of one type. The maximum holds the start, the run, and the time a box that nobody ends takes to end.
+/// The exact offer of one type. Its maximum and its last moment both hold the start, the run, and the time a box that nobody
+/// ends takes to end.
 fn offer(
     ask: &QuoteAsk,
-    class: Class,
-    size: Size,
+    (class, size): (Class, Size),
+    template: &str,
     cash: CashRisk,
     now: Moment,
 ) -> Result<ComputeOffer, Blocked> {
@@ -113,7 +120,7 @@ fn offer(
     let priced = price::facts(&size, class, &ask.unit, stands);
     let (facts, maximum) = priced.ok_or_else(|| no(said::UNPRICED))?;
     let in_time = || {
-        let span = stands.startup_ms.checked_add(ext.run_ms)?;
+        let span = stands.whole_ms()?;
         let expires = moment::after(now, STANDS_MS)?;
         let latest = moment::before(ext.deadline, span)?.min(expires);
         (now < latest).then_some((expires, latest, moment::after(latest, span)?))
@@ -131,7 +138,7 @@ fn offer(
         isolation: guard::ISOLATION,
         preemptible: false,
         egress: NetworkEgress::Direct,
-        image: String::new(),
+        image: template.to_owned(),
         capacity: capacity(size),
         unit: ask.unit.clone(),
         maximum,

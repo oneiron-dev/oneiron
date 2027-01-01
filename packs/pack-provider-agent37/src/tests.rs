@@ -1,10 +1,12 @@
 use crate::price::{Class, Size};
-use crate::{PACK, body, declaration, guard, verbs, wire, words};
+use crate::{PACK, body, declaration, guard, ports, verbs, wire, words};
 use core_pack::validate;
 use core_pack_api::decls::secret::RequestClass;
-use core_pack_api::{Callers, CompiledBody, Declaration, FarAnswer, FormNames, RequestFrame};
+use core_pack_api::{
+    Callers, CompiledBody, Declaration, FarAnswer, FormNames, LookUpVerdict, RequestFrame,
+};
 use core_secret::broker::{Classified, OutsideRequest, classify};
-use forms_compute::names::{RENT, op};
+use forms_compute::names::{RENT, op, words as said};
 use serde_json::json;
 
 #[path = "../../declaration_pin.rs"]
@@ -14,7 +16,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.1.0 7cdce1eb2b3d6fd5f64cb469a46b8fb6bd6fd12088b5cb6c38e3b79fa8396769",
+        "0.2.0 e79d500889fc109279ac0aeb3045d4496cc3cb798d8d4ea07c2ed5cd42f89250",
     );
 }
 
@@ -191,7 +193,52 @@ fn a_wallet_is_read_field_by_field() {
     assert_eq!(read(text).expect("a wallet").balance, Some(41_870_000));
     let nothing = read(json!({})).expect("an object");
     assert_eq!((nothing.balance, nothing.past_due), (None, None));
-    let both = [words::AUTO_TOP_UP_ON, words::PAST_DUE];
-    assert_eq!(guard::wallet(&nothing), both);
+    let all = [
+        words::AUTO_TOP_UP_ON,
+        words::PAST_DUE,
+        said::PARTIAL_READING,
+    ];
+    assert_eq!(guard::wallet(&nothing), all);
     assert_eq!(read(json!([])), None);
+}
+
+/// No list proves a create: not an empty one, nor one that shows a single instance, for it may be another create's. An end is
+/// proved by the instance's own answer.
+#[test]
+fn no_list_proves_a_create() {
+    let pack = body();
+    let verdict = |operation, status: u16, said: &serde_json::Value| {
+        let far = FarAnswer {
+            status,
+            body: said.to_string().into_bytes(),
+            headers: Vec::new(),
+        };
+        match pack.read_look_up(&operation, &far) {
+            LookUpVerdict::Taken(_) => "taken",
+            LookUpVerdict::NotThere => "not there",
+            LookUpVerdict::CannotTell => "cannot tell",
+        }
+    };
+    let one = json!({ "id": "inst-0001", "name": "lone", "status": "running",
+        "labels": { "oneiron-vault": "vone", "oneiron-lease": "lone" } });
+    for list in [
+        json!({ "data": [] }),
+        json!({ "data": [one] }),
+        json!({ "data": [one, one] }),
+        json!({}),
+        one.clone(),
+    ] {
+        assert_eq!(verdict(ports::CREATE, 200, &list), "cannot tell", "{list}");
+    }
+    let mut going = one.clone();
+    going["status"] = json!("deleting");
+    for (status, said, expected) in [
+        (404, &json!({}), "taken"),
+        (200, &going, "taken"),
+        (200, &one, "not there"),
+        (200, &json!({}), "cannot tell"),
+        (500, &one, "cannot tell"),
+    ] {
+        assert_eq!(verdict(ports::END, status, said), expected);
+    }
 }

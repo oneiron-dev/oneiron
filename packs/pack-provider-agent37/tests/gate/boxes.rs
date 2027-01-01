@@ -2,8 +2,10 @@
 
 use crate::agent37::KEYS;
 use crate::bench::{Bench, RUN_MS};
+use core_gate::meter::Stage;
 use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::Moment;
+use forms_compute::FundingTier;
 use forms_compute::kit::{idem, label};
 use forms_compute::names::{op, words as said};
 use forms_compute::rent::*;
@@ -46,8 +48,47 @@ fn a_create_names_its_lease_and_its_idle_end_and_is_sent_once() {
         assert_eq!(b.up(&ask), RentState::Requested);
     }
     assert_eq!((b.far.creates().len(), b.heard().ups.len()), (1, 1));
-    b.v.close();
-    assert!(!b.v.machine.a_stored_row_holds(KEYS[0].as_bytes()));
+    assert_eq!(b.stage("a box"), Stage::Accepted);
+    assert!(!b.rows_hold(&[KEYS[0]]));
+}
+
+/// A create that waits to leave, and one read again after the vault was closed, hold no key and no pairing link.
+#[test]
+fn no_row_of_a_waiting_create_holds_a_secret() {
+    let mut b = Bench::new();
+    b.turn_to(1);
+    let good = b.up_ask("a box");
+    let mut linked = b.up_ask("a linked box");
+    linked.link = b"oneiron:pair:made-up".to_vec();
+    let word = said::UNSUPPORTED;
+    assert_eq!(b.up(&linked), RentState::Refused { word });
+    assert_eq!(b.not_after(linked.create_key), None);
+
+    assert_eq!(b.up_held(&good), RentState::Requested);
+    assert_eq!(b.far.creates().len(), 0);
+    let cutoff = good.offer.expires.min(good.offer.latest_accept);
+    assert_eq!(b.not_after(good.create_key), Some(cutoff));
+    let secrets = [KEYS[0], KEYS[1], "oneiron:pair:made-up"];
+    assert!(!b.rows_hold(&secrets));
+    // The vault was opened again, and the one create leaves.
+    b.ticks();
+    assert_eq!(b.stage("a box"), Stage::Accepted);
+    assert!(!b.rows_hold(&secrets));
+    assert_eq!(b.up(&good), RentState::Requested);
+    assert_eq!(b.far.creates().len(), 1);
+}
+
+/// What stands for a key is answered to the very offer and enrolment it was made under.
+#[test]
+fn a_key_is_answered_for_its_own_offer_alone() {
+    let mut b = Bench::new();
+    let good = b.up_ask("a box");
+    b.up(&good);
+    let mut another = good.clone();
+    another.offer.quoted_at = Moment(another.offer.quoted_at.0 + 1);
+    assert_eq!(b.ask::<RentState>(op::UP, &another), Err(words::WRONG_KEYS));
+    assert_eq!(b.up(&good), RentState::Requested);
+    assert_eq!(b.far.creates().len(), 1);
 }
 
 #[test]
@@ -65,6 +106,8 @@ fn a_changed_offer_an_old_one_and_a_strange_key_make_nothing() {
         changed(&|ask| ask.offer.class = "performance".into()),
         changed(&|ask| ask.spec.ext.run_ms += 1_000),
         changed(&|ask| ask.spec.resources.memory_mib *= 2),
+        changed(&|ask| ask.offer.provider_pin = id("another build of this pack")),
+        changed(&|ask| ask.offer.image = "another-template".into()),
     ] {
         let word = said::OFFER_CHANGED;
         assert_eq!(b.up(&ask), RentState::Refused { word });
@@ -72,6 +115,12 @@ fn a_changed_offer_an_old_one_and_a_strange_key_make_nothing() {
     let linked = changed(&|ask| ask.link = b"oneiron:pair:made-up".to_vec());
     let word = said::UNSUPPORTED;
     assert_eq!(b.up(&linked), RentState::Refused { word });
+    let cash = FundingTier::OnDemandCash {
+        billing_stop_proved: true,
+    };
+    let in_cash = changed(&|ask| ask.offer.funding = cash.clone());
+    let word = said::UNSUPPORTED;
+    assert_eq!(b.up(&in_cash), RentState::Refused { word });
     let strange = changed(&|ask| ask.create_key = id("a key of its own"));
     assert_eq!(b.ask::<RentState>(op::UP, &strange), Err(words::WRONG_KEYS));
     b.later(600_000);
@@ -90,7 +139,7 @@ fn an_instance_is_deleted_by_its_own_id_and_under_its_own_name() {
         change(&mut ask);
         ask
     };
-    let late = Moment(b.v.now() - 1);
+    let late = Moment(b.v.now());
     for (ask, word) in [
         (
             changed(&|ask| ask.resource.owner_tag = "vanother".into()),
@@ -98,6 +147,10 @@ fn an_instance_is_deleted_by_its_own_id_and_under_its_own_name() {
         ),
         (
             changed(&|ask| ask.resource.create_key = id("another key")),
+            words::NOT_ITS_OWN,
+        ),
+        (
+            changed(&|ask| ask.resource.original_effect = id("other")),
             words::NOT_ITS_OWN,
         ),
         (
@@ -117,6 +170,7 @@ fn an_instance_is_deleted_by_its_own_id_and_under_its_own_name() {
     assert_eq!(b.far.asked("DELETE ").len(), 0);
 
     assert!(matches!(b.down(&good), RentState::Stopping { .. }));
+    assert_eq!(b.not_after(good.op_id), Some(good.not_after));
     assert!(matches!(b.look_up("a box").state, RentState::Gone { .. }));
     assert!(matches!(b.down(&good), RentState::Gone { .. }));
     assert_eq!(b.far.asked("DELETE ").len(), 1);

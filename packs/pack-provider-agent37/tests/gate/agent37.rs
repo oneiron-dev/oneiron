@@ -43,6 +43,8 @@ pub struct Far {
     pub held: [Workspace; 2],
     /// Whether the lists show the labels they were given.
     pub shows_labels: bool,
+    /// What was made is not shown yet: the list leaves it out.
+    pub hidden: bool,
     /// Commands that were run, and requests to either host that a key did not open.
     pub commands: usize,
     pub refused: usize,
@@ -135,6 +137,7 @@ impl Far {
             (On::Wallet, _) => Answer::new(200, self.held[whose].billing.to_string()),
             (On::List, "/v1/instances") => {
                 let all = self.held[whose].instances.values();
+                let all = all.filter(|_| !self.hidden);
                 let data: Vec<Value> = all.map(|one| self.shown(one)).collect();
                 let more = fault == Some(Fault::More);
                 Answer::new(200, json!({ "data": data, "has_more": more }).to_string())
@@ -206,6 +209,7 @@ impl Agent37 {
             now: 0,
             held: [workspace(), workspace()],
             shows_labels: true,
+            hidden: false,
             commands: 0,
             refused: 0,
             made: 0,

@@ -40,7 +40,9 @@ impl Entry<'_> {
         row.told = Some(match &row.about {
             About::Create(create) => {
                 let proof = evidence(&encode(&told.outcome));
-                self.tell_create(create, id, far.as_ref(), (outcome, why), proof)?
+                let told = self.tell_create(create, id, far.as_ref(), (outcome, why), proof)?;
+                row.made = told.1;
+                told.0
             }
             About::End(_) => outcome,
         });
@@ -55,16 +57,16 @@ impl Entry<'_> {
         far: Option<&FarAnswer>,
         (outcome, why): (UpOutcome, Name),
         evidence: Id,
-    ) -> Result<UpOutcome, Refusal> {
+    ) -> Result<(UpOutcome, Option<String>), Refusal> {
         let (ctx, key) = (&create.ctx, &create.create_key);
         let name = label::key_label(key);
         let tag = label::vault_tag(&ctx.scope, &ctx.account);
-        // Its own answer shows the instance; a question about it shows them all, and this one is found by its name.
         let made = far.and_then(|far| wire::made(far, &tag, &name));
-        let resource = made.map(|made| box_ref(&made.id, &tag, key, &create.effect));
+        let resource = made.as_ref();
+        let resource = resource.map(|id| box_ref(id, &tag, key, &create.effect));
         let (outcome, word, resource) = match (outcome, resource) {
             (UpOutcome::Sent, Some(made)) => (UpOutcome::Sent, None, Some(made)),
-            // Nothing of this name was shown: it may stand all the same, or come.
+            // Its answer names no instance of ours: one may stand all the same, or come.
             (UpOutcome::Sent, None) => (UpOutcome::NotConfirmed, Some(said::NOT_CONFIRMED), None),
             (other, _) => (other, Some(why), None),
         };
@@ -86,7 +88,7 @@ impl Entry<'_> {
         let told = encode(&told);
         let bytes = self.core.call_port(&call, &told, None).answered()?;
         let ack: Option<Ack> = read_whole(&bytes);
-        ack.map(|_| outcome)
+        ack.map(|_| (outcome, made))
             .ok_or_else(|| unreadable("the scheduler's answer"))
     }
 }

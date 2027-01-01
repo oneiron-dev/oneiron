@@ -53,10 +53,12 @@ pub struct RequestRow {
     /// The act it left under and its number in it.
     pub request: Id,
     pub about: About,
-    /// When it was asked for; it leaves after that act.
-    pub asked_at: Moment,
+    /// It may leave for the first time before this moment alone: the core cannot be told so yet (COMPUTE-N4).
+    pub not_after: Moment,
     /// What the core said of it; `None`: nothing yet.
     pub told: Option<UpOutcome>,
+    /// The id of the instance that this very create was answered with.
+    pub made: Option<String>,
 }
 
 /// What a request was for, as its outcome is told by it.

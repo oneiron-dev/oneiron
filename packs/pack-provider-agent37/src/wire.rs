@@ -106,7 +106,8 @@ pub fn create(ask: &Create) -> RequestFrame {
         body["template"] = json!(ask.template);
     }
     let mut frame = with_body(request(API, "POST", "/v1/instances".into()), &body);
-    // No question names an instance by its name: the whole list is asked for, and the name is found in it (`made`).
+    // No question names an instance by its name or its labels: the whole list is asked for, and says nothing of one create
+    // to a reader that does not know which one it reads for. `look_up` knows, and looks through it again.
     frame.look_up = Some(seen_at("/v1/instances".into()));
     frame
 }
@@ -187,13 +188,22 @@ pub fn billing_seen(far: &FarAnswer) -> Option<Billing> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
     pub seen: BoxObs,
+    pub name: String,
     pub memory_gb: Option<u64>,
 }
 
 impl Instance {
-    /// Made by this create of this vault. The name alone holds the whole key; the tag is compared where labels are shown.
-    pub fn is_of(&self, tag: &str, name: &str) -> bool {
-        self.seen.lease_tag == name && [tag, ""].contains(&self.seen.vault_tag.as_str())
+    /// It goes by the label of this create's key, whoever made it.
+    pub fn claims(&self, name: &str) -> bool {
+        self.name == name || self.seen.lease_tag == name
+    }
+
+    /// Made by this create of this vault: both its labels say so. One that shows no label at all is known by its id, when
+    /// the create itself was answered with that one; anybody may give a name.
+    pub fn is_of(&self, tag: &str, name: &str, made: Option<&str>) -> bool {
+        let labels = (self.seen.vault_tag.as_str(), self.seen.lease_tag.as_str());
+        let known = labels == ("", "") && made == Some(self.seen.id.as_str());
+        self.name == name && (labels == (tag, name) || known)
     }
 
     /// Whether its memory counts: one of a state nobody knows is awake.
@@ -205,12 +215,11 @@ impl Instance {
 fn one(value: &Value) -> Option<Instance> {
     let id = text(value, "id").filter(|id| plain(id))?;
     let label = |name: &str| text(value.get("labels")?, name);
-    let lease = label(label::LEASE).or_else(|| text(value, "name"));
     let seen = BoxObs {
         id: id.to_owned(),
         incarnation: id.to_owned(),
         vault_tag: label(label::VAULT).unwrap_or_default().to_owned(),
-        lease_tag: lease.unwrap_or_default().to_owned(),
+        lease_tag: label(label::LEASE).unwrap_or_default().to_owned(),
         class: text(value, "type").unwrap_or_default().to_owned(),
         region: text(value, "region").unwrap_or_default().to_owned(),
         phase: match text(value, "status")? {
@@ -226,6 +235,7 @@ fn one(value: &Value) -> Option<Instance> {
     let memory = amount(value.pointer("/resources/memory"));
     Some(Instance {
         seen,
+        name: text(value, "name").unwrap_or_default().to_owned(),
         memory_gb: memory.and_then(|memory| money::decimal_up(&memory, 0)),
     })
 }
@@ -261,10 +271,9 @@ pub fn instances_seen(far: &FarAnswer) -> Option<Listing> {
     })
 }
 
-/// The instance of this create in what a create answers: itself, or the list in which a question about it looks.
-pub fn made(far: &FarAnswer, tag: &str, name: &str) -> Option<BoxObs> {
-    let listed = instances_seen(far).map(|listed| listed.items);
-    let mut all = listed.or_else(|| Some(vec![instance_seen(far)?]))?;
-    all.retain(|one| one.is_of(tag, name));
-    all.pop().map(|one| one.seen)
+/// The id of the instance a create was answered with: one of its own name, which shows both its labels or none.
+pub fn made(far: &FarAnswer, tag: &str, name: &str) -> Option<String> {
+    let one = instance_seen(far)?;
+    let its_own = one.is_of(tag, name, Some(&one.seen.id));
+    its_own.then_some(one.seen.id)
 }
