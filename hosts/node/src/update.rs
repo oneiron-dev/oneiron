@@ -260,18 +260,7 @@ fn offer(program: &str, record_file: &str) -> ExitCode {
         Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
     match offer_release(&release) {
-        Ok(OfferOutcome::Installed {
-            version, changes, ..
-        }) => {
-            let meta = WaitingMetadata::new(version, changes, None);
-            notice::report(notice::Outcome::InstalledRelease(&meta))
-        }
-        Ok(OfferOutcome::Waiting {
-            version, changes, ..
-        }) => {
-            let meta = WaitingMetadata::new(version, changes, None);
-            notice::report(notice::Outcome::DeferredRelease(&meta))
-        }
+        Ok(offer) => notice::report(notice::Outcome::Offered(offer)),
         Err(error) => notice::report(notice::Outcome::Failed(&error.to_string())),
     }
 }
@@ -316,9 +305,9 @@ fn offer_inner(
         ));
     }
     let reader = place::open_source(source)?;
+    let meta = WaitingMetadata::new(version.to_owned(), changes.to_vec(), None);
     match selection {
         policy::Selection::Automatic => {
-            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
             match engine_to_swap(&engine)? {
                 Some(swap) => {
                     let waiting = leave_waiting(&engine, reader, &meta)?;
@@ -328,7 +317,7 @@ fn offer_inner(
                 }
                 None => stayed(&meta, place::install(&engine, reader)?)?,
             }
-            let notice = notice::render(notice::Outcome::InstalledRelease(&meta)).text;
+            let notice = notice::installed(&meta);
             Ok(OfferOutcome::Installed {
                 version: meta.version,
                 changes: meta.changes,
@@ -339,14 +328,13 @@ fn offer_inner(
             place::stage_waiting(&engine, reader, 0o700, |hash| {
                 waiting_metadata_json(version, changes, hash)
             })?;
-            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
             Ok(deferred(meta))
         }
     }
 }
 
 fn deferred(meta: WaitingMetadata) -> OfferOutcome {
-    let notice = notice::render(notice::Outcome::DeferredRelease(&meta)).text;
+    let notice = notice::deferred(&meta);
     OfferOutcome::Waiting {
         version: meta.version,
         changes: meta.changes,
@@ -517,26 +505,16 @@ fn hand_on_waiting(
 fn stayed(meta: &WaitingMetadata, placed: place::Placed) -> io::Result<()> {
     match placed {
         place::Placed::Installed => Ok(()),
-        place::Placed::RolledBack(why) => {
-            let outcome = notice::Outcome::RolledBack { meta, why: &why };
-            Err(io::Error::other(notice::render(outcome).text))
-        }
+        place::Placed::RolledBack(why) => Err(io::Error::other(notice::rolled_back(meta, &why))),
     }
 }
 
 fn waiting_metadata_json(version: &str, changes: &[String], executable_hash: &str) -> String {
-    let value = if changes.is_empty() {
-        json!({
-            "version": version,
-            "executable_hash": executable_hash,
-        })
-    } else {
-        json!({
-            "version": version,
-            "changes": changes,
-            "executable_hash": executable_hash,
-        })
-    };
+    let mut value = json!({ "version": version });
+    if !changes.is_empty() {
+        value["changes"] = json!(changes);
+    }
+    value["executable_hash"] = json!(executable_hash);
     format!("{value}\n")
 }
 
@@ -594,12 +572,9 @@ fn parse_waiting_metadata(bytes: &[u8]) -> Result<WaitingMetadata, String> {
 }
 
 fn parse_waiting_changes(object: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let Some(raw) = object.get("changes") else {
+    let Some(raw) = object.get("changes").filter(|changes| !changes.is_null()) else {
         return Ok(Vec::new());
     };
-    if raw.is_null() {
-        return Ok(Vec::new());
-    }
     let items = raw
         .as_array()
         .ok_or_else(|| "changes is not a JSON array".to_string())?;

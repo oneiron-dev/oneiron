@@ -14,10 +14,13 @@ type Branch = (
 );
 
 /// What the verbs of `branch` are for. Where the table does not say it, `leaves` do: the rest of their names.
-pub(super) fn of_branch(branch: &str, leaves: &[&str]) -> Cow<'static, str> {
+pub(super) fn of_branch<'a>(
+    branch: &str,
+    leaves: impl Iterator<Item = &'a str>,
+) -> Cow<'static, str> {
     match BRANCHES.iter().find(|(name, ..)| *name == branch) {
         Some((_, says, _)) => (*says).into(),
-        None => leaves.join(", ").into(),
+        None => leaves.collect::<Vec<_>>().join(", ").into(),
     }
 }
 

@@ -1,9 +1,5 @@
-//! What `help` says (rows mcp-execute-code-alone-and-a-verbs-tool, code-run-has-help-as-a-function and
-//! p0-code-mode-help-three-tiers-ts-signatures), a step at a time: the Code Mode guide and a line for each branch of
-//! the verbs a seat's Grant gives; a line for each verb of a branch, or of some words; one verb whole, with the types of
-//! what it takes and answers. It is worded here alone, from the Gate's listing for the caller, so the two that say it
-//! cannot drift: the MCP server's own tool, and the `help(...)` of a program ([`in_a_program`], which
-//! [`crate::fenced_js`] hands on).
+//! Grant-filtered Code Mode help. MCP and guest programs share the same overview,
+//! branch, search and complete verb descriptions.
 
 use crate::code_mode_guide;
 use crate::forms::{Forms, form_name};
@@ -52,11 +48,6 @@ impl<'a> Granted<'a> {
 
     pub fn holds(&self, verb: &str) -> bool {
         self.0.contains_key(verb)
-    }
-
-    fn only(&self, keep: impl Fn(&str, &Value) -> bool) -> Self {
-        let kept = self.0.iter().filter(|(name, verb)| keep(name, verb));
-        Self(kept.map(|(name, verb)| (*name, *verb)).collect())
     }
 
     fn branches(&self) -> Branches<'a> {
@@ -135,7 +126,7 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
 
     /// The guide, then the seat's branches.
     pub fn guided(&self) -> String {
-        guide() + &self.view()
+        format!("{}{}", guide(), self.view())
     }
 
     /// The seat's branches, a line each, and under a branch the verbs of it that `codemode.setup_detail` names. Without
@@ -171,19 +162,24 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
             return name.to_owned();
         }
         let line = format!("{} {}", headed(name, verb), self.outline(verb));
-        match input_schema(verb, self.forms) {
-            Some(schema) if detail == "full" => format!("{line} input: {schema}"),
-            _ => line,
+        if detail == "full"
+            && let Some(schema) = input_schema(verb, self.forms)
+        {
+            return format!("{line} input: {schema}");
         }
+        line
     }
 
-    /// A line for each verb: its name, what it does, the types of a call, and its marks.
-    fn lines(&self, seat: &Granted) -> String {
-        let line = |(name, verb): (&&str, &&Value)| {
-            let (says, types) = (verb_lines::of_verb(name), self.outline(verb));
-            format!("\n{name} {says} {types}{}", marks(verb, &MARKS))
-        };
-        seat.0.iter().map(line).collect()
+    fn lines(&self, keep: impl Fn(&str, &Value) -> bool) -> String {
+        self.seat
+            .0
+            .iter()
+            .filter(|(name, verb)| keep(name, verb))
+            .map(|(name, verb)| {
+                let (says, types) = (verb_lines::of_verb(name), self.outline(verb));
+                format!("\n{name} {says} {types}{}", marks(verb, &MARKS))
+            })
+            .collect()
     }
 
     fn outline(&self, verb: &Value) -> String {
@@ -197,12 +193,12 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
         if let Some(verb) = self.seat.0.get(path) {
             return self.whole(path, verb, raw);
         }
-        let under = self.seat.only(|name, _| {
+        let under = self.lines(|name, _| {
             name.strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('.'))
         });
-        if !under.0.is_empty() {
-            return Ok(format!("Granted verbs under {path}:{}", self.lines(&under)));
+        if !under.is_empty() {
+            return Ok(format!("Granted verbs under {path}:{under}"));
         }
         if let Some(meaning) = refusals::meaning(path) {
             return Ok(format!(
@@ -219,7 +215,7 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
     /// takes and answers. What such a field holds in its turn is left out, or a word would find verbs that only carry
     /// it along.
     fn found(&self, words: &str) -> String {
-        let found = self.seat.only(|name, verb| {
+        let found = self.lines(|name, verb| {
             let mut text = format!("{name} {}", verb_lines::of_verb(name));
             for side in ["input", "output"] {
                 let Some(form) = verb[side].as_str().and_then(form_name) else {
@@ -238,11 +234,11 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
             let text = text.to_lowercase();
             words.split_whitespace().all(|word| text.contains(word))
         });
-        if found.0.is_empty() {
+        if found.is_empty() {
             let tops = self.seat.top_branches();
             return format!("No granted verb matches {words:?}; {tops}");
         }
-        format!("Granted verbs that match {words:?}:{}", self.lines(&found))
+        format!("Granted verbs that match {words:?}:{found}")
     }
 
     /// Whether a verb runs here, what it does, the types of its input and output, and how a program calls it. The guest
@@ -291,43 +287,54 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
     }
 }
 
-fn guide() -> String {
-    code_mode_guide::lines().join("\n") + "\n\n"
+fn guide() -> &'static str {
+    static GUIDE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| code_mode_guide::lines().join("\n") + "\n\n");
+    &GUIDE
 }
 
-/// A line for each branch: its name, how many of its verbs the seat holds, and what they are for. The lines keep within
-/// `room` bytes whatever a vault runs: their words are cut short first, then left out, and last of all whole branches.
+/// Fit the branches in the byte budget. Keep all names before spending any
+/// room on descriptions. A shorter description can gain a multibyte ellipsis.
 fn overview(branches: &Branches, room: usize) -> Vec<String> {
-    let lines = |most: usize| -> Vec<String> {
-        let line = |(branch, verbs): (&&str, &Vec<(&str, &Value)>)| {
-            let leaves: Vec<_> = verbs
+    let mut names: Vec<_> = branches
+        .iter()
+        .map(|(name, verbs)| format!("\n{name} ({})", verbs.len()))
+        .collect();
+    let bytes: usize = names.iter().map(String::len).sum();
+    if bytes > room {
+        // Reserve space for the count of omitted branches.
+        let mut used = 64;
+        return names
+            .into_iter()
+            .take_while(|line| {
+                used += line.len();
+                used <= room
+            })
+            .collect();
+    }
+    let descriptions: Vec<_> = branches
+        .iter()
+        .map(|(branch, verbs)| {
+            let leaves = verbs
                 .iter()
-                .filter_map(|(name, _)| Some(name.split_once('.')?.1))
-                .collect();
-            let count = verbs.len();
-            match most {
-                0 => format!("\n{branch} ({count})"),
-                most => {
-                    let says = verb_lines::of_branch(branch, &leaves);
-                    format!("\n{branch} ({count}): {}", signature::cut(&says, most))
-                }
+                .filter_map(|(name, _)| Some(name.split_once('.')?.1));
+            verb_lines::of_branch(branch, leaves)
+        })
+        .collect();
+    for most in (1..=BRANCH).rev() {
+        let words: Vec<_> = descriptions
+            .iter()
+            .map(|says| signature::cut(says, most))
+            .collect();
+        if words.iter().map(|text| text.len() + 2).sum::<usize>() <= room - bytes {
+            for (line, text) in names.iter_mut().zip(words) {
+                line.push_str(": ");
+                line.push_str(&text);
             }
-        };
-        branches.iter().map(line).collect()
-    };
-    let fits = |lines: &Vec<String>| lines.iter().map(String::len).sum::<usize>() <= room;
-    let whole = (0..=BRANCH).rev().map(lines).find(fits);
-    whole.unwrap_or_else(|| {
-        // Room for the line that says how many are left out.
-        let mut left = room.saturating_sub(64);
-        let mut names = lines(0);
-        names.retain(|line| {
-            let fits = line.len() <= left;
-            left = if fits { left - line.len() } else { 0 };
-            fits
-        });
-        names
-    })
+            break;
+        }
+    }
+    names
 }
 
 /// A verb's name, whether it writes, what it does, and its other marks.
@@ -362,9 +369,11 @@ pub fn in_a_program(forms: &Forms, asked: Value, facts: &[u8]) -> Result<String,
     // The one verb the Gate marks by who asks for the list: it is granted to a person's own call, which the tool's is,
     // and a call inside a run is none. Like every verb of a person's own hand, no program may call it
     // (`gate.direct_only`).
-    for verb in verbs.iter_mut().filter(|_| facts.direct) {
-        if verb["name"] == REQUEST_OPENING.as_str() {
-            verb["granted"] = json!(true);
+    if facts.direct {
+        for verb in &mut verbs {
+            if verb["name"] == REQUEST_OPENING.as_str() {
+                verb["granted"] = json!(true);
+            }
         }
     }
     let detail = || serde_json::to_value(facts.detail.as_ref()?).ok();

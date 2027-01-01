@@ -1,10 +1,8 @@
-//! Update notices: rendering and reporting already-completed updater outcomes and matching
-//! release metadata. Never decides policy or placement and never reports an install as
-//! succeeded when the outcome was deferred or failed.
+//! Report the result of an update after placement and rollback are complete.
 
-use super::WaitingMetadata;
 use super::policy::Mode;
-use serde_json::{Value, json};
+use super::{OfferOutcome, WaitingMetadata};
+use serde_json::json;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -24,13 +22,8 @@ pub(super) enum Outcome<'a> {
     },
     InstalledWaiting(&'a WaitingMetadata),
     NoWaitingUpdate,
-    InstalledRelease(&'a WaitingMetadata),
+    Offered(OfferOutcome),
     DeferredRelease(&'a WaitingMetadata),
-    /// The release failed its first run, for the reason `why`: the engine it replaced is back.
-    RolledBack {
-        meta: &'a WaitingMetadata,
-        why: &'a str,
-    },
     Usage,
     BadUsage(&'a str),
     Failed(&'a str),
@@ -65,15 +58,14 @@ pub(super) fn render(outcome: Outcome<'_>) -> Rendered {
             as_json: false,
             ..
         } => ok(status_text(mode, waiting, for_idle)),
-        Outcome::InstalledWaiting(meta) => ok(installed_waiting_text(meta)),
+        Outcome::InstalledWaiting(meta) => {
+            ok(release_text(meta, "installed waiting update:", "changes:"))
+        }
         Outcome::NoWaitingUpdate => ok("no waiting update is present".to_string()),
-        Outcome::InstalledRelease(meta) => ok(installed_release_text(meta)),
-        Outcome::DeferredRelease(meta) => ok(deferred_release_text(meta)),
-        Outcome::RolledBack { meta, why } => Rendered {
-            text: rolled_back_text(meta, why),
-            is_error: true,
-            exit: 1,
-        },
+        Outcome::Offered(
+            OfferOutcome::Installed { notice, .. } | OfferOutcome::Waiting { notice, .. },
+        ) => ok(notice),
+        Outcome::DeferredRelease(meta) => ok(deferred(meta)),
         Outcome::Usage => Rendered {
             text: concat!(
                 "usage: host update --mode automatic|on-press | --pin | --unpin\n",
@@ -154,46 +146,33 @@ fn status_json(
     waiting: Option<&WaitingMetadata>,
     for_idle: bool,
 ) -> String {
-    let pinned = match mode.pinned_version() {
-        Some(version) => Value::String(version.to_string()),
-        None => Value::Null,
-    };
-    let waiting_version = waiting.map(|meta| meta.version.as_str());
-    let waiting_changes = match waiting {
-        Some(meta) => json!(meta.changes),
-        None => Value::Null,
-    };
-    let value = json!({
+    json!({
         "mode": mode.name(),
         "installed_version": env!("CARGO_PKG_VERSION"),
-        "pinned_version": pinned,
-        "waiting_version": waiting_version,
-        "waiting_changes": waiting_changes,
+        "pinned_version": mode.pinned_version(),
+        "waiting_version": waiting.map(|meta| &meta.version),
+        "waiting_changes": waiting.map(|meta| &meta.changes),
         "waiting_for_idle": for_idle,
         "path": path.display().to_string(),
-    });
-    value.to_string()
+    })
+    .to_string()
 }
 
-fn installed_waiting_text(meta: &WaitingMetadata) -> String {
-    let mut text = format!("installed waiting update: {}", meta.version);
-    append_changes(&mut text, "changes:", &meta.changes);
+pub(super) fn installed(meta: &WaitingMetadata) -> String {
+    release_text(meta, "installed update:", "changes:")
+}
+
+pub(super) fn deferred(meta: &WaitingMetadata) -> String {
+    release_text(meta, "waiting update:", "waiting changes:")
+}
+
+fn release_text(meta: &WaitingMetadata, heading: &str, changes: &str) -> String {
+    let mut text = format!("{heading} {}", meta.version);
+    append_changes(&mut text, changes, &meta.changes);
     text
 }
 
-fn installed_release_text(meta: &WaitingMetadata) -> String {
-    let mut text = format!("installed update: {}", meta.version);
-    append_changes(&mut text, "changes:", &meta.changes);
-    text
-}
-
-fn deferred_release_text(meta: &WaitingMetadata) -> String {
-    let mut text = format!("waiting update: {}", meta.version);
-    append_changes(&mut text, "waiting changes:", &meta.changes);
-    text
-}
-
-fn rolled_back_text(meta: &WaitingMetadata, why: &str) -> String {
+pub(super) fn rolled_back(meta: &WaitingMetadata, why: &str) -> String {
     let version = &meta.version;
     format!("update {version} was rolled back: {why}; the previous engine was restored")
 }
