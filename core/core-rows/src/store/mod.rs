@@ -927,9 +927,15 @@ pub fn read_storage_id(view: &dyn View) -> Option<Id> {
 }
 
 #[cfg(test)]
-mod tests_second_reading;
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct NoteBody {
+    title: String,
+    words: u32,
+}
+
+// Version 1 row frozen on 1 Dec 2026, before the readers field.
 #[cfg(test)]
-mod tests_document_layout;
+pub(crate) const GOLDEN_ROW_V1: &str = "0184a4626f6479c4130182a57469746c65a3746561a5776f72647303a46b696e64aa6e6f7465732e6e6f7465a5706c61636584a56661636574a557686f6c65a5776f726c64c42101d0778e103ec7e3fe9229ad54a3a1626a05e1ac70af308b40cb28ec5fd7b5365fa770726f6a65637481a34f6e65c42101d9658b211d596c85d55b1cead3bc2c5ea75f842b330882231150fe177e368417ac72656c6174696f6e73686970a557686f6c65a57374616d7084a377686fc42101ef56d386ccd91e3cb265363bc61034db05a93adc1a4e73979f3c64d30a11307ea47768656ecf0000019ad7358400a56261736973c42101c44f134556f92c83007fa0a6d8bf207794e3099962144b929be81d4fb37924a4a76d616368696e65c42101e4568bf82ed31ea4aa4e646619fddbd5e43df0651c5e6f9931f837d26af2b0f6";
 
 #[cfg(test)]
 mod tests {
@@ -942,13 +948,6 @@ mod tests {
         Id::of(P, &[s.as_bytes()])
     }
 
-    /// The body of the golden row: a pack's own type, as a pack would declare it.
-    #[derive(Serialize, Deserialize, Debug, PartialEq)]
-    struct NoteBody {
-        title: String,
-        words: u32,
-    }
-
     fn golden_row() -> Row {
         let place = Place { project: Axis::One(id("project")), ..Place::whole_world(id("world")) };
         let stamp = Stamp { who: id("ann"), when: Moment(1_764_547_200_000), basis: id("act"), machine: id("machine") };
@@ -956,8 +955,6 @@ mod tests {
         Row::new(draft.kind, draft.place, stamp, draft.body)
     }
 
-    /// The stored bytes of [`golden_row`], frozen on 1 Dec 2026: the stored form, version 1.
-    const GOLDEN_ROW_V1: &str = "0184a4626f6479c4130182a57469746c65a3746561a5776f72647303a46b696e64aa6e6f7465732e6e6f7465a5706c61636584a56661636574a557686f6c65a5776f726c64c42101d0778e103ec7e3fe9229ad54a3a1626a05e1ac70af308b40cb28ec5fd7b5365fa770726f6a65637481a34f6e65c42101d9658b211d596c85d55b1cead3bc2c5ea75f842b330882231150fe177e368417ac72656c6174696f6e73686970a557686f6c65a57374616d7084a377686fc42101ef56d386ccd91e3cb265363bc61034db05a93adc1a4e73979f3c64d30a11307ea47768656ecf0000019ad7358400a56261736973c42101c44f134556f92c83007fa0a6d8bf207794e3099962144b929be81d4fb37924a4a76d616368696e65c42101e4568bf82ed31ea4aa4e646619fddbd5e43df0651c5e6f9931f837d26af2b0f6";
     /// The version of the golden row: the pin of exactly those bytes.
     const GOLDEN_ROW_VERSION: &str = "01b9104404a8f0ab27cc5502d06da8312f645906c7a32d1797b34243ec003be23d";
 
@@ -971,10 +968,36 @@ mod tests {
         let version_of = |stored: &[u8]| crate::form::pin_of_stored(PURPOSE_ROW_VERSION, stored);
         assert_eq!(version_of(&frozen).to_hex(), GOLDEN_ROW_VERSION);
         assert_eq!(row.read_in_form::<NoteBody>(), Ok(NoteBody { title: "tea".into(), words: 3 }));
-        // A changed value is another version.
         let mut later = row.clone();
         later.stamp.when = Moment(1_764_547_200_001);
         assert_ne!(version_of(&later.to_stored()), version_of(&frozen));
+    }
+
+    #[test]
+    fn t16_only_the_one_way_of_writing_a_value_is_read() {
+        use crate::form::{FORM_V1, FormError, decode, field};
+        let stored = golden_row().body;
+        assert_eq!(stored[0], FORM_V1);
+        assert_eq!(decode::<NoteBody>(&stored), Ok(NoteBody { title: "tea".into(), words: 3 }));
+        assert_eq!(field::<String>(&stored, "title"), Ok("tea".to_string()));
+        assert_eq!(field::<u32>(&stored, "words"), Ok(3));
+        for key in ["title", "absent"] {
+            assert!(matches!(field::<u32>(&stored, key), Err(FormError::Unreadable(_))));
+        }
+        let trailing = [&stored[..], &[0xc0]].concat();
+        for (bad, why) in [
+            (&[][..], FormError::Empty),
+            (&[2, 0x80], FormError::OtherVersion(2)),
+            (&trailing, FormError::NotCanonical),
+        ] {
+            assert_eq!(decode::<NoteBody>(bad), Err(why.clone()));
+            assert_eq!(field::<u32>(bad, "words"), Err(why));
+        }
+        let duplicate = b"\x01\x82\xa5words\x01\xa5words\x02";
+        assert!(matches!(field::<u32>(duplicate, "words"), Err(FormError::Unreadable(_))));
+        let reversed = b"\x01\x82\xa5words\x03\xa5title\xa3tea";
+        assert_eq!(decode::<NoteBody>(reversed), Err(FormError::NotCanonical));
+        assert!(matches!(decode::<NoteBody>(&[FORM_V1, 0x01]), Err(FormError::Unreadable(_))));
     }
 
     #[test]
@@ -992,7 +1015,6 @@ mod tests {
         assert_eq!(body, NoteBodyLater { title: "tea".into(), words: 3, language: None });
         let again = Row { body: crate::form::encode(&body).unwrap(), ..row };
         assert_eq!(again.to_stored(), frozen, "written again by the later type, the row keeps its bytes and so its version");
-        // A body that does not read is told apart from an absent one.
         let broken = Row { body: vec![crate::form::FORM_V1, 0x01], ..again };
         assert!(matches!(broken.read_in_form::<NoteBodyLater>(), Err(crate::form::FormError::Unreadable(_))));
     }
@@ -1010,7 +1032,6 @@ mod tests {
         let change = Change::from_batch(batch, &stamp);
         assert!(matches!(&change.ops[0], Op::Put { key: k, .. } if *k == key));
         assert_eq!(change.ops[1], Op::UseBlobFor { key, hash }, "the row stands before its use is written, and the use names the row");
-        assert_eq!(ByteRange { from: 0, len: 4096 }, ByteRange { from: 0, len: 4096 });
     }
 }
 
@@ -1036,12 +1057,6 @@ mod row_forms {
 
     #[derive(Serialize, Deserialize)]
     struct Positional(#[serde(with = "row_positional")] Row, u64);
-
-    #[derive(Serialize, Deserialize, Debug, PartialEq)]
-    struct Note {
-        title: String,
-        words: u32,
-    }
 
     proptest! {
         #[test]
@@ -1076,7 +1091,7 @@ mod row_forms {
             let mut key = RowKey::by_id(kind.clone(), subject);
             key.key.push(KEY_PART);
             key.key.extend(suffix);
-            let body = Note { title, words };
+            let body = NoteBody { title, words };
             let draft = Draft::in_form(key.clone(), kind, place, &body).unwrap();
             let stamp = Stamp { who: id(1), when: Moment(seed), basis: id(2), machine: id(3) };
             let (out_key, row) = draft.stamped(&stamp);
@@ -1087,7 +1102,7 @@ mod row_forms {
             prop_assert_eq!(row.stamp, stamp);
             prop_assert_eq!(row.field_in_form::<u32>("words"), Ok(words));
             prop_assert_eq!(row.field_in_form::<String>("title"), Ok(body.title.clone()));
-            prop_assert_eq!(row.read_in_form::<Note>(), Ok(body));
+            prop_assert_eq!(row.read_in_form::<NoteBody>(), Ok(body));
         }
 
         #[test]

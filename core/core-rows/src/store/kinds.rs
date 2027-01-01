@@ -160,7 +160,7 @@ pub fn key_in_parts(key: &[u8]) -> bool {
 
 /// The names reserved for the core: the prefixes the core's own declaration declares under, and that
 /// no pack may take. Every table of the core sits under one of them.
-// TRIAL[fo-c-memory-3]: the same list as `core_pack::CORE_PREFIXES`, held here so that a notion below Pack can ask it; that constant becomes a re-export of this one (a test of `proofs-host` holds the two equal until then).
+// TRIAL[fo-c-memory-3]: Pack re-exports this list so lower layers can check names without depending on Pack.
 pub const CORE_PREFIXES: &[Name] = &[
     Name::new("fingerprint"),
     Name::new("register"),
@@ -394,48 +394,52 @@ impl KindDecl {
 }
 
 #[cfg(test)]
-mod written_apart_tests {
+mod tests {
     use super::*;
     use crate::form::{decode, encode};
+    use crate::layout::DocumentLayout;
+
+    fn kind(shape: Shape) -> KindDecl {
+        KindDecl::new(Name::new("test.item"), Name::new("test.table"), shape)
+    }
 
     #[test]
     fn written_apart_fits_travelling_table_entity_and_claim_only() {
-        let name = Name::new("test.item");
-        let table = KindDecl::new(name.clone(), name.clone(), Shape::Table);
-        let entity = KindDecl::new(name.clone(), name.clone(), Shape::Entity { document: None });
-        let doc_entity = KindDecl::new(
-            name.clone(),
-            name.clone(),
+        for shape in [
+            Shape::Table, Shape::Claim, Shape::Record,
+            Shape::Entity { document: None },
             Shape::Entity { document: Some(DocumentForm::Text) },
-        );
-        let claim = KindDecl::new(name.clone(), name.clone(), Shape::Claim);
-        let record = KindDecl::new(name.clone(), name.clone(), Shape::Record);
+        ] {
+            let changes = shape != Shape::Record;
+            let both = kind(shape).both_stand();
+            assert_eq!(both.written_apart_fits(), changes);
+            assert!(!both.stays_on_one_machine("local").written_apart_fits());
+        }
+        let table = kind(Shape::Table);
+        let plain = encode(&table).unwrap();
+        let both = encode(&table.both_stand()).unwrap();
+        assert_ne!(plain, both);
+        assert_eq!(decode::<KindDecl>(&plain).unwrap().written_apart, WrittenApart::LaterStands);
+        assert_eq!(decode::<KindDecl>(&both).unwrap().written_apart, WrittenApart::BothStand);
+    }
 
-        assert!(table.clone().both_stand().written_apart_fits());
-        assert!(entity.clone().both_stand().written_apart_fits());
-        assert!(doc_entity.clone().both_stand().written_apart_fits());
-        assert!(claim.clone().both_stand().written_apart_fits());
-        assert!(!record.clone().both_stand().written_apart_fits(), "a Record is never changed");
-        assert!(
-            !table.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
-            "non-travelling Table"
-        );
-        assert!(
-            !entity.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
-            "non-travelling Entity"
-        );
-        assert!(
-            !claim.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
-            "non-travelling Claim"
-        );
+    #[test]
+    fn subject_and_owner_reads_back_but_cannot_be_declared_by_a_table() {
+        for rule in [ReaderRule::Undeclared, ReaderRule::AnyoneInThePlace, ReaderRule::ReadersOfSources] {
+            assert!(kind(Shape::Table).read_by(rule).reader_rule_fits());
+        }
+        let subject = kind(Shape::Table).read_by(ReaderRule::SubjectAndOwner);
+        assert!(!subject.reader_rule_fits());
+        let bytes = encode(&subject).unwrap();
+        assert_eq!(decode::<KindDecl>(&bytes).unwrap().readers, ReaderRule::SubjectAndOwner);
+    }
 
-        let default_bytes = encode(&table).unwrap();
-        let both_bytes = encode(&table.clone().both_stand()).unwrap();
-        assert_ne!(default_bytes, both_bytes);
-        assert_eq!(
-            decode::<KindDecl>(&default_bytes).unwrap().written_apart,
-            WrittenApart::LaterStands
-        );
-        assert_eq!(decode::<KindDecl>(&both_bytes).unwrap().written_apart, WrittenApart::BothStand);
+    #[test]
+    fn an_unknown_document_layout_is_refused() {
+        let page = kind(Shape::Entity { document: Some(DocumentForm::Text) });
+        let mut bytes = encode(&page.laid_out_as(DocumentLayout::Tree)).unwrap();
+        let at = bytes.windows(4).position(|w| w == b"Tree").unwrap();
+        bytes[at..at + 4].copy_from_slice(b"Tor3");
+        assert!(decode::<KindDecl>(&bytes).is_err());
     }
 }

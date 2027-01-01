@@ -4,7 +4,7 @@ use crate::conversation::{ConversationBody, Within};
 use crate::form::{self, FormError};
 use crate::readers::{Readers, Term};
 use crate::scope::Moment;
-use crate::store::{KindDecl, ReaderRule, RowKey, Shape};
+use crate::store::{BlobHash, KindDecl, ReaderRule, RowKey, Shape};
 use core_base::{Id, register::Name};
 
 #[test]
@@ -19,6 +19,21 @@ fn row_key_is_binary_and_canonical_in_storage() {
     let positional = b"\x03tab\x02\x00\xff";
     assert_eq!(postcard::to_allocvec(&key).unwrap(), positional.as_slice());
     assert_eq!(postcard::from_bytes::<RowKey>(positional).unwrap(), key);
+}
+
+#[test]
+fn ids_hashes_and_row_keys_are_binary_in_both_encodings() {
+    type Fields = (Id, BlobHash, RowKey);
+    let fields = (Id::from_stored(&[1; 33]).unwrap(), BlobHash([0xfe; 32]), RowKey::new(Name::new("tab"), [0xff; 40]));
+    let stored = [
+        &b"\x01\x93\xc4\x21"[..], &[1; 33], b"\xc4\x20", &[0xfe; 32],
+        b"\x82\xa3key\xc4\x28", &[0xff; 40], b"\xa5table\xa3tab",
+    ].concat();
+    let positional = [&[33][..], &[1; 33], &[32], &[0xfe; 32], b"\x03tab\x28", &[0xff; 40]].concat();
+    assert_eq!(form::encode(&fields).unwrap(), stored);
+    assert_eq!(form::decode::<Fields>(&stored).unwrap(), fields);
+    assert_eq!(postcard::to_allocvec(&fields).unwrap(), positional);
+    assert_eq!(postcard::from_bytes::<Fields>(&positional).unwrap(), fields);
 }
 
 #[test]

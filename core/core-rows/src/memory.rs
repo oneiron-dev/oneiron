@@ -1314,9 +1314,22 @@ mod tests {
     const CLAIM_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01925f9720da70e469b4d51e4a91e8a3bf8f52080ec33af9339962ca697887ebb6";
     const EDGE_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01e890eb5b03f65fe2018ac944f34a177befc5da378431578d9e37ec7394fa92d7746573742e6b6e6f7773";
 
+    fn writer() -> Writer {
+        let id = Id::of(core_base::Purpose::new("test.rows.memory"), &[b"ann"]);
+        Writer { id, class: WriterClass::Human }
+    }
+
+    fn check_body<T>(key: RowKey, value: &T, frozen: &str)
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let row = row_written(core_base::hex::decode_vec(frozen).unwrap(), Moment(1));
+        assert_eq!(&row.read::<T>().unwrap(), value);
+        assert_eq!(Draft::of(key, row.kind, row.place, value).body, row.body);
+    }
+
     #[test]
     fn a_claim_and_an_edge_written_before_their_forms_moved_here_read_and_keep_their_bytes() {
-        let who = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
         let (ann, bo, older) = (EntityId::of(&[b"ann"]), EntityId::of(&[b"bo"]), ClaimId::of(&[b"older"]));
         let claim = ClaimBody {
             subject: ann,
@@ -1324,7 +1337,7 @@ mod tests {
             value: "tea".into(),
             holds: Window { from: Some(Moment(1_764_547_200_000)), until: None },
             believed: Window { from: Some(Moment(1_764_547_200_001)), until: Some(Moment(1_764_547_200_009)) },
-            writer: Writer { id: who, class: WriterClass::Human },
+            writer: writer(),
             source: Source::UserStated,
             level: 2,
             belief: BeliefState::Replaced,
@@ -1332,21 +1345,20 @@ mod tests {
             supersedes: Some(older),
             replaced_by: Some(ClaimId::of(&[b"newer"])),
         };
-        let edge = EdgeBody { from: ann, to: bo, relation: Name::new("test.knows"), weight: 0.75, level: 1, writer: Writer { id: who, class: WriterClass::Agent } };
-        let row_of = |frozen: &str| {
-            let stamp = crate::store::Stamp { who, when: Moment(1), basis: who, machine: who };
-            Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, core_base::hex::decode_vec(frozen).unwrap())
+        let edge = EdgeBody {
+            from: ann, to: bo, relation: Name::new("test.knows"), weight: 0.75, level: 1,
+            writer: Writer { class: WriterClass::Agent, ..writer() },
         };
-        assert_eq!(row_of(CLAIM_BEFORE).read::<ClaimBody>(), Some(claim.clone()), "a claim written before the move reads as the same claim");
-        assert_eq!(row_of(EDGE_BEFORE).read::<EdgeBody>(), Some(edge.clone()), "an edge written before the move reads as the same edge");
-        let written = |draft: Draft| core_base::hex::encode(&draft.body);
-        assert_eq!(written(Draft::of(claim_key(ann, older), Name::new("test.kind"), Place::whole_world(who), &claim)), CLAIM_BEFORE, "and is written again in the same bytes");
-        assert_eq!(written(Draft::of(edge_key(ann, bo, &Name::new("test.knows")), Name::new("test.kind"), Place::whole_world(who), &edge)), EDGE_BEFORE);
-        assert_eq!(core_base::hex::encode(&claim_key(ann, older).key), CLAIM_KEY_BEFORE, "a claim's key is the key it had");
-        assert_eq!(core_base::hex::encode(&edge_key(ann, bo, &Name::new("test.knows")).key), EDGE_KEY_BEFORE, "an edge's key is the key it had");
-        assert_eq!(claim_of_key(&claim_key(ann, older)), Some((ann, older)), "a claim's key reads back as its subject and its id");
-        assert_eq!(claim_of_key(&edge_key(ann, bo, &Name::new("test.knows"))), None, "an edge's key is no claim's");
-        assert!(claim.believed_at(Moment(1_764_547_200_001)) && !claim.believed_at(Moment(1_764_547_200_009)), "believed from its first moment until its close");
+        let key = claim_key(ann, older);
+        let other = edge_key(ann, bo, &edge.relation);
+        assert_eq!(core_base::hex::encode(&key.key), CLAIM_KEY_BEFORE);
+        assert_eq!(core_base::hex::encode(&other.key), EDGE_KEY_BEFORE);
+        assert_eq!(claim_of_key(&key), Some((ann, older)));
+        assert_eq!(claim_of_key(&other), None);
+        assert!(claim.believed_at(Moment(1_764_547_200_001)));
+        assert!(!claim.believed_at(Moment(1_764_547_200_009)));
+        check_body(key, &claim, CLAIM_BEFORE);
+        check_body(other, &edge, EDGE_BEFORE);
     }
 
     /// The body bytes of a record as `core-memory` wrote them until 23 Dec 2026, when a record could not yet say when
@@ -1357,11 +1369,10 @@ mod tests {
     );
 
     fn record_of(occurred: Option<Moment>) -> RecordBody {
-        let ann = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
         RecordBody {
             text: "the kettle is on".into(),
             fields: [("room".into(), "kitchen".into())].into(),
-            writer: Writer { id: ann, class: WriterClass::Human },
+            writer: writer(),
             source: Source::Observed,
             level: 2,
             occurred,
@@ -1369,7 +1380,7 @@ mod tests {
     }
 
     fn row_written(body: Vec<u8>, when: Moment) -> Row {
-        let who = record_of(None).writer.id;
+        let who = writer().id;
         let stamp = crate::store::Stamp { who, when, basis: who, machine: who };
         Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, body)
     }
@@ -1379,12 +1390,8 @@ mod tests {
         let said = format!("{RECORD_BEFORE}0180f8d6b5802d");
         let in_2019 = Some(Moment(1_546_300_800_000));
         for (bytes, occurred) in [(RECORD_BEFORE, None), (said.as_str(), in_2019)] {
-            let row = row_written(core_base::hex::decode_vec(bytes).unwrap(), Moment(1));
-            assert_eq!(row.read::<RecordBody>(), Some(record_of(occurred)));
             let key = record_key(RecordId::of(&[b"kettle"]));
-            let again = Draft::of(key, row.kind, row.place, &record_of(occurred));
-            let again = core_base::hex::encode(&again.body);
-            assert_eq!(again, bytes, "it is written again in the same bytes");
+            check_body(key, &record_of(occurred), bytes);
         }
     }
 

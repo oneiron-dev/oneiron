@@ -292,11 +292,21 @@ mod tests {
         let seated = Some(Seated { route: Name::new("test.route"), from });
         let session = SessionBody { conversation: c, at: Moment(1), anchor: Some(anchor), seated, level: 1, kept: Vec::new() };
         let key = session_key(c, SessionId::of(&[b"s"]));
-        let named = names_under_its_conversation(&key, &crate::form::encode(&session).expect("a form encodes"));
+        let body = crate::form::encode(&session).unwrap();
+        assert!(fits_its_form(&key, &body));
+        assert_eq!(stamped_level(&key.table, &body), Some(1));
+        assert_eq!(stamped_level(&key.table, &[]), Some(u8::MAX));
+        assert_eq!(stamped_level(&Name::new("other"), &body), None);
+        let named = names_under_its_conversation(&key, &body);
         assert_eq!(named, vec![conversation_key(c), turn_key(c, anchor), turn_key(c, from)]);
         let turn = TurnBody { conversation: c, session: SessionId::of(&[b"s"]), author: Id::of(core_base::fingerprint::Purpose::new("test.rows"), &[b"a"]), at: Moment(2), follows: None, thread: Some(trunk), text: "t".into(), level: 1, kept: Vec::new() };
         let key = turn_key(c, TurnId::of(&[b"t"]));
-        let named = names_under_its_conversation(&key, &crate::form::encode(&turn).expect("a form encodes"));
+        let body = crate::form::encode(&turn).unwrap();
+        assert!(fits_its_form(&key, &body));
+        let wrong = turn_key(ConversationId::of(&[b"other"]), TurnId::of(&[b"t"]));
+        assert!(!fits_its_form(&wrong, &body));
+        assert!(!fits_its_form(&RowKey::new(TABLE_TURN, &key.key[..65]), &body));
+        let named = names_under_its_conversation(&key, &body);
         assert_eq!(named, vec![conversation_key(c), session_key(c, SessionId::of(&[b"s"])), turn_key(c, trunk)]);
     }
 }
