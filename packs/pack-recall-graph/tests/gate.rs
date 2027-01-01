@@ -216,6 +216,8 @@ fn unicode_typo_floor_is_shared_by_all_lexical_arms() {
 #[test]
 fn fuzzy_lemma_is_symmetric_for_one_scalar_edit() {
     for (left, right, matched) in [
+        ("blueprints", "blueprint", true),
+        ("harmonica", "harmnoica", true),
         ("market", "界arket", true),
         ("prefixnaïve", "prefixnaive", true),
         ("prefix東京", "prefix東京都", true),
@@ -327,13 +329,6 @@ fn span_no_same_position_double_count() {
     let painter = index.lemma_idf["painter"];
     let coverage = (paint + 0.62 * painter) / (paint + painter);
     assert!((f64::from(hits[1].1) - coverage * f64::from(single)).abs() < 1e-6);
-}
-
-#[test]
-fn lemma_and_edit_one_find_inflections_and_transpositions() {
-    let index = LemmaSpanIndex::build(&docs(&["blueprints", "harmonica", "billing"]));
-    assert_eq!(index.search_lemma_fuzzy("blueprint", 3)[0].0, 0);
-    assert_eq!(index.search_lemma_fuzzy("harmnoica", 3)[0].0, 1);
 }
 
 #[test]
