@@ -143,8 +143,7 @@ impl LemmaSpanIndex {
         }
     }
 
-    /// Exact unlearning (`erase_doc`): decrements active counts, `lemma_df`/`root_df`, and
-    /// recomputes `avg_doc_len` + exact active-corpus `lemma_idf`/`root_idf` -> `< 1e-12` parity vs rebuild
+    /// Remove one row and recompute IDF and average length over the surviving documents.
     pub fn erase_doc(&mut self, doc_id: usize) {
         if doc_id >= self.active.len() || !self.active[doc_id] {
             return;
@@ -170,19 +169,16 @@ impl LemmaSpanIndex {
         self.doc_unique_lemmas[doc_id].clear();
         self.doc_unique_roots[doc_id].clear();
         self.doc_lemma_seqs[doc_id].clear();
-        // Refresh exact BM25 IDF tables on active survivors (removing zero-df terms)
         self.lemma_idf = idfs(&self.lemma_df, self.n_active);
         self.root_idf = idfs(&self.root_df, self.n_active);
     }
 
-    /// ARM: `recall_graph.arm.exact_lemma_fuzzy` — BM25+ over lemmas + morph-root fallback +
-    /// Damerau-Levenshtein-1 typo repair + lemmatized bigrams + IDF query-coverage multiplier
+    /// Score lemmas with BM25+, falling back to morphological roots and single-edit corrections.
     pub fn search_lemma_fuzzy(&self, question: &str, rows: usize) -> Vec<(usize, f32)> {
         let q_seq = tokenize_content_positions(question);
         if q_seq.is_empty() {
             return Vec::new();
         }
-        // Salient proper names & numbers from raw query
         let mut salient: BTreeSet<String> = BTreeSet::new();
         let mut cur = String::new();
         let mut is_sal = false;
@@ -234,7 +230,6 @@ impl LemmaSpanIndex {
                     *matched_idf.entry(doc_id).or_insert(0.0) += idf_v;
                 }
                 resolved_lems.push(lem.clone());
-                // Also give gentle morphological-root credit to docs sharing the exact root (`competitor` <-> `competing`)
                 if root != lem && root.len() >= 4 {
                     let rdf = self.root_df.get(root).copied().unwrap_or(0);
                     if rdf > 0 && rdf <= 350 {
@@ -249,7 +244,6 @@ impl LemmaSpanIndex {
                     }
                 }
             } else {
-                // First try morphological root fallback, then Damerau-Levenshtein-1 typo repair
                 let mut found_fuzzy = false;
                 if lem.chars().count() >= 4 {
                     let mut candidates = BTreeSet::new();
@@ -326,7 +320,6 @@ impl LemmaSpanIndex {
             }
         }
 
-        // Lemmatized bigram bonus
         for win in resolved_lems.windows(2) {
             let bi = format!("{}\x1f{}", win[0], win[1]);
             if let Some(list) = self.lemma_bigrams.get(&bi) {
@@ -358,9 +351,8 @@ impl LemmaSpanIndex {
         ranked
     }
 
-    /// ARM: `recall_graph.arm.span_proximity` — Tight-Window Query-Term Span Proximity & Ordered Density
-    /// Reranks a shortlist of candidates (or top lemma hits) by how tightly all matched query concepts
-    /// cluster inside a single contiguous sentence/phrase window (`span <= 20` content tokens).
+    /// Rerank candidates by the density and order of matched terms in a short span. A span can
+    /// extend up to 18 content-token positions beyond its first match.
     pub fn search_span_proximity(
         &self,
         question: &str,
@@ -371,7 +363,6 @@ impl LemmaSpanIndex {
         if q_seq.is_empty() {
             return Vec::new();
         }
-        // Build unique query lemma + root target list with IDF weights
         let mut q_targets: Vec<(String, String, f64)> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for (lem, root) in q_seq {
@@ -391,7 +382,6 @@ impl LemmaSpanIndex {
             if dseq.is_empty() {
                 continue;
             }
-            // Collect positions of each matched query target (exact lemma = 1.0, morph root = 0.65)
             let mut hits: Vec<(usize, usize, f64)> = Vec::new(); // (pos, q_idx, strength)
             for (pos, (dl, dr)) in dseq.iter().enumerate() {
                 for (qi, (ql, qr, qidf)) in q_targets.iter().enumerate() {
@@ -405,7 +395,6 @@ impl LemmaSpanIndex {
             if hits.is_empty() {
                 continue;
             }
-            // Find the single highest-IDF-density compact window of width <= 18 content tokens
             let mut best_win_score = 0.0_f64;
             let mut best_ordered_pairs = 0.0_f64;
             let mut global_matched = vec![0.0_f64; q_targets.len()];
@@ -463,10 +452,8 @@ impl LemmaSpanIndex {
     }
 }
 
-/// First-class Oneiron `conduct` / standing-directive / user-preference matcher
-/// Identifies standing rules (`"Always ..."`, `"Never ..."`, `"I prefer ..."`, `"when I ask ..."`)
-/// and matches them to queries via BOTH lexical/physics overlap AND general intent-domain classes
-/// (date/timeline formatting, structure/design/style, scheduling/pacing, recommendation/preferences).
+/// Rank standing instructions and preferences by lexical overlap and the kind of request they
+/// govern, such as formatting or scheduling.
 pub fn run_directive_rule_arm(
     question: &str,
     texts: &[String],
@@ -477,7 +464,6 @@ pub fn run_directive_rule_arm(
     let ql = question.to_lowercase();
     let q_lems: BTreeSet<String> = tokenize_lemmas(question).into_iter().collect();
 
-    // General memory-vault intent categories (domain-agnostic!)
     let q_date_time = ql.starts_with("when ")
         || ql.contains("date")
         || ql.contains("timeline")
@@ -520,7 +506,6 @@ pub fn run_directive_rule_arm(
         let tl = txt.to_lowercase();
         let mut score = 0.0_f64;
 
-        // 1. Direct lemmatized IDF overlap between question and standing rule/preference
         let mut overlap_idf = 0.0;
         let mut seen_d: BTreeSet<&str> = BTreeSet::new();
         for (dl, _) in &lemma_idx.doc_lemma_seqs[doc_id] {
@@ -530,7 +515,6 @@ pub fn run_directive_rule_arm(
         }
         score += 0.45 * overlap_idf;
 
-        // 2. General standing-directive trigger match (e.g., "Always format dates ... when I ask about timeline")
         if is_dir {
             if q_date_time
                 && (tl.contains("date") || tl.contains("timeline") || tl.contains("month"))
@@ -553,13 +537,11 @@ pub fn run_directive_rule_arm(
             {
                 score += 1.8;
             }
-            // Concise standing instructions beat long prose
             if sf[0] > 0.5 {
                 score += 0.35;
             }
         }
 
-        // 3. Preference trigger match ("I prefer ..." when user asks for suggestions/formatting/scheduling)
         if is_pref && (q_suggest_pref || q_format_design || q_schedule_work) {
             score += 0.95 + 0.35 * overlap_idf;
             if q_schedule_work

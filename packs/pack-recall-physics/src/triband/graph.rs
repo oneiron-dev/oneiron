@@ -99,7 +99,7 @@ impl TriBandEngine {
             for band in [0, 2] {
                 let mut bg = vec![0.; self.dim];
                 let n = valid.iter().filter(|&&v| v).count().max(1) as f64;
-                for (i, t) in self.turns.iter().enumerate().filter(|(i, _)| valid[*i]) {
+                for (_, t) in self.turns.iter().enumerate().filter(|(i, _)| valid[*i]) {
                     axpy_f64(&mut bg, &t.phi[band], 1. / n);
                 }
                 for local in [false, true] {

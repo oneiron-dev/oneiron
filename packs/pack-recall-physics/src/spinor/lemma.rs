@@ -44,9 +44,8 @@ impl LemmaSpanIndex {
     }
 }
 
-/// Splits long documents (`> 42` words) into overlapping `36`-word passage windows (stride `20`,
-/// capped at `14` windows) and embeds each window through the room's `soft_zca_bg` whitened
-/// `PhysicsEmbedder`. Eliminates single-vector pooling smearing on long multi-hundred-word turns!
+/// Embed overlapping windows of long documents with the same whitening transform as the complete
+/// corpus. This keeps a short matching passage from being diluted by the rest of a turn.
 pub struct PhysMaxSimIndex {
     pub dim: usize,
     pub doc_windows: Vec<Vec<Vec<f64>>>,
@@ -91,10 +90,8 @@ impl PhysMaxSimIndex {
             }
             let wins = split_passage_windows(t, 36, 20, 14);
             if wins.len() == 1 {
-                // Short claim: fast path — project 5-band spinor through room's soft_zca_bg!
                 let raw5 = encode_5band_spinor(t, raw_idf, lemma_idf, dim);
                 let wvec = embedder.whiten_raw_vector(&raw5);
-                // Keep blend with exact room whitened vec so short docs stay aligned
                 let mut v = vec![0.0_f64; dim];
                 for c in 0..dim {
                     v[c] = 0.55 * wvec[c] + 0.45 * embedder.whitened_vecs[i][c];
@@ -114,8 +111,8 @@ impl PhysMaxSimIndex {
         Ok(Self { dim, doc_windows })
     }
 
-    /// Scores every active document by `0.80 * max_window_sim + 0.20 * second_window_sim`
-    /// over 5-band whitened spinors (plus query-facet maxsim when the query splits cleanly!).
+    /// Combine the two best window similarities, weighting the stronger one four times as much. For
+    /// multi-part questions, include the best match for each part.
     pub fn search(
         &self,
         question: &str,
@@ -127,7 +124,6 @@ impl PhysMaxSimIndex {
         let q_raw5 = encode_5band_spinor(question, raw_idf, lemma_idf, self.dim);
         let q_w = embedder.whiten_raw_vector(&q_raw5);
 
-        // Also build up to 3 salient query sub-clause vectors for multi-part questions
         let clauses: Vec<String> = question
             .split(|c: char| matches!(c, ',' | ';' | '?' | '\n'))
             .map(|s| s.trim().to_string())
@@ -190,11 +186,8 @@ impl PhysMaxSimIndex {
         scores
     }
 }
-/// Round-2 Pseudo-Relevance Feedback (`Next::Again` in Oneiron!):
-/// Given Round-1 top hits (strictly from the caller's own isolated `F-T1-09` partition!),
-/// 1) shifts the whitened query spinor toward the top-`k` whitened centroid (`q_r2 = norm(q + β μ_pos)`),
-/// 2) extracts high-IDF RM3 bridge lemmas appearing in ≥2 of the top-8 Round-1 hits,
-/// and scores the partition cleanly to rescue zero-lexical-overlap / indirect-terminology claims!
+/// Second-round feedback uses only the visible hits of this caller. Shift the query toward their
+/// whitened centroid and add rare lemmas supported by multiple first-round results.
 pub fn run_phys_prf_round2(
     question: &str,
     r1_top: &[(usize, f32)],
@@ -209,7 +202,7 @@ pub fn run_phys_prf_round2(
     let d = embedder.dim;
     let q_emb = embedder.embed_query(question, raw_idf);
 
-    // 1. Rocchio expansion in whitened S^{D-1}
+    // Rocchio feedback in whitened coordinates.
     let k_pos = r1_top.len().min(6);
     let mut pos_c = vec![0.0_f64; d];
     let mut w_sum = 0.0;
@@ -236,7 +229,7 @@ pub fn run_phys_prf_round2(
     }
     normalize(&mut q_r2);
 
-    // 2. RM3 Rare-Bridge Lemma Extraction from top-8 Round-1 hits
+    // RM3 feedback over the first eight hits.
     let q_lems: BTreeSet<String> = tokenize_lemmas(question).into_iter().collect();
     let mut bridge_acc: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
     for (rank, &(doc_id, _)) in r1_top.iter().take(8).enumerate() {
@@ -275,7 +268,6 @@ pub fn run_phys_prf_round2(
         }
     }
 
-    // Combine whitened Rocchio cosine + RM3 bridge expansion
     let mut scores: Vec<(usize, f32)> = Vec::with_capacity(embedder.n_active);
     for (doc_id, dv) in embedder.whitened_vecs.iter().enumerate() {
         if dv.is_empty() {

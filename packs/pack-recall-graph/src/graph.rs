@@ -281,7 +281,6 @@ impl MemoryGraph {
                 }
             }
         }
-        // Finalize compact sorted adjacency & degrees
         let mut adj = Vec::with_capacity(n);
         let mut deg = Vec::with_capacity(n);
         for map in edge_acc {
@@ -484,8 +483,8 @@ impl MemoryGraph {
         if discover_only { disc } else { full }
     }
 
-    /// ARM: `recall_graph.arm.temporal_phase_ppr` — Directed Temporal-Causal PPR (`before` vs `after` vs `timeline`)
-    /// Modulates transitions by directional causal factor `exp(beta * polarity * tanh((t_v - t_u)/tau))`.
+    /// Bias PageRank by the direction of time. The transition multiplier is `exp(beta * polarity *
+    /// tanh((t_v - t_u)/tau))`.
     pub fn run_temporal_phase_ppr(
         &self,
         question: &str,
@@ -497,7 +496,6 @@ impl MemoryGraph {
         }
         let pol = detect_temporal_polarity(question);
         if !self.has_time_spread || pol == TemporalPolarity::Neutral {
-            // Fall back cleanly to Multi-Scale Heat-Kernel Diffusion
             return self.run_heat_kernel(seeds, 1.35, 5, rows);
         }
 
@@ -519,7 +517,6 @@ impl MemoryGraph {
         let span = self.span_seconds.max(60.0);
         let tau = (span * 0.08).max(120.0);
 
-        // Helper for directional flow with polarity `dir_sign` in {-1.0, +1.0}
         let run_dir = |dir_sign: f64| -> BTreeMap<usize, f64> {
             let mut p = s_map.clone();
             let alpha = 0.22;
@@ -542,7 +539,6 @@ impl MemoryGraph {
                         }
                         let dt = ((self.timestamps[v] as f64) - tu) / 1000.0;
                         let causal_boost = (beta * dir_sign * (dt / tau).tanh()).exp();
-                        // Emphasize temporal chain + entity edges for causal transitions
                         let kind_mult = if (kind & 4) != 0 { 1.35 } else { 1.0 };
                         let eff_w = w * causal_boost * kind_mult;
                         denom += eff_w;
@@ -565,7 +561,7 @@ impl MemoryGraph {
             TemporalPolarity::Forward => run_dir(1.0),
             TemporalPolarity::Backward => run_dir(-1.0),
             TemporalPolarity::TimelineSpread => {
-                // Bidirectional wave: captures BOTH earliest origin and latest update
+                // A timeline query needs both the earliest event and the latest update.
                 let fwd = run_dir(1.0);
                 let bwd = run_dir(-1.0);
                 let mut m = fwd;
@@ -588,7 +584,7 @@ impl MemoryGraph {
         ranked
     }
 
-    /// ARM: `recall_graph.arm.graph_heat` — Multi-Scale Heat-Kernel Diffusion (flat-Vec fast path!).
+    /// Diffuse seed scores over several time scales with the graph heat kernel.
     pub fn run_heat_kernel(
         &self,
         seeds: &[(usize, f64)],
@@ -687,13 +683,9 @@ impl MemoryGraph {
     }
 }
 
-/// Second-stage Corpus-Graph Adaptive Reranking (MacAvaney et al. GAR) strictly over the
-/// isolated partition's `MemoryGraph`:
-///   - Takes fused Round-1 scores `r1_scores`,
-///   - Diffuses normalized relevance across 1-hop graph neighbors (both pulling missed indirect
-///     neighbors INTO the candidate pool AND quantifying neighborhood corroboration for every
-///     candidate),
-///   - Erased nodes (`!graph.active[u]`) receive and emit strictly **`0.0` residual flow**
+/// Graph-based adaptive reranking (GAR, MacAvaney et al.) over the visible corpus. A single hop can
+/// introduce neighbors missing from the initial results. Erased nodes neither send nor receive
+/// relevance.
 pub fn run_gar_corpus_graph(
     graph: &MemoryGraph,
     r1_scores: &[(usize, f64)],
@@ -716,7 +708,6 @@ pub fn run_gar_corpus_graph(
         r1_norm.insert(id, (s / top_s).clamp(0.0, 1.2));
     }
 
-    // 1-hop forward diffusion from active Round-1 seeds over the isolated MemoryGraph
     let mut nbr_support: BTreeMap<usize, f64> = BTreeMap::new();
     for (&u, &su) in &r1_norm {
         let mut deg = 0.0_f64;

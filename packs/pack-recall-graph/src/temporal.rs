@@ -21,7 +21,7 @@ pub(crate) fn chronology(times: &[u64], active: &[bool]) -> Vec<usize> {
     order
 }
 
-/// Detects general timeline / event-order / progression / summary / multi-session spread intents.
+/// The first flag indicates an ordering question, the second a request for a summary.
 fn query_intent_flags(question: &str) -> [f64; 2] {
     let ql = question.to_lowercase();
     let asks_order = (ql.contains("order in which")
@@ -41,7 +41,8 @@ fn query_intent_flags(question: &str) -> [f64; 2] {
     [asks_order, asks_summary]
 }
 
-/// General document structural cues (pure text/timestamp metadata, zero corpus leakage).
+/// Return indicators for short text, long text, directives, preferences and dates or quantities,
+/// followed by the normalized position in the visible corpus.
 pub fn doc_structural_features(text: &str, idx: usize, n_docs: usize) -> [f64; 6] {
     let char_len = text.chars().count();
     let is_short_user = if char_len <= 420 { 1.0 } else { 0.0 };
@@ -92,9 +93,8 @@ pub fn doc_structural_features(text: &str, idx: usize, n_docs: usize) -> [f64; 6
     ]
 }
 
-/// ARM: `recall_graph.arm.temporal_strata_ppr` — Chronologically Stratified Epoch-Coverage PPR
-/// Prevents a single dense conversation cluster (or 4,000-char assistant monologue) from monopolizing
-/// top-10 when retrieving chronological milestones or multi-session timelines
+/// Spread positive evidence across the timeline so a dense conversation cannot crowd out earlier
+/// milestones.
 pub fn run_temporal_strata_ppr(
     question: &str,
     texts: &[String],
@@ -145,7 +145,6 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
     let asks_order = qf[0] > 0.5;
     let asks_summary = qf[1] > 0.5 && !asks_order;
 
-    // Combine base relevance + PPR scores across all active non-excluded docs
     let mut score_map: BTreeMap<usize, f64> = BTreeMap::new();
     let max_b = base_scores
         .iter()
@@ -179,21 +178,17 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
         .map(|(i, mut s)| {
             let sf = doc_structural_features(&texts[i], position[i], order.len());
             if asks_order {
-                // User milestones are concise self-reports with dates/numbers/events across sessions
                 s *= if sf[0] > 0.5 { 1.85 } else { 0.30 };
                 s += 0.22 * sf[4] * sf[0];
             } else if asks_summary {
-                // Summaries aggregate substantive multi-point session recaps/strategies
                 s *= if sf[1] > 0.5 { 1.55 } else { 0.72 };
             } else {
-                // General multi-session balance: reward concrete dated/quantified facts slightly
                 s += 0.08 * sf[4];
             }
             (i, s)
         })
         .filter(|&(_, s)| s.is_finite() && s > 1e-6);
 
-    // Partition timeline into B = 8 chronological strata and select round-robin highest-scoring distinct milestones
     let n_buckets = 8usize.min(order.len());
     let mut buckets: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_buckets];
     let bucket = |id: usize| position[id] * n_buckets / order.len();
@@ -204,7 +199,7 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
         b.sort_unstable_by(|a, c| c.1.total_cmp(&a.1).then_with(|| a.0.cmp(&c.0)));
     }
 
-    // Round-robin pick across chronological strata (minimum spacing of 4 turns for the first two passes)
+    // The first two passes require a gap of at least four positions between turns.
     let mut chosen = Vec::with_capacity(rows.min(n));
     let mut picked_mask = vec![false; n];
     let mut picked_positions = Vec::new();

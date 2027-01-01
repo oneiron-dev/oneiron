@@ -70,7 +70,6 @@ impl PhysicsEmbedder {
             .map(|i| raw_q[i] - alpha_c * self.mean_x[i])
             .collect();
         let [w_sharp, w_smooth] = self.solve(&q_c, alpha_c, check)?;
-        // Scale-balanced blend of sharp (decorrelated entity) and smooth (generalized semantic) Ridge!
         let n_sh = w_sharp.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
         let n_sm = w_smooth
             .iter()

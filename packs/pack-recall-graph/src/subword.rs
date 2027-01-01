@@ -4,11 +4,8 @@ use crate::terms::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Pure-`std` inverted index combining:
-///   (a) Deep iterative English stems + prefix-stripped roots (`stem_en_deep`, `strip_prefix_en`),
-///   (b) Boundary-marked character 4-gram & 5-gram BM25+ (`IDF^1.35`).
-/// Resilient to BOTH derivational morphology (`accountable <-> accountability`, `redesign <-> design`)
-/// AND 1-char typos, with exact `erase_doc` DF downdate
+/// BM25+ over English stems, prefix-stripped roots and boundary-marked character 4-grams and
+/// 5-grams. Erasure updates document frequencies for both kinds of postings.
 pub struct SubwordMorphIndex {
     pub n_docs: usize,
     pub n_active: usize,
@@ -203,7 +200,6 @@ impl SubwordMorphIndex {
         let mut matched_stem_idf: BTreeMap<usize, f64> = BTreeMap::new();
         let mut total_stem_idf = 0.0_f64;
 
-        // 1. Deep-stem + prefix-stripped BM25+ (with super-linear IDF^1.45!)
         let k1 = 1.35;
         let b = 0.45;
         let delta = 0.45;
@@ -226,7 +222,6 @@ impl SubwordMorphIndex {
                     }
                 }
             } else if st.chars().count() >= 5 {
-                // Edit-1 fallback over active stems for typo resilience
                 for (cand_st, plist) in &self.stem_postings {
                     if within_edit_distance_1(st, cand_st)
                         && self.stem_df.get(cand_st).copied().unwrap_or(0) > 0
@@ -250,7 +245,6 @@ impl SubwordMorphIndex {
             }
         }
 
-        // 2. Character 4/5-gram BM25+ (top 40 by IDF)
         let mut ng_ranked: Vec<(String, f64, f64)> = q_ngrams
             .into_iter()
             .map(|(g, cnt)| {
@@ -266,7 +260,6 @@ impl SubwordMorphIndex {
         for (ng, idf, cnt) in &ng_ranked {
             let w_ng = 0.48 * idf.powf(1.35) * cnt / ng_norm;
             if let Some(plist) = self.ngram_postings.get(ng) {
-                // Guard ultra-common n-grams (> 33% of active corpus) using exact active `ngram_df` & `n_active`
                 let ndf = self.ngram_df.get(ng).copied().unwrap_or(0);
                 if ndf == 0 || ndf * 3 > self.n_active.max(10) {
                     continue;
@@ -285,7 +278,6 @@ impl SubwordMorphIndex {
             }
         }
 
-        // 3. Stem IDF coverage multiplier (rewards covering multiple distinct rare query stems!)
         let inv_tot = 1.0 / total_stem_idf.max(1e-6);
         let mut out: Vec<(usize, f32)> = scores
             .into_iter()
@@ -301,10 +293,8 @@ impl SubwordMorphIndex {
     }
 }
 
-/// Pure-`std` Round-2 Sparse RM3 Pseudo-Relevance Feedback over deep stems:
-/// mixes original query stems (`0.64`) with high-IDF expansion stems extracted from the
-/// top-`n_fb` fused Round-1 documents (`0.36`, weighted by softmax `P(d|q) * tf/len * IDF`).
-/// Strictly operates inside the caller's isolated `ScopePartitionKey` partition
+/// RM3 feedback from first-round hits in the same visible corpus. Only this partition supplies
+/// expansion vocabulary and document frequencies.
 pub fn run_rm3_lexical_round2(
     query: &str,
     fb_docs: &[(usize, f64)],
@@ -333,7 +323,6 @@ pub fn run_rm3_lexical_round2(
         }
     }
 
-    // Softmax weights P(d | q) over top-n_fb active feedback documents
     let active_fb: Vec<(usize, f64)> = fb_docs
         .iter()
         .copied()
@@ -356,7 +345,7 @@ pub fn run_rm3_lexical_round2(
         *p /= p_sum;
     }
 
-    // RM1 feedback distribution P(w | F) = sum_d P(d | q) * P(w | d) * IDF(w)
+    // Weight feedback by document probability, term frequency per token and IDF raised to 1.25.
     let mut fb_terms: BTreeMap<String, f64> = BTreeMap::new();
     let mut fb_doc_cnt: BTreeMap<String, usize> = BTreeMap::new();
     for &(doc_id, pd) in &d_probs {
@@ -376,7 +365,7 @@ pub fn run_rm3_lexical_round2(
         }
     }
 
-    // Keep top-n_exp_terms expansion terms (preferring terms echoed by >= 2 feedback docs when corpus is large)
+    // Prefer terms corroborated by more than one feedback document.
     let mut exp_list: Vec<(f64, String)> = fb_terms
         .into_iter()
         .map(|(st, sc)| {
@@ -389,7 +378,6 @@ pub fn run_rm3_lexical_round2(
     exp_list.truncate(n_exp_terms);
 
     let exp_sum: f64 = exp_list.iter().map(|x| x.0).sum::<f64>().max(1e-9);
-    // RM3 interpolation: 0.64 original query + 0.36 feedback expansion
     let mut rm3_weights: BTreeMap<String, f64> = BTreeMap::new();
     for (st, w) in q_model {
         *rm3_weights.entry(st).or_insert(0.0) += 0.64 * w;
@@ -398,7 +386,6 @@ pub fn run_rm3_lexical_round2(
         *rm3_weights.entry(st).or_insert(0.0) += 0.36 * (sc / exp_sum);
     }
 
-    // Score corpus with RM3-expanded stem weights via BM25+
     let mut scores: BTreeMap<usize, f64> = BTreeMap::new();
     let k1 = 1.35;
     let b = 0.45;

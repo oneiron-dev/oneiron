@@ -1,87 +1,25 @@
 //! In-memory counterpart of a narrowed Memory read for library callers.
 use crate::{SpeakerRole, search::Corpus};
-use std::collections::BTreeMap;
+include!("../../recall_partitions.rs");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ScopePartitionKey {
-    pub place_id: u64,
-    pub level: u8,
-    pub unheld_only: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct RowAccessMeta {
-    pub id: String,
-    pub place_id: u64,
-    pub level: u8,
-    pub held: bool,
-    pub readers: Vec<u64>,
-    pub writer_class: u8,
-    pub timestamp: u64,
-    pub text: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ViewerSight {
-    pub place_id: u64,
-    pub max_level: u8,
-    pub reader_id: u64,
-    pub allowed_writer_mask: u64,
-}
-
-impl ViewerSight {
-    pub fn can_see(&self, row: &RowAccessMeta) -> bool {
-        if row.place_id != self.place_id || row.level > self.max_level {
-            return false;
-        }
-        if row.writer_class >= 64 || (self.allowed_writer_mask & (1 << row.writer_class)) == 0 {
-            return false;
-        }
-        if row.held {
-            row.readers.contains(&self.reader_id)
-        } else {
-            true
-        }
-    }
-}
-
-/// Statistics are never shared across partitions or writer masks. Each
-/// search builds its operators after narrowing, including the held overlay.
 pub struct PartitionedGraphVault {
-    partitions: BTreeMap<ScopePartitionKey, Vec<RowAccessMeta>>,
+    partitions: Partitions,
     dim: usize,
     bg_rank: usize,
 }
 
 impl PartitionedGraphVault {
     pub fn build(rows: &[RowAccessMeta], dim: usize, bg_rank: usize) -> Self {
-        let mut partitions = BTreeMap::<_, Vec<_>>::new();
-        for row in rows {
-            let key = ScopePartitionKey {
-                place_id: row.place_id,
-                level: row.level,
-                unheld_only: !row.held,
-            };
-            partitions.entry(key).or_default().push(row.clone());
-        }
         Self {
-            partitions,
+            partitions: Partitions::new(rows),
             dim: dim.clamp(64, 512),
             bg_rank: bg_rank.clamp(4, 24),
         }
     }
 
-    /// IDs identify rows throughout this vault. Erasure removes the source
-    /// text itself; there are no precomputed statistics to subtract from.
+    /// Remove every copy of this ID, including held rows.
     pub fn erase_doc(&mut self, id: &str) -> bool {
-        let mut removed = false;
-        self.partitions.retain(|_, rows| {
-            let before = rows.len();
-            rows.retain(|r| r.id != id);
-            removed |= rows.len() != before;
-            !rows.is_empty()
-        });
-        removed
+        self.partitions.erase(id)
     }
 
     pub fn search_for_viewer(
@@ -93,15 +31,7 @@ impl PartitionedGraphVault {
         if top_k == 0 || question.trim().is_empty() {
             return vec![];
         }
-        let mut visible = Vec::new();
-        for (key, rows) in &self.partitions {
-            if key.place_id == viewer.place_id && key.level <= viewer.max_level {
-                visible.extend(
-                    rows.iter()
-                        .filter(|row| viewer.can_see(row) && !row.text.trim().is_empty()),
-                );
-            }
-        }
+        let mut visible: Vec<_> = self.partitions.visible(viewer).flatten().collect();
         if visible.is_empty() {
             return Vec::new();
         }

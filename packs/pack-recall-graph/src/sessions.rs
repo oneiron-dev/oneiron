@@ -1,7 +1,7 @@
 use crate::temporal::{chronology, millis};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Speaker role in conversational memory (standard Oneiron turn metadata).
+/// Speaker of a turn in a visible transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeakerRole {
     Unknown = 0,
@@ -167,8 +167,8 @@ impl SessionExchangeIndex {
         }
     }
 
-    /// General English conversational query-intent cues (0 domain words!):
-    /// returns `[asks_user_voice, asks_assistant_voice, asks_quantity_cost, asks_progression_multi, asks_order, asks_summary]`.
+    /// The six scores indicate user voice, assistant voice, quantity or cost, progression across
+    /// sessions, order, and summary, respectively.
     pub fn query_conv_intent(query: &str) -> [f64; 6] {
         let ql = query.to_lowercase();
         let asks_assistant = ql.contains("did you recommend")
@@ -230,12 +230,8 @@ impl SessionExchangeIndex {
         ]
     }
 
-    /// Runs `recall_graph.arm.exchange_session_ppr`:
-    ///   1. Combines base relevance `base_scores` with dialogue exchange-pair coherence `partner(d)`,
-    ///   2. Applies general speaker-voice & answer-slot alignment,
-    ///   3. When the query asks for progression/order/summary/multi-session synthesis, applies
-    ///      submodular diminishing-returns session coverage (`gain(d) = s(d) / (1 + lambda * cnt_s)`)
-    ///      so every relevant session across the timeline is represented
+    /// Rerank with evidence from the other half of each exchange. For timeline and summary queries,
+    /// each selection reduces the gain of later turns from the same session.
     pub fn run_exchange_session_arm(
         &self,
         query: &str,
@@ -296,10 +292,8 @@ impl SessionExchangeIndex {
             let has_dt = if self.has_date_anchor[id] { 1.0 } else { 0.0 };
             let sess_norm = (self.session_ids[id] as f64) / denom_sess;
 
-            // Exchange-pair coherence: own score + calibrated dialogue-partner bridge
             let mut sc = 0.72 * self_s + 0.34 * part_s;
 
-            // General speaker-voice alignment (when query explicitly addresses "did you recommend" vs "I brought up")
             if asks_asst > 0.5 {
                 sc += 0.38 * is_asst - 0.14 * is_user;
             }
@@ -307,10 +301,8 @@ impl SessionExchangeIndex {
                 sc += 0.32 * is_user - 0.12 * is_asst;
             }
             if asks_order > 0.5 {
-                // Event timelines live in concise event turns (usually user statements with dates/events)
                 sc += 0.36 * is_user + 0.14 * has_dt;
             } else if asks_summary > 0.5 {
-                // Progress summaries live in rich strategy/synthesis turns (assistant explanations + partner exchanges)
                 sc += 0.30 * is_asst + 0.12 * part_s;
             }
             if asks_qty > 0.5 {
@@ -331,7 +323,6 @@ impl SessionExchangeIndex {
             raw_scores.push((id, sc.max(0.0)));
         }
 
-        // Submodular diminishing-returns session coverage when query spans multiple sessions/timeline
         if asks_multi > 0.5 && self.n_sessions >= 2 {
             let lambda = if asks_order > 0.5 {
                 1.35
