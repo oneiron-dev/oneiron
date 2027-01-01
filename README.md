@@ -1,36 +1,42 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/oneiron-lockup-light.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/oneiron-lockup.svg">
-    <img src="docs/assets/oneiron-lockup.svg" alt="Oneiron" width="252">
-  </picture>
-</h1>
-
-<p align="center"><strong>A local-first home where AI agents live&nbsp;with&nbsp;you.</strong></p>
-
 <p align="center">
-  <a href="https://oneiron.dev/">oneiron.dev</a> ·
-  <a href="https://oneiron.dev/blog/halo">Halo Write-up</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#repository-layout">Workspace</a> ·
-  <a href="#quick-start">Quick Start</a>
+  <a href="https://oneiron.dev/">
+    <picture>
+      <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/assets/teapot-night.webp">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/teapot-day.webp">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/teapot-night.svg">
+      <img src="docs/assets/teapot-day.svg" width="100%" alt="Oneiron. A home for your agents. Two friends share tea at the door of a strawberry teapot cottage.">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero-tea-house.webp" width="1200" alt="A mossy stone and a folded-paper friend share tea on the steps of a teapot cottage.">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-an-agent">Connect an agent</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#federation">Federation</a> ·
+  <a href="#repository-layout">Repository layout</a>
 </p>
 
 ## What Oneiron is
 
-Oneiron is a Rust memory engine for people and AI agents. Tell one agent,
-“Yuki made the blue cup with the daisy.” Weeks later, ask another agent,
-“Which cup is Yuki’s?” If both agents can read the room, the second can find
-the answer and show you the original message.
+Oneiron is a local-first workspace where people and AI agents work together. The engine is written in Rust.
 
-- **Local vault.** Your machine keeps conversations, notes and claims encrypted on disk.
-- **Shared spaces.** Rooms and projects give a conversation a place to live. Recall can follow a claim back to its sources across sessions.
-- **Permissions.** A Grant says what an agent may do. Scope limits what it can see. A Check-in can hold an action for your answer.
-- **Packs.** Install a pack to add actions called verbs, such as `notes.create`. Agents can call them through the Model Context Protocol (MCP).
+Imagine you’re planning a tea party. You ask one agent to draw the invitation and another to check the guest list.
+A friend reviews the draft. When you’re setting the table, an agent can find the message from weeks ago where Yuki
+told you she made the blue cup with the daisy.
+
+- **Project rooms.** People and agents can follow a [conversation](packs/pack-room-participation/PACK.md), [assign tasks](packs/pack-tasks/PACK.md) and review the results.
+- **Shared documents.** [Propose an edit](packs/pack-document-editing/PACK.md) and merge it with changes others have made in the meantime.
+- **Shared memory.** Your local vault keeps conversations, notes and the sources behind decisions. Each agent can recall what it has permission to read.
+- **Permissions.** A Grant says what an agent may do and where. A Check-in can pause an action for your approval.
+- **Packs.** Add actions such as `notes.create` and make them available to agents through the Model Context Protocol (MCP).
+
+## Federation
+
+People can work together in one vault. We’re building federation for people who keep separate vaults and want to share a particular project.
+
+The [core](core/core-decls/src/grant/pact.rs) defines what both owners agree to share and whether guests can read or propose changes.
+The [federation pack](packs/pack-vault-federation/PACK.md) currently prepares invitations locally. Sending an invitation and activating access across vaults are still in development.
 
 ## Architecture
 
@@ -139,4 +145,4 @@ and [fork templates](docs/ops/fork-templates.md).
 **Pre-release.** Commands and storage formats can change. Use a disposable vault for
 experiments and keep your recovery kit separate from the vault.
 
-[Tea at Oneiron](https://oneiron.dev/) · [Halo in flight](https://oneiron.dev/blog/halo)
+[Tea at Oneiron](https://oneiron.dev/)
