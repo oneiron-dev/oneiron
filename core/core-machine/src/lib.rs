@@ -1,185 +1,12 @@
 //! Notion 11: **Machine** (DESIGN.md 3.4; step 2, 5.1 row 11 and seam 3; step 3, 1.9).
 //!
-//! The one decision it hides: how a computer joins and how far it is trusted.
+//! The Gate folds signed machine acts from People and Grant verdicts. Pairing confers
+//! permission to hold rows. It cannot grant work powers (MA-4). Replica decides whether
+//! the selected machine has the full copy needed for a hand-over.
 //!
-//! FIXED SURFACE (other crates are built against it; extend, do not break): [`MachineId`],
-//! [`MachineClass`], [`Residence`], [`MachineStanding`], [`MachineRecord`], [`MachinePart`] with
-//! `record`, `is_in`, `home`, `admit`, `remove`, `set_home`, `everyone_in`.
-//!
-//! What this crate adds beside the fixed surface:
-//! - pairing ([`pairing`]): the link a machine that is in shows on the owner's yes, the
-//!   challenge-bound pin the joining machine receives, the joining machine's proof of its own key,
-//!   and the drafts of the commit that admits it, among them the draft of Grant's give with the
-//!   machine as holder (a machine's standing is a Grant, not a second system);
-//! - the rules of Machine's own kinds of signed act ([`acts`]): [`ACT_KINDS`], their payloads and
-//!   [`fold_act`], which fills [`MachinePart`]; who may sign is judged from values handed down
-//!   ([`Handed`]);
-//! - step 3's table 1.9 as [`MACHINE_LIFE`], with [`INVARIANTS`] MA-1 to MA-5;
-//! - the machine profile rows as a view of the part ([`rows`]);
-//! - the home pick and the residence level as Setting keys on a machine, and the pure check that a
-//!   residence level is within what the machine's Grant admits ([`settings`]);
-//! - the naming of a machine for an agent and the value the Gate hands to the judgement (GR-8,
-//!   [`naming`]).
-//!
-//! Added in the second pass (NOTES.md, "Second pass"): the six residence levels as data
-//! ([`RESIDENCE_LEVELS`]) and the record's level read from Setting's part
-//! ([`MachinePart::follow_setting`]); the owner's answer given after the pairing ([`answers`]); a
-//! removal, a machine that gives itself up and a temporary machine whose job has ended
-//! ([`removal`]); the one machine of a vault with no root ([`MachinePart::one_machine`]).
-//!
-//! What Machine does not do: it does not judge whether a machine may become the home machine (that
-//! is Replica's, at the hand-over, from the pick given here and a proved full copy); it does not
-//! run work (pairing never makes a machine run work, MA-4); it reads no clock and writes nothing
-//! itself: a move answers with a `core_rows::store::Batch` and drafts of signed acts for the Gate.
+//! The Gate commits batches and signed drafts together. This crate reads no clock.
 
-/// Both entry points fold the Owner's display-name act beside the profile acts. Keep the
-/// original rules together: no display name is a profile field or a profile revision.
-pub mod acts {
-    use crate::rows::acts as profile;
-    pub use profile::*;
-    use crate::{DisplayName, MachineId, MachinePart, words};
-    use core_base::fingerprint::Id;
-    use core_base::register::{Name, Refusal};
-    use core_rows::act::{ActParts, FoldRule};
-    use core_secret::PublicKey;
-    use core_vault::SignedAct;
-    use serde::{Deserialize, Serialize};
-
-    pub const KIND_NAME_SET: Name = Name::new("machine.name_set");
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct NameSet {
-        pub machine: MachineId,
-        pub name: DisplayName,
-    }
-
-    pub const ACT_KINDS: &[Name] = &[
-        KIND_FIRST_MACHINE,
-        KIND_PAIRED,
-        KIND_PROFILE,
-        KIND_ANSWER_CONFIRMED,
-        KIND_ANSWER_DROPPED,
-        KIND_REMOVED,
-        KIND_HOME_PICKED,
-        KIND_RESTORED_COPY_JOINED,
-        KIND_AGENT_NAMED,
-        KIND_JOB_ENDED,
-        KIND_RECEIVING_KEY,
-        KIND_KEY_RECORD_PUBLISHED,
-        KIND_KEY_RECORD_ACTIVATED,
-        KIND_KEY_RECORD_RETIRED,
-        KIND_KEY_RECORDS_NAMED,
-        KIND_KEY_RECORDS_RELEASED,
-        KIND_SIGNING_KEY_PINNED,
-        KIND_NAME_SET,
-    ];
-    const _: () = assert!(ACT_KINDS.len() == profile::ACT_KINDS.len() + 1);
-
-    /// True when the signer may sign `machine.name_set`: either as an Owner
-    /// (`Handed::signer_acts_as_owner`), or with a live bound own key of an in-vault person when
-    /// the fold verified a separate `machine.owner_open.set_name` opening
-    /// (`Handed::name_set_opened`), with no separate frame actor and never a machine or
-    /// recovery-root key.
-    fn signs_name_set(
-        part: &MachinePart,
-        signer: &PublicKey,
-        actor: Option<Id>,
-        h: &Handed<'_>,
-    ) -> bool {
-        if h.signer_acts_as_owner {
-            return true;
-        }
-        if !h.name_set_opened
-            || actor.is_some()
-            || part.machine_of_key(signer).is_some()
-            || h.people.recovery_root_holder(signer).is_some()
-        {
-            return false;
-        }
-        let Some(bound) = h.people.person_of_key(signer) else {
-            return false;
-        };
-        match h.signer_proves {
-            SignerProves::Person(p) => p == bound,
-            SignerProves::NotAsked => true,
-            SignerProves::Nobody => false,
-        }
-    }
-
-    fn set_name(
-        part: &mut MachinePart,
-        signer: &PublicKey,
-        actor: Option<Id>,
-        bytes: &[u8],
-        h: &Handed<'_>,
-    ) -> Result<(), Refusal> {
-        if h.rooting == core_people::Rooting::None {
-            return refuse(words::NO_ROOT, "a signed machine name needs a root");
-        }
-        if !signs_name_set(part, signer, actor, h) {
-            return refuse(
-                words::NOT_AN_OWNER,
-                "a machine is named by a holder of machine.power.set_name: every Owner, or anyone an Owner gave it to",
-            );
-        }
-        let set: NameSet = postcard::from_bytes(bytes).map_err(|_| {
-            Refusal::new(words::PAYLOAD_UNREADABLE, "the machine name does not read")
-        })?;
-        if !part.is_in(&set.machine) {
-            return refuse(words::UNKNOWN_MACHINE, "the machine is not in the vault");
-        }
-        part.display_names.insert(set.machine, set.name);
-        Ok(())
-    }
-
-    pub fn fold_act(
-        part: &mut MachinePart,
-        act: &SignedAct,
-        handed: &Handed<'_>,
-    ) -> Result<(), Refusal> {
-        if act.body.kind == KIND_NAME_SET {
-            return set_name(
-                part,
-                &act.body.signer,
-                act.body.actor,
-                &act.body.payload,
-                handed,
-            );
-        }
-        profile::fold_act(part, act, handed)
-    }
-
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct MachineFold;
-
-    impl FoldRule for MachineFold {
-        type Part = MachinePart;
-        type Handed<'a> = Handed<'a>;
-
-        fn kinds(&self) -> &[Name] {
-            ACT_KINDS
-        }
-
-        fn fold_act(
-            &self,
-            part: &mut MachinePart,
-            act: &ActParts,
-            handed: &Handed<'_>,
-        ) -> Result<(), Refusal> {
-            if act.kind != KIND_NAME_SET {
-                return profile::MachineFold.fold_act(part, act, handed);
-            }
-            let Some(signer) = handed.signer_key.filter(|key| key.id() == act.signer) else {
-                return refuse(words::SIGNER_NOT_ALLOWED, "the signer's key does not match");
-            };
-            set_name(part, &signer, None, &act.payload, handed)
-        }
-
-        fn ends(&self, kind: &Name) -> Option<Name> {
-            profile::MachineFold.ends(kind)
-        }
-    }
-}
+pub mod acts;
 pub mod answers;
 pub mod hand_over;
 pub mod key_records;
@@ -188,11 +15,7 @@ pub mod merge;
 pub mod naming;
 pub mod pairing;
 pub mod removal;
-// The row projection and its original act rules are sibling files. The public `acts`
-// module above exports their types and the combined fold, also re-exported at the root.
-pub mod rows {
-    include!("rows.rs");
-}
+pub mod rows;
 pub mod settings;
 pub mod signature;
 
@@ -683,34 +506,33 @@ impl MachinePart {
         self.facts.get(machine).and_then(|f| f.job_ended.as_ref())
     }
 
-    /// The machine's state in table 1.9, derived from its answers. It is a function of the set of
-    /// answers and what each saw, so it is the same in every order the acts are folded in
-    /// ("Poison is derived, never stored", identity hub `#machine-profile-built`).
-    pub fn state(&self, machine: &MachineId) -> MachineState {
-        let Some(record) = self.machines.get(machine) else { return MachineState::New };
+    /// Held answers are evidence for a later confirmation, not a class or owner in force.
+    fn profile(&self, machine: &MachineId) -> (MachineState, Option<&Answer>) {
+        let Some(record) = self.record(machine) else {
+            return (MachineState::New, None);
+        };
         if record.standing == MachineStanding::Removed {
-            return MachineState::Removed;
+            return (MachineState::Removed, None);
         }
-        match self.facts.get(machine) {
-            None => MachineState::Paired,
-            Some(f) => merge::derive(&f.answers).0,
-        }
+        let Some(facts) = self.facts.get(machine) else {
+            return (MachineState::Paired, None);
+        };
+        let (state, answer) = merge::derive(&facts.answers);
+        (state, answer.filter(|_| state == MachineState::Answered))
     }
 
-    /// The class in force: only an answered machine has one (MA-3: "no role until ... settles it").
+    /// Derived from all answers and their ancestry, independently of arrival order.
+    pub fn state(&self, machine: &MachineId) -> MachineState {
+        self.profile(machine).0
+    }
+
+    /// MA-3 gives an unresolved conflict no role.
     pub fn class_in_force(&self, machine: &MachineId) -> Option<MachineClass> {
-        if self.state(machine) != MachineState::Answered {
-            return None;
-        }
-        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.class)
+        self.profile(machine).1.map(|a| a.class)
     }
 
-    /// Whose machine it is, by the answer in force.
     pub fn owner_of(&self, machine: &MachineId) -> Option<PersonId> {
-        if self.state(machine) != MachineState::Answered {
-            return None;
-        }
-        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.owner)
+        self.profile(machine).1.map(|a| a.owner)
     }
 
     /// The machine a key belongs to, in or removed: one key names one machine, with a root or
@@ -779,7 +601,14 @@ impl MachinePart {
     }
 
     pub(crate) fn take_end(&mut self, end: ActId, taken: removal::EndTaken) {
+        let machine = taken.machine;
+        self.remove(&machine);
+        self.hold_end(machine, end);
         self.ends_taken.insert(end, taken);
+        let least = self.ends_held(&machine).next().copied();
+        if let Some(f) = self.facts.get_mut(&machine) {
+            f.ended_by = least;
+        }
     }
 
     /// Undoes an end taken in: it is no longer held, and its machine is in again unless another end
@@ -822,14 +651,7 @@ impl MachinePart {
     /// longer loses it): its machine is removed, the end held and taken in, as at its own fold.
     pub(crate) fn take_again(&mut self, end: ActId) {
         let Some((taken, _)) = self.ends_lost.remove(&end) else { return };
-        self.remove(&taken.machine);
-        self.hold_end(taken.machine, end);
-        let machine = taken.machine;
-        self.ends_taken.insert(end, taken);
-        let least = self.ends_held(&machine).next().copied();
-        if let Some(f) = self.facts.get_mut(&machine) {
-            f.ended_by = least;
-        }
+        self.take_end(end, taken);
     }
 
     /// The value the Gate acts on after a fold: when `end` counts for nothing at its moment, the end

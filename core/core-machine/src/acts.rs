@@ -17,11 +17,12 @@ use crate::pairing::{self, PairingLinkId, TemporaryUse};
 use crate::removal::{EndTaken, ProvedFullCopies, ends_that_count_for_nothing, in_vaults_order, removal_leaves_a_full_copy};
 use crate::settings::grant_reaches_vault;
 use crate::{
-    Admission, DeviceClass, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
+    Admission, DeviceClass, DisplayName, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
     MachineState, Residence, settings::ResidenceLevel, words,
 };
 use core_grant::GrantPart;
 use core_people::{PeoplePart, PersonId, PersonKind, Power, Rooting};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::scope::Moment;
@@ -68,6 +69,14 @@ pub const KIND_KEY_RECORDS_NAMED: Name = Name::new("machine.key_records_named");
 /// A capsule that named key records ended (opened and adopted, taken back, wrapped again): it names none from here on.
 pub const KIND_KEY_RECORDS_RELEASED: Name = Name::new("machine.key_records_released");
 
+pub const KIND_NAME_SET: Name = Name::new("machine.name_set");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameSet {
+    pub machine: MachineId,
+    pub name: DisplayName,
+}
+
 /// Machine's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
     KIND_FIRST_MACHINE,
@@ -87,6 +96,7 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_KEY_RECORDS_NAMED,
     KIND_KEY_RECORDS_RELEASED,
     KIND_SIGNING_KEY_PINNED,
+    KIND_NAME_SET,
 ];
 
 /// Card T2: Machine's kinds that are an END: all each does is take a machine's standing away. The
@@ -386,6 +396,7 @@ pub fn fold_act(part: &mut MachinePart, act: &SignedAct, handed: &Handed<'_>) ->
         kind: &act.body.kind,
         payload: &act.body.payload,
         signer: act.body.signer,
+        actor: act.body.actor,
         parents: &act.body.parents,
         vault: act.body.vault,
         at: act.body.at,
@@ -394,6 +405,10 @@ pub fn fold_act(part: &mut MachinePart, act: &SignedAct, handed: &Handed<'_>) ->
 }
 
 fn fold_seen(part: &mut MachinePart, act: &Seen<'_>, handed: &Handed<'_>) -> Result<(), Refusal> {
+    // A display name is independent of the signed profile's revision.
+    if *act.kind == KIND_NAME_SET {
+        return set_name(part, act, handed);
+    }
     let mut next = part.clone();
     fold_into(&mut next, act, handed)?;
     *part = next;
@@ -407,6 +422,7 @@ pub(crate) struct Seen<'a> {
     kind: &'a Name,
     payload: &'a [u8],
     pub(crate) signer: PublicKey,
+    actor: Option<Id>,
     pub(crate) parents: &'a [ActId],
     pub(crate) vault: Option<VaultId>,
     at: Moment,
@@ -430,10 +446,24 @@ impl FoldRule for MachineFold {
     /// [`Handed::signer_key`], and a key that is not the act's signer counts for nothing.
     fn fold_act(&self, part: &mut MachinePart, act: &ActParts, handed: &Handed<'_>) -> Result<(), Refusal> {
         let Some(signer) = handed.signer_key.filter(|k| k.id() == act.signer) else {
-            return refuse(words::SIGNER_NOT_ALLOWED, "the signer's key was not handed in with the act's parts");
+            let why = if act.kind == KIND_NAME_SET {
+                "the signer's key does not match"
+            } else {
+                "the signer's key was not handed in with the act's parts"
+            };
+            return refuse(words::SIGNER_NOT_ALLOWED, why);
         };
         let parents: Vec<ActId> = act.parents.iter().map(|p| ActId(p.0)).collect();
-        let seen = Seen { id: ActId(act.id), kind: &act.kind, payload: &act.payload, signer, parents: &parents, vault: act.vault.map(|v| VaultId(v.0)), at: act.at };
+        let seen = Seen {
+            id: ActId(act.id),
+            kind: &act.kind,
+            payload: &act.payload,
+            signer,
+            actor: None,
+            parents: &parents,
+            vault: act.vault.map(|v| VaultId(v.0)),
+            at: act.at,
+        };
         fold_seen(part, &seen, handed)
     }
     /// Which machine an act ends is read from the act by [`ends`].
@@ -443,7 +473,11 @@ impl FoldRule for MachineFold {
 }
 
 fn read<T: for<'a> Deserialize<'a>>(act: &Seen<'_>) -> Result<T, Refusal> {
-    postcard::from_bytes::<T>(act.payload).ok().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload of {} does not read", act.kind)))
+    postcard::from_bytes(act.payload).map_err(|_| unreadable(act.kind))
+}
+
+fn unreadable(kind: &Name) -> Refusal {
+    Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload of {kind} does not read"))
 }
 
 pub(crate) fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
@@ -459,12 +493,7 @@ fn fold_into(p: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), 
     if *k == KIND_FIRST_MACHINE {
         first_machine(p, act, read(act)?, h, one)
     } else if *k == KIND_PAIRED {
-        let payload = Paired::from_bytes(act.payload).ok_or_else(|| {
-            Refusal::new(
-                words::PAYLOAD_UNREADABLE,
-                format!("the payload of {} does not read", act.kind),
-            )
-        })?;
+        let payload = Paired::from_bytes(act.payload).ok_or_else(|| unreadable(act.kind))?;
         paired(p, act, payload, h)
     } else if *k == KIND_PROFILE {
         profile(p, act, read(act)?, h)
@@ -499,6 +528,57 @@ fn fold_into(p: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), 
     } else {
         refuse(words::NOT_MACHINE_KIND, "this kind of signed act is not Machine's")
     }
+}
+
+/// True when the signer may sign `machine.name_set`: either as an Owner
+/// (`Handed::signer_acts_as_owner`), or with a live bound own key of an in-vault person when
+/// the fold verified a separate `machine.owner_open.set_name` opening
+/// (`Handed::name_set_opened`), with no separate frame actor and never a machine or
+/// recovery-root key.
+fn signs_name_set(
+    part: &MachinePart,
+    signer: &PublicKey,
+    actor: Option<Id>,
+    h: &Handed<'_>,
+) -> bool {
+    if h.signer_acts_as_owner {
+        return true;
+    }
+    if !h.name_set_opened
+        || actor.is_some()
+        || part.machine_of_key(signer).is_some()
+        || h.people.recovery_root_holder(signer).is_some()
+    {
+        return false;
+    }
+    let Some(bound) = h.people.person_of_key(signer) else {
+        return false;
+    };
+    match h.signer_proves {
+        SignerProves::Person(p) => p == bound,
+        SignerProves::NotAsked => true,
+        SignerProves::Nobody => false,
+    }
+}
+
+fn set_name(part: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
+    if h.rooting == Rooting::None {
+        return refuse(words::NO_ROOT, "a signed machine name needs a root");
+    }
+    if !signs_name_set(part, &act.signer, act.actor, h) {
+        return refuse(
+            words::NOT_AN_OWNER,
+            "a machine is named by a holder of machine.power.set_name: every Owner, or anyone an Owner gave it to",
+        );
+    }
+    let set: NameSet = postcard::from_bytes(act.payload).map_err(|_| {
+        Refusal::new(words::PAYLOAD_UNREADABLE, "the machine name does not read")
+    })?;
+    if !part.is_in(&set.machine) {
+        return refuse(words::UNKNOWN_MACHINE, "the machine is not in the vault");
+    }
+    part.display_names.insert(set.machine, set.name);
+    Ok(())
 }
 
 fn require_owner(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<PersonId, Refusal> {
@@ -669,8 +749,7 @@ fn sync_class(p: &mut MachinePart, machine: &MachineId) {
 
 fn confirm_or_drop(p: &mut MachinePart, act: &Seen<'_>, x: AnswerRef, h: &Handed<'_>, by: MachineMove) -> Result<(), Refusal> {
     require_owner(p, act, h)?;
-    // A machine's word is never possession (card T23, PE-13), on this path as on the answer's own:
-    // the key of the machine the answer is about does not confirm it, whoever its sign-in proves.
+    // PE-13 applies even when sign-in proves an Owner.
     if by == MachineMove::Confirm && p.machine_of_key(&act.signer) == Some(x.machine) {
         return refuse(words::CARRIED_OVER_ANSWER, "a machine cannot confirm what it said of itself: an Owner confirms it from another key");
     }
@@ -704,17 +783,10 @@ fn removed(p: &mut MachinePart, act: &Seen<'_>, x: Removal, h: &Handed<'_>) -> R
         (Signer::Machine(m), RemovalReason::GaveUp) if m == x.machine => {}
         _ => return refuse(words::NOT_AN_OWNER, "a machine is removed by an Owner, or gives itself up"),
     }
-    let Some(record) = p.record(&x.machine) else {
-        return refuse(words::UNKNOWN_MACHINE, "no such machine in the vault");
-    };
-    let first = record.standing != MachineStanding::Removed;
-    if first {
-        MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-    }
-    if !judge_the_moment(p, &x.machine, act, h)? {
-        return Ok(());
-    }
-    end_standing(p, &x.machine, act, h);
+    let standing = p.record(&x.machine)
+        .ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no such machine in the vault"))?
+        .standing;
+    end_standing(p, &x.machine, standing, act, h)?;
     Ok(())
 }
 
@@ -740,7 +812,7 @@ fn judge_the_moment(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h:
     if before.is_in(machine) && !proved_end(p, machine, act) {
         removal_leaves_a_full_copy(&before, copies, act.parents, h.last_copy_allowed, machine)?;
     }
-    let mut moment = taken.clone();
+    let mut moment = taken;
     moment.extend(lost.iter().map(|(end, t)| (*end, t.clone())));
     moment.insert(act.id, end_taken(machine, act, h));
     let verdicts = ends_that_count_for_nothing(&before, &in_vaults_order(moment.clone(), h.order, h.ancestry));
@@ -768,18 +840,23 @@ fn proved_end(p: &MachinePart, machine: &MachineId, act: &Seen<'_>) -> bool {
 /// end the part names is the least id of the ends held, so two ends of the same moment give one
 /// part in either order. An end written after an end already held changes nothing (it reaches no
 /// act that the earlier one spares): false then.
-fn end_standing(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> bool {
-    if p.ends_held(machine).any(|end| saw(&act.parents, h.ancestry, end)) {
-        return false;
+fn end_standing(
+    p: &mut MachinePart,
+    machine: &MachineId,
+    standing: MachineStanding,
+    act: &Seen<'_>,
+    h: &Handed<'_>,
+) -> Result<bool, Refusal> {
+    if standing != MachineStanding::Removed {
+        MACHINE_LIFE.go(p.state(machine), MachineMove::Remove, MachineState::Removed)?;
     }
-    p.remove(machine);
-    p.hold_end(*machine, act.id);
+    if !judge_the_moment(p, machine, act, h)?
+        || p.ends_held(machine).any(|end| saw(act.parents, h.ancestry, end))
+    {
+        return Ok(false);
+    }
     p.take_end(act.id, end_taken(machine, act, h));
-    let least = p.ends_held(machine).next().copied();
-    if let Some(f) = p.facts.get_mut(machine) {
-        f.ended_by = least;
-    }
-    true
+    Ok(true)
 }
 
 /// A temporary machine's job has ended: the machine is removed for good (MA-2), and the act names
@@ -794,23 +871,16 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
         Signer::Machine(m) if m == x.machine => {}
         _ => return refuse(words::NOT_AN_OWNER, "a temporary machine's end is signed by the machine itself or by an Owner"),
     }
-    let Some(record) = p.record(&x.machine) else {
-        return refuse(words::UNKNOWN_MACHINE, "no such machine in the vault");
-    };
+    let standing = p.record(&x.machine)
+        .ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no such machine in the vault"))?
+        .standing;
     let Some(temp_job) = p.temporary_use(&x.machine).and_then(|t| t.job) else {
         return refuse(words::NOT_TEMPORARY, "the machine was not paired for one job");
     };
     if temp_job != x.job {
         return refuse(words::NOT_ITS_JOB, "the job named is not the job the machine was paired for");
     }
-    let first = record.standing != MachineStanding::Removed;
-    if first {
-        MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-    }
-    if !judge_the_moment(p, &x.machine, act, h)? {
-        return Ok(());
-    }
-    if end_standing(p, &x.machine, act, h)
+    if end_standing(p, &x.machine, standing, act, h)?
         && let Some(f) = p.facts.get_mut(&x.machine)
         && f.job_ended.as_ref().is_none_or(|held| x.closed_try < held.closed_try)
     {
