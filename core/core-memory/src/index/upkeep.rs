@@ -345,6 +345,17 @@ impl<'v> Upkeep<'v> {
             if partitioned || migrate {
                 self.keep_partitioned(&encoded, primary);
             } else {
+                // A first fill can create the partitions scheduled for deletion
+                // without changing the primary. Guard their pre-move keys.
+                if let Some(held) = self
+                    .view
+                    .get(&vector_key(&encoded))
+                    .and_then(|r| VectorRow::read(&r))
+                {
+                    for (space, place) in held.partitions() {
+                        self.read_row(&vector_partition_key(&space, &place, &encoded));
+                    }
+                }
                 self.batch.wants.push(Want::Put(primary.primary(&encoded)));
             }
         }

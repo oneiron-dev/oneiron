@@ -1151,6 +1151,65 @@ fn moving_one_legacy_vector_keeps_both_visible_until_a_fill_partitions_all_three
 }
 
 #[test]
+fn legacy_keep_vectors_batch_is_refused_if_concurrent_fill_partitions_first() {
+    for moved in [true, false] {
+        let (store, mut w) = Store::open_in_memory();
+        let [mut n1, mut n2] = legacy_pair(&store, &mut w);
+        let (place_a, place_b) = (n1.place, n2.place);
+        n2.place = place_a;
+        index(&store, &mut w, &n2);
+        let n3 = doc(&key(&NOTE, "c"), place_a, 2, 0, "1 0", &[]);
+        index(&store, &mut w, &n3);
+        let legacy = store.snapshot();
+        assert!(
+            legacy
+                .scan(&TABLE_VECTOR, &[VECTOR_PARTITION_TAG])
+                .is_empty()
+        );
+
+        if moved {
+            n1.place = place_b;
+        } else {
+            n1.level = 1;
+        }
+        let stale = entries_for(&legacy, &n1, &ALL);
+        let third = encode_row_key(&n3.row);
+        let VectorFill::Filled(fill) = vector_fill(&legacy, &third, &Written) else {
+            panic!("third vector owed")
+        };
+        apply(&mut w, fill).unwrap();
+        let filled = store.snapshot();
+        let encoded = encode_row_key(&n1.row);
+        let old = vector_partition_key(&unnamed_space(), &place_a, &encoded);
+        assert!(filled.get(&old).is_some());
+        let primary = vector_key(&encoded);
+        assert_eq!(filled.get(&primary), legacy.get(&primary));
+        assert_eq!(apply(&mut w, stale).unwrap_err().word, store_words::STALE);
+
+        index(&store, &mut w, &n1);
+        let after = store.snapshot();
+        for inside in [vec![], vec![place_a], vec![place_b]] {
+            let expected: Vec<_> = [&n1, &n2, &n3]
+                .into_iter()
+                .filter(|d| inside.is_empty() || inside.contains(&d.place))
+                .map(|d| Hit {
+                    row: d.row.clone(),
+                    score: 1.0,
+                })
+                .collect();
+            let query = Query {
+                vector: Written.embed("1 0"),
+                limit: 3,
+                inside,
+                ..Query::default()
+            };
+            assert_eq!(search_narrowed(&after, &query), expected);
+            assert_eq!(search(&after, &sees_all(), &query), expected);
+        }
+    }
+}
+
+#[test]
 fn the_first_arriving_partition_files_legacy_vectors_without_overwriting_the_arrival() {
     let (store, mut w) = Store::open_in_memory();
     let pair = legacy_pair(&store, &mut w);
