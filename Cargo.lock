@@ -890,6 +890,7 @@ dependencies = [
  "pack-notes",
  "pack-tasks",
  "postcard",
+ "proc-macro2",
  "proofs-harness",
  "proofs-host",
  "serde",
@@ -2831,7 +2832,9 @@ dependencies = [
 name = "host-home"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "core-gate",
+ "core-grant",
  "core-line",
  "core-memory",
  "core-pack",
@@ -2839,11 +2842,13 @@ dependencies = [
  "core-people",
  "core-project",
  "core-secret",
+ "core-setting",
  "host-built-from",
  "host-job-unit",
  "host-mcp",
  "host-native-tools",
  "host-node",
+ "libc",
  "pack-agent-definitions",
  "pack-agent-dispatch",
  "pack-agent-loop",
@@ -5758,6 +5763,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

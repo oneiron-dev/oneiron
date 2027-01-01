@@ -72,6 +72,7 @@ percent-encoding = { version = "2.3.2", features = ["alloc", "std"] }
 pkcs8 = { version = "0.11.0", default-features = false, features = ["alloc", "pem"] }
 postcard = { version = "1.2.0", default-features = false, features = ["alloc", "experimental-derive", "postcard-derive", "use-std"] }
 potential_utf = { version = "0.1.6", default-features = false, features = ["alloc", "writeable", "zerovec"] }
+proc-macro2 = { version = "1.0.107", features = ["proc-macro", "span-locations"] }
 rand = { version = "0.10.4", features = ["alloc", "std", "std_rng", "sys_rng", "thread_rng"] }
 rcgen = { version = "0.14.10", features = ["crypto", "pem", "ring", "x509-parser"] }
 regex = { version = "1.13.1", features = ["perf", "perf-backtrack", "perf-cache", "perf-dfa", "perf-inline", "perf-literal", "perf-onepass", "std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"] }
@@ -121,7 +122,6 @@ security-framework-sys = { version = "2.17.0", features = ["OSX_10_13", "OSX_10_
 
 [build-dependencies]
 cc = { version = "1.12.0", default-features = false, features = ["parallel"] }
-proc-macro2 = { version = "1.0.107", features = ["proc-macro"] }
 quote = { version = "1.0.47", features = ["proc-macro"] }
 semver = { version = "1.0.28", features = ["serde", "std"] }
 serde_json = { version = "1.0.154", features = ["alloc", "indexmap", "preserve_order", "raw_value", "std"] }
