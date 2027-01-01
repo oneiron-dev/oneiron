@@ -10,7 +10,7 @@ use crate::git_organ::backend::{
     MAX_BUFFERED_RESPONSE_BYTES, decode_gzip, default_status_reason, is_valid_header_name,
     run_http_backend_buffered, run_http_backend_streaming, validate_repo_name,
 };
-use crate::git_organ::{GitOrganError, PrivateTempDir};
+use crate::git_organ::{GitOrganError, PrivateTempDir, SecretScanPolicy};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -42,6 +42,7 @@ pub struct RepoRegistration {
     pub bare_dir: PathBuf,
     pub read_only: bool,
     pub ref_policy: RefPolicy,
+    pub secret_scan: SecretScanPolicy,
 }
 
 impl RepoRegistration {
@@ -50,6 +51,7 @@ impl RepoRegistration {
             bare_dir: bare_dir.into(),
             read_only: false,
             ref_policy: RefPolicy::Standard,
+            secret_scan: SecretScanPolicy::Enforce,
         }
     }
 
@@ -58,7 +60,13 @@ impl RepoRegistration {
             bare_dir: bare_dir.into(),
             read_only: true,
             ref_policy: RefPolicy::Standard,
+            secret_scan: SecretScanPolicy::Enforce,
         }
+    }
+
+    pub fn with_secret_scan(mut self, policy: SecretScanPolicy) -> Self {
+        self.secret_scan = policy;
+        self
     }
 
     pub fn with_ref_policy(mut self, ref_policy: RefPolicy) -> Self {
@@ -231,8 +239,7 @@ impl GitOrganServer {
                 canonical,
                 RepoRegistration {
                     bare_dir: canon_dir,
-                    read_only: reg.read_only,
-                    ref_policy: reg.ref_policy,
+                    ..reg
                 },
             );
         }
@@ -792,6 +799,7 @@ fn serve_receive_pack(
         repo_name.to_string(),
         caller.clone(),
         repo.ref_policy.clone(),
+        repo.secret_scan,
         state.admission_hook.clone(),
     ) {
         Ok(s) => s,

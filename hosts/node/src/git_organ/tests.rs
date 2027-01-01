@@ -2518,3 +2518,319 @@ fn c3_git_organ_cgi_head_bounds_repo_name_validation_and_realized_updates() {
         })
         .expect("validator invariant proptest");
 }
+
+#[test]
+fn secret_scan_detects_credential_families_without_echoing_and_allows_clean_code() {
+    let check = |value: String, rule: &'static str| {
+        let text = format!("notes\r\n\nvalue = '{value}'\n");
+        let hit = scan_bytes_for_secrets(text.as_bytes()).expect("credential not detected");
+        assert_eq!(hit, SecretMatch { rule, line: 3 });
+        let finding = SecretFinding {
+            ref_name: "refs/heads/main".into(),
+            commit: "abcd1234ef56".into(),
+            path: Some("config".into()),
+            rule: hit.rule,
+            line: hit.line,
+        };
+        assert!(!format!("{hit:?} {finding} {finding:?}").contains(&value));
+    };
+    for kind in [
+        "",
+        "RSA ",
+        "EC ",
+        "OPENSSH ",
+        "PGP ",
+        "ED25519 ",
+        "ENCRYPTED ",
+    ] {
+        check(
+            ["-----", "BEGIN ", kind, "PRIVATE KEY", "-----"].concat(),
+            "PEM private key headers",
+        );
+    }
+    check(
+        ["-----", "BEGIN PGP ", "PRIVATE KEY BLOCK", "-----"].concat(),
+        "PEM private key headers",
+    );
+    for (prefixes, body, rule) in [
+        (
+            &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"][..],
+            "Z4ba".repeat(5),
+            "GitHub personal/OAuth/fine-grained tokens",
+        ),
+        (
+            &["github_pat_"][..],
+            "B7_x".repeat(5),
+            "GitHub personal/OAuth/fine-grained tokens",
+        ),
+        (&["AKIA", "ASIA"][..], "W3".repeat(8), "AWS access key IDs"),
+        (
+            &["sk-ant-api", "sk-proj-", "sk-svcacct-"][..],
+            "Z9-_".repeat(5),
+            "Anthropic / OpenAI API keys",
+        ),
+        (
+            &["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"][..],
+            "16-aX".repeat(2),
+            "Slack tokens",
+        ),
+        (&["AIza"][..], "Ay5-_".repeat(7), "Google API keys"),
+        (
+            &["sk_live_", "rk_live_"][..],
+            "R9".repeat(8),
+            "Stripe live keys",
+        ),
+    ] {
+        for prefix in prefixes {
+            check(format!("{prefix}{body}"), rule);
+            let short = format!("{prefix}{}", &body[1..]);
+            assert_eq!(scan_bytes_for_secrets(short.as_bytes()), None);
+        }
+    }
+    let id = format!("{}{}", "ASIA", "Q1".repeat(8));
+    for clean in [
+        "fn main() { println!(\"hello\"); }".into(),
+        "Docs: PRIVATE KEY, OAuth and API keys. Use ${TOKEN}.".into(),
+        format!("name{id} {id}Z"),
+        format!("{}\0{id}", " ".repeat(8191)),
+    ] {
+        assert_eq!(scan_bytes_for_secrets(clean.as_bytes()), None);
+    }
+    let text = format!("{}\0{id}", " ".repeat(8192));
+    assert!(scan_bytes_for_secrets(text.as_bytes()).is_some());
+}
+
+fn scan_server(registration: RepoRegistration) -> (GitOrganServer, Arc<AtomicUsize>) {
+    let mut config = GitOrganConfig::default();
+    config.register_repo("scan", registration).unwrap();
+    config
+        .policy
+        .add_grant(
+            "scan",
+            "writer",
+            GitCaller {
+                principal: "writer".into(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::All,
+            },
+        )
+        .unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    config.on_push_realized = Some(Arc::new(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    (GitOrganServer::bind("127.0.0.1:0", config).unwrap(), hits)
+}
+
+fn push_to_scan_server(work: &Path, server: &GitOrganServer, refs: &[&str]) -> Output {
+    let header = format!("http.extraHeader={}", bearer_auth_header("writer"));
+    let url = server.repo_url("scan").unwrap();
+    let mut args = vec!["-c", &header, "push", &url];
+    args.extend_from_slice(refs);
+    run_git(Some(work), &args, &[])
+}
+
+fn assert_door_refusal(out: &Output, reason: &str, secret: &str) {
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(secret));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(secret));
+    assert!(stderr.contains("oneiron-git-door:"));
+    assert!(stderr.contains(reason));
+}
+
+#[test]
+fn pre_receive_rejects_push_with_secret_in_file_and_leaves_ref_unchanged() {
+    let machine = proofs_host::Machine::new();
+    let (bare, before) = create_seeded_bare_repo(machine.folder(), "file.git", "main");
+    let work = machine.folder().join("seed-file.git");
+    let (server, hits) = scan_server(RepoRegistration::writable(&bare));
+    let secret = format!("{}{}", "ghp_", "mB8".repeat(12));
+    fs::write(work.join("README.md"), format!("config\n{secret}\n")).unwrap();
+    git_stdout(Some(&work), &["commit", "-qam", "update config"]);
+    let out = push_to_scan_server(&work, &server, &["main"]);
+    assert_door_refusal(&out, "GitHub personal/OAuth/fine-grained tokens", &secret);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let oid = git_stdout(Some(&work), &["rev-parse", "HEAD"]);
+    assert!(stderr.contains(&oid[..12]) && stderr.contains("refs/heads/main:README.md"));
+    assert!(stderr.contains("line 2"));
+    assert_eq!(ref_oid_in_bare(&bare, "refs/heads/main"), Some(before));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(server.push_audit_log().is_empty());
+}
+
+#[test]
+fn pre_receive_rejects_push_with_secret_in_commit_message() {
+    let machine = proofs_host::Machine::new();
+    let (bare, before) = create_seeded_bare_repo(machine.folder(), "message.git", "main");
+    let work = machine.folder().join("seed-message.git");
+    let (server, hits) = scan_server(RepoRegistration::writable(&bare));
+    let secret = format!("{}{}", "sk-ant-api", "y8T-".repeat(9));
+    let message = format!("notes\n\n{secret}");
+    assert_git_ok(
+        &run_git(
+            Some(&work),
+            &["commit", "--allow-empty", "-qm", &message],
+            &[],
+        ),
+        "commit message",
+    );
+    let out = push_to_scan_server(&work, &server, &["main"]);
+    assert_door_refusal(&out, "Anthropic / OpenAI API keys, line 3", &secret);
+    assert_eq!(ref_oid_in_bare(&bare, "refs/heads/main"), Some(before));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pre_receive_allows_clean_push_under_enforce_and_respects_disabled_policy() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "policy.git", "main");
+    let work = machine.folder().join("seed-policy.git");
+    for policy in [SecretScanPolicy::Enforce, SecretScanPolicy::Disabled] {
+        let (server, hits) =
+            scan_server(RepoRegistration::writable(&bare).with_secret_scan(policy));
+        let data = match policy {
+            SecretScanPolicy::Enforce => "clean text".to_owned(),
+            SecretScanPolicy::Disabled => format!("{}{}", "sk_live_", "r5".repeat(12)),
+        };
+        fs::write(work.join("README.md"), data).unwrap();
+        git_stdout(Some(&work), &["commit", "-qam", "update readme"]);
+        assert_git_ok(
+            &push_to_scan_server(&work, &server, &["main"]),
+            "allowed push",
+        );
+        assert_eq!(
+            ref_oid_in_bare(&bare, "refs/heads/main"),
+            Some(git_stdout(Some(&work), &["rev-parse", "HEAD"]))
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn mirror_refs_blocks_push_carrying_secret_before_contacting_remote() {
+    let machine = proofs_host::Machine::new();
+    let (source, _) = create_seeded_bare_repo(machine.folder(), "source.git", "main");
+    let work = machine.folder().join("seed-source.git");
+    let secret = format!("{}{}", "xoxb-", "Y9-".repeat(9));
+    fs::write(work.join("README.md"), &secret).unwrap();
+    git_stdout(Some(&work), &["commit", "-qam", "change"]);
+    git_stdout(Some(&work), &["commit", "--allow-empty", "-qm", "new tip"]);
+    git_stdout(
+        Some(&work),
+        &["push", "-q", source.to_str().unwrap(), "main"],
+    );
+
+    let remote = machine.folder().join("remote.git");
+    git_stdout(None, &["init", "--bare", "-q", remote.to_str().unwrap()]);
+    let (server, _) = scan_server(RepoRegistration::writable(&remote));
+    let url = server.repo_url("scan").unwrap();
+    let creds = MirrorCredentials::new("writer", "writer");
+    for refs in [vec!["+refs/heads/main:refs/heads/copy".into()], vec![]] {
+        let err = mirror_refs(&source, &url, &refs, Some(&creds)).expect_err("must reject locally");
+        assert!(matches!(err, GitOrganError::MirrorFailed(_)));
+        assert!(!format!("{err} {err:?}").contains(&secret));
+        assert!(err.to_string().contains("Slack tokens"));
+        assert_eq!(server.spawn_count(), 0);
+    }
+    assert!(ref_oid_in_bare(&remote, "refs/heads/copy").is_none());
+    assert!(ref_oid_in_bare(&remote, "refs/heads/main").is_none());
+}
+
+#[test]
+fn pre_receive_denies_the_whole_batch_for_a_secret_removed_before_the_tip() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "history.git", "main");
+    let work = machine.folder().join("seed-history.git");
+    let (server, hits) = scan_server(RepoRegistration::writable(&bare));
+    let secret = format!("{}{}", "AKIA", "Q3".repeat(8));
+    fs::write(work.join("settings"), &secret).unwrap();
+    git_stdout(Some(&work), &["add", "settings"]);
+    git_stdout(Some(&work), &["commit", "-qm", "add settings"]);
+    git_stdout(Some(&work), &["rm", "settings"]);
+    git_stdout(Some(&work), &["commit", "-qm", "remove settings"]);
+    let out = push_to_scan_server(
+        &work,
+        &server,
+        &["HEAD~2:refs/heads/clean", "HEAD:refs/heads/topic"],
+    );
+    assert_door_refusal(&out, "AWS access key IDs", &secret);
+    assert!(ref_oid_in_bare(&bare, "refs/heads/clean").is_none());
+    assert!(ref_oid_in_bare(&bare, "refs/heads/topic").is_none());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pre_receive_refuses_a_blob_too_large_to_scan() {
+    let machine = proofs_host::Machine::new();
+    let (bare, before) = create_seeded_bare_repo(machine.folder(), "large.git", "main");
+    let work = machine.folder().join("seed-large.git");
+    let (server, _) = scan_server(RepoRegistration::writable(&bare));
+    fs::write(work.join("README.md"), vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+    git_stdout(Some(&work), &["commit", "-qam", "large file"]);
+    let out = push_to_scan_server(&work, &server, &["main"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("blob exceeds 2 MiB"));
+    assert_eq!(ref_oid_in_bare(&bare, "refs/heads/main"), Some(before));
+}
+
+#[test]
+fn pre_receive_refuses_more_than_1024_new_commits_instead_of_truncating() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "long.git", "main");
+    let work = machine.folder().join("seed-long.git");
+    let (server, _) = scan_server(RepoRegistration::writable(&bare));
+    let commits =
+        "commit refs/heads/long\ncommitter A <test@example.com> 1700000000 +0000\ndata 1\nx\n\n"
+            .repeat(1025);
+    let imported = proofs_host::program::fed(
+        Command::new("git")
+            .current_dir(&work)
+            .args(["fast-import", "--quiet"]),
+        commits.as_bytes(),
+    );
+    assert_git_ok(&imported, "create long history");
+    let out = push_to_scan_server(&work, &server, &["long"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("too many commits"));
+    assert!(ref_oid_in_bare(&bare, "refs/heads/long").is_none());
+}
+
+#[test]
+fn mirror_skips_deletions_without_a_local_tip() {
+    let machine = proofs_host::Machine::new();
+    let (source, _) = create_seeded_bare_repo(machine.folder(), "source.git", "main");
+    let (remote, oid) = create_seeded_bare_repo(machine.folder(), "remote.git", "main");
+    git_stdout(Some(&remote), &["update-ref", "refs/heads/old", &oid]);
+    mirror_refs(
+        &source,
+        remote.to_str().unwrap(),
+        &[":refs/heads/old".into()],
+        None,
+    )
+    .unwrap();
+    assert!(ref_oid_in_bare(&remote, "refs/heads/old").is_none());
+}
+
+#[test]
+fn mirror_fails_closed_when_git_cannot_resolve_the_source() {
+    let machine = proofs_host::Machine::new();
+    let (source, _) = create_seeded_bare_repo(machine.folder(), "source.git", "main");
+    let (remote, _) = create_seeded_bare_repo(machine.folder(), "remote.git", "main");
+    let (server, _) = scan_server(RepoRegistration::writable(&remote));
+    let secret = format!("{}{}", "rk_live_", "Q1".repeat(9));
+    let err = mirror_refs(
+        &source,
+        &server.repo_url("scan").unwrap(),
+        &[format!("refs/heads/{secret}")],
+        Some(&MirrorCredentials::new("writer", "writer")),
+    )
+    .unwrap_err();
+    assert!(matches!(err, GitOrganError::MirrorFailed(_)));
+    assert!(err.to_string().contains("secret scan"));
+    assert!(!format!("{err} {err:?}").contains(&secret));
+    assert_eq!(server.spawn_count(), 0);
+}

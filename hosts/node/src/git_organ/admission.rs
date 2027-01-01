@@ -6,6 +6,7 @@ use crate::git_organ::backend::{
     BackendMode, ChildGuard, HideRefsConfigFile, PINNED_GIT_CONFIG_ARGS, host_path_env,
     validate_repo_name, write_hide_refs_config,
 };
+use crate::git_organ::secret_scan::{SecretScanPolicy, scan_quarantined_push_for_secrets};
 use crate::git_organ::{GitOrganError, PrivateTempDir, random_hex};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,8 +34,8 @@ const MAX_INVALID_TOKEN_ATTEMPTS: usize = 8;
 /// Maximum ref name length accepted by `validate_ref_name`.
 const MAX_REF_NAME_BYTES: usize = 1024;
 
-/// Timeout for helper `git` subcommands (`merge-base`, `for-each-ref`).
-const GIT_HELPER_TIMEOUT: Duration = Duration::from_secs(15);
+/// Timeout for local `git` helpers, including the secret scan.
+pub(super) const GIT_HELPER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Portable Python 3 `pre-receive` hook script installed into the server's `0700`
 /// door hooks directory. Fail-closed on any missing env, socket error, wrong
@@ -999,6 +1000,7 @@ impl DoorHookSession {
         repo_name: String,
         caller: GitCaller,
         policy: RefPolicy,
+        secret_scan: SecretScanPolicy,
         admission_hook: Option<Arc<dyn PushAdmissionHook>>,
     ) -> Result<Self, GitOrganError> {
         let temp_dir = PrivateTempDir::create("ogit-door")?;
@@ -1022,6 +1024,7 @@ impl DoorHookSession {
                     repo_name,
                     caller,
                     policy,
+                    secret_scan,
                     admission_hook,
                 )
             })?;
@@ -1077,6 +1080,7 @@ fn run_door_listener(
     repo_name: String,
     caller: GitCaller,
     policy: RefPolicy,
+    secret_scan: SecretScanPolicy,
     admission_hook: Option<Arc<dyn PushAdmissionHook>>,
 ) -> DoorHookOutcome {
     let mut token_consumed = false;
@@ -1153,7 +1157,17 @@ fn run_door_listener(
             |old_oid, new_oid| {
                 git_is_ancestor(&bare_dir, validated_obj_dir.as_deref(), old_oid, new_oid)
             },
-        );
+        )
+        .and_then(|updates| {
+            if secret_scan == SecretScanPolicy::Enforce {
+                scan_quarantined_push_for_secrets(
+                    &bare_dir,
+                    validated_obj_dir.as_deref(),
+                    &updates,
+                )?;
+            }
+            Ok(updates)
+        });
 
         match eval {
             Ok(admitted) => {
@@ -1271,12 +1285,7 @@ fn validate_quarantine_obj_dir(bare_dir: &Path, raw_obj_dir: &str) -> Result<Pat
     Ok(candidate)
 }
 
-fn git_is_ancestor(
-    bare_dir: &Path,
-    quarantine_obj_dir: Option<&Path>,
-    old_oid: &str,
-    new_oid: &str,
-) -> Result<bool, String> {
+pub(super) fn git_helper(bare_dir: &Path, quarantine_obj_dir: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(bare_dir);
     cmd.env_clear();
@@ -1291,8 +1300,19 @@ fn git_is_ancestor(
     for setting in PINNED_GIT_CONFIG_ARGS {
         cmd.arg("-c").arg(setting);
     }
-    cmd.args(["merge-base", "--is-ancestor", old_oid, new_oid]);
+    cmd.arg("-c").arg("core.hooksPath=/dev/null");
     cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn git_is_ancestor(
+    bare_dir: &Path,
+    quarantine_obj_dir: Option<&Path>,
+    old_oid: &str,
+    new_oid: &str,
+) -> Result<bool, String> {
+    let mut cmd = git_helper(bare_dir, quarantine_obj_dir);
+    cmd.args(["merge-base", "--is-ancestor", old_oid, new_oid]);
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
 
@@ -1341,19 +1361,8 @@ pub fn realized_updates(
 }
 
 fn git_ref_output(bare_dir: &Path, args: &[&str]) -> Result<String, GitOrganError> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(bare_dir);
-    cmd.env_clear();
-    cmd.env("GIT_DIR", bare_dir);
-    cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
-    cmd.env("GIT_NO_LAZY_FETCH", "1");
-    cmd.env("PATH", host_path_env());
-    for setting in PINNED_GIT_CONFIG_ARGS {
-        cmd.arg("-c").arg(setting);
-    }
-    cmd.arg("-c").arg("core.hooksPath=/dev/null");
+    let mut cmd = git_helper(bare_dir, None);
     cmd.args(args);
-    cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 

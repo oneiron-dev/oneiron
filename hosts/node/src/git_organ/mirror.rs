@@ -4,6 +4,7 @@
 
 use crate::git_organ::admission::{is_replace_ref, validate_ref_name};
 use crate::git_organ::backend::{ChildGuard, PINNED_GIT_CONFIG_ARGS, host_path_env};
+use crate::git_organ::secret_scan::scan_mirror_refs_for_secrets;
 use crate::git_organ::{GitOrganError, PrivateTempDir};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::fmt;
@@ -137,6 +138,9 @@ pub fn mirror_refs(
         }
         (false, specs)
     };
+
+    scan_mirror_refs_for_secrets(bare_dir, &refspecs)
+        .map_err(|reason| GitOrganError::MirrorFailed(redact_secrets(&reason, &secret_refs)))?;
 
     let askpass_guard = match credentials {
         Some(creds) => Some(create_askpass_dir(creds)?),

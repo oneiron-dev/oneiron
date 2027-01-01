@@ -9,6 +9,7 @@
 pub mod admission;
 pub mod backend;
 pub mod mirror;
+pub mod secret_scan;
 pub mod server;
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub use backend::{
     build_backend_env, validate_repo_name,
 };
 pub use mirror::{MirrorCredentials, MirrorReport, mirror_refs, redact_secrets};
+pub use secret_scan::{SecretFinding, SecretMatch, SecretScanPolicy, scan_bytes_for_secrets};
 pub use server::{
     GitOrganConfig, GitOrganServer, HTTP_HEADER_MAX_BYTES, PushAuditCallback, PushAuditRecord,
     RepoRegistration, decode_chunked_body,
