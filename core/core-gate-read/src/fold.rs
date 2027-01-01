@@ -1729,19 +1729,22 @@ fn fold_setting(
     act: &SignedAct,
     parts: Option<ActParts>,
 ) -> Result<(), Refusal> {
+    use core_decls::setting::SetBy;
     use core_setting::{
-        ActProofs, Actor, Doubt, Kin, OwnerGrant, SettingActPayload, SettingFold, SettingHanded,
+        ActProofs, Actor, Doubt, Kin, SettingActPayload, SettingFold, SettingHanded, SettingPlace,
+        SlotWrite,
     };
     let id = act.id();
     let ancestry = &f.values.ancestry;
-    // d. Setting trusts the heads a write says it saw; the Gate checks they are among the act's
-    // ancestors (Setting's notes).
-    let payload = SettingActPayload::decode(&act.body.payload);
-    if let Some(p) = &payload
-        && p.writes
-            .iter()
-            .flat_map(|w| w.seen.iter())
-            .any(|s| !ancestry.is_ancestor(&ActId(*s), &id))
+    // Setting trusts the heads named by a write. The Gate must check their ancestry.
+    // SettingFold still judges the original payload, including non-write acts and malformed bytes.
+    let writes = SettingActPayload::decode(&act.body.payload)
+        .map(|payload| payload.writes)
+        .unwrap_or_default();
+    if writes
+        .iter()
+        .flat_map(|w| &w.seen)
+        .any(|s| !ancestry.is_ancestor(&ActId(*s), &id))
     {
         return Err(Refusal::new(
             SEEN_NOT_ANCESTOR,
@@ -1749,7 +1752,10 @@ fn fold_setting(
         ));
     }
     let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
-    let (decider, holder, mut signer_is_owner) = if let Some(p) = signer_proves(f, act) {
+    let proved = signer_proves(f, act);
+    let person = proved.map(|p| p.person);
+    let signed_by_root = || f.vault.root().is_some_and(|r| r.key == act.body.signer);
+    let (decider, holder, owner_grade) = if let Some(p) = proved {
         (
             Some(Actor::Person(p.person.0)),
             Some(Holder::person(p.person)),
@@ -1757,7 +1763,7 @@ fn fold_setting(
         )
     } else if let Some(m) = signer_machine(f, act) {
         (Some(Actor::Machine(m.0)), Some(Holder::machine(m.0)), false)
-    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) && !host_word_ended(f, act) {
+    } else if signed_by_root() && !host_word_ended(f, act) {
         // Never our host's key once the vault holds an owner key: an ended word for owning proves no Owner.
         // TRIAL[gate-g4-8]: Setting's `Actor` has no "the root"; the rooting's acts (the moves of the marks and the batch of the rows the first person made on the one machine), signed by the root, are decided by the first person, as an Owner's.
         (
@@ -1768,12 +1774,12 @@ fn fold_setting(
     } else {
         (None, None, false)
     };
+    let mut circles = writes
+        .iter()
+        .filter(|w| matches!(w.place, SettingPlace::Circle(_)))
+        .peekable();
     let circle_area = if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
-        && let Some(payload) = &payload
-        && payload
-            .writes
-            .iter()
-            .any(|w| matches!(w.place, core_setting::SettingPlace::Circle(_)))
+        && circles.peek().is_some()
     {
         use crate::judge::setting_proposal::{check_circle, setting_context};
         let area = SettingActPayload::signed_area(&act.body.payload)?;
@@ -1782,10 +1788,8 @@ fn fold_setting(
             _ => None,
         };
         let context = setting_context(f, area, actor).among(&ancestors);
-        for write in &payload.writes {
-            if matches!(write.place, core_setting::SettingPlace::Circle(_)) {
-                check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
-            }
+        for write in circles {
+            check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
         }
         Some(area)
     } else {
@@ -1793,11 +1797,10 @@ fn fold_setting(
     };
     let at = act_at(f, id, act);
     let auth = crate::setting_authority::SettingAuthority::for_act(f, view, act, &at);
-    if signer_is_owner
-        && let (Some(holder), Some(p)) = (holder, &payload)
-        && p.writes.iter().any(|w| {
+    let suppressed = |w: &SlotWrite| {
+        holder.is_some_and(|h| {
             auth.write_suppressed(
-                holder,
+                h,
                 &act.body.kind,
                 &w.key,
                 &w.place,
@@ -1806,92 +1809,38 @@ fn fold_setting(
                 w.value.is_pin(),
             )
         })
+    };
+    let slots = || writes.iter().map(|w| (&w.key, &w.place, w.value.is_pin()));
+    let signer_is_owner = owner_grade && !writes.iter().any(suppressed);
+    let owner_grants = if let Some(holder) = holder
+        && !signer_is_owner
     {
-        signer_is_owner = false;
-    }
-    // The Grants of an Owner's the signer held at the act's parents that name a key the act writes,
-    // evaluated through the shared SettingAuthority module (matching live preflight).
-    let owner_grants: Vec<OwnerGrant> =
-        if let (Some(holder), false, Some(p)) = (holder, signer_is_owner, &payload) {
-            auth.owner_grants_for_writes_with_pins(
-                holder,
-                &act.body.kind,
-                p.writes
-                    .iter()
-                    .map(|w| (&w.key, &w.place, w.value.is_pin())),
-                circle_area,
-                false,
-                &Reach::Vault,
-            )
-        } else {
-            Vec::new()
-        };
+        auth.owner_grants_for_writes_with_pins(
+            holder,
+            &act.body.kind,
+            slots(),
+            circle_area,
+            false,
+            &Reach::Vault,
+        )
+    } else {
+        Vec::new()
+    };
     let mark_of = |key: &Name| {
         f.setting
             .mark_among(key, &ancestors)
             .or_else(|| cx.tables.keys.get(key).map(|d| d.set_by))
     };
-    // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
-    // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
-    // (a normal ordinary Value write at `SettingPlace::Project(project)` is judged at that project's reach; every Pin
-    // write/clear, every other place, and every risky key stay judged at `Reach::Vault`), or under an unspent
-    // direct-power `checkin.once_yes` for that exact normal-key `setting.set` / `setting.clear` write (at `Reach::Vault`
-    // for Pins). For a risky key Setting's rule decides strictly from the Owner and Grant facts against the key's mark
-    // among the act's own ancestors: neither a project Grant nor a once-yes ever elevates `signer_is_owner` or bypasses
-    // `SetBy::Risky`.
+    // One direct approval binds the exact non-row write. It cannot confer ownership or
+    // authorize a risky key. Pins always need vault reach, even at a narrower place.
     let setting_once = if act.body.kind == core_setting::ACT_SET
-        && let Some(p) = &payload
-        && let [write] = p.writes.as_slice()
+        && let [write] = writes.as_slice()
         && write.place.row().is_none()
-        && !holder.is_some_and(|h| {
-            auth.write_suppressed(
-                h,
-                &act.body.kind,
-                &write.key,
-                &write.place,
-                circle_area,
-                false,
-                write.value.is_pin(),
-            )
-        }) {
+        && !suppressed(write)
+    {
         let mark = mark_of(&write.key);
-        if mark != Some(core_decls::setting::SetBy::Risky) {
-            let (verb, target_digest) = match &write.value {
-                core_setting::Written::Set(bytes) => (
-                    Name::new("setting.set"),
-                    crate::opening::OnceTarget::SettingSet {
-                        key: write.key.clone(),
-                        place: write.place,
-                        value: bytes.clone(),
-                    }
-                    .digest(),
-                ),
-                core_setting::Written::Clear => (
-                    Name::new("setting.clear"),
-                    crate::opening::OnceTarget::SettingClear {
-                        key: write.key.clone(),
-                        place: write.place,
-                    }
-                    .digest(),
-                ),
-                core_setting::Written::PinSet(bytes) => (
-                    Name::new("setting.set"),
-                    crate::opening::OnceTarget::SettingPinSet {
-                        key: write.key.clone(),
-                        place: write.place,
-                        value: bytes.clone(),
-                    }
-                    .digest(),
-                ),
-                core_setting::Written::PinClear => (
-                    Name::new("setting.clear"),
-                    crate::opening::OnceTarget::SettingPinClear {
-                        key: write.key.clone(),
-                        place: write.place,
-                    }
-                    .digest(),
-                ),
-            };
+        if mark != Some(SetBy::Risky) {
+            let (verb, target_digest) = setting_once_target(write);
             let target_reach = crate::setting_authority::positive_write_reach_for(
                 mark,
                 &write.place,
@@ -1917,15 +1866,11 @@ fn fold_setting(
     };
     let power_live = signer_is_owner
         || setting_once.is_some()
-        || signer_person(f, act).is_some_and(|person| {
+        || person.is_some_and(|person| {
             auth.writes_grant_live_with_pins(
                 Holder::person(person),
                 &act.body.kind,
-                payload.as_ref().into_iter().flat_map(|p| {
-                    p.writes
-                        .iter()
-                        .map(|w| (&w.key, &w.place, w.value.is_pin()))
-                }),
+                slots(),
                 mark_of,
                 circle_area,
                 false,
@@ -1948,13 +1893,13 @@ fn fold_setting(
     // one answer, the values its judge hands the policy's check: never the value in force when this machine folds
     // it), by the verdict of its OWN signature against its signer's pins (a vault rooted before format 2 and not
     // pinned: legacy).
+    let written = std::cell::LazyCell::new(|| {
+        crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
+    });
     if crate::crypto_policy::writes_the_policy(&act.body.kind, &act.body.payload) {
         // THE GATE ON THE RAISE, first: under a build that does not allow it, an act asking a line above 1 counts for
         // nothing here, whoever signed it and however it came (another machine, a backup, a joined image).
-        core_secret::policy::line_raise_built(
-            &crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload),
-            cx.tables.line_raise_allowed,
-        )?;
+        core_secret::policy::line_raise_built(&written, cx.tables.line_raise_allowed)?;
         let before = crate::crypto_policy::policy_values_replaced(
             &f.setting,
             &cx.tables.keys,
@@ -1966,8 +1911,6 @@ fn fold_setting(
         // The switch review's first HIGH: nobody raises a line they cannot themselves meet (Setting's check says the
         // same at every read), and line 2 is entered only while every key that signs as an Owner (bound, live and of
         // owner grade; a recovery root signs as the kit, which enrols a key) holds pins among the act's ancestors.
-        let written =
-            crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload);
         written.iter().try_for_each(|value| {
             core_secret::policy::line_met_by_itself(
                 Some(value),
@@ -1979,7 +1922,6 @@ fn fold_setting(
         // Grant's state as folded so far), and every key the roster ever held for them that was bound by an act among
         // its ancestors and stood for it ([`key_stood_for`]), so a key, or an Owner's Grant, ended or enrolled beside
         // the raise flips no verdict by the fold's order or a refold.
-        let at = act_at(f, id, act);
         let owners: BTreeSet<PersonId> = f
             .grant
             .all()
@@ -2036,31 +1978,32 @@ fn fold_setting(
         rootings_batch: is_the_rootings_batch(f, act, &ancestors),
     };
     let mut setting = f.setting.clone();
-    // The line the act's own signature meets, kept by Setting for a key whose notion supplies a check of it and judged
-    // again at every fold (the root of the second readings' HIGH): judged only for an act that writes such a key.
+    // The act's signature line and the line it asks of the next act. A concurrent act
+    // meeting a lower line reads as absent while the two stand apart.
+    let signed_lines = || {
+        let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
+        let asks = written
+            .iter()
+            .filter_map(core_secret::policy::line_asked)
+            .max();
+        (line, asks)
+    };
     if act.body.kind == core_setting::ACT_SET
         && let Some((area, _)) = SettingActPayload::governance(&act.body.payload)
     {
-        let signer = signer_person(f, act).ok_or_else(|| {
+        let signer = person.ok_or_else(|| {
             Refusal::new(
                 core_setting::words::GOVERNANCE_QUORUM_UNMET,
                 "no live signer",
             )
         })?;
-        let write = payload
-            .as_ref()
-            .and_then(|p| p.writes.first())
-            .ok_or_else(|| {
-                Refusal::new(
-                    core_setting::words::ACT_UNREADABLE,
-                    "missing governed write",
-                )
-            })?;
-        let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
-        let asks = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
-            .iter()
-            .filter_map(core_secret::policy::line_asked)
-            .max();
+        let write = writes.first().ok_or_else(|| {
+            Refusal::new(
+                core_setting::words::ACT_UNREADABLE,
+                "missing governed write",
+            )
+        })?;
+        let (line, asks) = signed_lines();
         f.with_governance(
             view,
             &cx.tables.keys,
@@ -2072,69 +2015,40 @@ fn fold_setting(
             Some(act),
             |at| SettingFold.fold_governed(&mut setting, &parts, &handed, at, line, asks),
         )?;
-    } else {
-        match payload.iter().flat_map(|p| &p.writes).any(|w| {
-            cx.tables
-                .keys
-                .supplied(&w.key)
-                .is_some_and(|rule| rule.check_signed.is_some())
-        }) {
-            true => {
-                let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
-                // The line the act asks of the next act on the policy (Secret's reading of its value): an act beside it that
-                // meets a lower line reads as not there while the two stand apart (the switch review's fork MED).
-                let asks =
-                    crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
-                        .iter()
-                        .filter_map(core_secret::policy::line_asked)
-                        .max();
-                match asks {
-                    Some(asks) => {
-                        SettingFold.fold_act_at_lines(&mut setting, &parts, &handed, line, asks)?
-                    }
-                    None => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, line)?,
-                }
+    } else if writes.iter().any(|w| {
+        cx.tables
+            .keys
+            .supplied(&w.key)
+            .is_some_and(|rule| rule.check_signed.is_some())
+    }) {
+        let (line, asks) = signed_lines();
+        match asks {
+            Some(asks) => {
+                SettingFold.fold_act_at_lines(&mut setting, &parts, &handed, line, asks)?
             }
-            false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
+            None => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, line)?,
         }
+    } else {
+        SettingFold.fold_act(&mut setting, &parts, &handed)?;
     }
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
     // knew the marks, and a move of a mark, ask for more than a sign-in on a hosted vault (People's rule, with how
     // People says the signer was proved), unless the vault's Setting that lets a sign-in alone through stood on.
     // The rooting's own acts are no sign-in: the key that roots the vault signs the rows the vault held before.
     // TRIAL[cw2-g6-joins-2]: that Setting is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`): Setting's part gives no reading among an act's ancestors.
-    if let Some(p) = signer_proves(f, act).filter(|_| {
-        !in_the_rooting(f, act) && !sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)
-    }) {
-        let risky = |key: &Name| {
-            f.setting
-                .mark_among(key, &ancestors)
-                .or(cx.tables.keys.get(key).map(|d| d.set_by))
-                == Some(core_decls::setting::SetBy::Risky)
-        };
-        if (act.body.kind == core_setting::ACT_MOVE_MARK
-            || payload
-                .iter()
-                .flat_map(|p| &p.writes)
-                .any(|w| risky(&w.key)))
-            && !sudo_mark_stands_in(f, cx, act, p.person)
-        {
-            core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
-        }
+    if let Some(p) = proved
+        && !in_the_rooting(f, act)
+        && !sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)
+        && (act.body.kind == core_setting::ACT_MOVE_MARK
+            || writes.iter().any(|w| mark_of(&w.key) == Some(SetBy::Risky)))
+        && !sudo_mark_stands_in(f, cx, act, p.person)
+    {
+        core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
     }
-    if let Some(p) = signer_proves(f, act) {
-        let owner_grant = f
-            .grant
-            .standing_of(&Holder::person(p.person))
-            .into_iter()
-            .find(|g| core_grant::judge::is_owner_grant(g))
-            .map(|g| g.id);
-        std::sync::Arc::make_mut(&mut f.values.setting_act_signers)
-            .insert(id.0, (core_grant::Giver::Person(p.person), owner_grant));
-    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
-        let first = f.people.first_person();
-        let giver = first.map_or(core_grant::Giver::Root, core_grant::Giver::Person);
-        let owner_grant = first.and_then(|p| {
+    if person.is_some() || signed_by_root() {
+        let signer = person.or_else(|| f.people.first_person());
+        let giver = signer.map_or(core_grant::Giver::Root, core_grant::Giver::Person);
+        let owner_grant = signer.and_then(|p| {
             f.grant
                 .standing_of(&Holder::person(p))
                 .into_iter()
@@ -2147,9 +2061,25 @@ fn fold_setting(
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     if let Some(once_id) = setting_once {
-        f.once_yes.spend(once_id, act.id().0);
+        f.once_yes.spend(once_id, id.0);
     }
     Ok(())
+}
+
+fn setting_once_target(write: &core_setting::SlotWrite) -> (Name, Id) {
+    use crate::judge::setting_proposal::{SETTING_CLEAR, SETTING_SET};
+    use crate::opening::OnceTarget;
+    use core_setting::Written;
+
+    let key = write.key.clone();
+    let place = write.place;
+    let (verb, target) = match write.value.clone() {
+        Written::Set(value) => (SETTING_SET, OnceTarget::SettingSet { key, place, value }),
+        Written::Clear => (SETTING_CLEAR, OnceTarget::SettingClear { key, place }),
+        Written::PinSet(value) => (SETTING_SET, OnceTarget::SettingPinSet { key, place, value }),
+        Written::PinClear => (SETTING_CLEAR, OnceTarget::SettingPinClear { key, place }),
+    };
+    (verb, target.digest())
 }
 
 /// Card T23-FIRST-KEY: the sudo mark the act names as its one parent stands in for a key (People's rule
