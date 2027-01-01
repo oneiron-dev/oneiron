@@ -2262,18 +2262,9 @@ mod entry_tests {
     #[test]
     fn read_profile_validates_entries_strictly() {
         let seat = hold_defect_tests::Seat::new("nothing due");
-        let base: Value = serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
-
-        let base = base.to_string();
+        let base = fs::read_to_string(&seat.profile_path).unwrap();
         let raw = base.strip_suffix('}').unwrap();
-        let read = |entries: &str| {
-            write_private(
-                &seat.profile_path,
-                &format!("{raw},\"entries\":{entries}}}"),
-                0o600,
-            );
-            read_profile(&seat.profile_path)
-        };
+        let read = |entries: &str| seat.read(format_args!(r#"{raw},"entries":{entries}}}"#));
         assert_eq!(seat.profile.entries, None);
         let entry = |name: &str, when: &str, args: &[&str]| json!({"name": name, "when": when, "args": args});
         let run = entry("run", "go", &["--model", "m"]);
@@ -2312,23 +2303,22 @@ mod entry_tests {
             );
         }
     }
-
-    pub(super) fn write_private(path: &Path, text: &str, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(path, text).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
 }
 
 #[cfg(test)]
 mod hold_defect_tests {
-    use super::entry_tests::write_private;
     use super::*;
     use crate::test_door::TestDoor;
     use core_base::Id;
     #[cfg(target_os = "linux")]
     use proofs_host::program::wait_for;
     use std::sync::Arc;
+
+    pub(super) fn write_private(path: &Path, text: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     fn test_id(byte: u8) -> Id {
         let mut raw = [byte; 33];
@@ -2481,7 +2471,7 @@ mod hold_defect_tests {
             }
         }
 
-        pub(super) fn read(&self, raw: &Value) -> ClockResult<Profile> {
+        pub(super) fn read(&self, raw: impl std::fmt::Display) -> ClockResult<Profile> {
             write_private(&self.profile_path, &raw.to_string(), 0o600);
             read_profile(&self.profile_path)
         }
@@ -2652,11 +2642,7 @@ mod hold_defect_tests {
             ..lead.clone()
         };
         let mut first = lead.open_lane(&root).unwrap();
-        let request = wake(DUE).request(lead, false).unwrap();
-        assert_eq!(
-            first.admit(&request, time().unwrap()).unwrap(),
-            Decision::Admit
-        );
+        let request = seat.admitted(&mut first);
         let second = other.open_lane(&root).unwrap();
         let third = fork.open_lane(&root).unwrap();
         for profile in [lead, &other, &fork] {
@@ -2668,7 +2654,7 @@ mod hold_defect_tests {
         assert_eq!(reopened.events()[0]["session"], request.session);
     }
 
-    fn clock_at(ms: u64) -> Time {
+    pub(super) fn clock_at(ms: u64) -> Time {
         Time {
             elapsed_ms: ms,
             wall_ms: ms,

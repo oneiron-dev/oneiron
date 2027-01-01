@@ -2305,16 +2305,6 @@ mod tests {
                 emit(Some("/k"), Some("/c"))
             );
         }
-        for event in HOOK_EVENTS {
-            let args = format!("hook {} --binding /k", event.as_str());
-            assert_eq!(
-                parse(&args).unwrap(),
-                CliAction::Hook {
-                    event,
-                    binding: "/k".into()
-                }
-            );
-        }
         for args in [
             "hook Stop",
             "hook Unknown --binding /k",

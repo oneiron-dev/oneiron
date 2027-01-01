@@ -319,7 +319,8 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::{Time, create_dir};
+    use super::super::hold_defect_tests::clock_at;
+    use super::super::record::create_dir;
     use super::*;
     use proptest::prelude::*;
     use std::collections::BTreeSet;
@@ -378,11 +379,6 @@ mod tests {
 
             for (i, (wait, left)) in steps.into_iter().enumerate() {
                 now += wait;
-                let time = || Time {
-                    elapsed_ms: now,
-                    wall_ms: now,
-                    boot_id: "boot".into(),
-                };
                 let held = store.held("lead").unwrap();
                 let observed = held.as_ref().map(|h| (h.call.clone(), h.reset_ms));
                 prop_assert_eq!(&observed, &owed);
@@ -410,14 +406,14 @@ mod tests {
                 let gap = spaced.is_none_or(|at| now - at >= GAP_S * 1000);
                 let admitted = if let Some(held) = &held {
                     let used = request(&held.session);
-                    let again = store.retry(held, &used, time(), CONTROL);
+                    let again = store.retry(held, &used, clock_at(now), CONTROL);
                     prop_assert!(!matches!(again, Ok(Decision::Admit)), "a used session");
                     matches!(
-                        store.retry(held, &req, time(), CONTROL),
+                        store.retry(held, &req, clock_at(now), CONTROL),
                         Ok(Decision::Admit)
                     )
                 } else {
-                    store.admit_with(&req, time(), Some(CONTROL)).unwrap() == Decision::Admit
+                    store.admit_with(&req, clock_at(now), Some(CONTROL)).unwrap() == Decision::Admit
                 };
                 prop_assert_eq!(admitted, due && in_hour < CAP && gap);
                 if !admitted {
@@ -431,7 +427,7 @@ mod tests {
                 }
 
                 if !matches!(left, BeforeRun | Killed(false)) {
-                    store.start(&session, time()).unwrap();
+                    store.start(&session, clock_at(now)).unwrap();
                 }
                 match left {
                     BeforeRun => {

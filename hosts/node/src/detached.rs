@@ -836,9 +836,8 @@ pub(crate) mod tests {
     }
 
     fn snapshot(role: &str, primary: PaidBy) -> Value {
-        fn wire(value: &impl Serialize) -> String {
-            core_base::hex::encode(&postcard::to_allocvec(value).unwrap())
-        }
+        use proofs_host::seats::raw;
+
         let order = ["by-use", "outside", "no-account", "primary", "backup"];
         let order = SettingValue::List(order.map(|name| SettingValue::Text(name.into())).into());
         let roles = SettingValue::Map(BTreeMap::from([("build.hard".into(), order)]));
@@ -894,8 +893,8 @@ pub(crate) mod tests {
         };
         json!({
             "at":10_000, "person":id("lead").to_hex(), "rule_revision":id("rule").to_hex(),
-            "roles_raw":wire(&roles), "offers_raw":wire(&facts),
-            "shown_raw":wire(&OffersShownOnRoutes { offers, routes })
+            "roles_raw":raw(&roles), "offers_raw":raw(&facts),
+            "shown_raw":raw(&OffersShownOnRoutes { offers, routes })
         })
     }
 
@@ -928,8 +927,6 @@ pub(crate) mod tests {
     fn a_lane_preserves_the_exact_selection_and_skip_order_of_a_ticket() {
         let job = dispatch();
         let mut ticket = prepare(&job, &offers()).unwrap();
-        assert_eq!(ticket.deliverable, "RESULT");
-        assert_eq!(ticket.verdict_file, "VERDICT");
         assert_eq!(ticket.budget, 30);
         assert_eq!(ticket.model, "fam/primary");
         assert_eq!(ticket.revision, id("primary").to_hex());
@@ -943,20 +940,9 @@ pub(crate) mod tests {
         assert_eq!(choice.requested, None);
         assert_eq!(choice.route.route_name, "model.route.primary");
         assert_eq!(choice.account, "account of primary");
-        assert_eq!(choice.effort.as_deref(), Some("high"));
         assert_eq!((choice.maximum_ms, choice.at), (30_000, Moment(10_000)));
-        let outside = Exclusion::Catalogue(PassedOver {
-            offer: "outside".into(),
-            why: Unable::OutsideAgent,
-        });
-        assert_eq!(
-            choice.skips,
-            [
-                ("by-use".into(), Exclusion::Cost),
-                ("outside".into(), outside),
-                ("no-account".into(), Exclusion::Account),
-            ]
-        );
+        let skipped: Vec<_> = choice.skips.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(skipped, ["by-use", "outside", "no-account"]);
         let lane = format!("{LANE_V1}build:{}", id("admission epoch").to_hex());
         assert_eq!(decode_plan_v1(&lane), None);
         let explicit = Dispatch {

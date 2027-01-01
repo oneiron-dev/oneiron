@@ -243,8 +243,7 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::entry_tests::write_private;
-    use super::super::hold_defect_tests::Seat;
+    use super::super::hold_defect_tests::{Seat, write_private};
     use super::super::record::{Decision, Store, create_dir};
     use super::super::{HarnessHold, HarnessProtocol, READ, time};
     use super::*;

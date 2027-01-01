@@ -1759,7 +1759,8 @@ pub(super) fn run_within(
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::{Decision, Time, create_dir};
+    use super::super::hold_defect_tests::clock_at;
+    use super::super::record::{Decision, create_dir};
     use super::*;
     use core_base::{Id, Purpose};
 
@@ -1769,11 +1770,7 @@ mod tests {
 
     /// A wake is won after `takes` others, and its turn is started as `session`.
     fn started(store: &mut Store, session: &str, takes: u64) {
-        let now = || Time {
-            elapsed_ms: takes * 3_600_000,
-            wall_ms: takes * 3_600_000,
-            boot_id: "boot".into(),
-        };
+        let now = || clock_at(takes * 3_600_000);
         let request = Request {
             session: session.into(),
             call: format!("take-{session}"),
