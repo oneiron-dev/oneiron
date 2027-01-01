@@ -134,7 +134,7 @@ pub(super) fn open(
     v
 }
 
-fn records() -> Build {
+pub(super) fn records() -> Build {
     Build::default().with_pack(
         proofs_test_client::declaration(),
         proofs_test_client::body(),

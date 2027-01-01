@@ -5,6 +5,7 @@ use super::test_model::requests;
 use super::test_notes::notes;
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CompiledBody};
 use pack_claim_extraction::forms::{CandidatesAsked, CandidatesFound, SourceAt, Unread, UnreadWhy};
@@ -34,7 +35,7 @@ fn bound(frame: &ActInput, source: &SourceAt) {
 
 #[test]
 fn first_reading_resumes_once_even_in_a_batch() {
-    for count in [1, 2] {
+    for batch in [false, true] {
         let finished = Arc::new(Mutex::new(Vec::new()));
         let capture = Arc::clone(&finished);
         let extract = overlaid(
@@ -57,11 +58,13 @@ fn first_reading_resumes_once_even_in_a_batch() {
             },
         );
         let (hub, trace) = model::observed(pack_model_routing::body());
-        let mut v = model::open(notes(), &[Route::Held], REPLY, hub, extract);
+        let mut v = model::open(model::records(), &[Route::Held], REPLY, hub, extract);
         let member = v.let_in("Reader", Some(home()));
-        let sources = (0..count)
-            .map(|n| observation(&mut v, n, &format!("Batch {n}")))
-            .collect();
+        // Entity labels can bind as context even when their text is unread.
+        let mut sources = vec![model::note_at(&mut v, home(), model::WORDS, level::PUBLIC)];
+        if batch {
+            sources.push(model::note_at(&mut v, home(), "Next reading", level::PUBLIC));
+        }
         let ask = CandidatesAsked { sources };
         let answer = v.call_as(&member.key, verbs::CANDIDATES, &ask, home());
         let CallAnswer::Held {
