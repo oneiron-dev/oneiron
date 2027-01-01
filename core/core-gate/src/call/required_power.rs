@@ -392,7 +392,7 @@ fn judge_ordinary_verb(
             }
             Err(r) => return JudgePowerOutcome::Refused(r),
         };
-    if let Some((basis, pin)) = resumed_waiting_outer_basis(read, f, verb, input, active_cut) {
+    if let Some((basis, pin)) = resumed_waiting_outer_basis(read, f, active_cut) {
         power.grant_basis = basis;
         power.bound_selection.push(pin);
     } else {
@@ -664,8 +664,6 @@ pub(super) fn direct_owner_basis_for(
 fn resumed_waiting_outer_basis(
     read: &ReadState,
     f: &Flight,
-    _verb: &VerbDecl,
-    _input: &InputRead,
     active_cut: Option<&run_cut::ActiveCut>,
 ) -> Option<(GrantBasis, (RowKey, Id))> {
     let (held, _) = f.resumed.as_ref()?;
@@ -1869,9 +1867,7 @@ mod tests {
                 f
             };
             let mut f = flight(&who_may_verb);
-            let inner_decl = &f.row.entry.decl;
-            let input_read =
-                judge::read_input(inner_decl, &f.as_request()).expect("framed who_may");
+            judge::read_input(&f.row.entry.decl, &f.as_request()).expect("framed who_may");
             let basis = direct_owner_basis(&read, &f, &[owner_holder]);
             let receipts = flight(&receipts_verb);
             let result = eval_act_power(
@@ -1954,9 +1950,8 @@ mod tests {
                 seq: read_w.snapshot.seq(),
             };
             f.resumed = Some((held, inner_id.0));
-            let (basis, _) =
-                resumed_waiting_outer_basis(&read_w, &f, inner_decl, &input_read, None)
-                    .expect("waiting outer evaluated");
+            let (basis, _) = resumed_waiting_outer_basis(&read_w, &f, None)
+                .expect("waiting outer evaluated");
             assert_eq!(basis.is_direct_owner(), expect_owner);
         }
     }

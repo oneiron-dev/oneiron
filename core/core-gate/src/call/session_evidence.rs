@@ -741,10 +741,6 @@ pub(crate) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
     out
 }
 
-/// Gate body-execution wrapper for `import.session` and nested `talk.session.ingest`, falling
-/// through to [`shallow_read::run_body_or_fetch`] for every other verb (which routes eligible
-/// shallow reads to peer fetch/forwarding and non-eligible or local calls to
-/// [`super::room_seat::run_body_guarded`]).
 pub(super) fn run_body_guarded(
     gate: &mut Gate,
     read: &ReadState,
@@ -752,27 +748,20 @@ pub(super) fn run_body_guarded(
     judged: &Judged,
     times: Times,
 ) -> Result<Ran, Refusal> {
-    if judged.owner.as_str() == PACK_IMPORT {
-        if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
-            return run_import_session(gate, read, f, judged, times);
+    match (judged.owner.as_str(), judged.verb.name.as_str()) {
+        (PACK_IMPORT, VERB_IMPORT_SESSION) => run_import_session(gate, read, f, judged, times),
+        (PACK_IMPORT, VERB_IMPORT_UPLOAD_PUT) => run_import_upload_put(gate, f, judged, times),
+        (PACK_IMPORT, VERB_IMPORT_RUN) => run_import_run(gate, read, f, judged, times),
+        (PACK_TALK, VERB_TALK_SESSION_INGEST) => run_talk_session_ingest(gate, f, judged, times),
+        (PACK_IMPORT, _) => {
+            let mut ran = shallow_read::run_body_or_fetch(gate, read, f, judged, times)?;
+            if let Ran::Answered(out) = &mut ran {
+                cleanup_deleted_upload_spans(gate, read, f, out);
+            }
+            Ok(ran)
         }
-        if judged.verb.name.as_str() == VERB_IMPORT_UPLOAD_PUT {
-            return run_import_upload_put(gate, read, f, judged, times);
-        }
-        if judged.verb.name.as_str() == VERB_IMPORT_RUN {
-            return run_import_run(gate, read, f, judged, times);
-        }
-        let ran = shallow_read::run_body_or_fetch(gate, read, f, judged, times)?;
-        if let Ran::Answered(mut out) = ran {
-            cleanup_deleted_upload_spans(gate, read, f, &mut out);
-            return Ok(Ran::Answered(out));
-        }
-        return Ok(ran);
+        _ => shallow_read::run_body_or_fetch(gate, read, f, judged, times),
     }
-    if judged.owner.as_str() == PACK_TALK && judged.verb.name.as_str() == VERB_TALK_SESSION_INGEST {
-        return run_talk_session_ingest(gate, read, f, judged, times);
-    }
-    shallow_read::run_body_or_fetch(gate, read, f, judged, times)
 }
 
 /// These replies need the Gate's keystore or must have span metadata removed.
@@ -1588,7 +1577,6 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
 
 fn run_import_upload_put(
     gate: &mut Gate,
-    _read: &ReadState,
     f: &Flight,
     judged: &Judged,
     times: Times,
@@ -1823,7 +1811,6 @@ fn cleanup_deleted_upload_spans(gate: &mut Gate, read: &ReadState, f: &Flight, o
 
 fn run_talk_session_ingest(
     gate: &mut Gate,
-    _read: &ReadState,
     f: &Flight,
     judged: &Judged,
     times: Times,
