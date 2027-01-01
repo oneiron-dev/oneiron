@@ -1,7 +1,7 @@
 //! A being's forks through the real Gate: who drives a lane, what a stopped and a settled child leaves, and that no
 //! start of any archetype makes a task.
 
-use crate::bench::{Bench, id, lead, wait};
+use crate::bench::{Bench, id, lead, unnamed, wait};
 use crate::seat::home;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, Reach};
@@ -196,4 +196,35 @@ fn a_member_drives_its_own_lanes_alone() {
     );
     let apart = crate::seat::elsewhere();
     assert_eq!(forks(&mut bench.vault, me, true, apart).total, 0);
+}
+
+/// A start that says its spec itself: the seat is handed it with the first try, its row stands from then on, a repeat
+/// of the same start is the same child, and another spec under the same key is another start and is refused.
+#[test]
+fn a_start_with_a_spec_is_bound_to_it() {
+    use core_gate::types::ReceiptEnd;
+    use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
+    let mut bench = Bench::today(lead(&[]));
+    let (at, lead, child) = (bench.place, bench.agent, bench.child("clone"));
+    let (_, kind, template, one_shot, need, prompt, narrowing, key) =
+        unnamed(("solo", None, None), &bench.prompt, "clone");
+    let args = ForkArgs { kind, template, one_shot, need, prompt, narrowing, id: key };
+    let start = |task| {
+        let spec = Box::new(ForkSpec::shadow_clone(id("attempt"), task, want()));
+        let input = SpawnInput::WithSpec { anchor: None, args: args.clone(), context: None, spec };
+        postcard::to_allocvec(&input).unwrap()
+    };
+    bench.script.script_child(child, vec![wait()]);
+    let steps = [start(None), start(None), start(Some(id("task")))];
+    let steps = steps.into_iter().map(|bytes| bench.spawn(bytes)).collect();
+    bench.go(steps);
+    let ends: Vec<_> = bench.ends(&verbs::SPAWN).into_iter().map(|(end, _)| end).collect();
+    let applied = ends.iter().filter(|end| **end == ReceiptEnd::Applied).count();
+    assert_eq!((applied, ends.len()), (2, 3), "{ends:?}");
+    let tries = bench.tries(child);
+    let spec = tries[0].child.as_ref().unwrap().fork_spec.clone().unwrap();
+    assert_eq!(spec, ForkSpec::shadow_clone(id("attempt"), None, want()));
+    let listed = forks(&mut bench.vault, lead, false, at);
+    assert_eq!((listed.total, listed.forks[0].child), (1, Some(child)));
+    assert_eq!(listed.forks[0].spec, spec);
 }
