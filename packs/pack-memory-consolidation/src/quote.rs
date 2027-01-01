@@ -148,12 +148,20 @@ mod tests {
     }
 
     proptest! {
-        /// A bound range is on character boundaries and its words, folded, are the quote's.
         #[test]
         fn a_bound_range_holds_the_quote(text in "[a-c é\n]{0,40}", quote in "[a-c é]{1,6}") {
-            if let QuoteBinding::Bound { start, end } = bind_quote(&text, &quote) {
+            let hits = text.char_indices().filter(|(i, _)| text[*i..].starts_with(&quote)).count();
+            let result = bind_quote(&text, &quote);
+            if hits > 1 {
+                prop_assert_eq!(result, QuoteBinding::QuoteAmbiguous);
+            } else if hits == 1 {
+                let start = text.find(&quote).unwrap();
+                prop_assert_eq!(result, QuoteBinding::Bound { start, end: start + quote.len() });
+            }
+            if let QuoteBinding::Bound { start, end } = result {
                 let found = text.get(start..end).expect("character boundaries");
-                prop_assert_eq!(fold(found).0, fold(&quote).0);
+                let words = |s: &str| format!("<{s}>").split_whitespace().collect::<Vec<_>>().join(" ");
+                prop_assert_eq!(words(found), words(&quote));
             }
         }
     }
