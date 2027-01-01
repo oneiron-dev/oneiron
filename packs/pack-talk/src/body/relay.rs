@@ -22,7 +22,7 @@ pub(crate) use core_pack_api::room_binding::{
 };
 use core_pack_api::rows::conversation::{ConversationId, TABLE_MESSAGE, TABLE_TURN, TurnId};
 use core_pack_api::rows::scope::{Moment, Place, level};
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,18 +100,29 @@ struct MsgEntry {
     end: Option<End>,
 }
 
+impl MsgEntry {
+    fn read(id: Id, row: &Row) -> Option<(Id, Self)> {
+        let (msg, text, level) = message_of(row)?;
+        Some((
+            msg.turn,
+            Self {
+                order: msg.order,
+                id,
+                text,
+                level,
+                place: row.place,
+                has_readers: row.readers.is_some(),
+                answers: msg.answers,
+                end: msg.end,
+            },
+        ))
+    }
+}
+
 struct TurnEntry {
     id: Id,
     turn: Turn,
-    level: u8,
-    place: Place,
-    has_readers: bool,
     msgs: Vec<MsgEntry>,
-}
-
-struct RoomSnapshot {
-    turns: Vec<TurnEntry>,
-    answered: BTreeSet<Id>,
 }
 
 /// Key of one binding row, hung under the room's conversation so it goes with the conversation's
@@ -215,154 +226,158 @@ fn verify_bind_caller(call: &Call<'_>, args: &RelayBindInput) -> Result<Id, Refu
     Ok(giver)
 }
 
-fn turn_metadata_eligible(scope: &RelayScope, t: &Turn, level: u8) -> bool {
-    t.room == scope.room
-        && t.thread.is_none()
-        && t.author == scope.lead
-        && t.addressed_to.as_slice() == [scope.giver]
-        && t.asks_again.is_none()
-        && t.mark.is_none()
-        && scope.ceiling.admits(level)
+enum Mail {
+    Reply,
+    Ask,
 }
 
-fn load_turn_messages(call: &Call<'_>, conv: ConversationId, tid: Id) -> Vec<MsgEntry> {
-    let mut msgs: Vec<MsgEntry> = super::kept::turn_message_rows(call, conv, tid)
-        .into_iter()
-        .filter_map(|(mid, mrow)| {
-            let (msg, text, msg_level) = message_of(&mrow)?;
-            (msg.turn == tid).then_some(MsgEntry {
-                order: msg.order,
-                id: mid,
-                text,
-                level: msg_level,
-                place: mrow.place,
-                has_readers: mrow.readers.is_some(),
-                answers: msg.answers,
-                end: msg.end,
-            })
+impl TurnEntry {
+    /// The same envelope must be visible on bind, read and press, with or without an index.
+    fn candidate(scope: &RelayScope, id: Id, row: &Row) -> Option<Self> {
+        if row.place != scope.place || row.readers.is_some() {
+            return None;
+        }
+        let (turn, _, level) = turn_of_in(row, scope.room, scope.conv)?;
+        (turn.room == scope.room
+            && turn.thread.is_none()
+            && turn.author == scope.lead
+            && turn.addressed_to.as_slice() == [scope.giver]
+            && turn.asks_again.is_none()
+            && turn.mark.is_none()
+            && scope.ceiling.admits(level))
+        .then_some(Self {
+            id,
+            turn,
+            msgs: Vec::new(),
         })
-        .collect();
-    msgs.sort_by_key(|m| (m.order, m.id));
-    msgs
+    }
+
+    fn with_messages(mut self, call: &Call<'_>, conv: ConversationId) -> Self {
+        self.msgs = super::kept::turn_message_rows(call, conv, self.id)
+            .into_iter()
+            .filter_map(|(mid, row)| {
+                let (turn, msg) = MsgEntry::read(mid, &row)?;
+                (turn == self.id).then_some(msg)
+            })
+            .collect();
+        self
+    }
+
+    fn eligible(&mut self, call: &Call<'_>, scope: &RelayScope) -> Option<Mail> {
+        self.msgs.sort_by_key(|m| (m.order, m.id));
+        let last = self.msgs.last()?;
+        if last.end.unwrap_or(self.turn.end) != End::Complete {
+            return None;
+        }
+        // A hidden middle part leaves an order gap. A hidden last part is
+        // detectable only through the persisted tail.
+        let mut next = 0u64;
+        for msg in &self.msgs {
+            let order = u64::from(msg.order);
+            if msg.place != scope.place
+                || msg.has_readers
+                || !scope.ceiling.admits(msg.level)
+                || order > next
+            {
+                return None;
+            }
+            next = order + 1;
+        }
+        if let Some(tail) = call.view.get(&turn_plan::tail_key(scope.room, self.id))
+            && tail.read::<u32>()? > last.order
+        {
+            return None;
+        }
+        if self.turn.answers.is_some() || self.msgs.iter().any(|m| m.answers.is_some()) {
+            Some(Mail::Reply)
+        } else {
+            Some(Mail::Ask)
+        }
+    }
+
+    fn text(&self) -> String {
+        self.msgs.iter().map(|m| m.text.as_str()).collect()
+    }
 }
 
 fn load_candidate_turn(call: &Call<'_>, scope: &RelayScope, tid: Id) -> Option<TurnEntry> {
-    let trow = call.view.get(&turn_row_key_in(scope.conv, tid))?;
-    if trow.place != scope.place || trow.readers.is_some() {
-        return None;
-    }
-    let (turn, _, turn_level) = turn_of_in(&trow, scope.room, scope.conv)?;
-    if !turn_metadata_eligible(scope, &turn, turn_level) {
-        return None;
-    }
-    let msgs = load_turn_messages(call, scope.conv, tid);
-    Some(TurnEntry {
-        id: tid,
-        turn,
-        level: turn_level,
-        place: trow.place,
-        has_readers: false,
-        msgs,
+    let row = call.view.get(&turn_row_key_in(scope.conv, tid))?;
+    Some(TurnEntry::candidate(scope, tid, &row)?.with_messages(call, scope.conv))
+}
+
+fn indexed_turns_since<'a>(
+    view: &'a dyn View,
+    prefix: &'a [u8],
+    at: Moment,
+) -> impl Iterator<Item = (Moment, Id)> + 'a {
+    const WINDOW: usize = 64;
+    let end = super::kept::prefix_upper_bound(prefix);
+    let mut cursor = Some([prefix, &at.0.to_be_bytes()].concat());
+    std::iter::from_fn(move || {
+        let rows = view.scan_range(
+            &kinds::ROOM_BY_PLACE,
+            &cursor.take()?,
+            end.as_deref(),
+            WINDOW,
+        );
+        if rows.len() == WINDOW {
+            cursor = rows.last().map(|(key, _)| [key.as_slice(), &[0]].concat());
+        }
+        Some(rows)
     })
+    .flatten()
+    .filter_map(|(key, _)| super::kept::of_oldest_suffix(key.get(prefix.len()..)?))
 }
 
 fn bind_watermark(call: &Call<'_>, scope: &RelayScope) -> Watermark {
-    let mut max_at = call.cx.at;
-    let mut eligible_replies: Vec<(Moment, Id)> = Vec::new();
+    let mut at = call.cx.at;
+    let mut at_ids = BTreeSet::new();
+    let mut consider = |at: &mut Moment, mut entry: TurnEntry| {
+        if entry.turn.at >= *at
+            && let Some(Mail::Reply) = entry.eligible(call, scope)
+        {
+            if entry.turn.at > *at {
+                *at = entry.turn.at;
+                at_ids.clear();
+            }
+            at_ids.insert(entry.id);
+        }
+    };
     if let Some(prefix) = super::kept::place_oldest_prefix(call, scope.room, scope.place) {
-        let end = super::kept::prefix_upper_bound(&prefix);
-        let mut cursor = [prefix.as_slice(), &call.cx.at.0.to_be_bytes()].concat();
-        loop {
-            let rows = call
-                .view
-                .scan_range(&kinds::ROOM_BY_PLACE, &cursor, end.as_deref(), 64);
-            let ended = rows.len() < 64;
-            if let Some((last_key, _)) = rows.last() {
-                cursor.clear();
-                cursor.reserve(last_key.len() + 1);
-                cursor.extend_from_slice(last_key);
-                cursor.push(0);
-            }
-            for (key, _) in rows {
-                let Some((at, tid)) = key
-                    .get(prefix.len()..)
-                    .and_then(super::kept::of_oldest_suffix)
-                else {
-                    continue;
-                };
-                if at < max_at {
-                    continue;
-                }
-                let Some(entry) = load_candidate_turn(call, scope, tid) else {
-                    continue;
-                };
-                if eligible_turn_text(call, scope, &entry)
-                    .is_some_and(|(_, is_linked_reply)| is_linked_reply)
-                {
-                    if entry.turn.at > max_at {
-                        max_at = entry.turn.at;
-                    }
-                    eligible_replies.push((entry.turn.at, entry.id));
-                }
-            }
-            if ended {
-                break;
+        for (time, id) in indexed_turns_since(call.view, &prefix, at) {
+            if time >= at
+                && let Some(entry) = load_candidate_turn(call, scope, id)
+            {
+                consider(&mut at, entry);
             }
         }
     } else {
         let prefix = conversation_prefix_of(scope.conv);
-        for (tkey, trow) in call.view.scan(&TABLE_TURN, &prefix) {
-            if trow.place != scope.place || trow.readers.is_some() {
+        for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
+            if row.place != scope.place || row.readers.is_some() {
                 continue;
             }
-            let (Some(tid), Some(kept)) = (own_id(&tkey), super::kept::turn_kept(&trow)) else {
+            // Avoid decoding the text of historical or unaddressed turns.
+            let (Some(id), Some(kept)) = (own_id(&key), super::kept::turn_kept(&row)) else {
                 continue;
             };
-            if kept.room != scope.room
-                || kept.addressed_to.as_slice() != [scope.giver]
-                || kept.asks_again.is_some()
-                || kept.mark.is_some()
+            if kept.room == scope.room
+                && kept.addressed_to.as_slice() == [scope.giver]
+                && kept.asks_again.is_none()
+                && kept.mark.is_none()
+                && row
+                    .field_in_form::<Moment>("at")
+                    .is_ok_and(|time| time >= at)
+                && let Some(entry) = TurnEntry::candidate(scope, id, &row)
             {
-                continue;
-            }
-            let Ok(at) = trow.field_in_form::<Moment>("at") else {
-                continue;
-            };
-            if at < max_at {
-                continue;
-            }
-            let Some((turn, _, turn_level)) = turn_of_in(&trow, scope.room, scope.conv) else {
-                continue;
-            };
-            if !turn_metadata_eligible(scope, &turn, turn_level) {
-                continue;
-            }
-            let entry = TurnEntry {
-                id: tid,
-                turn,
-                level: turn_level,
-                place: trow.place,
-                has_readers: false,
-                msgs: load_turn_messages(call, scope.conv, tid),
-            };
-            if eligible_turn_text(call, scope, &entry)
-                .is_some_and(|(_, is_linked_reply)| is_linked_reply)
-            {
-                if entry.turn.at > max_at {
-                    max_at = entry.turn.at;
-                }
-                eligible_replies.push((entry.turn.at, entry.id));
+                consider(&mut at, entry.with_messages(call, scope.conv));
             }
         }
     }
-    let mut at_ids: Vec<Id> = eligible_replies
-        .into_iter()
-        .filter(|(at, _)| *at == max_at)
-        .map(|(_, id)| id)
-        .collect();
-    at_ids.sort();
-    at_ids.dedup();
-    Watermark { at: max_at, at_ids }
+    Watermark {
+        at,
+        at_ids: at_ids.into_iter().collect(),
+    }
 }
 
 /// `talk.relay.read`: reads Owner-addressed mail from the bound lead without consumption.
@@ -491,21 +506,18 @@ fn decode_tokens(
     Ok((mark, page))
 }
 
-fn room_has_choices(call: &Call<'_>, conv: ConversationId) -> bool {
-    let prefix = conversation_prefix_of(conv);
-    let end = super::kept::prefix_upper_bound(&prefix);
-    !call
-        .view
-        .scan_range(&kinds::CHOICE, &prefix, end.as_deref(), 1)
-        .is_empty()
-}
-
-fn scan_room_mail(call: &Call<'_>, scope: &RelayScope) -> RoomSnapshot {
+fn select_eligible_scanned(
+    call: &Call<'_>,
+    bound: &BindingRow,
+    text_floor: &Watermark,
+    high_water: Option<&Watermark>,
+) -> Vec<(Moment, Id, RelayItem)> {
+    let scope = scope_of(bound);
     let room = scope.room;
     let prefix = conversation_prefix_of(scope.conv);
     let mut answered = BTreeSet::new();
     let mut asks_again_turns = BTreeSet::new();
-    let mut candidates: BTreeMap<Id, (Turn, u8, Place)> = BTreeMap::new();
+    let mut candidates = BTreeMap::new();
     for (tkey, trow) in call.view.scan(&TABLE_TURN, &prefix) {
         let (Some(tid), Some(kept)) = (own_id(&tkey), super::kept::turn_kept(&trow)) else {
             continue;
@@ -522,14 +534,12 @@ fn scan_room_mail(call: &Call<'_>, scope: &RelayScope) -> RoomSnapshot {
             && trow.readers.is_none()
             && kept.addressed_to.as_slice() == [scope.giver]
             && kept.mark.is_none()
-            && let Some((turn, _, turn_level)) = turn_of_in(&trow, room, scope.conv)
-            && turn_metadata_eligible(scope, &turn, turn_level)
+            && let Some(entry) = TurnEntry::candidate(&scope, tid, &trow)
         {
-            candidates.insert(tid, (turn, turn_level, trow.place));
+            candidates.insert(tid, entry);
         }
     }
 
-    let mut msgs_by_turn: BTreeMap<Id, Vec<MsgEntry>> = BTreeMap::new();
     for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
         let Some(mid) = own_id(&mkey) else {
             continue;
@@ -539,22 +549,15 @@ fn scan_room_mail(call: &Call<'_>, scope: &RelayScope) -> RoomSnapshot {
             .flatten()
             .or_else(|| mrow.field_in_form::<TurnId>("turn").ok().map(|t| t.0));
         if turn_id.is_some_and(|tid| candidates.contains_key(&tid)) {
-            let Some((msg, text, msg_level)) = message_of(&mrow) else {
+            let Some((turn, msg)) = MsgEntry::read(mid, &mrow) else {
                 continue;
             };
-            if !asks_again_turns.contains(&msg.turn) {
+            if !asks_again_turns.contains(&turn) {
                 answered.extend(msg.answers);
             }
-            msgs_by_turn.entry(msg.turn).or_default().push(MsgEntry {
-                order: msg.order,
-                id: mid,
-                text,
-                level: msg_level,
-                place: mrow.place,
-                has_readers: mrow.readers.is_some(),
-                answers: msg.answers,
-                end: msg.end,
-            });
+            if let Some(entry) = candidates.get_mut(&turn) {
+                entry.msgs.push(msg);
+            }
         } else if let Some(mk) = super::kept::message_kept(&mrow)
             && mk.answers.is_some()
             && !turn_id.is_some_and(|t| asks_again_turns.contains(&t))
@@ -562,20 +565,37 @@ fn scan_room_mail(call: &Call<'_>, scope: &RelayScope) -> RoomSnapshot {
             answered.extend(mk.answers);
         }
     }
-    let mut turns = Vec::with_capacity(candidates.len());
-    for (tid, (turn, level, place)) in candidates {
-        let mut msgs = msgs_by_turn.remove(&tid).unwrap_or_default();
-        msgs.sort_by_key(|m| (m.order, m.id));
-        turns.push(TurnEntry {
-            id: tid,
-            turn,
-            level,
-            place,
-            has_readers: false,
-            msgs,
-        });
+    let has_choices = !candidates.is_empty() && choice::room_has_choices(call, scope.conv);
+    let mut items = Vec::new();
+    for mut entry in candidates.into_values() {
+        let (at, id) = (entry.turn.at, entry.id);
+        if high_water.is_some_and(|hw| !hw.is_at_or_before(at, id)) {
+            continue;
+        }
+        let Some(kind) = entry.eligible(call, &scope) else {
+            continue;
+        };
+        if let Mail::Reply = kind {
+            if bound.binding.bound_watermark.is_strictly_after(at, id)
+                && text_floor.is_strictly_after(at, id)
+            {
+                items.push((
+                    at,
+                    id,
+                    RelayItem::Text {
+                        turn: id,
+                        text: entry.text(),
+                    },
+                ));
+            }
+        } else if let Some(item) = open_ask(call, &scope, &entry, has_choices, |id| {
+            answered.contains(&id)
+        }) {
+            items.push((at, id, item));
+        }
     }
-    RoomSnapshot { turns, answered }
+    items.sort_by_key(|(at, id, _)| (*at, *id));
+    items
 }
 
 fn select_eligible_indexed(
@@ -588,121 +608,49 @@ fn select_eligible_indexed(
     let oldest_prefix = super::kept::place_oldest_prefix(call, binding.room, binding.place)?;
     let scope = scope_of(bound);
     let ask_ids = super::kept::relay_ask_candidates(call, scope.room, scope.conv)?;
-    let answered =
-        |m: &MsgEntry| super::kept::relay_message_answered(call, scope.room, scope.conv, m.id);
-    let mut items: Vec<(Moment, Id, RelayItem)> = Vec::new();
+    let mut items = Vec::new();
 
-    // Class A: linked replies (`RelayItem::Text`) in `[floor_at ..= high_water]` by time index.
+    // Only linked replies expire at the floor. Open asks and cards can predate the binding.
     let floor_at = binding.bound_watermark.at.max(text_floor.at);
-    let end = super::kept::prefix_upper_bound(&oldest_prefix);
-    let mut cursor = [oldest_prefix.as_slice(), &floor_at.0.to_be_bytes()].concat();
-    'replies: loop {
-        let rows = call
-            .view
-            .scan_range(&kinds::ROOM_BY_PLACE, &cursor, end.as_deref(), 64);
-        let ended = rows.len() < 64;
-        if let Some((last_key, _)) = rows.last() {
-            cursor.clear();
-            cursor.reserve(last_key.len() + 1);
-            cursor.extend_from_slice(last_key);
-            cursor.push(0);
-        }
-        for (key, _) in rows {
-            let Some((at, tid)) = key
-                .get(oldest_prefix.len()..)
-                .and_then(super::kept::of_oldest_suffix)
-            else {
-                continue;
-            };
-            if high_water.is_some_and(|hw| at > hw.at) {
-                break 'replies;
-            }
-            if !binding.bound_watermark.is_strictly_after(at, tid)
-                || !text_floor.is_strictly_after(at, tid)
-                || high_water.is_some_and(|hw| !hw.is_at_or_before(at, tid))
-            {
-                continue;
-            }
-            let Some(entry) = load_candidate_turn(call, &scope, tid) else {
-                continue;
-            };
-            if let Some((text, true)) = eligible_turn_text(call, &scope, &entry) {
-                items.push((
-                    entry.turn.at,
-                    entry.id,
-                    RelayItem::Text {
-                        turn: entry.id,
-                        text,
-                    },
-                ));
-            }
-        }
-        if ended {
+    for (at, tid) in indexed_turns_since(call.view, &oldest_prefix, floor_at) {
+        if high_water.is_some_and(|hw| at > hw.at) {
             break;
+        }
+        if !binding.bound_watermark.is_strictly_after(at, tid)
+            || !text_floor.is_strictly_after(at, tid)
+            || high_water.is_some_and(|hw| !hw.is_at_or_before(at, tid))
+        {
+            continue;
+        }
+        if let Some(mut entry) = load_candidate_turn(call, &scope, tid)
+            && let Some(Mail::Reply) = entry.eligible(call, &scope)
+        {
+            items.push((
+                entry.turn.at,
+                tid,
+                RelayItem::Text {
+                    turn: tid,
+                    text: entry.text(),
+                },
+            ));
         }
     }
 
-    // Class B: open asks and choices from `ROOM_INDEX /k/` + `CLOSED_ASK` recheck.
-    let has_choices = !ask_ids.is_empty() && room_has_choices(call, scope.conv);
+    let has_choices = !ask_ids.is_empty() && choice::room_has_choices(call, scope.conv);
     for tid in ask_ids {
-        let Some(entry) = load_candidate_turn(call, &scope, tid) else {
+        let Some(mut entry) = load_candidate_turn(call, &scope, tid) else {
             continue;
         };
-        if high_water.is_some_and(|hw| !hw.is_at_or_before(entry.turn.at, entry.id)) {
+        if high_water.is_some_and(|hw| !hw.is_at_or_before(entry.turn.at, tid)) {
             continue;
         }
-        let Some((text, is_linked_reply)) = eligible_turn_text(call, &scope, &entry) else {
-            continue;
-        };
-        if is_linked_reply {
-            continue;
-        }
-        if has_choices
-            && let Some(choice_row) = call.view.get(&choice::choice_key(binding.room, entry.id))
+        if let Some(Mail::Ask) = entry.eligible(call, &scope)
+            && let Some(item) = open_ask(call, &scope, &entry, has_choices, |id| {
+                super::kept::relay_message_answered(call, scope.room, scope.conv, id)
+            })
         {
-            if choice_row.place != binding.place || choice_row.readers.is_some() {
-                continue;
-            }
-            let Ok(stored) = choice_row.read_in_form::<choice::StoredChoice>() else {
-                continue;
-            };
-            if stored.owner != binding.giver {
-                continue;
-            }
-            if call
-                .view
-                .get(&choice::choice_winner_key(binding.room, entry.id))
-                .is_some()
-                || entry.msgs.iter().any(answered)
-            {
-                continue;
-            }
-            items.push((
-                entry.turn.at,
-                entry.id,
-                RelayItem::Choice {
-                    turn: entry.id,
-                    what: stored.what,
-                    options: stored.options,
-                    rec: stored.rec,
-                },
-            ));
-            continue;
+            items.push((entry.turn.at, tid, item));
         }
-        if is_unlinked_answer_header(&text) {
-            continue;
-        }
-        if entry.msgs.iter().any(answered) {
-            continue;
-        }
-        items.push((
-            entry.turn.at,
-            entry.id,
-            RelayItem::Ask {
-                turn: entry.id,
-                text,
-            },
-        ));
     }
     items.sort_by_key(|(at, id, _)| (*at, *id));
     Some(items)
@@ -723,13 +671,12 @@ fn resolve_page_items(
     mark_tok: Option<MarkPayload>,
     page_tok: Option<PagePayload>,
 ) -> PageItems {
-    let scope = scope_of(bound);
+    let select = |floor: &Watermark, high: Option<&Watermark>| {
+        select_eligible_indexed(call, bound, floor, high)
+            .unwrap_or_else(|| select_eligible_scanned(call, bound, floor, high))
+    };
     if let Some(p) = page_tok {
-        let eligible = select_eligible_indexed(call, bound, &p.text_floor, Some(&p.high_water))
-            .unwrap_or_else(|| {
-                let snapshot = scan_room_mail(call, &scope);
-                select_eligible_items(call, bound, &snapshot, &p.text_floor, Some(&p.high_water))
-            });
+        let eligible = select(&p.text_floor, Some(&p.high_water));
         return (
             p.text_floor,
             p.high_water,
@@ -740,21 +687,10 @@ fn resolve_page_items(
     let text_floor = mark_tok
         .map(|m| m.watermark)
         .unwrap_or_else(|| bound.binding.bound_watermark.clone());
-    let eligible = select_eligible_indexed(call, bound, &text_floor, None).unwrap_or_else(|| {
-        let snapshot = scan_room_mail(call, &scope);
-        select_eligible_items(call, bound, &snapshot, &text_floor, None)
-    });
+    let eligible = select(&text_floor, None);
     let high_water =
         watermark_from_eligible(&eligible, &text_floor, &bound.binding.bound_watermark);
     (text_floor, high_water, None, eligible)
-}
-
-fn effective_end(entry: &TurnEntry) -> End {
-    entry
-        .msgs
-        .last()
-        .and_then(|m| m.end)
-        .unwrap_or(entry.turn.end)
 }
 
 /// Computes the canonical high-water mark strictly from eligible items, `text_floor`, and
@@ -786,59 +722,6 @@ fn watermark_from_eligible(
     Watermark { at: max_at, at_ids }
 }
 
-fn is_unlinked_answer_header(text: &str) -> bool {
-    text.lines().next().is_some_and(|line| {
-        line.starts_with("answer to ask ") || line.starts_with("answer to request ")
-    })
-}
-
-fn messages_fully_visible(call: &Call<'_>, scope: &RelayScope, entry: &TurnEntry) -> bool {
-    if entry.msgs.is_empty() {
-        return false;
-    }
-    let mut seen_orders = BTreeSet::new();
-    let mut max_order = 0u32;
-    for m in &entry.msgs {
-        if m.place != scope.place || m.has_readers || !scope.ceiling.admits(m.level) {
-            return false;
-        }
-        seen_orders.insert(m.order);
-        max_order = max_order.max(m.order);
-    }
-    if let Some(tail_row) = call.view.get(&turn_plan::tail_key(scope.room, entry.id)) {
-        let Ok(last_order) = postcard::from_bytes::<u32>(&tail_row.body) else {
-            return false;
-        };
-        max_order = max_order.max(last_order);
-    }
-    (0..=max_order).all(|order| seen_orders.contains(&order))
-}
-
-fn eligible_turn_text(
-    call: &Call<'_>,
-    scope: &RelayScope,
-    entry: &TurnEntry,
-) -> Option<(String, bool)> {
-    let t = &entry.turn;
-    if t.room != scope.room
-        || t.thread.is_some()
-        || entry.place != scope.place
-        || t.author != scope.lead
-        || t.addressed_to.as_slice() != [scope.giver]
-        || t.asks_again.is_some()
-        || t.mark.is_some()
-        || entry.has_readers
-        || !scope.ceiling.admits(entry.level)
-        || effective_end(entry) != End::Complete
-        || !messages_fully_visible(call, scope, entry)
-    {
-        return None;
-    }
-    let text: String = entry.msgs.iter().map(|m| m.text.as_str()).collect();
-    let is_linked_reply = t.answers.is_some() || entry.msgs.iter().any(|m| m.answers.is_some());
-    Some((text, is_linked_reply))
-}
-
 /// An open choice as a press read it. `as_read` pins the rows it was judged by: a press lands only
 /// where each of them still stands at its commit.
 pub(super) struct OpenChoice {
@@ -860,63 +743,28 @@ pub(super) fn eligible_choice_for_press(
     let binding = &bound.binding;
     let scope = scope_of(bound);
     let turn_key = turn_row_key_in(scope.conv, ask_turn);
-    let Some(trow) = call.view.get(&turn_key) else {
-        return Err(denied());
-    };
-    let Some((turn, _, turn_level)) = turn_of_in(&trow, scope.room, scope.conv) else {
-        return Err(denied());
-    };
+    let trow = call.view.get(&turn_key).ok_or_else(denied)?;
+    let mut entry = TurnEntry::candidate(&scope, ask_turn, &trow).ok_or_else(denied)?;
     let prefix = turn_key.key.clone();
     let mut as_read = Batch::new().expect(turn_key, Expected::Version(trow.version()));
-    let mut msgs = Vec::new();
-    for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-        let (Some(mid), Some((msg, text, msg_level))) = (own_id(&mkey), message_of(&mrow)) else {
-            continue;
-        };
-        if msg.turn != ask_turn {
-            continue;
+    for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+        if let Some(id) = own_id(&key)
+            && let Some((turn, msg)) = MsgEntry::read(id, &row)
+            && turn == ask_turn
+        {
+            as_read = as_read.expect(
+                RowKey::new(TABLE_MESSAGE, key),
+                Expected::Version(row.version()),
+            );
+            entry.msgs.push(msg);
         }
-        let version = Expected::Version(mrow.version());
-        as_read = as_read.expect(RowKey::new(TABLE_MESSAGE, mkey), version);
-        msgs.push(MsgEntry {
-            order: msg.order,
-            id: mid,
-            text,
-            level: msg_level,
-            place: mrow.place,
-            has_readers: mrow.readers.is_some(),
-            answers: msg.answers,
-            end: msg.end,
-        });
     }
-    msgs.sort_by_key(|m| (m.order, m.id));
-    let entry = TurnEntry {
-        id: ask_turn,
-        turn,
-        level: turn_level,
-        place: trow.place,
-        has_readers: trow.readers.is_some(),
-        msgs,
-    };
-    let Some((_, is_linked_reply)) = eligible_turn_text(call, &scope, &entry) else {
+    let Some(Mail::Ask) = entry.eligible(call, &scope) else {
         return Err(denied());
     };
-    if is_linked_reply {
-        return Err(denied());
-    }
     let card_key = choice::choice_key(binding.room, ask_turn);
-    let Some(choice_row) = call.view.get(&card_key) else {
-        return Err(denied());
-    };
-    if choice_row.place != binding.place || choice_row.readers.is_some() {
-        return Err(denied());
-    }
-    let Ok(stored) = choice_row.read_in_form::<choice::StoredChoice>() else {
-        return Err(denied());
-    };
-    if stored.owner != binding.giver {
-        return Err(denied());
-    }
+    let choice_row = call.view.get(&card_key).ok_or_else(denied)?;
+    let stored = visible_choice(&scope, &choice_row).ok_or_else(denied)?;
     if call
         .view
         .get(&choice::choice_winner_key(binding.room, ask_turn))
@@ -935,97 +783,50 @@ pub(super) fn eligible_choice_for_press(
     })
 }
 
-fn classify_turn(
-    call: &Call<'_>,
-    bound: &BindingRow,
-    scope: &RelayScope,
-    entry: &TurnEntry,
-    answered: &BTreeSet<Id>,
-    text_floor: &Watermark,
-    has_choices: bool,
-) -> Option<RelayItem> {
-    let binding = &bound.binding;
-    let (text, is_linked_reply) = eligible_turn_text(call, scope, entry)?;
-    if is_linked_reply {
-        if !binding
-            .bound_watermark
-            .is_strictly_after(entry.turn.at, entry.id)
-            || !text_floor.is_strictly_after(entry.turn.at, entry.id)
-        {
-            return None;
-        }
-        return Some(RelayItem::Text {
-            turn: entry.id,
-            text,
-        });
-    }
-    if has_choices
-        && let Some(choice_row) = call.view.get(&choice::choice_key(binding.room, entry.id))
-    {
-        if choice_row.place != binding.place || choice_row.readers.is_some() {
-            return None;
-        }
-        let stored: choice::StoredChoice = choice_row.read_in_form().ok()?;
-        if stored.owner != binding.giver {
-            return None;
-        }
-        if call
-            .view
-            .get(&choice::choice_winner_key(binding.room, entry.id))
-            .is_some()
-            || entry.msgs.iter().any(|m| answered.contains(&m.id))
-        {
-            return None;
-        }
-        return Some(RelayItem::Choice {
-            turn: entry.id,
-            what: stored.what,
-            options: stored.options,
-            rec: stored.rec,
-        });
-    }
-    if is_unlinked_answer_header(&text) {
+fn visible_choice(scope: &RelayScope, row: &Row) -> Option<choice::StoredChoice> {
+    if row.place != scope.place || row.readers.is_some() {
         return None;
     }
-    if entry.msgs.iter().any(|m| answered.contains(&m.id)) {
-        return None;
-    }
-    Some(RelayItem::Ask {
-        turn: entry.id,
-        text,
-    })
+    let stored: choice::StoredChoice = row.read_in_form().ok()?;
+    (stored.owner == scope.giver).then_some(stored)
 }
 
-fn select_eligible_items(
+pub(super) fn is_unlinked_answer_header(text: &str) -> bool {
+    text.starts_with("answer to ask ") || text.starts_with("answer to request ")
+}
+
+fn open_ask(
     call: &Call<'_>,
-    bound: &BindingRow,
-    snapshot: &RoomSnapshot,
-    text_floor: &Watermark,
-    high_water: Option<&Watermark>,
-) -> Vec<(Moment, Id, RelayItem)> {
-    let scope = scope_of(bound);
-    let has_choices = !snapshot.turns.is_empty() && room_has_choices(call, scope.conv);
-    let mut items = Vec::new();
-    for entry in &snapshot.turns {
-        if let Some(hw) = high_water
-            && !hw.is_at_or_before(entry.turn.at, entry.id)
-        {
-            continue;
-        }
-        if let Some(item) = classify_turn(
-            call,
-            bound,
-            &scope,
-            entry,
-            &snapshot.answered,
-            text_floor,
-            has_choices,
-        ) {
-            items.push((entry.turn.at, entry.id, item));
-        }
-    }
-    items.sort_by_key(|(at, id, _)| (*at, *id));
-    items
+    scope: &RelayScope,
+    entry: &TurnEntry,
+    has_choices: bool,
+    answered: impl Fn(Id) -> bool,
+) -> Option<RelayItem> {
+    let turn = entry.id;
+    let item =
+        if has_choices && let Some(row) = call.view.get(&choice::choice_key(scope.room, turn)) {
+            let stored = visible_choice(scope, &row)?;
+            if call
+                .view
+                .get(&choice::choice_winner_key(scope.room, turn))
+                .is_some()
+            {
+                return None;
+            }
+            RelayItem::Choice {
+                turn,
+                what: stored.what,
+                options: stored.options,
+                rec: stored.rec,
+            }
+        } else {
+            let text = entry.text();
+            if is_unlinked_answer_header(&text) {
+                return None;
+            }
+            RelayItem::Ask { turn, text }
+        };
+    (!entry.msgs.iter().any(|m| answered(m.id))).then_some(item)
 }
 
 fn build_page(
@@ -1036,16 +837,12 @@ fn build_page(
     cursor: Option<(Moment, Id)>,
     rows_limit: usize,
 ) -> Result<RelayRead, Refusal> {
-    let remaining: Vec<(Moment, Id, RelayItem)> = match cursor {
-        Some(after) => eligible
-            .into_iter()
-            .filter(|(at, id, _)| (*at, *id) > after)
-            .collect(),
-        None => eligible,
-    };
-    let has_more = remaining.len() > rows_limit;
-    let slice: Vec<(Moment, Id, RelayItem)> = remaining.into_iter().take(rows_limit).collect();
-    if has_more {
+    let start = cursor.map_or(0, |after| {
+        eligible.partition_point(|(at, id, _)| (*at, *id) <= after)
+    });
+    let remaining = &eligible[start..];
+    let (next, mark) = if remaining.len() > rows_limit {
+        let slice = &remaining[..rows_limit];
         let (cursor_at, cursor_turn, _) = slice.last().ok_or_else(denied)?;
         let next = encode_token(
             TOKEN_KIND_PAGE,
@@ -1059,12 +856,7 @@ fn build_page(
                 cursor_turn: *cursor_turn,
             },
         )?;
-        Ok(RelayRead {
-            items: slice.into_iter().map(|(_, _, item)| item).collect(),
-            next: Some(next),
-            mark: None,
-            line: None,
-        })
+        (Some(next), None)
     } else {
         let mark = encode_token(
             TOKEN_KIND_MARK,
@@ -1075,13 +867,19 @@ fn build_page(
                 watermark: high_water.clone(),
             },
         )?;
-        Ok(RelayRead {
-            items: slice.into_iter().map(|(_, _, item)| item).collect(),
-            next: None,
-            mark: Some(mark),
-            line: None,
-        })
-    }
+        (None, Some(mark))
+    };
+    Ok(RelayRead {
+        items: eligible
+            .into_iter()
+            .skip(start)
+            .take(rows_limit)
+            .map(|(_, _, item)| item)
+            .collect(),
+        next,
+        mark,
+        line: None,
+    })
 }
 
 fn token_tag(kind: u8, binding: &RelayBinding, payload: &[u8]) -> Id {

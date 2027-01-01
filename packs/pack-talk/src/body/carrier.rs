@@ -1,7 +1,5 @@
-//! A carrier's three verbs (row m3-carrier-reads-are-verbs-of-their-own): what is due at ONE company's place, its take,
-//! and the place's open asks and requests, read INSIDE the vault, so a carrier's Grant holds these three powers and
-//! no read of a room's page or a note's text. Every row is read through the act's view: a held row (a note for its
-//! writer alone, a turn the caller is not shown) is given to no carrier, as to any other reader (q39).
+//! Carrier grants cover wake, take and open asks, without granting a room page
+//! or a note's text. All reads use the acting carrier's view.
 
 #[path = "tool_event.rs"]
 mod tool_event;
@@ -9,9 +7,7 @@ mod tool_event;
 mod wake_batch;
 mod wake_decision;
 
-use super::kept::{
-    self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRoom, prefix_upper_bound,
-};
+use super::kept::{self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRoom};
 use super::watch;
 use super::{Call, done, refuse};
 use crate::forms::{
@@ -20,7 +16,8 @@ use crate::forms::{
     WakeLine, WakeMark, WakeMarkTail,
 };
 use crate::kept_forms::{
-    conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
+    conversation_of, conversation_prefix, conversation_row_key, message_of, own_id, turn_of,
+    turn_row_key,
 };
 use crate::{keys, kinds, powers, words};
 use core_pack_api::Answer;
@@ -40,7 +37,6 @@ pub(super) use wake_decision::{Control, effective_control, evaluate_wake, wake_w
 const NOTE_KINDS: [Name; 2] = [Name::new("notes.note"), Name::new("notes.private_note")];
 /// The kinds of a request, as `tools/m3/company_asks.sh request` writes them.
 const REQUEST_KINDS: [&str; 5] = ["fetch", "job", "queue-order", "publish", "picture"];
-const SUPPORTED_KINDS: [&str; 6] = ["ask", "job", "fetch", "queue-order", "picture", "publish"];
 const PERSON_KINDS: [&str; 4] = ["fetch", "queue-order", "picture", "publish"];
 const REASON: &str = "the next wake's reason: ";
 
@@ -286,19 +282,19 @@ pub(super) struct WakeEval {
     pub(super) target: LeadMark,
     pub(super) mark: WakeMark,
     /// Unmodified cursor + tail loaded from storage or `first_mark` (sorted & deduped).
-    pub(super) prior: CursorState,
+    prior: CursorState,
     /// Planned cursor + tail produced by `RoomBatch::plan_take` for room-advancing commits.
     pub(super) planned: CursorState,
-    pub(super) seen: usize,
-    pub(super) page: usize,
-    pub(super) evicted_pings: bool,
+    seen: usize,
+    page: usize,
+    evicted_pings: bool,
     pub(super) due: Option<String>,
-    pub(super) took: Vec<Id>,
+    took: Vec<Id>,
     pub(super) wake_due: Option<Id>,
     pub(super) watched: super::watch::Due,
     pub(super) answer: WakeLine,
     /// The room's turns wait for their burst to settle (`talk.wake.debounce_ms`): a take moves no point past them.
-    pub(super) settling: bool,
+    settling: bool,
 }
 
 impl WakeEval {
@@ -324,13 +320,7 @@ impl WakeEval {
         event
     }
 
-    fn finish_take(
-        mut self,
-        call: &Call<'_>,
-        args: &WakeArgs,
-        reason: String,
-        event: tool_event::Due,
-    ) -> Result<(WakeLine, Batch), Refusal> {
+    fn record_take(&mut self, reason: &str) -> Result<(), Refusal> {
         self.answer.line = self.control.told(format!("taken: {reason}"));
         self.answer.taken = true;
         self.answer.takes = self.mark.takes.checked_add(1).ok_or_else(|| {
@@ -339,7 +329,36 @@ impl WakeEval {
                 "the wake's take count would overflow".into(),
             )
         })?;
+        Ok(())
+    }
+
+    pub(super) fn advance_mark(
+        &mut self,
+        call: &Call<'_>,
+        reason: &str,
+    ) -> Result<WakeMark, Refusal> {
+        self.record_take(reason)?;
+        self.took.extend(self.wake_due);
+        self.took.truncate(64);
+        Ok(WakeMark {
+            read_on: self.planned.read_on,
+            wake: self.wake_due.or(self.mark.wake),
+            took: std::mem::take(&mut self.took),
+            by: call.cx.actor.id,
+            at: call.cx.at,
+            takes: self.answer.takes,
+        })
+    }
+
+    fn finish_take(
+        mut self,
+        call: &Call<'_>,
+        args: &WakeArgs,
+        reason: String,
+        event: tool_event::Due,
+    ) -> Result<(WakeLine, Batch), Refusal> {
         let batch = if let Some(found) = event.into_found() {
+            self.record_take(&reason)?;
             let cursor = if self.answer.stop_turn.is_some() {
                 &self.planned
             } else {
@@ -375,16 +394,7 @@ impl WakeEval {
             }
             batch
         } else {
-            self.took.extend(self.wake_due);
-            self.took.truncate(64);
-            let next = WakeMark {
-                read_on: self.planned.read_on,
-                wake: self.wake_due.or(self.mark.wake),
-                took: self.took,
-                by: call.cx.actor.id,
-                at: call.cx.at,
-                takes: self.answer.takes,
-            };
+            let next = self.advance_mark(call, &reason)?;
             // The hits are spent in the mark's commit, each expected as it was read.
             self.watched
                 .spend(self.target.put(call.cx.place, next, &self.planned)?)
@@ -458,10 +468,6 @@ fn first_line_of(messages: &[(u32, Id, String)]) -> Option<&str> {
         .and_then(|(_, _, text)| text.lines().next())
 }
 
-fn is_answer_prefixed(first: Option<&str>) -> bool {
-    first.is_some_and(|l| l.starts_with("answer to request ") || l.starts_with("answer to ask "))
-}
-
 fn ask_to_place_ask(ask: IndexedAsk) -> PlaceAsk {
     PlaceAsk {
         id: ask.id,
@@ -501,14 +507,32 @@ fn request_kinds(note: &Noted) -> Vec<&str> {
     kinds
 }
 
-fn room_has_choices(call: &Call<'_>, room: Id, cache: &mut BTreeMap<Id, bool>) -> bool {
-    *cache.entry(room).or_insert_with(|| {
-        let prefix = conversation_prefix(room);
-        let end = prefix_upper_bound(&prefix);
-        !call
-            .view
-            .scan_range(&kinds::CHOICE, &prefix, end.as_deref(), 1)
-            .is_empty()
+fn open_asks(
+    call: &Call<'_>,
+    asks: Vec<IndexedAsk>,
+    closed: impl Fn(&IndexedAsk) -> bool,
+) -> impl Iterator<Item = IndexedAsk> {
+    let mut has_choices = BTreeMap::new();
+    asks.into_iter().filter(move |ask| {
+        if ask.turn.mark.is_some() || closed(ask) {
+            return false;
+        }
+        let room = ask.turn.room;
+        let cards = has_choices
+            .entry(room)
+            .or_insert_with(|| super::choice::room_has_choices(call, conversation_of(room)));
+        if *cards
+            && call
+                .view
+                .get(&super::choice::choice_key(room, ask.id))
+                .is_some()
+        {
+            call.view
+                .get(&super::choice::choice_winner_key(room, ask.id))
+                .is_none()
+        } else {
+            !first_line_of(&ask.messages).is_some_and(super::relay::is_unlinked_answer_header)
+        }
     })
 }
 
@@ -517,29 +541,9 @@ fn collect_unconfigured(
     asks: Vec<IndexedAsk>,
     request_answered: &BTreeMap<String, Id>,
 ) -> Vec<PlaceAsk> {
-    let mut items = Vec::new();
-    let mut has_choices = BTreeMap::new();
-    for ask in asks {
-        if ask.turn.mark.is_some() || ask.answered {
-            continue;
-        }
-        let first = first_line_of(&ask.messages);
-        let is_choice = room_has_choices(call, ask.turn.room, &mut has_choices)
-            && call
-                .view
-                .get(&super::choice::choice_key(ask.turn.room, ask.id))
-                .is_some();
-        if (!is_choice && is_answer_prefixed(first))
-            || (is_choice
-                && call
-                    .view
-                    .get(&super::choice::choice_winner_key(ask.turn.room, ask.id))
-                    .is_some())
-        {
-            continue;
-        }
-        items.push(ask_to_place_ask(ask));
-    }
+    let mut items: Vec<_> = open_asks(call, asks, |ask| ask.answered)
+        .map(ask_to_place_ask)
+        .collect();
     for note in tagged(call, "request", true, &mut 0) {
         let kinds = request_kinds(&note);
         let Some(&kind) = kinds.first() else {
@@ -624,26 +628,8 @@ impl PermCache {
     }
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        _ => None,
-    }
-}
-
-pub(super) fn parse_id_hex(s: &str) -> Option<Id> {
-    if s.len() != 66 {
-        return None;
-    }
-    let mut bytes = [0u8; 33];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        let hi = hex_nibble(s.as_bytes()[i * 2])?;
-        let lo = hex_nibble(s.as_bytes()[i * 2 + 1])?;
-        *slot = (hi << 4) | lo;
-    }
-    let id = Id::from_stored(&bytes)?;
-    (id.to_hex() == s).then_some(id)
+pub(super) fn parse_id_hex(text: &str) -> Option<Id> {
+    Id::from_stored(&core_pack_api::base::hex::decode::<33>(text)?)
 }
 
 fn parse_accepts(list: &[Value]) -> Option<Vec<String>> {
@@ -651,7 +637,7 @@ fn parse_accepts(list: &[Value]) -> Option<Vec<String>> {
     let mut seen = BTreeSet::new();
     for val in list {
         let kind = val.as_text()?;
-        if !SUPPORTED_KINDS.contains(&kind) || !seen.insert(kind) {
+        if (kind != "ask" && !REQUEST_KINDS.contains(&kind)) || !seen.insert(kind) {
             return None;
         }
         out.push(kind.to_string());
@@ -698,7 +684,7 @@ pub(super) fn parse_entry(val: &Value) -> Option<ParsedEntry> {
     let raw_handlers = map.get("handlers")?.as_map()?;
     let mut handlers = BTreeMap::new();
     for (kind_key, hval) in raw_handlers {
-        if !SUPPORTED_KINDS.contains(&kind_key.as_str()) {
+        if kind_key != "ask" && !REQUEST_KINDS.contains(&kind_key.as_str()) {
             return None;
         }
         handlers.insert(kind_key.clone(), parse_handler(kind_key, hval)?);
@@ -1091,30 +1077,10 @@ fn collect_configured(
     let owners = call.core.owners().unwrap_or_default();
     let mut cache = PermCache::default();
     let req_answers = extract_request_answer_turns(&room_data.asks);
-    let mut has_choices = BTreeMap::new();
     let mut out = Vec::new();
-    for ask in room_data.asks {
-        if ask.turn.mark.is_some() {
-            continue;
-        }
-        let first = first_line_of(&ask.messages);
-        let is_choice = room_has_choices(call, ask.turn.room, &mut has_choices)
-            && call
-                .view
-                .get(&super::choice::choice_key(ask.turn.room, ask.id))
-                .is_some();
-        if !is_choice && is_answer_prefixed(first) {
-            continue;
-        }
-        if ask_closed_bound(&ask, entry, call.cx.place, &owners)
-            || (is_choice
-                && call
-                    .view
-                    .get(&super::choice::choice_winner_key(ask.turn.room, ask.id))
-                    .is_some())
-        {
-            continue;
-        }
+    for ask in open_asks(call, room_data.asks, |ask| {
+        ask_closed_bound(ask, entry, call.cx.place, &owners)
+    }) {
         let decision = decide_ask(call, args, &ask, entry, &owners, &mut cache);
         let item = ask_to_place_ask(ask);
         let id = item.id;

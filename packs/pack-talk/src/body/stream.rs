@@ -376,57 +376,61 @@ fn part_prefix(key: &RowKey) -> Vec<u8> {
     prefix
 }
 
-fn preview(call: &Call<'_>, key: &RowKey, count: u32) -> Result<Preview, Refusal> {
-    Ok(preview_with_keys(call, key, count, false)?.0)
-}
-
-fn preview_with_keys(
+/// Reject a gap before handing over any text or deleting its saved parts.
+fn visit_parts(
     call: &Call<'_>,
     key: &RowKey,
     count: u32,
-    collect_keys: bool,
-) -> Result<(Preview, Vec<RowKey>), Refusal> {
-    let mut preview = Preview::default();
+    missing: impl Fn(u32) -> Refusal,
+    mut visit: impl FnMut(u32, PartRow, RowKey) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     if count == 0 {
-        return Ok((preview, Vec::new()));
+        return Ok(());
     }
     let prefix = part_prefix(key);
-    let scanned = call.view.scan(&kinds::STREAM_PART, &prefix);
-    let mut keys = if collect_keys {
-        Vec::with_capacity(scanned.len().min(count as usize))
-    } else {
-        Vec::new()
-    };
-    let mut expected = 0u32;
-    for (raw_key, row) in scanned {
-        if raw_key.len() != prefix.len() + 4 {
+    let mut expected = 0;
+    for (raw, row) in call.view.scan(&kinds::STREAM_PART, &prefix) {
+        let Some(suffix) = raw.get(prefix.len()..).and_then(|s| s.try_into().ok()) else {
             continue;
-        }
-        let order = u32::from_be_bytes([
-            raw_key[prefix.len()],
-            raw_key[prefix.len() + 1],
-            raw_key[prefix.len() + 2],
-            raw_key[prefix.len() + 3],
-        ]);
+        };
+        let order = u32::from_be_bytes(suffix);
         if order >= count {
             break;
         }
         if order != expected {
-            return Err(no_such_stream());
+            return Err(missing(expected));
         }
-        let part = row
-            .read_in_form::<PartRow>()
-            .map_err(|_| no_such_stream())?;
-        preview.push(&part, order)?;
-        if collect_keys {
-            keys.push(RowKey::new(kinds::STREAM_PART, raw_key));
-        }
+        let part = row.read_in_form::<PartRow>().map_err(|_| missing(order))?;
+        visit(order, part, RowKey::new(kinds::STREAM_PART, raw))?;
         expected += 1;
     }
     if expected != count {
-        return Err(no_such_stream());
+        return Err(missing(expected));
     }
-    Ok((preview, keys))
+    Ok(())
+}
+
+fn preview(
+    call: &Call<'_>,
+    key: &RowKey,
+    count: u32,
+    mut dropping: Option<&mut Vec<RowKey>>,
+) -> Result<Preview, Refusal> {
+    let mut shown = Preview::default();
+    visit_parts(
+        call,
+        key,
+        count,
+        |_| no_such_stream(),
+        |order, part, key| {
+            shown.push(&part, order)?;
+            if let Some(keys) = dropping.as_mut() {
+                keys.push(key);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(shown)
 }
 
 fn append_frame(
@@ -440,7 +444,7 @@ fn append_frame(
         return Err(bad_frame());
     }
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
-    let mut shown = preview(call, &key, row.parts)?;
+    let mut shown = preview(call, &key, row.parts, None)?;
     let incoming = PartRow {
         text: args.text,
         frame: args.frame,
@@ -574,45 +578,20 @@ fn saved_text(
     if row.parts == 0 {
         return Ok((String::new(), Vec::new()));
     }
-    let prefix = part_prefix(key);
-    let scanned = call.view.scan(&kinds::STREAM_PART, &prefix);
     let cap = usize::try_from(row.bytes).unwrap_or(0).min(4 * 1024 * 1024);
     let mut text = String::with_capacity(cap);
-    let mut parts = Vec::with_capacity(scanned.len().min(row.parts as usize));
-    let mut expected = 0u32;
+    let mut parts = Vec::new();
     let missing = |order: u32| {
         refuse(
             words::NO_SUCH_STREAM,
             format!("part {order} of the stream is not shown to this act"),
         )
     };
-    for (raw_key, stored) in scanned {
-        if raw_key.len() != prefix.len() + 4 {
-            continue;
-        }
-        let order = u32::from_be_bytes([
-            raw_key[prefix.len()],
-            raw_key[prefix.len() + 1],
-            raw_key[prefix.len() + 2],
-            raw_key[prefix.len() + 3],
-        ]);
-        if order >= row.parts {
-            break;
-        }
-        // A stream never reads short of a part it counted: the text would be written with a hole and its rows dropped.
-        if order != expected {
-            return Err(missing(expected));
-        }
-        let saved = stored
-            .read_in_form::<PartRow>()
-            .map_err(|_| missing(order))?;
-        text.push_str(&saved.text);
-        parts.push(RowKey::new(kinds::STREAM_PART, raw_key));
-        expected += 1;
-    }
-    if expected != row.parts {
-        return Err(missing(expected));
-    }
+    visit_parts(call, key, row.parts, missing, |_, part, key| {
+        text.push_str(&part.text);
+        parts.push(key);
+        Ok(())
+    })?;
     Ok((text, parts))
 }
 
@@ -695,7 +674,8 @@ fn end_stream(
 ) -> Result<Answer, Refusal> {
     let version = stored.version();
     let (mut parts, views, mut dropping) = if row.framed {
-        let (shown, dropping) = preview_with_keys(call, &key, row.parts, true)?;
+        let mut dropping = Vec::new();
+        let shown = preview(call, &key, row.parts, Some(&mut dropping))?;
         let (parts, views) = framed_hand_over(shown, by)?;
         (parts, views, dropping)
     } else {

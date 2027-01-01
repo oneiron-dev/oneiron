@@ -5,18 +5,28 @@ use crate::forms::{
     Addressed, ChoiceArgs, ChoiceIntent, ChoiceOption, ChoiceRec, ChoiceSelection, End, PartArgs,
     PostArgs, Posted, QuoteArgs, TurnPlacing, ViewBlock, ViewPart, ViewRevision,
 };
-use crate::kept_forms::{message_of, message_row_key, turn_row_key};
+use crate::kept_forms::{conversation_prefix_of, message_of, message_row_key, turn_row_key};
 use crate::turn_files::{PlacedView, ViewRow, view_key, view_part_id};
 use crate::turn_messages::revision;
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::conversation::ConversationId;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub(crate) const MAX_OPTION_ID_BYTES: usize = 64;
+
+pub(super) fn room_has_choices(call: &Call<'_>, conv: ConversationId) -> bool {
+    let prefix = conversation_prefix_of(conv);
+    let end = kept::prefix_upper_bound(&prefix);
+    !call
+        .view
+        .scan_range(&kinds::CHOICE, &prefix, end.as_deref(), 1)
+        .is_empty()
+}
 
 /// Stored typed specification of a room choice card, keyed under its ask turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

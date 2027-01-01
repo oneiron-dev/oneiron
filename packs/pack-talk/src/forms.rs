@@ -1,14 +1,13 @@
-//! The pack's forms: the arguments inside the core's frame and the output bytes of each verb, and the rows other
-//! packs read. All are postcard, fields in the order written here. A caller in another pack names the crate `forms-talk`
-//! for the forms that are written there, and spells any other again from `NOTES.md` (its crate cannot name this one).
-//! Ten packs call the post and the reads: a field is only ever ADDED, last, with `#[serde(default)]`.
+//! Public conversation forms live in `forms-talk`. The Gate also accepts rich JSON
+//! cursors and room and span projections. Keep existing postcard fields in order
+//! and append optional fields with `#[serde(default)]`.
 
 use crate::turn_files::{FileNamed, FileRead, PostInput, ReadFileArgs, TurnFiles};
 use core_pack_api::base::fingerprint::Id;
 pub use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FieldDecl, FormDecl, FormShape};
-use forms_talk::RoomFromBytes;
+use forms_talk::{RoomFromBytes, turn_header_form};
 pub use forms_talk::{
     Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
     PostArgs, QuoteArgs, ReadSpanArgs, ReadThreadsArgs, ReadTurnArgs, RelaySource, RoomAfter,
@@ -181,19 +180,6 @@ impl<'de> Deserialize<'de> for JobEndInput {
         }
         from.deserialize_tuple(138, JobEndBytes)
     }
-}
-
-/// What a write that makes or goes on with a turn answers: ids and states, never words.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Posted {
-    pub turn: Id,
-    /// The messages this act wrote, in order.
-    pub messages: Vec<Id>,
-    pub session: Id,
-    /// This machine's head after the act, and whether the act moved it.
-    pub head: Option<Id>,
-    pub head_moved: bool,
-    pub end: End,
 }
 
 /// `talk.turn.ask_again`: answers `Posted` (the request turn, no message).
@@ -420,76 +406,6 @@ pub struct EditPurged {
     pub version: u32,
 }
 
-/// One mark that stands on a turn or on a message: one mark, however many put it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReactionSeen {
-    pub mark: String,
-    /// Who put it, each once, in the order they did.
-    pub by: Vec<ReactorSeen>,
-}
-
-/// Who put a mark: the person's id (as an author's is given), or the address at the platform it was put on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReactorSeen {
-    pub reactor: Reactor,
-    /// The name People shows for the person now. `None`: somebody at a platform (their address says who), or a person
-    /// whose own row this reader is not shown (the id alone says who, as it does for an author).
-    pub name: Option<String>,
-}
-
-/// A form of a turn or a message whose last field is its standing marks, `reactions`. The bytes always hold the field
-/// (a form's bytes are its fields in order). JSON leaves it out where no mark stands, so a turn nobody marked reads
-/// as it did before there were marks.
-macro_rules! with_reactions {
-    ($form:ident: $($field:ident),+) => {
-        impl Serialize for $form {
-            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-                use serde::ser::SerializeStruct;
-                let $form { $($field,)+ reactions } = self;
-                let given = !to.is_human_readable() || !reactions.is_empty();
-                let fields = [$(stringify!($field)),+].len() + usize::from(given);
-                let mut form = to.serialize_struct(stringify!($form), fields)?;
-                $(form.serialize_field(stringify!($field), $field)?;)+
-                if given {
-                    form.serialize_field("reactions", reactions)?;
-                }
-                form.end()
-            }
-        }
-    };
-}
-with_reactions!(MessageSeen: message, row, text);
-with_reactions!(TurnSeen: turn, row, messages, end, answered);
-with_reactions!(MessageHeader: order, bytes, shown, text);
-
-/// A message as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct MessageSeen {
-    pub message: Id,
-    pub row: Message,
-    /// `None`: the reader's view does not give the text.
-    pub text: Option<String>,
-    /// The marks that stand on this message, the first put first.
-    #[serde(default)]
-    pub reactions: Vec<ReactionSeen>,
-}
-
-/// A turn as a read gives it: its row and its messages in order.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct TurnSeen {
-    pub turn: Id,
-    pub row: Turn,
-    pub messages: Vec<MessageSeen>,
-    /// The end on its last message.
-    pub end: End,
-    /// The room ask this turn answers, only when both the message and its turn are shown.
-    #[serde(default)]
-    pub answered: Option<AnsweredLink>,
-    /// The marks that stand on the turn as a whole, the first put first; one put on a message stands on that message.
-    #[serde(default)]
-    pub reactions: Vec<ReactionSeen>,
-}
-
 /// Where a read of a room goes on from: the value a read gave (`read_on`, or `next_after`) unchanged, or a turn's id.
 /// In JSON (the door's text) it is either of them as it is: the object `{"at": .., "turn": ..}` or the id's text;
 /// in the form's bytes, a variant of this enum.
@@ -628,9 +544,11 @@ fn read_asked<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Erro
     read_tail(from)
 }
 
-/// The most bytes of each message's body a read of a room gives; 0: headers alone (each message's first line).
-/// In the bytes a plain number; in JSON a whole number, and what it does is said where the field is (its schema's
-/// description, which the seat's tool carries).
+// `Posted` is walked as `pack_talk::forms::Posted`; keep that type distinct.
+include!("../../forms-talk/src/published.rs");
+
+/// Maximum bytes per message in a header. Zero selects up to 60 characters of its first line.
+/// The door's schema uses the visitor's exact description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BodyLimit(pub u64);
 
@@ -685,63 +603,10 @@ impl<'de> Deserialize<'de> for BodyLimit {
     }
 }
 
-forms_talk::turn_header_form!(TurnHeader: room, turn, at, seat, end, messages, follows);
-
-/// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(remote = "Self")]
-pub struct TurnHeader {
-    /// The room and the turn, as `talk.read.turn` takes them: hand both to it to read the turn whole.
-    pub room: Id,
-    pub turn: Id,
-    pub at: Moment,
-    /// Who wrote it: the turn's author.
-    pub seat: Id,
-    /// The end on its last message.
-    pub end: End,
-    pub messages: Vec<MessageHeader>,
-    /// The turn it follows (`None`: the room's first turn, or one the reader is not shown): read it with
-    /// `talk.read.turn` to walk the room back one turn at a time.
-    pub follows: Option<Id>,
-    /// Its room ask, if shown, even when the ask is not on this page.
-    #[serde(default)]
-    pub answered: Option<AnsweredLink>,
-    /// The turn's standing marks, whole, whatever the `limit`: as [`TurnSeen::reactions`].
-    #[serde(default)]
-    pub reactions: Vec<ReactionSeen>,
-    /// The trunk turn whose thread it sits in, the message it answers and the people it addresses: each as the turn's
-    /// row says it to the same reader ([`Turn::thread`], [`Turn::answers`], [`Turn::addressed_to`]). JSON leaves out all
-    /// three where the turn says none of them.
-    #[serde(default)]
-    pub thread: Option<Id>,
-    #[serde(default)]
-    pub answers: Option<Id>,
-    #[serde(default)]
-    pub addressed_to: Vec<Id>,
-}
-
-/// The most characters of a message's first line a header with `limit` 0 shows: a header stays small whatever the
-/// line (a body of one long line is its first line).
+/// Maximum characters on a header read with a zero byte limit.
 pub const HEADER_CHARS: usize = 60;
 
-/// A message as a header gives it: its place in the turn, its body's whole length, and as much of the body as asked.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct MessageHeader {
-    pub order: u32,
-    /// The body's whole length in bytes. `None` (here and below): the reader's view does not give the text.
-    pub bytes: Option<u64>,
-    /// How many of those bytes `text` shows; fewer than `bytes`: the body is cut.
-    pub shown: Option<u64>,
-    /// With `limit` 0 the body's first line, at most [`HEADER_CHARS`] characters of it; above 0 the body up to
-    /// `limit` bytes, cut between characters.
-    pub text: Option<String>,
-    /// The message's standing marks, whole, whatever the `limit`: as [`MessageSeen::reactions`].
-    #[serde(default)]
-    pub reactions: Vec<ReactionSeen>,
-}
-
 impl MessageHeader {
-    /// The header of `m` as a read with `limit` serves it, with its marks handed in.
     fn of(m: &MessageSeen, limit: BodyLimit, reactions: Vec<ReactionSeen>) -> MessageHeader {
         let text = m.text.as_deref().map(|body| {
             if limit.0 == 0 {
@@ -761,139 +626,67 @@ impl MessageHeader {
 }
 
 impl TurnHeader {
-    /// The header of `turn` as a read with `limit` serves it.
-    pub fn of(turn: &TurnSeen, limit: BodyLimit) -> TurnHeader {
-        let message = |m: &MessageSeen| MessageHeader::of(m, limit, m.reactions.clone());
-        TurnHeader {
+    fn metadata(turn: &TurnSeen) -> Self {
+        Self {
             room: turn.row.room,
             turn: turn.turn,
             at: turn.row.at,
             seat: turn.row.author,
             end: turn.end,
-            messages: turn.messages.iter().map(message).collect(),
+            messages: Vec::new(),
             follows: turn.row.follows,
             answered: turn.answered,
-            reactions: turn.reactions.clone(),
+            reactions: Vec::new(),
             thread: turn.row.thread,
             answers: turn.row.answers,
-            addressed_to: turn.row.addressed_to.clone(),
+            addressed_to: Vec::new(),
         }
     }
 
-    /// [`TurnHeader::of`] for a page that is done with its turns: the marks and the people addressed are moved, not
-    /// cloned.
-    pub(crate) fn from_seen(turn: TurnSeen, limit: BodyLimit) -> TurnHeader {
+    /// A header exposes the same links and reactions as the reader's full turn.
+    pub fn of(turn: &TurnSeen, limit: BodyLimit) -> Self {
+        let message = |m: &MessageSeen| MessageHeader::of(m, limit, m.reactions.clone());
+        Self {
+            messages: turn.messages.iter().map(message).collect(),
+            reactions: turn.reactions.clone(),
+            addressed_to: turn.row.addressed_to.clone(),
+            ..Self::metadata(turn)
+        }
+    }
+
+    /// Consume a page's turns so their marks and recipients move into the headers.
+    pub(crate) fn from_seen(turn: TurnSeen, limit: BodyLimit) -> Self {
+        let header = Self::metadata(&turn);
         let message = |mut m: MessageSeen| {
             let reactions = std::mem::take(&mut m.reactions);
             MessageHeader::of(&m, limit, reactions)
         };
-        TurnHeader {
-            room: turn.row.room,
-            turn: turn.turn,
-            at: turn.row.at,
-            seat: turn.row.author,
-            end: turn.end,
+        Self {
             messages: turn.messages.into_iter().map(message).collect(),
-            follows: turn.row.follows,
-            answered: turn.answered,
             reactions: turn.reactions,
-            thread: turn.row.thread,
-            answers: turn.row.answers,
             addressed_to: turn.row.addressed_to,
+            ..header
         }
     }
 }
-
-/// The text up to its first line's end (no `\n`, no `\r` before it).
 fn first_line(text: &str) -> &str {
     text.split_once('\n')
         .map_or(text, |(line, _)| line)
         .trim_end_matches('\r')
 }
 
-/// The text's first `chars` characters at most.
 fn first_chars(text: &str, chars: usize) -> &str {
     text.char_indices()
         .nth(chars)
         .map_or(text, |(end, _)| &text[..end])
 }
 
-/// The text's first `limit` bytes at most, cut between characters.
 fn cut_to(text: &str, limit: u64) -> &str {
     let mut end = usize::try_from(limit).unwrap_or(usize::MAX).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     &text[..end]
-}
-
-/// A page of a room. In the bytes its fields stand in the order written here. In JSON (the door's text, what a seat's
-/// tool shows) where to read on stands FIRST, before the rows, so a result a harness cuts still shows it: `after` (the
-/// value to hand in as `after` to read on: `read_on` again), `more` (whether more follows: `next_after` is there),
-/// `head`, `next_after`, `read_on`, then the rows: `turn_headers` (a read with `limit`; left out when there are none)
-/// and `turns`. The names are in the order of their letters, so a writer that sorts the fields of an object (the door
-/// does) keeps that order.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RoomPage {
-    pub turns: Vec<TurnSeen>,
-    /// `Some`: more follows; hand it in as `after`.
-    pub next_after: Option<RoomAfter>,
-    /// This machine's head.
-    pub head: Option<Id>,
-    /// What to hand in as `after`, in the same order, to read on from here, whether more follows now or not: the
-    /// page's last turn, or the `after` it was handed when it gave none. `None`: the room gave no turn and none was
-    /// named (read again with no `after`).
-    #[serde(default)]
-    pub read_on: Option<RoomAfter>,
-    /// The page's turns as headers, when the read named a `limit` (`turns` is then empty).
-    #[serde(default)]
-    pub turn_headers: Vec<TurnHeader>,
-}
-
-impl Serialize for RoomPage {
-    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        if !to.is_human_readable() {
-            let mut page = to.serialize_struct("RoomPage", 5)?;
-            page.serialize_field("turns", &self.turns)?;
-            page.serialize_field("next_after", &self.next_after)?;
-            page.serialize_field("head", &self.head)?;
-            page.serialize_field("read_on", &self.read_on)?;
-            page.serialize_field("turn_headers", &self.turn_headers)?;
-            return page.end();
-        }
-        PageText {
-            page: self,
-            turns: &self.turns,
-        }
-        .serialize(to)
-    }
-}
-
-/// A page's text, its turns written as `turns` writes them.
-struct PageText<'a, T> {
-    page: &'a RoomPage,
-    turns: &'a [T],
-}
-
-impl<T: Serialize> Serialize for PageText<'_, T> {
-    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let headers = !self.page.turn_headers.is_empty();
-        let mut page = to.serialize_struct("RoomPage", 6 + usize::from(headers))?;
-        page.serialize_field("after", &self.page.read_on)?;
-        page.serialize_field("head", &self.page.head)?;
-        page.serialize_field("more", &self.page.next_after.is_some())?;
-        page.serialize_field("next_after", &self.page.next_after)?;
-        page.serialize_field("read_on", &self.page.read_on)?;
-        if headers {
-            page.serialize_field("turn_headers", &self.page.turn_headers)?;
-        } else {
-            page.skip_field("turn_headers")?;
-        }
-        page.serialize_field("turns", self.turns)?;
-        page.end()
-    }
 }
 
 /// The line `talk.relay.say` writes above the words it carries.
@@ -963,22 +756,8 @@ fn serialize_page_json<S: serde::Serializer>(
     to: S,
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let headers = !page.page.turn_headers.is_empty();
-    let fields = 7
-        + usize::from(headers)
-        + usize::from(turn_files.is_some())
-        + usize::from(!thread_summaries.is_empty());
-    let mut out = to.serialize_struct("RoomPage", fields)?;
-    out.serialize_field("after", &page.page.read_on)?;
-    out.serialize_field("head", &page.page.head)?;
-    out.serialize_field("more", &page.page.next_after.is_some())?;
-    out.serialize_field("next_after", &page.page.next_after)?;
-    out.serialize_field("read_on", &page.page.read_on)?;
-    if headers {
-        out.serialize_field("turn_headers", &page.page.turn_headers)?;
-    } else {
-        out.skip_field("turn_headers")?;
-    }
+    let extra = 1 + usize::from(turn_files.is_some()) + usize::from(!thread_summaries.is_empty());
+    let mut out = page.page.start_json(to, extra)?;
     if page.exchanges.is_empty() {
         out.serialize_field("turns", &page.page.turns)?;
     } else {
@@ -1521,67 +1300,6 @@ pub struct RepliesPage {
         deserialize_with = "read_parts"
     )]
     pub turn_files: Vec<TurnFiles>,
-}
-
-/// `None`: no such turn in the reader's view (not there and out of reach read the same).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnRead {
-    pub turn: Option<TurnSeen>,
-    /// Only the reader's complete, framed messages. The signed writer is still `turn.row.author`.
-    #[serde(default)]
-    pub exchange: Option<[ExchangeRun; 2]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExchangeRun {
-    pub role: ExchangeRole,
-    pub parts: Vec<ExchangePart>,
-}
-
-/// Recorded speech, not authority. In particular the counterparty has no claimed person id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExchangeRole {
-    External,
-    Lead,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExchangeKind {
-    Text,
-    ToolCall,
-    ToolResult,
-    ImageRef,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ExchangePart {
-    pub kind: ExchangeKind,
-    pub payload: String,
-    pub call_id: Option<String>,
-    pub name: Option<String>,
-}
-
-// Postcard needs both option tags, even where JSON leaves the fields out.
-impl Serialize for ExchangePart {
-    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let binary = !to.is_human_readable();
-        let id = binary || self.call_id.is_some();
-        let name = binary || self.name.is_some();
-        let fields = 2 + usize::from(id) + usize::from(name);
-        let mut part = to.serialize_struct("ExchangePart", fields)?;
-        part.serialize_field("kind", &self.kind)?;
-        part.serialize_field("payload", &self.payload)?;
-        if id {
-            part.serialize_field("call_id", &self.call_id)?;
-        }
-        if name {
-            part.serialize_field("name", &self.name)?;
-        }
-        part.end()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2275,151 +1993,61 @@ pub enum RelayItem {
     },
 }
 
+// JSON is tagged by name. Postcard retains the original numeric discriminants.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RelayItem", tag = "kind")]
+enum Human {
+    Ask {
+        turn: Id,
+        text: String,
+    },
+    Text {
+        turn: Id,
+        text: String,
+    },
+    Choice {
+        turn: Id,
+        what: String,
+        options: Vec<ChoiceOption>,
+        #[serde(default)]
+        rec: Option<ChoiceRec>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RelayItem")]
+enum Wire {
+    Ask {
+        turn: Id,
+        text: String,
+    },
+    Text {
+        turn: Id,
+        text: String,
+    },
+    Choice {
+        turn: Id,
+        what: String,
+        options: Vec<ChoiceOption>,
+        rec: Option<ChoiceRec>,
+    },
+}
+
 impl Serialize for RelayItem {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         if to.is_human_readable() {
-            #[derive(Serialize)]
-            #[serde(tag = "kind")]
-            enum Human<'a> {
-                Ask {
-                    turn: &'a Id,
-                    text: &'a str,
-                },
-                Text {
-                    turn: &'a Id,
-                    text: &'a str,
-                },
-                Choice {
-                    turn: &'a Id,
-                    what: &'a str,
-                    options: &'a [ChoiceOption],
-                    rec: &'a Option<ChoiceRec>,
-                },
-            }
-            let item = match self {
-                Self::Ask { turn, text } => Human::Ask { turn, text },
-                Self::Text { turn, text } => Human::Text { turn, text },
-                Self::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                } => Human::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                },
-            };
-            item.serialize(to)
+            Human::serialize(self, to)
         } else {
-            #[derive(Serialize)]
-            enum Wire<'a> {
-                Ask {
-                    turn: &'a Id,
-                    text: &'a str,
-                },
-                Text {
-                    turn: &'a Id,
-                    text: &'a str,
-                },
-                Choice {
-                    turn: &'a Id,
-                    what: &'a str,
-                    options: &'a [ChoiceOption],
-                    rec: &'a Option<ChoiceRec>,
-                },
-            }
-            let item = match self {
-                Self::Ask { turn, text } => Wire::Ask { turn, text },
-                Self::Text { turn, text } => Wire::Text { turn, text },
-                Self::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                } => Wire::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                },
-            };
-            item.serialize(to)
+            Wire::serialize(self, to)
         }
     }
 }
-
 impl<'de> Deserialize<'de> for RelayItem {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         if from.is_human_readable() {
-            #[derive(Deserialize)]
-            #[serde(tag = "kind")]
-            enum Human {
-                Ask {
-                    turn: Id,
-                    text: String,
-                },
-                Text {
-                    turn: Id,
-                    text: String,
-                },
-                Choice {
-                    turn: Id,
-                    what: String,
-                    options: Vec<ChoiceOption>,
-                    #[serde(default)]
-                    rec: Option<ChoiceRec>,
-                },
-            }
-            Ok(match Human::deserialize(from)? {
-                Human::Ask { turn, text } => Self::Ask { turn, text },
-                Human::Text { turn, text } => Self::Text { turn, text },
-                Human::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                } => Self::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                },
-            })
+            Human::deserialize(from)
         } else {
-            #[derive(Deserialize)]
-            enum Wire {
-                Ask {
-                    turn: Id,
-                    text: String,
-                },
-                Text {
-                    turn: Id,
-                    text: String,
-                },
-                Choice {
-                    turn: Id,
-                    what: String,
-                    options: Vec<ChoiceOption>,
-                    rec: Option<ChoiceRec>,
-                },
-            }
-            Ok(match Wire::deserialize(from)? {
-                Wire::Ask { turn, text } => Self::Ask { turn, text },
-                Wire::Text { turn, text } => Self::Text { turn, text },
-                Wire::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                } => Self::Choice {
-                    turn,
-                    what,
-                    options,
-                    rec,
-                },
-            })
+            Wire::deserialize(from)
         }
     }
 }

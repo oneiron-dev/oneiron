@@ -754,8 +754,14 @@ fn plan_messages(ask: &PostAsk, answers: Option<Id>, turn: Id, first_order: u32,
     messages
 }
 
-fn check_quotes(ask: &PostAsk, placing: &TurnPlacing, standing: &Standing, shape: &ConversationShape) -> Result<(), PlanRefused> {
-    for quote in ask.parts.iter().filter_map(|part| part.quote) {
+fn check_quotes(
+    ask: &PostAsk,
+    head: Option<Id>,
+    standing: &Standing,
+    shape: &ConversationShape,
+) -> Result<(), PlanRefused> {
+    let PostAsk { parts, placing, .. } = ask;
+    for quote in parts.iter().filter_map(|part| part.quote) {
         let quoted = standing_message(
             standing,
             quote.message,
@@ -774,7 +780,7 @@ fn check_quotes(ask: &PostAsk, placing: &TurnPlacing, standing: &Standing, shape
             ));
         }
         if !shape
-            .branch_reads(placing.head, quoted.turn)
+            .branch_reads(head, quoted.turn)
             .map_err(PlanRefused::Shape)?
         {
             return Err(PlanRefused::Quote(
@@ -793,72 +799,92 @@ pub(crate) fn thread_appended_to(placing: &TurnPlacing) -> Option<Id> {
     })
 }
 
-/// The plan of one post: every check in order, then every row it writes. `standing` is read as it stood at the
-/// act's moment; the batch that carries the plan expects every row of `expects_rows` as it was read (the head it
-/// moves, the stream it ends or flushes, the tail of a turn it goes on with) and no row under `expects_no_answer`.
-pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<PostPlan, PlanRefused> {
-    // A trunk post with no head, by a writer not shown this machine's head, goes on from that head: so nobody is
-    // told an id they were not shown, and nobody is stuck. A head the input names is one this act is shown. A
-    // stream's begin does not judge its head. At hand-over, when this act is not shown it
-    // (unseen, erased or never there alike), the saved text goes on from this machine's head.
-    // THE STRICT LINE (the lead's ruling, talk-7 line 2): a post never follows a head this act is not shown when the
-    // act is shown a turn of the trunk to move the head onto. It is refused before the commit, alike for a head that
-    // stands unseen and one that was erased, so the commit never tells which. Only an act shown NO turn of the trunk
-    // (a room after a member joined from now on) goes on from this machine's head: else no post could ever land.
-    let mut placing = ask.placing.clone();
-    // Resolve before checking the parent and the branch read by quotes. A wrong-kind or
-    // unseen thread still reaches the usual link and shape checks below.
-    if let Some(anchor) = thread_appended_to(&placing)
-        && let ShownLink::Turn(root) = standing.shown_link(anchor)
-        && root.row.thread.is_none()
+/// A post can inherit the machine head without being shown that turn. Only an
+/// explicitly visible parent can establish that a reply belongs to its thread.
+struct PostParent<'a> {
+    head: Option<Id>,
+    shown: Option<&'a StandingTurn>,
+}
+
+impl Standing {
+    fn post_parent(&self, ask: &PostAsk) -> Result<PostParent<'_>, PlanRefused> {
+        let placing = &ask.placing;
+        let stream = ask.from_stream.is_some();
+        let mut head = placing.head;
+        if let Some(anchor) = thread_appended_to(placing)
+            && let ShownLink::Turn(root) = self.shown_link(anchor)
+            && root.row.thread.is_none()
+        {
+            head = Some(self.thread_tip(anchor));
+        }
+
+        match head.map(|id| self.shown_link(id)) {
+            Some(ShownLink::Turn(turn)) => {
+                return Ok(PostParent {
+                    head,
+                    shown: Some(turn),
+                });
+            }
+            Some(ShownLink::Message(message)) if !stream => {
+                return Err(message_in_turn_field("head", message));
+            }
+            Some(_) if !stream => {
+                let reason = match self.head_shown() {
+                    Some(head) => format!(
+                        "head names no turn this act is shown in this room. The room's head now: {}.",
+                        head.to_hex()
+                    ).into(),
+                    None => HEAD_NOT_SHOWN.into(),
+                };
+                return Err(PlanRefused::Link(reason));
+            }
+            _ => {}
+        }
+        if placing.thread.is_none() {
+            // A new member with no visible trunk can begin posting. If the member
+            // has any visible trunk, an erased and an unseen head must both refuse.
+            let shown = self.head_shown();
+            if shown.is_none()
+                && self.head.is_some()
+                && self
+                    .turns
+                    .iter()
+                    .any(|t| t.live && t.row.thread.is_none() && !self.unseen.contains(&t.id))
+            {
+                return Err(PlanRefused::HeadHidden);
+            }
+            // A stream's begin never checked its links. Resolve them at hand-over.
+            if stream || shown.is_none() {
+                head = self.head;
+            }
+        }
+        Ok(PostParent { head, shown: None })
+    }
+}
+
+/// Plan the turn and the rows that must still match the act's reading at commit.
+pub fn plan_post(
+    standing: &Standing,
+    ask: &PostAsk,
+    limits: Limits,
+) -> Result<PostPlan, PlanRefused> {
+    let placing = &ask.placing;
+    // The Gate checked a direct post's writer. A stream can outlive its writer's
+    // membership, and its idle firing runs as the pack. Check the roster first.
+    if ask.from_stream.is_some()
+        && !standing
+            .roster
+            .iter()
+            .any(|member| member.person == ask.writer)
     {
-        placing.head = Some(standing.thread_tip(anchor));
-    }
-    let named_head = placing.head.map(|id| standing.shown_link(id));
-    let named_not_shown = placing.head.is_some() && !matches!(named_head, Some(ShownLink::Turn(_)));
-    // A stream with no head goes on from this machine's head, shown or not (else, in a room
-    // whose head is shown, both its ends met "a nonempty conversation requires a parent" for ever).
-    let take_the_machines = (placing.head.is_none() && (standing.head_shown().is_none() || ask.from_stream.is_some())) || (named_not_shown && ask.from_stream.is_some());
-    let shown_a_trunk_turn = standing.turns.iter().any(|turn| turn.live && turn.row.thread.is_none() && !standing.unseen.contains(&turn.id));
-    let on_a_head_not_shown = placing.thread.is_none() && take_the_machines && standing.head.is_some() && standing.head_shown().is_none() && shown_a_trunk_turn;
-    if placing.thread.is_none() && take_the_machines {
-        placing.head = standing.head;
-    }
-    // A stream's begin reads no message either: an answered message this act is not shown at the hand-over is left
-    // off its turn (a post by hand that names one is refused below).
-    if ask.from_stream.is_some() && placing.answers.is_some_and(|message| !standing.quotable.contains_key(&message)) {
-        placing.answers = None;
-    }
-    let placing = &placing;
-    // A post by hand: the plan judges no permission. The Gate judged the writer's power at the room's place, and
-    // Scope narrows what the act reads; the roster is read for the people ADDRESSED alone.
-    // NEED[ROSTER]: a stream's saved text is different. It was written down earlier, by a writer who may have left
-    // the room's roster since (the Gate judges the POWER of `finish`, `cancel` and `append` at the room's place,
-    // not the roster), and `talk.stream.end_idle` is the pack's own act, where no writer is judged at all. So for
-    // these the roster is read as a value, first of all checks, and a writer who is no longer of the room posts
-    // nothing (`plan_hand_over` says what becomes of the text).
-    if ask.from_stream.is_some() && !standing.roster.iter().any(|member| member.person == ask.writer) {
         return Err(PlanRefused::WriterLeftRoom(ask.writer));
     }
-    check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
-    if named_not_shown && ask.from_stream.is_none() {
-        if let Some(ShownLink::Message(message)) = named_head {
-            return Err(message_in_turn_field("head", message));
-        }
-        let reason = match standing.head_shown() {
-            Some(head) => format!(
-                "head names no turn this act is shown in this room. The room's head now: {}.",
-                head.to_hex()
-            )
-            .into(),
-            None => HEAD_NOT_SHOWN.into(),
-        };
-        return Err(PlanRefused::Link(reason));
-    }
-    if on_a_head_not_shown {
-        return Err(PlanRefused::HeadHidden);
-    }
-    if let Some(message) = placing.answers {
+    check_ask(placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
+    let PostParent { head, shown } = standing.post_parent(ask)?;
+    let answers = placing
+        .answers
+        .filter(|id| ask.from_stream.is_none() || standing.quotable.contains_key(id));
+    if let Some(message) = answers {
         standing_message(
             standing,
             message,
@@ -867,39 +893,79 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         )
         .map_err(PlanRefused::Link)?;
     }
-    let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
+    let mut expects_rows: Vec<ExpectedRow> = ask
+        .from_stream
+        .map(ExpectedRow::Stream)
+        .into_iter()
+        .collect();
     let addressed_to = resolve_addressed_with_aliases(
         &standing.roster,
         &standing.roster_aliases,
         &placing.addressed,
     )?;
     let shape = shape_of(standing)?;
-    check_quotes(ask, placing, standing, &shape)?;
+    check_quotes(ask, head, standing, &shape)?;
 
     if let Some(continued) = placing.continues {
-        // Further messages of the SAME turn: the writer's own, still incomplete; no turn, no head move, no session.
         let turn = standing_turn(standing, continued, "continues", CONTINUED_NOT_SHOWN)?;
         check_continued_address(&turn.row, &addressed_to)?;
         if turn.end == End::Complete {
             return Err(complete_turn(standing, turn));
         }
-        // The next order is the tail's last + 1 when a tail stands: a message this act is not shown keeps its order.
-        let shown = u32::try_from(turn.messages.len()).unwrap_or(u32::MAX);
-        let first_order = turn.tail.map_or(shown, |tail| tail.last_order.saturating_add(1).max(shown));
-        let messages = plan_messages(ask, placing.answers, turn.id, first_order, turn.messages.last().copied(), limits.split_at);
+        // The tail counts messages the writer cannot see.
+        let count = u32::try_from(turn.messages.len()).unwrap_or(u32::MAX);
+        let first_order = turn
+            .tail
+            .map_or(count, |tail| tail.last_order.saturating_add(1).max(count));
+        let messages = plan_messages(
+            ask,
+            answers,
+            turn.id,
+            first_order,
+            turn.messages.last().copied(),
+            limits.split_at,
+        );
         let held = BTreeSet::new();
         for message in &messages {
-            let join = MessageJoin { writer: ask.writer, turn: turn.id, turn_author: Some(turn.row.author), parent_turn: message.row.parent.map(|_| Some(turn.id)), order: message.row.order };
+            let join = MessageJoin {
+                writer: ask.writer,
+                turn: turn.id,
+                turn_author: Some(turn.row.author),
+                parent_turn: message.row.parent.map(|_| Some(turn.id)),
+                order: message.row.order,
+            };
             check_message_joins_turn(&join, &held).map_err(PlanRefused::Message)?;
         }
-        // The ONE row two posts that go on with this turn meet in: each puts the tail and expects it as it read it.
-        expects_rows.push(ExpectedRow::Tail { turn: turn.id, version: turn.tail.map(|tail| tail.version) });
-        let tail = Some(PlannedTail { turn: turn.id, last_order: messages.last().map_or(first_order.saturating_sub(1), |message| message.row.order) });
-        return Ok(PostPlan { turn: turn.id, new_turn: None, messages, session: turn.row.session, session_opens: false, conversation_opens: false, head: standing.head, head_moved: false, main_child: None, thread_gained: None, expects_no_answer: Vec::new(), expects_rows, tail, word: receipts::CONTINUED });
+        // Concurrent continuations race on the tail even when there is no tail yet.
+        expects_rows.push(ExpectedRow::Tail {
+            turn: turn.id,
+            version: turn.tail.map(|tail| tail.version),
+        });
+        let tail = Some(PlannedTail {
+            turn: turn.id,
+            last_order: messages
+                .last()
+                .map_or(first_order.saturating_sub(1), |message| message.row.order),
+        });
+        return Ok(PostPlan {
+            turn: turn.id,
+            new_turn: None,
+            messages,
+            session: turn.row.session,
+            session_opens: false,
+            conversation_opens: false,
+            head: standing.head,
+            head_moved: false,
+            main_child: None,
+            thread_gained: None,
+            expects_no_answer: Vec::new(),
+            expects_rows,
+            tail,
+            word: receipts::CONTINUED,
+        });
     }
 
     if let Some(old) = placing.regenerates {
-        // TALK-I7: a retry never replaces. The old turn stays; only its own author makes it again.
         let old = standing_turn(
             standing,
             old,
@@ -911,10 +977,13 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
                 "a turn is made again by its own author".into(),
             ));
         }
-        // Kept from the old turn actions: on the trunk the new turn is a sibling of the old one at ITS parent; in a
-        // thread it hangs off the old turn, in that thread.
-        let (parent, thread) = if old.row.thread.is_some() { (Some(old.id), old.row.thread) } else { (old.row.follows, None) };
-        if placing.head != parent || placing.thread != thread {
+        // A retry is a sibling on the trunk and a child in a thread.
+        let (parent, thread) = if old.row.thread.is_some() {
+            (Some(old.id), old.row.thread)
+        } else {
+            (old.row.follows, None)
+        };
+        if head != parent || placing.thread != thread {
             return Err(PlanRefused::Link(
                 "a turn made again follows the old turn's parent (in a thread: the old turn, in its thread)".into(),
             ));
@@ -931,13 +1000,17 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         if let Some(first) = first_answer(&standing.turns, once, ask.writer) {
             return Err(PlanRefused::AlreadyAnswered { first });
         }
-        expects_no_answer.push(OnceKey::ByAuthor { answered: once.turn, author: ask.writer });
+        expects_no_answer.push(OnceKey::ByAuthor {
+            answered: once.turn,
+            author: ask.writer,
+        });
         if once.scope == OnceScope::All {
-            expects_no_answer.push(OnceKey::InAll { answered: once.turn });
+            expects_no_answer.push(OnceKey::InAll {
+                answered: once.turn,
+            });
         }
     }
     if let Some(anchor) = placing.thread {
-        // A thread hangs off a trunk turn, and a reply in it follows that turn or a turn of the same thread.
         let root = standing_turn(
             standing,
             anchor,
@@ -947,9 +1020,9 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         if root.row.thread.is_some() {
             return Err(PlanRefused::Shape(ShapeRefused::ThreadOffTrunk));
         }
-        let follows = placing.head.ok_or(PlanRefused::Shape(ShapeRefused::ParentRequired))?;
+        let follows = head.ok_or(PlanRefused::Shape(ShapeRefused::ParentRequired))?;
         if follows != anchor {
-            let Some(ShownLink::Turn(parent)) = named_head else {
+            let Some(parent) = shown else {
                 return Err(PlanRefused::Link(HEAD_NOT_SHOWN.into()));
             };
             if parent.row.thread != Some(anchor) {
@@ -958,21 +1031,32 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         }
     }
 
-    // A stream's turn is the one its row names from the begin on; any other turn is named from its act.
-    let turn = ask.from_stream.map_or_else(|| turn_id(ask.act), |read| read.turn);
-    let (session, session_opens) = match open_session(standing, ask.at, limits.session_idle_after_ms) {
-        Some(session) => (session, false),
-        None => (Id::of(PURPOSE_SESSION, &[turn.to_stored().as_slice()]), true),
+    let turn = ask
+        .from_stream
+        .map_or_else(|| turn_id(ask.act), |read| read.turn);
+    let (session, session_opens) =
+        match open_session(standing, ask.at, limits.session_idle_after_ms) {
+            Some(session) => (session, false),
+            None => (
+                Id::of(PURPOSE_SESSION, &[turn.to_stored().as_slice()]),
+                true,
+            ),
+        };
+    // A reply on an older head forks. A retry or request never advances the head.
+    let advance = placing.thread.is_none()
+        && head == standing.head
+        && placing.regenerates.is_none()
+        && ask.asks_again.is_none();
+    let append = AppendAsk {
+        id: turn,
+        parent: head,
+        thread: placing.thread.is_some(),
+        advance,
+        head: standing.head,
+        placement: Some(SessionPlacement::Ordinary { session }),
     };
-    // TALK-I2: the trunk's head moves only from the head the writer read, and a thread never moves it. A post on
-    // an older head is a second child of that turn (TALK-I1) and moves nothing.
-    // Kept from the old turn actions: a retry's turn and a request to go on or to make again leave the head where
-    // it is; the reader moves it with `talk.head.move`.
-    let advance = placing.thread.is_none() && placing.head == standing.head && placing.regenerates.is_none() && ask.asks_again.is_none();
-    let append = AppendAsk { id: turn, parent: placing.head, thread: placing.thread.is_some(), advance, head: standing.head, placement: Some(SessionPlacement::Ordinary { session }) };
-    if placing.head.is_none()
+    if head.is_none()
         && placing.thread.is_none()
-        && placing.continues.is_none()
         && placing.regenerates.is_none()
         && ask.from_stream.is_none()
         && let Some(head) = standing.head_shown()
@@ -981,17 +1065,20 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     }
     let appended = shape.plan_append(&append).map_err(PlanRefused::Shape)?;
     if advance {
-        expects_rows.push(ExpectedRow::Head { room: placing.room, version: standing.head_version });
+        expects_rows.push(ExpectedRow::Head {
+            room: placing.room,
+            version: standing.head_version,
+        });
     }
-    let messages = plan_messages(ask, placing.answers, turn, 0, None, limits.split_at);
+    let messages = plan_messages(ask, answers, turn, 0, None, limits.split_at);
     let row = Turn {
         room: placing.room,
         session,
         author: ask.writer,
         at: ask.at,
-        follows: placing.head,
+        follows: head,
         thread: placing.thread,
-        answers: placing.answers,
+        answers,
         addressed_to,
         once_for: placing.once_for,
         regenerates: placing.regenerates,
@@ -1009,7 +1096,22 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     } else {
         receipts::POSTED
     };
-    Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, expects_rows, tail: None, word })
+    Ok(PostPlan {
+        turn,
+        new_turn: Some(row),
+        messages,
+        session,
+        session_opens,
+        conversation_opens: standing.turns.is_empty(),
+        head: appended.head,
+        head_moved: advance,
+        main_child: appended.mark,
+        thread_gained: placing.thread,
+        expects_no_answer,
+        expects_rows,
+        tail: None,
+        word,
+    })
 }
 
 /// What `talk.head.move` writes: this machine's head, and the main child of each parent on the way to it that the

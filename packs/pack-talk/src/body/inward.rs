@@ -16,6 +16,54 @@ fn evidence_key(room: Id, turn: Id) -> RowKey {
     RowKey::new(kinds::RELAY_EVIDENCE, turn_row_key(room, turn).key)
 }
 
+fn carried_ask(
+    call: &Call<'_>,
+    room: Id,
+    text: String,
+    reply: Option<(Id, Id)>,
+) -> Result<kept::Ask, Refusal> {
+    let (answers, addressed, mark) = match reply {
+        Some((last_msg, lead)) => (
+            Some(last_msg),
+            vec![Addressed::Person(lead)],
+            Some(TurnMark::Carried),
+        ),
+        None => (None, Vec::new(), None),
+    };
+    let post = PostArgs {
+        placing: TurnPlacing {
+            room,
+            thread: None,
+            head: carrier::room_head(call, room)?,
+            answers,
+            addressed,
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        parts: vec![PartArgs { text, quote: None }],
+        end: End::Complete,
+        level: None,
+    };
+    kept::Ask::post(call.cx, &post, call.body.ceilings(call.cx)?, mark)
+}
+
+fn record(
+    call: &Call<'_>,
+    room: Id,
+    mut answer: Answer,
+    evidence: RelayEvidence,
+) -> Result<Answer, Refusal> {
+    let Posted { turn, .. } = postcard::from_bytes(&answer.output).map_err(|_| denied())?;
+    let key = evidence_key(room, turn);
+    let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)
+        .map_err(|_| denied())?;
+    answer.batch = answer.batch.expect(key, Expected::Absent).put(draft);
+    answer.output = postcard::to_allocvec(&RelayTurn { turn }).map_err(|_| denied())?;
+    Ok(answer)
+}
+
 pub(super) fn say(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let (owner, grant, replay, args): (Id, Id, Option<Id>, &[u8]) =
         postcard::from_bytes(input).map_err(|_| denied())?;
@@ -23,28 +71,8 @@ pub(super) fn say(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         return Ok(done(&RelayTurn { turn }, Batch::new()));
     }
     let args: RelaySayArgs = postcard::from_bytes(args).map_err(|_| denied())?;
-    let post = PostArgs {
-        placing: TurnPlacing {
-            room: args.room,
-            thread: None,
-            head: carrier::room_head(call, args.room)?,
-            answers: None,
-            addressed: Vec::new(),
-            once_for: None,
-            continues: None,
-            regenerates: None,
-            started_session: None,
-        },
-        parts: vec![PartArgs {
-            text: format!("{CARRIED_WORDS}\n{}", args.text),
-            quote: None,
-        }],
-        end: End::Complete,
-        level: None,
-    };
-    let ask = kept::Ask::post(call.cx, &post, call.body.ceilings(call.cx)?, None)?;
-    let mut answer = kept::keep(call, ask)?;
-    let Posted { turn, .. } = postcard::from_bytes(&answer.output).map_err(|_| denied())?;
+    let text = format!("{CARRIED_WORDS}\n{}", args.text);
+    let answer = kept::keep(call, carried_ask(call, args.room, text, None)?)?;
     let evidence = RelayEvidence {
         kind: RelayKind::Words,
         actor: call.cx.actor.id,
@@ -56,12 +84,7 @@ pub(super) fn say(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         ask: None,
         option: None,
     };
-    let key = evidence_key(args.room, turn);
-    let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)
-        .map_err(|_| denied())?;
-    answer.batch = answer.batch.expect(key, Expected::Absent).put(draft);
-    answer.output = postcard::to_allocvec(&RelayTurn { turn }).map_err(|_| denied())?;
-    Ok(answer)
+    record(call, args.room, answer, evidence)
 }
 
 pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
@@ -80,7 +103,7 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let chosen = open
         .stored
         .options
-        .iter()
+        .into_iter()
         .find(|opt| opt.id == args.option)
         .ok_or_else(|| refuse(words::RELAY_BAD_OPTION, "unknown choice option".into()))?;
     let text = format!(
@@ -89,29 +112,8 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         chosen.id,
         chosen.then
     );
-    let post = PostArgs {
-        placing: TurnPlacing {
-            room: args.room,
-            thread: None,
-            head: carrier::room_head(call, args.room)?,
-            answers: Some(open.last_msg),
-            addressed: vec![Addressed::Person(binding.lead)],
-            once_for: None,
-            continues: None,
-            regenerates: None,
-            started_session: None,
-        },
-        parts: vec![PartArgs { text, quote: None }],
-        end: End::Complete,
-        level: None,
-    };
-    let kept::Ask::Post { ask, .. } = kept::Ask::post(
-        call.cx,
-        &post,
-        call.body.ceilings(call.cx)?,
-        Some(TurnMark::Carried),
-    )?
-    else {
+    let reply = Some((open.last_msg, binding.lead));
+    let kept::Ask::Post { ask, .. } = carried_ask(call, args.room, text, reply)? else {
         return Err(denied());
     };
     let mut answer = kept::keep(
@@ -122,7 +124,7 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             choice_turn: args.ask,
         },
     )?;
-    let Posted { turn, .. } = postcard::from_bytes(&answer.output).map_err(|_| denied())?;
+    answer.batch = answer.batch.and(open.as_read);
     let evidence = RelayEvidence {
         kind: RelayKind::Press,
         actor: call.cx.actor.id,
@@ -132,15 +134,9 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         call: call.cx.act,
         source: args.source,
         ask: Some(args.ask),
-        option: Some(chosen.id.clone()),
+        option: Some(chosen.id),
     };
-    let key = evidence_key(args.room, turn);
-    let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)
-        .map_err(|_| denied())?;
-    let batch = answer.batch.and(open.as_read);
-    answer.batch = batch.expect(key, Expected::Absent).put(draft);
-    answer.output = postcard::to_allocvec(&RelayTurn { turn }).map_err(|_| denied())?;
-    Ok(answer)
+    record(call, args.room, answer, evidence)
 }
 
 // Never look up evidence for a turn outside the reader's projection.

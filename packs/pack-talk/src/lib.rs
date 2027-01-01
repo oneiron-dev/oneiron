@@ -1,16 +1,8 @@
-//! The pack `talk`: how a conversation hangs together. Turns that follow one another in a room, the trunk and its
-//! threads, the branch one machine reads as the main line, a turn that arrives in parts, and the one rule other
-//! packs build on, `once_for`. It names no agent pack and keeps no list of readers.
+//! Room conversations, branches and threads, including turns delivered in parts.
 //!
-//! Every name the pack declares is a constant here; the declaration is in `declaration.rs`, the forms in
-//! `forms.rs`, the verbs in `body/`. The pure rules sit in modules of their own: the ported ones (`PORTED.md`) and
-//! `turn_plan` (what a post writes), `stream_text` (a turn that arrives in parts).
-//!
-//! The pack is the KEEPER of a conversation (need G50, landed): it fills the core's port
-//! `memory.conversation_keeper`, and every verb that ends in a turn writes the core's kinds `memory.conversation`,
-//! `memory.session`, `memory.turn` and `memory.message` at ONE place, `body::keep`, each row born once. A room has
-//! one conversation (`kept_forms::conversation_of`). The pack declares its own kinds `talk.head`, `talk.line`,
-//! `talk.turn.tail` and `talk.turn.once` beside them, and none of the four.
+//! Talk fills `memory.conversation_keeper`. Every turn goes through `body::kept::keep`,
+//! the sole writer of the core's conversation, session, turn and message rows.
+//! Each room maps to one conversation via [`kept_forms::conversation_of`].
 
 pub mod board_section;
 
@@ -240,8 +232,8 @@ pub mod verbs {
     pub const RELAY_PRESS: Name = Name::new("talk.relay.press");
 }
 
-/// The three powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
-/// `talk.turn.post`, every read and the head move under the power of `talk.read.room`, a job's end under its own.
+/// Grant powers share names with verbs. Some verbs share a power, while
+/// carriers, job ends and relay operations have narrower grants.
 pub mod powers {
     use core_pack_api::base::register::Name;
     pub const POST: Name = super::verbs::TURN_POST;
@@ -259,7 +251,7 @@ pub mod powers {
     /// Relay binding and mail read, each under its own power that no role preset holds.
     pub const RELAY_BIND: Name = super::verbs::RELAY_BIND;
     pub const RELAY_READ: Name = super::verbs::RELAY_READ;
-    pub const RELAY_SAY: Name = Name::new("talk.relay.say");
+    pub const RELAY_SAY: Name = super::verbs::RELAY_SAY;
     pub const RELAY_PRESS: Name = super::verbs::RELAY_PRESS;
 }
 

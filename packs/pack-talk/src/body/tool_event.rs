@@ -14,10 +14,10 @@
 
 use super::super::{Call, refuse};
 use super::LeadMark;
+use super::parse_id_hex as parse_canonical_id_hex;
 use crate::forms::{WakeArgs, WakeMark};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::memory::{EntityBody, Newest, Seen, TABLE_ENTITY, entity_id};
@@ -206,12 +206,6 @@ fn is_spent(call: &Call<'_>, lead_key: &RowKey, event_id: Id) -> bool {
 
 fn event_due_token(id: Id) -> String {
     Id::of(EVENT_DUE, &[&id.to_stored()]).to_hex()
-}
-
-fn parse_canonical_id_hex(text: &str) -> Option<Id> {
-    let bytes: [u8; 33] = hex::decode(text)?;
-    let id = Id::from_stored(&bytes)?;
-    (id.to_hex() == text).then_some(id)
 }
 
 /// The id of the entity at `key`, when its row alone says that it can be a signal here: of the kind, at the act's

@@ -6,7 +6,7 @@ use super::carrier::{
     self, Control, WakeEval, parse_id_hex, room_duplicated_in_map, verify_owner_revision_for,
 };
 use super::{Call, done, refuse};
-use crate::forms::{End, WakeArgs, WakeMark};
+use crate::forms::{End, WakeArgs};
 use crate::kept_forms::{turn_of, turn_row_key};
 use crate::placed::{
     Action, Binding, Claim, Finish, GuardedWake, Outcome, SlotState, WakeInput, decode_read_args,
@@ -235,17 +235,19 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     }
 }
 
+fn required_placement(call: &Call<'_>) -> Result<(Binding, Id), Refusal> {
+    match resolve_placement(call) {
+        PlacementState::Bound { binding, revision } => Ok((binding, revision)),
+        PlacementState::Unbound => Err(refuse(
+            words::SHAPE_REFUSED,
+            "no talk.wake.placement binding is in force at this place".into(),
+        )),
+        PlacementState::Invalid(why) => Err(refuse(words::SHAPE_REFUSED, why.into())),
+    }
+}
+
 fn guarded_read(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
-    let (binding, revision) = match resolve_placement(call) {
-        PlacementState::Bound { binding, revision } => (binding, revision),
-        PlacementState::Unbound => {
-            return Err(refuse(
-                words::SHAPE_REFUSED,
-                "no talk.wake.placement binding is in force at this place".into(),
-            ));
-        }
-        PlacementState::Invalid(why) => return Err(refuse(words::SHAPE_REFUSED, why.into())),
-    };
+    let (binding, revision) = required_placement(call)?;
     check_bound_target(&args, &binding)?;
     if !guarded_reader_allowed(call, &binding) {
         return Err(refuse(
@@ -265,7 +267,10 @@ pub(crate) fn take(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         decode_take_args(raw_args).map_err(|why| refuse(words::INPUT_UNREADABLE, why.into()))?;
     match input {
         WakeInput::Plain(args) => plain_take(call, args),
-        WakeInput::SeatTake { args, action } => guarded_take(call, args, action),
+        WakeInput::SeatTake { args, action } => match action {
+            Action::Claim(claim) => guarded_claim(call, args, claim),
+            Action::Finish(finish) => guarded_finish(call, args, finish),
+        },
         WakeInput::SeatRead(_) => Err(refuse(
             words::INPUT_UNREADABLE,
             "guarded talk.wake.take requires an action".into(),
@@ -320,51 +325,16 @@ fn plain_take(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
     carrier::wake_with_control(call, args, true, precomputed)
 }
 
-fn guarded_take(call: &Call<'_>, args: WakeArgs, action: Action) -> Result<Answer, Refusal> {
-    match action {
-        Action::Claim(claim) => guarded_claim(call, args, claim),
-        Action::Finish(finish) => guarded_finish(call, args, finish),
-    }
-}
-
 fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer, Refusal> {
-    let (binding, revision) = match resolve_placement(call) {
-        PlacementState::Bound { binding, revision } => (binding, revision),
-        PlacementState::Unbound => {
-            return Err(refuse(
-                words::SHAPE_REFUSED,
-                "no talk.wake.placement binding is in force at this place".into(),
-            ));
-        }
-        PlacementState::Invalid(why) => return Err(refuse(words::SHAPE_REFUSED, why.into())),
-    };
+    let (binding, revision) = required_placement(call)?;
     direct_carrier_allowed(call, &binding)?;
     check_bound_target(&args, &binding)?;
 
     let mut eval = carrier::evaluate_wake(call, &args)?;
     let mut slot = SlotRow::load(call)?;
-    let resume_note_id = check_claim_preconditions(call, &eval, &slot.state, revision, &claim)?;
-
-    let reason = eval.due.take().expect("due checked above");
-    let next_takes = eval.mark.takes.checked_add(1).ok_or_else(|| {
-        refuse(
-            words::INPUT_UNREADABLE,
-            "the wake's take count would overflow".into(),
-        )
-    })?;
-    eval.answer.line = format!("taken: {reason}");
-    eval.answer.taken = true;
-    eval.answer.takes = next_takes;
-    eval.took.extend(eval.wake_due);
-    eval.took.truncate(64);
-    let new_mark = WakeMark {
-        read_on: eval.planned.read_on,
-        wake: eval.wake_due.or(eval.mark.wake),
-        took: eval.took,
-        by: call.cx.actor.id,
-        at: call.cx.at,
-        takes: next_takes,
-    };
+    let (resume_note_id, reason) =
+        check_claim_preconditions(call, &mut eval, &slot.state, revision, &claim)?;
+    let new_mark = eval.advance_mark(call, &reason)?;
     slot.state
         .record_win(claim.win, call.cx.at, binding, revision);
 
@@ -391,11 +361,11 @@ fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer
 
 fn check_claim_preconditions(
     call: &Call<'_>,
-    eval: &WakeEval,
+    eval: &mut WakeEval,
     slot: &SlotState,
     revision: Id,
     claim: &Claim,
-) -> Result<Id, Refusal> {
+) -> Result<(Id, String), Refusal> {
     let Control::Resumed {
         ref clock,
         resume_note,
@@ -407,26 +377,26 @@ fn check_claim_preconditions(
         };
         return Err(refuse(words::SHAPE_REFUSED, why));
     };
-    if claim.place != call.cx.place
-        || claim.prior != eval.mark.takes
-        || claim.entry.is_some()
-        || claim.control != clock.stop_revision
-        || claim.revision != revision
-        || eval.due.is_none()
-        || clock.due_token.as_deref() != Some(claim.token.as_str())
-    {
+    let Some(reason) = eval.due.take().filter(|_| {
+        claim.place == call.cx.place
+            && claim.prior == eval.mark.takes
+            && claim.entry.is_none()
+            && claim.control == clock.stop_revision
+            && claim.revision == revision
+            && clock.due_token.as_deref() == Some(claim.token.as_str())
+    }) else {
         return Err(refuse(
             words::SHAPE_REFUSED,
             "claim compare does not match live wake state".into(),
         ));
-    }
+    };
     if !slot.allows_start(clock.gap_s, clock.per_hour, call.cx.at.0) {
         return Err(refuse(
             words::SHAPE_REFUSED,
             "place is busy, inside gap, or at per-hour start cap".into(),
         ));
     }
-    Ok(resume_note)
+    Ok((resume_note, reason))
 }
 
 fn expect_visible_entity(call: &Call<'_>, batch: Batch, entity: Id) -> Batch {
