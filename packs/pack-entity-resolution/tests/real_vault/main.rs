@@ -1,61 +1,88 @@
-//! The pack in a real, rooted vault through the Gate (the set-up of `proofs-host`): install, call, tick. The
-//! observation comes from a stand-in in the place of `tag` (`tag_stand_in`), in exactly the form `tag` publishes.
-//!
-//! The stand-in keeps an observation as a derived Record of Memory's (the lead's answer of 2 Dec: a pack's own act is
-//! given no row of another pack's plain table, ENTRES-N1), so the entry that hears is told of it. A sentence proved
-//! so is "PASSED against a test pack in the place of tagging (a Record of Memory's)".
+//! Test the real resolver and the Gate against tag observations stored as Memory records.
 
-mod forbidden_batches;
+mod former_person_name;
 mod inside_work;
 mod resolve_turn;
+#[path = "../../../test_agent_pack.rs"]
+pub mod support;
 mod tag_stand_in;
 
+use core_gate::core_body::part_a::memory::{ARCHIVE, PUT_ENTITY, PutEntityInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_entity_resolution::forms::{Binding, Choice, Link, MentionAt, Need, NeedArgs, NeedOutput, ReadArgs, ReadOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
+use core_pack_api::{Answer, CompiledBody};
+use pack_entity_resolution::forms::{
+    Binding, Choice, Link, MentionAt, Need, NeedArgs, NeedOutput, ReadArgs, ReadOutput, Rung, SettleArgs,
+    SettleOutput, UnsettleArgs, UnsettleOutput,
+};
 use pack_entity_resolution::tag_forms::{Envelope, MadeBy, Mention, Mood, Observation, Reading};
 use pack_entity_resolution::{declaration, kinds, verbs};
-use proofs_host::{Build, Vault, refused};
-use tag_stand_in::{Observe, Text};
+use proofs_host::{Build, Steered, Steps, Vault, done, refused};
+use support::installed;
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("resolve.tests"), &[b"home"]))
 }
 
-fn vault() -> Vault {
-    let build = Build::default().with_pack(tag_stand_in::declaration(), tag_stand_in::body()).with_pack(declaration(), pack_entity_resolution::body());
-    let mut vault = Vault::open(build);
-    vault.install(&tag_stand_in::declaration());
-    vault.install(&declaration());
-    vault
+fn setup(
+    tagger: impl CompiledBody + Send + Sync + 'static,
+    resolver: impl CompiledBody + Send + Sync + 'static,
+) -> Build {
+    Build::default().with_pack(tag_stand_in::declaration(), tagger).with_pack(declaration(), resolver)
 }
 
-/// A turn of one message: the key of the turn (and of its message).
-fn turn_and_message(vault: &mut Vault, text: &str) -> (RowKey, RowKey) {
-    let (turn, message): (Id, Id) = vault.owner(tag_stand_in::PUT_TURN, &Text(text.into()), home());
-    (RowKey::by_id(TABLE_ENTITY, turn), RowKey::by_id(TABLE_ENTITY, message))
+fn vault() -> Vault {
+    installed(setup(tag_stand_in::body(), pack_entity_resolution::body()))
+}
+
+fn steered(steps: &Steps) -> Vault {
+    installed(setup(
+        Steered::new(tag_stand_in::body(), steps.clone()),
+        Steered::new(pack_entity_resolution::body(), steps.clone()),
+    ))
 }
 
 fn turn(vault: &mut Vault, text: &str) -> RowKey {
-    turn_and_message(vault, text).0
+    let (turn, _): (Id, Id) = vault.owner(tag_stand_in::PUT_TURN, &text, home());
+    RowKey::by_id(TABLE_ENTITY, turn)
 }
 
-fn person(vault: &mut Vault, label: &str, place: Place) -> EntityId {
-    EntityId(vault.owner(tag_stand_in::PUT_PERSON, &Text(label.into()), place))
+fn entity(kind: Name, origin: &str, label: &str, aliases: &[&str]) -> PutEntityInput {
+    PutEntityInput {
+        kind,
+        origin: origin.as_bytes().to_vec(),
+        label: label.into(),
+        fields: aliases.iter().enumerate().map(|(n, a)| (format!("alias.{n}"), a.to_string())).collect(),
+        level: 0,
+        written_from: vec![],
+    }
 }
 
-/// The tagger's observation of `turn`: one person mention for each `(start, end)` of message 0.
+fn put(v: &mut Vault, kind: Name, origin: &str, label: &str, aliases: &[&str]) -> EntityId {
+    let key: RowKey = v.owner_at(PUT_ENTITY, &entity(kind, origin, label, aliases), home());
+    assert_eq!(key.table, TABLE_ENTITY);
+    EntityId(Id::from_stored(&key.key).unwrap())
+}
+
+fn person(vault: &mut Vault, label: &str) -> EntityId {
+    EntityId(vault.owner(tag_stand_in::PUT_PERSON, &label, home()))
+}
+
 fn observe(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)]) -> Vec<MentionAt> {
-    observe_at(vault, turn, spans, Moment(0))
+    publish(vault, turn, observation(spans, Moment(0)))
 }
 
-/// The same, read at `observed_at`: a later moment is a new reading of the turn, which the hearer is told of again.
-fn observe_at(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)], observed_at: Moment) -> Vec<MentionAt> {
-    let observation = observation(spans, observed_at);
-    let _: Id = vault.owner(tag_stand_in::OBSERVE, &Observe { turn: turn.clone(), observation }, home());
-    spans.iter().map(|(start, end)| MentionAt { turn: turn.clone(), message: 0, start: *start, end: *end }).collect()
+fn publish(vault: &mut Vault, turn: &RowKey, observation: Observation) -> Vec<MentionAt> {
+    let places = observation
+        .mentions
+        .iter()
+        .map(|m| MentionAt { turn: turn.clone(), message: m.message, start: m.start, end: m.end })
+        .collect();
+    let _: Id = vault.owner(tag_stand_in::OBSERVE, &(turn, observation), home());
+    places
 }
 
 fn observation(spans: &[(u32, u32)], observed_at: Moment) -> Observation {
@@ -92,27 +119,22 @@ fn observation(spans: &[(u32, u32)], observed_at: Moment) -> Observation {
     }
 }
 
-/// The arguments of a sender's need: its act leaves the vault.
-fn to_send(mention: &MentionAt) -> NeedArgs {
-    NeedArgs { mention: mention.clone(), leaves_vault: true }
-}
-
 fn read(vault: &mut Vault, turn: &RowKey) -> Vec<(MentionAt, Binding, Rung)> {
-    let read: ReadOutput = vault.owner(verbs::READ, &ReadArgs::Turns(vec![turn.clone()]), home());
-    read.links.into_iter().map(|link| (link.mention, link.binding, link.rung)).collect()
+    links(vault, turn).into_iter().map(|link| (link.mention, link.binding, link.rung)).collect()
 }
 
-/// How many rows of this pack's own tables are stored (the vault is closed for the scan and opened again).
 fn rows_of_the_pack(vault: &mut Vault) -> usize {
-    let n = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK || key.table == kinds::PROVISIONAL).count();
-    vault.reopen();
-    n
+    vault
+        .rows_and_reopen()
+        .iter()
+        .filter(|(key, _)| key.table == kinds::LINK || key.table == kinds::PROVISIONAL)
+        .count()
 }
 
 #[test]
 fn resolve_read_decides_a_known_name_by_the_exact_key_rung_writes_nothing_and_reads_the_same_after_a_reopen() {
     let mut vault = vault();
-    let ann = person(&mut vault, "Ann Lee", home());
+    let ann = person(&mut vault, "Ann Lee");
     let said = turn(&mut vault, "I met Ann Lee today");
     let mentions = observe(&mut vault, &said, &[(6, 13)]);
     vault.tick_after(1_000);
@@ -131,33 +153,46 @@ fn links(vault: &mut Vault, turn: &RowKey) -> Vec<Link> {
 }
 
 fn stored_links(vault: &mut Vault) -> Vec<Link> {
-    let found = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK).filter_map(|(_, row)| row.read_in_form::<Link>().ok()).collect();
-    vault.reopen();
-    found
+    vault
+        .rows_and_reopen()
+        .iter()
+        .filter(|(key, _)| key.table == kinds::LINK)
+        .map(|(_, row)| row.read_in_form::<Link>().unwrap())
+        .collect()
 }
 
-/// How many stored rows are of `kind` (the vault is closed for the scan and opened again).
-fn stored_of_kind(vault: &mut Vault, kind: &core_pack_api::base::register::Name) -> usize {
-    let n = vault.stored_rows().into_iter().filter(|(_, row)| &row.kind == kind).count();
-    vault.reopen();
-    n
+fn stored_of_kind(vault: &mut Vault, kind: &Name) -> usize {
+    vault.rows_and_reopen().iter().filter(|(_, row)| &row.kind == kind).count()
 }
 
 fn need_of(vault: &mut Vault, mention: &MentionAt) -> Need {
-    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(mention), home());
+    let args = NeedArgs { mention: mention.clone(), leaves_vault: true };
+    let need: NeedOutput = vault.owner(verbs::NEED, &args, home());
+    assert_eq!(need.mention, *mention);
     need.need
 }
 
-fn someone_new(vault: &mut Vault, mention: &MentionAt) -> EntityId {
-    let settled: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: mention.clone(), choice: Choice::SomeoneNew }, home());
-    let Binding::Known(someone) = settled.binding else { panic!("someone new is known: {settled:?}") };
-    someone
+fn settle(vault: &mut Vault, mention: &MentionAt, choice: Choice) -> Binding {
+    let args = SettleArgs { mention: mention.clone(), choice };
+    let settled: SettleOutput = vault.owner(verbs::SETTLE, &args, home());
+    settled.binding
 }
 
-/// Whether a stored link names an entity, now or in what it was before.
-fn names(link: &Link, entity: EntityId) -> bool {
-    use pack_entity_resolution::rungs::entities;
-    entities(&link.binding).contains(&entity) || link.before.iter().any(|before| entities(&before.binding).contains(&entity))
+fn someone_new(vault: &mut Vault, mention: &MentionAt) -> EntityId {
+    match settle(vault, mention, Choice::SomeoneNew) {
+        Binding::Known(someone) => someone,
+        other => panic!("someone new should be known: {other:?}"),
+    }
+}
+
+fn confirm(vault: &mut Vault, mention: &MentionAt, who: EntityId) {
+    assert_eq!(settle(vault, mention, Choice::Entity(who)), Binding::Known(who));
+}
+
+fn take_back(vault: &mut Vault, mention: &MentionAt) {
+    let args = UnsettleArgs { mention: mention.clone() };
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &args, home());
+    assert!(undone.restored);
 }
 
 #[test]
@@ -165,8 +200,8 @@ fn spans_with_the_same_start_keep_independent_links() {
     use pack_entity_resolution::forms::link_key;
 
     let mut vault = vault();
-    let ann = person(&mut vault, "Ann", home());
-    let ann_li = person(&mut vault, "Ann Li", home());
+    let ann = person(&mut vault, "Ann");
+    let ann_li = person(&mut vault, "Ann Li");
     let said = turn(&mut vault, "Ann Li called");
     let spans = observe(&mut vault, &said, &[(0, 3), (0, 6)]);
     vault.tick_after(1_000);
@@ -198,66 +233,84 @@ fn a_link_with_no_candidate_left_takes_someone_new_or_an_entity_of_its_kind_and_
     // A role phrase of a turn with no author: the lookup stores no candidate and makes no row.
     let said = turn(&mut vault, "my manager called");
     let phrase = observe(&mut vault, &said, &[(0, 10)]);
-    let ann = person(&mut vault, "Ann Lee", home());
-    let other = person(&mut vault, "Cy Dunn", home());
-    let hill: Id = vault.owner(tag_stand_in::PUT_PLACE, &Text("Dunn Hill".into()), home());
+    let ann = person(&mut vault, "Ann Lee");
+    let other = person(&mut vault, "Cy Dunn");
+    let hill = put(&mut vault, tag_stand_in::PLACE, "hill", "Dunn Hill", &[]);
     let sent = turn(&mut vault, "send it to Ann Lee");
     let named = observe(&mut vault, &sent, &[(11, 18)]);
     vault.tick_after(1_000);
     assert_eq!(links(&mut vault, &said)[0].binding, Binding::Candidates(vec![]));
     let manager = someone_new(&mut vault, &phrase[0]);
-    assert_eq!((stored_of_kind(&mut vault, &kinds::PROVISIONAL), stored_of_kind(&mut vault, &kinds::SOMEONE)), (1, 1), "the row is made from the mention's own observation, and one entity is put");
+    assert_eq!(
+        (stored_of_kind(&mut vault, &kinds::PROVISIONAL), stored_of_kind(&mut vault, &kinds::SOMEONE)),
+        (1, 1),
+        "the row is made from the mention's own observation, and one entity is put"
+    );
     assert_eq!(need_of(&mut vault, &phrase[0]), Need::Settled(manager));
 
     // A link the lookup bound by the key is KNOWN; the take-back says "not that person" and stands over a replay.
     assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(ann));
-    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: named[0].clone() }, home());
-    assert!(undone.restored, "a known link is taken back as well as a settled one");
+    take_back(&mut vault, &named[0]);
     assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] });
-    observe_at(&mut vault, &sent, &[(11, 18)], Moment(1));
+    publish(&mut vault, &sent, observation(&[(11, 18)], Moment(1)));
     vault.tick_after(1_000);
-    assert_eq!(links(&mut vault, &sent)[0].binding, Binding::Candidates(vec![]), "the lookup does not bind it again");
+    assert_eq!(
+        links(&mut vault, &sent)[0].binding,
+        Binding::Candidates(vec![]),
+        "the lookup does not bind it again"
+    );
     // With no candidate left an entity of the label's kind is chosen; a place is not a person.
-    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleArgs { mention: named[0].clone(), choice: Choice::Entity(EntityId(hill)) }, home()));
+    let wrong_kind = SettleArgs { mention: named[0].clone(), choice: Choice::Entity(hill) };
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &wrong_kind, home()));
     assert_eq!(refusal.word, pack_entity_resolution::words::NO_SUCH_ENTITY);
-    let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: named[0].clone(), choice: Choice::Entity(other) }, home());
-    assert_eq!(chosen.binding, Binding::Known(other));
+    confirm(&mut vault, &named[0], other);
     assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(other));
 }
 
 #[test]
 fn a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate() {
-    let build = Build::default().with_pack(tag_stand_in::declaration(), tag_stand_in::body()).with_pack(declaration(), forbidden_batches::body());
-    let mut vault = Vault::open(build);
-    vault.install(&tag_stand_in::declaration());
-    vault.install(&declaration());
-    let (kept, gone) = (person(&mut vault, "Ann Lee", home()), person(&mut vault, "Ann Li", home()));
-    let claim = refused(vault.owner_answer(verbs::SETTLE, &(kept.0, gone.0), home()));
-    assert_eq!(claim.word.as_str(), "gate.not_your_table", "the Gate refuses a claim in this pack's batch: {}", claim.why);
-    let merge = refused(vault.owner_answer(verbs::UNSETTLE, &(kept.0, gone.0), home()));
-    assert_eq!(merge.word.as_str(), "gate.not_your_table", "the Gate refuses a merge in this pack's batch: {}", merge.why);
-    let stored = vault.stored_rows();
-    vault.reopen();
-    assert_eq!(stored.iter().filter(|(key, _)| key.table == core_pack_api::rows::memory::TABLE_CLAIM).count(), 0, "no claim is stored");
-    let labels: Vec<String> = stored.iter().filter(|(_, row)| row.kind == tag_stand_in::PERSON).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>()).map(|body| body.label).collect();
-    assert!(labels.len() == 2 && labels.contains(&"Ann Lee".to_string()) && labels.contains(&"Ann Li".to_string()), "both entities stand as they were: {labels:?}");
+    use core_pack_api::rows::memory::{ClaimId, EntityBody, TABLE_CLAIM, claim_key};
+    use core_pack_api::rows::store::{Batch, Draft};
+
+    let steps = Steps::default();
+    let mut vault = steered(&steps);
+    let kept = person(&mut vault, "Ann Lee");
+    let gone = person(&mut vault, "Ann Li");
+    let claim = Draft::of(claim_key(kept, ClaimId(gone.0)), TABLE_CLAIM, home(), &"a claim drafted by hand");
+    let merged = EntityBody::new(tag_stand_in::PERSON, "Ann Lee, Ann Li");
+    let overwrite = Draft::of(RowKey::by_id(TABLE_ENTITY, kept.0), tag_stand_in::PERSON, home(), &merged);
+    let merge = Batch::new().put(overwrite).delete(RowKey::by_id(TABLE_ENTITY, gone.0));
+    for (verb, batch) in [(verbs::SETTLE, Batch::new().put(claim)), (verbs::UNSETTLE, merge)] {
+        steps.next(verb.clone(), move |_| Ok(Answer { batch, ..Answer::default() }));
+        let refusal = refused(vault.owner_answer(verb, &(kept.0, gone.0), home()));
+        assert_eq!(refusal.word.as_str(), "gate.not_your_table", "{}", refusal.why);
+    }
+    let stored = vault.rows_and_reopen();
+    assert!(!stored.iter().any(|(key, _)| key.table == TABLE_CLAIM));
+    let mut labels: Vec<_> = stored
+        .iter()
+        .filter(|(_, row)| row.kind == tag_stand_in::PERSON)
+        .map(|(_, row)| row.read::<EntityBody>().unwrap().label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["Ann Lee", "Ann Li"]);
 }
 
 // Guards: resolve names no entity to a reader who is not shown that entity.
 #[test]
 fn resolve_read_names_no_entity_the_reader_is_not_shown() {
     let mut vault = vault();
-    let unseen = person(&mut vault, "Ann Lee", home());
+    let unseen = person(&mut vault, "Ann Lee");
     let said = turn(&mut vault, "I met Ann Lee today");
     let mentions = observe(&mut vault, &said, &[(6, 13)]);
     vault.tick_after(1_000);
     assert_eq!(read(&mut vault, &said)[0].1, Binding::Known(unseen), "the Owner is shown the contact and reads it known");
     // The contact archived: the member's place still reaches it, her view no longer shows it.
     let entity = RowKey::by_id(TABLE_ENTITY, unseen.0);
-    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&entity).expect("plain data"), ..core_pack_api::ActInput::default() };
-    proofs_host::done(vault.owner_frame(core_pack_api::base::register::Name::new("memory.archive"), frame, home()), &core_pack_api::base::register::Name::new("memory.archive"));
+    done(vault.call_at(None, ARCHIVE, &entity, home()), &ARCHIVE);
     let member = vault.let_in("a member at home", Some(home()));
-    let answer = vault.call_as(&member.key, verbs::READ, &ReadArgs::Turns(vec![said.clone()]), home());
-    let read_out: ReadOutput = proofs_host::decode(&proofs_host::done(answer, &verbs::READ).0);
-    assert_eq!(read_out.links.iter().map(|link| (&link.mention, &link.binding)).collect::<Vec<_>>(), vec![(&mentions[0], &Binding::Candidates(vec![]))], "the member is served the mention as if the contact were absent");
+    let read_out: ReadOutput = vault.done_by(Some(member.key), verbs::READ, &ReadArgs::Turns(vec![said]), home());
+    assert_eq!(read_out.links.len(), 1);
+    assert_eq!(read_out.links[0].mention, mentions[0]);
+    assert_eq!(read_out.links[0].binding, Binding::Candidates(vec![]));
 }
