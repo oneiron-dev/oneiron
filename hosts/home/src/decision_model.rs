@@ -57,7 +57,7 @@ struct WalkReader<'a> {
     rules: Vec<RuleRow>,
     deadline: Option<Instant>,
     about: Id,
-    context: &'a [String],
+    context: Vec<String>,
 }
 
 fn valid(rung: Rung, question: &DecisionQuestion, a: &RungAnswer) -> bool {
@@ -86,7 +86,9 @@ impl Reader for WalkReader<'_> {
         if rung == Rung::Rule {
             return rung_read::read_rules(&self.rules, question, self.about);
         }
-        let read = self.seat.try_read(rung, question, self.about, self.context);
+        let read = self
+            .seat
+            .try_read(rung, question, self.about, &self.context);
         if !self.may_start() {
             let pin = match read {
                 Read::Answer(a) => Some(a.pin),
@@ -132,11 +134,14 @@ impl DecisionModel for HomeDecisionModel {
         let Some(seat) = self.seat.as_deref() else {
             return TypedAnswer::Abstain;
         };
-        let context: Vec<_> = question.context.iter().map(ToString::to_string).collect();
         let input = TypedInput {
             asks: question.asks.as_str(),
             about: question.about,
-            context: &context.iter().map(String::as_str).collect::<Vec<_>>(),
+            context: &question
+                .context
+                .iter()
+                .map(Name::as_str)
+                .collect::<Vec<_>>(),
             labels: &question.labels.iter().map(Name::as_str).collect::<Vec<_>>(),
         };
         let mut reader = WalkReader {
@@ -144,23 +149,22 @@ impl DecisionModel for HomeDecisionModel {
             deadline: seat.deadline(),
             rules: seat.rules(),
             about: input.about,
-            context: &context,
+            context: question.context.iter().map(ToString::to_string).collect(),
         };
         let (answer, _) =
             sureness::decide_typed(&input, &seat.rungs(), &seat.policy(), &mut reader);
-        let Some((chosen, chance_permille)) = answer else {
-            return TypedAnswer::Abstain;
-        };
-        match question
-            .labels
-            .iter()
-            .find(|label| label.as_str() == chosen)
+        if let Some((chosen, chance_permille)) = answer
+            && let Some(label) = question
+                .labels
+                .iter()
+                .find(|label| label.as_str() == chosen)
         {
-            Some(label) => TypedAnswer::Label {
+            TypedAnswer::Label {
                 label: label.clone(),
                 chance_permille,
-            },
-            None => TypedAnswer::Abstain,
+            }
+        } else {
+            TypedAnswer::Abstain
         }
     }
 }
