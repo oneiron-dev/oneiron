@@ -340,19 +340,14 @@ impl<'a> Wanted<'a> {
     /// The order candidates are tried in: for an explicit caller class list, caller order; for a
     /// wildcard (`""` or `"any"`), lowest eligible listed rate with deterministic tie-break by
     /// `class`, then `region`. `policy.classes` is an allow-list only, never an ordering.
-    fn rank(&self, listing: &Listing) -> (usize, u64, String, String) {
+    fn rank<'b>(&self, listing: &'b Listing) -> (usize, u64, &'b str, &'b str) {
         let class = listing.class.as_str();
         let order = self
             .classes
             .as_ref()
             .and_then(|list| list.iter().position(|c| *c == class))
             .unwrap_or(0);
-        (
-            order,
-            listing.cents,
-            listing.class.clone(),
-            listing.region.clone(),
-        )
+        (order, listing.cents, class, &listing.region)
     }
 }
 
@@ -363,7 +358,7 @@ pub fn candidates(catalogue: &[Listing], wanted: &Wanted) -> Vec<Listing> {
         .filter(|l| wanted.eligible(l))
         .cloned()
         .collect();
-    found.sort_by_key(|listing| wanted.rank(listing));
+    found.sort_by(|a, b| wanted.rank(a).cmp(&wanted.rank(b)));
     found.dedup();
     found
 }

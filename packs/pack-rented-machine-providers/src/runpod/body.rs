@@ -16,10 +16,10 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer};
 use core_pack_api::{HookOutcome, HookPoint, LookUpVerdict, OutcomeTold, OutsideOutcome, Pin};
-use core_pack_api::{PortCall, ReadLogged, armed_about, read_input};
+use core_pack_api::{PortCall, ReadLogged, RequestFrame, armed_about, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct RunpodBody {
     declaration: Declaration,
@@ -335,7 +335,7 @@ fn setting_count(cx: &ActContext, key: &Name) -> Result<u64, Refusal> {
 }
 
 /// Counts checked before any send: `max_open == 0` or `max_new` already reached cannot improve.
-fn static_admitted(cx: &ActContext, own: &Ledger) -> Result<(), Refusal> {
+fn opening_limit(cx: &ActContext, own: &Ledger) -> Result<u64, Refusal> {
     let max_open = setting_count(cx, &keys::MAX_OPEN)?;
     let max_new = setting_count(cx, &keys::MAX_NEW)?;
     if max_open == 0 {
@@ -350,12 +350,10 @@ fn static_admitted(cx: &ActContext, own: &Ledger) -> Result<(), Refusal> {
         );
         return Err(Refusal::new(words::TOO_MANY_NEW, why));
     }
-    Ok(())
+    Ok(max_open)
 }
 
-/// `max_open` bounds the leases still open; `max_new` every lease ever made, closed ones included.
-fn admitted(cx: &ActContext, own: &Ledger) -> Result<(), Refusal> {
-    let max_open = setting_count(cx, &keys::MAX_OPEN)?;
+fn check_open(own: &Ledger, max_open: u64) -> Result<(), Refusal> {
     if own.open >= max_open {
         let why = format!(
             "{} leases are open: {} allows {max_open}",
@@ -364,7 +362,7 @@ fn admitted(cx: &ActContext, own: &Ledger) -> Result<(), Refusal> {
         );
         return Err(Refusal::new(words::TOO_MANY_OPEN, why));
     }
-    static_admitted(cx, own)
+    Ok(())
 }
 
 fn lease_key(account: &Id, key: &Id) -> RowKey {
@@ -391,7 +389,6 @@ fn lease_of(cx: &ActContext, view: &dyn View, account: &Id, key: &Id) -> Option<
     own_lease(cx, view, &lease_key(account, key))
 }
 
-/// Every lease the act's view gives.
 fn leases(view: &dyn View) -> Vec<(Row, LeaseRow)> {
     let rows = view
         .scan(&kinds::LEASE, b"")
@@ -406,31 +403,30 @@ fn leases(view: &dyn View) -> Vec<(Row, LeaseRow)> {
         .collect()
 }
 
-/// What this filler's own leases hold.
-fn ledger(view: &dyn View) -> Ledger {
+fn ledger(leases: &[(Row, LeaseRow)]) -> Ledger {
     let add = |ledger: Ledger, (_, lease): &(Row, LeaseRow)| {
         ledger.with(lease.open, lease.booked, lease.measured)
     };
-    leases(view).iter().fold(Ledger::default(), add)
+    leases.iter().fold(Ledger::default(), add)
 }
 
 /// Settles every stored lease of `account` against `snapshot`, returning the live ledger, the
 /// batch of lease updates, and any lease keys whose bill just became measured (to disarm).
 fn settled_leases(
     cx: &ActContext,
-    view: &dyn View,
+    leases: Vec<(Row, LeaseRow)>,
     account: &Id,
     snapshot: &Snapshot,
 ) -> Result<(Ledger, Batch, Vec<RowKey>), Refusal> {
     let mut own = Ledger::default();
     let mut batch = Batch::new();
     let mut disarmed = Vec::new();
-    for (row, lease) in leases(view) {
-        let after = if &lease.account == account {
-            settle(lease.clone(), snapshot)
-        } else {
-            lease.clone()
-        };
+    for (row, lease) in leases {
+        if &lease.account != account {
+            own = own.with(lease.open, lease.booked, lease.measured);
+            continue;
+        }
+        let after = settle(lease.clone(), snapshot);
         if row.place.is_inside(&cx.place) {
             batch = batch.and(rewrite(&row, &lease, &after)?);
             if lease.measured.is_none() && after.measured.is_some() {
@@ -442,7 +438,6 @@ fn settled_leases(
     Ok((own, batch, disarmed))
 }
 
-/// The batch that leaves a lease as `after`: nothing when it did not change.
 fn rewrite(row: &Row, before: &LeaseRow, after: &LeaseRow) -> Result<Batch, Refusal> {
     if before == after {
         return Ok(Batch::new());
@@ -514,18 +509,13 @@ fn not_eligible(snapshot: &Snapshot, wanted: &Wanted) -> Refusal {
 
 /// The quote: the first eligible candidate of what is asked, with `RentTerms.rate` per second in
 /// cents rounded up (never 0). Logged via `VerbDecl::logged_in` so `up` recovers `disk_mib`.
-fn quote(
-    cx: &ActContext,
-    _view: &dyn View,
-    core: &dyn CoreCalls,
-    ask: RentQuoteAsk,
-) -> Result<Answer, Refusal> {
-    let (policy, _package) = judged(cx, core)?;
+fn quote(cx: &ActContext, core: &dyn CoreCalls, ask: RentQuoteAsk) -> Result<Answer, Refusal> {
+    let (policy, _) = judged(cx, core)?;
     if policy.limits.owner_cents == 0 {
         return Err(no_headroom(0, 0));
     }
-    let _cards = gpu_count(&ask.request)?;
-    let (snapshot, _balance) = fresh(snapshot(core, &ask.account, None)?, cx.at)?;
+    gpu_count(&ask.request)?;
+    let (snapshot, _) = fresh(snapshot(core, &ask.account, None)?, cx.at)?;
     let classes = policy.classes.as_deref();
     let wanted = Wanted::of(&ask.class, &ask.region, classes, policy.rate_cents);
     let found = wire::candidates(&snapshot.catalogue, &wanted);
@@ -576,16 +566,10 @@ fn run_span(
     let Some(span) = ends_at.0.checked_sub(quoted_at.0) else {
         return Err(out("the end precedes the quote".into()));
     };
-    let Some(run) = span.checked_sub(wire::OVERHEAD_MS) else {
-        return Err(out(format!(
-            "{span} ms hold no run past startup and teardown"
-        )));
-    };
-    if run == 0 && policy.run_min_ms != Some(0) {
-        return Err(out(format!(
-            "{span} ms hold no run past startup and teardown"
-        )));
-    }
+    let run = span
+        .checked_sub(wire::OVERHEAD_MS)
+        .filter(|&run| run > 0 || policy.run_min_ms == Some(0))
+        .ok_or_else(|| out(format!("{span} ms hold no run past startup and teardown")))?;
     let short = policy.run_min_ms.is_some_and(|min| run < min);
     if short || policy.run_max_ms.is_some_and(|max| run > max) {
         return Err(out(format!(
@@ -646,38 +630,30 @@ fn quote_matches(
 fn find_quoted_ask(
     cx: &ActContext,
     view: &dyn View,
+    leases: &[(Row, LeaseRow)],
     ask: &RentUp,
     terms: &RentTerms,
 ) -> Result<(Vec<u8>, RentQuoteAsk), Refusal> {
-    let mut matches: Vec<(Vec<u8>, RentQuoteAsk)> = view
+    let matches = view
         .scan(&kinds::QUOTE_LOG, b"")
         .into_iter()
-        .filter_map(|(k, row)| quote_matches(cx, &row, ask, terms).map(|q| (k, q)))
-        .collect();
-    if matches.is_empty() {
-        return Err(Refusal::new(
-            words::TERMS_NOT_HANDED,
-            "no recorded quote matches the handed terms",
-        ));
-    }
-    if matches.len() == 1 {
-        return Ok(matches.swap_remove(0));
-    }
-    let used: Vec<Vec<u8>> = leases(view)
-        .into_iter()
-        .filter_map(|(_, lease)| lease.quote_key)
-        .collect();
-    let fresh = |item: &(Vec<u8>, RentQuoteAsk)| !used.contains(&item.0);
-    let exact = |item: &(Vec<u8>, RentQuoteAsk)| {
-        item.1.class == terms.class && item.1.region == terms.region
-    };
-    let pos = matches
+        .filter_map(|(k, row)| quote_matches(cx, &row, ask, terms).map(|q| (k, q)));
+    let used: BTreeSet<_> = leases
         .iter()
-        .position(|m| fresh(m) && exact(m))
-        .or_else(|| matches.iter().position(fresh))
-        .or_else(|| matches.iter().position(exact))
-        .unwrap_or(0);
-    Ok(matches.swap_remove(pos))
+        .filter_map(|(_, lease)| lease.quote_key.as_ref())
+        .collect();
+    // Prefer an unused quote, then an exact match. Preserve scan order on ties.
+    matches
+        .min_by_key(|(key, quote)| {
+            let exact = quote.class == terms.class && quote.region == terms.region;
+            (used.contains(key), !exact)
+        })
+        .ok_or_else(|| {
+            Refusal::new(
+                words::TERMS_NOT_HANDED,
+                "no recorded quote matches the handed terms",
+            )
+        })
 }
 
 /// The exact quoted `(class, region)` listing in the current snapshot and the dearest eligible
@@ -705,9 +681,6 @@ fn selected(
     Ok((listing.clone(), dearest))
 }
 
-/// Up: one key makes at most one pod. A lease of the key that stands is followed, never made
-/// again; else the policy, the counts, the terms, the recorded quote, the run, RunPod's snapshot
-/// and the headroom are judged, the create is journalled with the lease, and the guard is armed.
 fn up(
     cx: &ActContext,
     view: &dyn View,
@@ -715,24 +688,25 @@ fn up(
     ask: RentUp,
 ) -> Result<Answer, Refusal> {
     if let Some((row, lease)) = lease_of(cx, view, &ask.account, &ask.key) {
-        return again(core, row, lease);
+        return LeaseAction::Observe.apply(core, row, lease);
     }
     let (policy, package) = judged(cx, core)?;
-    let own = ledger(view);
-    static_admitted(cx, &own)?;
+    let leases = leases(view);
+    let own = ledger(&leases);
+    let max_open = opening_limit(cx, &own)?;
     cap_left(&policy, &own)?;
     let terms = ask
         .terms
         .as_ref()
         .ok_or_else(|| Refusal::new(words::TERMS_NOT_HANDED, "the start carries no quote terms"))?;
     check_terms(&ask, terms)?;
-    let (quote_key, quoted_ask) = find_quoted_ask(cx, view, &ask, terms)?;
+    let (quote_key, quoted_ask) = find_quoted_ask(cx, view, &leases, &ask, terms)?;
     let cards = gpu_count(&quoted_ask.request)?;
     let scratch_gib = wire::scratch_gib(quoted_ask.request.disk_mib);
     let span = run_span(&policy, terms.quoted_at, ask.ends_at, cx.at)?;
     let (snapshot, balance) = fresh(snapshot(core, &ask.account, None)?, cx.at)?;
-    let (own, updates, disarmed) = settled_leases(cx, view, &ask.account, &snapshot)?;
-    admitted(cx, &own)?;
+    let (own, updates, disarmed) = settled_leases(cx, leases, &ask.account, &snapshot)?;
+    check_open(&own, max_open)?;
     if snapshot
         .pod(&ask.account.to_hex(), &ask.key.to_hex(), None)
         .is_some()
@@ -749,19 +723,30 @@ fn up(
     if booked > headroom {
         return Err(no_headroom(booked, headroom));
     }
+    let create = Create {
+        account: ask.account.to_hex(),
+        key: ask.key.to_hex(),
+        class: listing.class,
+        region: listing.region,
+        stop_at: ask.ends_at.0,
+        package,
+        gpu_count: cards,
+        scratch_gib,
+        stream: true,
+    };
+    let sent = journal(core, ports::CREATE, wire::create(&create))?;
     let lease = LeaseRow {
         account: ask.account,
         key: ask.key,
-        class: listing.class,
-        region: listing.region,
+        class: create.class,
+        region: create.region,
         listed: listing.cents,
         priced: dearest,
-        stop_at: ask.ends_at.0,
+        stop_at: create.stop_at,
         opening,
         booked,
         measured: None,
-        // Never stored as it is: `create` sets it to the journalled request's id.
-        create: ask.key,
+        create: sent,
         end: None,
         ended_resource: None,
         resource: None,
@@ -770,48 +755,6 @@ fn up(
         open: true,
         quote_key: Some(quote_key),
     };
-    create(
-        cx,
-        core,
-        &package,
-        cards,
-        scratch_gib,
-        lease,
-        updates,
-        disarmed,
-    )
-}
-
-/// Journals the paid POST under RunPod's idempotency key, with the lease that books it, and arms
-/// the guard within 30 s.
-#[allow(clippy::too_many_arguments)]
-fn create(
-    cx: &ActContext,
-    core: &dyn CoreCalls,
-    package: &str,
-    cards: u64,
-    scratch_gib: u64,
-    mut lease: LeaseRow,
-    updates: Batch,
-    disarmed: Vec<RowKey>,
-) -> Result<Answer, Refusal> {
-    let ask = Create {
-        account: lease.account.to_hex(),
-        key: lease.key.to_hex(),
-        class: lease.class.clone(),
-        region: lease.region.clone(),
-        stop_at: lease.stop_at,
-        package: package.to_string(),
-        gpu_count: cards,
-        scratch_gib,
-        stream: true,
-    };
-    let request = wire::create(&ask);
-    let encoded = request.encode();
-    no_secret(core, &encoded)?;
-    let call = PortCall::new(ports::PROVIDER, ports::CREATE);
-    let sent = core.call_port(&call, &encoded, None).journalled()?;
-    lease.create = request_id(&sent.act, sent.number);
     let key = lease_key(&lease.account, &lease.key);
     let draft = Draft::in_form(key.clone(), kinds::LEASE, cx.place, &lease);
     let draft = draft.map_err(|_| unreadable("the lease"))?;
@@ -859,7 +802,6 @@ fn settle(mut lease: LeaseRow, snapshot: &Snapshot) -> LeaseRow {
     lease
 }
 
-/// What the port answers of a settled lease.
 fn state_of(lease: &LeaseRow, snapshot: &Snapshot) -> RentState {
     if lease.gone || !lease.open {
         let billed_ms = lease.resource.is_none().then_some(0);
@@ -875,33 +817,57 @@ fn state_of(lease: &LeaseRow, snapshot: &Snapshot) -> RentState {
     }
 }
 
-/// Up for a key whose lease stands: correlates by `(account, key)` and stored id without ever
-/// issuing a duplicate POST or advancing to another candidate.
-fn again(core: &dyn CoreCalls, row: Row, lease: LeaseRow) -> Result<Answer, Refusal> {
-    if lease.measured.is_some() {
-        return answer(&state_of(&lease, &Snapshot::default()), Batch::new());
-    }
-    let snapshot = snapshot(core, &lease.account, Some(&lease.key))?;
-    let settled = settle(lease.clone(), &snapshot);
-    let out = answer(
-        &state_of(&settled, &snapshot),
-        rewrite(&row, &lease, &settled)?,
-    )?;
-    if settled.measured.is_some() {
-        let key = lease_key(&settled.account, &settled.key);
-        return Ok(out.disarming(verbs::GUARD, key));
-    }
-    Ok(out)
+/// Repeating Up observes the existing lease. Only Down may ask to end the pod.
+enum LeaseAction {
+    Observe,
+    Stop,
 }
 
-/// Journals the end of a pod: RunPod's DELETE of it, looked up by the lease's key if it ends
-/// unknown.
-fn end(core: &dyn CoreCalls, pod: &Pod, lease: &LeaseRow) -> Result<Id, Refusal> {
-    let request = wire::end(&pod.id, &lease.account.to_hex(), &lease.key.to_hex());
-    let request = request.ok_or_else(|| unreadable("RunPod's id of the pod"))?;
+impl LeaseAction {
+    fn apply(self, core: &dyn CoreCalls, row: Row, lease: LeaseRow) -> Result<Answer, Refusal> {
+        if lease.measured.is_some() {
+            return answer(&state_of(&lease, &Snapshot::default()), Batch::new());
+        }
+        let snapshot = snapshot(core, &lease.account, Some(&lease.key))?;
+        let mut settled = settle(lease.clone(), &snapshot);
+        let state = match self {
+            Self::Stop if settled.measured.is_none() && !settled.gone => {
+                settled.stop = true;
+                if let Some(pod) = pod_of(&settled, &snapshot) {
+                    send_end_once(core, pod, &mut settled)?;
+                }
+                RentState::Asked
+            }
+            Self::Stop if settled.measured.is_none() => RentState::Gone { billed_ms: None },
+            Self::Stop | Self::Observe => state_of(&settled, &snapshot),
+        };
+        let out = answer(&state, rewrite(&row, &lease, &settled)?)?;
+        if settled.measured.is_some() {
+            let key = lease_key(&settled.account, &settled.key);
+            return Ok(out.disarming(verbs::GUARD, key));
+        }
+        Ok(out)
+    }
+
+    fn run(
+        self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        ask: RentLookUp,
+    ) -> Result<Answer, Refusal> {
+        match lease_of(cx, view, &ask.account, &ask.key) {
+            Some((row, lease)) => self.apply(core, row, lease),
+            None if ask.up_told == Some(false) => answer(&RentState::NotThere, Batch::new()),
+            None => answer(&RentState::CannotTell, Batch::new()),
+        }
+    }
+}
+
+fn journal(core: &dyn CoreCalls, operation: Name, request: RequestFrame) -> Result<Id, Refusal> {
     let encoded = request.encode();
     no_secret(core, &encoded)?;
-    let call = PortCall::new(ports::PROVIDER, ports::END);
+    let call = PortCall::new(ports::PROVIDER, operation);
     let sent = core.call_port(&call, &encoded, None).journalled()?;
     Ok(request_id(&sent.act, sent.number))
 }
@@ -909,84 +875,12 @@ fn end(core: &dyn CoreCalls, pod: &Pod, lease: &LeaseRow) -> Result<Id, Refusal>
 fn send_end_once(core: &dyn CoreCalls, pod: &Pod, lease: &mut LeaseRow) -> Result<(), Refusal> {
     let already = lease.end.is_some() || lease.ended_resource.as_deref() == Some(pod.id.as_str());
     if !already {
-        lease.end = Some(end(core, pod, lease)?);
+        let request = wire::end(&pod.id, &lease.account.to_hex(), &lease.key.to_hex())
+            .ok_or_else(|| unreadable("RunPod's id of the pod"))?;
+        lease.end = Some(journal(core, ports::END, request)?);
         lease.ended_resource = Some(pod.id.clone());
     }
     Ok(())
-}
-
-/// Down: sends at most one DELETE for a pod listed in the same act's snapshot; answers `Gone` only
-/// once the pod is gone from `pods`, and answers from the stored row with no sends once measured.
-fn down(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    ask: RentDown,
-) -> Result<Answer, Refusal> {
-    let Some((row, lease)) = lease_of(cx, view, &ask.account, &ask.key) else {
-        let state = if ask.up_told == Some(false) {
-            RentState::NotThere
-        } else {
-            RentState::CannotTell
-        };
-        return answer(&state, Batch::new());
-    };
-    if lease.measured.is_some() {
-        return answer(&state_of(&lease, &Snapshot::default()), Batch::new());
-    }
-    let snapshot = snapshot(core, &lease.account, Some(&lease.key))?;
-    let mut settled = settle(lease.clone(), &snapshot);
-    if settled.measured.is_some() {
-        let out = answer(
-            &state_of(&settled, &snapshot),
-            rewrite(&row, &lease, &settled)?,
-        )?;
-        let key = lease_key(&settled.account, &settled.key);
-        return Ok(out.disarming(verbs::GUARD, key));
-    }
-    if settled.gone {
-        return answer(
-            &RentState::Gone { billed_ms: None },
-            rewrite(&row, &lease, &settled)?,
-        );
-    }
-    settled.stop = true;
-    if let Some(pod) = pod_of(&settled, &snapshot) {
-        send_end_once(core, pod, &mut settled)?;
-    }
-    answer(&RentState::Asked, rewrite(&row, &lease, &settled)?)
-}
-
-/// LookUp: correlates the pod of a key, stores its id once seen, and once measured answers from
-/// the stored row with no sends.
-fn look_up(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    ask: RentLookUp,
-) -> Result<Answer, Refusal> {
-    let Some((row, lease)) = lease_of(cx, view, &ask.account, &ask.key) else {
-        let state = if ask.up_told == Some(false) {
-            RentState::NotThere
-        } else {
-            RentState::CannotTell
-        };
-        return answer(&state, Batch::new());
-    };
-    if lease.measured.is_some() {
-        return answer(&state_of(&lease, &Snapshot::default()), Batch::new());
-    }
-    let snapshot = snapshot(core, &lease.account, Some(&lease.key))?;
-    let settled = settle(lease.clone(), &snapshot);
-    let out = answer(
-        &state_of(&settled, &snapshot),
-        rewrite(&row, &lease, &settled)?,
-    )?;
-    if settled.measured.is_some() {
-        let key = lease_key(&settled.account, &settled.key);
-        return Ok(out.disarming(verbs::GUARD, key));
-    }
-    Ok(out)
 }
 
 /// RunPod's wire proves creation by a matching pod id. It has no refusal that proves the
@@ -1169,10 +1063,27 @@ impl CompiledBody for RunpodBody {
         let end_ask = || rent::read_whole(&args).ok_or_else(|| unreadable("the end's ask"));
         let look = || rent::read_whole(&args).ok_or_else(|| unreadable("the look-up's ask"));
         match name {
-            n if n == &verbs::QUOTE => quote(cx, view, core, read(&args, "the quote's ask")?),
+            n if n == &verbs::QUOTE => quote(cx, core, read(&args, "the quote's ask")?),
             n if n == &verbs::UP => up(cx, view, core, start()?),
-            n if n == &verbs::DOWN => down(cx, view, core, end_ask()?),
-            n if n == &verbs::LOOK_UP => look_up(cx, view, core, look()?),
+            n if n == &verbs::DOWN => {
+                let RentDown {
+                    account,
+                    key,
+                    up_told,
+                    ..
+                } = end_ask()?;
+                LeaseAction::Stop.run(
+                    cx,
+                    view,
+                    core,
+                    RentLookUp {
+                        account,
+                        key,
+                        up_told,
+                    },
+                )
+            }
+            n if n == &verbs::LOOK_UP => LeaseAction::Observe.run(cx, view, core, look()?),
             n if n == &verbs::OUTCOME => outcome(cx, view, core, read(&args, "the outcome told")?),
             n if n == &verbs::STATEMENT => statement(cx, view, core, &args),
             _ => Err(no_verb()),

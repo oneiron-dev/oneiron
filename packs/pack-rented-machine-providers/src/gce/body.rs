@@ -147,6 +147,14 @@ impl Gce {
         Ok(Gce { id, labels: Labels { tag: wire::account_tag(&stored.place.world, &id), key: wire::key_label(key) }, row })
     }
 
+    /// A missing or malformed listing cannot prove absence.
+    fn tagged(&self, core: &dyn CoreCalls) -> Result<BoxesSeen, Refusal> {
+        let request = self.login(wire::find_tagged(&self.row.project, &self.labels.tag));
+        let far = read_outside(core, ports::FIND, request)?;
+        let (whole, boxes) = wire::read_tagged(&far, &self.labels.tag).unwrap_or_default();
+        Ok(BoxesSeen { whole, boxes })
+    }
+
     /// The request with the account's kept login, bound to GCE's compute host alone.
     fn login(&self, mut request: RequestFrame) -> RequestFrame {
         request.login = Some(LoginUse { login: self.row.login, account: self.id, destination: Destination { host: wire::HOST.into(), subdomains: false } });
@@ -334,94 +342,94 @@ fn forget_box(view: &dyn View, key: &Id, reach: impl Fn(&Row) -> bool, mut batch
 fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -> Result<Answer, Refusal> {
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
-    // The resource gpu-jobs hands back is a wish: a 404 in its zone would not prove the box gone from another zone,
-    // so the box is found across the project's zones.
-    let mut batch = Batch::new();
-    let state = match seen_at_gce(core, &gce, &name, None)? {
-        // Deletes nothing it has not verified as ours by its labels.
-        Seen::NotOurs => UNKNOWN_BOX,
-        Seen::CannotTell => RentState::CannotTell,
-        // No box: gone only on proof (a 404 is none while a create or delete of ours may still be out, and in an
-        // account the box was not made in nothing is found).
-        // No box of the key, and gpu-jobs hands another box by its name: the Owner's let-go of a box no key knows.
-        Seen::NotThere if ask.resource.as_deref().is_some_and(|resource| resource.rsplit('/').next() != Some(name.as_str())) => {
-            let resource = ask.resource.as_deref().unwrap_or_default();
-            let (state, stray) = down_stray(cx, view, core, &gce, &ask.key, resource)?;
-            batch = stray;
-            state
-        }
-        Seen::NotThere => match absent(cx, view, core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
-            // Nothing was made: the create was told not sent, or GCE's operation of it failed.
-            RentState::NotThere | RentState::Refused { .. } => RentState::Gone { billed_ms: Some(0) },
-            // Gone: no told row of the key outlives the box.
-            gone @ RentState::Gone { .. } => {
-                batch = forget_box(view, &ask.key, |row| row.place.is_inside(&cx.place), batch);
-                gone
+    let delete = Delete { cx, view, core, gce: &gce, key: &ask.key };
+    // Check every zone. A 404 in the caller's preferred zone cannot prove absence.
+    let (state, batch) = match seen_at_gce(core, &gce, &name, None)? {
+        Seen::NotOurs => (UNKNOWN_BOX, Batch::new()),
+        Seen::CannotTell => (RentState::CannotTell, Batch::new()),
+        Seen::NotThere => {
+            if let Some(resource) = ask.resource.as_deref().filter(|r| r.rsplit('/').next() != Some(name.as_str())) {
+                delete.stray(resource)?
+            } else {
+                match absent(cx, view, core, &gce, &ask.key, ask.up_told, RentState::Asked)? {
+                    RentState::NotThere | RentState::Refused { .. } => (RentState::Gone { billed_ms: Some(0) }, Batch::new()),
+                    gone @ RentState::Gone { .. } => (gone, delete.forget()),
+                    other => (other, Batch::new()),
+                }
             }
-            // Asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
-            other => other,
-        },
+        }
         Seen::Box { zone, stopped_ms, .. } => {
-            // GCE stopped it by itself: where its machine stopped billing is kept until the box is gone.
+            // Remember where billing stopped until deletion is confirmed.
+            let mut batch = Batch::new();
             if let (Some(stopped_ms), None) = (stopped_ms, stopped_at(cx, view, &ask.key)) {
-                let draft = Draft::in_form(stopped_key(&ask.key), kinds::BOX_STOPPED, cx.place, &StoppedRow { stopped_ms }).map_err(|_| unreadable("the stop row"))?;
+                let draft = Draft::in_form(stopped_key(&ask.key), kinds::BOX_STOPPED, cx.place, &StoppedRow { stopped_ms })
+                    .map_err(|_| unreadable("the stop row"))?;
                 batch = batch.expect(stopped_key(&ask.key), Expected::Absent).put(draft);
             }
-            let first = newest_delete(cx, view, &ask.key, delete_id(&ask.key));
-            let (state, asked) = ask_delete(cx, view, core, &gce, &ask.key, (&zone, &name), None, first, std::mem::replace(&mut batch, Batch::new()))?;
-            batch = asked;
-            state
+            delete.ask(&zone, &name, None, batch)?
         }
     };
     answer(&state, batch)
 }
 
-/// The delete of a standing box `zone/name` for `key`, walked from `first`: a delete out is Asked; none out, or the
-/// last one failed (GCE ignores a repeat of an id it knows): a new request, asked at once under the newest id, and
-/// the asked row says which, so the look-up stops giving the failed word. A box GCE stopped is deleted with its disk
-/// (the create's boot disk is `autoDelete`).
-#[allow(clippy::too_many_arguments)]
-fn ask_delete(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, gce: &Gce, key: &Id, (zone, name): (&str, &str), resource: Option<String>, first: String, batch: Batch) -> Result<(RentState, Batch), Refusal> {
-    let now = deletes(core, gce, first, true)?;
-    match now.op {
-        Operation::NotDone => Ok((RentState::Asked, batch)),
-        Operation::CannotTell => Ok((RentState::CannotTell, batch)),
-        _ => {
-            core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, zone, name, &now.id)).encode(), None).journalled()?;
-            let expected = own_row::<DeleteAskedRow>(cx, view, &asked_key(key)).map_or(Expected::Absent, |(row, _)| Expected::Version(row.version()));
-            let draft = Draft::in_form(asked_key(key), kinds::DELETE_ASKED, cx.place, &DeleteAskedRow { key: *key, account: gce.id, delete: now.id, resource }).map_err(|_| unreadable("the asked row"))?;
-            Ok((RentState::Asked, batch.expect(asked_key(key), expected).put(draft)))
+struct Delete<'a> {
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+    gce: &'a Gce,
+    key: &'a Id,
+}
+
+impl Delete<'_> {
+    fn forget(&self) -> Batch {
+        forget_box(self.view, self.key, |row| row.place.is_inside(&self.cx.place), Batch::new())
+    }
+
+    /// GCE ignores a repeated request id, so walk failed deletes to the newest id.
+    fn ask(self, zone: &str, name: &str, resource: Option<&str>, batch: Batch) -> Result<(RentState, Batch), Refusal> {
+        let Self { cx, view, core, gce, key } = self;
+        let initial = match resource {
+            Some(resource) => wire::request_id(&[b"delete unknown box", resource.as_bytes()]),
+            None => delete_id(key),
+        };
+        let now = deletes(core, gce, newest_delete(cx, view, key, initial), true)?;
+        match now.op {
+            Operation::NotDone => return Ok((RentState::Asked, batch)),
+            Operation::CannotTell => return Ok((RentState::CannotTell, batch)),
+            _ => {}
         }
+        let request = gce.login(wire::delete(&gce.row.project, zone, name, &now.id));
+        core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &request.encode(), None).journalled()?;
+        let expected = own_row::<DeleteAskedRow>(cx, view, &asked_key(key))
+            .map_or(Expected::Absent, |(row, _)| Expected::Version(row.version()));
+        let row = DeleteAskedRow { key: *key, account: gce.id, delete: now.id, resource: resource.map(str::to_owned) };
+        let draft = Draft::in_form(asked_key(key), kinds::DELETE_ASKED, cx.place, &row)
+            .map_err(|_| unreadable("the asked row"))?;
+        Ok((RentState::Asked, batch.expect(asked_key(key), expected).put(draft)))
+    }
+
+    /// For an unrecognized key the Owner's zone/name must be listed under this vault's tag.
+    /// Proving it gone requires both a complete listing and an all-zone search.
+    fn stray(self, resource: &str) -> Result<(RentState, Batch), Refusal> {
+        let Some((zone, name)) = resource.split_once('/').filter(|(zone, name)| wire::plain_segment(zone) && wire::plain_segment(name)) else {
+            return Ok((UNKNOWN_BOX, Batch::new()));
+        };
+        let BoxesSeen { whole, boxes } = self.gce.tagged(self.core)?;
+        if boxes.iter().any(|shown| shown.resource == resource) {
+            return self.ask(zone, name, Some(resource), Batch::new());
+        }
+        if !whole {
+            return Ok((RentState::CannotTell, Batch::new()));
+        }
+        Ok(match seen_at_gce(self.core, self.gce, name, None)? {
+            Seen::NotThere => (RentState::Gone { billed_ms: None }, self.forget()),
+            Seen::CannotTell => (RentState::CannotTell, Batch::new()),
+            Seen::NotOurs | Seen::Box { .. } => (UNKNOWN_BOX, Batch::new()),
+        })
     }
 }
 
-/// The Owner's let-go of a box no key of ours names (gpu-jobs' `gpu.unknown_box.let_go` hands its `zone/name`): the
-/// box is taken down only when this account's listing under the vault's tag shows it, so it is listed in an account
-/// of this vault AND carries the vault's own tag; a name the tag does not cover is never deleted. Asked only when a
-/// delete is journalled or out; gone only when a whole listing no longer shows it and a whole find of its name shows no box; a
-/// box that stands without the tag is refused with `rented.gce.unknown_box`; otherwise nobody can tell.
-fn down_stray(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, gce: &Gce, key: &Id, resource: &str) -> Result<(RentState, Batch), Refusal> {
-    let Some((zone, name)) = resource.split_once('/').filter(|(zone, name)| wire::plain_segment(zone) && wire::plain_segment(name)) else { return Ok((UNKNOWN_BOX, Batch::new())) };
-    let far = read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag)))?;
-    let Some((whole, listed)) = wire::read_tagged(&far, &gce.labels.tag) else { return Ok((RentState::CannotTell, Batch::new())) };
-    if listed.iter().any(|shown| shown.resource == resource) {
-        let first = newest_delete(cx, view, key, wire::request_id(&[b"delete unknown box", resource.as_bytes()]));
-        return ask_delete(cx, view, core, gce, key, (zone, name), Some(resource.to_string()), first, Batch::new());
-    }
-    if !whole {
-        return Ok((RentState::CannotTell, Batch::new()));
-    }
-    // Not under the tag: found by its name across the zones; any box of that name stands without the tag.
-    Ok(match seen_at_gce(core, gce, name, None)? {
-        Seen::NotThere => (RentState::Gone { billed_ms: None }, forget_box(view, key, |row| row.place.is_inside(&cx.place), Batch::new())),
-        Seen::CannotTell => (RentState::CannotTell, Batch::new()),
-        Seen::NotOurs | Seen::Box { .. } => (UNKNOWN_BOX, Batch::new()),
-    })
-}
 
-/// The core's word for a request that LEFT and that the far side answered with a status of the 4xx class
-/// (`core-gate`, `effect::words::SEND_FAILED`): it names no status and no error, so it proves nothing about a box.
-/// Every other word of a failed outcome is the core's refusal before the request left (need RP-1).
 pub const FAR_SIDE_ANSWERED_4XX: Name = Name::new("gate.send_failed");
 
 /// GCE's answers to `instances.insert` that refuse the create and make nothing (GCE's error reference): 400
@@ -495,9 +503,7 @@ fn connect(cx: &ActContext, view: &dyn View, args: ConnectArgs) -> Result<Answer
 /// The boxes at GCE under the vault's tag for the account: a listing that is not whole says so.
 fn boxes(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, account: Id) -> Result<Answer, Refusal> {
     let gce = Gce::of(cx, view, account, &account)?;
-    let far = read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag)))?;
-    let (whole, boxes) = wire::read_tagged(&far, &gce.labels.tag).unwrap_or((false, Vec::new()));
-    answer(&BoxesSeen { whole, boxes }, Batch::new())
+    answer(&gce.tagged(core)?, Batch::new())
 }
 
 /// The sweep job: each account its view gives (the pack's own job is judged for the whole vault; any other caller
@@ -514,14 +520,13 @@ fn sweep(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answe
         let Ok(row) = stored.read_in_form::<AccountRow>() else { continue };
         let id = account_id(&row.project);
         let gce = Gce { id, labels: Labels { tag: wire::account_tag(&stored.place.world, &id), key: String::new() }, row };
-        let far = match read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag))) {
-            Ok(far) => far,
+        let BoxesSeen { whole, boxes } = match gce.tagged(core) {
+            Ok(listing) => listing,
             Err(refusal) => {
                 missed.push(NotSwept { account: id, word: refusal.word });
                 continue;
             }
         };
-        let (whole, boxes) = wire::read_tagged(&far, &gce.labels.tag).unwrap_or((false, Vec::new()));
         if whole {
             for (_, asked) in view.scan(&kinds::DELETE_ASKED, b"").into_iter().filter(|(_, row)| row.kind == kinds::DELETE_ASKED && reach(row)) {
                 let Ok(asked) = asked.read_in_form::<DeleteAskedRow>() else { continue };
