@@ -1899,7 +1899,6 @@ pub(crate) fn delete_tree<'v>(
     Ok((statement, batch.and(more).and(ix.finish())))
 }
 
-/// Adds to `statement` every row `other` reaches that it does not name yet.
 fn join_reach(statement: &mut EraseStatement, other: EraseStatement) {
     for reached in other.reach {
         if !statement.reach.iter().any(|r| r.key == reached.key) {

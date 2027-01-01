@@ -45,7 +45,6 @@ use core_rows::store::{BlobHash, RowKey, View};
 use core_store::{CopyKept, CopyPair, LargeKept, Snapshot};
 use std::collections::BTreeMap;
 
-/// How many things one page of the walk asks the port of.
 const PAGE_THINGS: usize = 64;
 /// A round of the walk begins this long after the one before it ended, and this long after the open, on the
 /// recording clock: the walk is background work, and a thing's age is counted in days.

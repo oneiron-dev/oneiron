@@ -238,7 +238,6 @@ fn entry(value: &Value) -> Result<&BTreeMap<String, Value>, Refusal> {
     }
 }
 
-/// The text under `key`, when the entry names one.
 fn text<'a>(entry: &'a BTreeMap<String, Value>, key: &str) -> Result<Option<&'a str>, Refusal> {
     match entry.get(key) {
         None => Ok(None),

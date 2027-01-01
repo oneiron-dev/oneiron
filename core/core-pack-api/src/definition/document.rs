@@ -259,7 +259,6 @@ impl Definition {
         self.nodes.get(id).copied()
     }
 
-    /// The definition of `cut` with nothing in it.
     fn empty(kind: &Name, cut: Cut) -> Definition {
         Definition {
             kind: kind.clone(),

@@ -160,7 +160,6 @@ pub(crate) fn kinds() -> Vec<KindDecl> {
         .collect()
 }
 
-/// The kind of the rows of one of Scope's tables, as Scope names it.
 fn kind_of(table: &Name) -> Name {
     core_scope::body_kinds()
         .into_iter()

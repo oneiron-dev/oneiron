@@ -445,7 +445,6 @@ pub(crate) fn reindex_waiting_dependents(
     }
 }
 
-/// Every content-table row put by `batch`.
 pub(crate) fn landed_content_keys(batch: &Batch) -> Vec<RowKey> {
     batch
         .wants
@@ -544,7 +543,6 @@ fn indexed_key_of(row: &RowKey) -> Option<RowKey> {
     (row.table != TABLE_DOCUMENT).then(|| row.clone())
 }
 
-/// The entity of the stored row at `key` where it reads as a row of a document (`crate::keys::entity_of_document_row`).
 fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
     view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row))
 }

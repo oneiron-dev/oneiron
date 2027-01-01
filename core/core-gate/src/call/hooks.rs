@@ -59,7 +59,6 @@ fn not_built(what: &str) -> Refusal {
     )
 }
 
-/// The class of the actor a hook's declaration may name.
 fn actor_class(read: &ReadState, judged: &Judged) -> ActorClass {
     match judged
         .actor

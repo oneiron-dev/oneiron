@@ -23,7 +23,6 @@ pub(super) struct BlockText {
 }
 
 impl BlockText {
-    /// The text as a read gives it.
     pub(super) fn into_read(self) -> DocumentRead {
         self.folded.into_read(self.version)
     }

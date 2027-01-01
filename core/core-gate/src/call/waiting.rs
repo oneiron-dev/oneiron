@@ -214,7 +214,6 @@ pub(crate) fn waiting_program_key(inner: &HeldId) -> RowKey {
     )
 }
 
-/// Reads the carried program answer companion row for `inner`, if any.
 pub(crate) fn read_waiting_program(view: &dyn View, inner: &HeldId) -> Option<(CallId, Handed)> {
     view.get(&waiting_program_key(inner))?
         .read::<(CallId, Handed)>()
@@ -820,7 +819,6 @@ fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
         .any(|act| judge::held_of(act.call) == *inner && act.origin.outer() == Some(*outer))
 }
 
-/// True when any inner act started by `outer` is currently parked waiting in `gate.waiting`.
 pub(super) fn has_waiting_under(view: &dyn View, outer: CallId) -> bool {
     view.scan(&TABLE_WAITING, &[])
         .into_iter()

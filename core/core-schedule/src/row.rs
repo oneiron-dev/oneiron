@@ -68,7 +68,6 @@ pub(crate) fn job_prefix(job: &Name) -> Vec<u8> {
     out
 }
 
-/// Reads an entry's key in the due index back into its time and the row's key.
 pub(crate) fn parse_index_key(bytes: &[u8]) -> Option<(Moment, DueKey)> {
     let (time, rest) = bytes.split_first_chunk::<8>()?;
     Some((Moment(u64::from_be_bytes(*time)), DueKey::parse(rest)?))
@@ -276,7 +275,6 @@ impl DueRow {
         stored.read_in_form().ok()
     }
 
-    /// The draft that stores it under `key` at `place`.
     pub(crate) fn draft(&self, key: &DueKey, place: Place) -> Draft {
         Draft::in_form(key.row_key(), KIND_DUE, place, self).expect("a due row is plain data: names, ids, numbers and bytes")
     }

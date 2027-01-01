@@ -32,7 +32,6 @@ pub(super) const NUMBER: Name = Name::new("gate.model_number");
 pub(super) const LONG: Name = Name::new("gate.model_long");
 pub(super) const SHORT: Name = Name::new("gate.model_short");
 
-/// The three tables.
 pub(crate) fn tables() -> [Name; 3] {
     [NUMBER, LONG, SHORT]
 }

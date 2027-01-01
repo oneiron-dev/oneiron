@@ -173,7 +173,6 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
         .expect("an output form holds ids, names, numbers, text and lists, which always encode")
 }
 
-/// The answer of a write: its output and its batch.
 pub(crate) fn answer<T: Serialize>(output: &T, batch: Batch) -> CoreAnswer {
     CoreAnswer {
         output: encode(output),
