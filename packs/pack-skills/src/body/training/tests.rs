@@ -5,9 +5,8 @@ use crate::forms::FilePart;
 use crate::needs::CapabilitySurface;
 use crate::training_forms::{self, RunSeen, Runs, occurrence};
 use crate::words;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, HolderKind};
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace, Value};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{BlobHash, RowKey};
@@ -18,14 +17,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use proofs_host::models::{encode, id};
-
-fn row(of: &str) -> RowKey {
-    RowKey::new(Name::new("memory.record"), of.as_bytes().to_vec())
-}
-
-fn place() -> Place {
-    Place::whole_world(id("a workshop"))
-}
 
 /// Another pack's value read as this crate spells its form, and written back: the same bytes.
 fn same_bytes<A: Serialize, B: Serialize + DeserializeOwned>(theirs: &A) -> B {
@@ -91,8 +82,7 @@ fn evaluation() -> train::ProbePlan {
     }
 }
 
-/// A scored test of a run in this campaign, by this plan. The answers it kept are named by `of`: its result's and the
-/// incumbent's, each to the cases `a` and `b`.
+/// The output id distinguishes the test, the version and the case.
 fn tested(campaign: &str, plan: &str, at: u64, of: &str) -> train::TestSeen {
     let score = |version: &str| train::VersionScore {
         version: id(version),
@@ -194,7 +184,6 @@ fn tested(campaign: &str, plan: &str, at: u64, of: &str) -> train::TestSeen {
     }
 }
 
-/// An attempt at a run's order that ended after this time.
 fn attempt(n: u16, occupied_ms: Option<u64>) -> train::Attempt {
     train::Attempt {
         n,
@@ -212,7 +201,14 @@ fn attempt(n: u16, occupied_ms: Option<u64>) -> train::Attempt {
     }
 }
 
-fn evidence(attempts: Vec<train::Attempt>) -> train::Evidence {
+fn measure(name: &str, value: f64) -> train::Measure {
+    train::Measure {
+        name: name.into(),
+        value,
+    }
+}
+
+fn evidence() -> train::Evidence {
     let boundary = |step| timeline::TrainingBoundary { step, tokens: 700 };
     let mixture = || timeline::MixturePin {
         definition: [7; 32],
@@ -245,12 +241,9 @@ fn evidence(attempts: Vec<train::Attempt>) -> train::Evidence {
             retry_on: vec![Name::new("gpu.lost")],
             stop: Some((Name::new("gpu.stopped"), Moment(3))),
         }),
-        attempts,
+        attempts: vec![attempt(1, Some(250)), attempt(2, Some(1_000))],
         succeeded: Some(2),
-        measures: vec![train::Measure {
-            name: "loss".into(),
-            value: 0.5,
-        }],
+        measures: vec![measure("loss", 0.5)],
         probes: vec![train::ProbeOutcome {
             probe: "probe-1".into(),
             training_argmax: 4,
@@ -326,24 +319,18 @@ fn followed(recipe: &str, tests: Vec<train::TestSeen>) -> train::RunSeen {
         entry: file("scripts/train.py"),
         plan,
     };
-    let holder = |kind, of| Holder { kind, id: id(of) };
-    let attempts = vec![attempt(1, Some(250)), attempt(2, Some(1_000))];
     let receipt = train::RunReceipt {
-        prepared_by: holder(HolderKind::Person, "an agent"),
-        prepared_for: holder(HolderKind::Pack, "a pack"),
+        prepared_by: Holder::person(id("an agent")),
+        prepared_for: Holder::pack(id("a pack")),
         act: id("an act"),
-        place: place(),
+        place: Place::whole_world(id("a workshop")),
         held_out_permille: 200,
         training: part("training"),
         held_out: part("held out"),
         exact_overlaps: 0,
         left_out: vec![(Name::new("train.sealed"), 1)],
         launch: step(Some(pinned), None),
-        take: step(None, Some(evidence(attempts))),
-    };
-    let measure = |value| train::Measure {
-        name: "accuracy".into(),
-        value,
+        take: step(None, Some(evidence())),
     };
     train::RunSeen {
         run: id(recipe),
@@ -374,8 +361,8 @@ fn followed(recipe: &str, tests: Vec<train::TestSeen>) -> train::RunSeen {
             checkpoint: id("result"),
             held_out: hash("held out"),
             cases: 2,
-            result: vec![measure(1.0)],
-            replaced: vec![measure(0.5)],
+            result: vec![measure("accuracy", 1.0)],
+            replaced: vec![measure("accuracy", 0.5)],
             probes: 1,
             probes_matched: 1,
             passed: true,
@@ -395,28 +382,26 @@ fn followed(recipe: &str, tests: Vec<train::TestSeen>) -> train::RunSeen {
     }
 }
 
-/// The tests of a run by their outcome, each as it is told when there is nothing in it but what it must hold.
 fn outcomes() -> [train::TestOutcome; 4] {
+    use train::TestOutcome::{Failed, Pending};
     let version = train::Served::Incumbent;
-    let loaded = train::LoadedHandle {
-        handle: "reference".into(),
-        gpu_bytes: 3 << 30,
-        cache_pages: 1,
-    };
-    let no_room = train::TestFailure::InsufficientMemory {
-        version,
-        asked: 1,
-        free: 2,
-        budget: 3,
-        used: 4,
-        loaded: vec![loaded],
-    };
     let word = Name::new("train.not_finite");
     [
-        train::TestOutcome::Pending,
-        train::TestOutcome::Failed(train::TestFailure::PinMismatch { version }),
-        train::TestOutcome::Failed(no_room),
-        train::TestOutcome::Failed(train::TestFailure::Other { word }),
+        Pending,
+        Failed(train::TestFailure::PinMismatch { version }),
+        Failed(train::TestFailure::InsufficientMemory {
+            version,
+            asked: 1,
+            free: 2,
+            budget: 3,
+            used: 4,
+            loaded: vec![train::LoadedHandle {
+                handle: "reference".into(),
+                gpu_bytes: 3 << 30,
+                cache_pages: 1,
+            }],
+        }),
+        Failed(train::TestFailure::Other { word }),
     ]
 }
 
@@ -455,21 +440,16 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
         },
         S::TestFailed { word: word() },
     ];
-    let listed = states.iter().map(|state| train::RunOutcome {
+    let listed = states.map(|state| train::RunOutcome {
         run: id(&format!("{state:?}")),
-        state: state.clone(),
+        state,
     });
     let theirs = train::Runs {
-        runs: listed.collect(),
+        runs: listed.into(),
     };
     let runs: Runs = same_bytes(&theirs);
-    let told = |run: &train::RunOutcome| run.run;
-    assert!(
-        runs.runs
-            .iter()
-            .map(|(run, _)| *run)
-            .eq(theirs.runs.iter().map(told))
-    );
+    let ids = runs.runs.iter().map(|(run, _)| *run);
+    assert!(ids.eq(theirs.runs.iter().map(|row| row.run)));
 
     let mut whole = followed("a recipe", vec![tested("campaign", "plan", 5, "whole")]);
     let read: RunSeen = same_bytes(&whole);
@@ -486,7 +466,6 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
         whole.row.receipt.as_mut().unwrap().take.ran_on = Some(machine);
         let _: RunSeen = same_bytes(&whole);
     }
-    whole.row.receipt.as_mut().unwrap().take.ran_on = None;
     let mut bare = whole;
     bare.binding = None;
     bare.row.seat = train::Seat::Role {
@@ -494,14 +473,17 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
     };
     bare.row.runs_on = train::RunsOn::Here;
     let receipt = bare.row.receipt.as_mut().expect("a receipt");
+    receipt.take.ran_on = None;
     receipt.take.evidence = None;
     let plan = &mut receipt.launch.plan.as_mut().expect("a plan").plan;
     plan.base = train::Base::Scratch;
     plan.destination = train::Destination::Here;
-    bare.tests[0].test.pinned.plan.criterion.margin = train::Margin::Noise;
-    if let train::TestOutcome::Scored(found) = &mut bare.tests[0].test.outcome {
-        found.standing = train::Standing::FreshConfirmation;
-    }
+    let test = &mut bare.tests[0].test;
+    test.pinned.plan.criterion.margin = train::Margin::Noise;
+    let train::TestOutcome::Scored(found) = &mut test.outcome else {
+        panic!("expected the scored test")
+    };
+    found.standing = train::Standing::FreshConfirmation;
     for outcome in outcomes() {
         let mut other = bare.tests[0].clone();
         other.test.outcome = outcome;
@@ -522,7 +504,8 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
         [training_forms::LIST, training_forms::READ],
         [verbs::LIST, verbs::READ]
     );
-    let (source, version) = (row("a case"), id("a version"));
+    let source = RowKey::new(Name::new("memory.record"), "a case");
+    let version = id("a version");
     let theirs = assessment::occurrence(&source, version);
     assert_eq!(occurrence(&source, version), theirs);
 }
@@ -546,72 +529,65 @@ fn machines() -> [gpu::RanOn; 2] {
     [on_a_card, not_read]
 }
 
-/// The record a campaign's tests hold for a version and a case, by the name [`tested`] gave it, with what it cost.
-fn answer_in(
-    runs: &[train::RunSeen],
-    campaign: &str,
-    recipe: &str,
-    case: &str,
-) -> Result<(Id, Option<u64>), Name> {
-    let runs: Vec<RunSeen> = runs.iter().map(same_bytes).collect();
-    measured(&runs, id(campaign), recipe, id(case)).map_err(|refusal| refusal.word)
-}
-
 #[test]
 fn a_run_is_found_by_its_campaign_version_plan_and_case_and_the_first_test_of_it_stands() {
-    let mut runs = vec![
-        followed("fork", vec![tested("campaign", "plan", 9, "again")]),
-        followed("parent", vec![tested("campaign", "plan", 5, "parent")]),
-        followed(
-            "fork",
-            vec![
-                tested("another", "plan", 1, "elsewhere"),
-                tested("campaign", "plan", 7, "first"),
-            ],
-        ),
+    let mut first = followed(
+        "fork",
+        vec![
+            tested("another", "plan", 1, "elsewhere"),
+            tested("campaign", "plan", 7, "first"),
+        ],
+    );
+    let run = |recipe, test| same_bytes(&followed(recipe, vec![test]));
+    let mut runs: Vec<RunSeen> = vec![
+        run("fork", tested("campaign", "plan", 9, "again")),
+        run("parent", tested("campaign", "plan", 5, "parent")),
+        same_bytes(&first),
     ];
+    let answer = |runs: &[RunSeen], campaign: &str, recipe: &str, case: &str| {
+        measured(runs, id(campaign), recipe, id(case)).map_err(|refusal| refusal.word)
+    };
     let of = |record: &str| Ok((id(record), Some(1_250)));
-    let not_measured = Err(words::NOT_MEASURED);
     let asked = [
         ("campaign", "fork", "a", of("first, result, a")),
         ("campaign", "parent", "b", of("parent, result, b")),
         ("another", "fork", "b", of("elsewhere, result, b")),
-        ("another", "parent", "a", not_measured.clone()),
-        ("campaign", "stranger", "a", not_measured.clone()),
-        ("campaign", "fork", "z", not_measured.clone()),
+        ("another", "parent", "a", Err(words::NOT_MEASURED)),
+        ("campaign", "stranger", "a", Err(words::NOT_MEASURED)),
+        ("campaign", "fork", "z", Err(words::NOT_MEASURED)),
     ];
     for (campaign, version, case, known) in asked {
-        let told = answer_in(&runs, campaign, version, case);
+        let told = answer(&runs, campaign, version, case);
         assert_eq!(told, known, "{campaign}, {version}, {case}");
     }
     // A run whose training part holds a held-out row measures nothing: the next test of the version stands.
-    let cut = |run: &mut train::RunSeen| run.row.receipt.as_mut().unwrap().exact_overlaps = 1;
-    cut(&mut runs[2]);
-    let told = answer_in(&runs, "campaign", "fork", "a");
+    first.row.receipt.as_mut().unwrap().exact_overlaps = 1;
+    runs[2] = same_bytes(&first);
+    let told = answer(&runs, "campaign", "fork", "a");
     assert_eq!(told, of("again, result, a"));
-    assert_eq!(answer_in(&runs, "another", "fork", "a"), not_measured);
+    assert_eq!(
+        answer(&runs, "another", "fork", "a"),
+        Err(words::NOT_MEASURED)
+    );
     // Two plans in one campaign asked the case in two ways: neither version has the one answer to it.
-    let other = tested("campaign", "another plan", 11, "other");
-    runs.push(followed("fork", vec![other]));
+    runs.push(run("fork", tested("campaign", "another plan", 11, "other")));
     for version in ["fork", "parent"] {
-        let told = answer_in(&runs, "campaign", version, "a");
+        let told = answer(&runs, "campaign", version, "a");
         assert_eq!(told, Err(words::SEVERAL_PLANS));
     }
 }
 
 #[test]
 fn a_cost_is_that_of_every_attempt_and_none_while_one_of_them_is_not_told() {
-    let cost = |attempts| {
-        let mut run = followed("fork", Vec::new());
-        let receipt = run.row.receipt.as_mut().expect("a receipt");
-        receipt.take.evidence = Some(evidence(attempts));
+    let mut run = followed("fork", Vec::new());
+    let mut cost = |attempts| {
+        let take = &mut run.row.receipt.as_mut().unwrap().take;
+        take.evidence.as_mut().unwrap().attempts = attempts;
         occupied_ms(&same_bytes(&run))
     };
-    assert_eq!(
-        cost(vec![attempt(1, Some(3)), attempt(2, Some(4))]),
-        Some(7)
-    );
-    assert_eq!(cost(vec![attempt(1, Some(3)), attempt(2, None)]), None);
+    for (last, expected) in [(Some(4), Some(7)), (None, None)] {
+        assert_eq!(cost(vec![attempt(1, Some(3)), attempt(2, last)]), expected);
+    }
     assert_eq!(cost(Vec::new()), None);
     assert_eq!(
         [0, 3_600_000, u64::MAX].map(cheapness),

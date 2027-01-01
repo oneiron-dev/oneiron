@@ -1,5 +1,5 @@
 //! Skills called by another pack, including the hub's published take port.
-use crate::gate::{get, hold_code, home, list, save_args, skill_file, version};
+use crate::gate::{get, hold_code, home, list, part, save_args, skill_file, version};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
@@ -218,10 +218,7 @@ fn a_body_save_with_code_over_a_protected_name_or_shipped_waits_as_a_candidate()
     let mut v = relay();
     v.put_setting(keys::PROTECTED_AGENT_ADMIT, Value::Bool(false));
     let mut args = clean("sort-receipts", "1.0.0");
-    args.files.push(FilePart {
-        path: "scripts/sort.sh".into(),
-        bytes: b"sort\n".to_vec(),
-    });
+    args.files.push(part("scripts/sort.sh", b"sort\n"));
     let nested: Saved = v.owner(RELAY_SAVE, &args, home());
     assert_eq!((nested.state, nested.wrote), (SkillState::Candidate, true));
     args.file = clean("sort-receipts", "1.0.1").file;
@@ -254,10 +251,7 @@ fn an_admit_a_body_makes_inside_a_persons_act_is_no_persons_decision() {
     let mut v = relay();
     hold_code(&mut v);
     let mut args = save_args(skill_file("triage-inbox", "Run the script."));
-    args.files.push(FilePart {
-        path: "scripts/sort.sh".into(),
-        bytes: b"sort\n".to_vec(),
-    });
+    args.files.push(part("scripts/sort.sh", b"sort\n"));
     let candidate: Saved = v.owner(verbs::SAVE, &args, home());
     assert_eq!(candidate.state, SkillState::Candidate);
     let input = version(candidate.skill);

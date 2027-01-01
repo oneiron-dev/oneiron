@@ -47,6 +47,27 @@ pub fn save_args(file: String) -> SaveArgs {
     SaveArgs { file, ..Default::default() }
 }
 
+pub fn save_text(vault: &mut Vault, name: &str, text: &str) -> Saved {
+    vault.owner(verbs::SAVE, &save_args(skill_file(name, text)), home())
+}
+
+pub fn part(path: &str, bytes: &[u8]) -> FilePart {
+    FilePart {
+        path: path.into(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+pub fn trial_args(campaign: Id, skill: &Saved, case: RowKey, output: RowKey) -> RecordOutputArgs {
+    RecordOutputArgs {
+        campaign,
+        skill: skill.skill,
+        case,
+        output,
+        measures: Vec::new(),
+    }
+}
+
 pub fn key(saved: &Saved) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, saved.skill)
 }
@@ -74,10 +95,7 @@ pub fn admit(v: &mut Vault, saved: &Saved) {
 
 pub fn add_numbers(name: &str) -> SaveArgs {
     let file = format!("---\nname: {name}\ndescription: Adds two numbers.\nrole: callable\ncall:\n  reference: run.js\n  arguments: {{\"a\":\"number\",\"b\":\"number\"}}\n  returns: \"number\"\n---\nCall it with a and b.\n");
-    let program = FilePart {
-        path: "run.js".into(),
-        bytes: b"return skillArgs.a + skillArgs.b;\n".to_vec(),
-    };
+    let program = part("run.js", b"return skillArgs.a + skillArgs.b;\n");
     SaveArgs { files: vec![program], ..save_args(file) }
 }
 
@@ -89,8 +107,21 @@ pub fn list(vault: &mut Vault, states: &[SkillState]) -> Vec<SkillSeen> {
     vault.owner(verbs::LIST, &ListArgs { name: None, states: states.to_vec(), count: None }, home())
 }
 
+pub fn load(saved: &Saved, day: &str) -> LoadArgs {
+    LoadArgs {
+        skill: saved.skill,
+        hash: saved.hash.clone(),
+        run: run(day),
+        whole: true,
+    }
+}
+
+pub fn whole_read(skill: Id) -> GetArgs {
+    GetArgs { skill, text: true }
+}
+
 pub fn get(vault: &mut Vault, skill: Id) -> Got {
-    vault.owner(verbs::GET, &GetArgs { skill, text: true }, home())
+    vault.owner(verbs::GET, &whole_read(skill), home())
 }
 
 #[test]

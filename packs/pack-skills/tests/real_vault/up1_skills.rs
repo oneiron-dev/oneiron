@@ -2,8 +2,8 @@
 
 use super::up7_skills::{lineage, target};
 use crate::gate::{
-    admit, call, fork, get, hold_code, home, installed, list, run, save_args, skill_file,
-    skill_file_at, version,
+    admit, call, fork, get, hold_code, home, installed, list, load, part, save_args, save_text,
+    skill_file_at, version, whole_read,
 };
 use core_grant::words::MISSING_POWER;
 use core_pack_api::base::hex;
@@ -24,28 +24,18 @@ fn up1_skills_delegate_resident_finds_and_saves_without_admit_power() {
         Reach::At(home()),
     );
     let key = Some(resident.key);
-    let file = skill_file("triage-inbox", "Sort the plover mail first.");
-    let saved: Saved = vault.owner(verbs::SAVE, &save_args(file), home());
+    let saved = save_text(&mut vault, "triage-inbox", "Sort the plover mail first.");
     let find = FindArgs {
         words: "plover".into(),
         ..FindArgs::default()
     };
     let found: Vec<SkillFound> = vault.done_by(key, verbs::FIND, &find, home());
     assert_eq!(found[0].seen.skill, saved.skill);
-    let args = GetArgs {
-        skill: saved.skill,
-        text: true,
-    };
-    let got: Got = vault.done_by(key, verbs::GET, &args, home());
+    let got: Got = vault.done_by(key, verbs::GET, &whole_read(saved.skill), home());
     assert_eq!(got.seen, found[0].seen);
     let seen: Vec<SkillSeen> = vault.done_by(key, verbs::LIST, &ListArgs::default(), home());
     assert_eq!(seen, [got.seen]);
-    let load = LoadArgs {
-        run: run("morning"),
-        skill: saved.skill,
-        hash: saved.hash,
-        whole: true,
-    };
+    let load = load(&saved, "morning");
     let answer = vault.call_as(&resident.key, verbs::LOAD, &load, home());
     vault.done_or_confirmed(answer, &verbs::LOAD);
     let next = save_args(skill_file_at(
@@ -120,8 +110,8 @@ fn up1_skills_save_inherits_intent_and_preserves_lineage_for_training_cases() {
     let branch: Saved = vault.done_by(Some(author.key), verbs::FORK, &fork, home());
     let skills = body();
     let training = target(&skills, &mut vault);
-    lineage(&training, &v1, &v2, &v3);
-    lineage(&training, &v1, &v3, &branch);
+    lineage(&training, &v1, &[&v2], &v3);
+    lineage(&training, &v1, &[&v3], &branch);
 }
 
 #[test]
@@ -134,10 +124,7 @@ fn up1_skills_verb_tier_graduation_admit_revert_and_legacy_got_wire_compat() {
         )
     };
     let original = SaveArgs {
-        files: vec![FilePart {
-            path: "run.js".into(),
-            bytes: b"return 1;".to_vec(),
-        }],
+        files: vec![part("run.js", b"return 1;")],
         ..save_args(file(
             1,
             "intent: Report the daily total.\n",

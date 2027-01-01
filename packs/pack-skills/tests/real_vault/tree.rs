@@ -1,7 +1,7 @@
 //! A version's pinned files through the Gate: read back whole, and forked with a changed program
 //! under a second name, whose earlier version is in use again once the fork is reverted.
 
-use super::gate::{add_numbers, get, home, installed, version};
+use super::gate::{add_numbers, get, home, installed, part, version, whole_read};
 use core_pack_api::base::fingerprint::Id;
 use pack_skills::forms::*;
 use pack_skills::{content_hash, kinds, verbs, words};
@@ -14,18 +14,13 @@ const CHANGED: &str = "return skillArgs.a - -skillArgs.b;\n";
 /// The files beside `SKILL.md` in the byte order of their paths, which is neither the order of a
 /// dictionary nor the order of folders. One file is empty and one is no text.
 fn tree(program: &str) -> Vec<FilePart> {
-    let files: [(&str, &[u8]); 5] = [
-        ("Zoo.txt", b"zebra"),
-        ("lib-notes.txt", b""),
-        ("lib/round.js", b"round"),
-        ("run.js", program.as_bytes()),
-        ("é.bin", &[0xff, 0, 0xfe]),
-    ];
-    let part = |(path, bytes): (&str, &[u8])| FilePart {
-        path: path.into(),
-        bytes: bytes.to_vec(),
-    };
-    files.map(part).to_vec()
+    vec![
+        part("Zoo.txt", b"zebra"),
+        part("lib-notes.txt", b""),
+        part("lib/round.js", b"round"),
+        part("run.js", program.as_bytes()),
+        part("é.bin", &[0xff, 0, 0xfe]),
+    ]
 }
 
 fn save(v: &mut Vault, name: &str, program: &str) -> Saved {
@@ -76,10 +71,7 @@ fn skill_tree_versions() {
     let second = save(&mut v, "sum", SUM);
 
     // An agent reads the pinned files, changes the program and forks under the second name.
-    let args = GetArgs {
-        skill: parent.skill,
-        text: true,
-    };
+    let args = whole_read(parent.skill);
     let read: Got = v.done_by(Some(scout.key), verbs::GET, &args, home());
     assert_eq!(read.files, tree(ADD), "in path-byte order, not as saved");
     let mut files = read.files;
