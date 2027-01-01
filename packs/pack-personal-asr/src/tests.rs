@@ -158,7 +158,7 @@ proptest! {
         let names = ["Oneiron".into()];
         let normal = PostEditOptions::default();
         let edit = post_edit_with_local_lm(&raw, &names, &normal, OutsideCloud, LocalLmPolicy::default(),
-            |_| panic!("outside model called without consent"));
+            |_| panic!("outside model called without permission"));
         prop_assert_eq!(edit.raw_text.as_bytes(), raw.as_bytes());
         prop_assert_eq!(edit.changed, edit.edited_text != raw);
         prop_assert!(!edit.used_local_lm);
@@ -475,10 +475,7 @@ fn reply_limits_count_characters_not_bytes_and_discount_filler_words() {
 
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(
-        &[crate::declaration()],
-        "0.3.0 7da77f39aafdffcc98a20550042cef19142d90ed0479b97d598f41f8f01e4689",
-    );
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 7da77f39aafdffcc98a20550042cef19142d90ed0479b97d598f41f8f01e4689");
 }
 
 #[path = "../../declaration_pin.rs"]
