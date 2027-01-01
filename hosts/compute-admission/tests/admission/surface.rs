@@ -1,4 +1,4 @@
-//! The surface before its bodies are written: it holds nothing, sends nothing and says so.
+//! The surface over a vault with nothing in it: it holds nothing, sends nothing and says so.
 
 use core_gate::open::{OpenArgs, Start, StoreAt};
 use core_gate::types::Times;
@@ -7,8 +7,10 @@ use core_rows::scope::{Moment, Place};
 use core_secret::Keystore;
 use forms_compute::names::words;
 use forms_compute::{AttemptKey, Revision};
+use host_compute_admission::{
+    PumpReport, Recovered, SettleDecision, inspect, pump, reconcile, recover,
+};
 use host_compute_admission::{ScopedQuery, TerminalEvidence, admit, admit_cash, gpu_compat};
-use host_compute_admission::{inspect, pump, reconcile};
 use proofs_host::models::id;
 use proofs_host::{Build, Vault};
 
@@ -30,7 +32,7 @@ fn gate_of(vault: &mut Vault) -> (Gate, Times) {
 }
 
 #[test]
-fn what_is_not_built_holds_nothing_and_says_so() {
+fn a_place_with_no_rows_is_matched_and_an_attempt_that_is_not_there_is_refused() {
     let scheduler = pack_compute_scheduler::declaration();
     let build = Build::default().with_pack(scheduler.clone(), pack_compute_scheduler::body());
     let mut vault = Vault::open(build);
@@ -52,23 +54,34 @@ fn what_is_not_built_holds_nothing_and_says_so() {
     let cash = admit_cash(&mut gate, &key, &yes, times, &nobody).map_err(word);
     assert_eq!(
         (credit, cash),
-        (Err(words::NOT_BUILT), Err(words::NOT_BUILT))
+        (Err(words::NOT_FOUND), Err(words::NOT_FOUND))
     );
     let all = ScopedQuery {
         place,
         lines: Vec::new(),
     };
+    let seen = inspect(&gate, all, times).expect("an empty place reads");
     assert_eq!(
-        inspect(&gate, all, times).map_err(word),
-        Err(words::NOT_BUILT)
+        (seen.at, seen.lines, seen.open),
+        (times.authority, vec![], vec![])
     );
+    // No meter stands for it: there is nothing to close.
     let never = TerminalEvidence::NeverMade {
         evidence: id("a proof"),
     };
     let settled = reconcile(&gate, id("an effect"), &never, times).map_err(word);
-    assert_eq!(settled, Err(words::NOT_BUILT));
+    assert_eq!(settled, Ok(SettleDecision::Keep));
+    let whole = Recovered {
+        whole: true,
+        ..Recovered::default()
+    };
+    assert_eq!(recover(&mut gate, place, times, &nobody), whole);
     let report = pump(&mut gate, place, times, &nobody);
-    assert!(!report.recovered.whole && report.admitted.is_empty() && report.settled.is_empty());
+    let nothing = PumpReport {
+        recovered: whole,
+        ..PumpReport::default()
+    };
+    assert_eq!(report, nothing);
 }
 
 #[test]

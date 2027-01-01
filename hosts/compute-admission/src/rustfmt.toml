@@ -1,0 +1,3 @@
+# The width the core is written in, and the comments of this crate.
+max_width = 120
+use_small_heuristics = "Max"
