@@ -1,7 +1,5 @@
-//! The forms of the four packs an agent's skills are kept, trained, tried and judged by: `skills`, `train`,
-//! `experiment` and `judge`. Each walk binds every form the pack's declaration names, once, to the pack's own public
-//! type: the door reads a call's arguments from JSON into that type's postcard bytes, and shows its answer as JSON.
-//! `coach` walks nothing: it is linked by its declaration alone, which holds its recipe as data.
+//! Bind the packs' public types to the names the door translates between JSON and postcard.
+//! The coach declaration carries its recipe as data and needs no forms.
 
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{FormWalker, HeardChanges};
@@ -75,12 +73,9 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<ComputeKey>(names::COMPUTE_KEY);
     w.form::<ComputeState>(names::COMPUTE_STATE);
     w.form::<ComputeFetch>(names::COMPUTE_FETCH);
-    // A stretch of a returned file, as it is.
     w.bytes(names::COMPUTE_BYTES);
     w.form::<EvaluatorAsk>(names::EVALUATOR_ASK);
     w.form::<EvaluatorHeard>(names::EVALUATOR_HEARD);
-    // How a run is judged: its evaluation, its records and the verdict over two versions' runs, and the port
-    // `train.cards` a run's take asks of the machine.
     w.form::<EvaluateArgs>(names::EVALUATE_ARGS);
     w.form::<EvaluationOutcome>(names::EVALUATION_OUTCOME);
     w.form::<RunJudged>(names::RUN_JUDGED);
@@ -92,9 +87,13 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
 
 /// The forms of `experiment`: its verbs' and those of the two ports it offers.
 pub(super) fn experiment<W: FormWalker>(w: &mut W) {
+    use pack_experiment_loop::forms::*;
+
     campaigns(w);
     verdicts(w);
-    experiment_ports(w);
+    target_port(w);
+    w.form::<AxisRequest>(names::AXIS_REQUEST);
+    w.form::<AxisValue>(names::AXIS_VALUE);
 }
 
 /// A campaign, its candidates, and the job that carries it on.
@@ -144,19 +143,9 @@ fn verdicts<W: FormWalker>(w: &mut W) {
     w.form::<TradeoffSettled>(names::TRADEOFF_SETTLED);
     w.form::<RowKey>(names::OUTPUT_REF);
     w.form::<VersionHash>(names::OUTPUT_DIGEST);
-    // `experiment.run.keep` answers no caller but the pack's own body, and the pack publishes no type for its two
-    // forms: they are bytes here.
+    // `experiment.run.keep` has no public argument or result type.
     w.bytes(names::RUN_KEEP_ARGS);
     w.bytes(names::RUN_KEPT);
-}
-
-/// The ports `experiment.target` and `experiment.axis`, which other packs fill.
-fn experiment_ports<W: FormWalker>(w: &mut W) {
-    use pack_experiment_loop::forms::*;
-
-    target_port(w);
-    w.form::<AxisRequest>(names::AXIS_REQUEST);
-    w.form::<AxisValue>(names::AXIS_VALUE);
 }
 
 /// The port `experiment.target`: `experiment` offers it and `skills` fills it, under the same names.

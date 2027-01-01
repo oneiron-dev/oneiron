@@ -43,15 +43,9 @@ pub const STOCK_PACKS: &[&str] = &[
     "room",
 ];
 
-/// The packs of M1: talk, notes, recall, consolidation, model routing, the Chat wire,
-/// and claim extraction. Home also links the Responses and Messages wires.
-/// Of M2 (the builders move in): agent definitions, the saved recipe an agent is made from, and the
-/// agent loop, our own seat (one try at the door: `loop.try`). And tasks: the lane's table in the vault, a row of work as a task.
-/// And `program`: a builder's program run in its worktree and the run kept (`program.run`, `program.read`).
-/// And `codemode`: a program that calls the vault's verbs, run behind the sandbox runner's fence where the host admits it.
-/// The packs from [`rest_of_the_tree`] onward can be installed by name.
+/// Stock packs come first. The Owner can install the remaining packs by name.
 pub fn linked() -> Linked {
-    let mut home = Linked::default()
+    let home = Linked::default()
         .pack(
             pack_talk::declaration(),
             pack_talk::body(),
@@ -76,12 +70,8 @@ pub fn linked() -> Linked {
             pack_model_routing::declaration(),
             pack_model_routing::body(),
             pack_model_routing::forms,
-        )
-        .pack(
-            pack_model_wire::declaration(Wire::Chat),
-            pack_model_wire::body(Wire::Chat),
-            pack_model_wire::forms,
-        )
+        );
+    let home = with_wire(home, Wire::Chat)
         .pack(
             pack_claim_extraction::declaration(),
             pack_claim_extraction::body(),
@@ -126,17 +116,10 @@ pub fn linked() -> Linked {
             pack_artifacts::declaration(),
             pack_artifacts::body(),
             pack_artifacts::forms,
-        )
-        .pack(
-            pack_model_wire::declaration(Wire::Responses),
-            pack_model_wire::body(Wire::Responses),
-            pack_model_wire::forms,
-        )
-        .pack(
-            pack_model_wire::declaration(Wire::Messages),
-            pack_model_wire::body(Wire::Messages),
-            pack_model_wire::forms,
-        )
+        );
+    let mut home = [Wire::Responses, Wire::Messages]
+        .into_iter()
+        .fold(home, with_wire)
         .pack(
             pack_model_library::declaration(),
             pack_model_library::body(),
@@ -185,8 +168,8 @@ pub fn linked() -> Linked {
     let rest = rest_of_the_tree();
     home.compiled.extend(rest.compiled);
     home.bodies.extend(rest.bodies);
-    // Of two walks of one form the last is read. The rest walk theirs first, so a pack linked above keeps every form as
-    // it was: `rented.runpod` and `rented.nebius` spell three forms of `gpu`'s port again, in types of their own.
+    // Last registration wins. Keep the gpu port's forms ahead of the duplicate
+    // runpod and nebius types in precedence by walking those two providers first.
     home.forms.splice(0..0, rest.forms);
     let mut home = home
         .pack(
@@ -340,13 +323,15 @@ fn rest_of_the_tree() -> Linked {
         Wire::ImageComfyui,
     ]
     .into_iter()
-    .fold(rest, |rest, wire| {
-        rest.pack(
-            pack_model_wire::declaration(wire),
-            pack_model_wire::body(wire),
-            pack_model_wire::forms,
-        )
-    })
+    .fold(rest, with_wire)
+}
+
+fn with_wire(linked: Linked, wire: Wire) -> Linked {
+    linked.pack(
+        pack_model_wire::declaration(wire),
+        pack_model_wire::body(wire),
+        pack_model_wire::forms,
+    )
 }
 
 #[cfg(test)]
