@@ -11,6 +11,23 @@ use serde_json::json;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+const PIN_LINE: &str = "0.6.0 12915a764b0ab46ec5dee94aa272aa2fa5da14e75513d9e9af936b1d2248a9ad";
+
+#[test]
+fn the_declaration_pin_is_unchanged() {
+    let declaration = pack_document_editing::declaration();
+    let pin = declaration.pin();
+    assert_eq!(pin.name, pack_document_editing::PACK);
+    assert_eq!(pin.version, pack_document_editing::VERSION);
+    assert_eq!(pin.hash, declaration.content_hash());
+    let line = format!(
+        "{} {}",
+        pin.version,
+        core_pack_api::base::hex::encode(&pin.hash.0)
+    );
+    assert_eq!(line, PIN_LINE);
+}
+
 #[test]
 fn read_tree_with_json_through_the_door_answers_document_seen() {
     let decl = declaration();
