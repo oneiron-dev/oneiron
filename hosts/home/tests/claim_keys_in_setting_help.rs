@@ -7,13 +7,15 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{SettingPlace, Value as Setting};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use host_mcp::Server;
-use host_node::forms::Forms;
-use host_node::shape;
-use proofs_host::program::{Home, text};
+use host_node::{forms::Forms, shape};
+use proofs_host::kit::list;
+use proofs_host::mcp::{Mcp, revision};
+use proofs_host::program::{Home, Seat, text};
 use proofs_host::seats::id;
 use proofs_host::{Build, Vault, refused};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+
 const VAULT_KEYS: [&str; 2] = ["memory.source_levels", "memory.claim_admission"];
 const ROW_KEYS: [&str; 6] = [
     "tools.source.level",
@@ -24,72 +26,37 @@ const ROW_KEYS: [&str; 6] = [
     "import.source.level",
 ];
 
-fn forms() -> Forms {
-    Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
+fn reader(home: &Home) -> (Seat, Mcp) {
+    let seat = home.seat("reader");
+    home.give(seat.holder(), &["memory.read", "codemode.execute"]);
+    let mcp = home.mcp(&seat, &[]);
+    (seat, mcp)
 }
 
-fn input_of(verb: &Name) -> Name {
-    let mut declared = core_gate::tables::core_decl().unwrap().verbs.into_iter();
-    declared.find(|v| &v.name == verb).unwrap().input
+fn help(mcp: &mut Mcp, args: Value) -> Result<String, String> {
+    let [legacy, current] = [Value::Null, revision(json!({}))].map(|meta| {
+        mcp.meta = meta;
+        let reply = mcp.call("help", args.clone());
+        let words = text(&reply["content"][0]["text"]).to_owned();
+        if reply["isError"] == true {
+            assert_eq!(reply["structuredContent"]["error"]["word"], "help.refused");
+            Err(words)
+        } else {
+            Ok(words)
+        }
+    });
+    assert_eq!(legacy, current, "{args}");
+    current
 }
 
-struct Help(Server);
-
-impl Help {
-    fn with(home: &Home, label: &str, power: &str) -> Self {
-        let seat = home.seat(label);
-        home.give(seat.holder(), &["codemode.execute", power]);
-        Self(Server {
-            door: home.seats.clone(),
-            key: Some(seat.key()),
-            folder: Some(seat.folder),
-            place: Some(home.place.to_string()),
-            forms: Forms::walked(&[]),
-        })
-    }
-
-    fn help(&self, path: &str) -> (bool, String) {
-        self.asked(path, json!({"path": path}))
-    }
-
-    fn asked(&self, path: &str, fields: Value) -> (bool, String) {
-        let legacy = json!({"name": "help", "arguments": fields});
-        let mut current = legacy.clone();
-        current["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-        });
-        let [legacy, current] = [legacy, current].map(|params| {
-            let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
-            let answer = self.0.answer(&line.to_string()).unwrap();
-            let answer: Value = serde_json::from_str(&answer).unwrap();
-            let result = &answer["result"];
-            (
-                result["isError"] == true,
-                text(&result["content"][0]["text"]).to_owned(),
-            )
-        });
-        assert_eq!(legacy, current, "both revisions say the same of {path}");
-        current
-    }
-
-    fn shown(&self, verb: &Name) -> Value {
-        let (failed, text) = self.asked(verb.as_str(), json!({"path": verb, "schema": true}));
-        assert!(!failed, "{text}");
-        let (_, after) = text.split_once(" input: ").unwrap();
-        serde_json::from_str(after.lines().next().unwrap()).unwrap()
-    }
+fn tool_example(schema: &Value) -> &Value {
+    list(&schema["examples"])
+        .iter()
+        .find(|e| e["at"]["kind"] == "tools.tool")
+        .unwrap()
 }
 
-fn tool_example(schema: &Value) -> Value {
-    let examples = schema["examples"].as_array().unwrap();
-    let about_a_tool = |example: &&Value| example["at"]["kind"] == "tools.tool";
-    examples.iter().find(about_a_tool).unwrap().clone()
-}
-
-/// `args` as the bytes the door hands the Gate, read back as the typed form.
-fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(verb: &Name, args: Value) -> T {
-    let forms = forms();
+fn typed<T: Serialize + DeserializeOwned>(forms: &Forms, verb: &Name, args: Value) -> T {
     let door = forms.args(verb, &args.to_string(), None).unwrap().unwrap();
     let bytes = forms.rpc_request_bytes(verb, args).unwrap().unwrap();
     assert_eq!(door, bytes, "the two encoders of the host agree on {verb}");
@@ -102,36 +69,37 @@ fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(verb: &Name, args: V
 #[test]
 fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
     let home = Home::with(&["codemode"]);
-    let seat = Help::with(&home, "writer", SET.as_str());
-    let forms = forms();
-    let shown = |verb: Name, keys: &[&str], more: &[&str], typed: Value| {
-        let schema = seat.shown(&verb);
-        let whole = forms.schema(&input_of(&verb));
-        assert_eq!(whole.as_ref(), Some(&schema), "shown whole");
-        let says = schema["description"].as_str().unwrap();
-        for word in keys.iter().chain(more) {
+    let (seat, mut mcp) = reader(&home);
+    home.give(seat.holder(), &[SET.as_str()]);
+    let core = core_gate::tables::core_decl().unwrap();
+    let forms = Forms::of(&core, &[], &[]);
+    let schema = |verb: &Name| {
+        let declared = core.verbs.iter().find(|v| &v.name == verb).unwrap();
+        forms.schema(&declared.input).unwrap()
+    };
+    let mut check_write = |verb: Name, keys: &[&str], hints: [&str; 2], own: Value| {
+        let reply = help(&mut mcp, json!({"path": verb, "schema": true})).unwrap();
+        let (_, after) = reply.split_once(" input: ").unwrap();
+        let shown: Value = serde_json::from_str(after.lines().next().unwrap()).unwrap();
+        assert_eq!(shown, schema(&verb), "{verb}");
+        assert_ne!(shown, own);
+        let says = text(&shown["description"]);
+        let hints = hints.into_iter().chain(["propose", "setting.list"]);
+        for word in keys.iter().copied().chain(hints) {
             assert!(says.contains(word), "{verb} says {word}: {says}");
         }
-        let mut fields = schema.clone();
-        fields.as_object_mut().unwrap().remove("description");
-        fields.as_object_mut().unwrap().remove("examples");
-        assert_eq!(fields, typed, "{verb}");
-        schema
+        let mut fields = shown.clone();
+        let object = fields.as_object_mut().unwrap();
+        object.remove("description");
+        object.remove("examples");
+        assert_eq!(fields, own, "{verb}");
+        shown
     };
-    let more = ["setting.read,", "table", "propose", "setting.list"];
-    shown(SET, &VAULT_KEYS, &more, shape::schema::<SlotValue>());
-    let more = [
-        "setting.read_at_row,",
-        "illustrative",
-        "propose",
-        "setting.list",
-    ];
-    let at_row = shown(
-        SET_AT_ROW,
-        &ROW_KEYS,
-        &more,
-        shape::schema::<RowSlotValue>(),
-    );
+    let vault_shape = shape::schema::<SlotValue>();
+    check_write(SET, &VAULT_KEYS, ["setting.read,", "table"], vault_shape);
+    let row_hints = ["setting.read_at_row,", "illustrative"];
+    let row_shape = shape::schema::<RowSlotValue>();
+    let at_row = check_write(SET_AT_ROW, &ROW_KEYS, row_hints, row_shape);
 
     for (verb, own) in [
         (READ, shape::schema::<Name>()),
@@ -140,12 +108,12 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
         (READ_AT_ROW, shape::schema::<RowSlot>()),
         (MOVE_MARK, shape::schema::<MarkMove>()),
     ] {
-        assert_eq!(forms.schema(&input_of(&verb)).unwrap(), own, "{verb}");
+        assert_eq!(schema(&verb), own, "{verb}");
     }
 
     let example = tool_example(&at_row);
-    let read: RowSlot = typed(&READ_AT_ROW, example["at"].clone());
-    let set: RowSlotValue = typed(&SET_AT_ROW, example);
+    let read: RowSlot = typed(&forms, &READ_AT_ROW, example["at"].clone());
+    let set: RowSlotValue = typed(&forms, &SET_AT_ROW, example.clone());
     assert_eq!(read, set.at);
     let tool = Name::new("tools.tool");
     assert_eq!(set.at.key, Name::new("tools.source.level"));
@@ -156,10 +124,10 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
 
     let table = json!({"Map": {"a source": {"Name": "trusted"}, "another": {"Bool": false}}});
     for key in VAULT_KEYS {
-        let read: Name = typed(&READ, json!(key));
+        let read: Name = typed(&forms, &READ, json!(key));
         assert_eq!(read.as_str(), key);
         let args = json!({"key": key, "place": "Vault", "value": table});
-        let set: SlotValue = typed(&SET, args);
+        let set: SlotValue = typed(&forms, &SET, args);
         assert_eq!((set.key.as_str(), set.place), (key, SettingPlace::Vault));
         assert_eq!(json!(set.value), table);
     }
@@ -174,47 +142,43 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
     let refusal = refused(vault.owner_answer(SET_AT_ROW, &set, bare));
     assert_eq!(refusal.word.as_str(), "setting.unknown_key");
 
-    let listing = home.owner("pack.list_verbs", Value::Null);
-    let tools = host_mcp::tools_of(listing.as_array().unwrap(), &forms);
+    let listing = home.by(&seat, "pack.list_verbs", Value::Null);
+    let tools = host_mcp::tools_of(list(&listing), &forms);
     for name in ["setting_set", "setting_set_at_row"] {
-        assert_eq!(Server::tool_schema_fault(&tools[name]), None);
+        assert_eq!(host_mcp::Server::tool_schema_fault(&tools[name]), None);
     }
     let args = &tools["setting_set_at_row"]["inputSchema"]["properties"]["args"];
-    assert_eq!(tool_example(args), tool_example(&at_row));
+    assert_eq!(tool_example(args), example);
 }
 
 #[test]
 fn a_seat_without_the_grant_is_told_none_of_it_and_a_key_named_gives_no_verb() {
     let home = Home::with(&["codemode"]);
-    let reader = Help::with(&home, "reader", "memory.read");
-    let (failed, unknown) = reader.help("no.such");
-    assert!(failed, "{unknown}");
+    let (seat, mut mcp) = reader(&home);
+    let mut ask = |path: &str| help(&mut mcp, json!({"path": path}));
+    let unknown = ask("no.such").unwrap_err();
     for verb in [SET, SET_AT_ROW] {
-        let (failed, why) = reader.help(verb.as_str());
-        assert!(failed, "{why}");
+        let why = ask(verb.as_str()).unwrap_err();
         assert_eq!(why.replace(verb.as_str(), "no.such"), unknown);
     }
     for path in ["", "setting", "setting.read", "setting.list"] {
-        let (failed, text) = reader.help(path);
-        assert!(!failed, "{text}");
+        let text = ask(path).unwrap();
         for key in VAULT_KEYS.iter().chain(&ROW_KEYS) {
             assert!(!text.contains(key), "{path:?} says {key}: {text}");
         }
     }
-    let writer = Help::with(&home, "writer", SET.as_str());
+    home.give(seat.holder(), &[SET.as_str()]);
+    ask(SET_AT_ROW.as_str()).unwrap();
     for branch in ["tools", "calendar", "mail", "linear", "rented", "import"] {
-        let (failed, text) = writer.help(branch);
-        assert!(failed, "{branch}: {text}");
+        ask(branch).unwrap_err();
     }
 }
 
 #[test]
 fn every_other_key_value_and_row_is_written_as_before() {
+    let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
     let person = id("a person");
-    let row = RowKey::new(
-        Name::new("memory.entity"),
-        (0..=u8::MAX).collect::<Vec<_>>(),
-    );
+    let row = RowKey::new(Name::new("memory.entity"), Vec::from_iter(0..=u8::MAX));
     for value in [
         Setting::Bool(true),
         Setting::Int(i64::MIN),
@@ -229,7 +193,7 @@ fn every_other_key_value_and_row_is_written_as_before() {
             place: SettingPlace::Person(person),
             value: value.clone(),
         };
-        assert_eq!(typed::<SlotValue>(&SET, json!(slot)), slot);
+        assert_eq!(typed::<SlotValue>(&forms, &SET, json!(slot)), slot);
         let at = RowSlot {
             key: Name::new("some.other_key"),
             kind: Name::new("some.kind"),
@@ -237,6 +201,7 @@ fn every_other_key_value_and_row_is_written_as_before() {
             person: Some(person),
         };
         let slot = RowSlotValue { at, value };
-        assert_eq!(typed::<RowSlotValue>(&SET_AT_ROW, json!(slot)), slot);
+        let decoded: RowSlotValue = typed(&forms, &SET_AT_ROW, json!(slot));
+        assert_eq!(decoded, slot);
     }
 }
