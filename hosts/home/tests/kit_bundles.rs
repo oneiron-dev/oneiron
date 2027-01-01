@@ -6,7 +6,7 @@
 //! (its ticket, order, result and report) are answered by a stand-in, and are read as the pack's own forms.
 use core_pack_api::base::fingerprint::file_hash;
 use pack_gpu_jobs::forms::{AttemptRow, JobTicket, ReportItem, ResultRecord};
-use proofs_host::kit::{Kit, Reply, artifact, cases, hex, line_service, list};
+use proofs_host::kit::{Kit, Reply, artifact, cases, hex, line_service, list, names_in};
 use proofs_host::program::{Home, Seat, program, read, script, text, with, world};
 use proofs_host::stage::Stage;
 use serde_json::{Value, json};
@@ -64,10 +64,8 @@ struct Desk {
 }
 
 fn id(name: &str, number: u8) -> Value {
-    json!(format!(
-        "01{}",
-        hex(&file_hash(format!("{name} {number}").as_bytes()))
-    ))
+    let hash = file_hash(format!("{name} {number}").as_bytes());
+    json!(format!("01{}", hex(&hash)))
 }
 
 fn formed<T: serde::Serialize + serde::de::DeserializeOwned>(value: Value) -> Value {
@@ -99,11 +97,8 @@ impl Desk {
             "roots":{"work":{"path":kit.file("work"), "roles":["build"]}}});
         // The home's facts of its own, which no verb gives: the frozen ticket, and the lead's intake.
         let held = kit.file("records");
-        fs::write(
-            &held,
-            json!({"jobs":[], "lead":lead.id, "intake":null}).to_string(),
-        )
-        .unwrap();
+        let records = json!({"jobs":[], "lead":lead.id, "intake":null});
+        fs::write(&held, records.to_string()).unwrap();
         line_service(&kit.file("facts"), move |asked| {
             let held: Value = serde_json::from_slice(&fs::read(&held).unwrap()).unwrap();
             let ticket = &asked["params"]["args"]["ticket"];
@@ -174,7 +169,6 @@ impl Desk {
         }
     }
 
-    /// The worker ran: it handed in these words and signed for them; `spoil` may change the record.
     fn worked(&self, job: &Job, words: &str, spoil: impl FnOnce(&mut Value)) {
         let deliverable = text(&job.ticket["deliverable"]);
         let product = format!("{}{}", &deliverable[..1], deliverable[1..].to_lowercase());
@@ -221,10 +215,8 @@ impl Desk {
     /// Every file of the lead's private place under one name: its versions, and the newest words.
     fn shelf(&self, under: &Value) -> BTreeMap<String, (usize, String)> {
         let by = |verb, args| self.kit.by_at(&self.lead, &self.private, verb, args);
-        let (files, under) = (
-            by("artifacts.list", json!({"after":null, "count":1000})),
-            format!("{}/", text(under)),
-        );
+        let files = by("artifacts.list", json!({"after":null, "count":1000}));
+        let under = format!("{}/", text(under));
         let mut found = BTreeMap::new();
         for file in list(&files) {
             if let Some(name) = text(&file["name"]).strip_prefix(&under) {
@@ -249,31 +241,54 @@ impl Desk {
     }
 }
 
-fn bundle_modes(root: &Path, path: &Path, modes: &mut Vec<String>) {
-    let meta = fs::symlink_metadata(path).unwrap();
-    let mode = meta.permissions().mode() & 0o7777;
-    let relative = path.strip_prefix(root).unwrap();
-    modes.push(format!("{mode:o} {}", relative.display()));
-    if meta.is_dir() {
-        for entry in fs::read_dir(path).unwrap() {
-            bundle_modes(root, &entry.unwrap().path(), modes);
+fn check_bundle(kit: &Kit, root: &Path) {
+    // macOS applies the kit's 077 umask to symlinks. Linux reports 0777 for them.
+    let macos = cfg!(target_os = "macos");
+    let link = if macos { 0o700 } else { 0o777 };
+    // The worker runs under another account, neither owner nor group.
+    let mut expected = BTreeMap::from([
+        ("", 0o755),
+        ("CLIMB-HANDOFF", 0o1777),
+        ("out", 0o1777),
+        ("WHERE.json", 0o444),
+        ("brief.md", 0o444),
+        ("cases.bin", 0o444),
+        ("data", 0o755),
+        ("data/table.bin", 0o444),
+        ("model-copies", 0o755),
+        ("model-copies/alpha.bin", 0o444),
+        ("models", link),
+        ("roots", 0o755),
+        ("roots/work", link),
+    ]);
+    let mut paths = vec![root.to_owned()];
+    while let Some(path) = paths.pop() {
+        let meta = path.symlink_metadata().unwrap();
+        let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+        let mode = meta.permissions().mode() & 0o7777;
+        let wanted = expected.remove(name);
+        assert_eq!(Some(mode), wanted, "{name} has mode {mode:o}");
+        if meta.is_dir() {
+            let children = fs::read_dir(path).unwrap();
+            paths.extend(children.map(|entry| entry.unwrap().path()));
         }
+    }
+    assert!(expected.is_empty(), "missing {expected:?}");
+    for (name, target) in [("roots/work", "work"), ("models", "store")] {
+        assert_eq!(fs::read_link(root.join(name)).unwrap(), kit.file(target));
     }
 }
 
 #[test]
 fn kit_piece() {
     let desk = Desk::new();
-    let build = desk.job(
-        "build",
-        "RESULT",
-        &[
-            ("brief.md", "Read an empty slice."),
-            ("cases.bin", "cases"),
-            ("data/table.bin", "table"),
-        ],
-    );
-    let bundle = desk.kit.file("mirror/job-0");
+    let inputs = [
+        ("brief.md", "Read an empty slice."),
+        ("cases.bin", "cases"),
+        ("data/table.bin", "table"),
+    ];
+    let build = desk.job("build", "RESULT", &inputs);
+    let mirror = desk.kit.file("mirror");
     let swapped = with(
         &build.asked["files"],
         json!({"job-0/brief.md":build.asked["files"]["job-0/cases.bin"]}),
@@ -283,47 +298,21 @@ fn kit_piece() {
         [{"roots":["home"]}, "unapproved-root"], [{"models":["../work/lib.rs"]}, "unsafe-name"]]),
     ) {
         desk.stage(&build, change).because("refused", text(&reason));
+        assert!(names_in(&mirror).is_empty(), "{reason} left a bundle");
     }
-    assert!(!bundle.exists(), "a refusal lays nothing down");
     let good = json!({"roots":["work"], "models":["alpha.bin"]});
     let staged = desk.stage(&build, good.clone()).because("done", "ok");
-    assert_eq!(fs::read(bundle.join("cases.bin")).unwrap(), b"cases");
-    assert_eq!(
-        fs::read_link(bundle.join("roots/work")).unwrap(),
-        desk.kit.file("work")
-    );
-    assert_eq!(
-        fs::read(bundle.join("model-copies/alpha.bin")).unwrap(),
-        b"weights"
-    );
-    // The home runs its worker under another account and gives it neither owner nor group, so the last
-    // digit of a mode is all it has: it reads the whole bundle, and writes two folders of it.
-    let mut modes = Vec::new();
-    bundle_modes(&bundle, &bundle, &mut modes);
-    modes.sort();
-    assert_eq!(
-        modes,
-        [
-            "1777 CLIMB-HANDOFF",
-            "1777 out",
-            "444 WHERE.json",
-            "444 brief.md",
-            "444 cases.bin",
-            "444 data/table.bin",
-            "444 model-copies/alpha.bin",
-            "755 ",
-            "755 data",
-            "755 model-copies",
-            "755 roots",
-            "777 models",
-            "777 roots/work"
-        ]
-    );
-    assert_eq!(desk.stage(&build, good).refs, staged.refs);
+    let bundle = mirror.join("job-0");
+    check_bundle(&desk.kit, &bundle);
+    let model = ("model-copies/alpha.bin", "weights");
+    for (name, words) in inputs.into_iter().chain([model]) {
+        let bytes = fs::read(bundle.join(name)).unwrap();
+        assert_eq!(bytes, words.as_bytes(), "{name}");
+    }
+    let replay = desk.stage(&build, good).because("done", "ok");
+    assert_eq!(replay.refs, staged.refs);
     desk.stage(&build, json!({})).because("refused", "changed");
 
-    // The build's return: its result and what it left in `out`; links and strays stay behind. Each upload
-    // lands and its answer is lost: not known, so not claimed, and not done twice.
     fs::write(bundle.join("out/report.txt"), "built\n").unwrap();
     fs::write(bundle.join("stray.txt"), "stray").unwrap();
     symlink("/etc/hostname", bundle.join("out/outside")).unwrap();
@@ -332,13 +321,8 @@ fn kit_piece() {
     desk.kit.lose("* call artifacts.upload *");
     for stands in 1..=4 {
         desk.collect(&build).because("unknown", "door-unanswered");
-        assert_eq!(
-            desk.shelf(report)
-                .values()
-                .map(|file| file.0)
-                .sum::<usize>(),
-            stands
-        );
+        let shelf = desk.shelf(report);
+        assert_eq!(shelf.values().map(|file| file.0).sum::<usize>(), stands);
     }
     desk.kit.plainly();
     let home = desk.collect(&build).because("waiting", "intake-pending");
@@ -349,17 +333,14 @@ fn kit_piece() {
     );
     assert_eq!((&*shelf["RESULT"].1, shelf["WHERE"].0), (RESULT, 2));
     let told = desk.told(&build);
-    assert_eq!(
-        (&told["state"], &told["source"]["ticket"]),
-        (&json!("returned"), &build.ticket["ticket"])
-    );
+    assert_eq!(told["state"], "returned");
+    assert_eq!(told["source"]["ticket"], build.ticket["ticket"]);
     for left in [
         json!({"name":"out/outside", "why":"link"}),
         json!({"name":"stray.txt", "why":"stray"}),
     ] {
         assert!(list(&told["omissions"]).contains(&left), "{told}");
     }
-    // It is acknowledged once, and only when the home has the lead's intake; nothing is written again.
     desk.records(|records| {
         records["intake"] = id("intake", 0);
         records["jobs"][0]["item"]["state"] = json!({"Received":report});
@@ -371,8 +352,7 @@ fn kit_piece() {
     assert!(done.refs == home.refs && done.of("gpu.report.ack").is_empty());
     assert_eq!(desk.shelf(report), shelf);
 
-    // Ideas and both reviews come home in the shape their lead reads. Of a review only what shows its
-    // evidence is for now; the rest goes once into the room's one LATER.
+    // Only findings with evidence belong in MUST-FIX. LATER is shared by the room.
     let ideas = "1. Keep the parse tree\n   First test: parse twice\n   Cost: 20 minutes\n";
     let listed = "## MUST FIX (2)\n- src/parser.rs:42 panics\n- The naming is odd.\n## NICE\n- Rename the helper.\n";
     let lined = "Must-fix: reject it.\nEvidence: parse(&[]) panics\nNice: Rename the helper.\nSkip: Keep the shim.\n";
@@ -381,27 +361,13 @@ fn kit_piece() {
         ### MUST FIX 2: The offset wraps\nEvidence: offset 300 reads byte 44\n\
         ## NICE\n- Rename the helper.\n";
     let view = "## Ideas\nFold.\n## Architecture\nOne.\n## Questions\nWho?\n";
+    let review = |words, kept| ("review", "REVIEW", words, "MUST-FIX", kept);
     for (role, deliverable, words, name, kept) in [
         ("ideas", "IDEAS", ideas, "IDEAS", ideas),
-        (
-            "review",
-            "REVIEW",
-            listed,
-            "MUST-FIX",
-            "- src/parser.rs:42 panics\n",
-        ),
-        (
-            "review",
-            "REVIEW",
-            lined,
-            "MUST-FIX",
-            "- reject it.\n  Evidence: parse(&[]) panics\n",
-        ),
-        (
-            "review",
-            "REVIEW",
+        review(listed, "- src/parser.rs:42 panics\n"),
+        review(lined, "- reject it.\n  Evidence: parse(&[]) panics\n"),
+        review(
             headed,
-            "MUST-FIX",
             "- Empty slice panics\n  src/parser.rs:42 indexes before the length check\n\
              - The offset wraps\n  Evidence: offset 300 reads byte 44\n",
         ),
@@ -417,13 +383,8 @@ fn kit_piece() {
         assert!(role != "ideas" || desk.told(&job)["ideas"][0]["first_test"] == "parse twice");
     }
     let later = &desk.shelf(&desk.room)["LATER"];
-    assert_eq!(
-        later,
-        &(
-            2,
-            "- NICE: Rename the helper.\n- SKIP: Keep the shim.\n".into()
-        )
-    );
+    let deferred = "- NICE: Rename the helper.\n- SKIP: Keep the shim.\n";
+    assert_eq!(later, &(2, deferred.into()));
     // `none` is said by the verdict and the findings together, and by neither of them alone.
     for [words, verdict, told] in cases(json!([
         [
@@ -456,8 +417,6 @@ fn kit_piece() {
     desk.stage(&stranger, json!({}))
         .because("refused", "unapproved-helper");
 
-    // An end that is no return keeps its reason beside the report; its worker has run, so no bundle is laid
-    // for it any more.
     for [pointer, value, reason] in cases(json!([
         ["/result/state", "Cancelled", "cancelled"],
         ["/attempts/0/1/end/exit", 3, "exit-mismatch"],
