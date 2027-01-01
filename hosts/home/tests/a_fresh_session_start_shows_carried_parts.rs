@@ -135,20 +135,12 @@ fn three_new_sessions_show_the_carried_parts_until_a_turn_that_saw_them_ended_th
  {
     for at in EVERYWHERE {
         let (desk, handover) = Desk::moved_in(at);
+        desk.begin(None, "trim the lamp", None);
+        desk.end(json!({"asked": "trim the lamp", "said": "It burns."}));
         desk.shows_both(&desk.first("two"), &handover);
         desk.ends("one");
         desk.shows_one_line("three", 2);
         desk.shows_one_line("four", 2);
-    }
-}
-
-#[test]
-fn when_the_first_turn_never_ended_the_next_new_session_shows_both_again() {
-    for at in EVERYWHERE {
-        let (desk, handover) = Desk::moved_in(at);
-        desk.begin(None, "trim the lamp", None);
-        desk.end(json!({"asked": "trim the lamp", "said": "It burns."}));
-        desk.shows_both(&desk.first("two"), &handover);
     }
 }
 

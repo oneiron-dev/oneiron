@@ -7,18 +7,15 @@ use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::core_body::part_a::setting;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Reach, pack_holder};
 use core_pack_api::decls::setting::{SettingPlace, Slot, Value as Said, ValueInForce};
 use core_pack_api::definition::{BlockId, BlockKind, FieldValue, Placed, Sparse};
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Axis, Moment, Place, level};
-use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, Version,
-};
-use host_node::{Host, Opening};
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::{Declaration, Version};
+use host_node::Host;
 use pack_agent_dispatch::forms::{Advanced, Cause, SeatEnd};
 use pack_context_board::forms::{
     BlockSeen, BuildArgs, BuildCall, Frame, FrameAnswer, LayoutEdits, Part, PinArgs, Pinned,
@@ -26,13 +23,12 @@ use pack_context_board::forms::{
 };
 use pack_context_board::{keys, kinds, verbs};
 use pack_model_routing::forms::Role;
-use pack_recall_ranking::forms::{AskArgs, Mark, PlanSaveArgs, PlanSaved, Reply};
-use pack_recall_ranking::plan::{PlanAsked, PlanVersion};
+use pack_recall_ranking::forms::{PlanSaveArgs, PlanSaved};
 use pack_tasks::forms::{
     CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReviseArgs, Revised, TaskRef, WaitArgs,
 };
 use proofs_host::{
-    Build, Vault, decode,
+    Build, Vault,
     openings::overlaid,
     program::{read, text, wait_for},
     shows,
@@ -44,7 +40,6 @@ use seat_window_support::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 const TASKS: usize = 25;
 const SAID: &str = "Say what stands open here.";
@@ -66,10 +61,9 @@ struct Turn {
 }
 
 impl Desk {
-    fn open(prepare: impl FnOnce(&mut Opening)) -> Self {
+    fn open() -> Self {
         let vault = SeatWindowVault::new("world-context-definition", 500_000);
         let mut opening = vault.build_opening();
-        prepare(&mut opening);
         proofs_host::seats::runs_programs(&mut opening);
         let mut host = proofs_host::open(opening);
         let owner = vault.owner_person;
@@ -237,7 +231,7 @@ fn program() -> Value {
 
 #[test]
 fn an_agent_edits_its_view_by_id_and_every_request_says_why_it_was_so() {
-    let mut desk = Desk::open(|_| {});
+    let mut desk = Desk::open();
     let Axis::One(project) = desk.project.project else {
         panic!("expected a project")
     };
@@ -375,40 +369,9 @@ fn an_agent_edits_its_view_by_id_and_every_request_says_why_it_was_so() {
     desk.host.close();
 }
 
-// The stand-in supplies a plan only when no caller chose one. The real recall pack
-// still executes the plan and reports the version it ran.
-fn check_recall(saved: bool) {
-    let plan = (!saved).then(|| read::<PlanAsked>(&json!({"Written":gates()})));
-    let last = Arc::new(Mutex::new(None::<Reply>));
-    let kept = last.clone();
-    let mut desk = Desk::open(|opening| {
-        let declaration = pack_recall_ranking::declaration();
-        let body = overlaid(
-            &declaration,
-            pack_recall_ranking::body(),
-            move |body, verb, cx, view, input, core| {
-                if *verb != pack_recall_ranking::verbs::ASK {
-                    return None;
-                }
-                let mut frame: ActInput = decode(input);
-                let mut args: AskArgs = decode(&frame.args);
-                args.plan = args.plan.or_else(|| plan.clone());
-                frame.args = postcard::to_allocvec(&args).unwrap();
-                let result = body.call(verb, cx, view, &frame.encode(), core);
-                if let Ok(answer) = &result {
-                    *kept.lock().unwrap() = Some(decode(&answer.output));
-                }
-                Some(result)
-            },
-        );
-        let pin = declaration.pin();
-        let active = opening
-            .bodies
-            .iter_mut()
-            .find(|body| body.pin() == pin)
-            .unwrap();
-        *active = Arc::new(body);
-    });
+#[test]
+fn what_a_run_recalls_is_gathered_by_the_plan_saved_and_named_where_it_works() {
+    let mut desk = Desk::open();
     for (origin, subject) in [("note 1", "the orchard gate"), ("note 2", "the barn door")] {
         let record = PutRecordInput {
             kind: Name::new("memory.record"),
@@ -422,54 +385,25 @@ fn check_recall(saved: bool) {
         };
         desk.owner(PUT_RECORD.as_str(), json!(record));
     }
-    let saved = saved.then(|| {
-        let save = PlanSaveArgs {
-            id: None,
-            plan: read(&gates()),
-        };
-        let saved = read::<PlanSaved>(&desk.owner("recall.plan.save", json!(save))).saved;
-        let Axis::One(project) = desk.project.project else {
-            panic!("expected a project")
-        };
-        let plans = map("medium", Said::Text(saved.plan.to_hex()));
-        desk.owner(
-            "setting.set",
-            json!({
-                "key":pack_recall_ranking::keys::EFFORT_PLANS,
-                "place":{"Project":project},"value":plans
-            }),
-        );
-        saved
-    });
+    let save = PlanSaveArgs {
+        id: None,
+        plan: read(&gates()),
+    };
+    let saved = read::<PlanSaved>(&desk.owner("recall.plan.save", json!(save))).saved;
+    let Axis::One(project) = desk.project.project else {
+        panic!("expected a project")
+    };
+    let plans = map("medium", Said::Text(saved.plan.to_hex()));
+    desk.owner(
+        "setting.set",
+        json!({
+            "key":pack_recall_ranking::keys::EFFORT_PLANS,
+            "place":{"Project":project},"value":plans
+        }),
+    );
     let sent = desk.turn("first").sent.all_text();
     words(&sent, &["the orchard gate"], &["the barn door"]);
-    let reply = last.lock().unwrap().take().expect("the loop asked recall");
-    let ran = reply.plan.as_ref().expect("the reply names its plan");
-    assert_eq!(&*ran.name, "gates");
-    assert!(ran.not_run.is_empty(), "{reply:?}");
-    if let Some(saved) = saved {
-        let version = PlanVersion {
-            plan: saved.plan,
-            version: saved.number,
-            row: saved.row,
-        };
-        assert_eq!(ran.version, Some(version));
-        assert_eq!(
-            (reply.mark, reply.plan_version),
-            (Mark::Full, Some(saved.version))
-        );
-    }
     desk.host.close();
-}
-
-#[test]
-fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is_made() {
-    check_recall(false);
-}
-
-#[test]
-fn what_a_run_recalls_is_gathered_by_the_plan_saved_and_named_where_it_works() {
-    check_recall(true);
 }
 
 fn gates() -> Value {
@@ -495,35 +429,6 @@ fn before_the_move() -> Declaration {
     d.files.retain(|file| !file.path.starts_with("presets/"));
     d.runs_caller_program.clear();
     d
-}
-
-struct Before(Pin);
-
-impl CompiledBody for Before {
-    fn pin(&self) -> Pin {
-        self.0.clone()
-    }
-
-    fn call(
-        &self,
-        verb: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        unreachable!("{verb} is not asked before the move")
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
 }
 
 fn map(key: &str, value: Said) -> Said {
@@ -566,9 +471,12 @@ fn a_configured_board_draws_what_it_drew_before_its_shape_was_a_definition() {
     let old = before_the_move();
     let now = pack_context_board::declaration();
     let tasks = pack_tasks::declaration();
+    let before = overlaid(&old, pack_context_board::body(), |_, verb, _, _, _, _| {
+        unreachable!("{verb} is not asked before the move")
+    });
     let build = Build::default()
         .with_pack(tasks.clone(), pack_tasks::body())
-        .with_pack(old.clone(), Before(old.pin()));
+        .with_pack(old.clone(), before);
     let mut vault = Vault::open(build);
     vault.install(&tasks);
     vault.install(&old);

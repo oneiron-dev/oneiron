@@ -1,7 +1,7 @@
 use crate::project::{entity_key, row};
 use core_memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use proofs_host::kit::artifact;
+use proofs_host::kit::{artifact, list};
 use proofs_host::program::{output, read, word};
 use proofs_host::projects::Projects;
 use serde_json::{Value, json};
@@ -48,6 +48,22 @@ fn a_lead_sets_a_symbol_and_a_number_face_and_the_parent_reads_both() {
     seen(&Value::Null, &json!(0));
     set("face", &Value::Null);
     seen(&Value::Null, &Value::Null);
+
+    home.owner("project.archive", p.id.clone());
+    set("symbol", &json!("moonreed"));
+    set("face", &json!(9));
+    home.owner("project.rename", json!({"project":p.id, "name":"slipway"}));
+    let renamed = home.owner("project.read", p.id.clone());
+    assert_eq!(renamed["name"], "slipway");
+    assert_eq!(renamed["status"], "archived");
+    display(&renamed, &json!("moonreed"), &json!(9));
+    let found = |words: &str| {
+        let query = json!({"words":words, "vector":null, "tables":[TABLE_ENTITY], "limit":32});
+        let hits = home.owner("memory.search", query);
+        list(&hits).iter().any(|hit| hit["key"] == entity_key(&p))
+    };
+    assert!(found("slipway"));
+    assert!(!found("moonreed"));
 }
 
 #[test]
@@ -124,37 +140,6 @@ fn a_symbol_over_the_setting_is_refused_and_taken_when_raised() {
     home.set(key, json!({"Int": 65}));
     output(set(&longer));
     assert_eq!(home.owner("project.read", p.id.clone())["symbol"], longer);
-}
-
-#[test]
-fn a_rename_after_a_set_keeps_both() {
-    let home = Projects::with(&[]);
-    let p = home.starts("sails", "mend sails", &home.device, &[&home.root()]);
-    home.owner("project.archive", p.id.clone());
-    home.owner(
-        "project.set_symbol",
-        json!({"project": p.id, "symbol": "moonreed"}),
-    );
-    home.owner("project.set_face", json!({"project": p.id, "face": 9}));
-    home.owner(
-        "project.rename",
-        json!({"project": p.id, "name": "slipway"}),
-    );
-    let seen = home.owner("project.read", p.id.clone());
-    assert_eq!(seen["name"], "slipway");
-    assert_eq!(seen["symbol"], "moonreed");
-    assert_eq!(seen["face"], 9);
-    assert_eq!(seen["status"], "archived");
-    let found = |words: &str| {
-        let query = json!({"words": words, "vector": null, "tables": [TABLE_ENTITY], "limit": 32});
-        let hits = home.owner("memory.search", query);
-        hits.as_array()
-            .unwrap()
-            .iter()
-            .any(|hit| hit["key"] == entity_key(&p))
-    };
-    assert!(found("slipway"));
-    assert!(!found("moonreed"));
 }
 
 #[test]

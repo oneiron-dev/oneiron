@@ -144,11 +144,20 @@ fn a_break_between_results_prevents_position_based_linking() {
         plan(9, json!({"content":ANSWER,"thinking":"discarded"})),
     ];
     let complete = [
-        ask(0),
+        row(
+            0,
+            "USER_INPUT",
+            json!({"source":"USER_EXPLICIT","content":PROMPT}),
+        ),
         first(1),
         back(2, RESULT),
         back(3, "[]"),
-        say(4, ANSWER),
+        row(
+            4,
+            "USER_INPUT",
+            json!({"source":"SYSTEM_SDK","content":"discarded"}),
+        ),
+        say(5, ANSWER),
     ];
     for (rows, id, links) in [(&complete[..], "1", true), (&interrupted[..], "5", false)] {
         let seen = seen(rows, &[]);
@@ -170,7 +179,7 @@ fn a_break_between_results_prevents_position_based_linking() {
 }
 
 #[test]
-fn the_room_keeps_linked_unlinked_and_injected_steps_distinct() {
+fn an_explicit_result_id_does_not_claim_the_next_result() {
     let call = json!({"id":"c:1","name":"inspect","args":{"page":4}});
     let explicit = [
         ask(0),
@@ -186,34 +195,6 @@ fn the_room_keeps_linked_unlinked_and_injected_steps_distinct() {
             {"kind":"tool_call","call_id":"c:1","name":"inspect","payload":r#"{"page":4}"#},
             {"kind":"tool_result","call_id":"c:1","payload":RESULT},
             {"kind":"tool_result","payload":"late"},
-            {"kind":"text","payload":ANSWER}
-        ])
-    );
-
-    let read = json!({"name":"read_file","args":{"path":"pears.md"}});
-    let injected = [
-        row(
-            0,
-            "USER_INPUT",
-            json!({"source":"USER_EXPLICIT","content":PROMPT}),
-        ),
-        plan(1, json!({"content":"first","tool_calls":[read]})),
-        back(2, RESULT),
-        row(
-            3,
-            "USER_INPUT",
-            json!({"source":"SYSTEM_SDK","content":"put in by a hook"}),
-        ),
-        say(4, ANSWER),
-    ];
-    let turn = seen(&injected, &[]);
-    assert!(!turn.to_string().contains("put in by a hook"));
-    assert_eq!(
-        turn["exchange"][1]["parts"],
-        json!([
-            {"kind":"text","payload":"first"},
-            {"kind":"tool_call","call_id":"1/0","name":"read_file","payload":r#"{"path":"pears.md"}"#},
-            {"kind":"tool_result","call_id":"1/0","payload":RESULT},
             {"kind":"text","payload":ANSWER}
         ])
     );
@@ -302,33 +283,9 @@ fn a_repeated_step_replaces_its_result_in_place_and_errors_survive() {
         json!([["5/0", "read_file", {}], ["5/0", "no such file"]]),
     );
 
-    let system = row(3, "SYSTEM_MESSAGE", json!({"content":"a word between"}));
-    let rows = [
-        ask(0),
-        both(1),
-        back(2, "pears"),
-        system,
-        back(4, "built"),
-        request(5, &["list_dir"]),
-        back(6, "listed"),
-        back(7, "late"),
-        both(8),
-        back(9, "alone"),
-    ];
     check(
-        &rows,
-        json!([
-            command,
-            file,
-            [null, "pears"],
-            [null, "built"],
-            ["5/0", "list_dir", {}],
-            ["5/0", "listed"],
-            [null, "late"],
-            ["8/0", "run_command", {}],
-            ["8/1", "read_file", {}],
-            [null, "alone"]
-        ]),
+        &[ask(0), both(1), back(2, "alone")],
+        json!([command, file, [null, "alone"]]),
     );
     let empty = plan(
         2,

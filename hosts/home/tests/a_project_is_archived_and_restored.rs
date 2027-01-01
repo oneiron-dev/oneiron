@@ -1,6 +1,7 @@
 use crate::project::row;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Window;
+use proofs_host::kit::list;
 use proofs_host::program::{Seat, output, read, word};
 use proofs_host::projects::{Project, Projects};
 use serde_json::{Value, json};
@@ -11,14 +12,8 @@ const ARCHIVE: &str = "project.archive";
 const RESTORE: &str = "project.restore";
 
 fn child_entry(home: &Projects, parent: &Value, p: &Project) -> Value {
-    let list = output(home.call_as(
-        &home.device,
-        &home.place,
-        "project.read_children",
-        parent.clone(),
-    ));
-    list.as_array()
-        .unwrap()
+    let children = home.by(&home.device, "project.read_children", parent.clone());
+    list(&children)
         .iter()
         .find(|v| v["project"] == p.id)
         .expect("project present in parent's list")
@@ -27,7 +22,7 @@ fn child_entry(home: &Projects, parent: &Value, p: &Project) -> Value {
 
 #[track_caller]
 fn visible(home: &Projects, p: &Project, parent: &Value, name: &str, status: &str) {
-    let direct = output(home.call_as(&home.device, &home.place, "project.read", p.id.clone()));
+    let direct = home.by(&home.device, "project.read", p.id.clone());
     for entry in [direct, child_entry(home, parent, p)] {
         assert_eq!(entry["name"], name);
         assert_eq!(entry["status"], status);
@@ -42,10 +37,7 @@ fn change(home: &Projects, p: &Project, actor: &Seat, verb: &str) {
 
 fn turns(home: &Projects, p: &Project) -> Vec<Value> {
     let query = json!({"room": p.room, "after": null, "rows": 32});
-    home.owner_at(&p.place, "talk.read.room", query)["turns"]
-        .as_array()
-        .unwrap()
-        .clone()
+    read(&home.owner_at(&p.place, "talk.read.room", query)["turns"])
 }
 
 #[test]
@@ -165,45 +157,12 @@ fn rename_archive_restore_and_display_changes_require_a_lead_or_board_member() {
 }
 
 #[test]
-fn archive_and_restore_write_only_on_a_change() {
-    let home = Projects::with(&[]);
-    let root = home.root();
-    let p = home.starts("garden", "grow beans", &home.stand_in("lead"), &[&root]);
-    let mut previous = row(&home, &p);
-    let mut status = "active";
-    visible(&home, &p, &root, "garden", status);
-    for (verb, next) in [
-        (RESTORE, "active"),
-        (ARCHIVE, "archived"),
-        (ARCHIVE, "archived"),
-        (RESTORE, "active"),
-        (RESTORE, "active"),
-    ] {
-        change(&home, &p, &home.device, verb);
-        let after = row(&home, &p);
-        assert_eq!(after == previous, status == next, "{verb} when {status}");
-        visible(&home, &p, &root, "garden", next);
-        previous = after;
-        status = next;
-    }
-}
-
-#[test]
 fn a_projects_status_is_independent_of_its_parent_and_root() {
     let home = Projects::with(&[]);
     let root = home.root_project();
-    let parent = home.starts(
-        "house",
-        "build a house",
-        &home.stand_in("parent"),
-        &[&root.id],
-    );
-    let roof = home.starts(
-        "roof",
-        "keep rain out",
-        &home.stand_in("child"),
-        &[&parent.id],
-    );
+    let [lead, child] = ["parent", "child"].map(|name| home.stand_in(name));
+    let parent = home.starts("house", "build", &lead, &[&root.id]);
+    let roof = home.starts("roof", "keep dry", &child, &[&parent.id]);
     for (p, verb, house_status, roof_status) in [
         (&parent, ARCHIVE, "archived", "active"),
         (&roof, ARCHIVE, "archived", "archived"),
@@ -214,7 +173,7 @@ fn a_projects_status_is_independent_of_its_parent_and_root() {
         change(&home, p, &home.device, verb);
         visible(&home, &parent, &root.id, "house", house_status);
         visible(&home, &roof, &parent.id, "roof", roof_status);
-        let seen = output(home.call_as(&home.device, &home.place, "project.read", root.id.clone()));
+        let seen = home.by(&home.device, "project.read", root.id.clone());
         assert_eq!(
             seen["status"],
             if p.id == root.id && verb == ARCHIVE {
@@ -280,9 +239,18 @@ fn archive_and_restore_leave_history_seats_and_rooms_the_same() {
         });
         (related, entity["row"]["body"].clone())
     };
+    let unchanged = |home: &Projects, verb| {
+        let previous = row(home, &p);
+        change(home, &p, &home.device, verb);
+        assert_eq!(row(home, &p), previous, "{verb} wrote twice");
+    };
+    unchanged(&home, RESTORE);
     let (before, body) = snapshot(&mut home);
     for (verb, status) in [(ARCHIVE, "archived"), (RESTORE, "active")] {
+        let previous = row(&home, &p);
         change(&home, &p, &home.device, verb);
+        assert_ne!(row(&home, &p), previous);
+        unchanged(&home, verb);
         let (related, current) = snapshot(&mut home);
         assert_eq!(related, before, "{verb} changed related state");
         visible(&home, &p, &root, "garden", status);

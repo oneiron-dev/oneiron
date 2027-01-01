@@ -323,27 +323,6 @@ fn a_start_that_goes_on_with_no_open_turn_of_its_session_is_an_ordinary_start() 
 }
 
 #[test]
-fn without_the_flag_three_processes_of_one_session_are_as_today() {
-    let h = Harness::new();
-    let asks = ["mend the gate", "go on", "and paint it"];
-    let notes = asks.map(|asked| h.works(&h.main, "s", &[], asked));
-    h.end("s", asks[2], "the gate is mended and painted");
-
-    let turns = h.turns(&h.main);
-    assert_eq!(turns.len(), 3);
-    let ends = [
-        ("Incomplete", true),
-        ("Incomplete", true),
-        ("Complete", false),
-    ];
-    for ((turn, note), end) in turns.iter().zip(notes).zip(ends) {
-        let kept = h.desk.turn(turn);
-        assert_eq!((&*kept.end, kept.words.contains(CUT)), end);
-        kept.notes(&[&note]);
-    }
-}
-
-#[test]
 fn an_end_after_a_start_that_went_on_keeps_what_was_said_from_the_turns_first_ask() {
     let h = Harness::new();
     let command = "<command-name>/mend</command-name>";
@@ -499,14 +478,31 @@ fn a_forks_open_turn_is_closed_by_none_of_these_starts_and_ends() {
         assert_eq!(h.open("fork"), fork, "{after}");
     };
     for flags in [&["--goes-on"][..], &[]] {
-        h.works(&h.main, "s", &[], "mend the gate");
-        stands("the first start of another session");
-        for asked in ["go on", "and paint it"] {
-            h.works(&h.main, "s", flags, asked);
-            stands("a start of its next process");
-        }
+        let before = h.turns(&h.main).len();
+        let notes = ["mend the gate", "go on", "and paint it"].map(|asked| {
+            let flags = if asked == "mend the gate" { &[] } else { flags };
+            let note = h.works(&h.main, "s", flags, asked);
+            stands(asked);
+            note
+        });
         h.end("s", "and paint it", "it is painted");
         stands("its end");
+        let turns = h.turns(&h.main);
+        let added = &turns[before..];
+        if flags.is_empty() {
+            assert_eq!(added.len(), 3);
+            for (i, turn) in added.iter().enumerate() {
+                let kept = h.desk.turn(turn);
+                kept.notes(&[&notes[i]]);
+                if i < 2 {
+                    kept.cut(&[], &[]);
+                } else {
+                    kept.complete(&["it is painted"], &[CUT]);
+                }
+            }
+        } else {
+            assert_eq!(added.len(), 1);
+        }
     }
 
     h.works(&beside, "lost", &[], "mend the lock");

@@ -173,23 +173,25 @@ fn a_lead_renames_its_project_and_only_its_label_changes() {
     assert_eq!(entity, expected);
     p.indexed(&mut v, None, name, "Trace", "Garden");
     assert_eq!(state(&mut v), before);
+    p.rename(&mut v, None, "Old Garden");
+    p.listed(&mut v, None, root, "Old Garden");
+    expected.label = "Old Garden".into();
+    assert_eq!(p.entity(&mut v, None).1, expected);
+    p.indexed(&mut v, None, "Old Garden", "Garden", "Trace");
     p.rename(&mut v, Some(board.key), "Board Name");
     assert_eq!(p.entity(&mut v, None).1.label, "Board Name");
 
     let parent = Project::start(&mut v, "Parent House");
     let parent_lead = v.let_in("ParentLead", Some(parent.place));
-    v.revise_project(parent.place, |rev| {
-        rev.seats.lead = Some(parent_lead.person);
-        rev.seats.members = vec![parent_lead.person];
-    });
+    v.set_project_seats(
+        parent.place,
+        &[parent_lead.person],
+        Some(parent_lead.person),
+    );
     let child = Project::at(v.start_child_project("Sub Seed", parent.place, root.place.world));
     let agent = v.let_in_agent("SubAgentLead", Some(child.place));
-    let machine = v.host().gate().machine();
-    v.name_agent_on(agent.person, machine);
-    v.revise_project(child.place, |rev| {
-        rev.seats.lead = Some(agent.person);
-        rev.seats.members = vec![agent.person];
-    });
+    v.name_agent(agent.person);
+    v.set_project_seats(child.place, &[agent.person], Some(agent.person));
     for (key, name) in [
         (parent_lead.key, "Renamed By Parent"),
         (agent.key, "Agent Renamed"),
@@ -209,10 +211,7 @@ fn a_member_and_a_stranger_are_refused_a_rename_and_nothing_is_written() {
     let member = v.let_in("Member", Some(p.place));
     let stranger = v.let_in("StrangerWrite", Some(p.place));
     let ungranted = v.let_in("StrangerNone", None);
-    v.revise_project(p.place, |rev| {
-        rev.seats.lead = Some(lead.person);
-        rev.seats.members = vec![lead.person, member.person];
-    });
+    v.set_project_seats(p.place, &[lead.person, member.person], Some(lead.person));
     let (row, entity) = p.entity(&mut v, None);
     assert_eq!(entity.label, "Steady Name");
     for actor in [member.key, stranger.key] {
@@ -276,26 +275,6 @@ fn an_owner_on_no_board_of_the_project_renames_it_through_the_root() {
 }
 
 #[test]
-fn a_project_renamed_twice_back_reads_its_first_name() {
-    let mut v = Vault::open(Build::default());
-    let root = Project::root(&mut v);
-    let p = Project::start(&mut v, "First Name");
-    let lead = v.let_in("Lead", Some(p.place));
-    v.revise_project(p.place, |rev| {
-        rev.seats.lead = Some(lead.person);
-        rev.seats.members = vec![lead.person];
-    });
-    for (who, name) in [(Some(lead.key), "Second Name"), (None, "First Name")] {
-        p.rename(&mut v, who, name);
-        p.listed(&mut v, None, root, name);
-    }
-    let (_, entity) = p.entity(&mut v, None);
-    assert!(entity.fields.is_empty());
-    assert_eq!(entity.label, "First Name");
-    p.indexed(&mut v, None, "First Name", "First", "Second");
-}
-
-#[test]
 fn a_renamed_projects_new_name_is_read_on_a_second_machine() {
     let mut first = Vault::open(Build::default());
     let root = Project::root(&mut first);
@@ -322,8 +301,7 @@ fn the_root_project_follows_the_rule_or_is_refused_with_a_word() {
     let member = v.let_in("RootMember", Some(p.place));
     let stranger = v.let_in("RootStranger", Some(p.place));
     let lead = v.let_in_agent("Companion", Some(p.place));
-    let machine = v.host().gate().machine();
-    v.name_agent_on(lead.person, machine);
+    v.name_agent(lead.person);
     v.revise_project_by_id(p.id, p.place, |rev| {
         rev.seats.lead = Some(lead.person);
         rev.seats.members.extend([member.person, lead.person]);
@@ -365,8 +343,7 @@ fn names_accepted_at_start_and_rename_round_trip_verbatim() {
 fn a_name_the_cards_confirm_would_not_take_is_refused_by_the_rename() {
     let world = log_place();
     let forbidden = "derived-from-name";
-    let derived_entity = core_memory::entity_id(&KIND_PROJECT, forbidden.as_bytes());
-    let project = ProjectId(derived_entity.0);
+    let project = ProjectId(core_memory::entity_id(&KIND_PROJECT, forbidden.as_bytes()).0);
     let place = place_of(project, world.world);
     let owner = PersonId::of(&[b"owner-id-from-content"]);
     let mut people = PeoplePart::default();
@@ -381,7 +358,7 @@ fn a_name_the_cards_confirm_would_not_take_is_refused_by_the_rename() {
                 lead: Some(owner),
                 board: vec![owner],
                 members: vec![owner],
-                parents: Vec::new(),
+                ..Seats::default()
             },
             goal: None,
             home_room: home_room_of(project),

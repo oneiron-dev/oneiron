@@ -7,17 +7,13 @@ use pack_agent_dispatch::forms::Cause;
 use pack_agent_dispatch::kinds::CURSOR;
 use pack_agent_dispatch::wake_id;
 use pack_talk::kept_forms::turn_row_key;
-use proofs_host::kit::list;
 use proofs_host::program::{Home, Seat, read, wait_for};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
 const PACKS: [&str; 4] = ["talk", "tasks", "dispatch", "room"];
 
-const POSTS: usize = 40;
-const WARM_UP: usize = 5;
-
+// An outsider's inbox would also hide a misdirected wake with an unreadable source.
 fn wakes(rows: Vec<(RowKey, Row)>) -> BTreeSet<RowKey> {
     let keys = rows.into_iter().map(|(key, _)| key);
     keys.filter(|key| key.table == CURSOR && key.key.ends_with(b"/wake"))
@@ -70,40 +66,4 @@ fn a_turn_in_a_room_wakes_each_agent_who_sits_there_once_and_nobody_else() {
     home.stop();
     let expected = BTreeSet::from([&ada, &bo].map(wake_of));
     assert_eq!(wakes(home.machine.stored_rows()), expected);
-}
-
-#[test]
-fn one_post_with_and_without_the_room_pack_prints_its_time() {
-    let homes = [&PACKS[..], &PACKS[..3]].map(|packs| {
-        let home = Home::with(packs);
-        home.never_ask();
-        let [writer, reader] = members(&home, ["writer", "reader"]);
-        let room = home.room(&[&writer, &reader]);
-        let opening = home.post(&room, "Start the log.", json!([{"Person": writer.id}]));
-        home.owner("talk.turn.post", opening);
-        (home, writer, room, json!([{"Person": reader.id}]))
-    });
-    let mut took = [vec![], vec![]];
-    for _ in 0..WARM_UP + POSTS {
-        for ((home, writer, room, named), took) in homes.iter().zip(&mut took) {
-            let post = home.post(room, "The pump runs again.", named.clone());
-
-            // Leave the previous post’s asynchronous work out of the next sample.
-            std::thread::sleep(Duration::from_millis(100));
-            let start = Instant::now();
-            home.by(writer, "talk.turn.post", post);
-            took.push(start.elapsed().as_secs_f64() * 1_000.0);
-        }
-    }
-    for (home, _, room, _) in &homes {
-        let rows = home.turns(room, 64);
-        assert_eq!(list(&rows["turns"]).len(), WARM_UP + POSTS + 1);
-    }
-    let [with, without] = took.map(|took| {
-        let mut took = took[WARM_UP..].to_vec();
-        took.sort_by(f64::total_cmp);
-        took[POSTS / 2]
-    });
-
-    eprintln!("post p50 with room {with:.2} ms, without {without:.2} ms");
 }

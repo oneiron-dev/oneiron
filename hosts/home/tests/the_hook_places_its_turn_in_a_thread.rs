@@ -131,54 +131,36 @@ impl<'a> Desk<'a> {
 }
 
 #[test]
-fn a_hook_start_told_a_thread_writes_its_turn_in_that_thread_and_its_end_ends_it() {
-    let (home, [alice, bob]) = roster(["alice", "bob"]);
-    let d = Desk::new(&home, &bob, &[&alice, &bob]);
-    let question = "Is the gate painted yet?";
-    let args = home.post(&d.room, question, json!([{"Person":bob.id}]));
-    let (p, msg) = post(&home, &alice, &home.place, args);
-    let session = "thread-s1";
-    let shown = d.answer(session, "check the gate", &p, &msg, &alice);
-    assert!(shown.contains(question));
-    let check = |end: &str| {
-        let replies = d.replies(&p);
-        assert_eq!(replies.len(), 1);
-        let turn = d.read(&replies[0]["turn"]);
-        shows!(turn,{"turn":replies[0]["turn"],"end":end,"row":{
-            "thread":p,"follows":p,"answers":msg,"addressed_to":[alice.id]
-        }});
-        d.head(&p, 1);
-        turn
-    };
-    let opened = check("Incomplete");
-    let said = "Painted green on Friday.";
-    let end = ok(
-        d.hook(&["end", "--session", session]),
-        &stop(session, "check the gate", said),
-    );
-    assert!(end.contains(&format!("kept turn {}", text(&opened["turn"]))));
-    let closed = check("Complete");
-    assert_eq!(closed["turn"], opened["turn"]);
-    includes(&closed, said);
-}
-
-#[test]
 fn a_second_exchange_follows_the_threads_last_turn() {
     let (home, [alice, bob, carol]) = roster(["alice", "bob", "carol"]);
     let d = Desk::new(&home, &bob, &[&alice, &bob, &carol]);
     let to_bob = || json!([{"Person":bob.id}]);
-    let args = home.post(&d.room, "Check the north fence", to_bob());
+    let question = "Check the north fence";
+    let args = home.post(&d.room, question, to_bob());
     let (root, msg) = post(&home, &alice, &home.place, args);
     let thread = text(&root);
     let query = "inspect north fence";
-    d.answer("ex1", query, &root, &msg, &alice);
-    let end = d.hook(&["end", "--session", "ex1", "--thread", thread]);
-    ok(end, &stop("ex1", query, "Two slats are warped."));
-    let replies = d.replies(&root);
-    assert_eq!(replies.len(), 1);
-    let first = &replies[0];
-    shows!(first,{"end":"Complete","row":{"follows":root}});
-    wait_after(first);
+    let shown = d.answer("ex1", query, &root, &msg, &alice);
+    assert!(shown.contains(question));
+    let check = |end: &str| {
+        let replies = d.replies(&root);
+        assert_eq!(replies.len(), 1);
+        let turn = d.read(&replies[0]["turn"]);
+        shows!(turn,{"turn":replies[0]["turn"],"end":end,"row":{
+            "thread":root,"follows":root,"answers":msg,"addressed_to":[alice.id]
+        }});
+        d.head(&root, 1);
+        turn
+    };
+    let opened = check("Incomplete");
+    let said = "Two slats are warped.";
+    let end = d.hook(&["end", "--session", "ex1"]);
+    let out = ok(end, &stop("ex1", query, said));
+    assert!(out.contains(&format!("kept turn {}", text(&opened["turn"]))));
+    let first = check("Complete");
+    assert_eq!(first["turn"], opened["turn"]);
+    includes(&first, said);
+    wait_after(&first);
 
     let words = "North post is loose too.";
     let mut args = home.post(&d.room, words, to_bob());

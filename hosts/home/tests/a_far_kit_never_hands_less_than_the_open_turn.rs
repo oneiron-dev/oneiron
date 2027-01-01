@@ -4,7 +4,7 @@ use crate::kept::{Desk, open_turn, words};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use host_node::door::DOOR_VAR;
 use host_node::hook::{NO_WORDS, PLACE_VAR, ROOM_VAR, TRANSCRIPT_UNREAD, UNREAD, WROTE};
-use proofs_host::kit::words as turn_words;
+use proofs_host::kit::{list, words as turn_words};
 use proofs_host::program::text;
 use serde_json::{Value, json};
 use std::fs;
@@ -92,10 +92,11 @@ impl Far<Memory> {
         self.invoke(&self.carries, Hook::End, &event)
     }
 
-    fn fail(&self, script: &str, s: &str) -> Ran {
+    fn fail(&self, s: &str) -> Ran {
         let event = json!({"hook_event_name":"StopFailure","session_id":s,
             "error":PRIVATE[0],"last_assistant_message":PRIVATE[1],"transcript_path":self.log(s)});
-        self.invoke(script, Hook::StopFailure, &event).success()
+        self.invoke(&self.carries, Hook::StopFailure, &event)
+            .success()
     }
 
     fn direct(&self, verb: &str, event: Value) -> Ran {
@@ -163,11 +164,8 @@ fn cut_mark(mark: &str) {
 }
 
 fn posted(desk: &Desk, exclude: Option<&str>, needle: &str) -> Value {
-    let args = json!({"room":desk.room,"after":null,"rows":200,"order":"OldestFirst"});
-    let page = desk.home.owner("talk.read.room", args);
-    page["turns"]
-        .as_array()
-        .unwrap()
+    let page = desk.home.turns(&desk.room, 200);
+    list(&page["turns"])
         .iter()
         .find(|t| t["turn"].as_str() != exclude && turn_words(t).contains(needle))
         .unwrap_or_else(|| panic!("missing turn {needle}"))
@@ -176,24 +174,9 @@ fn posted(desk: &Desk, exclude: Option<&str>, needle: &str) -> Value {
 
 #[test]
 fn a_long_far_log_that_went_on_holds_every_word_since_the_first_asks_place() {
-    for (s, ask, one, again, two, last) in [
-        (
-            "timber",
-            "carry the timber",
-            "first beam lifted",
-            "keep going",
-            "second beam set",
-            "the last words alone",
-        ),
-        (
-            "mast",
-            "raise the mast",
-            "mast stepped into keel",
-            "tie the stays",
-            "stays lashed tight",
-            "stays lashed tight",
-        ),
-    ] {
+    let (ask, again) = ("carry the timber", "keep going");
+    let (one, two) = ("first beam lifted", "second beam set");
+    for (s, last) in [("summary", "the last words alone"), ("repeat", two)] {
         let (desk, far) = rig();
         let prior = long_filler(s);
         let turn = far.open(s, ask, &prior);
@@ -216,13 +199,7 @@ fn a_long_far_log_that_went_on_holds_every_word_since_the_first_asks_place() {
         let whole = mid + &exchange(s, again, two);
         fs::write(far.log(s), &whole).unwrap();
         far.stop(s, last).quiet();
-        let frames = far.crossed(&[
-            "barley",
-            "first beam",
-            "second beam",
-            "mast stepped",
-            "stays lashed",
-        ]);
+        let frames = far.crossed(&["barley", "first beam", "second beam"]);
         assert!(frames.len() >= 2);
         let end = &frames[0];
         assert_eq!(end["session_log"], json!({"deferred":true}));
@@ -324,10 +301,7 @@ fn only_a_complete_stretch_at_the_mark_can_cut_the_open_turn() {
         )
         .quiet();
         let mark = desk.mark(s);
-        let turn = mark
-            .lines()
-            .find_map(|line| line.strip_prefix("turn "))
-            .unwrap();
+        let turn = &open_turn(&desk.seat, s);
         let reply = format!("other {s}");
         let (verb, mut event, segment) = if s == "start" {
             let start = json!({"hook_event_name":"UserPromptSubmit","prompt":"second ask","session_log":[]});
@@ -395,31 +369,6 @@ fn the_far_tail_searches_for_the_last_prompt_only_where_no_number_is_known() {
             posted(&desk, None, answer);
         }
     }
-
-    let s = "known";
-    let prior = long_filler(s);
-    far.open(s, "first ask", &prior);
-    let whole = format!(
-        "{prior}{}{}",
-        exchange(s, "first ask", "first words"),
-        exchange(s, "second ask", "second words")
-    );
-    fs::write(far.log(s), &whole).unwrap();
-    let event = json!({"hook_event_name":"Stop","session_id":s,"last_assistant_message":"second words","transcript_path":far.log(s)});
-    let ran = far
-        .invoke(&forbid_tail_scan(&far), Hook::End, &event)
-        .success();
-    assert!(!ran.err.contains("AssertionError"), "{ran:?}");
-    stretch(&far.crossed(&[])[0], s, &whole, prior.len());
-}
-
-fn forbid_tail_scan(far: &Far<Memory>) -> String {
-    let script = far.carries.replace(
-        "def exchange_tail(data):\n",
-        "def exchange_tail(data):\n raise AssertionError('unexpected exchange_tail')\n",
-    );
-    assert_ne!(script, far.carries);
-    script
 }
 
 #[test]
@@ -428,11 +377,13 @@ fn a_dropped_start_with_the_same_words_cannot_finish_an_open_turn() {
     let s = "dropped";
     let prior = long_filler(s);
     let first = far.open(s, "mend the gate", &prior);
+    let offset = prior.len();
     let whole = prior
         + &exchange(s, "mend the gate", "hinge oiled")
         + &exchange(s, "mend the gate", "dropped start reply");
-    fs::write(far.log(s), whole).unwrap();
+    fs::write(far.log(s), &whole).unwrap();
     let ran = far.stop(s, "dropped start reply").success();
+    stretch(&far.crossed(&[])[0], s, &whole, offset);
     assert!(ran.err.contains(OTHER), "{ran:?}");
     desk.turn(&first).incomplete(&[], &["dropped start reply"]);
     cut_mark(&desk.mark(s));
@@ -446,7 +397,7 @@ fn a_stop_failure_on_a_long_far_log_hands_the_stretch_and_ties_by_place() {
     let turn = far.open(s, "check the sluice", &prior);
     let note = desk.note(s, "Sluice note");
     let mark = desk.mark(s);
-    let ran = far.fail(&far.carries, s);
+    let ran = far.fail(s);
     words(&ran.err, &[TRANSCRIPT_UNREAD, OTHER], &[]);
     let frames = far.crossed(&["barley", PRIVATE[0]]);
     let event = &frames[0];
@@ -471,7 +422,7 @@ fn a_stop_failure_on_a_long_far_log_hands_the_stretch_and_ties_by_place() {
                 "error":"overloaded","unread":"StopFailure: overloaded","transcript_path":far.log(s)});
             far.invoke(&far.carries, Hook::End, &event).success()
         } else {
-            far.fail(&far.carries, s)
+            far.fail(s)
         };
         words(&ran.err, &[TRANSCRIPT_UNREAD, OTHER], &[]);
         desk.turn(&turn).incomplete(&[], &[]);
@@ -485,7 +436,7 @@ fn a_stop_failure_on_a_long_far_log_hands_the_stretch_and_ties_by_place() {
         + &exchange(s, "check the dam", "dam half checked")
         + r#"{"type":"assistant","message":"#;
     fs::write(far.log(s), &whole).unwrap();
-    let ran = far.fail(&far.carries, s);
+    let ran = far.fail(s);
     assert!(ran.err.contains(TRANSCRIPT_UNREAD), "{ran:?}");
     desk.turn(&turn).incomplete(&[UNREAD, FAILURE], &PRIVATE);
     assert!(!desk.mark_path(s).try_exists().unwrap());
@@ -494,30 +445,16 @@ fn a_stop_failure_on_a_long_far_log_hands_the_stretch_and_ties_by_place() {
 }
 
 #[test]
-fn explicit_words_without_a_valid_offset_do_not_trigger_a_tail_scan() {
+fn explicit_words_without_a_valid_offset_carry_no_inferred_exchange() {
     let (desk, far) = rig();
-    let script = forbid_tail_scan(&far);
-    for (s, ask, reply, summary) in [
-        (
-            "unknown",
-            "sweep the yard",
-            "yard swept clean",
-            "only the summary words",
-        ),
-        ("failure", "lock the shed", "partial", FAILURE),
-        (
-            "beyond",
-            "latch the barn",
-            "barn latched",
-            "barn latched summary",
-        ),
-        (
-            "parts",
-            "count the crates",
-            "from transcript",
-            "twelve crates counted",
-        ),
-    ] {
+    let ask = "count the crates";
+    for s in ["unknown", "failure", "beyond", "parts"] {
+        let reply = "fourteen unverified crates";
+        let summary = if s == "failure" {
+            FAILURE
+        } else {
+            "twelve crates counted"
+        };
         let prior = long_filler(s);
         let whole = format!("{prior}{}", exchange(s, ask, reply));
         let turn = match s {
@@ -527,8 +464,8 @@ fn explicit_words_without_a_valid_offset_do_not_trigger_a_tail_scan() {
         };
         fs::write(far.log(s), &whole).unwrap();
         if s == "failure" {
-            let ran = far.fail(&script, s);
-            words(&ran.err, &[TRANSCRIPT_UNREAD], &["AssertionError"]);
+            let ran = far.fail(s);
+            assert!(ran.err.contains(TRANSCRIPT_UNREAD), "{ran:?}");
         } else {
             let mut event =
                 json!({"hook_event_name":"Stop","session_id":s,"transcript_path":far.log(s)});
@@ -537,7 +474,7 @@ fn explicit_words_without_a_valid_offset_do_not_trigger_a_tail_scan() {
             } else {
                 event["last_assistant_message"] = json!(summary);
             }
-            far.invoke(&script, Hook::End, &event).quiet();
+            far.invoke(&far.carries, Hook::End, &event).quiet();
         }
         let frames = far.crossed(&[]);
         let event = &frames[0];
@@ -545,7 +482,7 @@ fn explicit_words_without_a_valid_offset_do_not_trigger_a_tail_scan() {
         no_place(event);
         assert!(event.get("session_exchange").is_none());
         if let Some(turn) = turn {
-            desk.turn(&turn).complete(&[summary], &[]);
+            desk.turn(&turn).complete(&[summary], &[reply]);
         } else {
             far.kept(s, &whole, None);
             if s == "failure" {

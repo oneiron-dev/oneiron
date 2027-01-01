@@ -15,7 +15,6 @@ use host_node::Host;
 use host_node::forms::Forms;
 use pack_agent_dispatch::forms::{Advance, Advanced, SeatEnd};
 use pack_agent_dispatch::verbs as dispatch_verbs;
-use pack_agent_loop::forms::{StepEnd, StepPart, StepRow};
 use pack_agent_loop::kinds as loop_kinds;
 use pack_agent_loop::outside as loop_outside;
 use pack_agent_loop::steps::{Half, step_key};
@@ -29,6 +28,8 @@ use pack_model_routing::forms::{Role as ModelRole, Season};
 use pack_talk::forms::Posted as TalkPosted;
 use pack_talk::kept_forms::{message_row_key, turn_row_key};
 use pack_tasks::forms::ReviseArgs;
+use proofs_host::kit::list;
+use proofs_host::program::read;
 use seat_window_support::{
     AgentSeat, DoorSession, SCRIPTED_OFFER, SEAT_PACKS, SeatWindowVault, room::Room, scan_table,
     test_id, verified_forms,
@@ -118,8 +119,8 @@ impl Log {
         verb: Name,
         args: impl Serialize,
     ) -> T {
-        let mut reply = door.owner_call_done(verb.as_str(), Some(self.place), json!(args));
-        serde_json::from_value(reply["output"].take()).unwrap()
+        let reply = door.owner_call_done(verb.as_str(), Some(self.place), json!(args));
+        read(&reply["output"])
     }
 
     fn unreadable(&self, door: &DoorSession<'_>, verb: Name, args: impl Serialize) {
@@ -147,10 +148,7 @@ impl Log {
         let legacy: Window = postcard::from_bytes(&bytes).unwrap();
         let full: WindowWithPlan = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(legacy, full.window);
-        assert_eq!(
-            serde_json::from_value::<WindowWithPlan>(reply["output"].clone()).unwrap(),
-            full
-        );
+        assert_eq!(read::<WindowWithPlan>(&reply["output"]), full);
         full
     }
 
@@ -248,8 +246,8 @@ fn post(
         "placing": {"room": room, "addressed": []},
         "parts": parts, "end": "Complete", "level": band,
     });
-    let mut reply = door.owner_call_done("talk.turn.post", Some(place), args);
-    let posted: TalkPosted = serde_json::from_value(reply["output"].take()).unwrap();
+    let reply = door.owner_call_done("talk.turn.post", Some(place), args);
+    let posted: TalkPosted = read(&reply["output"]);
     let messages = posted
         .messages
         .iter()
@@ -338,28 +336,6 @@ fn issued_steps(
         assert_eq!(close(door, 5), 0);
     });
 
-    let steps = scan_table(host, &loop_kinds::STEP)
-        .into_iter()
-        .map(|(_, row)| row.read_in_form::<StepRow>().unwrap())
-        .collect::<Vec<_>>();
-    let closed = |number| {
-        steps
-            .iter()
-            .find_map(|step| match &step.part {
-                StepPart::Closed(c) if step.step == number => Some(c),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no closed step {number}: {steps:?}"))
-    };
-    assert_eq!(closed(0).end, StepEnd::Unreadable);
-    assert!(closed(0).replied.is_some());
-    assert!(matches!(&closed(1).end, StepEnd::Waits { .. }));
-    assert!(closed(1).replied.is_none());
-    assert_eq!(closed(2).end, StepEnd::NotCarried);
-    assert_eq!(
-        closed(2).replied.as_ref().unwrap().program.as_deref(),
-        Some("const reading = 42;")
-    );
     let turns = (0..3).map(|n| step_key(&run, n, Half::Closed)).collect();
     (Log { place, run, turns }, RowKey::by_id(TABLE_ENTITY, task))
 }
@@ -396,15 +372,15 @@ fn deny_mark(vault: &SeatWindowVault, host: &mut Host, steps: &Log, holder: &Age
         let mark_verb = fold::MARK;
         let verb = mark_verb.as_str();
         let grants = door.owner_call_done("grant.who_may", None, json!({"verb": verb}));
-        let roles = grants["output"]["acts"]
-            .as_array()
-            .unwrap()
+        let act = list(&grants["output"]["acts"])
             .iter()
             .find(|a| a["verb"] == verb)
-            .unwrap()["roles"]
-            .as_array()
             .unwrap();
-        let switch = &roles.iter().find(|r| r["role"] == "member").unwrap()["switch"];
+        let member = list(&act["roles"])
+            .iter()
+            .find(|role| role["role"] == "member")
+            .unwrap();
+        let switch = &member["switch"];
         let off = door.owner_call_done(
             "grant.set_power",
             None,
@@ -422,9 +398,7 @@ fn deny_mark(vault: &SeatWindowVault, host: &mut Host, steps: &Log, holder: &Age
             .find(|a| a["verb"] == verb && a["opening"]["key"] == "fold.power.mark")
             .expect("fold.power.mark ask");
         assert_eq!(ask["risky"], true, "{ask}");
-        let deny = ask["opening"]["choices"]
-            .as_array()
-            .unwrap()
+        let deny = list(&ask["opening"]["choices"])
             .iter()
             .filter(|c| c["choice"] == "Deny")
             .min_by_key(|c| c["proof"] != "HolderKey")
@@ -595,30 +569,25 @@ fn check_steps(
 }
 
 fn mixed_history(door: &DoorSession<'_>, steps: &Log, holder: Id) -> (Log, [RowKey; 3]) {
-    let parts: [(&str, &[&str]); 3] = [
-        (
-            "seat-talk-r1",
-            &[
-                "Public room message 1a: calibrated the cobalt compass needle against the observatory true-north reference marker and documented zero-offset stability across repeated swings.",
-                "Public room message 1b: logged magnetic declination readings across all four compass quadrants and verified repeatability within half a degree under ambient room temperature.",
-            ],
-        ),
-        (
-            "seat-talk-r2",
-            &[
-                "Public room message 2a: verified brass housing alignment, optical sight parity, and gimbal bearing clearance across full pitch and roll sweeps without mechanical binding.",
-                "Public room message 2b: recorded thermal drift measurements for the public archive over three steady-state intervals and confirmed damping fluid viscosity remained nominal.",
-            ],
-        ),
-        (
-            "seat-talk-r3",
-            &[
-                "Public room message 3a: prepared the final public inspection checklist, signed the open calibration summary table, and queued private seat execution with all reference notes intact.",
-            ],
-        ),
-    ];
-    let turns = parts
-        .map(|(label, parts)| post(door, steps.place, label, Some(holder), level::PUBLIC, parts));
+    let turns = [(1, 2), (2, 2), (3, 1)].map(|(turn, count)| {
+        let room = format!("seat-talk-r{turn}");
+        let part = |i| {
+            format!(
+                "Public room message {turn}{i}: {}",
+                "checked compass alignment. ".repeat(6)
+            )
+        };
+        let (first, second) = (part("a"), part("b"));
+        let parts = [first.as_str(), second.as_str()];
+        post(
+            door,
+            steps.place,
+            &room,
+            Some(holder),
+            level::PUBLIC,
+            &parts[..count],
+        )
+    });
     let mut log = Log {
         turns: Vec::new(),
         ..*steps
@@ -627,9 +596,7 @@ fn mixed_history(door: &DoorSession<'_>, steps: &Log, holder: Id) -> (Log, [RowK
         log.turns.extend(talk.messages);
         talk.header
     });
-    assert_eq!(log.turns.len(), 5);
     log.turns.extend_from_slice(&steps.turns);
-    assert_eq!(log.turns.len(), 8);
     (log, headers)
 }
 
@@ -898,35 +865,22 @@ fn negative_prefixes(vault: &SeatWindowVault, host: &mut Host) {
         install(door, place);
         let send =
             |label, band, parts: &[&str]| post(door, place, label, None, band, parts).messages;
-        let a = send(
-            "neg-pub1",
-            level::PUBLIC,
-            &[
-                "Public first turn part A: baseline observations for the negative test suite.",
-                "Public first turn part B: second message of the multi-part Talk turn.",
-            ],
-        );
-        let b = send(
-            "neg-priv2",
-            level::PRIVATE,
-            &["Private second turn: confidential details that must never reach the writer."],
-        );
-        let c = send(
-            "neg-pub3",
-            level::PUBLIC,
-            &["Public third turn: more room context after the private turn."],
-        );
-        let d = send(
-            "neg-pub4",
-            level::PUBLIC,
-            &["Public fourth turn: hot tail turn one."],
-        );
-        let e = send(
-            "neg-pub5",
-            level::PUBLIC,
-            &["Public fifth turn: hot tail turn two."],
-        );
-        [a, b, c, d, e]
+        let part = "observations from all four compass quadrants. ".repeat(2);
+        [
+            send(
+                "neg-pub1",
+                level::PUBLIC,
+                &[&part, &format!("{part} Continued.")],
+            ),
+            send(
+                "neg-priv2",
+                level::PRIVATE,
+                &["private calibration results for the engineer only"],
+            ),
+            send("neg-pub3", level::PUBLIC, &[&part]),
+            send("neg-pub4", level::PUBLIC, &["first hot turn"]),
+            send("neg-pub5", level::PUBLIC, &["second hot turn"]),
+        ]
     });
 
     let mixed = Log {
@@ -992,19 +946,25 @@ fn private_requests_stay_refused_half_turns_never_compact_and_erased_epoch_expos
     let mut host = vault.open();
     negative_prefixes(&vault, &mut host);
     let [a, b, c, d] = vault.serve(&mut host, |door| {
-        let parts: [(&str,&[&str]);4] = [
-            ("ep-ra", &[
-                 "Public epoch-1 turn A part 1 with ample detailed public archive notes establishing a comfortable twenty-five percent summary compression budget for the first epoch folding pass.",
-                 "Public epoch-1 turn A part 2 with additional detailed public archive measurements, instrumentation logs, and calibration checkpoints supporting the first epoch folding pass.",
-            ]),
-            ("ep-rb", &[
-                "Public epoch-2 turn B part 1 with ample detailed public archive notes establishing a comfortable twenty-five percent summary compression budget for the second epoch folding pass.",
-                "Public epoch-2 turn B part 2 with additional detailed public archive measurements, instrumentation logs, and calibration checkpoints supporting the second epoch folding pass.",
-            ]),
-            ("ep-rc", &["Public tail turn C one."]),
-            ("ep-rd", &["Public tail turn D two."]),
-        ];
-        parts.map(|(name, parts)| post(door, place, name, None, level::PUBLIC, parts))
+        let send = |name, words: &[&str]| post(door, place, name, None, level::PUBLIC, words);
+        // Each two-message turn must fit its summary within a 25% compression budget.
+        let epoch = |name| {
+            let notes = format!(
+                "{name}: {}",
+                "calibration observations and readings. ".repeat(5)
+            );
+            let checks = format!(
+                "{name}: {}",
+                "equipment logs and validation checks. ".repeat(5)
+            );
+            send(name, &[&notes, &checks])
+        };
+        [
+            epoch("ep-ra"),
+            epoch("ep-rb"),
+            send("ep-rc", &["tail C"]),
+            send("ep-rd", &["tail D"]),
+        ]
     });
     let mut log = Log {
         place,

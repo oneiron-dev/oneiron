@@ -174,23 +174,10 @@ fn a_cut_turn_keeps_nothing_of_a_private_ask_answered_after_it() {
 #[test]
 fn a_cut_turn_keeps_nothing_of_an_ask_whose_start_was_dropped() {
     let desk = Desk::new();
-    for (s, at_start, ask, answer, next, reply) in [
-        (
-            "s",
-            true,
-            "count the lamps",
-            "five lamps so far",
-            "mend the gate",
-            "the gate is mended",
-        ),
-        (
-            "t",
-            false,
-            "trim the hedge",
-            "half the hedge trimmed",
-            "oil the latch",
-            "the latch turns freely",
-        ),
+    let (ask, answer) = ("count the lamps", "five lamps so far");
+    for (s, at_start, next, reply) in [
+        ("placed", true, "mend the gate", "the gate is mended"),
+        ("unplaced", false, "oil the latch", "the latch turns freely"),
     ] {
         let log = desk.log(s);
         let event = json!({"prompt": ask});
@@ -410,31 +397,23 @@ fn an_image_without_spoken_text_is_an_ask_boundary() {
     let uri = "data:image/png;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     let png =
         json!({"type":"image", "source":{"type":"base64","media_type":"image/png","data":data}});
-    let (log, turn) = desk.opening("base64", "count the lamps", "five lamps so far");
-    log.row("user", json!([png]));
-    log.says("the pasted screenshot shows a cracked pipe");
-    let (shown, _) = desk.start("base64", log.named(json!({"prompt":"sweep the hall"})));
-    desk.turn(&turn)
-        .cut(&["five lamps so far"], &["cracked pipe", data]);
-    words(
-        told(&shown, &turn).unwrap(),
-        &["five lamps so far"],
-        &["cracked pipe", data],
-    );
-
-    let (log, turn) = desk.opening("uri", "check the roof", "west tiles are sound");
-    log.row(
-        "user",
-        json!([{"type":"image","source":{"type":"url","url":uri}}]),
-    );
-    log.says("the data uri image shows damp timber");
-    desk.hook("end", "uri", log.named(json!({})));
-    desk.turn(&turn).incomplete(&[], &[]);
-    desk.start("uri", log.named(json!({"prompt":"water the beds"})));
-    desk.turn(&turn).cut(
-        &["west tiles are sound"],
-        &["damp timber", "R0lGOD", "data:image"],
-    );
+    let url = json!({"type":"image","source":{"type":"url","url":uri}});
+    for (s, image) in [("base64", &png), ("uri", &url)] {
+        let (log, turn) = desk.opening(s, "check the roof", "west tiles are sound");
+        log.row("user", json!([image]));
+        log.says("the pasted screenshot shows a cracked pipe");
+        if s == "uri" {
+            desk.hook("end", s, log.named(json!({})));
+            desk.turn(&turn).incomplete(&[], &[]);
+        }
+        let (shown, _) = desk.start(s, log.named(json!({"prompt":"water the beds"})));
+        let own = ["west tiles are sound"];
+        let forbidden = ["cracked pipe", data, "R0lGOD", "data:image"];
+        desk.turn(&turn).cut(&own, &forbidden);
+        if s == "base64" {
+            words(told(&shown, &turn).unwrap(), &own, &forbidden);
+        }
+    }
 
     for (s, empty, ended) in [
         ("empty", "", true),
@@ -522,52 +501,19 @@ fn a_refused_start_after_resume_rejects_late_ends() {
 }
 
 #[test]
-fn after_the_word_a_dropped_start_then_other_words_do_not_complete_the_turn() {
-    let desk = Desk::new();
-    let s = "dropped";
-    let (log, first) = desk.opening(s, "mend the gate", "the hinge is bent");
-    desk.resume(s, &log, "go on", "a new hinge is in");
-    log.exchange("paint the fence", "the fence is painted");
-    assert_ne!(desk.finish(s, &log), first);
-    desk.turn(&first).incomplete(&[], &[]);
-    for late in [
-        json!({"asked":"go on", "said":"late goes-on answer"}),
-        json!({"asked":"something else", "said":"something else answer"}),
-        json!({"last_assistant_message":"promptless stray"}),
-    ] {
-        desk.hook("end", s, late);
-    }
-    desk.turn(&first).incomplete(
-        &[],
-        &[
-            "the fence is painted",
-            "late goes-on answer",
-            "something else answer",
-            "promptless stray",
-        ],
-    );
-    let again = log.named(json!({"prompt":"check the yard", "goes_on":true}));
-    let (shown, next) = desk.start(s, again);
-    assert_ne!(next, first);
-    desk.turn(&first).cut(
-        &["the hinge is bent", "a new hinge is in"],
-        &["the fence is painted"],
-    );
-    assert!(told(&shown, &first).is_some(), "{shown}");
-}
-
-#[test]
 fn a_recorded_cut_rejects_even_an_end_with_the_openings_own_words() {
     let desk = Desk::new();
-    for s in ["repeat", "died", "no-asks", "resumed"] {
+    for s in ["repeat", "died", "no-asks", "resumed", "resumed-repeat"] {
+        let resumed = s.starts_with("resumed");
         let ask = "mend the gate";
         let (log, first) = desk.opening(s, ask, "the hinge is bent");
-        if s == "resumed" {
+        if resumed {
             desk.resume(s, &log, "go on", "resumed process words");
         }
         log.exchange("paint the fence", "the fence is painted");
         let fence = desk.note(s, &format!("Fence painted {s}"));
-        assert_ne!(desk.finish(s, &log), first);
+        let second = desk.finish(s, &log);
+        assert_ne!(second, first);
         let mark = desk.mark(s);
         assert!(mark.contains("cut "), "{mark}");
         let mut omitted = vec!["the fence is painted", &fence];
@@ -575,11 +521,7 @@ fn a_recorded_cut_rejects_even_an_end_with_the_openings_own_words() {
         match s {
             "died" => {
                 let end = json!({"asked":ask, "died":"exit code 137"});
-                let (out, err) = desk.hook("end", s, end);
-                assert!(
-                    out.is_empty() && err.contains(HARNESS_DIED) && !err.contains(&first),
-                    "{out} {err}"
-                );
+                desk.late_death(s, &first, end);
                 omitted.extend([DIED, "exit code 137"]);
             }
             "no-asks" => {
@@ -590,8 +532,6 @@ fn a_recorded_cut_rejects_even_an_end_with_the_openings_own_words() {
                     .filter(|line| !line.starts_with("asks "))
                     .map(|line| format!("{line}\n"))
                     .collect();
-                assert!(stripped.contains("cut "), "{stripped}");
-                assert!(!stripped.lines().any(|line| line.starts_with("asks ")));
                 fs::write(desk.mark_path(s), stripped).unwrap();
                 desk.answer(s, ask, "late gate answer");
                 desk.hook(
@@ -601,11 +541,18 @@ fn a_recorded_cut_rejects_even_an_end_with_the_openings_own_words() {
                 );
                 omitted.extend(["late gate answer", "promptless answer"]);
             }
+            "resumed" => {
+                desk.answer(s, "go on", "late go-on");
+                desk.answer(s, "other", "other words");
+                desk.hook("end", s, json!({"last_assistant_message":"stray reply"}));
+                omitted.extend(["late go-on", "other words", "stray reply"]);
+            }
             _ => {
                 log.exchange(ask, "repeated gate answer");
                 repeated = desk.note(s, &format!("Repeated gate {s}"));
                 let other = desk.finish(s, &log);
                 assert_ne!(other, first);
+                assert_ne!(other, second);
                 let kept = desk.turn(&other);
                 kept.complete(&["repeated gate answer"], &[]);
                 kept.notes(&[&repeated]);
@@ -615,10 +562,12 @@ fn a_recorded_cut_rejects_even_an_end_with_the_openings_own_words() {
         }
         desk.turn(&first).incomplete(&[], &omitted);
         assert!(desk.mark(s).contains("cut "));
-        let (shown, _) = desk.start(s, log.named(json!({"prompt":"sweep the hall"})));
+        let again = json!({"prompt":"sweep the hall", "goes_on":s == "resumed"});
+        let (shown, next) = desk.start(s, log.named(again));
+        assert_ne!(next, first);
         let closed = desk.turn(&first);
         let mut own = vec!["the hinge is bent"];
-        if s == "resumed" {
+        if resumed {
             own.push("resumed process words");
         }
         closed.cut(&own, &omitted);
@@ -687,11 +636,7 @@ fn a_new_dropped_start_ask_repeating_a_cut_turns_words_cuts_the_open_turn() {
                 }
                 "died" => {
                     let died = json!({"asked":"paint the fence","died":"exit code 137"});
-                    let (out, err) = desk.hook("end", s, died);
-                    assert!(
-                        out.is_empty() && err.contains(HARNESS_DIED) && !err.contains(&open),
-                        "{s}: {out} {err}"
-                    );
+                    desk.late_death(s, &open, died);
                 }
                 "revive-only" => {}
                 _ => unreachable!(),
@@ -742,11 +687,10 @@ fn late_ends_before_the_open_turn_neither_cut_nor_complete_it() {
         let log = desk.log(s);
         let write = |ask, answer| {
             if timed {
-                log.asks_at(&now_rfc3339_ms(), ask);
+                log.timed(ask, answer);
             } else {
-                log.asks(ask);
+                log.exchange(ask, answer);
             }
-            log.says(answer);
         };
         let (before, after) = if equal {
             ("go on", "go on")
@@ -864,19 +808,6 @@ fn a_new_ask_of_a_cut_turns_words_whose_start_was_dropped_is_its_own_turn_and_lo
         }
         desk.single_copy(&[reply]);
     }
-    let s = "already-cut";
-    let (log, first) = desk.opening(s, "mend the gate", "gate started");
-    log.exchange("paint the fence", "fence painted");
-    let second = desk.finish(s, &log);
-    assert_ne!(second, first);
-    assert!(desk.mark(s).contains("cut "));
-    log.exchange("mend the gate", "repeated gate complete");
-    let third = desk.finish(s, &log);
-    assert_ne!(third, first);
-    assert_ne!(third, second);
-    desk.turn(&third).complete(&["repeated gate complete"], &[]);
-    desk.turn(&first)
-        .incomplete(&[], &["repeated gate complete"]);
 }
 
 #[test]
@@ -930,6 +861,14 @@ fn turn_id_from(text: &str) -> String {
 }
 
 impl Desk {
+    fn late_death(&self, s: &str, open: &str, event: Value) {
+        let (out, err) = self.hook("end", s, event);
+        assert!(
+            out.is_empty() && err.contains(HARNESS_DIED) && !err.contains(open),
+            "{s}: {out} {err}"
+        );
+    }
+
     fn warned(&self, s: &str, event: Value, marker: &str) -> String {
         let (out, err) = self.hook("end", s, event);
         assert!(out.is_empty() && err.contains(marker), "{s}: {out} {err}");
@@ -1477,9 +1416,7 @@ fn a_goes_on_placed_before_the_first_input_of_a_turn_with_no_opening_place_loses
         log.exchange("mend the gate", "opening part words");
         resume();
         log.exchange("go on", "resumed part words");
-        let (shown, next) = desk.start(s, log.named(json!({"prompt":"paint the fence"})));
-        assert_ne!(next, open);
-        assert!(told(&shown, &open).is_some(), "{shown}");
+        desk.replace_turn(s, &open, log.named(json!({"prompt":"paint the fence"})));
         desk.turn(&open).cut(
             &["opening part words", "resumed part words"],
             &["older reply"],

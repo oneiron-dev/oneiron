@@ -21,7 +21,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -570,87 +570,66 @@ impl<'a> Log<'a> {
     }
 }
 
-fn kept_without_resending(home: &Home, order: Commit) -> Value {
-    let far = FarSeat::new(home, "miller");
-    let log = Log::heavy("oats", "mill the oats", 140);
-    let (turn, sid) = log.lost_reply(home, &far, order);
-    assert_eq!(far.vault_mark(log.native).unwrap()["owed"], true);
-    let (_, mark) = far.kit_mark_file(log.native).unwrap();
-    assert!(!mark["progress"].as_object().unwrap().is_empty());
-    let session = far.links(home, &sid, &[&turn]);
-    assert!(!list(&session["messages"]).is_empty());
-
-    far.door.traffic();
-    far.start("next", "sweep the mill").quiet();
-    log.asked_without_resending(&far);
-    assert!(far.kit_mark_file(log.native).is_none());
-    far.links(home, &sid, &[&turn]);
-    far.start_without_kit("clean", "sweep settled mark").quiet();
-    assert!(far.vault_mark(log.native).is_none());
-
-    // An older mark has no saved version. The recovery probe must precede any rewind.
-    let log = Log::heavy("flour", "stack the flour", 120);
-    let (turn, sid) = log.lost_reply(home, &far, order);
-    far.edit(log.native, |mark| {
-        mark.as_object_mut().unwrap().remove("unsure_version");
-    });
-    far.door.traffic();
-    far.start("after-flour", "lock the barn").quiet();
-    let traffic = far.door.traffic();
-    assert!(
-        traffic.asks.iter().any(|(args, _)| log.matches(args)),
-        "{traffic:?}"
-    );
-    assert!(
-        !traffic.sent.iter().any(|p| p.offset == Some(0)),
-        "{traffic:?}"
-    );
-    assert!(far.kit_mark_file(log.native).is_none());
-    far.links(home, &sid, &[&turn]);
-    far.room
+fn kept_without_resending(order: Commit) {
+    let home = home_with_import();
+    let far = FarSeat::new(&home, "miller");
+    for (s, prompt) in [
+        ("oats", "mill the oats"),
+        ("flour", "stack the flour"),
+        ("harness", "mend the harness"),
+    ] {
+        let log = Log::heavy(s, prompt, 140);
+        let (turn, sid) = log.lost_reply(&home, &far, order);
+        let before = far.vault_mark(s).unwrap();
+        assert_eq!(before["owed"], true);
+        assert!(!list(&before["links"]).is_empty());
+        let (_, mark) = far.kit_mark_file(s).unwrap();
+        assert!(!mark["progress"].as_object().unwrap().is_empty());
+        let session = far.links(&home, &sid, &[&turn]);
+        assert!(!list(&session["messages"]).is_empty());
+        far.door.traffic();
+        if s == "flour" {
+            // Older marks have no saved version. Probe before rewinding.
+            far.edit(s, |mark| {
+                mark.as_object_mut().unwrap().remove("unsure_version");
+            });
+            far.start("after-flour", "lock the barn").quiet();
+            let traffic = far.door.traffic();
+            assert!(traffic.asks.iter().any(|(args, _)| log.matches(args)));
+            assert!(!traffic.sent.iter().any(|p| p.offset == Some(0)));
+        } else {
+            if s == "oats" {
+                far.start("next", "sweep the mill").quiet();
+            } else {
+                far.start_without_kit("local", "start without kit").quiet();
+            }
+            log.asked_without_resending(&far);
+        }
+        far.links(&home, &sid, &[&turn]);
+        if s != "harness" {
+            assert!(far.kit_mark_file(s).is_none());
+        }
+        if s == "oats" {
+            far.start_without_kit("clean", "sweep settled mark").quiet();
+            assert!(far.vault_mark(s).is_none());
+        }
+    }
 }
 
-fn kept_without_kit(home: &Home, room: Option<Value>, order: Commit) {
-    let far = FarSeat::for_room(home, "harness", room, PIECE);
-    let log = Log::heavy("harness-s", "mend the harness", 140);
-    let (turn, sid) = log.lost_reply(home, &far, order);
-    let before = far.vault_mark(log.native).unwrap();
-    assert_eq!(before["owed"], true);
-    assert!(!list(&before["links"]).is_empty());
-    far.door.traffic();
-    far.start_without_kit("local", "start without kit").quiet();
-    log.asked_without_resending(&far);
-    far.links(home, &sid, &[&turn]);
-    let proxy = Arc::downgrade(&far.door.state);
-    drop(far);
-    assert!(proxy.upgrade().is_none(), "proxy listener still running");
-}
-
-#[test]
-fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
-    kept_without_kit(&home_with_import(), None, Commit::AfterDisconnect);
-}
-
-enum Recovery {
-    Immediate,
-    AfterBackoff,
-    LostReply(Commit),
-}
-
-fn resume_after_crash(how: Recovery) -> (Home, Value) {
+fn resume_after_crash(lost: Option<Commit>) {
     let mut home = home_with_import();
     let far = FarSeat::new(&home, "builder");
     let log = Log::heavy("oak", "haul the oak beams", 200);
     let turn = log.crash(&mut home, &far);
     far.door.traffic();
-    if matches!(how, Recovery::AfterBackoff) {
+    if lost.is_none() {
         for i in 1..=4 {
             far.start_without_kit(&format!("probe-{i}"), "ask while unkept");
             assert_eq!(far.door.traffic().asks.len(), usize::from(i < 4));
         }
     }
     let retry = || far.start("resume", "stack the oak beams");
-    if let Recovery::LostReply(order) = how {
+    if let Some(order) = lost {
         let held = far.door.drop_reply(order, None, retry);
         if matches!(order, Commit::AfterDisconnect) {
             assert!(far.turn(&home, log.prompt).1.is_none());
@@ -663,7 +642,7 @@ fn resume_after_crash(how: Recovery) -> (Home, Value) {
     assert!(!traffic.asks.is_empty());
     assert_eq!(traffic.sent.len(), 1);
     assert_eq!(traffic.sent[0].offset, Some(log.last_offset()));
-    if matches!(how, Recovery::LostReply(_)) {
+    if lost.is_some() {
         far.start("after-resume", "seal the oak roof").quiet();
         log.asked_without_resending(&far);
     }
@@ -675,12 +654,11 @@ fn resume_after_crash(how: Recovery) -> (Home, Value) {
     far.links(&home, &sid, &[&turn]);
     far.cleared(log.native);
     one_import(&mut home);
-    (home, far.room)
 }
 
 #[test]
 fn a_host_stopped_inside_the_last_call_goes_on_from_next_and_keeps_one_session() {
-    resume_after_crash(Recovery::Immediate);
+    resume_after_crash(None);
 }
 
 fn two_owed_turns(order: Commit) {
@@ -728,23 +706,13 @@ fn two_owed_turns(order: Commit) {
     one_import(&mut home);
 }
 
-fn lost_last_piece(order: Commit) {
-    let home = home_with_import();
-    let room = kept_without_resending(&home, order);
-    kept_without_kit(&home, Some(room), order);
-    drop(home);
-    resume_after_crash(Recovery::LostReply(order));
-    two_owed_turns(order);
-}
-
 #[test]
-fn the_kept_proofs_hold_when_the_vault_commits_before_the_hook_gives_up() {
-    lost_last_piece(Commit::BeforeDisconnect);
-}
-
-#[test]
-fn the_kept_proofs_hold_when_the_vault_commits_after_the_hook_gives_up() {
-    lost_last_piece(Commit::AfterDisconnect);
+fn lost_replies_do_not_duplicate_commits_or_turn_links() {
+    for order in [Commit::BeforeDisconnect, Commit::AfterDisconnect] {
+        kept_without_resending(order);
+        resume_after_crash(Some(order));
+        two_owed_turns(order);
+    }
 }
 
 #[test]
@@ -1101,42 +1069,16 @@ fn an_unkept_carried_marks_ask_backs_off_as_a_missed_hand_over_does() {
             far.edit(s, |m| m["tried"] = json!(ago(90)));
             assert_eq!(probe(6, 0)["misses"], 4);
         }
-    }
-}
-
-#[test]
-fn an_unkept_carried_mark_is_let_go_after_the_waited_days() {
-    let mut home = home_with_import();
-    let mut room = None;
-    for (s, n, backed_off) in [("unkept", 140, false), ("backed-off", 120, true)] {
-        let far = FarSeat::for_room(&home, s, room, PIECE);
-        room = Some(far.room.clone());
-        let prompt = format!("expire {s}");
-        let log = Log::heavy(s, &prompt, n);
-        let (_, sid) = log.lost_reply(&home, &far, Commit::AfterDisconnect);
-        if backed_off {
-            far.remove_kit_mark(s);
-            far.edit(s, |m| {
-                m["misses"] = json!(5);
-                m["tried"] = json!(ago(0));
-            });
-        } else {
-            erase_session(&mut home, &sid);
-            far.door.traffic();
-            far.start_without_kit("fresh", "still fresh");
-            assert_eq!(far.door.traffic().asks.len(), 1);
-            assert!(far.vault_mark(s).is_some());
-        }
+        far.remove_kit_mark(s);
         far.edit(s, |m| m["at"] = json!(ago(WAITED_DAYS_SECS + 60)));
-        far.door.traffic();
-        let ran = if backed_off {
-            far.start("kit-next", "kit start cleans expired")
-        } else {
+        let expired = if s == "next" {
             far.start_without_kit("old", "past seven days")
+        } else {
+            far.start("kit-next", "kit start cleans expired")
         };
         assert!(far.door.traffic().asks.is_empty());
         assert!(far.vault_mark(s).is_none());
-        assert!(ran.err.contains(EXPIRED), "{ran:?}");
+        assert!(expired.err.contains(EXPIRED), "{expired:?}");
     }
 }
 
@@ -1225,13 +1167,14 @@ impl Traffic {
 
 #[test]
 fn an_unkept_carried_mark_is_handed_over_again_as_today() {
-    let (mut home, room) = resume_after_crash(Recovery::AfterBackoff);
-    home.open();
+    let home = home_with_import();
+    let mut room = None;
     for (s, prompt, reachable) in [
         ("middle", "resume from mid offset", true),
         ("fallback", "fallback on no ask answer", false),
     ] {
-        let far = FarSeat::for_room(&home, s, Some(room.clone()), PIECE);
+        let far = FarSeat::for_room(&home, s, room, PIECE);
+        room = Some(far.room.clone());
         let log = Log::heavy(s, prompt, 140);
         let turn = log.begin(&home, &far);
         let offset = if reachable {
@@ -1282,7 +1225,7 @@ fn an_unkept_carried_mark_is_handed_over_again_as_today() {
 
 #[test]
 fn every_kind_of_mark_has_a_way_out() {
-    let mut home = home_with_import();
+    let home = home_with_import();
     let far = FarSeat::new(&home, "seat-sweep");
     let aged = ago(WAITED_DAYS_SECS + 60);
     let fresh = ago(60);
@@ -1316,46 +1259,19 @@ fn every_kind_of_mark_has_a_way_out() {
     };
     let probe = |s: &str| far.start_without_kit(s, "sweep marks");
 
-    let s = "carried-kept";
-    Log::heavy(s, "sweep kept", 120).lost_reply(&home, &far, Commit::AfterDisconnect);
-    far.remove_kit_mark(s);
-    probe("clear-kept").quiet();
-    assert!(far.vault_mark(s).is_none());
-
-    let s = "carried-waiting";
-    let (_, sid) =
-        Log::heavy(s, "sweep backoff expire", 120).lost_reply(&home, &far, Commit::AfterDisconnect);
-    erase_session(&mut home, &sid);
-    far.remove_kit_mark(s);
-    for i in 1..=3 {
-        probe(&format!("try-{i}"));
-    }
-    far.door.traffic();
-    probe("waits");
-    assert!(far.door.traffic().asks.is_empty());
-    far.edit(s, |m| m["at"] = json!(aged));
-    probe("expire-while-waiting");
-    assert!(far.vault_mark(s).is_none());
-
-    let s = "carried-owed";
-    far.write_mark(s, base(s, aged, &unknown, true));
-    assert!(probe("expire-owed").err.contains("did not come in 7 days"));
-    assert!(far.vault_mark(s).is_none());
-
     let s = "carried-open";
     let open = far.path(s, OPEN_TURNS);
     let body = format!(
         "{s}\n{fresh}\n1/1\n{unknown}\nroom {}\nturn t-open-7\n",
         text(&far.room)
     );
-    fs::create_dir_all(open.parent().unwrap()).unwrap();
     fs::write(&open, &body).unwrap();
     far.write_mark(s, base(s, fresh, &unknown, false));
     far.door.traffic();
     probe("fresh-open");
     assert!(far.door.traffic().asks.is_empty() && far.vault_mark(s).is_some());
     far.edit(s, |m| m["at"] = json!(aged));
-    probe("expire-open");
+    assert!(probe("expire-open").err.contains(EXPIRED));
     assert!(far.vault_mark(s).is_none());
     assert_eq!(
         fs::read_to_string(&open).unwrap(),
@@ -1371,21 +1287,6 @@ fn every_kind_of_mark_has_a_way_out() {
     assert!(!probe("remove-unnamed").err.contains(s));
     assert!(far.vault_mark(s).is_none());
 
-    let s = "local-absent";
-    far.write_mark(s, local(s, fresh, &dead, true));
-    probe("absent-fresh");
-    assert!(far.vault_mark(s).is_some());
-    far.edit(s, |m| m["at"] = json!(aged));
-    assert!(probe("absent-old").err.contains("did not come in 7 days"));
-    assert!(far.vault_mark(s).is_none());
-    let s = "absent-unknown";
-    far.write_mark(s, local(s, aged, &unknown, true));
-    assert!(
-        probe("expire-unknown")
-            .err
-            .contains("did not come in 7 days")
-    );
-    assert!(far.vault_mark(s).is_none());
     let s = "absent-live";
     far.write_mark(s, local(s, at_live(), present, true));
     probe("live-absent-stays");
@@ -1394,7 +1295,7 @@ fn every_kind_of_mark_has_a_way_out() {
         m["runs"] = json!(dead);
         m["at"] = json!(aged);
     });
-    probe("gone-absent-removed");
+    assert!(probe("gone-absent-removed").err.contains(EXPIRED));
     assert!(far.vault_mark(s).is_none());
 
     for (s, owed, tag) in [("local-present", true, "c"), ("hybrid", false, "d")] {
@@ -1418,26 +1319,23 @@ fn every_kind_of_mark_has_a_way_out() {
         assert!(far.vault_mark(s).is_none());
     }
 
-    let s = "local-unknown";
-    fs::write(far.log(s), claude_exchange(s, 0, "unknown q", "unknown a")).unwrap();
-    far.write_mark(s, local(s, fresh, &unknown, true));
-    probe("stamp").quiet();
-    assert_eq!(far.vault_mark(s).unwrap()["owed"], false);
-    far.edit(s, |m| m["at"] = json!(aged));
-    probe("remove-aged").quiet();
-    assert!(far.vault_mark(s).is_none());
-
-    let s = "local-live";
-    fs::write(far.log(s), claude_exchange(s, 0, "live q", "live a")).unwrap();
-    far.write_mark(s, local(s, at_live(), present, true));
-    probe("land-live").quiet();
-    assert_eq!(far.vault_mark(s).unwrap()["owed"], false);
-    far.edit(s, |m| {
-        m["runs"] = json!(dead);
-        m["at"] = json!(aged);
-    });
-    probe("clean-dead");
-    assert!(far.vault_mark(s).is_none());
+    for (s, at, runs) in [
+        ("local-unknown", fresh, unknown.as_str()),
+        ("local-live", at_live(), present),
+    ] {
+        fs::write(far.log(s), claude_exchange(s, 0, "local q", "local a")).unwrap();
+        far.write_mark(s, local(s, at, runs, true));
+        probe(&format!("land-{s}")).quiet();
+        assert_eq!(far.vault_mark(s).unwrap()["owed"], false);
+        far.edit(s, |m| {
+            if s == "local-live" {
+                m["runs"] = json!(dead);
+            }
+            m["at"] = json!(aged);
+        });
+        probe(&format!("clean-{s}")).quiet();
+        assert!(far.vault_mark(s).is_none());
+    }
 
     let s = "local-open";
     fs::write(

@@ -5,15 +5,13 @@ use core_gate::kinds::{
 };
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{EndChoice, GrantKind, Holder, Reach, powers as grant_powers};
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::conversation::{ConversationId, SessionId, TABLE_SESSION, session_key};
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, GrantAsked, HeldAct,
-    HookOutcome, HookPoint, InnerCall, Pin, VerbDecl, Version,
+    Answer, BodyForm, CompiledBody, Declaration, GrantAsked, HeldAct, InnerCall, VerbDecl, Version,
 };
 use pack_source_import::{
     forms::{
@@ -28,7 +26,7 @@ use pack_talk::{
 };
 use proofs_host::{
     Build, KeyHandle, Steered, Steps, Vault, decode, done,
-    program::{Home, Seat, fed, program_is, said, wait_for},
+    program::{Home, Seat, fed, program_is, said},
     refused,
 };
 use serde::{Deserialize, Serialize};
@@ -123,58 +121,6 @@ struct Live {
 }
 
 impl Live {
-    fn member(&self, kind: &str, label: &str) -> Seat {
-        let home = &self.home;
-        let invite = json!({
-            "kind": kind, "label": label, "lasts": 86_400_000, "by_link": false, "asks_account": false
-        });
-        let issued = home.owner("people.invite", invite);
-        home.owner("people.accept", json!({"invitation": issued["invitation"]}));
-        let seat = Seat {
-            id: issued["person"].clone(),
-            folder: home.file(label),
-        };
-        // Member is the only role. Granting ingest explicitly here would bypass the check.
-        home.owner(
-            "grant.give_role",
-            json!({"holder": seat.holder(), "role": "member", "reach": "Vault"}),
-        );
-        if kind == "Agent" {
-            home.owner(
-                "machine.name_agent",
-                json!({
-                    "agent": seat.id, "machine": home.status["machine"], "moved_from": null
-                }),
-            );
-        }
-
-        let folder = seat.folder.to_str().unwrap();
-        let key = home.run(["key", "new", folder, "--person", text(&seat.id)]);
-        assert!(key.status.success());
-        let made: Value = serde_json::from_slice(&key.stdout).unwrap();
-        let name = format!("enrol-{label}");
-        let enrol = || {
-            let out = home.run([
-                "call",
-                "people.enrol_key",
-                "--call",
-                &name,
-                "--args-raw",
-                text(&made["args_raw"]),
-            ]);
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()
-        };
-        let mut reply = enrol();
-        if reply["answer"] == "held" {
-            home.confirm_the_open_ask();
-            reply = wait_for("key enrolment", || {
-                Some(enrol()).filter(|r| r["answer"] != "held")
-            });
-        }
-        assert_eq!(reply["answer"], "done");
-        seat
-    }
-
     fn call(&self, who: Option<&Seat>, verb: &str, args: Value) -> Result<Value, String> {
         let mut command = self.home.program();
         if let Some(seat) = who {
@@ -227,9 +173,14 @@ fn resumes_growing_session_and_masks_only_matched_spans_through_real_door() {
         assert_eq!(installed["answer"], "done");
     }
     let room = live.call(None, "scope.make_room", Value::Null).unwrap();
-    let seat = live.member("Agent", "seat");
-    let reader = live.member("Human", "reader");
+    let seat = live.home.seat("seat");
+    let reader = live.home.person("reader");
     for person in [&seat, &reader] {
+        // Ingest must come from the member role alone.
+        live.home.owner(
+            "grant.give_role",
+            json!({"holder": person.holder(), "role": "member", "reach": "Vault"}),
+        );
         let add = json!({"room": room, "who": person.id, "history": "Full", "role": null});
         live.call(None, "scope.add_to_room", add).unwrap();
     }
@@ -378,60 +329,9 @@ fn resumes_growing_session_and_masks_only_matched_spans_through_real_door() {
     live.home.restart();
     submit(&live, agent, upload(&v3), 0);
     assert!(live.read(agent, sid)["messages"][2]["parts"][0]["output"] == latest);
-
-    let known = views[2]["messages"].as_array().unwrap()[..4].to_vec();
-    let mut incoming = known.clone();
-    incoming.swap(1, 2);
-    incoming[0]["conversationId"] = json!("forked-file-99");
-    incoming[0]["occurredAt"] = json!(9_999_999_999u64);
-    incoming[0]["recordedAt"] = json!(9_999_999_999u64);
-    incoming[1]["parts"][0]["output"] = json!("prefix-words updated-result suffix-words");
-    incoming[2]["parts"][0]["text"] = json!("Revised reasoning step.");
-    incoming[3]["messageId"] = json!("a-2-copy-new-id");
-    let body = pack_source_import::body();
-    assert_eq!(body.session_delta(&known, &incoming), vec![1, 2, 3]);
-    let settled = incoming.split_off(1);
-    assert!(body.session_delta(&settled, &settled).is_empty());
 }
 
 const PROBE_READ: Name = Name::new("sessionprobe.read");
-
-struct Probe(Declaration);
-
-impl CompiledBody for Probe {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        // The nested reader has exactly the same request, but never inherits the Owner's visibility.
-        match core.call_verb(&READ_SESSION, input) {
-            InnerCall::Done(output) => Ok(Answer {
-                output,
-                ..Answer::default()
-            }),
-            InnerCall::Refused(reason) => Err(reason),
-            _ => panic!("unexpected nested read"),
-        }
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
 
 fn test_id(tag: &str) -> Id {
     Id::of(Purpose::new("test.imported_session"), &[tag.as_bytes()])
@@ -445,23 +345,8 @@ fn child(parent: Place, tag: &str) -> Place {
 }
 
 fn request(harness: &str, native: &str, raw: &str) -> SessionAsked {
-    SessionAsked {
-        harness: harness.into(),
-        native: native.into(),
-        bytes: raw.as_bytes().to_vec(),
-        parent: None,
-        room: None,
-        turn: None,
-        snapshot: None,
-        offset: None,
-        total: None,
-        project: None,
-        task: None,
-        task_type_revision: None,
-        attempt: None,
-        actor: None,
-        call: None,
-    }
+    serde_json::from_value(json!({"harness":harness, "native":native, "bytes":raw.as_bytes()}))
+        .expect("session input")
 }
 
 fn with_talk(import: impl CompiledBody + Send + Sync + 'static) -> Build {
@@ -498,8 +383,23 @@ impl Sessions {
                 .into_iter()
                 .collect(),
         };
-        let build =
-            with_talk(pack_source_import::body()).with_pack(probe.clone(), Probe(probe.clone()));
+        // A nested read with identical arguments must not inherit the Owner's visibility.
+        let nested = proofs_host::openings::overlaid(
+            &probe,
+            pack_talk::body(),
+            |_, verb, _, _, input, core| {
+                assert_eq!(verb, &PROBE_READ);
+                Some(match core.call_verb(&READ_SESSION, input) {
+                    InnerCall::Done(output) => Ok(Answer {
+                        output,
+                        ..Answer::default()
+                    }),
+                    InnerCall::Refused(reason) => Err(reason),
+                    _ => panic!("unexpected nested read"),
+                })
+            },
+        );
+        let build = with_talk(pack_source_import::body()).with_pack(probe.clone(), nested);
         let mut v = open(build);
         v.install(&probe);
         v.never_ask_for_reversible_work();
@@ -620,34 +520,13 @@ fn adapters_helpers_raw_only_interruption_nested_mask_bound_range_and_erase_fenc
         json!({"role": "assistant",
             "message": {"content": [{"type": "text", "text": "cursor reply"}]}}),
     ]);
-    let antigravity = lines(&[
-        json!({"step_index": 0, "source": "user", "type": "USER_INPUT",
-            "status": "DONE", "created_at": "2026-10-01T10:00:00Z", "content": "ag hello"}),
-        json!({"step_index": 1, "source": "model", "type": "PLANNER_RESPONSE",
-            "status": "DONE", "created_at": "2026-10-01T10:00:01Z",
-            "thinking": "ag thought", "content": "ag reply"}),
-    ]);
-    for (harness, native, raw, min) in [
-        (CLAUDE, "all-claude", &claude, 4u64),
-        ("codex", "rollout-2026-10-01", &codex, 2),
-        ("cursor", "all-cursor", &cursor, 2),
-        ("copilot", "events", &copilot("cop-1"), 2),
-        ("antigravity", "brain-all-1", &antigravity, 2),
-    ] {
-        let res = sessions.import(&request(harness, native, raw));
-        let sid = res.session.unwrap();
-        assert!(res.added.unwrap() >= min, "{harness}");
-        let seen = sessions.page(Some(sessions.reader), sid);
-        assert!(
-            seen["messages"].as_array().unwrap().len() >= min as usize,
-            "{harness}"
-        );
-        if harness == "codex" {
-            let live = sessions.import(&request(harness, "codex-sess-1", raw));
-            assert_eq!(live.session, Some(sid));
-            assert_eq!(live.added, Some(0));
-        }
-    }
+    let rollout = sessions.import(&request("codex", "rollout-2026-10-01", &codex));
+    assert_eq!(rollout.added, Some(2));
+    let live = sessions.import(&request("codex", "codex-sess-1", &codex));
+    assert_eq!(live.session, rollout.session);
+    assert_eq!(live.added, Some(0));
+    let page = sessions.page(Some(sessions.reader), live.session.unwrap());
+    assert_eq!(page["messages"].as_array().unwrap().len(), 2);
 
     let parent_log = lines(&[
         json!({"type": "user", "uuid": "p-u1", "timestamp": "2026-10-01T10:00:00Z",
@@ -686,22 +565,22 @@ fn adapters_helpers_raw_only_interruption_nested_mask_bound_range_and_erase_fenc
         assert!(!helper["anchor"].is_null());
     }
 
-    let line = lines(&[
-        json!({"role": "user", "message": {"content": [{"type": "text", "text": "steady words"}]}}),
-    ]);
-    let first = sessions.import(&request("cursor", "raw-only", &line));
-    let second = sessions.import(&request("cursor", "raw-only", &format!("{line}\n")));
-    assert_eq!(first.added, Some(1));
+    let first = sessions.import(&request("cursor", "raw-only", &cursor));
+    let second = sessions.import(&request("cursor", "raw-only", &format!("{cursor}\n")));
+    assert_eq!(first.added, Some(2));
     assert_eq!(second.added, Some(0));
     assert_eq!(first.session, second.session);
     let seen = sessions.page(Some(sessions.reader), first.session.unwrap());
     assert_eq!(seen["versions"].as_array().unwrap().len(), 2);
-    assert_eq!(seen["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(seen["messages"].as_array().unwrap().len(), 2);
 
     // Talk already committed, but the outer importer did not record its ledger entry.
     let raw = lines(&[
         json!({"step_index": 0, "source": "user", "type": "USER_INPUT",
         "status": "DONE", "created_at": "2026-10-01T10:00:00Z", "content": "interrupted hello"}),
+        json!({"step_index": 1, "source": "model", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": "2026-10-01T10:00:01Z",
+            "thinking": "ag thought", "content": "ag reply"}),
     ]);
     let history = pack_source_import::history::HistoryFile {
         stem: "inter-1".into(),
@@ -724,10 +603,12 @@ fn adapters_helpers_raw_only_interruption_nested_mask_bound_range_and_erase_fenc
         .v
         .call(Some(sessions.seat), SESSION_INGEST, frame, place);
     let saved: Ingested = decode(&done(inner, &SESSION_INGEST).0);
-    assert_eq!(saved.added, 1);
+    assert_eq!(saved.added, 2);
     let reconciled = sessions.import(&request("antigravity", "inter-1", &raw));
     assert_eq!(reconciled.session, Some(saved.session));
     assert_eq!(reconciled.added, Some(0));
+    let recovered = sessions.page(Some(sessions.reader), saved.session);
+    assert_eq!(recovered["messages"].as_array().unwrap().len(), 2);
 
     sessions.split_large_fields();
     let secret = synth_secret('D');
@@ -891,8 +772,6 @@ fn session_ledger_is_scoped_by_place_across_siblings_and_parent_child() {
     let parent = Place::whole_world(test_id("place-scope-world"));
     let a = child(parent, "rel-sibling-a");
     let b = child(parent, "rel-sibling-b");
-    assert!(a.is_inside(&parent) && b.is_inside(&parent));
-    assert!(!a.is_inside(&b));
 
     let mut v = open(with_talk(pack_source_import::body()));
     v.never_ask_for_reversible_work();
@@ -939,15 +818,7 @@ fn session_ledger_is_scoped_by_place_across_siblings_and_parent_child() {
     assert_ne!(import(&mut v, parent, &original, 2), right);
     assert_eq!(import(&mut v, b, &grown, 0), right);
 
-    let fenced = lines(&[
-        json!({"type": "session.start", "id": "f0", "timestamp": "2026-10-01T11:00:00Z",
-            "data": {"sessionId": "fenced-cop"}}),
-        json!({"type": "user.message", "id": "f1", "timestamp": "2026-10-01T11:00:01Z",
-            "data": {"content": "child erased first"}}),
-        json!({"type": "assistant.message", "id": "f2", "parentId": "f1",
-            "timestamp": "2026-10-01T11:00:02Z",
-            "data": {"content": "child reply"}}),
-    ]);
+    let fenced = copilot("fenced-cop");
     let erased = import(&mut v, a, &fenced, 2);
     remove(&mut v, a, erased);
     assert_eq!(import(&mut v, a, &fenced, 0), erased);

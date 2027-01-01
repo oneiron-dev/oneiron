@@ -75,24 +75,6 @@ fn a_start_that_closes_a_gone_sessions_turn_carries_the_host_mark_and_its_words(
 }
 
 #[test]
-fn a_residents_own_end_carries_no_host_mark() {
-    let desk = Desk::for_work();
-
-    let room = desk.main_room();
-    for (n, said) in ["The gate is mended.", SERVER_ENDED]
-        .into_iter()
-        .enumerate()
-    {
-        let session = desk.session_at(&room, "own");
-        session.start();
-        session.end(said);
-        let ended = desk.at_index(n);
-        shows!(ended, {"end": "Complete", "row": {"mark": null}});
-        Kept::from_turn(&ended).complete(&[said], &[]);
-    }
-}
-
-#[test]
 fn a_job_end_and_a_carried_answer_keep_their_marks() {
     let desk = Desk::for_work();
     let (home, room) = (&desk.home, &desk.room);
@@ -120,6 +102,17 @@ fn a_fixed_line_in_the_place_of_an_answer_carries_the_host_mark() {
         (Value::Null, "Incomplete", CUT),
     ];
     let room = desk.main_room();
+    // Identical words from the resident must never be mistaken for a host ending.
+    let resident = ["The gate is mended.", SERVER_ENDED];
+    for (n, said) in resident.into_iter().enumerate() {
+        let own = desk.session_at(&room, "own");
+        own.start();
+        own.end(said);
+        let ended = desk.at_index(n);
+        shows!(ended, {"end": "Complete", "row": {"mark": null}});
+        Kept::from_turn(&ended).complete(&[said], &[]);
+    }
+
     for (n, (event, end, line)) in ends.into_iter().enumerate() {
         let session = desk.session_at(&room, &format!("s{n}"));
         session.start();
@@ -129,7 +122,7 @@ fn a_fixed_line_in_the_place_of_an_answer_carries_the_host_mark() {
             let ends = ["end", "--session", &session.name];
             desk.home.hooked(&desk.seat, &desk.room, &ends, event);
         }
-        let ended = desk.at_index(n);
+        let ended = desk.at_index(n + resident.len());
         shows!(ended, {"end": end, "row": {"mark": "HostEnded"}});
         let said = Kept::from_turn(&ended).words;
         assert!(said.lines().any(|said| said.starts_with(line)), "{said}");

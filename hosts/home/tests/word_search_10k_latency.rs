@@ -1,24 +1,23 @@
-use crate::recall::{BUILD, alone, ms, report, under_100_ms};
+use crate::recall::{alone, claim, contact, ms, report, under_100_ms};
 use core_gate::core_body::part_a::memory::{
     PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, SEARCH, STATE_CLAIM, SearchHit,
     SearchQuery, StateClaimInput,
 };
-use core_memory::contact::KIND_CONTACT;
 use core_memory::index::TABLE_COUNT;
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{
-    EntityId, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
-};
-use core_pack_api::rows::scope::{Place, Window, level};
+use core_pack_api::rows::memory::{Source, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{RowKey, View};
-use pack_notes::forms::{CreateArgs, Created, FindArgs, NoteFound, Overrides};
+use pack_notes::forms::{CreateArgs, Created, FindArgs, NoteFound};
 use pack_notes::verbs as notes_verbs;
 use pack_recall_ranking::forms::{AskArgs, Mark, Reply, ServedText, Step, StepArgs};
 use pack_recall_ranking::verbs as recall_verbs;
 use proofs_host::long_turns::{TURNS, questions, turn};
+use proofs_host::program::{self, read};
 use proofs_host::{Build, Vault, decode, done};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -69,17 +68,15 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
     let home = place_of("home-10k");
 
     let mut total_chars = 0usize;
-    let fill_started = Instant::now();
     for i in 0..TURNS {
         vault.machine.at(BASE_TIME_MS + (i as u64) * 60_000);
         let text = turn(i);
         total_chars += text.len();
-        let mut fields = BTreeMap::new();
-        fields.insert(
-            "speaker".into(),
-            if i % 2 == 0 { "user" } else { "assistant" }.into(),
-        );
-        fields.insert("turn".into(), i.to_string());
+        let speaker = if i % 2 == 0 { "user" } else { "assistant" };
+        let fields = BTreeMap::from([
+            ("speaker".into(), speaker.into()),
+            ("turn".into(), i.to_string()),
+        ]);
         let input = PutRecordInput {
             kind: KIND_RECORD,
             text,
@@ -97,11 +94,6 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
         (2_000..=2_300).contains(&avg_chars),
         "expected ~2,100-char turns, got average {avg_chars} chars"
     );
-    println!(
-        "filled {TURNS} turns (avg {avg_chars} chars) in {:.2} s",
-        fill_started.elapsed().as_secs_f64()
-    );
-
     {
         let snap = vault.host().gate().store_snapshot();
         assert_eq!(snap.scan(&TABLE_RECORD, &[]).len(), TURNS);
@@ -128,44 +120,23 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
     under_100_ms("memory.search p95", p95);
 
     let mut recall_ms = Vec::with_capacity(questions.len());
-    let mut partial = 0;
     for q in &questions {
         let request = ask(q);
         let t = Instant::now();
         let reply: Reply = vault.owner_at(recall_verbs::ASK, &request, home);
-        let took = ms(t.elapsed());
-        if recall_ms.is_empty() {
-            println!(
-                "recall.ask ({BUILD}) first ask took {took:.2} ms, marked {:?}",
-                reply.mark
-            );
-        }
-        recall_ms.push(took);
+        recall_ms.push(ms(t.elapsed()));
         if reply.mark == Mark::Partial {
-            partial += 1;
             assert!(cfg!(debug_assertions), "Partial for {q}: {:?}", reply.why);
         }
         assert!(!reply.rows.is_empty(), "no recall rows for {q}");
-    }
-    if cfg!(debug_assertions) {
-        println!("recall.ask (debug) {partial} partial replies");
     }
     let p95 = report("recall.ask (10k turns, effort call)", recall_ms);
     under_100_ms("recall.ask p95", p95);
 }
 
 fn note(v: &mut Vault, place: Place, title: &str, body: &str, origin: &[u8]) -> RowKey {
-    let args = CreateArgs {
-        kind: "observation".into(),
-        title: title.into(),
-        text: body.into(),
-        tags: Vec::new(),
-        about: Vec::new(),
-        overrides: Overrides::default(),
-        source: Source::UserStated,
-        written_from: Vec::new(),
-        origin: Some(origin.to_vec()),
-    };
+    let mut args: CreateArgs = read(&program::note("observation", title, body, &[]));
+    args.origin = Some(origin.to_vec());
     let result: Created = v.owner(notes_verbs::CREATE, &args, place);
     RowKey::by_id(TABLE_ENTITY, result.note)
 }
@@ -242,35 +213,12 @@ fn note_created_via_notes_create_and_dotted_predicate_claim_are_found_and_served
         hidden.rows.is_empty(),
         "outsider read another place's passage"
     );
-    let person_key: RowKey = vault.owner_at(
-        PUT_ENTITY,
-        &PutEntityInput {
-            kind: KIND_CONTACT,
-            origin: b"person/ann-tea".to_vec(),
-            label: "Ann".into(),
-            fields: BTreeMap::new(),
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-        },
-        home,
-    );
-    let person_id = Id::from_stored(&person_key.key).expect("entity id");
-    let claim_key: RowKey = vault.owner_at(
-        STATE_CLAIM,
-        &StateClaimInput {
-            kind: KIND_CLAIM,
-            subject: EntityId(person_id),
-            predicate: Name::new("prefers.tea"),
-            value: "sencha".into(),
-            holds: Window::ALWAYS,
-            source: Source::UserStated,
-            stake: Stake::Ordinary,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-            origin: b"claim/prefers-tea".to_vec(),
-        },
-        home,
-    );
+    let mut ann: PutEntityInput = read(&contact("Ann"));
+    ann.level = level::PRIVATE;
+    let person: RowKey = vault.owner_at(PUT_ENTITY, &ann, home);
+    let mut tea: StateClaimInput = read(&claim(&json!(person), "prefers.tea", "sencha"));
+    tea.level = level::PRIVATE;
+    let claim_key: RowKey = vault.owner_at(STATE_CLAIM, &tea, home);
 
     let claims: Vec<SearchHit> = vault.owner(SEARCH, &query("tea", TABLE_CLAIM), home);
     assert_eq!(claims.len(), 1);

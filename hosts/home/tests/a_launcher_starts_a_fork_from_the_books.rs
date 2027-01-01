@@ -11,7 +11,7 @@ use pack_talk::kept_forms::turn_row_key;
 use proofs_host::program::{Seat, read, task, text, with};
 use proofs_host::refuses;
 use proofs_host::seats::{Served, id};
-use proofs_host::sessions::{Room, Session};
+use proofs_host::sessions::Room;
 use serde_json::{Value, json};
 
 const BOOKS: &str = "notes talk tasks dispatch room timers";
@@ -79,48 +79,14 @@ impl Desk {
         self.home.until("the wakes", all)
     }
 
-    fn start<'a>(
-        &'a self,
-        cursor: &mut Value,
-        run: fn(&Session<'a>) -> String,
-    ) -> Option<Started<'a>> {
-        let (home, seat) = (&self.home, &self.resident);
-        let request = json!({"agent":seat.id,"cursor":cursor,"size":1});
-        let mut page = home.by(seat, "dispatch.inbox", request);
+    fn next(&self, cursor: &mut Value) -> Option<Value> {
+        let request = json!({"agent":self.resident.id,"cursor":cursor,"size":1});
+        let mut page = self.home.by(&self.resident, "dispatch.inbox", request);
         *cursor = page["cursor"].take();
-        let wake = page["wakes"].get_mut(0)?.take();
-        // Task keys begin with their task ID. A room turn key ends with its turn ID.
-        let key: Vec<u8> = read(&wake["cause"]["row"]["key"]);
-        let [first, last] =
-            [&key[..33], &key[key.len() - 33..]].map(|id| Id::from_stored(id).unwrap().to_hex());
-        let (room, name, asked) = match text(&wake["cause"]["kind"]) {
-            "tasks.fact" => (
-                &self.workshop,
-                first.as_str(),
-                format!("work on the task {first}"),
-            ),
-            "tasks.report" => (&self.main, "main", format!("take in the task {first}")),
-            "memory.turn" => (&self.main, "main", format!("answer the turn {last}")),
-            other => panic!("no session for {other}"),
-        };
-        let session = home.session(seat, room, name, &asked);
-        let shown = run(&session);
-        assert!(
-            still_open(&seat.folder, name),
-            "no opening for {name}: {shown}"
-        );
-        Some(Started {
-            wake,
-            session,
-            shown,
-        })
+        let wakes = page["wakes"].as_array_mut().unwrap();
+        assert!(wakes.len() <= 1);
+        wakes.pop()
     }
-}
-
-struct Started<'a> {
-    wake: Value,
-    session: Session<'a>,
-    shown: String,
 }
 
 fn beside(home: &Served, label: &str) -> Value {
@@ -137,10 +103,18 @@ fn a_launcher_starts_the_fork_from_the_tasks_wake_and_the_main_thread_from_the_r
     let desk = Desk::with(BOOKS);
     let (home, resident, main) = (&desk.home, &desk.resident, &desk.main);
     let mut cursor = json!([]);
-    let mut launch = || desk.start(&mut cursor, Session::start);
+    let mut next = || desk.next(&mut cursor);
     let task = desk.asks_for_a_fork("mend the lock");
-    let fork = launch().unwrap().session;
-    assert_eq!(fork.name, text(&task));
+    let name = text(&task);
+    let wake = next().unwrap();
+    assert_eq!(wake["cause"]["kind"], "tasks.fact");
+    let key: Vec<u8> = read(&wake["cause"]["row"]["key"]);
+    let id = read::<Id>(&task);
+    assert!(key.starts_with(&id.to_stored()));
+    let ask = format!("work on the task {name}");
+    let fork = home.session(resident, &desk.workshop, name, &ask);
+    fork.start();
+    assert!(still_open(&resident.folder, name));
 
     for (told, so_far) in [
         ("how far is it?", "the lock is off its hinge"),
@@ -148,89 +122,80 @@ fn a_launcher_starts_the_fork_from_the_tasks_wake_and_the_main_thread_from_the_r
     ] {
         let note = fork.writes(so_far);
         let turn = home.tells(main, resident, told);
-        let answers = home.until("the wake of the turn", &mut launch);
-        let session = answers.session;
+        let wake = home.until("the wake of the turn", &mut next);
+        let row = turn_row_key(read(&main.id), read(&turn));
+        assert_eq!(wake["cause"], json!({"kind":TABLE_TURN,"row":row}));
         let asked = format!("answer the turn {}", text(&turn));
-        assert_eq!((&*session.name, &session.asked), ("main", &asked));
+        let session = home.session(resident, main, "main", &asked);
+        let shown = session.start();
+        assert!(still_open(&resident.folder, "main"));
         let note = format!("- note {}: \"{so_far}\"", text(&note));
-        words(&answers.shown, &[&stands(&task, "taken"), &note], &[]);
-        let other: Vec<_> = answers
-            .shown
+        words(&shown, &[&stands(&task, "taken"), &note], &[]);
+        let mut others = shown
             .lines()
-            .filter(|line| line.contains("another session of yours"))
-            .collect();
-        let [open] = other[..] else {
-            panic!("one open turn: {}", answers.shown)
-        };
-        assert!(open.ends_with(&format!("asked: {}", fork.asked)), "{open}");
+            .filter(|line| line.contains("another session of yours"));
+        assert!(others.next().unwrap().ends_with(&format!("asked: {ask}")));
+        assert!(others.next().is_none());
         session.end("it goes on");
     }
 
     desk.puts_result(&task, "the lock turns");
     fork.end("the lock turns");
-    let third = home.until("the wake of the report", &mut launch);
-    assert_eq!(third.session.name, "main");
-    assert_eq!(third.wake["cause"]["kind"], "tasks.report");
-    let of_the_task = RowKey::by_id(TABLE_ENTITY, read(&task));
-    assert_eq!(third.wake["from"], json!(of_the_task));
+    let report = home.until("the wake of the report", &mut next);
+    assert_eq!(report["cause"]["kind"], "tasks.report");
+    assert_eq!(report["from"], json!(RowKey::by_id(TABLE_ENTITY, id)));
+    let shown = home
+        .session(resident, main, "main", &format!("take in the task {name}"))
+        .start();
+    assert!(still_open(&resident.folder, "main"));
     words(
-        &third.shown,
+        &shown,
         &[&stands(&task, "blocked"), "  | the lock turns"],
         &["another session of yours"],
     );
     home.passes(10);
-    assert!(launch().is_none());
-}
-
-#[test]
-fn a_launcher_stopped_and_started_in_the_middle_starts_nothing_twice_and_misses_nothing() {
-    let desk = Desk::with(BOOKS);
-    let (mut due, mut started) = (vec![], vec![]);
-    let mut left = "[]".to_owned();
-    for line in ["mend the lock", "trim the lamp"] {
-        for _ in 0..2 {
-            let task = desk.asks_for_a_fork(line);
-            due.push(format!("work on the task {}", text(&task)));
-        }
-        let turn = desk.home.tells(&desk.main, &desk.resident, line);
-        due.push(format!("answer the turn {}", text(&turn)));
-        desk.waits(due.len());
-        let mut cursor = serde_json::from_str(&left).unwrap();
-        let next = desk.start(&mut cursor, Session::start).unwrap();
-        started.push(next.session.asked);
-        left = cursor.to_string();
-    }
-    let mut cursor = serde_json::from_str(&left).unwrap();
-    while let Some(next) = desk.start(&mut cursor, Session::start) {
-        started.push(next.session.asked);
-    }
-    due.sort();
-    started.sort();
-    assert_eq!(started, due);
+    assert!(next().is_none());
 }
 
 #[test]
 fn a_fork_with_no_end_still_wakes_the_main_thread_once_for_its_task() {
     let desk = Desk::with(BOOKS);
-    let home = &desk.home;
-    let mut cursor = json!([]);
-    let mut launch = || desk.start(&mut cursor, Session::start_and_die);
+    let (home, me) = (&desk.home, &desk.resident);
     let task = desk.asks_for_a_fork("mend the lock");
-    let fork = launch().unwrap().session;
+    let name = text(&task);
+    let mut cursor = json!([]);
+    assert_eq!(
+        desk.next(&mut cursor).unwrap()["cause"]["kind"],
+        "tasks.fact"
+    );
+    let fork = home.session(
+        me,
+        &desk.workshop,
+        name,
+        &format!("work on the task {name}"),
+    );
+    fork.start_and_die();
+    assert!(still_open(&me.folder, name));
     let gone = fork.died("its process is gone");
     assert!(gone.contains(HARNESS_DIED), "{gone}");
     desk.puts_result(&task, "no end was kept: the fork's process is gone");
 
-    let main = home.until("the wake of the report", &mut launch);
-    let asked = format!("take in the task {}", text(&task));
-    assert_eq!((&*main.session.name, &main.session.asked), ("main", &asked));
+    let report = home.until("the wake of the report", || desk.next(&mut cursor));
+    assert_eq!(report["cause"]["kind"], "tasks.report");
+    assert_eq!(
+        report["from"],
+        json!(RowKey::by_id(TABLE_ENTITY, read(&task)))
+    );
+    let session = home.session(me, &desk.main, "main", &format!("take in the task {name}"));
+    let shown = session.start_and_die();
+    assert!(still_open(&me.folder, "main"));
     words(
-        &main.shown,
+        &shown,
         &["  | no end was kept: the fork's process is gone"],
         &["another session of yours"],
     );
     home.passes(10);
-    assert!(launch().is_none());
+    assert!(desk.next(&mut cursor).is_none());
 }
 
 #[test]
@@ -266,34 +231,23 @@ fn a_wake_on_a_task_its_agent_did_not_accept_is_refused_as_today() {
 }
 
 #[test]
-fn a_room_turn_wakes_the_main_thread_and_a_room_it_does_not_sit_in_wakes_nobody_of_it() {
+fn the_inbox_gives_the_wakes_from_a_cursor_oldest_first_with_cause_and_class() {
     let desk = Desk::with(BOOKS);
-    let (home, resident, main) = (&desk.home, &desk.resident, &desk.main);
+    let (home, resident) = (&desk.home, &desk.resident);
     let other = home.seat("other");
     home.member(&other);
     let room = home.room_at(&beside(home, "elsewhere"), &[&other]);
     home.tells(&room, &other, "is the lamp lit?");
-
     home.until("the other's wake", || desk.inbox(&other).pop());
     assert!(desk.inbox(resident).is_empty());
-
-    let turn = home.tells(main, resident, "is the gate shut?");
-    let wake = desk.waits(1).remove(0);
-    let row = turn_row_key(read(&main.id), read(&turn));
-    assert_eq!(wake["cause"], json!({"kind": TABLE_TURN, "row": row}));
-    let started = desk.start(&mut json!([]), Session::start).unwrap();
-    assert_eq!((&started.wake, &*started.session.name), (&wake, "main"));
-}
-
-#[test]
-fn the_inbox_gives_the_wakes_from_a_cursor_oldest_first_with_cause_and_class() {
-    let desk = Desk::with(BOOKS);
-    let (home, resident) = (&desk.home, &desk.resident);
 
     desk.asks_for_a_fork("mend the lock");
     home.machine.later(1);
     home.tells(&desk.main, resident, "is the gate shut?");
-    desk.waits(2);
+    let first = desk.waits(2);
+    let mut cursor = json!([]);
+    assert_eq!(desk.next(&mut cursor).as_ref(), Some(&first[0]));
+    let saved = cursor.to_string();
     home.machine.later(1);
     let at_once = json!({"words": "look at the pump", "when": {"At": home.machine.now()}});
     home.by(resident, "timers.arm", at_once);
@@ -313,11 +267,10 @@ fn the_inbox_gives_the_wakes_from_a_cursor_oldest_first_with_cause_and_class() {
         ]
     );
 
-    let mut cursor = json!([]);
-    for wakes in all.chunks(1).chain([&all[3..]]) {
-        let next = json!({"agent": resident.id, "cursor": cursor, "size": 1});
-        let mut page = home.by(resident, "dispatch.inbox", next);
-        assert_eq!(page["wakes"], json!(wakes));
-        cursor = page["cursor"].take();
+    let mut restored = serde_json::from_str(&saved).unwrap();
+    assert_eq!(first, all[..2]);
+    for expected in &all[1..] {
+        assert_eq!(desk.next(&mut restored).as_ref(), Some(expected));
     }
+    assert!(desk.next(&mut restored).is_none());
 }

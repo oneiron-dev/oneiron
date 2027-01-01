@@ -270,8 +270,12 @@ fn the_step_with_another_agent_changes_the_lead_and_keeps_the_old_one_whole() {
 
     let nova: PersonId = read(&old.id);
     let ann: PersonId = read(home.first_person());
-    assert_eq!(step(&home, &device, NOVA), did(nova, ann, SEATED_AND_BOUND));
+    for change in [SEATED_AND_BOUND, STANDS] {
+        assert_eq!(step(&home, &device, NOVA), did(nova, ann, change));
+    }
     assert_eq!(nova_leads(&home), nova);
+    assert_eq!(bound(&home), BTreeMap::from([(nova, ann)]));
+    assert_eq!(binds(&home), 1);
     let changed = step(&home, &device, ["--name", "Vera"]);
     let vera = root_lead(&home).unwrap();
     assert_eq!(changed, did(vera, ann, CREATED));
@@ -282,6 +286,10 @@ fn the_step_with_another_agent_changes_the_lead_and_keeps_the_old_one_whole() {
     assert_eq!(home.by(&old, "notes.list", json!({})), written);
 
     home.stop();
+    assert_eq!(
+        home.calls().into_iter().filter(|c| c.verb == BIND).count(),
+        2
+    );
     let rows = home.machine.closed_store();
     let told = history(&rows.snapshot(), root(&home));
     let led_by = |agent| {
@@ -458,23 +466,6 @@ fn invalid_names_ids_and_conflicting_arguments_do_nothing() {
     );
     assert!(!home.file("new").exists());
 }
-#[test]
-fn the_step_binds_its_agent_to_the_caller_and_running_it_again_makes_no_second_call() {
-    let mut home = Home::with(&[]);
-    let (agent, device) = (home.seat("Nova"), home.owner_key("device"));
-    let [nova, ann]: [PersonId; 2] = [&agent.id, home.first_person()].map(read);
-    for change in [SEATED_AND_BOUND, STANDS] {
-        let run = step(&home, &device, NOVA);
-        assert_eq!(run, did(nova, ann, change));
-    }
-    assert_eq!(bound(&home), BTreeMap::from([(nova, ann)]));
-    assert_eq!(binds(&home), 1);
-
-    home.stop();
-    let told = home.calls().into_iter().filter(|call| call.verb == BIND);
-    assert_eq!(told.count(), 1);
-}
-
 #[test]
 fn the_step_with_behind_binds_the_agent_to_the_person_named() {
     let home = Home::with(&[]);

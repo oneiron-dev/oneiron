@@ -1,4 +1,4 @@
-use crate::recall::{BUILD, alone, ms, report, under_100_ms};
+use crate::recall::{alone, ms, report, under_100_ms};
 use proofs_host::long_turns::{TURNS, questions};
 use proofs_host::program::{Home, wait_for};
 use serde_json::json;
@@ -25,19 +25,9 @@ fn told(line: &str, name: &str) -> u128 {
 fn the_first_ask_of_a_home_that_has_served_a_second_answers_inside_the_bar() {
     let _serial = alone();
     let mut home = Home::with(&["recall"]);
-    let filling = Instant::now();
     home.put_long_turns(0..TURNS);
-    println!(
-        "filled {TURNS} turns in {:.2} s",
-        filling.elapsed().as_secs_f64()
-    );
-
-    home.stop();
-    let opening = Instant::now();
-    home.open();
-    let status = home.ask("status", json!({}));
-    let open_ms = ms(opening.elapsed());
-    assert!(status["result"].is_object(), "{status}");
+    home.restart();
+    assert!(home.status.is_object());
     std::thread::sleep(Duration::from_secs(1));
 
     let ask = |question: &str| {
@@ -55,15 +45,6 @@ fn the_first_ask_of_a_home_that_has_served_a_second_answers_inside_the_bar() {
 
     let rows = first["rows"].as_array().expect("recall rows");
     assert!(!rows.is_empty(), "{first}");
-    println!(
-        "open ({TURNS} turns, {BUILD}) {open_ms:.2} ms. Warm-up: {:?}",
-        home.said_lines(WARMED)
-    );
-    println!(
-        "first recall.ask {first_ms:.2} ms, marked {}, {} rows",
-        first["mark"],
-        rows.len()
-    );
     report("recall.ask after warm-up", later);
     under_100_ms("first recall.ask", first_ms);
     assert!(
