@@ -1,9 +1,5 @@
-//! The program `oneiron` of this tree with ONE change: talk's declaration carries one more receipt word
-//! (`talk.whole_or_not`), so its bytes and its hash differ from the declaration this tree's `oneiron` links; its version is
-//! the linked one (`raised` false: the case of hole-room-read-flat and thread-read-flat, a declaration changed under an
-//! unraised version) or its patch plus one (`raised` true). Talk's own body serves it, answering to the changed pin. The
-//! check's programs (tools/m2/hole_upgrade_whole_or_not.sh): examples oneiron_talk_unraised and oneiron_talk_raised.
-//! Built as examples, never shipped.
+//! The upgrade fixtures change talk's pin with an unused receipt word. Only a patch bump
+//! lets a standing vault accept the change (tools/m2/hole_upgrade_whole_or_not.sh).
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
@@ -11,10 +7,8 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, Hook
 use host_node::program::Linked;
 use std::sync::Arc;
 
-/// The receipt word the changed declaration adds: under talk's own name, said by nothing.
 pub const ADDED_WORD: Name = Name::new("talk.whole_or_not");
 
-/// Talk's body of this build, answering to the changed pin.
 struct Changed {
     pin: Pin,
     body: pack_talk::TalkBody,
@@ -41,17 +35,19 @@ impl CompiledBody for Changed {
     }
 }
 
-/// The packs of `linked`, talk's declaration changed as the module says.
-pub fn changed(mut l: Linked, raised: bool) -> Linked {
-    let i = l.compiled.iter().position(|d| d.name.as_str() == "talk").expect("this program links talk");
-    let was = l.compiled[i].pin();
-    let mut d = l.compiled[i].clone();
-    d.words.receipt_words.push(ADDED_WORD);
+pub fn changed(mut linked: Linked, raised: bool) -> Linked {
+    let talk = linked.compiled.iter_mut()
+        .find(|d| d.name.as_str() == "talk")
+        .expect("this program links talk");
+    let was = talk.pin();
+    talk.words.receipt_words.push(ADDED_WORD);
     if raised {
-        d.version = Version::new(d.version.major, d.version.minor, d.version.patch + 1);
+        let version = &talk.version;
+        talk.version = Version::new(version.major, version.minor, version.patch + 1);
     }
-    let j = l.bodies.iter().position(|b| b.pin() == was).expect("this program links talk's body");
-    l.bodies[j] = Arc::new(Changed { pin: d.pin(), body: pack_talk::body() });
-    l.compiled[i] = d;
-    l
+    let body = linked.bodies.iter_mut()
+        .find(|b| b.pin() == was)
+        .expect("this program links talk's body");
+    *body = Arc::new(Changed { pin: talk.pin(), body: pack_talk::body() });
+    linked
 }

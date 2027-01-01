@@ -28,7 +28,6 @@ use pack_notes::note_kinds::Level;
 use pack_notes::verbs as notes_verbs;
 use proofs_host::{Build, LetIn, Vault, decode, done};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -76,18 +75,32 @@ fn note_text(i: usize, edit: usize) -> String {
     text
 }
 
-/// The frame of a call: `memory.put_record` names the place in its frame, every other verb here acts at the call's place.
-fn frame<A: Serialize>(verb: &Name, args: &A, place: Place) -> ActInput {
-    let named = (verb.as_str() == "memory.put_record").then_some(place);
-    ActInput { place: named, args: postcard::to_allocvec(args).expect("args encode"), ..ActInput::default() }
-}
-
-fn as_owner<A: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: &Name, args: &A, place: Place) -> O {
-    decode(&done(vault.call(None, verb.clone(), frame(verb, args, place), place), verb).0)
-}
-
-fn as_person<A: Serialize, O: DeserializeOwned>(vault: &mut Vault, who: &LetIn, verb: &Name, args: &A, place: Place) -> O {
-    decode(&done(vault.call_as(&who.key, verb.clone(), args, place), verb).0)
+/// memory.put_record takes its place in the frame. The other benchmark calls
+/// use their call's place and the ordinary typed Vault methods.
+fn put_record(
+    vault: &mut Vault,
+    place: Place,
+    origin: String,
+    text: String,
+    fields: BTreeMap<String, String>,
+) {
+    let input = PutRecordInput {
+        kind: KIND_RECORD,
+        text,
+        fields,
+        source: Source::Observed,
+        level: 0,
+        written_from: Vec::new(),
+        origin: origin.into_bytes(),
+        occurred: None,
+    };
+    let frame = ActInput {
+        place: Some(place),
+        args: postcard::to_allocvec(&input).expect("args encode"),
+        ..ActInput::default()
+    };
+    let answer = vault.call(None, PUT_RECORD, frame, place);
+    let _: RowKey = decode(&done(answer, &PUT_RECORD).0);
 }
 
 fn fingerprint(parts: impl IntoIterator<Item = String>) -> String {
@@ -147,7 +160,7 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// Runs `ask` `samples` times (after one warm run) and keeps the times, the rows read by the last run, and its
 /// answer's fingerprint. A read slower than 4 s a sample stops after five samples: the baseline's slowest lists.
 fn measure(name: &str, samples: usize, mut ask: impl FnMut() -> (usize, String)) -> Measured {
-    let (_, _) = ask();
+    ask();
     // BENCH_PROFILE_READ=<part of a name>: that read runs again and again for BENCH_PROFILE_SECONDS (30) before it is
     // timed, for a sampler of the process's stacks to watch.
     if std::env::var("BENCH_PROFILE_READ").is_ok_and(|part| name.contains(part.as_str())) {
@@ -156,7 +169,7 @@ fn measure(name: &str, samples: usize, mut ask: impl FnMut() -> (usize, String))
         println!("profiling {name} for {seconds} s (pid {})", std::process::id());
         let started = Instant::now();
         while started.elapsed().as_secs_f64() < seconds {
-            let _ = ask();
+            ask();
         }
     }
     let mut times = Vec::with_capacity(samples);
@@ -233,8 +246,7 @@ fn main() {
         step(&mut vault);
         leaves.push(vault.start_child_project(&format!("bench-leaf-{l}"), mids[l % 3], world));
     }
-    let places: Vec<Place> =
-        std::iter::once(world_place).chain(std::iter::once(top)).chain(mids.iter().copied()).chain(leaves.iter().copied()).collect();
+    let places: Vec<_> = [world_place, top].into_iter().chain(mids).chain(leaves.iter().copied()).collect();
     println!("projects started in {:.1} s", fill_started.elapsed().as_secs_f64());
 
     // Four writers beside the Owner, each a member over the whole world.
@@ -266,14 +278,14 @@ fn main() {
             written_from: Vec::new(),
             origin: None,
         };
-        let made: Created = as_owner(&mut vault, &notes_verbs::CREATE, &args, place);
+        let made: Created = vault.owner(notes_verbs::CREATE, &args, place);
         created.push((made.note, place, i));
     }
     println!("{public} public notes in {:.1} s", fill_started.elapsed().as_secs_f64());
     for edit in 1..=2 {
         for (note, place, i) in &created {
             step(&mut vault);
-            let _: Edited = as_owner(&mut vault, &notes_verbs::EDIT, &EditArgs { note: *note, text: note_text(*i, edit) }, *place);
+            let _: Edited = vault.owner(notes_verbs::EDIT, &EditArgs { note: *note, text: note_text(*i, edit) }, *place);
         }
     }
     println!("{} edits in {:.1} s", 2 * public, fill_started.elapsed().as_secs_f64());
@@ -288,7 +300,7 @@ fn main() {
                 text.push_str(&format!("\n\n## Update {paragraph}\n"));
                 text.push_str(&note_text(*i * 31 + paragraph, paragraph)[..400]);
             }
-            let _: Edited = as_owner(&mut vault, &notes_verbs::EDIT, &EditArgs { note: *note, text }, *place);
+            let _: Edited = vault.owner(notes_verbs::EDIT, &EditArgs { note: *note, text }, *place);
         }
     }
     println!("{} heavy notes edited twenty times in {:.1} s", heavy.len(), fill_started.elapsed().as_secs_f64());
@@ -306,32 +318,26 @@ fn main() {
     for i in 0..private_owner {
         step(&mut vault);
         let place = places[i % places.len()];
-        let _: Created = as_owner(&mut vault, &notes_verbs::CREATE, &private(i), place);
+        let _: Created = vault.owner(notes_verbs::CREATE, &private(i), place);
     }
     for i in 0..private_writers {
         step(&mut vault);
         let place = places[i % places.len()];
         let writer = &writers[i % writers.len()];
-        let _: Created = as_person(&mut vault, writer, &notes_verbs::CREATE, &private(private_owner + i), place);
+        let _: Created = vault.done_by(Some(writer.key), notes_verbs::CREATE, &private(private_owner + i), place);
     }
     println!("{} private notes in {:.1} s", private_owner + private_writers, fill_started.elapsed().as_secs_f64());
 
-    // Records.
     for i in 0..records {
         step(&mut vault);
-        let mut fields = BTreeMap::new();
-        fields.insert("speaker".into(), if i % 2 == 0 { "user" } else { "assistant" }.into());
-        let input = PutRecordInput {
-            kind: KIND_RECORD,
-            text: format!("record {i}: {}", &note_text(i + 200_000, 0)[..300]),
-            fields,
-            source: Source::Observed,
-            level: 0,
-            written_from: Vec::new(),
-            origin: format!("bench/{i}").into_bytes(),
-            occurred: None,
-        };
-        let _: RowKey = as_owner(&mut vault, &PUT_RECORD, &input, places[i % places.len()]);
+        let speaker = if i % 2 == 0 { "user" } else { "assistant" };
+        put_record(
+            &mut vault,
+            places[i % places.len()],
+            format!("bench/{i}"),
+            format!("record {i}: {}", &note_text(i + 200_000, 0)[..300]),
+            BTreeMap::from([("speaker".into(), speaker.into())]),
+        );
     }
     println!("{records} records in {:.1} s", fill_started.elapsed().as_secs_f64());
 
@@ -348,17 +354,13 @@ fn main() {
             step(&mut vault);
             filler += 1;
             if filler % 4 == 0 {
-                let input = PutRecordInput {
-                    kind: KIND_RECORD,
-                    text: format!("upkeep {filler}"),
-                    fields: BTreeMap::new(),
-                    source: Source::Observed,
-                    level: 0,
-                    written_from: Vec::new(),
-                    origin: format!("bench/upkeep/{filler}").into_bytes(),
-                    occurred: None,
-                };
-                let _: RowKey = as_owner(&mut vault, &PUT_RECORD, &input, world_place);
+                put_record(
+                    &mut vault,
+                    world_place,
+                    format!("bench/upkeep/{filler}"),
+                    format!("upkeep {filler}"),
+                    BTreeMap::new(),
+                );
             } else {
                 let refused = ActInput { place: Some(world_place), args: Vec::new(), ..ActInput::default() };
                 let _ = vault.call(None, notes_verbs::LIST, refused, world_place);
@@ -406,10 +408,8 @@ fn main() {
     let leaf = leaves[0];
     let notes_read = |vault: &mut Vault, name: &str, who: Option<&LetIn>, args: ListArgs, place: Place| {
         measure(name, samples, || {
-            let seen: Vec<NoteSeen> = match who {
-                None => as_owner(vault, &notes_verbs::LIST, &args, place),
-                Some(who) => as_person(vault, who, &notes_verbs::LIST, &args, place),
-            };
+            let key = who.map(|writer| writer.key);
+            let seen: Vec<NoteSeen> = vault.done_by(key, notes_verbs::LIST, &args, place);
             (seen.len(), notes_fingerprint(&seen))
         })
     };
@@ -448,20 +448,18 @@ fn main() {
         world_place,
     ));
 
-    let by_kind = |vault: &mut Vault, name: &str, kind: &str| {
-        let ask = KindSelection { kind: Name::parse(kind).expect("a kind name"), limit: 0 };
-        measure(name, samples, || {
-            let rows: Vec<SeenRow> = as_owner(vault, &READ_BY_KIND, &ask, world_place);
+    for (kind, limit) in [
+        (Name::new("project.project"), 0),
+        (Name::new("people.person"), 0),
+        (KIND_RECORD, 50),
+    ] {
+        let label = format!("memory.read_by_kind {kind} limit={limit}");
+        let ask = KindSelection { kind, limit };
+        reads.push(measure(&label, samples, || {
+            let rows: Vec<SeenRow> = vault.owner(READ_BY_KIND, &ask, world_place);
             (rows.len(), rows_fingerprint(&rows))
-        })
-    };
-    reads.push(by_kind(&mut vault, "memory.read_by_kind project.project limit=0", "project.project"));
-    reads.push(by_kind(&mut vault, "memory.read_by_kind people.person limit=0", "people.person"));
-    let record_ask = KindSelection { kind: KIND_RECORD, limit: 50 };
-    reads.push(measure("memory.read_by_kind memory.record limit=50", samples, || {
-        let rows: Vec<SeenRow> = as_owner(&mut vault, &READ_BY_KIND, &record_ask, world_place);
-        (rows.len(), rows_fingerprint(&rows))
-    }));
+        }));
+    }
 
     let owner = vault.owner_person();
     let receipts_ask = |size: usize| ReceiptsFilterAsk {
@@ -478,7 +476,7 @@ fn main() {
     let log = proofs_host::log_place();
     let receipts_read = |vault: &mut Vault, name: &str, ask: ReceiptsFilterAsk| {
         measure(name, samples, || {
-            let page: ReceiptsCountedPage = as_owner(vault, &RECEIPTS, &ask, log);
+            let page: ReceiptsCountedPage = vault.owner(RECEIPTS, &ask, log);
             (page.receipts.len(), receipts_fingerprint(&page))
         })
     };
@@ -498,44 +496,8 @@ fn main() {
         ReceiptsFilterAsk { acts_only: Some(true), actor: Some(Holder::person(owner)), ..receipts_ask(50) },
     ));
 
-    // The tick of a vault with nothing to do: what an idle `oneiron run` pays at each wake.
-    let mut idle_tick = BTreeMap::new();
-    {
-        for _ in 0..5 {
-            vault.tick_after(1_000);
-        }
-        if std::env::var("BENCH_PROFILE_READ").is_ok_and(|part| part == "idle tick") {
-            allow_any_tracer();
-            println!("profiling idle tick for 40 s (pid {})", std::process::id());
-            let started = Instant::now();
-            while started.elapsed().as_secs_f64() < 40.0 {
-                vault.tick_after(50);
-            }
-        }
-        // The work a fill leaves (an image of the store, the index's upkeep) is done first: the ticks are then those of
-        // a vault with nothing to do, as an `oneiron run` between two clicks.
-        let settle = Instant::now();
-        let mut settled = 0;
-        while settle.elapsed().as_secs_f64() < 20.0 {
-            vault.tick_after(50);
-            settled += 1;
-        }
-        idle_tick.insert("settle_ticks".to_string(), settled as f64);
-        let ticks = 200;
-        let cpu = cpu_ms();
-        let started = Instant::now();
-        for _ in 0..ticks {
-            vault.tick_after(50);
-        }
-        let wall = started.elapsed().as_secs_f64() * 1_000.0;
-        let used = cpu_ms() - cpu;
-        idle_tick.insert("ticks".to_string(), ticks as f64);
-        idle_tick.insert("wall_ms_each".to_string(), wall / ticks as f64);
-        idle_tick.insert("cpu_ms_each".to_string(), used / ticks as f64);
-        println!("idle tick: {:.3} ms wall, {:.3} ms CPU each over {ticks} ticks", wall / ticks as f64, used / ticks as f64);
-    }
+    let idle_tick = measure_idle(&mut vault);
 
-    // Writes on the full vault.
     let mut writes = Vec::new();
     let mut n = 0usize;
     writes.push(measure("notes.create on the full vault", samples, || {
@@ -552,7 +514,7 @@ fn main() {
             written_from: Vec::new(),
             origin: None,
         };
-        let made: Created = as_owner(&mut vault, &notes_verbs::CREATE, &args, world_place);
+        let made: Created = vault.owner(notes_verbs::CREATE, &args, world_place);
         created.push((made.note, world_place, 900_000 + n));
         (1, String::new())
     }));
@@ -561,24 +523,20 @@ fn main() {
         e += 1;
         step(&mut vault);
         let (note, place, i) = created[e * 37 % created.len()];
-        let _: Edited = as_owner(&mut vault, &notes_verbs::EDIT, &EditArgs { note, text: note_text(i, 10 + e) }, place);
+        let _: Edited = vault.owner(notes_verbs::EDIT, &EditArgs { note, text: note_text(i, 10 + e) }, place);
         (1, String::new())
     }));
     let mut r = 0usize;
     writes.push(measure("memory.put_record on the full vault", samples, || {
         r += 1;
         step(&mut vault);
-        let input = PutRecordInput {
-            kind: KIND_RECORD,
-            text: format!("late record {r}"),
-            fields: BTreeMap::new(),
-            source: Source::Observed,
-            level: 0,
-            written_from: Vec::new(),
-            origin: format!("bench/late/{r}").into_bytes(),
-            occurred: None,
-        };
-        let _: RowKey = as_owner(&mut vault, &PUT_RECORD, &input, world_place);
+        put_record(
+            &mut vault,
+            world_place,
+            format!("bench/late/{r}"),
+            format!("late record {r}"),
+            BTreeMap::new(),
+        );
         (1, String::new())
     }));
 
@@ -596,24 +554,60 @@ fn main() {
     }
 }
 
-/// Lets a sampler that is not this process's parent read its stacks (Yama's ptrace scope 1): `PR_SET_PTRACER_ANY`.
-fn allow_any_tracer() {
-    unsafe extern "C" {
-        fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+fn measure_idle(vault: &mut Vault) -> BTreeMap<String, f64> {
+    let mut idle_tick = BTreeMap::new();
+    for _ in 0..5 {
+        vault.tick_after(1_000);
     }
-    const PR_SET_PTRACER: i32 = 0x5961_6d61;
-    // SAFETY: prctl with PR_SET_PTRACER reads no memory of ours; -1 is PR_SET_PTRACER_ANY.
+    if std::env::var("BENCH_PROFILE_READ").is_ok_and(|part| part == "idle tick") {
+        allow_any_tracer();
+        println!("profiling idle tick for 40 s (pid {})", std::process::id());
+        let started = Instant::now();
+        while started.elapsed().as_secs_f64() < 40.0 {
+            vault.tick_after(50);
+        }
+    }
+    // The fill's snapshot and index upkeep must settle before measuring idle ticks.
+    let settle = Instant::now();
+    let mut settled = 0;
+    while settle.elapsed().as_secs_f64() < 20.0 {
+        vault.tick_after(50);
+        settled += 1;
+    }
+    idle_tick.insert("settle_ticks".to_string(), settled as f64);
+    let ticks = 200;
+    let cpu = cpu_ms();
+    let started = Instant::now();
+    for _ in 0..ticks {
+        vault.tick_after(50);
+    }
+    let wall = started.elapsed().as_secs_f64() * 1_000.0;
+    let used = cpu_ms() - cpu;
+    idle_tick.insert("ticks".to_string(), ticks as f64);
+    idle_tick.insert("wall_ms_each".to_string(), wall / ticks as f64);
+    idle_tick.insert("cpu_ms_each".to_string(), used / ticks as f64);
+    println!("idle tick: {:.3} ms wall, {:.3} ms CPU each over {ticks} ticks", wall / ticks as f64, used / ticks as f64);
+    idle_tick
+}
+
+/// Allow a non-parent profiler to sample this benchmark under Linux Yama scope 1.
+fn allow_any_tracer() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_PTRACER takes a numeric pid or PR_SET_PTRACER_ANY and no pointers.
     unsafe {
-        prctl(PR_SET_PTRACER, u64::MAX, 0, 0, 0);
+        let zero: libc::c_ulong = 0;
+        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, zero, zero, zero);
     }
 }
 
-/// CPU time this process used, in milliseconds (user and system).
 fn cpu_ms() -> f64 {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-    let after = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
-    let fields: Vec<&str> = after.split_whitespace().collect();
-    let ticks = |i: usize| fields.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-    // Fields after the name: state is 0, utime is 11, stime is 12.
-    (ticks(11) + ticks(12)) * 1_000.0 / 100.0
+    let mut time = std::mem::MaybeUninit::uninit();
+    // SAFETY: the process clock writes a timespec to the supplied storage on success.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()) };
+    if rc != 0 {
+        panic!("process CPU clock: {}", std::io::Error::last_os_error());
+    }
+    // SAFETY: clock_gettime succeeded and initialized both time fields.
+    let time = unsafe { time.assume_init() };
+    time.tv_sec as f64 * 1_000.0 + time.tv_nsec as f64 / 1_000_000.0
 }
