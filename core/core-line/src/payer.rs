@@ -1,6 +1,5 @@
-//! The Gate proves payer permission separately from a Grant's hold maximum.
-//! A caller can name someone else's line in a Grant without the payer's consent.
-//! Its maximum still binds, but only permission from the current payer lets a hold proceed.
+//! A Grant may cap a hold on another payer's line. The Gate separately proves
+//! the caller has permission from the line's current payer.
 
 use crate::hold::HoldRequest;
 use crate::rows::LineRow;
