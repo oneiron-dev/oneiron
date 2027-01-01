@@ -1,11 +1,10 @@
-//! Proposal-only Grant basis checks (`GrantKind::Proposal`), Check-in wait strengthening
-//! (`proposal_wait`), pass-on prevention, and GA-2 write-time recheck.
+//! Proposal-only Grant basis checks, pass-on prevention, and GA-2 write-time recheck.
 
 use super::{Judged, Power, parent_chain_of, role_table_in_force};
 use crate::types::ReadState;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::{DecideIn, Decision, Guards, Mode, ModeInForce, decide_with_guards};
+use core_checkin::{Mode, ModeInForce};
 use core_decls::grant::Holder;
 use core_grant::fold::Give;
 use core_grant::{Allowed, Basis, GrantPart, Reach, RoleTable, Verdict, judge_with};
@@ -17,46 +16,34 @@ const GRANT_GIVE: Name = Name::new("grant.give");
 const GRANT_GIVE_ROLE: Name = Name::new("grant.give_role");
 const GRANT_MAKE_PASS: Name = Name::new("grant.make_pass");
 
-/// True when any cited Grant basis in `allowed` is a `GrantKind::Proposal`.
-pub(super) fn cites_proposal_grant(grants: &GrantPart, allowed: &Allowed) -> bool {
-    allowed.under.iter().any(|u| match u.basis {
+fn cites_proposal_grant(grants: &GrantPart, basis: &Basis) -> bool {
+    match *basis {
         Basis::Grant(id) => grants.grant(&id).is_some_and(|(g, _)| g.kind.is_proposal()),
         Basis::Owner(_) | Basis::Itself | Basis::OwnData(_) => false,
-    })
+    }
+}
+
+pub(super) fn has_proposal_grant(grants: &GrantPart, allowed: &Allowed) -> bool {
+    proposal_holders(grants, allowed).next().is_some()
 }
 
 /// True when `power` carries a proposal-grant basis, either recorded at power judgement or present
 /// in the live folded Grants cited by `power.allowed`.
 pub(super) fn is_proposal_basis(grants: &GrantPart, power: &Power) -> bool {
-    power.is_proposal_grant() || cites_proposal_grant(grants, &power.allowed)
+    power.is_proposal_grant() || has_proposal_grant(grants, &power.allowed)
 }
 
 /// Holder ids whose cited Grant in `allowed` is a `GrantKind::Proposal`, so Check-in never places
 /// them on the approval ladder for their own proposal chain.
-pub(super) fn proposal_holders(grants: &GrantPart, allowed: &Allowed) -> Vec<Id> {
+pub(super) fn proposal_holders<'a>(
+    grants: &'a GrantPart,
+    allowed: &'a Allowed,
+) -> impl Iterator<Item = Id> + 'a {
     allowed
         .under
         .iter()
-        .filter(|u| match u.basis {
-            Basis::Grant(id) => grants.grant(&id).is_some_and(|(g, _)| g.kind.is_proposal()),
-            Basis::Owner(_) | Basis::Itself | Basis::OwnData(_) => false,
-        })
+        .filter(|u| cites_proposal_grant(grants, &u.basis))
         .map(|u| u.holder.id)
-        .collect()
-}
-
-/// True when a candidate's Grant verdict qualifies them to approve a call without asking: on a
-/// write, a holder whose power stands only on a `GrantKind::Proposal` cannot act automatically
-/// and therefore cannot approve on the Check-in ladder.
-pub(super) fn candidate_holds_power(
-    grants: &GrantPart,
-    reads_only: bool,
-    verdict: &Verdict,
-) -> bool {
-    match verdict {
-        Verdict::Yes(allowed) => reads_only || !cites_proposal_grant(grants, allowed),
-        Verdict::No(_) => false,
-    }
 }
 
 /// Forces `Mode::AlwaysAsk` and clears any loosening rows whenever a write stands on a
@@ -69,22 +56,6 @@ pub(super) fn mode_for(mut mode: ModeInForce, proposal_basis: bool) -> ModeInFor
     mode
 }
 
-/// Evaluates Check-in for one call, strengthening the decision on any write whose cited Grant
-/// basis includes a `GrantKind::Proposal` so that automatic go, standing consent, standing yes,
-/// silent undo, or a Setting cannot substitute for an explicit independent Check-in.
-pub(super) fn proposal_wait(
-    input: &DecideIn<'_>,
-    guards: &Guards,
-    proposal_basis: bool,
-) -> Decision {
-    let decision = decide_with_guards(input, guards);
-    if proposal_basis && !input.act.reads_only {
-        core_checkin::decide::require_proposal_ask(input, decision)
-    } else {
-        decision
-    }
-}
-
 /// Write-time GA-2 recheck for proposal-grant authority: a write judged under non-proposal
 /// authority must not commit if live re-judgement at the write now stands on a proposal Grant.
 pub(super) fn recheck_at_write(
@@ -94,7 +65,7 @@ pub(super) fn recheck_at_write(
 ) -> Result<(), Refusal> {
     if judged.verb.is_write()
         && !judged.power.is_proposal_grant()
-        && cites_proposal_grant(&read.folded.grant, allowed)
+        && has_proposal_grant(&read.folded.grant, allowed)
     {
         return Err(Refusal::new(
             crate::words::POWER_ENDED,
@@ -203,8 +174,7 @@ fn check_holder_power_not_proposal_only(
         chain,
         read.times.authority,
     );
-    let holds_non_proposal =
-        matches!(verdict, Verdict::Yes(a) if !cites_proposal_grant(grants, &a));
+    let holds_non_proposal = matches!(verdict, Verdict::Yes(a) if !has_proposal_grant(grants, &a));
     if !holds_non_proposal {
         return Err(Refusal::new(
             core_grant::words::GIVER_LACKS_POWER,

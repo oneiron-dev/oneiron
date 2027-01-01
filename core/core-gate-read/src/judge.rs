@@ -1,33 +1,7 @@
-//! G3: fetching the values a judgement needs and judging one call, in the order of step 2, 4.4
-//! `call` (Replica, People, Grant, Setting, Scope, Check-in, Line, Secret) and step 3, 1.17 "prove
-//! and judge". Each step takes the read state and values, fetches what the lower notion wants,
-//! calls that notion's rule, and answers with a value or a `Refusal` in a declared word. No step
-//! adds a rule of its own (ARCHITECTURE-GATE.md, rule 5); where a lower value had to be made or
-//! read by the Gate, the line says so with a TRIAL mark.
-//!
-//! For the builders of `call`, `tick` and `effect` (next wave), in the order `call` runs them:
-//! - (a) [`copy_may_act`]: GA-10, no send leaves a copy that has not joined ([`leaves_store`]);
-//! - (b) [`prove_actor`] with a [`core_people::Challenge`] the Gate made: a [`ProvedActor`];
-//! - (c) [`read_input`]: the place, the audience and the money, from the frame around the input;
-//! - (d) [`judge_power`]: a [`Power`] (the holders on the way, the chain of parents, the role
-//!   table, Grant's `Allowed`, GR-8's [`AgentReach`]);
-//! - (e) [`settings_in_force`]: the values of the keys the verb's pack declared;
-//! - (f) [`scope_of`]: a [`Reader`] for any holder; [`contact_reader`] for a contact;
-//! - (g) [`audience_and_route`] before the body: an [`Audience`]; after the body,
-//!   [`Audience::bind`] over `NarrowedView::shown` (the audience rule and the route check);
-//! - (h) [`wait_facts`], the model's answer to `core_checkin::port::sureness_question` (the port is
-//!   the Gate's), then [`does_it_wait`]: a [`Waits`] (GA-8: a read never waits);
-//! - (i) [`money`]: whether a hold is needed and the values it needs;
-//! - [`judge_call`] runs (a) to (i) in that order and gives one [`Judged`]; [`Judged::view`] makes
-//!   the body's narrowed view and [`Judged::context`] its `ActContext`;
-//! - [`judge_again`] just before the commit, on a newer read state (GA-2).
-//!
-//! The Secret step of step 2's list (lend a key to the broker) is not here: the broker's lend
-//! happens at the effect, against the commit's proof (Secret's SE-7), which is `effect.rs`'s.
-
-// The seams above are used by `call.rs` (next wave) and by the tests below; until then nothing
-// else in the crate calls them.
-#![allow(dead_code)]
+//! The Gate proves the caller and judges power, settings, scope, audience, Check-in and money
+//! against one read state. The body sees a narrowed view. Before commit, [`judge_again`] must
+//! recheck authority on a fresh read (GA-2). The broker lends keys at the effect, against the
+//! commit's proof (SE-7).
 
 use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
@@ -65,9 +39,12 @@ use core_project::ProjectId;
 use core_rows::scope::level;
 use core_rows::scope::{Axis, Moment, Place, Window};
 use core_rows::store::{Row, RowIndex, RowKey, View};
-use core_scope::audience::{AudienceBound, Shown, judge_audience};
+#[cfg(test)]
+use core_scope::audience::Shown;
 use core_scope::contact::{ContactScope, contact_scope_value};
-use core_scope::reader::{Proved as ProvedReader, Source, Sources, reader_scope};
+#[cfg(test)]
+use core_scope::reader::Sources;
+use core_scope::reader::{Proved as ProvedReader, reader_scope};
 use core_scope::room::RoomRoster;
 use core_scope::route::Route;
 use core_scope::thread::PrivateThread;
@@ -77,6 +54,11 @@ use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod definition_proposal;
+mod disclosure;
+pub use disclosure::{
+    audience_epoch, project_audience, revalidate_projected_audience,
+    revalidate_projected_audience_with_clamp,
+};
 mod fork_choice;
 pub mod proposal;
 pub use proposal::resolve_requested_act_power;
@@ -139,10 +121,6 @@ fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::new(word, why))
 }
 
-// ---------------------------------------------------------------------------------------------
-// (a) Replica: has this copy joined
-// ---------------------------------------------------------------------------------------------
-
 /// True when the verb's effect leaves the vault (card T12: "'Leaves the vault' is worked out from these lines; it is
 /// not a field"): one of the port operations it declares reaches outside the vault's machines.
 pub fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool {
@@ -175,10 +153,6 @@ pub fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
         ),
     )
 }
-
-// ---------------------------------------------------------------------------------------------
-// (b) People: prove the caller
-// ---------------------------------------------------------------------------------------------
 
 /// Who acts, as proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -510,6 +484,16 @@ pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result
     })
 }
 
+/// Proposal and identity standing bind the exact bytes of the arguments, including the
+/// encoding of each integer. A successful postcard decode alone permits other spellings.
+fn decode_canonical<T: serde::Serialize + serde::de::DeserializeOwned>(args: &[u8]) -> Option<T> {
+    let (decoded, rest) = postcard::take_from_bytes::<T>(args).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    (postcard::to_allocvec(&decoded).ok()? == args).then_some(decoded)
+}
+
 /// The caller of the invitee's accept, proved by People as the holder of the invitation the call names, in the
 /// way the accept's ONE form of arguments says (`core_people::invitee::AcceptArgs`):
 /// - with a key of their own (`core_people::prove_invitee`): the link's secret in the input, and the key that
@@ -634,19 +618,11 @@ fn invitation_power(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// (c) the frame around the input
-// ---------------------------------------------------------------------------------------------
-
 /// The place, the audience and the money of this call, as the verb's declaration reads them.
 // TRIAL[gate-g3-7]: step 2's order has no step for this; the place comes from the input's frame, so it is read before Grant judges the power at it.
 pub fn read_input(verb: &VerbDecl, req: &CallReq) -> Result<InputRead, Refusal> {
     core_pack_api::read_input(verb, &req.place, &req.input)
 }
-
-// ---------------------------------------------------------------------------------------------
-// (d) Grant: judge the power
-// ---------------------------------------------------------------------------------------------
 
 /// What the judgement of the power found, kept for the receipt, Check-in, Line and GA-2.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -862,10 +838,7 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
     reads::one(reads::ROLE_TABLE);
     let at = ReadAt {
         chain: chain.clone(),
-        person: None,
-        machine: None,
-        item: None,
-        row: None,
+        ..ReadAt::vault()
     };
     let what = kept_name(b"gate.role_table", &at);
     kept_setting(read, &what, |now| {
@@ -886,18 +859,15 @@ pub fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
     let Some(decl) = read.tables.keys.get(&key) else {
         return read.folded.grant.policy().max_hops;
     };
+    if read.folded.rooted && read.folded.values.max_hops_default.is_some() {
+        return read.folded.max_hops_in_force(&read.tables.keys, chain);
+    }
+    let at = ReadAt {
+        chain: chain.clone(),
+        ..ReadAt::vault()
+    };
     if read.folded.rooted {
-        if read.folded.values.max_hops_default.is_some() {
-            return read.folded.max_hops_in_force(&read.tables.keys, chain);
-        }
         let default = core_setting::read_default(&read.snapshot, decl);
-        let at = ReadAt {
-            chain: chain.clone(),
-            person: None,
-            machine: None,
-            item: None,
-            row: None,
-        };
         return core_setting::value_in_force_in_part(
             &read.folded.setting,
             default,
@@ -908,13 +878,6 @@ pub fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
         .map(|f| f.value.as_int().unwrap_or(0).max(0) as usize)
         .unwrap_or(0);
     }
-    let at = ReadAt {
-        chain: chain.clone(),
-        person: None,
-        machine: None,
-        item: None,
-        row: None,
-    };
     let what = kept_name(b"gate.max_hops", &at);
     kept_setting(read, &what, |now| {
         value_in_force(now, &read.tables.keys, &key, &at)
@@ -935,8 +898,13 @@ pub fn grant_with_max_hops<'a>(
     read: &'a ReadState,
     chain: &ParentChain,
 ) -> std::borrow::Cow<'a, core_grant::GrantPart> {
-    let base: &core_grant::GrantPart = &read.folded.grant;
-    let hops = max_hops_in_force(read, chain);
+    grant_at_hops(&read.folded.grant, max_hops_in_force(read, chain))
+}
+
+fn grant_at_hops(
+    base: &core_grant::GrantPart,
+    hops: usize,
+) -> std::borrow::Cow<'_, core_grant::GrantPart> {
     if hops == base.policy().max_hops {
         std::borrow::Cow::Borrowed(base)
     } else {
@@ -1141,13 +1109,7 @@ pub fn grant_with_max_hops_folded<'a>(
     keys: &core_setting::KeyTable,
     chain: &ParentChain,
 ) -> std::borrow::Cow<'a, core_grant::GrantPart> {
-    let base: &core_grant::GrantPart = &folded.grant;
-    let hops = folded.max_hops_in_force(keys, chain);
-    if hops == base.policy().max_hops {
-        std::borrow::Cow::Borrowed(base)
-    } else {
-        std::borrow::Cow::Owned(grant_part_for_hops(base, hops))
-    }
+    grant_at_hops(&folded.grant, folded.max_hops_in_force(keys, chain))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1414,7 +1376,7 @@ fn judge_power_of_call_inner(
         return power;
     }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
-        Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
+        Some(holder) => holder_itself_power(read, verb, holder, &input.place)?,
         None => {
             if setting_proposal::is_setting_value_verb(read, verb)
                 && let Some((key, slot_place)) = setting_pin_target(&verb.name, &input.args)
@@ -1480,6 +1442,71 @@ fn judge_power_of_call_inner(
     Ok(power)
 }
 
+/// Special standing is reserved to a core declaration in both the executable verb table
+/// and the joined pack tables. A verb's power need not be its name (e.g. people.read_own).
+fn registered_core_verb(read: &ReadState, verb: &VerbDecl, power: &Name) -> bool {
+    &verb.power == power
+        && read
+            .verbs
+            .get(&verb.name)
+            .is_some_and(|row| row.owner == core_pack::CORE && row.entry.decl == *verb)
+        && read
+            .tables
+            .verbs
+            .declared(&verb.name)
+            .is_some_and(|d| d.owner == core_pack::CORE && d.what.decl == *verb)
+}
+
+/// A carried call identifies its first person, but does not by itself establish standing
+/// for any other holder on the way.
+fn live_caller(read: &ReadState, actor: &ProvedActor) -> Option<PersonId> {
+    let people = &read.folded.people;
+    let person = match actor {
+        ProvedActor::Person(proved) => {
+            if let core_people::ProofKind::Key { key, .. } = proved.kind
+                && people.person_of_key(&key) != Some(proved.person)
+            {
+                return None;
+            }
+            proved.person
+        }
+        ProvedActor::Carried { first, .. } => first.as_person()?,
+        ProvedActor::Invitee { .. } | ProvedActor::Machine(_) | ProvedActor::Pack(_) => {
+            return None;
+        }
+    };
+    (people.is_in(&person)
+        && matches!(
+            people.kind(&person),
+            Some(PersonKind::Human | PersonKind::Agent)
+        ))
+    .then_some(person)
+}
+
+fn sole_caller(
+    read: &ReadState,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+) -> Option<PersonId> {
+    let person = live_caller(read, actor)?;
+    let holder = Holder::person(person);
+    if for_whom.is_some_and(|target| target != holder) {
+        return None;
+    }
+    (holders_of(actor, for_whom) == [holder]).then_some(person)
+}
+
+fn direct_self_person(
+    read: &ReadState,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+) -> Option<PersonId> {
+    let ProvedActor::Person(_) = actor else {
+        return None;
+    };
+    sole_caller(read, actor, for_whom)
+}
+
 fn holder_itself_standing(
     read: &ReadState,
     verb: &VerbDecl,
@@ -1488,10 +1515,7 @@ fn holder_itself_standing(
     args: &[u8],
 ) -> Option<Holder> {
     renounced_by_its_holder(read, verb, actor, for_whom, args)
-        .or_else(|| {
-            proposal::OpeningProposalStanding::check(read, verb, actor, for_whom, args)
-                .map(proposal::OpeningProposalStanding::holder)
-        })
+        .or_else(|| proposal::opening_holder(read, verb, actor, for_whom, args))
         .or_else(|| own_companion_standing(read, verb, actor, for_whom, args))
 }
 
@@ -1504,18 +1528,18 @@ fn own_companion_standing(
     for_whom: Option<Holder>,
     args: &[u8],
 ) -> Option<Holder> {
-    let binds = proposal::is_core_verb(read, verb, BIND_COMPANION);
-    if !binds && !proposal::is_core_verb(read, verb, UNBIND_COMPANION) {
+    let binds = verb.name == BIND_COMPANION;
+    if (!binds && verb.name != UNBIND_COMPANION) || !registered_core_verb(read, verb, &verb.name) {
         return None;
     }
-    let holder = proposal::direct_self_person(read, actor, for_whom)?;
-    let (people, me) = (&read.folded.people, holder.as_person()?);
+    let me = direct_self_person(read, actor, for_whom)?;
+    let people = &read.folded.people;
     let own = if binds {
         postcard::from_bytes::<BindCompanionArgs>(args).is_ok_and(|a| a.is_their_own(people, me))
     } else {
         postcard::from_bytes::<UnbindCompanionArgs>(args).is_ok_and(|a| a.is_their_own(people, me))
     };
-    own.then_some(holder)
+    own.then_some(Holder::person(me))
 }
 
 /// A caller for whom a bind or an unbind of a companion is not their own to make, and who holds no power for it, is
@@ -1581,7 +1605,7 @@ fn holder_itself_allowed(holder: Holder) -> Allowed {
 }
 
 /// The act runs under the holder alone, on the holder itself.
-fn own_grant_given_up(
+fn holder_itself_power(
     read: &ReadState,
     verb: &VerbDecl,
     holder: Holder,
@@ -1618,7 +1642,7 @@ fn recheck_direct_power(judged: &Judged, holder: Holder) -> Option<Allowed> {
     let power = &judged.power;
     let power_matches = judged.owner == core_pack::CORE
         && power.on_the_way.is_none()
-        && power.power == judged.verb.name
+        && power.power == judged.verb.power
         && power.holders == [holder]
         && power.asked == [holder]
         && power.place == judged.input.place
@@ -1755,7 +1779,7 @@ pub fn judge_fill_power(
     )?;
     let way = judge_on_the_way(read, actor, on_the_way, &power.role_table, &power.chain)?;
     power.allowed = way.merged_with(power.allowed);
-    power.proposal_grant = proposal_grant::cites_proposal_grant(&read.folded.grant, &power.allowed);
+    power.proposal_grant = proposal_grant::has_proposal_grant(&read.folded.grant, &power.allowed);
     power.on_the_way = Some(on_the_way.clone());
     Ok(power)
 }
@@ -1886,7 +1910,7 @@ fn judge_power_asking(
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
     let agent = agent_reach_of(read, &holders);
-    let proposal_grant = proposal_grant::cites_proposal_grant(&read.folded.grant, &allowed);
+    let proposal_grant = proposal_grant::has_proposal_grant(&read.folded.grant, &allowed);
     Ok(Power {
         power: power.clone(),
         holders,
@@ -2447,10 +2471,6 @@ fn packs_grants_count(
     Ok(allowed)
 }
 
-// ---------------------------------------------------------------------------------------------
-// (e) Setting: the values in force
-// ---------------------------------------------------------------------------------------------
-
 /// The values of every key the verb's pack declared, at the act's place and its parents, for the
 /// person the act is for and this machine, from one snapshot (SG-3).
 pub fn settings_in_force(
@@ -2528,10 +2548,6 @@ pub fn setting_at_row(
     };
     Ok(value_in_force(&view.whole(), keys, key, &at)?.value)
 }
-
-// ---------------------------------------------------------------------------------------------
-// (f) Scope: what a reader may see at this moment
-// ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct RoomSights {
@@ -2738,53 +2754,6 @@ fn destination_holder(read: &ReadState, id: Id) -> Holder {
     Holder::person(person)
 }
 
-fn mix_subject_holder_epoch(
-    read: &ReadState,
-    subj: Id,
-    holder: Holder,
-    membership_bytes: &mut Vec<u8>,
-    grant_bytes: &mut Vec<u8>,
-) {
-    let kind_tag = match holder.kind {
-        HolderKind::Person => 0u8,
-        HolderKind::Pack => 1u8,
-        HolderKind::Machine => 2u8,
-    };
-    let subj_bytes = subj.to_stored();
-    membership_bytes.extend_from_slice(&subj_bytes);
-    membership_bytes.push(kind_tag);
-    grant_bytes.extend_from_slice(&subj_bytes);
-    grant_bytes.push(kind_tag);
-    if holder.kind == HolderKind::Pack
-        && let Some((store_row, cat)) = active_pack_row(read, &holder)
-    {
-        let state_tag = match cat.state {
-            core_pack::catalogue::PackState::Absent => 0u8,
-            core_pack::catalogue::PackState::Candidate => 1u8,
-            core_pack::catalogue::PackState::RefusedCandidate => 2u8,
-            core_pack::catalogue::PackState::Active => 3u8,
-            core_pack::catalogue::PackState::Off => 4u8,
-            core_pack::catalogue::PackState::Removed => 5u8,
-        };
-        let row_ver = store_row.version().to_stored();
-        let pin = cat.pin_in_force();
-        for out in [membership_bytes, grant_bytes] {
-            out.push(state_tag);
-            out.extend_from_slice(&row_ver);
-            match &pin {
-                Some(pin) => {
-                    out.push(1u8);
-                    out.extend_from_slice(&pin.version.major.to_le_bytes());
-                    out.extend_from_slice(&pin.version.minor.to_le_bytes());
-                    out.extend_from_slice(&pin.version.patch.to_le_bytes());
-                    out.extend_from_slice(&pin.hash.0);
-                }
-                None => out.push(0u8),
-            }
-        }
-    }
-}
-
 fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) -> bool {
     if holder.kind != HolderKind::Pack {
         return true;
@@ -2828,11 +2797,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         };
     }
     let standing = grant.standing_of(holder);
-    let candidates = if standing.is_empty() {
-        BTreeSet::new()
-    } else {
-        read_narrowings(grant, &standing)
-    };
+    let candidates = read_narrowings(grant, &standing);
     let max_hops_projects = if standing.is_empty() {
         Vec::new()
     } else {
@@ -2842,7 +2807,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     let mut grants_by_hops: BTreeMap<usize, core_grant::GrantPart> = BTreeMap::new();
     let mut sights = Vec::new();
     let mut narrowed_grants = Vec::new();
-    let mut project_links: Option<core_project::graph::Links> = None;
+    let mut projects = None;
     for g in standing {
         if !pack_grant_counts_for_scope(read, holder, g.id.0) {
             continue;
@@ -2882,48 +2847,33 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         {
             continue;
         }
-        let (narrowing_excluded, ancestry_suppressed) = if candidates.is_empty() {
-            (Vec::new(), false)
-        } else {
-            let links =
-                project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-            excluded_places(read, g.reach, &candidates, links, &mut judge)
-        };
-        if ancestry_suppressed {
-            continue;
-        }
-        let max_hops_excluded = if max_hops_projects.is_empty() {
-            Vec::new()
-        } else {
-            let links =
-                project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-            excluded_max_hops_places(g.reach, &max_hops_projects, links, &mut judge)
-        };
-        let mut excluded = narrowing_excluded.clone();
-        excluded.extend(max_hops_excluded.iter().copied());
-        if !excluded.is_empty() {
-            if let Some(ng) = crate::view::NarrowedGrantSight::new(g.reach, excluded) {
-                narrowed_grants.push(ng);
+        if !candidates.is_empty() || !max_hops_projects.is_empty() {
+            let graph = projects.get_or_insert_with(|| ProjectGraph::read(read));
+            let Some(narrowings) = graph.narrowings(read, g.reach, &candidates, &mut judge) else {
+                continue;
+            };
+            let hops = graph.hop_exclusions(g.reach, &max_hops_projects, &mut judge);
+            if !narrowings.is_empty() || !hops.is_empty() {
+                let exclusions = narrowings.iter().chain(&hops).copied().collect();
+                if let Some(sight) = crate::view::NarrowedGrantSight::new(g.reach, exclusions) {
+                    narrowed_grants.push(sight);
+                }
+                if hops.iter().any(|p| p.project == Axis::Whole) {
+                    preserve_siblings_shadowed_by_whole_max_hops(
+                        read,
+                        g,
+                        holder,
+                        holder_is_owner,
+                        &graph.links,
+                        &narrowings,
+                        &hops,
+                        &mut judge,
+                        &mut sights,
+                        &mut narrowed_grants,
+                    );
+                }
+                continue;
             }
-            if max_hops_excluded.iter().any(|p| p.project == Axis::Whole) {
-                let links =
-                    project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-                preserve_siblings_shadowed_by_whole_max_hops(
-                    read,
-                    grant,
-                    g,
-                    holder,
-                    holder_is_owner,
-                    at,
-                    links,
-                    &narrowing_excluded,
-                    &max_hops_excluded,
-                    &mut judge,
-                    &mut sights,
-                    &mut narrowed_grants,
-                );
-            }
-            continue;
         }
         match g.reach {
             // TRIAL[gate-g3-28]: a holder who is no Owner with the read power over the whole vault (an Admin) is given every world below the sealed band, private threads included; what Owners and Admins see of a private thread (N22) is left to build in Scope.
@@ -2947,7 +2897,9 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         &threads, &holder.id,
     ));
     if let Some(person) = holder.as_person() {
-        let links = project_links.unwrap_or_else(|| core_project::read::links(&read.snapshot));
+        let links = projects
+            .map(|graph| graph.links)
+            .unwrap_or_else(|| core_project::read::links(&read.snapshot));
         for project in links.keys() {
             let (Some(f), Some(roster)) = (
                 core_project::read_in_force(&read.snapshot, *project),
@@ -3022,98 +2974,142 @@ fn read_narrowings<'a>(
     places
 }
 
-fn excluded_places(
-    read: &ReadState,
-    reach: Reach,
-    candidates: &BTreeSet<Place>,
-    links: &core_project::graph::Links,
-    mut judge: impl FnMut(&Reach, &ParentChain) -> bool,
-) -> (Vec<Place>, bool) {
-    let chain_for = |target: Place| match target.project {
-        Axis::One(id) if links.contains_key(&ProjectId(id)) => {
-            core_project::graph::chain_from_links(ProjectId(id), links).ok()
-        }
-        _ => Some(ParentChain::alone(target)),
-    };
-    let mut excluded = Vec::new();
-    let mut ancestry_suppressed = false;
-    for &place in candidates {
-        let overlap = match reach {
-            Reach::Vault => Some(place),
-            Reach::At(outer) => outer.stricter(&place),
-        };
-        if let Some(target) = overlap {
-            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
-                excluded.push(target);
-                expand_excluded_descendant_projects(links, &place, &mut excluded);
+/// Built lazily, once per reader. Narrowings and delegation limits both walk down the
+/// same DAG, while each uses its own rule for judging the chain back up.
+struct ProjectGraph {
+    links: core_project::graph::Links,
+    children: BTreeMap<ProjectId, Vec<ProjectId>>,
+}
+
+fn overlap(reach: Reach, place: Place) -> Option<Place> {
+    match reach {
+        Reach::Vault => Some(place),
+        Reach::At(outer) => outer.stricter(&place),
+    }
+}
+
+fn project_axis(pid: ProjectId, link: &core_project::graph::Link) -> Place {
+    Place {
+        project: Axis::One(pid.0),
+        ..Place::whole_world(link.place.world)
+    }
+}
+
+impl ProjectGraph {
+    fn read(read: &ReadState) -> Self {
+        let links = core_project::read::links(&read.snapshot);
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for (&pid, link) in &links {
+            for &parent in &link.parents {
+                children.entry(parent).or_default().push(pid);
             }
-            continue;
         }
-        // Even when `place` sits outside `reach` (e.g. a narrowed parent project in another world),
-        // a descendant project whose place overlaps `reach` inherits the narrowing along `links`.
+        Self { links, children }
+    }
+
+    fn descendants(&self, mut roots: Vec<ProjectId>) -> Vec<ProjectId> {
+        let mut visited: BTreeSet<_> = roots.iter().copied().collect();
         let mut descendants = Vec::new();
-        expand_excluded_descendant_projects(links, &place, &mut descendants);
-        let mut handled_via_descendant = false;
-        for desc_place in descendants {
-            let Some(target) = (match reach {
-                Reach::Vault => Some(desc_place),
-                Reach::At(outer) => outer.stricter(&desc_place),
-            }) else {
-                continue;
-            };
-            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
-                excluded.push(target);
-                handled_via_descendant = true;
+        while let Some(parent) = roots.pop() {
+            for &kid in self.children.get(&parent).into_iter().flatten() {
+                if visited.insert(kid) {
+                    descendants.push(kid);
+                    roots.push(kid);
+                }
             }
         }
-        // Sub-project narrowing below a parent-project Grant (`meet_along` over the project parent
-        // chain, where `outer.stricter(&place)` is `None` because both name distinct project IDs):
-        // fail closed on `reach` when `judge` denies the overlap along the project parent chain.
-        if !handled_via_descendant && let Reach::At(outer) = reach {
-            let meet_target = parent_chain_of(read, &place)
-                .ok()
-                .and_then(|c| core_scope::ancestry::meet_along(&place, &outer, &c).map(|t| (t, c)))
-                .or_else(|| {
-                    parent_chain_of(read, &outer).ok().and_then(|c| {
-                        core_scope::ancestry::meet_along(&outer, &place, &c).map(|t| (t, c))
-                    })
-                });
-            if let Some((target, chain)) = meet_target
+        descendants
+    }
+
+    fn places_below(&self, place: &Place) -> impl Iterator<Item = Place> + '_ {
+        let roots = self
+            .links
+            .iter()
+            .filter_map(|(&pid, link)| link.place.is_inside(place).then_some(pid))
+            .collect();
+        self.descendants(roots)
+            .into_iter()
+            .map(|pid| self.links[&pid].place)
+    }
+
+    /// None denies the entire sight: an ancestral overlap cannot be represented
+    /// by cutting a sub-place out of it.
+    fn narrowings(
+        &self,
+        read: &ReadState,
+        reach: Reach,
+        candidates: &BTreeSet<Place>,
+        judge: &mut impl FnMut(&Reach, &ParentChain) -> bool,
+    ) -> Option<Vec<Place>> {
+        let chain_for = |target: Place| match target.project {
+            Axis::One(id) if self.links.contains_key(&ProjectId(id)) => {
+                core_project::graph::chain_from_links(ProjectId(id), &self.links).ok()
+            }
+            _ => Some(ParentChain::alone(target)),
+        };
+        let meet = |place: &Place, outer: &Place| {
+            let chain = parent_chain_of(read, place).ok()?;
+            let target = core_scope::ancestry::meet_along(place, outer, &chain)?;
+            Some((target, chain))
+        };
+        let mut excluded = Vec::new();
+        let mut ancestry_suppressed = false;
+        for &place in candidates {
+            let mut denied =
+                |target| chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain));
+            if let Some(target) = overlap(reach, place) {
+                if denied(target) {
+                    excluded.push(target);
+                    excluded.extend(self.places_below(&place));
+                }
+                continue;
+            }
+            let before = excluded.len();
+            for target in self.places_below(&place).filter_map(|p| overlap(reach, p)) {
+                if denied(target) {
+                    excluded.push(target);
+                }
+            }
+            if excluded.len() == before
+                && let Reach::At(outer) = reach
+                && let Some((target, chain)) = meet(&place, &outer).or_else(|| meet(&outer, &place))
                 && !judge(&Reach::At(target), &chain)
             {
                 ancestry_suppressed = true;
             }
         }
+        (!ancestry_suppressed).then_some(excluded)
     }
-    (excluded, ancestry_suppressed)
-}
 
-fn project_candidate_places(pid: ProjectId, link: &core_project::graph::Link) -> [Place; 2] {
-    let project_axis = Place {
-        project: Axis::One(pid.0),
-        ..Place::whole_world(link.place.world)
-    };
-    [link.place, project_axis]
-}
-
-fn dag_descendant_projects(
-    root: ProjectId,
-    children: &BTreeMap<ProjectId, Vec<ProjectId>>,
-) -> Vec<ProjectId> {
-    let mut visited = BTreeSet::from([root]);
-    let mut stack = vec![root];
-    let mut descendants = Vec::new();
-    while let Some(cur) = stack.pop() {
-        if let Some(kids) = children.get(&cur) {
-            for &kid in kids {
-                if visited.insert(kid) {
-                    descendants.push(kid);
-                    stack.push(kid);
+    fn hop_exclusions(
+        &self,
+        reach: Reach,
+        projects: &[ProjectId],
+        judge: &mut impl FnMut(&Reach, &ParentChain) -> bool,
+    ) -> Vec<Place> {
+        let mut excluded = Vec::new();
+        for &project in projects {
+            if !self.links.contains_key(&project) {
+                continue;
+            }
+            for pid in std::iter::once(project).chain(self.descendants(vec![project])) {
+                let link = &self.links[&pid];
+                let chain = project_chain_from_links(pid, &self.links).ok();
+                // A world-scoped project and its project axis are distinct candidates.
+                let axis = project_axis(pid, link);
+                let places =
+                    std::iter::once(link.place).chain((axis != link.place).then_some(axis));
+                for target in places.filter_map(|place| overlap(reach, place)) {
+                    if chain.as_ref().is_none_or(|c| !judge(&Reach::At(target), c)) {
+                        excluded.push(target);
+                    }
                 }
             }
         }
+        excluded.sort_unstable();
+        excluded.dedup();
+        excluded
     }
-    descendants
 }
 
 /// When an `Axis::Whole`-place project (such as `root_project` or a world-scoped project) is
@@ -3124,11 +3120,9 @@ fn dag_descendant_projects(
 #[allow(clippy::too_many_arguments)]
 fn preserve_siblings_shadowed_by_whole_max_hops(
     read: &ReadState,
-    grant: &core_grant::GrantPart,
     g: &core_grant::Grant,
     holder: &Holder,
     holder_is_owner: bool,
-    at: Moment,
     links: &core_project::graph::Links,
     narrowing_excluded: &[Place],
     max_hops_excluded: &[Place],
@@ -3136,26 +3130,13 @@ fn preserve_siblings_shadowed_by_whole_max_hops(
     sights: &mut Vec<Sight>,
     narrowed_grants: &mut Vec<crate::view::NarrowedGrantSight>,
 ) {
-    let whole_max_hops: Vec<Place> = max_hops_excluded
+    let (whole_max_hops, non_whole_max_hops): (Vec<_>, Vec<_>) = max_hops_excluded
         .iter()
         .copied()
-        .filter(|p| p.project == Axis::Whole)
-        .collect();
-    let non_whole_max_hops: Vec<Place> = max_hops_excluded
-        .iter()
-        .copied()
-        .filter(|p| p.project != Axis::Whole)
-        .collect();
+        .partition(|p| p.project == Axis::Whole);
     let may_pause = grant_chain_may_pause(read, g);
     for (&other_pid, other_link) in links {
-        let other_axis = Place {
-            project: Axis::One(other_pid.0),
-            ..Place::whole_world(other_link.place.world)
-        };
-        let Some(reach_target) = (match g.reach {
-            Reach::Vault => Some(other_axis),
-            Reach::At(outer) => outer.stricter(&other_axis),
-        }) else {
+        let Some(reach_target) = overlap(g.reach, project_axis(other_pid, other_link)) else {
             continue;
         };
         let mut shadowed_targets = Vec::new();
@@ -3189,11 +3170,11 @@ fn preserve_siblings_shadowed_by_whole_max_hops(
             if paused
                 || read_suppressed_below_reach(
                     read,
-                    grant,
+                    &read.folded.grant,
                     holder,
                     &target_reach,
                     holder_is_owner,
-                    at,
+                    read.times.authority,
                 )
             {
                 continue;
@@ -3218,93 +3199,6 @@ fn preserve_siblings_shadowed_by_whole_max_hops(
                     window: Window::ALWAYS,
                     floor: level::RESTRICTED,
                 });
-            }
-        }
-    }
-}
-
-/// Sub-places covered by `reach` where a stricter per-project `MAX_HOPS` override denies `judge`.
-fn excluded_max_hops_places(
-    reach: Reach,
-    projects: &[ProjectId],
-    links: &core_project::graph::Links,
-    mut judge: impl FnMut(&Reach, &ParentChain) -> bool,
-) -> Vec<Place> {
-    let overlap_of = |cand: Place| match reach {
-        Reach::Vault => Some(cand),
-        Reach::At(outer) => outer.stricter(&cand),
-    };
-    let mut children: BTreeMap<ProjectId, Vec<ProjectId>> = BTreeMap::new();
-    for (&pid, link) in links {
-        for &parent in &link.parents {
-            children.entry(parent).or_default().push(pid);
-        }
-    }
-    let mut excluded = Vec::new();
-    let mut check_project = |p: ProjectId, excluded: &mut Vec<Place>| {
-        let Some(link) = links.get(&p) else {
-            return;
-        };
-        let chain = project_chain_from_links(p, links).ok();
-        let [link_place, axis_place] = project_candidate_places(p, link);
-        let candidates: &[Place] = if link_place == axis_place {
-            std::slice::from_ref(&link_place)
-        } else {
-            &[link_place, axis_place]
-        };
-        for &cand in candidates {
-            let Some(target) = overlap_of(cand) else {
-                continue;
-            };
-            if chain.as_ref().is_none_or(|c| !judge(&Reach::At(target), c)) {
-                excluded.push(target);
-            }
-        }
-    };
-    for &pid in projects {
-        if !links.contains_key(&pid) {
-            continue;
-        }
-        check_project(pid, &mut excluded);
-        for desc_pid in dag_descendant_projects(pid, &children) {
-            check_project(desc_pid, &mut excluded);
-        }
-    }
-    excluded.sort_unstable();
-    excluded.dedup();
-    excluded
-}
-
-/// Adds the `Place` of every project whose own place or ancestor project's place sits inside
-/// `excl_place` (matching `core_grant::ReachRule::reaches` across the project DAG).
-fn expand_excluded_descendant_projects(
-    links: &core_project::graph::Links,
-    excl_place: &Place,
-    out: &mut Vec<Place>,
-) {
-    if links.is_empty() {
-        return;
-    }
-    let mut children: BTreeMap<ProjectId, Vec<ProjectId>> = BTreeMap::new();
-    let mut excluded_pids: BTreeSet<ProjectId> = BTreeSet::new();
-    let mut queue: Vec<ProjectId> = Vec::new();
-    for (&pid, link) in links {
-        for &parent in &link.parents {
-            children.entry(parent).or_default().push(pid);
-        }
-        if link.place.is_inside(excl_place) && excluded_pids.insert(pid) {
-            queue.push(pid);
-        }
-    }
-    while let Some(pid) = queue.pop() {
-        if let Some(kids) = children.get(&pid) {
-            for &kid in kids {
-                if excluded_pids.insert(kid) {
-                    if let Some(link) = links.get(&kid) {
-                        out.push(link.place);
-                    }
-                    queue.push(kid);
-                }
             }
         }
     }
@@ -3401,10 +3295,6 @@ pub(crate) fn contact_reader(read: &ReadState, contact: Id, public: &[Place]) ->
     ))
 }
 
-// ---------------------------------------------------------------------------------------------
-// (g) Scope: the audience and the route
-// ---------------------------------------------------------------------------------------------
-
 /// The audience of an act, bound before the body runs: the destination's roster, the contacts the
 /// input names, each reader's scope, and the route of a call that leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3419,7 +3309,7 @@ pub struct Audience {
 
 /// The rooms by the place their roster stands at (row m3-go-post-finds-its-room-by-key): a room's row is filed under
 /// the place its roster decodes to ([`place_key`]) and a row that does not decode under none, so the rows filed under
-/// a place are the rooms [`destination_roster`] takes there, in the key order a scan of the table gives them. The
+/// a place are the rooms [`destination_roster_for_read`] takes there, in the key order a scan of the table gives them. The
 /// store the Gate opens keeps it in memory beside the rooms (`core_store::WriteHandle::keep_index`); no row, stored
 /// form or peer's copy carries it.
 pub const ROOMS_BY_PLACE: RowIndex = RowIndex {
@@ -3481,39 +3371,23 @@ fn thread_filed_at(row: &Row) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-/// The rows of `index`'s table that may stand at `place`: those `index` files there where `view` keeps it, else every
-/// row of the table. Its caller keeps of them those at exactly `place`, so either gives it the same rows, in key order.
-fn rows_filed_at(view: &dyn View, index: &RowIndex, place: &Place) -> Vec<(Vec<u8>, Row)> {
-    view.indexed(index, &place_key(place))
-        .unwrap_or_else(|| view.scan(&index.table, b""))
-}
-
 /// Every stored private-thread roster row that may stand at `place`, looked up through
 /// [`THREADS_BY_PLACE`] where kept. Callers verify the decoded thread sits at exact `place`.
 pub fn thread_rows_at_place(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
-    rows_filed_at(view, &THREADS_BY_PLACE, place)
+    view.indexed(&THREADS_BY_PLACE, &place_key(place))
+        .unwrap_or_else(|| view.scan(&core_scope::TABLE_THREAD, b""))
 }
 
 /// Every ancestor place covering `place` (at most 8: each `Axis::One` either kept or widened to
 /// `Axis::Whole`).
 fn covering_places(place: &Place) -> Vec<Place> {
-    use core_rows::scope::Axis;
-    let facets: &[Axis] = match place.facet {
-        Axis::Whole => &[Axis::Whole],
-        Axis::One(id) => &[Axis::One(id), Axis::Whole],
-    };
-    let rels: &[Axis] = match place.relationship {
-        Axis::Whole => &[Axis::Whole],
-        Axis::One(id) => &[Axis::One(id), Axis::Whole],
-    };
-    let projs: &[Axis] = match place.project {
-        Axis::Whole => &[Axis::Whole],
-        Axis::One(id) => &[Axis::One(id), Axis::Whole],
-    };
-    let mut out = Vec::new();
-    for &facet in facets {
-        for &relationship in rels {
-            for &project in projs {
+    fn ancestors(axis: Axis) -> impl Iterator<Item = Axis> {
+        std::iter::once(axis).chain((axis != Axis::Whole).then_some(Axis::Whole))
+    }
+    let mut out = Vec::with_capacity(8);
+    for facet in ancestors(place.facet) {
+        for relationship in ancestors(place.relationship) {
+            for project in ancestors(place.project) {
                 out.push(Place {
                     world: place.world,
                     facet,
@@ -3526,22 +3400,25 @@ fn covering_places(place: &Place) -> Vec<Place> {
     out
 }
 
-/// Every stored private-thread roster row whose place covers `place` (`place.is_inside(&row.place)`),
-/// looked up through [`THREADS_BY_PLACE`] at the at-most-8 ancestor places so unrelated threads are
-/// never scanned or recorded as served; falls back to scanning `scope.thread` when `view` keeps no
-/// index.
-pub fn covering_thread_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
+/// An indexed view must never mark unrelated tables' rows served. A view without the
+/// index uses the same predicate on a scan, in key order.
+fn covering_rows(
+    view: &dyn View,
+    index: &RowIndex,
+    place: &Place,
+    covers: impl Fn(&Row) -> bool,
+) -> Vec<(Vec<u8>, Row)> {
     let mut found = BTreeMap::new();
     for ancestor in covering_places(place) {
-        let Some(rows) = view.indexed(&THREADS_BY_PLACE, &place_key(&ancestor)) else {
+        let Some(rows) = view.indexed(index, &place_key(&ancestor)) else {
             return view
-                .scan(&core_scope::TABLE_THREAD, b"")
+                .scan(&index.table, b"")
                 .into_iter()
-                .filter(|(_, row)| place.is_inside(&row.place))
+                .filter(|(_, row)| covers(row))
                 .collect();
         };
         for (key, row) in rows {
-            if place.is_inside(&row.place) {
+            if covers(&row) {
                 found.entry(key).or_insert(row);
             }
         }
@@ -3549,119 +3426,70 @@ pub fn covering_thread_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row
     found.into_iter().collect()
 }
 
-/// Every stored room roster row whose place covers `place` (`place.is_inside(room.place())`),
-/// looked up through [`ROOMS_BY_PLACE`] at the at-most-8 ancestor places so unrelated rooms are
-/// never scanned or recorded as served; falls back to scanning `scope.room` when `view` keeps no
-/// index.
+pub fn covering_thread_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
+    covering_rows(view, &THREADS_BY_PLACE, place, |row| {
+        place.is_inside(&row.place)
+    })
+}
+
 pub fn covering_room_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
-    let mut found = BTreeMap::new();
-    for ancestor in covering_places(place) {
-        let Some(rows) = view.indexed(&ROOMS_BY_PLACE, &place_key(&ancestor)) else {
-            return view
-                .scan(&core_scope::TABLE_ROOM, b"")
-                .into_iter()
-                .filter(|(_, row)| {
-                    RoomRoster::from_bytes(&row.body)
-                        .is_ok_and(|room| place.is_inside(room.place()))
-                })
-                .collect();
-        };
-        for (key, row) in rows {
-            if RoomRoster::from_bytes(&row.body).is_ok_and(|room| place.is_inside(room.place())) {
-                found.entry(key).or_insert(row);
-            }
-        }
-    }
-    found.into_iter().collect()
+    covering_rows(view, &ROOMS_BY_PLACE, place, |row| {
+        RoomRoster::from_bytes(&row.body).is_ok_and(|room| place.is_inside(room.place()))
+    })
 }
 
 /// If `a` and `b` overlap or touch without a gap (or either is empty), returns their exact
 /// set-theoretic union.
 fn windows_union_if_contiguous(a: Window, b: Window) -> Option<Window> {
     let is_empty = |w: Window| matches!((w.from, w.until), (Some(f), Some(u)) if u <= f);
-    if is_empty(a) || a.is_inside(&b) {
+    if is_empty(a) {
         return Some(b);
     }
-    if is_empty(b) || b.is_inside(&a) {
+    if is_empty(b) {
         return Some(a);
     }
-    let touches_or_overlaps = |first: Window, second: Window| {
-        let start_ok = match (first.from, second.from) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(f1), Some(f2)) => f1 <= f2,
-        };
-        if !start_ok {
-            return false;
-        }
-        match (first.until, second.from) {
-            (None, _) | (_, None) => true,
-            (Some(u1), Some(f2)) => f2 <= u1,
-        }
-    };
-    if !(touches_or_overlaps(a, b) || touches_or_overlaps(b, a)) {
+    let gap = |left: Window, right: Window| matches!((left.until, right.from), (Some(end), Some(start)) if end < start);
+    if gap(a, b) || gap(b, a) {
         return None;
     }
-    let from = match (a.from, b.from) {
-        (None, _) | (_, None) => None,
-        (Some(fa), Some(fb)) => Some(fa.min(fb)),
-    };
-    let until = match (a.until, b.until) {
-        (None, _) | (_, None) => None,
-        (Some(ua), Some(ub)) => Some(ua.max(ub)),
-    };
-    Some(Window { from, until })
+    // None is unbounded in opposite directions at the two ends.
+    Some(Window {
+        from: a.from.min(b.from),
+        until: a.until.zip(b.until).map(|(a, b)| a.max(b)),
+    })
 }
 
-/// Merges `incoming` into `members` without letting an earlier inactive/ended window drop or
-/// shadow an active or wider membership for the same person. Coalesces overlapping/touching
-/// intervals so entries for one person stay pairwise disjoint (preventing duplicate active
-/// readers) and orders any entry active at `at` first so `Roster::member(&who)` observes it.
 fn merge_roster_member(members: &mut Vec<Member>, mut incoming: Member, at: Option<Moment>) {
-    let mut first_pos: Option<usize> = None;
-    let mut idx = 0;
-    while idx < members.len() {
-        if members[idx].who != incoming.who {
-            idx += 1;
-            continue;
+    let Some(first) = members.iter().position(|m| m.who == incoming.who) else {
+        members.push(incoming);
+        return;
+    };
+    members.retain(|member| {
+        if member.who != incoming.who {
+            return true;
         }
-        if first_pos.is_none() {
-            first_pos = Some(idx);
+        let Some(window) = windows_union_if_contiguous(member.window, incoming.window) else {
+            return true;
+        };
+        incoming.window = window;
+        if member.role.is_some() {
+            incoming.role.clone_from(&member.role);
         }
-        if let Some(merged) = windows_union_if_contiguous(members[idx].window, incoming.window) {
-            let role = members[idx].role.clone().or(incoming.role);
-            incoming = Member {
-                who: incoming.who,
-                window: merged,
-                role,
-            };
-            members.remove(idx);
-        } else {
-            idx += 1;
-        }
+        false
+    });
+    // Roster::member takes the first match. A disjoint historical window must not
+    // displace a current one or grant membership in the gap.
+    let current = at.map_or(incoming.window.until.is_none(), |now| {
+        incoming.window.contains(now)
+    });
+    if current || members.get(first).is_none_or(|m| m.who != incoming.who) {
+        members.insert(first, incoming);
+    } else {
+        members.push(incoming);
     }
-    let prefer_first = match at {
-        Some(now) => incoming.window.contains(now),
-        None => incoming.window.until.is_none(),
-    };
-    let insert_at = match first_pos {
-        Some(pos) if prefer_first || pos >= members.len() || members[pos].who != incoming.who => {
-            pos
-        }
-        _ => members.len(),
-    };
-    members.insert(insert_at.min(members.len()), incoming);
 }
 
-/// The roster of the destination at `place`: a private thread, room, or project covering `place`,
-/// from Scope's and Project's own rows; else an empty roster. They are found by the place's key
-/// where `view` keeps [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table
-/// where it does not.
 // TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
-fn destination_roster(view: &dyn View, place: &Place) -> Roster {
-    destination_roster_with_people_at(view, place, None, None, None)
-}
-
 /// Live destination roster (covering private threads, rooms, and projects, including implicit
 /// house agents and excluding removed people) at `place` on `read`.
 pub fn destination_roster_for_read(read: &ReadState, place: &Place) -> Roster {
@@ -3674,6 +3502,7 @@ pub fn destination_roster_for_read(read: &ReadState, place: &Place) -> Roster {
     )
 }
 
+#[cfg(test)]
 fn destination_roster_with_people(
     view: &dyn View,
     place: &Place,
@@ -3694,17 +3523,19 @@ fn destination_roster_with_people_at(
         .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
         .filter(|thread| place.is_inside(thread.place()))
         .collect();
-    let mut combined: Option<Roster> = core_scope::thread::destination_at(&threads, place);
-    for thread in &threads {
-        let thread_roster = thread.roster();
-        match combined.as_mut() {
-            None => combined = Some(thread_roster),
-            Some(existing) => {
-                for member in thread_roster.members {
-                    merge_roster_member(&mut existing.members, member, at);
-                }
+    // Scope assigns the identity of co-located threads. Covering threads may add
+    // members or disjoint windows for the same person.
+    let mut combined = core_scope::thread::destination_at(&threads, place);
+    let mut include = |roster: Roster| match combined.as_mut() {
+        None => combined = Some(roster),
+        Some(existing) => {
+            for member in roster.members {
+                merge_roster_member(&mut existing.members, member, at);
             }
         }
+    };
+    for thread in &threads {
+        include(thread.roster());
     }
     let rooms: Vec<RoomRoster> = covering_room_rows(view, place)
         .into_iter()
@@ -3724,15 +3555,7 @@ fn destination_roster_with_people_at(
         let implicit = people
             .map(|p| crate::folded::house_room_agents(room.place(), p))
             .unwrap_or_default();
-        let room_roster = room.roster_with_implicit(&implicit);
-        match combined.as_mut() {
-            None => combined = Some(room_roster),
-            Some(existing) => {
-                for member in room_roster.members {
-                    merge_roster_member(&mut existing.members, member, at);
-                }
-            }
-        }
+        include(room.roster_with_implicit(&implicit));
     }
     let root_project = core_project::read::root_project(view);
     for (project, link) in core_project::read::links(view) {
@@ -3773,7 +3596,7 @@ fn destination_roster_with_people_at(
 
 /// An empty roster for a destination that is no room and no private thread.
 fn nobody_at(place: &Place) -> Roster {
-    let encoded = postcard::to_allocvec(place).expect("a place encodes: every field is plain data");
+    let encoded = place_key(place);
     Roster {
         of: Id::of(PURPOSE_DESTINATION, &[&encoded]),
         members: Vec::new(),
@@ -3808,13 +3631,7 @@ pub fn audience_and_route(
         });
     }
     let now = read.times.authority;
-    let mut destination = destination_roster_with_people_at(
-        &read.snapshot,
-        &input.place,
-        Some(&read.folded.people),
-        Some(&read.folded.grant),
-        Some(now),
-    );
+    let mut destination = destination_roster_for_read(read, &input.place);
     let proved_members: BTreeSet<Id> = destination
         .members
         .iter()
@@ -3863,331 +3680,6 @@ pub fn readers_of(
     };
     named.iter().map(reader).collect()
 }
-
-impl Audience {
-    /// Who the readers are made for, as ids: the destination's members inside their window at `now`, then the contacts.
-    pub fn named(&self, now: Moment) -> Vec<Named> {
-        let members = self
-            .destination
-            .members
-            .iter()
-            .filter(|m| m.window.contains(now))
-            .map(|m| Named::Person(m.who));
-        members
-            .chain(self.contacts.iter().map(|c| Named::Contact(*c)))
-            .collect()
-    }
-
-    fn active_reader_ids(&self, at: Moment) -> BTreeSet<Id> {
-        self.destination
-            .members
-            .iter()
-            .filter(|m| m.window.contains(at))
-            .map(|m| m.who)
-            .chain(self.contacts.iter().copied())
-            .collect()
-    }
-
-    fn clamp_for_shown(
-        &self,
-        shown: &[Shown],
-        at: Moment,
-        profile: core_scope::disclosure::DisclosureProfile,
-    ) -> core_scope::disclosure::Clamp {
-        use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
-        let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-        let worlds_scope = ScopeValue {
-            reader: self.destination.of,
-            at,
-            sights: worlds
-                .iter()
-                .map(|w| Sight {
-                    place: Place::whole_world(*w),
-                    window: Window::ALWAYS,
-                    floor: level::SEALED,
-                })
-                .collect(),
-        };
-        let row_checks: Vec<(Place, Moment, u8)> = shown
-            .iter()
-            .map(|s| (s.place, s.written, s.level))
-            .collect();
-        let active_ids = self.active_reader_ids(at);
-        let owner_present = active_ids.iter().any(|reader_id| {
-            self.proved_members.contains(reader_id)
-                && matches!(
-                    self.readers.iter().find(|r| r.id() == *reader_id),
-                    Some(Reader::Everything { .. })
-                )
-        });
-        let owner_tier_b = profile == DisclosureProfile::OwnerPresentTierB && owner_present;
-        let tier_a_checks: Vec<(Place, Moment, u8)> = if owner_tier_b {
-            shown
-                .iter()
-                .filter(|s| s.level >= level::RESTRICTED)
-                .map(|s| (s.place, s.written, s.level))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let present: Vec<PresentReader> = active_ids
-            .into_iter()
-            .map(|reader_id| {
-                let found = self.readers.iter().find(|r| r.id() == reader_id);
-                let is_owner = self.proved_members.contains(&reader_id)
-                    && matches!(found, Some(Reader::Everything { .. }));
-                let checks = if owner_tier_b && !is_owner {
-                    &tier_a_checks
-                } else {
-                    &row_checks
-                };
-                let scope = found
-                    .map(|r| r.scope_for_shown_checks(None, &worlds, checks, true))
-                    .unwrap_or_else(|| ScopeValue::nothing(reader_id, at));
-                PresentReader {
-                    scope,
-                    class: ReaderClass::Present,
-                    is_owner,
-                }
-            })
-            .collect();
-        Clamp::for_present_readers(&worlds_scope, &present, profile)
-    }
-
-    fn bind_rows_with_profile(
-        &self,
-        shown: &[Shown],
-        at: Moment,
-        profile: core_scope::disclosure::DisclosureProfile,
-    ) -> Result<AudienceBound, Refusal> {
-        use core_scope::disclosure::{DisclosureProfile, DisclosureSurface, Tier};
-        let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-        let clamp = self.clamp_for_shown(shown, at, profile);
-        let row_checks: Vec<(Place, Moment, u8)> = shown
-            .iter()
-            .map(|s| (s.place, s.written, s.level))
-            .collect();
-        let checks: Vec<(Tier, Place, Moment, u8)> = shown
-            .iter()
-            .map(|row| {
-                let tier = if row.level >= level::RESTRICTED {
-                    Tier::A
-                } else {
-                    Tier::B
-                };
-                (tier, row.place, row.written, row.level)
-            })
-            .collect();
-        match profile {
-            DisclosureProfile::MeetAllReaders => {
-                let values: Vec<ScopeValue> = self
-                    .readers
-                    .iter()
-                    .map(|r| r.scope_for_shown_checks(None, &worlds, &row_checks, true))
-                    .collect();
-                let bound = judge_audience(shown, &self.destination, &self.contacts, &values, at)
-                    .map_err(Refusal::from)?;
-                if !checks.is_empty()
-                    && !clamp
-                        .admits_derived(DisclosureSurface::DerivedResult, &checks)
-                        .admitted
-                {
-                    return Err(Refusal::new(
-                        core_scope::words::AUDIENCE_WIDER,
-                        format!(
-                            "audience {} refused by central disclosure clamp under {}",
-                            self.destination.of,
-                            profile.as_str()
-                        ),
-                    ));
-                }
-                Ok(bound)
-            }
-            DisclosureProfile::OwnerPresentTierB => {
-                if !checks.is_empty()
-                    && !clamp
-                        .admits_derived(DisclosureSurface::DerivedResult, &checks)
-                        .admitted
-                {
-                    return Err(Refusal::new(
-                        core_scope::words::AUDIENCE_WIDER,
-                        format!(
-                            "audience {} refused by central disclosure clamp under {}",
-                            self.destination.of,
-                            profile.as_str()
-                        ),
-                    ));
-                }
-                let readers: Vec<Id> = self.active_reader_ids(at).into_iter().collect();
-                let rows: BTreeSet<Id> = shown.iter().map(|r| r.row).collect();
-                Ok(AudienceBound {
-                    destination: self.destination.of,
-                    at,
-                    readers,
-                    rows: rows.into_iter().collect(),
-                })
-            }
-        }
-    }
-
-    /// After the body: the route check (every row and source may travel), then Scope's audience
-    /// rule and central disclosure clamp under `profile` over what the view served (R5, A18).
-    pub fn bind_with_profile(
-        &self,
-        shown: &[Shown],
-        at: Moment,
-        profile: core_scope::disclosure::DisclosureProfile,
-    ) -> Result<AudienceBound, Refusal> {
-        if let Some(route) = &self.route {
-            route.check_all(shown)?;
-        }
-        self.bind_rows_with_profile(shown, at, profile)
-    }
-
-    /// [`Self::bind_with_profile`] reading live `scope.disclosure_profile` from `read`.
-    pub fn bind_with_read(
-        &self,
-        read: &ReadState,
-        shown: &[Shown],
-        at: Moment,
-    ) -> Result<AudienceBound, Refusal> {
-        self.bind_with_profile(shown, at, disclosure_profile_in_force(read))
-    }
-
-    /// After the body: the route check (every row and source may travel), then Scope's audience
-    /// rule and central disclosure clamp under the governed seed default (`MeetAllReaders`) over
-    /// what the view served (R5, A18).
-    pub fn bind(&self, shown: &[Shown], at: Moment) -> Result<AudienceBound, Refusal> {
-        self.bind_with_profile(
-            shown,
-            at,
-            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
-        )
-    }
-
-    /// [`Self::bind_with_profile`] over what the view proved of its sources (`NarrowedView::sources`).
-    pub fn bind_sources_with_profile(
-        &self,
-        sources: &Sources,
-        at: Moment,
-        profile: core_scope::disclosure::DisclosureProfile,
-    ) -> Result<AudienceBound, Refusal> {
-        match sources {
-            Sources::Proved(sources) => {
-                let shown: Vec<Shown> = sources.iter().map(|source| source.shown).collect();
-                self.bind_with_profile(&shown, at, profile)
-            }
-            Sources::Unproved => Err(Refusal::new(
-                words::SOURCE_UNPROVED,
-                "a row that was served, or a source of its words, cannot be found; it is shown to nobody",
-            )),
-        }
-    }
-
-    /// [`Self::bind_sources_with_profile`] reading live `scope.disclosure_profile` from `read`.
-    pub fn bind_sources_with_read(
-        &self,
-        read: &ReadState,
-        sources: &Sources,
-        at: Moment,
-    ) -> Result<AudienceBound, Refusal> {
-        self.bind_sources_with_profile(sources, at, disclosure_profile_in_force(read))
-    }
-
-    /// [`Self::bind`] over what the view proved of its sources (`NarrowedView::sources`). An answer with an unproved
-    /// source is bound for nobody, before any band or place is compared: the Owner's scope does not admit it either.
-    pub fn bind_sources(&self, sources: &Sources, at: Moment) -> Result<AudienceBound, Refusal> {
-        self.bind_sources_with_profile(
-            sources,
-            at,
-            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
-        )
-    }
-
-    /// After a model call whose route carried a Gate-projected subset of what the view served:
-    /// requires both `served` and `carried` to be proved, a route bound on this audience, and
-    /// `carried` to be a nonempty exact subset of `served` (same id, place, written moment, band
-    /// and address). [`Route::check_all`] admits `carried`, while Scope's audience rule and the
-    /// central disclosure clamp under `profile` judge every row in `served` (R5, A18).
-    pub fn bind_model_with_profile(
-        &self,
-        served: &Sources,
-        carried: &Sources,
-        at: Moment,
-        profile: core_scope::disclosure::DisclosureProfile,
-    ) -> Result<AudienceBound, Refusal> {
-        let (Sources::Proved(served), Sources::Proved(carried)) = (served, carried) else {
-            return refuse(
-                words::SOURCE_UNPROVED,
-                "a served or carried source cannot be found; it is shown to nobody",
-            );
-        };
-        let Some(route) = &self.route else {
-            return refuse(
-                crate::words::ROUTE_REFUSED,
-                "a model call requires a bound route",
-            );
-        };
-        if carried.is_empty() {
-            return refuse(
-                crate::words::ROUTE_REFUSED,
-                "a model call must carry at least one proved served source",
-            );
-        }
-        if !is_exact_source_subset(served, carried) {
-            return refuse(
-                words::SOURCE_UNPROVED,
-                "a carried source does not match any proved served source",
-            );
-        }
-        let carried_shown: Vec<Shown> = carried.iter().map(|source| source.shown).collect();
-        route.check_all(&carried_shown)?;
-        let served_shown: Vec<Shown> = served.iter().map(|source| source.shown).collect();
-        self.bind_rows_with_profile(&served_shown, at, profile)
-    }
-
-    /// [`Self::bind_model_with_profile`] reading live `scope.disclosure_profile` from `read`.
-    pub fn bind_model_with_read(
-        &self,
-        read: &ReadState,
-        served: &Sources,
-        carried: &Sources,
-        at: Moment,
-    ) -> Result<AudienceBound, Refusal> {
-        self.bind_model_with_profile(served, carried, at, disclosure_profile_in_force(read))
-    }
-
-    /// [`Self::bind_model_with_profile`] under the governed seed default (`MeetAllReaders`).
-    pub fn bind_model(
-        &self,
-        served: &Sources,
-        carried: &Sources,
-        at: Moment,
-    ) -> Result<AudienceBound, Refusal> {
-        self.bind_model_with_profile(
-            served,
-            carried,
-            at,
-            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
-        )
-    }
-}
-
-fn is_exact_source_subset(served: &[Source], carried: &[Source]) -> bool {
-    let mut by_row: BTreeMap<Id, Vec<&Source>> = BTreeMap::new();
-    for source in served {
-        by_row.entry(source.shown.row).or_default().push(source);
-    }
-    carried.iter().all(|source| {
-        by_row
-            .get(&source.shown.row)
-            .is_some_and(|known| known.contains(&source))
-    })
-}
-
-// ---------------------------------------------------------------------------------------------
-// (h) Check-in: does it wait
-// ---------------------------------------------------------------------------------------------
 
 /// The act and the actor as Check-in takes them, and the id of the held act the Gate would keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5221,10 +4713,7 @@ fn role_under_standing(
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
     let at = ReadAt {
         chain: chain.clone(),
-        person: None,
-        machine: None,
-        item: None,
-        row: None,
+        ..ReadAt::vault()
     };
     Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?
         .value
@@ -5243,10 +4732,7 @@ fn guards_off_for_guarded(
     }
     let at = ReadAt {
         chain: chain.clone(),
-        person: None,
-        machine: None,
-        item: None,
-        row: None,
+        ..ReadAt::vault()
     };
     let switches: BTreeMap<Name, Value> = guarded
         .iter()
@@ -5335,6 +4821,13 @@ fn mode_composed(
     mode
 }
 
+fn proposal_needs_ask(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
+    !facts.act.reads_only
+        && (facts.run_proposal
+            || proposal_grant::is_proposal_basis(&read.folded.grant, power)
+            || power.is_setting_proposal())
+}
+
 fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
     mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only
 }
@@ -5343,13 +4836,7 @@ fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
 /// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
 /// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
 pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
-    if facts.act.reads_only {
-        return false;
-    }
-    let proposal_wait = facts.run_proposal
-        || proposal_grant::is_proposal_basis(&read.folded.grant, power)
-        || power.is_setting_proposal();
-    if proposal_wait {
+    if facts.act.reads_only || proposal_needs_ask(read, facts, power) {
         return false;
     }
     let guarded = facts.act.guarded(facts.actor.kind);
@@ -5392,19 +4879,34 @@ pub fn does_it_wait_paying(
     model: Option<&TypedAnswer>,
     pays: Option<PersonId>,
 ) -> Result<Waits, Refusal> {
+    check_in(read, facts, power, model, pays, &[], |input, guards| {
+        (core_checkin::decide_with_guards(input, guards), ())
+    })
+    .map(|(waits, ())| waits)
+}
+
+/// Both decisions use the same guard switches, proposal restrictions and payer ladder.
+/// Only contributor-aware calls need the contributor Setting and its authorization.
+fn check_in<T>(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    model: Option<&TypedAnswer>,
+    pays: Option<PersonId>,
+    contributors: &[core_checkin::ContributorSubject],
+    decide: impl FnOnce(&DecideIn<'_>, &Guards) -> (Decision, T),
+) -> Result<(Waits, T), Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let proposal_basis = !facts.act.reads_only
-        && (proposal_grant::is_proposal_basis(&read.folded.grant, power)
-            || power.is_setting_proposal());
-    let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
+    let proposal_wait = proposal_needs_ask(read, facts, power);
     let guards = guards_in_force(read, facts, power);
     let mode = proposal_grant::mode_for(
         mode_composed(&rows, &defaults, facts, power, &guards.off),
         proposal_wait,
     );
-    // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
-    let model = model.filter(|_| reads_a_model_under(&mode, facts));
+    let wants_model = reads_a_model_under(&mode, facts)
+        || (!facts.act.reads_only && contributors.iter().any(|c| c.mode == Mode::AskWhenUnsure));
+    let model = model.filter(|_| wants_model);
     let standing = (!proposal_wait)
         .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
         .flatten();
@@ -5440,15 +4942,18 @@ pub fn does_it_wait_paying(
         veto_window_ms: veto,
         quorum_holders,
     };
-    let decision = proposal_grant::proposal_wait(&input, &guards, proposal_wait);
+    let (mut decision, evaluation) = decide(&input, &guards);
+    if proposal_wait {
+        decision = core_checkin::decide::require_proposal_ask(&input, decision);
+    }
     let plan = match (decision, pays) {
         (Decision::Refuse(r), _) => return Err(r),
-        (Decision::Go(basis), None) => return Ok(Waits::Go(basis)),
+        (Decision::Go(basis), None) => return Ok((Waits::Go(basis), evaluation)),
         (Decision::Go(_), Some(payer)) => core_checkin::ask_the_payer(payer, class),
         (Decision::Ask(plan), _) => plan,
     };
     let ladder = ladder_for(read, facts, power, &plan, &rows, &defaults, pays)?;
-    Ok(Waits::Ask { plan, ladder })
+    Ok((Waits::Ask { plan, ladder }, evaluation))
 }
 
 /// Resolves the active [`core_grant::ActPowerDescriptor`] whose `branch_power` equals `power`.
@@ -5655,7 +5160,7 @@ pub fn ordinary_answer_power(
     };
     match verdict {
         Verdict::Yes(allowed)
-            if allow_proposal || !proposal_grant::cites_proposal_grant(&f.grant, &allowed) =>
+            if allow_proposal || !proposal_grant::has_proposal_grant(&f.grant, &allowed) =>
         {
             Some(allowed)
         }
@@ -5717,7 +5222,7 @@ fn ordinary_answer_power_with_effective_grant(
     );
     match verdict {
         Verdict::Yes(allowed)
-            if allow_proposal || !proposal_grant::cites_proposal_grant(effective, &allowed) =>
+            if allow_proposal || !proposal_grant::has_proposal_grant(effective, &allowed) =>
         {
             Some(allowed)
         }
@@ -5848,10 +5353,7 @@ fn ladder_for(
     }
     let at = ReadAt {
         chain: power.chain.clone(),
-        person: None,
-        machine: None,
-        item: None,
-        row: None,
+        ..ReadAt::vault()
     };
     let agent_key = &core_checkin::keys::AGENT_RUNG_WAIT_MS;
     // Not set, a rung of agents only waits as a person rung does (`RungWaits::in_force`).
@@ -5967,10 +5469,6 @@ fn ladder_for(
         RungWaits::in_force(rung_wait, &agent_wait),
     ))
 }
-
-// ---------------------------------------------------------------------------------------------
-// (i) Line: does money need a hold
-// ---------------------------------------------------------------------------------------------
 
 /// What Line says of the money of an act, with the values a hold needs.
 #[allow(clippy::large_enum_variant)]
@@ -6273,9 +5771,7 @@ fn money_judged(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 // One call judged, and judged again at the write
-// ---------------------------------------------------------------------------------------------
 
 /// The facts fetched and judged for one call: who acted, for whom, where, under which Grants, with
 /// which Settings in force, what it may see, whether it waits, and its money.
@@ -6526,12 +6022,12 @@ pub fn effective_readers_cover_place(
     effective_readers_cover_place_under_sight(readers, audience, None, place)
 }
 
-/// Runs (a) to (i) in order for one call and gives the facts as one value. `model` is the port of
+/// Judges one call. `model` is the port of
 /// the model that says sure or unsure (`None`: the port is empty, so it asks); `route` is the route
 /// a call that leaves would take; `public` the places whose public rows anyone may be shown.
 // TRIAL[gate-g3-22]: the fixed `CallReq` carries no challenge; the Gate must make one per call (People: "the challenge of a proof is the Gate's") and hand it in here.
 // TRIAL[gate-g3-23]: no notion says which places are public (scope-7); a contact's value is made from the places handed in.
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn judge_call(
     read: &ReadState,
     req: &CallReq,
@@ -6545,7 +6041,7 @@ pub(crate) fn judge_call(
         .map(|(judged, _)| judged)
 }
 
-/// Runs (a) to (i) in order for one call with accumulated contributor subjects from the active
+/// Judges one call with accumulated contributor subjects from the active
 /// call/run-cut context, returning both [`Judged`] and truthful [`core_checkin::ContributorEvaluation`].
 #[allow(clippy::too_many_arguments)]
 pub fn judge_call_with_contributors(
@@ -6864,58 +6360,31 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     Ok(allowed)
 }
 
-// ---------------------------------------------------------------------------------------------
 // P10: Disclosure profile, contributor basis, open point registry, revocation epochs, and
 // transport/place/consent separation.
-// ---------------------------------------------------------------------------------------------
 
-/// Reads `scope.disclosure_profile` live at the vault; defaults and fails closed to
-/// [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
+/// A declared default or settled choice is usable. Pending or conflicting choices
+/// leave each policy at its strictest value.
+fn policy_value(read: &ReadState, key: &Name, at: &ReadAt) -> Option<Value> {
+    let policy = value_in_force(&read.snapshot, &read.tables.keys, key, at).ok()?;
+    matches!(
+        policy.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    )
+    .then_some(policy.value)
+}
+
 pub fn disclosure_profile_in_force(read: &ReadState) -> core_scope::disclosure::DisclosureProfile {
     use core_scope::disclosure::DisclosureProfile;
-    let Ok(in_force) = value_in_force(
-        &read.snapshot,
-        &read.tables.keys,
-        &core_scope::KEY_DISCLOSURE_PROFILE,
-        &ReadAt::vault(),
-    ) else {
-        return DisclosureProfile::MeetAllReaders;
-    };
-    if !matches!(
-        in_force.standing,
-        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
-    ) {
-        return DisclosureProfile::MeetAllReaders;
-    }
-    in_force
-        .value
-        .as_text()
-        .and_then(|t| DisclosureProfile::parse(t).ok())
+    policy_value(read, &core_scope::KEY_DISCLOSURE_PROFILE, &ReadAt::vault())
+        .and_then(|v| DisclosureProfile::parse(v.as_text()?).ok())
         .unwrap_or(DisclosureProfile::MeetAllReaders)
 }
 
-/// Reads `scope.contributor_basis` live at the vault; defaults and fails closed to
-/// [`core_checkin::ContributorBasis::Contributors`].
 pub fn contributor_basis_in_force(read: &ReadState) -> core_checkin::ContributorBasis {
     use core_checkin::ContributorBasis;
-    let Ok(in_force) = value_in_force(
-        &read.snapshot,
-        &read.tables.keys,
-        &core_scope::KEY_CONTRIBUTOR_BASIS,
-        &ReadAt::vault(),
-    ) else {
-        return ContributorBasis::Contributors;
-    };
-    if !matches!(
-        in_force.standing,
-        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
-    ) {
-        return ContributorBasis::Contributors;
-    }
-    in_force
-        .value
-        .as_text()
-        .and_then(ContributorBasis::parse)
+    policy_value(read, &core_scope::KEY_CONTRIBUTOR_BASIS, &ReadAt::vault())
+        .and_then(|v| ContributorBasis::parse(v.as_text()?))
         .unwrap_or(ContributorBasis::Contributors)
 }
 
@@ -6956,21 +6425,10 @@ pub fn wake_stranger_mode_in_force(
         chain,
         ..ReadAt::vault()
     };
-    let Ok(in_force) = value_in_force(
-        &read.snapshot,
-        &read.tables.keys,
-        &core_scope::KEY_WAKE_STRANGER_MODE,
-        &at,
-    ) else {
-        return WakeStrangerMode::Hold;
-    };
-    if !matches!(
-        in_force.standing,
-        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
-    ) {
-        return WakeStrangerMode::Hold;
-    }
-    parse_val(&in_force.value).unwrap_or(WakeStrangerMode::Hold)
+    policy_value(read, &core_scope::KEY_WAKE_STRANGER_MODE, &at)
+        .as_ref()
+        .and_then(parse_val)
+        .unwrap_or(WakeStrangerMode::Hold)
 }
 
 /// Verifies from `read` whether `scope.contributor_basis = "acting_only"` is settled AND written
@@ -7133,7 +6591,6 @@ pub fn contributor_subjects_for(
 ///
 /// Derives `basis_override_authorized` strictly from `read` (verifying `scope.contributor_basis`
 /// Setting standing and author authorization on `read.snapshot`), never trusting a caller boolean.
-#[allow(clippy::too_many_arguments)]
 pub fn does_it_wait_with_contributors(
     read: &ReadState,
     facts: &WaitFacts,
@@ -7142,528 +6599,23 @@ pub fn does_it_wait_with_contributors(
     pays: Option<PersonId>,
     contributors: &[core_checkin::ContributorSubject],
 ) -> Result<(Waits, core_checkin::ContributorEvaluation), Refusal> {
-    let rows = read_mode_rows(&read.snapshot);
-    let defaults = shipped_role_defaults();
-    let proposal_basis = !facts.act.reads_only
-        && (proposal_grant::is_proposal_basis(&read.folded.grant, power)
-            || power.is_setting_proposal());
-    let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
-    let guards = guards_in_force(read, facts, power);
-    let mode = proposal_grant::mode_for(
-        mode_composed(&rows, &defaults, facts, power, &guards.off),
-        proposal_wait,
-    );
-    let wants_model = reads_a_model_under(&mode, facts)
-        || (!facts.act.reads_only && contributors.iter().any(|c| c.mode == Mode::AskWhenUnsure));
-    let model = model.filter(|_| wants_model);
-    let standing = (!proposal_wait)
-        .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
-        .flatten();
-    let classes = act_classes();
-    let class = classes.iter().find(|c| c.class == facts.act.class);
-    let (sure_at, veto, quorum_holders) = if facts.act.reads_only {
-        (u16::MAX, 0, None)
-    } else {
-        let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?
-            .map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
-        let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?
-            .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
-        let quorum = core_checkin::quorum_of_int(int_in_force(
-            read,
-            &core_checkin::keys::QUORUM_HOLDERS,
-            &power.chain,
-        )?);
-        (sure, veto, quorum)
-    };
-    let verdict = Verdict::Yes(power.allowed.clone());
-    let input = DecideIn {
-        act: &facts.act,
-        actor: &facts.actor,
-        power: &verdict,
-        mode: &mode,
-        class,
-        standing,
-        model: model.map(|a| sureness(a, sure_at)),
-        live_owners: owners(&read.folded.grant, &read.folded.people).len(),
-        veto_window_ms: veto,
-        quorum_holders,
-    };
-    let requested_basis = contributor_basis_in_force(read);
-    let basis_override_authorized = contributor_basis_override_authorized(read);
-    let (mut decision, eval) = core_checkin::decide_with_contributors(
-        &input,
-        &guards,
-        requested_basis,
-        basis_override_authorized,
+    check_in(
+        read,
+        facts,
+        power,
+        model,
+        pays,
         contributors,
-    );
-    if proposal_wait {
-        decision = core_checkin::decide::require_proposal_ask(&input, decision);
-    }
-    let plan = match (decision, pays) {
-        (Decision::Refuse(r), _) => return Err(r),
-        (Decision::Go(basis), None) => return Ok((Waits::Go(basis), eval)),
-        (Decision::Go(_), Some(payer)) => core_checkin::ask_the_payer(payer, class),
-        (Decision::Ask(plan), _) => plan,
-    };
-    let ladder = ladder_for(read, facts, power, &plan, &rows, &defaults, pays)?;
-    Ok((Waits::Ask { plan, ladder }, eval))
-}
-
-/// Computes a deterministic revocation epoch for `destination_place` covering live membership
-/// rosters (rooms, threads, circle definitions), live Grant fold + pause state, and live
-/// `scope.disclosure_profile`.
-///
-/// Any membership change (room/thread/circle add or remove), Grant revocation / narrowing / lapse /
-/// pause, or `scope.disclosure_profile` change alters this epoch so stale projected audiences fail
-/// closed with `scope.audience_revoked` before the next delivery or stream read.
-pub fn audience_epoch(
-    read: &ReadState,
-    destination_place: &Place,
-) -> core_scope::audience::AudienceEpoch {
-    let mut membership_bytes = Vec::new();
-    let roster = destination_roster_with_people_at(
-        &read.snapshot,
-        destination_place,
-        Some(&read.folded.people),
-        Some(&read.folded.grant),
-        Some(read.times.authority),
-    );
-    membership_bytes.extend_from_slice(&roster.of.to_stored());
-    let mut member_ids: Vec<Id> = roster
-        .members
-        .iter()
-        .filter(|m| m.window.contains(read.times.authority))
-        .map(|m| m.who)
-        .collect();
-    member_ids.sort();
-    member_ids.dedup();
-    let mut subjects: BTreeSet<Id> = member_ids.iter().copied().collect();
-    for id in &member_ids {
-        membership_bytes.extend_from_slice(&id.to_stored());
-    }
-    let mut everyone: Vec<PersonId> = read.folded.people.everyone_in();
-    everyone.sort();
-    for person in &everyone {
-        subjects.insert(person.0);
-        membership_bytes.extend_from_slice(&person.0.to_stored());
-    }
-    let mut covering_rooms = covering_room_rows(&read.snapshot, destination_place);
-    covering_rooms.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (key, row) in covering_rooms {
-        if let Ok(r) = RoomRoster::from_bytes(&row.body)
-            && destination_place.is_inside(r.place())
-        {
-            membership_bytes.extend_from_slice(&key);
-            membership_bytes.extend_from_slice(&row.version().to_stored());
-            membership_bytes.extend_from_slice(&(r.log().len() as u64).to_le_bytes());
-        }
-    }
-    let mut covering_threads = covering_thread_rows(&read.snapshot, destination_place);
-    covering_threads.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (key, row) in covering_threads {
-        if let Ok(t) = PrivateThread::from_bytes(&row.body)
-            && destination_place.is_inside(t.place())
-        {
-            membership_bytes.extend_from_slice(&key);
-            membership_bytes.extend_from_slice(&row.version().to_stored());
-            membership_bytes.extend_from_slice(&(t.log().len() as u64).to_le_bytes());
-        }
-    }
-    let root_project = core_project::read::root_project(&read.snapshot);
-    for (project, link) in core_project::read::links(&read.snapshot) {
-        if destination_place.is_inside(&link.place)
-            && let Some(roster) = core_project::roster(&read.snapshot, project)
-        {
-            let is_root = Some(project) == root_project;
-            let filtered: Vec<&Member> = if is_root {
-                roster
-                    .members
-                    .iter()
-                    .filter(|m| {
-                        let person = PersonId(m.who);
-                        !is_owner(person, &read.folded.grant, &read.folded.people)
-                            && read.folded.people.standing(&person)
-                                != Some(core_people::Standing::Out)
-                    })
-                    .collect()
-            } else {
-                roster.members.iter().collect()
-            };
-            if is_root && filtered.is_empty() {
-                continue;
-            }
-            membership_bytes.extend_from_slice(&project.0.to_stored());
-            for m in filtered {
-                membership_bytes.extend_from_slice(&m.who.to_stored());
-                membership_bytes.push(u8::from(m.window.from.is_some()));
-                if let Some(from) = m.window.from {
-                    membership_bytes.extend_from_slice(&from.0.to_le_bytes());
-                }
-                membership_bytes.push(u8::from(m.window.until.is_some()));
-                if let Some(until) = m.window.until {
-                    membership_bytes.extend_from_slice(&until.0.to_le_bytes());
-                }
-            }
-        }
-    }
-    for (k, row) in read.snapshot.scan(&core_scope::TABLE_CONTACT, b"") {
-        membership_bytes.extend_from_slice(&k);
-        membership_bytes.extend_from_slice(&row.version().to_stored());
-    }
-    let mut circle_ids: Vec<_> = read.folded.grant.circles().map(|c| c.id).collect();
-    circle_ids.sort_by_key(|c| c.0);
-    let mut grant_bytes = Vec::new();
-    let live_profile = disclosure_profile_in_force(read);
-    grant_bytes.extend_from_slice(live_profile.as_str().as_bytes());
-    grant_bytes.push(0u8);
-    let resolved_subjects: Vec<Holder> = subjects
-        .iter()
-        .map(|subj| {
-            let holder = destination_holder(read, *subj);
-            mix_subject_holder_epoch(read, *subj, holder, &mut membership_bytes, &mut grant_bytes);
-            holder
-        })
-        .collect();
-    for circle_id in &circle_ids {
-        membership_bytes.extend_from_slice(&circle_id.0.to_stored());
-        for &holder in &resolved_subjects {
-            let eff = read
-                .folded
-                .grant
-                .effective(holder, *circle_id, read.times.authority);
-            membership_bytes.extend_from_slice(&eff.pins.membership.to_stored());
-            membership_bytes.extend_from_slice(&eff.pins.circle.to_stored());
-            grant_bytes.extend_from_slice(&eff.pins.subject.to_stored());
-            grant_bytes.extend_from_slice(&eff.pins.limits.to_stored());
-        }
-    }
-    let m_hash = Id::of(
-        PURPOSE_EFFECT,
-        &[b"p10.audience_epoch.membership", &membership_bytes],
-    );
-    let membership_rev = u64::from_le_bytes(m_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
-
-    let dest_chain = parent_chain_of(read, destination_place)
-        .unwrap_or_else(|_| ParentChain::alone(*destination_place));
-    if let Ok(rt) = role_table_in_force(read, &dest_chain)
-        && let Ok(rt_bytes) = postcard::to_allocvec(&rt)
-    {
-        grant_bytes.extend_from_slice(&rt_bytes);
-    }
-    grant_bytes.extend_from_slice(&(max_hops_in_force(read, &dest_chain) as u64).to_le_bytes());
-    let mut grant_entries: Vec<(Id, u8, u8, u8, usize, usize)> =
-        read.folded
-            .grant
-            .all()
-            .map(|(g, state)| {
-                let tag = match state {
-                    core_grant::GrantState::None => 0u8,
-                    core_grant::GrantState::Standing => 1u8,
-                    core_grant::GrantState::Ended => 2u8,
-                };
-                let lapsed = u8::from(core_grant::lapse_due(
-                    &read.folded.grant,
-                    &g.id,
-                    read.times.authority,
-                ));
-                let paused = if state == core_grant::GrantState::Standing {
-                    let grant_chain = match g.reach {
-                        Reach::At(place) => parent_chain_of(read, &place)
-                            .unwrap_or_else(|_| ParentChain::alone(place)),
-                        Reach::Vault => dest_chain.clone(),
-                    };
-                    u8::from(match pause_after(read, &grant_chain) {
-                        Ok(val) => grant_chain_not_paused(read, g, &val).is_err(),
-                        Err(_) => true,
-                    })
-                } else {
-                    0u8
-                };
-                (
-                    g.id.0,
-                    tag,
-                    lapsed,
-                    paused,
-                    g.powers.len(),
-                    g.narrowings.len(),
-                )
-            })
-            .collect();
-    grant_entries.sort();
-    grant_bytes.reserve(grant_entries.len() * 52);
-    for (gid, tag, lapsed, paused, plen, nlen) in grant_entries {
-        grant_bytes.extend_from_slice(&gid.to_stored());
-        grant_bytes.push(tag);
-        grant_bytes.push(lapsed);
-        grant_bytes.push(paused);
-        grant_bytes.extend_from_slice(&(plen as u64).to_le_bytes());
-        grant_bytes.extend_from_slice(&(nlen as u64).to_le_bytes());
-    }
-    let g_hash = Id::of(PURPOSE_EFFECT, &[b"p10.audience_epoch.grant", &grant_bytes]);
-    let grant_rev = u64::from_le_bytes(g_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
-
-    core_scope::audience::AudienceEpoch {
-        membership_rev,
-        grant_rev,
-    }
-}
-
-/// Projects an audience / stream subscription for `destination_place` bound to its live [`AudienceEpoch`].
-pub fn project_audience(
-    read: &ReadState,
-    destination_place: &Place,
-    contacts: &[Id],
-    profile: core_scope::disclosure::DisclosureProfile,
-) -> core_scope::audience::ProjectedAudience {
-    let destination = destination_roster_with_people_at(
-        &read.snapshot,
-        destination_place,
-        Some(&read.folded.people),
-        Some(&read.folded.grant),
-        Some(read.times.authority),
-    );
-    let epoch = audience_epoch(read, destination_place);
-    core_scope::audience::ProjectedAudience::project(
-        &destination,
-        contacts,
-        read.times.authority,
-        epoch,
-        profile,
+        |input, guards| {
+            core_checkin::decide_with_contributors(
+                input,
+                guards,
+                contributor_basis_in_force(read),
+                contributor_basis_override_authorized(read),
+                contributors,
+            )
+        },
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn live_clamp_for_destination(
-    read: &ReadState,
-    live_destination: &Roster,
-    contacts: &[Id],
-    role_table: &Value,
-    public: &[Place],
-    worlds: &BTreeSet<Id>,
-    shown: &[Shown],
-    profile: core_scope::disclosure::DisclosureProfile,
-    tier: core_scope::disclosure::Tier,
-) -> core_scope::disclosure::Clamp {
-    use core_scope::disclosure::{
-        Clamp, DisclosureProfile, PresentReader, ReaderClass, Tier, effective_tier,
-    };
-    let named: Vec<Named> = live_destination
-        .members
-        .iter()
-        .filter(|m| m.window.contains(read.times.authority))
-        .map(|m| Named::Person(m.who))
-        .chain(contacts.iter().copied().map(Named::Contact))
-        .collect();
-    let readers = readers_of(read, &named, role_table, public);
-    let row_checks: Vec<(Place, Moment, u8)> = shown
-        .iter()
-        .map(|s| (s.place, s.written, s.level))
-        .collect();
-    let member_owners: Vec<bool> = named
-        .iter()
-        .map(|n| match n {
-            Named::Person(who) => is_owner(PersonId(*who), &read.folded.grant, &read.folded.people),
-            Named::Contact(_) => false,
-        })
-        .collect();
-    let owner_present = member_owners.iter().any(|&is_own| is_own);
-    let owner_tier_b = profile == DisclosureProfile::OwnerPresentTierB && owner_present;
-    let tier_a_checks: Vec<(Place, Moment, u8)> = if owner_tier_b {
-        shown
-            .iter()
-            .filter(|s| effective_tier(tier, s.level) == Tier::A)
-            .map(|s| (s.place, s.written, s.level))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let present: Vec<PresentReader> = member_owners
-        .into_iter()
-        .zip(readers.iter())
-        .map(|(member_is_owner, r)| {
-            let checks = if owner_tier_b && !member_is_owner {
-                &tier_a_checks
-            } else {
-                &row_checks
-            };
-            PresentReader {
-                scope: r.scope_for_shown_checks(Some(&read.snapshot), worlds, checks, true),
-                class: ReaderClass::Present,
-                is_owner: member_is_owner,
-            }
-        })
-        .collect();
-    let worlds_scope = ScopeValue {
-        reader: live_destination.of,
-        at: read.times.authority,
-        sights: worlds
-            .iter()
-            .map(|w| Sight {
-                place: Place::whole_world(*w),
-                window: Window::ALWAYS,
-                floor: level::SEALED,
-            })
-            .collect(),
-    };
-    Clamp::for_present_readers(&worlds_scope, &present, profile)
-}
-
-/// Revalidates `projected` against the current `ReadState` and judges row admission through the
-/// unified central [`core_scope::disclosure::Clamp`] on `DisclosureSurface::StreamRevalidation`.
-///
-/// Checks destination, epoch (covering membership, Grants, Grant pause, and `scope.disclosure_profile`),
-/// live profile, and live readers FIRST (`scope.audience_revoked` without leaking private circle
-/// labels), then evaluates row admission respecting `live_profile`:
-/// - Under `MeetAllReaders`: every row must be admitted by all present readers.
-/// - Under `OwnerPresentTierB`: Tier B rows admitted by a present Owner succeed with
-///   `presence_notice == true` even when non-Owner readers cannot read them, while Tier A rows and
-///   Owner-absent Tier B rows are refused with `scope.audience_wider`.
-#[allow(clippy::too_many_arguments)]
-pub fn revalidate_projected_audience_with_clamp(
-    read: &ReadState,
-    projected: &core_scope::audience::ProjectedAudience,
-    destination_place: &Place,
-    contacts: &[Id],
-    role_table: &Value,
-    public: &[Place],
-    shown: &[Shown],
-    caller_clamp: Option<&core_scope::disclosure::Clamp>,
-    tier: core_scope::disclosure::Tier,
-) -> Result<(AudienceBound, core_scope::disclosure::DisclosureVerdict), Refusal> {
-    let live_epoch = audience_epoch(read, destination_place);
-    let live_profile = disclosure_profile_in_force(read);
-    let live_destination = destination_roster_with_people_at(
-        &read.snapshot,
-        destination_place,
-        Some(&read.folded.people),
-        Some(&read.folded.grant),
-        Some(read.times.authority),
-    );
-    let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-    let live_clamp = live_clamp_for_destination(
-        read,
-        &live_destination,
-        contacts,
-        role_table,
-        public,
-        &worlds,
-        shown,
-        live_profile,
-        tier,
-    );
-    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
-        .iter()
-        .copied()
-        .map(|r| (core_scope::disclosure::effective_tier(tier, r.level), r))
-        .collect();
-    let (bound, mut verdict) = projected.validate_for_delivery_clamped(
-        live_epoch,
-        live_profile,
-        &live_destination,
-        contacts,
-        &tiered_rows,
-        &live_clamp,
-        read.times.authority,
-    )?;
-    if let Some(clamp) = caller_clamp {
-        if clamp.profile() != live_profile {
-            return Err(Refusal::new(
-                core_scope::words::AUDIENCE_REVOKED,
-                format!(
-                    "caller disclosure clamp for {} does not match live profile: revalidate",
-                    projected.destination
-                ),
-            ));
-        }
-        if !shown.is_empty() {
-            let checks: Vec<(core_scope::disclosure::Tier, Place, Moment, u8)> = shown
-                .iter()
-                .map(|r| {
-                    (
-                        core_scope::disclosure::effective_tier(tier, r.level),
-                        r.place,
-                        r.written,
-                        r.level,
-                    )
-                })
-                .collect();
-            let caller_verdict = clamp.admits_derived(
-                core_scope::disclosure::DisclosureSurface::StreamRevalidation,
-                &checks,
-            );
-            if !caller_verdict.admitted {
-                return Err(Refusal::new(
-                    core_scope::words::AUDIENCE_WIDER,
-                    format!(
-                        "stream delivery for {} refused under {} caller disclosure clamp",
-                        projected.destination,
-                        live_profile.as_str()
-                    ),
-                ));
-            }
-            verdict.presence_notice |= caller_verdict.presence_notice;
-        }
-    }
-    Ok((bound, verdict))
-}
-
-/// Revalidates `projected` against the current `ReadState` before delivery or stream read.
-/// Immediately fails with `scope.audience_revoked` on any destination mismatch, membership change,
-/// Grant revocation/pause, or `scope.disclosure_profile` change without leaking private labels.
-pub fn revalidate_projected_audience(
-    read: &ReadState,
-    projected: &core_scope::audience::ProjectedAudience,
-    destination_place: &Place,
-    contacts: &[Id],
-    role_table: &Value,
-    public: &[Place],
-    shown: &[Shown],
-) -> Result<AudienceBound, Refusal> {
-    let live_epoch = audience_epoch(read, destination_place);
-    let live_profile = disclosure_profile_in_force(read);
-    let live_destination = destination_roster_with_people_at(
-        &read.snapshot,
-        destination_place,
-        Some(&read.folded.people),
-        Some(&read.folded.grant),
-        Some(read.times.authority),
-    );
-    let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-    let live_clamp = live_clamp_for_destination(
-        read,
-        &live_destination,
-        contacts,
-        role_table,
-        public,
-        &worlds,
-        shown,
-        live_profile,
-        core_scope::disclosure::Tier::B,
-    );
-    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
-        .iter()
-        .copied()
-        .map(|r| {
-            let tier = if r.level >= level::RESTRICTED {
-                core_scope::disclosure::Tier::A
-            } else {
-                core_scope::disclosure::Tier::B
-            };
-            (tier, r)
-        })
-        .collect();
-    projected
-        .validate_for_delivery_clamped(
-            live_epoch,
-            live_profile,
-            &live_destination,
-            contacts,
-            &tiered_rows,
-            &live_clamp,
-            read.times.authority,
-        )
-        .map(|(bound, _)| bound)
 }
 
 /// Evaluates effective powers and scope strictly from Grants, Settings, and Scopes while keeping

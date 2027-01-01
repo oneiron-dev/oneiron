@@ -7,10 +7,10 @@
 //! It is request-only and gives nothing: no power, no read. A call made on nothing that stands (a first save), and one
 //! made on what its caller may not read, are refused for their missing power as before.
 
-use super::{ProvedActor, parent_chain_of, proposal, role_table_in_force};
+use super::{ProvedActor, direct_self_person, parent_chain_of, role_table_in_force};
 use crate::types::ReadState;
 use core_decls::grant::Holder;
-use core_grant::{HolderPerson, Reach, Verdict, judge};
+use core_grant::{Reach, Verdict, judge};
 use core_pack_api::MadeOn;
 use core_people::PersonId;
 use core_rows::scope::Place;
@@ -25,12 +25,12 @@ pub fn reader(
     place: &Place,
     on: &MadeOn,
 ) -> Option<PersonId> {
-    let holder = proposal::direct_self_person(read, actor, for_whom)?;
+    let person = direct_self_person(read, actor, for_whom)?;
     let chain = parent_chain_of(read, place).ok()?;
     let role_table = role_table_in_force(read, &chain).ok()?;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let verdict = judge(
-        &holder,
+        &Holder::person(person),
         &on.read,
         &Reach::At(*place),
         grant,
@@ -39,9 +39,7 @@ pub fn reader(
         &chain,
         read.times.authority,
     );
-    matches!(verdict, Verdict::Yes(_))
-        .then(|| holder.as_person())
-        .flatten()
+    matches!(verdict, Verdict::Yes(_)).then_some(person)
 }
 
 /// True when `view`, the caller's own, gives at `place` all that the call was made `on`.

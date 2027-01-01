@@ -13,9 +13,10 @@
 //! holder acceptance commits the edit under a current holder's own authority.
 
 use super::{
-    Judged, Power, ProvedActor, WaitFacts, agent_reach_of, delegate_parents_stand_live, holders_of,
-    mark_of_key, not_paused_after, owner_grants_naming_for_reach, pack_holder, parent_chain_of,
-    pause_after, proposal_grant, role_table_in_force, role_under, scope_of, who_may_change_key,
+    Judged, Power, ProvedActor, WaitFacts, agent_reach_of, decode_canonical,
+    delegate_parents_stand_live, holders_of, live_caller, mark_of_key, not_paused_after,
+    owner_grants_naming_for_reach, pack_holder, parent_chain_of, pause_after, proposal_grant,
+    registered_core_verb, role_table_in_force, role_under, scope_of, who_may_change_key,
 };
 use crate::types::ReadState;
 use core_base::fingerprint::Id;
@@ -33,7 +34,7 @@ use core_grant::{
 };
 use core_pack::{CORE, Tables};
 use core_pack_api::{InputRead, VerbDecl};
-use core_people::{PersonId, PersonKind, ProofKind};
+use core_people::{PersonId, PersonKind};
 use core_rows::scope::Place;
 use core_rows::store::{RowKey, View};
 use core_scope::ParentChain;
@@ -207,19 +208,7 @@ pub(super) fn is_setting_value_verb_name(name: &Name) -> bool {
 }
 
 pub fn is_setting_value_verb(read: &ReadState, verb: &VerbDecl) -> bool {
-    if !is_setting_value_verb_name(&verb.name) || verb.power != SETTING_SET {
-        return false;
-    }
-    let in_verbs = read
-        .verbs
-        .get(&verb.name)
-        .is_some_and(|row| row.owner == CORE && row.entry.decl == *verb);
-    let in_tables = read
-        .tables
-        .verbs
-        .declared(&verb.name)
-        .is_some_and(|d| d.owner == CORE && d.what.decl == *verb);
-    in_verbs && in_tables
+    is_setting_value_verb_name(&verb.name) && registered_core_verb(read, verb, &SETTING_SET)
 }
 
 /// Recognizes a registered claim-setting key by registered ownership and declaration shape, never
@@ -277,15 +266,6 @@ fn is_valid_pack_source_level_decl(tables: &Tables, owner: &Name, decl: &KeyDecl
             .all(|k| tables.kinds.owner_of(k) == Some(owner))
         && decl.absent.is_none()
         && decl.refuses_work.is_none()
-}
-
-fn decode_canonical<T: Serialize + for<'de> Deserialize<'de>>(args: &[u8]) -> Option<T> {
-    let (value, rest) = postcard::take_from_bytes::<T>(args).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let canonical = postcard::to_allocvec(&value).ok()?;
-    (canonical == args).then_some(value)
 }
 
 /// Decodes canonical arguments for one of the four core Setting value-edit verbs.
@@ -484,7 +464,7 @@ fn holds_direct_set_at_vault(read: &ReadState, holder: &Holder) -> bool {
     matches!(
         verdict,
         Verdict::Yes(ref allowed)
-            if !proposal_grant::cites_proposal_grant(&read.folded.grant, allowed)
+            if !proposal_grant::has_proposal_grant(&read.folded.grant, allowed)
                 && not_paused_after(read, allowed, &pause_val).is_ok()
     )
 }
@@ -638,36 +618,7 @@ fn authenticated_proposer(
     holders: &[Holder],
 ) -> Option<PersonId> {
     let people = &read.folded.people;
-    let proposer = match actor {
-        ProvedActor::Person(proved) => {
-            if !people.is_in(&proved.person)
-                || !matches!(
-                    people.kind(&proved.person),
-                    Some(PersonKind::Human | PersonKind::Agent)
-                )
-            {
-                return None;
-            }
-            if let ProofKind::Key { key, .. } = proved.kind
-                && people.person_of_key(&key) != Some(proved.person)
-            {
-                return None;
-            }
-            proved.person
-        }
-        ProvedActor::Carried { first, .. } => {
-            let p = first.as_person()?;
-            if !people.is_in(&p)
-                || !matches!(people.kind(&p), Some(PersonKind::Human | PersonKind::Agent))
-            {
-                return None;
-            }
-            p
-        }
-        ProvedActor::Invitee { .. } | ProvedActor::Machine(_) | ProvedActor::Pack(_) => {
-            return None;
-        }
-    };
+    let proposer = live_caller(read, actor)?;
     for h in holders {
         let stands = match h.kind {
             HolderKind::Person => people.is_in(&PersonId(h.id)),
@@ -1112,7 +1063,7 @@ pub fn row_visible_to_holder(
 
 /// Checks if a Grant-table entry cites a proposal Grant for `grants`.
 pub fn grants_cite_proposal(grants: &GrantPart, allowed: &Allowed) -> bool {
-    proposal_grant::cites_proposal_grant(grants, allowed)
+    proposal_grant::has_proposal_grant(grants, allowed)
 }
 
 #[cfg(test)]

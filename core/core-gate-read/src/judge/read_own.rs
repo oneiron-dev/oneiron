@@ -14,13 +14,15 @@
 //! - A machine key, a pack, a key speaking for nobody, an invitee, a put-out person, a call
 //!   through a pack (`call_verb`), a port fill, or mismatched `for_whom`.
 
-use super::{Judged, Power, ProvedActor, holders_of, proposal};
+use super::{Judged, Power, ProvedActor, direct_self_person, registered_core_verb, sole_caller};
 use crate::types::{Origin, ReadState};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{Holder, powers};
-use core_grant::{Allowed, HolderPerson, Reach};
-use core_pack::CORE;
+use core_grant::Allowed;
+#[cfg(test)]
+use core_grant::Reach;
 use core_pack_api::{Access, VerbDecl};
+#[cfg(test)]
 use core_people::PersonKind;
 use core_rows::scope::Place;
 
@@ -47,9 +49,9 @@ impl ReadOwnStanding {
         if !is_core_read_own(read, verb) {
             return None;
         }
-        if let Some(holder) = proposal::direct_self_person(read, actor, for_whom) {
+        if let Some(person) = direct_self_person(read, actor, for_whom) {
             return matches!(origin, None | Some(Origin::Host)).then_some(Self {
-                holder,
+                holder: Holder::person(person),
                 program: false,
             });
         }
@@ -83,7 +85,7 @@ pub(super) fn judge_call(
 ) -> Option<Result<Power, Refusal>> {
     let standing = ReadOwnStanding::check(read, verb, actor, origin, for_whom)?;
     Some(
-        super::own_grant_given_up(read, verb, standing.holder, place).map(|mut power| {
+        super::holder_itself_power(read, verb, standing.holder, place).map(|mut power| {
             power.read_own = Some(standing);
             power
         }),
@@ -99,38 +101,22 @@ pub(super) fn recheck_at_write(read: &ReadState, judged: &Judged) -> Option<Allo
     let live_holder = if standing.program {
         program_self_person(read, &judged.actor, Some(judged.for_whom))?
     } else {
-        proposal::direct_self_person(read, &judged.actor, Some(judged.for_whom))?
+        Holder::person(direct_self_person(
+            read,
+            &judged.actor,
+            Some(judged.for_whom),
+        )?)
     };
     if live_holder != standing.holder {
         return None;
     }
-    let expected_allowed = super::holder_itself_allowed(standing.holder);
-    let power = &judged.power;
-    let power_matches = judged.owner == CORE
-        && power.on_the_way.is_none()
-        && power.power == powers::READ
-        && power.holders == [standing.holder]
-        && power.asked == [standing.holder]
-        && power.place == judged.input.place
-        && power.reach == Reach::At(power.place)
-        && power.allowed == expected_allowed;
-    power_matches.then_some(expected_allowed)
+    super::recheck_direct_power(judged, live_holder)
 }
 
 fn is_core_read_own(read: &ReadState, verb: &VerbDecl) -> bool {
-    if verb.name != READ_OWN || verb.power != powers::READ || !matches!(verb.access, Access::Read) {
-        return false;
-    }
-    let in_verbs = read
-        .verbs
-        .get(&verb.name)
-        .is_some_and(|row| row.owner == CORE && row.entry.decl == *verb);
-    let in_tables = read
-        .tables
-        .verbs
-        .declared(&verb.name)
-        .is_some_and(|d| d.owner == CORE && d.what.decl == *verb);
-    in_verbs && in_tables
+    verb.name == READ_OWN
+        && matches!(verb.access, Access::Read)
+        && registered_core_verb(read, verb, &powers::READ)
 }
 
 fn program_self_person(
@@ -144,22 +130,7 @@ fn program_self_person(
     if chain.as_slice() != [*first] {
         return None;
     }
-    let person = first.as_person()?;
-    let people = &read.folded.people;
-    if !people.is_in(&person) {
-        return None;
-    }
-    if !matches!(
-        people.kind(&person),
-        Some(PersonKind::Human | PersonKind::Agent)
-    ) {
-        return None;
-    }
-    let holder = Holder::person(person);
-    if for_whom.is_some_and(|target| target != holder) {
-        return None;
-    }
-    (holders_of(actor, for_whom) == [holder]).then_some(holder)
+    sole_caller(read, actor, for_whom).map(Holder::person)
 }
 
 #[cfg(test)]
