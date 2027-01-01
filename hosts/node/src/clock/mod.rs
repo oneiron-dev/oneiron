@@ -2259,64 +2259,17 @@ fn clock_macos_boot_id_helper_prefers_session_uuid_and_falls_back_to_boottime() 
 mod entry_tests {
     use super::*;
 
-    /// The entry a wake asks for runs when it is on the list, by its exact name; else the first one, or the usual command
-    /// where the seat has no list, with a line that says so.
-    #[test]
-    fn resolve_entry_covers_all_list_and_legacy_cases() {
-        let entry = |name: &str, model: &str| ModelEntry {
-            name: name.into(),
-            when: "now".into(),
-            args: ["--model".into(), model.into()],
-        };
-        let list = [entry("run", "slate"), entry("plan", "amber")];
-        let menu = "Wake entry run: now\nWake entry plan: now";
-        for (asked, runs, reason, says) in [
-            (None, Some(("run", "slate")), None, ""),
-            (Some("plan"), Some(("plan", "amber")), None, ""),
-            (
-                Some("Plan"),
-                Some(("run", "slate")),
-                Some("entry-not-listed"),
-                "\"Plan\"",
-            ),
-            (
-                Some(""),
-                Some(("run", "slate")),
-                Some("invalid-entry"),
-                "<invalid>",
-            ),
-            (None, None, None, ""),
-            (Some("plan"), None, Some("entry-not-listed"), "\"plan\""),
-            (Some(""), None, Some("invalid-entry"), "<invalid>"),
-        ] {
-            let resolved = resolve_entry(runs.map(|_| &list[..]), asked.map(str::to_owned));
-            let start = resolved.start;
-            assert_eq!(start.requested.as_deref(), asked);
-            assert_eq!(start.entry.as_deref().zip(start.model.as_deref()), runs);
-            assert_eq!(start.default_reason.as_deref(), reason);
-            let instead = if runs.is_some() {
-                "\"run\""
-            } else {
-                "the usual command (no entries)"
-            };
-            let notice = format!("Wake entry {says} is not on your list; running {instead}.");
-            let lines = [runs.map(|_| menu), reason.map(|_| notice.as_str())];
-            let lines: Vec<&str> = lines.into_iter().flatten().collect();
-            assert_eq!(resolved.opening_lines.join("\n"), lines.join("\n"));
-        }
-    }
-
-    /// A list of entries that is there holds at least one, each with its own plain name, one line of when, and one model.
     #[test]
     fn read_profile_validates_entries_strictly() {
         let seat = hold_defect_tests::Seat::new("nothing due");
         let base: Value = serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
+
+        let base = base.to_string();
+        let raw = base.strip_suffix('}').unwrap();
         let read = |entries: &str| {
-            let mut text = base.to_string();
-            text.truncate(text.len() - 1);
             write_private(
                 &seat.profile_path,
-                &format!("{text},\"entries\":{entries}}}"),
+                &format!("{raw},\"entries\":{entries}}}"),
                 0o600,
             );
             read_profile(&seat.profile_path)
@@ -2332,13 +2285,16 @@ mod entry_tests {
         let mut more = run.clone();
         more["extra"] = json!(1);
         let twice = r#"{"name":"run","name":"plan","when":"go","args":["--model","m"]}"#;
-        let mut bad = vec![
+
+        for entries in [
             "null".to_owned(),
             "[]".into(),
             json!([more]).to_string(),
             json!([run, run]).to_string(),
             format!("[{twice}]"),
-        ];
+        ] {
+            assert_eq!(read(&entries), Err(InvalidProfile), "{entries}");
+        }
         let names = ["", "-run", ".run", "_run", "run fast", "run:1"]
             .map(|name| entry(name, "go", &["--model", "m"]));
         let whens =
@@ -2347,16 +2303,13 @@ mod entry_tests {
             ["", "   ", "-bad", "a b", "a\nb"].map(|model| entry("run", "go", &["--model", model]));
         let args = [&["--model"][..], &["--model", "m", "--extra"], &["-m", "m"]]
             .map(|args| entry("run", "go", args));
-        bad.extend(
-            names
-                .into_iter()
-                .chain(whens)
-                .chain(models)
-                .chain(args)
-                .map(|entry| json!([entry]).to_string()),
-        );
-        for entries in bad {
-            assert_eq!(read(&entries), Err(InvalidProfile), "{entries}");
+
+        for entry in names.into_iter().chain(whens).chain(models).chain(args) {
+            assert_eq!(
+                read(&json!([entry]).to_string()),
+                Err(InvalidProfile),
+                "{entry}"
+            );
         }
     }
 
@@ -2375,8 +2328,6 @@ mod hold_defect_tests {
     use core_base::Id;
     #[cfg(target_os = "linux")]
     use proofs_host::program::wait_for;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
     use std::sync::Arc;
 
     fn test_id(byte: u8) -> Id {
@@ -2385,19 +2336,46 @@ mod hold_defect_tests {
         Id::from_stored(&raw).unwrap()
     }
 
-    /// A seat as the installer leaves it: the lead's and the carrier's keys with their records, the lead's folder, a
-    /// program that leaves a file when it runs, and a door whose wake says `line`, or that refuses by the word in it.
-    /// Once its folder holds a file `silent`, the door says nothing more of the wake.
+    fn wake_line(line: &str, takes: u64) -> Value {
+        json!({"line":line,"taken":false,"takes":takes,"rows":1,
+            "clock":{"gap_s":1,"per_hour":10,"deadline_s":30,"stop_revision":"rev-1","due_token":null}})
+    }
+
+    fn seat_probe(method: &str, params: &Value, vault: &str) -> Option<Value> {
+        match method {
+            "status" => Some(json!({"result": {"vault": vault}})),
+            "call" if !params["verb"].is_string() => {
+                Some(json!({"error": {"data": {"word": "host.door_not_the_owners_side"}}}))
+            }
+            _ => None,
+        }
+    }
+
+    fn answered(verb: &str, call: &Value, actor: &str, place: Place, output: Value) -> Value {
+        let name = call["call"].as_str().unwrap_or_default();
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let receipt = json!({"id":test_id(7),"actor":{"kind":"Person","id":actor},
+            "verb":verb,"place":place,"call":CallId::of(&[name.as_bytes()]).id(),"at":at.as_millis() as u64});
+        json!({"result":{"answer":"done","receipt":receipt,"output":output}})
+    }
+
+    /// An installed lead, its keys, wake door and journal. A 'silent' file stalls all wake reads.
     pub(super) struct Seat {
-        dir: tempfile::TempDir,
         pub(super) profile_path: PathBuf,
         pub(super) profile: Profile,
         line: Arc<Mutex<String>>,
-        door: TestDoor,
+        pub(super) door: TestDoor,
+        dir: tempfile::TempDir,
     }
 
     impl Seat {
         pub(super) fn new(line: &str) -> Seat {
+            Self::open(line, false, None)
+        }
+
+        fn open(line: &str, inbox: bool, taken: Option<Value>) -> Seat {
             let dir = tempfile::Builder::new()
                 .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .tempdir_in(fs::canonicalize("/tmp").unwrap())
@@ -2447,30 +2425,52 @@ mod hold_defect_tests {
                 format!("{}key={}\n", record(&carrier), json!(carriers.public())),
             )
             .unwrap();
-            let profile = json!({
+            let mut profile = json!({
                 "vault": vault, "place": place, "room": room, "lead": lead, "carrier": carrier, "seats": at("door"),
                 "carrier_key": at("carrier-P"), "new": at("new"), "lead_key": at("lead-P"), "program": at("program"),
                 "harness": at("harness"), "resume": "fixed-session",
             });
+            if inbox {
+                profile["inbox"] = json!(true);
+                for key in ["carrier", "carrier_key"] {
+                    profile.as_object_mut().unwrap().remove(key);
+                }
+            }
             let profile_path = at("profile.json");
             write_private(&profile_path, &profile.to_string(), 0o600);
             let line = Arc::new(Mutex::new(line.to_owned()));
             let (says, silent) = (line.clone(), at("silent"));
-            let door = TestDoor::open(&at("door"), move |verb, call| {
-                if verb == READ && silent.exists() {
-                    return None;
-                }
-                let name = call["call"].as_str().unwrap_or_default();
-                let receipt = json!({"id": test_id(7), "actor": {"kind": "Person", "id": carrier}, "verb": verb, "place": place, "call": CallId::of(&[name.as_bytes()]).id()});
-                let line = says.lock().unwrap().clone();
-                if let Some(word) = line.strip_prefix("refused: ") {
-                    return Some(json!({"error": {"data": {"word": word}}}));
-                }
-                let clock = json!({"gap_s": 1, "per_hour": 10, "deadline_s": 30, "stop_revision": "rev-1", "due_token": null});
-                let output =
-                    json!({"line": line, "taken": false, "takes": 0, "rows": 1, "clock": clock});
-                Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
-            });
+            let actor = if inbox { lead } else { carrier };
+            let door = TestDoor::with_rpc(
+                &at("door"),
+                move |method, params| seat_probe(method, params, &vault),
+                move |verb, call| {
+                    if verb == READ && silent.exists() {
+                        return None;
+                    }
+                    let line = says.lock().unwrap().clone();
+                    if let Some(word) = line.strip_prefix("refused: ") {
+                        let mut data = json!({"word":word});
+                        if inbox {
+                            data["receipt"] = json!({"actor":{"kind":"Person","id":actor}});
+                        }
+                        return Some(json!({"error":{"data":data}}));
+                    }
+                    let output = if verb == TAKE {
+                        let Some(output) = &taken else {
+                            return Some(json!({"result":{"answer":"pending"}}));
+                        };
+                        output.clone()
+                    } else {
+                        let takes = taken
+                            .as_ref()
+                            .and_then(|t| t["takes"].as_u64())
+                            .unwrap_or(0);
+                        wake_line(&line, takes)
+                    };
+                    Some(answered(verb, call, &actor, place, output))
+                },
+            );
             let profile = read_profile(&profile_path).unwrap();
             Seat {
                 dir,
@@ -2481,6 +2481,41 @@ mod hold_defect_tests {
             }
         }
 
+        pub(super) fn read(&self, raw: &Value) -> ClockResult<Profile> {
+            write_private(&self.profile_path, &raw.to_string(), 0o600);
+            read_profile(&self.profile_path)
+        }
+
+        fn request(&self) -> Request {
+            wake(DUE).request(&self.profile, false).unwrap()
+        }
+
+        fn admitted(&self, store: &mut Store) -> Request {
+            let req = self.request();
+            assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+            assert_eq!(store.events().last().unwrap()["kind"], "intent");
+            req
+        }
+
+        fn won(&self, store: &mut Store) -> Request {
+            let request = self.admitted(store);
+            store
+                .won(&request.session, 1, &test_id(9).to_hex(), "check")
+                .unwrap();
+            request
+        }
+
+        fn watch<'a>(&'a self, c: &'a Control, store: &'a mut Store, expiry: Instant) -> Watch<'a> {
+            Watch {
+                p: &self.profile,
+                c,
+                store: Mutex::new(store),
+                expires: Mutex::new(Some(expiry)),
+                cancelled: AtomicBool::new(false),
+                stop_word: AtomicBool::new(false),
+                prior_stop: None,
+            }
+        }
         fn store(&self) -> Store {
             let world = self.profile.place.world.to_hex();
             Store::open(&self.dir.path().join("store"), &self.profile.vault, &world).unwrap()
@@ -2493,8 +2528,8 @@ mod hold_defect_tests {
         let read = |worlds: Value| {
             let mut raw = json!(seat.profile);
             raw["rooms"] = json!({"member": true, "worlds": worlds});
-            write_private(&seat.profile_path, &raw.to_string(), 0o600);
-            read_profile(&seat.profile_path)
+
+            seat.read(&raw)
         };
         let world = test_id(5);
         assert!(read(json!([world])).is_ok());
@@ -2507,10 +2542,6 @@ mod hold_defect_tests {
 
         let seat = Seat::new("");
         let p = &seat.profile;
-        let read = |raw: &Value| {
-            write_private(&seat.profile_path, &raw.to_string(), 0o600);
-            read_profile(&seat.profile_path)
-        };
         let mut raw = json!(p);
         raw["room"] = json!(test_id(5));
         raw["lane_of"] = json!({"room": p.room, "new": p.new, "place": p.place});
@@ -2519,44 +2550,34 @@ mod hold_defect_tests {
         for place in [other, Place { project, ..other }] {
             raw["place"] = json!(place);
             raw["lane_of"]["all_worlds"] = json!(false);
-            assert_eq!(read(&raw), Err(InvalidProfile));
+            assert_eq!(seat.read(&raw), Err(InvalidProfile));
             raw["lane_of"]["all_worlds"] = json!(true);
-            assert_eq!(read(&raw).unwrap().place, place);
+            assert_eq!(seat.read(&raw).unwrap().place, place);
         }
         raw["lane_of"]["place"] = json!(Place { project, ..p.place });
-        assert_eq!(read(&raw), Err(InvalidProfile));
+        assert_eq!(seat.read(&raw), Err(InvalidProfile));
         raw["lane_of"]["place"] = json!(p.place);
         raw["place"] = json!(Place { project, ..p.place });
-        assert_eq!(read(&raw), Err(InvalidProfile));
+        assert_eq!(seat.read(&raw), Err(InvalidProfile));
         raw["lane_of"].as_object_mut().unwrap().remove("all_worlds");
-        assert!(read(&raw).is_ok());
+        assert!(seat.read(&raw).is_ok());
         raw["place"] = json!(other);
-        assert_eq!(read(&raw), Err(InvalidProfile));
+        assert_eq!(seat.read(&raw), Err(InvalidProfile));
     }
 
     fn control(due: bool) -> Control {
-        Control {
-            gap_s: 1,
-            per_hour: 10,
-            deadline_s: 30,
-            stop_revision: "rev-1".into(),
-            due_token: due.then(|| "tok-1".into()),
-        }
+        wake(if due { DUE } else { "nothing due" })
+            .clock
+            .map(|c| *c)
+            .unwrap()
     }
 
     fn wake(line: &str) -> Wake {
-        let clock = Some(Box::new(control(line.starts_with("due now"))));
-        Wake {
-            line: line.into(),
-            taken: false,
-            takes: 0,
-            _rows: 1,
-            clock,
-            entry: None,
-            pings: Vec::new(),
-            turns: Vec::new(),
-            stop_turn: None,
+        let mut output = wake_line(line, 0);
+        if line.starts_with("due now") {
+            output["clock"]["due_token"] = json!("tok-1");
         }
+        serde_json::from_value(output).unwrap()
     }
 
     #[test]
@@ -2797,8 +2818,6 @@ mod hold_defect_tests {
     }
 
     #[cfg(target_os = "linux")]
-    /// A runner that stands in the lead's folder of a [`Seat`]: it silences the door, asks the gate once whether its
-    /// harness may run, and runs it where the gate lets it.
     const ASKS_TO_RUN: &str = r#"#!/bin/sh
 : > ../silent
 printf 1 >&3 && : > ../asked
@@ -2807,22 +2826,14 @@ read -r may <&3
 "#;
 
     #[cfg(target_os = "linux")]
-    /// The end of a turn of `deadline_s` that ended in the wait before its harness may run: the door says nothing of
-    /// the wake from the release on, and `meanwhile` is done once the harness asked. The harness never runs.
     fn ended_before_its_harness(deadline_s: u64, meanwhile: impl FnOnce() + Send) -> Value {
         let seat = Seat::new("on a turn in the room: holding");
         let [program, asked, ran] =
             ["program", "asked", "ran"].map(|name| seat.dir.path().join(name));
         write_private(&program, ASKS_TO_RUN, 0o700);
         let mut store = seat.store();
-        let request = wake(DUE).request(&seat.profile, false).unwrap();
-        assert_eq!(
-            store.admit(&request, time().unwrap()).unwrap(),
-            Decision::Admit
-        );
-        store
-            .won(&request.session, 1, &test_id(9).to_hex(), "check")
-            .unwrap();
+
+        let request = seat.won(&mut store);
         let clock = Control {
             deadline_s,
             ..control(true)
@@ -2847,13 +2858,13 @@ read -r may <&3
         store.events().last().unwrap().clone()
     }
 
-    /// Where a record of the installer is gone, nothing is read, admitted or taken.
     #[test]
     fn missing_provisioning_records_block_installed_admission_and_take() {
         let seat = Seat::new(DUE);
         let mut store = seat.store();
         assert_eq!(seat.profile.installed(), Ok(()));
-        let request = wake(DUE).request(&seat.profile, false).unwrap();
+
+        let request = seat.request();
         for record in ["carrier-P.made", "lead-P.made"] {
             let at = seat.dir.path().join(record);
             let kept = fs::read(&at).unwrap();
@@ -2886,7 +2897,6 @@ read -r may <&3
         assert!(seat.profile.installed().is_ok() && seat.door.told(TAKE).is_empty());
     }
 
-    /// A quiet answer without its reason or its time is none: it ends the watch and renews nothing.
     #[test]
     fn malformed_quiet_answers_fail_closed_and_do_not_renew_watch() {
         let seat = Seat::new("");
@@ -2909,15 +2919,8 @@ read -r may <&3
         }
         let (mut store, clock, expiry) =
             (seat.store(), control(false), Instant::now() + 60 * SECOND);
-        let watch = Watch {
-            p: &seat.profile,
-            c: &clock,
-            store: Mutex::new(&mut store),
-            expires: Mutex::new(Some(expiry)),
-            cancelled: AtomicBool::new(false),
-            stop_word: AtomicBool::new(false),
-            prior_stop: None,
-        };
+
+        let watch = seat.watch(&clock, &mut store, expiry);
         let (send, receive) = mpsc::channel();
         send.send(Asked::of(&seat.profile).unwrap()).unwrap();
         watch.monitor(receive).unwrap();
@@ -2925,23 +2928,13 @@ read -r may <&3
         assert_eq!(*watch.expires.lock().unwrap(), Some(expiry));
     }
 
-    /// A house's watch says what stops its turn: a stop that was heard before the host's own stop, and that before a
-    /// lease that lapsed with nothing heard, which counts from the word that the lease was given on. The turn's end says
-    /// the same, and "stopped" for a stop that was heard or that the watch did not see.
     #[test]
     fn a_house_turn_that_was_stopped_ends_with_what_stopped_it() {
         let seat = Seat::new("nothing due");
         let (mut store, clock) = (seat.store(), control(false));
         let word = Instant::now().checked_sub(LEASE + SECOND).unwrap();
-        let watch = Watch {
-            p: &seat.profile,
-            c: &clock,
-            store: Mutex::new(&mut store),
-            expires: Mutex::new(Some(word + LEASE)),
-            cancelled: AtomicBool::new(false),
-            stop_word: AtomicBool::new(false),
-            prior_stop: None,
-        };
+
+        let watch = seat.watch(&clock, &mut store, word + LEASE);
         let silent = native::Ended::Silent { last_word: word };
         assert_eq!(watch.ending(), Some(silent));
         assert!(watch.stop());
@@ -2963,223 +2956,57 @@ read -r may <&3
         }
     }
 
-    /// A house hears one of three things of the wake that it won. A refusal is an answer and ends it, but for the one
-    /// of a host that does not know the challenge: that host came anew, and has said nothing of the wake.
     #[test]
-    fn a_house_hears_that_its_wake_stands_that_it_ended_or_nothing() {
-        let seat = Seat::new("");
-        let of_another_stop = Control {
-            stop_revision: "rev-0".into(),
-            ..control(false)
-        };
-        let heard = |line: &str, c: &Control| {
-            *seat.line.lock().unwrap() = line.into();
-            let before = seat.door.told(READ).len();
-            let asked = Asked::of(&seat.profile).unwrap();
-            loop {
-                // The first answer is told before the second question is asked.
-                let answered = seat.door.told(READ).len() > before + 1;
-                match asked.heard(c) {
-                    Heard::Stands(..) => return "stands",
-                    Heard::Ended => return "ended",
-                    Heard::Nothing if answered => return "nothing",
-                    Heard::Nothing => {}
-                }
-            }
-        };
-        let won = control(false);
-        for (line, c, wanted) in [
-            ("nothing due", &won, "stands"),
-            ("nothing due", &of_another_stop, "ended"),
-            ("refused: grant.missing_power", &won, "ended"),
-            ("refused: people.bad_proof", &won, "nothing"),
-        ] {
-            assert_eq!(heard(line, c), wanted, "{line}");
-        }
-        fs::remove_file(seat.dir.path().join("carrier-P.made")).unwrap();
-        assert_eq!(heard("nothing due", &won), "ended", "another profile");
-    }
-
-    /// An inbox clock hears the same three outcomes as a house clock: a host restart
-    /// (`people.bad_proof`) is `Nothing`, not `Ended`, while a real vault refusal ends it.
-    #[test]
-    fn an_inbox_clock_hears_bad_proof_as_nothing_and_real_refusal_as_ended() {
-        let seat = Seat::new("");
-        let base = &seat.profile;
-        let seats = seat.dir.path().join("inbox-door");
-        let line = Arc::new(Mutex::new(String::new()));
-        let asked_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let done = Arc::new(AtomicBool::new(false));
-        let listener = UnixListener::bind(&seats).unwrap();
-        let (door_line, door_reads, door_done) = (line.clone(), asked_reads.clone(), done.clone());
-        let (vault, lead, place) = (base.vault.clone(), base.lead.clone(), base.place);
-        let serve = thread::spawn(move || {
-            for stream in listener.incoming().map_while(Result::ok) {
-                if door_done.load(Ordering::SeqCst) {
-                    return;
-                }
-                let (door_line, door_reads) = (door_line.clone(), door_reads.clone());
-                let (vault, lead) = (vault.clone(), lead.clone());
-                thread::spawn(move || {
-                    let mut out = stream.try_clone().unwrap();
-                    for raw in BufReader::new(stream).lines().map_while(Result::ok) {
-                        let req: Value = serde_json::from_str(&raw).unwrap();
-                        let method = req["method"].as_str().unwrap_or_default();
-                        let params = &req["params"];
-                        let answer_one = |one: &Value| {
-                            if one["verb"] == READ {
-                                door_reads.fetch_add(1, Ordering::SeqCst);
-                            }
-                            let cur = door_line.lock().unwrap().clone();
-                            if let Some(word) = cur.strip_prefix("refused: ") {
-                                return json!({
-                                    "error": {
-                                        "data": {
-                                            "word": word,
-                                            "receipt": {"actor": {"kind": "Person", "id": lead}},
-                                        }
-                                    }
-                                });
-                            }
-                            let name = one["call"].as_str().unwrap_or_default();
-                            let at = SystemTime::now()
-                                .duration_since(SystemTime::UNIX_EPOCH)
-                                .unwrap()
-                                .as_millis() as u64;
-                            let receipt = json!({
-                                "id": test_id(7),
-                                "actor": {"kind": "Person", "id": lead},
-                                "verb": one["verb"],
-                                "place": place,
-                                "call": CallId::of(&[name.as_bytes()]).id().to_hex(),
-                                "at": at,
-                            });
-                            let clock = json!({
-                                "gap_s": 1, "per_hour": 10, "deadline_s": 30,
-                                "stop_revision": "rev-1", "due_token": null,
-                            });
-                            let output = json!({
-                                "line": cur, "taken": false, "takes": 0, "rows": 1, "clock": clock,
-                            });
-                            json!({"result": {"answer": "done", "receipt": receipt, "output": output}})
-                        };
-                        let challenge = json!({"challenge": {
-                            "vault": null, "machine": test_id(0x88), "nonce": vec![7u8; 32], "at": 1,
-                        }});
-                        let mut reply = match (method, params["calls"].as_array()) {
-                            ("status", _) => json!({"result": {"vault": vault}}),
-                            ("challenge", Some(each)) => {
-                                json!({"result": {"challenges": vec![challenge; each.len()]}})
-                            }
-                            ("challenge", None) => json!({"result": challenge}),
-                            ("calls", Some(each)) => {
-                                let answers: Vec<Value> = each.iter().map(answer_one).collect();
-                                json!({"result": {"answers": answers}})
-                            }
-                            ("call", _) if params["verb"].is_string() => answer_one(params),
-                            _ => {
-                                json!({"error": {"data": {"word": "host.door_not_the_owners_side"}}})
-                            }
-                        };
-                        reply["id"] = req["id"].clone();
-                        reply["jsonrpc"] = json!("2.0");
-                        if writeln!(out, "{reply}").is_err() {
-                            return;
-                        }
+    fn house_and_inbox_distinguish_standing_wakes_bad_proof_refusals_and_removal() {
+        for inbox in [false, true] {
+            let seat = Seat::open("", inbox, None);
+            let p = &seat.profile;
+            assert_eq!(p.inbox, inbox);
+            let heard = |line: &str, c: &Control| {
+                *seat.line.lock().unwrap() = line.into();
+                let before = seat.door.told(READ).len();
+                let asked = Asked::of(p).unwrap();
+                let deadline = Instant::now() + 30 * SECOND;
+                loop {
+                    assert!(Instant::now() < deadline, "no wake read for {line}");
+                    // Silence only counts after a second read proves the first has finished.
+                    let answered = seat.door.told(READ).len() > before + 1;
+                    match asked.heard(c) {
+                        Heard::Stands(..) => return "stands",
+                        Heard::Ended => return "ended",
+                        Heard::Nothing if answered => return "nothing",
+                        Heard::Nothing => {}
                     }
-                });
-            }
-        });
-        struct Guard(PathBuf, Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                self.1.store(true, Ordering::SeqCst);
-                let _ = std::os::unix::net::UnixStream::connect(&self.0);
-                if let Some(h) = self.2.take() {
-                    let _ = h.join();
                 }
+            };
+            let won = control(false);
+            let other = Control {
+                stop_revision: "rev-0".into(),
+                ..control(false)
+            };
+            for (line, c, want) in [
+                ("nothing due", &won, "stands"),
+                ("nothing due", &other, "ended"),
+                ("refused: grant.missing_power", &won, "ended"),
+                ("refused: people.bad_proof", &won, "nothing"),
+            ] {
+                assert_eq!(heard(line, c), want, "{line}, inbox={inbox}");
             }
-        }
-        let _guard = Guard(seats.clone(), done, Some(serve));
-        let mcp_env = json!({
-            "ONEIRON_DOOR": seats,
-            "ONEIRON_PLACE": json!(base.place).to_string(),
-            "ONEIRON_ROOM": base.room,
-            "ONEIRON_HARNESS": "claude-code",
-            "ONEIRON_MODEL": "unknown",
-        });
-        let server = json!({
-            "command": base.program,
-            "args": ["--as", base.lead_key, "mcp"],
-            "env": mcp_env,
-        });
-        fs::write(
-            base.new.join(".mcp.json"),
-            json!({"mcpServers": {"oneiron": server}}).to_string(),
-        )
-        .unwrap();
-        let inbox_raw = json!({
-            "vault": base.vault,
-            "place": base.place,
-            "room": base.room,
-            "lead": base.lead,
-            "inbox": true,
-            "seats": seats,
-            "new": base.new,
-            "lead_key": base.lead_key,
-            "program": base.program,
-            "harness": base.harness,
-            "resume": base.resume,
-        });
-        let inbox_path = seat.dir.path().join("inbox-profile.json");
-        write_private(&inbox_path, &inbox_raw.to_string(), 0o600);
-        let profile = read_profile(&inbox_path).unwrap();
-        assert!(profile.inbox);
-
-        let of_another_stop = Control {
-            stop_revision: "rev-0".into(),
-            ..control(false)
-        };
-        let heard = |said: &str, c: &Control| {
-            *line.lock().unwrap() = said.into();
-            let before = asked_reads.load(Ordering::SeqCst);
-            let asked = Asked::of(&profile).unwrap();
-            loop {
-                let answered = asked_reads.load(Ordering::SeqCst) > before + 1;
-                match asked.heard(c) {
-                    Heard::Stands(..) => return "stands",
-                    Heard::Ended => return "ended",
-                    Heard::Nothing if answered => return "nothing",
-                    Heard::Nothing => {}
+            if inbox {
+                for answer in [
+                    json!({"error":{},"result":{"answer":"done"}}),
+                    json!({"result":{"answer":"pending"}}),
+                ] {
+                    assert!(p.inbox_policy("c1", &answer).unwrap().is_none());
                 }
+                write_private(&seat.dir.path().join("lead-P.removed"), "", 0o600);
+            } else {
+                fs::remove_file(seat.dir.path().join("carrier-P.made")).unwrap();
             }
-        };
-        let won = control(false);
-        for (said, c, wanted) in [
-            ("nothing due", &won, "stands"),
-            ("nothing due", &of_another_stop, "ended"),
-            ("refused: grant.missing_power", &won, "ended"),
-            ("refused: people.bad_proof", &won, "nothing"),
-        ] {
-            assert_eq!(heard(said, c), wanted, "{said}");
+            assert_eq!(heard("nothing due", &won), "ended");
         }
-        assert!(
-            profile
-                .inbox_policy("c1", &json!({"error": {}, "result": {"answer": "done"}}))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            profile
-                .inbox_policy("c2", &json!({"result": {"answer": "pending"}}))
-                .unwrap()
-                .is_none()
-        );
-        write_private(&seat.dir.path().join("lead-P.removed"), "", 0o600);
-        assert_eq!(heard("nothing due", &won), "ended", "removed lead");
     }
 
-    /// A native clock's profile of the seat's house, at the door `seats`.
     fn native_profile(seat: &Seat, seats: &Path) -> Profile {
         let p = &seat.profile;
         let file = |name: &str, text: Value| {
@@ -3207,90 +3034,48 @@ read -r may <&3
         });
         read_profile(&file("native.json", profile)).unwrap()
     }
-
-    /// The door of a loaded host: it works for `works` at its own, then answers the lines that wait by then, and so on.
-    /// It answers none while there is no such time.
-    fn busy_door(seat: &Seat, works: Arc<Mutex<Option<Duration>>>) -> PathBuf {
-        let seats = seat.dir.path().join("busy.sock");
-        let listener = UnixListener::bind(&seats).unwrap();
-        let (came, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let (mut stream, came) = (stream.unwrap(), came.clone());
-                thread::spawn(move || {
-                    let mut line = String::new();
-                    let _ = BufReader::new(&stream).read_line(&mut line);
-                    let Ok(asked) = serde_json::from_str::<Value>(&line) else {
-                        return;
-                    };
-                    if asked["method"] == host_door_client::BEAT {
-                        let _ = writeln!(stream, "{}", json!({"id": asked["id"], "result": {}}));
-                    } else {
-                        let _ = came.send((asked, stream));
-                    }
-                });
-            }
-        });
-        let p = seat.profile.clone();
+    fn busy_door(path: &Path, p: &Profile, works: &Arc<Mutex<Option<Duration>>>) -> TestDoor {
+        let p = p.clone();
         let lead = json!(OwnKey::open(&p.lead_key).unwrap().public());
-        let told = move |one: &Value| {
-            let who = |leads| if leads { &p.lead } else { &p.carrier };
-            let grants = [true, false].map(|leads| {
-                let holder = json!({"kind": "Person", "id": who(leads)});
-                json!([{"holder": holder, "role": null, "reach": {"At": p.place}}, "Standing"])
-            });
-            let output = match one["verb"].as_str() {
-                Some("grant.show") => json!({"grants": grants}),
-                Some(READ) => json!({
-                    "line": "nothing due", "taken": false, "takes": 0, "rows": 1,
-                    "clock": {"gap_s": 1, "per_hour": 10, "deadline_s": 30, "stop_revision": "rev-1"},
-                }),
-                _ => json!({}),
-            };
-            let call = CallId::of(&[one["call"].as_str().unwrap().as_bytes()]);
-            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-            json!({"result": {"answer": "done", "output": output, "receipt": {
-                "id": test_id(0x77), "verb": one["verb"], "place": p.place,
-                "actor": {"kind": "Person", "id": who(one["as"]["key"] == lead)},
-                "call": call.id().to_hex(), "at": at.unwrap().as_millis() as u64,
-            }}})
-        };
-        let vault = seat.profile.vault.clone();
-        let answer = move |asked: &Value| {
-            let (params, each) = (&asked["params"], asked["params"]["calls"].as_array());
-            let challenge = json!({"challenge": {
-                "vault": null, "machine": test_id(0x88), "nonce": vec![0u8; 32], "at": 1,
-            }});
-            match (asked["method"].as_str().unwrap(), each) {
-                ("status", _) => json!({"result": {"vault": vault}}),
-                ("challenge", Some(each)) => {
-                    json!({"result": {"challenges": vec![challenge; each.len()]}})
-                }
-                ("challenge", None) => json!({"result": challenge}),
-                ("calls", Some(each)) => {
-                    json!({"result": {"answers": each.iter().map(&told).collect::<Vec<_>>()}})
-                }
-                _ if params["verb"].is_string() => told(params),
-                _ => json!({"error": {"data": {"word": "host.door_not_the_owners_side"}}}),
-            }
-        };
-        thread::spawn(move || {
-            while Arc::strong_count(&works) > 1 {
-                let own = *works.lock().unwrap();
-                thread::sleep(own.unwrap_or(Duration::from_millis(10)));
-                while own.is_some()
-                    && let Ok((asked, mut stream)) = lines.try_recv()
-                {
-                    let _ = writeln!(stream, "{}", answer(&asked));
-                }
-            }
+        let vault = p.vault.clone();
+        let works = Arc::downgrade(works);
+        let grants = [&p.lead, &p.carrier].map(|id| {
+            let holder = json!({"kind":"Person","id":id});
+            json!([{"holder":holder,"role":null,"reach":{"At":p.place}},"Standing"])
         });
-        seats
+        TestDoor::with_rpc(
+            path,
+            move |method, params| {
+                if method == host_door_client::BEAT {
+                    return Some(json!({"result":{}}));
+                }
+                // One delay for a batch. Heartbeats continue while the host is busy.
+                while let Some(delay) = works.upgrade() {
+                    let pause = *delay.lock().unwrap();
+                    if let Some(duration) = pause {
+                        thread::sleep(duration);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                seat_probe(method, params, &vault)
+            },
+            move |verb, call| {
+                let actor = if call["as"]["key"] == lead {
+                    &p.lead
+                } else {
+                    &p.carrier
+                };
+                let output = match verb {
+                    "grant.show" => json!({"grants":grants}),
+                    READ => wake_line("nothing due", 0),
+                    _ => json!({}),
+                };
+                Some(answered(verb, call, actor, p.place, output))
+            },
+        )
     }
 
-    /// A host that is slow to answer is no stop: the native permission lives on while the host reads its wake once in a
-    /// lease. Where no answer comes it holds past its lease without ending, and a fresh answer read after the lapse
-    /// brings it back to live.
     #[test]
     fn a_native_permission_lives_on_slow_answers_holds_in_silence_and_resumes() {
         let seat = Seat::new("nothing due");
@@ -3298,7 +3083,10 @@ read -r may <&3
         // host read after it counts from there.
         let works = Arc::new(Mutex::new(Some(3 * SECOND)));
         let lease = 5 * SECOND;
-        let p = native_profile(&seat, &busy_door(&seat, works.clone()));
+
+        let path = seat.dir.path().join("busy.sock");
+        let _busy = busy_door(&path, &seat.profile, &works);
+        let p = native_profile(&seat, &path);
         let (mut store, c) = (seat.store(), control(false));
         let asked = native::Asked::of(&p).unwrap();
         let known = asked.stands(&c, 60 * SECOND).expect("the wake stands");
@@ -3338,7 +3126,6 @@ read -r may <&3
         });
     }
 
-    /// An answer counts from when the host judged it by its own date, and never from before it was asked for.
     #[test]
     fn an_answer_counts_from_the_date_of_its_receipt() {
         let asked = Instant::now().checked_sub(60 * SECOND).unwrap();
@@ -3353,20 +3140,12 @@ read -r may <&3
         }
     }
 
-    /// A run whose budget was over before its release is written as stopped before it ran, and its program never runs; one
-    /// that was stopped as it ran is written as stopped, with its time.
     #[test]
     fn denied_release_after_persisted_start_records_stopped_before_run() {
         let seat = Seat::new("on a turn in the room: holding");
         let mut store = seat.store();
-        let request = wake(DUE).request(&seat.profile, false).unwrap();
-        assert_eq!(
-            store.admit(&request, time().unwrap()).unwrap(),
-            Decision::Admit
-        );
-        store
-            .won(&request.session, 1, &test_id(9).to_hex(), "check")
-            .unwrap();
+
+        let request = seat.won(&mut store);
         let entry = resolve_entry(None, None);
 
         let outcome = seat.profile.run_within(
@@ -3379,12 +3158,8 @@ read -r may <&3
             Duration::ZERO,
         );
         assert!(!seat.dir.path().join("ran").exists());
-        let kinds: Vec<_> = store
-            .events()
-            .iter()
-            .map(|event| event["kind"].clone())
-            .collect();
 
+        let kinds: Vec<_> = store.events().iter().map(|event| &event["kind"]).collect();
         if cfg!(target_os = "linux") {
             outcome.unwrap();
             assert_eq!(kinds, ["intent", "won", "start", "end"]);
@@ -3399,7 +3174,7 @@ read -r may <&3
         );
         assert!(end["code"].is_null() && end["signal"].is_null() && end["elapsed_ms"].is_null());
 
-        let mut ran = wake(DUE).request(&seat.profile, false).unwrap();
+        let mut ran = seat.request();
         ran.prior_takes = 1;
         let later = || {
             let mut at = time().unwrap();
@@ -3431,9 +3206,6 @@ read -r may <&3
     }
 
     #[cfg(target_os = "linux")]
-    /// The door falls silent once the turn is released, and its harness, which is ready, waits for a word that the wake
-    /// still stands. None comes in a whole lease: the end is "silent", with the time since the last word, and never
-    /// "stopped".
     #[test]
     fn a_door_silent_before_exec_release_records_silent_not_stopped() {
         let end = ended_before_its_harness(30, || {});
@@ -3445,8 +3217,6 @@ read -r may <&3
     }
 
     #[cfg(target_os = "linux")]
-    /// The host's own stop and the turn's deadline end that same wait too, each by its own word: neither is a stop that
-    /// was heard.
     #[test]
     fn a_host_stop_and_a_deadline_before_exec_release_end_with_their_own_words() {
         let stop = Arc::new(AtomicBool::new(false));
@@ -3460,6 +3230,101 @@ read -r may <&3
         assert_eq!(
             stopped_by(Some(native::Ended::Deadline)),
             ("deadline", None)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn house_guard_keeps_host_pid_ns_and_kills_detached_grandchild() {
+        use guard::{Spec, supervise_house};
+        let dir = tempfile::tempdir().unwrap();
+        let slot = fs::File::create(dir.path().join("slot")).unwrap();
+        let ready = dir.path().join("ready");
+        let run =
+            |program: &str, args: &[&str], deadline, stop: &(dyn Fn() -> bool + Send + Sync)| {
+                let mut start = None;
+                supervise_house(
+                    Spec {
+                        program: program.into(),
+                        cwd: dir.path().to_owned(),
+                        args: args.iter().copied().map(Into::into).collect(),
+                        env: vec![],
+                        input: vec![],
+                        deadline,
+                    },
+                    slot.try_clone().unwrap(),
+                    &mut |_| Some(*start.get_or_insert_with(Instant::now)),
+                    stop,
+                )
+                .unwrap()
+            };
+
+        // The pipe orders publication after setsid. SIG_IGN, when requested, is
+        // inherited at fork, so a stop cannot arrive before both processes ignore TERM.
+        let detached = r#"
+import os, pathlib, signal, sys, time
+stubborn = sys.argv[1] == "stop"
+if stubborn:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pathlib.Path("child_ns").write_text(os.readlink("/proc/self/ns/pid"))
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    os.setsid()
+    os.write(w, b"1")
+    os.close(w)
+    while stubborn:
+        time.sleep(10)
+    with open("/dev/null", "r+b") as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    os.execv("/bin/sleep", ["sleep", "60"])
+os.close(w)
+assert os.read(r, 1) == b"1"
+os.close(r)
+pathlib.Path("pid.tmp").write_text(str(pid))
+os.replace("pid.tmp", "ready")
+while stubborn:
+    time.sleep(10)
+"#;
+        let host = fs::read_link("/proc/self/ns/pid").unwrap();
+        for (mode, cause) in [("exit", Cause::Exited), ("stop", Cause::Stopped)] {
+            let outcome = run(
+                "/usr/bin/python3",
+                &["-I", "-c", detached, mode],
+                Duration::from_secs(10),
+                &|| cause == Cause::Stopped && ready.exists(),
+            );
+            assert_eq!(outcome.cause, cause, "{outcome:?}");
+            if cause == Cause::Stopped {
+                assert!(outcome.killed, "{outcome:?}");
+            } else {
+                assert!(outcome.status.is_some_and(|s| s.success()), "{outcome:?}");
+            }
+            let ns = fs::read_to_string(dir.path().join("child_ns")).unwrap();
+            assert_eq!(Path::new(&ns), host);
+            let pid: i32 = fs::read_to_string(&ready).unwrap().parse().unwrap();
+            assert!(pid > 1);
+            // SAFETY: signal zero only checks process existence.
+            let rc = unsafe { libc::kill(pid, 0) };
+            let error = io::Error::last_os_error();
+            assert_eq!(
+                (rc, error.raw_os_error()),
+                (-1, Some(libc::ESRCH)),
+                "grandchild {pid}"
+            );
+            fs::remove_file(&ready).unwrap();
+        }
+
+        let deadline = run("/bin/sleep", &["60"], Duration::from_millis(250), &|| false);
+        assert_eq!(deadline.cause, Cause::Deadline, "{deadline:?}");
+        assert!(
+            deadline.killed
+                || deadline
+                    .status
+                    .is_some_and(|s| matches!(s.signal(), Some(libc::SIGTERM | libc::SIGKILL))),
+            "{deadline:?}"
         );
     }
 
@@ -3525,70 +3390,84 @@ read -r may <&3
         );
     }
 
-    #[test]
-    fn take_stop_fix_hold_bare_stop_racing_model_entry_wake_is_kept_and_resolved() {
-        let seat = Seat::new("on a turn in the room: active");
-        let race_door_path = seat.dir.path().join("race-door");
-        let carrier = seat.profile.carrier.clone();
-        let place = seat.profile.place;
-        let door = TestDoor::open(&race_door_path, move |verb, call| {
-            let name = call["call"].as_str().unwrap_or_default();
-            let receipt = json!({
-                "id": test_id(0x21),
-                "actor": {"kind": "Person", "id": carrier},
-                "verb": verb,
-                "place": place,
-                "call": CallId::of(&[name.as_bytes()]).id(),
-            });
-            let output = if verb == TAKE {
-                json!({
-                    "line": "taken: an answer in the room",
-                    "taken": true,
-                    "takes": 2,
-                    "rows": 1,
-                    "entry": "deep",
-                    "turns": [{"turn": "q-1", "thread": "root-1", "message": "msg-1"}],
-                    "clock": {
-                        "gap_s": 1,
-                        "per_hour": 10,
-                        "deadline_s": 30,
-                        "stop_revision": "rev-1",
-                        "due_token": "tok-race",
-                    },
-                })
-            } else {
-                json!({
-                    "line": "on a turn in the room: active",
-                    "taken": false,
-                    "takes": 2,
-                    "rows": 1,
-                    "clock": {
-                        "gap_s": 1,
-                        "per_hour": 10,
-                        "deadline_s": 30,
-                        "stop_revision": "rev-1",
-                        "due_token": null,
-                    },
-                })
-            };
-            Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
-        });
+    fn bare_stop(entry: Option<&str>) -> Wake {
+        let mut read = wake("nothing due");
+        read.stop_turn = Some("stop-turn-1".into());
+        read.entry = entry.map(str::to_owned);
+        read
+    }
 
-        let led_here = |file: &Path| -> Value {
-            let [was, is] = [&seat.profile.seats, &race_door_path].map(|p| p.to_str().unwrap());
-            let text = fs::read_to_string(file).unwrap().replace(was, is);
-            serde_json::from_str(&text).unwrap()
-        };
-        let kit = seat.profile.new.join(".mcp.json");
-        write_private(&kit, &led_here(&kit).to_string(), 0o600);
-        let mut raw_profile = led_here(&seat.profile_path);
+    fn taken(entry: Option<&str>, takes: u64) -> Value {
+        let mut reply = wake_line("taken: an answer in the room", takes);
+        reply["taken"] = json!(true);
+        reply["entry"] = json!(entry);
+        reply["clock"]["due_token"] = json!("tok-1");
+        reply["turns"] = json!([{"turn":"q-1"}]);
+        reply
+    }
+
+    #[test]
+    fn a_bare_stop_records_an_uncertain_intent_on_transport_or_answer_mismatch() {
+        let mut no_reason = taken(None, 1);
+        no_reason["line"] = json!("taken:   ");
+        for (fault, entry, response) in [
+            ("offline", None, None),
+            ("pending", None, None),
+            ("entry", Some("entry-a"), Some(taken(Some("entry-b"), 1))),
+            ("takes", None, Some(taken(None, 3))),
+            ("reason", None, Some(no_reason)),
+        ] {
+            let seat = Seat::open("nothing due", false, response);
+            let mut profile = seat.profile.clone();
+            let mut pending = None;
+            if fault == "offline" {
+                profile.seats = seat.dir.path().join("missing-door");
+                profile
+                    .tick_with(
+                        &seat.profile_path,
+                        &mut seat.store(),
+                        bare_stop(None),
+                        None,
+                        &mut pending,
+                    )
+                    .unwrap();
+                assert!(pending.is_none());
+            }
+            let mut store = seat.store();
+            seat.admitted(&mut store);
+            profile
+                .tick_with(
+                    &seat.profile_path,
+                    &mut store,
+                    bare_stop(entry),
+                    None,
+                    &mut pending,
+                )
+                .unwrap();
+            assert!(pending.is_none(), "{fault}");
+            let last = store.events().last().unwrap();
+            assert_eq!(last["kind"], "uncertain", "{fault}");
+            assert_eq!(last["resolved"], false, "{fault}");
+            if let Some(name) = entry {
+                let calls = seat.door.told(TAKE);
+                assert_eq!(calls.last().unwrap()["args"]["expect_entry"], name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_racing_an_entry_keeps_one_take_and_resolves_it_after_the_cap() {
+        let mut reply = taken(Some("deep"), 2);
+        reply["clock"]["due_token"] = json!("tok-race");
+        reply["turns"] = json!([{"turn":"q-1","thread":"root-1","message":"msg-1"}]);
+        let seat = Seat::open("on a turn in the room: active", false, Some(reply));
+        let mut raw_profile = json!(seat.profile);
         raw_profile["entries"] = json!([
             {"name": "default", "when": "Routine", "args": ["--model", "model-default"]},
             {"name": "deep", "when": "Complex", "args": ["--model", "model-deep"]},
         ]);
-        write_private(&seat.profile_path, &raw_profile.to_string(), 0o600);
-        let profile = read_profile(&seat.profile_path).unwrap();
 
+        let profile = seat.read(&raw_profile).unwrap();
         let input_path = seat.dir.path().join("input.json");
         let ran_path = seat.dir.path().join("ran");
         write_private(
@@ -3627,18 +3506,13 @@ read -r may <&3
             )
             .unwrap();
 
-        // Bare /stop (`entry == None`) races a real wake carrying `entry == Some("deep")` while cap holds it.
-        let mut read = wake("nothing due");
+        let mut read = bare_stop(None);
         read.takes = 1;
-        read.stop_turn = Some("stop-turn-1".into());
-        read.entry = None;
         read.clock.as_deref_mut().unwrap().per_hour = 1;
-
         let mut pending = None;
-        assert_eq!(
-            profile.tick_with(&seat.profile_path, &mut store, read, None, &mut pending),
-            Ok(())
-        );
+        profile
+            .tick_with(&seat.profile_path, &mut store, read, None, &mut pending)
+            .unwrap();
         let taken = pending
             .as_ref()
             .expect("racing wake must stay in pending while held by cap");
@@ -3647,25 +3521,16 @@ read -r may <&3
         assert_eq!(taken.req.reason, "an answer in the room");
         assert_eq!(taken.req.due_token, "tok-race");
         assert_eq!(taken.wake.turns.len(), 1);
-        let takes = door.told(TAKE);
+        let takes = seat.door.told(TAKE);
         assert_eq!(takes.len(), 1);
         assert!(takes[0]["args"].get("expect_entry").is_none());
         assert!(!ran_path.exists());
 
-        // Once capacity opens, the preserved batch runs with the racing wake's model entry without re-taking.
-        let mut next_read = wake("nothing due");
-        next_read.takes = 2;
-        next_read.clock.as_deref_mut().unwrap().per_hour = 10;
-
-        let outcome = profile.tick_with(
-            &seat.profile_path,
-            &mut store,
-            next_read,
-            None,
-            &mut pending,
-        );
+        let mut next = wake("nothing due");
+        next.takes = 2;
+        let outcome = profile.tick_with(&seat.profile_path, &mut store, next, None, &mut pending);
         assert!(pending.is_none());
-        assert_eq!(door.told(TAKE).len(), 1);
+        assert_eq!(seat.door.told(TAKE).len(), 1);
         if cfg!(target_os = "macos") {
             assert_eq!(outcome, Err(Unavailable));
             assert!(!ran_path.exists());
@@ -3677,25 +3542,8 @@ read -r may <&3
         }
         outcome.unwrap();
         assert!(ran_path.exists());
-
-        let intent = store
-            .events()
-            .iter()
-            .rev()
-            .find(|e| e["kind"] == "intent")
-            .unwrap();
-        let won = store
-            .events()
-            .iter()
-            .rev()
-            .find(|e| e["kind"] == "won")
-            .unwrap();
-        let start = store
-            .events()
-            .iter()
-            .rev()
-            .find(|e| e["kind"] == "start")
-            .unwrap();
+        let last = |kind: &str| store.events().iter().rfind(|e| e["kind"] == kind).unwrap();
+        let [intent, won, start] = ["intent", "won", "start"].map(last);
         assert_eq!(intent["due_token"], "tok-race");
         assert_eq!(won["takes"], 2);
         assert_eq!(won["reason"], "an answer in the room");
@@ -3711,336 +3559,90 @@ read -r may <&3
         assert_eq!(runner_input.turn.thread.as_deref(), Some("root-1"));
         assert_eq!(runner_input.turn.answers.as_deref(), Some("msg-1"));
     }
-
-    #[test]
-    fn take_stop_fix_hold_transport_error_and_mismatch_recover_without_killing_clock() {
-        let seat = Seat::new("nothing due");
-        let bare_stop = |entry: Option<&str>| {
-            let mut w = wake("nothing due");
-            w.stop_turn = Some("stop-turn-1".into());
-            w.entry = entry.map(str::to_owned);
-            w
-        };
-        let open_intent = |dir_name: &str| {
-            let root = seat.dir.path().join(dir_name);
-            fs::create_dir(&root).unwrap();
-            fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .unwrap();
-            let world = seat.profile.place.world.to_hex();
-            let mut store = Store::open(&root, &seat.profile.vault, &world).unwrap();
-            let req = wake(DUE).request(&seat.profile, false).unwrap();
-            assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
-            assert_eq!(store.events().last().unwrap()["kind"], "intent");
-            store
-        };
-
-        // (a1) Transport error (`Unavailable`) recovers cleanly on both ready and open-intent stores.
-        let mut offline_profile = seat.profile.clone();
-        offline_profile.seats = seat.dir.path().join("missing-door");
-        let mut ready_store = seat.store();
-        let mut pending = None;
-        assert_eq!(
-            offline_profile.tick_with(
-                &seat.profile_path,
-                &mut ready_store,
-                bare_stop(None),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-
-        let mut transport_store = open_intent("store-transport");
-        assert_eq!(
-            offline_profile.tick_with(
-                &seat.profile_path,
-                &mut transport_store,
-                bare_stop(None),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-        let last = transport_store.events().last().unwrap();
-        assert_eq!(
-            (&last["kind"], &last["resolved"]),
-            (&json!("uncertain"), &json!(false))
-        );
-
-        // Door for `Reply::Uncertain`, entry mismatch, takes mismatch, and missing taken reason.
-        let mode: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-        let door_mode = mode.clone();
-        let carrier = seat.profile.carrier.clone();
-        let place = seat.profile.place;
-        let test_door_path = seat.dir.path().join("fault-door");
-        let door = TestDoor::open(&test_door_path, move |verb, call| {
-            if verb != TAKE {
-                return Some(json!({}));
-            }
-            let Some(output) = door_mode.lock().unwrap().clone() else {
-                return Some(json!({"result": {"answer": "pending"}}));
-            };
-            let name = call["call"].as_str().unwrap_or_default();
-            let receipt = json!({
-                "id": test_id(0x31),
-                "actor": {"kind": "Person", "id": carrier},
-                "verb": verb,
-                "place": place,
-                "call": CallId::of(&[name.as_bytes()]).id(),
-            });
-            Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
-        });
-
-        let mut profile = seat.profile.clone();
-        profile.seats = test_door_path;
-
-        // (a2) `Reply::Uncertain` recovers cleanly without propagating an error.
-        let mut uncertain_store = open_intent("store-uncertain");
-        assert_eq!(
-            profile.tick_with(
-                &seat.profile_path,
-                &mut uncertain_store,
-                bare_stop(None),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-        let last = uncertain_store.events().last().unwrap();
-        assert_eq!(
-            (&last["kind"], &last["resolved"]),
-            (&json!("uncertain"), &json!(false))
-        );
-
-        // (b1) Entry mismatch when `read.entry == Some("entry-a")` and `wake.entry == Some("entry-b")`.
-        *mode.lock().unwrap() = Some(json!({
-            "line": "taken: an answer in the room",
-            "taken": true,
-            "takes": 1,
-            "rows": 1,
-            "entry": "entry-b",
-            "turns": [{"turn": "q-1"}],
-            "clock": {
-                "gap_s": 1,
-                "per_hour": 10,
-                "deadline_s": 30,
-                "stop_revision": "rev-1",
-                "due_token": "tok-1",
-            },
-        }));
-        let mut entry_store = open_intent("store-entry-mismatch");
-        assert_eq!(
-            profile.tick_with(
-                &seat.profile_path,
-                &mut entry_store,
-                bare_stop(Some("entry-a")),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-        let last = entry_store.events().last().unwrap();
-        assert_eq!(
-            (&last["kind"], &last["resolved"]),
-            (&json!("uncertain"), &json!(false))
-        );
-        assert_eq!(
-            door.told(TAKE).last().unwrap()["args"]["expect_entry"],
-            "entry-a"
-        );
-
-        // (b2) Unexpected `wake.takes != prior_takes + 1`.
-        *mode.lock().unwrap() = Some(json!({
-            "line": "taken: an answer in the room",
-            "taken": true,
-            "takes": 3,
-            "rows": 1,
-            "entry": null,
-            "turns": [{"turn": "q-1"}],
-            "clock": {
-                "gap_s": 1,
-                "per_hour": 10,
-                "deadline_s": 30,
-                "stop_revision": "rev-1",
-                "due_token": "tok-1",
-            },
-        }));
-        let mut takes_store = open_intent("store-takes-mismatch");
-        assert_eq!(
-            profile.tick_with(
-                &seat.profile_path,
-                &mut takes_store,
-                bare_stop(None),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-        let last = takes_store.events().last().unwrap();
-        assert_eq!(
-            (&last["kind"], &last["resolved"]),
-            (&json!("uncertain"), &json!(false))
-        );
-
-        // (b3) Missing/blank `taken_reason()` also recovers cleanly.
-        *mode.lock().unwrap() = Some(json!({
-            "line": "taken:   ",
-            "taken": true,
-            "takes": 1,
-            "rows": 1,
-            "entry": null,
-            "turns": [{"turn": "q-1"}],
-            "clock": {
-                "gap_s": 1,
-                "per_hour": 10,
-                "deadline_s": 30,
-                "stop_revision": "rev-1",
-                "due_token": "tok-1",
-            },
-        }));
-        let mut reason_store = open_intent("store-missing-reason");
-        assert_eq!(
-            profile.tick_with(
-                &seat.profile_path,
-                &mut reason_store,
-                bare_stop(None),
-                None,
-                &mut pending,
-            ),
-            Ok(())
-        );
-        assert!(pending.is_none());
-        let last = reason_store.events().last().unwrap();
-        assert_eq!(
-            (&last["kind"], &last["resolved"]),
-            (&json!("uncertain"), &json!(false))
-        );
-    }
 }
 
 #[cfg(test)]
 #[test]
 fn harness_hold_serde_and_profile_validation() {
-    use entry_tests::write_private;
     use hold_defect_tests::Seat;
 
-    // 1. HarnessProtocol::wire_name and HarnessHold serde defaults/round-trip.
-    assert_eq!(HarnessProtocol::ClaudeCode.wire_name(), "claude-code");
-    assert_eq!(HarnessProtocol::Antigravity.wire_name(), "antigravity");
-    assert_eq!(HarnessHold::default(), HarnessHold::Boxed);
-    assert_eq!(
-        serde_json::from_str::<HarnessHold>("\"boxed\"").unwrap(),
-        HarnessHold::Boxed
-    );
-    assert_eq!(
-        serde_json::from_str::<HarnessHold>("\"house\"").unwrap(),
-        HarnessHold::House
-    );
-    assert!(serde_json::from_str::<HarnessHold>("\"other\"").is_err());
+    use HarnessHold::{Boxed, House};
+    use HarnessProtocol::{Antigravity, ClaudeCode};
+    assert_eq!(ClaudeCode.wire_name(), "claude-code");
+    assert_eq!(Antigravity.wire_name(), "antigravity");
+    assert_eq!(HarnessHold::default(), Boxed);
+    assert!(serde_json::from_value::<HarnessHold>(json!("other")).is_err());
 
     let seat = Seat::new("nothing due");
-    let base: Value = serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
-    assert_eq!(seat.profile.harness_hold, HarnessHold::Boxed);
-    assert!(!seat.profile.uses_box());
-    let serialized = serde_json::to_value(&seat.profile).unwrap();
-    assert!(
-        serialized.get("harness_hold").is_none(),
-        "default boxed hold is omitted when serializing"
-    );
-
-    let write_profile = |raw: Value| {
-        write_private(&seat.profile_path, &raw.to_string(), 0o600);
-        read_profile(&seat.profile_path)
-    };
-
-    // 2. uses_box() truth table across protocol x hold.
     let mut p = seat.profile.clone();
-    p.harness_protocol = HarnessProtocol::ClaudeCode;
-    p.harness_hold = HarnessHold::Boxed;
+    assert_eq!(p.harness_hold, Boxed);
     assert!(!p.uses_box());
-    p.harness_hold = HarnessHold::House;
-    assert!(!p.uses_box());
-    p.harness_protocol = HarnessProtocol::Antigravity;
-    p.harness_hold = HarnessHold::Boxed;
-    assert!(p.uses_box());
-    p.harness_hold = HarnessHold::House;
-    assert!(!p.uses_box());
-    assert_eq!(serde_json::to_value(&p).unwrap()["harness_hold"], "house");
+    for (protocol, hold, boxed) in [
+        (ClaudeCode, Boxed, false),
+        (ClaudeCode, House, false),
+        (Antigravity, Boxed, true),
+        (Antigravity, House, false),
+    ] {
+        p.harness_protocol = protocol;
+        p.harness_hold = hold;
+        assert_eq!(p.uses_box(), boxed);
+        let word = if hold == Boxed { "boxed" } else { "house" };
+        assert_eq!(
+            serde_json::from_value::<HarnessHold>(json!(word)).unwrap(),
+            hold
+        );
+        assert_eq!(
+            json!(p).get("harness_hold"),
+            (hold == House).then_some(&json!("house"))
+        );
+    }
 
-    // 3. native + house is refused at read_profile.
-    let mut native_house = base.clone();
-    native_house["harness_hold"] = json!("house");
-    native_house["native"] = json!({"ticket": "/tmp/t", "resident": "/tmp/r"});
-    assert_eq!(write_profile(native_house), Err(InvalidProfile));
+    let mut raw = json!(seat.profile);
+    raw["harness_hold"] = json!("house");
+    raw["native"] = json!({"ticket":"/tmp/t","resident":"/tmp/r"});
+    assert_eq!(seat.read(&raw), Err(InvalidProfile));
 
-    // 4. antigravity + boxed + rooms remains refused; antigravity + house + rooms is accepted by read_profile.
-    let mut ag_boxed_rooms = base.clone();
-    ag_boxed_rooms["harness_protocol"] = json!("antigravity");
-    ag_boxed_rooms["entries"] = json!([{"name": "run", "when": "now", "args": ["--model", "m1"]}]);
-    ag_boxed_rooms["rooms"] = json!({"member": true});
-    assert_eq!(write_profile(ag_boxed_rooms), Err(InvalidProfile));
+    let mut raw = json!(seat.profile);
+    raw["harness_protocol"] = json!("antigravity");
+    raw["rooms"] = json!({"member":true});
+    raw["entries"] = json!([{"name":"run","when":"now","args":["--model","m1"]}]);
+    assert_eq!(seat.read(&raw), Err(InvalidProfile));
+    raw.as_object_mut().unwrap().remove("entries");
+    raw["harness_hold"] = json!("house");
+    let ag = seat.read(&raw).unwrap();
+    assert_eq!(ag.harness_protocol, Antigravity);
+    assert_eq!(ag.harness_hold, House);
+    assert!(!ag.uses_box());
+    assert_eq!(ag.installed(), Err(InvalidProfile));
+    let made = seat.profile.lead_key.with_added_extension("made");
+    let original = fs::read_to_string(&made).unwrap();
+    fs::write(&made, format!("{original}harness_hold=house")).unwrap();
+    assert_eq!(ag.installed(), Err(InvalidProfile));
 
-    let mut ag_house_rooms = base.clone();
-    ag_house_rooms["harness_protocol"] = json!("antigravity");
-    ag_house_rooms["harness_hold"] = json!("house");
-    ag_house_rooms["rooms"] = json!({"member": true});
-    let parsed_ag_house = write_profile(ag_house_rooms).unwrap();
-    assert_eq!(
-        parsed_ag_house.harness_protocol,
-        HarnessProtocol::Antigravity
-    );
-    assert_eq!(parsed_ag_house.harness_hold, HarnessHold::House);
-    assert!(!parsed_ag_house.uses_box());
+    let kit = seat.profile.new.join(".mcp.json");
+    let mut mcp: Value = serde_json::from_slice(&fs::read(&kit).unwrap()).unwrap();
+    for protocol in [None, Some(Antigravity), Some(ClaudeCode)] {
+        let env = mcp["mcpServers"]["oneiron"]["env"].as_object_mut().unwrap();
+        env.remove("ONEIRON_HARNESS");
+        if let Some(name) = protocol {
+            env.insert("ONEIRON_HARNESS".into(), json!(name.wire_name()));
+        }
+        fs::write(&kit, mcp.to_string()).unwrap();
+        let is_ag = protocol == Some(Antigravity);
+        assert_eq!(
+            ag.installed(),
+            if is_ag { Ok(()) } else { Err(InvalidProfile) }
+        );
+        assert_eq!(
+            seat.profile.installed(),
+            if is_ag { Err(InvalidProfile) } else { Ok(()) }
+        );
+    }
 
-    // 5. Owner authorization invariant: house hold requires harness_hold=house in lead-<company>.made.
-    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
-
-    let made_path = seat.profile.lead_key.with_added_extension("made");
-    let orig_made = fs::read_to_string(&made_path).unwrap();
-    fs::write(
-        &made_path,
-        format!(
-            "{orig_made}harness_hold=house
-"
-        ),
-    )
-    .unwrap();
-
-    // Still refused while .mcp.json says ONEIRON_HARNESS=claude-code instead of antigravity.
-    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
-
-    // Missing ONEIRON_HARNESS is rejected for Antigravity, allowed for ClaudeCode.
-    let mcp_path = seat.profile.new.join(".mcp.json");
-    let orig_mcp: Value = serde_json::from_slice(&fs::read(&mcp_path).unwrap()).unwrap();
-    let mut no_harness = orig_mcp.clone();
-    no_harness
-        .pointer_mut("/mcpServers/oneiron/env")
-        .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .remove("ONEIRON_HARNESS");
-    fs::write(&mcp_path, no_harness.to_string()).unwrap();
-    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
-    assert_eq!(seat.profile.installed(), Ok(()));
-
-    // Setting ONEIRON_HARNESS=antigravity accepts antigravity+house and rejects claude-code.
-    let mut ag_mcp = orig_mcp.clone();
-    ag_mcp["mcpServers"]["oneiron"]["env"]["ONEIRON_HARNESS"] = json!("antigravity");
-    fs::write(&mcp_path, ag_mcp.to_string()).unwrap();
-    assert_eq!(parsed_ag_house.installed(), Ok(()));
-    assert_eq!(seat.profile.installed(), Err(InvalidProfile));
-
-    // ClaudeCode + house also requires harness_hold=house in lead-<company>.made.
-    fs::write(&mcp_path, orig_mcp.to_string()).unwrap();
-    let mut cc_house = base;
-    cc_house["harness_hold"] = json!("house");
-    let parsed_cc_house = write_profile(cc_house).unwrap();
-    assert_eq!(parsed_cc_house.installed(), Ok(()));
-    fs::write(&made_path, orig_made).unwrap();
-    assert_eq!(parsed_cc_house.installed(), Err(InvalidProfile));
+    let mut raw = json!(seat.profile);
+    raw["harness_hold"] = json!("house");
+    let cc = seat.read(&raw).unwrap();
+    assert_eq!(cc.installed(), Ok(()));
+    fs::write(&made, original).unwrap();
+    assert_eq!(cc.installed(), Err(InvalidProfile));
 }

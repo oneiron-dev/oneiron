@@ -2285,44 +2285,46 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_emit_and_hook_variants() {
+    fn cli_paths_accept_either_form_only_once() {
         let parse = |line: &str| {
             parse_cli(
                 &line
                     .split_whitespace()
-                    .map(str::to_owned)
+                    .map(String::from)
                     .collect::<Vec<_>>(),
             )
         };
-        let at = |path: &str| Some(PathBuf::from(path));
-        for (line, action) in [
-            (
-                "emit",
-                CliAction::Emit {
-                    binding: None,
-                    codex_dir: None,
-                },
-            ),
-            (
-                "emit --codex-dir /c --binding=/k",
-                CliAction::Emit {
-                    binding: at("/k"),
-                    codex_dir: at("/c"),
-                },
-            ),
-            (
-                "hook UserPromptSubmit --binding /k",
+        let emit = |binding: Option<&str>, dir: Option<&str>| CliAction::Emit {
+            binding: binding.map(PathBuf::from),
+            codex_dir: dir.map(PathBuf::from),
+        };
+        assert_eq!(parse("emit").unwrap(), emit(None, None));
+        for args in ["--codex-dir /c --binding=/k", "--binding /k --codex-dir=/c"] {
+            assert_eq!(
+                parse(&format!("emit {args}")).unwrap(),
+                emit(Some("/k"), Some("/c"))
+            );
+        }
+        for event in HOOK_EVENTS {
+            let args = format!("hook {} --binding /k", event.as_str());
+            assert_eq!(
+                parse(&args).unwrap(),
                 CliAction::Hook {
-                    event: HookEvent::UserPromptSubmit,
-                    binding: "/k".into(),
-                },
-            ),
+                    event,
+                    binding: "/k".into()
+                }
+            );
+        }
+        for args in [
+            "hook Stop",
+            "hook Unknown --binding /k",
+            "emit --codex-dir",
+            "hook Stop --codex-dir /c --binding /k",
         ] {
-            assert_eq!(parse(line).unwrap(), action, "{line}");
+            assert!(parse(args).is_err(), "{args}");
         }
-        for line in ["hook Stop", "hook Unknown --binding /k"] {
-            assert!(parse(line).is_err(), "{line}");
-        }
+        let dup = parse("hook --binding a Stop --binding=b").unwrap_err();
+        assert_eq!(dup, "duplicate argument: --binding");
     }
 
     /// A binding is words and nothing a shell would run, on this machine alone, and holds no key.
@@ -2363,38 +2365,6 @@ mod tests {
         }
     }
 
-    /// The hooks are put beside a person's own, once, however often.
-    #[test]
-    fn merge_hooks_preserves_unrelated_config_and_is_idempotent() {
-        let theirs = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
-        let before = json!({"customSetting": {"keep": true}, "hooks": {"PreToolUse": [theirs("/usr/bin/audit")], "Stop": [theirs("/bin/stop")]}});
-        let mut doc = before.clone();
-        for _again in 0..2 {
-            merge_hooks_config(
-                &mut doc,
-                Path::new("/opt/company_codex"),
-                Path::new("/ws/kit.txt"),
-            )
-            .unwrap();
-        }
-        assert_eq!(doc["customSetting"], before["customSetting"]);
-        for (event, own) in [("PreToolUse", 1), ("Stop", 1)] {
-            assert_eq!(
-                doc["hooks"][event].as_array().unwrap()[..own],
-                before["hooks"][event].as_array().unwrap()[..]
-            );
-        }
-        for event in HOOK_EVENTS.map(|event| event.as_str()) {
-            let command = format!("/opt/company_codex hook {event} --binding /ws/kit.txt");
-            assert_eq!(
-                doc["hooks"][event].to_string().matches(&command).count(),
-                1,
-                "{event}"
-            );
-        }
-    }
-
-    /// What was said is read from the session's own transcript, after its header, past the exchanges known before.
     #[test]
     fn transcript_verification_matches_own_session_and_rejects_foreign() {
         let session = SessionId::parse("s-1").unwrap();
@@ -2446,18 +2416,6 @@ mod tests {
         }
     }
 
-    /// An event says its session and its prompt; nothing else in it is heard.
-    #[test]
-    fn event_input_ignores_override_fields_and_rejects_mismatched_event() {
-        let input = json!({"session_id": "s-42", "hook_event_name": "UserPromptSubmit", "prompt": "do work", "ONEIRON_DOOR": "/evil", "binding": "/evil"}).to_string();
-        let parsed = parse_event_input(HookEvent::UserPromptSubmit, &input).unwrap();
-        assert_eq!(
-            (parsed.session_id.as_str(), parsed.prompt.as_deref()),
-            ("s-42", Some("do work"))
-        );
-        assert!(parse_event_input(HookEvent::Stop, &input).is_err());
-    }
-
     /// A rollout of `session` in `dir`, whose last line Codex is still writing.
     fn rollout(dir: &Path, name: &str, session: &str) -> String {
         let meta = json!({"type": "session_meta", "payload": {"id": session}});
@@ -2491,72 +2449,56 @@ mod tests {
     }
 
     #[test]
-    fn a_session_log_is_its_own_rollout_and_never_another_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let sid = SessionId::parse("codex-session-1").unwrap();
-        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
-        let foreign = rollout(dir.path(), "foreign.jsonl", "codex-session-OTHER");
-        let binding = recording_binding(dir.path());
-        let log = |bound: Option<&str>, named: Option<&str>| {
-            let state = new_session_state(&binding, &sid, bound.map(str::to_string));
-            session_log(&state, named, &sid)
+    fn start_and_end_pass_only_the_sessions_own_log_and_release_its_state() {
+        use HookEvent::{SessionEnd, UserPromptSubmit};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let binding = recording_binding(dir);
+        let sent = dir.join("ran");
+        let take = |event: &str| {
+            let ran = fs::read_to_string(&sent).unwrap();
+            fs::remove_file(&sent).unwrap();
+            let (args, input) = ran.split_once('\n').unwrap();
+            assert!(
+                args.ends_with(&format!("hook {event} --session s-42")),
+                "{args}"
+            );
+            serde_json::from_str::<Value>(input).unwrap()
         };
-        assert_eq!(log(None, Some(&own)), Some(own.clone()));
-        assert_eq!(log(Some(&own), Some(&foreign)), Some(own.clone()));
-        for other in [Some(&*foreign), Some("/no/such/rollout.jsonl"), None] {
-            assert_eq!(log(None, other), None);
-            assert_eq!(log(other, Some(&own)), other.is_none().then(|| own.clone()));
+        let missing = dir.join("missing.jsonl");
+        let input =
+            json!({"session_id":"s-42","prompt":"do work","hook_event_name":"UserPromptSubmit",
+                          "transcript_path":missing,"ONEIRON_DOOR":"/other","binding":"/other"})
+            .to_string();
+        assert!(parse_event_input(HookEvent::Stop, &input).is_err());
+        let prompt = parse_event_input(UserPromptSubmit, &input).unwrap();
+        assert!(handle_hook(UserPromptSubmit, &binding, &prompt).is_err());
+        let payload = take("start");
+        assert_eq!(payload["session_log"], json!(missing));
+        assert_eq!(payload["prompt"], "do work");
+
+        let sid = &prompt.session_id;
+        let own = rollout(dir, "own.jsonl", sid.as_str());
+        let foreign = rollout(dir, "foreign.jsonl", "other");
+        let own = Some(own.as_str());
+        let check = |bound: Option<&str>, named: Option<&str>, send: bool| {
+            let state = new_session_state(&binding, sid, bound.map(str::to_owned));
+            save_session_state(&binding, &state).unwrap();
+            let event =
+                json!({"session_id":"s-42","hook_event_name":"SessionEnd","transcript_path":named});
+            let input = parse_event_input(SessionEnd, &event.to_string()).unwrap();
+            handle_hook(SessionEnd, &binding, &input).unwrap();
+            assert_eq!(sent.exists(), send, "{bound:?} {named:?}");
+            if send {
+                assert_eq!(take("end"), json!({"session_id":"s-42","session_log":own}));
+            }
+            assert!(load_session_state(&binding, sid).unwrap().is_none());
+        };
+        check(own, None, true);
+        for other in [Some(foreign.as_str()), missing.to_str(), None] {
+            check(None, other, false);
+            check(own, other, true);
+            check(other, own, other.is_none());
         }
-    }
-
-    /// The words of the recording program's one run, and what it was handed.
-    fn ran(dir: &Path) -> (String, Value) {
-        let ran = fs::read_to_string(dir.join("ran")).unwrap();
-        let (words, handed) = ran.split_once('\n').unwrap();
-        (words.to_string(), serde_json::from_str(handed).unwrap())
-    }
-
-    /// A prompt's opening says where its rollout lies, by the event when no session start named it, and also before
-    /// Codex has written it.
-    #[test]
-    fn a_prompt_says_where_its_rollout_lies() {
-        let dir = tempfile::tempdir().unwrap();
-        let binding = recording_binding(dir.path());
-        let log = dir.path().join("rollout-not-yet.jsonl");
-        let event =
-            json!({"session_id": "codex-session-1", "prompt": "count", "transcript_path": log});
-        let input = parse_event_input(HookEvent::UserPromptSubmit, &event.to_string()).unwrap();
-        assert!(handle_user_prompt_submit(&binding, &input).is_err());
-        let (words, handed) = ran(dir.path());
-        assert!(
-            words.ends_with("hook start --session codex-session-1"),
-            "{words}"
-        );
-        assert_eq!(handed["session_log"], json!(log));
-    }
-
-    /// The last hook hands the rollout over with nothing of a turn, while the state that names it still stands, and a
-    /// seat that does not take it holds up neither the harness nor the release.
-    #[test]
-    fn session_end_hands_the_rollout_over_and_releases_the_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let sid = SessionId::parse("codex-session-1").unwrap();
-        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
-        let binding = recording_binding(dir.path());
-        let state = new_session_state(&binding, &sid, Some(own.clone()));
-        save_session_state(&binding, &state).unwrap();
-        let event = json!({"session_id": sid.as_str(), "hook_event_name": "SessionEnd"});
-        let input = parse_event_input(HookEvent::SessionEnd, &event.to_string()).unwrap();
-        handle_session_end(&binding, &input).unwrap();
-        let (words, handed) = ran(dir.path());
-        assert!(
-            words.ends_with("hook end --session codex-session-1"),
-            "{words}"
-        );
-        assert_eq!(
-            handed,
-            json!({"session_id": sid.as_str(), "session_log": own})
-        );
-        assert!(load_session_state(&binding, &sid).unwrap().is_none());
     }
 }

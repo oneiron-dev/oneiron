@@ -1307,13 +1307,7 @@ fn clock_record_checksum_length_validation_and_roundtrip() -> Result<()> {
             .mode(0o600)
             .open(dir.join("events.jsonl"))?;
         let mut hash = file_hash(b"[]");
-        if let Err(err) = save_checksum(&file, &hash) {
-            let code = err.raw_os_error();
-            if code == Some(libc::EOPNOTSUPP) || code == Some(libc::ENOTSUP) {
-                return Ok(());
-            }
-            return Err(err);
-        }
+        save_checksum(&file, &hash)?;
         assert_eq!(checksum(&file)?, hash);
         assert!(Journal::lines(dir, "vault", "world")?.events.is_empty());
         hash[0] ^= 1;
@@ -1332,221 +1326,93 @@ fn inbox_refusal_and_stopped_before_run_preserve_batch_and_vault_owner() -> Resu
         wall_ms: ms,
         boot_id: "boot-1".into(),
     };
-    let req_for = |session: &str, call: &str, reason: &str, gap_s: u64, per_hour: u64| Request {
+    use Decision::{Admit, Gap};
+    use Retry::{Refuse, Stop, StopBeforeStart};
+    enum Retry {
+        Refuse(u64),
+        Stop,
+        StopBeforeStart,
+    }
+    let reason = r#"[{"wake":"wake-1"}]"#;
+    let control = ("rev-1", 60);
+    let cursor = json!(["c1"]);
+    let request = |session: &str| Request {
         session: session.into(),
-        call: call.into(),
+        call: "clock-inbox/inbox-1".into(),
         lead: "lead".into(),
         carrier: String::new(),
         due_token: "wake-1".into(),
         reason: reason.into(),
         prior_takes: 0,
-        gap_s,
-        per_hour,
+        gap_s: 60,
+        per_hour: 1,
         busy: false,
     };
-    let control = ("rev-1", 60);
-    let reason = r#"[{"wake":"wake-1"}]"#;
-    let cursor = json!(["c1"]);
-
-    // 1. Capacity refusal holds batch until reset_ms, preserves cursor & vault_owner,
-    // does not bill refused starts to per_hour, spaces repeated refused retries by gap_s,
-    // and clears held_inbox with vault_owner == S1 upon complete.
-    {
+    let first = request("inbox-1");
+    for attempts in [
+        vec![(Refuse(20_000), 20_000), (Refuse(25_000), 80_000)],
+        vec![(Stop, 10_001)],
+        vec![
+            (Refuse(30_000), 30_000),
+            (Stop, 30_001),
+            (StopBeforeStart, 30_002),
+        ],
+    ] {
         let machine = proofs_host::Machine::new();
         create_dir(&machine.folder().join("vault"))?;
         let mut store = Store::open_clock(machine.folder(), "vault", "world", "room")?;
-        let s1 = req_for("inbox-s1", "clock-inbox/inbox-s1", reason, 60, 1);
-        assert_eq!(
-            store.admit_inbox(&s1, time_at(10_000), control, cursor.clone(), 10_000)?,
-            Decision::Admit
-        );
-        store.won(&s1.session, 1, "receipt-1", reason)?;
-        store.start_with(&s1.session, time_at(10_000), &StartEntry::default())?;
-        store.refuse(&s1.session, Some(1), 50, 20_000)?;
+        let mut at = 10_000;
+        let mut active = first.session.clone();
+        let mut owner = active.clone();
+        let mut reset = None;
+        let decision = store.admit_inbox(&first, time_at(at), control, cursor.clone(), at)?;
+        assert_eq!(decision, Admit);
+        store.won(&active, 1, "receipt-1", reason)?;
 
-        let held1 = store.held_inbox("lead")?.expect("refused batch is held");
-        assert_eq!(held1.held.session, "inbox-s1");
-        assert_eq!(held1.held.takes, 1);
-        assert_eq!(held1.held.receipt, "receipt-1");
-        assert_eq!(held1.cursor, cursor);
-        assert_eq!(held1.reset_ms, Some(20_000));
-        assert_eq!(held1.vault_owner, "inbox-s1");
-        assert_eq!(store.held_inbox("other")?, None);
+        for (i, (outcome, next)) in attempts.into_iter().enumerate() {
+            if !matches!(outcome, StopBeforeStart) {
+                store.start(&active, time_at(at))?;
+            }
+            match outcome {
+                Refuse(until) => {
+                    store.refuse(&active, Some(1), 50, until)?;
+                    reset = Some(until);
+                    owner = active.clone();
+                }
+                Stop | StopBeforeStart => {
+                    store.close(&active, "stopped-before-run", None, None, None)?
+                }
+            }
+            assert_eq!(store.phase, Phase::Ready);
+            let held = store.held_inbox("lead")?.unwrap();
+            assert_eq!(held.held.session, owner);
+            assert_eq!(held.held.takes, 1);
+            assert_eq!(held.held.receipt, "receipt-1");
+            assert_eq!(held.cursor, cursor);
+            assert_eq!(held.reset_ms, reset);
+            assert_eq!(held.vault_owner, first.session);
+            assert_eq!(store.held_inbox("other")?, None);
 
-        // Reject before reset_ms, non-inbox session, or reused session.
-        let s2 = req_for("inbox-s2", &held1.held.call, reason, 60, 1);
-        assert!(
-            store
-                .retry_inbox(&held1, &s2, time_at(19_999), control, 19_999)
-                .is_err()
-        );
-        let bad_prefix = req_for("plain-s2", &held1.held.call, reason, 60, 1);
-        assert!(
-            store
-                .retry_inbox(&held1, &bad_prefix, time_at(20_000), control, 20_000)
-                .is_err()
-        );
-        let reused = req_for("inbox-s1", &held1.held.call, reason, 60, 1);
-        assert!(
-            store
-                .retry_inbox(&held1, &reused, time_at(20_000), control, 20_000)
-                .is_err()
-        );
-
-        // Admit at reset_ms despite gap_s=60 & per_hour=1 (first refusal is unbilled & unspaced).
-        assert_eq!(
-            store.retry_inbox(&held1, &s2, time_at(20_000), control, 20_000)?,
-            Decision::Admit
-        );
-        assert_eq!(store.phase, Phase::Won);
-        store.start_with(&s2.session, time_at(20_000), &StartEntry::default())?;
-        store.refuse(&s2.session, Some(1), 50, 25_000)?;
-
-        // Repeated refusal keeps original vault_owner == S1 and new reset_ms.
-        let held2 = store.held_inbox("lead")?.expect("second refusal is held");
-        assert_eq!(held2.held.session, "inbox-s2");
-        assert_eq!(held2.cursor, cursor);
-        assert_eq!(held2.reset_ms, Some(25_000));
-        assert_eq!(held2.vault_owner, "inbox-s1");
-
-        // Repeated refused retries are spaced by gap_s (60s from 20_000), never billed to per_hour.
-        let s3 = req_for("inbox-s3", &held2.held.call, reason, 60, 1);
-        assert_eq!(
-            store.retry_inbox(&held2, &s3, time_at(25_000), control, 25_000)?,
-            Decision::Gap
-        );
-        assert_eq!(
-            store.retry_inbox(&held2, &s3, time_at(80_000), control, 80_000)?,
-            Decision::Admit
-        );
-        store.start_with(&s3.session, time_at(80_000), &StartEntry::default())?;
-        store.finish(
-            &s3.session,
-            "complete",
-            Some(0),
-            None,
-            Some(100),
-            Some("turn-1"),
-        )?;
-
+            let mut retry = |session: &str, at| {
+                store.retry_inbox(&held, &request(session), time_at(at), control, at)
+            };
+            assert!(retry("plain-2", next).is_err());
+            assert!(retry(&first.session, next).is_err());
+            active = format!("inbox-{}", i + 2);
+            if let Some(until) = reset {
+                assert!(retry(&active, until - 1).is_err());
+                if matches!(outcome, Refuse(t) if t < next) {
+                    assert_eq!(retry(&active, until)?, Gap);
+                }
+            }
+            assert_eq!(retry(&active, next)?, Admit);
+            assert_eq!(store.phase, Phase::Won);
+            at = next;
+        }
+        store.start(&active, time_at(at))?;
+        store.finish(&active, "complete", Some(0), None, Some(100), Some("turn"))?;
         assert_eq!(store.held_inbox("lead")?, None);
-        assert_eq!(store.inbox_turn_owner(&s3.session)?, "inbox-s1");
+        assert_eq!(store.inbox_turn_owner(&active)?, first.session);
     }
-
-    // 2. Post-start_with stopped-before-run holds batch with reset_ms=None, imposes no gap_s or
-    // per_hour penalty, and admits retry_inbox immediately.
-    {
-        let machine = proofs_host::Machine::new();
-        create_dir(&machine.folder().join("vault"))?;
-        let mut store = Store::open_clock(machine.folder(), "vault", "world", "room")?;
-        let s1 = req_for("inbox-a1", "clock-inbox/inbox-a1", reason, 60, 1);
-        assert_eq!(
-            store.admit_inbox(&s1, time_at(10_000), control, cursor.clone(), 10_000)?,
-            Decision::Admit
-        );
-        store.won(&s1.session, 1, "receipt-a1", reason)?;
-        store.start_with(&s1.session, time_at(10_000), &StartEntry::default())?;
-        store.close(&s1.session, "stopped-before-run", None, None, None)?;
-        assert_eq!(store.phase, Phase::Ready);
-
-        let held = store
-            .held_inbox("lead")?
-            .expect("stopped-before-run is held");
-        assert_eq!(held.held.session, "inbox-a1");
-        assert_eq!(held.cursor, cursor);
-        assert_eq!(held.reset_ms, None);
-        assert_eq!(held.vault_owner, "inbox-a1");
-
-        // Admitted immediately 1ms later despite gap_s=60 and per_hour=1.
-        let s2 = req_for("inbox-a2", &held.held.call, reason, 60, 1);
-        assert_eq!(
-            store.retry_inbox(&held, &s2, time_at(10_001), control, 10_001)?,
-            Decision::Admit
-        );
-        store.start_with(&s2.session, time_at(10_001), &StartEntry::default())?;
-        store.finish(
-            &s2.session,
-            "complete",
-            Some(0),
-            None,
-            Some(20),
-            Some("turn-a1"),
-        )?;
-        assert_eq!(store.held_inbox("lead")?, None);
-        assert_eq!(store.inbox_turn_owner(&s2.session)?, "inbox-a1");
-    }
-
-    // 3. refused(R) -> retry -> start -> end(stopped-before-run) and
-    //    refused(R) -> retry -> end(stopped-before-run) BOTH preserve reset_ms=Some(R) & vault_owner=S1
-    //    and impose no gap_s or per_hour penalty from the unstarted retries.
-    {
-        let machine = proofs_host::Machine::new();
-        create_dir(&machine.folder().join("vault"))?;
-        let mut store = Store::open_clock(machine.folder(), "vault", "world", "room")?;
-        let s1 = req_for("inbox-r1", "clock-inbox/inbox-r1", reason, 60, 1);
-        assert_eq!(
-            store.admit_inbox(&s1, time_at(10_000), control, cursor.clone(), 10_000)?,
-            Decision::Admit
-        );
-        store.won(&s1.session, 1, "receipt-r1", reason)?;
-        store.start_with(&s1.session, time_at(10_000), &StartEntry::default())?;
-        store.refuse(&s1.session, Some(1), 40, 30_000)?;
-
-        let held1 = store.held_inbox("lead")?.expect("refused batch held");
-        let s2 = req_for("inbox-r2", &held1.held.call, reason, 60, 1);
-        assert_eq!(
-            store.retry_inbox(&held1, &s2, time_at(30_000), control, 30_000)?,
-            Decision::Admit
-        );
-        store.start_with(&s2.session, time_at(30_000), &StartEntry::default())?;
-        store.close(&s2.session, "stopped-before-run", None, None, None)?;
-        assert_eq!(store.phase, Phase::Ready);
-
-        // Must still preserve reset_ms=Some(30_000) and vault_owner="inbox-r1".
-        let held2 = store
-            .held_inbox("lead")?
-            .expect("earlier refusal still held");
-        assert_eq!(held2.reset_ms, Some(30_000));
-        assert_eq!(held2.vault_owner, "inbox-r1");
-        assert_eq!(held2.held.session, "inbox-r1");
-
-        // Early retry before 30_000 is still rejected; retry at 30_001 is not blocked by gap_s/per_hour.
-        let s3 = req_for("inbox-r3", &held2.held.call, reason, 60, 1);
-        assert!(
-            store
-                .retry_inbox(&held2, &s3, time_at(29_999), control, 29_999)
-                .is_err()
-        );
-        assert_eq!(
-            store.retry_inbox(&held2, &s3, time_at(30_001), control, 30_001)?,
-            Decision::Admit
-        );
-        // Pre-start stop on a retry writes end("stopped-before-run") and returns Phase::Ready.
-        store.close(&s3.session, "stopped-before-run", None, None, None)?;
-        assert_eq!(store.phase, Phase::Ready);
-        let held3 = store
-            .held_inbox("lead")?
-            .expect("refusal still held after pre-start retry stop");
-        assert_eq!(held3.reset_ms, Some(30_000));
-        assert_eq!(held3.vault_owner, "inbox-r1");
-
-        let s4 = req_for("inbox-r4", &held3.held.call, reason, 60, 1);
-        assert_eq!(
-            store.retry_inbox(&held3, &s4, time_at(30_002), control, 30_002)?,
-            Decision::Admit
-        );
-        store.start_with(&s4.session, time_at(30_002), &StartEntry::default())?;
-        store.finish(
-            &s4.session,
-            "complete",
-            Some(0),
-            None,
-            Some(25),
-            Some("turn-r1"),
-        )?;
-        assert_eq!(store.held_inbox("lead")?, None);
-        assert_eq!(store.inbox_turn_owner(&s4.session)?, "inbox-r1");
-    }
-
     Ok(())
 }

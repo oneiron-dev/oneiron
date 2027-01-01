@@ -1,73 +1,69 @@
 //! The law of the Owner's words, over a simulated room that the module reads as it reads the vault's.
 use super::*;
+use host_door_client::ManualClock;
 use proptest::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 
 const ROOM: &str = "0a";
-/// These tests measure a start by its characters.
 const SIZE: Size = view::Opening::chars;
 
-/// A room as its vault gives it to the lead: pages of a few turns, so that a start has to read back.
 #[derive(Default)]
 struct Room {
-    /// Whole turns, in the order they landed; `word` marks the Owner's words to the lead.
-    turns: RefCell<Vec<Value>>,
-    head: RefCell<Value>,
+    // The simulated vault orders by timestamp and identifier, independent of Spot::of.
+    turns: BTreeMap<(u64, String), Value>,
+    head: Value,
     now: u64,
-    /// How many reads are answered before one is refused.
     refuses: Cell<Option<usize>>,
+    clock: ManualClock,
 }
 
 impl Room {
-    /// A turn of `author` at `at`. Ids are in no order, as a vault's are.
-    fn lands(&self, author: &str, at: u64, text: &str, end: &str, moves_head: bool) -> String {
-        let mut turns = self.turns.borrow_mut();
-        let turn = format!(
-            "{:08x}",
-            (turns.len() as u32 + 1).wrapping_mul(2_654_435_761)
-        );
-        let follows = self.head.borrow().clone();
-        turns.push(json!({
+    fn lands(&mut self, author: &str, at: u64, text: &str, end: &str, moves_head: bool) -> String {
+        let id = (self.turns.len() as u32 + 1).wrapping_mul(2_654_435_761);
+        let turn = format!("{id:08x}");
+        let row = json!({
             "turn": turn, "end": end, "word": author == "owner",
-            "row": {"author": author, "at": at, "follows": follows},
+            "row": {"author": author, "at": at, "follows": self.head},
             "messages": [{"text": text, "bytes": text.len()}]
-        }));
+        });
+        self.turns.insert((at, turn.clone()), row);
         if moves_head {
-            *self.head.borrow_mut() = json!(turn);
+            self.head = json!(turn);
         }
         turn
     }
 
-    /// The turns as the room is read: by time, then id.
-    fn ordered(&self) -> Vec<Value> {
-        let mut turns = self.turns.borrow().clone();
-        turns.sort_by_key(|t| Spot::of(t).unwrap());
-        turns
-    }
-
     fn words(&self) -> Vec<String> {
-        let words = self.ordered().into_iter().filter(|t| named(t));
-        words.map(|t| text_of(&t["turn"])).collect()
+        self.turns
+            .iter()
+            .filter(|(_, t)| named(t))
+            .map(|((_, id), _)| id.clone())
+            .collect()
     }
 
     fn has_ended(&self, turn: &str) -> bool {
-        let turns = self.turns.borrow();
-        turns
-            .iter()
+        self.turns
+            .values()
             .any(|t| t["turn"] == *turn && t["end"] == "Complete")
     }
 
-    /// One of `turns` that has not ended ends.
-    fn ends<'a>(&self, turns: impl Iterator<Item = &'a String>, which: usize) {
-        let open: Vec<&String> = turns.filter(|turn| !self.has_ended(turn)).collect();
+    fn ends<'a>(&mut self, turns: impl Iterator<Item = &'a String>, which: usize) {
+        let open: Vec<_> = turns.filter(|turn| !self.has_ended(turn)).collect();
         if let Some(turn) = open.get(which % open.len().max(1)) {
-            let mut turns = self.turns.borrow_mut();
-            let turn = turns.iter_mut().find(|t| t["turn"] == ***turn).unwrap();
-            turn["end"] = json!("Complete");
+            let row = self
+                .turns
+                .values_mut()
+                .find(|t| t["turn"] == ***turn)
+                .unwrap();
+            row["end"] = json!("Complete");
         }
     }
 
     fn asked(&self) -> Result<(), String> {
+        if let Some(left) = Deadline::remaining() {
+            self.clock.advance(left * 2 / 3);
+        }
         let left = self.refuses.get();
         self.refuses.set(left.and_then(|n| n.checked_sub(1)));
         if left == Some(0) {
@@ -85,17 +81,20 @@ fn named(t: &Value) -> bool {
 impl Reads for Room {
     fn page(&self, after: &Value, rows: usize, order: &str) -> Result<Value, String> {
         self.asked()?;
-        let mut turns = self.ordered();
-        let mut rows = rows;
-        if order == "NewestFirst" {
+        let mut turns: Vec<_> = self.turns.values().collect();
+        let rows = if order == "NewestFirst" {
             turns.reverse();
-            rows = rows.min(4);
-        }
+            rows.min(4)
+        } else {
+            rows
+        };
         let after = after.get("turn").unwrap_or(after);
-        let from = turns.iter().position(|t| t["turn"] == *after);
-        let mut rest = turns.split_off(from.map_or(0, |i| i + 1));
-        let more = rest.len() > rows;
-        rest.truncate(rows);
+        let from = turns
+            .iter()
+            .position(|t| t["turn"] == *after)
+            .map_or(0, |i| i + 1);
+        let more = turns.len() - from > rows;
+        let mut rest: Vec<_> = turns.into_iter().skip(from).take(rows).cloned().collect();
         let sources: Vec<_> = rest
             .iter()
             .filter(|t| named(t))
@@ -115,46 +114,35 @@ impl Reads for Room {
             return Ok(Vec::new());
         }
         self.asked()?;
-        let all = self.turns.borrow();
-        let find = |id: &Value| all.iter().find(|t| t["turn"] == *id).cloned();
+
+        let find = |id: &Value| self.turns.values().find(|t| t["turn"] == *id).cloned();
         Ok(turns.iter().filter_map(find).collect())
     }
 }
 
 #[derive(Clone, Debug)]
 enum Step {
-    /// The Owner says something. It may not become the room's head (it was told after an older one), and the Owner may
-    /// not have ended it yet.
     Says {
         head: bool,
         ended: bool,
         bytes: usize,
     },
-    /// The Owner ends one of those.
-    Finishes { which: usize },
-    /// An ordinary turn of the lead's own.
+    Finishes(usize),
     Posts,
-    /// Something the Owner said on another machine a while ago comes in, or a turn of the lead's own there, that ended:
-    /// it showed one of the words and left others.
-    ComesIn { ago: u64, shows: Option<usize> },
-    /// A start that has room for `most` characters.
-    Starts { most: usize, meets: Meets },
-    /// One of the open turns ends.
-    Ends { which: usize },
-    /// The next start is made with another key folder.
+    ComesIn {
+        ago: u64,
+        shows: Option<usize>,
+    },
+    Starts(usize, Meets),
+    Ends(usize),
     Moves,
 }
 
-/// What a start may meet.
 #[derive(Clone, Debug)]
 struct Meets {
-    /// A word lands just before its turn is opened.
     raced: bool,
-    /// Something comes in from another machine between its page of the room and what it is told came in.
     between: bool,
-    /// Nothing tells it what came in.
     cut: bool,
-    /// After so many reads one is refused.
     refused: Option<usize>,
 }
 
@@ -177,11 +165,11 @@ fn steps() -> impl Strategy<Value = Vec<(bool, Step)>> {
     let came = (0..6u64, prop::option::weighted(0.3, any::<usize>()));
     let step = prop_oneof![
         4 => says.prop_map(|(head, ended, bytes)| Step::Says { head, ended, bytes }),
-        1 => any::<usize>().prop_map(|which| Step::Finishes { which }),
+        1 => any::<usize>().prop_map(Step::Finishes),
         1 => Just(Step::Posts),
         1 => came.prop_map(|(ago, shows)| Step::ComesIn { ago, shows }),
-        4 => (most, meets).prop_map(|(most, meets)| Step::Starts { most, meets }),
-        3 => any::<usize>().prop_map(|which| Step::Ends { which }),
+        4 => (most, meets).prop_map(|(most, meets)| Step::Starts(most, meets)),
+        3 => any::<usize>().prop_map(Step::Ends),
         1 => Just(Step::Moves),
     ];
     // The clock may stand: turns of one moment are ordered by their ids alone.
@@ -247,7 +235,7 @@ impl Lead {
                 }
                 self.fresh.insert(word);
             }
-            Step::Finishes { which } => self.room.ends(self.slow.iter(), which),
+            Step::Finishes(which) => self.room.ends(self.slow.iter(), which),
             Step::Posts => {
                 let text = "a plain turn";
                 self.room.lands("lead", now, text, "Complete", true);
@@ -256,7 +244,7 @@ impl Lead {
                 let words = self.room.words();
                 let shown = shows.and_then(|n| words.get(n % words.len().max(1)));
                 let turn = match shown {
-                    None => self.from_afar(now - ago),
+                    None => self.arrived(now - ago),
                     Some(word) => {
                         let refs = [format!("{WORDS_OWED}0"), format!("{SHOWN}{word}")];
                         let text = opening_text(1, &refs, Some("far"), "h / m", "", "task");
@@ -267,17 +255,17 @@ impl Lead {
                 };
                 self.untold.insert(turn);
             }
-            Step::Ends { which } => {
+            Step::Ends(which) => {
                 let openings = self.opened.iter().map(|(turn, _)| turn);
                 self.room.ends(openings, which);
             }
             Step::Moves => {
-                let _ = std::fs::remove_dir_all(self.folder.path().join(ROOMS_OWNER_WORDS));
+                self.folder = tempfile::tempdir().unwrap();
                 self.owes.clear();
                 self.waits.clear();
                 (self.moved, self.alone) = (true, true);
             }
-            Step::Starts { most, meets } => self.starts(most, &meets)?,
+            Step::Starts(most, meets) => self.starts(most, &meets)?,
         }
         Ok(())
     }
@@ -286,22 +274,22 @@ impl Lead {
         self.room.now + 10
     }
 
-    fn from_afar(&self, at: u64) -> String {
+    fn arrived(&mut self, at: u64) -> String {
         self.room.lands("owner", at, "from afar", "Complete", false)
     }
 
     fn starts(&mut self, most: usize, meets: &Meets) -> Checked {
         let newest = self.room.page(&Value::Null, 4, "NewestFirst").unwrap();
-        let between = meets.between.then(|| self.from_afar(self.now()));
+        let between = meets.between.then(|| self.arrived(self.now()));
         self.untold.extend(between.clone());
         self.late.extend(self.untold.iter().cloned());
         let lost = meets.cut || self.moved;
         self.alone |= lost;
-        let came = if lost {
-            Turns::new()
-        } else {
-            self.untold.clone()
-        };
+
+        let mut came = std::mem::take(&mut self.untold);
+        if lost {
+            came.clear();
+        }
         let arrived = Arrived {
             turns: came.iter().map(|turn| json!(turn)).collect(),
             lost,
@@ -320,7 +308,7 @@ impl Lead {
         self.room.refuses.set(None);
         let read: Turns = pages.turns().map(|t| text_of(&t["turn"])).collect();
         prop_assert!(!words.again);
-        self.untold.clear();
+
         self.moved = false;
 
         let owed: Vec<String> = words.owed.iter().map(|w| w.spot.turn.clone()).collect();
@@ -342,7 +330,7 @@ impl Lead {
                 self.by_the_room_alone(&owed, |turn| read.contains(turn) || looked.contains(turn))?;
             } else {
                 let mut new = &self.fresh | &self.open;
-                new.append(&mut told.clone());
+                new.extend(told.iter().cloned());
                 let looks = |turn: &String| {
                     read.contains(turn) && new.contains(turn) || looked.contains(turn)
                 };
@@ -463,11 +451,8 @@ impl Lead {
 }
 
 proptest! {
-    /// A word is owed at every start until a turn whose opening showed it has ended, and at none after that, whatever
-    /// lands between a start's read and its post, comes in late, is left unshown, ends out of order or is refused.
-    /// Only what a start still has on its pages can end for it: words shown by a turn that ends later than that are
-    /// shown again, and a word the Owner ends later than that is not told of. From the room alone no word is lost
-    /// either, and none is shown again that an ended turn there showed.
+    /// A word remains owed until a turn that showed it has ended. Starts with
+    /// incomplete reads keep their outstanding words for the next start.
     #[test]
     fn a_word_is_owed_until_a_turn_that_showed_it_has_ended(steps in steps()) {
         let mut lead = Lead::new();
@@ -480,7 +465,7 @@ proptest! {
 
 /// Every turn of the room gets a number, as the door gives it with the turn's id, and the Owner a name.
 fn numbered(room: &Room) {
-    let ids: Vec<Value> = room.ordered().iter().map(|t| t["turn"].clone()).collect();
+    let ids: Vec<Value> = room.turns.values().map(|t| t["turn"].clone()).collect();
     let numbers: Vec<String> = (1..=ids.len()).map(|n| format!("tn{n}")).collect();
     let result = json!({"output": ids, "model_output": numbers});
     view::heard(READ_TURN, &json!({"result": result}));
@@ -504,15 +489,20 @@ proptest! {
         rest in 0..12_000usize,
         numbers in any::<bool>(),
     ) {
-        let room = Room::default();
+        let mut room = Room::default();
         for (at, size) in sizes.iter().enumerate() {
             room.lands("owner", at as u64, &letter.repeat(*size), "Complete", true);
         }
         view::open(numbers.then_some("model"));
         numbered(&room);
-        let turns = room.ordered();
-        let owed = turns.iter().map(|t| Word::new(t, Spot::of(t).unwrap(), None, false));
-        let mut words = Words { owed: owed.collect(), ..Words::default() };
+        let turns: Vec<_> = room.turns.values().cloned().collect();
+        let owed = turns
+            .iter()
+            .map(|t| Word::new(t, Spot::of(t).unwrap(), None, false));
+        let mut words = Words {
+            owed: owed.collect(),
+            ..Words::default()
+        };
         match cut {
             Some(read) => words.whole = turns.into_iter().take(read).collect(),
             None => words.read_on(&room, ROOM, START_WHOLE, SIZE).unwrap(),
@@ -527,7 +517,11 @@ proptest! {
             }
             chars(&lines)
         };
-        let fits = |rest: usize| (1..=said.len()).rev().find(|n| length(*n) + rest <= START_WHOLE);
+        let fits = |rest: usize| {
+            (1..=said.len())
+                .rev()
+                .find(|n| length(*n) + rest <= START_WHOLE)
+        };
         let page = fits(rest).or(fits(0)).unwrap_or(said.len().min(1));
         let (lines, part, shown) = words.block(ROOM, said.clone(), rest).unwrap();
         let (block, read) = (chars(&lines), chars(&said.concat()));
@@ -539,41 +533,17 @@ proptest! {
     }
 }
 
-/// A room over a slow path: each read of it takes two thirds of the time a start has left.
-#[derive(Default)]
-struct Slow {
-    room: Room,
-    left: RefCell<Vec<Deadline>>,
-}
-
-impl Slow {
-    fn read<T>(&self, read: impl FnOnce(&Room) -> T) -> T {
-        let left = Deadline::remaining().unwrap() / 3;
-        let end = Deadline::enter(Instant::now() + left);
-        self.left.borrow_mut().push(end);
-        read(&self.room)
-    }
-}
-
-impl Reads for Slow {
-    fn page(&self, after: &Value, rows: usize, order: &str) -> Result<Value, String> {
-        self.read(|room| room.page(after, rows, order))
-    }
-    fn whole(&self, turns: &[Value]) -> Result<Vec<Value>, String> {
-        self.read(|room| room.whole(turns))
-    }
-}
-
 #[test]
 fn reading_leaves_a_start_half_of_its_time() {
-    let _limit = Deadline::enter(Instant::now() + Duration::from_secs(600));
-    let slow = Slow::default();
+    let mut room = Room::default();
     let long = "x".repeat(6_000);
     for at in 1..=12 {
-        slow.room.lands("owner", at, &long, "Complete", true);
+        room.lands("owner", at, &long, "Complete", true);
     }
-    let newest = slow.room.page(&Value::Null, 4, "NewestFirst").unwrap();
-    let (mut pages, mut unread) = (Pages::new(&newest, &slow), Vec::new());
+    let newest = room.page(&Value::Null, 4, "NewestFirst").unwrap();
+    let _clock = room.clock.enter();
+    let _limit = Deadline::enter(Deadline::now() + Duration::from_secs(600));
+    let (mut pages, mut unread) = (Pages::new(&newest, &room), Vec::new());
     let (me, arrived) = (json!("lead"), Arrived::default());
     let mut words = Words::find(None, ROOM, &me, &mut pages, &arrived, &mut unread);
     // One of the two older pages was read: the start owes the words on it and says that there may be older ones.
@@ -581,19 +551,23 @@ fn reading_leaves_a_start_half_of_its_time() {
     assert_eq!(words.owed.len(), 7);
     assert_eq!(words.refs(0), ["words owed from 0"]);
     // It has room for all of them, and reads whole what one read brings.
-    words.read_on(&slow, ROOM, 100_000, SIZE).unwrap();
+    words.read_on(&room, ROOM, 100_000, SIZE).unwrap();
     assert_eq!((words.whole.len(), words.owed.len()), (2, 7));
 }
 
 #[test]
 fn what_came_in_late_is_looked_at_as_the_time_allows() {
-    let (slow, folder) = (Slow::default(), tempfile::tempdir().unwrap());
+    let mut room = Room::default();
+    let folder = tempfile::tempdir().unwrap();
     let (me, folder) = (json!("lead"), Some(folder.path()));
     for at in 1..=20 {
-        slow.room.lands("other", at * 10, "x", "Complete", true);
+        room.lands("other", at * 10, "x", "Complete", true);
     }
-    let owed = |room: &dyn Reads, came: &[String]| {
-        let newest = slow.room.page(&Value::Null, 4, "NewestFirst").unwrap();
+    let owed = |room: &Room, came: &[String]| {
+        let newest = room.page(&Value::Null, 4, "NewestFirst").unwrap();
+        let _clock = room.clock.enter();
+        let _limit =
+            (!came.is_empty()).then(|| Deadline::enter(Deadline::now() + Duration::from_secs(600)));
         let (mut pages, mut unread) = (Pages::new(&newest, room), Vec::new());
         let arrived = Arrived {
             turns: came.iter().map(|turn| json!(turn)).collect(),
@@ -603,14 +577,11 @@ fn what_came_in_late_is_looked_at_as_the_time_allows() {
         words.keep();
         (words.owed.len(), unread.len(), words.again)
     };
-    assert_eq!(owed(&slow.room, &[]), (0, 0, false));
-    let came = [15, 75, 135].map(|at| slow.room.lands("owner", at, "late", "Complete", false));
-    let limit = Deadline::enter(Instant::now() + Duration::from_secs(600));
-    // One was found by its own reads before half of the time was gone; the others wait for the next start.
-    assert_eq!(owed(&slow, &came), (1, 1, false));
-    slow.left.borrow_mut().clear();
-    drop(limit);
-    assert_eq!(owed(&slow.room, &[]), (3, 0, false));
+
+    assert_eq!(owed(&room, &[]), (0, 0, false));
+    let came = [15, 75, 135].map(|at| room.lands("owner", at, "late", "Complete", false));
+    assert_eq!(owed(&room, &came), (1, 1, false));
+    assert_eq!(owed(&room, &[]), (3, 0, false));
 }
 
 #[test]

@@ -2221,8 +2221,15 @@ mod tests {
         std::fs::read_to_string(open_file(folder, mark)).unwrap()
     }
 
-    /// A mark is bound to its turn, its room and the whole of its ask, of which it keeps no word: only the end of that ask
-    /// in that room takes it away, or one that names no ask or was killed. A mark with no ask is anybody's.
+    fn opened_at(folder: &Path, session: &str, at: usize) {
+        let text = file_of(folder, session);
+        let rest = text.splitn(3, '\n').nth(2).unwrap();
+        std::fs::write(
+            open_file(folder, session),
+            format!("{session}\n{at}\n{rest}"),
+        )
+        .unwrap();
+    }
     #[test]
     fn open_mark_binds_turn_and_digest_without_prompt_text_and_gates_consumption() {
         let dir = tempfile::tempdir().unwrap();
@@ -2281,15 +2288,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
         let nameless = sessionless_mark("an ask");
-        for (mark, room, turn) in [
+        for (at, (mark, room, turn)) in [
             ("main", "r1", "t1"),
             ("fork", "r2", "t2"),
             (&nameless, "r2", "t3"),
             ("later", "r3", "t4"),
             ("beside", "r1", "t5"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             bind_open_mark(folder, mark, Some(r#"{"world": 1}"#), room, turn, "an ask");
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            opened_at(folder, mark, at + 1);
         }
         mark_open(folder, "no turn");
         let told = |session, room| {
@@ -2320,33 +2330,18 @@ mod tests {
             assert_eq!(line, Some(format!("{begun}, {said}")));
         }
         let lost = format!("{UNREAD}cut");
+        assert!(
+            open.line(&read("Incomplete", "p1", "an ask", "still at it"))
+                .is_some()
+        );
         for (end, by, more) in [
             ("Complete", "p1", ""),
             ("Incomplete", "p2", ""),
             ("Incomplete", "p1", &lost),
+            ("Incomplete", "p1", closing::CUT),
+            ("Incomplete", "p1", &format!("{}killed", closing::DIED)),
         ] {
             assert_eq!(open.line(&read(end, by, "an ask", more)), None);
-        }
-    }
-
-    /// A turn that the next ask cut, or whose harness died, is closed: no start is told of it as open.
-    #[test]
-    fn a_turn_closed_with_no_answer_is_told_to_no_other_session_as_open() {
-        let open = OpenElsewhere {
-            label: "t2".into(),
-            place: None,
-            room: "r2".into(),
-            turn: "t2".into(),
-        };
-        let told = |last: &str| {
-            let opening = format!("{OPENED}: 0 lines\nsession: fork\n{ASKED}an ask");
-            let turn = json!({"end": "Incomplete", "row": {"author": "p1", "at": 1},
-                "messages": [{"text": opening}, {"text": last}]});
-            open.line(&json!({"output": {"turn": turn}, "receipt": {"actor": {"id": "p1"}}}))
-        };
-        assert!(told("still at it").is_some());
-        for last in [closing::CUT, &format!("{}killed", closing::DIED)] {
-            assert_eq!(told(last), None);
         }
     }
 
@@ -2366,14 +2361,17 @@ mod tests {
         ];
         let doors = doors.map(|door| format!("{DOOR_SESSION}{door}"));
         let [older, newer, named, elsewhere, dead, reused] = &doors;
-        for (mark, room, ask) in [
+        for (at, (mark, room, ask)) in [
             (older, "r1", ""),
             (newer, "r1", ""),
             (named, "r1", "an ask"),
             (elsewhere, "r2", ""),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             bind_open_mark(folder, mark, None, room, "t", ask);
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            opened_at(folder, mark, at + 1);
         }
         // The newest of all, but their servers are gone: no process has the one's number, and the other's is this
         // process's with another start time.
@@ -2536,133 +2534,76 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Property law for `OpenMark::tie` (Design's A, B, C):
-        /// - A recorded cut always yields `OwnTurnOnly`.
-        /// - With a valid place (same path, `end_bytes >= start_bytes`, readable inputs):
-        ///   - All inputs before `begins` -> `OwnTurnOnly` even on equal words.
-        ///   - First input at/after `begins` is the last -> `CompletesOpen` iff words do not
-        ///     contradict, else `OwnTurnOnly` (Rule B, never `CutsOpen`).
-        ///   - Extra later inputs beyond `went_on` -> `CutsOpen` even on equal words.
-        /// - With no place (shorter transcript, other path, missing log, or `unread`) ->
-        ///   never `CutsOpen`; `CompletesOpen` iff uncut, same room, and words do not contradict.
+        /// A known cut wins. Otherwise only a transcript place can distinguish a
+        /// late end from a new turn with exactly the same words.
         #[test]
         fn end_tie_obeys_place_order_and_no_place_never_cuts(
-            begins in 0u64..400u64,
-            before_count in 0usize..3usize,
-            after_count in 0usize..4usize,
-            went_on_count in 0usize..3usize,
-            same_words in proptest::bool::ANY,
-            mark_cut in proptest::bool::ANY,
-            same_path in proptest::bool::ANY,
-            shorter in proptest::bool::ANY,
+            begins in 0u64..400, before in 0usize..3, after in 0usize..4, continuations in 0usize..3,
+            same_words in proptest::bool::ANY, cut in proptest::bool::ANY,
+            same_path in proptest::bool::ANY, shorter in proptest::bool::ANY,
             has_log in proptest::bool::ANY,
         ) {
-            let open_ask = "go on";
-            let other_ask = "paint the fence";
-            let end_ask = if same_words { open_ask } else { other_ask };
-            let mark_path = "/tmp/proptest-a.jsonl";
-            let end_path = if same_path { mark_path } else { "/tmp/proptest-b.jsonl" };
-
+            use EndTie::*;
+            let (first, other) = ("go on", "paint the fence");
+            let ask = if same_words { first } else { other };
+            let input = |row, len| turn_walk::TranscriptInput {
+                row,
+                end: row + len,
+                asked: Some(ask.into()),
+                image_only: false,
+                timestamp_ms: None,
+            };
             let mut inputs = Vec::new();
-            for i in 0..before_count {
-                if begins == 0 {
-                    break;
-                }
-                let row = (i as u64).min(begins - 1);
-                inputs.push(turn_walk::TranscriptInput {
-                    row,
-                    end: row + 1,
-                    asked: Some(end_ask.into()),
-                    image_only: false,
-                    timestamp_ms: None,
-                });
+            if begins > 0 {
+                inputs.extend((0..before).map(|i| input((i as u64).min(begins - 1), 1)));
             }
-            for i in 0..after_count {
-                let row = begins + (i as u64) * 20;
-                inputs.push(turn_walk::TranscriptInput {
-                    row,
-                    end: row + 10,
-                    asked: Some(end_ask.into()),
-                    image_only: false,
-                    timestamp_ms: None,
-                });
-            }
-            let max_end_bytes = inputs.last().map_or(begins, |inp| inp.row + 10).max(begins);
-            let end_bytes = if shorter && begins > 0 {
+            inputs.extend((0..after).map(|i| input(begins + 20 * i as u64, 10)));
+            let bytes = if shorter && begins > 0 {
                 begins - 1
             } else {
-                max_end_bytes
+                inputs.last().map_or(begins, |i| i.row + 10).max(begins)
             };
+            let placed = has_log && same_path && bytes >= begins && !inputs.is_empty();
 
-            let mark = OpenMark {
-                session: "s".into(),
-                place: None,
-                room: Some("r1".into()),
-                turn: Some("t1".into()),
-                asks: Some(BoundAsk::of(open_ask)),
-                took: Vec::new(),
-                log: has_log.then(|| Transcript::marked(&format!("{begins} {mark_path}")).unwrap()),
-                cut: mark_cut.then(|| RecordedCut {
-                    at: 1,
-                    by: AskDigest::of(other_ask),
-                    said: None,
-                }),
-                booked: BTreeSet::new(),
-                went_on: (0..went_on_count)
-                    .map(|_| WentOn {
-                        ask: BoundAsk::of(open_ask),
-                        log: None,
-                    })
-                    .collect(),
-            };
-            let handed = Handed {
-                asked: Some(end_ask.into()),
-                session: Some("s".into()),
-                transcript: has_log
-                    .then(|| Transcript::marked(&format!("{end_bytes} {end_path}")).unwrap()),
-                transcript_scan: has_log.then(|| turn_walk::TranscriptScan {
+            let transcript =
+                |at, path: &str| Transcript::marked(&format!("{at} /tmp/{path}")).unwrap();
+            let mut mark = OpenMark::parse("s\n12345\nroom r1\nturn t1\n").unwrap();
+            mark.asks = Some(BoundAsk::of(first));
+            mark.log = has_log.then(|| transcript(begins, "start"));
+            mark.cut = cut.then(|| RecordedCut {
+                at: 1,
+                by: AskDigest::of(other),
+                said: None,
+            });
+            mark.went_on = vec![
+                WentOn {
+                    ask: BoundAsk::of(first),
+                    log: None
+                };
+                continuations
+            ];
+            let mut end = end_of(Some(ask), "");
+            if has_log {
+                end.transcript = Some(transcript(bytes, if same_path { "start" } else { "other" }));
+                end.transcript_scan = Some(turn_walk::TranscriptScan {
                     from: 0,
-                    bytes: end_bytes,
-                    inputs: inputs.clone(),
-                    work_rows: Vec::new(),
-                }),
-                ..Handed::default()
-            };
+                    bytes,
+                    inputs,
+                    work_rows: vec![],
+                });
+            }
 
-            let tie = mark.tie(&handed, Some("r1"));
-            if mark_cut {
-                proptest::prop_assert_eq!(tie, EndTie::OwnTurnOnly);
-                return Ok(());
-            }
-            let with_place = has_log && same_path && end_bytes >= begins && !inputs.is_empty();
-            if !with_place {
-                proptest::prop_assert_ne!(tie, EndTie::CutsOpen);
-                let expected = if same_words {
-                    EndTie::CompletesOpen
-                } else {
-                    EndTie::OwnTurnOnly
-                };
-                proptest::prop_assert_eq!(tie, expected);
-            } else if after_count == 0 {
-                // Every input stands before `begins`: late end, even when words equal!
-                proptest::prop_assert_eq!(tie, EndTie::OwnTurnOnly);
-            } else if after_count == 1 {
-                let expected = if same_words {
-                    EndTie::CompletesOpen
-                } else {
-                    EndTie::OwnTurnOnly
-                };
-                proptest::prop_assert_eq!(tie, expected);
+            let expected = if cut || placed && after == 0 {
+                OwnTurnOnly
+            } else if placed && after > 1 && (!same_words || after > continuations + 1) {
+                CutsOpen
+            } else if same_words {
+                CompletesOpen
             } else {
-                // after_count > 1: inputs[first+1..=last] must each match `went_on` (all "go on").
-                let taken_in = same_words && (after_count - 1) <= went_on_count;
-                let expected = if taken_in {
-                    EndTie::CompletesOpen
-                } else {
-                    EndTie::CutsOpen
-                };
-                proptest::prop_assert_eq!(tie, expected);
-            }
+                OwnTurnOnly
+            };
+            proptest::prop_assert_eq!(mark.tie(&end, Some("r1")), expected);
+            proptest::prop_assert_eq!(mark.tie(&end, Some("another")), OwnTurnOnly);
         }
     }
 }

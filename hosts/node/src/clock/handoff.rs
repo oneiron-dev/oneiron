@@ -133,3 +133,36 @@ pub(super) fn sweep(p: &Profile, store: &Store, wake: &Wake) -> ClockResult<()> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+impl Binding {
+    fn example(kind: &str) -> Self {
+        use proofs_host::seats::id;
+        Binding {
+            key: ItemKey {
+                vault: id("vault"),
+                place: core_rows::scope::Place::whole_world(id("world")),
+                room: id("room"),
+                kind: kind.into(),
+                item: id("request"),
+            },
+            asker: id("lead"),
+            source: [6; 32],
+            messages: vec![],
+            lead: id("lead"),
+            carrier: id("carrier"),
+            handler: id("handler"),
+            rule: id("route"),
+        }
+    }
+
+    fn profile(&self, dir: &std::path::Path) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "vault": self.key.vault, "place": self.key.place, "room": self.key.room,
+            "lead": self.lead, "carrier": self.carrier, "seats": dir.join("door"),
+            "carrier_key": dir.join("carrier-key"), "new": dir.join("new"),
+            "lead_key": dir.join("lead-key"),
+        }))
+        .unwrap()
+    }
+}

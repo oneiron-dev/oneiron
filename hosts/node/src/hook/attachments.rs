@@ -832,48 +832,43 @@ impl Hook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
-    fn facts(name: &str, media_type: &str, bytes: u64) -> FileFacts {
-        FileFacts {
-            name: name.into(),
-            media_type: media_type.into(),
-            bytes,
-            hash: None,
-        }
-    }
-
-    #[test]
-    fn a_name_keeps_plain_characters_and_never_climbs_or_hides() {
-        assert_eq!(sanitized_name("heron.png"), "heron.png");
-        assert_eq!(sanitized_name("the heron (2).png"), "the-heron--2-.png");
-        assert_eq!(sanitized_name("../../etc/passwd"), "-..-etc-passwd");
-        assert_eq!(sanitized_name("..."), "file");
-        assert_eq!(sanitized_name("."), "file");
-        assert_eq!(sanitized_name(".."), "file");
-        assert_eq!(sanitized_name(""), "file");
-        assert_eq!(sanitized_name(".hidden"), "hidden");
-        assert_eq!(sanitized_name("a/b\\c\0d"), "a-b-c-d");
-        assert_eq!(sanitized_name("潮.txt"), "-.txt");
-        let long = format!("{}.png", "x".repeat(300));
-        let cut = sanitized_name(&long);
-        assert_eq!(cut.len(), 96);
-        assert!(cut.ends_with(".png") && cut.starts_with("xxx"), "{cut}");
-        let long = "y".repeat(300);
-        assert_eq!(sanitized_name(&long), "y".repeat(96));
-        for name in ["a b", "a/b", "../x", "$HOME", "\u{202e}gnp.exe"] {
-            let made = sanitized_name(name);
-            assert!(
+    proptest::proptest! {
+        #[test]
+        fn a_part_name_is_one_visible_bounded_component(name in ".{0,300}") {
+            let made = sanitized_name(&name);
+            proptest::prop_assert!(!made.is_empty() && !made.starts_with('.') && made.len() <= 96);
+            proptest::prop_assert!(
                 made.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-                "{made}"
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
             );
-            assert!(!made.starts_with('.') && !made.is_empty(), "{made}");
         }
     }
 
     #[test]
-    fn only_kinds_an_agent_opens_are_fetched() {
-        for kind in [
+    fn part_names_and_kinds_respect_the_reader_boundary() {
+        for (name, expected) in [
+            ("heron.png", "heron.png"),
+            ("the heron (2).png", "the-heron--2-.png"),
+            ("../../etc/passwd", "-..-etc-passwd"),
+            (".hidden", "hidden"),
+            ("a/b\\c\0d", "a-b-c-d"),
+            ("潮.txt", "-.txt"),
+            ("", "file"),
+            (".", "file"),
+            ("..", "file"),
+            ("...", "file"),
+        ] {
+            assert_eq!(sanitized_name(name), expected);
+        }
+        let long = "x".repeat(300);
+        assert_eq!(sanitized_name(&long), &long[..96]);
+        assert_eq!(
+            sanitized_name(&format!("{long}.png")),
+            format!("{}.png", &long[..92])
+        );
+        let allowed = [
             "image/png",
             "image/jpeg",
             "image/webp",
@@ -881,10 +876,15 @@ mod tests {
             "application/pdf",
             "application/json",
             "text/plain",
-            "text/markdown; charset=utf-8",
-            "Image/PNG",
-        ] {
-            assert!(fetched_kind(kind), "{kind}");
+            "text/markdown",
+            "text/csv",
+            "text/tab-separated-values",
+        ];
+        for kind in allowed {
+            assert!(
+                fetched_kind(kind)
+                    && fetched_kind(&format!("{}; charset=utf-8", kind.to_uppercase()))
+            );
         }
         for kind in [
             "application/octet-stream",
@@ -903,236 +903,145 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_is_the_variable_else_the_workspace_else_the_key_folder() {
+    fn a_private_folder_is_chosen_before_the_workspace_then_the_key() {
         let root = tempfile::tempdir().unwrap();
-        let (cwd, folder) = (root.path().join("work"), root.path().join("key"));
-        fs::create_dir_all(&cwd).unwrap();
-        fs::create_dir_all(&folder).unwrap();
-        let path = |set: Option<&std::ffi::OsStr>, cwd: Option<&Path>, folder: Option<&Path>| {
-            base_dir(set, cwd, folder).map(|base| base.path())
+        let at = |name: &str| root.path().join(name);
+        let (work, key, chosen) = (at("work"), at("key"), at("a/b/c"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&key).unwrap();
+        let hidden = work.join(".oneiron");
+        let base = hidden.join("attachments");
+        let select = |env: Option<&Path>, cwd: Option<&Path>| {
+            base_dir(env.map(Path::as_os_str), cwd, Some(&key))
+                .unwrap()
+                .made()
         };
-        let set = root.path().join("chosen");
-        assert_eq!(
-            path(Some(set.as_os_str()), Some(&cwd), Some(&folder)),
-            Some(set.clone())
-        );
-        // An empty variable is no variable.
-        assert_eq!(
-            path(Some("".as_ref()), Some(&cwd), Some(&folder)),
-            Some(cwd.join(".oneiron/attachments"))
-        );
-        assert_eq!(
-            path(None, Some(&cwd), Some(&folder)),
-            Some(cwd.join(".oneiron/attachments"))
-        );
-        // `/`, a relative or missing directory, and one of another user fall to the key folder.
-        let missing = root.path().join("missing");
-        for not_a_workspace in [Path::new("/"), Path::new("work"), missing.as_path()] {
-            assert_eq!(
-                path(None, Some(not_a_workspace), Some(&folder)),
-                Some(folder.join("attachments")),
-                "{not_a_workspace:?}"
-            );
-        }
-        if let Some(foreign) = [Path::new("/proc/1"), Path::new("/usr"), Path::new("/etc")]
-            .into_iter()
-            .find(|p| fs::metadata(p).is_ok_and(|m| m.uid() != own_uid()))
-        {
-            assert_eq!(
-                path(None, Some(foreign), Some(&folder)),
-                Some(folder.join("attachments"))
-            );
-        }
-        assert_eq!(
-            path(None, None, Some(&folder)),
-            Some(folder.join("attachments"))
-        );
-        assert_eq!(path(None, Some(Path::new("/")), None), None);
-    }
-
-    #[test]
-    fn the_directories_made_are_private_and_never_reached_through_a_link() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let cwd = root.path().join("work");
-        fs::create_dir_all(&cwd).unwrap();
         let mode = |dir: &Path| fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-        let base = base_dir(None, Some(&cwd), None).unwrap().made().unwrap();
-        assert_eq!(base, cwd.join(".oneiron/attachments"));
-        for dir in [cwd.join(".oneiron"), base.clone()] {
-            assert_eq!(mode(&dir), 0o700, "{dir:?}");
-        }
-        let turn = own_dir(&base, "0123456789ab").unwrap();
-        assert_eq!(mode(&turn), 0o700);
-        // A directory that stands already keeps its mode: the folder `.oneiron` of a home is the program's own.
-        let home = root.path().join("home");
-        fs::create_dir_all(home.join(".oneiron")).unwrap();
-        fs::set_permissions(home.join(".oneiron"), fs::Permissions::from_mode(0o755)).unwrap();
-        base_dir(None, Some(&home), None).unwrap().made().unwrap();
-        assert_eq!(mode(&home.join(".oneiron")), 0o755);
-        assert_eq!(mode(&home.join(".oneiron/attachments")), 0o700);
-        // A link in the place of a level this start makes is refused, wherever it points.
-        let elsewhere = root.path().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, base.join("linked")).unwrap();
-        assert!(own_dir(&base, "linked").is_err());
-        let other = root.path().join("other");
-        fs::create_dir_all(&other).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, other.join(".oneiron")).unwrap();
-        assert!(base_dir(None, Some(&other), None).unwrap().made().is_err());
-        assert!(!elsewhere.join("attachments").exists());
-        // A file in its place is no directory either.
-        fs::write(base.join("plain"), b"x").unwrap();
-        assert!(own_dir(&base, "plain").is_err());
-        // The variable's own directory is made 0700 with its missing levels and guarded by `.gitignore`.
-        let chosen = root.path().join("a/b/c");
-        let made = base_dir(Some(chosen.as_os_str()), None, None)
-            .unwrap()
-            .made();
-        assert_eq!(made.unwrap(), chosen);
-        assert!(chosen.is_dir());
-        assert_eq!(mode(&chosen), 0o700);
+        assert_eq!(select(Some(&chosen), Some(&work)).unwrap(), chosen);
         assert_eq!(
             fs::read_to_string(chosen.join(".gitignore")).unwrap(),
             "*\n"
         );
-        // H-8: symlinked or world-readable ONEIRON_ATTACHMENTS_DIR and `..` paths are refused.
-        let linked_env = root.path().join("linked-env");
-        std::os::unix::fs::symlink(&elsewhere, &linked_env).unwrap();
-        assert!(
-            base_dir(Some(linked_env.as_os_str()), None, None)
-                .unwrap()
-                .made()
-                .is_err()
-        );
-        let wide_env = root.path().join("wide-env");
-        fs::create_dir_all(&wide_env).unwrap();
-        fs::set_permissions(&wide_env, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            base_dir(Some(wide_env.as_os_str()), None, None)
-                .unwrap()
-                .made()
-                .is_err()
-        );
-        assert!(base_dir(Some(root.path().join("a/../b").as_os_str()), None, None).is_none());
-        // H-8: symlinked cwd or cwd with `..` falls back to key folder.
-        let linked_cwd = root.path().join("linked-cwd");
-        std::os::unix::fs::symlink(&cwd, &linked_cwd).unwrap();
-        let key_fb = root.path().join("key-fb");
-        fs::create_dir_all(&key_fb).unwrap();
-        assert_eq!(
-            base_dir(None, Some(&linked_cwd), Some(&key_fb))
-                .unwrap()
-                .path(),
-            key_fb.join("attachments")
-        );
-        // The key folder's.
-        let key = root.path().join("key");
-        fs::create_dir_all(&key).unwrap();
-        let made = base_dir(None, None, Some(&key)).unwrap().made().unwrap();
-        assert_eq!(
-            (made.clone(), mode(&made)),
-            (key.join("attachments"), 0o700)
-        );
+        assert!(base_dir(Some(at("a/../b").as_os_str()), Some(&work), Some(&key)).is_none());
+        assert_eq!(select(Some(Path::new("")), Some(&work)).unwrap(), base);
+        assert_eq!(mode(&hidden), 0o700);
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(select(None, Some(&work)).unwrap(), base);
+        assert_eq!(mode(&hidden), 0o755);
+        assert!(select(Some(&hidden), None).is_err());
+        let turn = own_dir(&base, "0123456789ab").unwrap();
+        symlink(&work, at("link")).unwrap();
+        symlink(&work, base.join("linked")).unwrap();
+        fs::write(base.join("plain"), b"x").unwrap();
+        assert!(own_dir(&base, "linked").is_err() && own_dir(&base, "plain").is_err());
+        assert!(select(Some(&at("link")), Some(&work)).is_err());
+        let other = at("other");
+        fs::create_dir(&other).unwrap();
+        symlink(&work, other.join(".oneiron")).unwrap();
+        assert!(select(None, Some(&other)).is_err());
+        assert!(!work.join("attachments").exists());
+
+        let key_base = key.join("attachments");
+        let foreign = ["/proc/1", "/usr", "/etc"]
+            .map(Path::new)
+            .into_iter()
+            .find(|p| fs::metadata(p).is_ok_and(|m| m.uid() != own_uid()));
+        for cwd in [
+            Path::new("/"),
+            Path::new("work"),
+            &at("missing"),
+            &at("link"),
+            &at("work/../work"),
+        ]
+        .into_iter()
+        .chain(foreign)
+        {
+            assert_eq!(select(None, Some(cwd)).unwrap(), key_base, "{cwd:?}");
+        }
+        assert_eq!(select(None, None).unwrap(), key_base);
+        assert!(base_dir(None, Some(Path::new("/")), None).is_none());
+        for path in [&base, &turn, &chosen, &key_base] {
+            assert_eq!(mode(path), 0o700, "{path:?}");
+        }
     }
 
     #[test]
-    fn a_files_line_names_its_name_kind_length_and_path_or_why_not() {
-        let f = facts("heron.png", "image/png", 23);
-        assert_eq!(
-            file_line(&f, "/w/.oneiron/attachments/0123456789ab/0-heron.png"),
-            "  [file] heron.png (image/png, 23 bytes): /w/.oneiron/attachments/0123456789ab/0-heron.png"
-        );
-        assert_eq!(
-            file_line(&f, "not fetched, too large (over 8388608 bytes)"),
-            "  [file] heron.png (image/png, 23 bytes): not fetched, too large (over 8388608 bytes)"
-        );
-        let odd = facts("two\nlines", "text/plain", 0);
-        assert_eq!(
-            file_line(&odd, "x"),
-            "  [file] two lines (text/plain, 0 bytes): x"
-        );
-    }
-
-    #[test]
-    fn two_parts_of_one_name_and_order_get_two_files() {
-        let part = |order, name: &str| FilePart {
-            part: json!(format!("p{name}{order}")),
-            order,
-            file: FileSeen::Shown(facts(name, "image/png", 1)),
+    fn a_turn_keeps_distinct_parts_and_never_wakes_for_hidden_files() {
+        use FileSeen::*;
+        let facts = FileFacts {
+            name: "a.png".into(),
+            media_type: "image/png".into(),
+            bytes: 3,
+            hash: Some([7; 32]),
         };
-        let names = file_names(&[part(0, "a.png"), part(0, "a.png"), part(1, "a.png")]);
-        assert_eq!(names, ["0-a.png", "0.1-a.png", "1-a.png"]);
+        let shown = json!({"Shown":{"file":"f","version":1,"name":"a.png","media_type":"image/png","bytes":3,"hash":vec![7u8;32]}});
+        let files = json!([
+            {"turn":"t","parts":[
+                {"part":"p1","order":0,"file":shown},{"part":"p2","order":0,"file":shown},
+                {"part":"p3","order":1,"file":shown}
+            ]},
+            {"turn":"hidden","parts":[
+                {"part":"p4","order":1,"file":"Withheld"},{"part":"p5","order":2,"file":"Erased"},
+                {"part":"p6","order":2,"file":{"Mystery":{}}}
+            ]}
+        ]);
+        let mut files_seen = Attachments::default();
+        files_seen.record(None);
+        assert!(!files_seen.holds("t"));
+        files_seen.record(Some(&files));
+        assert!(files_seen.holds("t") && !files_seen.holds("hidden"));
+        let parts = &files_seen.seen["t"];
+        assert_eq!(parts[0].file, Shown(facts.clone()));
+        assert_eq!(file_names(parts), ["0-a.png", "0.1-a.png", "1-a.png"]);
         assert_eq!(turn_folder("ABCDEF0123456789ff"), "abcdef012345");
+        let statuses = files_seen.seen["hidden"]
+            .iter()
+            .map(|p| &p.file)
+            .collect::<Vec<_>>();
+        assert_eq!(statuses, [&Withheld, &Erased, &Unknown]);
+        let odd = FileFacts {
+            name: "two\nlines".into(),
+            ..facts
+        };
+        let reason = "not fetched, too large (over 8388608 bytes)";
+        assert_eq!(
+            file_line(&odd, reason),
+            format!("  [file] two lines (image/png, 3 bytes): {reason}")
+        );
     }
 
     #[test]
-    fn the_parts_of_a_read_are_its_turn_files() {
-        let read = json!([{"turn": "t1", "parts": [
-            {"part": "p1", "order": 1, "file": {"Shown": {"file": "f", "version": 1, "name": "a.png",
-                "media_type": "image/png", "bytes": 3, "hash": vec![7u8; 32]}}},
-            {"part": "p2", "order": 1, "file": "Withheld"},
-            {"part": "p3", "order": 2, "file": "Erased"},
-            {"part": "p4", "order": 2, "file": {"Mystery": {}}}
-        ]}]);
-        let parts = parts_of(Some(&read));
-        let parts = &parts["t1"];
-        assert_eq!(parts.len(), 4);
-        assert_eq!(
-            parts[0].file,
-            FileSeen::Shown(FileFacts {
-                name: "a.png".into(),
-                media_type: "image/png".into(),
-                bytes: 3,
-                hash: Some([7; 32]),
-            })
-        );
-        assert_eq!(
-            [&parts[1].file, &parts[2].file, &parts[3].file],
-            [&FileSeen::Withheld, &FileSeen::Erased, &FileSeen::Unknown]
-        );
-        assert!(parts_of(None).is_empty());
-    }
-
-    #[test]
-    fn the_bytes_are_the_parts_by_length_and_hash() {
-        use std::os::unix::fs::PermissionsExt;
-        let mut f = facts("a.txt", "text/plain", 3);
-        // H-7: missing hash fails closed in both `not_the_file` and `already_there`.
+    fn only_verified_private_bytes_are_reused_and_withheld_parts_are_purged() {
+        let f = FileFacts {
+            name: "a.txt".into(),
+            media_type: "text/plain".into(),
+            bytes: 3,
+            hash: None,
+        };
         assert!(not_the_file(b"abc", &f).is_some());
-        assert!(not_the_file(b"ab", &f).is_some());
-        f.hash = Some(core_base::fingerprint::file_hash(b"abc"));
+        let hash = Some(core_base::fingerprint::file_hash(b"abc"));
+        let f = FileFacts { hash, ..f };
+        assert!(not_the_file(b"ab", &f).is_some() && not_the_file(b"abd", &f).is_some());
         assert_eq!(not_the_file(b"abc", &f), None);
-        assert!(not_the_file(b"abd", &f).is_some());
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("a.txt");
+        let dir = own_dir(root.path(), "0123456789ab").unwrap();
+        let path = dir.join("1-a.txt");
+        let valid = || already_there(&path, 3, hash.as_ref());
         fs::write(&path, b"abc").unwrap();
-        // H-8: wide permissions (e.g. 0644) are rejected until mode is strictly 0600.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!already_there(&path, 3, f.hash.as_ref()));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(!already_there(&path, 3, None));
-        assert!(already_there(&path, 3, f.hash.as_ref()));
-        assert!(!already_there(&path, 4, f.hash.as_ref()));
-        // H-8: hardlinked files (`nlink > 1`) are rejected.
-        let hard = root.path().join("hard.txt");
-        fs::hard_link(&path, &hard).unwrap();
-        assert!(!already_there(&path, 3, f.hash.as_ref()));
-        fs::remove_file(&hard).unwrap();
-        assert!(already_there(&path, 3, f.hash.as_ref()));
+        for (mode, expected) in [(0o644, false), (0o600, true)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(valid(), expected);
+        }
+        assert!(!already_there(&path, 3, None) && !already_there(&path, 4, hash.as_ref()));
+        let alias = root.path().join("alias");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(!valid());
+        fs::remove_file(&alias).unwrap();
+        symlink(&path, &alias).unwrap();
+        assert!(valid() && !already_there(&alias, 3, hash.as_ref()));
         fs::write(&path, b"abd").unwrap();
-        assert!(!already_there(&path, 3, f.hash.as_ref()));
-        let link = root.path().join("link.txt");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(!already_there(&link, 3, f.hash.as_ref()));
-        // H-7: purging erased/withheld cached parts removes plaintext files and empty turn folders.
-        let base = root.path().join("att");
-        fs::create_dir(&base).unwrap();
-        let turn_dir = own_dir(&base, "0123456789ab").unwrap();
-        let cached = turn_dir.join("1-secret.txt");
-        fs::write(&cached, b"secret").unwrap();
-        purge_cached_part(&base, "0123456789abcdef", 1, 0, &BTreeSet::new());
-        assert!(!cached.exists());
-        assert!(!turn_dir.exists());
+        assert!(!valid());
+        purge_cached_part(root.path(), "0123456789abcdef", 1, 0, &BTreeSet::new());
+        assert!(!path.exists() && !dir.exists());
     }
 }

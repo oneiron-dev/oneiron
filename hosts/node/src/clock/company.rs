@@ -1060,46 +1060,44 @@ impl BoxTurn {
 mod tests {
     use super::*;
 
-    // Guards against a boxed turn mounting a folder that covers the lead key folder.
-    #[test]
-    fn a_mount_overlapping_a_private_path_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let base = root.path().canonicalize().unwrap();
-        let lead_key = base.join("lead-key");
-        let inside = lead_key.join("sub");
-        let workspace = base.join("workspace");
-        let view = base.join("view");
-        for dir in [&lead_key, &inside, &workspace, &view] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let turn = |new: PathBuf, views: Vec<PathBuf>| BoxTurn {
+    fn turn(base: &Path) -> BoxTurn {
+        BoxTurn {
             program: base.join("program"),
             harness: base.join("harness"),
-            new,
+            new: base.join("workspace"),
             seats: base.join("seats"),
             thread: None,
             answers: None,
-            lead_key: lead_key.clone(),
-            views,
-            place: "place".into(),
+            lead_key: base.join("lead-key"),
+            views: vec![base.join("view")],
+            place: json!({"world":"w1"}).to_string(),
             room: "room".into(),
             lead: "lead".into(),
             session: "session".into(),
             model: "model".into(),
             choices: "choices".into(),
             task: "task".into(),
-        };
-        assert!(
-            turn(workspace.clone(), vec![view])
-                .validate_mounts(&[&lead_key])
-                .is_ok()
-        );
-        for overlapping in [
-            turn(workspace.clone(), vec![base.clone()]),
-            turn(workspace.clone(), vec![inside.clone()]),
-            turn(base.clone(), vec![]),
+        }
+    }
+
+    #[test]
+    fn a_mount_overlapping_a_private_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let mut t = turn(&base);
+        let inside = t.lead_key.join("sub");
+        for path in [&inside, &t.new, &t.views[0]] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let check = |turn: &BoxTurn| turn.validate_mounts(&[&turn.lead_key]);
+        check(&t).unwrap();
+        for (workspace, view) in [
+            (t.new.clone(), vec![base.clone()]),
+            (t.new.clone(), vec![inside]),
+            (base, vec![]),
         ] {
-            let err = overlapping.validate_mounts(&[&lead_key]).unwrap_err();
+            (t.new, t.views) = (workspace, view);
+            let err = check(&t).unwrap_err();
             assert!(
                 err.to_string().contains("private path overlaps mount"),
                 "{err}"
@@ -1108,99 +1106,48 @@ mod tests {
     }
 
     #[test]
-    fn company_tools_selector_matches_allowlist() {
-        let selectors: Vec<&str> = COMPANY_TOOLS.split(',').collect();
-        assert!(!selectors.is_empty());
-        for selector in &selectors {
-            assert!(!selector.is_empty() && *selector == selector.trim());
-            if selector.contains('.') {
-                assert!(tool(selector), "selector {selector} not allowed by tool()");
-                assert!(
-                    tool(&selector.replace('.', "_")),
-                    "underscore form of {selector} not allowed by tool()"
-                );
-            } else {
-                assert!(
-                    tool(&format!("{selector}.create")) && tool(&format!("{selector}_list")),
-                    "pack selector {selector} not allowed by tool()"
-                );
-            }
-        }
-        assert!(selectors.contains(&"notes"));
-        assert!(tool("notes.create") && tool("notes_list"));
-        assert!(tool("reply_more") && tool("start_map"));
-        // B7: a lead keeps Code Mode; its flat verbs stay the narrow list above.
-        for code_mode in ["execute", "resume", "help"] {
-            assert!(tool(code_mode), "{code_mode} hidden from the lead");
-        }
-        assert!(!tool("call") && !tool("codemode_execute") && !tool("talk_turn_post"));
-        for forbidden in ["talk.turn.post", "program.run"] {
-            assert!(
-                !selectors.contains(&forbidden),
-                "{forbidden} in COMPANY_TOOLS"
-            );
-            assert!(
-                !COMPANY_TOOLS.contains(forbidden),
-                "{forbidden} in COMPANY_TOOLS"
-            );
-            assert!(!tool(forbidden), "{forbidden} allowed by tool()");
-            assert!(
-                !tool(&forbidden.replace('.', "_")),
-                "underscore form of {forbidden} allowed by tool()"
-            );
-        }
-    }
-
-    /// B7 (good defaults, 28 Dec 2026): a boxed lead calls Code Mode's tools, and the relay still
-    /// pins each call to the lead's own place: a run at another place is refused as any call is.
-    #[test]
-    fn a_lead_runs_code_mode_at_its_own_place_only() {
-        let base = PathBuf::from("/nonexistent-company-turn");
-        let own = json!({"world": "w1"});
-        let turn = BoxTurn {
-            program: base.join("program"),
-            harness: base.join("harness"),
-            new: base.join("new"),
-            seats: base.join("seats"),
-            thread: None,
-            answers: None,
-            lead_key: base.join("lead-key"),
-            views: vec![],
-            place: own.to_string(),
-            room: "room".into(),
-            lead: "lead".into(),
-            session: "session".into(),
-            model: "model".into(),
-            choices: "choices".into(),
-            task: "task".into(),
-        };
-        let permitted = |name: &str, arguments: Value| {
-            turn.permitted(&json!({"name": name, "arguments": arguments}))
+    fn a_lead_runs_only_its_tools_at_its_own_place() {
+        let t = turn(Path::new("/nonexistent-company-turn"));
+        let permits = |name: &str, arguments: Value| {
+            t.permitted(&json!({"name":name,"arguments":arguments}))
                 .unwrap()
         };
-        assert!(permitted("execute", json!({"code": "finish(input)"})));
-        assert!(permitted(
+        let selectors = [
+            "notes",
+            "memory.read_document_at",
+            "memory.edit_document",
+            "talk.read.room",
+            "people.read",
+        ];
+        assert_eq!(COMPANY_TOOLS, selectors.join(","));
+        for name in ["notes.create", "notes.list", "reply_more", "start_map"]
+            .into_iter()
+            .chain(selectors.into_iter().skip(1))
+        {
+            for name in [name.to_owned(), name.replace('.', "_")] {
+                let ask = |room: &str| permits(&name, json!({"args":{"room":room}}));
+                assert!(ask("room") && !ask("another"), "{name}");
+            }
+        }
+        assert!(permits("execute", json!({"code":"finish(input)"})));
+        assert!(permits(
             "execute",
-            json!({"code": "finish(input)", "place": own})
+            json!({"code":"finish(input)","place":{"world":"w1"}})
         ));
-        assert!(!permitted(
+        assert!(!permits(
             "execute",
-            json!({"code": "finish(input)", "place": {"world": "w2"}})
+            json!({"code":"finish(input)","place":{"world":"w2"}})
         ));
-        assert!(permitted("resume", json!({"run_ref": "01ab"})));
-        assert!(permitted("help", json!({"path": "notes.find"})));
-        assert!(permitted("help", Value::Null));
-        assert!(
-            !permitted("execute", json!("{\"code\": \"finish(input)\"}")),
-            "a text args is not forwarded"
-        );
-        assert!(
-            !permitted("talk_turn_post", json!({"args": {}})),
-            "posting stays the supervisor's"
-        );
-        assert!(
-            !permitted("call", json!({"verb": "talk.turn.post"})),
-            "no dispatcher past the list"
-        );
+        assert!(permits("resume", json!({"run_ref":"01ab"})));
+        assert!(permits("help", json!({"path":"notes.find"})) && permits("help", Value::Null));
+        assert!(!permits("execute", json!("{\"code\": \"finish(input)\"}")));
+        assert!(!permits("talk.read.room", json!({})));
+        for name in ["call", "codemode_execute", "talk.turn.post", "program.run"] {
+            let args = json!({"verb":"talk.turn.post","args":{}});
+            assert!(
+                !permits(name, args.clone()) && !permits(&name.replace('.', "_"), args),
+                "{name}"
+            );
+        }
     }
 }

@@ -319,7 +319,7 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::{StartEntry, Time};
+    use super::super::record::{Time, create_dir};
     use super::*;
     use proptest::prelude::*;
     use std::collections::BTreeSet;
@@ -354,194 +354,129 @@ mod tests {
         ]
     }
 
-    /// The journal beside the plainest account of it: what is owed and from when, what was served, what was billed.
-    struct Lab {
-        root: tempfile::TempDir,
-        store: Option<Store>,
-        now: u64,
-        sessions: u64,
-        takes: u64,
-        owed: Option<(String, u64)>,
-        served: BTreeSet<String>,
-        billed: Vec<u64>,
-        spaced: Option<u64>,
-    }
-
-    impl Lab {
-        fn new() -> Self {
-            let root = tempfile::tempdir().unwrap();
-            super::super::record::create_dir(&root.path().join("vault")).unwrap();
-            let mut lab = Self {
-                root,
-                store: None,
-                now: HOUR_MS,
-                sessions: 0,
-                takes: 0,
-                owed: None,
-                served: BTreeSet::new(),
-                billed: Vec::new(),
-                spaced: None,
-            };
-            lab.reopen();
-            lab
-        }
-
-        fn store(&mut self) -> &mut Store {
-            self.store.as_mut().unwrap()
-        }
-
-        /// The clock died and a fresh process reads what it left.
-        fn reopen(&mut self) {
-            self.store = None;
-            let mut store = Store::open_clock(self.root.path(), "vault", "world", "room").unwrap();
-            assert!(store.recover(Some(self.takes)).unwrap());
-            self.store = Some(store);
-        }
-
-        fn time(&self) -> Time {
-            Time {
-                elapsed_ms: self.now,
-                wall_ms: self.now,
-                boot_id: "boot".into(),
-            }
-        }
-
-        fn request(&self, session: &str, call: &str) -> Request {
-            Request {
-                session: session.into(),
-                call: call.into(),
-                lead: "lead".into(),
-                carrier: "carrier".into(),
-                due_token: "due".into(),
-                reason: "order".into(),
-                prior_takes: self.takes,
-                gap_s: GAP_S,
-                per_hour: CAP as u64,
-                busy: false,
-            }
-        }
-
-        fn admissible(&self) -> bool {
-            let hour = self.billed.iter().filter(|at| self.now - **at < HOUR_MS);
-            let spaced = self.spaced.is_none_or(|at| self.now - at >= GAP_S * 1000);
-            hour.count() < CAP && spaced
-        }
-
-        fn step(&mut self, left: Left) -> Result<(), TestCaseError> {
-            let held = self.store().held("lead").unwrap();
-            let owed = held.as_ref().map(|h| (h.call.clone(), h.reset_ms));
-            prop_assert_eq!(&owed, &self.owed);
-            prop_assert_eq!(self.store().held("another").unwrap(), None);
-            self.sessions += 1;
-            let session = format!("session-{}", self.sessions);
-            let call = owed.map_or_else(|| format!("call-{}", self.sessions), |(call, _)| call);
-            let (req, time) = (self.request(&session, &call), self.time());
-            let admitted = match &held {
-                Some(held) => {
-                    let (used, at) = (self.request(&held.session, &call), self.time());
-                    let again = self.store().retry(held, &used, at, CONTROL);
-                    prop_assert!(!matches!(again, Ok(Decision::Admit)), "a used session");
-                    let early = self.now < held.reset_ms;
-                    let retried = self.store().retry(held, &req, time, CONTROL);
-                    let admitted = matches!(retried, Ok(Decision::Admit));
-                    prop_assert_eq!(admitted, !early && self.admissible());
-                    admitted
-                }
-                None => {
-                    let decision = self.store().admit_with(&req, time, Some(CONTROL)).unwrap();
-                    prop_assert_eq!(decision == Decision::Admit, self.admissible());
-                    decision == Decision::Admit
-                }
-            };
-            if !admitted {
-                return Ok(());
-            }
-            if held.is_none() {
-                self.takes += 1;
-                let (takes, receipt) = (self.takes, format!("receipt-{}", self.takes));
-                self.store()
-                    .won(&session, takes, &receipt, "order")
-                    .unwrap();
-            }
-            self.end(&session, call, held.is_some(), left)
-        }
-
-        fn end(
-            &mut self,
-            session: &str,
-            call: String,
-            retried: bool,
-            left: Left,
-        ) -> Result<(), TestCaseError> {
-            match left {
-                Left::BeforeRun => {
-                    let store = self.store();
-                    store
-                        .close(session, "stopped-before-run", None, None, None)
-                        .unwrap();
-                    return Ok(());
-                }
-                Left::Killed(false) => {
-                    self.reopen();
-                    return Ok(());
-                }
-                _ => {}
-            }
-            let (now, time) = (self.now, self.time());
-            self.store()
-                .start_with(session, time, &StartEntry::default())
-                .unwrap();
-            if let Left::Refused(rest) = left {
-                self.store()
-                    .refuse(session, Some(1), 5, now + rest)
-                    .unwrap();
-                self.owed = Some((call, now + rest));
-                if retried {
-                    self.spaced = Some(now);
-                }
-                return Ok(());
-            }
-            match left {
-                Left::Answered => self
-                    .store()
-                    .finish(session, "complete", Some(0), None, Some(5), Some("turn"))
-                    .unwrap(),
-                Left::Killed(_) => self.reopen(),
-                _ => self
-                    .store()
-                    .finish(session, "unknown", None, None, Some(5), None)
-                    .unwrap(),
-            }
-            prop_assert!(
-                self.served.insert(call),
-                "an input ran again after an attempt that may have worked"
-            );
-            self.billed.push(now);
-            self.spaced = Some(now);
-            self.owed = None;
-            Ok(())
-        }
-    }
-
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
 
-        /// The law of a held input, over any history of waits, ends and deaths of the clock: only an input whose last
-        /// run was refused is owed; it runs again from its reset on, under a session of its own and with no second
-        /// take; no other input runs twice; and neither limit counts a refused start.
         #[test]
-        fn only_a_refused_input_runs_again(steps in prop::collection::vec((0..90_000u64, left()), 1..12)) {
-            let mut lab = Lab::new();
-            for (wait, left) in steps {
-                lab.now += wait;
-                lab.step(left)?;
+        fn only_a_refused_input_runs_again(
+            steps in prop::collection::vec((0..90_000u64, left()), 1..12)
+        ) {
+            use Left::*;
+            let root = tempfile::tempdir().unwrap();
+            create_dir(&root.path().join("vault")).unwrap();
+            let open = |takes| {
+                let mut store = Store::open_clock(root.path(), "vault", "world", "room").unwrap();
+                assert!(store.recover(Some(takes)).unwrap());
+                store
+            };
+            let mut store = open(0);
+            let (mut now, mut takes) = (HOUR_MS, 0);
+            let mut owed: Option<(String, u64)> = None;
+            let mut served = BTreeSet::new();
+            let mut billed = Vec::<u64>::new();
+            let mut spaced = None::<u64>;
+
+            for (i, (wait, left)) in steps.into_iter().enumerate() {
+                now += wait;
+                let time = || Time {
+                    elapsed_ms: now,
+                    wall_ms: now,
+                    boot_id: "boot".into(),
+                };
+                let held = store.held("lead").unwrap();
+                let observed = held.as_ref().map(|h| (h.call.clone(), h.reset_ms));
+                prop_assert_eq!(&observed, &owed);
+                prop_assert_eq!(store.held("another").unwrap(), None);
+
+                let call = owed
+                    .as_ref()
+                    .map_or_else(|| format!("call-{i}"), |(call, _)| call.clone());
+                let session = format!("session-{i}");
+                let request = |name: &str| Request {
+                    session: name.into(),
+                    call: call.clone(),
+                    lead: "lead".into(),
+                    carrier: "carrier".into(),
+                    due_token: "due".into(),
+                    reason: "order".into(),
+                    prior_takes: takes,
+                    gap_s: GAP_S,
+                    per_hour: CAP as u64,
+                    busy: false,
+                };
+                let req = request(&session);
+                let due = owed.as_ref().is_none_or(|(_, reset)| now >= *reset);
+                let in_hour = billed.iter().filter(|at| now - **at < HOUR_MS).count();
+                let gap = spaced.is_none_or(|at| now - at >= GAP_S * 1000);
+                let admitted = if let Some(held) = &held {
+                    let used = request(&held.session);
+                    let again = store.retry(held, &used, time(), CONTROL);
+                    prop_assert!(!matches!(again, Ok(Decision::Admit)), "a used session");
+                    matches!(
+                        store.retry(held, &req, time(), CONTROL),
+                        Ok(Decision::Admit)
+                    )
+                } else {
+                    store.admit_with(&req, time(), Some(CONTROL)).unwrap() == Decision::Admit
+                };
+                prop_assert_eq!(admitted, due && in_hour < CAP && gap);
+                if !admitted {
+                    continue;
+                }
+                if held.is_none() {
+                    takes += 1;
+                    store
+                        .won(&session, takes, &format!("receipt-{takes}"), "order")
+                        .unwrap();
+                }
+
+                if !matches!(left, BeforeRun | Killed(false)) {
+                    store.start(&session, time()).unwrap();
+                }
+                match left {
+                    BeforeRun => {
+                        store
+                            .close(&session, "stopped-before-run", None, None, None)
+                            .unwrap();
+                        continue;
+                    }
+                    Killed(started) => {
+                        drop(store);
+                        store = open(takes);
+                        if !started {
+                            continue;
+                        }
+                    }
+                    Refused(rest) => {
+                        store.refuse(&session, Some(1), 5, now + rest).unwrap();
+                        owed = Some((call, now + rest));
+                        if held.is_some() {
+                            spaced = Some(now);
+                        }
+                        continue;
+                    }
+                    Answered => {
+                        store
+                            .finish(&session, "complete", Some(0), None, Some(5), Some("turn"))
+                            .unwrap();
+                    }
+                    Unknown => store
+                        .finish(&session, "unknown", None, None, Some(5), None)
+                        .unwrap(),
+                }
+                prop_assert!(
+                    served.insert(call),
+                    "an input ran again after an attempt that may have worked"
+                );
+                billed.push(now);
+                spaced = Some(now);
+                owed = None;
             }
-            lab.reopen();
-            let held = lab.store().held("lead").unwrap();
-            prop_assert_eq!(held.map(|h| (h.call, h.reset_ms)), lab.owed);
+            drop(store);
+            let held = open(takes).held("lead").unwrap();
+            prop_assert_eq!(held.map(|h| (h.call, h.reset_ms)), owed);
         }
     }
-
     #[test]
     fn a_refusal_needs_both_sides() {
         let now = 1_000_000_000_000;
@@ -606,6 +541,8 @@ mod tests {
             };
             let found = company::check_tree(new).unwrap();
             // No box starts sooner, and the clock behind a file's times moves in steps.
+
+            // A rewrite restoring mtime and a transient draft are visible only by ctime.
             thread::sleep(Duration::from_millis(20));
             done(new);
             run.compare(new, found);

@@ -10,10 +10,20 @@ use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, sleep, spawn};
 use std::time::Duration;
 
+type Responder = dyn Fn(&str, &Value) -> Option<Value> + Send + Sync;
+
 struct Shared {
     over: AtomicBool,
     told: Mutex<Vec<(String, Value)>>,
-    does: Box<dyn Fn(&str, &Value) -> Option<Value> + Send + Sync>,
+    handler: Handler,
+}
+
+enum Handler {
+    Rpc(Box<Responder>),
+    Verbs {
+        before: Box<Responder>,
+        does: Box<Responder>,
+    },
 }
 
 /// It answers while it stands; every line it holds is let go when it is dropped.
@@ -41,11 +51,39 @@ impl TestDoor {
         at: &Path,
         does: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
     ) -> TestDoor {
+        Self::with_rpc(at, |_, _| None, does)
+    }
+
+    /// `before` runs once per request, including a batch. A reply here bypasses the usual
+    /// challenge and verb dispatch, e.g. to serve vault status or heartbeats.
+    pub fn with_rpc(
+        at: &Path,
+        before: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+        does: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> TestDoor {
+        Self::listen(
+            at,
+            Handler::Verbs {
+                before: Box::new(before),
+                does: Box::new(does),
+            },
+        )
+    }
+
+    /// Raw requests bypass challenge and batch dispatch. Returning `None` closes the stream.
+    pub fn rpc(
+        at: &Path,
+        reply: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> TestDoor {
+        Self::listen(at, Handler::Rpc(Box::new(reply)))
+    }
+
+    fn listen(at: &Path, handler: Handler) -> TestDoor {
         let listener = UnixListener::bind(at).unwrap();
         let shared = Arc::new(Shared {
             over: AtomicBool::new(false),
             told: Mutex::default(),
-            does: Box::new(does),
+            handler,
         });
         let door = shared.clone();
         let listens = spawn(move || {
@@ -64,6 +102,11 @@ impl TestDoor {
         }
     }
 
+    /// All requests since the previous observation, in arrival order.
+    pub fn heard(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.shared.told.lock().unwrap())
+    }
+
     /// The calls of `verb` that it was told.
     pub fn told(&self, verb: &str) -> Vec<Value> {
         let told = self.shared.told.lock().unwrap();
@@ -73,22 +116,22 @@ impl TestDoor {
 }
 
 impl Shared {
-    fn one(&self, call: &Value) -> Option<Value> {
+    fn one(&self, call: &Value, does: &Responder) -> Option<Value> {
         let verb = call["verb"].as_str().unwrap_or_default().to_owned();
         self.told.lock().unwrap().push((verb.clone(), call.clone()));
-        (self.does)(&verb, call)
+        does(&verb, call)
     }
 
-    fn answer(&self, method: &str, params: &Value) -> Option<Value> {
+    fn answer(&self, method: &str, params: &Value, does: &Responder) -> Option<Value> {
         let calls = params["calls"].as_array();
         match method {
-            "call" => return self.one(params),
+            "call" => return self.one(params, does),
             "calls" => {
-                let answers = calls?.iter().map(|call| self.one(call));
+                let answers = calls?.iter().map(|call| self.one(call, does));
                 let answers = answers.collect::<Option<Vec<Value>>>()?;
                 return Some(json!({"result": {"answers": answers}}));
             }
-            _ => (self.does)(method, params)?,
+            _ => does(method, params)?,
         };
         let machine = Id::of(Purpose::new("test.door.machine"), &[b"door"]);
         let nonce = [7u8; 32];
@@ -103,7 +146,23 @@ impl Shared {
     fn serve(&self, mut stream: &UnixStream) {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).unwrap();
-            let answer = self.answer(asked["method"].as_str().unwrap(), &asked["params"]);
+            let method = asked["method"].as_str().unwrap();
+            let params = &asked["params"];
+            let answer = match &self.handler {
+                Handler::Rpc(reply) => {
+                    self.told
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    let Some(value) = reply(method, params) else {
+                        return;
+                    };
+                    Some(value)
+                }
+                Handler::Verbs { before, does } => {
+                    before(method, params).or_else(|| self.answer(method, params, &**does))
+                }
+            };
             let Some(mut answer) = answer else {
                 while !self.over.load(Ordering::SeqCst) {
                     sleep(Duration::from_millis(5));

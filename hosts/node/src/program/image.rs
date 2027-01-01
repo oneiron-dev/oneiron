@@ -706,316 +706,165 @@ mod tests {
         assert!(!missing.exists());
     }
 
-    #[test]
-    fn sealed_image_cli_backup_and_restore_into_empty_roundtrips_vault() {
-        let mut vault = Vault::open(Default::default());
-        let records =
-            ["orchard", "harvest"].map(|text| (vault.keep_record(text, log_place()), text));
-        let original = vault.host().gate().standing().vault;
-        vault.close();
-        let machine = &vault.machine;
-        let (data, keys) = (machine.data(), machine.keys());
-        let file = machine.folder().join("saved");
-        let fresh = machine.folder().join("restored");
-        fs::write(&file, b"keep").unwrap();
-        assert!(write_backup(&data, &keys, &file, false, &[]).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"keep");
-        let pid = fs::read(data.join(WRITER)).unwrap();
-        write_backup(&data, &keys, &file, true, &[]).unwrap();
-        assert_eq!(fs::read(data.join(WRITER)).unwrap(), pid);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        restore_backup(&fresh, &keys, &file, false, &[]).unwrap();
-        let mut opening = machine.opening();
-        opening.data = fresh;
-        let host = proofs_host::open(opening);
-        assert!(host.gate().standing().rooted);
-        assert_eq!(host.gate().standing().vault, original);
-        let view = host.gate().store_snapshot();
-        for (key, text) in records {
-            assert_eq!(
-                view.get(&key).unwrap().read::<RecordBody>().unwrap().text,
-                text
-            );
-        }
-        host.close();
-    }
-
-    #[test]
-    fn sealed_image_cli_restore_over_live_respects_over_live_and_rejects_tamper_wrong_key_and_symlinks()
-     {
-        let mut vault = Vault::open(Default::default());
-        let lost = vault.keep_record("bring this back", log_place());
-        let erased = vault.keep_record("never return", log_place());
-        let before = vault.host().gate().store_snapshot();
-        vault.close();
-        let (data, keys) = (vault.machine.data(), vault.machine.keys());
-        let file = vault.machine.folder().join("saved");
-        write_backup(&data, &keys, &file, false, &[]).unwrap();
-        vault.reopen();
-        vault.let_in("Jo", None);
-        vault.erase(&erased, log_place());
-        let acts = log::acts(&vault.host().gate().store_snapshot());
-        assert!(acts.len() > log::acts(&before).len());
-        assert!(
-            restore_backup(&data, &keys, &file, true, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("secret.keystore_locked")
-        );
-        vault.close();
-        {
-            // Lose one content row without erasing it. Only this one may come back.
-            let (_, mut writer) = vault.machine.closed_store_with_writer();
-            writer
-                .apply(Change {
-                    expects: vec![],
-                    ops: vec![Op::Delete { key: lost.clone() }],
-                })
-                .unwrap();
-            assert!(
-                restore_backup(&data, &keys, &file, true, &[])
-                    .unwrap_err()
-                    .to_string()
-                    .contains("store.writer_locked")
-            );
-        }
-        let unchanged = vault.machine.stored_rows();
-        assert!(
-            restore_backup(&data, &keys, &file, false, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("--over-live")
-        );
-        let other = Machine::new();
-        other.open().close();
-        assert!(restore_backup(&data, &other.keys(), &file, true, &[]).is_err());
-        let mut bytes = fs::read(&file).unwrap();
-        *bytes.last_mut().unwrap() ^= 1;
-        let corrupt = vault.machine.folder().join("changed");
-        fs::write(&corrupt, bytes).unwrap();
-        assert!(restore_backup(&data, &keys, &corrupt, true, &[]).is_err());
-        let missing = vault.machine.folder().join("missing");
-        assert!(restore_backup(&missing, &keys, &corrupt, false, &[]).is_err());
-        assert!(!missing.exists());
-        #[cfg(unix)]
-        {
-            let folder = vault.machine.folder();
-            let link = folder.join("link");
-            std::os::unix::fs::symlink(folder, &link).unwrap();
-            for (d, k, f) in [
-                (link.join("vault"), keys.clone(), file.clone()),
-                (data.clone(), link.join("keys"), file.clone()),
-                (data.clone(), keys.clone(), link.join("saved")),
-            ] {
-                for result in [
-                    write_backup(&d, &k, &f, true, &[]),
-                    restore_backup(&d, &k, &f, true, &[]),
-                ] {
-                    assert!(result.unwrap_err().to_string().contains("symlink"));
-                }
-            }
-        }
-        assert!(vault.machine.stored_rows() == unchanged);
-        let result = restore_backup(&data, &keys, &file, true, &[]).unwrap();
-        assert_eq!(result["mode"], "over_live");
-        vault.reopen();
-        let view = vault.host().gate().store_snapshot();
-        assert_eq!(view.get(&lost), before.get(&lost));
-        assert!(view.get(&erased).is_none());
-        assert!(acts.iter().all(|a| log::in_log(&view, &a.id())));
-    }
-
     fn copy_folder_files(from: &Path, to: &Path) {
         fs::create_dir(to).unwrap();
-        for entry in fs::read_dir(from).unwrap().flatten() {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
             if entry.file_type().unwrap().is_file() {
                 fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
             }
         }
     }
 
-    fn assert_no_backup_side_files(keys: &Path) {
-        for entry in fs::read_dir(keys).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            assert!(
-                !(name.starts_with("backup-") && name.ends_with(".key-name")),
-                "unexpected backup side file in keys: {name}"
-            );
-        }
+    fn refused(result: Result<Value>, word: &str) {
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains(word), "{word}: {err:#}");
     }
 
     #[test]
-    fn sealed_image_fix_hold_restore_from_copied_keys_without_side_files_and_over_live() {
-        let mut vault = Vault::open(Default::default());
-        let records =
-            ["orchard", "harvest"].map(|text| (vault.keep_record(text, log_place()), text));
-        let lost = records[0].0.clone();
-        let original = vault.host().gate().standing().vault;
-        let before = vault.host().gate().store_snapshot();
-        vault.close();
+    fn backups_are_point_in_time_and_restore_with_the_keys_copied_before_backup() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
-        let (data, keys) = (vault.machine.data(), vault.machine.keys());
-        let folder = vault.machine.folder();
-        {
-            let mut ks = Keystore::open(&keys).unwrap();
-            ks.new_file_key().unwrap();
-            ks.new_file_key().unwrap();
-        }
-        let copied_keys = folder.join("copied_keys");
-        copy_folder_files(&keys, &copied_keys);
-        let sealed_before = fs::read(copied_keys.join("keystore.sealed")).unwrap();
-
-        let file = folder.join("saved");
-        write_backup(&data, &keys, &file, false, &[]).unwrap();
-        assert_no_backup_side_files(&keys);
-        assert_no_backup_side_files(&copied_keys);
-
-        let fresh = folder.join("restored");
-        let empty = restore_backup(&fresh, &copied_keys, &file, false, &[]).unwrap();
-        assert_eq!(empty["mode"], "empty");
-        assert_eq!(
-            fs::read(copied_keys.join("keystore.sealed")).unwrap(),
-            sealed_before
-        );
-        let mut opening = vault.machine.opening();
-        opening.data = fresh;
-        opening.keys = copied_keys.clone();
-        let host = proofs_host::open(opening);
-        assert!(host.gate().standing().rooted);
-        assert_eq!(host.gate().standing().vault, original);
-        let restored_view = host.gate().store_snapshot();
-        for (key, text) in &records {
+        for served in [false, true] {
+            let mut vault = Vault::open(Default::default());
+            let lost = vault.keep_record("orchard", log_place());
+            let erased = vault.keep_record("harvest", log_place());
+            let original = vault.host().gate().standing().vault;
+            let before = vault.host().gate().store_snapshot();
+            let (data, keys) = (vault.machine.data(), vault.machine.keys());
+            let folder = vault.machine.folder().to_owned();
+            let file = folder.join("saved");
+            let copied = folder.join("copied");
+            let sealed = || fs::read(copied.join("keystore.sealed")).unwrap();
+            if !served {
+                vault.close();
+                // The keystore may contain several file keys. No hint beside the image is needed.
+                let mut ks = Keystore::open(&keys).unwrap();
+                ks.new_file_key().unwrap();
+                ks.new_file_key().unwrap();
+            }
+            copy_folder_files(&keys, &copied);
+            let prior = sealed();
+            let writer = fs::read(data.join(WRITER)).unwrap();
+            if !served {
+                fs::write(&file, b"keep").unwrap();
+                refused(write_backup(&data, &keys, &file, false, &[]), "--force");
+                assert_eq!(fs::read(&file).unwrap(), b"keep");
+            }
+            let saved = write_backup(&data, &keys, &file, !served, &[]).unwrap();
+            assert_eq!(saved["form"], "Backup");
+            assert!(saved["seq"].as_u64().unwrap() > 0);
             assert_eq!(
-                restored_view
-                    .get(key)
-                    .unwrap()
-                    .read::<RecordBody>()
-                    .unwrap()
-                    .text,
-                *text
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
             );
-        }
-        host.close();
+            assert_eq!(fs::read(data.join(WRITER)).unwrap(), writer);
+            for dir in [&keys, &copied] {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let name = entry.unwrap().file_name().into_string().unwrap();
+                    assert!(
+                        !(name.starts_with("backup-") && name.ends_with(".key-name")),
+                        "{name}"
+                    );
+                }
+            }
 
-        {
-            let (_, mut writer) = vault.machine.closed_store_with_writer();
-            writer
-                .apply(Change {
-                    expects: vec![],
-                    ops: vec![Op::Delete { key: lost.clone() }],
-                })
-                .unwrap();
-        }
-        let unchanged = vault.machine.stored_rows();
+            if !served {
+                vault.reopen();
+            }
+            let later = vault.keep_record("written-after-backup", log_place());
+            vault.let_in("Jo", None);
+            vault.erase(&erased, log_place());
+            let acts = log::acts(&vault.host().gate().store_snapshot());
+            assert!(acts.len() > log::acts(&before).len());
+            for (with, word) in [
+                (&keys, "secret.keystore_locked"),
+                (&copied, "store.writer_locked"),
+            ] {
+                refused(restore_backup(&data, with, &file, true, &[]), word);
+            }
+            vault.close();
 
-        let other = Machine::new();
-        other.open().close();
-        let bad_empty = folder.join("bad_empty");
-        let wrong_empty = restore_backup(&bad_empty, &other.keys(), &file, false, &[]).unwrap_err();
-        assert!(
-            wrong_empty.to_string().contains("replica.image_unreadable"),
-            "{wrong_empty:#}"
-        );
-        assert!(!bad_empty.exists());
-        let wrong_live = restore_backup(&data, &other.keys(), &file, true, &[]).unwrap_err();
-        assert!(
-            wrong_live.to_string().contains("replica.image_unreadable"),
-            "{wrong_live:#}"
-        );
+            let mut opening = vault.machine.opening();
+            opening.data = folder.join("restored");
+            opening.keys = copied.clone();
+            let empty = restore_backup(&opening.data, &copied, &file, false, &[]).unwrap();
+            assert_eq!(empty["mode"], "empty");
+            assert_eq!(sealed(), prior);
+            let host = proofs_host::open(opening);
+            assert!(host.gate().standing().rooted);
+            assert_eq!(host.gate().standing().vault, original);
+            let restored = host.gate().store_snapshot();
+            for (key, text) in [(&lost, "orchard"), (&erased, "harvest")] {
+                let row = restored.get(key);
+                assert_eq!(row, before.get(key));
+                assert_eq!(row.unwrap().read::<RecordBody>().unwrap().text, text);
+            }
+            assert!(restored.get(&later).is_none());
+            host.close();
 
-        let mut tampered = fs::read(&file).unwrap();
-        *tampered.last_mut().unwrap() ^= 1;
-        let corrupt = folder.join("corrupt");
-        fs::write(&corrupt, tampered).unwrap();
-        let bad_live = restore_backup(&data, &copied_keys, &corrupt, true, &[]).unwrap_err();
-        assert!(
-            bad_live.to_string().contains("replica.image_unreadable"),
-            "{bad_live:#}"
-        );
-        let bad_corrupt = folder.join("bad_corrupt");
-        let bad_empty_corrupt =
-            restore_backup(&bad_corrupt, &copied_keys, &corrupt, false, &[]).unwrap_err();
-        assert!(
-            bad_empty_corrupt
-                .to_string()
-                .contains("replica.image_unreadable"),
-            "{bad_empty_corrupt:#}"
-        );
-        assert!(!bad_corrupt.exists());
-        assert!(vault.machine.stored_rows() == unchanged);
-
-        let sealed_before_live = fs::read(copied_keys.join("keystore.sealed")).unwrap();
-        let over = restore_backup(&data, &copied_keys, &file, true, &[]).unwrap();
-        assert_eq!(over["mode"], "over_live");
-        assert_eq!(
-            fs::read(copied_keys.join("keystore.sealed")).unwrap(),
-            sealed_before_live
-        );
-        vault.reopen();
-        let live_view = vault.host().gate().store_snapshot();
-        assert_eq!(live_view.get(&lost), before.get(&lost));
-        vault.close();
-    }
-
-    #[test]
-    fn sealed_image_fix_hold_backup_succeeds_beside_live_serving_vault() {
-        let mut vault = Vault::open(Default::default());
-        let records =
-            ["live-one", "live-two"].map(|text| (vault.keep_record(text, log_place()), text));
-        let original = vault.host().gate().standing().vault;
-        let before = vault.host().gate().store_snapshot();
-
-        let (data, keys) = (vault.machine.data(), vault.machine.keys());
-        let folder = vault.machine.folder().to_path_buf();
-        let copied_keys = folder.join("copied_keys");
-        copy_folder_files(&keys, &copied_keys);
-
-        let file = folder.join("live_backup");
-        let backed = write_backup(&data, &keys, &file, false, &[]).unwrap();
-        assert_eq!(backed["form"], "Backup");
-        assert!(backed["seq"].as_u64().unwrap() > 0);
-        assert_no_backup_side_files(&keys);
-
-        let after_backup = vault.keep_record("written-after-backup", log_place());
-        assert!(
-            restore_backup(&data, &keys, &file, true, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("secret.keystore_locked")
-        );
-        assert!(
-            restore_backup(&data, &copied_keys, &file, true, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("store.writer_locked")
-        );
-
-        vault.close();
-        let fresh = folder.join("restored_live");
-        let restored = restore_backup(&fresh, &copied_keys, &file, false, &[]).unwrap();
-        assert_eq!(restored["mode"], "empty");
-        let mut opening = vault.machine.opening();
-        opening.data = fresh;
-        opening.keys = copied_keys;
-        let host = proofs_host::open(opening);
-        assert!(host.gate().standing().rooted);
-        assert_eq!(host.gate().standing().vault, original);
-        let view = host.gate().store_snapshot();
-        for (key, text) in &records {
-            assert_eq!(view.get(key), before.get(key));
-            assert_eq!(
-                view.get(key).unwrap().read::<RecordBody>().unwrap().text,
-                *text
+            {
+                let (_, mut writer) = vault.machine.closed_store_with_writer();
+                writer
+                    .apply(Change {
+                        expects: vec![],
+                        ops: vec![Op::Delete { key: lost.clone() }],
+                    })
+                    .unwrap();
+                refused(
+                    restore_backup(&data, &keys, &file, true, &[]),
+                    "store.writer_locked",
+                );
+            }
+            let unchanged = vault.machine.stored_rows();
+            refused(
+                restore_backup(&data, &keys, &file, false, &[]),
+                "--over-live",
             );
+            let link = folder.join("link");
+            symlink(&folder, &link).unwrap();
+            for (d, k, f) in [
+                (link.join("vault"), &keys, &file),
+                (data.clone(), &link.join("keys"), &file),
+                (data.clone(), &keys, &link.join("saved")),
+            ] {
+                refused(write_backup(&d, k, f, true, &[]), "symlink");
+                refused(restore_backup(&d, k, f, true, &[]), "symlink");
+            }
+
+            let other = Machine::new();
+            other.open().close();
+            let corrupt = folder.join("corrupt");
+            let mut bytes = fs::read(&file).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(&corrupt, bytes).unwrap();
+            let missing = folder.join("missing");
+            for (key, source) in [
+                (&other.keys(), &file),
+                (&copied, &corrupt),
+                (&keys, &corrupt),
+            ] {
+                for (target, live) in [(&data, true), (&missing, false)] {
+                    refused(
+                        restore_backup(target, key, source, live, &[]),
+                        "replica.image_unreadable",
+                    );
+                    assert!(!missing.exists());
+                    assert!(vault.machine.stored_rows() == unchanged);
+                }
+            }
+
+            let prior = sealed();
+            let with = if served { &keys } else { &copied };
+            let over = restore_backup(&data, with, &file, true, &[]).unwrap();
+            assert_eq!(over["mode"], "over_live");
+            assert_eq!(sealed(), prior);
+            vault.reopen();
+            let view = vault.host().gate().store_snapshot();
+            assert_eq!(view.get(&lost), before.get(&lost));
+            assert!(view.get(&erased).is_none());
+            assert!(view.get(&later).is_some());
+            assert!(acts.iter().all(|a| log::in_log(&view, &a.id())));
         }
-        assert!(view.get(&after_backup).is_none());
-        host.close();
     }
 }

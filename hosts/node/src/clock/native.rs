@@ -1832,9 +1832,6 @@ mod tests {
         assert_eq!(store.events().last().unwrap()["outcome"], "unknown");
         started(&mut store, "two", 1);
     }
-
-    /// A held permission is renewed only by a word read at or after the lapse whose own lease still lives.
-    /// A word read before the lapse that arrives late renews nothing, even when its lease would still cover `now`.
     #[test]
     fn a_held_permission_is_renewed_only_by_a_word_after_the_lapse() {
         let base = Instant::now();
@@ -1945,228 +1942,147 @@ mod tests {
                 .all(|one| evaluate_grants(&[one.clone()], &lead, &carrier, at).is_err())
         );
     }
-
-    /// A native permission lives within its lease before its deadline and without a stop; holds (neither live nor
-    /// ended) when its lease ran out before its deadline; and is over at its deadline or when it or its host was
-    /// stopped, in a hold too.
     #[test]
     fn permission_state_obeys_liveness_and_revocation_laws() {
-        STOP.store(false, Ordering::Release);
+        use Standing::*;
         let now = Instant::now();
-        let (past, later) = (now - Duration::from_secs(1), now + Duration::from_secs(30));
-        for (deadline_at, expires, cancelled, stopped, standing) in [
-            (later, later, false, false, Standing::Live),
-            (later, past, false, false, Standing::Held),
-            (past, later, false, false, Standing::Deadline),
-            (past, past, false, false, Standing::Deadline),
-            (later, later, true, false, Standing::Revoked),
-            (later, past, true, false, Standing::Revoked),
-            (later, later, false, true, Standing::Revoked),
-            (later, past, false, true, Standing::Revoked),
-        ] {
-            let state = PermissionState {
-                deadline_at,
-                lease: Mutex::new(Lease {
-                    expires,
-                    cancelled,
-                    epoch: 0,
-                }),
-                changed: Condvar::new(),
-                host_stop: Some(Arc::new(AtomicBool::new(stopped))),
-                ended: OnceLock::new(),
-            };
-            let permission = Permission {
-                state: Arc::new(state),
-            };
-            let live = standing == Standing::Live;
-            let held = standing == Standing::Held;
-            let revoked = standing == Standing::Revoked;
-            let ended = matches!(standing, Standing::Revoked | Standing::Deadline);
-            assert_eq!(
+        let (past, later) = (now - SECOND, now + 30 * SECOND);
+        for expires in [past, later] {
+            for (deadline, cancel, stop, want) in [
                 (
-                    permission.standing(),
-                    permission.is_live(),
-                    permission.is_held(),
-                    permission.revoked(),
-                    permission.is_ended(),
+                    later,
+                    false,
+                    false,
+                    if expires == later { Live } else { Held },
                 ),
-                (standing, live, held, revoked, ended)
-            );
-            assert_eq!(permission.remaining() > Duration::ZERO, !ended);
+                (past, false, false, Deadline),
+                (later, true, false, Revoked),
+                (later, false, true, Revoked),
+            ] {
+                let stopped = Arc::new(AtomicBool::new(stop));
+                let state = PermissionState::new(deadline, expires, Some(stopped));
+                if cancel {
+                    state.cancel();
+                }
+                let permission = Permission { state };
+                assert_eq!(permission.standing(), want);
+                assert_eq!(permission.is_live(), want == Live);
+                assert_eq!(permission.is_held(), want == Held);
+                assert_eq!(permission.revoked(), want == Revoked);
+                let ended = matches!(want, Revoked | Deadline);
+                assert_eq!(permission.is_ended(), ended);
+                assert_eq!(permission.remaining().is_zero(), ended);
+            }
         }
 
-        // wait_live wakes as soon as a fresh post-lapse word renews a held permission,
-        // and ends immediately on cancel or deadline while held.
-        let held = PermissionState::new(later, past, None);
-        let perm = Permission {
-            state: held.clone(),
+        for renew in [true, false] {
+            let state = PermissionState::new(later, past, None);
+            let permission = Permission {
+                state: state.clone(),
+            };
+            thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waiter = permission.clone();
+                scope.spawn(move || tx.send(waiter.wait_live()).unwrap());
+                let blocked = rx.recv_timeout(Duration::from_millis(30));
+                assert_eq!(blocked, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+                if renew {
+                    assert!(state.renew(Instant::now(), LEASE));
+                } else {
+                    state.cancel();
+                }
+                assert_eq!(rx.recv_timeout(SECOND), Ok(renew));
+                assert_eq!(permission.standing(), if renew { Live } else { Revoked });
+            });
+        }
+        let deadline = Instant::now() + Duration::from_millis(60);
+        let permission = Permission {
+            state: PermissionState::new(deadline, past, None),
         };
-        thread::scope(|scope| {
-            let waiter = scope.spawn(|| perm.wait_live());
-            thread::sleep(Duration::from_millis(30));
-            assert!(held.renew(Instant::now(), LEASE));
-            assert!(waiter.join().unwrap());
-        });
-
-        let held_cancel = PermissionState::new(later, past, None);
-        let perm = Permission {
-            state: held_cancel.clone(),
-        };
-        thread::scope(|scope| {
-            let waiter = scope.spawn(|| perm.wait_live());
-            thread::sleep(Duration::from_millis(30));
-            held_cancel.cancel();
-            assert!(!waiter.join().unwrap());
-            assert_eq!(perm.standing(), Standing::Revoked);
-        });
-
-        let held_deadline =
-            PermissionState::new(Instant::now() + Duration::from_millis(60), past, None);
-        let perm = Permission {
-            state: held_deadline,
-        };
-        assert!(!perm.wait_live());
-        assert_eq!(perm.standing(), Standing::Deadline);
+        assert!(!permission.wait_live());
+        assert_eq!(permission.standing(), Deadline);
     }
 
     proptest::proptest! {
-        /// Across arbitrary sequences of time steps, door words (early, fresh, or stale), and stops,
-        /// `PermissionState` upholds H1 (not live past lease), H2 (ended stays ended), H3 (a pre-lapse
-        /// word arriving after lapse renews nothing), monotonicity of `expires`, and post-lapse recovery.
-        #[test]
-        fn permission_state_transitions_obey_hold_and_renewal_laws(
-            deadline_ms in 1_000u64..60_000,
-            lease_ms in 100u64..15_000,
-            events in proptest::collection::vec(
-                (0u64..8_000, 0u8..4, 0u64..20_000),
-                1..40,
-            )
-        ) {
-            STOP.store(false, Ordering::Release);
-            let base = Instant::now();
-            let lease_len = Duration::from_millis(lease_ms);
-            let deadline = base + Duration::from_millis(deadline_ms);
-            let host_stop = Arc::new(AtomicBool::new(false));
-            let state = PermissionState::new(deadline, base + lease_len, Some(host_stop.clone()));
-            let mut now = base;
-            let mut stopped = false;
-            let mut expires = base + lease_len;
+        #![proptest_config(proptest::test_runner::Config::with_cases(512))]
 
-            for (dt_ms, kind, read_ago_ms) in events {
-                now += Duration::from_millis(dt_ms);
-                let expected_standing = |now: Instant, expires: Instant, stopped: bool| {
+        /// The last accepted reading determines expiry. A lapse remains visible to a
+        /// caller holding a mark even if a newer reading made the permission live.
+        #[test]
+        fn lease_mark_and_since_detect_every_hold_including_resumed_ones(
+            deadline in 1_000u64..60_000,
+            lease in 100u64..15_000,
+            events in proptest::collection::vec((0u64..8_000, 0u8..5, 0u64..20_000), 1..40)
+        ) {
+            use Standing::*;
+            use proptest::prop_assert_eq;
+            let base = Instant::now();
+            let ms = Duration::from_millis;
+            let host_stop = Arc::new(AtomicBool::new(false));
+            let state = PermissionState::new(
+                base + ms(deadline),
+                base + ms(lease),
+                Some(host_stop.clone()),
+            );
+            let (mut now, mut latest) = (0u64, 0u64);
+            let (mut stopped, mut held) = (false, false);
+            let mut mark = LeaseMark(0);
+            for (dt, action, age) in events {
+                now += dt;
+                let at = base + ms(now);
+                let standing = |last, stopped| {
                     if stopped {
-                        Standing::Revoked
+                        Revoked
                     } else if now >= deadline {
-                        Standing::Deadline
-                    } else if now < expires {
-                        Standing::Live
+                        Deadline
+                    } else if now >= last + lease {
+                        Held
                     } else {
-                        Standing::Held
+                        Live
                     }
                 };
-                proptest::prop_assert_eq!(
-                    state.standing_at(now),
-                    expected_standing(now, expires, stopped)
-                );
-
-                match kind {
+                let before = standing(latest, stopped);
+                prop_assert_eq!(state.standing_at(at), before);
+                held |= before == Held;
+                match action {
                     0 | 1 => {
-                        let read_at = now
-                            .checked_sub(Duration::from_millis(read_ago_ms))
-                            .unwrap_or(base);
-                        let new_expires = read_at + lease_len;
-                        let before = state.standing_at(now);
-                        let renewed = state.renew_at(read_at, lease_len, now);
-                        let should_renew = match before {
-                            Standing::Revoked | Standing::Deadline => false,
-                            Standing::Live => new_expires > expires,
-                            Standing::Held => read_at >= expires && now < new_expires,
+                        let read = at.checked_sub(ms(age)).unwrap_or(base);
+                        let reading = now.saturating_sub(age);
+                        let expected = match before {
+                            Live => reading > latest,
+                            Held => reading >= latest + lease && age < lease,
+                            Revoked | Deadline => false,
                         };
-                        proptest::prop_assert_eq!(renewed, should_renew);
-                        if should_renew {
-                            proptest::prop_assert!(new_expires >= expires);
-                            expires = new_expires;
+                        prop_assert_eq!(state.renew_at(read, ms(lease), at), expected);
+                        if expected {
+                            latest = reading;
                         }
-                        proptest::prop_assert_eq!(state.lease.lock().unwrap().expires, expires);
-                        proptest::prop_assert_eq!(
-                            state.standing_at(now),
-                            expected_standing(now, expires, stopped)
-                        );
                     }
-                    2 => {
+                    2 if before == Live => {
+                        mark = LeaseMark(state.lease.lock().unwrap().epoch);
+                        held = false;
+                    }
+                    2 => {}
+                    3 => {
                         state.cancel();
                         stopped = true;
-                        proptest::prop_assert_eq!(state.standing_at(now), Standing::Revoked);
                     }
                     _ => {
                         host_stop.store(true, Ordering::Release);
                         stopped = true;
-                        proptest::prop_assert_eq!(state.standing_at(now), Standing::Revoked);
                     }
                 }
-            }
-        }
-
-        /// Across arbitrary sequences of time steps, door words, and stops, `since_in(lease, mark, now)`
-        /// is `Since::Live` iff the permission stayed continuously `Standing::Live` at every point
-        /// from when `mark` was taken through `now`, `Since::Held` whenever currently held OR a
-        /// hold occurred and already resumed in between, and `Since::Ended` iff revoked or past
-        /// deadline.
-        #[test]
-        fn lease_mark_and_since_detect_every_hold_including_resumed_ones(
-            deadline_ms in 2_000u64..60_000,
-            lease_ms in 100u64..15_000,
-            events in proptest::collection::vec(
-                (0u64..8_000, 0u8..5, 0u64..20_000),
-                1..40,
-            )
-        ) {
-            STOP.store(false, Ordering::Release);
-            let base = Instant::now();
-            let lease_len = Duration::from_millis(lease_ms);
-            let deadline = base + Duration::from_millis(deadline_ms);
-            let host_stop = Arc::new(AtomicBool::new(false));
-            let state = PermissionState::new(deadline, base + lease_len, Some(host_stop.clone()));
-            let mut now = base;
-            let mut mark = LeaseMark(0);
-            let mut held_since_mark = false;
-
-            for (dt_ms, kind, read_ago_ms) in events {
-                now += Duration::from_millis(dt_ms);
-                if state.standing_at(now) == Standing::Held {
-                    held_since_mark = true;
-                }
-                match kind {
-                    0 | 1 => {
-                        let read_at = now
-                            .checked_sub(Duration::from_millis(read_ago_ms))
-                            .unwrap_or(base);
-                        let _ = state.renew_at(read_at, lease_len, now);
-                    }
-                    2 => {
-                        // Take a fresh mark whenever currently live.
-                        let lease = state.lease.lock().unwrap();
-                        if state.standing_in(&lease, now) == Standing::Live {
-                            mark = LeaseMark(lease.epoch);
-                            held_since_mark = false;
-                        }
-                    }
-                    3 => state.cancel(),
-                    _ => host_stop.store(true, Ordering::Release),
-                }
-                let standing = state.standing_at(now);
-                if standing == Standing::Held {
-                    held_since_mark = true;
-                }
-                let expected = match standing {
-                    Standing::Revoked | Standing::Deadline => Since::Ended,
-                    Standing::Held => Since::Held,
-                    Standing::Live if held_since_mark => Since::Held,
-                    Standing::Live => Since::Live,
+                let after = standing(latest, stopped);
+                prop_assert_eq!(state.standing_at(at), after);
+                let expected = match after {
+                    Revoked | Deadline => Since::Ended,
+                    Held => Since::Held,
+                    Live if held => Since::Held,
+                    Live => Since::Live,
                 };
-                let lease = state.lease.lock().unwrap();
-                proptest::prop_assert_eq!(state.since_in(&lease, mark, now), expected);
+                let lock = state.lease.lock().unwrap();
+                prop_assert_eq!(lock.expires, base + ms(latest + lease));
+                prop_assert_eq!(state.since_in(&lock, mark, at), expected);
             }
         }
     }
