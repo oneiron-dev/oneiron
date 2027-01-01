@@ -6121,6 +6121,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "forms-task-types",
+ "miniz_oxide",
  "pack-talk",
  "pack-tasks",
  "postcard",
