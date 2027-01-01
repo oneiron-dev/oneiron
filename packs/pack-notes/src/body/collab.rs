@@ -5,6 +5,9 @@
 //! A change of a request or a suggestion writes the note's token in the same batch ([`Act::token_moved`]). Memory's
 //! move expects every row it writes to stand as this act read it, so of two calls that settle the same thing at one
 //! moment the second is refused, and a request is never answered after the archive or the seal that closed it.
+//!
+//! The token also names the open requests and the ones that moved last, so no call reads a note's whole history: an
+//! archive reads the open ones, a watching page the last ones, and a list a bounded part of the rest.
 
 use super::note::{Note, hangs_on, note_key};
 use super::writes::{place_bytes, within_the_cap};
@@ -23,11 +26,11 @@ use crate::{keys, kinds, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_pack_api::document::{DocumentId, DocumentOp, DocumentRead, TextChange, Version};
 use core_pack_api::rows::memory::{EntityId, Source, WriterClass, document_op_key};
 use core_pack_api::rows::readers::Term;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -38,11 +41,13 @@ pub const MAX_INSTRUCTION_BYTES: usize = 8_192;
 pub const MAX_REASON_BYTES: usize = 2_048;
 pub const MAX_ANSWER_BYTES: usize = 8_192;
 pub const MAX_ONCE_FOR_BYTES: usize = 256;
-pub const MAX_OPEN_REQUESTS_PER_NOTE: u32 = 32;
+pub const MAX_OPEN_REQUESTS_PER_NOTE: usize = 32;
 /// The most characters `notes.edit_request.read` gives on each side of the passage.
 const CONTEXT_CHARS: usize = 300;
-/// The most suggestions, and the most requests, `notes.head.read` names.
+/// The most suggestions, and the most requests, a token keeps as the last moved and `notes.head.read` names.
 const PULSES: usize = 64;
+/// The most rows a list looks at past the ones the token names.
+const LIST_SCAN: usize = 1_024;
 
 /// What makes a request one of its own: its note and place, who asked for whom, and their own word for it.
 const EDIT_REQUEST: Purpose = Purpose::new("notes.edit_request");
@@ -123,11 +128,63 @@ pub struct TokenRow {
     pub revision: u64,
     /// How often the note's open requests were closed together: by an archive, a seal or an approval.
     pub archived_gen: u64,
-    pub open_requests: u32,
+    /// The requests that wait for their agents, at most [`MAX_OPEN_REQUESTS_PER_NOTE`].
+    pub open_request_ids: Vec<Id>,
+    /// The requests, and the suggestions, that were made or settled last, the newest first, at most [`PULSES`] of each.
+    pub recent_requests: Vec<Id>,
+    pub recent_suggestions: Vec<Id>,
     pub last_event_at: Moment,
     pub last_suggestion_id: Option<Id>,
     pub last_request_id: Option<Id>,
     pub last_edit_version: Option<Version>,
+}
+
+/// Puts `id` first among the ones that moved last.
+fn moved_last(recent: &mut Vec<Id>, id: Id) {
+    recent.retain(|old| *old != id);
+    recent.insert(0, id);
+    recent.truncate(PULSES);
+}
+
+impl TokenRow {
+    fn new(at: Moment) -> TokenRow {
+        TokenRow {
+            revision: 0,
+            archived_gen: 0,
+            open_request_ids: Vec::new(),
+            recent_requests: Vec::new(),
+            recent_suggestions: Vec::new(),
+            last_event_at: at,
+            last_suggestion_id: None,
+            last_request_id: None,
+            last_edit_version: None,
+        }
+    }
+
+    fn request_opened(&mut self, id: Id) {
+        self.open_request_ids.push(id);
+        self.last_request_id = Some(id);
+        moved_last(&mut self.recent_requests, id);
+    }
+
+    fn request_settled(&mut self, id: Id) {
+        self.open_request_ids.retain(|open| *open != id);
+        self.last_request_id = Some(id);
+        moved_last(&mut self.recent_requests, id);
+    }
+
+    fn suggestion_moved(&mut self, id: Id) {
+        self.last_suggestion_id = Some(id);
+        moved_last(&mut self.recent_suggestions, id);
+    }
+
+    /// Every open request closes, also one whose row the caller is not given.
+    fn all_closed(&mut self) {
+        for id in std::mem::take(&mut self.open_request_ids) {
+            moved_last(&mut self.recent_requests, id);
+        }
+        self.archived_gen = self.archived_gen.saturating_add(1);
+    }
 }
 
 /// A row that hangs on a note under its own id, and is found by that id through an index row.
@@ -138,6 +195,9 @@ trait Hung: Serialize + DeserializeOwned {
     fn id(&self) -> Id;
     fn note(&self) -> Id;
     fn anchor(&self) -> &StoredAnchor;
+    fn written(&self) -> Moment;
+    /// The ones a note's token names: each is among those a list looks at first.
+    fn named_by(token: &TokenRow) -> Vec<Id>;
     /// The row as it stands beside the note's token.
     fn beside(self, _token: Option<&TokenRow>) -> Self {
         self
@@ -153,6 +213,12 @@ impl Hung for RequestRow {
     }
     fn anchor(&self) -> &StoredAnchor {
         &self.anchor
+    }
+    fn written(&self) -> Moment {
+        self.written
+    }
+    fn named_by(token: &TokenRow) -> Vec<Id> {
+        [&token.open_request_ids[..], &token.recent_requests].concat()
     }
     fn beside(self, token: Option<&TokenRow>) -> RequestRow {
         let closed = self.state == RequestState::Open && token.is_some_and(|token| token.archived_gen != self.asked_in_gen);
@@ -173,9 +239,23 @@ impl Hung for SuggestionRow {
     fn anchor(&self) -> &StoredAnchor {
         &self.anchor
     }
+    fn written(&self) -> Moment {
+        self.written
+    }
+    fn named_by(token: &TokenRow) -> Vec<Id> {
+        token.recent_suggestions.clone()
+    }
     fn note(&self) -> Id {
         self.note
     }
+}
+
+/// A live note at the call's own place that the caller and the one they call for are given whole: what every act on
+/// its requests and suggestions stands on, a retry and a read too.
+struct AtHand {
+    note: Note,
+    live: DocumentRead,
+    token: Option<TokenRow>,
 }
 
 fn not_allowed(why: &str) -> Refusal {
@@ -207,8 +287,8 @@ fn some_change(len: usize, insert: &str) -> Result<(), Refusal> {
     bounded(insert, MAX_INSERT_BYTES, "the text to insert")
 }
 
-fn part_of<T: Hung>(id: Id) -> String {
-    format!("{}{}", T::PREFIX, id.to_hex())
+fn hung_key<T: Hung>(note: Id, id: Id) -> RowKey {
+    hangs_on(T::KIND, note, &format!("{}{}", T::PREFIX, id.to_hex()))
 }
 
 fn draft<T: Serialize>(key: RowKey, kind: Name, note: &Note, row: &T) -> Result<Draft, Refusal> {
@@ -262,6 +342,8 @@ impl RequestRow {
             settled_at: self.settled_at,
             now: resolve_anchor(live, &self.anchor),
             at: self.anchor.at,
+            offset: self.anchor.offset,
+            len: self.anchor.len,
             before: self.anchor.before,
             answer: self.answer,
             suggestion: self.suggestion,
@@ -286,7 +368,16 @@ impl Act<'_> {
         Ok(note)
     }
 
-    /// The Gate judges a power at the call's place: a change is made at the very place of its note.
+    fn at_hand(&self, id: Id) -> Result<AtHand, Refusal> {
+        let note = self.collab_note(id)?;
+        self.at_its_place(&note)?;
+        let live = self.live_head(&note)?;
+        let token = self.token(note.id)?;
+        Ok(AtHand { note, live, token })
+    }
+
+    /// The Gate judges a power at the call's place: a request and a suggestion are asked of at the very place of their
+    /// note.
     fn at_its_place(&self, note: &Note) -> Result<(), Refusal> {
         if note.row.place == self.cx.place {
             return Ok(());
@@ -314,36 +405,80 @@ impl Act<'_> {
         Ok(text)
     }
 
-    fn hung<T: Hung>(&self, note: &Note, id: Id) -> Option<T> {
-        let row = self.view.get(&hangs_on(T::KIND, note.id, &part_of::<T>(id)))?;
-        if row.place != note.row.place {
-            return None;
+    /// Whether every head of `pin` is an edit that the text at `live` was made on: a version of the note's own head line,
+    /// and not one of a fork that was never brought into it. An edit names its cause, so the way goes back from `live`.
+    fn is_of_its_line(&self, note: &Note, live: &Version, pin: &Version) -> bool {
+        let mut looked_for: BTreeSet<_> = pin.heads.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        let mut next = live.heads.clone();
+        while !looked_for.is_empty() {
+            let Some(edit) = next.pop() else {
+                return false;
+            };
+            if !seen.insert(edit) {
+                continue;
+            }
+            looked_for.remove(&edit);
+            // The words a note was born with have no row of an operation: nothing stands before them.
+            if let Some(row) = self.view.get(&document_op_key(EntityId(note.id), edit))
+                && let Ok((edit, _)) = postcard::take_from_bytes::<DocumentOp>(&row.body)
+            {
+                next.extend(edit.cause.heads);
+            }
         }
-        let row = row.read_in_form::<T>().ok().filter(|row| row.id() == id && row.note() == note.id)?;
-        Some(row.beside(self.token(note.id).as_ref()))
+        true
     }
 
-    fn all<T: Hung>(&self, note: &Note) -> Vec<T> {
+    fn of_row<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, key: &RowKey, row: &Row) -> Option<T> {
+        if row.place != note.row.place || row.kind != T::KIND {
+            return None;
+        }
+        let row = row.read_in_form::<T>().ok()?;
+        (row.note() == note.id && *key == hung_key::<T>(note.id, row.id())).then(|| row.beside(token))
+    }
+
+    fn hung<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, id: Id) -> Option<T> {
+        let key = hung_key::<T>(note.id, id);
+        self.of_row(note, token, &key, &self.view.get(&key)?)
+    }
+
+    fn all_named<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, ids: &[Id]) -> Vec<T> {
+        ids.iter().filter_map(|id| self.hung(note, token, *id)).collect()
+    }
+
+    /// The rows a list is made of, the newest first: every one the token names, so an open request is never left out,
+    /// and at most [`LIST_SCAN`] of the others.
+    fn listed<T: Hung>(&self, note: &Note, token: Option<&TokenRow>) -> Vec<T> {
+        let named: BTreeSet<Id> = token.map(T::named_by).unwrap_or_default().into_iter().collect();
+        let mut rows: Vec<T> = named.iter().filter_map(|id| self.hung(note, token, *id)).collect();
         let prefix = [note.id.to_stored().as_slice(), T::PREFIX.as_bytes()].concat();
-        let token = self.token(note.id);
-        self.view
-            .scan(&T::KIND, &prefix)
-            .into_iter()
-            .filter(|(_, row)| row.place == note.row.place)
-            .filter_map(|(_, row)| row.read_in_form::<T>().ok())
-            .filter(|row| row.note() == note.id)
-            .map(|row| row.beside(token.as_ref()))
-            .collect()
+        // The prefix ends in a slash: no key of its rows passes the byte after it.
+        let mut end = prefix.clone();
+        if let Some(last) = end.last_mut() {
+            *last += 1;
+        }
+        let others = self.view.scan_range(&T::KIND, &prefix, Some(&end), LIST_SCAN);
+        rows.extend(
+            others
+                .into_iter()
+                .filter_map(|(key, row)| self.of_row::<T>(note, token, &RowKey::new(T::KIND, key), &row))
+                .filter(|row| !named.contains(&row.id())),
+        );
+        rows.sort_by_key(|row| (Reverse(row.written()), row.id()));
+        rows
     }
 
     /// A request or a suggestion by its id alone. The index names a note; the caller is told of it only when that
     /// note is one they read, so an id of a note out of reach answers as an id nobody gave out.
-    fn standing<T: Hung>(&self, id: Id) -> Result<(Note, T), Refusal> {
-        let index = self.view.get(&RowKey::by_id(T::INDEX, id)).ok_or_else(no_such_note)?;
+    fn standing<T: Hung>(&self, id: Id) -> Result<(AtHand, T), Refusal> {
+        let index = self.view.get(&RowKey::by_id(T::INDEX, id)).filter(|row| row.kind == T::INDEX).ok_or_else(no_such_note)?;
         let named = index.read_in_form::<NoteRow>().map_err(|_| no_such_note())?;
-        let note = self.collab_note(named.note)?;
-        let row = self.hung::<T>(&note, id).filter(|_| index.place == note.row.place).ok_or_else(no_such_note)?;
-        Ok((note, row))
+        let at = self.at_hand(named.note)?;
+        let row = self
+            .hung::<T>(&at.note, at.token.as_ref(), id)
+            .filter(|_| index.place == at.note.row.place)
+            .ok_or_else(no_such_note)?;
+        Ok((at, row))
     }
 
     /// The row holds a copy of its passage, so it is written from the note AND from each edit the passage came from:
@@ -354,7 +489,7 @@ impl Act<'_> {
         let edits = edits.into_iter().map(|op| document_op_key(EntityId(note.id), op));
         let mut sources = vec![note_key(note.id)];
         sources.extend(edits.filter(|edit| self.view.get(edit).is_some()));
-        let draft = draft(hangs_on(T::KIND, note.id, &part_of::<T>(row.id())), T::KIND, note, row)?;
+        let draft = draft(hung_key::<T>(note.id, row.id()), T::KIND, note, row)?;
         self.core.memory().put_table_row(self.view, self.kind(&T::KIND), &self.write_context(), draft, &sources)
     }
 
@@ -370,20 +505,21 @@ impl Act<'_> {
         self.core.memory().put_table_row(self.view, self.kind(&kind), &self.write_context(), draft, &[note_key(note.id)])
     }
 
-    fn token(&self, note: Id) -> Option<TokenRow> {
-        self.view.get(&hangs_on(kinds::COLLAB_TOKEN, note, TOKEN))?.read_in_form().ok()
+    /// The note's token; `None` only where none stands. One that stands and is kept from this caller, or does not read,
+    /// is refused and never taken for none: what it says is closed would be told as open.
+    fn token(&self, note: Id) -> Result<Option<TokenRow>, Refusal> {
+        let key = hangs_on(kinds::COLLAB_TOKEN, note, TOKEN);
+        let kept = || by_rule("where the requests and suggestions of this note stand is not shown here: nothing was done");
+        match self.view.get(&key) {
+            Some(row) if row.kind == kinds::COLLAB_TOKEN => row.read_in_form().map(Some).map_err(|_| kept()),
+            Some(_) => Err(kept()),
+            None if self.view.callers_value(&key).is_some() => Err(kept()),
+            None => Ok(None),
+        }
     }
 
-    fn token_after(&self, note: &Note, change: impl FnOnce(&mut TokenRow)) -> TokenRow {
-        let mut token = self.token(note.id).unwrap_or(TokenRow {
-            revision: 0,
-            archived_gen: 0,
-            open_requests: 0,
-            last_event_at: self.cx.at,
-            last_suggestion_id: None,
-            last_request_id: None,
-            last_edit_version: None,
-        });
+    fn token_after(&self, token: Option<&TokenRow>, change: impl FnOnce(&mut TokenRow)) -> TokenRow {
+        let mut token = token.cloned().unwrap_or_else(|| TokenRow::new(self.cx.at));
         token.revision = token.revision.saturating_add(1);
         token.last_event_at = self.cx.at;
         change(&mut token);
@@ -391,50 +527,43 @@ impl Act<'_> {
     }
 
     /// The note's token, moved once: it goes into the batch of every change of a request or a suggestion.
-    fn token_moved(&self, note: &Note, change: impl FnOnce(&mut TokenRow)) -> Result<Batch, Refusal> {
-        self.put_on_note(kinds::COLLAB_TOKEN, note, TOKEN, &self.token_after(note, change))
+    fn token_moved(&self, at: &AtHand, change: impl FnOnce(&mut TokenRow)) -> Result<Batch, Refusal> {
+        self.put_on_note(kinds::COLLAB_TOKEN, &at.note, TOKEN, &self.token_after(at.token.as_ref(), change))
     }
 
-    fn open_requests(&self, note: &Note) -> Vec<RequestRow> {
-        self.all::<RequestRow>(note).into_iter().filter(|row| row.state == RequestState::Open).collect()
+    /// The open requests the caller is given, by the token's own list of them.
+    fn open_requests(&self, note: &Note, token: Option<&TokenRow>) -> Vec<RequestRow> {
+        let open = token.map_or(&[][..], |token| &token.open_request_ids);
+        self.all_named::<RequestRow>(note, token, open).into_iter().filter(|row| row.state == RequestState::Open).collect()
     }
 
     /// For the batch that archives, seals or approves a note: its open requests close with it. One this caller is not
-    /// given closes by the token's `archived_gen` alone.
+    /// given closes by the token's `archived_gen` alone; where the token itself does not move, neither does the note.
     pub(super) fn close_open_requests_and_bump_token(&self, note: &Note) -> Result<Batch, Refusal> {
-        let open = self.open_requests(note);
-        let token = self.token_moved(note, |token| {
-            token.open_requests = 0;
-            token.archived_gen = token.archived_gen.saturating_add(1);
-        });
-        let mut batch = match token {
-            Ok(batch) => batch,
-            // A token kept from this caller takes nobody's right to archive or to seal the note: what stayed open
-            // closes when the note is taken back, and no sealed note is changed.
-            Err(_) if open.is_empty() && self.token(note.id).is_none() => return Ok(Batch::new()),
-            Err(refusal) => return Err(refusal),
-        };
-        for request in open {
+        let token = self.token(note.id)?;
+        let moved = self.token_after(token.as_ref(), TokenRow::all_closed);
+        let mut batch = self.put_on_note(kinds::COLLAB_TOKEN, note, TOKEN, &moved)?;
+        for request in self.open_requests(note, token.as_ref()) {
             batch = batch.and(self.put_hung(note, &request.settled(RequestState::Closed, self))?);
         }
         Ok(batch)
     }
 
     /// The same for a note that is archived as this act reads it, where Memory's move from the note is not made: one
-    /// archived by the core's own verb kept its requests open. Nothing where none is.
+    /// archived by the core's own verb kept its requests open. Where none is, the token stays as it is; where there is
+    /// no token, the batch says so, and is refused if one stands.
     pub(super) fn close_left_open(&self, note: &Note) -> Result<Batch, Refusal> {
-        let open = self.open_requests(note);
-        if open.is_empty() && self.token(note.id).is_none_or(|token| token.open_requests == 0) {
+        let key = hangs_on(kinds::COLLAB_TOKEN, note.id, TOKEN);
+        let Some(token) = self.token(note.id)? else {
+            return Ok(Batch::new().expect(key, Expected::Absent));
+        };
+        if token.open_request_ids.is_empty() {
             return Ok(Batch::new());
         }
-        let token = self.token_after(note, |token| {
-            token.open_requests = 0;
-            token.archived_gen = token.archived_gen.saturating_add(1);
-        });
-        let key = hangs_on(kinds::COLLAB_TOKEN, note.id, TOKEN);
-        let mut drafts = vec![draft(key, kinds::COLLAB_TOKEN, note, &token)?];
-        for request in open {
-            let key = hangs_on(kinds::EDIT_REQUEST, note.id, &part_of::<RequestRow>(request.request));
+        let moved = self.token_after(Some(&token), TokenRow::all_closed);
+        let mut drafts = vec![draft(key, kinds::COLLAB_TOKEN, note, &moved)?];
+        for request in self.open_requests(note, Some(&token)) {
+            let key = hung_key::<RequestRow>(note.id, request.request);
             drafts.push(draft(key, kinds::EDIT_REQUEST, note, &request.settled(RequestState::Closed, self))?);
         }
         let as_read = |key: &RowKey| self.view.get(key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
@@ -445,13 +574,15 @@ impl Act<'_> {
     }
 
     /// Whether a row that an archive of this note writes again is kept from some readers of the note's place: such a
-    /// note is archived in an act of its own, as the ones with a kept aged row are.
+    /// note is archived in an act of its own, as the ones with a kept aged row are. So is one whose token is kept from
+    /// this act: its archive is refused, and stops no other note's.
     pub(super) fn collab_is_held(&self, note: Id) -> bool {
+        let Ok(token) = self.token(note) else {
+            return true;
+        };
         let held = |key: &RowKey| self.view.get(key).is_some_and(|row| row.readers.is_some());
-        held(&hangs_on(kinds::COLLAB_TOKEN, note, TOKEN)) || {
-            let prefix = [note.to_stored().as_slice(), RequestRow::PREFIX.as_bytes()].concat();
-            self.view.scan(&kinds::EDIT_REQUEST, &prefix).iter().any(|(_, row)| row.readers.is_some())
-        }
+        held(&hangs_on(kinds::COLLAB_TOKEN, note, TOKEN))
+            || token.is_some_and(|token| token.open_request_ids.iter().any(|id| held(&hung_key::<RequestRow>(note, *id))))
     }
 
     /// The row that stands while the note does, for the batch of its birth.
@@ -490,6 +621,15 @@ impl Act<'_> {
         Err(not_allowed("the request is for another agent"))
     }
 
+    /// Whether `person` is given the note and holds the power to read it here.
+    fn reads_it(&self, note: &Note, person: Id) -> Result<bool, Refusal> {
+        let given = (note.row.stamp.who == person || !self.try_writer_only(note)?)
+            && note.row.readers.as_ref().is_none_or(|readers| {
+                readers.terms().iter().all(|term| matches!(term, Term::Named(ids) if ids.contains(&person)))
+            });
+        Ok(given && self.all_hold(&[person], &verbs::BRIEF_VIEW))
+    }
+
     /// Whether a request about the note may be handed to `agent`: a live agent that reads the note and holds the
     /// power its answer needs.
     fn may_be_asked(&self, note: &Note, agent: Id, mode: EditMode) -> Result<(), Refusal> {
@@ -497,14 +637,24 @@ impl Act<'_> {
             EditMode::Direct => verbs::EDIT,
             EditMode::Suggest => verbs::SUGGEST,
         };
-        let reads = (note.row.stamp.who == agent || !self.try_writer_only(note)?)
-            && note.row.readers.as_ref().is_none_or(|readers| {
-                readers.terms().iter().all(|term| matches!(term, Term::Named(ids) if ids.contains(&agent)))
-            });
-        if reads && self.core.person_is_live_agent(agent) && self.all_hold(&[agent], &verbs::BRIEF_VIEW) && self.all_hold(&[agent], &power) {
+        if self.core.person_is_live_agent(agent) && self.reads_it(note, agent)? && self.all_hold(&[agent], &power) {
             return Ok(());
         }
         Err(not_allowed(&format!("the one asked is no live agent that reads this note and holds {power} here")))
+    }
+
+    /// Whether these two may ask for the work as they stand now: both read the note, and who asks for the change itself
+    /// could make it.
+    fn may_ask(&self, note: &Note, askers: [Id; 2], mode: EditMode) -> Result<(), Refusal> {
+        for asker in askers {
+            if !self.reads_it(note, asker)? {
+                return Err(not_allowed("who asks reads the note no more"));
+            }
+        }
+        if mode == EditMode::Direct && !self.all_hold(&askers, &verbs::EDIT) {
+            return Err(not_allowed("a change is asked for by who could make it: ask for a suggestion"));
+        }
+        Ok(())
     }
 
     /// `insert` in place of `range` of the note's text as it stands, as this act's writer's own edit.
@@ -555,8 +705,14 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
     said(&args.once_for, MAX_ONCE_FOR_BYTES, "once_for")?;
     let at = canonicalize_version(&args.at)?;
     let (by, for_whom) = act.persons()?;
-    let note = act.collab_note(args.note)?;
-    act.at_its_place(&note)?;
+    if args.addressed == by {
+        return Err(not_allowed("nobody asks themself: make the change, or suggest it"));
+    }
+    let desk = act.at_hand(args.note)?;
+    let AtHand { note, live, token } = &desk;
+    // Asked of a retry too: an id, or that one stands, is told only to who could ask now, of an agent who could answer.
+    act.may_ask(note, [by, for_whom], args.mode)?;
+    act.may_be_asked(note, args.addressed, args.mode)?;
     let request = Id::of(
         EDIT_REQUEST,
         &[
@@ -569,7 +725,7 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
     );
     let named = EditRequestNamed { request };
     // Asked before, whatever became of it: the same request answers its id, and the agent is woken once.
-    if let Some(stands) = act.hung::<RequestRow>(&note, request) {
+    if let Some(stands) = act.hung::<RequestRow>(note, token.as_ref(), request) {
         let same = stands.anchor.at == at
             && (stands.anchor.offset, stands.anchor.len) == (args.offset, args.len)
             && (stands.addressed, stands.mode, stands.follows) == (args.addressed, args.mode, args.follows)
@@ -579,22 +735,21 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
         }
         return Err(Refusal::new(words::CONFLICT, "this once_for named another request on the note before: give a new one"));
     }
-    act.unsealed(&note)?;
-    let live = act.live_head(&note)?;
+    act.unsealed(note)?;
     if at != live.version {
         return Err(Refusal::new(words::ANCHOR_INVALID, "the note's text moved on from that version: read it again and name the passage there"));
     }
-    let anchor = capture_anchor(&live, at, args.offset, args.len)?;
-    act.may_be_asked(&note, args.addressed, args.mode)?;
-    if args.mode == EditMode::Direct && !act.all_hold(&[by, for_whom], &verbs::EDIT) {
-        return Err(not_allowed("a change is asked for by who could make it: ask for a suggestion"));
-    }
-    if args.follows.is_some_and(|id| act.hung::<SuggestionRow>(&note, id).is_none()) {
+    let anchor = capture_anchor(live, at, args.offset, args.len)?;
+    if args.follows.is_some_and(|id| act.hung::<SuggestionRow>(note, token.as_ref(), id).is_none()) {
         return Err(by_rule("the request follows no suggestion on this note"));
     }
-    // Counted by the rows: one that went with an edit it was written from waits no more.
-    let open = u32::try_from(act.open_requests(&note).len()).unwrap_or(u32::MAX);
-    if open >= MAX_OPEN_REQUESTS_PER_NOTE {
+    // One that went with an edit it was written from waits no more; one kept from this caller still does.
+    let mut open = token.as_ref().map_or_else(Vec::new, |token| token.open_request_ids.clone());
+    open.retain(|id| {
+        let key = hung_key::<RequestRow>(note.id, *id);
+        act.view.get(&key).is_some() || act.view.callers_value(&key).is_some()
+    });
+    if open.len() >= MAX_OPEN_REQUESTS_PER_NOTE {
         return Err(by_rule(&format!("{MAX_OPEN_REQUESTS_PER_NOTE} requests on this note still wait for their agents")));
     }
     let row = RequestRow {
@@ -608,7 +763,7 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
         follows: args.follows,
         written: act.cx.at,
         anchor,
-        asked_in_gen: act.token(note.id).map_or(0, |token| token.archived_gen),
+        asked_in_gen: token.as_ref().map_or(0, |token| token.archived_gen),
         state: RequestState::Open,
         settled_at: None,
         answer: None,
@@ -627,19 +782,18 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
     };
     let key = RowKey::new(kinds::EDIT_DELIVERY, [args.addressed.to_stored(), delivery_id.to_stored()].concat());
     let batch = act
-        .put_new(&note, &row)?
-        .and(act.put_beside(&note, key, kinds::EDIT_DELIVERY, &delivery)?)
-        .and(act.token_moved(&note, |token| {
-            token.open_requests = open + 1;
-            token.last_request_id = Some(request);
+        .put_new(note, &row)?
+        .and(act.put_beside(note, key, kinds::EDIT_DELIVERY, &delivery)?)
+        .and(act.token_moved(&desk, |token| {
+            token.open_request_ids = open;
+            token.request_opened(request);
         })?);
     wrote(&named, batch)
 }
 
 /// `notes.edit_request.read`.
 pub fn edit_request_read(act: &Act, args: EditRequestNamed) -> Result<Answer, Refusal> {
-    let (note, row) = act.standing::<RequestRow>(args.request)?;
-    let live = act.live_head(&note)?;
+    let (AtHand { live, .. }, row) = act.standing::<RequestRow>(args.request)?;
     let request = row.seen(&live);
     let (selected_text, before_context, after_context) = match request.now {
         Some(now) => derive_context(&live.text, now.offset, now.len, CONTEXT_CHARS),
@@ -651,20 +805,17 @@ pub fn edit_request_read(act: &Act, args: EditRequestNamed) -> Result<Answer, Re
 /// `notes.edit_request.list`.
 pub fn edit_request_list(act: &Act, args: EditRequestListArgs) -> Result<Answer, Refusal> {
     let most = listed_at_most(act, args.count)?;
-    let note = act.collab_note(args.note)?;
-    let live = act.live_head(&note)?;
-    let mut rows = act.all::<RequestRow>(&note);
+    let AtHand { note, live, token } = act.at_hand(args.note)?;
+    let mut rows = act.listed::<RequestRow>(&note, token.as_ref());
     rows.retain(|row| args.state.is_none_or(|state| row.state == state));
-    rows.sort_by_key(|row| (Reverse(row.written), row.request));
     rows.truncate(most);
     read(&rows.into_iter().map(|row| row.seen(&live)).collect::<Vec<_>>())
 }
 
 /// A request that its agent settles: the row as it is then, with the note's token.
-fn request_settled(act: &Act, note: &Note, row: &RequestRow, version: Option<Version>) -> Result<Batch, Refusal> {
-    Ok(act.put_hung(note, row)?.and(act.token_moved(note, |token| {
-        token.open_requests = token.open_requests.saturating_sub(1);
-        token.last_request_id = Some(row.request);
+fn request_settled(act: &Act, at: &AtHand, row: &RequestRow, version: Option<Version>) -> Result<Batch, Refusal> {
+    Ok(act.put_hung(&at.note, row)?.and(act.token_moved(at, |token| {
+        token.request_settled(row.request);
         if version.is_some() {
             token.last_edit_version = version;
         }
@@ -674,44 +825,41 @@ fn request_settled(act: &Act, note: &Note, row: &RequestRow, version: Option<Ver
 /// `notes.edit_request.answer`.
 pub fn edit_request_answer(act: &Act, args: EditRequestAnswerArgs) -> Result<Answer, Refusal> {
     said(&args.words, MAX_ANSWER_BYTES, "the answer")?;
-    let (note, row) = act.standing::<RequestRow>(args.request)?;
+    let (at, row) = act.standing::<RequestRow>(args.request)?;
     act.is_the_asked(&row)?;
-    act.at_its_place(&note)?;
+    // A seal closes what was open: asked again here, so no request it left is answered.
+    act.unsealed(&at.note)?;
     row.open()?;
     let row = RequestRow { answer: Some(args.words), ..row.settled(RequestState::Answered, act) };
-    wrote(&EditRequestNamed { request: row.request }, request_settled(act, &note, &row, None)?)
+    wrote(&EditRequestNamed { request: row.request }, request_settled(act, &at, &row, None)?)
 }
 
 /// `notes.edit_request.apply`: the change, the request and the token land together or not at all.
 pub fn edit_request_apply(act: &Act, args: EditRequestApplyArgs) -> Result<Answer, Refusal> {
-    let (note, row) = act.standing::<RequestRow>(args.request)?;
+    let (at, row) = act.standing::<RequestRow>(args.request)?;
     act.is_the_asked(&row)?;
-    act.at_its_place(&note)?;
     if row.mode != EditMode::Direct {
         return Err(not_allowed("the request asks for a suggestion, not for the change"));
     }
     row.open()?;
     some_change(row.anchor.len, &args.insert)?;
     // The change is the asker's wish: it is made only while the asker could still make it.
-    if !act.all_hold(&[row.by, row.for_whom], &verbs::EDIT) {
-        return Err(not_allowed("who asked for the change may no longer make it"));
-    }
-    act.unsealed(&note)?;
-    let live = act.live_head(&note)?;
-    let range = resolve_anchor(&live, &row.anchor).ok_or_else(stale)?;
-    let (version, batch) = act.change_text(&note, &live, range, args.insert)?;
+    act.may_ask(&at.note, [row.by, row.for_whom], EditMode::Direct)?;
+    act.unsealed(&at.note)?;
+    let range = resolve_anchor(&at.live, &row.anchor).ok_or_else(stale)?;
+    let (version, batch) = act.change_text(&at.note, &at.live, range, args.insert)?;
     let row = RequestRow {
         applied_version: Some(version.clone()),
         applied_by: Some(act.cx.actor.id),
         ..row.settled(RequestState::Applied, act)
     };
-    let batch = batch.and(request_settled(act, &note, &row, Some(version.clone()))?);
-    edited(&note, version, batch)
+    let batch = batch.and(request_settled(act, &at, &row, Some(version.clone()))?);
+    edited(&at.note, version, batch)
 }
 
 /// The open request a new suggestion answers, where it is the caller's to answer with one.
-fn request_answered(act: &Act, note: &Note, id: Id) -> Result<RequestRow, Refusal> {
-    let request = act.hung::<RequestRow>(note, id).ok_or_else(no_such_note)?;
+fn request_answered(act: &Act, at: &AtHand, id: Id) -> Result<RequestRow, Refusal> {
+    let request = act.hung::<RequestRow>(&at.note, at.token.as_ref(), id).ok_or_else(no_such_note)?;
     act.is_the_asked(&request)?;
     if request.mode != EditMode::Suggest {
         return Err(not_allowed("the request asks for the change itself, not for a suggestion"));
@@ -720,19 +868,22 @@ fn request_answered(act: &Act, note: &Note, id: Id) -> Result<RequestRow, Refusa
     Ok(request)
 }
 
-/// The text a suggestion was written against: the text as it stands, or the one its request was asked about.
-fn suggested_on(act: &Act, note: &Note, at: &Version, request: Option<&RequestRow>) -> Result<DocumentRead, Refusal> {
-    let live = act.live_head(note)?;
-    if live.version == *at {
-        return Ok(live);
+/// The passage a suggestion is about, `offset..offset + len` at the version `at`. One that answers a request is about the
+/// request's own passage, named as it was asked about or as it stands now, and about no other.
+fn passage_of(live: &DocumentRead, at: Version, (offset, len): (usize, usize), request: Option<&RequestRow>) -> Result<StoredAnchor, Refusal> {
+    let invalid = |why| Err(Refusal::new(words::ANCHOR_INVALID, why));
+    if let Some(asked) = request.map(|request| &request.anchor) {
+        let now = resolve_anchor(live, asked).ok_or_else(stale)?;
+        if at == asked.at && (offset, len) == (asked.offset, asked.len) {
+            return Ok(asked.clone());
+        }
+        if at != live.version || (offset, len) != (now.offset, now.len) {
+            return invalid("the suggestion is about another passage than the request it answers");
+        }
+    } else if at != live.version {
+        return invalid("a suggestion is made on the note's text as it stands, or on the version of the request it answers");
     }
-    let invalid = || Refusal::new(words::ANCHOR_INVALID, "a suggestion is made on the note's text as it stands, or on the version of the request it answers");
-    let asked = &request.filter(|request| request.anchor.at == *at).ok_or_else(invalid)?.anchor;
-    let base = act.text_at(note, Some(at)).map_err(|_| invalid())?;
-    if capture_anchor(&base, at.clone(), asked.offset, asked.len)? != *asked {
-        return Err(invalid());
-    }
-    Ok(base)
+    capture_anchor(live, at, offset, len)
 }
 
 /// `notes.suggest`.
@@ -743,14 +894,14 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
     }
     let at = canonicalize_version(&args.at)?;
     let (by, for_whom) = act.persons()?;
-    let note = act.collab_note(args.entity)?;
-    act.at_its_place(&note)?;
-    act.unsealed(&note)?;
-    let request = args.request.map(|id| request_answered(act, &note, id)).transpose()?;
+    let desk = act.at_hand(args.entity)?;
+    let AtHand { note, live, token } = &desk;
+    act.unsealed(note)?;
+    let request = args.request.map(|id| request_answered(act, &desk, id)).transpose()?;
     let replaced = match args.replaces {
         None => None,
         Some(id) => {
-            let old = act.hung::<SuggestionRow>(&note, id).ok_or_else(no_such_note)?;
+            let old = act.hung::<SuggestionRow>(note, token.as_ref(), id).ok_or_else(no_such_note)?;
             if old.by != by {
                 return Err(not_allowed("only its own writer replaces a suggestion"));
             }
@@ -758,7 +909,7 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
             Some(old)
         }
     };
-    let base = suggested_on(act, &note, &at, request.as_ref())?;
+    let anchor = passage_of(live, at, (args.offset, args.remove), request.as_ref())?;
     let row = SuggestionRow {
         suggestion: Id::of(SUGGESTION, &[&note.id.to_stored(), &act.cx.act.to_stored()]),
         note: note.id,
@@ -766,7 +917,7 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
         for_whom,
         request: args.request,
         written: act.cx.at,
-        anchor: capture_anchor(&base, at, args.offset, args.remove)?,
+        anchor,
         insert: args.insert,
         reason: args.reason,
         state: SuggestionState::Open,
@@ -776,20 +927,23 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
         replaced_by: None,
         reject_reason: None,
     };
-    let mut batch = act.put_new(&note, &row)?;
+    let mut batch = act.put_new(note, &row)?;
+    let replaced_id = replaced.as_ref().map(|old| old.suggestion);
     if let Some(old) = replaced {
         let old = SuggestionRow { replaced_by: Some(row.suggestion), ..old.settled(SuggestionState::Replaced, act) };
-        batch = batch.and(act.put_hung(&note, &old)?);
+        batch = batch.and(act.put_hung(note, &old)?);
     }
     if let Some(request) = request {
         let request = RequestRow { suggestion: Some(row.suggestion), ..request.settled(RequestState::Suggested, act) };
-        batch = batch.and(act.put_hung(&note, &request)?);
+        batch = batch.and(act.put_hung(note, &request)?);
     }
-    let batch = batch.and(act.token_moved(&note, |token| {
-        token.last_suggestion_id = Some(row.suggestion);
+    let batch = batch.and(act.token_moved(&desk, |token| {
+        if let Some(old) = replaced_id {
+            token.suggestion_moved(old);
+        }
+        token.suggestion_moved(row.suggestion);
         if let Some(request) = row.request {
-            token.open_requests = token.open_requests.saturating_sub(1);
-            token.last_request_id = Some(request);
+            token.request_settled(request);
         }
     })?);
     wrote(&SuggestionNamed { suggestion: row.suggestion }, batch)
@@ -798,11 +952,8 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
 /// `notes.suggestion.list`.
 pub fn suggestion_list(act: &Act, args: SuggestionListArgs) -> Result<Answer, Refusal> {
     let most = listed_at_most(act, args.count)?;
-    let note = act.collab_note(args.note)?;
-    let live = act.live_head(&note)?;
-    let mut rows = act.all::<SuggestionRow>(&note);
-    rows.sort_by_key(|row| (Reverse(row.written), row.suggestion));
-    let listed = rows.into_iter().filter_map(|row| {
+    let AtHand { note, live, token } = act.at_hand(args.note)?;
+    let listed = act.listed::<SuggestionRow>(&note, token.as_ref()).into_iter().filter_map(|row| {
         let (state, now) = row.as_read(&live);
         args.state.is_none_or(|asked| asked == state).then_some(NoteSuggestion {
             suggestion: row.suggestion,
@@ -823,9 +974,9 @@ pub fn suggestion_list(act: &Act, args: SuggestionListArgs) -> Result<Answer, Re
 }
 
 /// A suggestion that is settled: the row as it is then, with the note's token.
-fn suggestion_settled(act: &Act, note: &Note, row: &SuggestionRow) -> Result<Batch, Refusal> {
-    Ok(act.put_hung(note, row)?.and(act.token_moved(note, |token| {
-        token.last_suggestion_id = Some(row.suggestion);
+fn suggestion_settled(act: &Act, at: &AtHand, row: &SuggestionRow) -> Result<Batch, Refusal> {
+    Ok(act.put_hung(&at.note, row)?.and(act.token_moved(at, |token| {
+        token.suggestion_moved(row.suggestion);
         if row.accepted_version.is_some() {
             token.last_edit_version = row.accepted_version.clone();
         }
@@ -835,23 +986,20 @@ fn suggestion_settled(act: &Act, note: &Note, row: &SuggestionRow) -> Result<Bat
 /// `notes.suggestion.accept`: the change, the suggestion and the token land together or not at all. The edit is the
 /// accepter's; the suggestion's row keeps whose words they are.
 pub fn suggestion_accept(act: &Act, args: SuggestionNamed) -> Result<Answer, Refusal> {
-    let (note, row) = act.standing::<SuggestionRow>(args.suggestion)?;
-    act.at_its_place(&note)?;
+    let (at, row) = act.standing::<SuggestionRow>(args.suggestion)?;
     row.open()?;
-    act.unsealed(&note)?;
-    let live = act.live_head(&note)?;
-    let range = resolve_anchor(&live, &row.anchor).ok_or_else(stale)?;
-    let (version, batch) = act.change_text(&note, &live, range, row.insert.clone())?;
+    act.unsealed(&at.note)?;
+    let range = resolve_anchor(&at.live, &row.anchor).ok_or_else(stale)?;
+    let (version, batch) = act.change_text(&at.note, &at.live, range, row.insert.clone())?;
     let row = SuggestionRow { accepted_version: Some(version.clone()), ..row.settled(SuggestionState::Accepted, act) };
-    let batch = batch.and(suggestion_settled(act, &note, &row)?);
-    edited(&note, version, batch)
+    let batch = batch.and(suggestion_settled(act, &at, &row)?);
+    edited(&at.note, version, batch)
 }
 
-fn let_go(act: &Act, note: &Note, row: SuggestionRow, reason: Option<String>) -> Result<Answer, Refusal> {
-    act.at_its_place(note)?;
+fn let_go(act: &Act, at: &AtHand, row: SuggestionRow, reason: Option<String>) -> Result<Answer, Refusal> {
     row.open()?;
     let row = SuggestionRow { reject_reason: reason, ..row.settled(SuggestionState::Rejected, act) };
-    wrote(&SuggestionNamed { suggestion: row.suggestion }, suggestion_settled(act, note, &row)?)
+    wrote(&SuggestionNamed { suggestion: row.suggestion }, suggestion_settled(act, at, &row)?)
 }
 
 /// `notes.suggestion.reject`. One whose words are gone is let go as any other.
@@ -859,36 +1007,38 @@ pub fn suggestion_reject(act: &Act, args: SuggestionRejectArgs) -> Result<Answer
     if let Some(reason) = &args.reason {
         bounded(reason, MAX_REASON_BYTES, "the reason")?;
     }
-    let (note, row) = act.standing::<SuggestionRow>(args.suggestion)?;
-    let_go(act, &note, row, args.reason)
+    let (at, row) = act.standing::<SuggestionRow>(args.suggestion)?;
+    let_go(act, &at, row, args.reason)
 }
 
 /// `notes.suggestion.withdraw`: for its writer alone.
 pub fn suggestion_withdraw(act: &Act, args: SuggestionNamed) -> Result<Answer, Refusal> {
-    let (note, row) = act.standing::<SuggestionRow>(args.suggestion)?;
+    let (at, row) = act.standing::<SuggestionRow>(args.suggestion)?;
     if row.by != act.cx.actor.id {
         return Err(not_allowed("only its own writer takes a suggestion back"));
     }
-    let_go(act, &note, row, None)
+    let_go(act, &at, row, None)
 }
 
-/// `notes.head.read`. Every row it names is read by this act, so a page that holds it is told of each later change.
+/// `notes.head.read`. Every row it names is read by this act, so a page that holds it is told of each later change; the
+/// token names them, so a long history costs no more than a short one.
 pub fn head_read(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
-    let note = act.collab_note(args.note)?;
-    let live = act.live_head(&note)?;
+    let AtHand { note, live, token } = act.at_hand(args.note)?;
     let seen = act.with_edited(note.seen(Status::Active, None, false));
-    let token = act.token(note.id);
-    let mut suggestions = act.all::<SuggestionRow>(&note);
-    suggestions.sort_by_key(|row| (Reverse(row.settled_at.unwrap_or(row.written)), row.suggestion));
-    let suggestions = suggestions.iter().take(PULSES).map(|row| SuggestionPulse {
+    let token = token.as_ref();
+    let recent = token.map_or(&[][..], |token| &token.recent_suggestions);
+    let mut suggestions = act.all_named::<SuggestionRow>(&note, token, recent);
+    suggestions.sort_by_key(|row| Reverse(row.settled_at.unwrap_or(row.written)));
+    let suggestions = suggestions.iter().map(|row| SuggestionPulse {
         suggestion_id: row.suggestion,
         state: row.as_read(&live).0,
         by: row.by,
         at: row.settled_at.unwrap_or(row.written),
     });
-    let mut requests = act.all::<RequestRow>(&note);
-    requests.sort_by_key(|row| (Reverse(row.settled_at.unwrap_or(row.written)), row.request));
-    let requests = requests.iter().take(PULSES).map(|row| RequestPulse {
+    let recent = token.map_or(&[][..], |token| &token.recent_requests);
+    let mut requests = act.all_named::<RequestRow>(&note, token, recent);
+    requests.sort_by_key(|row| Reverse(row.settled_at.unwrap_or(row.written)));
+    let requests = requests.iter().map(|row| RequestPulse {
         request_id: row.request,
         state: row.state,
         addressed: row.addressed,
@@ -900,31 +1050,36 @@ pub fn head_read(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         pin: live.version.pin(),
         editor: seen.editor,
         edited: seen.edited,
-        revision: token.as_ref().map_or(0, |token| token.revision),
-        last_suggestion_id: token.as_ref().and_then(|token| token.last_suggestion_id),
-        last_request_id: token.as_ref().and_then(|token| token.last_request_id),
-        last_edit_version: token.and_then(|token| token.last_edit_version),
+        revision: token.map_or(0, |token| token.revision),
+        last_suggestion_id: token.and_then(|token| token.last_suggestion_id),
+        last_request_id: token.and_then(|token| token.last_request_id),
+        last_edit_version: token.and_then(|token| token.last_edit_version.clone()),
         suggestions: suggestions.collect(),
         requests: requests.collect(),
         version: live.version,
     })
 }
 
-/// `notes.attachment.view`.
+/// `notes.attachment.view`. The note is shown to who is given its text whole, and with a version named, only where that
+/// is one of its own line: to everybody else nothing of it is said, so nothing here stands on what is not yet proved.
 pub fn attachment_view(act: &Act, args: AttachmentArgs) -> Result<Answer, Refusal> {
     let note = act.collab_note(args.note)?;
+    let live = act.live_head(&note)?;
+    if let Some(pin) = args.pin {
+        let invalid = || Refusal::new(words::ANCHOR_INVALID, "the version named is none of this note's");
+        let pin = canonicalize_version(&pin)?;
+        if pin.heads.is_empty() || !act.is_of_its_line(&note, &live.version, &pin) {
+            return Err(invalid());
+        }
+        act.text_at(&note, Some(&pin)).map_err(|_| invalid())?;
+    }
     let held = note.row.readers.is_some() || act.try_writer_only(&note)?;
-    // A version with no head is the note's only while nobody wrote a word of it.
-    let stands_at = |pin: &Version| {
-        act.text_at(&note, Some(pin).filter(|pin| !pin.heads.is_empty())).is_ok_and(|text| text.version == *pin)
-    };
-    let pin_valid = args.pin.is_none_or(|pin| canonicalize_version(&pin).is_ok_and(|pin| stands_at(&pin)));
     read(&NoteAttachmentView {
         note: note.id,
         kind: note.kind().to_owned(),
         place: note.row.place,
         shared_at_place: !held && note.row.place == act.cx.place,
-        pin_valid,
+        pin_valid: true,
         witness_key: hangs_on(kinds::WITNESS, note.id, WITNESS),
         title: note.body.label,
     })
@@ -945,14 +1100,31 @@ mod tests {
             follows: None, written: Moment(1), anchor: anchor.clone(), asked_in_gen: 1, state, settled_at: None, answer: None,
             suggestion: None, applied_version: None, applied_by: None,
         };
-        let token = |archived_gen| TokenRow {
-            revision: 1, archived_gen, open_requests: 0, last_event_at: Moment(1), last_suggestion_id: None, last_request_id: None,
-            last_edit_version: None,
-        };
+        let token = |archived_gen| TokenRow { archived_gen, ..TokenRow::new(Moment(1)) };
         let state = |state, token: Option<TokenRow>| row(state).beside(token.as_ref()).state;
         assert_eq!(state(RequestState::Open, Some(token(1))), RequestState::Open);
         assert_eq!(state(RequestState::Open, Some(token(2))), RequestState::Closed);
         assert_eq!(state(RequestState::Open, None), RequestState::Open);
         assert_eq!(state(RequestState::Applied, Some(token(2))), RequestState::Applied);
+    }
+
+    #[test]
+    fn a_token_names_each_open_request_and_the_last_that_moved_and_grows_no_longer() {
+        let id = |n: usize| Id::of(EDIT_REQUEST, &[&n.to_le_bytes()]);
+        let mut token = TokenRow::new(Moment(1));
+        for n in 0..1_000 {
+            token.request_opened(id(n));
+            token.suggestion_moved(id(n));
+            if n != 7 {
+                token.request_settled(id(n));
+            }
+        }
+        assert_eq!(token.open_request_ids, [id(7)]);
+        assert_eq!((token.recent_requests.len(), token.recent_suggestions.len()), (PULSES, PULSES));
+        assert_eq!((token.recent_requests[0], token.recent_suggestions[1]), (id(999), id(998)));
+        assert!(RequestRow::named_by(&token).contains(&id(7)));
+        token.all_closed();
+        assert_eq!((token.recent_requests[0], token.open_request_ids.len(), token.archived_gen), (id(7), 0, 1));
+        assert_eq!(token.recent_requests.len(), PULSES);
     }
 }

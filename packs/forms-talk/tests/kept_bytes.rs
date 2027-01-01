@@ -131,3 +131,70 @@ fn turns_kept_before_participants_read_with_none() {
     assert!(turn.thread_participants.is_empty());
     assert_eq!(form::encode(&turn).unwrap(), stored);
 }
+
+/// The published reader goes past the relay's evidence of either kind to the notes behind it, and to the end where none
+/// are.
+#[test]
+fn a_relayed_turn_is_read_with_and_without_its_notes() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::Moment;
+    use pack_talk::forms::{RelayEvidence, RelayKind, RelayTurnRead};
+    use pack_talk::turn_files::TurnFiles;
+
+    let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
+    let seen =
+        kept.holds_postcard_of_publisher::<forms::TurnSeen, pack_talk::forms::TurnSeen>("TurnSeen");
+    let id = |name: &str| Id::of(Purpose::new("forms.talk.test"), &[name.as_bytes()]);
+    let note = forms::NotePartSeen {
+        part: id("part"),
+        order: 0,
+        slot: 0,
+        state: forms::NotePartState::Withheld,
+    };
+    for kind in [RelayKind::Words, RelayKind::Press] {
+        let press = kind == RelayKind::Press;
+        for notes in [vec![], vec![note.clone()]] {
+            let parts = postcard::from_bytes(&postcard::to_allocvec(&notes).unwrap()).unwrap();
+            let files = TurnFiles {
+                turn: seen.turn,
+                parts: vec![],
+                views: vec![],
+                comments: vec![],
+                notes: parts,
+            };
+            let published = RelayTurnRead {
+                turn: Some(seen.clone()),
+                relay: Some(RelayEvidence {
+                    kind: kind.clone(),
+                    actor: id("actor"),
+                    owner: id("owner"),
+                    binding: id("binding"),
+                    grant: id("grant"),
+                    call: id("call"),
+                    source: pack_talk::forms::RelaySource {
+                        route: "phone".into(),
+                        id: "42".into(),
+                        at: Moment(7),
+                    },
+                    ask: press.then(|| id("ask")),
+                    option: press.then(|| "yes".into()),
+                }),
+                turn_files: if notes.is_empty() {
+                    vec![]
+                } else {
+                    vec![files]
+                },
+            };
+            let bytes = postcard::to_allocvec(&published).unwrap();
+            let text = serde_json::to_string(&published).unwrap();
+            let read: forms::TurnReadWithNotes = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(read, serde_json::from_str(&text).unwrap());
+            assert_eq!(
+                read.read.turn.as_ref().map(|turn| turn.turn),
+                Some(seen.turn)
+            );
+            let given = read.turn_notes.into_iter().flat_map(|turn| turn.parts);
+            assert_eq!(given.collect::<Vec<_>>(), notes, "{kind:?}");
+        }
+    }
+}

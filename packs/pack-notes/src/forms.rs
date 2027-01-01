@@ -923,7 +923,11 @@ pub struct EditRequestSeen {
     pub state: RequestState,
     /// When it left `Open`; `None` too where who closed it was not given it.
     pub settled_at: Option<Moment>,
+    /// The version it was asked at, and where the passage stood in it: a suggestion that answers the request names
+    /// these three, and lands on the same characters wherever they stand by then.
     pub at: Version,
+    pub offset: usize,
+    pub len: usize,
     /// The same characters in the text as it stands; `None`: they are gone, or new ones stand between them.
     pub now: Option<TextRange>,
     /// The words of the passage when it was asked.
@@ -1100,7 +1104,7 @@ pub struct NoteAttachmentView {
     pub place: Place,
     /// The note stands at the call's own place, and for every reader of that place.
     pub shared_at_place: bool,
-    /// The version asked for is one of the note's that this reader reads; true where none was named.
+    /// Always true: a version that is none of the note's own line is refused, and nothing of the note is said.
     pub pin_valid: bool,
     /// The row that tells whether the note was erased (`kinds::WITNESS`). A note written before version 0.21.0 may
     /// have none.

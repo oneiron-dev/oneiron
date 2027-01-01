@@ -64,6 +64,8 @@ pub(super) struct ShownCause {
     pub talk: Option<ReplyTo>,
     /// What a program of this run is given as its `input`: the ids that are in no prose.
     pub input: Vec<u8>,
+    /// The only verbs a program of this run calls, whatever its agent may do elsewhere. `None`: what its agent may.
+    pub verbs: Option<&'static [Name]>,
 }
 
 /// Talk requires a complete turn, tasks a visible brief. Never send row keys or IDs.
@@ -111,6 +113,7 @@ pub(super) fn shown_cause(
             sources: wake.sources,
             talk: Some(target),
             input: Vec::new(),
+            verbs: None,
         });
     }
     let text = shown_text(view, core, source)?;
@@ -120,6 +123,7 @@ pub(super) fn shown_cause(
         sources: vec![source.clone()],
         talk: None,
         input: Vec::new(),
+        verbs: None,
     })
 }
 
@@ -727,9 +731,20 @@ impl Try<'_> {
                     .as_ref()
                     .map(|turn| program::RoomTarget { turn, last_posted });
                 let action = action.with_input(&cause.input);
-                if let Err(held) =
-                    action.advance(self.cx, self.core, &self.run, step, room, &mut closed)
+                let kept_to = cause.verbs;
+                if let Some(only) = kept_to
+                    && !action.keeps_to(only, self.view, self.core)
                 {
+                    closed.end = StepEnd::NotCarried;
+                } else if let Err(held) = action.advance(
+                    self.cx,
+                    self.core,
+                    &self.run,
+                    step,
+                    room,
+                    kept_to,
+                    &mut closed,
+                ) {
                     return Ok(Answer::waiting_on(held));
                 }
                 self.before_rest(&mut closed);

@@ -10,6 +10,8 @@ use crate::{keys, outside, verbs, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
+use core_pack_api::rows::store::View;
 use core_pack_api::{
     ActContext, ActInput, ArmersProgramLanguage, CoreCalls, HeldAct, InnerCall, PlaceFrom, Version,
 };
@@ -18,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 const REVIEW_NEEDED: Name = Name::new("codemode.review_needed");
 const PACK_LIST_VERBS: Name = Name::new("pack.list_verbs");
+/// The kind of the record Code Mode keeps of a run, and the field of it that lists the run's imports.
+const CODEMODE_RUN: Name = Name::new("codemode.run");
+const RUN_IMPORTS: &str = "imports";
 
 // The postcard fields of pack.list_verbs (VerbListed), as read by Code Mode's caller surface.
 #[derive(Deserialize)]
@@ -223,6 +228,27 @@ impl<'a> Action<'a> {
         }
     }
 
+    /// Whether the action stays within `only`. A run that Code Mode keeps calls what it was started with, so its
+    /// record is looked at before it goes on: one started with more, or whose list is not shown or empty (Code Mode's
+    /// word for everything granted), does not go on. What is executed anew is cut to `only` in [`Self::advance`].
+    pub(super) fn keeps_to(&self, only: &[Name], view: &dyn View, core: &dyn CoreCalls) -> bool {
+        match self {
+            Self::Execute(..) => true,
+            Self::Post(_) => false,
+            Self::Resume(run) => core
+                .memory()
+                .read_row(view, &record_key(RecordId(*run)))
+                .filter(|row| row.kind == CODEMODE_RUN)
+                .and_then(|row| row.read::<RecordBody>())
+                .and_then(|kept| kept.fields.get(RUN_IMPORTS).cloned())
+                .is_some_and(|imports| {
+                    let within = |import: &str| only.iter().any(|name| name.as_str() == import);
+                    imports.split(',').all(within)
+                }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn advance(
         self,
         cx: &ActContext,
@@ -230,6 +256,7 @@ impl<'a> Action<'a> {
         run: &SeatRun,
         step: u64,
         room: Option<RoomTarget<'_>>,
+        only: Option<&[Name]>,
         closed: &mut StepClosed,
     ) -> Result<(), HeldAct> {
         if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
@@ -240,16 +267,24 @@ impl<'a> Action<'a> {
         }
         let (verb, args) = match self {
             Self::Execute(code, input) => {
-                let Some(imports) = run
+                let Some(mut imports) = run
                     .left
                     .as_deref()
-                    .and_then(|bytes| postcard::from_bytes(bytes).ok())
+                    .and_then(|bytes| postcard::from_bytes::<Vec<Name>>(bytes).ok())
                 else {
                     closed.end = StepEnd::Failed {
                         word: words::UNREADABLE,
                     };
                     return Ok(());
                 };
+                if let Some(only) = only {
+                    imports.retain(|name| only.contains(name));
+                    // Code Mode reads an empty list as everything granted.
+                    if imports.is_empty() {
+                        closed.end = StepEnd::NotCarried;
+                        return Ok(());
+                    }
+                }
                 let run_id = core_pack_api::base::hex::encode(&run.id.to_stored());
                 let origin = format!("loop {run_id} step {step}");
                 let args = Execute {

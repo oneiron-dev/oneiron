@@ -606,3 +606,41 @@ fn place_asks_closes_non_return_room_ask_by_direct_answer_only() {
     let _: Posted = o.lab.done(by, verbs::TURN_CARRY_ANSWER, &carry(request));
     assert_eq!(o.open(), [ask.turn]);
 }
+
+#[test]
+fn a_turn_of_notes_alone_is_no_ask_that_a_carrier_brings_or_answers() {
+    for indexed in [true, false] {
+        pack_talk::writes_room_index(indexed);
+        let mut o = office();
+        o.carry(o.handlers());
+        let note = o.lab.note(None, "Winter plan", &[], "its words");
+        let mut post_of = |parts: Value| {
+            let placing = o.lab.to(&[o.lab.owner]);
+            let input: pack_talk::turn_files::PostInput =
+                of_json(json!({"placing": placing, "parts": parts, "end": "Complete"}));
+            o.lab.post_with(Some(o.lead.key), verbs::TURN_POST, &input)
+        };
+        let alone = post_of(json!([{"note": {"note": note}}]));
+        let worded = post_of(json!([{"note": {"note": note}}, {"text": "May we?"}]));
+        assert_eq!(o.open(), [worded.turn]);
+        let to = o.to(Handler::Relay);
+        let routed: Vec<_> = o
+            .decisions()
+            .into_iter()
+            .map(|(id, (_, to))| (id, to))
+            .collect();
+        assert_eq!(routed, [(worded.turn, to)]);
+        let room = o.lab.room.id;
+        let carry = |ask: &Posted| carry_args(room, ask.turn, "yes");
+        let by = Some(o.carrier.key);
+        o.lab.assert_refused(
+            by,
+            verbs::TURN_CARRY_ANSWER,
+            &carry(&alone),
+            words::NOT_AN_ASK,
+        );
+        let _: Posted = o.lab.done(by, verbs::TURN_CARRY_ANSWER, &carry(&worded));
+        assert!(o.open().is_empty());
+        pack_talk::writes_room_index(true);
+    }
+}

@@ -9,6 +9,7 @@ use crate::forms::SeatRun;
 use crate::outside;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
 use core_pack_api::document::Version;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
@@ -65,6 +66,8 @@ struct RequestSeen {
     state: RequestState,
     settled_at: Option<Moment>,
     at: Version,
+    offset: usize,
+    len: usize,
     now: Option<(usize, usize)>,
     before: String,
     answer: Option<String>,
@@ -72,6 +75,25 @@ struct RequestSeen {
     applied_version: Option<Version>,
     applied_by: Option<Id>,
 }
+
+/// What a program of a note's wake calls, whatever else its agent may do: it reads its request and the note, and settles
+/// that request in the one way it was asked. It decides on nobody's suggestion, edits no other passage and speaks in no
+/// room.
+const DIRECT_VERBS: &[Name] = &[
+    outside::NOTES_EDIT_REQUEST_READ,
+    outside::NOTES_BRIEF_VIEW,
+    outside::NOTES_EDIT_REQUEST_APPLY,
+    outside::NOTES_EDIT_REQUEST_ANSWER,
+    outside::NOTES_SUGGESTION_LIST,
+];
+const SUGGEST_VERBS: &[Name] = &[
+    outside::NOTES_EDIT_REQUEST_READ,
+    outside::NOTES_BRIEF_VIEW,
+    outside::NOTES_SUGGEST,
+    outside::NOTES_SUGGESTION_LIST,
+    outside::NOTES_SUGGESTION_WITHDRAW,
+    outside::NOTES_EDIT_REQUEST_ANSWER,
+];
 
 /// The request that the run's delivery names and its note, once the row, its key, its stamp and its place agree that
 /// it is this agent's.
@@ -129,6 +151,10 @@ pub(super) fn read_request(
         sources: vec![source.clone()],
         talk: None,
         input: input.to_string().into_bytes(),
+        verbs: Some(match asked.mode {
+            EditMode::Direct => DIRECT_VERBS,
+            EditMode::Suggest => SUGGEST_VERBS,
+        }),
     })
 }
 
@@ -139,9 +165,8 @@ await notes.edit_request.apply({ request: asked.request, insert: \"...\" });";
 const SUGGEST: &str = "Mode: suggest. Leave the text as it is and propose the change:
 const asked = JSON.parse(input);
 const { request } = await notes.edit_request.read({ request: asked.request });
-const head = await notes.head.read({ note: asked.note });
-await notes.suggest({ entity: asked.note, at: head.version, offset: request.now.offset, \
-remove: request.now.len, insert: \"...\", request: asked.request });";
+await notes.suggest({ entity: asked.note, at: request.at, offset: request.offset, \
+remove: request.len, insert: \"...\", request: asked.request });";
 
 const ANSWER: &str = "To explain without an edit:
 const asked = JSON.parse(input);

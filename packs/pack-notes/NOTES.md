@@ -284,6 +284,16 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
   again as a pad is, so a pack that asks for it must take "no witness" as "not known", never as "erased".
 - `notes.collab_token` is written by every change of a request or a suggestion. An archive, a seal and an approval move its
   `archived_gen`, and an open request asked under an earlier one is closed: also one that who archived the note is not given.
+  The token names every open request (32 at most) and the last 64 requests and 64 suggestions that moved, so the head and
+  each close read named rows and count nothing. A caller who is not given the token closes nothing by halves: the whole act
+  is refused. LIMIT: a core `memory.archive` and a core `memory.restore` after it leave no mark that this pack could read,
+  so a request open before the pair is open after it. `notes.restore` closes it.
+- A list gives every open request and the last that moved, and looks at 1,024 more rows of the note's history at most.
+- The guard of every verb on a passage is one: the note stands, at the call's own place, its text is given whole, and both
+  the caller and the one the call is for may. A retry asks it too, before it tells the id it made. An attachment asks it
+  with no version named as well, so a reader who is not given one edit of the text is shown no title.
+- A version named of a note is one of its own line: its heads are reached from the text's own. An empty one, one of another
+  note and one of a fork are refused (`notes.anchor_invalid`).
 - The words a request or a suggestion was made about (`before`) are a copy. The row is written from the note and from every
   edit the passage came from, so who is not given one of those edits is not given the row, and an erase of one of them
   takes the row: its id then answers as no note's. The words a note was born with have no edit of their own and go with

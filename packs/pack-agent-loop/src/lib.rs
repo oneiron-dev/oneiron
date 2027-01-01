@@ -259,6 +259,8 @@ pub mod outside {
     pub const NOTES_EDIT_REQUEST_APPLY: Name = Name::new("notes.edit_request.apply");
     pub const NOTES_EDIT: Name = Name::new("notes.edit");
     pub const NOTES_SUGGEST: Name = Name::new("notes.suggest");
+    /// Under the power of [`NOTES_BRIEF_VIEW`].
+    pub const NOTES_SUGGESTION_LIST: Name = Name::new("notes.suggestion.list");
     /// Under the power of [`NOTES_SUGGEST`].
     pub const NOTES_SUGGESTION_WITHDRAW: Name = Name::new("notes.suggestion.withdraw");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.

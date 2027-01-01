@@ -966,3 +966,63 @@ fn an_erased_note_leaves_its_turn_and_an_erased_turn_leaves_its_note() {
     let again = lab.post_with(None, TURN_POST, &post).turn;
     laid_out(&mut lab, None, again, &["Kept", ""]);
 }
+
+/// An edit of the note's text, written from a record that no member is given: the note's row
+/// stays everybody's, and its text whole is no longer `Bo`'s.
+fn an_edit_kept_from_the_members(lab: &mut Lab, note: Id) {
+    use core_gate::core_body::part_a::memory::{
+        DocumentEditForm, EDIT_DOCUMENT, PUT_RECORD, PutRecordInput,
+    };
+    use core_pack_api::rows::memory::{EntityId, Source};
+    let here = lab.room.place;
+    let put = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "amaranth".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::SEALED,
+        written_from: vec![],
+        origin: b"talk/kept-source".to_vec(),
+        occurred: None,
+    };
+    let source: RowKey = lab.vault.owner_at(PUT_RECORD, &put, here);
+    let edit = DocumentEditForm::replace(
+        EntityId(note),
+        "amaranth".into(),
+        None,
+        Source::UserStated,
+        vec![source],
+    );
+    lab.owner_placed(EDIT_DOCUMENT, here, &edit);
+}
+
+#[test]
+fn a_note_named_at_no_version_is_shown_only_to_who_is_given_its_text_whole() {
+    let mut lab = Lab::open();
+    let (here, bo) = (lab.room.place, lab.person("Bo"));
+    let (note, pin) = write_at(&mut lab, here, None, TITLE, None);
+    let root = lab.say(None, "root").turn;
+    // One turn names no version and one the note's first: each is in a thread, so all five reads give it.
+    let turns = [part(note), json!({"note": {"note": note, "pin": pin}})].map(|named| {
+        let mut post = post(&lab, json!([{"text": "See"}, named]));
+        post.post.placing.thread = Some(root);
+        lab.post_with(Some(bo.key), TURN_POST, &post).turn
+    });
+    for turn in turns {
+        laid_out(&mut lab, Some(bo.key), turn, &["See", TITLE]);
+    }
+    an_edit_kept_from_the_members(&mut lab, note);
+    let ids = [note, pin.pin().unwrap().0];
+    for turn in turns {
+        opaque(&mut lab, Some(bo.key), turn, ids, NotePartState::Withheld);
+    }
+    // The note itself stands, and its Owner is shown it: what is kept from the member is the edit alone.
+    let asked = pack_notes::forms::AttachmentArgs { note, pin: None };
+    let shown: pack_notes::forms::NoteAttachmentView =
+        lab.done(None, pack_notes::verbs::ATTACHMENT_VIEW, &asked);
+    assert_eq!(shown.title, TITLE);
+    for named in [part(note), json!({"note": {"note": note, "pin": pin}})] {
+        let post = post(&lab, json!([{"text": "See"}, named]));
+        not_posted(&mut lab, Some(bo.key), &post, words::NOTE_REFUSED);
+    }
+}

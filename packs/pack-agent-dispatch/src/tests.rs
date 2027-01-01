@@ -734,6 +734,8 @@ mod hold_defect_unit_tests {
                 written: Moment(1),
                 state: RequestState::Open,
                 settled_at: None,
+                offset: 0,
+                len: 1,
                 at: Version::default(),
                 now: None,
                 before: "the words".into(),

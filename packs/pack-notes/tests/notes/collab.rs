@@ -35,7 +35,9 @@ struct Desk {
 struct Token {
     revision: u64,
     archived_gen: u64,
-    open_requests: u32,
+    open_request_ids: Vec<Id>,
+    recent_requests: Vec<Id>,
+    recent_suggestions: Vec<Id>,
     last_event_at: Moment,
     last_suggestion_id: Option<Id>,
     last_request_id: Option<Id>,
@@ -436,7 +438,8 @@ fn a_suggestion_settles_once_and_by_who_may() {
     let gone = d.suggestion(note, new);
     assert_eq!((gone.state, gone.settled_by), (SuggestionState::Rejected, Some(d.scribe.person.0)));
     let token = d.token(note);
-    assert_eq!((token.revision, token.last_suggestion_id, token.open_requests), (7, Some(new), 0));
+    assert_eq!((token.revision, token.last_suggestion_id, token.open_request_ids.len()), (7, Some(new), 0));
+    assert_eq!(token.recent_suggestions, [new, old, left, taken]);
     assert!(token.last_edit_version.is_some() && token.last_request_id.is_none());
 
     // A suggestion of an archived or a sealed note is not made, and an id nobody gave out is no note's.
@@ -528,16 +531,15 @@ fn a_request_is_for_a_live_agent_with_the_power_its_answer_needs() {
     d.asked(Some(asker), &suggest);
     d.asked(d.cal, &direct);
 
-    // A note locked by its writer is asked about to its writer alone, and another learns nothing of it.
+    // Nobody asks themself. So a note locked by its writer, which no other agent is given, is asked about by nobody, and
+    // another learns nothing of it.
     let agent = d.agent();
     let locked = d.n.write(agent, &by_agent(locked("observation", "Mine", TEXT)));
     let version = d.n.call::<_, NoteHead>(agent, verbs::HEAD_READ, &named(locked)).version;
     let about = EditRequestArgs { note: locked, at: version, ..suggest };
-    d.refused_whole(&[no(agent, to(&about, suggester))]);
-    let hers = d.asked(agent, &about);
+    d.refused_whole(&[no(agent, to(&about, suggester)), no(agent, about.clone())]);
     for who in [None, d.cal] {
         d.n.no_such_note(who, verbs::EDIT_REQUEST, &about);
-        d.n.no_such_note(who, verbs::EDIT_REQUEST_READ, &EditRequestNamed { request: hers });
         d.n.no_such_note(who, verbs::HEAD_READ, &named(locked));
         d.n.no_such_note(who, verbs::ATTACHMENT_VIEW, &AttachmentArgs { note: locked, pin: None });
     }
@@ -574,7 +576,7 @@ fn only_the_asked_agent_settles_a_request_and_a_direct_change_lands_whole() {
     let _: EditRequestNamed = d.n.call(agent, verbs::EDIT_REQUEST_ANSWER, &EditRequestAnswerArgs { request: second, words: "it is a dog".into() });
     let seen = d.request(second).request;
     assert_eq!((seen.state, seen.answer.as_deref()), (RequestState::Answered, Some("it is a dog")));
-    assert_eq!(d.token(note).open_requests, 1);
+    assert_eq!(d.token(note).open_request_ids.len(), 1);
     d.refused_whole(&[
         applies(agent, direct, words::REQUEST_SETTLED),
         applies(agent, second, words::REQUEST_SETTLED),
@@ -613,7 +615,7 @@ fn no_more_than_32_requests_of_a_note_wait_at_once() {
     d.refused_whole(&[(None, verbs::EDIT_REQUEST, ActArgs::Request(nth(32)), words::REFUSED_BY_RULE)]);
     let _: EditRequestNamed = d.n.call(d.agent(), verbs::EDIT_REQUEST_ANSWER, &EditRequestAnswerArgs { request: requests[0], words: "no".into() });
     d.asked(None, &nth(32));
-    assert_eq!(d.token(note).open_requests, 32);
+    assert_eq!(d.token(note).open_request_ids.len(), 32);
 }
 
 #[test]
@@ -627,7 +629,7 @@ fn an_archive_a_seal_and_an_approval_close_every_open_request_and_a_restore_open
             assert_eq!((seen.state, seen.settled_at.is_some()), (RequestState::Closed, true));
         }
         let token = d.token(note);
-        assert_eq!((token.open_requests, token.archived_gen), (0, times));
+        assert_eq!((token.open_request_ids.len(), token.archived_gen), (0, times));
     };
 
     let archived = d.note(TEXT);
@@ -672,7 +674,7 @@ fn a_note_that_ages_closes_its_requests_and_is_still_proposed_for_its_delete() {
     let request = d.ask(aged, "jumps", EditMode::Suggest, "one");
     d.suggest(aged, "dog", "cat");
     d.n.days(68);
-    assert_eq!((d.n.rows(kinds::AGED), d.token(aged).open_requests), (1, 0));
+    assert_eq!((d.n.rows(kinds::AGED), d.token(aged).open_request_ids.len()), (1, 0));
     d.n.days(130);
     proposals(&mut d.n, None, &[(aged, Some("Shift"))]);
     d.n.status(None, verbs::RESTORE, aged);
@@ -685,8 +687,14 @@ fn a_request_about_words_kept_from_a_reader_is_kept_from_them_too() {
     let made = d.n.create(d.cal, &note("observation", "State", TEXT));
     let source = d.n.source("amaranth", level::SEALED, b"collab/source");
     d.n.replace_from(made.note, made.pin.unwrap(), source, "The fox jumps over amaranth.");
-    // The member is given neither the text nor what stands on it.
+    // The member is given the note's row and neither the text nor what stands on it: so no attachment of it either, with
+    // a version named or with none.
     d.n.no_such_note(d.cal, verbs::HEAD_READ, &named(made.note));
+    for pin in [None, Some(Version::of(made.pin))] {
+        let args = AttachmentArgs { note: made.note, pin };
+        d.n.no_such_note(d.cal, verbs::ATTACHMENT_VIEW, &args);
+        assert!(d.n.call::<_, NoteAttachmentView>(None, verbs::ATTACHMENT_VIEW, &args).pin_valid);
+    }
     let args = EditRequestArgs { offset: 19, len: 8, ..asks_of_the_start(&mut d.n, made.note, d.scribe) };
     let request = d.asked(None, &args);
     // The request copies the passage, so its row is written from the edit too, and nobody is given one without the other.
@@ -701,6 +709,11 @@ fn a_request_about_words_kept_from_a_reader_is_kept_from_them_too() {
         d.n.no_such_note(who, verbs::EDIT_REQUEST_READ, &EditRequestNamed { request });
         d.n.no_such_note(who, verbs::EDIT_REQUEST_LIST, &list);
     }
+    // The member is not given the note's token, so his archive could not close the request: it is refused whole.
+    let before = d.content();
+    d.n.refusal(d.cal, verbs::ARCHIVE, &named(made.note));
+    assert!(before == d.content(), "a refused archive wrote a row");
+    assert_eq!(d.state(request), RequestState::Open);
     // The member archives it by the core's verb, which tells this pack nothing; the restore closes what was open.
     d.core(d.cal, Name::new("memory.archive"), &key(made.note));
     assert_eq!(d.n.status(None, verbs::RESTORE, made.note), Status::Active);
@@ -726,16 +739,21 @@ fn worked_on(d: &mut Desk, writer: Who, note: Id) {
         };
         d.asked(writer, &args)
     };
-    let suggest = |d: &mut Desk, request| {
+    let suggest = |d: &mut Desk, request: Option<Id>| {
         let args = SuggestArgs {
             entity: note, at: version(d), offset: 0, remove: 6, insert: "proposes".into(), request, reason: Some("explains".into()), replaces: None,
         };
         d.suggested(&args)
     };
-    let (asked, answered, applied) = (ask(d, 0, EditMode::Suggest, "a"), ask(d, 0, EditMode::Suggest, "b"), ask(d, 7, EditMode::Direct, "c"));
-    suggest(d, Some(asked));
+    // Of the agent's own locked note nobody asks the agent: it has suggestions alone.
+    let asks = writer.is_none_or(|who| who.person != d.scribe.person);
+    let asked = asks.then(|| [ask(d, 0, EditMode::Suggest, "a"), ask(d, 0, EditMode::Suggest, "b"), ask(d, 7, EditMode::Direct, "c")]);
+    suggest(d, asked.map(|asked| asked[0]));
     let refused = suggest(d, None);
     let _: SuggestionNamed = d.n.call(writer, verbs::SUGGESTION_REJECT, &SuggestionRejectArgs { suggestion: refused, reason: Some("declines".into()) });
+    let Some([_, answered, applied]) = asked else {
+        return;
+    };
     let _: EditRequestNamed = d.n.call(agent, verbs::EDIT_REQUEST_ANSWER, &EditRequestAnswerArgs { request: answered, words: "answers-so".into() });
     let _: DocumentEdited = d.n.call(agent, verbs::EDIT_REQUEST_APPLY, &EditRequestApplyArgs { request: applied, insert: "applied-so".into() });
 }
@@ -749,7 +767,10 @@ fn an_erase_of_a_note_takes_every_row_and_word_asked_or_suggested_of_it() {
     let stands: Vec<usize> = kinds::COLLAB.iter().map(|kind| d.n.rows(kind.clone())).collect();
     assert_eq!(stands, [3, 3, 2, 2, 3, 1, 1]);
     // What the kept note says is not among the words looked for below, but for what both hold.
-    for (writer, args) in [(None, note("observation", "Open", "quagga second")), (agent, by_agent(locked("observation", "Mine", "quagga second")))] {
+    for (writer, args, rows_of_it) in [
+        (None, note("observation", "Open", "quagga second"), 15),
+        (agent, by_agent(locked("observation", "Mine", "quagga second")), 6),
+    ] {
         let gone = d.n.write(writer, &args);
         worked_on(&mut d, writer, gone);
         let rows = d.n.snapshot();
@@ -758,7 +779,7 @@ fn an_erase_of_a_note_takes_every_row_and_word_asked_or_suggested_of_it() {
             kinds::COLLAB.contains(&key.table) && (key.key.starts_with(&id) || holds_id(&row.body, gone))
         };
         let on_it: Vec<_> = rows.iter().filter(|(key, row)| of_note(key, row)).collect();
-        assert_eq!(on_it.len(), 15);
+        assert_eq!(on_it.len(), rows_of_it);
         let readers = writer.map(|who| Readers::named([who.person.0]));
         for (at, row) in &on_it {
             let lineage = &rows[&RowKey::new(TABLE_LINEAGE, encode(*at))];
@@ -893,13 +914,28 @@ fn an_attachment_shows_what_a_message_needs_and_names_the_row_that_tells_of_an_e
     let view = |d: &mut Desk, who: Who, pin: Option<Version>| -> NoteAttachmentView { d.n.call(who, verbs::ATTACHMENT_VIEW, &AttachmentArgs { note, pin }) };
     d.n.edit(None, note, "another text");
     let cal = d.cal;
-    let shown = view(&mut d, cal, Some(birth));
+    let shown = view(&mut d, cal, Some(birth.clone()));
     assert_eq!((shown.note, shown.title.as_str(), shown.kind.as_str(), shown.place), (note, "State", "observation", home()));
     assert!(shown.shared_at_place && shown.pin_valid);
     assert!(d.n.snapshot().contains_key(&shown.witness_key));
     assert!(view(&mut d, None, None).pin_valid);
-    for bad in [Version::default(), Version::of([OpId(id("no such edit"))])] {
-        assert!(!view(&mut d, None, Some(bad)).pin_valid);
+    // One that is none of the note's own line is refused, with nothing of the note: none at all, of no note, of another.
+    let elsewhere = d.note("elsewhere");
+    let foreign = d.head(elsewhere).version;
+    let mut turned = Version::of([birth.heads[0], foreign.heads[0]]);
+    turned.heads.reverse();
+    let mixed = Version::of([birth.heads[0], foreign.heads[0]]);
+    for bad in [Version::default(), Version::of([OpId(id("no such edit"))]), foreign, turned, mixed] {
+        d.n.refuses(None, verbs::ATTACHMENT_VIEW, &AttachmentArgs { note, pin: Some(bad) }, words::ANCHOR_INVALID);
+    }
+    // Every version it ever stood at is its own, also one whose every character is gone since.
+    let mut pins = vec![birth.clone()];
+    for text in ["a third", "", "a fourth"] {
+        d.n.edit(None, note, text);
+        pins.push(d.head(note).version);
+    }
+    for pin in pins {
+        assert!(view(&mut d, None, Some(pin)).pin_valid);
     }
     let agent = d.agent();
     let private = d.n.write(agent, &by_agent(locked("observation", "Mine", TEXT)));
@@ -911,9 +947,9 @@ fn an_attachment_shows_what_a_message_needs_and_names_the_row_that_tells_of_an_e
     d.n.status(None, verbs::APPROVE, rule);
     d.n.edit(None, rule, "another rule");
     let _: PadState = d.n.call(None, verbs::PAD_OPEN, &PadOpenArgs { run: id("run") });
-    assert_eq!(d.n.rows(kinds::WITNESS), 5);
+    assert_eq!(d.n.rows(kinds::WITNESS), 6);
     d.n.v.erase(&key(note), home());
-    assert_eq!(d.n.rows(kinds::WITNESS), 4);
+    assert_eq!(d.n.rows(kinds::WITNESS), 5);
 }
 
 #[test]
@@ -935,5 +971,142 @@ fn an_erase_of_one_edit_takes_the_copies_of_its_words_and_stops_no_archive() {
     d.accept(beside);
     assert_eq!(d.n.status(None, verbs::ARCHIVE, note), Status::Archived);
     assert_eq!(d.n.status(None, verbs::RESTORE, note), Status::Active);
-    assert_eq!(d.token(note).open_requests, 0);
+    assert_eq!(d.token(note).open_request_ids.len(), 0);
+}
+
+#[test]
+fn a_suggestion_that_answers_a_request_is_about_the_requests_own_passage() {
+    let mut d = Desk::open();
+    let agent = d.agent();
+    let note = d.note(TEXT);
+    let request = d.ask(note, "jumps over", EditMode::Suggest, "one");
+    let asked = d.request(request).request;
+    assert_eq!((asked.offset, asked.len), (place_of(TEXT, "jumps over"), 10));
+    let attested = SuggestArgs {
+        entity: note, at: asked.at.clone(), offset: asked.offset, remove: asked.len, insert: "clears".into(), request: Some(request), reason: None, replaces: None,
+    };
+    d.types(note, &["Now: The fox jumps over the dog. The fox sleeps."]);
+    let now = d.change(note, "jumps over", "clears");
+    let linked = |args: SuggestArgs| SuggestArgs { request: Some(request), ..args };
+    let dog = linked(d.change(note, "dog", "cat"));
+    let no = |args: SuggestArgs| (agent, verbs::SUGGEST, ActArgs::Suggest(args), words::ANCHOR_INVALID);
+    d.refused_whole(&[
+        no(dog),
+        // The place of one version under the name of the other, a part of the passage, and more than it.
+        no(SuggestArgs { at: now.at.clone(), ..attested.clone() }),
+        no(SuggestArgs { offset: now.offset, ..attested.clone() }),
+        no(SuggestArgs { remove: 5, ..attested.clone() }),
+        no(linked(SuggestArgs { remove: 14, ..now.clone() })),
+    ]);
+    assert_eq!(d.state(request), RequestState::Open);
+    for (args, once) in [(attested, None), (now, Some("two"))] {
+        let request = once.map_or(request, |once| d.ask(note, "jumps over", EditMode::Suggest, once));
+        let suggestion = d.suggested(&SuggestArgs { request: Some(request), ..args });
+        let row = d.suggestion(note, suggestion);
+        assert_eq!((row.before.as_str(), row.now), ("jumps over", Some(TextRange { offset: 13, len: 10 })));
+        assert_eq!(d.state(request), RequestState::Suggested);
+    }
+    // Once the passage is gone, no suggestion settles its request, whatever it is about.
+    let gone = d.ask(note, "dog", EditMode::Suggest, "three");
+    let was = d.request(gone).request;
+    d.types(note, &["Now: The fox jumps over the dig. The fox sleeps."]);
+    let fox = SuggestArgs { request: Some(gone), ..d.change(note, "fox", "cat") };
+    let old = SuggestArgs { at: was.at, offset: was.offset, remove: was.len, ..fox.clone() };
+    d.refused_whole(&[fox, old].map(|args| (agent, verbs::SUGGEST, ActArgs::Suggest(args), words::SUGGESTION_STALE)));
+    assert_eq!(d.state(gone), RequestState::Open);
+}
+
+#[test]
+fn a_retry_and_a_change_ask_anew_who_may_and_a_settled_request_still_answers_its_id() {
+    for (taken, direct) in [(verbs::EDIT, true), (verbs::BRIEF_VIEW, true), (verbs::BRIEF_VIEW, false)] {
+        for of_the_asker in [true, false] {
+            let mut d = Desk::open();
+            let (note, at) = (d.note(TEXT), Reach::At(d.n.at));
+            let [asker, asked] = [d.n.v.let_in("Asker", None), d.n.v.let_in_agent("Asked", None)];
+            let mut grants = BTreeMap::new();
+            for who in [asker, asked] {
+                let rest = [powers::READ, verbs::EDIT_REQUEST, verbs::EDIT_REQUEST_ANSWER, verbs::SUGGEST];
+                d.n.v.give(Holder::person(who.person), None, &rest, at.clone());
+                for power in [verbs::EDIT, verbs::BRIEF_VIEW] {
+                    let grant = d.n.v.grant(Holder::person(who.person), None, std::slice::from_ref(&power), at.clone());
+                    grants.insert((who.person.0, power.to_string()), grant);
+                }
+            }
+            let mode = if direct { EditMode::Direct } else { EditMode::Suggest };
+            let args = EditRequestArgs { addressed: asked.person.0, ..d.about(note, "jumps", mode, "one") };
+            let request = d.asked(Some(asker), &args);
+            let other = EditRequestArgs { instruction: "another".into(), ..args.clone() };
+            d.refused_whole(&[(Some(asker), verbs::EDIT_REQUEST, ActArgs::Request(other.clone()), words::CONFLICT)]);
+            let loses = if of_the_asker { asker } else { asked };
+            let grant = grants.remove(&(loses.person.0, taken.to_string())).unwrap();
+            d.n.v.take_back(grant);
+            // Neither the id nor that one stands is told.
+            let no = |args| (Some(asker), verbs::EDIT_REQUEST, ActArgs::Request(args), words::NOT_ALLOWED);
+            d.refused_whole(&[no(args.clone()), no(other)]);
+            if of_the_asker && direct {
+                d.refused_whole(&[(Some(asked), verbs::EDIT_REQUEST_APPLY, ActArgs::Words(request, "x".into()), words::NOT_ALLOWED)]);
+            }
+            let holder = Holder::person(loses.person);
+            d.n.v.give(holder, None, &[taken.clone()], at.clone());
+            assert_eq!(d.asked(Some(asker), &args), request);
+            // Settled by a seal: the same call still answers its id, and nothing is answered any more.
+            d.n.status(None, verbs::SEAL, note);
+            assert_eq!(d.asked(Some(asker), &args), request);
+            let late = ActArgs::Words(request, "late".into());
+            d.refused_whole(&[(Some(asked), verbs::EDIT_REQUEST_ANSWER, late, words::SEALED)]);
+        }
+    }
+}
+
+#[test]
+fn what_was_asked_and_suggested_of_a_note_is_read_at_its_own_place() {
+    let mut d = Desk::open();
+    let note = d.note(TEXT);
+    let request = d.ask(note, "jumps", EditMode::Suggest, "one");
+    d.suggest(note, "dog", "cat");
+    let above = d.n.at;
+    let below = d.n.v.start_project("Orchard", above.world);
+    d.n.at = below;
+    let inner = d.note(TEXT);
+    d.n.at = above;
+    let all = SuggestionListArgs { note: inner, state: None, count: 9 };
+    let asked = EditRequestListArgs { note: inner, state: None, count: 9 };
+    d.n.refuses(None, verbs::HEAD_READ, &named(inner), words::NOT_ALLOWED);
+    d.n.refuses(None, verbs::SUGGESTION_LIST, &all, words::NOT_ALLOWED);
+    d.n.refuses(None, verbs::EDIT_REQUEST_LIST, &asked, words::NOT_ALLOWED);
+    d.n.at = below;
+    let head: NoteHead = d.n.call(None, verbs::HEAD_READ, &named(inner));
+    assert_eq!(head.note, inner);
+    d.n.no_such_note(None, verbs::EDIT_REQUEST_READ, &EditRequestNamed { request });
+}
+
+#[test]
+fn a_long_history_keeps_its_open_requests_listed_and_its_page_short() {
+    let mut d = Desk::open();
+    let note = d.note(TEXT);
+    let waits = d.ask(note, "fox", EditMode::Suggest, "waits");
+    let change = d.change(note, "dog", "cat");
+    let first = d.suggested(&change);
+    let about = d.about(note, "jumps", EditMode::Suggest, "");
+    let agent = d.agent();
+    for n in 0..66 {
+        let request = d.asked(None, &EditRequestArgs { once_for: format!("n{n}"), ..about.clone() });
+        let words = "no".to_owned();
+        let _: EditRequestNamed = d.n.call(agent, verbs::EDIT_REQUEST_ANSWER, &EditRequestAnswerArgs { request, words });
+        d.suggested(&change);
+    }
+    let head = d.head(note);
+    assert_eq!((head.requests.len(), head.suggestions.len()), (64, 64));
+    assert!(head.requests.iter().all(|pulse| pulse.request_id != waits));
+    assert!(head.requests.is_sorted_by_key(|pulse| std::cmp::Reverse(pulse.at)));
+    let open = EditRequestListArgs { note, state: Some(RequestState::Open), count: 1 };
+    let open: Vec<EditRequestSeen> = d.n.call(None, verbs::EDIT_REQUEST_LIST, &open);
+    assert_eq!(open.iter().map(|row| row.request).collect::<Vec<_>>(), [waits]);
+    let all: Vec<NoteSuggestion> = d.n.call(None, verbs::SUGGESTION_LIST, &SuggestionListArgs { note, state: None, count: 100 });
+    assert_eq!((all.len(), all.last().unwrap().suggestion), (67, first));
+    assert!(all.is_sorted_by_key(|row| std::cmp::Reverse(row.written)));
+    d.n.status(None, verbs::ARCHIVE, note);
+    d.n.status(None, verbs::RESTORE, note);
+    assert_eq!(d.state(waits), RequestState::Closed);
+    assert_eq!(d.head(note).requests[0].request_id, waits);
 }

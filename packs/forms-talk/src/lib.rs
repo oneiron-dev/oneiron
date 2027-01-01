@@ -664,8 +664,9 @@ impl<'de> Deserialize<'de> for TurnReadWithNotes {
                 turn_notes,
             });
         }
-        // The publisher's `RelayEvidence`, field by field.
-        type Relay = (u32, [Id; 6], RelaySource, Option<Id>, Option<String>);
+        // The publisher's `RelayEvidence`, field by field: its kind, then the actor, the owner, the binding, the grant
+        // and the call.
+        type Relay = (u32, [Id; 5], RelaySource, Option<Id>, Option<String>);
         #[derive(Deserialize)]
         struct Bytes {
             read: TurnRead,

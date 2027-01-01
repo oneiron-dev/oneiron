@@ -293,6 +293,11 @@ forms, the read `loop.steps`, the four moments, the six keys, the words.
 - The doors are `tests/fork_context.rs`. Their `agentdef.resolve` is a stand-in at its published wire, in the real
   agent-definitions' body: it goes when that pack answers the read itself.
 
+- A run that an edit request woke is kept to the verbs of its mode (`body::note`): its programs import those its agent holds
+  of them, and a program that Code Mode kept goes on only where its record names no other. OPEN (track 8A, M16):
+  `codemode.execute` has no field for what a program was written from, so the record of such a run is not sourced from the
+  note. Its `input` holds two ids, and the words the model wrote stand in its code: an erase of the note does not take them.
+
 ## Five-Loss Guard List (break-to-prove)
 
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
