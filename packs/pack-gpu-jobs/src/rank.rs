@@ -105,10 +105,3 @@ pub fn rank_decision(ranked: &[Id], position: usize, options_max: usize) -> Deci
         why: format!("{RANK_RULE}: {why}"),
     }
 }
-
-#[cfg(test)]
-mod tests {
-
-
-
-}

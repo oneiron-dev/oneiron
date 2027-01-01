@@ -385,34 +385,10 @@ impl Backend for Scope {
                         known.runs.remove(&run);
                         known.said.remove(&run);
                     }
-                    // What the host said of a unit it failed to make comes after the state.
-                    "look_up" if known.said.contains_key(&run) => {
-                        let seen = ScopeLookedUp {
-                            state: known
-                                .runs
-                                .get(&run)
-                                .cloned()
-                                .unwrap_or(ScopeState::NotKnown),
-                            told: None,
-                            ran_on: None,
-                            so_far: None,
-                            said: known.said.get(&run).cloned(),
-                        };
-                        return Ok(bytes(&seen));
-                    }
+                    "look_up" => return Ok(known.look_up(run)),
                     _ => {}
                 }
-                let state = known.runs.get(&run).cloned();
-                if let ("look_up", Some(state @ ScopeState::Running { .. })) = (op, &state) {
-                    return Ok(bytes(&ScopeLookedUp {
-                        state: state.clone(),
-                        told: None,
-                        ran_on: None,
-                        so_far: known.so_far.get(&run.1).cloned(),
-                        said: None,
-                    }));
-                }
-                state
+                known.runs.get(&run).cloned()
             }
         };
         Ok(bytes(&state.unwrap_or(ScopeState::NotKnown)))
@@ -445,6 +421,23 @@ impl Backend for Scope {
 }
 
 impl Known {
+    fn look_up(&self, run: (Id, Id)) -> Vec<u8> {
+        let state = self.runs.get(&run).cloned().unwrap_or(ScopeState::NotKnown);
+        let said = self.said.get(&run).cloned();
+        let so_far = match (&state, &said) {
+            (_, Some(_)) => None,
+            (ScopeState::Running { .. }, None) => self.so_far.get(&run.1).cloned(),
+            _ => return bytes(&state),
+        };
+        bytes(&ScopeLookedUp {
+            state,
+            told: None,
+            ran_on: None,
+            so_far,
+            said,
+        })
+    }
+
     fn describe(&self, machine: Id) -> ScopeFacts {
         let own = self.facts.get(&machine).cloned();
         let mut told = own.unwrap_or_else(|| facts(machine));
