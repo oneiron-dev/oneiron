@@ -784,11 +784,6 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         super::run_cut::record_active_contributor(person, kind, source, admissible);
     }
 
-    #[cfg(test)]
-    pub(crate) fn propagate_contributors_to(&self, child: &mut super::run_cut::RunCutRecord) {
-        child.contributors.merge_from(&self.contributors.borrow());
-    }
-
     pub(crate) fn contributor_ledger(&self) -> super::run_cut::ContributorLedger {
         self.contributors.borrow().clone()
     }

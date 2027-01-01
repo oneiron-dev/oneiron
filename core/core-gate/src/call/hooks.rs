@@ -1458,10 +1458,16 @@ mod tests {
     use crate::core_body::part_a::memory::PutRecordInput;
     use crate::judge::{FirstProof, pack_holder};
     use crate::tick::CoreCommit;
+    use crate::walk::verbs::verbs;
     use core_memory::{Lineage, SourceMark, lineage_draft};
+    use core_pack_api::HostMoment::{Compact, SessionClose, SessionOpen, TurnGenerate, Wake};
+    use core_pack_api::OutcomeKind::{
+        AddNote, Annotate, Continue, Enqueue, Propose, Rewrite, Skip,
+    };
+    use core_pack_api::Phase::{After, Before};
     use core_pack_api::{
-        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt,
-        HookDecl, HookOutcome, HookPoint, OutcomeKind, Pin, VerbPattern, VerbSelector, Version,
+        ActInput, Answer, BodyForm, Declaration, HookAt, HookDecl, HookOutcome, OutcomeKind,
+        VerbPattern, VerbSelector, Version,
     };
     use core_rows::conversation::{
         ConversationBody, ConversationId, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION,
@@ -1472,6 +1478,62 @@ mod tests {
     use core_rows::store::{Draft, Expected, KindDecl, ReaderRule, Shape};
     use core_scope::reader::Source as ReaderSource;
     use core_store::Store;
+
+    fn host(
+        name: Name,
+        moment: HostMoment,
+        phase: Phase,
+        priority: i32,
+        kinds: &[OutcomeKind],
+    ) -> HookDecl {
+        HookDecl {
+            name,
+            at: HookAt::Host { moment, phase },
+            actors: Vec::new(),
+            priority,
+            outcomes: std::iter::once(Continue)
+                .chain(kinds.iter().cloned())
+                .collect(),
+        }
+    }
+
+    fn after_write(pack: Name, hook: Name, kind: KindDecl) -> Declaration {
+        let mut decl = Declaration::new(pack, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        decl.kinds = vec![kind];
+        decl.grant_asked.powers.insert(NOTES_WRITE);
+        decl.hooks = vec![HookDecl {
+            name: hook,
+            at: HookAt::After(VerbSelector {
+                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![Continue, Propose],
+        }];
+        decl
+    }
+
+    fn proposals(gate: &mut Gate, text: &str) -> (ReadState, Flight, Judged, Vec<HookProposal>) {
+        let input = req("check-hooks", NOTES_WRITE, text_frame(text), None);
+        let flight = admit(gate, input, Origin::Host, FirstProof::default(), at(30))
+            .unwrap_or_else(|a| panic!("{a:?}"));
+        let read = gate.read_state(at(30));
+        let judged = judge_flight(gate, &read, &flight, true).expect("judged");
+        let (_, _, proposals) = after(
+            gate,
+            &judged,
+            &flight.input,
+            b"written".to_vec(),
+            false,
+            None,
+            &mut Vec::new(),
+            &mut None,
+        );
+        (read, flight, judged, proposals)
+    }
 
     fn conv_batch(tag: &str, stamped_level: u8, place: Place) -> (RowKey, Batch) {
         let cid = ConversationId::of(&[tag.as_bytes()]);
@@ -1501,70 +1563,19 @@ mod tests {
         let pack = Name::new("keeper");
         let src_kind = Name::new("keeper.src");
         let hook_name = Name::new("keeper.after_write");
-        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
-        decl.body = BodyForm::Compiled;
-        decl.ports_filled = vec![PORT_CONVERSATION_KEEPER];
-        decl.kinds = vec![KindDecl::new(
-            src_kind.clone(),
-            src_kind.clone(),
-            Shape::Table,
-        )];
-        decl.grant_asked.powers.insert(NOTES_WRITE);
-        decl.hooks = vec![HookDecl {
-            name: hook_name.clone(),
-            at: HookAt::After(VerbSelector {
-                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Propose],
-        }];
-
+        let kind = KindDecl::new(src_kind.clone(), src_kind.clone(), Shape::Table);
+        let decl = after_write(pack.clone(), hook_name.clone(), kind);
         let src_key = RowKey::new(src_kind.clone(), b"unproved".to_vec());
         let conv_tag = "hook-unproved-kept";
-
-        struct KeeperHookBody {
-            pin: Pin,
-            src_key: RowKey,
-            conv_tag: &'static str,
-        }
-
-        impl CompiledBody for KeeperHookBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                cx: &ActContext,
-                view: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                assert!(
-                    view.get(&self.src_key).is_some(),
-                    "after-hook must be served its own unproved-source row"
-                );
-                let (_, batch) = conv_batch(self.conv_tag, level::PRIVATE, cx.place);
-                Ok(vec![HookOutcome::Propose(batch)])
-            }
-        }
-
-        let body = Arc::new(KeeperHookBody {
-            pin: decl.pin(),
-            src_key: src_key.clone(),
-            conv_tag,
-        });
+        let source = src_key.clone();
+        let body = Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(
+            move |_, cx, view, _| {
+                assert!(view.get(&source).is_some());
+                Ok(vec![HookOutcome::Propose(
+                    conv_batch(conv_tag, level::PRIVATE, cx.place).1,
+                )])
+            },
+        ));
         let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
         give(&mut gate, "give-keeper", pack_holder(&pack), &[NOTES_WRITE]);
 
@@ -1586,33 +1597,11 @@ mod tests {
             CoreCommit::new(&gate, Name::new("test.setup"), b"keeper-src").batch(setup);
         crate::tick::land(&mut gate, setup_commit, at(25)).expect("setup batch applies");
 
-        // 1. Direct hooks::after check: HookProposal captures view.sources() == Sources::Unproved.
-        let call_req = req("hook-src-direct", NOTES_WRITE, text_frame("direct"), None);
-        let flight = admit(&gate, call_req, Origin::Host, FirstProof::default(), at(30))
-            .unwrap_or_else(|a| panic!("admitted: {a:?}"));
-        let read = gate.read_state(at(30));
-        let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
-        let mut notes = Vec::new();
-        let mut floor = None;
-        let (_, _, proposals) = after(
-            &mut gate,
-            &judged,
-            &flight.input,
-            b"written".to_vec(),
-            false,
-            None,
-            &mut notes,
-            &mut floor,
-        );
-        assert_eq!(proposals.len(), 1);
-        assert_eq!(
-            proposals[0].sources,
-            Sources::Unproved,
-            "after-hook snapshot must capture view.sources() == Sources::Unproved"
-        );
+        let (read, flight, judged, proposed) = proposals(&mut gate, "direct");
+        assert_eq!(proposed.len(), 1);
+        assert_eq!(proposed[0].sources, Sources::Unproved);
 
-        // 2. Direct validate_one_proposal check with empty body_sources AND empty shown:
-        //    proposal.sources alone must enforce SC26 (Unproved) and restricted bands.
+        // Isolate the keeper's sources from any sources known to the body.
         let empty_body_batch = Batch::new();
         let empty_sources = Sources::Proved(Vec::new());
         let cx = ProposalContext {
@@ -1628,47 +1617,6 @@ mod tests {
             active_cut: None,
             times: at(30),
         };
-        let occupied = BTreeSet::new();
-
-        let (_, priv_batch) = conv_batch("unproved-priv", level::PRIVATE, world());
-        let err_unproved = validate_one_proposal(
-            &cx,
-            HookProposal {
-                pack: pack.clone(),
-                hook: hook_name.clone(),
-                batch: priv_batch,
-                served: Vec::new(),
-                served_places: Vec::new(),
-                shown: Vec::new(),
-                sources: Sources::Unproved,
-                floor: None,
-            },
-            &occupied,
-        )
-        .expect_err("Unproved proposal.sources must refuse non-SEALED kept row");
-        assert!(
-            err_unproved.contains("unproved"),
-            "unexpected refusal reason: {err_unproved}"
-        );
-
-        let (_, sealed_batch) = conv_batch("unproved-sealed", level::SEALED, world());
-        validate_one_proposal(
-            &cx,
-            HookProposal {
-                pack: pack.clone(),
-                hook: hook_name.clone(),
-                batch: sealed_batch,
-                served: Vec::new(),
-                served_places: Vec::new(),
-                shown: Vec::new(),
-                sources: Sources::Unproved,
-                floor: None,
-            },
-            &occupied,
-        )
-        .expect("SEALED kept row is allowed under SC26 even with Unproved sources");
-
-        let (_, priv_below_restricted) = conv_batch("restricted-priv", level::PRIVATE, world());
         let restricted_sources = Sources::Proved(vec![ReaderSource {
             shown: Shown {
                 row: id("restricted-src"),
@@ -1678,28 +1626,30 @@ mod tests {
             },
             to: None,
         }]);
-        let err_restricted = validate_one_proposal(
-            &cx,
-            HookProposal {
+        for (sources, level, reason) in [
+            (Sources::Unproved, level::PRIVATE, Some("unproved")),
+            (Sources::Unproved, level::SEALED, None),
+            (restricted_sources, level::PRIVATE, Some("below band")),
+        ] {
+            let proposal = HookProposal {
                 pack: pack.clone(),
                 hook: hook_name.clone(),
-                batch: priv_below_restricted,
+                batch: conv_batch("proposal", level, world()).1,
                 served: Vec::new(),
                 served_places: Vec::new(),
                 shown: Vec::new(),
-                sources: restricted_sources,
+                sources,
                 floor: None,
-            },
-            &occupied,
-        )
-        .expect_err("RESTRICTED proposal.sources must refuse PRIVATE kept row");
-        assert!(
-            err_restricted.contains("below band"),
-            "unexpected refusal reason: {err_restricted}"
-        );
+            };
+            let result = validate_one_proposal(&cx, proposal, &BTreeSet::new());
+            match reason {
+                None => {
+                    result.expect("permitted seal");
+                }
+                Some(why) => assert!(result.expect_err("disallowed disclosure").contains(why)),
+            }
+        }
 
-        // 3. End-to-end gate.call: outer write lands (body_sources empty), unproved hook proposal
-        //    is dropped and noted.
         let (_, rec) = done(gate.call(
             req("hook-src-e2e", NOTES_WRITE, text_frame("e2e-ok"), None),
             at(40),
@@ -1724,127 +1674,47 @@ mod tests {
         let pack = Name::new("multi");
         let item_kind = Name::new("multi.item");
         let hook_name = Name::new("multi.after_write");
-        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
-        decl.body = BodyForm::Compiled;
-        decl.ports_filled = vec![PORT_CONVERSATION_KEEPER];
-        decl.kinds = vec![
-            KindDecl::new(item_kind.clone(), item_kind.clone(), Shape::Table)
-                .read_by(ReaderRule::AnyoneInThePlace),
-        ];
+        let kind = KindDecl::new(item_kind.clone(), item_kind.clone(), Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace);
+        let mut decl = after_write(pack.clone(), hook_name, kind);
         decl.grant_asked
             .powers
-            .extend([NOTES_WRITE, core_decls::grant::powers::READ]);
-        decl.hooks = vec![HookDecl {
-            name: hook_name.clone(),
-            at: HookAt::After(VerbSelector {
-                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Propose],
-        }];
-
-        let item1 = RowKey::new(item_kind.clone(), b"item1".to_vec());
-        let item2 = RowKey::new(item_kind.clone(), b"item2".to_vec());
-        let out1 = RowKey::new(item_kind.clone(), b"out1".to_vec());
-        let out2 = RowKey::new(item_kind.clone(), b"out2".to_vec());
-        let ok_first = RowKey::new(item_kind.clone(), b"ok_first".to_vec());
+            .insert(core_decls::grant::powers::READ);
+        let key = |name: &str| RowKey::new(item_kind.clone(), name.as_bytes().to_vec());
+        let [item1, item2, out1, out2, ok_first] =
+            ["item1", "item2", "out1", "out2", "ok_first"].map(key);
         let rec_key = RowKey::by_id(TABLE_RECORD, core_memory::record_id(&MEMO, b"restricted").0);
         let bad_conv_tag = "multi-second-bad-conv";
-
-        struct MultiProposeBody {
-            pin: Pin,
-            item_kind: Name,
-            item1: RowKey,
-            item2: RowKey,
-            out1: RowKey,
-            out2: RowKey,
-            ok_first: RowKey,
-            rec_key: RowKey,
-            bad_conv_tag: &'static str,
-        }
-
-        impl CompiledBody for MultiProposeBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                cx: &ActContext,
-                view: &dyn View,
-                point: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                let mode = hook_text_arg(&point.args);
-                if mode == "both-update" {
-                    assert!(view.get(&self.item1).is_some(), "item1 served");
-                    assert!(view.get(&self.item2).is_some(), "item2 served");
-                    let b1 = Batch::new()
-                        .put(Draft::of(
-                            self.item1.clone(),
-                            self.item_kind.clone(),
-                            cx.place,
-                            &"updated-1".to_string(),
-                        ))
-                        .put(Draft::of(
-                            self.out1.clone(),
-                            self.item_kind.clone(),
-                            cx.place,
-                            &"new-1".to_string(),
-                        ));
-                    let b2 = Batch::new()
-                        .put(Draft::of(
-                            self.item2.clone(),
-                            self.item_kind.clone(),
-                            cx.place,
-                            &"updated-2".to_string(),
-                        ))
-                        .put(Draft::of(
-                            self.out2.clone(),
-                            self.item_kind.clone(),
-                            cx.place,
-                            &"new-2".to_string(),
-                        ));
-                    Ok(vec![HookOutcome::Propose(b1), HookOutcome::Propose(b2)])
-                } else {
-                    assert!(
-                        view.get(&self.rec_key).is_some(),
-                        "restricted record served"
-                    );
-                    let b1 = Batch::new().put(Draft::of(
-                        self.ok_first.clone(),
-                        self.item_kind.clone(),
-                        cx.place,
-                        &"first-ok".to_string(),
-                    ));
-                    let (_, b2) = conv_batch(self.bad_conv_tag, level::PRIVATE, cx.place);
-                    Ok(vec![HookOutcome::Propose(b1), HookOutcome::Propose(b2)])
+        let keys = [(item1.clone(), out1.clone()), (item2.clone(), out2.clone())];
+        let restricted = rec_key.clone();
+        let first = ok_first.clone();
+        let kind = item_kind.clone();
+        let body = Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(
+            move |_, cx, view, point| {
+                let draft = |key: &RowKey, text: String| {
+                    Draft::of(key.clone(), kind.clone(), cx.place, &text)
+                };
+                if hook_text_arg(&point.args) == "both-update" {
+                    return Ok(keys
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (item, out))| {
+                            assert!(view.get(item).is_some());
+                            HookOutcome::Propose(
+                                Batch::new()
+                                    .put(draft(item, format!("updated-{}", i + 1)))
+                                    .put(draft(out, format!("new-{}", i + 1))),
+                            )
+                        })
+                        .collect());
                 }
-            }
-        }
-
-        let body = Arc::new(MultiProposeBody {
-            pin: decl.pin(),
-            item_kind: item_kind.clone(),
-            item1: item1.clone(),
-            item2: item2.clone(),
-            out1: out1.clone(),
-            out2: out2.clone(),
-            ok_first: ok_first.clone(),
-            rec_key: rec_key.clone(),
-            bad_conv_tag,
-        });
+                assert!(view.get(&restricted).is_some());
+                Ok(vec![
+                    HookOutcome::Propose(Batch::new().put(draft(&first, "first-ok".into()))),
+                    HookOutcome::Propose(conv_batch(bad_conv_tag, level::PRIVATE, cx.place).1),
+                ])
+            },
+        ));
         let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
         give(
             &mut gate,
@@ -1898,102 +1768,36 @@ mod tests {
         ));
         assert!(gate.store.snapshot().get(&rec_key).is_some());
 
-        // 1. Direct hooks::after check: BOTH proposals keep full HookViewSnapshot.
-        let flight = admit(
-            &gate,
-            req("multi-direct", NOTES_WRITE, text_frame("both-update"), None),
-            Origin::Host,
-            FirstProof::default(),
-            at(30),
-        )
-        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
-        let read = gate.read_state(at(30));
-        let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
-        let mut notes = Vec::new();
-        let mut floor = None;
-        let (_, _, proposals) = after(
-            &mut gate,
-            &judged,
-            &flight.input,
-            b"written".to_vec(),
-            false,
-            None,
-            &mut notes,
-            &mut floor,
-        );
-        assert_eq!(proposals.len(), 2, "both proposals emitted");
-        assert!(proposals[0].served.contains(&item1));
-        assert!(proposals[0].served.contains(&item2));
-        assert_eq!(
-            proposals[1].served, proposals[0].served,
-            "second proposal must keep served"
-        );
-        assert_eq!(
-            proposals[1].served_places, proposals[0].served_places,
-            "second proposal must keep served_places"
-        );
-        assert_eq!(
-            proposals[1].shown, proposals[0].shown,
-            "second proposal must keep shown"
-        );
-        assert_eq!(
-            proposals[1].sources, proposals[0].sources,
-            "second proposal must keep sources"
-        );
-        assert_eq!(
-            proposals[1].floor,
-            Some(owner_readers.clone()),
-            "second proposal must keep floor"
-        );
-        assert_eq!(proposals[0].floor, Some(owner_readers.clone()));
+        let (_, _, _, proposed) = proposals(&mut gate, "both-update");
+        let [first, second] = proposed.as_slice() else {
+            panic!("expected two proposals")
+        };
+        assert!(first.served.contains(&item1) && first.served.contains(&item2));
+        assert_eq!(first.served, second.served);
+        assert_eq!(first.served_places, second.served_places);
+        assert_eq!(first.shown, second.shown);
+        assert_eq!(first.sources, second.sources);
+        assert_eq!(first.floor, Some(owner_readers.clone()));
+        assert_eq!(first.floor, second.floor);
 
-        // 2. End-to-end gate.call ("both-update"): second proposal updating item2 (which requires
-        //    item2 in proposal.served) and creating out2 (stamped with floor) both commit.
-        done(gate.call(
-            req(
-                "multi-e2e-update",
-                NOTES_WRITE,
-                text_frame("both-update"),
-                None,
-            ),
-            at(40),
-        ));
-        let snap = gate.store.snapshot();
-        assert_eq!(
-            snap.get(&item1).and_then(|r| r.read::<String>()),
-            Some("updated-1".to_string())
-        );
-        assert_eq!(
-            snap.get(&item2).and_then(|r| r.read::<String>()),
-            Some("updated-2".to_string()),
-            "second proposal must not lose served and fail NOT_SHOWN"
-        );
-        assert_eq!(
-            snap.get(&out1).and_then(|r| r.readers),
-            Some(owner_readers.clone())
-        );
-        assert_eq!(
-            snap.get(&out2).and_then(|r| r.readers),
-            Some(owner_readers),
-            "second proposal must carry served_floor"
-        );
-
-        // 3. End-to-end gate.call ("second-kept-violation"): first proposal lands, second proposal
-        //    trying to write a PRIVATE kept row after reading a RESTRICTED record is refused!
-        done(gate.call(
-            req(
-                "multi-e2e-violation",
-                NOTES_WRITE,
-                text_frame("second-kept-violation"),
-                None,
-            ),
-            at(50),
-        ));
-        let snap = gate.store.snapshot();
+        let write = |gate: &mut Gate, text: &str, ms| {
+            done(gate.call(req(text, NOTES_WRITE, text_frame(text), None), at(ms)));
+            gate.store.snapshot()
+        };
+        let snap = write(&mut gate, "both-update", 40);
+        for (item, out, number) in [(item1, out1, 1), (item2, out2, 2)] {
+            assert_eq!(
+                snap.get(&item).and_then(|r| r.read::<String>()),
+                Some(format!("updated-{number}"))
+            );
+            let row = snap.get(&out).expect("created output");
+            assert_eq!(row.read::<String>(), Some(format!("new-{number}")));
+            assert_eq!(row.readers, Some(owner_readers.clone()));
+        }
+        let snap = write(&mut gate, "second-kept-violation", 50);
         assert_eq!(
             snap.get(&ok_first).and_then(|r| r.read::<String>()),
-            Some("first-ok".to_string()),
-            "first valid proposal commits"
+            Some("first-ok".into())
         );
         let bad_conv_key = conversation_key(ConversationId::of(&[bad_conv_tag.as_bytes()]));
         assert!(
@@ -2007,48 +1811,18 @@ mod tests {
         let plain = bench_on(Store::open_in_memory(), None);
         assert!(plain.active_host_moments().is_empty());
 
-        struct Observer(Pin);
-        impl CompiledBody for Observer {
-            fn pin(&self) -> Pin {
-                self.0.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                unreachable!()
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(vec![HookOutcome::Continue])
-            }
-        }
-
         let mut decl = Declaration::new(Name::new("observer"), Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
-        let observe = |name, moment, phase, priority| HookDecl {
-            name: Name::new(name),
-            at: HookAt::Host { moment, phase },
-            actors: Vec::new(),
-            priority,
-            outcomes: vec![OutcomeKind::Continue],
-        };
         decl.hooks = vec![
-            observe("observer.open", HostMoment::SessionOpen, Phase::Before, 4),
-            observe("observer.wake", HostMoment::Wake, Phase::After, 3),
-            observe("observer.again", HostMoment::SessionOpen, Phase::Before, 2),
-            observe("observer.opened", HostMoment::SessionOpen, Phase::After, 1),
+            host(Name::new("observer.open"), SessionOpen, Before, 4, &[]),
+            host(Name::new("observer.wake"), Wake, After, 3, &[]),
+            host(Name::new("observer.again"), SessionOpen, Before, 2, &[]),
+            host(Name::new("observer.opened"), SessionOpen, After, 1, &[]),
         ];
-        let body = Arc::new(Observer(decl.pin()));
+        let body = Arc::new(
+            verbs(decl.pin(), |_| panic!("observer has no verbs"))
+                .with_hook(|_, _, _, _| Ok(vec![HookOutcome::Continue])),
+        );
         let gate = bench_on(Store::open_in_memory(), Some((decl, body)));
         assert_eq!(
             gate.active_host_moments(),
@@ -2067,7 +1841,6 @@ mod tests {
         use core_decls::grant::{Give, GrantKind, Reach, powers};
         use core_pack_api::{Callers, EffectDecl, Undo, VerbDecl, WorkDecl};
         use std::sync::Mutex;
-        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let granted_pack = Name::new("moments");
         let work_verb = Name::new("moments.followup");
@@ -2101,296 +1874,114 @@ mod tests {
         decl.grant_asked.powers.insert(powers::READ);
         decl.grant_asked.powers.insert(work_verb.clone());
         decl.hooks = vec![
-            HookDecl {
-                name: open_lo.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::SessionOpen,
-                    phase: Phase::After,
-                },
-                actors: Vec::new(),
-                priority: 5,
-                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-            },
-            HookDecl {
-                name: open_hi.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::SessionOpen,
-                    phase: Phase::After,
-                },
-                actors: Vec::new(),
-                priority: 20,
-                outcomes: vec![
-                    OutcomeKind::Continue,
-                    OutcomeKind::AddNote,
-                    OutcomeKind::Enqueue,
-                ],
-            },
-            HookDecl {
-                name: close_h.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::SessionClose,
-                    phase: Phase::After,
-                },
-                actors: Vec::new(),
-                priority: 0,
-                outcomes: vec![OutcomeKind::Continue, OutcomeKind::Annotate],
-            },
-            HookDecl {
-                name: wake_before.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::Wake,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 10,
-                outcomes: vec![
-                    OutcomeKind::Continue,
-                    OutcomeKind::Skip,
-                    OutcomeKind::AddNote,
-                ],
-            },
-            HookDecl {
-                name: turn_gen.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::TurnGenerate,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 0,
-                outcomes: vec![
-                    OutcomeKind::Continue,
-                    OutcomeKind::Rewrite,
-                    OutcomeKind::AddNote,
-                ],
-            },
-            HookDecl {
-                name: compact_before.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::Compact,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 0,
-                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-            },
+            host(open_lo.clone(), SessionOpen, After, 5, &[AddNote]),
+            host(open_hi.clone(), SessionOpen, After, 20, &[AddNote, Enqueue]),
+            host(close_h.clone(), SessionClose, After, 0, &[Annotate]),
+            host(wake_before.clone(), Wake, Before, 10, &[Skip, AddNote]),
+            host(
+                turn_gen.clone(),
+                TurnGenerate,
+                Before,
+                0,
+                &[Rewrite, AddNote],
+            ),
+            host(compact_before.clone(), Compact, Before, 0, &[AddNote]),
         ];
 
-        let order = Arc::new(Mutex::new(Vec::<Name>::new()));
-        struct MomentsBody {
-            pin: Pin,
-            work_verb: Name,
-            open_hi: Name,
-            open_lo: Name,
-            close_h: Name,
-            wake_before: Name,
-            turn_gen: Name,
-            compact_before: Name,
-            order: Arc<Mutex<Vec<Name>>>,
-        }
-        impl CompiledBody for MomentsBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                hook: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                self.order.lock().unwrap().push(hook.clone());
-                if *hook == self.open_hi {
-                    Ok(vec![
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let observed = order.clone();
+        let followup = work_verb.clone();
+        let (hi, lo) = (open_hi.clone(), open_lo.clone());
+        let body = Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(
+            move |hook, _, _, _| {
+                observed.lock().unwrap().push(hook.clone());
+                Ok(if *hook == hi {
+                    vec![
                         HookOutcome::AddNote("hi-first".into()),
                         HookOutcome::Enqueue {
-                            verb: self.work_verb.clone(),
+                            verb: followup.clone(),
                             input: br#"{"from":"session_open"}"#.to_vec(),
                         },
-                    ])
-                } else if *hook == self.open_lo {
-                    Ok(vec![HookOutcome::AddNote("lo-second".into())])
-                } else if *hook == self.close_h {
-                    Ok(vec![HookOutcome::Annotate("closed-cleanly".into())])
-                } else if *hook == self.wake_before {
-                    Ok(vec![
+                    ]
+                } else if *hook == lo {
+                    vec![HookOutcome::AddNote("lo-second".into())]
+                } else if *hook == close_h {
+                    vec![HookOutcome::Annotate("closed-cleanly".into())]
+                } else if *hook == wake_before {
+                    vec![
                         HookOutcome::AddNote("wake-checked".into()),
                         HookOutcome::Skip {
                             reason: "quiet-hours".into(),
                         },
-                    ])
-                } else if *hook == self.turn_gen {
-                    Ok(vec![
+                    ]
+                } else if *hook == turn_gen {
+                    vec![
                         HookOutcome::AddNote("turn-rewritten".into()),
                         HookOutcome::Rewrite(br#"{"prompt":"rewritten"}"#.to_vec()),
-                    ])
-                } else if *hook == self.compact_before {
-                    // Buggy body tries to Skip compaction: Gate must never skip Compact/Before.
-                    Ok(vec![HookOutcome::Skip {
+                    ]
+                } else if *hook == compact_before {
+                    vec![HookOutcome::Skip {
                         reason: "must-not-skip-compact".into(),
-                    }])
+                    }]
                 } else {
-                    Ok(vec![HookOutcome::Continue])
-                }
-            }
-        }
-
-        let body = Arc::new(MomentsBody {
-            pin: decl.pin(),
-            work_verb: work_verb.clone(),
-            open_hi: open_hi.clone(),
-            open_lo: open_lo.clone(),
-            close_h: close_h.clone(),
-            wake_before: wake_before.clone(),
-            turn_gen: turn_gen.clone(),
-            compact_before: compact_before.clone(),
-            order: order.clone(),
-        });
-
-        // Two extra packs: one completely ungranted, one granted ONLY at a different world.
-        let ungranted_pack = Name::new("ungranted");
-        let mut ungranted_decl = Declaration::new(ungranted_pack.clone(), Version::new(1, 0, 0));
-        ungranted_decl.body = BodyForm::Compiled;
-        ungranted_decl.hooks = vec![HookDecl {
-            name: Name::new("ungranted.open"),
-            at: HookAt::Host {
-                moment: HostMoment::SessionOpen,
-                phase: Phase::After,
+                    vec![HookOutcome::Continue]
+                })
             },
-            actors: Vec::new(),
-            priority: 100,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-        }];
-
-        let elsewhere_pack = Name::new("elsewhere");
-        let mut elsewhere_decl = Declaration::new(elsewhere_pack.clone(), Version::new(1, 0, 0));
-        elsewhere_decl.body = BodyForm::Compiled;
-        elsewhere_decl.hooks = vec![HookDecl {
-            name: Name::new("elsewhere.open"),
-            at: HookAt::Host {
-                moment: HostMoment::SessionOpen,
-                phase: Phase::After,
-            },
-            actors: Vec::new(),
-            priority: 90,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-        }];
-
-        struct CountingBody {
-            pin: Pin,
-            hits: Arc<AtomicUsize>,
-        }
-        impl CompiledBody for CountingBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                self.hits.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![HookOutcome::AddNote("should-not-run".into())])
-            }
-        }
-
-        let ungranted_hits = Arc::new(AtomicUsize::new(0));
-        let elsewhere_hits = Arc::new(AtomicUsize::new(0));
+        ));
         let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
-        gate.compiled.push(ungranted_decl.clone());
-        gate.compiled.push(elsewhere_decl.clone());
-        gate.bodies.push(Arc::new(CountingBody {
-            pin: ungranted_decl.pin(),
-            hits: ungranted_hits.clone(),
-        }));
-        gate.bodies.push(Arc::new(CountingBody {
-            pin: elsewhere_decl.pin(),
-            hits: elsewhere_hits.clone(),
-        }));
 
-        // Install ungranted and elsewhere packs via pack.install + tick.
-        done(
-            gate.call(
-                crate::types::CallReq {
-                    place: core_vault::log::log_place(),
-                    ..req(
-                        "install-ungranted",
-                        core_pack::verbs::INSTALL,
-                        ActInput {
-                            args: ungranted_decl.encode(),
-                            ..ActInput::default()
-                        }
-                        .encode(),
-                        None,
-                    )
-                },
-                at(10),
-            ),
-        );
-        done(
-            gate.call(
-                crate::types::CallReq {
-                    place: core_vault::log::log_place(),
-                    ..req(
-                        "install-elsewhere",
-                        core_pack::verbs::INSTALL,
-                        ActInput {
-                            args: elsewhere_decl.encode(),
-                            ..ActInput::default()
-                        }
-                        .encode(),
-                        None,
-                    )
-                },
-                at(11),
-            ),
-        );
-        gate.tick(at(12), TickBudget::default());
-        gate.tick(at(13), TickBudget::default());
-
-        // Grant `moments` at `world()`, and grant `elsewhere` ONLY at another world.
+        let blocked = Arc::new(Mutex::new(Vec::new()));
+        for (name, hook, priority, ms) in [
+            ("ungranted", "ungranted.open", 100, 10),
+            ("elsewhere", "elsewhere.open", 90, 11),
+        ] {
+            let mut other = Declaration::new(Name::new(name), Version::new(1, 0, 0));
+            other.body = BodyForm::Compiled;
+            other.hooks = vec![host(
+                Name::new(hook),
+                SessionOpen,
+                After,
+                priority,
+                &[AddNote],
+            )];
+            let hits = blocked.clone();
+            let ungranted =
+                verbs(other.pin(), |_| Ok(Answer::default())).with_hook(move |hook, _, _, _| {
+                    hits.lock().unwrap().push(hook.clone());
+                    Ok(vec![HookOutcome::AddNote("should-not-run".into())])
+                });
+            gate.bodies.push(Arc::new(ungranted));
+            let input = ActInput {
+                args: other.encode(),
+                ..ActInput::default()
+            }
+            .encode();
+            gate.compiled.push(other);
+            let mut install = req(name, core_pack::verbs::INSTALL, input, None);
+            install.place = crate::open::vault_place();
+            done(gate.call(install, at(ms)));
+        }
+        for ms in [12, 13] {
+            gate.tick(at(ms), TickBudget::default());
+        }
         give(
             &mut gate,
             "give-moments",
             pack_holder(&granted_pack),
             &[powers::READ, work_verb],
         );
-        let other_world = Place::whole_world(id("other-world"));
-        let give_elsewhere = Give {
-            holder: pack_holder(&elsewhere_pack),
-            role: None,
-            powers: [powers::READ].into_iter().collect(),
-            reach: Reach::At(other_world),
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
+        let elsewhere = Give::new(
+            pack_holder(&Name::new("elsewhere")),
+            None,
+            [powers::READ].into(),
+            Reach::At(Place::whole_world(id("other-world"))),
+            GrantKind::Ordinary,
+        );
         done(gate.call(
             req(
                 "give-elsewhere",
                 Name::new("grant.give"),
-                args_frame(&give_elsewhere),
+                args_frame(&elsewhere),
                 None,
             ),
             at(21),
@@ -2408,123 +1999,63 @@ mod tests {
             result: None,
         };
 
-        // 1. SessionOpen / After: priority order (open_hi before open_lo), enqueue work,
-        //    durable receipt + measurement notes, ungranted & elsewhere NOT invoked.
-        let open_out = gate
-            .fire_host_moment(
-                mk_req(HostMoment::SessionOpen, Phase::After, b"open-1"),
-                at(30),
-            )
-            .expect("SessionOpen fires");
-        let open_rcpt_id = open_out
-            .receipt
-            .expect("SessionOpen writes durable receipt");
-        assert_eq!(open_out.enqueued, 1, "open_hi enqueues one work item");
-        assert_eq!(open_out.skipped, None);
-        assert_eq!(ungranted_hits.load(Ordering::SeqCst), 0);
-        assert_eq!(elsewhere_hits.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            *order.lock().unwrap(),
-            vec![open_hi.clone(), open_lo.clone()],
-            "hooks must execute in priority order"
-        );
-        let snap = gate.store.snapshot();
-        let rcpt = crate::commit::read_receipt(&snap, &open_rcpt_id).expect("receipt stored");
-        assert_eq!(rcpt.verb, host_moment_verb(HostMoment::SessionOpen));
-        let measured = read_measurement(&snap, &rcpt.call).expect("measurement stored");
-        assert!(
-            measured
-                .hooks
-                .iter()
-                .any(|n| n.hook == open_hi && n.note == "hi-first")
-        );
-        assert!(
-            measured
-                .hooks
-                .iter()
-                .any(|n| n.hook == open_lo && n.note == "lo-second")
-        );
-        assert!(
-            measured
-                .hooks
-                .iter()
-                .any(|n| n.hook == Name::new("ungranted.open") && n.note.contains("Grant"))
-        );
-        assert!(
-            measured
-                .hooks
-                .iter()
-                .any(|n| n.hook == Name::new("elsewhere.open") && n.note.contains("Grant"))
-        );
-
-        // 2. SessionClose / After
-        let close_out = gate
-            .fire_host_moment(
-                mk_req(HostMoment::SessionClose, Phase::After, b"close-1"),
-                at(31),
-            )
-            .expect("SessionClose fires");
-        let close_rcpt = crate::commit::read_receipt(
-            &gate.store.snapshot(),
-            &close_out.receipt.expect("SessionClose receipt"),
-        )
-        .expect("SessionClose receipt stored");
-        assert_eq!(close_rcpt.verb, host_moment_verb(HostMoment::SessionClose));
-        assert!(close_out.notes.iter().any(|n| n.note == "closed-cleanly"));
-
-        // 3. Wake / Before: honors Skip
-        let wake_out = gate
-            .fire_host_moment(mk_req(HostMoment::Wake, Phase::Before, b"wake-1"), at(32))
-            .expect("Wake fires");
-        assert_eq!(wake_out.skipped.as_deref(), Some("quiet-hours"));
-        let wake_rcpt = crate::commit::read_receipt(
-            &gate.store.snapshot(),
-            &wake_out.receipt.expect("Wake receipt"),
-        )
-        .expect("Wake receipt stored");
-        assert_eq!(wake_rcpt.verb, host_moment_verb(HostMoment::Wake));
-
-        // 4. TurnGenerate / Before: rewrites args and notes
-        let turn_out = gate
-            .fire_host_moment(
-                mk_req(HostMoment::TurnGenerate, Phase::Before, b"turn-1"),
-                at(33),
-            )
-            .expect("TurnGenerate fires");
-        assert_eq!(
-            turn_out.rewritten_args.as_deref(),
-            Some(br#"{"prompt":"rewritten"}"#.as_slice())
-        );
-        assert!(turn_out.receipt.is_some());
-
-        // 5. Compact / Before: refuses/ignores Skip and records a note
-        let compact_out = gate
-            .fire_host_moment(
-                mk_req(HostMoment::Compact, Phase::Before, b"compact-1"),
-                at(34),
-            )
-            .expect("Compact fires");
-        assert_eq!(
-            compact_out.skipped, None,
-            "Compact/Before must never be skipped"
-        );
-        assert!(
-            !compact_out.notes.is_empty(),
-            "Compact/Before rejected skip must leave a note"
-        );
-        let compact_rcpt = crate::commit::read_receipt(
-            &gate.store.snapshot(),
-            &compact_out.receipt.expect("Compact receipt"),
-        )
-        .expect("Compact receipt stored");
-        assert_eq!(compact_rcpt.verb, host_moment_verb(HostMoment::Compact));
+        for (moment, phase, ms) in [
+            (SessionOpen, After, 30u64),
+            (SessionClose, After, 31),
+            (Wake, Before, 32),
+            (TurnGenerate, Before, 33),
+            (Compact, Before, 34),
+        ] {
+            let request = mk_req(moment, phase, &ms.to_le_bytes());
+            let out = gate.fire_host_moment(request, at(ms)).expect("host moment");
+            let snap = gate.store.snapshot();
+            let receipt =
+                crate::commit::read_receipt(&snap, &out.receipt.expect("receipt")).expect("stored");
+            assert_eq!(receipt.verb, host_moment_verb(moment));
+            match moment {
+                SessionOpen => {
+                    assert_eq!(out.enqueued, 1);
+                    assert_eq!(out.skipped, None);
+                    assert!(blocked.lock().unwrap().is_empty());
+                    assert_eq!(*order.lock().unwrap(), [open_hi.clone(), open_lo.clone()]);
+                    let measured =
+                        read_measurement(&snap, &receipt.call).expect("stored hook notes");
+                    for (hook, text) in [(&open_hi, "hi-first"), (&open_lo, "lo-second")] {
+                        assert!(
+                            measured
+                                .hooks
+                                .iter()
+                                .any(|n| n.hook == *hook && n.note == text)
+                        );
+                    }
+                    for hook in [Name::new("ungranted.open"), Name::new("elsewhere.open")] {
+                        assert!(
+                            measured
+                                .hooks
+                                .iter()
+                                .any(|n| n.hook == hook && n.note.contains("Grant"))
+                        );
+                    }
+                }
+                SessionClose => assert!(out.notes.iter().any(|n| n.note == "closed-cleanly")),
+                Wake => assert_eq!(out.skipped.as_deref(), Some("quiet-hours")),
+                TurnGenerate => assert_eq!(
+                    out.rewritten_args.as_deref(),
+                    Some(br#"{"prompt":"rewritten"}"#.as_slice())
+                ),
+                Compact => {
+                    assert_eq!(out.skipped, None);
+                    assert!(!out.notes.is_empty());
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[test]
     fn b8_host_moments_zero_hooks_is_noop_and_non_blocking_fails_open() {
         use core_decls::grant::powers;
 
-        // 1. Zero registered host hooks is a fast no-op writing no commit.
         let mut plain_gate = bench_on(Store::open_in_memory(), None);
         let seq_before = plain_gate.seq();
         let actor = Holder::person(ann());
@@ -2547,7 +2078,6 @@ mod tests {
         assert!(noop.notes.is_empty());
         assert_eq!(plain_gate.seq(), seq_before, "zero hooks writes no commit");
 
-        // 2. Failing non-blocking hook records a note and lets later hooks run.
         let pack = Name::new("resilient");
         let failing_hook = Name::new("resilient.fail_first");
         let second_hook = Name::new("resilient.run_second");
@@ -2555,72 +2085,25 @@ mod tests {
         decl.body = BodyForm::Compiled;
         decl.grant_asked.powers.insert(powers::READ);
         decl.hooks = vec![
-            HookDecl {
-                name: failing_hook.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::TurnGenerate,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 20,
-                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-            },
-            HookDecl {
-                name: second_hook.clone(),
-                at: HookAt::Host {
-                    moment: HostMoment::TurnGenerate,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 5,
-                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-            },
+            host(failing_hook.clone(), TurnGenerate, Before, 20, &[AddNote]),
+            host(second_hook.clone(), TurnGenerate, Before, 5, &[AddNote]),
         ];
-
-        struct FailOpenBody {
-            pin: Pin,
-            failing: Name,
-            second: Name,
-        }
-        impl CompiledBody for FailOpenBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                hook: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                if *hook == self.failing {
+        let failing = failing_hook.clone();
+        let second = second_hook.clone();
+        let body = Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(
+            move |hook, _, _, _| {
+                if *hook == failing {
                     Err(Refusal::new(
                         crate::words::NOT_AVAILABLE_HERE,
                         "transient non-blocking failure",
                     ))
-                } else if *hook == self.second {
+                } else if *hook == second {
                     Ok(vec![HookOutcome::AddNote("second-hook-ran".into())])
                 } else {
                     Ok(vec![HookOutcome::Continue])
                 }
-            }
-        }
-
-        let body = Arc::new(FailOpenBody {
-            pin: decl.pin(),
-            failing: failing_hook.clone(),
-            second: second_hook.clone(),
-        });
+            },
+        ));
         let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
         give(
             &mut gate,
