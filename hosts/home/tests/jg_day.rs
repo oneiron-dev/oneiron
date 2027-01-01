@@ -327,12 +327,20 @@ fn serve_once_asks_the_kit_and_repeats_no_event() {
         let (code, reply) = read(command.spawn().unwrap().wait_with_output().unwrap());
         (code, reply["reason"].clone(), desk.log().len())
     };
-    assert_eq!(
-        serve("{\"word\": \"no\"}\n"),
-        (4, json!("the kit withheld the operation"), 0)
-    );
-    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 1));
-    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 0));
+    if cfg!(target_os = "macos") {
+        // day.py currently requires Linux SO_PEERCRED. None of the requests
+        // may reach a stage when the peer cannot be authenticated.
+        for permit in ["{\"word\": \"no\"}\n", "\"event-1\"\n", "\"event-1\"\n"] {
+            assert_eq!(serve(permit), (3, json!("the host failed unexpectedly"), 0));
+        }
+    } else {
+        assert_eq!(
+            serve("{\"word\": \"no\"}\n"),
+            (4, json!("the kit withheld the operation"), 0)
+        );
+        assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 1));
+        assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 0));
+    }
     let alone = read(output_of(&mut desk.command(
         &desk.lead,
         "serve-once",

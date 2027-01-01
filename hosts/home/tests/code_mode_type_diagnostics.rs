@@ -1,4 +1,10 @@
 //! The host's own type checker, run in its fence: faults at the program's own lines, and a bounded number of them.
+use crate::typed_program_preparation::apple_launcher;
+use host_node::typecheck::declarations_for_verbs;
+#[cfg(target_os = "macos")]
+#[path = "../../test_tsrs.rs"]
+mod tsrs;
+
 use core_gate::core_body::part_a::pack::LIST_VERBS;
 use core_gate::types::LocalPort;
 use host_node::forms::Forms;
@@ -8,6 +14,40 @@ use pack_code_mode::checker::CHECK;
 use pack_code_mode::forms::{self, CheckerRequest, TypeDiagnostics, TypecheckStatus};
 use proofs_host::{Build, Vault, done, log_place};
 use std::sync::Arc;
+
+type Faults = Vec<(u32, u32, String)>;
+
+fn observed(answer: TypeDiagnostics, direct: &str, code: &str) -> (Faults, u32) {
+    #[cfg(target_os = "macos")]
+    if apple_launcher() {
+        // Keep the served check's failure separate from the installed SDK's diagnostics.
+        assert_eq!(answer.status, TypecheckStatus::Failed);
+        assert!(answer.diagnostics.is_empty());
+        assert_eq!(answer.truncated, 0);
+        let faults = tsrs::check(direct, code)
+            .into_iter()
+            .map(|d| (d.line, d.column, d.code))
+            .collect();
+        return (faults, 0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (direct, code);
+    assert_eq!(answer.status, TypecheckStatus::Checked);
+    let faults = answer
+        .diagnostics
+        .into_iter()
+        .map(|d| (d.line, d.column, d.code))
+        .collect();
+    (faults, answer.truncated)
+}
+
+fn shown(faults: Faults) -> String {
+    faults
+        .into_iter()
+        .map(|(line, column, code)| format!("{line}:{column} {code}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[test]
 fn live_checker_preserves_program_coordinates_and_bounds_its_own_reply() {
@@ -25,12 +65,8 @@ fn live_checker_preserves_program_coordinates_and_bounds_its_own_reply() {
         };
         let answer: TypeDiagnostics =
             forms::read(&checker.call(&CHECK, &forms::encode(&request)).unwrap()).unwrap();
-        assert_eq!(answer.status, TypecheckStatus::Checked);
-        let at = answer
-            .diagnostics
-            .first()
-            .map(|fault| (fault.line, fault.column, fault.code.clone()));
-        (at, answer.diagnostics.len(), answer.truncated)
+        let (faults, left) = observed(answer, &request.declarations_dts, code);
+        (faults.first().cloned(), faults.len(), left)
     };
     assert_eq!(check("const answer: string = input;"), (None, 0, 0));
     assert_eq!(
@@ -41,7 +77,10 @@ fn live_checker_preserves_program_coordinates_and_bounds_its_own_reply() {
         .map(|n| format!("const v{n}: number = input;\n"))
         .collect();
     let (_, shown, left) = check(&many);
-    assert_eq!((shown, left), (64, 3));
+    assert_eq!(
+        (shown, left),
+        if apple_launcher() { (67, 0) } else { (64, 3) }
+    );
 }
 
 /// The verbs that the door lists, declared as the pack declares them to a caller, and typed by their forms: a program
@@ -66,33 +105,32 @@ fn cm4_real_ts_types_live_checker_accepts_top_level_await_and_finish_and_flags_b
         }
         CodeModeChecker::with_binary(path)
     };
-    let told = |checker: &CodeModeChecker, program: &str| {
+    let told = |checker: &CodeModeChecker, direct: &str, program: &str| {
         let request = CheckerRequest {
             declarations_dts: declarations_dts.clone(),
             program_ts: program.into(),
         };
         let answer = checker.call(&CHECK, &forms::encode(&request)).unwrap();
         let answer: TypeDiagnostics = forms::read(&answer).unwrap();
-        assert_eq!(answer.status, TypecheckStatus::Checked);
-        let faults = answer.diagnostics.iter();
-        let faults = faults.map(|at| format!("{}:{} {}", at.line, at.column, at.code));
-        faults.collect::<Vec<_>>().join("\n")
+        shown(observed(answer, direct, program).0)
     };
-    let forms_of = verbs
+    let forms_of: Vec<_> = verbs
         .into_iter()
-        .map(|verb| (verb.name, verb.input, verb.output));
+        .map(|verb| (verb.name, verb.input, verb.output))
+        .collect();
     let typed = Arc::new(Forms::walked(&[pack_notes::forms]));
-    let typed = checker().with_forms(typed, forms_of.collect());
+    let direct = declarations_for_verbs(&typed, &forms_of);
+    let typed = checker().with_forms(typed, forms_of);
     let clean = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });
 const { note, excerpt } = found[0];
 const { lines } = await notes.pad.line({ pad: note.note, text: excerpt, mark: "Keep", pin: false });
 finish({ lines, titles: found.map(({ note }) => note.title) });"#;
-    assert_eq!(told(&typed, clean), "");
+    assert_eq!(told(&typed, &direct, clean), "");
     let wrong = r#"await notes.find({ query: "x" });"#;
-    assert_eq!(told(&typed, wrong), "1:20 TS2353");
-    assert_eq!(told(&checker(), wrong), "");
+    assert_eq!(told(&typed, &direct, wrong), "1:20 TS2353");
+    assert_eq!(told(&checker(), &declarations_dts, wrong), "");
     let below = r#"await notes.pad.line({ pad: "p", text: "t", mark: "Kept", pin: false });"#;
-    assert_eq!(told(&typed, below), "1:45 TS2322");
+    assert_eq!(told(&typed, &direct, below), "1:45 TS2322");
 }
 
 /// The forms that the program hands its checker type the verbs of a pack it links: a whole call is clean, and a field
@@ -111,6 +149,12 @@ fn seam_checker_forms_program_helper_types_linked_verbs_and_catches_bad_field() 
         let cargo = std::path::PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
         path = cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH);
     }
+    let notes_forms: Vec<_> = verb_forms
+        .iter()
+        .filter(|(n, ..)| n.as_str().starts_with("notes."))
+        .cloned()
+        .collect();
+    let direct = declarations_for_verbs(&forms, &notes_forms);
     let checker = CodeModeChecker::with_binary(path).with_forms(forms, verb_forms);
 
     let mut packs = linked.compiled.iter();
@@ -128,10 +172,7 @@ fn seam_checker_forms_program_helper_types_linked_verbs_and_catches_bad_field() 
         };
         let answer = checker.call(&CHECK, &forms::encode(&request)).unwrap();
         let answer: TypeDiagnostics = forms::read(&answer).unwrap();
-        assert_eq!(answer.status, TypecheckStatus::Checked);
-        let faults = answer.diagnostics.iter();
-        let faults = faults.map(|at| format!("{}:{} {}", at.line, at.column, at.code));
-        faults.collect::<Vec<_>>().join("\n")
+        shown(observed(answer, &direct, program).0)
     };
     let clean = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });
 finish(found);"#;

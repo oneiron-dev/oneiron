@@ -1,6 +1,7 @@
 //! A program that calls the vault's verbs: a held call ends it unless it says what to do with one, who holds the verb's
 //! power is told which act is held and can settle nothing with that, the Owner's yes runs the inner act alone and once,
 //! and what was committed before the time was up stands.
+use crate::typed_program_preparation::apple_launcher;
 use core_gate::types::{Receipt, ReceiptEnd};
 use proofs_host::program::{Home, Seat, read, wait_for, with};
 use proofs_host::{refuses, shows};
@@ -27,6 +28,20 @@ fn program(code: &str) -> Value {
     json!({"code": code, "input": [], "source": "Vault", "framed": [], "imports": ["model.here.report", "missing.verb", "print"], "language": "python"})
 }
 
+// The sealed macOS Python executable traps on startup. Exercise the same
+// effect, grant checks and hold through the serving JavaScript guest.
+fn held_program() -> Value {
+    if apple_launcher() {
+        let code = "await globalThis.__callVerb('model.here.report', null); finish('after');";
+        with(
+            &program(code),
+            json!({"language":"javascript", "imports":[INNER]}),
+        )
+    } else {
+        program("model.here.report()\nprint('after')")
+    }
+}
+
 fn run(home: &Home, code: &str) -> Value {
     home.owner("codemode.execute", program(code))
 }
@@ -36,11 +51,7 @@ fn held_run(home: &Home) -> (Seat, Value) {
     let member = home.seat("member");
     home.member(&member);
     home.give(member.holder(), &["model.here.report"]);
-    let ran = home.by(
-        &member,
-        "codemode.execute",
-        program("model.here.report()\nprint('after')"),
-    );
+    let ran = home.by(&member, "codemode.execute", held_program());
     (member, ran)
 }
 
@@ -132,20 +143,51 @@ fn the_held_acts_id_gives_a_member_no_way_to_answer_the_ask() {
 fn caught_hold_continues_but_refusal_is_a_different_exception() {
     let home = home(true);
     let output = |ran: &Value| String::from_utf8(read(&ran["output"])).unwrap();
-    let caught = run(
-        &home,
+    let attempt = |verb: &str, python: &str| {
+        if !apple_launcher() {
+            return run(&home, python);
+        }
+        let code = format!(
+            r#"let out = "";
+            try {{ await globalThis.__callVerb('{verb}', null); }}
+            catch (e) {{ if (!(e instanceof Held)) throw e; out += "held\n"; }}
+            finish(out + "after\n");"#
+        );
+        home.owner(
+            "codemode.execute",
+            with(
+                &program(&code),
+                json!({"language":"javascript","imports":[verb]}),
+            ),
+        )
+    };
+    let caught = attempt(
+        INNER,
         "try:\n    model.here.report()\nexcept Held:\n    print('held')\nprint('after')",
     );
     assert_eq!(
         (&caught["state"], output(&caught).as_str()),
         (&json!("Finished"), "held\nafter\n")
     );
-    let refused = run(
-        &home,
+    let refused = attempt(
+        "missing.verb",
         "try:\n    missing.verb()\nexcept Held:\n    print('held')",
     );
     assert!(refused["state"]["Failed"].is_object(), "{refused}");
-    assert_eq!(output(&refused), "Refused: gate.no_such_verb");
+    let reason = output(&refused);
+    if apple_launcher() {
+        assert_eq!(
+            reason.lines().next(),
+            Some("Denied: gate.no_such_verb"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("Denied(gate.no_such_verb) on verb missing.verb"),
+            "{reason}"
+        );
+    } else {
+        assert_eq!(reason, "Refused: gate.no_such_verb");
+    }
 }
 
 #[test]

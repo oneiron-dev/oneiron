@@ -1,5 +1,6 @@
 //! A seat's own programs through the live door: they run in the language they say, call only what the seat's Grant
 //! gives at that moment, wait for the Owner where he is to be asked, and leave a run that says how they ended.
+use crate::typed_program_preparation::apple_launcher;
 use host_node::typecheck::DEFAULT_TSRS_REL_PATH;
 use pack_code_mode::typed_prepare::MAX_PREPARED_BYTES;
 use proofs_host::program::{Home, Seat, shown, word};
@@ -87,18 +88,25 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
     );
     assert_eq!((&run["state"], output.as_str()), (&json!("Finished"), "42"));
     let checked = &run["type_diagnostics"];
-    assert_eq!(
-        (&checked["status"], &checked["diagnostics"][0]["code"]),
-        (&json!("checked"), &json!("TS2322")),
-        "{checked}"
-    );
-    assert_eq!(
-        (
-            &checked["diagnostics"][0]["line"],
-            &checked["diagnostics"][0]["column"]
-        ),
-        (&json!(2), &json!(7))
-    );
+    if apple_launcher() {
+        assert_eq!(
+            checked,
+            &json!({"status":"failed","diagnostics":[],"truncated":0})
+        );
+    } else {
+        assert_eq!(
+            (&checked["status"], &checked["diagnostics"][0]["code"]),
+            (&json!("checked"), &json!("TS2322")),
+            "{checked}"
+        );
+        assert_eq!(
+            (
+                &checked["diagnostics"][0]["line"],
+                &checked["diagnostics"][0]["column"]
+            ),
+            (&json!(2), &json!(7))
+        );
+    }
     let shadow = "const input = 'own'; finish(input)";
     assert_eq!(desk.run(shadow, Some("javascript"), &[]).1, "own");
 

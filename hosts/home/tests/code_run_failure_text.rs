@@ -1,6 +1,7 @@
 //! What a failed program said: a member's code that ends on an uncaught error ends `Failed`, and the run's
 //! output is the error's own text, all of it however long it is. A resume answers it again,
 //! after a stop of the host too, and there is no result to read. Any other end says what it did before.
+use crate::typed_program_preparation::apple_launcher;
 use proofs_host::kit::Kit;
 use proofs_host::program::{Seat, note, output, read, with, word};
 use serde_json::{Value, json};
@@ -51,11 +52,21 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
     let mut desk = Desk::new();
     let (first, words) = desk.run("python", "1/0", &[]);
     if words.is_empty() {
-        // A host that admits no Python runner starts no Python program, and its run says nothing.
-        assert_eq!(
-            first["state"],
-            json!({"Failed":{"word":"host.fence_not_proved"}})
-        );
+        // On macOS the sealed system Python can load and trap before the first call.
+        let word = if apple_launcher() {
+            "host.code_guest_trapped"
+        } else {
+            "host.fence_not_proved"
+        };
+        assert_eq!(first["state"], json!({"Failed":{"word":word}}));
+        assert_eq!(first["calls"], 0);
+        if apple_launcher() {
+            desk.kit.home.restart();
+            let (again, words) = desk.resume(&first);
+            assert!(words.is_empty());
+            assert_eq!(again["state"], first["state"]);
+            assert_eq!(again["calls"], 0);
+        }
         return;
     }
     let long = "f".repeat(20_000);
