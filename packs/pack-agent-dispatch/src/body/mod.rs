@@ -145,74 +145,37 @@ impl CompiledBody for AgentDispatch {
     }
 
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        let decode_frame = || {
-            let (frame, rest) = postcard::take_from_bytes::<ActInput>(input).ok()?;
-            if !rest.is_empty() || frame.place.is_some() {
-                return None;
-            }
-            Some(frame.args)
+        use crate::forms::*;
+        use core_pack_api::notifier::Notice;
+
+        fn exact<T: DeserializeOwned>(args: &[u8]) -> bool {
+            matches!(postcard::take_from_bytes::<T>(args), Ok((_, [])))
+        }
+
+        type Reader = fn(&[u8]) -> bool;
+        const READERS: &[(Name, Reader)] = &[
+            (verbs::SPAWN, |args| spawn::decode(args).is_ok()),
+            (verbs::TEAM_VALIDATE, exact::<TeamValidateArgs>),
+            (verbs::TEAM_LAUNCH, exact::<TeamLaunchArgs>),
+            (verbs::TEAM_RECORD_OUTCOME, exact::<TeamOutcomeInput>),
+            (verbs::WAKE, exact::<WakeArgs>),
+            (verbs::ADVANCE, exact::<AdvanceRequest>),
+            (verbs::CURSOR_MOVE, exact::<CursorMove>),
+            (verbs::INBOX, exact::<InboxArgs>),
+            (verbs::EXHAUST, exact::<ExhaustArgs>),
+            (verbs::SEAT_INFO, exact::<SeatInfoArgs>),
+            (verbs::SEAT_NOTE, exact::<SeatNote>),
+            (verbs::NOTIFY, exact::<Notice>),
+        ];
+        let Some((_, read)) = READERS.iter().find(|(name, _)| name == verb) else {
+            return true;
         };
-        if verb == &verbs::SPAWN {
-            return decode_frame().is_some_and(|args| spawn::decode(&args).is_ok());
-        }
-        if verb == &verbs::TEAM_VALIDATE {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::TeamValidateArgs>(&args, verb.as_str()).is_ok()
-            });
-        }
-        if verb == &verbs::TEAM_LAUNCH {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::TeamLaunchArgs>(&args, verb.as_str()).is_ok()
-            });
-        }
-        if verb == &verbs::TEAM_RECORD_OUTCOME {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::TeamOutcomeInput>(&args, verb.as_str()).is_ok()
-            });
-        }
-        if verb == &verbs::WAKE {
-            return decode_frame()
-                .is_some_and(|args| decode_exact::<crate::forms::WakeArgs>(&args, "wake").is_ok());
-        }
-        if verb == &verbs::ADVANCE {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::AdvanceRequest>(&args, "advance").is_ok()
-            });
-        }
-        if verb == &verbs::CURSOR_MOVE {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::CursorMove>(&args, "cursor_move").is_ok()
-            });
-        }
-        if verb == &verbs::INBOX {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::InboxArgs>(&args, "inbox").is_ok()
-            });
-        }
-        if verb == &verbs::EXHAUST {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::ExhaustArgs>(&args, "exhaust").is_ok()
-            });
-        }
-        if verb == &verbs::SEAT_INFO {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::SeatInfoArgs>(&args, "seat_info").is_ok()
-            });
-        }
-        if verb == &verbs::SEAT_NOTE {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::SeatNote>(&args, "seat_note").is_ok()
-            });
-        }
-        if verb == &verbs::NOTIFY {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<core_pack_api::notifier::Notice>(&args, "notify").is_ok()
-            });
-        }
-        true
+        let Ok((frame, [])) = postcard::take_from_bytes::<ActInput>(input) else {
+            return false;
+        };
+        frame.place.is_none() && read(&frame.args)
     }
 
-    /// The inbox reads one agent's wakes by the index of the wakes by agent.
     fn row_indexes(&self) -> Vec<RowIndex> {
         vec![wake::WAKES_BY_AGENT]
     }

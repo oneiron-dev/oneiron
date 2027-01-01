@@ -1,17 +1,18 @@
-//! `dispatch.advance`: lets a real task's current holder advance its configured seat by
-//! one expected try through the shared `seat` hand-over, backed by a content-free durable cursor
-//! and a single-use reservation persisted in `dispatch.cursor` before hand-over.
+//! A task holder or a room wake can advance one reserved try. Reconcile an earlier
+//! fill first, then recheck the live wake before any new hand-over.
+
+mod cursor;
+mod movement;
 
 use super::seat::{self, SeatHandover};
 use super::wake::{
     TaskFact, TaskFactRow, memory_writer, message_class_from_u8, parse_task_fact_cause, read_wake,
     run_key,
 };
-use super::{decode_exact, encode, exhaust, wake};
+use super::{decode_exact, encode, wake};
 use crate::forms::{
-    Advance, AdvanceRequest, AdvanceWake, Advanced, Cause, CursorMove, CursorMoved, CursorRow,
-    ExhaustArgs, MessageClass, RoomRunCursor, RunCursor, RunPhase, RunRef, SeatEnd, SeatEnded,
-    SeatRun, WakeCarried,
+    AdvanceRequest, AdvanceWake, Advanced, Cause, CursorMove, CursorMoved, MessageClass, RunPhase,
+    RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried,
 };
 use crate::room::{RoomProofOutcome, prove_room_wake, turn_row_key};
 use crate::{holder_run_id, kinds, outside, room_run_id, verbs, wake_id, words};
@@ -19,124 +20,41 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View};
+use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
+use cursor::{Cursor, Origin, Run, Settlement};
 use forms_tasks::{TaskRef, TaskSeen, TaskState};
+use movement::Sources;
 
-/// Pure parameters for reserving the next try of a holder run cursor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PrepareParams {
-    pub run: Id,
-    pub agent: Id,
-    pub place: Place,
-    pub wake: Id,
-    pub cause: Cause,
-    pub task: Id,
-    pub attempt: Id,
-    pub expected: u64,
-    pub owner_act: Id,
-    pub seat: Option<Name>,
+struct Visit<'a> {
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+    cursor_kind: &'a KindDecl,
+    agent: Id,
 }
 
-/// Pure single-use reservation transition on `RunCursor`.
-pub(crate) fn prepare_cursor(
-    existing: Option<&RunCursor>,
-    params: &PrepareParams,
-    now: Moment,
-) -> Result<RunCursor, Refusal> {
-    match existing {
-        None => {
-            if params.expected != 0 {
-                return Err(Refusal::new(
-                    words::EXPECTED_MISMATCH,
-                    "first advance of a run must pass expected == 0",
-                ));
-            }
-            Ok(RunCursor {
-                run: params.run,
-                agent: params.agent,
-                place: params.place,
-                wake: params.wake,
-                cause: params.cause.clone(),
-                task: params.task,
-                attempt: params.attempt,
-                generation: 1,
-                landed: 0,
-                sequence_fence: 1,
-                phase: RunPhase::Reserved {
-                    owner_act: params.owner_act,
-                    seat: params.seat.clone(),
-                    left: None,
-                    undone: Vec::new(),
-                },
-            })
-        }
-        Some(cur) => {
-            if cur.run != params.run
-                || cur.agent != params.agent
-                || cur.place != params.place
-                || cur.wake != params.wake
-                || cur.cause != params.cause
-                || cur.task != params.task
-                || cur.attempt != params.attempt
-            {
-                return Err(Refusal::new(
-                    words::UNREADABLE,
-                    "stored run cursor identity does not match the proved run",
-                ));
-            }
-            match &cur.phase {
-                RunPhase::Idle {
-                    due_at,
-                    left,
-                    undone,
-                    ..
-                } => {
-                    if params.expected != cur.landed || params.expected != cur.sequence_fence {
-                        return Err(Refusal::new(
-                            words::EXPECTED_MISMATCH,
-                            "expected try count does not match the run cursor",
-                        ));
-                    }
-                    if now < *due_at {
-                        return Err(Refusal::new(
-                            words::NOT_DUE,
-                            "the parked run is not due yet",
-                        ));
-                    }
-                    let next_gen = cur.generation.checked_add(1).ok_or_else(|| {
-                        Refusal::new(words::RUN_ENDED, "run cursor generation exhausted")
-                    })?;
-                    let next_fence = cur.sequence_fence.checked_add(1).ok_or_else(|| {
-                        Refusal::new(words::RUN_ENDED, "run cursor sequence fence exhausted")
-                    })?;
-                    Ok(RunCursor {
-                        generation: next_gen,
-                        sequence_fence: next_fence,
-                        phase: RunPhase::Reserved {
-                            owner_act: params.owner_act,
-                            seat: params.seat.clone(),
-                            left: left.clone(),
-                            undone: undone.clone(),
-                        },
-                        ..cur.clone()
-                    })
-                }
-                RunPhase::Reserved { .. } => Err(Refusal::new(
-                    words::RUN_BUSY,
-                    "a single-use try reservation is already active for this run",
-                )),
-                RunPhase::Terminal { .. } => {
-                    Err(Refusal::new(words::RUN_ENDED, "this run has already ended"))
-                }
-                RunPhase::Unknown => Err(Refusal::new(
-                    words::OUTCOME_UNKNOWN,
-                    "a prior reserved attempt has an unknown outcome; refusing auto-resend",
-                )),
-            }
-        }
-    }
+struct Reservation {
+    generation: u64,
+    landed: u64,
+    left: Option<Vec<u8>>,
+    filler: Name,
+}
+
+struct Delivery {
+    class: MessageClass,
+    caused_by: Id,
+    line: Option<RowKey>,
+}
+
+enum Attempt {
+    New(u64),
+    Recorded(Cursor),
+}
+
+enum Start {
+    Send(Option<Cursor>),
+    Replay(Answer),
 }
 
 impl RunPhase {
@@ -167,41 +85,6 @@ impl RunPhase {
     }
 }
 
-fn settled_phase(end: SeatEnd, now: Moment, seat: Option<Name>) -> RunPhase {
-    match end {
-        SeatEnd::Parked { after_ms, left } => RunPhase::Idle {
-            due_at: Moment(now.0.saturating_add(after_ms)),
-            left: Some(left),
-            undone: Vec::new(),
-            seat,
-        },
-        end => RunPhase::Terminal {
-            end,
-            owner_act: None,
-            undone: Vec::new(),
-            seat,
-        },
-    }
-}
-
-/// Both a fresh inner settlement and the recovery of a reserved fill bind output
-/// in the same batch as the cursor. Only ids travel on to the next try.
-fn keep_result(
-    cx: &ActContext,
-    core: &dyn CoreCalls,
-    attempt: ExhaustArgs,
-    phase: &mut RunPhase,
-    ended: &SeatEnded,
-) -> Result<Batch, Refusal> {
-    match phase {
-        RunPhase::Idle { undone, .. } | RunPhase::Terminal { undone, .. } => {
-            undone.clone_from(&ended.undone);
-        }
-        _ => return Err(Refusal::new(words::UNREADABLE, "unsettled run cursor")),
-    }
-    exhaust::record(cx, core, attempt, ended)
-}
-
 /// The Gate can keep an advance answer for replay. Only dispatch.exhaust
 /// returns stream content; the advance answer names labels and secret flags.
 fn advanced(run: Id, landed: u64, mut seat: SeatEnded) -> Vec<u8> {
@@ -209,422 +92,6 @@ fn advanced(run: Id, landed: u64, mut seat: SeatEnded) -> Vec<u8> {
         stream.bytes.clear();
     }
     encode(&Advanced { run, landed, seat })
-}
-
-/// Pure settlement transition after `dispatch.seat.run` answered with `SeatEnded`.
-pub(crate) fn settle_cursor_ended(
-    cur: &RunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-    end: SeatEnd,
-    now: Moment,
-) -> Result<RunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor generation changed before settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "run cursor generation exhausted"))?;
-    let next_landed = cur
-        .landed
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "run cursor landed count exhausted"))?;
-    if cur.sequence_fence != next_landed {
-        return Err(Refusal::new(
-            words::UNREADABLE,
-            "run cursor sequence fence disagrees with reserved landed count",
-        ));
-    }
-    let phase = settled_phase(end, now, cur.phase.seat());
-    Ok(RunCursor {
-        generation: next_gen,
-        landed: next_landed,
-        phase,
-        ..cur.clone()
-    })
-}
-
-/// Pure settlement transition after `dispatch.seat.run` returned a refusal.
-pub(crate) fn settle_cursor_failed(
-    cur: &RunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-    word: Name,
-) -> Result<RunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor generation changed before failure settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "run cursor generation exhausted"))?;
-    Ok(RunCursor {
-        generation: next_gen,
-        phase: RunPhase::Terminal {
-            end: SeatEnd::Failed { word },
-            owner_act: Some(owner_act),
-            undone: cur.phase.pending().to_vec(),
-            seat: cur.phase.seat(),
-        },
-        ..cur.clone()
-    })
-}
-
-/// Pure settlement transition when a reserved attempt has no recoverable outcome.
-pub(crate) fn settle_cursor_unknown(
-    cur: &RunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-) -> Result<RunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor generation changed before unknown settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "run cursor generation exhausted"))?;
-    Ok(RunCursor {
-        generation: next_gen,
-        phase: RunPhase::Unknown,
-        ..cur.clone()
-    })
-}
-
-/// Pure parameters for reserving the next try of a Talk room-wake run cursor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PrepareRoomParams {
-    pub run: Id,
-    pub agent: Id,
-    pub place: Place,
-    pub wake: Id,
-    pub cause: Cause,
-    pub room: Id,
-    pub turn: Id,
-    pub sources: Vec<RowKey>,
-    pub expected: u64,
-    pub owner_act: Id,
-    pub seat: Option<Name>,
-}
-
-/// Pure single-use reservation transition on `RoomRunCursor`.
-pub(crate) fn prepare_room_cursor(
-    existing: Option<&RoomRunCursor>,
-    params: &PrepareRoomParams,
-    now: Moment,
-) -> Result<RoomRunCursor, Refusal> {
-    if params.sources.is_empty() {
-        return Err(Refusal::new(
-            words::UNREADABLE,
-            "room run cursor requires at least one source key",
-        ));
-    }
-    match existing {
-        None => {
-            if params.expected != 0 {
-                return Err(Refusal::new(
-                    words::EXPECTED_MISMATCH,
-                    "first advance of a run must pass expected == 0",
-                ));
-            }
-            Ok(RoomRunCursor {
-                run: params.run,
-                agent: params.agent,
-                place: params.place,
-                wake: params.wake,
-                cause: params.cause.clone(),
-                room: params.room,
-                turn: params.turn,
-                sources: params.sources.clone(),
-                generation: 1,
-                landed: 0,
-                sequence_fence: 1,
-                phase: RunPhase::Reserved {
-                    owner_act: params.owner_act,
-                    seat: params.seat.clone(),
-                    left: None,
-                    undone: Vec::new(),
-                },
-            })
-        }
-        Some(cur) => {
-            if cur.run != params.run
-                || cur.agent != params.agent
-                || cur.place != params.place
-                || cur.wake != params.wake
-                || cur.cause != params.cause
-                || cur.room != params.room
-                || cur.turn != params.turn
-                || cur.sources != params.sources
-            {
-                return Err(Refusal::new(
-                    words::UNREADABLE,
-                    "stored room run cursor identity does not match the proved wake",
-                ));
-            }
-            match &cur.phase {
-                RunPhase::Idle {
-                    due_at,
-                    left,
-                    undone,
-                    ..
-                } => {
-                    if params.expected != cur.landed || params.expected != cur.sequence_fence {
-                        return Err(Refusal::new(
-                            words::EXPECTED_MISMATCH,
-                            "expected try count does not match the room run cursor",
-                        ));
-                    }
-                    if now < *due_at {
-                        return Err(Refusal::new(
-                            words::NOT_DUE,
-                            "the parked room run is not due yet",
-                        ));
-                    }
-                    let next_gen = cur.generation.checked_add(1).ok_or_else(|| {
-                        Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted")
-                    })?;
-                    let next_fence = cur.sequence_fence.checked_add(1).ok_or_else(|| {
-                        Refusal::new(words::RUN_ENDED, "room run cursor sequence fence exhausted")
-                    })?;
-                    Ok(RoomRunCursor {
-                        generation: next_gen,
-                        sequence_fence: next_fence,
-                        phase: RunPhase::Reserved {
-                            owner_act: params.owner_act,
-                            seat: params.seat.clone(),
-                            left: left.clone(),
-                            undone: undone.clone(),
-                        },
-                        ..cur.clone()
-                    })
-                }
-                RunPhase::Reserved { .. } => Err(Refusal::new(
-                    words::RUN_BUSY,
-                    "a single-use try reservation is already active for this room run",
-                )),
-                RunPhase::Terminal { .. } => Err(Refusal::new(
-                    words::RUN_ENDED,
-                    "this room run has already ended",
-                )),
-                RunPhase::Unknown => Err(Refusal::new(
-                    words::OUTCOME_UNKNOWN,
-                    "a prior reserved room attempt has an unknown outcome; refusing auto-resend",
-                )),
-            }
-        }
-    }
-}
-
-/// Pure settlement transition on `RoomRunCursor` after `dispatch.seat.run` answered `SeatEnded`.
-pub(crate) fn settle_room_cursor_ended(
-    cur: &RoomRunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-    end: SeatEnd,
-    now: Moment,
-) -> Result<RoomRunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor generation changed before settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
-    let next_landed = cur
-        .landed
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor landed count exhausted"))?;
-    if cur.sequence_fence != next_landed {
-        return Err(Refusal::new(
-            words::UNREADABLE,
-            "room run cursor sequence fence disagrees with reserved landed count",
-        ));
-    }
-    let phase = settled_phase(end, now, cur.phase.seat());
-    Ok(RoomRunCursor {
-        generation: next_gen,
-        landed: next_landed,
-        phase,
-        ..cur.clone()
-    })
-}
-
-/// Pure settlement transition on `RoomRunCursor` after `dispatch.seat.run` returned a refusal.
-pub(crate) fn settle_room_cursor_failed(
-    cur: &RoomRunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-    word: Name,
-) -> Result<RoomRunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor generation changed before failure settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
-    Ok(RoomRunCursor {
-        generation: next_gen,
-        phase: RunPhase::Terminal {
-            end: SeatEnd::Failed { word },
-            owner_act: Some(owner_act),
-            undone: cur.phase.pending().to_vec(),
-            seat: cur.phase.seat(),
-        },
-        ..cur.clone()
-    })
-}
-
-/// Pure settlement transition on `RoomRunCursor` when a reserved attempt has an unknown outcome.
-pub(crate) fn settle_room_cursor_unknown(
-    cur: &RoomRunCursor,
-    expected_generation: u64,
-    owner_act: Id,
-) -> Result<RoomRunCursor, Refusal> {
-    if cur.generation != expected_generation {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor generation changed before unknown settlement",
-        ));
-    }
-    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
-        return Err(Refusal::new(
-            words::RUN_BUSY,
-            "room run cursor is not reserved by this act",
-        ));
-    }
-    let next_gen = cur
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
-    Ok(RoomRunCursor {
-        generation: next_gen,
-        phase: RunPhase::Unknown,
-        ..cur.clone()
-    })
-}
-
-fn read_room_run_cursor(view: &dyn View, run: Id) -> Result<Option<RoomRunCursor>, Refusal> {
-    let Some(row) = view.get(&run_key(run)) else {
-        return Ok(None);
-    };
-    match row.read_in_form::<CursorRow>() {
-        Ok(CursorRow::RoomRun(cursor)) => Ok(Some(cursor)),
-        _ => Err(Refusal::new(
-            words::UNREADABLE,
-            "stored room run cursor in dispatch.cursor does not decode",
-        )),
-    }
-}
-
-fn put_room_cursor_batch(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    cursor_kind: &KindDecl,
-    cursor: &RoomRunCursor,
-    sources: &[RowKey],
-) -> Result<core_pack_api::rows::store::Batch, Refusal> {
-    if sources.is_empty() {
-        return Err(Refusal::new(
-            words::UNREADABLE,
-            "room run cursor requires source keys",
-        ));
-    }
-    let row = CursorRow::RoomRun(cursor.clone());
-    let draft =
-        Draft::in_form(run_key(cursor.run), kinds::CURSOR, cx.place, &row).map_err(|_| {
-            Refusal::new(
-                words::UNREADABLE,
-                "room run cursor does not encode in its stored form",
-            )
-        })?;
-    core.memory()
-        .put_table_row(view, cursor_kind, &memory_writer(cx, core), draft, sources)
-}
-
-fn read_run_cursor(view: &dyn View, run: Id) -> Result<Option<RunCursor>, Refusal> {
-    let Some(row) = view.get(&run_key(run)) else {
-        return Ok(None);
-    };
-    match row.read_in_form::<CursorRow>() {
-        Ok(CursorRow::Run(cursor)) => Ok(Some(cursor)),
-        _ => Err(Refusal::new(
-            words::UNREADABLE,
-            "stored run cursor in dispatch.cursor does not decode",
-        )),
-    }
-}
-
-fn put_cursor_batch(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    cursor_kind: &KindDecl,
-    cursor: &RunCursor,
-    source: &RowKey,
-) -> Result<core_pack_api::rows::store::Batch, Refusal> {
-    let row = CursorRow::Run(cursor.clone());
-    let draft =
-        Draft::in_form(run_key(cursor.run), kinds::CURSOR, cx.place, &row).map_err(|_| {
-            Refusal::new(
-                words::UNREADABLE,
-                "run cursor does not encode in its stored form",
-            )
-        })?;
-    core.memory().put_table_row(
-        view,
-        cursor_kind,
-        &memory_writer(cx, core),
-        draft,
-        std::slice::from_ref(source),
-    )
 }
 
 /// Self-only internal cursor transition verb (`dispatch.cursor.move`).
@@ -656,284 +123,14 @@ pub(crate) fn run_cursor_move(
         ));
     }
 
-    match mov {
-        CursorMove::Prepare {
-            run,
-            agent,
-            wake,
-            cause,
-            task,
-            attempt,
-            expected,
-            owner_act,
-            source,
-            seat,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "cursor preparation actor does not match target agent",
-                ));
-            }
-            let existing = read_run_cursor(view, run)?;
-            let params = PrepareParams {
-                run,
-                agent,
-                place: cx.place,
-                wake,
-                cause,
-                task,
-                attempt,
-                expected,
-                owner_act,
-                seat,
-            };
-            let next = prepare_cursor(existing.as_ref(), &params, cx.at)?;
-            let left = match &next.phase {
-                RunPhase::Reserved { left, .. } => left.clone(),
-                _ => None,
-            };
-            let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Prepared {
-                    generation: next.generation,
-                    landed: next.landed,
-                    left,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleEnded {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            ended,
-            source,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "cursor settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_run_cursor(view, run)?
-                .ok_or_else(|| Refusal::new(words::UNREADABLE, "reserved run cursor is absent"))?;
-            let mut next = settle_cursor_ended(
-                &cur,
-                expected_generation,
-                owner_act,
-                ended.end.clone(),
-                cx.at,
-            )?;
-            let attempt = ExhaustArgs {
-                agent,
-                run,
-                landed: next.landed,
-            };
-            let output = keep_result(cx, core, attempt, &mut next.phase, &ended)?;
-            let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch: batch.and(output),
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleFailed {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            word,
-            source,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "cursor failure settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_run_cursor(view, run)?
-                .ok_or_else(|| Refusal::new(words::UNREADABLE, "reserved run cursor is absent"))?;
-            let next = settle_cursor_failed(&cur, expected_generation, owner_act, word)?;
-            let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleUnknown {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            source,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "cursor unknown settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_run_cursor(view, run)?
-                .ok_or_else(|| Refusal::new(words::UNREADABLE, "reserved run cursor is absent"))?;
-            let next = settle_cursor_unknown(&cur, expected_generation, owner_act)?;
-            let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
-        CursorMove::PrepareRoom {
-            run,
-            agent,
-            wake,
-            cause,
-            room,
-            turn,
-            expected,
-            owner_act,
-            sources,
-            seat,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "room cursor preparation actor does not match target agent",
-                ));
-            }
-            let existing = read_room_run_cursor(view, run)?;
-            let params = PrepareRoomParams {
-                run,
-                agent,
-                place: cx.place,
-                wake,
-                cause,
-                room,
-                turn,
-                sources: sources.clone(),
-                expected,
-                owner_act,
-                seat,
-            };
-            let next = prepare_room_cursor(existing.as_ref(), &params, cx.at)?;
-            let left = match &next.phase {
-                RunPhase::Reserved { left, .. } => left.clone(),
-                _ => None,
-            };
-            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Prepared {
-                    generation: next.generation,
-                    landed: next.landed,
-                    left,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleRoomEnded {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            ended,
-            sources,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "room cursor settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
-                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
-            })?;
-            let mut next = settle_room_cursor_ended(
-                &cur,
-                expected_generation,
-                owner_act,
-                ended.end.clone(),
-                cx.at,
-            )?;
-            let attempt = ExhaustArgs {
-                agent,
-                run,
-                landed: next.landed,
-            };
-            let output = keep_result(cx, core, attempt, &mut next.phase, &ended)?;
-            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch: batch.and(output),
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleRoomFailed {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            word,
-            sources,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "room cursor failure settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
-                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
-            })?;
-            let next = settle_room_cursor_failed(&cur, expected_generation, owner_act, word)?;
-            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
-        CursorMove::SettleRoomUnknown {
-            run,
-            agent,
-            expected_generation,
-            owner_act,
-            sources,
-        } => {
-            if agent != actor_id {
-                return Err(Refusal::new(
-                    words::NOT_HOLDER,
-                    "room cursor unknown settlement actor does not match target agent",
-                ));
-            }
-            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
-                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
-            })?;
-            let next = settle_room_cursor_unknown(&cur, expected_generation, owner_act)?;
-            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
-            Ok(Answer {
-                output: encode(&CursorMoved::Settled {
-                    landed: next.landed,
-                }),
-                batch,
-                ..Answer::default()
-            })
-        }
+    Visit {
+        cx,
+        view,
+        core,
+        cursor_kind,
+        agent: actor_id,
     }
+    .move_cursor(mov)
 }
 
 fn call_cursor_move(
@@ -992,7 +189,8 @@ fn verify_unique_accepted_fact(
     expected_cause_key: &[u8],
 ) -> Result<(), Refusal> {
     let prefix = [task.to_stored().as_slice(), b"/"].concat();
-    let mut matches = Vec::new();
+    let mut matches = 0usize;
+    let mut found = false;
     for (key, row) in view.scan(&outside::TASKS_FACT, &prefix) {
         if row.place != cx.place {
             continue;
@@ -1023,10 +221,11 @@ fn verify_unique_accepted_fact(
             && by == row.stamp.who
             && fact_attempt == attempt
         {
-            matches.push(key);
+            matches += 1;
+            found |= key == expected_cause_key;
         }
     }
-    if matches.len() != 1 || matches[0].as_slice() != expected_cause_key {
+    if matches != 1 || !found {
         return Err(Refusal::new(
             words::AMBIGUOUS_FACT,
             "tasks.fact does not uniquely match the live accepted attempt",
@@ -1044,8 +243,6 @@ pub(crate) fn run_advance(
 ) -> Result<Answer, Refusal> {
     let req: AdvanceRequest = decode_exact(args_bytes, "the arguments of dispatch.advance")?;
 
-    // Only the agent person (or carrier keeping that person on the whole chain) may call directly —
-    // never a nested body proxy, carry session, cut run, or vault-wide work actor.
     if core.called_by_a_body() || core.carry_session().is_some() || core.agent_run().is_some() {
         return Err(Refusal::new(
             words::NOT_ALLOWED,
@@ -1065,52 +262,39 @@ pub(crate) fn run_advance(
         ));
     }
 
+    let visit = Visit {
+        cx,
+        view,
+        core,
+        cursor_kind,
+        agent: actor_id,
+    };
     match req.wake {
-        AdvanceWake::Task { cause } => run_advance_task(
-            cx,
-            view,
-            core,
-            cursor_kind,
-            actor_id,
-            Advance {
-                cause,
-                expected: req.expected,
-            },
-        ),
-        AdvanceWake::Room { room, turn } => run_advance_room(
-            cx,
-            view,
-            core,
-            cursor_kind,
-            actor_id,
-            room,
-            turn,
-            req.expected,
-        ),
+        AdvanceWake::Task { cause } => run_advance_task(&visit, cause, req.expected),
+        AdvanceWake::Room { room, turn } => run_advance_room(&visit, room, turn, req.expected),
     }
 }
 
-fn run_advance_task(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    cursor_kind: &KindDecl,
-    actor_id: Id,
-    args: Advance,
-) -> Result<Answer, Refusal> {
-    // Cut-run boundary: never advance a run recorded under `dispatch.child`.
-    if args.cause.kind == kinds::CHILD || args.cause.row.table == kinds::CHILD {
+fn run_advance_task(visit: &Visit<'_>, cause: Cause, expected: u64) -> Result<Answer, Refusal> {
+    let Visit {
+        cx,
+        view,
+        core,
+        agent: actor_id,
+        ..
+    } = *visit;
+    if cause.kind == kinds::CHILD || cause.row.table == kinds::CHILD {
         return Err(Refusal::new(
             words::CUT_RUN_REFUSED,
             "a cut run opened by dispatch.spawn moves only by dispatch.step",
         ));
     }
 
-    let parsed = parse_task_fact_cause(&args.cause)?;
+    let parsed = parse_task_fact_cause(&cause)?;
 
     // Require that `(actor, cause)` was recorded due via `dispatch.wake` before inspecting any
     // run cursor state (reveals no cursor key or progress to an unwoken caller).
-    let wake = wake_id(&actor_id, &args.cause);
+    let wake = wake_id(&actor_id, &cause);
     let wake_rec = read_wake(view, wake)?.ok_or_else(|| {
         Refusal::new(
             words::NOT_WOKEN,
@@ -1119,7 +303,7 @@ fn run_advance_task(
     })?;
     if wake_rec.wake != wake
         || wake_rec.agent != actor_id
-        || wake_rec.cause != args.cause
+        || wake_rec.cause != cause
         || wake_rec.place != cx.place
     {
         return Err(Refusal::new(
@@ -1129,8 +313,7 @@ fn run_advance_task(
     }
     let wake_class = message_class_from_u8(wake_rec.class)?;
 
-    // Verify the named `tasks.fact` row directly through the heard `tasks.fact` view.
-    let fact_row_raw = view.get(&args.cause.row).ok_or_else(|| {
+    let fact_row_raw = view.get(&cause.row).ok_or_else(|| {
         Refusal::new(
             words::NOT_HOLDER,
             "the named tasks.fact row is not shown at this place",
@@ -1169,168 +352,23 @@ fn run_advance_task(
     };
 
     let run_id = holder_run_id(&actor_id, &fact_row_raw.place, &attempt);
-    if view.get(&RowKey::by_id(kinds::CHILD, run_id)).is_some() {
-        return Err(Refusal::new(
-            words::CUT_RUN_REFUSED,
-            "a cut run recorded under dispatch.child cannot be advanced through dispatch.advance",
-        ));
-    }
-    let source = RowKey::by_id(TABLE_ENTITY, parsed.task);
 
-    // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
-    let existing = read_run_cursor(view, run_id)?;
-    let resumed_reservation = if let Some(cur) = &existing {
-        match &cur.phase {
-            RunPhase::Reserved {
-                owner_act,
-                left,
-                seat,
-                ..
-            } => {
-                if *owner_act != cx.act {
-                    return Err(Refusal::new(
-                        words::RUN_BUSY,
-                        "another act holds an active single-use reservation for this run",
-                    ));
-                }
-                let reserved_seat = seat.clone().unwrap_or(outside::LOOP_PACK);
-                match seat::prior_seat_outcome(core, reserved_seat.clone()) {
-                    Some(SeatHandover::Held(held)) => return Ok(Answer::waiting_on(held)),
-                    Some(SeatHandover::Ended(ended)) => {
-                        let mut next = settle_cursor_ended(
-                            cur,
-                            cur.generation,
-                            cx.act,
-                            ended.end.clone(),
-                            cx.at,
-                        )?;
-                        let attempt = ExhaustArgs {
-                            agent: actor_id,
-                            run: run_id,
-                            landed: next.landed,
-                        };
-                        let output = keep_result(cx, core, attempt, &mut next.phase, &ended)?;
-                        let batch = put_cursor_batch(cx, view, core, cursor_kind, &next, &source)?;
-                        return Ok(Answer {
-                            output: advanced(run_id, next.landed, ended),
-                            batch: batch.and(output),
-                            ..Answer::default()
-                        });
-                    }
-                    Some(SeatHandover::Refused(refusal)) => {
-                        return match call_cursor_move(
-                            core,
-                            &CursorMove::SettleFailed {
-                                run: run_id,
-                                agent: actor_id,
-                                expected_generation: cur.generation,
-                                owner_act: cx.act,
-                                word: refusal.word.clone(),
-                                source,
-                            },
-                        )? {
-                            Ok(_) => Err(refusal),
-                            Err(held) => Ok(Answer::waiting_on(held)),
-                        };
-                    }
-                    Some(SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable) => {
-                        return match call_cursor_move(
-                            core,
-                            &CursorMove::SettleUnknown {
-                                run: run_id,
-                                agent: actor_id,
-                                expected_generation: cur.generation,
-                                owner_act: cx.act,
-                                source,
-                            },
-                        )? {
-                            Ok(_) => Err(Refusal::new(
-                                words::OUTCOME_UNKNOWN,
-                                "reserved attempt has no recoverable Gate outcome; refusing auto-resend",
-                            )),
-                            Err(held) => Ok(Answer::waiting_on(held)),
-                        };
-                    }
-                    None => {
-                        if cur.run != run_id
-                            || cur.agent != actor_id
-                            || cur.place != fact_row_raw.place
-                            || cur.wake != wake
-                            || cur.cause != args.cause
-                            || cur.task != parsed.task
-                            || cur.attempt != attempt
-                        {
-                            return Err(Refusal::new(
-                                words::UNREADABLE,
-                                "stored run cursor identity does not match the proved run",
-                            ));
-                        }
-                        if cur.landed != args.expected {
-                            return Err(Refusal::new(
-                                words::EXPECTED_MISMATCH,
-                                "expected try count does not match the reserved run cursor",
-                            ));
-                        }
-                        if cur.landed.checked_add(1) != Some(cur.sequence_fence) {
-                            return Err(Refusal::new(
-                                words::UNREADABLE,
-                                "reserved run cursor sequence fence disagrees with landed count",
-                            ));
-                        }
-                        Some((cur.generation, cur.landed, left.clone(), reserved_seat))
-                    }
-                }
-            }
-            RunPhase::Unknown => {
-                let prior_fill = cur.phase.replay_fill(core, actor_id);
-                if let Some(SeatHandover::Undecodable(err)) = prior_fill {
-                    return Err(Refusal::new(words::SEAT_UNREADABLE, err.to_string()));
-                }
-                return Err(Refusal::new(
-                    words::OUTCOME_UNKNOWN,
-                    "a prior reserved attempt ended with an unknown outcome; refusing auto-resend",
-                ));
-            }
-            RunPhase::Terminal { end, owner_act, .. } => {
-                match cur.phase.replay_fill(core, actor_id) {
-                    Some(SeatHandover::Ended(ended))
-                        if args.expected.checked_add(1) == Some(cur.landed) =>
-                    {
-                        return Ok(Answer {
-                            output: advanced(run_id, cur.landed, ended),
-                            ..Answer::default()
-                        });
-                    }
-                    Some(SeatHandover::Refused(refusal)) => return Err(refusal),
-                    _ => {}
-                }
-                if *owner_act == Some(cx.act)
-                    && let SeatEnd::Failed { word } = end
-                {
-                    return Err(Refusal::new(
-                        word.clone(),
-                        "dispatch.seat.run refused this reserved try",
-                    ));
-                }
-                return Err(Refusal::new(words::RUN_ENDED, "this run has already ended"));
-            }
-            RunPhase::Idle { .. } => {
-                if args.expected.checked_add(1) == Some(cur.landed)
-                    && let Some(SeatHandover::Ended(ended)) = cur.phase.replay_fill(core, actor_id)
-                {
-                    return Ok(Answer {
-                        output: advanced(run_id, cur.landed, ended),
-                        ..Answer::default()
-                    });
-                }
-                None
-            }
-        }
-    } else {
-        None
+    let run = Run {
+        id: run_id,
+        agent: actor_id,
+        place: cx.place,
+        wake,
+        cause,
+        origin: Origin::Task {
+            task: parsed.task,
+            attempt,
+        },
     };
-
-    // Fresh visit: re-read live `tasks.get` holder + attempt and verify exact unique `Accepted` fact.
+    let existing = match visit.begin(&run, expected)? {
+        Start::Replay(answer) => return Ok(answer),
+        Start::Send(existing) => existing,
+    };
+    let source = RowKey::by_id(TABLE_ENTITY, parsed.task);
     let seen = call_tasks_get(core, parsed.task)?;
     if seen.task != parsed.task {
         return Err(Refusal::new(
@@ -1356,7 +394,7 @@ fn run_advance_task(
             "cause does not match the task's current live attempt",
         ));
     }
-    verify_unique_accepted_fact(cx, view, parsed.task, attempt, &args.cause.row.key)?;
+    verify_unique_accepted_fact(cx, view, parsed.task, attempt, &run.cause.row.key)?;
     if view.get(&source).is_none() {
         return Err(Refusal::new(
             words::NOT_HOLDER,
@@ -1364,487 +402,304 @@ fn run_advance_task(
         ));
     }
 
-    let (reserved_generation, reserved_landed, seat_left, filler) =
-        if let Some(reserved) = resumed_reservation {
-            reserved
-        } else {
-            let filler = seat::resolve(core, actor_id)?;
-            // Fail fast on expected/due checks before making any write inner call.
-            let preview_params = PrepareParams {
-                run: run_id,
-                agent: actor_id,
-                place: fact_row_raw.place,
-                wake,
-                cause: args.cause.clone(),
-                task: parsed.task,
-                attempt,
-                expected: args.expected,
-                owner_act: cx.act,
-                seat: Some(filler.clone()),
-            };
-            let _ = prepare_cursor(existing.as_ref(), &preview_params, cx.at)?;
-
-            // Persist the single-use reservation in its own committed act BEFORE handing over to the seat.
-            match call_cursor_move(
-                core,
-                &CursorMove::Prepare {
-                    run: run_id,
-                    agent: actor_id,
-                    wake,
-                    cause: args.cause.clone(),
-                    task: parsed.task,
-                    attempt,
-                    expected: args.expected,
-                    owner_act: cx.act,
-                    source: source.clone(),
-                    seat: Some(filler.clone()),
-                },
-            )? {
-                Ok(CursorMoved::Prepared {
-                    generation,
-                    landed,
-                    left,
-                }) => (generation, landed, left, filler),
-                Ok(CursorMoved::Settled { .. }) => {
-                    return Err(Refusal::new(
-                        words::UNREADABLE,
-                        "cursor preparation returned an unexpected response",
-                    ));
-                }
-                Err(held) => return Ok(Answer::waiting_on(held)),
-            }
-        };
-
-    let seat_landed = u32::try_from(reserved_landed)
-        .map_err(|_| Refusal::new(words::RUN_ENDED, "run landed count exceeds seat limit"))?;
-    let mut seat_request = SeatRun {
-        run: RunRef::OfAgent {
-            agent: actor_id,
-            n: 0,
-        },
-        id: run_id,
-        agent: actor_id,
-        landed: seat_landed,
-        wakes: vec![WakeCarried {
-            wake,
-            cause: args.cause,
-            class: wake_class,
-            caused_by: wake_rec.woken_by,
-        }],
+    let delivery = Delivery {
+        class: wake_class,
+        caused_by: wake_rec.woken_by,
         line: wake_rec.line,
-        recipe: None,
-        wrap_at: None,
-        child: None,
-        left: seat_left,
     };
-
-    if let Some(cur) = &existing {
-        wake::redeliver(
-            cx,
-            view,
-            actor_id,
-            cur.phase.pending(),
-            &mut seat_request.wakes,
-        )?;
-    }
-    match seat::run_seat(core, filler, &seat_request) {
-        SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
-        SeatHandover::Ended(ended) => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleEnded {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    ended: ended.clone(),
-                    source,
-                },
-            )? {
-                Ok(CursorMoved::Settled { landed }) => Ok(Answer {
-                    output: advanced(run_id, landed, ended),
-                    ..Answer::default()
-                }),
-                Ok(CursorMoved::Prepared { .. }) => Err(Refusal::new(
-                    words::UNREADABLE,
-                    "cursor settlement returned an unexpected response",
-                )),
-                Err(held) => Ok(Answer::waiting_on(held)),
-            }
-        }
-        SeatHandover::Refused(refusal) => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleFailed {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    word: refusal.word.clone(),
-                    source,
-                },
-            )? {
-                Ok(_) => Err(refusal),
-                Err(held) => Ok(Answer::waiting_on(held)),
-            }
-        }
-        SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleUnknown {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    source,
-                },
-            )? {
-                Ok(_) => Err(Refusal::new(
-                    words::OUTCOME_UNKNOWN,
-                    "dispatch.seat.run returned an unrecoverable outcome; refusing auto-resend",
-                )),
-                Err(held) => Ok(Answer::waiting_on(held)),
-            }
-        }
-    }
+    visit.send(run, existing, expected, Sources::Task(&source), delivery)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_advance_room(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    cursor_kind: &KindDecl,
-    actor_id: Id,
+    visit: &Visit<'_>,
     room: Id,
     turn: Id,
     expected: u64,
 ) -> Result<Answer, Refusal> {
+    let Visit {
+        cx,
+        view,
+        core,
+        agent,
+        ..
+    } = *visit;
     let cause = Cause {
         kind: TABLE_TURN,
         row: turn_row_key(room, turn),
     };
-    let wake = wake_id(&actor_id, &cause);
-    let run_id = room_run_id(&actor_id, &cx.place, &room, &turn);
-    if view.get(&RowKey::by_id(kinds::CHILD, run_id)).is_some() {
-        return Err(Refusal::new(
-            words::CUT_RUN_REFUSED,
-            "a cut run recorded under dispatch.child cannot be advanced through dispatch.advance",
-        ));
-    }
+    let run = Run {
+        id: room_run_id(&agent, &cx.place, &room, &turn),
+        agent,
+        place: cx.place,
+        wake: wake_id(&agent, &cause),
+        cause,
+        origin: Origin::Room { room, turn },
+    };
+    let existing = match visit.begin(&run, expected)? {
+        Start::Replay(answer) => return Ok(answer),
+        Start::Send(existing) => existing,
+    };
+    // Only a new run must start at the head. Every send must still prove visibility.
+    let proved = match prove_room_wake(cx, view, core, room, turn, existing.is_none())? {
+        RoomProofOutcome::Proved(proved) => proved,
+        RoomProofOutcome::Held(held) => return Ok(Answer::waiting_on(held)),
+    };
+    let delivery = Delivery {
+        class: MessageClass::FollowUp,
+        caused_by: proved.author,
+        line: None,
+    };
+    visit.send(
+        run,
+        existing,
+        expected,
+        Sources::Room(&proved.sources),
+        delivery,
+    )
+}
 
-    // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
-    let existing = read_room_run_cursor(view, run_id)?;
-    let resumed_reservation = if let Some(cur) = &existing {
-        match &cur.phase {
+impl Visit<'_> {
+    // A prior fill belongs to the reserved seat, even after rebinding or retirement.
+    // Only when there is no fill may the caller re-prove the wake and send.
+    fn begin(&self, run: &Run, expected: u64) -> Result<Start, Refusal> {
+        if self
+            .view
+            .get(&RowKey::by_id(kinds::CHILD, run.id))
+            .is_some()
+        {
+            return Err(Refusal::new(
+                words::CUT_RUN_REFUSED,
+                "a cut run recorded under dispatch.child cannot be advanced through dispatch.advance",
+            ));
+        }
+        let kind = run.origin.kind();
+        let prefix = kind.prefix();
+        let Some(cursor) = kind.read(self.view, run.id)? else {
+            return Ok(Start::Send(None));
+        };
+        let prior_try = expected.checked_add(1) == Some(cursor.landed);
+        let replay = |ended| {
+            Start::Replay(Answer {
+                output: advanced(run.id, cursor.landed, ended),
+                ..Answer::default()
+            })
+        };
+        match &cursor.phase {
             RunPhase::Reserved {
-                owner_act,
-                left,
-                seat,
-                ..
+                owner_act, seat, ..
             } => {
-                if *owner_act != cx.act {
+                if *owner_act != self.cx.act {
                     return Err(Refusal::new(
                         words::RUN_BUSY,
-                        "another act holds an active single-use reservation for this room run",
+                        format!(
+                            "another act holds an active single-use reservation for this {prefix}run"
+                        ),
                     ));
                 }
-                let reserved_seat = seat.clone().unwrap_or(outside::LOOP_PACK);
-                match seat::prior_seat_outcome(core, reserved_seat.clone()) {
-                    Some(SeatHandover::Held(held)) => return Ok(Answer::waiting_on(held)),
-                    Some(SeatHandover::Ended(ended)) => {
-                        let mut next = settle_room_cursor_ended(
-                            cur,
-                            cur.generation,
-                            cx.act,
-                            ended.end.clone(),
-                            cx.at,
-                        )?;
-                        let attempt = ExhaustArgs {
-                            agent: actor_id,
-                            run: run_id,
-                            landed: next.landed,
-                        };
-                        let output = keep_result(cx, core, attempt, &mut next.phase, &ended)?;
-                        let batch = put_room_cursor_batch(
-                            cx,
-                            view,
-                            core,
-                            cursor_kind,
-                            &next,
-                            &cur.sources,
-                        )?;
-                        return Ok(Answer {
-                            output: advanced(run_id, next.landed, ended),
-                            batch: batch.and(output),
-                            ..Answer::default()
-                        });
-                    }
-                    Some(SeatHandover::Refused(refusal)) => {
-                        return match call_cursor_move(
-                            core,
-                            &CursorMove::SettleRoomFailed {
-                                run: run_id,
-                                agent: actor_id,
-                                expected_generation: cur.generation,
-                                owner_act: cx.act,
-                                word: refusal.word.clone(),
-                                sources: cur.sources.clone(),
-                            },
-                        )? {
-                            Ok(_) => Err(refusal),
-                            Err(held) => Ok(Answer::waiting_on(held)),
-                        };
-                    }
-                    Some(SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable) => {
-                        return match call_cursor_move(
-                            core,
-                            &CursorMove::SettleRoomUnknown {
-                                run: run_id,
-                                agent: actor_id,
-                                expected_generation: cur.generation,
-                                owner_act: cx.act,
-                                sources: cur.sources.clone(),
-                            },
-                        )? {
-                            Ok(_) => Err(Refusal::new(
-                                words::OUTCOME_UNKNOWN,
-                                "reserved room attempt has no recoverable Gate outcome; refusing auto-resend",
-                            )),
-                            Err(held) => Ok(Answer::waiting_on(held)),
-                        };
-                    }
-                    None => {
-                        if cur.run != run_id
-                            || cur.agent != actor_id
-                            || cur.place != cx.place
-                            || cur.wake != wake
-                            || cur.cause != cause
-                            || cur.room != room
-                            || cur.turn != turn
-                        {
-                            return Err(Refusal::new(
-                                words::UNREADABLE,
-                                "stored room run cursor identity does not match the proved wake",
-                            ));
-                        }
-                        if cur.landed != expected {
-                            return Err(Refusal::new(
-                                words::EXPECTED_MISMATCH,
-                                "expected try count does not match the reserved room run cursor",
-                            ));
-                        }
-                        if cur.landed.checked_add(1) != Some(cur.sequence_fence) {
-                            return Err(Refusal::new(
-                                words::UNREADABLE,
-                                "reserved room run cursor sequence fence disagrees with landed count",
-                            ));
-                        }
-                        Some((cur.generation, cur.landed, left.clone(), reserved_seat))
-                    }
+                let filler = seat.clone().unwrap_or(outside::LOOP_PACK);
+                if let Some(outcome) = seat::prior_seat_outcome(self.core, filler) {
+                    return self.reconcile(run, cursor, outcome).map(Start::Replay);
                 }
+                cursor.check_resume(run, expected)?;
             }
             RunPhase::Unknown => {
-                let prior_fill = cur.phase.replay_fill(core, actor_id);
-                if let Some(SeatHandover::Undecodable(err)) = prior_fill {
+                if let Some(SeatHandover::Undecodable(err)) =
+                    cursor.phase.replay_fill(self.core, self.agent)
+                {
                     return Err(Refusal::new(words::SEAT_UNREADABLE, err.to_string()));
                 }
                 return Err(Refusal::new(
                     words::OUTCOME_UNKNOWN,
-                    "a prior reserved room attempt ended with an unknown outcome; refusing auto-resend",
+                    format!(
+                        "a prior reserved {prefix}attempt ended with an unknown outcome; refusing auto-resend"
+                    ),
                 ));
             }
             RunPhase::Terminal { end, owner_act, .. } => {
-                match cur.phase.replay_fill(core, actor_id) {
-                    Some(SeatHandover::Ended(ended))
-                        if expected.checked_add(1) == Some(cur.landed) =>
-                    {
-                        return Ok(Answer {
-                            output: advanced(run_id, cur.landed, ended),
-                            ..Answer::default()
-                        });
-                    }
+                match cursor.phase.replay_fill(self.core, self.agent) {
+                    Some(SeatHandover::Ended(ended)) if prior_try => return Ok(replay(ended)),
                     Some(SeatHandover::Refused(refusal)) => return Err(refusal),
                     _ => {}
                 }
-                if *owner_act == Some(cx.act)
+                if *owner_act == Some(self.cx.act)
                     && let SeatEnd::Failed { word } = end
                 {
                     return Err(Refusal::new(
                         word.clone(),
-                        "dispatch.seat.run refused this reserved room try",
+                        format!("dispatch.seat.run refused this reserved {prefix}try"),
                     ));
                 }
-                return Err(Refusal::new(
-                    words::RUN_ENDED,
-                    "this room run has already ended",
-                ));
+                return Err(kind.ended());
             }
             RunPhase::Idle { .. } => {
-                if expected.checked_add(1) == Some(cur.landed)
-                    && let Some(SeatHandover::Ended(ended)) = cur.phase.replay_fill(core, actor_id)
+                if prior_try
+                    && let Some(SeatHandover::Ended(ended)) =
+                        cursor.phase.replay_fill(self.core, self.agent)
                 {
-                    return Ok(Answer {
-                        output: advanced(run_id, cur.landed, ended),
-                        ..Answer::default()
-                    });
+                    return Ok(replay(ended));
                 }
-                None
             }
         }
-    } else {
-        None
-    };
+        Ok(Start::Send(Some(cursor)))
+    }
 
-    // Prove room, active HEAD (at fresh start), ordered complete messages, place, and branch via
-    // Talk reads under this act. Subsequent tries stay anchored to the accepted wake while still
-    // refusing hidden or withdrawn causes.
-    let require_active_head = existing.is_none();
-    let proved = match prove_room_wake(cx, view, core, room, turn, require_active_head)? {
-        RoomProofOutcome::Proved(proved) => proved,
-        RoomProofOutcome::Held(held) => return Ok(Answer::waiting_on(held)),
-    };
-
-    let (reserved_generation, reserved_landed, seat_left, filler) =
-        if let Some(reserved) = resumed_reservation {
-            reserved
-        } else {
-            let filler = seat::resolve(core, actor_id)?;
-            let preview_params = PrepareRoomParams {
-                run: run_id,
-                agent: actor_id,
-                place: cx.place,
-                wake,
-                cause: cause.clone(),
-                room,
-                turn,
-                sources: proved.sources.clone(),
-                expected,
-                owner_act: cx.act,
-                seat: Some(filler.clone()),
-            };
-            let _ = prepare_room_cursor(existing.as_ref(), &preview_params, cx.at)?;
-
-            match call_cursor_move(
-                core,
-                &CursorMove::PrepareRoom {
-                    run: run_id,
-                    agent: actor_id,
-                    wake,
-                    cause: cause.clone(),
-                    room,
-                    turn,
-                    expected,
-                    owner_act: cx.act,
-                    sources: proved.sources.clone(),
-                    seat: Some(filler.clone()),
-                },
-            )? {
-                Ok(CursorMoved::Prepared {
-                    generation,
-                    landed,
-                    left,
-                }) => (generation, landed, left, filler),
-                Ok(CursorMoved::Settled { .. }) => {
-                    return Err(Refusal::new(
-                        words::UNREADABLE,
-                        "room cursor preparation returned an unexpected response",
-                    ));
-                }
-                Err(held) => return Ok(Answer::waiting_on(held)),
+    fn reconcile(
+        &self,
+        run: &Run,
+        cursor: Cursor,
+        outcome: SeatHandover,
+    ) -> Result<Answer, Refusal> {
+        let source;
+        let keys;
+        let sources = match run.origin {
+            Origin::Task { task, .. } => {
+                source = RowKey::by_id(TABLE_ENTITY, task);
+                Sources::Task(&source)
+            }
+            Origin::Room { .. } => {
+                keys = cursor.sources.clone();
+                Sources::Room(&keys)
             }
         };
-
-    let seat_landed = u32::try_from(reserved_landed)
-        .map_err(|_| Refusal::new(words::RUN_ENDED, "room run landed count exceeds seat limit"))?;
-    let mut seat_request = SeatRun {
-        run: RunRef::OfAgent {
-            agent: actor_id,
-            n: 0,
-        },
-        id: run_id,
-        agent: actor_id,
-        landed: seat_landed,
-        wakes: vec![WakeCarried {
-            wake,
-            cause,
-            class: MessageClass::FollowUp,
-            caused_by: proved.author,
-        }],
-        line: None,
-        recipe: None,
-        wrap_at: None,
-        child: None,
-        left: seat_left,
-    };
-
-    if let Some(cur) = &existing {
-        wake::redeliver(
-            cx,
-            view,
-            actor_id,
-            cur.phase.pending(),
-            &mut seat_request.wakes,
-        )?;
+        self.complete(run.id, Attempt::Recorded(cursor), sources, outcome)
     }
-    match seat::run_seat(core, filler, &seat_request) {
-        SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
-        SeatHandover::Ended(ended) => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleRoomEnded {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    ended: ended.clone(),
-                    sources: proved.sources,
-                },
-            )? {
-                Ok(CursorMoved::Settled { landed }) => Ok(Answer {
-                    output: advanced(run_id, landed, ended),
+
+    fn send(
+        &self,
+        run: Run,
+        existing: Option<Cursor>,
+        expected: u64,
+        sources: Sources<'_>,
+        delivery: Delivery,
+    ) -> Result<Answer, Refusal> {
+        let reservation = match existing.as_ref() {
+            Some(Cursor {
+                generation,
+                landed,
+                phase: RunPhase::Reserved { seat, left, .. },
+                ..
+            }) => Reservation {
+                generation: *generation,
+                landed: *landed,
+                left: left.clone(),
+                filler: seat.clone().unwrap_or(outside::LOOP_PACK),
+            },
+            _ => match self.reserve(&run, existing.as_ref(), sources, expected)? {
+                Ok(reserved) => reserved,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            },
+        };
+        let prefix = run.origin.kind().prefix();
+        let landed = u32::try_from(reservation.landed).map_err(|_| {
+            Refusal::new(
+                words::RUN_ENDED,
+                format!("{prefix}run landed count exceeds seat limit"),
+            )
+        })?;
+        let mut wakes = vec![WakeCarried {
+            wake: run.wake,
+            cause: run.cause,
+            class: delivery.class,
+            caused_by: delivery.caused_by,
+        }];
+        if let Some(cursor) = existing {
+            wake::redeliver(
+                self.cx,
+                self.view,
+                self.agent,
+                cursor.phase.pending(),
+                &mut wakes,
+            )?;
+        }
+        let request = SeatRun {
+            run: RunRef::OfAgent {
+                agent: self.agent,
+                n: 0,
+            },
+            id: run.id,
+            agent: self.agent,
+            landed,
+            wakes,
+            line: delivery.line,
+            recipe: None,
+            wrap_at: None,
+            child: None,
+            left: reservation.left,
+        };
+        let outcome = seat::run_seat(self.core, reservation.filler, &request);
+        self.complete(
+            run.id,
+            Attempt::New(reservation.generation),
+            sources,
+            outcome,
+        )
+    }
+
+    fn complete(
+        &self,
+        run: Id,
+        attempt: Attempt,
+        sources: Sources<'_>,
+        outcome: SeatHandover,
+    ) -> Result<Answer, Refusal> {
+        let generation = match &attempt {
+            Attempt::New(generation) => *generation,
+            Attempt::Recorded(cursor) => cursor.generation,
+        };
+        let prefix = sources.kind().prefix();
+        let (moved, refusal) = match outcome {
+            SeatHandover::Held(held) => return Ok(Answer::waiting_on(held)),
+            SeatHandover::Ended(ended) => {
+                let settlement = Settlement::Ended(&ended);
+                let (landed, batch) = match attempt {
+                    Attempt::Recorded(cursor) => {
+                        self.record(cursor, run, sources, generation, self.cx.act, settlement)?
+                    }
+                    Attempt::New(_) => match self.finish(run, generation, sources, settlement)? {
+                        Ok(CursorMoved::Settled { landed }) => (landed, Batch::new()),
+                        Ok(CursorMoved::Prepared { .. }) => {
+                            return Err(Refusal::new(
+                                words::UNREADABLE,
+                                format!(
+                                    "{prefix}cursor settlement returned an unexpected response"
+                                ),
+                            ));
+                        }
+                        Err(held) => return Ok(Answer::waiting_on(held)),
+                    },
+                };
+                return Ok(Answer {
+                    output: advanced(run, landed, ended),
+                    batch,
                     ..Answer::default()
-                }),
-                Ok(CursorMoved::Prepared { .. }) => Err(Refusal::new(
-                    words::UNREADABLE,
-                    "room cursor settlement returned an unexpected response",
-                )),
-                Err(held) => Ok(Answer::waiting_on(held)),
+                });
             }
-        }
-        SeatHandover::Refused(refusal) => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleRoomFailed {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    word: refusal.word.clone(),
-                    sources: proved.sources,
-                },
-            )? {
-                Ok(_) => Err(refusal),
-                Err(held) => Ok(Answer::waiting_on(held)),
+            SeatHandover::Refused(refusal) => {
+                let moved =
+                    self.finish(run, generation, sources, Settlement::Failed(&refusal.word))?;
+                (moved, refusal)
             }
-        }
-        SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable => {
-            match call_cursor_move(
-                core,
-                &CursorMove::SettleRoomUnknown {
-                    run: run_id,
-                    agent: actor_id,
-                    expected_generation: reserved_generation,
-                    owner_act: cx.act,
-                    sources: proved.sources,
-                },
-            )? {
-                Ok(_) => Err(Refusal::new(
-                    words::OUTCOME_UNKNOWN,
-                    "dispatch.seat.run returned an unrecoverable room outcome; refusing auto-resend",
-                )),
-                Err(held) => Ok(Answer::waiting_on(held)),
+            SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable => {
+                let moved = self.finish(run, generation, sources, Settlement::Unknown)?;
+                let why = match attempt {
+                    Attempt::New(_) => format!(
+                        "dispatch.seat.run returned an unrecoverable {prefix}outcome; refusing auto-resend"
+                    ),
+                    Attempt::Recorded(_) => format!(
+                        "reserved {prefix}attempt has no recoverable Gate outcome; refusing auto-resend"
+                    ),
+                };
+                (moved, Refusal::new(words::OUTCOME_UNKNOWN, why))
             }
+        };
+        match moved {
+            Ok(_) => Err(refusal),
+            Err(held) => Ok(Answer::waiting_on(held)),
         }
     }
 }
+
+#[cfg(test)]
+mod transitions;
+#[cfg(test)]
+pub(crate) use transitions::*;
