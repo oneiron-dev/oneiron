@@ -157,13 +157,18 @@ impl Bench {
         self.book.report(stamp, round, readings)
     }
 
-    /// Claims the choice and starts it, as the carrier does.
-    fn start(&mut self, choice: &Choice) -> Result<Id, Refusal> {
+    fn claim(&mut self, choice: &Choice) -> Result<Id, Refusal> {
         self.asked += 1;
-        let intent = id(&format!("intent {}", self.asked));
-        let machine = id("carrier");
-        self.book
-            .claim(intent, machine, id("line"), choice.clone())?;
+        let claim = id(&format!("intent {}", self.asked));
+        let (intent, _) = self
+            .book
+            .claim(claim, id("carrier"), id("line"), choice.clone())?;
+        assert_eq!((intent.id, &intent.choice), (claim, choice));
+        Ok(claim)
+    }
+
+    fn start(&mut self, choice: &Choice) -> Result<Id, Refusal> {
+        let intent = self.claim(choice)?;
         let mut wants = self.book.wants.iter_mut();
         let open = wants.find(|open| open.id == choice.want).expect("the want");
         open.started = Some(intent);
@@ -179,23 +184,23 @@ impl Bench {
         })
     }
 
-    /// A round, its first ask, and the runtime the provider assigned.
-    fn assigned(&mut self, readings: &[Reading], runtime: &str) -> Choice {
-        let choice = self.round(readings).remove(0);
-        let intent = self.start(&choice).expect("the ask");
-        let runtime = runtime.to_owned();
-        self.told(intent, Answered::Assigned { runtime })
-            .expect("the word");
-        choice
+    fn answer(&mut self, answered: Answered) {
+        let first = self.round(&[reading("one")]).remove(0);
+        let intent = self.start(&first).expect("the ask");
+        self.told(intent, answered).expect("the word");
     }
 
-    fn refused(&mut self, readings: &[Reading], status: u16) -> Choice {
-        let choice = self.round(readings).remove(0);
-        let intent = self.start(&choice).expect("the ask");
-        let why = "no".to_owned();
-        self.told(intent, Answered::Refused { status, why })
-            .expect("the word");
-        choice
+    fn end(&mut self, key: &str, why: Ending) {
+        let ended = vec![Ended {
+            key: key.into(),
+            at: self.book.now,
+            why,
+        }];
+        let sample = Reading {
+            ended,
+            ..reading("one")
+        };
+        self.report(None, &[sample]).expect("the end");
     }
 
     fn closed(&self, name: &str) -> Vec<Closed> {
@@ -203,16 +208,9 @@ impl Bench {
     }
 }
 
-/// The reading of an account whose runtime `key` ended now.
-fn ended(name: &str, key: &str, at: Moment, why: Ending) -> Reading {
-    let end = Ended {
-        key: key.into(),
-        at,
-        why,
-    };
-    Reading {
-        ended: vec![end],
-        ..reading(name)
+fn assigned(runtime: &str) -> Answered {
+    Answered::Assigned {
+        runtime: runtime.into(),
     }
 }
 
@@ -220,42 +218,20 @@ fn ended(name: &str, key: &str, at: Moment, why: Ending) -> Reading {
 fn a_grant_never_lends_to_the_next() {
     let mut bench = Bench::new(&["one"]);
     bench.want("kept", true, None);
-    let last = Reading {
-        period: Period {
-            from: Moment(0),
-            until: Moment(NOON + MINUTE),
-        },
-        balance: 1_000_000,
+    let grant = |from, until, balance| Reading {
+        period: Period { from, until },
+        balance,
         ..reading("one")
     };
-    // 60 minutes of either kind do not fit in the minute that is left, whatever the balance.
-    assert_eq!(bench.round(std::slice::from_ref(&last)), []);
+    let split = Moment(NOON + MINUTE);
+    let last = grant(Moment(0), split, 1_000_000);
+    assert_eq!(bench.round(&[last]), [], "a minute left cannot buy an hour");
     bench.later(1);
-    assert!(
-        bench.closed("one").contains(&Closed::NoReading),
-        "its period is over"
-    );
-    let next = Reading {
-        period: Period {
-            from: Moment(NOON + MINUTE),
-            until: Moment(NOON + 6_000 * MINUTE),
-        },
-        balance: 59,
-        ..reading("one")
-    };
-    assert_eq!(
-        bench.round(std::slice::from_ref(&next)),
-        [],
-        "59 units pay no hour"
-    );
-    let choices = bench.round(&[Reading {
-        balance: 60,
-        ..next
-    }]);
-    assert_eq!(
-        choices[0].kind, SMALL,
-        "60 units pay an hour of the small kind"
-    );
+    assert!(bench.closed("one").contains(&Closed::NoReading));
+
+    let next = |balance| grant(split, today().until, balance);
+    assert_eq!(bench.round(&[next(59)]), []);
+    assert_eq!(bench.round(&[next(60)])[0].kind, SMALL);
     assert_eq!(
         bench.book.seen[&account("one")].len(),
         2,
@@ -312,17 +288,9 @@ fn a_claim_that_was_never_started_burns_no_want_and_owes_nothing() {
     let mut bench = Bench::new(&["one"]);
     let want = bench.want("direct", false, None);
     let choice = bench.round(&[reading("one")]).remove(0);
-    let claim = bench
-        .book
-        .claim(id("claim"), id("carrier"), id("line"), choice.clone());
-    assert_eq!(claim.expect("the gate").0.choice, choice);
-    let again = bench
-        .book
-        .claim(id("other"), id("carrier"), id("line"), choice);
-    assert_eq!(again.unwrap_err().word, NOT_OPEN);
-    bench
-        .told(id("claim"), Answered::NotSent)
-        .expect("the word");
+    let claim = bench.claim(&choice).expect("the gate");
+    assert_eq!(bench.claim(&choice).unwrap_err().word, NOT_OPEN);
+    bench.told(claim, Answered::NotSent).expect("the word");
     assert_eq!(bench.book.gates[&account("one")].owed, []);
     assert_eq!(
         bench.round(&[reading("one")]),
@@ -336,12 +304,16 @@ fn a_claim_that_was_never_started_burns_no_want_and_owes_nothing() {
 
 #[test]
 fn full_is_no_refusal() {
+    let full = || Answered::Refused {
+        status: TOO_MANY_HELD,
+        why: "no".into(),
+    };
     let mut bench = Bench::new(&["one"]);
     bench.want("first", true, None);
     bench.want("second", true, None);
-    bench.assigned(&[reading("one")], "r1");
+    bench.answer(assigned("r1"));
     bench.later(10);
-    bench.refused(&[reading("one")], TOO_MANY_HELD);
+    bench.answer(full());
     let until = Moment(NOON + 370 * MINUTE);
     assert!(bench.closed("one").contains(&Closed::Full { until }));
     assert_eq!(bench.book.gates[&account("one")].refused, []);
@@ -356,7 +328,7 @@ fn full_is_no_refusal() {
 
     let mut empty = Bench::new(&["one"]);
     empty.want("kept", true, None);
-    empty.refused(&[reading("one")], TOO_MANY_HELD);
+    empty.answer(full());
     assert_eq!(
         empty.book.gates[&account("one")].refused,
         [BIG],
@@ -380,17 +352,14 @@ fn a_loss_gives_one_early_round_and_no_other_end_does() {
         let mut bench = Bench::new(&["two", "one"]);
         bench.want("kept", true, None);
         bench.book.wants[0].want.ask.kinds = vec![SMALL, BIG];
-        bench.assigned(&[reading("one")], "r1");
+        bench.answer(assigned("r1"));
         bench.book.wants[0].want.ask.kinds = vec![BIG, SMALL];
         bench.later(5);
-        let now = bench.book.now;
-        bench
-            .report(None, &[ended("one", "r1", now, why)])
-            .expect("the end");
+        bench.end("r1", why);
         assert_eq!(bench.book.choices(), [], "the account's own gate holds");
         bench.later(5);
         let early = bench.round(&[reading("one"), reading("two")]);
-        if !why.is_a_loss() {
+        if !matches!(why, Lost | Reclaimed) {
             assert_eq!(early, [], "{why:?}: the watch waits, at every account");
             bench.later(5);
             let next = bench.round(&[reading("one"), reading("two")]);
@@ -404,28 +373,15 @@ fn a_loss_gives_one_early_round_and_no_other_end_does() {
         );
         assert_eq!(first.kind, SMALL, "the kind that was lost comes first");
         let intent = bench.start(first).expect("the early round");
-        let runtime = "r2".to_owned();
-        bench
-            .told(intent, Answered::Assigned { runtime })
-            .expect("the word");
+        bench.told(intent, assigned("r2")).expect("the word");
         bench.later(1);
-        let now = bench.book.now;
-        bench
-            .report(None, &[ended("one", "r2", now, why)])
-            .expect("the end");
-        bench.later(8);
-        bench.report(None, &[reading("one")]).expect("a reading");
-        assert_eq!(
-            bench.book.choices(),
-            [],
-            "nine minutes after the last early round"
-        );
-        bench.later(1);
-        bench.report(None, &[reading("one")]).expect("a reading");
-        assert_eq!(bench.book.choices()[0].cause, Cause::Early);
-        bench.later(1);
-        bench.report(None, &[reading("one")]).expect("a reading");
-        assert_eq!(bench.book.choices(), [], "it is no longer early");
+        bench.end("r2", why);
+        for (minutes, expected) in [(8, None), (1, Some(Cause::Early)), (1, None)] {
+            bench.later(minutes);
+            bench.report(None, &[reading("one")]).expect("a reading");
+            let choices = bench.book.choices();
+            assert_eq!(choices.first().map(|first| first.cause), expected);
+        }
     }
 }
 
@@ -433,7 +389,7 @@ fn a_loss_gives_one_early_round_and_no_other_end_does() {
 fn an_unconfirmed_release_is_held_and_calls_no_early_round() {
     let mut bench = Bench::new(&["one"]);
     bench.want("kept", true, None);
-    bench.assigned(&[reading("one")], "r1");
+    bench.answer(assigned("r1"));
     bench.later(10);
     let going = Reading {
         slots: 1,
@@ -448,10 +404,7 @@ fn an_unconfirmed_release_is_held_and_calls_no_early_round() {
         "it still holds its slot"
     );
     bench.later(1);
-    let now = bench.book.now;
-    bench
-        .report(None, &[ended("one", "r1", now, Ending::Lost)])
-        .expect("the end");
+    bench.end("r1", Ending::Lost);
     let over = &bench.book.gates[&account("one")].over;
     assert!(over.len() == 1 && !over[0].early);
 }

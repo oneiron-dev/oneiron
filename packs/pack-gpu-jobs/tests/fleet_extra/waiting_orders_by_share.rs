@@ -1,9 +1,7 @@
 //! Which waiting order gets a card next, by what its lane has used of its allowance, which orders run on one card
 //! together, and what the read of a waiting order says of both.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_a::setting::{READ, ValueInForce};
 use core_pack::words::ROUTE_HALTED;
 use core_pack_api::Answer;
@@ -12,7 +10,6 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_vault::log::log_place;
-use laboratory::*;
 use pack_gpu_jobs::forms::{AttemptPhase, DeviceClaim, OrderStands, PassReport, Sharing};
 use pack_gpu_jobs::rank::{ALONE, BY_SHARE, FIRST_COME, FIT, RANK_RULE, SHARE_RULE};
 use pack_gpu_jobs::{declaration, jobs, keys, ports, words};
@@ -20,7 +17,6 @@ use pack_lane_economy::forms::{LaneSeen, Nothing, ProposeArgs, Proposed};
 use pack_lane_economy::{keys as lane_keys, verbs as lane_verbs};
 use proofs_host::{Steered, Steps, Vault};
 
-/// One machine that serves, with one card of 24,000 MiB.
 struct OneCard {
     vault: Vault,
     scope: Scope,
@@ -28,7 +24,6 @@ struct OneCard {
 }
 
 impl OneCard {
-    /// In a vault that has the lane economy beside the pack.
     fn open() -> OneCard {
         let lanes = pack_lane_economy::declaration();
         OneCard::of(vault_with(lanes, pack_lane_economy::body()))
@@ -46,22 +41,17 @@ impl OneCard {
         }
     }
 
-    /// An order at `at` that takes `memory_mib` of the card, alone or beside others. It runs or waits when this ends.
     fn order(&mut self, tag: &str, at: Place, memory_mib: u64, sharing: Sharing) -> Id {
         let mut pinned = pin(tag);
         pinned.request.devices = vec![DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib,
-            features: Vec::new(),
             sharing,
+            ..exclusive_gpu(memory_mib)
         }];
         let order = order(&mut self.vault, &pinned, at, |_| {});
         passes(&mut self.vault, 2);
         order
     }
 
-    /// The run of the order ends well after so long, and the card goes to whoever is next.
     fn end(&mut self, order: Id, seconds: u64) {
         let key = key_of(&seen(&mut self.vault, order), 1);
         let occupied_ms = seconds * 1_000;
@@ -76,13 +66,11 @@ impl OneCard {
         last.is_some_and(|(_, attempt)| attempt.phase == AttemptPhase::Running)
     }
 
-    /// Asserts which of the orders stands behind which, and by which rule.
     #[track_caller]
     fn waits(&mut self, order: Id, behind: Id, rule: Name) {
         self.waits_for(order, behind, rule, None);
     }
 
-    /// The same with the word the lane economy's port ended with, where it gave no answer.
     #[track_caller]
     fn waits_for(&mut self, order: Id, behind: Id, rule: Name, why: Option<Name>) {
         let expected = OrderStands {
@@ -94,7 +82,6 @@ impl OneCard {
         assert!(!self.runs(order));
     }
 
-    /// The same two projects, and in each an order that waits ([`OneCard::both_wait`]).
     fn two_projects_wait(&mut self, allowances: Option<[i64; 2]>) -> [Id; 3] {
         let places = two_projects(&mut self.vault, allowances);
         self.both_wait(places)
@@ -114,7 +101,6 @@ impl OneCard {
     }
 }
 
-/// Two projects, and in `allowances` what each may use in a day, where that is set at all.
 fn two_projects(vault: &mut Vault, allowances: Option<[i64; 2]>) -> [Place; 2] {
     let places =
         ["one project", "another project"].map(|name| vault.start_project(name, world().world));

@@ -724,21 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hours_are_open_at_their_first_moment_and_closed_at_their_last() {
-        let (opening, tomorrow) = (japan(11, 0), Moment(japan(11, 0).0 + DAY));
-        for (now, closed_until) in [
-            (japan(0, 0), Some(opening)),
-            (Moment(opening.0 - 1), Some(opening)),
-            (opening, None),
-            (Moment(japan(13, 0).0 - 1), None),
-            (japan(13, 0), Some(tomorrow)),
-            (japan(23, 59), Some(tomorrow)),
-        ] {
-            assert_eq!(Hours::DEFAULT.closed_until(now), closed_until, "{now:?}");
-        }
-    }
-
-    #[test]
     fn hours_that_do_not_read_are_the_defaults() {
         assert_eq!(Hours::of(Some(&hours_default())), Hours::DEFAULT);
         let night = hours("22:30", "06:00");

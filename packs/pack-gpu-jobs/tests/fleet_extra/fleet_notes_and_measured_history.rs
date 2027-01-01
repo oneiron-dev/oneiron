@@ -1,16 +1,12 @@
 //! Notes on runs, and the measured history of them, across two paired machines: what a note may not touch and whose
 //! name it carries, and what a page of the history tells, and to whom.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Row, RowKey};
-use laboratory::*;
 use pack_gpu_jobs::fleet::REPORT;
 use pack_gpu_jobs::fleet::history::*;
 use pack_gpu_jobs::fleet::measured::{MEASURED, Measured, Peaks, Reported, Sampled};
@@ -20,7 +16,6 @@ use proofs_host::{decode, done, holds, refused};
 use std::cmp::Reverse;
 use std::num::NonZeroU32;
 
-/// Every row of the pack as home stores it.
 fn rows(rig: &mut Rig) -> Vec<(RowKey, Row)> {
     let mut rows = rig.home.rows_and_reopen();
     rows.retain(|(key, _)| key.table.is_under(&PACK));
@@ -105,7 +100,6 @@ fn progress_and_outcome() {
         assert_eq!(names_the_bound, text == long, "{refusal}");
     }
 
-    // With no bound set a note is as long as its author makes it.
     rig.home.clear_setting(NOTE_MAX_BYTES);
     let claim = note(order, Some(1), NoteAbout::Outcome, &long, "r3");
     let _: NoteRef = rig.home.done_by(Some(bea.key), NOTE, &claim, a);
@@ -147,7 +141,6 @@ fn ats(pages: &[HistoryPage]) -> Vec<HistoryAt> {
     entries.map(|entry| entry.at).collect()
 }
 
-/// Every page of `ask`, each asked for with the `next` of the one before it, and how many entries each holds.
 fn pages(
     ask: &HistoryAsk,
     mut read: impl FnMut(&HistoryAsk) -> HistoryPage,
@@ -269,8 +262,6 @@ fn measured_log_pages() {
     assert_eq!(whole, (all, vec![36]), "a page is as long as it is asked");
 }
 
-/// One order that waits, runs, fails, is tried again and succeeds: each run with its own wait, start, end, pins and
-/// receipts, and the highest of all its reports, though the last came home after its end.
 #[test]
 fn a_run_is_told_with_all_that_is_kept_of_it() {
     let mut rig = Rig::open();

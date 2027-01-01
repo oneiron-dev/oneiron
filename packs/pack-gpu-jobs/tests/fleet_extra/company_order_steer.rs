@@ -1,9 +1,7 @@
 //! `gpu.order.steer`: a lead holds, frees and ranks the orders of their own company that still wait, and the orders of
 //! the companies the Owner enrolled are woven on each card by the weight each company has there.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_grant::Reach;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -11,11 +9,12 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
-use laboratory::*;
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use pack_gpu_jobs::forms::{SteerAction::*, SteerLevel::*, *};
 use pack_gpu_jobs::{PACK, jobs, keys, kinds, rank, verbs, words};
 use proofs_host::{decode, refused};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 fn company(label: &str) -> Place {
     Place::whole_world(id(label))
@@ -31,15 +30,22 @@ fn steer(key: &str, action: SteerAction) -> SteerArgs {
 }
 
 /// Two enrolled companies and one machine on rows alone. No machine serves: a pass places, and nothing starts.
-struct Local(Rows);
+struct Local {
+    rows: Rows,
+    workload: WorkloadPin,
+}
 
 impl Local {
-    /// A machine that offers these cards.
     fn on(cards: &[&str]) -> Local {
         let mut rows = Rows::new([]);
         rows.settings
             .insert(keys::STEER_WORLDS, worlds(&["a", "b"]));
-        let mut local = Local(rows);
+        let mut workload = pin("no execution");
+        workload.request.threads = 1;
+        if !cards.is_empty() {
+            workload.request.devices.push(exclusive_gpu(1_000));
+        }
+        let mut local = Local { rows, workload };
         local.offer(
             id("card"),
             cards.iter().map(|name| card(name, None)).collect(),
@@ -48,20 +54,13 @@ impl Local {
     }
 
     fn offer(&mut self, machine: Id, devices: Vec<DeviceFacts>) {
-        let offer = OfferRow {
-            facts: ScopeFacts {
+        let offer = offered(
+            ScopeFacts {
                 devices,
                 ..facts(machine)
             },
-            execution: Name::new("on"),
-            network: Vec::new(),
-            roles: Vec::new(),
-            accepts: Name::new("any"),
-            keep_free: KeepFree::default(),
-            drain_cleared_at: None,
-            rented: None,
-            seen_at: Moment(1),
-        };
+            Moment(1),
+        );
         self.put(
             RowKey::by_id(kinds::OFFER, machine),
             company("home"),
@@ -72,11 +71,9 @@ impl Local {
     fn put(&mut self, key: RowKey, at: Place, form: &impl serde::Serialize) {
         let kind = key.table.clone();
         let draft = Draft::in_form(key, kind, at, form).unwrap();
-        self.0.apply(Batch::new().put(draft)).unwrap();
+        self.rows.apply(Batch::new().put(draft)).unwrap();
     }
 
-    /// An order under `key` that takes `ms` of the machine; with a card where the machine has one. Each is a moment
-    /// younger than the one before.
     fn order(
         &mut self,
         world: &str,
@@ -85,38 +82,21 @@ impl Local {
         change: impl FnOnce(&mut PlaceArgs),
     ) -> Id {
         let (who, at) = (Holder::person(id("lead")), company(world));
-        let mut workload = pin("no execution");
-        workload.request.threads = 1;
-        let offer = self
-            .0
-            .store
-            .snapshot()
-            .get(&RowKey::by_id(kinds::OFFER, id("card")));
-        if !offer
-            .unwrap()
-            .read_in_form::<OfferRow>()
-            .unwrap()
-            .facts
-            .devices
-            .is_empty()
-        {
-            workload.request.devices = vec![one_card()];
-        }
-        let WorkloadRef { workload } = self.0.run(who, at, verbs::WORKLOAD_PIN, &workload);
+        let WorkloadRef { workload } = self.rows.run(who, at, verbs::WORKLOAD_PIN, &self.workload);
         let mut args = order_of(workload);
         args.cutoff_ms = Some(ms);
         args.limits.machines = vec![id("card")];
         change(&mut args);
         let keyed = (args, key.as_bytes().to_vec());
-        let placed: OrderOutcome = self.0.run(who, at, verbs::ORDER_PLACE, &keyed);
-        self.0.at += 1;
+        let placed: OrderOutcome = self.rows.run(who, at, verbs::ORDER_PLACE, &keyed);
+        self.rows.at += 1;
         placed.order
     }
 
     fn read(&self, world: &str, order: Id) -> OrderSeen {
         let who = Holder::person(id("lead"));
         let read = self
-            .0
+            .rows
             .call(who, company(world), verbs::ORDER_READ, &OrderRef { order });
         decode(&read.unwrap().output)
     }
@@ -127,13 +107,13 @@ impl Local {
 
     fn plan(&self, world: &str, key: &str, action: SteerAction) -> Result<Answer, Refusal> {
         let who = Holder::person(id("lead"));
-        self.0
+        self.rows
             .call(who, company(world), verbs::ORDER_STEER, &steer(key, action))
     }
 
     fn steer(&mut self, key: &str, action: SteerAction) -> SteerOutcome {
         let answer = self.plan("a", key, action).unwrap();
-        self.0.apply(answer.batch).unwrap();
+        self.rows.apply(answer.batch).unwrap();
         decode(&answer.output)
     }
 
@@ -141,10 +121,9 @@ impl Local {
         self.plan("a", key, action).unwrap_err().word
     }
 
-    /// A placing pass that is not written yet, and the orders it places in its order.
     fn pass(&self) -> (Vec<Id>, Batch) {
         let pass = self
-            .0
+            .rows
             .call(pack_holder(&PACK), company("home"), jobs::LOOP_PLACE, &());
         let pass = pass.unwrap();
         let report: PassReport = decode(&pass.output);
@@ -160,11 +139,10 @@ impl Local {
 
     fn places(&mut self) -> Vec<Id> {
         let (placed, batch) = self.pass();
-        self.0.apply(batch).unwrap();
+        self.rows.apply(batch).unwrap();
         placed
     }
 
-    /// What a serving machine writes of attempt one.
     fn attempt(
         &mut self,
         order: Id,
@@ -178,7 +156,7 @@ impl Local {
             machine: id("card"),
             try_number: 1,
             cutoff_at: None,
-            started_at: Moment(self.0.at),
+            started_at: Moment(self.rows.at),
             end,
             unconfirmed_since,
             launch_not_asked: false,
@@ -191,25 +169,10 @@ impl Local {
     }
 
     fn rows(&self) -> Vec<(RowKey, Row)> {
-        let rows = self.0.store.snapshot();
-        rows.raw_rows()
-            .map(|(key, row)| (key.clone(), row.clone()))
-            .collect()
+        self.rows.store.snapshot().raw_rows().collect()
     }
 }
 
-fn one_card() -> DeviceClaim {
-    DeviceClaim {
-        kind: Name::new("gpu"),
-        count: 1,
-        memory_mib: 1_000,
-        features: Vec::new(),
-        sharing: Sharing::Exclusive,
-    }
-}
-
-/// In a vault: the Owner alone enrols, the power is granted by itself, a key is its caller's own, and a held order
-/// outlasts a reopen and a placing pass until it is released.
 #[test]
 fn company_order_steer() {
     let (mut v, _) = vault(false, None);
@@ -262,8 +225,6 @@ fn company_order_steer() {
     assert!(has(&list[0].state, words::ORDER_STEER_LOW) && !has(&list[0].state, words::ORDER_HELD));
 }
 
-/// The waiting orders of the enrolled companies by each company's weight on the card, smaller first and the older at
-/// a tie; a level reorders its own company alone. What a lead reads of the choice names no order of another company.
 #[test]
 fn weighted_rank() {
     let mut f = Local::on(&[]);
@@ -276,17 +237,18 @@ fn weighted_rank() {
     assert_eq!(f.pass().0[..4], [b, a, short, next]);
     f.steer("unknown", Priority(Critical));
     f.steer("short", Priority(High));
-    let enrolled =
-        f.0.settings
-            .insert(keys::STEER_WORLDS, worlds(&[]))
-            .unwrap();
+    let enrolled = f
+        .rows
+        .settings
+        .insert(keys::STEER_WORLDS, worlds(&[]))
+        .unwrap();
     let mut unbounded = [unknown, any];
     assert_eq!(
         f.pass().0[2..],
         [a, b, short, next],
         "not enrolled: the older first"
     );
-    f.0.settings.insert(keys::STEER_WORLDS, enrolled);
+    f.rows.settings.insert(keys::STEER_WORLDS, enrolled);
     unbounded.sort();
     let expected = [&[short, b, a, next][..], &unbounded].concat();
     assert_eq!(f.places(), expected);
@@ -322,13 +284,12 @@ fn weighted_rank() {
     assert!(at(class) == 0 && at(other) < at(more) && at(a2) < at(b2));
 }
 
-/// However many orders wait, the choice among them names each one, until the Owner sets how many it names.
 #[test]
 fn a_choice_names_its_whole_line_until_the_owner_sets_how_many() {
     for (set, named) in [(None, 9), (Some(8), 8)] {
         let mut f = Local::on(&[]);
         let most = set.map(|most| (keys::RANK_OPTIONS_MAX, Value::Int(most)));
-        f.0.settings.extend(most);
+        f.rows.settings.extend(most);
         let line = (0..9).map(|n| f.order("a", &format!("order {n}"), 1, |_| {}));
         let line: Vec<Id> = line.collect();
         f.places();
@@ -338,7 +299,6 @@ fn a_choice_names_its_whole_line_until_the_owner_sets_how_many() {
     }
 }
 
-/// The enrolment is a list of worlds as texts or names, or a map to true or a label; false or no name is none.
 #[test]
 fn enrollment_encodings() {
     let [a, b] = ["a", "b"].map(|one| id(one).to_hex());
@@ -354,7 +314,7 @@ fn enrollment_encodings() {
         (worlds(&["c"]), false),
     ] {
         let mut f = Local::on(&[]);
-        f.0.settings.insert(keys::STEER_WORLDS, enrolled.clone());
+        f.rows.settings.insert(keys::STEER_WORLDS, enrolled.clone());
         let long = f.order("a", "long", 9, |_| {});
         let short = f.order("b", "short", 1, |_| {});
         let expected = if woven { [short, long] } else { [long, short] };
@@ -451,7 +411,7 @@ fn multi_device_cards_keep_separate_shares() {
     assert!(has(&f.state("a", anywhere), words::DEVICE_BUSY));
 
     let mut f = Local::on(&["gpu0", "gpu1"]);
-    f.0.settings.insert(
+    f.rows.settings.insert(
         keys::CAPS,
         Value::Map([("shared".into(), Value::Int(1))].into()),
     );
@@ -495,7 +455,7 @@ fn hold_and_crossing() {
     f.steer("same", Withdraw("review".into()));
     let before = f.rows();
     for stale in [late, pass] {
-        assert!(f.0.apply(stale).is_err());
+        assert!(f.rows.apply(stale).is_err());
     }
     assert_eq!(f.rows(), before);
     for action in [Priority(Critical), Withdraw("again".into())] {
@@ -518,12 +478,11 @@ fn hold_and_crossing() {
     );
     assert_eq!(f.read("a", a).row, row);
     let late = f.plan("a", "same", Withdraw("late".into())).unwrap().batch;
-    // A pass made before a level changed is as late as one made before a hold.
     let (_, stale) = f.pass();
     f.steer("same", Priority(Low));
-    assert!(f.0.apply(stale).is_err());
+    assert!(f.rows.apply(stale).is_err());
     assert_eq!(f.places(), [a]);
-    assert!(f.0.apply(late).is_err());
+    assert!(f.rows.apply(late).is_err());
     assert_eq!(f.refuses("same", Priority(Critical)), words::ORDER_CLAIMED);
     assert!(f.pass().0.is_empty(), "placed is not done");
 }
@@ -548,11 +507,11 @@ fn claims_and_stops() {
         claimed(&f);
     }
     f.attempt(order, AttemptPhase::Ended, never(), sure);
-    f.0.at = 10;
+    f.rows.at = 10;
     f.places();
     let wait = f.read("a", order).state.retry_not_before.unwrap();
     f.steer("run", Withdraw("hold the retry".into()));
-    f.0.at = wait.0 + 1;
+    f.rows.at = wait.0 + 1;
     assert!(f.places().is_empty());
     f.steer("run", Release(Middle));
     assert_eq!(f.places(), [order]);
@@ -562,7 +521,7 @@ fn claims_and_stops() {
     let mut f = Local::on(&[]);
     let order = f.order("a", "run", 5, |_| {});
     f.places();
-    f.0.at = 100_000;
+    f.rows.at = 100_000;
     f.places();
     f.places();
     assert!(has(&f.state("a", order), words::ATTEMPT_UNCONFIRMED));
@@ -579,12 +538,70 @@ fn claims_and_stops() {
     let (why, key) = (words::STOPPED, None);
     let cancel = CancelArgs { order, why, key };
     let who = Holder::person(id("lead"));
-    let _: OrderOutcome = f.0.run(who, company("a"), verbs::ORDER_CANCEL, &cancel);
+    let _: OrderOutcome = f.rows.run(who, company("a"), verbs::ORDER_CANCEL, &cancel);
     assert_eq!(f.refuses("cancel", Release(High)), words::ORDER_CLOSED);
-    f.0.at = 9;
+    f.rows.at = 9;
     assert_eq!(f.refuses("expires", Release(High)), words::WAIT_OVER);
     f.places();
     assert_eq!(f.state("a", order), OrderState::Cancelled);
     let why = words::WAIT_OVER;
     assert_eq!(f.state("a", expires), OrderState::GivenUp { why });
+}
+
+/// Rank runnable work by priority and enqueue order in each company. Other companies
+/// see only its cumulative occupied time. A missing input cannot spend that time.
+fn cohort(a: &[(u64, u8)], blocked: &[(u64, u8)], b: &[(u64, u8)]) -> Vec<Id> {
+    let mut f = Local::on(&[]);
+    let mut weights = BTreeMap::new();
+    for (world, at, ready, waiting) in [("a", 10, a, blocked), ("b", 50, b, &[][..])] {
+        f.rows.at = at;
+        let mut run = Vec::new();
+        for (i, &(ms, priority)) in ready.iter().chain(waiting).enumerate() {
+            let key = format!("k-{i}");
+            let level = [Critical, High, Middle, Low][priority as usize];
+            let order = f.order(world, &key, ms, |args| {
+                if i >= ready.len() {
+                    args.wishes.warm.push(WarmInput {
+                        name: "missing".into(),
+                        is_cache: false,
+                    });
+                }
+            });
+            if level != Middle {
+                let answer = f.plan(world, &key, Priority(level)).unwrap();
+                f.rows.apply(answer.batch).unwrap();
+            }
+            if i < ready.len() {
+                run.push((priority, ms, order));
+            }
+        }
+        run.sort_by_key(|&(priority, _, _)| priority);
+        let mut sum = 0;
+        for (_, ms, order) in run {
+            sum += ms;
+            assert!(weights.insert(order, sum).is_none());
+        }
+    }
+    f.rows.at = 100;
+    let placed = f.pass().0;
+    let totals: Vec<_> = placed
+        .iter()
+        .map(|id| weights.remove(id).expect("exactly once and runnable"))
+        .collect();
+    assert!(weights.is_empty(), "unplaced {weights:?}");
+    assert!(totals.is_sorted(), "out of turn {totals:?}");
+    placed
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn cohort_share_and_blocked_zero_weight_laws(
+        a in prop::collection::vec((1u64..100, 0u8..4), 1..5),
+        waiting in prop::collection::vec((1u64..500, 0u8..4), 0..3),
+        b in prop::collection::vec((1u64..100, 0u8..4), 1..5),
+    ) {
+        prop_assert_eq!(cohort(&a,&[],&b),cohort(&a,&waiting,&b));
+    }
 }

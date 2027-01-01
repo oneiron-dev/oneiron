@@ -1,34 +1,32 @@
 //! What a seat's order ends with: its measured cost, one result, and one telling of it to the lead.
 
 mod laboratory;
+#[path = "laboratory/meter.rs"]
+pub mod meter;
+use meter::{lead_line, metered, placed, settled};
+#[path = "laboratory/results.rs"]
+mod results;
 #[path = "laboratory/seats.rs"]
-mod seats;
+pub mod seats;
+use results::*;
 
-use core_gate::Gate;
 use core_gate::core_body::part_b::{grant, line};
-use core_gate::meter::{Admission, End as MeterEnd, Mode, Quote};
-use core_gate::open::{OpenArgs, Start, StoreAt};
-use core_gate::types::{CallAnswer, CallId, CallReq, Receipt, Times};
+use core_gate::meter::Admission;
+use core_gate::types::CallAnswer;
 use core_grant::fold::TakeBack;
-use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, Unit, UnitClass};
-use core_machine::MachineId;
+use core_line::LineId;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::Moment;
-use core_secret::Keystore;
-use laboratory::{Before, bytes, end, frame, id, key_of};
+
+use laboratory::{bytes, end, frame, id};
 use pack_gpu_jobs::forms::*;
-use pack_gpu_jobs::{self as gpu, jobs, kinds, verbs, words};
+use pack_gpu_jobs::{self as gpu, kinds, verbs, words};
 use pack_talk::{self as talk, forms as turn};
 use pack_tasks::{self as tasks, forms as task};
 use proofs_host::{LetIn, decode, done, refused};
 use seats::*;
-use std::sync::Arc;
 
-/// The machine and the lead with the powers of a result, and the carrier with those of its delivery alone.
 fn results() -> Seats {
     let mut s = Seats::open();
     powers_of_results(&mut s);
@@ -48,61 +46,15 @@ fn powers_of_results(s: &mut Seats) {
     s.may(Holder::person(s.carrier.person), &carrier);
 }
 
-/// What the machine saw of attempt one, which ended so and left these files.
 fn evidence(s: &mut Seats, job: &Job, order: Id, end: End, files: &[(&str, &[u8])]) -> EndEvidence {
     s.v.machine.later(end.occupied_ms);
-    let seen = s.seen(order);
-    let (placed, start) = (&seen.placements[0].1, seen.attempts[0].1.started_at);
-    let outputs = s
-        .scope
-        .ended(placed.machine, placed.key, end.clone(), files);
-    EndEvidence {
-        attempt: AttemptRef { order, n: 1 },
-        key: placed.key,
-        machine: placed.machine,
-        devices: placed.devices.clone(),
-        start,
-        empty: Moment(start.0 + end.occupied_ms),
-        end,
-        evidence: id("what the machine measured"),
-        evaluated_model: job.ticket.model.clone(),
-        worker_model: None,
-        outputs,
-        charge: None,
-    }
-}
-
-fn observed(s: &mut Seats, evidence: &EndEvidence) -> Cost {
-    decode(
-        &done(
-            s.machine(verbs::RESULT_OBSERVE, evidence),
-            &verbs::RESULT_OBSERVE,
-        )
-        .0,
-    )
-}
-
-fn finish(s: &mut Seats, order: Id, last: Option<u16>, verdict: &str) -> CallAnswer {
-    let verdict = verdict.into();
-    s.machine(
-        verbs::RESULT_FINISH,
-        &Finish {
-            order,
-            last,
-            verdict,
-        },
-    )
-}
-
-fn finished(s: &mut Seats, order: Id, last: Option<u16>, verdict: &str) -> ResultRecord {
-    decode(&done(finish(s, order, last, verdict), &verbs::RESULT_FINISH).0)
+    measured(s, job, order, end, files)
 }
 
 fn read(s: &mut Seats, order: Id) -> ResultSeen {
     s.call(s.lead, verbs::RESULT_READ, &OrderRef { order })
 }
 
-/// An order that ran, ended so and was read, with its evidence observed.
 fn ran(s: &mut Seats, tag: &str, how: End, files: &[(&str, &[u8])]) -> (Job, Id, EndEvidence) {
     let (job, order) = s.ordered(tag);
     s.pass();
@@ -112,115 +64,9 @@ fn ran(s: &mut Seats, tag: &str, how: End, files: &[(&str, &[u8])]) -> (Job, Id,
     (job, order, told)
 }
 
-// ---- the meter: a hold on the lead's line of compute seconds, taken before the launch ----
-
-const SECONDS: Name = Name::new("gpu.compute_seconds");
-
-/// The vault's own Gate with no host around it, as the machine that meters opens it.
-fn metering<R>(s: &mut Seats, act: impl FnOnce(&mut Gate, Times) -> R) -> R {
-    let now = Moment(s.v.now());
-    let times = Times {
-        recording: now,
-        authority: now,
-    };
-    s.v.close();
-    let keys = Keystore::open(&s.v.machine.keys()).unwrap();
-    let args = OpenArgs::new(StoreAt::Folder(s.v.machine.data()), keys, times);
-    let args = args.compiled(s.v.build.compiled.clone());
-    let args = args
-        .bodies(s.v.build.bodies.clone())
-        .start(Start::OwnersKey);
-    let mut gate = Gate::open_existing(args.into()).unwrap();
-    let out = act(&mut gate, times);
-    drop(gate);
-    s.v.reopen();
-    out
-}
-
-/// A paid act of the lead's holds `seconds` of the line for the attempt under `effect`.
-fn metered(s: &mut Seats, line: LineId, effect: Id, seconds: u64) -> Admission {
-    let call = CallId::of(&[&effect.to_stored()]);
-    let machine = MachineId(s.v.this_machine().id);
-    let note = pack_notes::forms::CreateArgs {
-        kind: "observation".into(),
-        title: "the metered start".into(),
-        text: "one attempt".into(),
-        tags: Vec::new(),
-        about: Vec::new(),
-        overrides: Default::default(),
-        source: Source::UserStated,
-        written_from: Vec::new(),
-        origin: None,
-    };
-    let hold = HoldRequest {
-        line,
-        amount: seconds,
-        unit: Unit::new(UnitClass::ComputeSeconds, SECONDS),
-        held_for: HeldFor::Act(call.0),
-    };
-    let quote = Quote {
-        request: IssuerRequest {
-            issuer: machine,
-            generation: 1,
-            hold,
-        },
-        effect,
-        client: machine,
-        person: s.lead.person.0,
-        provider: "home".into(),
-        account: "local".into(),
-        parents: Vec::new(),
-        mode: Mode::Measured,
-        quantum_ms: 1_000,
-        units: 1,
-        restrictions: Vec::new(),
-    };
-    let (lead, device) = (s.lead, s.v.device_keys());
-    metering(s, |gate, times| {
-        let challenge = gate.challenge_for(call, times).message();
-        let request = CallReq {
-            call,
-            verb: pack_notes::verbs::CREATE,
-            input: frame(bytes(&note)).encode(),
-            presented: device.proof(&lead.key, &challenge),
-            for_whom: None,
-            place: place(),
-        };
-        let admission = gate.reserve_metered(&request, &quote, times).unwrap();
-        let started = gate.call_metered(request, &quote, &admission, times);
-        done(started, &pack_notes::verbs::CREATE);
-        admission
-    })
-}
-
-fn settled(s: &mut Seats, held: &Admission, told: &EndEvidence) -> ChargeRef {
-    let end = MeterEnd::Measured {
-        evidence: told.evidence,
-        start: told.start,
-        empty: told.empty,
-    };
-    let receipt = |gate: &mut Gate, times| gate.finish_metered(&held.lease, &end, times);
-    let receipt: Receipt = metering(s, receipt).unwrap();
-    ChargeRef {
-        line: held.lease.line.0,
-        generation: held.lease.generation,
-        hold: held.lease.hold.0,
-        take: held.lease.take,
-        effect: held.lease.effect,
-        receipt: receipt.id.0,
-        unit: SECONDS.to_string(),
-    }
-}
-
-/// An order whose attempt is metered: placed, held for, launched.
 fn metered_run(s: &mut Seats, tag: &str) -> (Job, Id, LineId, Admission) {
-    let unit = Unit::new(UnitClass::ComputeSeconds, SECONDS);
-    let line = s.v.open_line_with_cap(s.lead.person, unit, place(), 100);
-    let (job, order) = s.ordered(tag);
-    for pass in [jobs::LOOP_SERVE, jobs::LOOP_PLACE] {
-        let _: PassReport = s.v.owner(pass, &(), place());
-    }
-    let key = key_of(&s.seen(order), 1);
+    let line = lead_line(s, place(), 100);
+    let (job, order, key) = placed(s, tag);
     let held = metered(s, line, key, 10);
     s.pass();
     (job, order, line, held)
@@ -232,7 +78,6 @@ fn counted(s: &mut Seats, line: LineId) -> (u64, u64) {
     (seen.held, seen.spent)
 }
 
-/// What an attempt cost is known, and told once, before its files are home; its result waits for them.
 #[test]
 fn cost_before_return() {
     let mut s = results();
@@ -338,7 +183,6 @@ fn one_terminal_result() {
         (task::TaskState::Assigned, None)
     );
 
-    // No verdict file, and one whose bytes are not what the machine stated.
     let (_, order, _) = ran(&mut s, "no verdict", ended(0), &[]);
     assert_eq!(
         denied(finish(&mut s, order, Some(1), "good")),
@@ -358,7 +202,6 @@ fn one_terminal_result() {
         words::RESULT_INVALID
     );
 
-    // Cancelled before it was placed, and stopped while it ran: the one word of each, once the end is known.
     let cancel = |s: &mut Seats, order, why| {
         let args = CancelArgs {
             order,
@@ -438,7 +281,6 @@ fn nonzero_exit_counts() {
     assert_eq!(observed(&mut s, &told).seconds, 3);
 }
 
-/// The carrier's telling of a report, under the call id the report names.
 fn posts(s: &mut Seats, who: LetIn, call: &str, args: Vec<u8>) -> CallAnswer {
     let told = ActInput {
         place: Some(place()),
@@ -467,7 +309,6 @@ fn post_replay_one_turn() {
     let how = end(words::EXITED, Some(0), 1_200);
     let (job, order, _) = ran(&mut s, "told once", how, &[("verdict.txt", b"win: +3")]);
     let record = finished(&mut s, order, Some(1), "win: +3");
-    // The carrier delivers under its narrow powers alone.
     let intake = TakeBack { grant: s.intake };
     let taken =
         s.v.owner_answer(grant::TAKE_BACK, &intake, core_vault::log::log_place());
@@ -496,36 +337,23 @@ fn post_replay_one_turn() {
         Holder::person(s.lead.person),
         &[talk::powers::JOB_END, verbs::RESULT_DELIVERY],
     );
-    let extra = [&report.args[..], &[7]].concat();
-    let invalid = talk::words::INVALID_JOB_END;
-    for (who, call, args, word) in [
-        (
-            s.carrier,
-            "another call",
-            report.args.clone(),
-            invalid.clone(),
-        ),
-        (
-            s.carrier,
-            &report.call,
-            extra,
-            talk::words::INPUT_UNREADABLE,
-        ),
-        (s.carrier, &report.call, bytes(&to_another), invalid.clone()),
-        (
-            s.carrier,
-            &report.call,
-            bytes(&other_words),
-            invalid.clone(),
-        ),
-        (s.lead, &report.call, report.args.clone(), invalid),
+    let carrier = s.carrier;
+    let call = report.call.as_str();
+    let args = report.args;
+    let invalid = &talk::words::INVALID_JOB_END;
+    let extra = [&args[..], &[7]].concat();
+    for (who, key, given, word) in [
+        (carrier, "another call", args.clone(), invalid),
+        (carrier, call, extra, &talk::words::INPUT_UNREADABLE),
+        (carrier, call, bytes(&to_another), invalid),
+        (carrier, call, bytes(&other_words), invalid),
+        (s.lead, call, args.clone(), invalid),
     ] {
-        assert_eq!(denied(posts(&mut s, who, call, args)), word);
+        assert_eq!(&denied(posts(&mut s, who, key, given)), word);
     }
     assert_eq!(turns(&mut s), 0);
 
-    let carrier = s.carrier;
-    let posted = posts(&mut s, carrier, &report.call, report.args.clone());
+    let posted = posts(&mut s, carrier, call, args.clone());
     let (out, receipt) = done(posted, &talk::verbs::TURN_JOB_END);
     let turn = decode::<turn::Posted>(&out).turn;
     let applied = Delivery::Applied {
@@ -533,7 +361,7 @@ fn post_replay_one_turn() {
         turn,
     };
     assert_eq!(delivery(&mut s), applied);
-    let again = posts(&mut s, carrier, &report.call, report.args);
+    let again = posts(&mut s, carrier, call, args);
     assert_eq!(done(again, &talk::verbs::TURN_JOB_END).1.id, receipt.id);
     assert_eq!(turns(&mut s), 1);
     let after = read(&mut s, order);
@@ -571,9 +399,7 @@ fn upgrade_old_copy_and_readback() {
     let mut old_talk = talk::declaration();
     old_talk.version = core_pack_api::Version::new(0, 0, 9);
     old_talk.grant_asked.powers.remove(&verbs::RESULT_DELIVERY);
-    let body = Arc::new(Before(old.clone(), gpu::body()));
-    let talks = Arc::new(Before(old_talk.clone(), talk::body()));
-    let mut s = Seats::of((old, body), (old_talk, talks));
+    let mut s = Seats::before(old, old_talk);
     let (job, order) = s.ordered("before the upgrade");
     let read_it =
         s.v.owner_answer(verbs::RESULT_READ, &OrderRef { order }, place());

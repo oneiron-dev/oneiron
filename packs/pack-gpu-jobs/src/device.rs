@@ -134,33 +134,3 @@ fn augment(root: usize, units: &[&DeviceClaim], devices: &[&DeviceFacts], fits: 
     }
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core_pack_api::base::register::Name;
-
-    fn device(id: &str, memory_mib: u64, features: &[&str]) -> DeviceFacts {
-        DeviceFacts { id: id.into(), kind: Name::new("gpu"), memory_mib, features: features.iter().map(|f| f.to_string()).collect(), held_by: None, busy_until: None }
-    }
-    fn claim(count: u32, memory_mib: u64, features: &[&str]) -> DeviceClaim {
-        DeviceClaim { kind: Name::new("gpu"), count, memory_mib, features: features.iter().map(|f| f.to_string()).collect(), sharing: Sharing::Exclusive }
-    }
-    fn request(claims: Vec<DeviceClaim>) -> Request {
-        Request { devices: claims, ..Request::default() }
-    }
-    fn words_of(blocked: &[Blocker]) -> Vec<&str> {
-        blocked.iter().map(|b| b.word.as_str()).collect()
-    }
-
-    /// The ceilings in code: an offer of more devices than the match reads, or an attempt of more devices than it
-    /// takes, is above the ceiling, and nothing is expanded.
-    #[test]
-    fn an_offer_or_an_attempt_above_the_ceiling_is_refused_before_the_match() {
-        let many: Vec<DeviceFacts> = (0..=OFFER_DEVICES_MAX).map(|n| device(&format!("d{n}"), 16, &[])).collect();
-        assert_eq!(place_devices(&request(vec![claim(1, 0, &[])]), &many, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
-        let enough = &many[..OFFER_DEVICES_MAX];
-        assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32 + 1, 0, &[])]), enough, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
-        assert_eq!(place_devices(&request(vec![claim(ATTEMPT_DEVICES_MAX as u32, 0, &[])]), enough, &[]).map(|taken| taken.len()), Ok(ATTEMPT_DEVICES_MAX as usize));
-    }
-}

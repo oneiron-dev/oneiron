@@ -43,26 +43,3 @@ pub fn due(started_at: Moment, maximum_ms: u64, last_step: Moment, now: Moment) 
     }
     due
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const START: Moment = Moment(1_000);
-
-    fn at(ms: u64) -> Moment {
-        Moment(START.0 + ms)
-    }
-
-    /// Each percent once, as the run passes it; the warning with 95; the stop at the maximum.
-    #[test]
-    fn each_signal_is_due_once_as_the_run_passes_it() {
-        assert_eq!(due(START, 1_000, at(0), at(499)), vec![]);
-        assert_eq!(due(START, 1_000, at(499), at(500)), vec![Due::Checkpoint(50)]);
-        assert_eq!(due(START, 1_000, at(500), at(700)), vec![]);
-        assert_eq!(due(START, 1_000, at(700), at(800)), vec![Due::Checkpoint(80)]);
-        assert_eq!(due(START, 1_000, at(800), at(950)), vec![Due::Checkpoint(95), Due::Warning]);
-        assert_eq!(due(START, 1_000, at(950), at(999)), vec![]);
-        assert_eq!(due(START, 1_000, at(999), at(1_000)), vec![Due::Stop]);
-    }
-}

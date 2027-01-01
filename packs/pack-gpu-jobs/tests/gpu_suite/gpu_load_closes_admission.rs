@@ -1,9 +1,7 @@
 //! A machine whose measured load is over the Owner's marks, or is not known, is given no new work, and nothing that
 //! runs there is touched.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_grant::{Reach, setting_key_power};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -11,13 +9,12 @@ use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
-use laboratory::*;
 use pack_gpu_jobs::blocker::{Clearing, clearing};
 use pack_gpu_jobs::declaration::retry_entry;
 use pack_gpu_jobs::fleet::admission::{
     self, EffectiveMarks, Generation, Observations, READER_BOUND, VerifiedMark,
 };
-use pack_gpu_jobs::fleet::snapshot::Snapshot;
+use pack_gpu_jobs::fleet::snapshot::{Sample, Snapshot};
 use pack_gpu_jobs::fleet::{HEAD, PENDING, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{PACK, jobs, keys, verbs, words};
@@ -36,32 +33,24 @@ fn mark(rig: &mut Rig) {
     }
 }
 
-/// Two machines under the Owner's marks.
 fn marked() -> Rig {
     let mut rig = Rig::open();
     mark(&mut rig);
     rig
 }
 
-/// The two that served once.
 fn fleet() -> Rig {
     let mut rig = marked();
     rig.serve();
     rig
 }
 
-/// An order for the node alone, looked at by one placing pass.
-fn waits_for_node(rig: &mut Rig, tag: &str) -> Id {
+fn submit_to_node(rig: &mut Rig, tag: &str) -> Id {
     let order = rig.order(tag, rig.node_id, world());
     rig.place();
     order
 }
 
-fn state(rig: &mut Rig, order: Id) -> OrderState {
-    rig.seen(order).state.state
-}
-
-/// Someone who may set the marks by a Grant of the Owner's, and is not the Owner.
 fn delegate(rig: &mut Rig) -> LetIn {
     let bea = rig.home.let_in("Bea", None);
     let set = Name::new("setting.set");
@@ -80,8 +69,6 @@ fn sets(rig: &mut Rig, who: LetIn, key: Name, value: i64) {
     rig.home.done_or_confirmed(set, &Name::new("setting.set"));
 }
 
-/// With no mark set no reading closes a machine and none is asked for. A mark the Owner sets does both, and one that he
-/// takes back closes nothing.
 #[test]
 fn a_machine_nobody_set_a_mark_for_is_closed_by_no_reading() {
     let mut rig = Rig::open();
@@ -92,20 +79,20 @@ fn a_machine_nobody_set_a_mark_for_is_closed_by_no_reading() {
         ("with no figure", None, None),
     ] {
         rig.measured(pressure, ram);
-        let order = waits_for_node(&mut rig, tag);
-        assert_eq!(state(&mut rig, order), PLACED, "{tag}");
+        let order = submit_to_node(&mut rig, tag);
+        assert_eq!(rig.state(order), PLACED, "{tag}");
     }
     mark(&mut rig);
     rig.serve();
     rig.measured(Some(1_000), full());
-    let order = waits_for_node(&mut rig, "under the marks");
+    let order = submit_to_node(&mut rig, "under the marks");
     let both = [words::PRESSURE_HIGH, words::FREE_MEMORY_LOW];
     assert_eq!(rig.why(order), both);
     for (key, _) in MARKS {
         rig.home.clear_setting(key);
     }
     rig.place();
-    assert_eq!(state(&mut rig, order), PLACED);
+    assert_eq!(rig.state(order), PLACED);
 }
 
 /// The mark itself is still room; past it the machine is out before any choice, whoever wished for it, and a wait
@@ -133,15 +120,15 @@ fn measured_veto_changes_the_winner() {
     assert!(!offered.contains(&node.to_hex()));
 
     rig.measured(Some(950), capacity(1_000, 99));
-    let order = waits_for_node(&mut rig, "for the node alone");
+    let order = submit_to_node(&mut rig, "for the node alone");
     let both = vec![
         (words::PRESSURE_HIGH, Some(HIGH)),
         (words::FREE_MEMORY_LOW, Some(FLOOR)),
     ];
-    assert_eq!(reasons(&state(&mut rig, order), node), both);
+    assert_eq!(reasons(&rig.state(order), node), both);
     rig.measured(Some(200), capacity(1_000, 500));
     rig.place();
-    assert_eq!(state(&mut rig, order), PLACED);
+    assert_eq!(rig.state(order), PLACED);
     assert!(rig.serve_node().launched.contains(&(order, 1)));
     assert!(rig.scope.asked("stop", node).is_empty());
 }
@@ -156,15 +143,15 @@ fn after_first_reading_missing_or_stale_reading_closes_admission() {
     for (key, value) in [(STALE_AFTER_MS, 120_000), (HIGH, 1_000), (FLOOR, 0)] {
         sets(&mut rig, bea, key, value);
     }
-    let first = waits_for_node(&mut rig, "never measured");
-    assert_eq!(state(&mut rig, first), PLACED);
+    let first = submit_to_node(&mut rig, "never measured");
+    assert_eq!(rig.state(first), PLACED);
     let reader = |facts: &mut ScopeFacts| facts.bounds.push(READER_BOUND);
     rig.scope.tell(node, reader);
     rig.serve_node();
-    let order = waits_for_node(&mut rig, "with a reader");
+    let order = submit_to_node(&mut rig, "with a reader");
     let stale = UNKNOWN.map(|word| (word, Some(STALE_AFTER_MS)));
     assert_eq!(
-        reasons(&state(&mut rig, order), node),
+        reasons(&rig.state(order), node),
         stale,
         "a stretch by another than the Owner"
     );
@@ -180,14 +167,14 @@ fn after_first_reading_missing_or_stale_reading_closes_admission() {
     assert_eq!(rig.why(order), [words::PRESSURE_HIGH]);
     rig.later(61_000);
     rig.place();
-    assert_eq!(reasons(&state(&mut rig, order), node), stale);
+    assert_eq!(reasons(&rig.state(order), node), stale);
     rig.measured(None, capacity(0, 0));
     rig.place();
     let missing = [
         (words::PRESSURE_UNKNOWN, Some(HIGH)),
         (words::FREE_MEMORY_UNKNOWN, Some(FLOOR)),
     ];
-    assert_eq!(reasons(&state(&mut rig, order), node), missing);
+    assert_eq!(reasons(&rig.state(order), node), missing);
     rig.measured(Some(100), capacity(1_000, 0));
     rig.place();
     assert_eq!(
@@ -218,7 +205,7 @@ fn after_first_reading_missing_or_stale_reading_closes_admission() {
 fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
     let mut rig = fleet();
     rig.measured(None, None);
-    let order = waits_for_node(&mut rig, "no figure");
+    let order = submit_to_node(&mut rig, "no figure");
     let bea = delegate(&mut rig);
     for (key, widest) in [(HIGH, 1_000), (FLOOR, 0)] {
         sets(&mut rig, bea, key, widest);
@@ -235,14 +222,14 @@ fn owners_widest_mark_opens_missing_reading_and_nothing_else_does() {
     rig.place();
     let stale = UNKNOWN.map(|word| (word, Some(STALE_AFTER_MS)));
     let node = rig.node_id;
-    assert_eq!(reasons(&state(&mut rig, order), node), stale);
+    assert_eq!(reasons(&rig.state(order), node), stale);
     rig.home.clear_setting(STALE_AFTER_MS);
     rig.place();
-    assert_eq!(state(&mut rig, order), PLACED);
+    assert_eq!(rig.state(order), PLACED);
     assert_eq!(rig.serve_node().launched, [(order, 1)]);
     rig.home.put_setting(HIGH, Value::Int(900));
     rig.serve_node();
-    let next = waits_for_node(&mut rig, "under a mark again");
+    let next = submit_to_node(&mut rig, "under a mark again");
     assert_eq!(rig.why(next), [words::PRESSURE_UNKNOWN]);
 }
 
@@ -262,10 +249,10 @@ fn post_assignment_load_spike_refuses_before_launch_without_consuming_retry() {
         .runs
         .insert((node, id("already running")), running);
     rig.serve();
-    for (spiked, cause) in [
-        ((Some(950), capacity(1_000, 900)), words::PRESSURE_HIGH),
-        ((Some(100), capacity(1_000, 50)), words::FREE_MEMORY_LOW),
-        ((Some(100), capacity(1_000, 900)), words::PRESSURE_HIGH),
+    for (pressure, free, lowered_mark, cause) in [
+        (950, 900, None, words::PRESSURE_HIGH),
+        (100, 50, None, words::FREE_MEMORY_LOW),
+        (100, 900, Some(50), words::PRESSURE_HIGH),
     ] {
         rig.measured(Some(100), capacity(1_000, 900));
         let mut workload = pin(cause.as_str());
@@ -276,9 +263,9 @@ fn post_assignment_load_spike_refuses_before_launch_without_consuming_retry() {
         });
         rig.place();
         assert_eq!(rig.seen(order).placements[0].1.machine, node);
-        rig.load(spiked.0, spiked.1);
-        if spiked.0 == Some(100) && cause == words::PRESSURE_HIGH {
-            rig.home.put_setting(HIGH, Value::Int(50));
+        rig.load(Some(pressure), capacity(1_000, free));
+        if let Some(mark) = lowered_mark {
+            rig.home.put_setting(HIGH, Value::Int(mark));
         }
         assert!(rig.serve_node().launched.is_empty());
         let ended = &rig.seen(order).attempts[0].1;
@@ -309,15 +296,15 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     }
     rig.measured(Some(950), capacity(1_000, 300));
     rig.later(2_000);
-    let order = waits_for_node(&mut rig, "home's own marks");
-    assert_eq!(state(&mut rig, order), PLACED);
+    let order = submit_to_node(&mut rig, "home's own marks");
+    assert_eq!(rig.state(order), PLACED);
     rig.home.put_setting(HIGH, Value::Int(900));
     rig.serve();
 
     rig.measured(Some(950), capacity(1_000, 500));
     rig.load(Some(100), capacity(1_000, 500));
     rig.sync();
-    let order = waits_for_node(&mut rig, "reported, not published");
+    let order = submit_to_node(&mut rig, "reported, not published");
     assert_eq!(rig.why(order), [words::PRESSURE_HIGH]);
     rig.publish();
     rig.serve_node();
@@ -327,7 +314,7 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     assert_eq!(rig.why(order), UNKNOWN, "the marks of the boot before");
     rig.serve_node();
     rig.place();
-    assert_eq!(state(&mut rig, order), PLACED);
+    assert_eq!(rig.state(order), PLACED);
 
     // An order that does not wait gives up, and a blocker that ends by itself still names when.
     rig.measured(Some(950), capacity(1_000, 500));
@@ -335,10 +322,7 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     now.wait = Wait::No;
     let now: OrderOutcome = rig.home.owner(verbs::ORDER_PLACE, &now, world());
     rig.place();
-    assert!(matches!(
-        state(&mut rig, now.order),
-        OrderState::GivenUp { .. }
-    ));
+    assert!(matches!(rig.state(now.order), OrderState::GivenUp { .. }));
     let cutoff_at = Some(Moment(rig.home.now() + 25_000));
     let holder = ScopeState::Running { cutoff_at };
     rig.scope
@@ -350,7 +334,7 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     let mut large = pin("large");
     large.request.memory_mib = 1_000;
     let large = order_on(&mut rig, &large);
-    let OrderState::Open { earliest, .. } = state(&mut rig, large) else {
+    let OrderState::Open { earliest, .. } = rig.state(large) else {
         panic!()
     };
     assert_eq!(earliest, cutoff_at);
@@ -398,8 +382,8 @@ fn peer_local_machine_override_and_delegate_taint_survive_vault_reconciliation()
     };
     gils_pass(&mut rig);
     rig.measured(Some(950), capacity(1_000, 500));
-    let order = waits_for_node(&mut rig, "the vault's mark");
-    assert_eq!(state(&mut rig, order), PLACED);
+    let order = submit_to_node(&mut rig, "the vault's mark");
+    assert_eq!(rig.state(order), PLACED);
     for (who, word) in [
         (Some(gil.key), words::PRESSURE_HIGH),
         (None, words::PRESSURE_UNKNOWN),
@@ -409,7 +393,7 @@ fn peer_local_machine_override_and_delegate_taint_survive_vault_reconciliation()
         rig.node.done_or_confirmed(set, &Name::new("setting.set"));
         gils_pass(&mut rig);
         rig.measured(Some(700), capacity(1_000, 500));
-        let order = waits_for_node(&mut rig, word.as_str());
+        let order = submit_to_node(&mut rig, word.as_str());
         assert_eq!(rig.why(order), [word]);
     }
 }
@@ -433,7 +417,6 @@ fn stale_placing_evaluation_loses_on_concurrent_sample_update() {
     let (who, now) = (pack_holder(&PACK), rig.home.now());
     let rows = rig.home.rows_and_reopen();
     let head = RowKey::by_id(HEAD, node);
-    // The rows of the pack as one machine wrote them all, the head of the readings changed.
     let seeded = |change: &dyn Fn(&mut Snapshot)| {
         let mut batch = Batch::new();
         for (key, row) in rows.iter().filter(|(key, _)| key.table.is_under(&PACK)) {
@@ -479,44 +462,121 @@ fn stale_placing_evaluation_loses_on_concurrent_sample_update() {
 
     rig.later(61_000);
     rig.place();
-    let late = reasons(&state(&mut rig, one), node);
+    let late = reasons(&rig.state(one), node);
     assert_eq!(late, not_ready(Some(STALE_AFTER_MS)));
 }
 
+fn observed<'a>(snapshot: Option<&'a Snapshot>, pending: Option<&'a Sample>) -> Observations<'a> {
+    Observations {
+        snapshot,
+        pending,
+        reading_required: true,
+        policy_paired: true,
+        expected_generation: Some(Generation {
+            membership: 1,
+            boot: 1,
+        }),
+    }
+}
+
+#[test]
+fn missing_or_conflicting_readings_need_verified_waivers() {
+    use VerifiedMark::{Default, Owner, Unproved};
+    let machine = id("card");
+    let defaults = EffectiveMarks::defaults();
+    let marks = |high, floor| EffectiveMarks {
+        pressure_high_permille: high,
+        free_floor_permille: floor,
+        stale_after_ms: Default(60_000),
+    };
+    let checked = |sample: Option<&Snapshot>, pending: Option<&Sample>, marks| {
+        admission::check(machine, &observed(sample, pending), &marks, Moment(2_000))
+    };
+    let reasons = |sample: Option<&Snapshot>, pending: Option<&Sample>, marks| {
+        checked(sample, pending, marks)
+            .into_iter()
+            .map(|b| b.word)
+            .collect::<Vec<_>>()
+    };
+    let limits = marks(Owner(900), Owner(100));
+    let starved = snapshot(Some(1_000), capacity(1_000, 0));
+    for sample in [Some(&starved), None] {
+        assert!(checked(sample, None, defaults).is_empty());
+        assert_eq!(checked(sample, None, limits).len(), 2);
+    }
+    assert_eq!(
+        reasons(None, None, marks(Default(1_000), Default(0))),
+        UNKNOWN
+    );
+    assert_eq!(
+        reasons(None, None, marks(Owner(1_000), Default(100))),
+        [words::FREE_MEMORY_UNKNOWN]
+    );
+    let open = marks(Owner(1_500), Owner(0));
+    assert!(checked(None, None, open).is_empty());
+    let stale = EffectiveMarks {
+        stale_after_ms: Unproved,
+        ..open
+    };
+    assert_eq!(reasons(None, None, stale), UNKNOWN);
+    assert_eq!(checked(None, None, stale)[0].key, Some(STALE_AFTER_MS));
+
+    let total = u64::MAX / 10;
+    for (free, expected) in [
+        (total / 10, vec![words::FREE_MEMORY_LOW]),
+        (total / 10 + 1, vec![]),
+    ] {
+        let mut sample = snapshot(Some(0), capacity(total, free));
+        sample.load.ram.as_mut().unwrap().leased = total;
+        sample.load.unheld_mib = Some(0);
+        sample.load.load_milli = Some(99_999);
+        assert_eq!(reasons(Some(&sample), None, limits), expected);
+    }
+
+    let head = snapshot(Some(100), capacity(1_000, 500));
+    let mut stamp = head.stamp.clone();
+    stamp.seq = 2;
+    stamp.at = Moment(2_000);
+    let pending = Sample {
+        stamp,
+        load: snapshot(Some(950), None).load,
+        probes: vec![],
+    };
+    assert_eq!(
+        reasons(Some(&head), Some(&pending), limits),
+        [words::PRESSURE_HIGH, words::FREE_MEMORY_UNKNOWN]
+    );
+}
+
 proptest::proptest! {
-    /// The arithmetic of the two marks: only the Owner's widest mark skips a reading, a reading that cannot be is
-    /// unknown, and no such blocker ends by itself.
     #[test]
     fn admission_check_matches_widened_spec_across_thresholds_and_readings(
         pressure in 0u32..=1200, total in 0u64..=100_000, free in 0u64..=110_000,
         high in 0u64..=1200, floor in 0u64..=1200, owners in proptest::bool::ANY,
+        wide in proptest::prelude::any::<u64>(),
     ) {
-        let snapshot = snapshot(Some(pressure), capacity(total, free));
-        let machine = snapshot.stamp.machine;
-        let mark = |value| if owners { VerifiedMark::Owner(value) } else { VerifiedMark::Default(value) };
-        let marks = EffectiveMarks {
-            pressure_high_permille: mark(high),
-            free_floor_permille: mark(floor),
-            stale_after_ms: VerifiedMark::Default(60_000),
-        };
-        let seen = Observations {
-            snapshot: Some(&snapshot),
-            pending: None,
-            reading_required: true,
-            policy_paired: true,
-            expected_generation: Some(Generation { membership: 1, boot: 1 }),
-        };
-        let mut expected = Vec::new();
-        if !(owners && high >= 1_000) {
-            if pressure > 1_000 { expected.push(words::PRESSURE_UNKNOWN); }
-            else if u64::from(pressure) > high { expected.push(words::PRESSURE_HIGH); }
+        for (total, free) in [(total, free), (wide, wide / 10), (wide, wide / 10 + 1)] {
+            let snapshot = snapshot(Some(pressure), capacity(total, free));
+            let machine = snapshot.stamp.machine;
+            let mark = |value| if owners { VerifiedMark::Owner(value) } else { VerifiedMark::Default(value) };
+            let marks = EffectiveMarks {
+                pressure_high_permille: mark(high),
+                free_floor_permille: mark(floor),
+                stale_after_ms: VerifiedMark::Default(60_000),
+            };
+            let seen = observed(Some(&snapshot), None);
+            let mut expected = Vec::new();
+            if !(owners && high >= 1_000) {
+                if pressure > 1_000 { expected.push(words::PRESSURE_UNKNOWN); }
+                else if u64::from(pressure) > high { expected.push(words::PRESSURE_HIGH); }
+            }
+            if !(owners && floor == 0) {
+                if total == 0 || free > total { expected.push(words::FREE_MEMORY_UNKNOWN); }
+                else if u128::from(free) * 1_000 < u128::from(total) * u128::from(floor) { expected.push(words::FREE_MEMORY_LOW); }
+            }
+            let blocked = admission::check(machine, &seen, &marks, Moment(1_000));
+            proptest::prop_assert!(blocked.iter().all(|one| one.machine == Some(machine) && clearing(&one.word) == Clearing::Standing));
+            proptest::prop_assert_eq!(blocked.into_iter().map(|one| one.word).collect::<Vec<_>>(), expected);
         }
-        if !(owners && floor == 0) {
-            if total == 0 || free > total { expected.push(words::FREE_MEMORY_UNKNOWN); }
-            else if free * 1_000 < total * floor { expected.push(words::FREE_MEMORY_LOW); }
-        }
-        let blocked = admission::check(machine, &seen, &marks, Moment(1_000));
-        proptest::prop_assert!(blocked.iter().all(|one| one.machine == Some(machine) && clearing(&one.word) == Clearing::Standing));
-        proptest::prop_assert_eq!(blocked.into_iter().map(|one| one.word).collect::<Vec<_>>(), expected);
     }
 }

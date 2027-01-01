@@ -1,8 +1,9 @@
-//! The GPU jobs pack in a real, rooted vault through the base host: install, call and tick only.
+//! GPU rent wire contracts and vault behavior through the base host.
 
 #[path = "../laboratory/mod.rs"]
 mod laboratory;
 
+mod all_in;
 mod gate;
 mod money;
 mod unit;

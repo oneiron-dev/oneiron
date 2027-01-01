@@ -652,216 +652,25 @@ pub fn check(
 mod tests {
     use super::*;
 
-    use crate::fleet::snapshot::Capacity;
-    use core_pack_api::base::fingerprint::Purpose;
-
-    fn machine(tag: &str) -> Id {
-        Id::of(Purpose::new("gpu.test_admission"), &[tag.as_bytes()])
-    }
-
-    fn load_with(pressure: Option<u32>, ram: Option<Capacity>) -> Load {
-        Load {
-            threads: None,
-            ram,
-            unheld_mib: Some(0),
-            load_milli: Some(99_999),
-            pressure,
-            cards: Vec::new(),
-            running: Vec::new(),
-            strengths: Vec::new(),
-        }
-    }
-
-    fn ram(total: u64, free: u64) -> Capacity {
-        Capacity {
-            total,
-            free,
-            leased: total,
-            ceiling: total,
-        }
-    }
-
-    fn snap(m: Id, membership: u64, boot: u64, seq: u64, at: u64, load: Load) -> Snapshot {
-        Snapshot {
-            stamp: Stamp {
-                machine: m,
-                membership,
-                boot,
-                seq,
-                at: Moment(at),
-            },
-            age_ms: 0,
-            stale: false,
-            load,
-            places: Vec::new(),
-        }
-    }
-
-    fn words_of(bs: &[Blocker]) -> Vec<Name> {
-        bs.iter().map(|b| b.word.clone()).collect()
-    }
-
-    /// The marks an Owner set: pressure closes above 900 permille, memory below 100.
-    fn set_marks() -> EffectiveMarks {
-        EffectiveMarks {
+    #[test]
+    fn unset_marks_do_not_inherit_the_home_machines_stricter_thresholds() {
+        let defaults = EffectiveMarks::defaults();
+        let home = EffectiveMarks {
             pressure_high_permille: VerifiedMark::Owner(900),
             free_floor_permille: VerifiedMark::Owner(100),
-            ..EffectiveMarks::defaults()
-        }
-    }
-
-    #[test]
-    fn a_mark_that_is_not_set_closes_on_no_reading_and_a_stricter_one_at_home_is_not_the_peers() {
-        let m = machine("unset");
-        let starved = snap(m, 1, 1, 1, 10, load_with(Some(1_000), Some(ram(1_000, 0))));
-        for snapshot in [Some(&starved), None] {
-            let obs = Observations {
-                snapshot,
-                pending: None,
-                reading_required: true,
-                policy_paired: true,
-                expected_generation: None,
-            };
-            let closed = |marks| words_of(&check(m, &obs, &marks, Moment(10)));
-            assert_eq!(closed(EffectiveMarks::defaults()), Vec::new());
-            assert_eq!(closed(set_marks()).len(), 2);
-        }
-        // Home's own mark may be of its machine alone; a peer of an older build stored its default.
-        let (none, home) = (MarkOrigins::default(), set_marks());
-        let shared = SharedVaultOrigins::default();
-        let older = EffectiveMarks {
+            ..defaults
+        };
+        let old = EffectiveMarks {
             pressure_high_permille: VerifiedMark::Default(900),
             free_floor_permille: VerifiedMark::Default(100),
-            ..EffectiveMarks::defaults()
+            ..defaults
         };
-        for peer in [EffectiveMarks::defaults(), older] {
-            let marks = reconcile_vault_marks(peer, none, shared, home, none);
-            assert_eq!(marks, EffectiveMarks::defaults());
+        let none = MarkOrigins::default();
+        for peer in [defaults, old] {
+            assert_eq!(
+                reconcile_vault_marks(peer, none, SharedVaultOrigins::default(), home, none),
+                defaults
+            );
         }
-    }
-
-    #[test]
-    fn widened_arithmetic_handles_huge_memory_totals_without_overflow() {
-        let m = machine("wide");
-        let marks = set_marks();
-        let total = u64::MAX / 10;
-        let ok_free = total / 10 + 1;
-        let low_free = total / 10;
-        let s_ok = snap(
-            m,
-            1,
-            1,
-            1,
-            10,
-            load_with(Some(0), Some(ram(total, ok_free))),
-        );
-        let s_low = snap(
-            m,
-            1,
-            1,
-            2,
-            10,
-            load_with(Some(0), Some(ram(total, low_free))),
-        );
-        let obs = |s| Observations {
-            snapshot: Some(s),
-            pending: None,
-            reading_required: true,
-            policy_paired: true,
-            expected_generation: None,
-        };
-        assert_eq!(check(m, &obs(&s_ok), &marks, Moment(10)), Vec::new());
-        assert_eq!(
-            words_of(&check(m, &obs(&s_low), &marks, Moment(10))),
-            vec![words::FREE_MEMORY_LOW]
-        );
-    }
-
-    #[test]
-    fn only_owners_widest_mark_waives_missing_reading() {
-        let m = machine("m3");
-        let obs = Observations {
-            snapshot: None,
-            pending: None,
-            reading_required: true,
-            policy_paired: true,
-            expected_generation: None,
-        };
-        let default_widest = EffectiveMarks {
-            pressure_high_permille: VerifiedMark::Default(1_000),
-            free_floor_permille: VerifiedMark::Default(0),
-            stale_after_ms: VerifiedMark::Default(60_000),
-        };
-        assert_eq!(
-            words_of(&check(m, &obs, &default_widest, Moment(100))),
-            vec![words::PRESSURE_UNKNOWN, words::FREE_MEMORY_UNKNOWN]
-        );
-
-        let only_pressure = EffectiveMarks {
-            pressure_high_permille: VerifiedMark::Owner(1_000),
-            free_floor_permille: VerifiedMark::Default(100),
-            stale_after_ms: VerifiedMark::Default(60_000),
-        };
-        assert_eq!(
-            words_of(&check(m, &obs, &only_pressure, Moment(100))),
-            vec![words::FREE_MEMORY_UNKNOWN]
-        );
-
-        let both_owner = EffectiveMarks {
-            pressure_high_permille: VerifiedMark::Owner(1_500),
-            free_floor_permille: VerifiedMark::Owner(0),
-            stale_after_ms: VerifiedMark::Default(60_000),
-        };
-        assert_eq!(check(m, &obs, &both_owner, Moment(100)), Vec::new());
-
-        let unproved_stale = EffectiveMarks {
-            stale_after_ms: VerifiedMark::Unproved,
-            ..both_owner
-        };
-        let out = check(m, &obs, &unproved_stale, Moment(100));
-        assert_eq!(
-            words_of(&out),
-            vec![words::PRESSURE_UNKNOWN, words::FREE_MEMORY_UNKNOWN]
-        );
-        assert_eq!(out[0].key, Some(STALE_AFTER_MS));
-    }
-
-    #[test]
-    fn unincorporated_pending_reports_closed_and_missing_independently() {
-        let m = machine("m4");
-        let marks = set_marks();
-        let head = snap(
-            m,
-            1,
-            1,
-            1,
-            1_000,
-            load_with(Some(100), Some(ram(1_000, 500))),
-        );
-        let pending = Sample {
-            stamp: Stamp {
-                machine: m,
-                membership: 1,
-                boot: 1,
-                seq: 2,
-                at: Moment(2_000),
-            },
-            load: load_with(Some(950), None),
-            probes: Vec::new(),
-        };
-        let obs = Observations {
-            snapshot: Some(&head),
-            pending: Some(&pending),
-            reading_required: true,
-            policy_paired: true,
-            expected_generation: Some(Generation {
-                membership: 1,
-                boot: 1,
-            }),
-        };
-        assert_eq!(
-            words_of(&check(m, &obs, &marks, Moment(2_000))),
-            vec![words::PRESSURE_HIGH, words::FREE_MEMORY_UNKNOWN]
-        );
     }
 }

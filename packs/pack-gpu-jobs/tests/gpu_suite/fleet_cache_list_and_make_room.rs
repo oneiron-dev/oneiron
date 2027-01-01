@@ -1,28 +1,20 @@
 //! The list of a machine's warm trees and the request to make room, through the real Gate: the home machine and one
 //! paired machine that holds the trees.
 
+use crate::laboratory::{Scope, order, pin, serving};
 use core_gate::core_body::part_b::grant;
 use core_grant::{Reach, fold::TakeBack};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{Holder, HolderKind, pack_holder};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome,
-    HookPoint, Pin, Undo, VerbDecl, Version,
-};
+use core_vault::log::log_place as vault_place;
 use pack_gpu_jobs::fleet::cache::{self, *};
 use pack_gpu_jobs::fleet::snapshot::Stamp;
 use pack_gpu_jobs::fleet::{OLD_SAMPLE, WRONG_MACHINE};
-use pack_gpu_jobs::forms::{
-    CancelArgs, Limits, NETWORK_NONE, OrderClass, OrderOutcome, OrderRef, OrderSeen, OrderState,
-    PlaceArgs, REQUIRE_DEFAULT, Request as WorkRequest, ScopeFacts, ScopeKey, ScopeLaunch,
-    ScopeState, Wait, WarmInput, Wishes, WorkloadPin, WorkloadRef, names as form,
-};
-use pack_gpu_jobs::{PACK, body, declaration, jobs, keys, ports, scope_bounds, verbs, words};
+use pack_gpu_jobs::forms::{CancelArgs, OrderRef, OrderSeen, OrderState, WarmInput};
+use pack_gpu_jobs::{PACK, body, declaration, jobs, verbs, words};
 use proofs_host::calling_pack::{self, Called};
 use proofs_host::{Build, Vault, decode, done, refused};
 use proptest::prelude::*;
@@ -31,11 +23,7 @@ use std::collections::BTreeSet;
 const MIB: u64 = 1 << 20;
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
-/// Past one cadence of the two loops.
 const LOOPS: u64 = 31_000;
-const SCOPE_PACK: &str = "cache-scope";
-const SCOPE_FORM: Name = Name::new("cache-scope.form");
-const SCOPE_ROWS: Name = Name::new("cache-scope.rows");
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("gpu.test_cache"), &[name.as_bytes()])
@@ -45,11 +33,6 @@ fn lane(name: &str) -> Place {
     Place::whole_world(id(name))
 }
 
-fn vault_place() -> Place {
-    core_vault::log::log_place()
-}
-
-/// A ready tree that nothing holds, made long ago.
 fn tree(name: &str, mib: u64, last_use: u64) -> Tree {
     Tree {
         key: cache::key(name),
@@ -74,110 +57,6 @@ fn root(name: &str, volume: &str, lane: Place, trees: Vec<Tree>) -> Root {
     }
 }
 
-/// A scope that starts whatever it is asked to, on the machine that asks. The home machine calls under its Owner's
-/// key or as a pack, and stands for a second machine that holds no tree.
-struct Scope(Declaration);
-
-fn scope_entry(last: &str) -> Name {
-    Name::parse(&format!("{SCOPE_PACK}.{last}")).unwrap()
-}
-
-fn scope_pack() -> (Declaration, Scope) {
-    let mut d = Declaration::new(Name::new(SCOPE_PACK), Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: SCOPE_ROWS,
-        guarded: false,
-    }];
-    let read = |last, operation, ask, answer| {
-        VerbDecl::read(scope_entry(last), ask, answer).filling(ports::SCOPE, operation)
-    };
-    let write = |last, operation, ask| {
-        let (class, rows) = (classes::REVERSIBLE_WORK, [SCOPE_ROWS]);
-        let name = scope_entry(last);
-        VerbDecl::write(name, ask, form::SCOPE_STATE, class, Undo::Unstated, &rows)
-            .filling(ports::SCOPE, operation)
-    };
-    let (key, state) = (form::SCOPE_KEY, form::SCOPE_STATE);
-    let (bytes_ask, bytes) = (form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES);
-    let (describe, facts) = (ports::SCOPE_DESCRIBE, form::SCOPE_FACTS);
-    d.verbs = vec![
-        read("describe", describe, form::NOTHING, facts),
-        read("look_up", ports::SCOPE_LOOK_UP, key.clone(), state),
-        read("output", ports::SCOPE_OUTPUT, bytes_ask, bytes),
-        write("launch", ports::SCOPE_LAUNCH, form::SCOPE_LAUNCH),
-        write("stop", ports::SCOPE_STOP, key.clone()),
-        write("forget", ports::SCOPE_FORGET, key),
-        write("signal", ports::SCOPE_SIGNAL, form::SCOPE_SIGNAL),
-    ];
-    d.ports_filled = vec![ports::SCOPE];
-    d.grant_asked.powers = d.verbs.iter().map(|verb| verb.power.clone()).collect();
-    (d.clone(), Scope(d))
-}
-
-impl CompiledBody for Scope {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        _core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).unwrap();
-        let args = core_pack_api::read_input(verb, &cx.place, input)?.args;
-        let machine = match cx.actor.kind {
-            HolderKind::Machine => cx.actor.id,
-            _ => id("the home machine"),
-        };
-        let running = ScopeState::Running { cutoff_at: None };
-        let output = if name == &scope_entry("describe") {
-            postcard::to_allocvec(&ScopeFacts {
-                machine,
-                scopes: vec![SCOPE_FORM],
-                bounds: [REQUIRE_DEFAULT, scope_bounds::MINIMUM_CONTRACT].concat(),
-                tools: Vec::new(),
-                warm: Vec::new(),
-                devices: Vec::new(),
-                threads_total: 16,
-                threads_free: 16,
-                memory_total_mib: 64_000,
-                memory_free_mib: 64_000,
-                disk_free_mib: 100_000,
-                running: Vec::new(),
-                ended: Vec::new(),
-                ready: true,
-                drained_since: None,
-            })
-        } else if name == &scope_entry("launch") {
-            postcard::from_bytes::<ScopeLaunch>(&args).expect("the port's form");
-            postcard::to_allocvec(&running)
-        } else {
-            postcard::from_bytes::<ScopeKey>(&args).expect("the port's form");
-            postcard::to_allocvec(&running)
-        };
-        Ok(Answer {
-            output: output.unwrap(),
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-/// The home machine, and the paired machine whose trees are listed.
 struct Rig {
     home: Vault,
     node: Vault,
@@ -187,7 +66,9 @@ struct Rig {
 
 impl Rig {
     fn open(cap_mib: i64) -> Rig {
-        let (scope, scope_body) = scope_pack();
+        let stand_in = Scope::default();
+        stand_in.known().home = Some(id("the home machine"));
+        let (scope, scope_body) = stand_in.pack_with_launch_host(false, None, false);
         let (caller, relay) = calling_pack::calling(INVENTORY);
         let build = Build::default()
             .with_pack(declaration(), body())
@@ -199,17 +80,8 @@ impl Rig {
             home.install(&pack);
         }
         home.never_ask_for_reversible_work();
-        set(
-            &mut home,
-            keys::SCOPE_FILLED_BY,
-            Value::Text(SCOPE_PACK.into()),
-        );
-        set(
-            &mut home,
-            keys::MACHINE_EXECUTION,
-            Value::Name(Name::new("on")),
-        );
-        set(&mut home, CAP_MIB, Value::Int(cap_mib));
+        serving(&mut home);
+        home.put_setting(CAP_MIB, Value::Int(cap_mib));
         let mut node = home.pair_a_second_machine();
         let holder = node.this_machine();
         home.give(holder, None, &[REPORT, jobs::LOOP_SERVE], Reach::Vault);
@@ -250,13 +122,11 @@ impl Rig {
         self.sync();
     }
 
-    /// The Owner's list on the home machine.
     fn list(&mut self) -> Option<Inventory> {
         let whole = (self.machine, 0u32, u32::MAX);
         self.home.owner(INVENTORY, &whole, vault_place())
     }
 
-    /// The machine's own list, on its own copy.
     fn own_list(&mut self) -> Inventory {
         let whole = (self.machine, 0u32, u32::MAX);
         let list = self.node.as_this_machine(INVENTORY, &whole, vault_place());
@@ -275,39 +145,13 @@ impl Rig {
         refused(self.home.owner_answer(PRUNE, &ask, vault_place())).word
     }
 
-    /// An order of the lane that wishes for one warm input.
     fn order(&mut self, place: Place, name: &str, is_cache: bool) -> Id {
-        let pin = WorkloadPin {
-            spec: b"work".to_vec(),
-            scope_form: SCOPE_FORM,
-            args: Vec::new(),
-            request: WorkRequest::default(),
-            network: NETWORK_NONE,
-            require: Vec::new(),
-            outputs: Vec::new(),
-            retry_safe: true,
-            resumable: false,
-        };
-        let WorkloadRef { workload } = self.home.owner(verbs::WORKLOAD_PIN, &pin, place);
-        let name = name.to_string();
-        let args = PlaceArgs {
-            workload,
-            request: None,
-            cutoff_ms: None,
-            limits: Limits::default(),
-            wishes: Wishes {
-                warm: vec![WarmInput { name, is_cache }],
-                ..Wishes::default()
-            },
-            class: OrderClass::Normal,
-            wait: Wait::Open,
-            retry_on: Vec::new(),
-            rent_from: None,
-            after: None,
-            output_to: None,
-        };
-        let OrderOutcome { order, .. } = self.home.owner(verbs::ORDER_PLACE, &args, place);
-        order
+        order(&mut self.home, &pin("work"), place, |args| {
+            args.wishes.warm.push(WarmInput {
+                name: name.into(),
+                is_cache,
+            });
+        })
     }
 
     fn cancel(&mut self, order: Id, place: Place) {
@@ -328,7 +172,6 @@ impl Rig {
         self.sync();
     }
 
-    /// The paired machine offers itself, and starts what is placed on it. A machine's own call writes at one lane.
     fn serve(&mut self, place: Place) {
         let serve = jobs::LOOP_SERVE;
         done(self.node.as_this_machine(serve.clone(), &(), place), &serve);
@@ -340,7 +183,6 @@ impl Rig {
             .owner(verbs::ORDER_READ, &OrderRef { order }, place)
     }
 
-    /// Why the order waits.
     fn waits_for(&mut self, order: Id, place: Place) -> Vec<Name> {
         match self.read(order, place).state.state {
             OrderState::Open { blocked, .. } => blocked.into_iter().map(|b| b.word).collect(),
@@ -349,12 +191,6 @@ impl Rig {
     }
 }
 
-fn set(home: &mut Vault, key: Name, value: Value) {
-    let change = home.set(None, key, value);
-    home.done_or_confirmed(change, &Name::new("setting.set"));
-}
-
-/// The Owner takes back the Grant under which `machine` reads its own list at `reach`.
 fn take_back_reads(home: &mut Vault, machine: Holder, reach: Reach) {
     let shown: grant::Shown = home.owner(grant::SHOW, &(), vault_place());
     let mut grants = shown.grants.into_iter().map(|(grant, _)| grant);
@@ -397,7 +233,6 @@ fn cache_plan_and_prune() {
     let empty = volume(&list.volumes, "one");
     assert!(empty.whole && empty.charge == 0 && list.count == 0);
 
-    // Two roots share the first volume, the third has one of its own. Each volume meets the cap by itself.
     let ago = |ms: u64| 10 * DAY - ms;
     let roots = vec![
         root(
@@ -427,7 +262,6 @@ fn cache_plan_and_prune() {
     let list = rig.list().unwrap();
     let dry = rig.ask(Ask::DryRun).unwrap();
     assert_eq!((dry.scoped, dry.stale), (false, false));
-    // The dry run is the pure plan over the report, with the Settings as the machine reported them.
     let now = Moment(rig.home.now());
     let pure = cache::plan(&roots, Some(&BTreeSet::new()), &list.policy, now);
     assert_eq!(dry.plan, pure);
@@ -467,7 +301,6 @@ fn cache_plan_and_prune() {
     assert_eq!(request.picks, dry.plan.picks);
     assert_eq!(request.by, pack_holder(&PACK));
     assert_eq!(request.base, rig.stamp);
-    // The machine reads the same request on its own copy.
     rig.sync();
     assert_eq!(rig.own_list().request, Some(request.clone()));
 
@@ -507,13 +340,11 @@ fn cache_plan_and_prune() {
         .home
         .done_by(Some(bea.key), INVENTORY, &whole, elsewhere);
     assert_eq!(none, None);
-    // The Owner did not call this one himself.
     let relayed: Called = rig.home.owner(calling_pack::CALL, &whole, b);
     let relayed: Option<Inventory> = decode(&relayed.done.unwrap());
     let relayed = relayed.unwrap();
     assert!(relayed.scoped && relayed.count == 2);
 
-    // The Owner takes the request back, and makes one of his own.
     rig.ask(Ask::Withdraw).unwrap();
     assert_eq!(rig.list().unwrap().request, None);
     rig.ask(Ask::MakeRoom).unwrap();
@@ -663,7 +494,6 @@ fn live_cache_survives() {
     let scoped = checked_prune(request.id, free, Some(&scoped)).map(|_| ());
     assert_eq!(scoped, Err(unseen));
 
-    // An order of another lane comes in after the request. It holds the tree while it waits, and no longer.
     let late = rig.order(b, "free", true);
     rig.sync();
     let wanted = Err(Skip::Held(Keep::Wanted));
@@ -671,7 +501,6 @@ fn live_cache_survives() {
     rig.cancel(late, b);
     rig.passes(1);
     assert_eq!(check(&mut rig, &request), Ok(()));
-    // It holds it while it runs, too, on whatever machine.
     let running = rig.order(b, "free", true);
     rig.passes(3);
     let seen = rig.read(running, b);
@@ -701,7 +530,6 @@ fn a_request_is_checked_again_at_service() {
     let request = ask(&mut rig);
     assert_eq!(check(&mut rig, &request), Ok(()));
 
-    // Taken back, and asked again: the first request clears nothing any more.
     rig.ask(Ask::Withdraw).unwrap();
     rig.sync();
     assert_eq!(check(&mut rig, &request), Err(Skip::Withdrawn));
@@ -709,7 +537,6 @@ fn a_request_is_checked_again_at_service() {
     assert_eq!(check(&mut rig, &request), Err(Skip::Withdrawn));
     assert_eq!(check(&mut rig, &again), Ok(()));
 
-    // Used since, or made again.
     let used = Tree {
         last_use: Moment(long_ago + 1),
         ..free.clone()
@@ -726,14 +553,13 @@ fn a_request_is_checked_again_at_service() {
     assert_eq!(check(&mut rig, &again), Ok(()));
 
     // The Owner's Settings of now hold, not those of the request.
-    set(&mut rig.home, CAP_MIB, Value::Int(10));
+    rig.home.put_setting(CAP_MIB, Value::Int(10));
     rig.sync();
     let room = Err(Skip::Held(Keep::Room));
     assert_eq!(check(&mut rig, &again), room);
-    set(&mut rig.home, CAP_MIB, Value::Int(0));
+    rig.home.put_setting(CAP_MIB, Value::Int(0));
     let execution = |rig: &mut Rig, value: &'static str| {
-        let value = Value::Name(Name::new(value));
-        set(&mut rig.home, keys::MACHINE_EXECUTION, value);
+        crate::laboratory::switch(&mut rig.home, value);
         rig.sync();
     };
     for value in ["paused", "draining", "off"] {
@@ -745,7 +571,6 @@ fn a_request_is_checked_again_at_service() {
     execution(&mut rig, "on");
     assert_eq!(check(&mut rig, &again), Ok(()));
 
-    // A machine that joined again starts from nothing.
     let before = rig.stamp.clone();
     rig.stamp.membership += 1;
     rig.report(roots(free.clone()));

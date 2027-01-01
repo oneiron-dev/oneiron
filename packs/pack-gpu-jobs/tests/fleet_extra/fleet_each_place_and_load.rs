@@ -1,15 +1,12 @@
 //! What a machine tells of its disks and its load, published at home, and shown to each reader in their own place.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use laboratory::*;
 use pack_gpu_jobs::fleet::snapshot::*;
 use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT};
 use pack_gpu_jobs::forms::*;
@@ -205,17 +202,7 @@ fn a_reading_joins_the_offer() {
     let offer = |change: &dyn Fn(&mut ScopeFacts)| {
         let mut facts = facts(machine);
         change(&mut facts);
-        OfferRow {
-            facts,
-            execution: Name::new("on"),
-            network: Vec::new(),
-            roles: Vec::new(),
-            accepts: Name::new("any"),
-            keep_free: KeepFree::default(),
-            drain_cleared_at: None,
-            rented: None,
-            seen_at: Moment(1_000),
-        }
+        offered(facts, Moment(1_000))
     };
     let assess = |head: Option<&Snapshot>, offer: &OfferRow, now| {
         fleet::assess(head, &pin, &order, machine, offer, Moment(now), 50)
@@ -251,9 +238,23 @@ fn a_reading_joins_the_offer() {
         (&first[0].word, assess(Some(&head), &short, 1_050)),
         (&words::DISK_SHORT, first.clone())
     );
-    let late = assess(Some(&head), &whole, 1_051);
-    assert_eq!(
-        (&late[0].word, &late[0].key),
-        (&words::MACHINE_NOT_READY, &Some(keys::OFFER_STALE_AFTER_MS))
-    );
+    let stale = [Blocker {
+        word: words::MACHINE_NOT_READY,
+        machine: Some(machine),
+        key: Some(keys::OFFER_STALE_AFTER_MS),
+        clears_at: None,
+    }];
+    assert_eq!(assess(Some(&head), &whole, 1_051), stale);
+
+    // A machine can miss one publication. Neither a slow cadence nor an old clock can shorten its window.
+    proptest::proptest!(|(configured: u64, cadence: u64, now: u64)| {
+        let window = fit::window_of(configured, cadence);
+        let deadline = u128::from(whole.seen_at.0) + u128::from(configured).max(2 * u128::from(cadence));
+        let last = u64::try_from(deadline).unwrap_or(u64::MAX);
+        for at in [0, now, last, last.saturating_add(1)] {
+            let got = fleet::assess(Some(&head), &pin, &order, machine, &whole, Moment(at), window);
+            let expected: &[Blocker] = if u128::from(at) > deadline { &stale } else { &[] };
+            proptest::prop_assert_eq!(got.as_slice(), expected);
+        }
+    });
 }

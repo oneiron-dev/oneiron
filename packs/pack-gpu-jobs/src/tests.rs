@@ -1,5 +1,4 @@
-//! The pack's own tests, run alone: the declaration and what it promises. The pure modules bring their own
-//! properties with their bodies; the pack in a real vault is `tests/gpu_jobs/`.
+//! Declaration and wire compatibility checks.
 
 use crate::forms::{RentTerms, RentUp};
 use crate::*;
@@ -28,8 +27,6 @@ impl NameTables for TheCore {
     }
 }
 
-/// The promise of the declaration: it validates, its pin is stable and the body's, its bytes read back, and every
-/// name it uses is its own or the core's.
 #[test]
 fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     let decl = declaration();
@@ -42,32 +39,16 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// What the Gate reads off the declaration: every operation a verb calls is one a port of the pack offers, and
-/// answers inside the vault; the two loops are verbs of their own name, reversible work and not one-way, so they
-/// run with no ask; an order that opens a network is a send in no role's preset; only the rent can make money
-/// leave.
 #[test]
 fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_them() {
     let decl = declaration();
-    let gate_facts = core_pack_api::gate_facts::port_decl();
+    let facts = core_pack_api::gate_facts::port_decl();
+    let local = |name: &Name| decl.ports_offered.iter().chain([&facts]).find(|port| port.name == *name);
     for verb in &decl.verbs {
         for call in &verb.ports {
-            if let Some(port) = decl.ports_offered.iter().find(|port| port.name == call.port) {
-                assert_eq!(
-                    port.operation(&call.operation).map(|operation| operation.reach),
-                    Some(Reach::Inside),
-                    "{} calls {}",
-                    verb.name,
-                    call.operation
-                );
-            } else if call.port == gate_facts.name {
-                assert_eq!(
-                    gate_facts.operation(&call.operation).map(|operation| operation.reach),
-                    Some(Reach::Inside),
-                    "{} calls {}",
-                    verb.name,
-                    call.operation
-                );
+            if let Some(port) = local(&call.port) {
+                let reach = port.operation(&call.operation).map(|op| op.reach);
+                assert_eq!(reach, Some(Reach::Inside), "{} calls {}", verb.name, call.operation);
             } else {
                 assert!(
                     (call.port == ports::MODEL_CATALOGUE && call.operation == ports::MODEL_CATALOGUE_FOR_LEAD)
@@ -91,20 +72,34 @@ fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_the
     let paid: Vec<Name> = decl.verbs.iter().filter(|verb| verb.can_make_money_leave()).map(|verb| verb.name.clone()).collect();
     assert_eq!(paid, vec![verbs::BOX_RENT], "money can leave through a rent alone");
     assert!(verb(&verbs::BOX_RENT).money.is_some(), "and the rent says how its amount and its payer are read");
-    // The placing loop sends the same let-go as `gpu.box.let_go` under the same rule: it declares the same loss.
-    assert_eq!((verb(&jobs::LOOP_PLACE).losses.clone(), verb(&verbs::BOX_LET_GO).losses.clone()), (vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], vec![core_pack_api::decls::setting::Loss::DataWithNoCopy]));
+    for name in [jobs::LOOP_PLACE, verbs::BOX_LET_GO] {
+        assert_eq!(verb(&name).losses, [core_pack_api::decls::setting::Loss::DataWithNoCopy]);
+    }
 }
 
-/// The port `gpu.rent`, as its filler's page reads it: the terms a start is handed and the rate of a kept disk stand
-/// at the END of their forms; absent, each writes nothing, so the bytes are those of the form before it; present,
-/// each writes `1` and then its value. Both ways read back, and so do the bytes of the form before.
+pub(crate) fn bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+pub(crate) fn terms() -> RentTerms {
+    RentTerms {
+        class: "a-class".into(),
+        region: "a-zone".into(),
+        rate: 3,
+        startup_ms: 60_000,
+        teardown_ms: 30_000,
+        rounding_ms: 1_000,
+        provider_ends_box: true,
+        quoted_at: core_pack_api::rows::scope::Moment(1_000),
+        kept_disk_rate: None,
+    }
+}
+
+/// An absent trailing field must preserve the form that predates it.
 #[test]
 fn the_terms_of_a_start_and_the_rate_of_a_kept_disk_are_left_out_of_the_bytes_when_absent_and_the_form_before_them_still_reads() {
     use core_pack_api::rows::scope::Moment;
-    fn bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
-        postcard::to_allocvec(value).expect("plain data")
-    }
-    let terms = RentTerms { class: "a-class".into(), region: "a-zone".into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: true, quoted_at: Moment(1_000), kept_disk_rate: None };
+    let terms = terms();
     let terms_before = bytes(&("a-class", "a-zone", 3u64, 60_000u64, 30_000u64, 1_000u64, true, Moment(1_000)));
     assert_eq!(bytes(&terms), terms_before);
     let kept = RentTerms { kept_disk_rate: Some(2), ..terms.clone() };
@@ -125,9 +120,6 @@ fn the_terms_of_a_start_and_the_rate_of_a_kept_disk_are_left_out_of_the_bytes_wh
 #[test]
 fn a_create_not_confirmed_and_a_cancels_key_stand_at_the_end_of_their_forms_and_are_left_out_of_the_bytes_when_absent() {
     use crate::forms::{CancelArgs, UpTold};
-    fn bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
-        postcard::to_allocvec(value).expect("plain data")
-    }
     let key = core_pack_api::base::fingerprint::Id::of(purposes::BOX, &[b"a box"]);
     let not_sent = UpTold { key, sent: false, word: "failed".into(), not_confirmed: false };
     let before = bytes(&(key, false, "failed"));

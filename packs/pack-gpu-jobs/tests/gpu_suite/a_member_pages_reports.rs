@@ -2,15 +2,10 @@
 //! power. The body answers only the caller's own reports: a member who leads nothing reads an empty page, and is
 //! never refused.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-#[path = "../laboratory/seats.rs"]
-mod seats;
-
+use crate::seats::*;
 use pack_gpu_jobs::forms::{ReportPageAsk, ReportPageSeen};
 use pack_gpu_jobs::verbs;
 use proofs_host::refused;
-use seats::*;
 
 #[test]
 fn a_member_at_a_place_reads_an_empty_report_page_with_no_refusal() {

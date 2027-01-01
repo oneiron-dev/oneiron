@@ -2,13 +2,10 @@
 //! spell, and so does the queue that starts nothing, though the orders in it come and go. Both are read on
 //! `gpu.order.read` with the selector `wait`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
-use laboratory::*;
 use pack_gpu_jobs::forms::waits::{self, AFTER_MS};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{jobs, keys, kinds, verbs, words};
@@ -21,13 +18,11 @@ fn mark(v: &mut Vault, ms: u64) {
     v.put_setting(AFTER_MS, Value::Int(ms as i64));
 }
 
-/// How many orders of the queue may run at once.
 fn cap(v: &mut Vault, most: i64) {
     let caps = Value::Map([("queue".into(), Value::Int(most))].into());
     v.put_setting(keys::CAPS, caps);
 }
 
-/// An order of the queue, and when it opened.
 fn queued(v: &mut Vault) -> (Id, core_pack_api::rows::scope::Moment) {
     let order = order(v, &pin("waits"), world(), |o| {
         o.limits.caps.push("queue".into())
@@ -39,7 +34,6 @@ fn ask(order: Id, tail: &[u8]) -> core_pack_api::ActInput {
     frame([&bytes(&OrderRef { order }), tail].concat())
 }
 
-/// The crossings of the order's own wait, and those of the queue it was in.
 fn history(v: &mut Vault, order: Id) -> [Vec<WaitEvent>; 2] {
     let read = v.owner_frame(verbs::ORDER_READ, ask(order, waits::TAG), world());
     let read: WaitHistory = decode(&done(read, &verbs::ORDER_READ).0);
@@ -52,7 +46,6 @@ fn members(event: &WaitEvent) -> Vec<Id> {
     event.members.iter().map(|member| member.order).collect()
 }
 
-/// The run of the order's attempt one ends well.
 fn finish(v: &mut Vault, scope: &Scope, order: Id) {
     let key = key_of(&seen(v, order), 1);
     scope.end(v.this_machine().id, key, words::EXITED, Some(0), 1_000);

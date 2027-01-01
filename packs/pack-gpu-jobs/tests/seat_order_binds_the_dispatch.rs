@@ -2,7 +2,7 @@
 
 mod laboratory;
 #[path = "laboratory/seats.rs"]
-mod seats;
+pub mod seats;
 
 use core_pack_api::FormNames;
 use core_pack_api::decls::grant::Holder;
@@ -19,7 +19,6 @@ fn bound(s: &mut Seats, order: core_pack_api::base::fingerprint::Id) -> BoundOrd
     s.call(s.lead, verbs::ORDER_BOUND, &OrderRef { order })
 }
 
-/// The dispatch is read with the task, before anyone took it, by the exact question alone; the order keeps it.
 #[test]
 fn dispatch_before_try() {
     let mut s = Seats::open();
@@ -100,7 +99,6 @@ fn redeem_once_across_turns() {
     assert_eq!(s.no(lead, verbs::ORDER_AUTHORIZE, &other.ticket), TAKEN);
 }
 
-/// A task revised after its order was placed changes nothing of the order.
 #[test]
 fn frozen_after_revision() {
     let mut s = Seats::open();
@@ -158,7 +156,6 @@ fn ordinary_frames_read_back() {
     assert_eq!(s.no(s.lead, verbs::ORDER_AUTHORIZE, &job.ticket), TAKEN);
 }
 
-/// Every form the pack walks is one its declaration names, and the other way round.
 #[test]
 fn every_form_is_declared() {
     let mut forms = FormNames::default();

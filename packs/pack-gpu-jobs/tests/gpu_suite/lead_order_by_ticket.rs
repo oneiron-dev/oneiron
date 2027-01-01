@@ -1,22 +1,16 @@
 //! `gpu.order.for_ticket`: the lead reads when their ticket was authorised and which order it became, and nobody else
 //! learns that the ticket is there.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-#[path = "../laboratory/seats.rs"]
-mod seats;
-
+use crate::laboratory::{Rows, bytes, id, world};
+use crate::seats::*;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, pack_holder, roles};
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft};
-use laboratory::{Before, Rows, bytes, frame, id, world};
 use pack_gpu_jobs::forms::{BoundOrder, OrderRef, TicketSeen};
-use pack_gpu_jobs::{self as gpu, kinds, verbs, words};
+use pack_gpu_jobs::{self as gpu, kinds, verbs};
 use proofs_host::{LetIn, decode, done, refused};
-use seats::*;
-use std::sync::Arc;
 
 fn may_read(s: &mut Seats, who: Holder) {
     s.v.give(who, None, &[verbs::ORDER_FOR_TICKET], Reach::Vault);
@@ -38,7 +32,6 @@ fn since(authorised_at: Moment, order: Option<Id>) -> TicketSeen {
     }
 }
 
-/// Two tickets, one of them placed later: each reads its own first moment, however often it is authorised again.
 #[test]
 fn one_ticket_before_and_after_placement() {
     let mut s = Seats::open();
@@ -117,7 +110,6 @@ fn only_the_lead_reads_it() {
     }
 }
 
-/// Tickets authorised before the pack could tell of them read with the moment they had then.
 #[test]
 fn declaration_forms_and_old_ticket_on_upgrade() {
     let mut old = gpu::declaration();
@@ -125,8 +117,7 @@ fn declaration_forms_and_old_ticket_on_upgrade() {
     // Before for_ticket, gpu.order.approved (declared under its power) was not there either.
     old.verbs
         .retain(|verb| verb.name != verbs::ORDER_FOR_TICKET && verb.name != verbs::ORDER_APPROVED);
-    let body = Arc::new(Before(old.clone(), gpu::body()));
-    let mut s = Seats::of((old, body), now().1);
+    let mut s = Seats::before(old, pack_talk::declaration());
     let lead = s.lead;
     let (placed, waits) = (s.job("placed before"), s.job("placed after"));
     let at = [&placed, &waits].map(|job| s.authorize(lead, job).at);

@@ -3,22 +3,54 @@
 use crate::laboratory::*;
 use core_gate::core_body::part_b::line::LineSeen;
 use core_gate::types::CallAnswer;
-use core_line::{LineId, Unit, UnitClass};
-use core_pack_api::ActInput;
+use core_line::LineId;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys, kinds, verbs, words};
 use proofs_host::{Vault, decode, done, refused};
+
+proptest::proptest! {
+    #[test]
+    fn each_signal_is_due_once_as_the_run_passes_it(limit in 1..=u64::MAX) {
+        use pack_gpu_jobs::step::{Due::{Checkpoint, Stop, Warning}, due};
+
+        for maximum in [1, 1_000, u64::MAX, limit] {
+            let start = Moment(1_000.min(u64::MAX - maximum));
+            let at = |percent: u128| {
+                let elapsed = (u128::from(maximum) * percent).div_ceil(100);
+                Moment(start.0 + elapsed as u64)
+            };
+
+            // Checkpoints sharing a millisecond coalesce to the highest one.
+            let mut signals = std::collections::BTreeMap::new();
+            for percent in [50u8, 80, 95] {
+                signals.insert(at(percent.into()), vec![Checkpoint(percent)]);
+            }
+            signals.get_mut(&at(95)).unwrap().push(Warning);
+            signals.entry(at(100)).or_default().push(Stop);
+
+            let mut last = start;
+            for (now, expected) in signals {
+                let before = Moment(now.0 - 1);
+                assert!(due(start, maximum, last, before).is_empty());
+                assert_eq!(due(start, maximum, before, now), expected);
+                last = now;
+            }
+            assert_eq!(due(start, maximum, start, last), [Checkpoint(95), Warning, Stop]);
+            assert_eq!(due(start, maximum, last, last), [Stop]);
+            assert_eq!(due(start, maximum, last, start), [Stop]);
+            assert_eq!(due(start, 0, start, start), [Stop]);
+        }
+    }
+}
 
 /// The provider's quote of a box for one attempt of 600 s: that, the time its output is kept, its start, its end and
 /// the rounding, in seconds at the rate.
 const AMOUNT: u64 = 43_891 * RATE;
 
-/// A vault with a provider of boxes, the Owner's cash line with this cap, and an order that may rent from it.
 struct Renting {
     v: Vault,
     scope: Scope,
@@ -28,12 +60,8 @@ struct Renting {
 
 fn renting(cap: u64, asks: Option<&str>) -> Renting {
     let (mut v, scope) = vault(true, asks);
-    let owner = v.owner_person();
-    let unit = Unit::new(UnitClass::Cash, UNIT_OF_PAYER);
-    let line = v.open_line_with_cap(owner, unit, world(), cap as i64);
-    let account = format!("{STAND_IN}/{}", id("account").to_hex());
-    let lines = Value::List(vec![Value::Text(line.0.to_hex())]);
-    v.put_setting(keys::RENT_ACCOUNTS, Value::Map([(account, lines)].into()));
+    let line = rent::line(&mut v, world(), cap as i64);
+    rent::accounts(&mut v, &[line], &[id("account")]);
     let order = order(&mut v, &pin("rents"), world(), |o| {
         (o.rent_from, o.cutoff_ms) = (Some(line.0), Some(600_000));
     });
@@ -47,22 +75,11 @@ fn renting(cap: u64, asks: Option<&str>) -> Renting {
 
 impl Renting {
     fn args(&self) -> RentArgs {
-        RentArgs {
-            order: self.order,
-            n: 1,
-            provider: STAND_IN,
-            account: id("account"),
-            class: String::new(),
-            region: String::new(),
-        }
+        rent::first(self.order, id("account"), "", "")
     }
 
     fn rent(&mut self, amount: u64) -> CallAnswer {
-        let told = ActInput {
-            payer: Some(self.line.0),
-            amount: Some(amount),
-            ..frame(bytes(&self.args()))
-        };
+        let told = rent::payment(&self.args(), self.line, amount);
         self.v.owner_frame(verbs::BOX_RENT, told, world())
     }
 
@@ -70,14 +87,12 @@ impl Renting {
         decode(&done(self.rent(AMOUNT), &verbs::BOX_RENT).0)
     }
 
-    /// What the line counts as held and as spent.
     fn counted(&mut self) -> (u64, u64) {
         let read = Name::new("line.read");
         let seen: LineSeen = self.v.owner(read, &self.line, core_vault::log::log_place());
         (seen.held, seen.spent)
     }
 
-    /// The one box as its row stands, with the row's version and the marks of held requests to take it down.
     fn row(&mut self) -> (BoxRow, Id, usize) {
         let rows = self.v.rows_and_reopen();
         let row = &rows
@@ -94,30 +109,12 @@ impl Renting {
         (row.state, row.downs)
     }
 
-    fn known<T>(&self, change: impl FnOnce(&mut Rented) -> T) -> T {
-        change(self.scope.known().boxes.values_mut().next().unwrap())
-    }
-
-    fn shows_up(&self, resource: &str) {
-        let resource = resource.into();
-        let (rate, machine) = (RATE, None);
-        self.known(|one| {
-            one.state = RentState::Up {
-                resource,
-                rate,
-                machine,
-            }
-        });
-    }
-
-    /// The requests to take the box down that reached the provider.
     fn downs(&self) -> Vec<RentDown> {
-        self.known(|one| one.downs.clone())
+        self.scope.rental(|one| one.downs.clone())
     }
 
-    /// The provider's sweep shows its box under this name; the boxes the Owner is then told he does not know.
     fn sweep(&mut self, resource: &str) -> Vec<UnknownBoxSeen> {
-        let key_label = self.known(|one| key_label(one.up.key));
+        let key_label = self.scope.rental(|one| key_label(one.up.key));
         let status = "RUNNING".into();
         let boxes = vec![ReportedBox {
             resource: resource.into(),
@@ -135,8 +132,6 @@ impl Renting {
     }
 }
 
-/// A rent carries the provider's quote and no other amount, within the line's cap, and leaves once with the end the
-/// provider must enforce; a box whose output is not held is not let go.
 #[test]
 fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount_is_counted_and_one_box_is_asked_with_an_end()
  {
@@ -154,7 +149,7 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
         (&rented.state, r.counted()),
         (&BoxState::Asked, (0, AMOUNT))
     );
-    let up = r.known(|one| one.up.clone());
+    let up = r.scope.rental(|one| one.up.clone());
     assert_eq!(
         (up.ends_at, up.class.as_str()),
         (rented.ends_at, "one-card")
@@ -178,7 +173,7 @@ fn a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_
     for written_off in [false, true] {
         let mut r = renting(AMOUNT, None);
         let box_id = r.rented().box_id;
-        r.known(|one| {
+        r.scope.rental(|one| {
             let told = one.told.as_mut().unwrap();
             (told.sent, told.not_confirmed) = (false, true);
         });
@@ -209,7 +204,7 @@ fn a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_
                 "a box that is owed a let-go is no unknown one"
             );
         } else {
-            r.shows_up("box-2");
+            r.scope.rental(|one| one.state = rent::up("box-2", None));
         }
         passes(&mut r.v, 5);
         let [down] = &r.downs()[..] else { panic!() };
@@ -232,11 +227,10 @@ fn a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_
     }
 }
 
-/// A box that is up and whose order closed: its let-go is due at the next pass, and again after `wait` ms.
 fn to_let_go(asks: Option<&str>, wait: i64) -> Renting {
     let mut r = renting(AMOUNT, asks);
     r.rented();
-    r.shows_up("box-1");
+    r.scope.rental(|one| one.state = rent::up("box-1", None));
     passes(&mut r.v, 2);
     assert_eq!(r.state(), (BoxState::Up, 0));
     cancel(&mut r.v, r.order);
@@ -244,13 +238,13 @@ fn to_let_go(asks: Option<&str>, wait: i64) -> Renting {
     r
 }
 
-/// A delete the provider refused, or whose box it still shows, is asked again after the wait and not before.
 #[test]
 fn a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it()
  {
     let mut r = to_let_go(None, 100_000);
     let word = words::NO_SCOPE;
-    r.known(|one| one.down_answers.push_back(RentState::Refused { word }));
+    r.scope
+        .rental(|one| one.down_answers.push_back(RentState::Refused { word }));
     passes(&mut r.v, 1);
     assert_eq!((r.state(), r.downs().len()), ((BoxState::LettingGo, 1), 1));
     passes(&mut r.v, 3);
@@ -270,7 +264,7 @@ fn a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_passes_of_i
     for _ in 0..5 {
         passes(&mut r.v, 1);
         let term = (true, 2, Moment(r.v.now() + 400_000));
-        r.known(|one| one.term = Some(term));
+        r.scope.rental(|one| one.term = Some(term));
         assert_eq!((r.v.open_asks().len() - before, r.downs().len()), (1, 0));
         let (_, now, marks) = r.row();
         assert_eq!((now, marks), (version, 1));
@@ -309,21 +303,9 @@ fn a_second_rent_for_the_same_attempt_is_refused() {
 #[test]
 fn a_rent_takes_its_money_only_from_the_line_the_order_named() {
     let mut r = renting(AMOUNT, None);
-    let owner = r.v.owner_person();
-    let unit = Unit::new(UnitClass::Cash, UNIT_OF_PAYER);
-    let other = r.v.open_line_with_cap(owner, unit, world(), AMOUNT as i64);
-    // The account is named for both lines: only the order's own word decides which one may pay for it.
-    let account = format!("{STAND_IN}/{}", id("account").to_hex());
-    let lines = Value::List(vec![
-        Value::Text(r.line.0.to_hex()),
-        Value::Text(other.0.to_hex()),
-    ]);
-    r.v.put_setting(keys::RENT_ACCOUNTS, Value::Map([(account, lines)].into()));
-    let told = ActInput {
-        payer: Some(other.0),
-        amount: Some(AMOUNT),
-        ..frame(bytes(&r.args()))
-    };
+    let other = rent::line(&mut r.v, world(), AMOUNT as i64);
+    rent::accounts(&mut r.v, &[r.line, other], &[id("account")]);
+    let told = rent::payment(&r.args(), other, AMOUNT);
     let refusal = refused(r.v.owner_frame(verbs::BOX_RENT, told, world()));
     assert_eq!(refusal.word, words::NOT_THE_ORDERS_LINE, "{refusal:?}");
     assert!(r.scope.known().boxes.is_empty(), "no box was asked for");
