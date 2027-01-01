@@ -415,7 +415,7 @@ pub fn own_reach(s: &StoredSlate, caller: Id) -> bool {
 
 /// A slate's words as its record reads now, against the two hashes its row holds. What arrives is data: the
 /// record is Memory's, and another hand's verb of Memory's (a redaction, an archive) reaches it.
-pub(crate) enum Words {
+enum Words {
     /// The record reads and both hashes, worked out again from it, are the row's.
     Read(SlateWords),
     /// The view gives no record of the slate (archived, or not shown).
@@ -453,13 +453,10 @@ fn slate_words(view: &dyn View, id: Id, s: &StoredSlate) -> Words {
     let Some(row) = view.get(&record_key(RecordId(id))).filter(|row| row.kind == kinds::DESCRIPTION) else {
         return Words::NotAtHand;
     };
-    checked(s, row.read::<RecordBody>().and_then(|body| record::read(&body.text)))
-}
-
-// Modes live only in the slate, never in the record visible through Memory.
-// All consumers get the same rows whose hash was checked.
-pub(crate) fn checked(s: &StoredSlate, read: Option<SlateWords>) -> Words {
-    let Some(mut words) = read else { return Words::Broken };
+    let Some(mut words) = row.read::<RecordBody>().and_then(|body| record::read(&body.text)) else {
+        return Words::Broken;
+    };
+    // Modes live only in the slate, never in the record visible through Memory.
     if words.rows.len() != s.modes.len() || delta::description_hash(&words.description) != s.description_hash {
         return Words::Broken;
     }
