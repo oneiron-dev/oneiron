@@ -15,7 +15,7 @@ use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use forms_tasks::{
     AskArgs, AskArgsFirst, AskSeen, Asked, Brief, ByOriginArgs, ByOriginSeen, CreateArgs, Created,
-    DispatchQuery, DispatchSeen, ExpectedState, FinishArgs, Judged, KeyedAskArgs, KeyedAsked, ListQuery,
+    DispatchQuery, DispatchSeen, ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery,
     ListSeen, Moved, OriginTask, ResultRow,
     ResultSeen, ReviewSeen, ReviewedCreateArgs, ReviseArgs, Revised, SettlementRow, TaskRef,
     TaskReview, TaskSeen, TaskShortName, TaskWait, TrackerChanged, TrackerHow, TrackerTold, WaitSeen,
@@ -542,6 +542,8 @@ pub struct ReportArgs {
     pub text: String,
     pub blocked_on: Vec<Id>,
 }
+
+include!("../../forms-tasks/src/finish.rs");
 
 // ---------------------------------------------------------------------------------------------
 // The ask

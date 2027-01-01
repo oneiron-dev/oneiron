@@ -1,20 +1,14 @@
 //! A try its holder pauses is set aside with where its work stands, and nobody takes the task until that very pause
 //! is resumed; a legacy question is closed and answered in one act; and older bytes and vaults read on.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_pack_api::Version;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-};
-use laboratory::*;
+use core_pack_api::base::register::Name;
 use pack_tasks::forms::*;
-use pack_tasks::{TasksBody, body, declaration, kinds, verbs, words};
-use proofs_host::{Build, LetIn, decode, done};
+use pack_tasks::{body, declaration, kinds, verbs, words};
+use proofs_host::models::encode as bytes;
+use proofs_host::{Build, LetIn, decode, done, openings::overlaid};
 
 const WRONG_STATE: Name = words::NOT_IN_THAT_STATE;
 
@@ -31,11 +25,6 @@ fn pause_of(task: Id, attempt: Id) -> PauseArgs {
     }
 }
 
-fn take(t: &mut Tasks, by: &LetIn, task: Id) -> Id {
-    t.moved(Some(by), verbs::TAKE, &of(task)).attempt.unwrap()
-}
-
-/// The holder pauses the try: the pause's id.
 fn pause(t: &mut Tasks, by: &LetIn, args: &PauseArgs, state: TaskState) -> Id {
     assert_eq!(t.moved(Some(by), verbs::PAUSE, args).state, state);
     let told = t.tries(None, args.task).pauses.pop().unwrap();
@@ -43,23 +32,12 @@ fn pause(t: &mut Tasks, by: &LetIn, args: &PauseArgs, state: TaskState) -> Id {
         (told.by, told.attempt, told.resumes),
         (who(by), args.attempt, None)
     );
-    let labels = (
-        &told.reason,
-        &told.head,
-        &told.session,
-        &told.session_id,
-        &told.via,
-    );
-    assert_eq!(
-        labels,
-        (
-            &args.reason,
-            &args.head,
-            &args.session,
-            &args.session_id,
-            &args.via
-        )
-    );
+    assert_eq!(told.task, args.task);
+    assert_eq!(told.reason, args.reason);
+    assert_eq!(told.head, args.head);
+    assert_eq!(told.session, args.session);
+    assert_eq!(told.session_id, args.session_id);
+    assert_eq!(told.via, args.via);
     told.id
 }
 
@@ -68,7 +46,7 @@ fn holder_pause_and_operator_resume() {
     let mut t = Tasks::open();
     let (one, two) = (t.member("One"), t.member("Two"));
     let task = t.create(None, &open("mend the fence"));
-    let first = take(&mut t, &one, task);
+    let first = t.begin(Some(&one), verbs::TAKE, task);
     let args = pause_of(task, first);
     let id = pause(&mut t, &one, &args, TaskState::Open);
     t.v.reopen();
@@ -90,7 +68,7 @@ fn holder_pause_and_operator_resume() {
     assert_eq!(t.steer(&resume).state, TaskState::Open);
     let after = t.tries(None, task);
     assert_eq!((after.pauses.len(), after.pauses[1].resumes), (2, Some(id)));
-    let second = take(&mut t, &two, task);
+    let second = t.begin(Some(&two), verbs::TAKE, task);
     let now = t.tries(None, task);
     assert_eq!(now.tries[0], before.tries[0]);
     assert_eq!((now.tries[1].number, now.tries[1].attempt), (2, second));
@@ -103,7 +81,7 @@ fn pause_guards_and_replays() {
     let mut t = Tasks::open();
     let (one, two) = (t.member("One"), t.member("Two"));
     let task = t.create(None, &open("mend the fence"));
-    let first = take(&mut t, &one, task);
+    let first = t.begin(Some(&one), verbs::TAKE, task);
     let args = pause_of(task, first);
     assert_eq!(t.no(None, verbs::PAUSE, &args), words::NOT_HOLDER);
     assert_eq!(t.no(Some(&two), verbs::PAUSE, &args), words::NOT_HOLDER);
@@ -137,13 +115,8 @@ fn pause_guards_and_replays() {
     };
     assert_eq!(t.no(None, verbs::REVISE, &revise), WRONG_STATE);
     let change = SteerArgs::Change(SteerChange {
-        task,
         open_to_take,
-        line: None,
-        objective: None,
-        done_means: None,
-        waits_on: None,
-        short_name: None,
+        ..unchanged(task)
     });
     assert_eq!(t.no(None, verbs::STEER, &change), WRONG_STATE);
     let resume = |pause| SteerArgs::Resume { task, pause };
@@ -152,7 +125,7 @@ fn pause_guards_and_replays() {
     let resume = resume(id);
     t.steer(&resume);
     assert_eq!(t.no(None, verbs::STEER, &resume), WRONG_STATE);
-    let attempt = take(&mut t, &one, task);
+    let attempt = t.begin(Some(&one), verbs::TAKE, task);
     assert_eq!(t.no(Some(&one), verbs::PAUSE, &args), words::CLOSED_TRY);
     let head = "0".repeat(64);
     let fresh = pause(
@@ -188,10 +161,7 @@ fn paused_assignment_cannot_be_taken() {
         },
     );
     let other = t.create(None, &open("another"));
-    let first = t
-        .moved(Some(&one), verbs::ACCEPT, &of(task))
-        .attempt
-        .unwrap();
+    let first = t.begin(Some(&one), verbs::ACCEPT, task);
     let id = pause(&mut t, &one, &pause_of(task, first), TaskState::Assigned);
     for verb in [verbs::TAKE, verbs::ACCEPT] {
         assert_eq!(t.no(Some(&one), verb, &of(task)), WRONG_STATE);
@@ -219,7 +189,7 @@ fn paused_assignment_cannot_be_taken() {
         t.no(Some(&two), verbs::TAKE, &of(task)),
         words::NOT_ASSIGNEE
     );
-    assert_ne!(take(&mut t, &one, task), first);
+    assert_ne!(t.begin(Some(&one), verbs::TAKE, task), first);
     // A task that was never open to take is not paused.
     let open_to_take = Some(false);
     let named = t.create(
@@ -229,10 +199,7 @@ fn paused_assignment_cannot_be_taken() {
             ..given("hers alone", &one)
         },
     );
-    let attempt = t
-        .moved(Some(&one), verbs::ACCEPT, &of(named))
-        .attempt
-        .unwrap();
+    let attempt = t.begin(Some(&one), verbs::ACCEPT, named);
     assert_eq!(
         t.no(Some(&one), verbs::PAUSE, &pause_of(named, attempt)),
         WRONG_STATE
@@ -303,35 +270,6 @@ fn close_with_done_is_atomic() {
 }
 
 /// The body of now under the pin of the pack before it could pause.
-struct Before(Declaration, TasksBody);
-
-impl CompiledBody for Before {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        self.1.call(name, cx, view, input, core)
-    }
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.1.hook(hook, cx, view, point)
-    }
-}
-
-/// A try taken before the upgrade is paused after it. The steering's acts keep their tags in the bytes of others,
-/// and a history told before there were pauses still reads.
 #[test]
 fn old_bytes_and_upgrade() {
     let mut old = declaration();
@@ -341,14 +279,13 @@ fn old_bytes_and_upgrade() {
     for kind in &mut old.kinds {
         kind.erased_with.retain(|erased| *erased != kinds::ENTRY);
     }
-    let mut v = proofs_host::Vault::open(
-        Build::default().with_pack(old.clone(), Before(old.clone(), body())),
-    );
+    let before = overlaid(&old, body(), |_, _, _, _, _, _| None);
+    let mut v = proofs_host::Vault::open(Build::default().with_pack(old.clone(), before));
     v.install(&old);
-    let mut t = Tasks { v };
+    let mut t = Tasks { v, place: project() };
     let one = t.member("Builder");
     let task = t.create(None, &open("mend the fence"));
-    let attempt = take(&mut t, &one, task);
+    let attempt = t.begin(Some(&one), verbs::TAKE, task);
     let args = pause_of(task, attempt);
     assert_eq!(
         t.no(Some(&one), verbs::PAUSE, &args),
@@ -384,20 +321,11 @@ fn old_bytes_and_upgrade() {
         },
         Placing::First,
     );
-    let change = SteerChange {
-        task,
-        line: None,
-        objective: None,
-        done_means: None,
-        waits_on: None,
-        open_to_take: None,
-        short_name: None,
-    };
-    let (kind, text) = (TryDisposition::Continued, "go".to_string());
-    let reason = || text.clone();
+    let kind = TryDisposition::Continued;
+    let reason = || "go".to_owned();
     let tags = [
         SteerArgs::Add(row.clone()),
-        SteerArgs::Change(change),
+        SteerArgs::Change(unchanged(task)),
         SteerArgs::Order { task, to },
         SteerArgs::Close {
             task,
@@ -434,13 +362,9 @@ fn old_bytes_and_upgrade() {
         },
     ];
     for (tag, act) in tags.iter().enumerate() {
-        assert_eq!(
-            (
-                usize::from(bytes(act)[0]),
-                &decode::<SteerArgs>(&bytes(act))
-            ),
-            (tag, act)
-        );
+        let encoded = bytes(act);
+        assert_eq!(usize::from(encoded[0]), tag);
+        assert_eq!(decode::<SteerArgs>(&encoded), *act);
     }
     assert_eq!(bytes(&tags[7]), bytes(&(7u8, task, attempt, kind, "go")));
     assert_eq!(bytes(&tags[10]), bytes(&(10u8, task, 2u32, "go")));
@@ -453,10 +377,9 @@ fn an_earlier_form_of_a_list_reads_on_and_a_broken_one_does_not() {
     let mut t = Tasks::open();
     let after = t.create(None, &CreateArgs::line("mend the fence"));
     let first = bytes(&ListArgsFirst::default());
-    let ready_only = true;
     let with_after = ListArgs {
         after: Some(after),
-        ready_only,
+        ready_only: true,
         ..ListArgs::default()
     };
     let whole = bytes(&with_after);

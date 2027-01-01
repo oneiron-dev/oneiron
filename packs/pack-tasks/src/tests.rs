@@ -89,37 +89,45 @@ fn any_fact() -> impl Strategy<Value = FactSeen> {
     ]
 }
 
+fn orders<T: Clone + std::fmt::Debug>(rows: Vec<T>) -> impl Strategy<Value = (Vec<T>, Vec<T>)> {
+    (Just(rows.clone()), Just(rows).prop_shuffle())
+}
+
+fn any_words() -> impl Strategy<Value = Vec<WordSeen>> {
+    let answer = (BEA..BEA + 4, prop::sample::select(vec!["a", "b", "zz"]), 1u64..6);
+    prop::collection::vec(answer, 0..10).prop_map(|answers| {
+        answers.into_iter().enumerate().map(|(n, (by, option, at))| word(n as u8, by, option, at)).collect()
+    })
+}
+
 proptest! {
-    /// Facts meet as a set: the same facts in any order, and with any of them repeated, fold to the same standing.
     #[test]
-    fn the_fold_of_the_facts_gives_the_same_standing_in_any_order(facts in prop::collection::vec(any_fact(), 0..12), seed in any::<u64>(), open in any::<bool>()) {
+    fn the_fold_of_the_facts_gives_the_same_standing_in_any_order(
+        (facts, mut shuffled) in prop::collection::vec(any_fact(), 0..12).prop_flat_map(orders),
+        open in any::<bool>(),
+    ) {
         let rules = FoldRules { lead: None, open_to_take: open, is_ask: false };
-        let closed: BTreeSet<Id> = [id(50)].into_iter().collect();
-        let mut shuffled = facts.clone();
-        let len = shuffled.len().max(1);
-        for at in 0..shuffled.len() {
-            shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
-        }
+        let closed = BTreeSet::from([id(50)]);
         shuffled.extend(facts.iter().take(2).cloned());
         prop_assert_eq!(fold(&facts, &closed, &closed, &rules), fold(&shuffled, &closed, &closed, &rules));
     }
 
-    /// The same words in any order give the same counted words and the same settlement, under every rule.
     #[test]
-    fn the_same_words_in_any_order_give_the_same_settlement(said in prop::collection::vec((0u8..4, 0u8..3, 1u64..6), 0..10), rule in 0u8..4, seed in any::<u64>()) {
-        let spec = AskSpec { decide: match rule { 0 => Some(Decide::First), 1 => Some(Decide::All { answer: "a".into() }), 2 => Some(Decide::AtLeast { count: 2, answer: "a".into() }), _ => None }, ..ask(&[BEA, CAL, 4]) };
-        let words: Vec<WordSeen> = said.iter().enumerate().map(|(n, (by, option, at))| WordSeen { id: id(n as u8), by: id(BEA + by), option: ["a", "b", "zz"][*option as usize].into(), at: Moment(*at) }).collect();
-        let mut shuffled = words.clone();
-        let len = shuffled.len().max(1);
-        for at in 0..shuffled.len() {
-            shuffled.swap(at, (seed as usize).wrapping_mul(at + 3) % len);
+    fn the_same_words_in_any_order_give_the_same_settlement(
+        (words, shuffled) in any_words().prop_flat_map(orders),
+    ) {
+        for decide in [
+            None, Some(Decide::First), Some(Decide::All { answer: "a".into() }),
+            Some(Decide::AtLeast { count: 2, answer: "a".into() }),
+        ] {
+            let spec = AskSpec { decide, ..ask(&[BEA, CAL, 4]) };
+            let counted = ask_rule::counted(&spec, &words);
+            let people: BTreeSet<Id> = counted.iter().map(|word| word.by).collect();
+            prop_assert_eq!(people.len(), counted.len());
+            prop_assert!(counted.iter().all(|word| spec.who.contains(&word.by) && word.option != "zz"));
+            prop_assert_eq!(counted, ask_rule::counted(&spec, &shuffled));
+            prop_assert_eq!(ask_rule::settle(&spec, &words), ask_rule::settle(&spec, &shuffled));
         }
-        prop_assert_eq!(ask_rule::counted(&spec, &words), ask_rule::counted(&spec, &shuffled));
-        prop_assert_eq!(ask_rule::settle(&spec, &words), ask_rule::settle(&spec, &shuffled));
-        // One counted word for each person asked, each for an option of the ask.
-        let counted = ask_rule::counted(&spec, &words);
-        let people: BTreeSet<Id> = counted.iter().map(|word| word.by).collect();
-        prop_assert!(people.len() == counted.len() && counted.iter().all(|word| spec.who.contains(&word.by) && word.option != "zz"));
     }
 }
 

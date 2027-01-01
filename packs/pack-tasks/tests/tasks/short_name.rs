@@ -5,9 +5,10 @@ use crate::laboratory::*;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
-use core_pack_api::rows::store::{Row, RowKey};
+use core_pack_api::rows::store::RowKey;
 use pack_tasks::forms::*;
-use pack_tasks::{PACK, verbs, words};
+use pack_tasks::{verbs, words};
+use proofs_host::models::encode as bytes;
 use proofs_host::{LetIn, done};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -19,19 +20,6 @@ fn named(create: CreateArgs, short_name: &str) -> ReviewedCreateArgs {
     ReviewedCreateArgs {
         short_name: Some(short_name.into()),
         ..create.into()
-    }
-}
-
-/// A steering change of nothing yet.
-fn unchanged(task: Id) -> SteerChange {
-    SteerChange {
-        task,
-        line: None,
-        objective: None,
-        done_means: None,
-        waits_on: None,
-        open_to_take: None,
-        short_name: None,
     }
 }
 
@@ -52,19 +40,9 @@ fn stored(t: &mut Tasks, task: Id) -> Option<String> {
     body.fields.get("short_name").cloned()
 }
 
-/// The rows of the tasks and of their entities.
-fn written(t: &mut Tasks) -> Vec<(RowKey, Row)> {
-    let mut rows = t.v.rows_and_reopen();
-    rows.retain(|(key, _)| key.table == TABLE_ENTITY || key.table.is_under(&PACK));
-    rows
-}
-
-/// What `tasks.get` answers: its bytes, and the task and what is said after it, as a reader of both reads them.
 fn got(t: &mut Tasks, who: Option<&LetIn>, task: Id) -> (Vec<u8>, TaskSeen, TaskReview) {
-    let answer = match who {
-        Some(who) => t.v.call_as(&who.key, verbs::GET, &of(task), project()),
-        None => t.v.owner_answer(verbs::GET, &of(task), project()),
-    };
+    let input = proofs_host::openings::plain(&of(task));
+    let answer = t.v.call(who.map(|p| p.key), verbs::GET, input, project());
     let output = done(answer, &verbs::GET).0;
     let (seen, review) = postcard::from_bytes(&output).expect("the answer reads");
     (output, seen, review)
@@ -80,11 +58,13 @@ fn page(t: &mut Tasks, verb: Name, args: &impl Serialize) -> (Vec<u8>, ListSeen)
 /// The short names a page gives, which stand in the page's order.
 #[track_caller]
 fn short_names(page: &ListSeen) -> BTreeMap<Id, String> {
-    let order: Vec<Id> = page.tasks.iter().map(|(_, seen)| seen.task).collect();
-    let at = |task: &Id| order.iter().position(|one| one == task).expect("a task of the page");
-    let given: Vec<usize> = page.short_names.iter().map(|named| at(&named.task)).collect();
-    assert!(given.is_sorted(), "in the page's order: {given:?}");
-    page.short_names.iter().map(|named| (named.task, named.short_name.clone())).collect()
+    let mut tasks = page.tasks.iter().map(|(_, seen)| seen.task);
+    let mut names = BTreeMap::new();
+    for named in &page.short_names {
+        assert!(tasks.any(|id| id == named.task), "missing or misplaced task {:?}", named.task);
+        assert!(names.insert(named.task, named.short_name.clone()).is_none());
+    }
+    names
 }
 
 /// Every read of a page: the list, the ready list, the newest first, and the tree.
@@ -258,12 +238,12 @@ fn a_short_name_over_forty_characters_or_with_a_control_character_is_refused_and
         ("Iso\u{2066}late\u{2069}".to_string(), words::INPUT_UNREADABLE),
         ("Mark\u{200F}bidi".to_string(), words::INPUT_UNREADABLE),
     ];
-    let before = written(&mut t);
+    let before = t.stored();
     for (name, word) in &refused {
         assert_eq!(t.no(None, verbs::CREATE, &named(open("refused"), name)), *word, "{name:?}");
         assert_eq!(t.no(None, verbs::STEER, &renamed(task, Some(name))), *word, "{name:?}");
     }
-    assert_eq!(written(&mut t), before, "nothing is written");
+    assert_eq!(t.stored(), before, "nothing is written");
     assert_eq!(got(&mut t, None, task).2.short_name.as_deref(), Some(NAME));
 
     let wide = t.create_reviewed(&named(open("wide"), &forty));

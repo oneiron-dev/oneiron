@@ -4,12 +4,11 @@
 use crate::laboratory::*;
 use core_gate::types::ReceiptEnd;
 use core_grant::Reach;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use forms_dispatch::{Cause, InboxArgs, InboxShown};
 use pack_agent_dispatch::effects::RUN_ROWS;
@@ -38,24 +37,22 @@ fn jobs_at(t: &mut Tasks, at: Moment) -> Vec<Name> {
         .collect()
 }
 
-/// A project that Lee leads and Mira works in.
-fn garden() -> (Tasks, Place, LetIn, LetIn) {
-    let mut t = Tasks::beside_wakes();
-    let place = t.v.start_project("Garden", id("world"));
-    let [lee, mira] = ["Lee", "Mira"].map(|label| t.v.let_in(label, Some(place)));
-    t.v.set_project_seats(place, &[mira.person], Some(lee.person));
-    (t, place, lee, mira)
+fn garden() -> (Tasks, LetIn, LetIn) {
+    let mut t = Tasks::beside_wakes().in_project("Garden");
+    let [lee, mira] = ["Lee", "Mira"].map(|label| t.member(label));
+    t.v.set_project_seats(t.place, &[mira.person], Some(lee.person));
+    (t, lee, mira)
 }
 
 /// The partner kept with the task is woken, though by then the one it is assigned to leads the project: at the due
 /// moment and not before, and never again.
 #[test]
 fn tasks_due_wake_fires_at_due_moment_and_wakes_stored_partner_once() {
-    let (mut t, place, lee, mira) = garden();
+    let (mut t, lee, mira) = garden();
     let at = Moment(t.v.now() + HOUR);
     let peas = due(at, given("plant peas", &mira));
-    let made: Created = t.v.done_by(Some(mira.key), verbs::CREATE, &peas, place);
-    t.v.set_project_seats(place, &[lee.person], Some(mira.person));
+    let task = t.create(Some(&mira), &peas);
+    t.v.set_project_seats(t.place, &[lee.person], Some(mira.person));
     assert!(t.wakes().is_empty());
     assert!(jobs_at(&mut t, Moment(at.0 - 1)).is_empty());
     assert_eq!(jobs_at(&mut t, at), [jobs::DUE]);
@@ -65,7 +62,7 @@ fn tasks_due_wake_fires_at_due_moment_and_wakes_stored_partner_once() {
         cursor: Vec::new(),
         size: None,
     };
-    let inbox: InboxShown = t.v.done_by(Some(lee.key), INBOX, &args, place);
+    let inbox: InboxShown = t.call(Some(&lee), INBOX, &args);
     let inbox: Vec<(Cause, Moment)> = inbox
         .wakes
         .into_iter()
@@ -73,35 +70,30 @@ fn tasks_due_wake_fires_at_due_moment_and_wakes_stored_partner_once() {
         .collect();
     let cause = Cause {
         kind: kinds::TASK,
-        row: RowKey::by_id(TABLE_ENTITY, made.task),
+        row: RowKey::by_id(TABLE_ENTITY, task),
     };
     assert_eq!(inbox, [(cause, at)]);
     assert!(jobs_at(&mut t, Moment(at.0 + HOUR)).is_empty());
-    assert_eq!(t.wakes(), [(who(&lee), made.task)]);
+    assert_eq!(t.wakes(), [(who(&lee), task)]);
 }
 
 /// With no partner kept, though the project has a lead, the one it is assigned to is woken, and for a task that has
 /// neither, nobody. A watcher's due moment stays the job's that writes its result, and wakes nobody.
 #[test]
 fn tasks_due_wake_falls_back_to_assignee_when_no_partner_and_skips_watcher() {
-    let (mut t, place, _, mira) = garden();
+    let (mut t, _, mira) = garden();
     t.v.put_setting(keys::PARTNER, Value::Text("none".into()));
     let watched = Moment(t.v.now() + HOUR);
     let at = Moment(watched.0 + HOUR);
-    let mut create = |args: CreateArgs| -> Id {
-        let made: Created = t.v.owner(verbs::CREATE, &args, place);
-        made.task
-    };
-    let watcher = create(CreateArgs {
+    let watcher = t.create(None, &CreateArgs {
         watch: true,
         ..due(watched, CreateArgs::line("the frost is over"))
     });
-    let beds = create(due(at, given("dig the beds", &mira)));
-    create(due(at, open("turn the compost")));
+    let beds = t.create(None, &due(at, given("dig the beds", &mira)));
+    t.create(None, &due(at, open("turn the compost")));
 
     assert_eq!(jobs_at(&mut t, watched), [jobs::WATCH]);
-    let seen: TaskSeen = t.v.owner(verbs::GET, &of(watcher), place);
-    assert_eq!(seen.state, TaskState::Done);
+    assert_eq!(t.state(watcher), TaskState::Done);
     assert!(t.wakes().is_empty());
     assert_eq!(jobs_at(&mut t, at), [jobs::DUE; 2]);
     assert_eq!(t.wakes(), [(who(&mira), beds)]);
@@ -117,7 +109,7 @@ fn tasks_due_wake_disarms_on_finish_fail_cancel_and_rearms_on_redo() {
     let [finished, redone, failed, cancelled] =
         ["dig", "rake", "sow", "weed"].map(|line| t.create(None, &due(at, given(line, &bea))));
     for task in [finished, redone] {
-        let attempt = t.moved(Some(&bea), verbs::ACCEPT, &of(task)).attempt;
+        let attempt = Some(t.begin(Some(&bea), verbs::ACCEPT, task));
         t.moved(Some(&bea), verbs::FINISH, &result(task, attempt, "done"));
     }
     t.moved(None, verbs::REDO, &note(redone, "once more"));
@@ -167,7 +159,7 @@ fn tasks_due_wake_stands_while_a_result_waits_and_disarms_once_it_is_accepted() 
             ..reviewed(due(at, given(line, &bea)), &rae)
         };
         let task = t.create_reviewed(&asked);
-        let attempt = t.moved(Some(&bea), verbs::ACCEPT, &of(task)).attempt;
+        let attempt = Some(t.begin(Some(&bea), verbs::ACCEPT, task));
         t.moved(Some(&bea), verbs::FINISH, &result(task, attempt, "done"));
         task
     };

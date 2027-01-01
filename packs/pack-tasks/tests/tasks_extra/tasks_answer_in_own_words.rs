@@ -1,15 +1,13 @@
 //! An ask may be answered in the answerer's own words, which settle it as an option would, up to the moment it was
 //! asked until; and callers that send only an option and evidence are answered as before.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
-use laboratory::*;
+use crate::laboratory::*;
 use pack_tasks::ask_rule::ASK_LIMITS;
 use pack_tasks::forms::*;
 use pack_tasks::{jobs, verbs, words};
+use proofs_host::models::encode as bytes;
 use proofs_host::{decode, holds};
 
 const OPTIONS: [&str; 3] = ["A", "B", "C"];
