@@ -8,6 +8,12 @@
 //!   `max_forks` side by side), `seatattach.alive` every heartbeat while a run is carried, ack once, post
 //!   `seatattach.result` with `wood_clone.report` / `shadow_clone.summary` / `wood_clone.failure`, retire runs the
 //!   vault stops listing, back off on an unreachable door, a held call or a missing Grant.
+//! - **Forks of the vault.** What the seat says of the try it hands out (`fork_spec`: archetype, model, harness,
+//!   effort) is what the turn runs as; a run started before the seat carries it is looked up in `dispatch.forks.list`.
+//!   A Shadow Clone that is done while the seat still carries the attempt it belongs to settles its own lane, so that
+//!   the attempt reads its takeaway and goes on.
+//! - **Stops of the vault.** An `alive` that answers a `stop_rev` above 0 ends the run's process group at once. The
+//!   seat hands a cancelled try out no more, so a run it let go of is asked after until its end is known.
 //! - **Turns** run each on their own thread and driver; their events stream back into a per-run buffer that is kept
 //!   on disk as it grows (`stream.partial`). The run id names the turn's process group: [`Supervisor::cancel_run`] is
 //!   `/stop` (`SIGTERM` → grace → `SIGKILL`).
@@ -16,15 +22,17 @@
 //! - **State** is written atomically; after a crash the groups of the runs that were running are ended (checked by
 //!   their run mark first, against pid reuse), their runs queued again, and their lanes released with the fence kept.
 
-use super::door::{DoorError, DoorResult, KagebunshinDoor};
+use super::door::{DoorError, DoorResult, KagebunshinDoor, actor_of};
 use super::dormancy::WoodClone;
 use super::drivers::{DriverFactory, TurnEvent, TurnObserver, TurnOutcome, TurnRequest, WORD_NO_HARNESS, WORD_STOPPED};
 use super::drivers::raw_api::ShadowSettle;
 use super::persist;
 use super::process::{GroupHandle, RunTable, group_gone, signal_group};
 use super::{
-    ClockAnchorKind, DormancyPolicy, Effort, ForkArchetype, HarnessKind, LaneKey, ModelHarnessTuple,
+    ClockAnchorKind, DormancyPolicy, Effort, ForkArchetype, HarnessKind, LaneKey, ModelHarnessTuple, attempt_id,
 };
+use core_base::Id;
+use forms_dispatch::{ForkAnchor, ForkSpec, ForksListed, HarnessWant, LaneClaimArgs, LaneClaimed, LaneSettleArgs, this_vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -46,6 +54,9 @@ pub const WORD_DEFINITION_UNREADABLE: &str = "wood_clone.definition_unreadable";
 pub const WORD_INTERRUPTED: &str = "wood_clone.interrupted";
 pub const WORD_NOT_A_SPAWN: &str = "wood_clone.not_a_spawn";
 pub const WORD_FENCED_OUT: &str = "kagebunshin.fenced_out";
+pub const STREAM_TAKEAWAY: &str = "shadow_clone.takeaway";
+/// How long the claim stands under which a finished Shadow Clone settles its lane.
+const SETTLE_TTL_MS: u64 = 60_000;
 pub const UNREACHABLE_BACKOFF: [u64; 6] = [1, 2, 5, 10, 20, 30];
 pub const NO_GRANT_BACKOFF: [u64; 4] = [10, 20, 40, 60];
 
@@ -197,6 +208,18 @@ pub struct ForkRecord {
     pub parked_until_ms: Option<u64>,
     #[serde(default)]
     pub wood: Option<WoodClone>,
+    /// What the vault says of the fork this run is: its archetype, and what it would like to run on.
+    #[serde(default)]
+    pub fork_spec: Option<ForkSpec>,
+    /// How many attempts stand above this one (a Shadow Clone of a Shadow Clone is at 2).
+    #[serde(default)]
+    pub depth: u32,
+    /// Above 0 once the vault stopped the run.
+    #[serde(default)]
+    pub stop_rev: u64,
+    /// Its lane in the vault was settled, or refuses to be.
+    #[serde(default)]
+    pub lane_settled: bool,
 }
 
 /// One lane's fenced claim.
@@ -470,7 +493,7 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
     fn attach(&mut self) -> DoorResult<()> {
         if self.agent.is_none() {
             match self.door.call("scope.read_rooms", &Value::Null, None, None) {
-                Ok(a) => self.agent = a.pointer("/receipt/actor/id").and_then(Value::as_str).map(str::to_owned),
+                Ok(a) => self.agent = actor_of(&a),
                 Err(DoorError::Refusal { actor: Some(a), .. }) => self.agent = Some(a),
                 Err(e) => return Err(e),
             }
@@ -555,6 +578,10 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             group: None,
             parked_until_ms: None,
             wood: None,
+            fork_spec: None,
+            depth: 0,
+            stop_rev: 0,
+            lane_settled: false,
         };
         self.state.register(record);
         self.log(&format!("run {}: a {} is asked for", short(run), archetype.wire()));
@@ -644,11 +671,24 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         if let Some(brief) = &r.brief {
             return Ok(("inline brief".into(), brief.clone()));
         }
+        let empty = || DoorError::Refusal {
+            verb: "the prompt".into(),
+            word: "wood_clone.prompt_empty".into(),
+            why: "the prompt has no text".into(),
+            actor: None,
+        };
+        // The brief of a Shadow Clone spawned from inside a turn is a record (`DoorShadowSpawner`).
+        if r.prompt["table"].as_str() == Some(core_rows::memory::TABLE_RECORD.as_str()) {
+            let shown = self.door.output("memory.read_row", &r.prompt, Some(&r.place), None)?;
+            let text = shown.pointer("/row/body/text").and_then(Value::as_str).unwrap_or("");
+            let brief = Some(text.to_owned()).filter(|t| !t.trim().is_empty()).ok_or_else(empty)?;
+            return Ok(("a brief from the attempt above".into(), brief));
+        }
         if r.prompt["table"].as_str() != Some("memory.entity") {
             return Err(DoorError::Refusal {
                 verb: "the prompt".into(),
                 word: "wood_clone.prompt_table".into(),
-                why: "a prompt not in memory.entity has no reader here".into(),
+                why: "a prompt in neither memory.entity nor memory.record has no reader here".into(),
                 actor: None,
             });
         }
@@ -661,12 +701,7 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         )?;
         let text = doc["text"].as_str().unwrap_or("").to_owned();
         if text.trim().is_empty() {
-            return Err(DoorError::Refusal {
-                verb: "the prompt".into(),
-                word: "wood_clone.prompt_empty".into(),
-                why: "the prompt's document has no text".into(),
-                actor: None,
-            });
+            return Err(empty());
         }
         let title = self
             .door
@@ -709,12 +744,51 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         Some(ModelHarnessTuple::new(&model, harness, effort))
     }
 
+    /// What the seat says of the try it carries, kept with its run.
+    fn keep_spec(&mut self, run: &str, page: &Value) {
+        let said = match serde_json::from_value::<Option<ForkSpec>>(page["fork_spec"].clone()) {
+            Ok(Some(spec)) => spec,
+            Ok(None) => return,
+            Err(e) => {
+                self.log(&format!("run {}: its fork spec does not read ({e}); its definition alone says what it runs on", short(run)));
+                return;
+            }
+        };
+        if let Some(r) = self.state.forks.get_mut(run)
+            && r.fork_spec.as_ref() != Some(&said)
+        {
+            r.fork_spec = Some(said);
+            self.save();
+        }
+    }
+
+    /// The spec of a run the seat does not carry yet, as the dispatcher lists it. A child of another being, and one
+    /// whose start said no spec, has none.
+    fn listed_spec(&self, run: &str) -> DoorResult<Option<ForkSpec>> {
+        let args = json!({"principal": self.agent(), "include_ended": false});
+        let listed = match self.door.output("dispatch.forks.list", &args, None, None) {
+            Ok(listed) => listed,
+            Err(e @ DoorError::Unreachable(_)) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let listed = serde_json::from_value::<ForksListed>(listed)
+            .map_err(|e| DoorError::Unreachable(format!("dispatch.forks.list does not read: {e}")))?;
+        Ok(listed.forks.into_iter().find(|f| f.child.is_some_and(|c| c.to_hex() == run)).map(|f| f.spec))
+    }
+
     fn start_fork(&mut self, run: &str) -> DoorResult<()> {
-        let r = self.state.forks.get(run).cloned().expect("registered");
+        let mut r = self.state.forks.get(run).cloned().expect("registered");
+        if r.stop_rev > 0 {
+            self.finish_text(run, Some(WORD_STOPPED), "Stopped.");
+            return Ok(());
+        }
         if r.attempts >= MAX_ATTEMPTS {
             let text = format!("Cut off by restarts of the supervisor {} times; not tried again.", r.attempts);
             self.finish_text(run, Some(WORD_INTERRUPTED), &text);
             return Ok(());
+        }
+        if r.fork_spec.is_none() && r.brief.is_none() && self.carried.as_deref() != Some(run) {
+            r.fork_spec = self.listed_spec(run)?;
         }
         let (title, brief) = match self.read_prompt(&r) {
             Ok(t) => t,
@@ -724,7 +798,7 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             }
             Err(e) => return Err(e),
         };
-        let launch = if r.brief.is_some() {
+        let mut launch = if r.brief.is_some() {
             json!({"definition": "inline", "models": [r.tuple.model], "harness": r.tuple.harness.wire(),
                 "effort": r.tuple.effort.wire()})
         } else {
@@ -738,6 +812,21 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
                 Err(e) => return Err(e),
             }
         };
+        if let Some(spec) = &r.fork_spec {
+            if let Err(named) = honor(&mut launch, &spec.want) {
+                let text = format!("Its fork asks for the harness {named}; no harness of that name is here.");
+                self.finish_text(run, Some(WORD_NO_HARNESS), &text);
+                return Ok(());
+            }
+            r.archetype = ForkArchetype::of_spec(spec);
+            launch["clone"] = json!(r.archetype.wire());
+            r.depth = match &spec.anchor {
+                ForkAnchor::Attempt { attempt, .. } if r.archetype == ForkArchetype::ShadowClone => {
+                    self.state.forks.values().find(|p| attempt_id(&p.run) == *attempt).map_or(1, |p| p.depth + 1)
+                }
+                _ => 0,
+            };
+        }
         let Some(tuple) = self.tuple_of(&launch) else {
             let text = format!("{} names {}; no harness here serves it.", launch["definition"], launch["models"][0]);
             self.finish_text(run, Some(WORD_NO_HARNESS), &text);
@@ -806,7 +895,7 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             workdir: work,
             native_ref: r.native_ref.clone(),
             env,
-            depth: 0,
+            depth: r.depth,
             cancel: cancel.clone(),
         };
         let (send, events) = mpsc::channel();
@@ -830,6 +919,8 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             st.attempts = attempts;
             st.status = ForkStatus::Running;
             st.archetype = archetype;
+            st.fork_spec = r.fork_spec;
+            st.depth = r.depth;
             st.tuple = tuple.clone();
             st.lane = lane;
             st.epoch = epoch;
@@ -970,15 +1061,134 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         self.log(&format!("run {}: {said} ({} chars)", short(run), text.len()));
     }
 
+    /// One `seatattach.alive` for `run`: whether the vault has stopped it just now, and whether its result has landed.
+    /// A stop ends the run's process group before this returns. A cancelled try has an end too: that is the vault's
+    /// own, and no result of this run.
+    fn beat(&mut self, run: &str) -> DoorResult<(bool, bool)> {
+        let alive = self
+            .door
+            .output("seatattach.alive", &json!({"agent": self.agent(), "run": run}), None, None)?;
+        self.last_alive.insert(run.into(), Instant::now());
+        let stop_rev = alive["stop_rev"].as_u64().unwrap_or(0);
+        let landed = stop_rev == 0 && alive["result"].as_bool().unwrap_or(false);
+        Ok((stop_rev > 0 && self.stopped_by_the_vault(run, stop_rev), landed))
+    }
+
+    /// Stop `run` because the vault did; `false` when that is done already.
+    fn stopped_by_the_vault(&mut self, run: &str, stop_rev: u64) -> bool {
+        let Some(r) = self.state.forks.get_mut(run).filter(|r| r.stop_rev == 0) else { return false };
+        r.stop_rev = stop_rev;
+        let waits = matches!(r.status, ForkStatus::Queued | ForkStatus::Parked);
+        self.save();
+        self.log(&format!("run {}: stopped in the vault", short(run)));
+        if !self.cancel_run(run) && waits {
+            self.finish_text(run, Some(WORD_STOPPED), "Stopped.");
+        }
+        true
+    }
+
+    /// The runs the seat handed out and hands out no more, while they are not settled here. A cancel looks so from
+    /// outside: the try has its end, and `alive` says that it was stopped until the dispatcher has heard it. After
+    /// that there is no such try, and nothing the run still does can land: it is stopped the same way.
+    fn watch_let_go(&mut self, carried: Option<&str>) -> DoorResult<()> {
+        let let_go: Vec<String> = self.last_alive.keys().filter(|run| Some(run.as_str()) != carried).cloned().collect();
+        for run in let_go {
+            let Some(r) = self.state.forks.get(&run).filter(|r| r.status.unsettled()) else {
+                self.last_alive.remove(&run);
+                continue;
+            };
+            let stopped = r.stop_rev > 0;
+            if stopped && r.status == ForkStatus::Finished {
+                // The stop's own settlement. The vault has its end already: a first result it is not, and a try the
+                // dispatcher has heard takes none.
+                if self.post_after.get(&run).is_some_and(|t| Instant::now() < *t) {
+                    continue;
+                }
+                match self.post(&run) {
+                    Err(DoorError::Refusal { .. }) => self.posted(&run, "the vault ended this try itself"),
+                    done => done?,
+                }
+                continue;
+            }
+            if stopped || self.last_alive.get(&run).is_some_and(|t| t.elapsed() < self.cfg.heartbeat) {
+                continue;
+            }
+            match self.beat(&run) {
+                Ok((_, true)) => self.posted(&run, "after an approval"),
+                Err(DoorError::Refusal { word, .. }) if word == "seatattach.not_this_try" => {
+                    self.stopped_by_the_vault(&run, 1);
+                }
+                beat => {
+                    beat?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A Shadow Clone that is done before the seat carries it cannot post its result yet: the seat carries one try at
+    /// a time, and that may be the very attempt that waits for this clone. Its lane is settled instead, with its
+    /// takeaway, which ends the fork for whoever lists it. The result is posted when the seat hands the try out.
+    fn settle_lanes(&mut self, carried: Option<&str>) -> DoorResult<()> {
+        let done: Vec<ForkRecord> = self
+            .state
+            .forks
+            .values()
+            .filter(|r| r.status == ForkStatus::Finished && !r.lane_settled && Some(r.run.as_str()) != carried)
+            .filter(|r| r.archetype == ForkArchetype::ShadowClone)
+            .cloned()
+            .collect();
+        for r in done {
+            let ids = (read_id(&self.agent()), read_id(&r.run));
+            let (Some(spec), (Some(agent), Some(child))) = (&r.fork_spec, ids) else { continue };
+            let claim = LaneClaimArgs {
+                lane: spec.lane(this_vault(), agent, child),
+                run_id: child,
+                home_term: 0,
+                fork_incarnation: r.attempts.into(),
+                ttl_ms: SETTLE_TTL_MS,
+                spec: None,
+            };
+            let report = std::fs::read_to_string(self.fork_dir(&r.run).join("report.md")).unwrap_or_default();
+            let takeaway = match &r.word {
+                None => takeaway_of(report.trim()),
+                Some(word) => format!("It failed ({word}): {}", report.trim()),
+            };
+            let settled = match self.door.output("dispatch.lane.claim", &json!(claim), Some(&r.place), None) {
+                Ok(claimed) => match serde_json::from_value(claimed) {
+                    Ok(LaneClaimed::Claimed(fence)) => {
+                        let args = LaneSettleArgs { fence, ended: true, native_thread_ref: None, takeaway: Some(takeaway) };
+                        self.door.output("dispatch.lane.settle", &json!(args), Some(&r.place), None)
+                    }
+                    // Somebody else drives it: asked again on the next pass.
+                    Ok(LaneClaimed::Queued { .. }) => continue,
+                    Err(e) => Err(DoorError::Held(format!("the claim does not read ({e}); it"))),
+                },
+                Err(e) => Err(e),
+            };
+            let how = match settled {
+                Ok(_) => "its lane is settled".to_owned(),
+                Err(e @ DoorError::Unreachable(_)) => return Err(e),
+                Err(e) => format!("its lane is not settled: {e}"),
+            };
+            if let Some(st) = self.state.forks.get_mut(&r.run) {
+                st.lane_settled = true;
+            }
+            self.save();
+            self.log(&format!("run {}: {how}", short(&r.run)));
+        }
+        Ok(())
+    }
+
     fn serve_carried(&mut self, run: &str, wakes: &[String]) -> DoorResult<()> {
         let Some(r) = self.state.forks.get(run).cloned() else { return Ok(()) };
         let due = self.last_alive.get(run).is_none_or(|t| t.elapsed() >= self.cfg.heartbeat);
         if due {
-            let alive = self
-                .door
-                .output("seatattach.alive", &json!({"agent": self.agent(), "run": run}), None, None)?;
-            self.last_alive.insert(run.into(), Instant::now());
-            if alive["result"].as_bool().unwrap_or(false) {
+            let (stopped, landed) = self.beat(run)?;
+            if stopped {
+                return Ok(());
+            }
+            if landed {
                 self.posted(run, "after an approval");
                 return Ok(());
             }
@@ -1024,8 +1234,13 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             None => json!("Ended"),
         };
         let label = r.archetype.stream_label(r.word.is_some());
-        let args = json!({"agent": self.agent(), "run": run, "end": end,
-            "streams": [{"label": label, "bytes": report, "used_a_secret": false}]});
+        let mut streams = vec![json!({"label": label, "bytes": report, "used_a_secret": false})];
+        if r.word.is_none() && r.archetype == ForkArchetype::ShadowClone {
+            // What the dispatcher keeps of a settled clone for its parent: the stream of this name, before any other.
+            let takeaway = takeaway_of(&String::from_utf8_lossy(&report));
+            streams.push(json!({"label": STREAM_TAKEAWAY, "bytes": takeaway.as_bytes(), "used_a_secret": false}));
+        }
+        let args = json!({"agent": self.agent(), "run": run, "end": end, "streams": streams});
         let call = format!("kagebunshin-result-{}-{}", head(run, 32), r.posts);
         match self.door.output("seatattach.result", &args, None, Some(&call)) {
             Ok(answer) => {
@@ -1077,8 +1292,16 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
                 let text = format!("run {}: carried, {} wake(s)", short(c), wakes.len());
                 self.log(&text);
             }
+            // A try the seat lets go of is asked after at once: it may have been stopped.
+            if let Some(before) = self.carried.take()
+                && let Some(beat) = self.last_alive.get_mut(&before)
+                && let Some(due) = beat.checked_sub(self.cfg.heartbeat)
+            {
+                *beat = due;
+            }
             self.carried = carried.clone();
         }
+        self.watch_let_go(carried.as_deref())?;
         if let Some(c) = page["cursor"].as_u64()
             && c != self.state.cursor
         {
@@ -1092,7 +1315,11 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
         if new || ((carried.is_some() || !self.state.unsettled().is_empty()) && inbox_due) {
             self.refresh_inbox(carried.as_deref())?;
         }
+        if let Some(c) = &carried {
+            self.keep_spec(c, &page);
+        }
         self.start_queued(carried.as_deref())?;
+        self.settle_lanes(carried.as_deref())?;
         if let Some(c) = carried {
             self.serve_carried(&c, &wakes)?;
         }
@@ -1220,6 +1447,10 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
             group: None,
             parked_until_ms: None,
             wood: None,
+            fork_spec: None,
+            depth: 0,
+            stop_rev: 0,
+            lane_settled: false,
         });
         self.save();
     }
@@ -1270,6 +1501,26 @@ impl<D: KagebunshinDoor + 'static> Supervisor<D> {
     }
 }
 
+/// Lay what a fork asks to run on over its launch. A model asked for by itself runs on the harness that serves it, not
+/// on the one the definition names for its own model. `Err`: a harness of that name is not known here.
+fn honor(launch: &mut Value, want: &HarnessWant) -> Result<(), String> {
+    if let Some(model) = &want.model {
+        launch["models"] = json!([model.rsplit('/').next().unwrap_or(model)]);
+        launch["harness"] = Value::Null;
+    }
+    if let Some(harness) = &want.harness {
+        launch["harness"] = json!(HarnessKind::parse(harness).ok_or_else(|| harness.clone())?.wire());
+    }
+    if let Some(effort) = want.effort {
+        launch["effort"] = json!(Effort::from(effort).wire());
+    }
+    Ok(())
+}
+
+fn read_id(text: &str) -> Option<Id> {
+    serde_json::from_value(text.into()).ok()
+}
+
 /// The takeaway delta of a report: its `Takeaway:` line when it has one, else its first paragraph.
 pub fn takeaway_of(report: &str) -> String {
     report
@@ -1308,8 +1559,16 @@ mod tests {
     use crate::kagebunshin::drivers::claude_code::ClaudeCodeDriver;
     use crate::kagebunshin::drivers::claude_code::tests::script;
     use crate::kagebunshin::drivers::HarnessDriver;
+    use crate::kagebunshin::drivers::raw_api::tests::{MockCpa, id, mock_cpa};
+    use crate::kagebunshin::drivers::raw_api::{ApiFlavor, Endpoint, RawApiDriver};
+    use core_base::register::Name;
+    use core_rows::scope::Moment;
+    use core_rows::store::RowKey;
+    use forms_dispatch::{CareEffort, ClaimFence, ForkState, ForkSummary, LaneId, LaneSettled};
+    use pack_seat_attach::forms::{Alive, WakesTaken};
     use std::os::unix::process::CommandExt;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// F18 in the supervisor: two forks of the same Being in the same room hold two lanes at once; a second holder of
     /// one lane is refused while it lives; an overtaken epoch can neither renew nor settle.
@@ -1344,15 +1603,25 @@ mod tests {
 
     /// The seat-attach vault, scripted: one carried spawn whose definition names Claude Code.
     fn vault(results: Arc<Mutex<Vec<Value>>>) -> ScriptedDoor {
-        ScriptedDoor::new(move |verb, args| match verb {
+        vault_but(results, "run-1", |_, _| None)
+    }
+
+    /// The same vault with `run` carried, where `over` answers first what it answers at all.
+    fn vault_but(
+        results: Arc<Mutex<Vec<Value>>>,
+        run: &str,
+        over: impl Fn(&str, &Value) -> Option<DoorResult<Value>> + Send + Sync + 'static,
+    ) -> ScriptedDoor {
+        let run = run.to_owned();
+        ScriptedDoor::new(move |verb, args| over(verb, args).unwrap_or_else(|| match verb {
             "scope.read_rooms" => Ok(json!({"answer": "done", "output": [],
                 "receipt": {"actor": {"kind": "Person", "id": "agent-nyx"}}})),
             "seatattach.attach" => ScriptedDoor::done(json!({})),
-            "seatattach.wakes.take" => ScriptedDoor::done(json!({"run": "run-1", "wakes": ["w1"], "cursor": 1})),
+            "seatattach.wakes.take" => ScriptedDoor::done(json!({"run": run, "wakes": ["w1"], "cursor": 1})),
             "dispatch.inbox" => {
                 if args["cursor"] == json!([]) {
                     ScriptedDoor::done(json!({"wakes": [{"wake": "w1", "at": 5, "place": {"world": "w"},
-                        "cause": {"kind": "dispatch.spawn", "row": {"table": "dispatch.child", "key": "run-1"}},
+                        "cause": {"kind": "dispatch.spawn", "row": {"table": "dispatch.child", "key": run}},
                         "from": {"table": "memory.entity", "key": "e-1"}}], "cursor": ["next"]}))
                 } else {
                     ScriptedDoor::done(json!({"wakes": []}))
@@ -1370,10 +1639,16 @@ mod tests {
                 ScriptedDoor::done(json!({"first": true}))
             }
             other => panic!("unexpected verb {other}"),
-        })
+        }))
     }
 
     fn supervisor(dir: &Path, bin: String, results: Arc<Mutex<Vec<Value>>>) -> Supervisor<ScriptedDoor> {
+        supervisor_at(dir, bin, None, vault(results))
+    }
+
+    /// A supervisor at `door` whose Claude Code is `bin` and whose raw API is `cpa`, where there is one.
+    fn supervisor_at(dir: &Path, bin: String, cpa: Option<&MockCpa>, door: ScriptedDoor) -> Supervisor<ScriptedDoor> {
+        let cpa = cpa.map(|cpa| Endpoint::parse(&cpa.url).unwrap());
         let mut cfg = SupervisorConfig::new("Nyx", "movein-test", &dir.join("state"));
         cfg.heartbeat = Duration::from_millis(100);
         cfg.cancel_grace = Duration::from_millis(300);
@@ -1385,9 +1660,13 @@ mod tests {
                 d.grace = Duration::from_millis(300);
                 Some(Box::new(d) as Box<dyn HarnessDriver>)
             }
+            HarnessKind::RawApiCpa => {
+                let d = RawApiDriver::new(kind, cpa.clone()?, ApiFlavor::OpenAiChat);
+                Some(Box::new(d) as Box<dyn HarnessDriver>)
+            }
             _ => None,
         });
-        Supervisor::open(cfg, Arc::new(vault(results)), factory).unwrap()
+        Supervisor::open(cfg, Arc::new(door), factory).unwrap()
     }
 
     fn tick_until(sup: &mut Supervisor<ScriptedDoor>, done: impl Fn(&Supervisor<ScriptedDoor>) -> bool) {
@@ -1474,6 +1753,226 @@ sleep 60"#,
         assert_eq!(posted[0]["streams"][0]["label"], "wood_clone.failure");
     }
 
+    /// A stop in the vault, mid-turn, as each of the three ways it shows: `alive` says it while the try is still handed
+    /// out, or after the seat let it go, or the dispatcher has heard the end already and there is no such try. Each ends
+    /// the run's whole process group and settles the run as stopped, once.
+    #[test]
+    fn a_stop_rev_on_alive_kills_the_process_group_and_settles_the_stop() {
+        for (handed_out, heard) in [(true, false), (false, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = script(
+                dir.path(),
+                "claude",
+                r#"cat > /dev/null
+sh -c 'trap "" TERM; exec sleep 60' &
+echo '{"type":"system","subtype":"init","session_id":"sess-3"}'
+sleep 60"#,
+            );
+            let results = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicU64::new(0));
+            let (run, rev) = (id("the run"), Arc::clone(&stop));
+            let no_such_try = |verb: &str| DoorError::Refusal {
+                verb: verb.into(),
+                word: "seatattach.not_this_try".into(),
+                why: "the attachment carries no such try".into(),
+                actor: None,
+            };
+            let door = vault_but(Arc::clone(&results), &run.to_hex(), move |verb, _| {
+                let stop_rev = rev.load(Ordering::SeqCst);
+                match verb {
+                    "seatattach.wakes.take" => {
+                        let carried = stop_rev == 0 || handed_out;
+                        let taken = WakesTaken { run: carried.then_some(run), wakes: vec![], cursor: 1, fork_spec: None };
+                        Some(ScriptedDoor::done(json!(taken)))
+                    }
+                    "seatattach.alive" | "seatattach.result" if heard && stop_rev > 0 => Some(Err(no_such_try(verb))),
+                    "seatattach.alive" => {
+                        // A cancelled try has an end, so `result` is true as well.
+                        Some(ScriptedDoor::done(json!(Alive { run, result: stop_rev > 0, wrap_at: None, stop_rev })))
+                    }
+                    _ => None,
+                }
+            });
+            let run = run.to_hex();
+            let mut sup = supervisor_at(dir.path(), bin, None, door);
+            tick_until(&mut sup, |s| s.group_of(&run).is_some() && s.door.count("seatattach.alive") > 0);
+            let group = sup.group_of(&run).unwrap();
+            assert!(!group_gone(group.pgid));
+            assert_eq!(sup.record(&run).unwrap().status, ForkStatus::Running);
+            stop.store(1, Ordering::SeqCst);
+            let began = Instant::now();
+            tick_until(&mut sup, |s| s.record(&run).unwrap().stop_rev > 0);
+            assert!(group_gone(group.pgid), "the whole group is gone when the pass that heard the stop returns");
+            tick_until(&mut sup, |s| s.record(&run).unwrap().status == ForkStatus::Posted);
+            assert!(began.elapsed() < Duration::from_secs(10), "a stop is heard at the next heartbeat");
+            let r = sup.record(&run).unwrap();
+            assert_eq!((r.word.as_deref(), r.stop_rev), (Some(WORD_STOPPED), 1));
+            for _ in 0..5 {
+                sup.tick().unwrap();
+            }
+            assert!(sup.running().is_empty(), "a stopped run is not started again");
+            let posted = results.lock().unwrap().clone();
+            assert_eq!(posted.len(), usize::from(!heard));
+            for post in posted {
+                assert_eq!(post["end"]["Failed"]["word"], WORD_STOPPED);
+                assert_eq!(post["streams"][0]["label"], "wood_clone.failure");
+            }
+        }
+    }
+
+    fn ember(effort: CareEffort) -> HarnessWant {
+        HarnessWant {
+            model: Some("muse-ember-1.1".into()),
+            harness: Some("raw-api-cpa".into()),
+            effort: Some(effort),
+        }
+    }
+
+    fn says(text: &str) -> String {
+        json!({"model": "muse-ember-1.1", "choices": [{"message": {"content": text}, "finish_reason": "stop"}]}).to_string()
+    }
+
+    /// The spec the seat hands out with a try decides what the turn runs on: the definition names Claude Code, the
+    /// fork asks for another model, harness and effort, and the request that reaches the model is the fork's.
+    #[test]
+    fn the_fork_spec_of_a_taken_try_routes_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let cpa = mock_cpa(vec![(200, "application/json", says("42 rows.\n\nTakeaway: the ledger is whole."))]);
+        let run = id("the run");
+        let spec = ForkSpec::shadow_clone(id("an attempt"), None, ember(CareEffort::XHigh));
+        let said = spec.clone();
+        let door = vault_but(Arc::clone(&results), &run.to_hex(), move |verb, _| {
+            let taken = || WakesTaken { run: Some(run), wakes: vec![], cursor: 1, fork_spec: Some(said.clone()) };
+            (verb == "seatattach.wakes.take").then(|| ScriptedDoor::done(json!(taken())))
+        });
+        let run = run.to_hex();
+        let mut sup = supervisor_at(dir.path(), "/bin/false".into(), Some(&cpa), door);
+        tick_until(&mut sup, |s| s.record(&run).is_some_and(|r| r.status == ForkStatus::Posted));
+        let r = sup.record(&run).unwrap();
+        assert_eq!(r.tuple, ModelHarnessTuple::new("muse-ember-1.1", HarnessKind::RawApiCpa, Effort::XHigh));
+        assert_eq!((r.archetype, r.lane.anchor_kind), (ForkArchetype::ShadowClone, ClockAnchorKind::Attempt));
+        assert_eq!((r.fork_spec.as_ref(), r.depth), (Some(&spec), 1));
+        let bodies = cpa.bodies.lock().unwrap().clone();
+        assert_eq!((&bodies[0]["model"], &bodies[0]["reasoning_effort"]), (&json!("muse-ember-1.1"), &json!("xhigh")));
+        assert!(bodies[0]["messages"][0]["content"].as_str().unwrap().starts_with("[shadow_clone of Nyx"));
+        // The dispatcher keeps the stream of this name as the clone's takeaway.
+        let posted = results.lock().unwrap().clone();
+        let streams = posted[0]["streams"].as_array().unwrap();
+        assert_eq!((&streams[0]["label"], &streams[1]["label"]), (&json!("shadow_clone.summary"), &json!("shadow_clone.takeaway")));
+        assert_eq!(streams[1]["bytes"], json!(b"the ledger is whole."));
+    }
+
+    /// What a fork asks for stands over its definition field by field; a harness nobody here knows is refused, not
+    /// replaced.
+    #[test]
+    fn a_want_stands_over_the_launch_field_by_field() {
+        let launch = json!({"models": ["claude-opus-5-5"], "harness": "claude-code", "effort": "high"});
+        let of = |model: Option<&str>, harness: Option<&str>, effort| {
+            let want = HarnessWant { model: model.map(Into::into), harness: harness.map(Into::into), effort };
+            let mut launch = launch.clone();
+            honor(&mut launch, &want).map(|()| (launch["models"][0].clone(), launch["harness"].clone(), launch["effort"].clone()))
+        };
+        assert_eq!(of(None, None, None).unwrap(), (json!("claude-opus-5-5"), json!("claude-code"), json!("high")));
+        assert_eq!(of(None, None, Some(CareEffort::Max)).unwrap().2, json!("max"));
+        let by_model = of(Some("meta/muse-ember-1.1"), None, None).unwrap();
+        assert_eq!(by_model, (json!("muse-ember-1.1"), Value::Null, json!("high")), "its own harness by the model");
+        assert_eq!(of(None, Some("codex"), None).unwrap().1, json!("codex"));
+        assert_eq!(of(None, Some("a stranger"), None), Err("a stranger".into()));
+    }
+
+    /// A Shadow Clone spawned from inside a turn, while the seat carries the attempt that waits for it: it starts
+    /// early on what the dispatcher lists for it, reads its brief from a record, and settles its own lane with its
+    /// takeaway, as no result of it can land before that attempt ends.
+    #[test]
+    fn a_shadow_clone_settles_its_lane_while_the_seat_carries_its_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = script(dir.path(), "claude", "cat > /dev/null\nsleep 60");
+        let cpa = mock_cpa(vec![(200, "application/json", says("Counted.\n\nTakeaway: 42 rows"))]);
+        let (being, parent, child) = (id("being"), id("parent"), id("child"));
+        let spec = ForkSpec::shadow_clone(parent, None, ember(CareEffort::Max));
+        let lane = spec.lane(this_vault(), being, child);
+        assert_eq!(lane.lane, LaneId::Child(child));
+        let brief = RowKey::by_id(core_rows::memory::TABLE_RECORD, id("brief"));
+        let settled = Arc::new(Mutex::new(Vec::<LaneSettleArgs>::new()));
+        let kept = Arc::clone(&settled);
+        let door = vault_but(Arc::default(), &parent.to_hex(), move |verb, args| {
+            let done = |v: Value| Some(ScriptedDoor::done(v));
+            match verb {
+                "scope.read_rooms" => {
+                    Some(Ok(json!({"answer": "done", "receipt": {"actor": {"kind": "Person", "id": being}}})))
+                }
+                "dispatch.inbox" if args["cursor"] == json!([]) => {
+                    let wake = |wake: &str, at: u64, run: Id, from: Value| {
+                        json!({"wake": wake, "at": at, "place": {"world": "w"}, "from": from, "cause": {
+                            "kind": "dispatch.spawn", "row": RowKey::by_id(Name::new("dispatch.child"), run)}})
+                    };
+                    let first = wake("w1", 5, parent, json!({"table": "memory.entity", "key": "e-1"}));
+                    done(json!({"wakes": [first, wake("w2", 6, child, json!(brief))], "cursor": ["next"]}))
+                }
+                "memory.read_row" if args["table"] == "memory.record" => {
+                    assert_eq!(*args, json!(brief));
+                    done(json!({"row": {"body": {"text": "count the rows"}}}))
+                }
+                "dispatch.forks.list" => {
+                    serde_json::from_value::<forms_dispatch::ForksListArgs>(args.clone()).unwrap();
+                    let fork = ForkSummary {
+                        fork: spec.key(this_vault(), being),
+                        lane: lane.clone(),
+                        child: Some(child),
+                        parent: None,
+                        spec: spec.clone(),
+                        state: ForkState::Waking,
+                        generation: 0,
+                        stop_rev: 0,
+                        queue_rev: 0,
+                        native_thread_ref: None,
+                        takeaway: None,
+                        deliverable: None,
+                        at: Moment(6),
+                    };
+                    done(json!(ForksListed { forks: vec![fork], total: 1, line: None }))
+                }
+                "dispatch.lane.claim" => {
+                    let asked: LaneClaimArgs = serde_json::from_value(args.clone()).unwrap();
+                    assert_eq!((&asked.lane, asked.run_id, &asked.spec), (&lane, child, &None));
+                    done(json!(LaneClaimed::Claimed(ClaimFence {
+                        home_term: 0,
+                        lane: lane.clone(),
+                        generation: 1,
+                        run_id: child,
+                        fork_incarnation: asked.fork_incarnation,
+                        stop_rev: 0,
+                        queue_rev: 0,
+                        expires_at: Moment(99),
+                    })))
+                }
+                "dispatch.lane.settle" => {
+                    kept.lock().unwrap().push(serde_json::from_value(args.clone()).unwrap());
+                    done(json!(LaneSettled { generation: 1, queue_rev: 0, claim_due: false, state: ForkState::Ended }))
+                }
+                "seatattach.result" => panic!("no result lands for a run the seat does not carry"),
+                _ => None,
+            }
+        });
+        let mut sup = supervisor_at(dir.path(), bin, Some(&cpa), door);
+        let (parent, child) = (parent.to_hex(), child.to_hex());
+        tick_until(&mut sup, |s| s.record(&child).is_some_and(|r| r.lane_settled));
+        for _ in 0..3 {
+            sup.tick().unwrap();
+        }
+        assert_eq!(sup.record(&parent).unwrap().status, ForkStatus::Running, "its attempt works on");
+        let r = sup.record(&child).unwrap();
+        assert_eq!((r.status, r.depth), (ForkStatus::Finished, 1), "its result waits for the seat");
+        assert_eq!(r.tuple.model, "muse-ember-1.1");
+        let sent = cpa.bodies.lock().unwrap()[0]["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert!(sent.ends_with("count the rows"), "{sent}");
+        let settled = settled.lock().unwrap().clone();
+        assert_eq!(settled.len(), 1, "once");
+        assert_eq!((settled[0].ended, settled[0].takeaway.as_deref()), (true, Some("42 rows")));
+        sup.close();
+    }
+
     /// After a crash: a torn state temporary is swept, the group of the run that was running is ended (it still
     /// carries the run's mark), the run is queued again with its attempt counted, and its lane is released with the
     /// fence epoch kept, so the next claim is a newer epoch.
@@ -1512,6 +2011,10 @@ sleep 60"#,
             group: Some((orphan.id(), pgid)),
             parked_until_ms: None,
             wood: None,
+            fork_spec: None,
+            depth: 0,
+            stop_rev: 0,
+            lane_settled: false,
         });
         let path = state_dir.join("kagebunshin-state.json");
         persist::save_json(&path, &state).unwrap();

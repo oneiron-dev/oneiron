@@ -184,3 +184,99 @@ fn wood_clone_reattach_and_result_without_ack_with_stream_succeed() {
     assert_eq!(exhaust["streams"], streams);
     assert_eq!(exhaust["undone"], page["wakes"]);
 }
+
+// SCRATCH-E2E (not committed)
+mod scratch_kagebunshin {
+    use super::*;
+    use host_node::kagebunshin::door::{HostDoor, KagebunshinDoor};
+    use host_node::kagebunshin::drivers::raw_api::{DoorShadowSpawner, ShadowAsk, ShadowSpawner};
+    use host_node::kagebunshin::drivers::*;
+    use host_node::kagebunshin::supervisor::{ForkStatus, Supervisor, SupervisorConfig};
+    use host_node::kagebunshin::{Effort, ForkArchetype, HarnessKind, ModelHarnessTuple};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct Fake(HarnessKind, Arc<HostDoor>, Arc<Mutex<Vec<String>>>);
+    impl HarnessDriver for Fake {
+        fn kind(&self) -> HarnessKind { self.0 }
+        fn probe(&mut self) -> Result<ProbeReport, DriverError> { unreachable!() }
+        fn open_or_resume(&mut self, _: &TurnRequest) -> Result<SessionRef, DriverError> {
+            Ok(SessionRef { harness: self.0, instance: "fake".into(), native_ref: None, resumed: false })
+        }
+        fn submit_turn(&mut self, _: &SessionRef, req: &TurnRequest, _: &mut dyn TurnObserver) -> TurnOutcome {
+            let said = format!("{:?} {} {} depth {}", req.archetype, req.tuple.model, req.tuple.effort.wire(), req.depth);
+            self.2.lock().unwrap().push(said);
+            let report = |text: String| TurnOutcome::Report { text, served_model: "fake".into(), native_ref: None, usage: Value::Null };
+            if req.archetype == ForkArchetype::ShadowClone {
+                assert!(req.prompt.ends_with("count the rows"), "{}", req.prompt);
+                return report("Counted.\n\nTakeaway: 42 rows".into());
+            }
+            if req.prompt.contains("SPAWN") {
+                let mut spawner = DoorShadowSpawner::new(Arc::clone(&self.1));
+                spawner.timeout = Duration::from_secs(60);
+                let ask = ShadowAsk { parent_run: req.run_id.clone(), ordinal: 0, brief: "count the rows".into(),
+                    tuple: ModelHarnessTuple::new("muse-ember-1.1", HarnessKind::RawApiCpa, Effort::Max), depth: 1 };
+                return match spawner.spawn_shadow(&ask, &req.cancel) {
+                    Ok(s) => report(format!("PARENT GOT takeaway={} deliverable={}", s.takeaway, s.deliverable)),
+                    Err(e) => report(format!("PARENT FAILED {e}")),
+                };
+            }
+            let began = Instant::now();
+            while !req.cancelled() && began.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(20)); }
+            if req.cancelled() { TurnOutcome::Cancelled } else { report("never stopped".into()) }
+        }
+        fn stream_events(&mut self) -> Vec<TurnEvent> { vec![] }
+        fn park(&mut self, _: &SessionRef) -> Result<ParkReceipt, DriverError> { unreachable!() }
+        fn cancel(&mut self, _: &str) -> Result<bool, DriverError> { Ok(false) }
+    }
+
+    #[test]
+    fn scratch_supervisor_on_a_real_vault() {
+        let (home, _) = Home::of_a_making(&["--stock"]);
+        home.never_ask();
+        let powers = ["agentdef.get", "agentdef.seat_of", "agentdef.resolve", "dispatch.inbox", "dispatch.spawn", "memory.read", "memory.write",
+            "dispatch.forks.list", "dispatch.lane.claim", "dispatch.lane.settle", "dispatch.fork.transition",
+            "seatattach.attach", "seatattach.wakes.take", "seatattach.alive", "seatattach.wakes.ack", "seatattach.result"];
+        let fields = with(&definition(&powers, json!([])), json!({"seat": "seatattach", "models": ["claude-opus-5-5"]}));
+        let (lead, _) = home.resident("lead", fields);
+        home.give(lead.holder(), &powers);
+        let dir = tempfile::tempdir().unwrap();
+        let door = Arc::new(HostDoor::new(home.seats.clone(), lead.folder.clone(), home.place.clone()));
+        let turns = Arc::new(Mutex::new(vec![]));
+        let (d, t) = (Arc::clone(&door), Arc::clone(&turns));
+        let factory: Arc<DriverFactory> = Arc::new(move |kind| Some(Box::new(Fake(kind, Arc::clone(&d), Arc::clone(&t))) as Box<dyn HarnessDriver>));
+        let mut cfg = SupervisorConfig::new("Lead", "scratch", &dir.path().join("state"));
+        cfg.heartbeat = Duration::from_millis(500);
+        cfg.inbox_every = Duration::from_millis(300);
+        let mut sup = Supervisor::open(cfg, Arc::clone(&door), factory).unwrap();
+        let until = |sup: &mut Supervisor<HostDoor>, what: &str, done: &dyn Fn(&Supervisor<HostDoor>) -> bool| {
+            let began = Instant::now();
+            while !done(sup) {
+                if let Err(e) = sup.tick() { eprintln!("tick: {e}"); }
+                assert!(began.elapsed() < Duration::from_secs(90), "{what}: {:#?} turns {:?}", sup.said, turns.lock().unwrap());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let began = Instant::now();
+        while let Err(e) = sup.tick() { assert!(began.elapsed() < Duration::from_secs(20), "{:?} {e}", sup.said); }
+        let parent = fork(&home, &lead, "SPAWN a clone");
+        let parent = parent.as_str().unwrap().to_owned();
+        until(&mut sup, "parent posted", &|s| s.record(&parent).is_some_and(|r| r.status == ForkStatus::Posted));
+        let report = std::fs::read_to_string(sup.fork_dir(&parent).join("report.md")).unwrap();
+        eprintln!("REPORT {report}\nAFTER {:?}", began.elapsed());
+        assert!(report.contains("takeaway=42 rows"), "{report}");
+        until(&mut sup, "clone posted", &|s| s.state.forks.values().filter(|r| r.status == ForkStatus::Posted).count() == 2);
+        let listed = door.output("dispatch.forks.list", &json!({"principal": lead.id, "include_ended": true}), None, None).unwrap();
+        eprintln!("LISTED {listed:#}");
+        let last = fork(&home, &lead, "wait to be stopped");
+        let last = last.as_str().unwrap().to_owned();
+        until(&mut sup, "running", &|s| s.record(&last).is_some_and(|r| r.status == ForkStatus::Running && r.acked));
+        let stop = Instant::now();
+        let cancelled = home.owner("seatattach.cancel", json!({"agent": lead.id, "run": last, "reason": "enough"}));
+        assert_eq!(cancelled["stop_rev"], 1);
+        until(&mut sup, "stopped", &|s| s.record(&last).is_some_and(|r| r.status == ForkStatus::Posted));
+        eprintln!("STOPPED after {:?}; turns {:?}\nSAID {:#?}", stop.elapsed(), turns.lock().unwrap(), sup.said);
+        assert_eq!(sup.record(&last).unwrap().word.as_deref(), Some("kagebunshin.stopped"));
+        assert!(stop.elapsed() < Duration::from_secs(20));
+    }
+}

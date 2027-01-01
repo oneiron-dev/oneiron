@@ -29,11 +29,19 @@ pub mod room_seat;
 pub mod supervisor;
 
 pub use crate::clock::{ClockAnchorKind, ClockLaneKey};
+use core_base::{Id, Purpose};
+use forms_dispatch::{CareEffort, CloneArchetype, ForkSpec, HarnessWant};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// The lane key of a fork: the clock's own, so that a fork's supervisor lane and its clock lane are one.
 pub type LaneKey = ClockLaneKey;
+
+/// The id of a run as the vault's forms name it. A run of this host alone (a room seat's turn) has a name and no id of
+/// the vault's: it gets one of its own, the same each time.
+pub fn attempt_id(run: &str) -> Id {
+    serde_json::from_value(run.into()).unwrap_or_else(|_| Id::of(Purpose::new("kagebunshin.attempt"), &[run.as_bytes()]))
+}
 
 /// The named presets over the fork dials (identity, read scope, comm, anchor, engine, lease and depth, settle).
 /// They are presets, not a closed list of what may run: any record of dials can be built and run.
@@ -88,6 +96,22 @@ impl ForkArchetype {
             "occurrence_fork" | "occurrence" => Self::OccurrenceFork,
             _ => return None,
         })
+    }
+
+    /// The preset a fork's spec names. A home line lasts as a Wood Clone does; an archetype of somebody's own is the
+    /// preset of that name, else the one that settles as its spec says.
+    pub fn of_spec(spec: &ForkSpec) -> Self {
+        match &spec.archetype {
+            CloneArchetype::WoodClone | CloneArchetype::HomeFork => Self::WoodClone,
+            CloneArchetype::ShadowClone => Self::ShadowClone,
+            CloneArchetype::Worker => Self::Worker,
+            CloneArchetype::FunctionFork => Self::FunctionFork,
+            CloneArchetype::ReaderFork => Self::ReaderFork,
+            CloneArchetype::OccurrenceFork => Self::OccurrenceFork,
+            CloneArchetype::Custom(name) => {
+                Self::parse(name).unwrap_or(if spec.settle.poof_on_end { Self::Worker } else { Self::WoodClone })
+            }
+        }
     }
 
     /// What binds a fork of this archetype, and so its lane.
@@ -262,6 +286,32 @@ impl Effort {
     }
 }
 
+impl From<CareEffort> for Effort {
+    fn from(effort: CareEffort) -> Self {
+        match effort {
+            CareEffort::Light => Self::Light,
+            CareEffort::Medium => Self::Medium,
+            CareEffort::High => Self::High,
+            CareEffort::XHigh => Self::XHigh,
+            CareEffort::Max => Self::Max,
+            CareEffort::NotApplicable => Self::NotApplicable,
+        }
+    }
+}
+
+impl From<Effort> for CareEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::Light => Self::Light,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::XHigh => Self::XHigh,
+            Effort::Max => Self::Max,
+            Effort::NotApplicable => Self::NotApplicable,
+        }
+    }
+}
+
 /// What a fork runs on: a portable `want`, bound to a harness instance at run time.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelHarnessTuple {
@@ -283,6 +333,15 @@ impl ModelHarnessTuple {
     /// A tuple for a model alone: its harness by prefix.
     pub fn for_model(model: &str, effort: Effort) -> Option<Self> {
         Some(Self::new(model, HarnessKind::for_model(model)?, effort))
+    }
+
+    /// The tuple as the spec of a fork asks for it.
+    pub fn want(&self) -> HarnessWant {
+        HarnessWant {
+            model: Some(self.model.clone()),
+            harness: Some(self.harness.wire().into()),
+            effort: Some(self.effort.into()),
+        }
     }
 
     /// Whether moving from `self` to `next` leaves the native thread behind (a harness or model-family switch).

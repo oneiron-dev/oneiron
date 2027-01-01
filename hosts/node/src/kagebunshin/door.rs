@@ -75,6 +75,14 @@ pub trait KagebunshinDoor: Send + Sync {
     }
 }
 
+/// The caller the vault proved for a done call (`/receipt/actor/id` of its result).
+pub fn actor_of(result: &Value) -> Option<String> {
+    result
+        .pointer("/receipt/actor/id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Read one door reply: `{"result": {"answer": "done", …}}`, a held answer, or `{"error": {"data": {"word": …}}}`.
 pub fn classify(verb: &str, reply: &Value) -> DoorResult<Value> {
     if let Some(result) = reply.get("result") {

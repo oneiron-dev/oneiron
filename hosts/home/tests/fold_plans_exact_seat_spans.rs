@@ -370,6 +370,7 @@ fn deny_mark(vault: &SeatWindowVault, host: &mut Host, steps: &Log, holder: &Age
         let unmark = FoldRef {
             run: steps.run,
             fold: marked.fold,
+            fence_generation: None,
         };
         door.owner_call_done(fold::UNMARK.as_str(), Some(steps.place), json!(unmark));
 
@@ -855,6 +856,7 @@ fn plan_matches_the_sent_runs_sources() {
         let args = FoldRef {
             run: mixed.run,
             fold: found.fold,
+            fence_generation: None,
         };
         let description: FoldDescription = mixed.owner(door, fold::DESCRIBE, args);
         assert_eq!(description.sources, mixed.turns[..5]);
