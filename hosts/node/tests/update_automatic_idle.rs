@@ -9,32 +9,27 @@ use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, Version,
 };
-use host_node::door::{self, SILENT_AFTER, inherited};
+use host_node::door::{self, SILENT_AFTER};
 use host_node::program::{self, Linked};
 use serde_json::{Value, json};
-use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Output, Stdio};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, ExitCode, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const NODE: &str = env!("CARGO_BIN_EXE_host-node");
+#[path = "update/running.rs"]
+mod running;
+use running::{Home, NODE, ask, finish, release, until};
+
 const WAIT: Duration = Duration::from_secs(60);
 /// Longer than the longest pause between two looks of a waiting offer at the engine.
 const SEVERAL_LOOKS: Duration = Duration::from_millis(2500);
 const CHANGE: &str = "B waits its turn";
 const IDLE: &str = "waiting for idle";
-
-fn until(note: &str, mut ready: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        assert!(start.elapsed() < WAIT, "timed out: {note}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
 
 /// The program pack, with a read that stays in hand inside the engine while `hold-read` is there.
 struct Gated;
@@ -119,39 +114,16 @@ fn update_engine() {
     fs::write(format!("closed-{}", std::process::id()), "").unwrap();
 }
 
-fn release(role: &str) -> String {
-    let test = concat!(module_path!(), "::update_engine");
-    let test = test.split_once("::").unwrap().1;
-    format!(
-        r#"#!/bin/sh
-export ENGINE={role}
-export RUN_WORDS="$(printf '%s\n' "$@")"
-exec "$TEST_ENGINE" --exact {test} --nocapture
-"#
-    )
-}
-
 /// The part of a run's command that goes on until the file `end` is there. Bounded, so that a test
 /// that fails leaves nothing behind for long.
 fn waits(end: &str) -> String {
     format!("n=0; while [ ! -e {end} ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done")
 }
 
-fn ask(path: &Path, method: &str, params: Value) -> Value {
-    let answer = door::ask_waiting(path, method, &params, SILENT_AFTER).unwrap();
-    assert!(answer.get("result").is_some(), "{answer}");
-    answer["result"].clone()
-}
-
 fn call(path: &Path, verb: &str, args: Value) -> Value {
     let answer = ask(path, "call", json!({"verb":verb,"args":args}));
     assert_eq!(answer["answer"], "done", "{answer}");
     answer["output"].clone()
-}
-
-fn finish(mut child: Child) -> Output {
-    until("process exit", || child.try_wait().unwrap().is_some());
-    child.wait_with_output().unwrap()
 }
 
 fn said(output: &Output) -> String {
@@ -165,75 +137,14 @@ fn refused(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// A home whose installed command A serves on the listeners that the trusted host keeps. Nothing
-/// waits, and no update mode was ever chosen: that is `automatic`.
-struct Home {
-    root: tempfile::TempDir,
-    owner: PathBuf,
-    seats: PathBuf,
-    listeners: Vec<UnixListener>,
-    a: Option<Child>,
-}
-
 impl Home {
     fn start() -> Self {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let path = root.path();
-        let (keys, data) = (path.join("keys"), path.join("data"));
-        let made = Command::new(NODE)
-            .arg("make")
-            .arg(&data)
-            .arg(&keys)
-            .args(["--first-person", "Ann", "--recovery-kit"])
-            .arg(path.join("kit"))
-            .env("HOME", path)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let owner = door::door_in(&keys);
-        let seats = path.join("seats");
-        let listeners = [&seats, &owner]
-            .map(|at| {
-                let listener = UnixListener::bind(at).unwrap();
-                fs::set_permissions(at, Permissions::from_mode(0o600)).unwrap();
-                listener
-            })
-            .into();
-        let mut home = Self {
-            root,
-            owner,
-            seats,
-            listeners,
-            a: None,
-        };
-        // The updater installs A: it writes a file of its own, closes it and renames it into place,
-        // and it has ended before A is run. If this process wrote the command, a child that another
-        // test's thread has just forked could still hold it open for writing, and A would not start.
+        let mut home = Self::new();
+        // A concurrent fork must not inherit a writer to the executable (ETXTBSY).
         said(&finish(home.offer("a")));
         home.start_a();
         home.serves("engine_a");
         home
-    }
-
-    /// The trusted host starts the installed command A.
-    fn start_a(&mut self) {
-        // Its log goes to a file: in this program's own output it cuts the lines of the results in two.
-        let log = fs::File::options()
-            .append(true)
-            .create(true)
-            .open(self.at("a.log"))
-            .unwrap();
-        let mut engine = self.command(&self.at(".oneiron/bin/oneiron"));
-        engine
-            .current_dir(self.root.path())
-            .arg("run")
-            .args([self.at("data"), self.at("keys")])
-            .arg("--seats")
-            .arg(&self.seats)
-            .args(["--code-fence", "none"])
-            .stdout(Stdio::null())
-            .stderr(log);
-        self.a = Some(inherited::spawn(engine, &self.listeners).unwrap());
     }
 
     /// The Owner stops A: a run it had in flight is cut.
@@ -242,26 +153,8 @@ impl Home {
         assert!(finish(self.a.take().unwrap()).status.success());
     }
 
-    fn command(&self, program: &Path) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.env("TEST_ENGINE", std::env::current_exe().unwrap())
-            .env("HOME", self.root.path())
-            .env(door::DOOR_VAR, &self.owner);
-        cmd
-    }
-
-    fn at(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    /// `host update` with `words`, on copies of both listeners.
     fn update(&self, words: &[&str]) -> Child {
-        let mut cmd = self.command(Path::new(NODE));
-        cmd.args(["host", "update"])
-            .args(words)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        inherited::spawn(cmd, &self.listeners).unwrap()
+        self.update_on(words, &self.listeners)
     }
 
     /// Offers the release `role` as version 2.
@@ -322,14 +215,6 @@ impl Home {
         self.waits_for_idle();
     }
 
-    /// Who answers at both sides of the door.
-    fn serves(&self, name: &str) {
-        for path in [&self.owner, &self.seats] {
-            let linked = ask(path, "linked", json!({}));
-            assert_eq!(linked["packs"][0]["name"], name);
-        }
-    }
-
     /// A is the only engine that ever ran, it is alive, it answers, and it is the command.
     fn a_was_left_alone(&mut self) {
         assert!(self.a.as_mut().unwrap().try_wait().unwrap().is_none());
@@ -385,30 +270,6 @@ impl Home {
         assert_eq!(receipts.as_array().unwrap().len(), 1, "{receipts}");
         receipts[0].clone()
     }
-
-    fn stop(&self) {
-        let pid = ask(&self.owner, "started_as", json!({}))["pid"].clone();
-        assert_eq!(ask(&self.owner, "stop", json!({}))["stopping"], true);
-        until("last engine closed", || {
-            self.at(&format!("closed-{pid}")).exists()
-        });
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::write(self.at("end-run"), "");
-        if let Some(child) = &mut self.a {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        // On a test failure, don't leave a successor serving in its temporary home.
-        let _ = door::ask_waiting(&self.owner, "stop", &json!({}), Duration::from_millis(200));
-        if thread::panicking() {
-            let log = fs::read_to_string(self.at("a.log"));
-            eprintln!("A said:\n{}", log.unwrap_or_default());
-        }
-    }
 }
 
 #[test]
@@ -427,19 +288,8 @@ fn update_automatic_waits_for_the_run_and_then_serves_with_no_press() {
     assert_eq!(home.receipt(), before);
 
     home.end_run();
-    let ended = finish(home.a.take().unwrap());
-    assert!(ended.status.success(), "{ended:?}");
-    until("B has started", || home.at("starting").exists());
-    // A has ended and B has not opened the vault yet: a line told now is answered, by B.
-    let mut stream = UnixStream::connect(&home.owner).unwrap();
-    stream.set_read_timeout(Some(SILENT_AFTER)).unwrap();
-    let line = json!({"jsonrpc":"2.0", "id":1, "method":"linked", "params":{}});
-    writeln!(stream, "{line}").unwrap();
-    fs::write(home.at("go"), "").unwrap();
-    let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).unwrap();
-    let answer: Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(answer["result"]["packs"][0]["name"], "engine_b");
+    home.drained();
+    home.between("engine_b");
 
     let told = said(&finish(offer));
     assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));

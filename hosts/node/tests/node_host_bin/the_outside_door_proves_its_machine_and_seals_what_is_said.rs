@@ -19,7 +19,7 @@ use host_node::door::ws_client::{
 use host_node::door::{
     INVITE_PROOF_HEADER, InviteLine, OwnKey, REFUSAL_HEADER, join_by_invite_line,
 };
-use proofs_host::program::{Home, PATIENCE, Seat, program_is};
+use proofs_host::program::{Home, PATIENCE, Seat};
 use proofs_host::seats::Served;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
@@ -31,22 +31,14 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::HandshakeError;
 use tungstenite::handshake::client::Response as HttpClientResponse;
 use tungstenite::handshake::machine::TryParse;
 use tungstenite::http::StatusCode;
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_host-node");
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn rooted_home() -> Home {
-    program_is(PROGRAM);
-    let home = Home::with(&[]);
-    assert_eq!(home.status["rooted"], json!(true), "vault must be rooted");
-    home
-}
+use super::{DAY_MS, IO_TIMEOUT, connect, invite_by_link, rooted_home, roster_count};
+use proofs_harness::recording::holds;
 
 fn bind_beyond_loopback(home: &Home) -> String {
     home.set_machine("machine.ws_listen", json!({"Text": "0.0.0.0:0"}));
@@ -72,27 +64,6 @@ fn give_vault_powers(home: &Home, seat: &Seat, powers: &[&str]) {
             "widens": null,
         }),
     );
-}
-
-fn invite_by_link(home: &Home, label: &str) -> Value {
-    home.owner_act(
-        &Value::Null,
-        "people.invite",
-        json!({
-            "kind": "Human",
-            "label": label,
-            "lasts": 86_400_000,
-            "by_link": true,
-            "asks_account": false,
-        }),
-    )
-}
-
-fn roster_count(home: &Home) -> usize {
-    home.owner("people.read", Value::Null)["people"]
-        .as_array()
-        .expect("people.read people array")
-        .len()
 }
 
 fn ephemeral_tls_server_config() -> Arc<ServerConfig> {
@@ -241,10 +212,6 @@ fn parse_http_answer(raw: &[u8]) -> (HttpClientResponse, Vec<u8>) {
     (resp, body)
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
-}
-
 fn ws_call<S: Read + Write>(wire: &mut Wire<S>, key: &OwnKey, id: u64, req: &Value) -> Value {
     let bytes = wire
         .call_reply(key, id, req.to_string().as_bytes())
@@ -335,7 +302,7 @@ fn a_relay_with_keys_of_its_own_is_refused_by_the_caller_and_gets_no_proof_or_se
     give_vault_powers(&home, &mia, &["memory.read"]);
     let mia_key = mia.key();
 
-    let invited = invite_by_link(&home, "Bob");
+    let invited = invite_by_link(&home, "Bob", DAY_MS);
     let bob_line = invited["invite_line"].as_str().expect("bob invite line");
     let bob_parsed = InviteLine::parse(bob_line).expect("parse bob line");
     let bob_secret = *bob_parsed.secret();
@@ -373,7 +340,7 @@ fn a_relay_with_keys_of_its_own_is_refused_by_the_caller_and_gets_no_proof_or_se
             "relay received {} bytes from standing caller before refusal: {captured:?}",
             captured.len()
         );
-        assert!(!contains_bytes(&captured, b"X-Oneiron-Proof"));
+        assert!(!holds(&captured, b"X-Oneiron-Proof"));
 
         // 2. Invitee refuses by the closed word; relay gets 0 bytes (no proof, no secret); door admits nobody.
         let (relay_addr, relay_done) = run_refused_relay_once(door_addr.clone(), mode);
@@ -394,9 +361,9 @@ fn a_relay_with_keys_of_its_own_is_refused_by_the_caller_and_gets_no_proof_or_se
             "relay received {} bytes from invitee before refusal: {captured:?}",
             captured.len()
         );
-        assert!(!contains_bytes(&captured, &bob_secret));
-        assert!(!contains_bytes(&captured, bob_secret_hex.as_bytes()));
-        assert!(!contains_bytes(&captured, INVITE_PROOF_HEADER.as_bytes()));
+        assert!(!holds(&captured, &bob_secret));
+        assert!(!holds(&captured, bob_secret_hex.as_bytes()));
+        assert!(!holds(&captured, INVITE_PROOF_HEADER.as_bytes()));
         assert_eq!(roster_count(&home), initial_roster, "door admitted nobody");
     }
 }
@@ -446,7 +413,7 @@ fn a_relayed_caller_that_skips_the_doors_proof_admits_nobody() {
     give_vault_powers(&home, &mia, &["memory.read"]);
     let mia_key = mia.key();
 
-    let invited = invite_by_link(&home, "Bob");
+    let invited = invite_by_link(&home, "Bob", DAY_MS);
     let bob_line = InviteLine::parse(invited["invite_line"].as_str().expect("bob line"))
         .expect("parse bob line");
     let initial_roster = roster_count(&home);
@@ -579,7 +546,7 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
     let door_machine = home.machine_id();
     home.never_ask();
 
-    let invited = invite_by_link(&home, "Cleo");
+    let invited = invite_by_link(&home, "Cleo", DAY_MS);
     let cleo_line = invited["invite_line"]
         .as_str()
         .expect("cleo line")
@@ -716,7 +683,7 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
         ("HTTP GET", b"GET /door"),
     ] {
         assert!(
-            !contains_bytes(&wire_bytes, forbidden),
+            !holds(&wire_bytes, forbidden),
             "sealed wire bytes leaked {label}"
         );
     }
@@ -734,7 +701,7 @@ fn an_invitee_at_another_machines_door_refuses_before_the_secret_leaves() {
         "two independent hosts must have distinct machine ids"
     );
 
-    let invited = invite_by_link(&home_m, "Dana");
+    let invited = invite_by_link(&home_m, "Dana", DAY_MS);
     let line_m = invited["invite_line"]
         .as_str()
         .expect("dana line")
@@ -870,9 +837,7 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
 
     // 3a. Plain standing caller refused by closed word naming the Setting.
     {
-        let stream = TcpStream::connect(&beyond_addr).expect("connect plain");
-        stream.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        stream.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
+        let stream = connect(&beyond_addr);
         let uri = format!("ws://{beyond_addr}/door");
         let err = match Wire::open_with_options(stream, &uri, None, &mia_key, None) {
             Ok(_) => panic!("plain standing caller beyond loopback must be refused"),
@@ -890,7 +855,7 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
     }
 
     // 3b. Plain invitee (`ws://...`) refused by closed word naming the Setting.
-    let invited = invite_by_link(&home, "Eli");
+    let invited = invite_by_link(&home, "Eli", DAY_MS);
     let eli_line = invited["invite_line"].as_str().expect("eli line");
     let eli_keys = home.file("eli-keys");
     let plain_ws_uri = format!("ws://{beyond_addr}/door");
@@ -904,9 +869,7 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
 
     // 3c. Raw HTTP client speaking immediately beyond loopback gets HTTP 403 naming the Setting.
     {
-        let mut raw = TcpStream::connect(&beyond_addr).expect("connect raw");
-        raw.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        raw.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
+        let mut raw = connect(&beyond_addr);
         let ws_key = format!("{}==", "A".repeat(22));
         let req = format!(
             "GET /door HTTP/1.1\r\n\
@@ -981,9 +944,7 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
 
     // 5. Turn the Setting off live again: plain is refused again immediately.
     home.set_machine(setting_name, json!({"Bool": false}));
-    let stream = TcpStream::connect(&beyond_addr).expect("connect plain after disable");
-    stream.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-    stream.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
+    let stream = connect(&beyond_addr);
     let err = match Wire::open_with_options(
         stream,
         &format!("ws://{beyond_addr}/door"),
@@ -1453,9 +1414,7 @@ fn a_plain_refusal_beyond_loopback_is_one_whole_http_answer() {
     //    X-Oneiron-Refusal header, exact Content-Length matching body bytes, no leading spaces,
     //    body naming `machine.ws_plain_beyond_loopback`.
     {
-        let mut raw = TcpStream::connect(&beyond_addr).expect("connect raw");
-        raw.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        raw.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
+        let mut raw = connect(&beyond_addr);
         let ws_key = format!("{}==", "A".repeat(22));
         let req = format!(
             "GET /door HTTP/1.1\r\n\
@@ -1509,9 +1468,7 @@ fn a_plain_refusal_beyond_loopback_is_one_whole_http_answer() {
     // 2. A compliant WebSocket client (`tungstenite::client`) reads the exact HTTP 403 refusal
     //    rather than failing with an HTTP parse error.
     {
-        let stream = TcpStream::connect(&beyond_addr).expect("connect tungstenite");
-        stream.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        stream.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
+        let stream = connect(&beyond_addr);
         let req = format!("ws://{beyond_addr}/door")
             .into_client_request()
             .expect("client request");
@@ -1597,7 +1554,7 @@ fn a_plain_callers_proof_relayed_onto_a_sealed_channel_admits_nobody() {
     give_vault_powers(&home, &mia, &["memory.read"]);
     let mia_key = mia.key();
 
-    let invited = invite_by_link(&home, "Fay");
+    let invited = invite_by_link(&home, "Fay", DAY_MS);
     let fay_line_str = invited["invite_line"]
         .as_str()
         .expect("fay invite line")

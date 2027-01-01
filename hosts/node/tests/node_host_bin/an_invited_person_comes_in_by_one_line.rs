@@ -21,18 +21,8 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_host-node");
-
-fn rooted_home() -> Home {
-    program_is(PROGRAM);
-    let home = Home::with(&[]);
-    assert_eq!(home.status["rooted"], json!(true), "vault must be rooted");
-    assert!(
-        home.status["vault"].is_string(),
-        "rooted vault must carry a vault id"
-    );
-    home
-}
+use super::{DAY_MS, PROGRAM, connect, invite_by_link, rooted_home, roster_count};
+use proofs_harness::recording::holds;
 
 fn rooted_home_with_trace() -> Home {
     program_is(PROGRAM);
@@ -41,55 +31,18 @@ fn rooted_home_with_trace() -> Home {
     home
 }
 
-fn invite_by_link(home: &Home, label: &str, lasts: u64) -> Value {
-    home.owner_act(
-        &Value::Null,
-        "people.invite",
-        json!({
-            "kind": "Human",
-            "label": label,
-            "lasts": lasts,
-            "by_link": true,
-            "asks_account": false,
-        }),
-    )
-}
-
-fn roster_count(home: &Home) -> usize {
-    home.owner("people.read", Value::Null)["people"]
-        .as_array()
-        .expect("people.read people array")
-        .len()
-}
-
 fn connect_outside_door(addr: &str, key: &OwnKey) -> ws_client::Wire<TcpStream> {
-    let stream = TcpStream::connect(addr).expect("connect outside door");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .expect("read timeout");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
-        .expect("write timeout");
+    let stream = connect(addr);
     let uri = format!("ws://{addr}/door");
     ws_client::Wire::open_with_options(stream, &uri, None, key, None)
         .expect("standing key connects over outside door")
 }
 
 fn connect_as_invitee(addr: &str, key: &OwnKey, line: &InviteLine) -> ws_client::Wire<TcpStream> {
-    let stream = TcpStream::connect(addr).expect("connect outside door");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .expect("read timeout");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
-        .expect("write timeout");
+    let stream = connect(addr);
     let uri = format!("ws://{addr}/door");
     ws_client::Wire::open_as_invitee(stream, &uri, key, line, None)
         .expect("invitee proof admitted at outside door")
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn scan_dir_files(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
@@ -117,7 +70,7 @@ fn an_invited_person_comes_in_by_the_line_over_the_outside_door_in_a_rooted_vaul
     let ws_addr = home.ws_door();
     home.set_machine("machine.ws_address", json!({"Text": ws_addr}));
 
-    let invited = invite_by_link(&home, "Bob", 86_400_000);
+    let invited = invite_by_link(&home, "Bob", DAY_MS);
     assert_eq!(invited["answer"], "done");
     let person = invited["output"]["person"].clone();
     assert!(person.is_string(), "invited person id: {invited}");
@@ -227,7 +180,7 @@ fn the_same_line_again_or_after_a_withdraw_or_its_end_lets_nobody_new_in() {
     let initial_roster = roster_count(&home);
 
     // 1. Same line a second time (after accepted by a first device): refused by `people.invitation_closed`.
-    let first = invite_by_link(&home, "Bob", 86_400_000);
+    let first = invite_by_link(&home, "Bob", DAY_MS);
     let first_line = first["invite_line"].as_str().expect("first line");
     let first_keys = home.file("bob-1");
     let joined = join_by_invite_line(first_line, &first_keys, None).expect("first join succeeds");
@@ -241,7 +194,7 @@ fn the_same_line_again_or_after_a_withdraw_or_its_end_lets_nobody_new_in() {
     assert_eq!(roster_count(&home), initial_roster + 1);
 
     // 2. After a withdraw: refused by `people.invitation_closed`, nobody new is in.
-    let withdrawn = invite_by_link(&home, "Carol", 86_400_000);
+    let withdrawn = invite_by_link(&home, "Carol", DAY_MS);
     let withdrawn_line = withdrawn["invite_line"].as_str().expect("withdrawn line");
     home.owner(
         "people.withdraw_invitation",
@@ -286,7 +239,7 @@ fn a_wrong_secret_is_refused_and_the_right_line_still_comes_in() {
     home.set_machine("machine.ws_address", json!({"Text": ws_addr}));
     let initial_roster = roster_count(&home);
 
-    let invited = invite_by_link(&home, "Eve", 86_400_000);
+    let invited = invite_by_link(&home, "Eve", DAY_MS);
     let right_line = invited["invite_line"].as_str().expect("right line");
     let parsed = InviteLine::parse(right_line).expect("parse right line");
     let mut wrong_secret = *parsed.secret();
@@ -384,10 +337,10 @@ fn a_key_for_nobody_reaches_only_its_own_invitations_accept() {
 
     // 2. With one invitation's proof: admitted for that invitation's accept only; one other verb,
     // one read, a subscription, and another invitation's accept are each refused.
-    let frank = invite_by_link(&home, "Frank", 86_400_000);
+    let frank = invite_by_link(&home, "Frank", DAY_MS);
     let frank_line = InviteLine::parse(frank["invite_line"].as_str().expect("frank line"))
         .expect("parse frank line");
-    let grace = invite_by_link(&home, "Grace", 86_400_000);
+    let grace = invite_by_link(&home, "Grace", DAY_MS);
     let grace_inv: InvitationId =
         serde_json::from_value(grace["output"]["invitation"].clone()).expect("grace inv id");
 
@@ -540,17 +493,17 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
             checked_rows += 1;
             for blob in [&key.key[..], &row.body[..]] {
                 assert!(
-                    !contains_bytes(blob, &secret),
+                    !holds(blob, &secret),
                     "row {} held raw secret before accept",
                     key.table
                 );
                 assert!(
-                    !contains_bytes(blob, secret_hex.as_bytes()),
+                    !holds(blob, secret_hex.as_bytes()),
                     "row {} held hex secret before accept",
                     key.table
                 );
                 assert!(
-                    !contains_bytes(blob, line.as_bytes()),
+                    !holds(blob, line.as_bytes()),
                     "row {} held invite line before accept",
                     key.table
                 );
@@ -564,21 +517,18 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     scan_dir_files(&home.machine.keys(), &mut files);
     assert!(!files.is_empty(), "must scan vault and key files");
     for (name, bytes) in &files {
-        assert!(!contains_bytes(bytes, &secret), "{name} held raw secret");
+        assert!(!holds(bytes, &secret), "{name} held raw secret");
         assert!(
-            !contains_bytes(bytes, secret_hex.as_bytes()),
+            !holds(bytes, secret_hex.as_bytes()),
             "{name} held hex secret"
         );
-        assert!(
-            !contains_bytes(bytes, line.as_bytes()),
-            "{name} held invite line"
-        );
+        assert!(!holds(bytes, line.as_bytes()), "{name} held invite line");
     }
     let log_before = std::fs::read(home.file("host.log")).expect("host.log");
-    assert!(!contains_bytes(&log_before, &secret));
-    assert!(!contains_bytes(&log_before, secret_hex.as_bytes()));
-    assert!(!contains_bytes(&log_before, secret_hex_upper.as_bytes()));
-    assert!(!contains_bytes(&log_before, line.as_bytes()));
+    assert!(!holds(&log_before, &secret));
+    assert!(!holds(&log_before, secret_hex.as_bytes()));
+    assert!(!holds(&log_before, secret_hex_upper.as_bytes()));
+    assert!(!holds(&log_before, line.as_bytes()));
 
     // 3. Restart, join over the outside door, and verify run log, keys folders, invitation row,
     // and kept answers still hold neither the line nor the secret.
@@ -599,25 +549,22 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
 
     home.stop();
     let log_after = std::fs::read(home.file("host.log")).expect("host.log after join");
-    assert!(!contains_bytes(&log_after, &secret));
-    assert!(!contains_bytes(&log_after, secret_hex.as_bytes()));
-    assert!(!contains_bytes(&log_after, secret_hex_upper.as_bytes()));
-    assert!(!contains_bytes(&log_after, line.as_bytes()));
+    assert!(!holds(&log_after, &secret));
+    assert!(!holds(&log_after, secret_hex.as_bytes()));
+    assert!(!holds(&log_after, secret_hex_upper.as_bytes()));
+    assert!(!holds(&log_after, line.as_bytes()));
 
     let mut key_files = Vec::new();
     scan_dir_files(&home.machine.keys(), &mut key_files);
     scan_dir_files(&heidi_keys, &mut key_files);
     assert!(!key_files.is_empty(), "must scan key files after accept");
     for (name, bytes) in &key_files {
-        assert!(!contains_bytes(bytes, &secret), "{name} held raw secret");
+        assert!(!holds(bytes, &secret), "{name} held raw secret");
         assert!(
-            !contains_bytes(bytes, secret_hex.as_bytes()),
+            !holds(bytes, secret_hex.as_bytes()),
             "{name} held hex secret"
         );
-        assert!(
-            !contains_bytes(bytes, line.as_bytes()),
-            "{name} held invite line"
-        );
+        assert!(!holds(bytes, line.as_bytes()), "{name} held invite line");
     }
     {
         let host = home.machine.open();
@@ -625,7 +572,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
         let (mut saw_invitation, mut saw_call) = (false, false);
         for (key, row) in snap.raw_rows() {
             assert!(
-                !contains_bytes(&row.body, line.as_bytes()),
+                !holds(&row.body, line.as_bytes()),
                 "row {} held invite line after accept",
                 key.table
             );
@@ -633,12 +580,12 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
                 saw_invitation |= key.table.as_str() == "people.invitation";
                 saw_call |= key.table.as_str() == "gate.call";
                 assert!(
-                    !contains_bytes(&row.body, &secret),
+                    !holds(&row.body, &secret),
                     "row {} held raw secret after accept",
                     key.table
                 );
                 assert!(
-                    !contains_bytes(&row.body, secret_hex.as_bytes()),
+                    !holds(&row.body, secret_hex.as_bytes()),
                     "row {} held hex secret after accept",
                     key.table
                 );
@@ -662,7 +609,7 @@ fn with_no_address_known_the_answer_says_so_and_the_join_with_an_address_beside_
     );
 
     // Invite succeeds with no reachable address known, line carries none, answer says so by word.
-    let invited = invite_by_link(&home, "Ivan", 86_400_000);
+    let invited = invite_by_link(&home, "Ivan", DAY_MS);
     assert_eq!(invited["answer"], "done");
     let person = invited["output"]["person"].clone();
     assert_eq!(
@@ -1036,7 +983,7 @@ fn a_join_told_again_after_a_lost_answer_in_a_rooted_vault_ends_by_the_closed_wo
     home.set_machine("machine.ws_address", json!({"Text": ws_addr}));
     let initial_roster = roster_count(&home);
 
-    let invited = invite_by_link(&home, "Bob", 86_400_000);
+    let invited = invite_by_link(&home, "Bob", DAY_MS);
     assert_eq!(invited["answer"], "done");
     let expected_person: PersonId =
         serde_json::from_value(invited["output"]["person"].clone()).expect("invited PersonId");

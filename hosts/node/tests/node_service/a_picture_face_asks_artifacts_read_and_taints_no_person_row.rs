@@ -29,14 +29,7 @@ use proofs_host::{Build, Vault, decode, done};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-fn face_of<'a>(who: &'a Value, person: &Value) -> Option<&'a Value> {
-    who["faces"]
-        .as_array()
-        .expect("faces array")
-        .iter()
-        .find(|pair| &pair[0] == person)
-        .map(|pair| &pair[1])
-}
+use super::face_of;
 
 fn label_of<'a>(who: &'a Value, person: &Value) -> Option<&'a str> {
     who["labels"]

@@ -7,3 +7,14 @@ mod fleet_pool_account_and_card;
 mod fleet_pool_return_and_reconnect;
 mod rented_scope;
 mod ws_rpc_forms;
+
+use serde_json::Value;
+
+fn face_of<'a>(who: &'a Value, person: &Value) -> Option<&'a Value> {
+    who["faces"]
+        .as_array()
+        .expect("faces array")
+        .iter()
+        .find(|pair| &pair[0] == person)
+        .map(|pair| &pair[1])
+}

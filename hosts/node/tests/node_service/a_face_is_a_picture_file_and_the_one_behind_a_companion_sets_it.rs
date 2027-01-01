@@ -53,14 +53,7 @@ impl WsClient {
     }
 }
 
-fn face_of<'a>(who: &'a Value, person: &Value) -> Option<&'a Value> {
-    who["faces"]
-        .as_array()
-        .expect("faces array")
-        .iter()
-        .find(|pair| &pair[0] == person)
-        .map(|pair| &pair[1])
-}
+use super::face_of;
 
 #[test]
 fn a_face_told_as_a_bare_number_is_set_as_that_number() {
