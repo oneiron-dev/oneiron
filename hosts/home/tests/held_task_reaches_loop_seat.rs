@@ -3,7 +3,7 @@ use host_home::linked::linked;
 use proofs_host::kit::list;
 use proofs_host::program::{Seat, output, read, task, text, with, word};
 use proofs_host::seats::{Served, id};
-use proofs_host::{Answer, Build, Route, Service, refuses, shows};
+use proofs_host::{Answer, Build, Opening, Route, Service, refuses, shows};
 use serde_json::{Value, json};
 
 const HOST: &str = "own.invalid";
@@ -18,20 +18,26 @@ struct Scene {
     holder: Seat,
 }
 
-fn scene(grant: Value) -> Scene {
-    let answer = json!({
-        "id": "1", "object": "chat.completion", "model": "m",
-        "choices": [{"index": 0, "finish_reason": "stop",
-            "message": {"role": "assistant", "content": "```"}}]
-    });
-    let route = Route::new("POST", "/v1/chat/completions", move |_| {
+/// A home whose one chat model is a local server; `says` answers each request's body.
+pub(crate) fn chat_home(
+    packs: &str,
+    says: impl Fn(&str) -> String + Send + Sync + 'static,
+    change: impl Fn(&mut Opening) + Send + 'static,
+) -> (Served, Service) {
+    let route = Route::new("POST", "/v1/chat/completions", move |request| {
+        let content = says(&String::from_utf8_lossy(&request.body));
+        let answer = json!({
+            "id": "1", "object": "chat.completion", "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content}}]
+        });
         Answer::new(200, answer.to_string())
     });
     let model = Service::start(vec![route]);
     let network = Build::default().reaching(HOST, &model).network;
-    let packs = "notes talk tasks model wire_chat agentdef board recall loop dispatch fold";
     let home = Served::changed(linked, packs, move |opening| {
-        opening.network = network.clone()
+        opening.network = network.clone();
+        change(opening);
     });
     home.never_ask();
     home.set("wire_chat.own_server", json!({"Text": HOST}));
@@ -41,6 +47,12 @@ fn scene(grant: Value) -> Scene {
         json!({"name": "latest", "roles": {"chat": ["own"]}, "replaced": null}),
     );
     home.owner("model.here.report", Value::Null);
+    (home, model)
+}
+
+fn scene(grant: Value) -> Scene {
+    let packs = "notes talk tasks model wire_chat agentdef board recall loop dispatch fold";
+    let (home, model) = chat_home(packs, |_| "```".into(), |_| ());
     let holder = home.seat("holder");
     home.member(&holder);
     home.give(holder.holder(), &["dispatch.wake"]);

@@ -687,6 +687,10 @@ fn ordinary(reply: &Value, is_error: bool) {
 }
 
 #[track_caller]
+fn stop_is_taken(reply: Value) {
+    assert_eq!(reply["result"], json!({"resultType":"complete"}));
+}
+
 fn cancelled(reply: Value) {
     let result = &reply["result"];
     assert_eq!(result["status"], "cancelled", "{reply}");
@@ -803,10 +807,8 @@ fn ticket_until_verified_return() {
         );
         lab.machine.later(5_000);
         lab.schedule();
-        assert_eq!(
-            lab.owner_read_order(order).state.state,
-            gpu_forms::OrderState::Done
-        );
+        let state = lab.owner_read_order(order).state.state;
+        assert_eq!(state, gpu_forms::OrderState::Done);
 
         // A finished attempt and an observed cost are both short of a published result.
         in_progress(&lead.get(14, task));
@@ -1022,10 +1024,8 @@ fn only_the_lead_can_poll_or_stop() {
         let order = lab.place_bound(&ticket);
         assert_eq!(lab.owner_order_count(), count + 1);
         isolated(26);
-        assert!(matches!(
-            lab.owner_read_order(order).state.state,
-            gpu_forms::OrderState::Open { .. }
-        ));
+        let state = lab.owner_read_order(order).state.state;
+        assert!(matches!(state, gpu_forms::OrderState::Open { .. }));
 
         let mut tampered = task.to_owned();
         let last = tampered.pop().unwrap();
@@ -1036,10 +1036,7 @@ fn only_the_lead_can_poll_or_stop() {
         assert_eq!(unsolicited["error"]["code"], -32602);
         assert_ne!(unsolicited["error"], missing);
 
-        assert_eq!(
-            lead.cancel(29, task)["result"],
-            json!({"resultType":"complete"})
-        );
+        stop_is_taken(lead.cancel(29, task));
         cancelled(lead.get(30, task));
         assert_eq!(lead.cancel(31, task)["error"]["code"], -32602);
         assert_eq!(lab.owner_order_count(), count + 1);
@@ -1048,18 +1045,13 @@ fn only_the_lead_can_poll_or_stop() {
         let ticket = lab.ticket(&lab.lead, "stop-running");
         let task = lead.authorize(40, &ticket);
         let order = lab.launch(&ticket);
-        assert_eq!(
-            lead.cancel(41, &task)["result"],
-            json!({"resultType":"complete"})
-        );
+        stop_is_taken(lead.cancel(41, &task));
         working(&lead.get(42, &task));
         lab.serve_pass();
         working(&lead.get(421, &task));
         lab.schedule();
-        assert_eq!(
-            lab.owner_read_order(order).state.state,
-            gpu_forms::OrderState::Cancelled
-        );
+        let state = lab.owner_read_order(order).state.state;
+        assert_eq!(state, gpu_forms::OrderState::Cancelled);
         cancelled(lead.get(43, &task));
 
         let ticket = lab.ticket(&lab.no_cancel, "no-cancel-grant");
@@ -1067,10 +1059,8 @@ fn only_the_lead_can_poll_or_stop() {
         let order = lab.place_bound(&ticket);
         working(&no_cancel.get(51, &task));
         assert_eq!(no_cancel.cancel(52, &task)["error"]["code"], -32602);
-        assert!(matches!(
-            lab.owner_read_order(order).state.state,
-            gpu_forms::OrderState::Open { .. }
-        ));
+        let state = lab.owner_read_order(order).state.state;
+        assert!(matches!(state, gpu_forms::OrderState::Open { .. }));
 
         let ticket = lab.ticket(&lab.lead, "revoke-reads");
         let task = lead.authorize(60, &ticket);

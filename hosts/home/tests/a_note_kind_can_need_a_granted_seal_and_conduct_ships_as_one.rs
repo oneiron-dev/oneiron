@@ -9,9 +9,7 @@ const CONDUCT: &str = "conduct";
 const OBSERVATION: &str = "observation";
 
 fn kind<'a>(list: &'a Value, name: &str) -> &'a Value {
-    list.as_array()
-        .unwrap()
-        .iter()
+    rows(list)
         .find(|one| one["kind"] == name)
         .unwrap_or_else(|| panic!("missing {name} in {list}"))
 }
@@ -42,6 +40,17 @@ fn a_fresh_vault_lists_the_conduct_kind_and_no_note_of_it() {
 struct Notes<'a> {
     home: &'a Projects,
     place: &'a Value,
+}
+
+fn started(name: &str, goal: &str) -> (Projects, Seat, Project) {
+    let home = Projects::with(&[]);
+    let lead = home.person("lead");
+    let p = home.starts(name, goal, &lead, &[&home.root()]);
+    (home, lead, p)
+}
+
+fn rows(list: &Value) -> std::slice::Iter<'_, Value> {
+    list.as_array().unwrap().iter()
 }
 
 impl<'a> Notes<'a> {
@@ -94,6 +103,16 @@ impl<'a> Notes<'a> {
     }
 
     #[track_caller]
+    fn refuses(&self, actor: &Seat, verb: &str, id: &Value, why: &str) {
+        assert_eq!(word(&self.call(actor, verb, id)), why);
+    }
+
+    #[track_caller]
+    fn becomes(&self, actor: &Seat, verb: &str, id: &Value, status: &str) {
+        assert_eq!(output(self.call(actor, verb, id))["status"], status);
+    }
+
+    #[track_caller]
     fn cannot_seal(&self, writer: &Seat, id: &Value) {
         let answer = self.call(writer, "notes.seal", id);
         assert_eq!(word(&answer), "notes.approval_required");
@@ -110,12 +129,7 @@ impl<'a> Notes<'a> {
 
     fn draft(&self, writer: &Seat, id: &Value) {
         let all = self.list(writer, json!({"kind":CONDUCT}));
-        let draft = all
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["note"] == *id)
-            .expect("draft");
+        let draft = rows(&all).find(|n| n["note"] == *id).expect("draft");
         shows!(draft,{
             "status":"Active","approved":false,"approved_by":null,"approved_at":null,
             "writer":writer.id,"place":self.place,
@@ -156,11 +170,8 @@ impl<'a> Notes<'a> {
     fn sealed(&self, viewer: &Seat, kind: &str, id: &Value, writer: &Seat, by: &Value) {
         let listed = wait_for("approved note", || {
             let all = self.approved(viewer, kind);
-            all.as_array()
-                .unwrap()
-                .iter()
-                .any(|one| one["note"] == *id)
-                .then_some(all)
+            let listed = rows(&all).any(|one| one["note"] == *id);
+            listed.then_some(all)
         });
         shows!(listed,[{
             "note":id,"status":"Sealed","approved":true,"writer":writer.id,
@@ -172,9 +183,7 @@ impl<'a> Notes<'a> {
 
 #[test]
 fn a_members_conduct_note_is_a_draft_until_the_owner_approves_it() {
-    let home = Projects::with(&[]);
-    let lead = home.person("lead");
-    let p = home.starts("garden", "tend the beds", &lead, &[&home.root()]);
+    let (home, lead, p) = started("garden", "tend the beds");
     let notes = Notes::at(&home, &p);
     let alice = notes.member("alice");
     let granter = notes.approver();
@@ -205,13 +214,7 @@ fn a_members_conduct_note_is_a_draft_until_the_owner_approves_it() {
 
 #[test]
 fn a_denied_or_withdrawn_conduct_approval_leaves_the_note_a_draft() {
-    let home = Projects::with(&[]);
-    let p = home.starts(
-        "nursery",
-        "raise seedlings",
-        &home.person("lead"),
-        &[&home.root()],
-    );
+    let (home, _, p) = started("nursery", "raise seedlings");
     let notes = Notes::at(&home, &p);
     let granter = notes.approver();
     let [alice, bob, cara] = ["alice", "bob", "cara"].map(|s| notes.member(s));
@@ -244,9 +247,7 @@ fn a_denied_or_withdrawn_conduct_approval_leaves_the_note_a_draft() {
 
 #[test]
 fn a_grant_at_a_project_approves_there_only() {
-    let home = Projects::with(&[]);
-    let lead = home.person("lead");
-    let p = home.starts("orchard", "grow apples", &lead, &[&home.root()]);
+    let (home, lead, p) = started("orchard", "grow apples");
     let q = home.starts("vineyard", "grow grapes", &lead, &[&home.root()]);
     let orchard = Notes::at(&home, &p);
     let vineyard = Notes::at(&home, &q);
@@ -254,23 +255,16 @@ fn a_grant_at_a_project_approves_there_only() {
     home.member_at(&who, &q.place);
     let here = orchard.create(&who, CONDUCT, "Orchard rule", "Prune in winter.");
     let there = vineyard.create(&who, CONDUCT, "Vineyard rule", "Tie the canes.");
-    assert_eq!(
-        output(orchard.call(&who, APPROVE, &here))["status"],
-        "Sealed"
-    );
+    orchard.becomes(&who, APPROVE, &here, "Sealed");
     orchard.sealed(&who, CONDUCT, &here, &who, &who.id);
     vineyard.held(&who, &there);
-    assert_eq!(
-        word(&orchard.call(&who, APPROVE, &there)),
-        "notes.no_such_note"
-    );
+    orchard.refuses(&who, APPROVE, &there, "notes.no_such_note");
     assert_eq!(vineyard.approved(&who, CONDUCT), json!([]));
 }
 
 #[test]
 fn an_edit_of_an_approved_note_forks_a_draft_and_its_approval_replaces_the_text() {
-    let home = Projects::with(&[]);
-    let p = home.starts("mill", "grind grain", &home.person("lead"), &[&home.root()]);
+    let (home, _, p) = started("mill", "grind grain");
     let notes = Notes::at(&home, &p);
     let [alice, bob] = ["alice", "bob"].map(|s| notes.member(s));
     let original = "Sweep the floor at close.";
@@ -291,26 +285,19 @@ fn an_edit_of_an_approved_note_forks_a_draft_and_its_approval_replaces_the_text(
     output(home.answer_power_ask_as(&home.device, &ask, "ApproveOnce"));
     notes.sealed(&alice, CONDUCT, &fork, &bob, home.first_person());
     assert_eq!(view(&fork)["text"], final_text);
-    assert_eq!(
-        word(&notes.call(&home.device, "notes.brief.view", &first)),
-        "notes.archived"
-    );
+    notes.refuses(&home.device, "notes.brief.view", &first, "notes.archived");
     assert_eq!(notes.owner("notes.archived.view", &first)["text"], original);
-    assert_eq!(
-        word(&notes.call(&home.device, "notes.restore", &first)),
-        "notes.refused_by_rule"
+    notes.refuses(
+        &home.device,
+        "notes.restore",
+        &first,
+        "notes.refused_by_rule",
     );
 }
 
 #[test]
 fn archive_and_restore_of_an_approved_note_need_the_approver() {
-    let home = Projects::with(&[]);
-    let p = home.starts(
-        "bakery",
-        "bake bread",
-        &home.person("lead"),
-        &[&home.root()],
-    );
+    let (home, _, p) = started("bakery", "bake bread");
     let notes = Notes::at(&home, &p);
     let alice = notes.member("alice");
     let body = "Keep the starter fed.";
@@ -318,16 +305,13 @@ fn archive_and_restore_of_an_approved_note_need_the_approver() {
     let draft = notes.create(&alice, CONDUCT, "Draft rule", "Try rye flour.");
     notes.owner(APPROVE, &rule);
     for (verb, status) in [("notes.archive", "Archived"), ("notes.restore", "Active")] {
-        assert_eq!(output(notes.call(&alice, verb, &draft))["status"], status);
+        notes.becomes(&alice, verb, &draft, status);
     }
     for (verb, status, view) in [
         ("notes.archive", "Archived", "notes.archived.view"),
         ("notes.restore", "Sealed", "notes.brief.view"),
     ] {
-        assert_eq!(
-            word(&notes.call(&alice, verb, &rule)),
-            "notes.approval_required"
-        );
+        notes.refuses(&alice, verb, &rule, "notes.approval_required");
         assert_eq!(notes.owner(verb, &rule)["status"], status);
         assert_eq!(notes.owner(view, &rule)["text"], body);
         if status == "Archived" {
@@ -358,12 +342,7 @@ fn inherited(home: &Projects, who: Option<&Seat>, place: &Value, expected: &[&Va
         Some(seat) => output(home.call_as(seat, place, "notes.list", query)),
         None => home.owner_at(place, "notes.list", query),
     };
-    let mut seen: Vec<_> = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| text(&r["note"]))
-        .collect();
+    let mut seen: Vec<_> = rows(&list).map(|r| text(&r["note"])).collect();
     let mut wanted: Vec<_> = expected.iter().map(|id| text(id)).collect();
     seen.sort();
     wanted.sort();
@@ -373,9 +352,7 @@ fn inherited(home: &Projects, who: Option<&Seat>, place: &Value, expected: &[&Va
 
 #[test]
 fn an_approved_rule_holds_in_its_room_and_child_not_its_sibling() {
-    let home = Projects::with(&[]);
-    let lead = home.person("lead");
-    let p = home.starts("harbour", "run the docks", &lead, &[&home.root()]);
+    let (home, lead, p) = started("harbour", "run the docks");
     let child = home.starts("lighthouse", "keep the lamp", &lead, &[&p.id]);
     let sibling = home.starts("quarry", "cut stone", &lead, &[&home.root()]);
     let alice = Notes::at(&home, &p).member("alice");
@@ -428,8 +405,7 @@ fn a_vault_top_rule_and_two_parent_rules_hold_once_down_the_graph_and_archive_at
         }
     };
     check(&all);
-    let local = notes.call(&approver, "notes.archive", &top);
-    assert_eq!(word(&local), "notes.no_such_note");
+    notes.refuses(&approver, "notes.archive", &top, "notes.no_such_note");
     let world = Notes {
         home: &home,
         place: &home.place,
@@ -507,13 +483,7 @@ impl Notes<'_> {
 
 #[test]
 fn the_seal_key_on_another_kind_and_back() {
-    let home = Projects::with(&[]);
-    let p = home.starts(
-        "foundry",
-        "cast bronze",
-        &home.person("lead"),
-        &[&home.root()],
-    );
+    let (home, _, p) = started("foundry", "cast bronze");
     let notes = Notes::at(&home, &p);
     let alice = notes.member("alice");
     notes.seal_kind(OBSERVATION, "granted");
@@ -523,25 +493,17 @@ fn the_seal_key_on_another_kind_and_back() {
     let ask = notes.ask(&home.device, &alice);
     output(home.answer_power_ask_as(&home.device, &ask, "ApproveOnce"));
     notes.sealed(&alice, OBSERVATION, &obs, &alice, home.first_person());
-    assert_eq!(
-        word(&notes.call(&alice, "notes.archive", &obs)),
-        "notes.approval_required"
-    );
+    notes.refuses(&alice, "notes.archive", &obs, "notes.approval_required");
     notes.owner("notes.archive", &obs);
     notes.seal_kind(CONDUCT, "writer");
     assert_eq!(kind(&notes.kinds(), OBSERVATION)["seal"], "granted");
     let id = notes.create(&alice, CONDUCT, "Open rule", "Wear gloves near the pour.");
-    assert_eq!(
-        output(notes.call(&alice, "notes.seal", &id))["status"],
-        "Sealed"
-    );
+    notes.becomes(&alice, "notes.seal", &id, "Sealed");
 }
 
 #[test]
 fn admin_cannot_strip_shipped_kind_settings_by_archiving_its_row() {
-    let home = Projects::with(&[]);
-    let lead = home.person("lead");
-    let p = home.starts("foundry", "cast bronze", &lead, &[&home.root()]);
+    let (home, lead, p) = started("foundry", "cast bronze");
     let notes = Notes::at(&home, &p);
     let alice = notes.member("alice");
     notes.admin(&lead);
@@ -565,10 +527,8 @@ fn admin_cannot_strip_shipped_kind_settings_by_archiving_its_row() {
 
 #[test]
 fn admin_registering_shipped_kind_at_project_cannot_shadow_world_settings() {
-    let home = Projects::with(&[]);
-    let lead = home.person("lead");
+    let (home, lead, p) = started("foundry", "cast bronze");
     let alice = home.person("alice");
-    let p = home.starts("foundry", "cast bronze", &lead, &[&home.root()]);
     home.member(&alice);
     let local = Notes::at(&home, &p);
     local.admin(&lead);
@@ -597,8 +557,5 @@ fn admin_registering_shipped_kind_at_project_cannot_shadow_world_settings() {
     local.setting(key, "notes.kind.seal", json!({"Text":"writer"}));
     shows!(kind(&local.kinds(),OBSERVATION),{"seal":"writer","archive_after_days":30});
     assert_eq!(kind(&world.kinds(), OBSERVATION)["seal"], "granted");
-    assert_eq!(
-        output(local.call(&alice, "notes.seal", &id))["status"],
-        "Sealed"
-    );
+    local.becomes(&alice, "notes.seal", &id, "Sealed");
 }

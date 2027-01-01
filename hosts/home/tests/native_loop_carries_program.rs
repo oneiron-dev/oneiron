@@ -1,8 +1,7 @@
 //! Dispatch must feed the program's actual result back to the model before the seat rests.
-use host_home::linked::linked;
+use crate::held_task_reaches_loop_seat::chat_home;
 use proofs_host::program::{Seat, output};
 use proofs_host::seats::{Served, runs_programs};
-use proofs_host::{Answer, Build, Route, Service};
 use serde_json::{Value, json};
 
 struct Script {
@@ -23,35 +22,16 @@ fn run(script: Script) -> (Served, Seat) {
         interruption,
         closing,
     } = script;
-    let route = Route::new("POST", "/v1/chat/completions", move |request| {
-        let prompt = String::from_utf8_lossy(&request.body);
-        let content = if prompt.contains(console) {
+    let says = move |prompt: &str| {
+        if prompt.contains(console) {
             format!("rest()\n{closing}")
         } else {
             program.to_owned()
-        };
-        let response = json!({
-            "id":"1","object":"chat.completion","model":"m",
-            "choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]
-        });
-        Answer::new(200, response.to_string())
-    });
-    let model = Service::start(vec![route]);
-    let network = Build::default().reaching("own.invalid", &model).network;
+        }
+    };
     let packs =
         "notes talk tasks codemode model wire_chat agentdef board recall loop dispatch fold";
-    let home = Served::changed(linked, packs, move |opening| {
-        opening.network = network.clone();
-        runs_programs(opening);
-    });
-    home.never_ask();
-    home.set("wire_chat.own_server", json!({"Text":"own.invalid"}));
-    home.offers("own", "Free", false);
-    home.owner(
-        "model.season.put",
-        json!({"name":"latest","roles":{"chat":["own"]},"replaced":null}),
-    );
-    home.owner("model.here.report", Value::Null);
+    let (home, model) = chat_home(packs, says, runs_programs);
     let seat = home.seat(agent);
     home.member(&seat);
     home.give(seat.holder(), &["dispatch.advance"]);

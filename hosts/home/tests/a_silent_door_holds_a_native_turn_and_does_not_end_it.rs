@@ -239,6 +239,14 @@ fn one_turn(lead: &NativeLead) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn stops_within_five_seconds(lead: &mut NativeLead, paused: Instant) {
+    let end = lead.ends(1);
+    let took = paused.elapsed();
+    assert!(took < Duration::from_secs(5), "stop took {took:?}");
+    shows!(end,{"outcome":"stopped","turn":null});
+}
+
 fn completed(lead: &NativeLead, end: Value, said: &str) {
     shows!(end,{"outcome":"complete","turn":lead.turns()[0]["turn"]});
     lead.has_said(&[said], "Complete");
@@ -282,13 +290,7 @@ fn silent_then_ended_stops_at_that_word() {
     lead.home.wakes("paused");
     let paused = Instant::now();
     gate.open();
-    let end = lead.ends(1);
-    assert!(
-        paused.elapsed() < Duration::from_secs(5),
-        "stop took {:?}",
-        paused.elapsed()
-    );
-    shows!(end,{"outcome":"stopped","turn":null});
+    stops_within_five_seconds(&mut lead, paused);
     assert_eq!(lead.steps().len(), 1);
     assert_eq!(lead.steps()[0].0, "model");
     lead.has_said(&[], "Incomplete");
@@ -325,13 +327,7 @@ fn a_pause_heard_while_the_door_answers_is_as_fast_as_today() {
     lead.asked();
     let paused = Instant::now();
     lead.home.wakes("paused");
-    let end = lead.ends(1);
-    assert!(
-        paused.elapsed() < Duration::from_secs(5),
-        "stop took {:?}",
-        paused.elapsed()
-    );
-    shows!(end,{"outcome":"stopped","turn":null});
+    stops_within_five_seconds(&mut lead, paused);
     lead.says(reply("They are fast."));
     lead.home.wakes("resumed");
     lead.has_said(&[], "Incomplete");
@@ -465,16 +461,20 @@ fn resume(gate: &Gate, permission: &Permission) {
     );
 }
 
+fn at_home(name: &str, line: Line, grants: &[&str], test: impl FnOnce(&Path, &Rc<NativeLead>)) {
+    in_a_home_of_its_own(module_path!(), name, |home| {
+        test(home, &served_lead(line, grants))
+    });
+}
+
 #[test]
 fn after_a_hold_the_lead_program_proves_again_before_its_effect() {
-    in_a_home_of_its_own(
-        module_path!(),
-        "after_a_hold_the_lead_program_proves_again_before_its_effect",
-        |home| {
-            let lead = served_lead(
-                Line::Program,
-                &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS, "notes.find"],
-            );
+    let name = "after_a_hold_the_lead_program_proves_again_before_its_effect";
+    at_home(
+        name,
+        Line::Program,
+        &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS, "notes.find"],
+        |home, lead| {
             lead.is_asked("Rule on the tide table.");
             lead.answers(
                 "await rule('The tide table', 'The June paper stands.');\nawait reply('Ruled.');",
@@ -490,7 +490,7 @@ fn after_a_hold_the_lead_program_proves_again_before_its_effect() {
             let refused = Rc::new(Cell::new(false));
             let changed = refused.clone();
             let end = drive(
-                &lead,
+                lead,
                 home,
                 json!({}),
                 move |point, permission, gate, lead| match point {
@@ -528,55 +528,52 @@ fn after_a_hold_the_lead_program_proves_again_before_its_effect() {
 
 #[test]
 fn a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn() {
-    in_a_home_of_its_own(
-        module_path!(),
-        "a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn",
-        |home| {
-            let lead = served_lead(Line::OneAct, &[LEAD_READS]);
-            lead.is_asked(TIDE);
-            lead.says(reply("At nine."));
-            let attempts = Rc::new(Cell::new(0));
-            let count = attempts.clone();
-            let end = drive(
-                &lead,
-                home,
-                json!({}),
-                move |point, permission, gate, _| match point {
-                    Point::Before("close") if count.get() == 0 => hold(gate, permission),
-                    Point::After("close", answer) => {
-                        if count.get() == 0 {
-                            assert_eq!(answer, Begin::Held);
-                            // The real bridge already refused, but its caller has not seen the answer.
-                            resume(gate, permission);
-                        } else {
-                            assert_eq!(answer, Begin::Begun);
-                        }
-                        count.set(count.get() + 1);
+    let name = "a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn";
+    at_home(name, Line::OneAct, &[LEAD_READS], |home, lead| {
+        lead.is_asked(TIDE);
+        lead.says(reply("At nine."));
+        let attempts = Rc::new(Cell::new(0));
+        let count = attempts.clone();
+        let end = drive(
+            lead,
+            home,
+            json!({}),
+            move |point, permission, gate, _| match point {
+                Point::Before("close") if count.get() == 0 => hold(gate, permission),
+                Point::After("close", answer) => {
+                    if count.get() == 0 {
+                        assert_eq!(answer, Begin::Held);
+                        // The real bridge already refused, but its caller has not seen the answer.
+                        resume(gate, permission);
+                    } else {
+                        assert_eq!(answer, Begin::Begun);
                     }
-                    _ => {}
-                },
-            );
-            assert_eq!(attempts.get(), 2);
-            completed(&lead, end, "At nine.");
-            model_and_close(&lead.steps_in(home));
-        },
-    );
+                    count.set(count.get() + 1);
+                }
+                _ => {}
+            },
+        );
+        assert_eq!(attempts.get(), 2);
+        completed(lead, end, "At nine.");
+        model_and_close(&lead.steps_in(home));
+    });
 }
 
 #[test]
 fn a_prompt_door_proves_again_after_a_hold() {
-    in_a_home_of_its_own(
-        module_path!(),
-        "a_prompt_door_proves_again_after_a_hold",
-        |home| {
-            let lead = served_lead(Line::Program, &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS]);
+    let name = "a_prompt_door_proves_again_after_a_hold";
+    at_home(
+        name,
+        Line::Program,
+        &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS],
+        |home, lead| {
             let order = lead.approves("the tide table");
             lead.is_asked("Have the tide table made.");
             assert!(!lead.approvals_file().exists());
             let at_prompt = Rc::new(Cell::new(false));
             let hit = at_prompt.clone();
             let end = drive(
-                &lead,
+                lead,
                 home,
                 json!({"tide-table": order}),
                 move |point, permission, gate, lead| {
@@ -603,57 +600,54 @@ fn a_prompt_door_proves_again_after_a_hold() {
 
 #[test]
 fn ask_holds_when_door_drops_during_opening_read_before_lease_lapses() {
-    in_a_home_of_its_own(
-        module_path!(),
-        "ask_holds_when_door_drops_during_opening_read_before_lease_lapses",
-        |home| {
-            let lead = served_lead(Line::OneAct, &[LEAD_READS]);
-            lead.is_asked(TIDE);
-            lead.says(reply("At nine."));
-            let retried = Rc::new(Cell::new(false));
-            let seen = retried.clone();
-            let mut first = None;
-            let folder = home.to_owned();
-            let end = drive(
-                &lead,
-                home,
-                json!({}),
-                move |point, permission, gate, lead| {
-                    if let Point::Opening = point {
-                        if let Some(mark) = first {
-                            assert!(gate.lost());
-                            assert_eq!(permission.since(mark), Since::Live);
-                            assert!(lead.steps_in(&folder).is_empty());
-                            seen.set(true);
-                        } else {
-                            first = permission.wait_live_mark();
-                            gate.lose(Lose::Now);
-                        }
+    let name = "ask_holds_when_door_drops_during_opening_read_before_lease_lapses";
+    at_home(name, Line::OneAct, &[LEAD_READS], |home, lead| {
+        lead.is_asked(TIDE);
+        lead.says(reply("At nine."));
+        let retried = Rc::new(Cell::new(false));
+        let seen = retried.clone();
+        let mut first = None;
+        let folder = home.to_owned();
+        let end = drive(
+            lead,
+            home,
+            json!({}),
+            move |point, permission, gate, lead| {
+                if let Point::Opening = point {
+                    if let Some(mark) = first {
+                        assert!(gate.lost());
+                        assert_eq!(permission.since(mark), Since::Live);
+                        assert!(lead.steps_in(&folder).is_empty());
+                        seen.set(true);
+                    } else {
+                        first = permission.wait_live_mark();
+                        gate.lose(Lose::Now);
                     }
-                },
-            );
-            assert!(retried.get(), "the lost opening read was not retried");
-            completed(&lead, end, "At nine.");
-            let ops: Vec<_> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
-            assert_eq!(ops, ["model", "close"]);
-        },
-    );
+                }
+            },
+        );
+        assert!(retried.get(), "the lost opening read was not retried");
+        completed(lead, end, "At nine.");
+        let ops: Vec<_> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
+        assert_eq!(ops, ["model", "close"]);
+    });
 }
 
 #[test]
 fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
-    in_a_home_of_its_own(
-        module_path!(),
-        "a_door_read_that_meets_a_hold_holds_and_does_not_fail",
-        |home| {
-            let lead = served_lead(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
+    let name = "a_door_read_that_meets_a_hold_holds_and_does_not_fail";
+    at_home(
+        name,
+        Line::Program,
+        &[LEAD_READS, LEAD_PROGRAMS],
+        |home, lead| {
             lead.is_asked(TIDE);
             lead.answers("await reply('At nine.');");
             let held = Rc::new(Cell::new(false));
             let seen = held.clone();
             let folder = home.to_owned();
             let end = drive(
-                &lead,
+                lead,
                 home,
                 json!({}),
                 move |point, permission, gate, lead| match point {
@@ -673,7 +667,7 @@ fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
                 },
             );
             assert!(held.get(), "the lost door read did not hold");
-            completed(&lead, end, "At nine.");
+            completed(lead, end, "At nine.");
             let ops: Vec<String> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
             assert_eq!(ops, ["model", "program", "close"]);
             shows!(lead.home.wake(&lead.team), {"takes": 1});

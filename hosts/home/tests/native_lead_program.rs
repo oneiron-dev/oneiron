@@ -26,6 +26,18 @@ fn with_an_order() -> (NativeLead, Value) {
     (lead, order)
 }
 
+fn asked_of_high_water(line: Line, grants: &[&str]) -> NativeLead {
+    let mut lead = NativeLead::of(line, grants);
+    lead.is_asked("When is high water?");
+    lead.starts(json!({}));
+    lead
+}
+
+fn completes(lead: &mut NativeLead, program: &str) {
+    lead.answers(program);
+    shows!(lead.ends(1), {"outcome": "complete"});
+}
+
 fn at_noon(name: &str, test: impl FnOnce(NativeLead)) {
     in_a_home_of_its_own(module_path!(), name, |_| {
         let oneiron = Serving {
@@ -238,8 +250,7 @@ await say("They hold.");"#,
         lead.called(2),
         calls("talk.read.room talk.turn.post", &refusals)
     );
-    lead.answers(r#"await reply("Another is to rule.");"#);
-    shows!(lead.ends(1), {"outcome": "complete"});
+    completes(&mut lead, r#"await reply("Another is to rule.");"#);
     lead.has_said(&[refused, "Another is to rule."], "Complete");
 }
 
@@ -270,8 +281,7 @@ await call("gpu.order.authorize", {own});"#
         lead.called(2),
         calls("talk.read.room talk.turn.post", &refused)
     );
-    lead.answers(r#"await reply("Nothing is ordered.");"#);
-    shows!(lead.ends(1), {"outcome": "complete"});
+    completes(&mut lead, r#"await reply("Nothing is ordered.");"#);
     assert!(requests(&lead, &order).is_empty());
 }
 
@@ -335,9 +345,7 @@ await reply("It is ordered.");"#;
 
 #[test]
 fn a_second_reply_is_refused() {
-    let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
-    lead.is_asked("When is high water?");
-    lead.starts(json!({}));
+    let mut lead = asked_of_high_water(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
     lead.asked();
     lead.answers("await reply('At nine.');\nawait reply('At ten.');");
     shows!(lead.ends(1), {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
@@ -351,9 +359,7 @@ fn a_second_reply_is_refused() {
 
 #[test]
 fn a_turn_that_another_ended_is_not_ended_again() {
-    let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
-    lead.is_asked("When is high water?");
-    lead.starts(json!({}));
+    let mut lead = asked_of_high_water(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
     lead.asked();
     let before = runs(&lead);
     lead.is_ended_by_hand("Ended by hand.");
@@ -367,9 +373,7 @@ fn a_turn_that_another_ended_is_not_ended_again() {
 
 #[test]
 fn a_reply_that_is_no_program_starts_nothing() {
-    let mut lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
-    lead.is_asked("When is high water?");
-    lead.starts(json!({}));
+    let mut lead = asked_of_high_water(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
     let ask = lead.asked();
     assert!(ask.system.contains("no TextDecoder, no Node, no DOM"));
     let before = runs(&lead);
@@ -397,17 +401,14 @@ fn a_reply_that_is_no_program_starts_nothing() {
     }
     assert_eq!(runs(&lead), before);
     lead.has_said(&[], "Incomplete");
-    lead.answers("await reply('At nine.');");
-    shows!(lead.ends(1), {"outcome": "complete"});
+    completes(&mut lead, "await reply('At nine.');");
     lead.has_said(&["At nine."], "Complete");
 }
 
 #[test]
 fn one_fenced_block_runs_and_what_it_hands_back_starts_nothing() {
     let grants = [LEAD_READS, LEAD_PROGRAMS, "notes.find"];
-    let mut lead = NativeLead::of(Line::FencedProgram, &grants);
-    lead.is_asked("When is high water?");
-    lead.starts(json!({}));
+    let mut lead = asked_of_high_water(Line::FencedProgram, &grants);
     let ask = lead.asked();
     assert!(!ask.functions().contains(&"find_notes"));
     let before = runs(&lead);
@@ -436,8 +437,7 @@ finish([{ op: "say", text: word }, { op: "reply", text: "At ten." }]);"#,
         "{told}"
     );
     lead.has_said(&[], "Incomplete");
-    lead.answers(&block(reply));
-    shows!(lead.ends(1), {"outcome": "complete"});
+    completes(&mut lead, &block(reply));
     lead.has_said(&["At nine."], "Complete");
 }
 
@@ -454,6 +454,5 @@ fn a_lead_that_may_run_no_program_is_not_woken() {
     lead.home
         .grant_of(&lead.team.lead, LEAD_PROGRAMS, json!({}));
     lead.asked();
-    lead.answers("await reply('At nine.');");
-    shows!(lead.ends(1), {"outcome": "complete"});
+    completes(&mut lead, "await reply('At nine.');");
 }
