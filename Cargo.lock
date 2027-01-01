@@ -3008,6 +3008,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_transformer",
+ "pack-artifacts",
  "pack-budget-presets",
  "pack-context-board",
  "pack-gpu-jobs",
