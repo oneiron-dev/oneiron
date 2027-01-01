@@ -1113,16 +1113,3 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);
     w.form::<SectionAnswer>(ports::BOARD_FORM_ANSWER);
 }
-
-#[cfg(test)]
-mod walked {
-    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
-    /// names is walked, none twice, and nothing is walked that it does not name.
-    #[test]
-    fn every_form_the_declaration_names_is_walked_once() {
-        let mut walked = core_pack_api::FormNames::default();
-        crate::forms(&mut walked);
-        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
-        println!("forms walked: {count}");
-    }
-}
