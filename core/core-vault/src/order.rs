@@ -1,5 +1,5 @@
-//! Fold acts after their parents, breaking ties by act id (VA-9). An end of standing
-//! proves its own branch. It takes no priority in the order of the full log.
+//! Fold acts after their parents, breaking ties by act id (VA-9).
+//! The Gate proves each end on its own branch. Ends have no priority (`CHOICE[T2]`).
 
 use crate::{ActId, SignedAct};
 use core_base::fingerprint::Id;
