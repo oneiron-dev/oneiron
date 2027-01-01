@@ -622,108 +622,17 @@ pub(crate) fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{
-        HandInArgs, LandArgs, LandSent, LandingBefore, ProcessAnswer, RunArgs, Tree,
-    };
-    use crate::{LAND_SENT_ROW, PORT, verbs};
+    use crate::forms::{HandInArgs, LandArgs, LandSent, LandingBefore, RunArgs};
+    use crate::tests::fixture::{Host, completed};
+    use crate::{LAND_SENT_ROW, verbs};
     use core_pack_api::base::register::Name;
     use core_pack_api::decls::grant::Holder;
-    use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::scope::ScopeValue;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, Stamp, Want};
-    use core_pack_api::{
-        ActInput, BoundEnvelope, CompiledBody, CoreCalls, FarAnswer, InnerCall, OutcomeTold,
-        OutsideOutcome, PortAnswer, PortCall, RequestKey, SettingsInForce,
-    };
-    use serde::Serialize;
-
-    fn id(what: &str) -> Id {
-        Id::of(Purpose::new("test.hand_in"), &[what.as_bytes()])
-    }
-
-    #[derive(Default)]
-    struct Rows(BTreeMap<RowKey, Row>);
-
-    impl View for Rows {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.0.get(key).cloned()
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            let rows = self.0.iter().filter(|(key, _)| key.table == *table);
-            rows.filter(|(key, _)| key.key.starts_with(prefix))
-                .map(|(key, row)| (key.key.clone(), row.clone()))
-                .collect()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
-    impl Rows {
-        fn commit(&mut self, batch: Batch, stamp: &Stamp) {
-            for expected in batch.expects {
-                let now = self.0.get(&expected.key).map(Row::version);
-                let holds = match expected.is {
-                    Expected::Absent => now.is_none(),
-                    Expected::Present => now.is_some(),
-                    Expected::Version(version) => now == Some(version),
-                };
-                assert!(holds, "the batch is stale at {:?}", expected.key);
-            }
-            for want in batch.wants {
-                match want {
-                    Want::Put(draft) => {
-                        let (key, row) = draft.stamped(stamp);
-                        self.0.insert(key, row);
-                    }
-                    Want::Delete(key) => {
-                        self.0.remove(&key);
-                    }
-                    Want::Owe { .. } => {}
-                }
-            }
-        }
-    }
-
-    struct Core(Vec<u8>);
-
-    impl CoreCalls for Core {
-        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-            assert_eq!(verb, &tasks::GET);
-            InnerCall::Done(self.0.clone())
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Journalled(RequestKey {
-                act: id("request"),
-                number: 0,
-            })
-        }
-        fn owners(&self) -> Result<Vec<Id>, Refusal> {
-            Ok(Vec::new())
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            unreachable!("no bytes are staged")
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            unreachable!("no bytes are read")
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn memory(&self) -> &dyn MemoryCalls {
-            unreachable!("no Memory move")
-        }
-    }
+    use core_pack_api::CompiledBody;
+    use serde_json::json;
+    use proofs_host::{decode, frame, models::{call_of_a_person, id, stamp}};
 
     struct Bench {
-        rows: Rows,
-        core: Core,
+        host: Host,
         place: Place,
         builder: Id,
         task: Id,
@@ -759,53 +668,19 @@ mod tests {
                 key: RowKey::by_id(TABLE_ENTITY, task),
                 done_at: None,
             };
-            let taken = Stamp {
-                who: builder,
-                when: Moment(1),
-                basis: id("take"),
-                machine: id("machine"),
-            };
-            let mut rows = Rows::default();
+            let taken = Stamp { who: builder, ..stamp("take") };
+            let mut host = Host { task: Some(out(&seen)), ..Host::default() };
             let entity = Row::new(tasks::TASK, place, taken, Vec::new());
-            rows.0.insert(RowKey::by_id(TABLE_ENTITY, task), entity);
-            Bench {
-                rows,
-                core: Core(out(&seen)),
-                place,
-                builder,
-                task,
-                acts: 0,
-            }
+            host.rows.0.insert(RowKey::by_id(TABLE_ENTITY, task), entity);
+            Bench { host, place, builder, task, acts: 0 }
         }
 
-        fn act<T: Serialize>(&mut self, verb: Name, args: &T) -> (Id, Vec<u8>) {
+        fn act(&mut self, verb: Name, args: &impl Serialize) -> (Id, Vec<u8>) {
             self.acts += 1;
-            let (at, act) = (Moment(1_000 + self.acts), id(&format!("act {}", self.acts)));
-            let actor = Holder::person(self.builder);
-            let cx = ActContext {
-                actor,
-                for_whom: actor,
-                place: self.place,
-                settings: SettingsInForce::new(),
-                at,
-                act,
-                scope: ScopeValue::nothing(self.builder, at),
-            };
-            let input = ActInput {
-                args: out(args),
-                ..ActInput::default()
-            };
-            let answer = ProgramBody
-                .call(&verb, &cx, &self.rows, &input.encode(), &self.core)
-                .unwrap();
-            let stamp = Stamp {
-                who: self.builder,
-                when: at,
-                basis: act,
-                machine: id("machine"),
-            };
-            self.rows.commit(answer.batch, &stamp);
-            (act, answer.output)
+            let act = id(&format!("act {}", self.acts));
+            let at = Moment(1000 + self.acts);
+            let (output, _) = self.host.invoke(&verb, Holder::person(self.builder), act, at, args).unwrap();
+            (act, output)
         }
 
         fn hand_in(&mut self, head: &str) -> HandInProof {
@@ -817,7 +692,7 @@ mod tests {
                 route: None,
             };
             let (_, output) = self.act(verbs::HAND_IN, &args);
-            postcard::from_bytes::<HandInSeen>(&output).unwrap().proof
+            decode::<HandInSeen>(&output).proof
         }
 
         fn passed_run(&mut self, head: &str) {
@@ -829,12 +704,11 @@ mod tests {
                 env: Vec::new(),
             };
             let (act, _) = self.act(verbs::RUN, &args);
-            let tree = Some(Tree {
-                commit: head.into(),
-                changed: false,
+            let run = json!({
+                "tree": { "commit": head, "changed": false },
+                "fence": "host.fence.linux_landlock_run",
             });
-            let fence = Some("host.fence.linux_landlock_run".into());
-            self.told(act, vec!["green".into()], tree, fence);
+            self.act(verbs::OUTCOME, &completed(act, &["green"], run));
         }
 
         fn land(&mut self) -> Id {
@@ -847,53 +721,23 @@ mod tests {
             self.act(verbs::LAND, &args).0
         }
 
-        fn told(&mut self, act: Id, out: Vec<String>, tree: Option<Tree>, fence: Option<String>) {
-            let ended = ProcessAnswer {
-                exit: Some(0),
-                millis: 1,
-                out,
-                err: Vec::new(),
-                tree,
-                fence,
-                refused: None,
-                admitted: None,
-                fence_proved: false,
-            };
-            let body = serde_json::to_vec(&ended).unwrap();
-            let answer = FarAnswer {
-                status: 200,
-                body,
-                headers: Vec::new(),
-            };
-            let outcome = OutsideOutcome::Sent {
-                answer: answer.encode(),
-            };
-            let told = OutcomeTold {
-                act,
-                request: 0,
-                port: PORT,
-                outcome,
-            };
-            self.act(verbs::OUTCOME, &told);
-        }
-
         fn landing_said(&mut self, act: Id, line: &str) {
-            self.told(act, vec![line.into()], None, None);
+            self.act(verbs::OUTCOME, &completed(act, &[line], json!({})));
         }
 
         fn cut(&self, work: Option<String>) -> HandInCutSeen {
-            let answer = read(&self.rows, self.place, HandInCutArgs { work }).unwrap();
-            postcard::from_bytes(&answer.output).unwrap()
+            let cx = call_of_a_person(self.place, 2000, Default::default());
+            let input = frame(out(&HandInCutArgs { work }));
+            let answer = ProgramBody.call(&verbs::HAND_IN_CUT, &cx, &self.host.rows, &input, &self.host).unwrap();
+            assert!(answer.batch.wants.is_empty());
+            decode(&answer.output)
         }
 
         fn landing(&self) -> Row {
-            self.rows.0[&landing_key(&self.task.to_hex())].clone()
+            self.host.rows.0[&landing_key(&self.task.to_hex())].clone()
         }
     }
 
-    /// TEAM3-01 with the proof: an older in-flight landing ending after a replacement hand-in
-    /// leaves the replacement, its standing proof, and the cut unchanged; `program.run` and its
-    /// outcome never move the cut; a scan hit restores `current`; the replacement lands cleanly.
     #[test]
     fn a_landing_that_ends_after_its_replacement_leaves_the_replacement_and_the_cut() {
         let mut bench = Bench::new();
@@ -931,7 +775,7 @@ mod tests {
         bench.landing_said(older, "LAND landed c1 | ran before the push: 0 hits");
         assert_eq!((bench.cut(work.clone()), bench.landing()), while_landing);
         let sent = RowKey::new(LAND_SENT_ROW, older.to_stored().to_vec());
-        let sent: LandSent = bench.rows.0[&sent].read().unwrap();
+        let sent: LandSent = bench.host.rows.0[&sent].read().unwrap();
         assert_eq!(sent.landing.commit.as_deref(), Some("c1"));
 
         let hit = "LAND scan-hit the scan exited 1; nothing was pushed | a.rs:1";
@@ -980,7 +824,7 @@ mod tests {
             machine: id("machine"),
         };
         let row = Row::new(LANDING_ROW, bench.place, stamp, out(&legacy));
-        bench.rows.0.insert(landing_key(&work), row);
+        bench.host.rows.0.insert(landing_key(&work), row);
 
         let stamp_only = bench.cut(None);
         let with_work = bench.cut(Some(work.clone()));
@@ -997,7 +841,7 @@ mod tests {
             ..legacy
         };
         let plain_row = Row::new(LANDING_ROW, bench.place, stamp, out(&plain));
-        bench.rows.0.insert(landing_key("plain"), plain_row);
+        bench.host.rows.0.insert(landing_key("plain"), plain_row);
         assert_eq!(bench.cut(None).cut, with_work.cut);
     }
 }

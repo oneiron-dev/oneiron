@@ -193,45 +193,22 @@ pub fn second_reading(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, as
     Ok(Answer { batch, output: crate::body::out(&done), ..Answer::default() })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::findings_of;
-
-    #[test]
-    fn a_readers_answer_reads_as_findings_and_a_verdict() {
-        let (found, verdict) = findings_of("Some words first.\n- finding: the check never stops its server\nFinding: no test of the refusal\n\nverdict: hold, two findings").expect("it reads");
-        assert_eq!(found, vec!["the check never stops its server".to_string(), "no test of the refusal".to_string()]);
-        assert_eq!(verdict.as_deref(), Some("hold, two findings"));
-        assert_eq!(findings_of("verdict: land"), Some((Vec::new(), Some("land".to_string()))), "no finding: the verdict alone");
-        assert_eq!(findings_of("It looks fine to me."), None, "an answer with neither line is not a reading");
+#[test]
+fn a_reading_keeps_nonempty_findings_in_order_and_the_last_verdict() {
+    for answer in ["It looks fine to me.", "finding:  \nplain words"] {
+        assert_eq!(findings_of(answer), None);
     }
-
-    #[test]
-    fn findings_and_verdicts_read_line_by_line_over_cases_blanks_and_near_misses() {
-        let said = "FINDINGS: not a finding\n\
-                    * FINDING:  first: still broken  \n\
-                    -finding: second\n\
-                    finding:\n\
-                    a finding: not at the start\n\
-                    Verdict: hold\n\
-                    verdict: land it";
-        assert_eq!(
-            findings_of(said),
-            Some((
-                vec!["first: still broken".to_string(), "second".to_string()],
-                Some("land it".to_string())
-            )),
-            "the bullets and the word's case aside, an empty finding is dropped and the last verdict stands"
-        );
-        assert_eq!(
-            findings_of("finding:  \nplain words"),
-            None,
-            "an empty finding with no verdict is no reading"
-        );
-        assert_eq!(
-            findings_of("finding: only\nverdict:"),
-            Some((vec!["only".to_string()], Some(String::new()))),
-            "a verdict with no words after it still stands"
-        );
+    let mixed = "FINDINGS: ignored\n* FINDING:  first: still broken  \n-finding: second\n\
+                 finding:\na finding: ignored\nVerdict: hold\nverdict: land it";
+    let bullets = "Some words first.\n- finding: one\nFinding: two\n\nverdict: hold, two findings";
+    for (answer, expected, verdict) in [
+        (mixed, vec!["first: still broken", "second"], "land it"),
+        (bullets, vec!["one", "two"], "hold, two findings"),
+        ("verdict: land", vec![], "land"),
+        ("finding: only\nverdict:", vec!["only"], ""),
+    ] {
+        let (found, read) = findings_of(answer).unwrap();
+        assert_eq!(found, expected);
+        assert_eq!(read.as_deref(), Some(verdict));
     }
 }
