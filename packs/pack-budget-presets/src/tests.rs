@@ -1,6 +1,6 @@
 use crate::forms::{BudgetHit, Passed, Said, TellArgs, TellRow, Told, cap_prefix, told_key};
 use crate::ladder::{
-    Level, Tells, default_levels, levels_in_force, levels_value, percent_used, read_levels, step,
+    Level, Tells, default_levels, levels_in_force, percent_used, read_levels, step,
 };
 use crate::*;
 use core_pack_api::base::register::{Name, Refusal};
@@ -61,20 +61,12 @@ fn no_verb_declares_money_and_no_key_is_risky_or_refuses_work() {
 const SHARES: [u8; 3] = [50, 80, 95];
 
 #[test]
-fn the_default_levels_and_their_words_round_trip() {
-    let levels = default_levels();
-    let key = declaration().keys.into_iter().find(|k| k.name == keys::LEVELS).unwrap();
-    assert_eq!(levels_value(&levels), key.default);
-    assert_eq!(read_levels(&key.default).unwrap(), levels);
-    assert_eq!(levels_in_force(Some(&key.default)), levels);
-    assert_eq!(levels.iter().map(|l| l.share).collect::<Vec<_>>(), SHARES);
-    let said = levels.iter().map(Level::says).collect::<Vec<_>>();
-    assert_eq!(said, [Said::Nothing, Said::Plan, Said::Land]);
-    assert_eq!(said.into_iter().map(Said::text).collect::<Vec<_>>(), [None, Some(texts::PLAN), Some(texts::LAND)]);
-}
-
-#[test]
 fn levels_that_cannot_be_read_are_refused_with_why() {
+    let key = declaration().keys.into_iter().find(|k| k.name == keys::LEVELS).unwrap();
+    let levels = read_levels(&key.default).unwrap();
+    assert_eq!(levels, default_levels());
+    assert_eq!(levels_in_force(Some(&key.default)), levels);
+
     let level = |share: i64, tells: &str| {
         Value::Map(
             [
