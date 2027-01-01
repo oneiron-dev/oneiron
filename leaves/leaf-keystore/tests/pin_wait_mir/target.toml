@@ -1,0 +1,13 @@
+source = "user_presence/timing.rs"
+root = "timing::wait_left_ms"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "wait for the slower clock"
+before = "wall.max(monotonic)"
+after = "wall.min(monotonic)"
+
+[[fault]]
+name = "shorten the wait by nine hundred milliseconds"
+before = "DEVICE_PIN_WAIT_SECS * 1_000"
+after = "DEVICE_PIN_WAIT_SECS * 999"
