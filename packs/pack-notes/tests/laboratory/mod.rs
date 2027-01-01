@@ -36,6 +36,14 @@ pub fn named(note: Id) -> NoteNamed {
     NoteNamed { note }
 }
 
+pub fn find(words: &str) -> FindArgs {
+    FindArgs {
+        words: words.into(),
+        kind: None,
+        count: None,
+    }
+}
+
 pub fn note(kind: &str, title: &str, text: &str) -> CreateArgs {
     CreateArgs {
         kind: kind.into(),
@@ -173,9 +181,20 @@ impl Notes {
         self.v.owner_at(PUT_RECORD, &put, self.at)
     }
 
+    pub fn create(&mut self, who: Who, note: &CreateArgs) -> Created {
+        self.call(who, verbs::CREATE, note)
+    }
+
     pub fn write(&mut self, who: Who, note: &CreateArgs) -> Id {
-        let made: Created = self.call(who, verbs::CREATE, note);
-        made.note
+        self.create(who, note).note
+    }
+
+    pub fn edit(&mut self, who: Who, note: Id, text: &str) -> Edited {
+        let args = EditArgs {
+            note,
+            text: text.into(),
+        };
+        self.call(who, verbs::EDIT, &args)
     }
 
     pub fn status(&mut self, who: Who, verb: Name, note: Id) -> Status {
@@ -217,9 +236,7 @@ impl Notes {
     }
 
     pub fn found(&mut self, who: Who, words: &str) -> Vec<Id> {
-        let (words, kind, count) = (words.into(), None, None);
-        let args = FindArgs { words, kind, count };
-        let hits: Vec<NoteFound> = self.call(who, verbs::FIND, &args);
+        let hits: Vec<NoteFound> = self.call(who, verbs::FIND, &find(words));
         hits.into_iter().map(|hit| hit.note.note).collect()
     }
 

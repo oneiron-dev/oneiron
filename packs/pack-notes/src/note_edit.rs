@@ -20,28 +20,26 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn only_the_characters_between_the_shared_ends_change() {
-        let old = "water the seedlings at noon";
-        let new = "water the bean seedlings at noon";
-        assert_eq!(changed_span(old, new), Some((10, 10, "bean ")));
-        assert_eq!(changed_span(new, old), Some((10, 15, "")));
-        assert_eq!(changed_span(old, old), None);
-        assert_eq!(changed_span("", "é"), Some((0, 0, "é")));
-        assert_eq!(changed_span("é!", ""), Some((0, 2, "")));
-        assert_eq!(changed_span("aa", "aaa"), Some((2, 2, "a")));
-    }
-
     proptest! {
         /// The change turns the one text into the other, and takes no character out that it puts
         /// back at either end: `None` exactly where there is nothing to change.
         #[test]
         fn the_change_makes_the_new_text_and_keeps_every_shared_end(old in "[ab\u{e9}漢\n]{0,40}", new in "[ab\u{e9}漢\n]{0,40}") {
+            prop_assert_eq!(changed_span(&old, &old), None);
+            let appended = format!("{old}é");
+            let end = old.chars().count();
+            prop_assert_eq!(changed_span(&old, &appended), Some((end, end, "é")));
+            prop_assert_eq!(changed_span(&appended, &old), Some((end, end + 1, "")));
+            let joined = format!("{old}{new}");
+            let inserted = format!("{old}Ω{new}");
+            prop_assert_eq!(changed_span(&joined, &inserted), Some((end, end, "Ω")));
+            prop_assert_eq!(changed_span(&inserted, &joined), Some((end, end + 1, "")));
             let Some((from, to, insert)) = changed_span(&old, &new) else {
                 prop_assert_eq!(&old, &new);
                 return Ok(());
             };
             prop_assert!(old != new && from <= to);
+            prop_assert_ne!(old.chars().nth(from), new.chars().nth(from));
             let was: Vec<char> = old.chars().collect();
             let mut made: String = was[..from].iter().collect();
             made.push_str(insert);

@@ -1,74 +1,32 @@
 use super::laboratory::*;
-use pack_notes::forms::*;
+use pack_notes::forms::{ListArgs, Status};
 use pack_notes::note_lifecycle::*;
 use pack_notes::{verbs, words};
 use proptest::prelude::*;
 
-#[derive(Clone, Copy, Debug)]
-enum Action {
-    Edit,
-    Approve,
-    Archive,
-    Restore,
-}
-
-#[derive(Default)]
-struct Revision {
-    text: u8,
-    seal: Option<u8>,
-    archived: bool,
-}
-
 proptest! {
     #[test]
-    fn one_lineage_never_has_two_approved_texts(steps in prop::collection::vec((
-        prop::sample::select(vec![Action::Edit, Action::Approve, Action::Archive, Action::Restore]),
-        0usize..8, any::<u8>(), any::<bool>()
-    ), 1..40)) {
-        let mut revisions = vec![Revision::default()];
-        let mut latest: Option<usize> = None;
-        for (action, target, text, owner) in steps {
-            let i = target % revisions.len();
-            let note = &mut revisions[i];
-            let sealed = note.seal.is_some();
-            match action {
-                Action::Edit if !note.archived => {
-                    match edit_action(sealed, sealed) {
-                        EditAction::InPlace => {
-                            prop_assert!(!sealed);
-                            note.text = text;
-                        }
-                        EditAction::ForkDraft => {
-                            prop_assert!(sealed);
-                            if text != note.text {
-                                revisions.push(Revision { text, ..Revision::default() });
-                            }
-                        }
-                        EditAction::RefuseSealed => prop_assert!(false, "a granted seal allows a draft"),
-                    }
-                }
-                Action::Approve if owner && !note.archived => {
-                    note.seal = Some(seal_once(note.seal, note.text));
-                    if let Some(previous) = latest.replace(i).filter(|old| *old != i) {
-                        revisions[previous].archived = true;
-                    }
-                }
-                Action::Archive | Action::Restore if !sealed || latest == Some(i) => {
-                    let permitted = archive_or_restore_allowed(sealed, owner);
-                    prop_assert_eq!(permitted, !sealed || owner);
-                    if permitted {
-                        note.archived = matches!(action, Action::Archive);
-                    }
-                }
-                _ => {}
+    fn a_granted_seal_freezes_the_head_and_requires_approval_to_archive(
+        original in any::<u8>(),
+        changes in prop::collection::vec(any::<(u8, bool, bool, bool)>(), 1..40),
+    ) {
+        let mut seal = None;
+        for (text, approved, owner, archived) in changes {
+            if approved {
+                seal = Some(seal_once(seal, original));
             }
-            for (j, revision) in revisions.iter().enumerate() {
-                if let Some(original) = revision.seal {
-                    prop_assert_eq!(original, revision.text);
-                }
-                let status = note_status(revision.archived, false, revision.seal.is_some());
-                prop_assert_eq!(status == NoteStatus::Sealed, latest == Some(j) && !revision.archived);
+            let action = edit_action(seal.is_some(), seal.is_some());
+            if let Some(frozen) = seal {
+                prop_assert_eq!(action, EditAction::ForkDraft);
+                prop_assert_eq!(seal_once(seal, text), original);
+                prop_assert_eq!(frozen, original);
+                prop_assert_eq!(archive_or_restore_allowed(true, owner), owner);
+            } else {
+                prop_assert_eq!(action, EditAction::InPlace);
+                prop_assert!(archive_or_restore_allowed(false, owner));
             }
+            let state = note_status(archived, false, seal.is_some());
+            prop_assert_eq!(state == NoteStatus::Sealed, seal.is_some() && !archived);
         }
     }
 }
@@ -92,15 +50,7 @@ fn a_member_editing_between_approval_requests_keeps_only_the_first_request() {
     };
     let original = pending(&mut n);
     for _ in 0..2 {
-        let edit: Edited = n.call(
-            bea,
-            verbs::EDIT,
-            &EditArgs {
-                note: id,
-                text: "v0".into(),
-            },
-        );
-        assert_eq!(edit.note, id);
+        assert_eq!(n.edit(bea, id, "v0").note, id);
     }
     assert_eq!(n.no(bea, verbs::APPROVE, &named(id)), OPENING_REQUEST_WAITS);
     assert_eq!(pending(&mut n), original);
@@ -118,14 +68,7 @@ fn approving_sibling_drafts_retires_each_predecessor() {
     assert_eq!(n.status(None, verbs::APPROVE, root), Status::Sealed);
     let sealed = n.view(None, root);
     let [same, first, second] = [(bea, "v0"), (bea, "v1"), (None, "v2")].map(|(who, text)| {
-        let edit: Edited = n.call(
-            who,
-            verbs::EDIT,
-            &EditArgs {
-                note: root,
-                text: text.into(),
-            },
-        );
+        let edit = n.edit(who, root, text);
         let after = n.view(None, edit.note);
         assert_eq!(after.text, text);
         if text != "v0" {

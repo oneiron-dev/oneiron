@@ -166,16 +166,12 @@ fn named_origin_replay_reports_standing_note_bytes_not_retry_input_bytes() {
         ..note("handoff", "Shift", TEXT)
     };
     let note = n.write(None, &landing);
-    let edit = EditArgs {
-        note,
-        text: "café at noon".into(),
-    };
-    let standing: Edited = n.call(None, verbs::EDIT, &edit);
-
+    let text = "café at noon";
+    let standing = n.edit(None, note, text);
     landing.text = "retry".into();
-    let replay: Created = n.call(None, verbs::CREATE, &landing);
+    let replay = n.create(None, &landing);
     assert_eq!((replay.note, replay.pin), (note, standing.pin));
-    assert_eq!(replay.bytes, edit.text.len() as u64);
+    assert_eq!(replay.bytes, text.len() as u64);
 }
 
 #[test]
@@ -327,6 +323,7 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
  {
     let mut n = Notes::open();
     let bea = reviewer(&mut n, "Bea");
+    let cal = reviewer(&mut n, "Cal");
     let lasting = n.write(None, &note("observation", "Garden", TEXT));
     let forgotten = n.write(None, &note("handoff", "Shift", TEXT));
     let read = n.write(None, &note("handoff", "Keys", "the shed key"));
@@ -346,6 +343,8 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     assert_eq!(n.found(None, "seedlings"), [lasting]);
     n.days(8);
     assert_eq!(n.rows(kinds::AGED), 4, "each once");
+    assert!(super::archive::aged(&mut n)[&forgotten].readers.is_none());
+    proposals(&mut n, None, &[]);
     assert_eq!(n.no(None, verbs::BRIEF_VIEW, &named(read)), words::ARCHIVED);
     assert_eq!(n.rows(kinds::READ_RECORD), 0);
     let _: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(read));
@@ -357,6 +356,11 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     let again: u64 = n.call(None, jobs::TOMBSTONE_REVIEW, &Nothing {});
     assert_eq!(again, 0);
     let visible = (forgotten, Some("Shift"));
+    let rows = super::archive::aged(&mut n);
+    let private = core_pack_api::rows::readers::Readers::named([bea.person.0]);
+    assert_eq!(rows[&hers].readers, Some(private));
+    assert!(rows[&forgotten].readers.is_none());
+    proposals(&mut n, Some(cal), &[visible]);
     proposals(&mut n, None, &[visible, (hers, None), (by_name, None)]);
     proposals(&mut n, Some(bea), &[visible, (hers, Some("Tuesday"))]);
     assert!(n.v.open_asks().is_empty());

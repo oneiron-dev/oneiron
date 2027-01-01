@@ -2,7 +2,7 @@
 
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::decls::grant::{Holder, Reach, powers};
+use core_pack_api::decls::grant::powers;
 use crate::laboratory::*;
 use pack_notes::forms::{CreateArgs, FindArgs, NoteFound};
 use pack_notes::verbs;
@@ -16,32 +16,24 @@ fn tagged(title: &str, text: &str, tags: &[&str]) -> CreateArgs {
 }
 
 #[test]
-fn a_locked_note_matches_the_whole_lowercased_word_in_search_and_excerpt() {
-    let mut n = Notes::open();
-    let bea = n.member("Bea");
-    let text = format!("{} ΦΩΣ", "night ".repeat(120));
-    let id = n.write(Some(bea), &locked("diary", "Evening", &text));
-    let args = FindArgs { words: "φως".into(), kind: Some("diary".into()), count: None };
-    let hits: Vec<NoteFound> = n.call(Some(bea), verbs::FIND, &args);
-    assert!(hits.iter().any(|hit| hit.note.note == id && hit.excerpt.contains("ΦΩΣ")));
-}
-
-#[test]
 fn private_tag_match() {
     let mut n = Notes::open();
     let (bea, cal) = (n.member("Bea"), n.member("Cal"));
     let shared = n.write(Some(cal), &note("observation", "Garden", "Saffron blooms"));
-    let evening = tagged("Evening", "Moonrise", &["saffron", "Wild-IRIS"]);
+    let text = format!("Moonrise {} ΦΩΣ", "night ".repeat(120));
+    let evening = tagged("Evening", &text, &["saffron", "Wild-IRIS"]);
     let best = n.write(Some(bea), &evening);
+    let args = FindArgs { kind: Some("diary".into()), ..find("φως") };
+    let hits: Vec<NoteFound> = n.call(Some(bea), verbs::FIND, &args);
+    assert!(hits.iter().any(|hit| hit.note.note == best && hit.excerpt.contains("ΦΩΣ")));
     assert_eq!(n.found(Some(bea), "iris"), [best]);
     assert!(n.found(Some(cal), "iris").is_empty());
     let mixed = n.found(Some(bea), "saffron");
     assert!(mixed.len() == 2 && mixed.contains(&best) && mixed.contains(&shared));
 
     // Even the writer's own view of the shared index does not find her diary.
-    let holder = Holder::person(bea.person);
-    n.v.give(holder, None, &[powers::READ], Reach::At(home()));
-    for (word, hits) in [("saffron", 1), ("iris", 0), ("evening", 0), ("moonrise", 0)] {
+    n.grant(bea, &[powers::READ]);
+    for (word, hits) in [("saffron", 1), ("iris", 0), ("evening", 0), ("moonrise", 0), ("φως", 0)] {
         let query = SearchQuery {
             words: Some(word.into()),
             vector: None,

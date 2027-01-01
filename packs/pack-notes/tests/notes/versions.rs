@@ -36,25 +36,13 @@ fn query(word: &str) -> SearchQuery {
     }
 }
 
-fn find(word: &str) -> FindArgs {
-    FindArgs {
-        words: word.into(),
-        kind: None,
-        count: None,
-    }
-}
-
 fn create(n: &mut Notes) -> (Id, OpId) {
-    let made: Created = n.call(None, verbs::CREATE, &note("observation", "State", BIRTH));
+    let made = n.create(None, &note("observation", "State", BIRTH));
     (made.note, made.pin.expect("one birth operation"))
 }
 
 fn edit(n: &mut Notes, who: Who, note: Id, text: &str) -> OpId {
-    let args = EditArgs {
-        note,
-        text: text.into(),
-    };
-    let wrote: Edited = n.call(who, verbs::EDIT, &args);
+    let wrote = n.edit(who, note, text);
     assert_eq!(wrote.note, note);
     wrote.pin.unwrap()
 }
@@ -124,19 +112,6 @@ fn check_notes(n: &mut Notes, who: Who, note: Id, expected: &Version) {
         assert_eq!(item.pin, expected.pin());
     }
 }
-#[test]
-fn a_pin_is_only_a_singleton_frontier() {
-    let a = OpId(id("left"));
-    let b = OpId(id("right"));
-    let both = Version::of([b, a, b]);
-    assert_eq!(both, Version::of([a, b]));
-    assert_eq!(both.heads.len(), 2);
-    assert_eq!(both.pin(), None);
-    assert_eq!(Version::default().pin(), None);
-    assert_eq!(Version::of([a, a]).pin(), Some(a));
-    let from_pin: Version = serde_json::from_value(json!(a.0.to_hex())).unwrap();
-    assert_eq!(from_pin, Version::of([a]));
-}
 
 #[test]
 fn edits_update_reads_and_preserve_the_entity_and_pinned_citations() {
@@ -144,11 +119,7 @@ fn edits_update_reads_and_preserve_the_entity_and_pinned_citations() {
     let (id, birth) = create(&mut n);
     let original = stored(&mut n, id);
     assert_eq!(version(&original), Some(Version::of([birth])));
-    let other: Created = n.call(
-        None,
-        verbs::CREATE,
-        &note("observation", "Another", "willow unchanged"),
-    );
+    let other = n.create(None, &note("observation", "Another", "willow unchanged"));
     let untouched = Version::of([other.pin.unwrap()]);
     let mut previous = birth;
     let [middle, latest] = [FIRST, LAST].map(|text| {
@@ -190,6 +161,7 @@ fn edits_update_reads_and_preserve_the_entity_and_pinned_citations() {
     assert_eq!(live.pin, Some(latest));
     check_notes(&mut n, None, id, &live.version);
 }
+
 #[test]
 fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
     let mut a = Notes::open();
@@ -209,6 +181,13 @@ fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
     assert_ne!(left, right);
     a.v.exchange_with(&mut b.v);
     let joined = Version::of([left, right]);
+    assert_eq!(joined, Version::of([right, left, right]));
+    assert_eq!(joined.heads.len(), 2);
+    assert_eq!(joined.pin(), None);
+    assert_eq!(Version::default().pin(), None);
+    assert_eq!(Version::of([left, left]).pin(), Some(left));
+    let pin: Version = serde_json::from_value(json!(left.0.to_hex())).unwrap();
+    assert_eq!(pin, Version::of([left]));
     for (n, who) in [(&mut a, None), (&mut b, writer)] {
         let live = read(n, who, note, None);
         assert_eq!(live.text, "north willow before south");
@@ -225,7 +204,17 @@ fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
         check_notes(n, who, note, &joined);
         check_memory(n, who, note, TERM, &joined);
     }
+    let multi = a.for_review().pop().expect("concurrent edit");
+    assert_eq!(multi.version.as_ref(), Some(&joined));
+    assert_eq!(multi.pin, None);
+    assert_eq!(multi.row_version, Some(stored(&mut a, note).version()));
+    assert!(json!(multi).get("pin").is_none());
     let next = edit(&mut a, None, note, LAST);
+    let single = a.for_review().pop().expect("resolved edit");
+    assert_eq!(single.pin, Some(next));
+    // A missing pin must not consume the row version or the next review.
+    let bytes = postcard::to_allocvec(&[&multi, &single][..]).unwrap();
+    assert_eq!(decode::<Vec<NoteForReview>>(&bytes), [multi, single]);
     a.v.exchange_with(&mut b.v);
     let live = read(&mut b, writer, note, None);
     assert_eq!(live.pin, Some(next));
@@ -263,7 +252,7 @@ fn a_locked_source_is_absent_across_read_surfaces_for_another_member() {
     let alice = Some(n.member("Alice"));
     let bob = Some(n.member("Bob"));
     let secret = "hyacinth";
-    let source: Created = n.call(alice, verbs::CREATE, &locked("diary", "Private", secret));
+    let source = n.create(alice, &locked("diary", "Private", secret));
     let note = source.note;
     let pin = edit(&mut n, alice, note, "hyacinth revised");
     assert_eq!(read(&mut n, alice, note, None).pin, Some(pin));
@@ -325,15 +314,25 @@ fn a_new_edit_from_an_inaccessible_source_invalidates_a_previously_good_pin() {
 }
 
 #[test]
-fn brief_view_returns_exact_row_version_and_preserves_brief_view_prefix_compat() {
+fn brief_review_and_archive_share_the_edited_frontier_and_stable_row_version() {
     let mut n = Notes::open();
+    let mut skip = note("observation", "Unshared", "not for review");
+    skip.overrides.extraction = Some(Extraction::Never);
+    let excluded = n.write(None, &skip);
+    n.status(None, verbs::SEAL, excluded);
     let id = n.write(None, &note("observation", "Depth", "one metre"));
-    let edit = EditArgs {
-        note: id,
-        text: "two metres".into(),
-    };
-    let edited: Edited = n.call(None, verbs::EDIT, &edit);
-    let head = edited.pin.expect("a single edit");
+    let bea = n.member("Bea");
+    let reads = [
+        (verbs::BRIEF_VIEW, plain(&named(id))),
+        (verbs::KINDS, plain(&Nothing {})),
+    ];
+    let outputs = compare_reads(&mut n, Some(bea), &reads);
+    let view: RelayBriefView = decode(&outputs[0]);
+    let kinds: Vec<KindSeen> = decode(&outputs[1]);
+    assert_eq!(view.view.note.note, id);
+    assert!(kinds.iter().any(|kind| kind.kind == view.view.note.kind));
+
+    let head = edit(&mut n, None, id, "two metres");
     let stored = stored(&mut n, id);
     let answer = n.answer(None, verbs::BRIEF_VIEW, &named(id));
     let bytes = done(answer, &verbs::BRIEF_VIEW).0;
@@ -342,7 +341,7 @@ fn brief_view_returns_exact_row_version_and_preserves_brief_view_prefix_compat()
     assert_eq!(brief.view.version, Some(Version::of([head])));
     assert_eq!(brief.view.note.pin, Some(head));
     let prefix: BriefView = decode(&bytes);
-    assert_eq!(prefix.text, edit.text);
+    assert_eq!(prefix.text, "two metres");
     assert_eq!(prefix.version, brief.view.version);
 
     let mut legacy = json!(brief);
@@ -353,21 +352,6 @@ fn brief_view_returns_exact_row_version_and_preserves_brief_view_prefix_compat()
     let previous = encode(&(&brief.view, &brief.relay, &brief.carry));
     assert_eq!(decode::<RelayBriefView>(&previous).row_version, None);
 
-    n.status(None, verbs::ARCHIVE, id);
-    let archived: RelayBriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
-    assert_eq!(archived.row_version, Some(stored.version()));
-}
-
-#[test]
-fn review_next_returns_version_pin_and_row_version_matching_brief_view_and_skips_never_extracted() {
-    let mut n = Notes::open();
-    let mut skip = note("observation", "Unshared", "not for review");
-    skip.overrides.extraction = Some(Extraction::Never);
-    let excluded = n.write(None, &skip);
-    n.status(None, verbs::SEAL, excluded);
-    let id = n.write(None, &note("observation", "Depth", "two metres"));
-    let brief: RelayBriefView = n.call(None, verbs::BRIEF_VIEW, &named(id));
-    let stored = stored(&mut n, id);
     let next = n.for_review();
     let [item] = next.as_slice() else {
         panic!("only the extractable note belongs in review");
@@ -382,45 +366,9 @@ fn review_next_returns_version_pin_and_row_version_matching_brief_view_and_skips
     assert_eq!(wire[0]["pin"], json!(brief.view.note.pin.unwrap()));
     assert_eq!(wire[0]["row_version"], json!(stored.version()));
 
-    // No single pin for a concurrent edit. Its empty slot must not eat the row
-    // version or the next note when the array goes through postcard.
-    let mut multi = item.clone();
-    let second = core_pack_api::document::OpId(excluded);
-    let frontier = Version::of([item.pin.unwrap(), second]);
-    multi.pin = frontier.pin();
-    multi.version = Some(frontier);
-    assert!(json!(multi).get("pin").is_none());
-    let bytes = postcard::to_allocvec(&[&multi, item][..]).unwrap();
-    let decoded: Vec<NoteForReview> = decode(&bytes);
-    assert_eq!(decoded[0].row_version, item.row_version);
-    assert_eq!(decoded[1].pin, item.pin);
-}
-
-#[test]
-fn brief_view_kinds_citations_and_review_next_are_marked_read_beside_while_archived_view_is_not() {
-    let marks = pack_notes::declaration().verb_marks;
-    for verb in [
-        verbs::BRIEF_VIEW,
-        verbs::KINDS,
-        verbs::CITATIONS,
-        verbs::REVIEW_NEXT,
-    ] {
-        assert!(marks.contains(&(verb, VerbMark::ReadBeside)));
-    }
-    assert!(!marks.iter().any(|(verb, _)| verb == &verbs::ARCHIVED_VIEW));
-
-    let mut n = Notes::open();
-    let bea = n.member("Bea");
-    let depth = n.write(None, &note("observation", "Depth", "two metres"));
-    let reads = [
-        (verbs::BRIEF_VIEW, plain(&named(depth))),
-        (verbs::KINDS, plain(&Nothing {})),
-    ];
-    let outputs = compare_reads(&mut n, Some(bea), &reads);
-    let view: RelayBriefView = decode(&outputs[0]);
-    let kinds: Vec<KindSeen> = decode(&outputs[1]);
-    assert_eq!(view.view.note.note, depth);
-    assert!(kinds.iter().any(|kind| kind.kind == view.view.note.kind));
+    n.status(None, verbs::ARCHIVE, id);
+    let archived: RelayBriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
+    assert_eq!(archived.row_version, Some(stored.version()));
 }
 
 fn compare_reads(
@@ -468,6 +416,8 @@ fn compare_reads(
 
 #[test]
 fn parallel_recall_reads_match_gate_for_registered_custom_and_shipped_kinds() {
+    let marks = pack_notes::declaration().verb_marks;
+    assert!(!marks.iter().any(|(verb, _)| verb == &verbs::ARCHIVED_VIEW));
     let mut n = Notes::open();
     let bea = n.member("Bea");
     n.grant(bea, &[verbs::REVIEW_NEXT]);
@@ -504,6 +454,9 @@ fn parallel_recall_reads_match_gate_for_registered_custom_and_shipped_kinds() {
         calls.push((verbs::CITATIONS, plain(&named(id))));
     }
 
+    for (verb, _) in &calls {
+        assert!(marks.contains(&(verb.clone(), VerbMark::ReadBeside)));
+    }
     for who in [Some(bea), None] {
         let outputs = compare_reads(&mut n, who, &calls);
         let listed: Vec<KindSeen> = decode(&outputs[0]);

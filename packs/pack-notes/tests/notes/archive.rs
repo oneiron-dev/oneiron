@@ -7,7 +7,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{ReaderRule, Row, RowKey, subject_of_key};
 use core_pack_api::rows::words::TABLE_LINEAGE;
 use pack_notes::forms::*;
-use pack_notes::note_kinds::{Level, Retention};
+use pack_notes::note_kinds::Retention;
 use pack_notes::{jobs, keys, kinds, verbs};
 use proofs_host::{LetIn, log_place, models::encode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +31,7 @@ pub(super) fn proposals(n: &mut Notes, who: Who, expected: &[(Id, Option<&str>)]
     assert_eq!(actual, expected.iter().copied().collect(), "{who:?}");
 }
 
-fn aged(n: &mut Notes) -> BTreeMap<Id, Row> {
+pub(super) fn aged(n: &mut Notes) -> BTreeMap<Id, Row> {
     n.v.rows_and_reopen()
         .into_iter()
         .filter(|(k, _)| k.table == kinds::AGED)
@@ -40,42 +40,27 @@ fn aged(n: &mut Notes) -> BTreeMap<Id, Row> {
 }
 
 #[test]
-fn scheduled_and_manual_review_protect_private_titles_and_explicit_notes() {
-    for manual in [false, true] {
-        let mut n = Notes::open();
-        let bea = reviewer(&mut n, "Bea");
-        let cal = reviewer(&mut n, "Cal");
-        let ordinary = n.write(None, &note("handoff", "Public Shift", "regular words"));
-        let private = n.write(
-            Some(bea),
-            &aging(locked("diary", "Bea Secret", "private thoughts"), 60),
-        );
-        let mut owner = vec![(ordinary, Some("Public Shift")), (private, None)];
-        if manual {
-            let explicit = at_level(
-                Level::ExplicitOnly,
-                note("observation", "By name", "hidden"),
-            );
-            owner.push((n.write(None, &aging(explicit, 60)), None));
-        }
-        n.days(68);
-        assert_eq!(n.rows(kinds::AGED), owner.len());
-        assert!(aged(&mut n)[&ordinary].readers.is_none());
-        proposals(&mut n, None, &[]);
-        n.days(130);
-        if manual {
-            let _: u64 = n.call(None, jobs::TOMBSTONE_REVIEW, &Nothing {});
-            let repeated: u64 = n.call(None, jobs::TOMBSTONE_REVIEW, &Nothing {});
-            assert_eq!(repeated, 0);
-        }
-        let rows = aged(&mut n);
-        assert_eq!(rows[&private].readers, Some(Readers::named([bea.person.0])));
-        assert!(rows[&ordinary].readers.is_none());
-        let visible = (ordinary, Some("Public Shift"));
-        proposals(&mut n, Some(cal), &[visible]);
-        proposals(&mut n, Some(bea), &[visible, (private, Some("Bea Secret"))]);
-        proposals(&mut n, None, &owner);
-    }
+fn scheduled_review_protects_private_titles() {
+    let mut n = Notes::open();
+    let bea = reviewer(&mut n, "Bea");
+    let cal = reviewer(&mut n, "Cal");
+    let ordinary = n.write(None, &note("handoff", "Public Shift", "regular words"));
+    let private = n.write(
+        Some(bea),
+        &aging(locked("diary", "Bea Secret", "private thoughts"), 60),
+    );
+    n.days(68);
+    assert_eq!(n.rows(kinds::AGED), 2);
+    assert!(aged(&mut n)[&ordinary].readers.is_none());
+    proposals(&mut n, None, &[]);
+    n.days(130);
+    let visible = (ordinary, Some("Public Shift"));
+    let rows = aged(&mut n);
+    assert_eq!(rows[&private].readers, Some(Readers::named([bea.person.0])));
+    assert!(rows[&ordinary].readers.is_none());
+    proposals(&mut n, Some(cal), &[visible]);
+    proposals(&mut n, Some(bea), &[visible, (private, Some("Bea Secret"))]);
+    proposals(&mut n, None, &[visible, (private, None)]);
 }
 
 #[test]
@@ -266,11 +251,7 @@ fn archived_view_logs_only_successful_opens_including_calls_through_a_pack() {
         n.status(Some(bea), verbs::ARCHIVE, private),
         Status::Archived
     );
-    let created: Created = n.call(
-        Some(bea),
-        verbs::CREATE,
-        &note("observation", "Shared", "opening"),
-    );
+    let created = n.create(Some(bea), &note("observation", "Shared", "opening"));
     let shared = created.note;
     let source = n.source(
         "sealed owner secret",

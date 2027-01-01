@@ -110,12 +110,7 @@ fn writer_only_is_consistent_across_reads_and_filtering_precedes_pagination() {
         ..unfiltered
     };
     assert_eq!(all, n.list(writer, &off));
-    let query = FindArgs {
-        words: "orchard".into(),
-        kind: None,
-        count: None,
-    };
-    let found: Vec<NoteFound> = n.call(writer, verbs::FIND, &query);
+    let found: Vec<NoteFound> = n.call(writer, verbs::FIND, &find("orchard"));
     for seen in [all, found.into_iter().map(|hit| hit.note).collect()] {
         assert_eq!(seen.len(), expected.len());
         let flags = seen.iter().map(|s| (s.note, s.writer_only));

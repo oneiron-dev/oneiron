@@ -302,27 +302,19 @@ proptest! {
 #[test]
 fn list_args_decodes_older_six_field_postcard_and_empty_json() {
     let six_fields: &[u8] = &[0, 1, 7, 99, 104, 97, 114, 116, 101, 114, 0, 1, 4, 0, 0];
-    let parsed: crate::forms::ListArgs =
-        postcard::from_bytes(six_fields).expect("older 6-field ListArgs");
-    assert_eq!(parsed.tag.as_deref(), Some("charter"));
-    assert_eq!(parsed.count, Some(4));
+    use crate::forms::ListArgs;
+    let parsed: ListArgs = postcard::from_bytes(six_fields).unwrap();
+    let mut defaults: ListArgs = serde_json::from_str("{}").unwrap();
+    assert_eq!(defaults, ListArgs::default());
+    assert_eq!(defaults.exclude_writer_only, None);
+    defaults.tag = Some("charter".into());
+    defaults.count = Some(4);
+    assert_eq!(parsed, defaults);
     assert!(!parsed.approved_only && !parsed.include_above);
-    assert_eq!(parsed.exclude_writer_only, None);
-
-    let from_json: crate::forms::ListArgs = serde_json::from_str("{}").expect("empty json");
-    assert_eq!(from_json, crate::forms::ListArgs::default());
-    assert_eq!(from_json.exclude_writer_only, None);
-    let public: crate::forms::ListArgs = serde_json::from_str(r#"{"exclude_writer_only":true}"#).unwrap();
+    let public: ListArgs = serde_json::from_str(r#"{"exclude_writer_only":true}"#).unwrap();
     assert_eq!(public.exclude_writer_only, Some(true));
-
-    let both = crate::forms::ListArgs {
-        approved_only: true,
-        include_above: true,
-        ..crate::forms::ListArgs::default()
-    };
-    let bytes = postcard::to_allocvec(&both).unwrap();
-    let roundtrip: crate::forms::ListArgs = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(roundtrip, both);
+    let both = ListArgs { approved_only: true, include_above: true, ..ListArgs::default() };
+    assert_eq!(postcard::from_bytes::<ListArgs>(&encode(&both)).unwrap(), both);
 }
 
 /// `notes.approve` names the note entity it acts on (readable via `notes.list`) so the Gate holds

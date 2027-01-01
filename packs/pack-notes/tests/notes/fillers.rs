@@ -16,7 +16,7 @@ use pack_context_board::forms::{
     ActorClass, BuildArgs, Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, WhoFilter,
 };
 use pack_context_board::verbs as board;
-use pack_notes::forms::{EditArgs, Edited, Mark, PadLineArgs, PadOpenArgs, PadState};
+use pack_notes::forms::{Mark, PadLineArgs, PadOpenArgs, PadState};
 use pack_notes::{PACK, body, kinds, verbs, words};
 use proofs_host::{Build, decode, models::encode, openings::plain};
 
@@ -97,11 +97,7 @@ fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
     };
     let editor = n.member("Bea");
     for text in &texts[1..] {
-        let edit = EditArgs {
-            note,
-            text: text.to_string(),
-        };
-        let _: Edited = n.call(Some(editor), verbs::EDIT, &edit);
+        assert_eq!(n.edit(Some(editor), note, text).note, note);
     }
     let versions: Vec<VersionSeen> = n.call(None, artifacts::VERSIONS, &asked);
     assert_eq!(versions.len(), texts.len());

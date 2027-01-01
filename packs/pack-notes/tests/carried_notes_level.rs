@@ -119,12 +119,8 @@ fn owner_command_opens_carried_notes_preserves_locked_is_idempotent_and_keeps_wr
     assert!(access.is_empty());
     assert_eq!(n.rows(TABLE_HOLDERS), 4);
     let (first, tiller) = (cases[0].0, cases[4].0);
-    let edit = EditArgs {
-        note: first,
-        text: "revised".into(),
-    };
-    let _: Edited = n.call(writer, verbs::EDIT, &edit);
-    assert_eq!(n.view(reader, first).text, edit.text);
+    n.edit(writer, first, "revised");
+    assert_eq!(n.view(reader, first).text, "revised");
     done(
         n.v.call_at(writer, DELETE_OWN, &key(first), n.at),
         &DELETE_OWN,
