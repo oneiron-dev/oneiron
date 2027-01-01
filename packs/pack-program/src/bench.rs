@@ -80,8 +80,12 @@ impl TargetCacheLane {
 /// The lane of a whole command line. One `cargo clippy` in it decides for all of it: a run has one environment, and
 /// it is the shared folder that is kept clean.
 pub fn target_cache_lane(command: &str) -> TargetCacheLane {
+    lane_of(&segments(command))
+}
+
+fn lane_of(commands: &[Vec<String>]) -> TargetCacheLane {
     let mut lane = TargetCacheLane::Default;
-    for words in segments(command) {
+    for words in commands {
         for after in words.split(|word| program(word) == "cargo").skip(1) {
             match clippy_lane(after) {
                 Some(TargetCacheLane::Clippy) => return TargetCacheLane::Clippy,
@@ -103,19 +107,12 @@ fn clippy_lane(after: &[String]) -> Option<TargetCacheLane> {
     }
 }
 
-/// Where among a command's words the `cargo` stands that calls clippy, by itself or through blink.
-fn clippy_call(words: &[String]) -> Option<usize> {
-    let calls =
-        |at: &usize| program(&words[*at]) == "cargo" && clippy_lane(&words[at + 1..]).is_some();
-    (0..words.len()).find(calls)
-}
-
 /// The environment a run starts with. A `cargo clippy` compiles into the folder of its selection
 /// ([`PlacementPlan::clippy_selection_key`]), or into one that no selection has, below `<dir>-clippy` beside the target
 /// folder `<dir>` it was asked with. Every other pair, and every other run's, is as it was asked.
 pub fn isolate_clippy_target_env(command: &str, env: &[(String, String)]) -> Vec<(String, String)> {
     let mut isolated = env.to_vec();
-    let Some(isolation) = ClippyCacheIsolation::of(command, env) else {
+    let (_, Some(isolation)) = ClippyCacheIsolation::plan(command, &segments(command), env) else {
         return isolated;
     };
     let mut named = false;
@@ -153,14 +150,21 @@ enum ClippyCacheIsolation {
 }
 
 impl ClippyCacheIsolation {
-    /// None: the command is not in the clippy lane.
-    fn of(command: &str, env: &[(String, String)]) -> Option<ClippyCacheIsolation> {
-        if target_cache_lane(command) != TargetCacheLane::Clippy {
-            return None;
+    fn plan(
+        command: &str,
+        commands: &[Vec<String>],
+        env: &[(String, String)],
+    ) -> (TargetCacheLane, Option<Self>) {
+        let lane = lane_of(commands);
+        if lane != TargetCacheLane::Clippy {
+            return (lane, None);
         }
-        if let Some(selection) = ClippySelection::of(command, env) {
+        // A here-document can contain text that looks like a command.
+        if !command.contains("<<")
+            && let Some(selection) = ClippySelection::of(commands, env)
+        {
             let key = key_of("clippy selection", &selection);
-            return Some(Self::Shared(format!("s-{key}")));
+            return (lane, Some(Self::Shared(format!("s-{key}"))));
         }
         // The whole environment beside the command, since a `$CRATE` is read from it. The target folder alone is left
         // out: this one goes below it.
@@ -171,7 +175,7 @@ impl ClippyCacheIsolation {
             .collect();
         env.remove(TARGET_DIR);
         let key = key_of("clippy command", &(words, env));
-        Some(Self::IsolatedClean(format!("isolated-{key}")))
+        (lane, Some(Self::IsolatedClean(format!("isolated-{key}"))))
     }
 
     fn folder(&self) -> &str {
@@ -208,32 +212,33 @@ struct ClippySelection {
 }
 
 impl ClippySelection {
-    /// What every clippy call of a command selects. None: one of them does not say it for certain, or two differ.
-    fn of(command: &str, env: &[(String, String)]) -> Option<ClippySelection> {
-        // The text of a here-document reads like commands, and no word says which of them run, nor under what.
-        if command.contains("<<") {
-            return None;
+    /// Share a cache only if every invocation has the same known selection.
+    fn of(commands: &[Vec<String>], env: &[(String, String)]) -> Option<ClippySelection> {
+        let mut calls = Vec::new();
+        let mut moves = false;
+        for words in commands {
+            let cargo = (0..words.len()).find(|&at| {
+                program(&words[at]) == "cargo" && clippy_lane(&words[at + 1..]).is_some()
+            });
+            if let Some(cargo) = cargo {
+                calls.push((words, cargo));
+            } else if shell_line(words).is_none() {
+                // Prefixes of nested shells already accompany their inner commands.
+                for word in leaves(words) {
+                    if LINT_ENV
+                        .iter()
+                        .chain([&TARGET_DIR])
+                        .any(|name| word.starts_with(name))
+                    {
+                        return None;
+                    }
+                    moves |= matches!(word, "cd" | "pushd" | "popd");
+                }
+            }
         }
-        let commands = segments(command);
-        let (calls, others): (Vec<_>, Vec<_>) = commands
-            .iter()
-            .partition(|words| clippy_call(words).is_some());
-        // The words before a shell are read with each command of its line.
-        let others = others
+        let mut selections = calls
             .into_iter()
-            .filter(|words| shell_line(words).is_none());
-        let left: Vec<&str> = others.flat_map(|words| leaves(words)).collect();
-        let sets = |word: &&str| {
-            let mut names = LINT_ENV.iter().chain([&TARGET_DIR]);
-            names.any(|name| word.starts_with(name))
-        };
-        if left.iter().any(sets) {
-            return None;
-        }
-        let moves = left
-            .iter()
-            .any(|word| matches!(*word, "cd" | "pushd" | "popd"));
-        let mut selections = calls.into_iter().map(|words| Self::read(words, moves, env));
+            .map(|(words, cargo)| Self::read(words, cargo, moves, env));
         let first = selections.next()??;
         let all_the_same = selections.all(|next| next.as_ref() == Some(&first));
         all_the_same.then_some(first)
@@ -241,14 +246,18 @@ impl ClippySelection {
 
     /// What one clippy call selects; `moves`: its command goes to another folder. None when a word of it is not known,
     /// or is one that the shell replaces.
-    fn read(words: &[String], moves: bool, env: &[(String, String)]) -> Option<ClippySelection> {
+    fn read(
+        words: &[String],
+        cargo: usize,
+        moves: bool,
+        env: &[(String, String)],
+    ) -> Option<ClippySelection> {
         if words
             .iter()
             .any(|word| word.contains(['$', '`', '*', '?', '[']))
         {
             return None;
         }
-        let cargo = clippy_call(words)?;
         let (before, after) = (&words[..cargo], &words[cargo + 1..]);
         // Of its own options cargo hands clippy none, but it goes to the folder of a `-C` first.
         let clippy = after.iter().position(|word| word == "clippy")?;
@@ -446,16 +455,16 @@ pub fn plan_placement_with_env(
     } else {
         MemoryClass::Heavy
     };
-    let (clippy_selection_key, clippy_clean_target_required) =
-        match ClippyCacheIsolation::of(command, env) {
-            Some(ClippyCacheIsolation::Shared(key)) => (Some(key), false),
-            Some(ClippyCacheIsolation::IsolatedClean(_)) => (None, true),
-            None => (None, false),
-        };
+    let (lane, isolation) = ClippyCacheIsolation::plan(command, &commands, env);
+    let (clippy_selection_key, clippy_clean_target_required) = match isolation {
+        Some(ClippyCacheIsolation::Shared(key)) => (Some(key), false),
+        Some(ClippyCacheIsolation::IsolatedClean(_)) => (None, true),
+        None => (None, false),
+    };
     PlacementPlan {
         min_ram_gib: memory_class.min_ram_gib(),
         memory_class,
-        target_cache_lane: target_cache_lane(command).as_str().into(),
+        target_cache_lane: lane.as_str().into(),
         matched_heavy: matched.into_iter().map(str::to_owned).collect(),
         clippy_selection_key,
         clippy_clean_target_required,

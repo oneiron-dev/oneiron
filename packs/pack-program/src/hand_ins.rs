@@ -54,10 +54,7 @@ pub(crate) fn is_slot_meta_key(key: &[u8]) -> bool {
 }
 
 fn slot_meta_key(task: Id) -> RowKey {
-    let mut key = Vec::with_capacity(SLOT_META_KEY_PREFIX.len() + 33);
-    key.extend_from_slice(SLOT_META_KEY_PREFIX);
-    key.extend_from_slice(&task.to_stored());
-    RowKey::new(LANDING_ROW, key)
+    RowKey::new(LANDING_ROW, [SLOT_META_KEY_PREFIX, &task.to_stored()].concat())
 }
 
 fn slot_meta(view: &dyn View, task: Id) -> Option<(Row, SlotMeta)> {
@@ -105,22 +102,23 @@ pub(crate) fn read_sent_record(row: &Row) -> Option<(LandSent, Option<Id>)> {
         .or_else(|| row.read::<LandSent>().map(|sent| (sent, None)))
 }
 
-fn is_proof_of(key: &[u8], row: &Row, place: Place, task: Id) -> bool {
-    row.place == place
-        && postcard::from_bytes::<(Place, Id, [u8; 8], Id)>(key)
-            .is_ok_and(|(key_place, key_task, _, _)| key_place == place && key_task == task)
-}
+type ProofKey = (Place, Id, [u8; 8], Id);
 
-fn has_visible_proof(view: &dyn View, place: Place, task: Id) -> bool {
+/// Legacy slots are identified by their keys, even if a proof body cannot be
+/// read. The cut below separately requires canonical keys and complete proofs.
+fn proof_rows(view: &dyn View, place: Place, task: Id) -> impl Iterator<Item = (u64, Row)> {
     view.scan(&HAND_IN_ROW, &out(&(place, task)))
         .into_iter()
-        .any(|(key, row)| is_proof_of(&key, &row, place, task))
+        .filter(move |(_, row)| row.place == place)
+        .filter_map(move |(key, row)| {
+            let (at, named, seq, _): ProofKey = postcard::from_bytes(&key).ok()?;
+            (at == place && named == task).then(|| (u64::from_be_bytes(seq), row))
+        })
 }
 
 fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Option<Id> {
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .find(|(key, row)| is_proof_of(key, row, place, task) && &row.stamp == stamp)
+    proof_rows(view, place, task)
+        .find(|(_, row)| &row.stamp == stamp)
         .and_then(|(_, row)| row.read::<HandInProof>())
         .map(|proof| proof.id)
 }
@@ -128,19 +126,17 @@ fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Opt
 /// The acceptance of that id, whole: the task and the try a landing is of, and who held it.
 pub(crate) fn accepted(view: &dyn View, place: Place, work: &str, id: Id) -> Option<HandInProof> {
     let task = ProgramBody::task_named(work)?;
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .filter(|(key, row)| is_proof_of(key, row, place, task))
+    proof_rows(view, place, task)
         .filter_map(|(_, row)| row.read::<HandInProof>())
         .find(|proof| proof.id == id)
 }
 
 pub(crate) fn slot_accepted(view: &dyn View, kept: &Row, work: &str) -> Option<Id> {
     let task = ProgramBody::task_named(work)?;
-    if let Some((meta_row, meta)) = slot_meta(view, task) {
-        if meta_row.stamp == kept.stamp {
-            return meta.accepted;
-        }
+    if let Some((meta_row, meta)) = slot_meta(view, task)
+        && meta_row.stamp == kept.stamp
+    {
+        return meta.accepted;
     }
     proof_at_stamp(view, kept.place, task, &kept.stamp)
 }
@@ -151,7 +147,7 @@ pub(crate) fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) 
             .get(&landing_key(work))
             .and_then(|row| landing_of_row(&row))
             .is_some_and(|kept| kept.attempt.is_some())
-        || has_visible_proof(view, place, task)
+        || proof_rows(view, place, task).next().is_some()
 }
 
 // `tasks.get` includes descendants of the call place. Confirm the exact place against the
@@ -191,22 +187,6 @@ fn proof_key(place: Place, task: Id, number: u64, act: Id) -> RowKey {
     RowKey::new(HAND_IN_ROW, out(&(place, task, number.to_be_bytes(), act)))
 }
 
-fn next_number(view: &dyn View, place: Place, task: Id) -> u64 {
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .filter(|(_, row)| row.place == place)
-        .filter_map(|(key, _)| {
-            let (key_place, key_task, number, _): (Place, Id, [u8; 8], Id) =
-                postcard::from_bytes(&key).ok()?;
-            (key_place == place && key_task == task).then(|| u64::from_be_bytes(number))
-        })
-        .max()
-        .unwrap_or(0)
-        + 1
-}
-
-// Mirror `core_replica::stamp_from`: when overwriting an existing row at an equal clock
-// moment, the Gate raises the commit stamp (and receipt.at) by one millisecond.
 fn effective_at(view: &dyn View, cx_at: Moment, work: &str, task: Id) -> Moment {
     let past = |key: RowKey| {
         view.get(&key)
@@ -251,10 +231,10 @@ pub(crate) fn accept(
             attempt: accepted.attempt,
         };
         // Use the same per-task ordinal for the immutable key and the reply.
-        let number = match &delta {
-            Some(accepted) => accepted.seq,
-            None => next_number(view, cx.place, accepted.task),
-        };
+        let number = delta.as_ref().map_or_else(
+            || proof_rows(view, cx.place, accepted.task).map(|(seq, _)| seq).max().unwrap_or(0) + 1,
+            |delta| delta.seq,
+        );
         let record = proof_key(cx.place, accepted.task, number, proof.id);
         batch = batch
             .expect(record.clone(), Expected::Absent)
@@ -368,8 +348,7 @@ fn scan_proofs(
         if row.place != place {
             continue;
         }
-        let (key_place, task, number, act): (Place, Id, [u8; 8], Id) =
-            whole(&key).ok_or_else(not_here)?;
+        let (key_place, task, number, act): ProofKey = whole(&key).ok_or_else(not_here)?;
         if key_place != place || key != out(&(place, task, number, act)) || row.kind != HAND_IN_ROW
         {
             return Err(not_here());
