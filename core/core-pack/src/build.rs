@@ -10,7 +10,7 @@ use crate::declaration::{
     ActPowerDecl, Callers, Declaration, EffectDecl, FencePolicyDecl, HookAt, HookDecl, NameTable,
     NameTables, NameUsed, Pin, PortDecl, SettlementDecl, VerbDecl, VerbPattern,
 };
-use crate::validate::{is_reserved, own_prefixes, validate};
+use crate::validate::{is_reserved, validate};
 use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::schedule::JobDecl;
@@ -36,7 +36,9 @@ const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &[
 /// A write of the core's in one of [`CORE_DIRECT_ONLY_NOTIONS`]. The core's declaration keeps its bytes and its pin:
 /// the mark is set in the table of verbs alone.
 fn is_a_cores_direct_only_write(verb: &VerbDecl) -> bool {
-    verb.is_write() && CORE_DIRECT_ONLY_NOTIONS.iter().any(|notion| verb.name.as_str().split('.').next() == Some(*notion))
+    verb.is_write()
+        && verb.name.as_str().split('.').next()
+            .is_some_and(|notion| CORE_DIRECT_ONLY_NOTIONS.contains(&notion))
 }
 
 /// A verb in the table of verbs, with what the Gate reads off it as data.
@@ -136,42 +138,31 @@ pub struct Tables {
     pub file_kinds: BTreeMap<Name, (Name, core_pack_api::FileKindDecl)>,
 }
 
-/// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
-/// (`core_decls::checkin::classes`); an effect, a port and a Setting key resolve where one declaration declares them;
-/// a power is a verb's name, or one of the core's powers of the role table.
-#[allow(clippy::too_many_arguments)]
-fn holds_name(table: NameTable, name: &Name, effect: bool, power: bool, verb: bool, port: bool, key: bool, kind: bool) -> bool {
-    match table {
-        NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
-        NameTable::Effect => effect,
-        // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
-        // A power to run before a verb is the power of no verb and needs no declaration (`hooks::run_before`).
-        NameTable::Power => power || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
-        NameTable::Port => port,
-        NameTable::SettingKey => key,
-        NameTable::Verb => verb,
-        NameTable::Kind => kind,
-    }
+// TRIAL[pack-powers]: the core still has powers with no corresponding verb.
+// Before-hooks and risky Settings also grant powers independently of a verb declaration.
+fn implicit_power<'a>(name: &Name, key: impl FnOnce(&Name) -> Option<&'a KeyDecl>) -> bool {
+    core_decls::grant::powers::CORE.contains(name)
+        || crate::hooks::verb_run_before(name).is_some()
+        || name.as_str()
+            .strip_prefix("setting.key.")
+            .and_then(|k| Name::parse(k).ok())
+            .and_then(|k| key(&k))
+            .is_some_and(|d| !d.set_by.is_normal())
 }
 
 impl NameTables for Tables {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        let risky_key_power = name
-            .as_str()
-            .strip_prefix("setting.key.")
-            .and_then(|k| Name::parse(k).ok())
-            .is_some_and(|k| self.keys.get(&k).is_some_and(|d| !d.set_by.is_normal()));
-        let is_verb = self.verbs.get(name).is_some();
-        holds_name(
-            table,
-            name,
-            self.effects.get(name).is_some(),
-            is_verb || self.act_powers.get(name).is_some() || risky_key_power,
-            is_verb,
-            self.ports.get(name).is_some(),
-            self.keys.get(name).is_some(),
-            self.kinds.get(name).is_some(),
-        )
+        match table {
+            NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
+            NameTable::Power => self.verbs.get(name).is_some()
+                || self.act_powers.get(name).is_some()
+                || implicit_power(name, |key| self.keys.get(key)),
+            NameTable::Effect => self.effects.get(name).is_some(),
+            NameTable::Port => self.ports.get(name).is_some(),
+            NameTable::SettingKey => self.keys.get(name).is_some(),
+            NameTable::Verb => self.verbs.get(name).is_some(),
+            NameTable::Kind => self.kinds.get(name).is_some(),
+        }
     }
 }
 
@@ -282,13 +273,7 @@ pub type SuppliedRules<'a> = &'a [(Name, Name, core_decls::setting::SuppliedRule
 /// [`put_together`] with the supplied rules of the core's notions, handed on to the table of keys
 /// (`KeyTable::build_with`): a key that names a rule not handed in stops the build.
 pub fn put_together_with(core: &Declaration, compiled: &[Declaration], supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
-    let mut b = TablesBuilder::new(core)?;
-    let mut sorted: Vec<&Declaration> = compiled.iter().collect();
-    sorted.sort_by(|a, c| a.name.cmp(&c.name));
-    for decl in sorted {
-        b.add(decl)?;
-    }
-    b.close(supplied)
+    TablesBuilder::compiled(core, compiled)?.close(supplied)
 }
 
 /// The tables at `open`: the build's, then the declarations installed in this vault that are not
@@ -309,12 +294,7 @@ pub fn open_tables_with(
     installed: &[Declaration],
     supplied: SuppliedRules<'_>,
 ) -> Result<(Tables, Vec<(Pin, Refusal)>), Refusal> {
-    let mut b = TablesBuilder::new(core)?;
-    let mut sorted: Vec<&Declaration> = compiled.iter().collect();
-    sorted.sort_by(|a, c| a.name.cmp(&c.name));
-    for decl in sorted {
-        b.add(decl)?;
-    }
+    let mut b = TablesBuilder::compiled(core, compiled)?;
     let mut rest: Vec<&Declaration> = installed.iter().filter(|d| !compiled.iter().any(|c| c.name == d.name)).collect();
     rest.sort_by(|a, c| a.name.cmp(&c.name));
     let mut left_out = Vec::new();
@@ -363,7 +343,10 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
     blocking_hooks_ask_their_powers(tables, decl)?;
     carries_admitted(tables, decl)?;
     let mut b = TablesBuilder::from_tables(tables, &decl.name);
-    b.add_without_keys(decl)
+    b.check_owner(&decl.name)?;
+    // Only a build may introduce keys. Setting checked the installed pack's values above.
+    b.add_validated(decl, std::iter::empty())?;
+    b.resolve_names().map(|(waiting, _)| waiting)
 }
 
 /// A blocking hook ([`crate::hooks::blocks`]) is run only for an act its pack's own Grant reaches, and an act it is
@@ -406,15 +389,10 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
 /// is a read when the carry carries reads only.
 fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
     let refused = |carry: &core_pack_api::CarryDecl, why: String| Err(Refusal::new(words::CARRY_NOT_ADMITTED, format!("the carry of {} by {}: {why}", carry.entry, decl.name)));
-    let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name).map(|entry| (entry.what.decl.clone(), entry.what.direct_only));
-    let verbs: Vec<(VerbDecl, bool)> = in_force.chain(decl.verbs.iter().map(|v| (v.clone(), decl.is_direct_only(v)))).collect();
-    let entries: BTreeSet<&Name> = tables
-        .carries
-        .iter()
-        .filter(|(_, (owner, _))| owner != &decl.name)
-        .map(|(entry, _)| entry)
-        .chain(decl.carries.iter().map(|c| &c.entry))
-        .collect();
+    let is_entry = |verb: &Name| {
+        tables.carries.get(verb).is_some_and(|(owner, _)| owner != &decl.name)
+            || decl.carries.iter().any(|carry| &carry.entry == verb)
+    };
     for carry in &decl.carries {
         match decl.verbs.iter().find(|v| v.name == carry.entry) {
             Some(entry) if !decl.is_direct_only(entry) => {}
@@ -424,21 +402,31 @@ fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> 
             return refused(carry, "only a carry that lives with a run is built; a try's and an attachment's come later".into());
         }
         for pattern in &carry.targets {
-            let reached: Vec<&(VerbDecl, bool)> = verbs.iter().filter(|(v, _)| pattern.matches(&v.name)).collect();
             if matches!(pattern, VerbPattern::Under(pack) if *pack == decl.name) || decl.verbs.iter().any(|v| pattern.matches(&v.name)) {
                 return refused(carry, "a target is a verb of the bridge's own pack: what a forward answers never reaches the bridge's own acts".into());
             }
+            let reached = || {
+                tables.verbs.iter()
+                    .filter(|entry| entry.owner != decl.name && pattern.matches(&entry.what.decl.name))
+                    .map(|entry| &entry.what)
+            };
             match pattern {
-                VerbPattern::Under(pack) if *pack == CORE || !tables.pins.iter().any(|p| &p.name == pack) && *pack != decl.name => return refused(carry, format!("{pack} is no pack in force whose verbs it may carry")),
-                VerbPattern::Exact(verb) if reached.is_empty() => return refused(carry, format!("no verb {verb} is in force")),
-                VerbPattern::Exact(verb) if reached.iter().any(|(_, direct_only)| *direct_only) => return refused(carry, format!("{verb} is direct-only: the caller calls it themselves")),
+                VerbPattern::Under(pack) if *pack == CORE || !tables.pins.iter().any(|p| &p.name == pack) => {
+                    return refused(carry, format!("{pack} is no pack in force whose verbs it may carry"));
+                }
+                VerbPattern::Exact(verb) if reached().next().is_none() => {
+                    return refused(carry, format!("no verb {verb} is in force"));
+                }
+                VerbPattern::Exact(verb) if reached().any(|v| v.direct_only) => {
+                    return refused(carry, format!("{verb} is direct-only: the caller calls it themselves"));
+                }
                 _ => {}
             }
-            if let Some((v, _)) = reached.iter().find(|(v, _)| entries.contains(&v.name)) {
-                return refused(carry, format!("{} is a carry entry: no bridge behind a bridge", v.name));
+            if let Some(v) = reached().find(|v| is_entry(&v.decl.name)) {
+                return refused(carry, format!("{} is a carry entry: no bridge behind a bridge", v.decl.name));
             }
-            if carry.reads_only && let Some((v, _)) = reached.iter().find(|(v, _)| v.is_write()) {
-                return refused(carry, format!("it carries reads only, and {} writes", v.name));
+            if carry.reads_only && let Some(v) = reached().find(|v| v.decl.is_write()) {
+                return refused(carry, format!("it carries reads only, and {} writes", v.decl.name));
             }
         }
     }
@@ -483,8 +471,8 @@ fn reserved(name: &Name) -> Refusal {
 
 /// The lists while they are put together. Each [`TablesBuilder::add`] takes a declaration whole or
 /// not at all, so a declaration left out leaves nothing behind.
-struct TablesBuilder {
-    owners: Vec<Name>,
+#[derive(Default)]
+struct TablesBuilder<'a> {
     kinds: BTreeMap<Name, (Name, KindDecl)>,
     keys: BTreeMap<Name, (Name, KeyDecl)>,
     jobs: BTreeMap<Name, (Name, JobDecl)>,
@@ -495,57 +483,28 @@ struct TablesBuilder {
     ports: BTreeMap<Name, (Name, PortDecl)>,
     words: BTreeMap<Name, (Name, ())>,
     purposes: BTreeMap<Name, (Name, ())>,
-    requests: BTreeMap<Name, RequestTable>,
     pins: Vec<Pin>,
-    hears: BTreeMap<Name, Vec<Name>>,
-    work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
-    carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
-    settlements: BTreeMap<Name, SettlementDecl>,
     fence_policy: Option<(Name, FencePolicyDecl)>,
-    /// Cross-pack room-binding references from `bound_verbs`: `(owner, verb, binding_kind)`.
-    bound_refs: Vec<(Name, Name, Name)>,
-    /// References kept until the end, when every declaration is in: (pack, sort, name).
-    references: Vec<(Name, &'static str, Name)>,
-    /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
-    /// verb a hook names exactly (used by the hook) and a kind a pack hears (used by the pack).
-    may_wait: Vec<(Name, NameUsed)>,
-    /// Values for keys, checked against the table of keys at the end.
-    values: Vec<(Name, Name, core_decls::setting::Value)>,
     /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
-    taken: Vec<Declaration>,
-    /// The role presets of the tables this builder started from, without those of the pack being installed.
-    presets_kept: BTreeMap<Name, BTreeSet<Name>>,
+    taken: Vec<&'a Declaration>,
     /// Need G50: the filler of each keeper port taken so far (`Tables::keepers`).
     keepers: BTreeMap<Name, Pin>,
-    /// Plain facts each pack says of its own kinds (`Declaration::kind_marks`).
-    kind_marks: BTreeMap<Name, (Name, BTreeSet<core_pack_api::KindMark>)>,
-    /// The kinds of file the packs keep (`Declaration::file_kinds`).
-    file_kinds: BTreeMap<Name, (Name, core_pack_api::FileKindDecl)>,
 }
 
-impl NameTables for TablesBuilder {
+impl NameTables for TablesBuilder<'_> {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        let risky_key_power = name
-            .as_str()
-            .strip_prefix("setting.key.")
-            .and_then(|k| Name::parse(k).ok())
-            .is_some_and(|k| {
-                self.keys
-                    .get(&k)
-                    .is_some_and(|(_, d)| !d.set_by.is_normal())
-            });
-        let is_verb = self.verbs.contains_key(name);
-        holds_name(
-            table,
-            name,
-            self.effects.contains_key(name),
-            is_verb || self.act_powers.contains_key(name) || risky_key_power,
-            is_verb,
-            self.ports.contains_key(name),
-            self.keys.contains_key(name),
-            self.kinds.contains_key(name),
-        )
+        match table {
+            NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
+            NameTable::Power => self.verbs.contains_key(name)
+                || self.act_powers.contains_key(name)
+                || implicit_power(name, |key| self.keys.get(key).map(|(_, d)| d)),
+            NameTable::Effect => self.effects.contains_key(name),
+            NameTable::Port => self.ports.contains_key(name),
+            NameTable::SettingKey => self.keys.contains_key(name),
+            NameTable::Verb => self.verbs.contains_key(name),
+            NameTable::Kind => self.kinds.contains_key(name),
+        }
     }
 }
 
@@ -553,63 +512,44 @@ fn twice(sort: &str, name: &Name, first: &Name, second: &Name) -> Refusal {
     Refusal::new(words::DECLARED_TWICE, format!("the {sort} {name} is declared twice: by {first} and by {second}"))
 }
 
-fn stage<T>(map: &BTreeMap<Name, (Name, T)>, sort: &str, owner: &Name, items: Vec<(Name, T)>, into: &mut Vec<(Name, T)>) -> Result<(), Refusal> {
+fn stage<T>(
+    map: &BTreeMap<Name, (Name, T)>,
+    sort: &str,
+    owner: &Name,
+    items: impl IntoIterator<Item = (Name, T)>,
+) -> Result<Vec<(Name, T)>, Refusal> {
+    let items = items.into_iter();
+    let mut staged = Vec::with_capacity(items.size_hint().0);
     for (name, what) in items {
         if let Some((first, _)) = map.get(&name) {
             return Err(twice(sort, &name, first, owner));
         }
-        into.push((name, what));
+        staged.push((name, what));
     }
-    Ok(())
+    Ok(staged)
 }
 
-impl TablesBuilder {
-    fn new(core: &Declaration) -> Result<TablesBuilder, Refusal> {
+impl<'a> TablesBuilder<'a> {
+    fn compiled(core: &'a Declaration, compiled: &'a [Declaration]) -> Result<Self, Refusal> {
         if core.name != CORE {
             return Err(Refusal::new(words::RESERVED_NAME, format!("the core's own declaration is named {CORE}, not {}", core.name)));
         }
-        let mut b = TablesBuilder {
-            owners: Vec::new(),
-            kinds: BTreeMap::new(),
-            keys: BTreeMap::new(),
-            jobs: BTreeMap::new(),
-            verbs: BTreeMap::new(),
-            act_powers: BTreeMap::new(),
-            effects: BTreeMap::new(),
-            hooks: BTreeMap::new(),
-            ports: BTreeMap::new(),
-            words: BTreeMap::new(),
-            purposes: BTreeMap::new(),
-            requests: BTreeMap::new(),
-            pins: Vec::new(),
-            hears: BTreeMap::new(),
-            work: BTreeMap::new(),
-            carries: BTreeMap::new(),
-            room_bindings: BTreeMap::new(),
-            settlements: BTreeMap::new(),
-            fence_policy: None,
-            bound_refs: Vec::new(),
-            references: Vec::new(),
-            may_wait: Vec::new(),
-            values: Vec::new(),
-            taken: Vec::new(),
-            presets_kept: BTreeMap::new(),
-            keepers: BTreeMap::new(),
-            kind_marks: BTreeMap::new(),
-            file_kinds: BTreeMap::new(),
-        };
-        b.add(core)?;
-        Ok(b)
+        let mut builder = Self::default();
+        builder.add(core)?;
+        let mut sorted: Vec<_> = compiled.iter().collect();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        for decl in sorted {
+            builder.add(decl)?;
+        }
+        Ok(builder)
     }
 
-    /// The tables in force, without the names of `without` (the pack being installed or upgraded).
-    /// Its keys stay: keys arrive only with a build.
-    fn from_tables(t: &Tables, without: &Name) -> TablesBuilder {
+    // Replacing a pack frees its names. The existing keys stay because only a build can add keys.
+    fn from_tables(t: &Tables, without: &Name) -> Self {
         fn keep<T: Clone>(r: &Register<T>, without: &Name) -> BTreeMap<Name, (Name, T)> {
             r.iter().filter(|d| &d.owner != without).map(|d| (d.name.clone(), (d.owner.clone(), d.what.clone()))).collect()
         }
         TablesBuilder {
-            owners: t.pins.iter().map(|p| p.name.clone()).filter(|n| n != without).collect(),
             kinds: keep(&t.kinds, without),
             keys: t.keys.all().map(|k| (k.name.clone(), (t.keys.owner_of(&k.name).cloned().unwrap_or(CORE), k.clone()))).collect(),
             jobs: keep(&t.jobs, without),
@@ -620,36 +560,24 @@ impl TablesBuilder {
             ports: keep(&t.ports, without),
             words: keep(&t.words, without),
             purposes: keep(&t.purposes, without),
-            requests: t.requests.iter().filter(|(n, _)| *n != without).map(|(n, r)| (n.clone(), r.clone())).collect(),
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
-            hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
-            work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
-            carries: t.carries.iter().filter(|(_, (owner, _))| owner != without).map(|(n, c)| (n.clone(), c.clone())).collect(),
             room_bindings: t.room_bindings.iter().filter(|(_, e)| &e.owner != without).map(|(k, e)| (k.clone(), e.clone())).collect(),
-            settlements: t.settlements.iter()
-                .filter(|(owner, _)| *owner != without)
-                .map(|(owner, binding)| (owner.clone(), binding.clone()))
-                .collect(),
             fence_policy: t
                 .fence_policy
                 .as_ref()
                 .filter(|(owner, _)| owner != without)
                 .cloned(),
-            bound_refs: Vec::new(),
-            references: Vec::new(),
-            may_wait: Vec::new(),
-            values: Vec::new(),
             taken: Vec::new(),
-            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p) && t.act_powers.owner_of(p) != Some(without)).cloned().collect())).collect(),
             keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
-            kind_marks: t.kind_marks.iter().filter_map(|(k, m)| t.kinds.owner_of(k).filter(|o| *o != without).map(|o| (k.clone(), (o.clone(), m.clone())))).collect(),
-            file_kinds: t.file_kinds.iter().filter(|(_, (owner, _))| owner != without).map(|(k, f)| (k.clone(), f.clone())).collect(),
         }
     }
 
     /// Adds one declaration whole, or refuses it and changes nothing.
-    fn add(&mut self, decl: &Declaration) -> Result<(), Refusal> {
-        self.add_inner(decl, true)
+    fn add(&mut self, decl: &'a Declaration) -> Result<(), Refusal> {
+        self.check_owner(&decl.name)?;
+        validate(decl)?;
+        let retired = decl.retired_keys.iter().map(|k| KeyDecl { retired: true, ..k.clone() });
+        self.add_validated(decl, decl.keys.iter().cloned().chain(retired))
     }
 
     fn already_shared(&self, decl: &Declaration, word: &Name) -> bool {
@@ -658,55 +586,37 @@ impl TablesBuilder {
             && crate::room_binding::decl_uses_room_binding(decl)
     }
 
-    /// As `add`, for an install while the vault runs: its keys are already in the build, so they
-    /// are not declared again (Setting's `check_pack_install` checked them).
-    fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
-        self.add_inner(decl, false)?;
-        let references_that_wait = self.check_references()?;
-        let (mut waiting, _) = self.resolve_names()?;
-        waiting.extend(references_that_wait);
-        Ok(waiting)
+    fn check_owner(&self, owner: &Name) -> Result<(), Refusal> {
+        if *owner == CORE {
+            return Ok(());
+        }
+        if is_reserved(owner) {
+            return Err(reserved(owner));
+        }
+        // Otherwise `a` would also own all the names of `a.b`.
+        if let Some(other) = self.pins.iter().map(|p| &p.name)
+            .find(|o| **o != CORE && (owner.is_under(o) || o.is_under(owner)))
+        {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!("the pack {owner} and the pack {other} share a name: one sits under the other"),
+            ));
+        }
+        Ok(())
     }
 
-    fn add_inner(&mut self, decl: &Declaration, with_keys: bool) -> Result<(), Refusal> {
+    fn add_validated(
+        &mut self,
+        decl: &'a Declaration,
+        keys: impl Iterator<Item = KeyDecl>,
+    ) -> Result<(), Refusal> {
         let owner = &decl.name;
-        if decl.name != CORE {
-            if is_reserved(owner) {
-                return Err(reserved(owner));
-            }
-            // One pack's names may not sit under another's: `a` would own the names of `a.b`.
-            if let Some(other) = self.owners.iter().find(|o| **o != CORE && (owner.is_under(o) || o.is_under(owner))) {
-                return Err(Refusal::new(
-                    words::DECLARED_TWICE,
-                    format!("the pack {owner} and the pack {other} share a name: one sits under the other"),
-                ));
-            }
-        }
-        validate(decl)?;
-        // One encoding and one hash of the declaration for all that asks for its pin below.
         let pin = decl.pin();
         let tie = pin.hash;
 
-        let mut kinds = Vec::new();
-        stage(&self.kinds, "kind", owner, decl.kinds.iter().map(|k| (k.name.clone(), k.clone())).collect(), &mut kinds)?;
-        let mut keys = Vec::new();
-        if with_keys {
-            let retired = decl.retired_keys.iter().map(|k| KeyDecl { retired: true, ..k.clone() });
-            stage(
-                &self.keys,
-                "setting key",
-                owner,
-                decl.keys
-                    .iter()
-                    .cloned()
-                    .chain(retired)
-                    .map(|k| (k.name.clone(), k))
-                    .collect(),
-                &mut keys,
-            )?;
-        }
-        let mut jobs = Vec::new();
-        stage(&self.jobs, "job", owner, decl.jobs.iter().map(|j| (j.name.clone(), j.clone())).collect(), &mut jobs)?;
+        let kinds = stage(&self.kinds, "kind", owner, decl.kinds.iter().map(|k| (k.name.clone(), k.clone())))?;
+        let keys = stage(&self.keys, "setting key", owner, keys.map(|k| (k.name.clone(), k)))?;
+        let jobs = stage(&self.jobs, "job", owner, decl.jobs.iter().map(|j| (j.name.clone(), j.clone())))?;
         if let Some((first_verb, (first_owner, _))) = self
             .verbs
             .iter()
@@ -718,62 +628,43 @@ impl TablesBuilder {
         {
             return Err(twice("armers program runner verb", first_verb, first_owner, owner));
         }
-        let mut kind_marks = Vec::new();
-        for k in &decl.kinds {
-            let marks: BTreeSet<core_pack_api::KindMark> = decl
-                .kind_marks
-                .iter()
-                .filter(|(kind, _)| *kind == k.name)
-                .map(|(_, mark)| *mark)
-                .collect();
-            if !marks.is_empty() {
-                kind_marks.push((k.name.clone(), marks));
-            }
-        }
-        let mut verbs = Vec::new();
-        stage(
+        let verbs = stage(
             &self.verbs,
             "verb",
             owner,
             decl.verbs.iter().map(|v| {
+                let core_write = *owner == CORE && is_a_cores_direct_only_write(v);
                 let entry = VerbEntry {
                     holds_on_silence: v.holds_on_silence(),
-                    direct_only: decl.is_direct_only(v)
-                        || (*owner == CORE && is_a_cores_direct_only_write(v)),
+                    direct_only: decl.is_direct_only(v) || core_write,
                     direct_only_in_program: (!v.callers.is_holders_of_power() && v.fills.is_none())
                         || decl.direct_only.contains(&v.name)
-                        || (*owner == CORE && is_a_cores_direct_only_write(v)),
+                        || core_write,
                     runs_caller_program: decl.runs_caller_program(&v.name),
                     room_seat: room_seat_for(decl, &v.name),
                     marks: decl.verb_marks.iter().filter(|(verb, _)| *verb == v.name).map(|(_, mark)| *mark).collect(),
                     decl: v.clone(),
                 };
                 (v.name.clone(), entry)
-            }).collect(),
-            &mut verbs,
+            }),
         )?;
-        let mut act_powers = Vec::new();
-        stage(
+        let act_powers = stage(
             &self.act_powers,
             "act power",
             owner,
-            decl.act_powers.iter().map(|ap| (ap.power.clone(), ap.clone())).collect(),
-            &mut act_powers,
+            decl.act_powers.iter().map(|ap| (ap.power.clone(), ap.clone())),
         )?;
-        let mut effects = Vec::new();
-        stage(&self.effects, "effect", owner, decl.effects.iter().map(|e| (e.name.clone(), e.clone())).collect(), &mut effects)?;
-        let mut hooks = Vec::new();
-        stage(
+        let effects = stage(&self.effects, "effect", owner, decl.effects.iter().map(|e| (e.name.clone(), e.clone())))?;
+        let hooks = stage(
             &self.hooks,
             "hook",
             owner,
-            decl.hooks.iter().map(|h| (h.name.clone(), HookEntry { owner: owner.clone(), decl: h.clone(), tie })).collect(),
-            &mut hooks,
+            decl.hooks.iter().map(|h| {
+                (h.name.clone(), HookEntry { owner: owner.clone(), decl: h.clone(), tie })
+            }),
         )?;
-        let mut ports = Vec::new();
-        stage(&self.ports, "port", owner, decl.ports_offered.iter().map(|p| (p.name.clone(), p.clone())).collect(), &mut ports)?;
-        let mut ws = Vec::new();
-        stage(
+        let ports = stage(&self.ports, "port", owner, decl.ports_offered.iter().map(|p| (p.name.clone(), p.clone())))?;
+        let ws = stage(
             &self.words,
             "word",
             owner,
@@ -782,12 +673,9 @@ impl TablesBuilder {
                 .iter()
                 .chain(&decl.words.error_words)
                 .filter(|w| !self.already_shared(decl, w))
-                .map(|w| (w.clone(), ()))
-                .collect(),
-            &mut ws,
+                .map(|w| (w.clone(), ())),
         )?;
-        let mut purposes = Vec::new();
-        stage(&self.purposes, "purpose", owner, decl.words.purposes.iter().map(|p| (p.clone(), ())).collect(), &mut purposes)?;
+        let purposes = stage(&self.purposes, "purpose", owner, decl.words.purposes.iter().map(|p| (p.clone(), ())))?;
         let keeps = self.keeper_ports_filled(decl)?;
         let mut room_bindings = Vec::new();
         for rb in &decl.room_bindings {
@@ -821,14 +709,13 @@ impl TablesBuilder {
             ));
         }
 
-        // Everything fits: take it.
+        // Only mutate the builder after the last possible refusal (PK-5).
         fn put<T>(map: &mut BTreeMap<Name, (Name, T)>, owner: &Name, items: Vec<(Name, T)>) {
             for (n, t) in items {
                 map.insert(n, (owner.clone(), t));
             }
         }
         put(&mut self.kinds, owner, kinds);
-        put(&mut self.kind_marks, owner, kind_marks);
         self.keepers.extend(keeps.into_iter().map(|port| (port, pin.clone())));
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
@@ -839,141 +726,74 @@ impl TablesBuilder {
         put(&mut self.ports, owner, ports);
         put(&mut self.words, owner, ws);
         put(&mut self.purposes, owner, purposes);
-        if !decl.requests.shapes.is_empty() {
-            self.requests.insert(owner.clone(), decl.requests.clone());
-        }
-        self.owners.push(owner.clone());
         self.pins.push(pin);
-        self.taken.push(decl.clone());
+        self.taken.push(decl);
 
-        for v in &decl.verbs {
-            for e in &v.effects {
-                self.references.push((owner.clone(), "effect", e.clone()));
-            }
-            if let crate::declaration::Access::Write { undo, .. } = &v.access {
-                if let Some(u) = undo.verb() {
-                    self.references.push((owner.clone(), "verb", u.clone()));
-                }
-            }
-        }
-        for k in &decl.kinds {
-            for e in &k.erased_with {
-                self.references.push((owner.clone(), "kind", e.clone()));
-            }
-            // A row that goes with a row of a named kind: a name no kind of the build carries would be taken
-            // without a word, and the pack's rows about a person would then stand after that person's erase.
-            for g in &k.goes_with {
-                self.references.push((owner.clone(), "kind", g.clone()));
-            }
-        }
-        for j in &decl.jobs {
-            for key in j.keys() {
-                self.references.push((owner.clone(), "setting key", key));
-            }
-        }
-        for h in &decl.hooks {
-            if let HookAt::Before(s) | HookAt::After(s) = &h.at {
-                for p in &s.verbs {
-                    if let VerbPattern::Exact(v) = p {
-                        self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Verb, name: v.clone(), by: h.name.clone() }));
-                    }
-                }
-                for key in &s.keys {
-                    self.references.push((owner.clone(), "setting key", key.clone()));
-                }
-            }
-        }
-        for k in &decl.hears {
-            self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Kind, name: k.clone(), by: owner.clone() }));
-        }
-        if !decl.hears.is_empty() {
-            self.hears.insert(owner.clone(), decl.hears.clone());
-        }
-        for work in &decl.work {
-            self.work.insert(work.name.clone(), (owner.clone(), work.clone()));
-        }
-        for carry in &decl.carries {
-            self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
-        }
-        for file in &decl.file_kinds {
-            self.file_kinds.insert(file.kind.clone(), (owner.clone(), file.clone()));
-        }
-        if let Some(settlement) = &decl.settlement {
-            self.settlements.insert(owner.clone(), settlement.clone());
-        }
         if let Some(fence_policy) = &decl.fence_policy {
             self.fence_policy = Some((owner.clone(), fence_policy.clone()));
         }
-        for (kind, entry) in room_bindings {
-            self.room_bindings.insert(kind, entry);
-        }
-        for bv in &decl.bound_verbs {
-            self.bound_refs.push((owner.clone(), bv.verb.clone(), bv.binding_kind.clone()));
-        }
-        // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
-        // this build waits for it.
-        for v in &decl.values {
-            self.values.push((owner.clone(), v.key.clone(), v.value.clone()));
-        }
+        self.room_bindings.extend(room_bindings);
         Ok(())
     }
 
-    /// Every name a declaration refers to is declared by someone in the build. Two references WAIT for a pack that
-    /// is not here, as the names of card T15 do (`resolve_names`): the verb a hook names exactly, and a kind a pack
-    /// hears. The hook stays idle and the hearing tells nothing until a pack that declares the name is installed;
-    /// the tables are built again then, and the hook and the hearing take up by the name alone. A name under the
-    /// core's prefixes, the pack's own name or a pack of this build that nobody declares still stops the build.
-    /// The answer: the references that wait, for the list the Owner is shown (`Tables::waiting`).
+    /// A hook and a hearing wait for missing packs. A bound verb can also wait
+    /// for a newer version of a pack that doesn't declare its binding kind yet.
     fn check_references(&self) -> Result<Vec<NameUsed>, Refusal> {
         let mut waiting = Vec::new();
-        for (owner, used) in &self.may_wait {
-            let under = |p: &Name| used.name.is_under(p);
-            if self.holds(used.table, &used.name) {
-                continue;
-            }
-            if used.name == CORE || CORE_PREFIXES.iter().any(under) || self.owners.iter().any(under) {
-                let sort = if used.table == NameTable::Verb { "verb" } else { "kind" };
-                return Err(Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} names the {sort} {} (in {}), which nobody in this build declares", used.name, used.by)));
-            }
-            waiting.push(used.clone());
-        }
-        for (owner, verb, binding_kind) in &self.bound_refs {
-            if self.room_bindings.contains_key(binding_kind) {
-                continue;
-            }
-            let under = |p: &Name| binding_kind.is_under(p);
-            if *binding_kind == CORE
-                || CORE_PREFIXES.iter().any(under)
-                || binding_kind.is_under(owner)
-            {
-                return Err(Refusal::new(
-                    words::UNKNOWN_REFERENCE,
-                    format!(
-                        "the pack {owner} binds {verb} to the room binding kind {binding_kind}, which nobody in this build declares in room_bindings"
-                    ),
-                ));
-            }
-            waiting.push(NameUsed {
-                table: NameTable::Kind,
-                name: binding_kind.clone(),
-                by: verb.clone(),
-            });
-        }
-        for (owner, sort, name) in &self.references {
-            let found = match *sort {
-                "effect" => self.effects.contains_key(name),
-                "verb" => self.verbs.contains_key(name),
-                "kind" => self.kinds.contains_key(name),
-                "setting key" => self.keys.contains_key(name),
-                "port" => self.ports.contains_key(name),
-                _ => false,
+        // Keep refusal and wait-list order stable: hook/hearing references, then
+        // bound verbs, then the references that cannot wait.
+        for decl in &self.taken {
+            let owner = &decl.name;
+            let mut check = |table, name: &Name, by: &Name| {
+                if self.holds(table, name) {
+                    return Ok(());
+                }
+                if self.owns_prefix(name) {
+                    let sort = if table == NameTable::Verb { "verb" } else { "kind" };
+                    return Err(Refusal::new(words::UNKNOWN_REFERENCE,
+                        format!("the pack {owner} names the {sort} {name} (in {by}), which nobody in this build declares")));
+                }
+                waiting.push(NameUsed { table, name: name.clone(), by: by.clone() });
+                Ok(())
             };
-            if !found {
-                return Err(Refusal::new(
-                    words::UNKNOWN_REFERENCE,
-                    format!("the pack {owner} names the {sort} {name}, which nobody in this build declares"),
-                ));
+            for hook in &decl.hooks {
+                if let HookAt::Before(on) | HookAt::After(on) = &hook.at {
+                    for pattern in &on.verbs {
+                        if let VerbPattern::Exact(verb) = pattern {
+                            check(NameTable::Verb, verb, &hook.name)?;
+                        }
+                    }
+                }
             }
+            for kind in &decl.hears {
+                check(NameTable::Kind, kind, owner)?;
+            }
+        }
+        for decl in &self.taken {
+            let owner = &decl.name;
+            for bound in &decl.bound_verbs {
+                let (verb, binding_kind) = (&bound.verb, &bound.binding_kind);
+                if self.room_bindings.contains_key(binding_kind) {
+                    continue;
+                }
+                if *binding_kind == CORE
+                    || CORE_PREFIXES.iter().any(|p| binding_kind.is_under(p))
+                    || binding_kind.is_under(owner)
+                {
+                    return Err(Refusal::new(
+                        words::UNKNOWN_REFERENCE,
+                        format!("the pack {owner} binds {verb} to the room binding kind {binding_kind}, which nobody in this build declares in room_bindings"),
+                    ));
+                }
+                waiting.push(NameUsed {
+                    table: NameTable::Kind,
+                    name: binding_kind.clone(),
+                    by: verb.clone(),
+                });
+            }
+        }
+        for decl in &self.taken {
+            self.require_references(decl)?;
         }
         // Need G80: a key takes a value at a row only of a kind its OWN pack declares.
         for (owner, key) in self.keys.values() {
@@ -992,22 +812,65 @@ impl TablesBuilder {
         Ok(waiting)
     }
 
+    fn require_references(&self, decl: &Declaration) -> Result<(), Refusal> {
+        let owner = &decl.name;
+        let missing = |sort: &str, name: &Name| Refusal::new(
+            words::UNKNOWN_REFERENCE,
+            format!("the pack {owner} names the {sort} {name}, which nobody in this build declares"),
+        );
+        for verb in &decl.verbs {
+            if let Some(name) = verb.effects.iter().find(|name| !self.effects.contains_key(*name)) {
+                return Err(missing("effect", name));
+            }
+            if let crate::declaration::Access::Write { undo, .. } = &verb.access
+                && let Some(name) = undo.verb()
+                && !self.verbs.contains_key(name)
+            {
+                return Err(missing("verb", name));
+            }
+        }
+        for kind in &decl.kinds {
+            // A missing companion kind would survive its subject's erase.
+            let mut kinds = kind.erased_with.iter().chain(&kind.goes_with);
+            if let Some(name) = kinds.find(|name| !self.kinds.contains_key(*name)) {
+                return Err(missing("kind", name));
+            }
+        }
+        for key in decl.jobs.iter().flat_map(|job| job.keys()) {
+            if !self.keys.contains_key(&key) {
+                return Err(missing("setting key", &key));
+            }
+        }
+        for hook in &decl.hooks {
+            if let HookAt::Before(on) | HookAt::After(on) = &hook.at
+                && let Some(name) = on.keys.iter().find(|name| !self.keys.contains_key(*name))
+            {
+                return Err(missing("setting key", name));
+            }
+        }
+        Ok(())
+    }
+
+    fn owns_prefix(&self, name: &Name) -> bool {
+        *name == CORE
+            || CORE_PREFIXES.iter().any(|prefix| name.is_under(prefix))
+            || self.pins.iter().any(|pin| name.is_under(&pin.name))
+    }
+
     /// Card T15: every class, effect, power, port and Setting key a declaration names resolves in the table that owns
     /// it. A name under the core's prefixes, the pack's own name or a pack of this build that resolves nowhere stops
     /// the build or the install, naming the nearest declared name; a name under a pack not here waits for it.
     fn resolve_names(&self) -> Result<(Vec<NameUsed>, Vec<NameUsed>), Refusal> {
+        let references_that_wait = self.check_references()?;
         let mut waiting = Vec::new();
         let mut core_powers = Vec::new();
         for decl in &self.taken {
-            let own = own_prefixes(decl);
             for used in decl.unresolved(self) {
-                let under = |p: &Name| used.name.is_under(p);
                 if decl.name == CORE && used.table == NameTable::Power {
                     core_powers.push(used); // TRIAL[pack-core-powers]
                     continue;
                 }
-                let stops = used.name == CORE || CORE_PREFIXES.iter().any(under) || own.iter().any(under) || self.owners.iter().any(under);
-                if !stops {
+                if !self.owns_prefix(&used.name) {
                     waiting.push(used);
                     continue;
                 }
@@ -1026,6 +889,7 @@ impl TablesBuilder {
                 }
             }
         }
+        waiting.extend(references_that_wait);
         Ok((waiting, core_powers))
     }
 
@@ -1044,24 +908,30 @@ impl TablesBuilder {
         names.into_iter().max_by_key(|n| (shared(n), std::cmp::Reverse((*n).clone()))).cloned()
     }
 
-    /// The role presets these tables carry: those kept from the tables the builder started from, and of each declaration taken here the
-    /// POWERS that a verb of its own declares and that no verb of its own reaching a guarded effect declares. A call is judged on its
-    /// verb's power, not its name (as `check_role_rows` matches), so one guarded verb under a power keeps the whole power out of the
-    /// role's row. The core's own declaration brings none.
+    // A role grants a power across every verb that uses it. One guarded verb
+    // therefore excludes the power, even for a sibling verb without effects.
     fn role_presets(&self) -> BTreeMap<Name, BTreeSet<Name>> {
-        let guarded = |verb: &VerbEntry| verb.decl.effects.iter().any(|e| self.effects.get(e).is_some_and(|(_, effect)| effect.guarded));
-        let mut joined = self.presets_kept.clone();
-        for decl in self.taken.iter().filter(|d| d.name != CORE) {
+        let guarded = |verb: &VerbDecl| {
+            verb.effects.iter().any(|e| self.effects.get(e).is_some_and(|(_, effect)| effect.guarded))
+        };
+        let mut joined: BTreeMap<Name, BTreeSet<Name>> = BTreeMap::new();
+        for decl in &self.taken {
+            if decl.name == CORE || decl.words.role_presets.is_empty() {
+                continue;
+            }
+            let mut ordinary = BTreeMap::new();
+            for verb in &decl.verbs {
+                *ordinary.entry(&verb.power).or_insert(true) &= !guarded(verb);
+            }
             let joins = |power: &Name| {
-                let mut under = self.verbs.values().filter(|(owner, verb)| owner == &decl.name && &verb.decl.power == power).peekable();
-                if under.peek().is_some() {
-                    return under.all(|(_, verb)| !guarded(verb));
+                if let Some(allowed) = ordinary.get(power) {
+                    return *allowed;
                 }
                 self.act_powers
                     .get(power)
                     .filter(|(owner, ap)| owner == &decl.name && !ap.is_shut())
                     .and_then(|(_, ap)| self.verbs.get(&ap.verb))
-                    .is_some_and(|(owner, verb)| owner == &decl.name && !guarded(verb))
+                    .is_some_and(|(owner, verb)| owner == &decl.name && !guarded(&verb.decl))
             };
             for preset in &decl.words.role_presets {
                 joined.entry(preset.role.clone()).or_default().extend(preset.powers.iter().filter(|p| joins(p)).cloned());
@@ -1072,9 +942,7 @@ impl TablesBuilder {
     }
 
     fn close(self, supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
-        let references_that_wait = self.check_references()?;
-        let (mut waiting, core_powers_without_verb) = self.resolve_names()?;
-        waiting.extend(references_that_wait);
+        let (waiting, core_powers_without_verb) = self.resolve_names()?;
         let role_presets = self.role_presets();
         fn register<T>(list: &'static str, map: BTreeMap<Name, (Name, T)>) -> Register<T> {
             let mut b = RegisterBuilder::new(list);
@@ -1083,14 +951,14 @@ impl TablesBuilder {
             }
             b.close()
         }
-        let keys = KeyTable::build_with(self.keys.values().map(|(o, k)| (o.clone(), k.clone())), supplied.iter().cloned())?;
-        for (owner, key, value) in &self.values {
+        let keys = KeyTable::build_with(self.keys.into_values(), supplied.iter().cloned())?;
+        for (owner, key, value) in self.taken.iter().flat_map(|pack| {
+            pack.values.iter().map(move |v| (&pack.name, &v.key, &v.value))
+        }) {
             let decl = keys.get(key).ok_or_else(|| {
                 Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} brings a value for {key}, which no declaration has"))
             })?;
             if !core_setting::value_fits(decl, value) {
-                // The one fit check says no for two reasons: another type, or the right type in a shape the key's
-                // rule cannot compare (a set with an entry twice). The message says which.
                 let why = if core_decls::setting::ValueType::of(value) != decl.value_type {
                     "of another type"
                 } else {
@@ -1103,7 +971,7 @@ impl TablesBuilder {
         hooks.sort_by(|a, b| b.decl.priority.cmp(&a.decl.priority).then(a.tie.cmp(&b.tie)).then(a.decl.name.cmp(&b.decl.name)));
         let mut pins = self.pins;
         pins.sort();
-        Ok(Tables {
+        let mut tables = Tables {
             kinds: register("kind", self.kinds),
             keys,
             jobs: register("job", self.jobs),
@@ -1114,13 +982,13 @@ impl TablesBuilder {
             ports: register("port", self.ports),
             words: register("word", self.words),
             purposes: register("purpose", self.purposes),
-            requests: self.requests,
+            requests: BTreeMap::new(),
             pins,
-            hears: self.hears,
-            work: self.work,
-            carries: self.carries,
+            hears: BTreeMap::new(),
+            work: BTreeMap::new(),
+            carries: BTreeMap::new(),
             room_bindings: self.room_bindings,
-            settlements: self.settlements,
+            settlements: BTreeMap::new(),
             fence_policy: self.fence_policy,
             role_presets,
             waiting,
@@ -1129,9 +997,13 @@ impl TablesBuilder {
             keepers: self.keepers,
             texts: crate::files::text::Texts::default(),
             cited: BTreeMap::new(),
-            kind_marks: self.kind_marks.into_iter().map(|(k, (_, m))| (k, m)).collect(),
-            file_kinds: self.file_kinds,
-        })
+            kind_marks: BTreeMap::new(),
+            file_kinds: BTreeMap::new(),
+        };
+        for decl in self.taken {
+            tables.index_declaration(decl);
+        }
+        Ok(tables)
     }
 
     /// Need G50: the keeper ports `decl` fills (a port a kind of the core's names in `keeper_port`), each refused when
@@ -1151,6 +1023,35 @@ impl TablesBuilder {
 }
 
 impl Tables {
+    // These indexes are only read after a successful build. Install checks need
+    // the names and ownership above, without rebuilding the indexes.
+    fn index_declaration(&mut self, decl: &Declaration) {
+        let owner = &decl.name;
+        if !decl.requests.shapes.is_empty() {
+            self.requests.insert(owner.clone(), decl.requests.clone());
+        }
+        if !decl.hears.is_empty() {
+            self.hears.insert(owner.clone(), decl.hears.clone());
+        }
+        for work in &decl.work {
+            self.work.insert(work.name.clone(), (owner.clone(), work.clone()));
+        }
+        for carry in &decl.carries {
+            self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
+        }
+        for file in &decl.file_kinds {
+            self.file_kinds.insert(file.kind.clone(), (owner.clone(), file.clone()));
+        }
+        if let Some(settlement) = &decl.settlement {
+            self.settlements.insert(owner.clone(), settlement.clone());
+        }
+        for (name, mark) in &decl.kind_marks {
+            if decl.kinds.iter().any(|kind| &kind.name == name) {
+                self.kind_marks.entry(name.clone()).or_default().insert(*mark);
+            }
+        }
+    }
+
     /// Need G50: the pin of the one pack that fills `port`, the keeper of the kinds that name it; `None` when no
     /// pack in force fills it (those kinds stay unwritten).
     pub fn keeper_of(&self, port: &Name) -> Option<&Pin> {

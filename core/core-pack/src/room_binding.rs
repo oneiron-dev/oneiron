@@ -2,7 +2,7 @@
 //! bound verbs (`Declaration::bound_verbs`).
 
 use crate::declaration::Declaration;
-use crate::validate::{Seen, is_reserved, own_prefixes, under_own};
+use crate::validate::{Seen, duplicate, is_reserved, prefixes, under_own};
 use crate::{CORE, words};
 use core_base::register::{Name, Refusal};
 use core_pack_api::room_binding::{EventShape, words as relay_words};
@@ -53,15 +53,9 @@ pub(crate) fn decl_uses_room_binding(decl: &Declaration) -> bool {
 ///
 /// Cross-pack references (a bound verb naming another pack's binding kind) are checked when a
 /// build or install puts declarations together (`crate::build`).
-pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
+pub(crate) fn check<'a>(decl: &'a Declaration, seen: &mut Seen<'a>) -> Result<(), Refusal> {
     let pack = &decl.name;
-    let prefixes = own_prefixes(decl);
-    let not_own = |sort: &str, name: &Name| {
-        Err(Refusal::new(
-            words::NOT_UNDER_OWN_NAME,
-            format!("the pack {pack} declares the {sort} {name}, which is not under its own name"),
-        ))
-    };
+    let prefixes = prefixes(pack);
     let bad = |why: String| {
         Err(Refusal::new(
             words::ROOM_BINDING,
@@ -75,12 +69,8 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
 
     let mut bind_verbs = BTreeSet::new();
     for rb in &decl.room_bindings {
-        if !under_own(&prefixes, &rb.kind) {
-            return not_own("room binding kind", &rb.kind);
-        }
-        if !under_own(&prefixes, &rb.bind_verb) {
-            return not_own("room binding verb", &rb.bind_verb);
-        }
+        seen.own("room binding kind", &rb.kind)?;
+        seen.own("room binding verb", &rb.bind_verb)?;
         if rb.conversation_purpose.as_str().len() > 64 {
             return bad(format!(
                 "the room binding {} names a conversation purpose {} longer than 64 bytes",
@@ -89,7 +79,7 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
         }
         seen.once("room binding", &rb.kind)?;
         if !bind_verbs.insert(&rb.bind_verb) {
-            return Err(seen.twice(&format!("room binding verb {}", rb.bind_verb)));
+            return Err(duplicate(pack, &format!("room binding verb {}", rb.bind_verb)));
         }
         let Some(kind) = decl.kinds.iter().find(|k| k.name == rb.kind) else {
             return Err(Refusal::new(
@@ -100,7 +90,7 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
                 ),
             ));
         };
-        if kind.shape != Shape::Table || !under_own(&prefixes, &kind.table) {
+        if kind.shape != Shape::Table || !under_own(prefixes, &kind.table) {
             return bad(format!(
                 "the room binding kind {} is not a plain table of {pack}",
                 rb.kind
@@ -125,10 +115,7 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
 
     let mut bound_by_verb: BTreeMap<&Name, &Name> = BTreeMap::new();
     for bv in &decl.bound_verbs {
-        if !under_own(&prefixes, &bv.verb) {
-            return not_own("bound verb", &bv.verb);
-        }
-        seen.once("bound verb", &bv.verb)?;
+        seen.declare("bound verb", &bv.verb)?;
         if bind_verbs.contains(&bv.verb) {
             return bad(format!(
                 "the verb {} both makes a room binding and runs under one",
@@ -174,7 +161,7 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
                 ),
             ));
         }
-        if under_own(&prefixes, &bv.binding_kind)
+        if under_own(prefixes, &bv.binding_kind)
             && !decl
                 .room_bindings
                 .iter()
