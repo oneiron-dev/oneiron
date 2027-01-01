@@ -1,20 +1,30 @@
 //! Literal credentials at the two Git transfer boundaries. A match records only
 //! the family and line, never a capture, snippet or copy of the matched value.
 
+use super::GitOrganError;
 use super::admission::{
     GIT_HELPER_TIMEOUT, ProposedRefUpdate, RefUpdateKind, git_helper, validate_ref_name,
 };
 use super::backend::{ChildGuard, MAX_BUFFERED_RESPONSE_BYTES};
+use std::collections::HashSet;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const MAX_SCAN_COMMITS: usize = 1024;
 const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024;
+const PUSH_SCAN_TIMEOUT: Duration = Duration::from_secs(25);
+const BATCH_BYTES: usize = 8 * 1024 * 1024;
+const BATCH_OBJECTS: usize = 4096;
+// Limit the number of names in rev-parse argv and commits per buffered diff.
+const BATCH_REVISIONS: usize = 256;
+// Full SHA-256 name, type, decimal size, spaces and both newlines.
+const BATCH_FRAMING: usize = 96;
+const TIMED_OUT: &str = "secret scan timed out";
 const SCAN_FAILED: &str = "secret scan: Git helper failed";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -185,35 +195,231 @@ fn full_oid(bytes: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(bytes).map_err(|_| SCAN_FAILED.into())
 }
 
+fn field<'a>(bytes: &mut &'a [u8], delimiter: u8) -> Result<&'a [u8], String> {
+    let end = bytes
+        .iter()
+        .position(|&b| b == delimiter)
+        .ok_or(SCAN_FAILED)?;
+    let value = &bytes[..end];
+    *bytes = &bytes[end + 1..];
+    Ok(value)
+}
+
+struct Commit {
+    ref_name: String,
+    oid: String,
+}
+
+// Sets are only for membership. The vectors retain the first ref, commit and
+// path in traversal order, including when a merge reports the same blob twice.
+#[derive(Default)]
+struct Commits {
+    seen: HashSet<String>,
+    ordered: Vec<Commit>,
+}
+
+impl Commits {
+    fn add(&mut self, name: &str, oid: &[u8]) -> Result<(), String> {
+        let oid = full_oid(oid)?;
+        if self.seen.insert(oid.to_owned()) {
+            self.ordered.push(Commit {
+                ref_name: name.to_owned(),
+                oid: oid.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Blobs<'a> {
+    seen: HashSet<String>,
+    ordered: Vec<Object<'a>>,
+}
+
+impl<'a> Blobs<'a> {
+    // With rename detection off, every raw record has exactly one path.
+    fn change(&mut self, commit: &'a Commit, header: &[u8], path: &[u8]) -> Result<(), String> {
+        let mut raw = header.strip_prefix(b":").ok_or(SCAN_FAILED)?;
+        let old_mode = field(&mut raw, b' ')?;
+        let mode = field(&mut raw, b' ')?;
+        let old = full_oid(field(&mut raw, b' ')?)?;
+        let oid = field(&mut raw, b' ')?;
+        let added = raw == b"A";
+        if !matches!(raw, b"A" | b"M" | b"T")
+            || !matches!(
+                old_mode,
+                b"000000" | b"100644" | b"100755" | b"120000" | b"160000"
+            )
+            || (old_mode == b"000000") != added
+            || old.len() != commit.oid.len()
+            || old.bytes().all(|b| b == b'0') != added
+        {
+            return Err(SCAN_FAILED.into());
+        }
+        self.add(commit, mode, oid, path)
+    }
+
+    fn add(
+        &mut self,
+        commit: &'a Commit,
+        mode: &[u8],
+        oid: &[u8],
+        path: &[u8],
+    ) -> Result<(), String> {
+        let oid = full_oid(oid)?;
+        if oid.len() != commit.oid.len() || path.is_empty() || oid.bytes().all(|b| b == b'0') {
+            return Err(SCAN_FAILED.into());
+        }
+        match mode {
+            b"160000" => return Ok(()), // gitlink, not a blob
+            b"100644" | b"100755" | b"120000" => (),
+            _ => return Err(SCAN_FAILED.into()),
+        }
+        if !self.seen.contains(oid) {
+            self.seen.insert(oid.to_owned());
+            self.ordered.push(Object::Blob {
+                commit,
+                oid: oid.to_owned(),
+                path: path.to_vec(),
+            });
+        }
+        Ok(())
+    }
+}
+
+enum Object<'a> {
+    Message(&'a Commit),
+    Blob {
+        commit: &'a Commit,
+        oid: String,
+        path: Vec<u8>,
+    },
+}
+
+impl Object<'_> {
+    fn oid(&self) -> &str {
+        match self {
+            Self::Message(commit) => &commit.oid,
+            Self::Blob { oid, .. } => oid,
+        }
+    }
+
+    // Both cat-file modes use the same header. Accept only the requested
+    // full name, type and a canonical decimal size, never Git diagnostics.
+    fn header(&self, bytes: &mut &[u8]) -> Result<usize, String> {
+        let kind = match self {
+            Self::Message(_) => " commit ",
+            Self::Blob { .. } => " blob ",
+        };
+        let size = field(bytes, b'\n')?
+            .strip_prefix(self.oid().as_bytes())
+            .and_then(|rest| rest.strip_prefix(kind.as_bytes()))
+            .ok_or(SCAN_FAILED)?;
+        if !size.iter().all(u8::is_ascii_digit) || (size.len() > 1 && size[0] == b'0') {
+            return Err(SCAN_FAILED.into());
+        }
+        std::str::from_utf8(size)
+            .map_err(|_| SCAN_FAILED)?
+            .parse()
+            .map_err(|_| SCAN_FAILED.into())
+    }
+
+    fn scan(&self, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Message(commit) => {
+                let separator = bytes
+                    .windows(2)
+                    .position(|w| w == b"\n\n")
+                    .ok_or(SCAN_FAILED)?;
+                if let Some(hit) = scan_text(&bytes[separator + 2..]) {
+                    return Err(finding(&commit.ref_name, &commit.oid, None, hit));
+                }
+            }
+            Self::Blob { commit, path, .. } => {
+                if let Some(hit) = scan_bytes_for_secrets(bytes) {
+                    return Err(finding(&commit.ref_name, &commit.oid, Some(path), hit));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Checked<'a> {
+    object: &'a Object<'a>,
+    size: usize,
+}
+
+fn request<'a>(oids: impl Iterator<Item = &'a str>) -> String {
+    let mut input = String::new();
+    for oid in oids {
+        input.push_str(oid);
+        input.push('\n');
+    }
+    input
+}
+
 struct Scan<'a> {
     bare: &'a Path,
     quarantine: Option<&'a Path>,
-    deadline: Instant,
+    // Only pre-receive has an overall budget (inside the door socket timeout).
+    deadline: Option<Instant>,
 }
 
 impl Scan<'_> {
-    // Drain concurrently with the timed wait. Never propagate Git diagnostics:
-    // they can contain arbitrary object data. No partial output is accepted.
-    fn git(&self, args: &[&str], limit: usize) -> Result<Zeroizing<Vec<u8>>, String> {
-        if Instant::now() >= self.deadline {
-            return Err("secret scan timed out".into());
+    fn check_time(&self) -> Result<(), String> {
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(TIMED_OUT.into());
         }
+        Ok(())
+    }
+
+    // Keep both pipes moving during the timed wait. The guard lives inside
+    // the scope so it kills and reaps before the scope joins on any error.
+    fn git(&self, args: &[&str], input: &str, limit: usize) -> Result<Zeroizing<Vec<u8>>, String> {
+        self.check_time()?;
+        let helper_end = Instant::now() + GIT_HELPER_TIMEOUT;
+        let deadline = self.deadline.map_or(helper_end, |end| end.min(helper_end));
         let mut cmd = git_helper(self.bare, self.quarantine);
         cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut guard = ChildGuard::spawn(&mut cmd).map_err(|_| SCAN_FAILED)?;
-        let (_, stdout, _) = guard.take_stdio().map_err(|_| SCAN_FAILED)?;
-        let stdout = stdout.ok_or(SCAN_FAILED)?;
+        if !input.is_empty() {
+            cmd.stdin(Stdio::piped());
+        }
+        // Avoid reallocating (and leaving copies of) object bodies.
+        let capacity = if args == ["cat-file", "--batch"] {
+            limit + 1
+        } else {
+            0
+        };
         thread::scope(|scope| {
+            let mut guard = ChildGuard::spawn(&mut cmd).map_err(|_| SCAN_FAILED)?;
+            let (stdin, stdout, _) = guard.take_stdio().map_err(|_| SCAN_FAILED)?;
+            let stdout = stdout.ok_or(SCAN_FAILED)?;
+            let writer =
+                stdin.map(|mut pipe| scope.spawn(move || pipe.write_all(input.as_bytes())));
             let reader = scope.spawn(move || {
-                let mut bytes = Zeroizing::new(Vec::new());
+                let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
                 stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
                 Ok::<_, std::io::Error>(bytes)
             });
-            let status = guard.wait_until(self.deadline).map_err(|_| SCAN_FAILED)?;
+            let status = guard.wait_until(deadline).map_err(|err| match err {
+                GitOrganError::Timeout(_) => TIMED_OUT,
+                _ => SCAN_FAILED,
+            })?;
+            if let Some(writer) = writer {
+                writer
+                    .join()
+                    .map_err(|_| SCAN_FAILED)?
+                    .map_err(|_| SCAN_FAILED)?;
+            }
             let bytes = reader
                 .join()
                 .map_err(|_| SCAN_FAILED)?
                 .map_err(|_| SCAN_FAILED)?;
+            if Instant::now() >= deadline {
+                return Err(TIMED_OUT.into());
+            }
             if !status.success() || bytes.len() > limit {
                 return Err(SCAN_FAILED.into());
             }
@@ -221,46 +427,122 @@ impl Scan<'_> {
         })
     }
 
-    fn message(&self, name: &str, commit: &str) -> Result<(), String> {
-        let raw = self.git(&["cat-file", "commit", commit], MAX_BUFFERED_RESPONSE_BYTES)?;
-        let separator = raw
-            .windows(2)
-            .position(|w| w == b"\n\n")
-            .ok_or(SCAN_FAILED)?;
-        if let Some(hit) = scan_text(&raw[separator + 2..]) {
-            return Err(finding(name, commit, None, hit));
+    // Preflight the entire set before requesting any bodies, even if it takes
+    // multiple batches to learn all the sizes.
+    fn check_sizes<'a>(&self, objects: &'a [Object<'a>]) -> Result<Vec<Checked<'a>>, String> {
+        let mut checked = Vec::with_capacity(objects.len());
+        for chunk in objects.chunks(BATCH_OBJECTS) {
+            let input = request(chunk.iter().map(Object::oid));
+            let raw = self.git(
+                &[
+                    "cat-file",
+                    "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+                ],
+                &input,
+                chunk.len() * BATCH_FRAMING,
+            )?;
+            let mut bytes = raw.as_slice();
+            for object in chunk {
+                let size = object.header(&mut bytes)?;
+                match object {
+                    Object::Blob { .. } if size > MAX_BLOB_BYTES => {
+                        return Err("secret scan: blob exceeds 2 MiB".into());
+                    }
+                    Object::Message(_) if size > MAX_BUFFERED_RESPONSE_BYTES => {
+                        return Err(SCAN_FAILED.into());
+                    }
+                    _ => checked.push(Checked { object, size }),
+                }
+            }
+            if !bytes.is_empty() {
+                return Err(SCAN_FAILED.into());
+            }
         }
-        Ok(())
+        Ok(checked)
     }
 
-    fn blob(&self, name: &str, commit: &str, path: &[u8], oid: &str) -> Result<(), String> {
-        let size = self.git(&["cat-file", "-s", oid], 32)?;
-        let size: usize = std::str::from_utf8(&size)
-            .map_err(|_| SCAN_FAILED)?
-            .trim()
-            .parse()
-            .map_err(|_| SCAN_FAILED)?;
-        if size > MAX_BLOB_BYTES {
-            return Err("secret scan: blob exceeds 2 MiB".into());
+    fn scan_objects(&self, objects: &[Object<'_>]) -> Result<(), String> {
+        let checked = self.check_sizes(objects)?;
+        let mut pending = checked.as_slice();
+        while !pending.is_empty() {
+            // Bound tiny-object framing too. A valid commit larger than the
+            // payload budget gets its own batch, still bounded by its check.
+            let mut payload = 0;
+            let mut count = 0;
+            for item in pending.iter().take(BATCH_OBJECTS) {
+                if count != 0 && payload + item.size > BATCH_BYTES {
+                    break;
+                }
+                payload += item.size;
+                count += 1;
+            }
+            let (chunk, rest) = pending.split_at(count);
+            let input = request(chunk.iter().map(|item| item.object.oid()));
+            let raw = self.git(
+                &["cat-file", "--batch"],
+                &input,
+                payload + count * BATCH_FRAMING,
+            )?;
+            let mut bytes = raw.as_slice();
+            for item in chunk {
+                if item.object.header(&mut bytes)? != item.size {
+                    return Err(SCAN_FAILED.into());
+                }
+                let (body, tail) = bytes.split_at_checked(item.size).ok_or(SCAN_FAILED)?;
+                bytes = tail.strip_prefix(b"\n").ok_or(SCAN_FAILED)?;
+                item.object.scan(body)?;
+                self.check_time()?;
+            }
+            if !bytes.is_empty() {
+                return Err(SCAN_FAILED.into());
+            }
+            pending = rest;
         }
-        let bytes = self.git(&["cat-file", "blob", oid], size)?;
-        if bytes.len() != size {
-            return Err(SCAN_FAILED.into());
-        }
-        if let Some(hit) = scan_bytes_for_secrets(&bytes) {
-            return Err(finding(name, commit, Some(path), hit));
-        }
-        Ok(())
+        self.check_time()
     }
 
-    fn incoming_commit(&self, name: &str, commit: &str) -> Result<(), String> {
-        self.message(name, commit)?;
-        // -m includes merge resolutions. With rename detection off, each raw
-        // record has exactly one NUL-delimited path, even for non-UTF-8 names.
+    fn messages(&self, commits: &[Commit]) -> Result<(), String> {
+        let messages: Vec<_> = commits.iter().map(Object::Message).collect();
+        self.scan_objects(&messages)
+    }
+
+    fn incoming(&self, updates: &[ProposedRefUpdate]) -> Result<Vec<Commit>, String> {
+        let mut commits = Commits::default();
+        // Ask for one more than the bound so a truncated walk can never admit a push.
+        let limit = format!("--max-count={}", MAX_SCAN_COMMITS + 1);
+        for update in updates {
+            if update.kind == RefUpdateKind::Delete {
+                continue;
+            }
+            let new = format!("{}^{{commit}}", update.new_oid);
+            let old = format!("^{}", update.old_oid);
+            let mut args = vec!["rev-list", &limit, &new];
+            if update.kind == RefUpdateKind::Create {
+                args.extend(["--not", "--all"]);
+            } else {
+                args.push(&old);
+            }
+            args.push("--");
+            let raw = self.git(&args, "", (MAX_SCAN_COMMITS + 1) * 65)?;
+            let mut bytes = raw.as_slice();
+            let mut count = 0;
+            while !bytes.is_empty() {
+                count += 1;
+                if count > MAX_SCAN_COMMITS {
+                    return Err("secret scan: too many commits".into());
+                }
+                commits.add(&update.ref_name, field(&mut bytes, b'\n')?)?;
+            }
+        }
+        Ok(commits.ordered)
+    }
+
+    fn changes<'a>(&self, commits: &'a [Commit], blobs: &mut Blobs<'a>) -> Result<(), String> {
+        let input = request(commits.iter().map(|c| c.oid.as_str()));
         let diff = self.git(
             &[
                 "diff-tree",
-                "--no-commit-id",
+                "--stdin",
                 "-r",
                 "--root",
                 "-m",
@@ -269,66 +551,119 @@ impl Scan<'_> {
                 "--no-abbrev",
                 "--no-renames",
                 "--diff-filter=AMT",
-                commit,
-                "--",
             ],
+            &input,
             MAX_BUFFERED_RESPONSE_BYTES,
         )?;
-        if diff.is_empty() {
-            return Ok(());
-        }
-        let mut fields = diff
-            .strip_suffix(b"\0")
-            .ok_or(SCAN_FAILED)?
-            .split(|&b| b == 0);
-        while let Some(header) = fields.next() {
-            let path = fields.next().ok_or(SCAN_FAILED)?;
-            let mut columns = header.split(|&b| b == b' ');
-            let mode = columns.nth(1).ok_or(SCAN_FAILED)?;
-            let oid = full_oid(columns.nth(1).ok_or(SCAN_FAILED)?)?;
-            if mode != b"160000" {
-                // a gitlink names a commit, not a blob
-                self.blob(name, commit, path, oid)?;
+        // Empty/filtered commits may have no output. -m may repeat a header
+        // for multiple parents. Only advance in the order sent to --stdin.
+        let mut remaining = commits.iter();
+        let mut current: Option<&Commit> = None;
+        let mut bytes = diff.as_slice();
+        while !bytes.is_empty() {
+            let mut record = field(&mut bytes, 0)?;
+            if !record.starts_with(b":") {
+                let oid = full_oid(record)?;
+                if current.is_none_or(|c| c.oid != oid) {
+                    current = Some(remaining.find(|c| c.oid == oid).ok_or(SCAN_FAILED)?);
+                }
+                record = field(&mut bytes, 0)?;
             }
+            let commit = current.ok_or(SCAN_FAILED)?;
+            let path = field(&mut bytes, 0)?;
+            blobs.change(commit, record, path)?;
         }
         Ok(())
     }
 
-    fn mirror_tip(&self, name: &str) -> Result<(), String> {
-        validate_ref_name(name).map_err(|_| SCAN_FAILED)?;
-        let tip = self.git(
-            &["rev-parse", "--verify", &format!("{name}^{{commit}}")],
-            65,
-        )?;
-        let commit = full_oid(tip.strip_suffix(b"\n").ok_or(SCAN_FAILED)?)?;
-        self.message(name, commit)?;
-        // No remote negotiation: even unchanged files in the tip can be new
-        // to the destination. Walk the snapshot, not just the last diff.
-        let tree = self.git(
-            &["ls-tree", "-r", "-z", commit],
+    fn all_tips(&self) -> Result<Vec<Commit>, String> {
+        let refs = self.git(
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)",
+            ],
+            "",
             MAX_BUFFERED_RESPONSE_BYTES,
         )?;
-        if tree.is_empty() {
-            return Ok(());
-        }
-        for entry in tree
-            .strip_suffix(b"\0")
-            .ok_or(SCAN_FAILED)?
-            .split(|&b| b == 0)
-        {
-            let mut parts = entry.splitn(2, |&b| b == b'\t');
-            let mut columns = parts.next().ok_or(SCAN_FAILED)?.split(|&b| b == b' ');
-            let path = parts.next().ok_or(SCAN_FAILED)?;
-            match columns.nth(1) {
-                Some(b"blob") => self.blob(
-                    name,
-                    commit,
-                    path,
-                    full_oid(columns.next().ok_or(SCAN_FAILED)?)?,
-                )?,
-                Some(b"commit") => continue, // gitlink
+        let mut commits = Commits::default();
+        let mut bytes = refs.as_slice();
+        while !bytes.is_empty() {
+            let mut line = field(&mut bytes, b'\n')?;
+            let name = std::str::from_utf8(field(&mut line, 0)?).map_err(|_| SCAN_FAILED)?;
+            validate_ref_name(name).map_err(|_| SCAN_FAILED)?;
+            let oid = full_oid(field(&mut line, 0)?)?;
+            let kind = field(&mut line, 0)?;
+            let peeled = field(&mut line, 0)?;
+            match (kind, line) {
+                (b"commit", b"") if peeled.is_empty() => commits.add(name, oid.as_bytes())?,
+                (b"tag", b"commit") => commits.add(name, peeled)?,
+                // Starred atoms can peel just one level of a tag of a tag.
+                (b"tag", b"tag") => {
+                    let target = format!("{}^{{commit}}", full_oid(peeled)?);
+                    let tip = self.git(&["rev-parse", "--verify", &target], "", 65)?;
+                    commits.add(name, tip.strip_suffix(b"\n").ok_or(SCAN_FAILED)?)?;
+                }
                 _ => return Err(SCAN_FAILED.into()),
             }
+        }
+        Ok(commits.ordered)
+    }
+
+    fn explicit_tips(&self, specs: &[String]) -> Result<Vec<Commit>, String> {
+        let mut names = Vec::new();
+        for spec in specs {
+            let (source, _) = spec.split_once(':').ok_or(SCAN_FAILED)?;
+            let name = source.strip_prefix('+').unwrap_or(source);
+            if !name.is_empty() {
+                validate_ref_name(name).map_err(|_| SCAN_FAILED)?;
+                names.push(name);
+            }
+        }
+        // Bound argv and require exactly one full commit per source. In
+        // particular --revs-only must not silently skip a missing name.
+        let mut commits = Commits::default();
+        for chunk in names.chunks(BATCH_REVISIONS) {
+            let revs: Vec<_> = chunk
+                .iter()
+                .map(|name| format!("{name}^{{commit}}"))
+                .collect();
+            let mut args = vec!["rev-parse", "--revs-only"];
+            args.extend(revs.iter().map(String::as_str));
+            let raw = self.git(&args, "", chunk.len() * 65)?;
+            let mut bytes = raw.as_slice();
+            for name in chunk {
+                commits.add(name, field(&mut bytes, b'\n')?)?;
+            }
+            if !bytes.is_empty() {
+                return Err(SCAN_FAILED.into());
+            }
+        }
+        Ok(commits.ordered)
+    }
+
+    // No remote negotiation: even unchanged files in the tip can be new to
+    // the destination. Walk the snapshot, not just the last diff.
+    fn snapshot<'a>(&self, commit: &'a Commit, blobs: &mut Blobs<'a>) -> Result<(), String> {
+        let tree = self.git(
+            &["ls-tree", "-r", "-z", &commit.oid],
+            "",
+            MAX_BUFFERED_RESPONSE_BYTES,
+        )?;
+        let mut bytes = tree.as_slice();
+        while !bytes.is_empty() {
+            let mut path = field(&mut bytes, 0)?;
+            let mut header = field(&mut path, b'\t')?;
+            let mode = field(&mut header, b' ')?;
+            let kind = field(&mut header, b' ')?;
+            let expected: &[u8] = if mode == b"160000" {
+                b"commit"
+            } else {
+                b"blob"
+            };
+            if kind != expected {
+                return Err(SCAN_FAILED.into());
+            }
+            blobs.add(commit, mode, header, path)?;
         }
         Ok(())
     }
@@ -342,33 +677,15 @@ pub(crate) fn scan_quarantined_push_for_secrets(
     let scan = Scan {
         bare: bare_dir,
         quarantine: quarantine_obj_dir,
-        deadline: Instant::now() + GIT_HELPER_TIMEOUT,
+        deadline: Some(Instant::now() + PUSH_SCAN_TIMEOUT),
     };
-    // Ask for one more than the bound so a truncated walk can never admit a push.
-    let limit = format!("--max-count={}", MAX_SCAN_COMMITS + 1);
-    for update in updates {
-        if update.kind == RefUpdateKind::Delete {
-            continue;
-        }
-        let new = format!("{}^{{commit}}", update.new_oid);
-        let old = format!("^{}", update.old_oid);
-        let mut args = vec!["rev-list", &limit, &new];
-        if update.kind == RefUpdateKind::Create {
-            args.extend(["--not", "--all"]);
-        } else {
-            args.push(&old);
-        }
-        args.push("--");
-        let raw = scan.git(&args, (MAX_SCAN_COMMITS + 1) * 65)?;
-        let commits = std::str::from_utf8(&raw).map_err(|_| SCAN_FAILED)?;
-        if commits.lines().count() > MAX_SCAN_COMMITS {
-            return Err("secret scan: too many commits".into());
-        }
-        for oid in commits.lines() {
-            scan.incoming_commit(&update.ref_name, full_oid(oid.as_bytes())?)?;
-        }
+    let commits = scan.incoming(updates)?;
+    scan.messages(&commits)?;
+    let mut blobs = Blobs::default();
+    for chunk in commits.chunks(BATCH_REVISIONS) {
+        scan.changes(chunk, &mut blobs)?;
     }
-    Ok(())
+    scan.scan_objects(&blobs.ordered)
 }
 
 pub(crate) fn scan_mirror_refs_for_secrets(
@@ -379,24 +696,17 @@ pub(crate) fn scan_mirror_refs_for_secrets(
     let scan = Scan {
         bare: &bare,
         quarantine: None,
-        deadline: Instant::now() + GIT_HELPER_TIMEOUT,
+        deadline: None,
     };
-    if resolved_refspecs.is_empty() {
-        let refs = scan.git(
-            &["for-each-ref", "--format=%(refname)"],
-            MAX_BUFFERED_RESPONSE_BYTES,
-        )?;
-        for name in std::str::from_utf8(&refs).map_err(|_| SCAN_FAILED)?.lines() {
-            scan.mirror_tip(name)?;
-        }
+    let commits = if resolved_refspecs.is_empty() {
+        scan.all_tips()?
     } else {
-        for spec in resolved_refspecs {
-            let (source, _) = spec.split_once(':').ok_or(SCAN_FAILED)?;
-            let name = source.strip_prefix('+').unwrap_or(source);
-            if !name.is_empty() {
-                scan.mirror_tip(name)?;
-            }
-        }
+        scan.explicit_tips(resolved_refspecs)?
+    };
+    scan.messages(&commits)?;
+    let mut blobs = Blobs::default();
+    for commit in &commits {
+        scan.snapshot(commit, &mut blobs)?;
     }
-    Ok(())
+    scan.scan_objects(&blobs.ordered)
 }

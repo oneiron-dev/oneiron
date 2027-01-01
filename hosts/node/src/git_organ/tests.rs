@@ -2643,6 +2643,155 @@ fn assert_door_refusal(out: &Output, reason: &str, secret: &str) {
 }
 
 #[test]
+fn secret_scan_mirror_refs_handles_many_files_across_many_refs_and_still_blocks_secret() {
+    let machine = proofs_host::Machine::new();
+    let (source, _) = create_seeded_bare_repo(machine.folder(), "source.git", "main");
+    let work = machine.folder().join("seed-source.git");
+    for i in 0..120 {
+        fs::write(work.join(format!("file-{i}")), format!("content {i}\n")).unwrap();
+    }
+    git_stdout(Some(&work), &["add", "."]);
+    git_stdout(Some(&work), &["commit", "-qm", "shared files"]);
+    git_stdout(Some(&work), &["tag", "-a", "release", "-m", "release"]);
+    let branches: String = (0..25)
+        .map(|i| format!("create refs/heads/topic-{i} HEAD\n"))
+        .collect();
+    let created = proofs_host::program::fed(
+        Command::new("git")
+            .current_dir(&work)
+            .args(["update-ref", "--stdin"]),
+        branches.as_bytes(),
+    );
+    assert_git_ok(&created, "create shared tips");
+    fs::write(work.join("file-0"), "main only\n").unwrap();
+    git_stdout(Some(&work), &["commit", "-qam", "change one file"]);
+    git_stdout(
+        Some(&work),
+        &["push", "-q", "--mirror", source.to_str().unwrap()],
+    );
+
+    let remote = machine.folder().join("remote.git");
+    let url = remote.to_str().unwrap();
+    git_stdout(None, &["init", "--bare", "-q", url]);
+    mirror_refs(&source, url, &[], None).expect("mirror all clean tips");
+    let refs = git_stdout(Some(&source), &["show-ref"]);
+    assert_eq!(refs.lines().count(), 27);
+    assert_eq!(git_stdout(Some(&remote), &["show-ref"]), refs);
+
+    let secret = format!("{}{}", "xoxb-", "Q7-".repeat(10));
+    fs::write(work.join("file-99"), format!("config\n{secret}\n")).unwrap();
+    git_stdout(Some(&work), &["commit", "-qam", "update config"]);
+    git_stdout(
+        Some(&work),
+        &["push", "-q", source.to_str().unwrap(), "main"],
+    );
+    let (server, _) = scan_server(RepoRegistration::writable(&remote));
+    let err = mirror_refs(
+        &source,
+        &server.repo_url("scan").unwrap(),
+        &[],
+        Some(&MirrorCredentials::new("writer", "writer")),
+    )
+    .expect_err("reject before connecting");
+    assert_eq!(server.spawn_count(), 0);
+    assert!(!format!("{err} {err:?}").contains(&secret));
+    assert!(err.to_string().contains("Slack tokens, line 2"));
+    assert!(err.to_string().contains("refs/heads/main:file-99"));
+}
+
+#[test]
+fn secret_scan_pre_receive_handles_large_multi_commit_push_and_catches_deep_secret() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "history.git", "main");
+    let work = machine.folder().join("seed-history.git");
+    let (server, hits) =
+        scan_server(RepoRegistration::writable(&bare).with_secret_scan(SecretScanPolicy::Enforce));
+    let author = "committer A <test@example.com> 1700000000 +0000\ndata 1\nx\n";
+    // Start an independent root. Rotate some shared blobs through new paths
+    // and include enough distinct ones to cross batch boundaries.
+    let mut history = String::new();
+    for i in 1..=60 {
+        history.push_str(&format!("commit refs/heads/topic\nmark :{i}\n{author}"));
+        for j in 0..100 {
+            let data = if j < 10 {
+                format!("shared-{}", (i + j) % 10)
+            } else {
+                format!("{i}-{j}")
+            };
+            history.push_str(&format!(
+                "M 100644 inline file-{j}\ndata {}\n{data}\n",
+                data.len()
+            ));
+        }
+        history.push('\n');
+    }
+    history.push_str(&format!(
+        "commit refs/heads/side\nmark :61\n{author}from :1\nM 100644 inline side\ndata 4\nside\n\n\
+         commit refs/heads/topic\n{author}merge :61\nM 100644 inline side\ndata 4\nside\nM 160000 :1 link\n\n\
+         commit refs/heads/topic\n{author}\n"
+    ));
+    let import = |input: &str| {
+        proofs_host::program::fed(
+            Command::new("git")
+                .current_dir(&work)
+                .args(["fast-import", "--quiet"]),
+            input.as_bytes(),
+        )
+    };
+    assert_git_ok(
+        &import(&history),
+        "create root, branch, merge and empty tip",
+    );
+    let before = git_stdout(Some(&work), &["rev-parse", "topic"]);
+    assert_git_ok(
+        &push_to_scan_server(&work, &server, &["topic", "side"]),
+        "push clean history",
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare, "refs/heads/topic"),
+        Some(before.clone())
+    );
+
+    let secret = format!("{}{}", "AKIA", "Q8".repeat(8));
+    let data = format!("notes\nconfig\n{secret}\n");
+    let mut next = format!(
+        "commit refs/heads/topic\n{author}from {before}\nM 100644 inline settings\ndata {}\n{data}\n\n\
+         commit refs/heads/topic\n{author}D settings\n\n",
+        data.len()
+    );
+    next.push_str(&format!("commit refs/heads/topic\n{author}\n").repeat(31));
+    assert_git_ok(&import(&next), "bury a removed setting");
+    let bad = git_stdout(Some(&work), &["rev-parse", "topic~32"]);
+    let out = push_to_scan_server(&work, &server, &["topic"]);
+    let reason = format!(
+        "secret: AWS access key IDs, line 3, {} on refs/heads/topic:settings",
+        &bad[..12]
+    );
+    assert_door_refusal(&out, &reason, &secret);
+    assert_eq!(ref_oid_in_bare(&bare, "refs/heads/topic"), Some(before));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn secret_scan_rejects_oversized_blob_via_batch_check_without_admitting_push() {
+    let machine = proofs_host::Machine::new();
+    let (bare, before) = create_seeded_bare_repo(machine.folder(), "sizes.git", "main");
+    let work = machine.folder().join("seed-sizes.git");
+    let (server, hits) = scan_server(RepoRegistration::writable(&bare));
+    // The smaller file sorts first. A scan that reads bodies before finishing
+    // the size checks would report its credential instead of the size error.
+    let secret = format!("{}{}", "ghp_", "Y7".repeat(12));
+    fs::write(work.join("a-config"), &secret).unwrap();
+    fs::write(work.join("z-large"), vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
+    git_stdout(Some(&work), &["add", "a-config", "z-large"]);
+    git_stdout(Some(&work), &["commit", "-qm", "add files"]);
+    let out = push_to_scan_server(&work, &server, &["main"]);
+    assert_door_refusal(&out, "secret scan: blob exceeds 2 MiB", &secret);
+    assert_eq!(ref_oid_in_bare(&bare, "refs/heads/main"), Some(before));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn pre_receive_rejects_push_with_secret_in_file_and_leaves_ref_unchanged() {
     let machine = proofs_host::Machine::new();
     let (bare, before) = create_seeded_bare_repo(machine.folder(), "file.git", "main");
