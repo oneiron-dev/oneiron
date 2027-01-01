@@ -9,7 +9,10 @@ use pack_source_import::forms::{
 };
 use pack_source_import::{body, declaration, verbs};
 use proofs_host::{Build, KeyHandle, Vault, calling_pack, decode, done, openings::plain};
-use std::io::{Cursor, Write};
+
+#[path = "archive.rs"]
+mod archive;
+pub use archive::zip_of;
 
 pub const TEST: Purpose = Purpose::new("pack_source_import.tests");
 
@@ -100,21 +103,6 @@ pub fn signed<T: serde::de::DeserializeOwned>(
 ) -> T {
     let result = v.call_frame_signed(who, verb.clone(), plain(args), home());
     decode(&done(result, &verb).0)
-}
-
-/// A zip of `(name, bytes)` files, stored, and then the symbolic links `(name, target)`.
-pub fn zip_of(files: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let stored =
-        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in files {
-        writer.start_file(*name, stored).expect("start");
-        writer.write_all(bytes).expect("write");
-    }
-    for (name, target) in links {
-        writer.add_symlink(*name, *target, stored).expect("link");
-    }
-    writer.finish().expect("finish").into_inner()
 }
 
 pub fn attach(vault: &mut Vault, adapter: Adapter, standing: bool) -> Id {

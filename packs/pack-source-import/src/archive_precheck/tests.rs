@@ -1,28 +1,15 @@
 //! The pass's rules, each as a case over an archive made here (the old cases ran through the history, hosted and
 //! Takeout imports' doors: `crates/oneiron-server/tests/*archive_precheck.rs`).
 
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
-use zip::ZipWriter;
-use zip::write::FileOptions;
+#[path = "../../tests/real_vault/archive.rs"]
+mod archive;
+use archive::zip_of;
 
 use super::*;
 
 const WIDE: ArchiveBounds = ArchiveBounds { max_entries: DEFAULT_ARCHIVE_MAX_ENTRIES };
-
-/// A zip of `(name, bytes)` files, stored, and then the symbolic links `(name, target)`.
-fn zip_of(files: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let stored = FileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in files {
-        writer.start_file(*name, stored).expect("start");
-        writer.write_all(bytes).expect("write");
-    }
-    for (name, target) in links {
-        writer.add_symlink(*name, *target, stored).expect("link");
-    }
-    writer.finish().expect("finish").into_inner()
-}
 
 /// A link entry is never followed and an escaping path never handed out: both are skipped and listed, the rest
 /// kept (the brief's sentence 8: a link entry makes the archive unsafe; the pass names it).
