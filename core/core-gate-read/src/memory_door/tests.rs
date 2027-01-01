@@ -8,9 +8,8 @@ use core_memory::{
     shapes::KIND_ERASE_MARK,
 };
 use core_rows::memory::{EntityBody, Newest};
-use core_rows::readers::Readers;
 use core_rows::scope::{Axis, Moment, level};
-use core_rows::store::{LOOKED_AT_PAST_DEADLINE, Want};
+use core_rows::store::LOOKED_AT_PAST_DEADLINE;
 use core_rows::time::{Step, StepObserver};
 use std::{
     cell::RefCell,
@@ -110,22 +109,9 @@ fn act_memory_newest_filters_hidden_rows_and_erase_recorded_rejects_stood_at_spo
     let hidden = project("hidden");
     let remote = world("elsewhere");
     let mut put = |place, when: u64| {
-        let name = when.to_string();
         let entity = core_memory::entity_id(&SIMPLE_PAGE, &when.to_be_bytes());
-        let kind = v.tables.kinds.get(&SIMPLE_PAGE).unwrap();
-        let body = EntityBody::new(SIMPLE_PAGE, name);
-        let batch = core_memory::put_entity(
-            &v.store.snapshot(),
-            kind,
-            &context(when),
-            entity,
-            place,
-            &body,
-            &[],
-        )
-        .unwrap();
-        v.apply(batch, when);
-        entity_key(entity)
+        let body = EntityBody::new(SIMPLE_PAGE, when.to_string());
+        v.put_entity(entity, body, place, when)
     };
     let old = put(visible, 10);
     put(hidden, 20);
@@ -222,33 +208,19 @@ fn act_memory_newest_filters_hidden_rows_and_erase_recorded_rejects_stood_at_spo
 }
 
 fn writer(when: u64) -> WriteContext {
-    let mut cx = context(when);
-    cx.writer.id = id("writer");
-    cx
+    human_write(id("writer"), when)
 }
 
 fn seed(v: &mut Vault, kind: Name, name: &str, from: &[RowKey], when: u64) -> EntityId {
     let decl = v.tables.kinds.get(&kind).unwrap();
-    let entity = core_memory::entity_id(&kind, &when.to_be_bytes());
-    let mut body = EntityBody::new(kind, name);
-    body.level = level::PRIVATE;
-    let mut batch = core_memory::put_entity(
+    let (entity, batch) = private_page(
         &v.store.snapshot(),
         decl,
         &writer(when),
-        entity,
         world("a"),
-        &body,
+        name,
         from,
-    )
-    .unwrap();
-    if decl.readers == ReaderRule::Holders {
-        for want in &mut batch.wants {
-            if let Want::Put(draft) = want {
-                draft.readers = Some(Readers::named([id("writer")]));
-            }
-        }
-    }
+    );
     v.apply_as(id("writer"), batch, when);
     entity
 }
@@ -265,20 +237,13 @@ fn act_memory_archived_row_and_document_honor_own_job_and_caller_and_never_cross
     let [own, other] =
         [(HELD_PAGE, "ours", 10), (OTHER_HELD, "theirs", 20)].map(|(kind, name, when)| {
             let entity = seed(&mut v, kind.clone(), name, &[], when);
-            let edit = core_memory::edit_document(
+            let edit = first_edit(
                 &v.store.snapshot(),
                 v.tables.kinds.get(&kind).unwrap(),
                 &writer(when + 1),
                 entity,
-                core_memory::DocumentChange {
-                    offset: 0,
-                    remove: 0,
-                    insert: name.into(),
-                    source: Source::UserStated,
-                    written_from: vec![],
-                },
-            )
-            .unwrap();
+                name,
+            );
             v.apply_as(id("writer"), edit, when + 1);
             archive(&mut v, entity, when + 2);
             entity

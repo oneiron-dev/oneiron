@@ -14,13 +14,14 @@ use core_pack::{Tables, put_together};
 use core_pack_api::{BodyForm, Declaration, Version};
 use core_project::{InForce, ProjectId, ProjectState, Seats, Slice};
 use core_rows::memory::{
-    Holder, Holders, KIND_HOLDERS, NewRecord, Source, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
-    WriteContext, Writer, WriterClass,
+    EntityBody, EntityId, Holder, Holders, KIND_HOLDERS, NewRecord, Source, TABLE_CLAIM,
+    TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass,
 };
+use core_rows::readers::Readers;
 use core_rows::replica::CopyState;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
 use core_rows::store::{
-    Batch, Change, DocumentForm, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View,
+    Batch, Change, DocumentForm, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View, Want,
 };
 use core_scope::{KIND_RELEASE, KIND_ROOM_ROSTER, TABLE_RELEASE, TABLE_ROOM};
 use core_store::{Store, WriteHandle};
@@ -166,13 +167,56 @@ pub(crate) fn view(v: &Vault, caller: Reader) -> NarrowedView {
 }
 
 pub(crate) fn context(when: u64) -> WriteContext {
+    human_write(id("owner"), when)
+}
+
+pub(crate) fn human_write(id: Id, when: u64) -> WriteContext {
     WriteContext {
         writer: Writer {
-            id: id("owner"),
+            id,
             class: WriterClass::Human,
         },
         at: Moment(when),
     }
+}
+
+pub(crate) fn private_page(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    place: Place,
+    label: &str,
+    from: &[RowKey],
+) -> (EntityId, Batch) {
+    let entity = core_memory::entity_id(&kind.name, &cx.at.0.to_be_bytes());
+    let mut body = EntityBody::new(kind.name.clone(), label);
+    body.level = core_rows::scope::level::PRIVATE;
+    let mut batch = core_memory::put_entity(view, kind, cx, entity, place, &body, from).unwrap();
+    if kind.readers == ReaderRule::Holders {
+        for want in &mut batch.wants {
+            if let Want::Put(draft) = want {
+                draft.readers = Some(Readers::named([cx.writer.id]));
+            }
+        }
+    }
+    (entity, batch)
+}
+
+pub(crate) fn first_edit(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    entity: EntityId,
+    text: &str,
+) -> Batch {
+    let edit = core_memory::DocumentChange {
+        offset: 0,
+        remove: 0,
+        insert: text.into(),
+        source: Source::UserStated,
+        written_from: vec![],
+    };
+    core_memory::edit_document(view, kind, cx, entity, edit).unwrap()
 }
 
 pub(crate) fn stamp(when: u64) -> Stamp {
@@ -257,6 +301,21 @@ impl Vault {
                     .with_packs_on_the_way(&[false, true])
             }
         }
+    }
+
+    pub(crate) fn put_entity(
+        &mut self,
+        entity: EntityId,
+        body: EntityBody,
+        place: Place,
+        when: u64,
+    ) -> RowKey {
+        let view = self.store.snapshot();
+        let kind = self.tables.kinds.get(&body.kind).unwrap();
+        let cx = context(when);
+        let batch = core_memory::put_entity(&view, kind, &cx, entity, place, &body, &[]).unwrap();
+        self.apply(batch, when);
+        core_memory::entity_key(entity)
     }
 
     pub(crate) fn note(&self, place: Place, level: u8, text: &str) -> NewRecord {

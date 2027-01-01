@@ -9,6 +9,7 @@ mod revocation;
 mod rosters;
 
 use crate::folded::Folded;
+use crate::test_vault::human_write;
 use crate::verbs::{VerbBody, VerbRow, VerbTable};
 use core_checkin::classes;
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
@@ -19,7 +20,7 @@ use core_pack::{Tables, put_together};
 use core_pack_api::{ActInput, Declaration, Undo, Version};
 use core_people::PeoplePart;
 use core_project::Seats;
-use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+use core_rows::memory::{NewRecord, Source};
 use core_rows::replica::CopyState;
 use core_rows::store::{Batch, Change, Draft, KindDecl, Shape, Stamp};
 use core_scope::audience::Shown;
@@ -567,13 +568,7 @@ impl TestStore {
         written_from: Vec<RowKey>,
     ) -> (RowKey, Batch) {
         let kind = self.tables.kinds.get(&n("notes.memo")).unwrap();
-        let cx = WriteContext {
-            writer: Writer {
-                id: self.owner.0,
-                class: WriterClass::Human,
-            },
-            at: Moment(when),
-        };
+        let cx = human_write(self.owner.0, when);
         let record = NewRecord {
             place,
             text: "a memo".into(),
@@ -1710,7 +1705,6 @@ fn the_owner_sees_every_world_and_a_core_body_the_whole_shown_view() {
     );
 }
 
-// F07 narrows one grant independently of other grants.
 #[test]
 fn f07_a_grant_narrowed_for_read_below_its_reach_never_shows_the_narrowed_place() {
     use core_scope::ScopeValueRules;

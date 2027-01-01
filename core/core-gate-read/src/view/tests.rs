@@ -866,20 +866,8 @@ fn clock_rows(v: &mut Vault, origin: Vec<u8>, when: u64) -> (RowKey, RowKey) {
             ..v.note(home, level::PRIVATE, "a heron")
         },
     );
-    let kind = v.tables.kinds.get(&PAGE).unwrap();
     let page = EntityBody::new(PAGE, "a page");
-    let batch = core_memory::put_entity(
-        &v.store.snapshot(),
-        kind,
-        &context(when),
-        entity,
-        home,
-        &page,
-        &[],
-    )
-    .unwrap();
-    v.apply(batch, when);
-    (key, entity_key(entity))
+    (key, v.put_entity(entity, page, home, when))
 }
 
 fn clock_filter() -> Filter {
@@ -990,6 +978,28 @@ fn a_read_is_cut_at_any_look_at_the_clock_and_what_it_gave_is_recorded_as_served
         assert!(cut.iter().all(only_known), "{name}: rows of the whole");
         let a_part = |given: &Vec<RowKey>| !given.is_empty() && given.len() < ROWS;
         assert!(cut.iter().any(a_part), "{name}: some look finds a part");
+    }
+}
+
+#[test]
+fn a_timed_index_probe_can_stop_between_pages_of_only_staged_rows() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let v = vault();
+    let table = ix::TABLE_VECTOR_NODE;
+    let node = ix::NodeEntry { neighbours: vec![] };
+    let batch = (0..=ROWS_A_LOOK).fold(Batch::new(), |batch, n| {
+        let key = RowKey::new(table.clone(), n.to_be_bytes());
+        batch.put(Draft::of(key, table.clone(), world("a"), &node))
+    });
+    for (end, count, complete) in [(2, ROWS_A_LOOK, false), (3, ROWS_A_LOOK + 1, true)] {
+        let base = v.core(owner());
+        let ticks = AtomicU64::new(0);
+        base.end_reads_at(Arc::new(move || ticks.fetch_add(1, Ordering::Relaxed)), end);
+        let view = stage(&base, batch.clone());
+        let mut seen = 0;
+        let done = view.probe_search_index_scan_in_time(&table, b"", &mut |_| seen += 1);
+        assert_eq!((done, seen, base.reads_were_cut()), (complete, count, !complete));
+        assert!(served(&base).is_empty());
     }
 }
 
@@ -1642,18 +1652,9 @@ fn plain_rows_postings_and_inventory_entries_require_every_source() {
         RowKey::by_id(TABLE_RECORD, id("missing")),
         SourceMark::Unknown,
     );
-    for (name, source, allowed) in [("shown", &local, true), ("withheld", &excluded, false)] {
-        let key = RowKey::by_id(PLAIN_TABLE, id(name));
-        let line = lineage([source.clone()]);
-        let batch = Batch::new()
-            .put(raw(&key, PLAIN_UNDECL, w))
-            .put(held(&key, w, &["bob"]))
-            .put(lineage_draft(&key, w, &line));
-        v.apply(batch, 50);
-        let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
-        assert_eq!(!cv.callers_value(&key).unwrap().sights.is_empty(), allowed);
-    }
     for (name, place, sources, allowed) in [
+        ("shown", w, vec![&local], true),
+        ("withheld", w, vec![&excluded], false),
         ("outside", b, vec![&remote], false),
         ("mixed", a, vec![&excluded, &remote], false),
         ("unknown", a, vec![&excluded, &missing], false),
@@ -1697,6 +1698,8 @@ fn plain_rows_postings_and_inventory_entries_require_every_source() {
             .put(Draft::of(posting.clone(), ix::TABLE_POSTING, place, &post));
         v.apply(batch, 50);
         let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
+        let caller = cv.callers_value(&held_key).unwrap();
+        assert_eq!(!caller.sights.is_empty(), allowed, "{name}");
         for key in [plain, index, posting, held_key] {
             assert_eq!(cv.get(&key).is_some(), allowed, "{name} {key:?}");
         }

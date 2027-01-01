@@ -9,9 +9,9 @@ use core_setting::SettingPlace;
 
 #[test]
 fn only_an_unaccompanied_pack_sees_its_own_private_rows_and_documents() {
-    use core_rows::memory::{EntityBody, MemoryCalls, TABLE_ENTITY};
-    use core_rows::readers::Readers;
-    use core_rows::store::{DocumentForm, ReaderRule, Want};
+    use crate::test_vault::{first_edit, private_page};
+    use core_rows::memory::{MemoryCalls, TABLE_ENTITY};
+    use core_rows::store::{DocumentForm, ReaderRule};
 
     let kind = n("notes.private_note");
     let mut notes = notes();
@@ -50,59 +50,19 @@ fn only_an_unaccompanied_pack_sees_its_own_private_rows_and_documents() {
     }
     p.give(p.holder("cy"), &[powers::READ], Reach::At(w));
     let spec = db.tables.kinds.get(&kind).unwrap().clone();
+    let writer = |when| human_write(bob.0, when);
     let mut seed = |label: &str, text: &str, when: u64| {
-        let entity = core_memory::entity_id(&kind, &when.to_be_bytes());
-        let mut body = EntityBody::new(kind.clone(), label);
-        body.level = level::PRIVATE;
-        let cx = WriteContext {
-            writer: Writer {
-                id: bob.0,
-                class: WriterClass::Human,
-            },
-            at: Moment(when),
-        };
-        let mut batch =
-            core_memory::put_entity(&db.store.snapshot(), &spec, &cx, entity, w, &body, &[])
-                .unwrap();
-        for want in &mut batch.wants {
-            if let Want::Put(row) = want {
-                row.readers = Some(Readers::named([bob.0]));
-            }
-        }
+        let (entity, batch) =
+            private_page(&db.store.snapshot(), &spec, &writer(when), w, label, &[]);
         db.apply_at(batch, label, when);
-        let edit = core_memory::DocumentChange {
-            offset: 0,
-            remove: 0,
-            insert: text.into(),
-            source: Source::UserStated,
-            written_from: vec![],
-        };
-        let change = core_memory::edit_document(
-            &db.store.snapshot(),
-            &spec,
-            &WriteContext {
-                at: Moment(when + 1),
-                ..cx
-            },
-            entity,
-            edit,
-        )
-        .unwrap();
+        let change = first_edit(&db.store.snapshot(), &spec, &writer(when + 1), entity, text);
         db.apply_at(change, "edit", when + 1);
-        (entity, cx)
+        entity
     };
-    let (live, _) = seed("live", "live secret body", 10);
-    let (archived, writer) = seed("archived", "archived secret body", 20);
+    let live = seed("live", "live secret body", 10);
+    let archived = seed("archived", "archived secret body", 20);
     let archived_key = core_memory::entity_key(archived);
-    let change = core_memory::archive(
-        &db.store.snapshot(),
-        &WriteContext {
-            at: Moment(22),
-            ..writer
-        },
-        &archived_key,
-    )
-    .unwrap();
+    let change = core_memory::archive(&db.store.snapshot(), &writer(22), &archived_key).unwrap();
     db.apply_at(change, "archive", 22);
     let read = db.read_at(&p, 100);
     let check = |view: &NarrowedView, allowed: bool| {
