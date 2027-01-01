@@ -376,11 +376,21 @@ mod tests {
     #[test]
     fn a_demand_claim_draws_its_hold_then_its_floor_then_the_market() {
         let period = period();
+        assert!(period.balances());
+        assert!(period.seats.windows(2).all(|pair| pair[0].family < pair[1].family));
+        assert_eq!(period.floors.len(), 2);
+        assert_eq!(period.new_idea_seats_at_mint(), 1);
+        assert_eq!(period.floor_of(&id(3)), period.floor_secs());
+        // Demand and interest share the market. The new idea gets only a floor.
+        let rule = RuleRef::current(ShareRule::Payoff);
+        assert_eq!(period.tables[0].rule, rule);
+        assert_eq!(period.tables[0].ceilings.len(), 2);
+        assert_eq!(period.ceiling_of(&id(3), rule), 0);
+
         let hold = AllowanceHold { period: 0, secs: 1_000, draws: vec![Draw { source: DrawSource::Floor, secs: 1_000 }] };
         let rows = [SpendRow::Hold { arm: id(51), family: id(1), hold, arm_open: true }];
         let room = PeriodRoom::fold(&period, &[], &rows);
         let plan = |secs| plan_draws(&room, &ask(1, Track::Demand, DrawPurpose::Claim { rung: 1 }, secs));
-        let rule = RuleRef::current(ShareRule::Payoff);
         assert_eq!(
             plan(3_000).unwrap(),
             vec![
