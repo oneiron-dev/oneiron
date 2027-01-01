@@ -372,163 +372,83 @@ mod tests {
     const AUTH: [u8; 32] = [0xa5; 32];
     const SECRET: [u8; 32] = [0x5a; 32];
 
-    /// The storage key's authorization in a command: one password session
-    /// with the empty password.
-    const EMPTY_PASSWORD_SESSION: [u8; 13] = [
-        0x00, 0x00, 0x00, 0x09, 0x40, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00,
-    ];
-
-    // Guards against a device PIN key sealed under an empty auth value.
     #[test]
     fn a_create_carries_the_auth_value_before_the_secret() {
-        let bytes = create_command(0x8000_0000, false, &AUTH, &SECRET)
-            .finish()
-            .to_vec();
-        let mut needle = vec![0x00, 0x20];
-        needle.extend_from_slice(&AUTH);
-        needle.extend_from_slice(&[0x00, 0x20]);
-        needle.extend_from_slice(&SECRET);
-        assert!(
-            bytes
-                .windows(needle.len())
-                .any(|window| window == needle.as_slice()),
-            "the create does not carry the auth value before the secret"
-        );
+        let bytes = create_command(0x8000_0000, false, &AUTH, &SECRET).finish();
+        let expected = [&[0, 32][..], &AUTH, &[0, 32], &SECRET].concat();
+        assert_eq!(&bytes[29..97], expected);
     }
 
-    /// A slot's `TPM2_Create` is byte for byte what it was before this row:
-    /// no auth value, the exempt template.
-    #[test]
-    fn a_slots_create_carries_no_auth_value() {
-        let mut expected = vec![0x80, 0x02, 0x00, 0x00, 0x00, 0x57, 0x00, 0x00, 0x01, 0x53];
-        expected.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
-        expected.extend_from_slice(&EMPTY_PASSWORD_SESSION);
-        expected.extend_from_slice(&[0x00, 0x24, 0x00, 0x00, 0x00, 0x20]);
-        expected.extend_from_slice(&SECRET);
-        expected.extend_from_slice(&[0x00, 0x0e]);
-        expected.extend_from_slice(&sealed_object_template(true));
-        expected.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-        assert_eq!(
-            create_command(0x8000_0000, true, &[], &SECRET)
-                .finish()
-                .to_vec(),
-            expected
-        );
-    }
-
-    // Loss: slot objects are refused during lockout instead of opening.
     #[test]
     fn only_a_slots_template_is_exempt_from_the_lockout_count() {
-        let exempt = [
-            0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x04, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
-        ];
-        let counted = [
-            0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
-        ];
-        let carries = |no_da: bool, auth: &[u8], template: &[u8; 14]| {
-            create_command(0x8000_0000, no_da, auth, &SECRET)
-                .finish()
-                .windows(template.len())
-                .any(|window| window == template.as_slice())
-        };
-        assert!(
-            carries(true, &[], &exempt),
-            "a slot's create carries the exempt template"
-        );
-        assert!(
-            !carries(true, &[], &counted),
-            "a slot's create carries no counted template"
-        );
-        assert!(
-            carries(false, &AUTH, &counted),
-            "a counted create carries the counted template"
-        );
-        assert!(
-            !carries(false, &AUTH, &exempt),
-            "a counted create carries no exempt template"
-        );
+        // TPM2_Create: independent wire fixtures for the empty parent password,
+        // sensitive area, keyed-hash template, outsideInfo and creationPCR.
+        for (slot, auth, size, sensitive, auth_size, no_da) in [
+            (true, &[][..], 0x57, 0x24, 0, 4),
+            (false, &AUTH[..], 0x77, 0x44, 32, 0),
+        ] {
+            let expected: &[&[u8]] = &[
+                &[0x80, 2, 0, 0, 0, size, 0, 0, 1, 0x53, 0x80, 0, 0, 0],
+                &[0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 1, 0, 0],
+                &[0, sensitive, 0, auth_size],
+                auth,
+                &[0, 32],
+                &SECRET,
+                &[0, 14, 0, 8, 0, 11, 0, 0, no_da, 0x52, 0, 0, 0, 16, 0, 0],
+                &[0; 6],
+            ];
+            let bytes = create_command(0x8000_0000, slot, auth, &SECRET).finish();
+            assert_eq!(bytes.as_slice(), expected.concat(), "slot={slot}");
+        }
     }
 
     #[test]
     fn each_response_code_is_its_own_refusal() {
-        // TPM_RC_AUTH_FAIL and TPM_RC_BAD_AUTH, bare and as the first
-        // session's.
+        use Refusal::*;
+        let unseal = |code| response_refusal("tpm2 unseal", code);
         for code in [0x08e, 0x98e, 0x0a2, 0x9a2] {
-            assert_eq!(
-                response_refusal("tpm2 unseal", code),
-                Refusal::WrongAuth,
-                "code {code:#x}"
-            );
+            assert_eq!(unseal(code), WrongAuth, "code {code:#x}");
         }
         assert_eq!(
-            response_refusal("tpm2 unseal", 0x921),
-            Refusal::Lockout {
+            unseal(0x921),
+            Lockout {
                 interval_secs: None
             }
         );
-        // TPM_RC_INTEGRITY as the first parameter's.
-        assert_eq!(
-            response_refusal("tpm2 load", 0x1df),
-            Refusal::Other(KeystoreError::Corrupt(FOREIGN_SLOT))
-        );
-        // TPM_RC_RETRY, a warning the keystore has no word for, and
-        // TPM_RC_LOCKOUT's number in another format.
+        let integrity = Other(KeystoreError::Corrupt(FOREIGN_SLOT));
+        assert_eq!(response_refusal("tpm2 load", 0x1df), integrity);
         for code in [0x922, 0x0a1] {
-            assert_eq!(
-                response_refusal("tpm2 unseal", code),
-                Refusal::Other(KeystoreError::Platform("tpm2 unseal", i64::from(code))),
-                "code {code:#x}"
-            );
+            let platform = KeystoreError::Platform("tpm2 unseal", i64::from(code));
+            assert_eq!(unseal(code), Other(platform), "code {code:#x}");
         }
-        // To a slot, a refused auth value and a lockout are `Denied`.
-        assert_eq!(
-            KeystoreError::from(Refusal::WrongAuth),
-            KeystoreError::Denied
-        );
-        assert_eq!(
-            KeystoreError::from(Refusal::Lockout {
-                interval_secs: Some(600)
-            }),
-            KeystoreError::Denied
-        );
+        for refusal in [
+            WrongAuth,
+            Lockout {
+                interval_secs: Some(600),
+            },
+        ] {
+            assert_eq!(KeystoreError::from(refusal), KeystoreError::Denied);
+        }
     }
 
     #[test]
     fn the_recovery_interval_is_one_property_of_the_capability_answer() {
-        assert_eq!(
-            lockout_interval_command().finish().to_vec(),
-            [
-                0x80, 0x01, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x01, 0x7a, 0x00, 0x00, 0x00, 0x06,
-                0x00, 0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x01
-            ]
-        );
-        let answer = |property: u32, value: u32| {
-            // The header, then moreData.
-            let mut bytes = vec![
-                0x80, 0x01, 0x00, 0x00, 0x00, 0x1b, 0x00, 0x00, 0x00, 0x00, 0x00,
-            ];
-            for field in [TPM_CAP_TPM_PROPERTIES, 1, property, value] {
+        const INTERVAL: u32 = 0x210;
+        let command = [
+            0x80, 1, 0, 0, 0, 22, 0, 0, 1, 0x7a, 0, 0, 0, 6, 0, 0, 2, 16, 0, 0, 0, 1,
+        ];
+        assert_eq!(lockout_interval_command().finish().as_slice(), command);
+        for (property, value, length, expected) in [
+            (INTERVAL, 7200, 27, Some(7200)),
+            (INTERVAL, 0, 27, None),
+            (INTERVAL + 1, 7200, 27, None),
+            (INTERVAL, 7200, 26, None),
+        ] {
+            let mut bytes = vec![0x80, 1, 0, 0, 0, 27, 0, 0, 0, 0, 0];
+            for field in [6, 1, property, value] {
                 bytes.extend_from_slice(&field.to_be_bytes());
             }
-            bytes
-        };
-        assert_eq!(
-            lockout_interval_of(&answer(TPM_PT_LOCKOUT_INTERVAL, 7200)),
-            Some(7200)
-        );
-        // Zero: the TPM's protection is off. Another property: the TPM has
-        // not this one. A short answer: none.
-        assert_eq!(
-            lockout_interval_of(&answer(TPM_PT_LOCKOUT_INTERVAL, 0)),
-            None
-        );
-        assert_eq!(
-            lockout_interval_of(&answer(TPM_PT_LOCKOUT_INTERVAL + 1, 7200)),
-            None
-        );
-        assert_eq!(
-            lockout_interval_of(&answer(TPM_PT_LOCKOUT_INTERVAL, 7200)[..26]),
-            None
-        );
+            assert_eq!(lockout_interval_of(&bytes[..length]), expected);
+        }
     }
 }

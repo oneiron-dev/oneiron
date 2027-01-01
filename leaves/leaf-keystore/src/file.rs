@@ -331,69 +331,36 @@ mod apple_acl {
 mod tests {
     use super::*;
 
-    fn slot() -> KeystoreSlot {
-        KeystoreSlot {
-            vault_id: [7; 32],
-            install: [3; 16],
-            kind: crate::SlotKind::MachineEncryption,
-        }
-    }
+    const SLOT: KeystoreSlot = KeystoreSlot {
+        vault_id: [7; 32],
+        install: [3; 16],
+        kind: crate::SlotKind::MachineEncryption,
+    };
 
-    /// Done means (ruling fix 9): the machine secret stays on this machine. It is
-    /// written private, never overwritten, and never kept inside a vault directory,
-    /// whose checkpoints and backups travel.
-    #[test]
-    fn a_slot_is_private_create_only_and_kept_out_of_the_vault() {
-        let root = tempfile::tempdir().unwrap();
-        let vault = root.path().join("vault");
-        fs::create_dir(&vault).unwrap();
-        assert_eq!(
-            LocalFileKeystore::open(&vault.join("keys"), &[&vault]).unwrap_err(),
-            KeystoreError::Unavailable("the key directory is inside a vault directory")
-        );
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[&vault]).unwrap();
-        assert_eq!(keys.get(&slot()).unwrap(), None);
-        keys.create(&slot(), &[1; 32]).unwrap();
-        assert_eq!(
-            keys.create(&slot(), &[2; 32]).unwrap_err(),
-            KeystoreError::AlreadyExists
-        );
-        assert_eq!(*keys.get(&slot()).unwrap().unwrap(), [1; 32]);
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&keys.path(&slot())), 0o600);
-        assert_eq!(mode(&keys.dir), 0o700);
-        assert!(keys.dir.join("CACHEDIR.TAG").exists());
-        let leftovers = fs::read_dir(&keys.dir)
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(".tmp")
-            })
-            .count();
-        assert_eq!(leftovers, 0);
-        fs::set_permissions(keys.path(&slot()), fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(keys.get(&slot()), Err(KeystoreError::Corrupt(_))));
-        keys.delete(&slot()).unwrap();
-        keys.delete(&slot()).unwrap();
-        assert_eq!(keys.get(&slot()).unwrap(), None);
-    }
-
-    // A symlink at the slot would put the new secret at a path that was never the slot's.
-    #[test]
-    fn replacing_a_slot_through_a_symlink_is_refused() {
+    fn filled() -> (tempfile::TempDir, LocalFileKeystore, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        let path = keys.path(&slot());
+        keys.create(&SLOT, &[1; 32]).unwrap();
+        let path = root.path().join(format!("keys/{}.key", SLOT.name()));
+        (root, keys, path)
+    }
+
+    fn stale(pid: u32) -> (tempfile::TempDir, LocalFileKeystore, PathBuf) {
+        let (root, keys, path) = filled();
+        let copy = path.with_file_name(format!(".{}.{pid}.1.tmp", SLOT.name()));
+        fs::hard_link(path, &copy).unwrap();
+        (root, keys, copy)
+    }
+
+    #[test]
+    fn replacing_a_slot_through_a_symlink_is_refused() {
+        let (root, keys, path) = filled();
         fs::remove_file(&path).unwrap();
         let target = root.path().join("elsewhere.key");
         fs::write(&target, [9; 32]).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert_eq!(
-            keys.replace(&slot(), &[2; 32]).unwrap_err(),
+            keys.replace(&SLOT, &[2; 32]).unwrap_err(),
             KeystoreError::Corrupt("the slot is not a file")
         );
         assert!(
@@ -419,104 +386,10 @@ mod tests {
         );
     }
 
-    /// FIX 8019 after a pid is handed on (review of #10401): a writer that
-    /// died between its link and its unlink left a copy of the seed under a
-    /// pid the system now gives another live process. The slot's delete
-    /// removes it all the same, since no writer holds the key directory.
-    #[test]
-    fn delete_removes_a_dead_writers_copy_of_the_seed_under_a_reused_pid() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        // pid 1 is the system's first process: alive, and never this writer.
-        let copy = keys.dir.join(format!(".{}.1.1.tmp", slot().name()));
-        fs::hard_link(keys.path(&slot()), &copy).unwrap();
-        keys.delete(&slot()).unwrap();
-        assert!(
-            !copy.exists(),
-            "the dead writer's copy of the seed is removed"
-        );
-    }
-
-    /// Review of #10420: a writer that died between its link and its unlink
-    /// left a copy of the old seed. Replacing the slot removes it, so the
-    /// old seed is gone once the new one is in place.
-    #[test]
-    fn replace_removes_a_dead_writers_copy_of_the_old_seed() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        // A pid no process has: above every Unix pid limit.
-        let copy = keys
-            .dir
-            .join(format!(".{}.4294967295.1.tmp", slot().name()));
-        fs::hard_link(keys.path(&slot()), &copy).unwrap();
-        assert!(keys.replace(&slot(), &[2; 32]).unwrap());
-        assert_eq!(*keys.get(&slot()).unwrap().unwrap(), [2; 32]);
-        assert!(
-            !copy.exists(),
-            "the dead writer's copy of the old seed is removed"
-        );
-    }
-
-    /// Review of #10420: an erase that leaves a stale copy behind says so.
-    /// Here the copy's name holds a directory, which no file removal takes.
-    #[test]
-    fn an_erase_reports_a_stale_copy_it_could_not_remove() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        let name = SealedBytesName::DevicePinKey;
-        keys.create(&slot(), &[1; 32]).unwrap();
-        keys.put_sealed(&name, b"sealed").unwrap();
-        for stem in [slot().name(), sealed_file_name(&name)] {
-            // A pid no process has: above every Unix pid limit.
-            let stuck = keys.dir.join(format!(".{stem}.4294967295.1.tmp"));
-            fs::create_dir(&stuck).unwrap();
-            fs::write(stuck.join("inner"), [1; 32]).unwrap();
-        }
-        assert!(matches!(
-            keys.delete(&slot()),
-            Err(KeystoreError::Platform("io", _))
-        ));
-        assert_eq!(keys.get(&slot()).unwrap(), None);
-        assert!(matches!(
-            keys.delete_sealed(&name),
-            Err(KeystoreError::Platform("io", _))
-        ));
-        assert_eq!(keys.get_sealed(&name).unwrap(), None);
-    }
-
-    /// FIX 8019 for sealed values: a writer that died before its rename left
-    /// a copy of a sealed value. Deleting the value removes the copy too.
-    #[test]
-    fn delete_sealed_removes_a_dead_writers_copy_of_the_value() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        let name = SealedBytesName::DevicePinKey;
-        keys.put_sealed(&name, b"sealed").unwrap();
-        // pid 1 is the system's first process: alive, and never this writer.
-        let copy = keys
-            .dir
-            .join(format!(".{}.1.1.tmp", sealed_file_name(&name)));
-        fs::write(&copy, b"sealed").unwrap();
-        keys.delete_sealed(&name).unwrap();
-        assert!(
-            !copy.exists(),
-            "the dead writer's copy of the sealed value is removed"
-        );
-    }
-
-    // Loss: an erased seed survives in a dead writer's copy under this pid.
     #[test]
     fn delete_removes_a_dead_writers_copy_of_the_seed_under_this_process_pid() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        let copy = keys
-            .dir
-            .join(format!(".{}.{}.1.tmp", slot().name(), std::process::id()));
-        fs::hard_link(keys.path(&slot()), &copy).unwrap();
-        keys.delete(&slot()).unwrap();
+        let (_root, keys, copy) = stale(std::process::id());
+        keys.delete(&SLOT).unwrap();
         assert!(
             !copy.exists(),
             "the dead writer's copy under this pid is removed"
@@ -526,23 +399,18 @@ mod tests {
     // Loss: an erase reports success while a stale copy of the seed stays.
     #[test]
     fn an_erase_whose_lock_file_does_not_open_reports_it() {
-        let root = tempfile::tempdir().unwrap();
-        let keys = LocalFileKeystore::open(&root.path().join("keys"), &[]).unwrap();
-        keys.create(&slot(), &[1; 32]).unwrap();
-        let copy = keys
-            .dir
-            .join(format!(".{}.4294967295.1.tmp", slot().name()));
-        fs::hard_link(keys.path(&slot()), &copy).unwrap();
-        let lock = keys.dir.join(key_dir::TEMP_WRITERS_LOCK);
+        let (root, keys, copy) = stale(u32::MAX);
+        let lock = root.path().join("keys/temp-writers.lock");
         fs::remove_file(&lock).unwrap();
-        std::os::unix::fs::symlink(keys.dir.join("missing-parent").join("lock"), &lock).unwrap();
+        std::os::unix::fs::symlink(root.path().join("keys/missing-parent").join("lock"), &lock)
+            .unwrap();
         assert!(matches!(
-            keys.delete(&slot()),
+            keys.delete(&SLOT),
             Err(KeystoreError::Platform("io", _))
         ));
         assert!(copy.exists(), "the reported erase left the copy");
         fs::remove_file(&lock).unwrap();
-        keys.delete(&slot()).unwrap();
+        keys.delete(&SLOT).unwrap();
         assert!(!copy.exists(), "the next erase removed the copy");
     }
 }

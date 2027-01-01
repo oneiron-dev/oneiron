@@ -96,3 +96,84 @@ pub(crate) fn check_sealed_len(sealed: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::apple_names::{SELECTOR_ACCOUNT, sealed_account, slot_account};
+    use crate::dpapi_names::{sealed_entropy, sealed_file_name, slot_entropy, slot_file_name};
+    use crate::{KitPieceSlot::*, SlotKind::*};
+
+    // A renamed slot or selector strands the corresponding Keychain item.
+    // Windows also binds a DPAPI value to the entropy used at creation.
+    #[test]
+    fn apple_accounts_windows_entropy_and_files_bind_the_same_distinct_names() {
+        let slots = [
+            MachineEncryption,
+            DeviceSigning,
+            VaultUnlock,
+            CheckpointSigning,
+            HostRoot,
+            HostIssuerSeed,
+            OwnerSigning,
+            LegalHoldStore,
+            LegalCloneOrder([0xcd; 16]),
+            RecoveryHold([0xde; 32]),
+            KitPiece(VaultKeyHead),
+            KitPiece(VaultKeyTail),
+            KitPiece(VaultKeyInstall),
+            KitPiece(RecoveryRootHead),
+            KitPiece(RecoveryRootTail),
+            KitPiece(RecoveryRootInstall),
+            KitPiece(RecoveryRootPendingHead([0xab; 4])),
+            KitPiece(RecoveryRootPendingTail([0xab; 4])),
+            KitPiece(RecoveryRootPendingInstall([0xab; 4])),
+        ]
+        .map(|kind| KeystoreSlot {
+            vault_id: [0xde; 32],
+            install: [3; 16],
+            kind,
+        });
+        assert_eq!(SELECTOR_ACCOUNT, "enclave-key-selector.v1");
+        let mut accounts = BTreeSet::from([SELECTOR_ACCOUNT.to_owned()]);
+        let mut files = BTreeSet::new();
+        for slot in slots {
+            let name = slot.name();
+            if slot.kind == OwnerSigning {
+                assert_eq!(
+                    name,
+                    format!("{}.{}.owner-signing", "de".repeat(32), "03".repeat(16))
+                );
+            }
+            assert!(name.as_bytes()[0].is_ascii_hexdigit());
+            assert_eq!(slot_account(&slot), name);
+            assert_eq!(slot_entropy(&slot), name.as_bytes());
+            let file = slot_file_name(&slot);
+            assert_eq!(file, format!("{name}.dpapi"));
+            assert!(accounts.insert(name));
+            assert!(files.insert(file));
+        }
+
+        use SealedBytesName::{DevicePinForgotten, DevicePinKey, Slot};
+        assert_eq!(DevicePinKey.name(), "device-pin-key");
+        assert_eq!(DevicePinForgotten.name(), "device-pin-forgotten");
+        for name in slots
+            .map(Slot)
+            .into_iter()
+            .chain([DevicePinKey, DevicePinForgotten])
+        {
+            let account = sealed_account(&name);
+            let file = sealed_file_name(&name);
+            assert_eq!(account, format!("sealed-bytes:{}", name.name()));
+            assert_eq!(sealed_entropy(&name), account.as_bytes());
+            assert_eq!(file, format!("{}.sealed", name.name()));
+            if let Slot(slot) = name {
+                assert_eq!(name.name(), slot.name());
+            }
+            assert!(accounts.insert(account));
+            assert!(files.insert(file));
+        }
+    }
+}
