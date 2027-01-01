@@ -1,20 +1,22 @@
-//! `open` on stores in memory and in folders (`tempfile`): the three starts, a machine that joins
-//! later, a second open, a reopen, a compiled pack that is inert until installed, a rooting made
-//! later. Named after step 3's VA ids (1.4) where they fit.
+//! Opening, pairing and restarting a vault under each start policy.
 
 use super::*;
+use crate::ReconnectPhase::{Ready,Fenced};
+use crate::walk::bench::{at,done};
+use crate::walk::paired::{compare,disk,hand_lane,interrupted_pack_work,land,offer,pair,proof};
+use crate::walk::verbs::verbs;
 use crate::fold::{FoldOutcome, fold_run};
 
-mod crypto_switch; // the encryption switch joined: the policy read at a seal, a seal parked, the inventory's question
-mod switch_drill; // the switch's first test, steps 0 to 2, and the three verbs of a key record
-mod switch_signatures; // the switch's piece 11: a policy act signed format 2, a receipt signed by the machine
+mod crypto_switch;
+mod switch_drill;
+mod switch_signatures;
 
 use crate::types::Receipt;
 use crate::verbs::VerbBody;
 use core_decls::grant::roles;
 use core_grant::GrantState;
 use core_machine::{MachineClass, MachineId};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Version};
+use core_pack_api::{Answer, Declaration, Version};
 use core_pack::Verdict;
 use core_people::acts::{Admitted, KIND_PERSON_ADMITTED};
 use core_people::{PersonId, PersonKind};
@@ -22,10 +24,6 @@ use core_rows::scope::Moment;
 use core_vault::{ActBody, RootedBy, SignedAct};
 use std::collections::BTreeMap;
 use std::time::Instant;
-
-fn at(n: u64) -> Times {
-    Times { recording: Moment(n), authority: Moment(n) }
-}
 
 fn args(store: StoreAt, keystore: Keystore, start: Start) -> OpenArgs {
     OpenArgs {
@@ -127,10 +125,6 @@ fn standing(gate: &Gate) -> Standing {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Start C, and the first commit row by row
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     let gate = open(Start::NoRootYet);
@@ -226,10 +220,6 @@ fn a_machine_with_no_profile_proves_its_outside_door_with_the_key_that_names_it(
     assert_eq!(MachineId::of_key(&signer.public()).0, gate.machine);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Start A and start B
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn va_1_start_a_roots_the_vault_in_one_commit_with_its_id_the_first_acts_fingerprint() {
     let gate = open(Start::OwnersKey);
@@ -300,10 +290,6 @@ fn start_b_roots_on_our_hosts_key_and_the_first_person_holds_no_key() {
     assert!(core_project::read_in_force(&view, root).is_some(), "the root project of start B is in force");
 }
 
-// ---------------------------------------------------------------------------------------------
-// The store on disk: a second open, a reopen
-// ---------------------------------------------------------------------------------------------
-
 /// Setting's notes: every later open writes the default rows of the keys new in this build;
 /// Schedule's: it arms the jobs in force. A compiled pack that is not installed brings its key
 /// (the key table is the build's) but none of its jobs runs here (PK-4).
@@ -347,25 +333,6 @@ fn sg_2_a_later_open_under_a_build_with_a_new_key_writes_its_default_in_one_comm
     assert_eq!(again.seq(), seq, "nothing new: a plain open writes nothing");
 }
 
-// ---------------------------------------------------------------------------------------------
-// A compiled pack, a later rooting, a machine that joins later
-// ---------------------------------------------------------------------------------------------
-
-struct Body {
-    pin: core_pack_api::Pin,
-}
-impl CompiledBody for Body {
-    fn pin(&self) -> core_pack_api::Pin {
-        self.pin.clone()
-    }
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Ok(Answer::default())
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
 /// A commit of a hand-made batch by the first person (the install verb's commit, cut short).
 fn commit_rows(gate: &mut Gate, what: &[u8], batch: Batch, times: Times) {
     let call = CallId::of(&[b"test", what]);
@@ -381,7 +348,7 @@ fn pk_4_a_compiled_pack_is_in_the_tables_and_its_verbs_are_inert_until_it_is_ins
     let send = Name::new("mail.message.send");
     let mut a = args(StoreAt::InMemory, Keystore::in_memory(), Start::NoRootYet);
     a.compiled = vec![mail.clone()];
-    a.bodies = vec![Arc::new(Body { pin: mail.pin() })];
+    a.bodies = vec![Arc::new(verbs(mail.pin(), |_| Ok(Answer::default())))];
     let mut gate = opened(Gate::open(a));
     assert!(gate.tables.verbs.get(&send).is_some(), "the build's declaration is in the tables");
     assert!(gate.tables.kinds.contains(&Name::new("mail.message")));
@@ -504,10 +471,6 @@ fn a_machine_that_joins_later_writes_only_its_storage_row_and_roots_nothing() {
     assert_eq!(gate.verbs.len(), crate::core_body::all().len(), "the table of verbs holds the core's verbs only");
 }
 
-// ---------------------------------------------------------------------------------------------
-// What `open` costs on a store whose log holds N acts (run by hand: `--ignored`)
-// ---------------------------------------------------------------------------------------------
-
 /// Admits `n` persons, each by an act the Owner signs, in commits of `per_commit` acts.
 fn admit_many(gate: &mut Gate, n: usize, per_commit: usize, times: Times) {
     let key = gate.signing_key.expect("the owner's key");
@@ -577,10 +540,6 @@ fn open_cost_by_the_number_of_acts_in_the_log() {
         println!("OPEN-COST acts={} commits={} open_ms={}", gate.folded.order().len(), gate.seq(), took.as_millis());
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Join B: start B's root project, and what `open` costs on 200 and 800 acts
-// ---------------------------------------------------------------------------------------------
 
 /// What `open` costs when it folds the log from the first act (no checkpoint): stores of 200 and
 /// 800 signed acts besides the rooting's, in a folder, opened three times each. Run once in
@@ -940,315 +899,143 @@ fn a_vault_that_holds_the_receiving_key_without_the_pin_is_given_the_pin() {
     assert!(gate.states_its_keys() && gate.folded.machine.signing_keys_of(&me).is_some(), "the missing pin is published and trusted");
 }
 
+fn door_key(gate: &Gate) -> core_secret::PublicKey {
+    let seq = gate.seq();
+    let key = gate
+        .keystore
+        .public(&gate.own_machine_key().expect("own key"))
+        .unwrap();
+    assert_eq!(MachineId::of_key(&key).0, gate.machine());
+    assert_eq!(gate.machine_signer_key(), Some(key));
+    assert_eq!(gate.ws_door_signer().unwrap().public(), key);
+    assert_eq!(gate.peer_signer().unwrap().public(), key);
+    let proof = gate.present_machine_key(CallId::of(&[b"prove door"]), at(2_000));
+    let Some(core_people::Presented::Key { key: presented, .. }) = proof else {
+        panic!("expected key proof");
+    };
+    assert_eq!(presented, key);
+    assert_eq!(gate.seq(), seq, "reading the door key must not write");
+    key
+}
+
+fn no_door_key(gate: &Gate) {
+    let seq = gate.seq();
+    assert!(gate.own_machine_key().is_none());
+    assert!(gate.ws_door_signer().is_none());
+    assert!(gate.peer_signer().is_none());
+    assert!(
+        gate.present_machine_key(CallId::of(&[b"prove door"]), at(2_000))
+            .is_none()
+    );
+    assert_eq!(gate.seq(), seq);
+}
+
 #[test]
 fn own_machine_key_and_ws_door_signer_across_gate_states() {
-    let assert_same_machine_key = |gate: &Gate, label: &str| {
-        let seq_before = gate.seq();
-        let handle = gate
-            .own_machine_key()
-            .unwrap_or_else(|| panic!("{label}: own_machine_key must be Some"));
-        let ws = gate
-            .ws_door_signer()
-            .unwrap_or_else(|| panic!("{label}: ws_door_signer must be Some"));
-        let peer = gate
-            .peer_signer()
-            .unwrap_or_else(|| panic!("{label}: peer_signer must be Some"));
-        let presented = gate
-            .present_machine_key(
-                CallId::of(&[b"own-machine-key-check", label.as_bytes()]),
-                at(2_000),
-            )
-            .unwrap_or_else(|| panic!("{label}: present_machine_key must be Some"));
-        let core_people::Presented::Key {
-            key: presented_key, ..
-        } = presented
-        else {
-            panic!("{label}: expected key proof");
-        };
-        let pub_key = gate.keystore.public(&handle).expect("handle held in keystore");
-        assert_eq!(ws.public(), pub_key, "{label}: ws_door_signer uses own_machine_key");
-        assert_eq!(peer.public(), pub_key, "{label}: peer_signer uses own_machine_key");
-        assert_eq!(
-            presented_key, pub_key,
-            "{label}: present_machine_key uses own_machine_key"
-        );
-        assert_eq!(
-            MachineId::of_key(&pub_key).0,
-            gate.machine,
-            "{label}: door key must hash to this machine's own id"
-        );
-        assert_eq!(
-            gate.seq(),
-            seq_before,
-            "{label}: reading the door signer writes nothing to the store"
-        );
-        pub_key
-    };
-
-    // 1. Start A (OwnersKey): machine's own key, never the owner's root signing key.
-    let mut owners = open(Start::OwnersKey);
-    let owners_machine_key = assert_same_machine_key(&owners, "Start::OwnersKey");
-    assert_ne!(
-        Some(owners_machine_key),
-        signer_public(&owners),
-        "Start::OwnersKey: door must not prove with the Owner's key"
-    );
-
-    // 2. Start B (HostedFor): machine's own key, never the host's root key.
     let account = Id::of(PURPOSE_FRESH, &[b"hosted-door-signer-account"]);
+    let mut home = open(Start::OwnersKey);
     let hosted = open(Start::HostedFor { account });
-    let hosted_machine_key = assert_same_machine_key(&hosted, "Start::HostedFor");
-    assert_ne!(
-        Some(hosted_machine_key),
-        signer_public(&hosted),
-        "Start::HostedFor: door must not prove with the host's key"
-    );
-
-    // 3. Start C (NoRootYet): fresh open, reopen on disk, and after rooting keep one key.
-    let data = tempfile::tempdir().expect("data folder");
-    let keys = tempfile::tempdir().expect("keys folder");
-    let ks = Keystore::open(keys.path()).expect("keystore");
-    let unrooted = opened(Gate::open(args(
-        StoreAt::Folder(data.path().to_path_buf()),
-        ks,
-        Start::NoRootYet,
-    )));
-    assert!(!unrooted.folded.rooted);
-    let unrooted_key = assert_same_machine_key(&unrooted, "Start::NoRootYet fresh");
-    assert_eq!(
-        Some(unrooted_key),
-        super::read_machine_key(&unrooted.store.snapshot()),
-        "Start::NoRootYet: key comes from the card-T26 machine_key row"
-    );
-    drop(unrooted);
-
-    let ks_reopen = Keystore::open(keys.path()).expect("keystore reopen");
-    let mut reopened = opened(Gate::open(args(
-        StoreAt::Folder(data.path().to_path_buf()),
-        ks_reopen,
-        Start::NoRootYet,
-    )));
-    assert!(!reopened.folded.rooted);
-    assert_eq!(
-        assert_same_machine_key(&reopened, "Start::NoRootYet reopened"),
-        unrooted_key,
-        "reopen keeps the same machine key"
-    );
-    reopened
-        .root(Start::OwnersKey, at(2_500))
-        .expect("rooting unrooted vault");
-    assert!(reopened.folded.rooted);
-    assert_eq!(
-        assert_same_machine_key(&reopened, "Start::NoRootYet after root"),
-        unrooted_key,
-        "rooting keeps the exact same machine key"
-    );
-    drop(reopened);
-
-    // 4. Start::Joining before pairing: no machine key yet -> None, nothing written.
-    let mut joining = open(Start::Joining);
-    let joining_seq = joining.seq();
-    assert!(joining.own_machine_key().is_none());
-    assert!(joining.ws_door_signer().is_none());
-    assert!(joining.peer_signer().is_none());
-    assert_eq!(joining.seq(), joining_seq);
-
-    // 5. Start::Joining after answer_pairing (before log arrives): proves with pairing key.
-    let show_call = CallId::of(&[b"door-signer-show-link"]);
-    let show_input = core_pack_api::ActInput {
-        args: postcard::to_allocvec(&crate::core_body::part_b::machine::ShowLinkArgs {
-            reach: core_grant::Reach::Vault,
-            answer: None,
-            temporary: None,
-        })
-        .expect("show link args"),
-        ..Default::default()
+    for gate in [&home, &hosted] {
+        assert_ne!(door_key(gate), signer_public(gate).expect("root key"));
     }
-    .encode();
-    let show_presented = owners
-        .present_signing_key(show_call, at(3_000))
-        .expect("owner key");
-    let crate::types::CallAnswer::Done { output, .. } = owners.call(
-        crate::types::CallReq {
-            call: show_call,
-            verb: crate::core_body::part_b::machine::SHOW_LINK,
-            input: show_input,
-            presented: show_presented,
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        },
-        at(3_000),
-    ) else {
-        panic!("show_link must succeed");
-    };
-    let offer: core_machine::pairing::ChallengeBoundPin =
-        postcard::from_bytes(&output).expect("ChallengeBoundPin decodes");
-    joining
-        .answer_pairing(&offer, at(3_001))
-        .expect("joining answers pairing");
-    let _ = assert_same_machine_key(&joining, "Start::Joining after answer_pairing");
+    let dir = tempfile::tempdir().unwrap();
+    let unrooted = || disk(dir.path(), Start::NoRootYet, 1_000).open().unwrap();
+    let gate = unrooted();
+    assert!(!gate.folded.rooted);
+    let key = door_key(&gate);
+    assert_eq!(read_machine_key(&gate.store.snapshot()), Some(key));
+    drop(gate);
+    let mut gate = unrooted();
+    assert!(!gate.folded.rooted);
+    assert_eq!(door_key(&gate), key);
+    gate.root(Start::OwnersKey, at(2_500)).unwrap();
+    assert!(gate.folded.rooted);
+    assert_eq!(door_key(&gate), key);
 
-    // 6. Missing key in keystore (even if another unrelated key is present): returns None in
-    //    both unrooted and rooted vaults, never inventing a key or returning an unrelated key.
-    let mut no_key_unrooted = open(Start::NoRootYet);
-    let mut stranger_ks = Keystore::in_memory();
-    let stranger_key = stranger_ks.generate();
-    no_key_unrooted.keystore = stranger_ks;
-    no_key_unrooted.signing_key = Some(stranger_key);
-    assert!(
-        no_key_unrooted.own_machine_key().is_none(),
-        "missing machine key in unrooted keystore must return None, never an unrelated key"
-    );
-    assert!(no_key_unrooted.ws_door_signer().is_none());
+    let mut joining = open(Start::Joining);
+    no_door_key(&joining);
+    let pin = offer(&mut home, None, 3_000);
+    let answer = joining.answer_pairing(&pin, at(3_001)).unwrap();
+    assert_eq!(door_key(&joining), answer.key);
 
-    let mut no_key_rooted = open(Start::OwnersKey);
-    let mut stranger_ks2 = Keystore::in_memory();
-    let stranger_key2 = stranger_ks2.generate();
-    no_key_rooted.keystore = stranger_ks2;
-    no_key_rooted.signing_key = Some(stranger_key2);
-    assert!(
-        no_key_rooted.own_machine_key().is_none(),
-        "missing machine key in rooted keystore must return None, never an unrelated key"
-    );
-    assert!(no_key_rooted.ws_door_signer().is_none());
+    for start in [Start::NoRootYet, Start::OwnersKey] {
+        let mut gate = open(start);
+        gate.keystore = Keystore::in_memory();
+        gate.signing_key = Some(gate.keystore.generate());
+        no_door_key(&gate);
+    }
 }
 
 #[test]
 fn joining_copy_recovers_door_and_peer_signer_after_restart_before_log() {
-    use crate::types::CallAnswer;
     let mut home = open(Start::OwnersKey);
-    let place = core_vault::log::log_place();
-    let link_call = CallId::of(&[b"show link for joining restart"]);
-    let show_args = crate::core_body::part_b::machine::ShowLinkArgs {
-        reach: core_grant::Reach::Vault,
-        answer: Some(core_machine::pairing::LinkAnswer {
-            owner: first_person(&home),
-            class: MachineClass::Yours,
-        }),
-        temporary: None,
+    let answer = core_machine::pairing::LinkAnswer {
+        owner: first_person(&home),
+        class: MachineClass::Yours,
     };
-    let input = core_pack_api::ActInput {
-        args: postcard::to_allocvec(&show_args).expect("encodes"),
-        ..core_pack_api::ActInput::default()
-    }
-    .encode();
-    let presented = home
-        .present_signing_key(link_call, at(1_100))
-        .expect("owner key");
-    let CallAnswer::Done { output, .. } = home.call(
-        crate::types::CallReq {
-            call: link_call,
-            verb: crate::core_body::part_b::machine::SHOW_LINK,
-            input,
-            presented,
-            for_whom: None,
-            place,
-        },
-        at(1_100),
-    ) else {
-        panic!("machine.show_link must succeed");
+    let pin = offer(&mut home, Some(answer), 1_100);
+    let dir = tempfile::tempdir().unwrap();
+    let join = || disk(dir.path(), Start::Joining, 1_000).open().unwrap();
+    let mut gate = join();
+    no_door_key(&gate);
+    let answer = gate.answer_pairing(&pin, at(1_200)).unwrap();
+    let machine = gate.machine();
+    assert_eq!(door_key(&gate), answer.key);
+    drop(gate);
+    let gate = join();
+    assert_eq!(gate.machine(), machine);
+    assert!(!gate.folded.rooted);
+    assert_eq!(door_key(&gate), answer.key);
+
+    // Recovering the transport identity does not admit callers before the log arrives.
+    let mut keys = Keystore::in_memory();
+    let key = keys.generate();
+    let call = CallId::of(&[b"probe bind before log"]);
+    let t = at(1_300);
+    let binding = [0x55; 32];
+    let message = gate.challenge_for(call, t).sealed_message(&binding);
+    let presented = core_people::Presented::SealedKey {
+        key: keys.public(&key).unwrap(),
+        signature: keys
+            .sign(
+                &key,
+                core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+                &message,
+            )
+            .unwrap(),
+        channel_binding: binding,
     };
-    let offer: core_machine::pairing::ChallengeBoundPin =
-        postcard::from_bytes(&output).expect("offer decodes");
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let data = dir.path().join("data");
-    let keys = dir.path().join("keys");
-    let ks = Keystore::open(&keys).expect("open keystore");
-    let mut joining = opened(Gate::open(args(StoreAt::Folder(data.clone()), ks, Start::Joining)));
-    assert!(joining.ws_door_signer().is_none());
-    assert!(joining.peer_signer().is_none());
-
-    let answer = joining
-        .answer_pairing(&offer, at(1_200))
-        .expect("joining answers pairing");
-    let answered_machine = joining.machine();
-    let signer_before = joining.ws_door_signer().expect("door signer after answer_pairing");
-    assert_eq!(MachineId::of_key(&signer_before.public()).0, answered_machine);
-    assert_eq!(joining.machine_signer_key(), Some(signer_before.public()));
     assert_eq!(
-        joining.peer_signer().expect("peer signer after answer_pairing").public(),
-        signer_before.public()
+        gate.bind_key(call, &presented, t).unwrap_err().word,
+        core_people::words::KEY_NOT_BOUND
     );
-    assert_eq!(MachineId::of_key(&answer.key).0, answered_machine);
-    drop(joining);
-
-    // Reopen before any vault log arrives: door signer and peer signer recover from the saved key,
-    // while admission rules stay unchanged (no caller is bound yet).
-    let ks2 = Keystore::open(&keys).expect("reopen keystore");
-    let reopened = opened(Gate::open(args(StoreAt::Folder(data), ks2, Start::Joining)));
-    assert_eq!(reopened.machine(), answered_machine);
-    assert!(!reopened.folded.rooted);
-    let signer_after = reopened
-        .ws_door_signer()
-        .expect("door signer recovered after restart before log");
-    assert_eq!(signer_after.public(), signer_before.public());
-    assert_eq!(reopened.machine_signer_key(), Some(signer_before.public()));
-    assert_eq!(
-        reopened
-            .peer_signer()
-            .expect("peer signer recovered after restart before log")
-            .public(),
-        signer_before.public()
-    );
-    let mut caller_ks = Keystore::in_memory();
-    let caller_h = caller_ks.generate();
-    let caller_pub = caller_ks.public(&caller_h).unwrap();
-    let probe_call = CallId::of(&[b"probe bind before log"]);
-    let ch = reopened.challenge_for(probe_call, at(1_300));
-    let binding = [0x55u8; 32];
-    let sig = caller_ks
-        .sign(
-            &caller_h,
-            core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
-            &ch.sealed_message(&binding),
-        )
-        .unwrap();
-    let refusal = reopened
-        .bind_key(
-            probe_call,
-            &core_people::Presented::SealedKey {
-                key: caller_pub,
-                signature: sig,
-                channel_binding: binding,
-            },
-            at(1_300),
-        )
-        .unwrap_err();
-    assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND);
 }
 
 #[test]
 fn p02_fix_after_restart_skips_refused_try_and_commits_from_fresh_snapshots() {
-    use core_base::fingerprint::Purpose;
-    use core_grant::Reach;
-    use core_replica::behind::{StoredBehind, move_copy, peer_copy};
-    use core_replica::{BehindMove, BehindState};
     use core_run::{ClosedAs, NewWork, StartedUnder, TryId, TryState, WorkId, WorkKind};
     use std::collections::BTreeSet;
 
-    fn land_batch(g: &mut Gate, tag: &[u8], batch: Batch, ms: u64) {
-        let commit = crate::tick::CoreCommit::new(g, crate::tick::VERB_TICK, tag).batch(batch);
-        crate::tick::land(g, commit, at(ms)).expect("setup commit lands");
-    }
-
-    fn inject_tries(g: &mut Gate, purpose: Purpose, ms: u64) -> (TryId, TryId, TryId) {
-        let mut cands: Vec<WorkId> = (0u32..32)
-            .map(|i| WorkId(Id::of(purpose, &[&i.to_be_bytes()])))
-            .collect();
-        cands.sort_by_key(|w| core_run::try_id_of(*w, 1, MachineId(g.machine), 1).0.to_stored());
-        let (bad_work, root_work, child_work) = (cands[0], cands[1], cands[2]);
-        let here = run_here(g, at(ms));
-        let holder = crate::tick::due::worker(g);
-        let named: BTreeSet<MachineId> = [MachineId(g.machine)].into_iter().collect();
-
-        let claim_one = |g: &mut Gate, work: WorkId, root: Option<WorkId>, tag: &[u8], ts: u64| {
+    // A missing work row makes the first claim unrecoverable. The other two share
+    // a root row, so both can close only if restart takes a fresh cut for each.
+    fn inject_tries(g: &mut Gate) -> [TryId; 3] {
+        let purpose = Purpose::new("test.p02_restart");
+        let mut work = [0u32, 1, 2].map(|n| WorkId(Id::of(purpose, &[&n.to_be_bytes()])));
+        work.sort_by_key(|w| {
+            core_run::try_id_of(*w, 1, MachineId(g.machine), 1)
+                .0
+                .to_stored()
+        });
+        let [bad, root, child] = work;
+        let here = run_here(g, at(10));
+        let worker = crate::tick::due::worker(g);
+        let mut claim = |work: WorkId, root, ms| {
             let new = NewWork {
                 work,
                 kind: WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
                 place: vault_place(),
                 paid: false,
-                named: named.clone(),
+                named: [MachineId(g.machine)].into_iter().collect(),
                 root,
                 started_under: StartedUnder {
                     act: work.0,
@@ -1256,585 +1043,243 @@ fn p02_fix_after_restart_skips_refused_try_and_commits_from_fresh_snapshots() {
                 },
                 parent: None,
             };
-            let (tr, batch) =
-                core_run::enqueue(&g.store.snapshot(), &here, new, 60_000).expect("enqueue");
-            land_batch(g, &[tag, b"_enq"].concat(), batch, ts);
-            let batch = core_run::claim(&g.store.snapshot(), &here, tr, holder, 60_000, None)
-                .expect("claim");
-            land_batch(g, &[tag, b"_clm"].concat(), batch, ts + 1);
-            tr
+            let (id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 60_000).unwrap();
+            land(g, batch, ms);
+            let batch =
+                core_run::claim(&g.store.snapshot(), &here, id, worker, 60_000, None).unwrap();
+            land(g, batch, ms + 1);
+            id
         };
-
-        let t_bad = claim_one(g, bad_work, None, b"bad", ms);
-        let t_root = claim_one(g, root_work, None, b"root", ms + 2);
-        let t_child = claim_one(g, child_work, Some(root_work), b"child", ms + 4);
-        assert!(t_bad.0.to_stored() < t_root.0.to_stored());
-        assert!(t_root.0.to_stored() < t_child.0.to_stored());
-
-        // Delete bad_work's work row while leaving t_bad open so recover_after_restart
-        // refuses t_bad with NO_SUCH_WORK (not FENCE_STOOD_DOWN).
-        let bad_key = core_run::work_key(bad_work);
-        let ver = g
-            .store
-            .snapshot()
-            .get(&bad_key)
-            .expect("bad work stored")
-            .version();
-        let drop_bad = Batch::new()
-            .expect(bad_key.clone(), Expected::Version(ver))
-            .delete(bad_key);
-        land_batch(g, b"drop_bad_work", drop_bad, ms + 6);
-        (t_bad, t_root, t_child)
+        let ids = [
+            claim(bad, None, 10),
+            claim(root, None, 12),
+            claim(child, Some(root), 14),
+        ];
+        assert!(
+            ids.windows(2)
+                .all(|w| w[0].0.to_stored() < w[1].0.to_stored())
+        );
+        let key = core_run::work_key(bad);
+        let version = g.store.snapshot().get(&key).unwrap().version();
+        let batch = Batch::new()
+            .expect(key.clone(), Expected::Version(version))
+            .delete(key);
+        land(g, batch, 16);
+        ids
     }
 
-    // 1. Sole-machine Home reopen: skips refused t_bad and commits both t_root and t_child
-    //    (which share root_work's row version) from fresh snapshots.
-    let home_dir = tempfile::tempdir().expect("home tempdir");
-    let open_home = |ms: u64, start: Start| {
-        OpenArgs::new(
-            StoreAt::Folder(home_dir.path().join("data")),
-            Keystore::open(&home_dir.path().join("keys")).expect("keystore"),
-            at(ms),
-        )
-        .start(start)
-        .first_person("Owner")
-        .open()
-    };
-    let mut g = opened(open_home(1, Start::OwnersKey));
-    let (t_bad, t_root, t_child) = inject_tries(&mut g, Purpose::new("test.p02_sole"), 10);
-    drop(g);
-
-    let g = open_home(50, Start::NoRootYet).expect("sole home opens despite refused try");
-    assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Ready);
-    assert!(g.reconnect_state().reclaimed_after_restart);
-    let view = g.store.snapshot();
-    assert_eq!(
-        core_run::read_try(&view, t_bad).expect("t_bad").state(),
-        TryState::Claimed
-    );
-    for tr in [t_root, t_child] {
-        let row = core_run::read_try(&view, tr).expect("recovered try");
-        assert_eq!(row.state(), TryState::Closed);
-        assert_eq!(row.closed_as(), Some(&ClosedAs::Lapsed));
+    for start in [Start::OwnersKey, Start::Joining] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gate = disk(dir.path(), start, 1).open().unwrap();
+        let home = if gate.folded.rooted {
+            None
+        } else {
+            let mut home = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1))
+                .start(Start::OwnersKey)
+                .first_person("Owner")
+                .open()
+                .unwrap();
+            pair(&mut home, &mut gate, None, 3);
+            crate::receive::exchange(&mut home, &mut gate, at(6));
+            Some(home)
+        };
+        let [bad, root, child] = inject_tries(&mut gate);
+        drop(gate);
+        let start = if home.is_some() {
+            Start::Joining
+        } else {
+            Start::NoRootYet
+        };
+        let mut gate = disk(dir.path(), start, 50).open().unwrap();
+        if let Some(home) = home {
+            assert_eq!(gate.reconnect_state().phase, Fenced);
+            let e = proof(MachineId(home.machine), 60);
+            compare(&mut gate, e);
+            hand_lane(&mut gate, e);
+            let report = gate
+                .reconnect_and_replay(e, vec![], at(60), None, false)
+                .unwrap();
+            assert_eq!(report.phase, Ready, "{report:?}");
+            assert_eq!(report.reclaimed_tries, 2);
+        }
+        assert_eq!(gate.reconnect_state().phase, Ready);
+        assert!(gate.reconnect_state().reclaimed_after_restart);
+        let view = gate.store.snapshot();
+        assert_eq!(
+            core_run::read_try(&view, bad).unwrap().state(),
+            TryState::Claimed
+        );
+        for recovered in [root, child] {
+            let row = core_run::read_try(&view, recovered).unwrap();
+            assert_eq!(row.state(), TryState::Closed);
+            assert_eq!(row.closed_as(), Some(&ClosedAs::Lapsed));
+        }
+        let ready: BTreeSet<_> = core_run::ready(&view)
+            .into_iter()
+            .map(|id| {
+                core_run::read_try(&view, id)
+                    .unwrap()
+                    .goes_on_from()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(ready, [root, child].into_iter().collect());
     }
-    let ready: BTreeSet<TryId> = core_run::ready(&view)
-        .into_iter()
-        .filter_map(|id| core_run::read_try(&view, id).and_then(|t| t.goes_on_from()))
-        .collect();
-    assert_eq!(ready, [t_root, t_child].into_iter().collect());
-
-    // 2. Multi-machine copy: reaches and stays Ready through reconnect_and_replay despite
-    //    a refused try and two shared-root recoverable tries.
-    let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
-    let open_leaf = |ms: u64| {
-        OpenArgs::new(
-            StoreAt::Folder(leaf_dir.path().join("data")),
-            Keystore::open(&leaf_dir.path().join("keys")).expect("leaf keystore"),
-            at(ms),
-        )
-        .start(Start::Joining)
-        .first_person("Owner")
-        .open()
-        .expect("leaf opens")
-    };
-    let mut home = opened(
-        OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1))
-            .start(Start::OwnersKey)
-            .first_person("Owner")
-            .open(),
-    );
-    let mut leaf = open_leaf(2);
-    let link_args = crate::core_body::part_b::machine::ShowLinkArgs {
-        reach: Reach::Vault,
-        answer: None,
-        temporary: None,
-    };
-    let link_call = CallId::of(&[b"p02_pair_link"]);
-    let link_presented = home.present_signing_key(link_call, at(3)).expect("sign");
-    let crate::CallAnswer::Done { output, .. } = home.call(
-        crate::CallReq {
-            call: link_call,
-            verb: crate::core_body::part_b::machine::SHOW_LINK,
-            presented: link_presented,
-            input: core_pack_api::ActInput {
-                args: postcard::to_allocvec(&link_args).expect("encode"),
-                ..Default::default()
-            }
-            .encode(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        },
-        at(3),
-    ) else {
-        panic!("show_link must succeed");
-    };
-    let answer = leaf
-        .answer_pairing(&postcard::from_bytes(&output).expect("offer"), at(4))
-        .expect("answer pairing");
-    let redeem_call = CallId::of(&[b"p02_pair_redeem"]);
-    let redeem_presented = home.present_signing_key(redeem_call, at(5)).expect("sign");
-    assert!(matches!(
-        home.call(
-            crate::CallReq {
-                call: redeem_call,
-                verb: crate::core_body::part_b::machine::REDEEM,
-                presented: redeem_presented,
-                input: core_pack_api::ActInput {
-                    args: postcard::to_allocvec(&answer).expect("encode"),
-                    ..Default::default()
-                }
-                .encode(),
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(5),
-        ),
-        crate::CallAnswer::Done { .. }
-    ));
-    crate::receive::exchange(&mut home, &mut leaf, at(6));
-
-    let (lt_bad, lt_root, lt_child) = inject_tries(&mut leaf, Purpose::new("test.p02_leaf"), 10);
-    drop(leaf);
-
-    let mut leaf = open_leaf(50);
-    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Fenced);
-    let peer = MachineId(home.machine);
-    let exchange = crate::ReconnectExchange {
-        peer,
-        home_term: 1,
-        cut: Id::of(Purpose::new("test.p02_leaf"), &[b"cut"]),
-        exchange_id: Id::of(Purpose::new("test.p02_leaf"), &[b"exchange"]),
-        authenticated_at: Moment(60),
-        expires_at: Some(Moment(160)),
-    };
-    let by = match peer_copy(&leaf.store.snapshot(), peer).state {
-        StoredBehind::NotFilled => BehindMove::Fill,
-        StoredBehind::CaughtUp => BehindMove::Change,
-        other => panic!("unexpected peer copy state: {other:?}"),
-    };
-    let behind = move_copy(&leaf.store.snapshot(), peer, by, BehindState::Behind, None)
-        .expect("mark behind");
-    land_batch(&mut leaf, b"cmp_behind", behind, 60);
-    let cmp = core_replica::exchanged(
-        &leaf.store.snapshot(),
-        peer,
-        exchange.cut,
-        exchange.cut,
-        exchange.authenticated_at,
-    )
-    .expect("exchanged");
-    land_batch(&mut leaf, b"cmp_done", cmp, 60);
-    leaf.set_authority_snapshot(crate::AuthoritySnapshot {
-        home_term: exchange.home_term,
-        contact_generation: 60,
-        state: crate::HomeLinkState::Handed,
-        executor_epoch: 2,
-        account_epoch: 3,
-        expires_at: exchange.expires_at,
-    });
-
-    let report = leaf
-        .reconnect_and_replay(exchange, vec![], at(60), None, false)
-        .expect("multi-machine reconnect stays Ready despite refused try");
-    assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
-    assert_eq!(report.reclaimed_tries, 2);
-    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Ready);
-    assert!(leaf.reconnect_state().reclaimed_after_restart);
-    let view = leaf.store.snapshot();
-    assert_eq!(
-        core_run::read_try(&view, lt_bad).expect("lt_bad").state(),
-        TryState::Claimed
-    );
-    let leaf_ready: BTreeSet<TryId> = core_run::ready(&view)
-        .into_iter()
-        .filter_map(|id| core_run::read_try(&view, id).and_then(|t| t.goes_on_from()))
-        .collect();
-    assert_eq!(leaf_ready, [lt_root, lt_child].into_iter().collect());
-}
-
-fn p02_land_batch(g: &mut Gate, tag: &[u8], batch: Batch, ms: u64) {
-    let commit = crate::tick::CoreCommit::new(g, crate::tick::VERB_TICK, tag).batch(batch);
-    crate::tick::land(g, commit, at(ms)).expect("setup commit lands");
-}
-
-fn p02_pair_home_and_leaf(home: &mut Gate, leaf: &mut Gate, ms: u64) {
-    use core_grant::Reach;
-    let link_args = crate::core_body::part_b::machine::ShowLinkArgs {
-        reach: Reach::Vault,
-        answer: None,
-        temporary: None,
-    };
-    let link_call = CallId::of(&[b"p02_clean_pair_link", &ms.to_le_bytes()]);
-    let link_presented = home.present_signing_key(link_call, at(ms)).expect("sign");
-    let crate::CallAnswer::Done { output, .. } = home.call(
-        crate::CallReq {
-            call: link_call,
-            verb: crate::core_body::part_b::machine::SHOW_LINK,
-            presented: link_presented,
-            input: core_pack_api::ActInput {
-                args: postcard::to_allocvec(&link_args).expect("encode"),
-                ..Default::default()
-            }
-            .encode(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        },
-        at(ms),
-    ) else {
-        panic!("show_link must succeed");
-    };
-    let answer = leaf
-        .answer_pairing(&postcard::from_bytes(&output).expect("offer"), at(ms + 1))
-        .expect("answer pairing");
-    let redeem_call = CallId::of(&[b"p02_clean_pair_redeem", &ms.to_le_bytes()]);
-    let redeem_presented = home
-        .present_signing_key(redeem_call, at(ms + 2))
-        .expect("sign");
-    assert!(matches!(
-        home.call(
-            crate::CallReq {
-                call: redeem_call,
-                verb: crate::core_body::part_b::machine::REDEEM,
-                presented: redeem_presented,
-                input: core_pack_api::ActInput {
-                    args: postcard::to_allocvec(&answer).expect("encode"),
-                    ..Default::default()
-                }
-                .encode(),
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(ms + 2),
-        ),
-        crate::CallAnswer::Done { .. }
-    ));
-    crate::receive::exchange(home, leaf, at(ms + 3));
-}
-
-fn p02_compare_peer(g: &mut Gate, e: crate::ReconnectExchange, tag: &[u8]) {
-    use core_replica::behind::{StoredBehind, move_copy, peer_copy};
-    use core_replica::{BehindMove, BehindState};
-    let by = match peer_copy(&g.store.snapshot(), e.peer).state {
-        StoredBehind::NotFilled => Some(BehindMove::Fill),
-        StoredBehind::CaughtUp => Some(BehindMove::Change),
-        StoredBehind::Behind => None,
-        other => panic!("unexpected peer copy state: {other:?}"),
-    };
-    if let Some(by) = by {
-        let behind = move_copy(&g.store.snapshot(), e.peer, by, BehindState::Behind, None)
-            .expect("mark behind");
-        p02_land_batch(g, &[tag, b"_behind"].concat(), behind, e.authenticated_at.0);
-    }
-    let cmp = core_replica::exchanged(
-        &g.store.snapshot(),
-        e.peer,
-        e.cut,
-        e.cut,
-        e.authenticated_at,
-    )
-    .expect("exchanged");
-    p02_land_batch(g, &[tag, b"_done"].concat(), cmp, e.authenticated_at.0);
 }
 
 #[test]
 fn p02_clean_paired_home_reopen_without_fence_or_open_tries_allows_home_jobs() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::tick::TickBudget;
+    use crate::walk::paired::owner;
+    use core_decls::schedule::{JobDecl, When};
+    use core_pack_api::ActInput;
+    use core_pack_api::{BodyForm, VerbDecl};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    struct CountingHomeJobBody {
-        pin: core_pack_api::Pin,
-        job: Name,
-        runs: Arc<AtomicUsize>,
-    }
-    impl CompiledBody for CountingHomeJobBody {
-        fn pin(&self) -> core_pack_api::Pin {
-            self.pin.clone()
-        }
-        fn call(
-            &self,
-            name: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &[u8],
-            _: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            if name == &self.job {
-                self.runs.fetch_add(1, Ordering::SeqCst);
-            }
-            Ok(Answer::default())
-        }
-        fn hook(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    let pack_name = Name::new("homejob");
-    let job_name = Name::new("homejob.pulse");
-    let form_name = Name::new("homejob.unit");
-    let mut decl = Declaration::new(pack_name, Version::new(1, 0, 0));
-    decl.body = core_pack_api::BodyForm::Compiled;
-    decl.verbs = vec![core_pack_api::VerbDecl::read(
-        job_name.clone(),
-        form_name.clone(),
-        form_name,
-    )];
+    let job = Name::new("homejob.pulse");
+    let form = Name::new("homejob.unit");
+    let mut decl = Declaration::new(Name::new("homejob"), Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.verbs = vec![VerbDecl::read(job.clone(), form.clone(), form)];
     decl.jobs = vec![
-        core_decls::schedule::JobDecl::new(
-            job_name.clone(),
-            core_decls::schedule::When::Every { period_ms: 100 },
-        )
-        .on_the_home_machine()
-        .may_be_taken_again()
-        .under_power(job_name.clone()),
+        JobDecl::new(job.clone(), When::Every { period_ms: 100 })
+            .on_the_home_machine()
+            .may_be_taken_again()
+            .under_power(job.clone()),
     ];
-    decl.grant_asked.powers.insert(job_name.clone());
+    decl.grant_asked.powers.insert(job.clone());
 
     let runs = Arc::new(AtomicUsize::new(0));
-    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(CountingHomeJobBody {
-        pin: decl.pin(),
-        job: job_name,
-        runs: runs.clone(),
-    });
-
-    let home_dir = tempfile::tempdir().expect("home tempdir");
-    let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
-    let open_home = |ms: u64, start: Start| {
-        opened(
-            OpenArgs::new(
-                StoreAt::Folder(home_dir.path().join("data")),
-                Keystore::open(&home_dir.path().join("keys")).expect("home keystore"),
-                at(ms),
-            )
+    let counter = runs.clone();
+    let body = Arc::new(verbs(decl.pin(), move |call| {
+        if *call.verb == job {
+            counter.fetch_add(1, SeqCst);
+        }
+        Ok(Answer::default())
+    }));
+    let home_dir = tempfile::tempdir().unwrap();
+    let peer_dir = tempfile::tempdir().unwrap();
+    let home_at = |ms, start| {
+        disk(home_dir.path(), start, ms)
             .compiled(vec![decl.clone()])
             .bodies(vec![body.clone()])
-            .start(start)
-            .first_person("Owner")
-            .open(),
-        )
+            .open()
+            .unwrap()
     };
-    let open_leaf = |ms: u64| {
-        opened(
-            OpenArgs::new(
-                StoreAt::Folder(leaf_dir.path().join("data")),
-                Keystore::open(&leaf_dir.path().join("keys")).expect("leaf keystore"),
-                at(ms),
-            )
-            .start(Start::Joining)
-            .first_person("Owner")
-            .open(),
-        )
+    let peer_at = |ms| disk(peer_dir.path(), Start::Joining, ms).open().unwrap();
+    let mut home = home_at(1_000, Start::OwnersKey);
+    let input = ActInput {
+        args: decl.encode(),
+        ..Default::default()
     };
+    done(owner(&mut home, core_pack::verbs::INSTALL, input, 1_010));
+    let report = home.tick(at(1_020), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
 
-    let mut home = open_home(1_000, Start::OwnersKey);
-    let install_call = CallId::of(&[b"p02_clean_homejob_install"]);
-    let install_presented = home
-        .present_signing_key(install_call, at(1_010))
-        .expect("owner signing key");
-    let installed = home.call(
-        crate::CallReq {
-            call: install_call,
-            verb: core_pack::verbs::INSTALL,
-            presented: install_presented,
-            input: core_pack_api::ActInput {
-                args: decl.encode(),
-                ..Default::default()
-            }
-            .encode(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        },
-        at(1_010),
-    );
-    assert!(
-        matches!(installed, crate::CallAnswer::Done { .. }),
-        "pack.install must succeed: {installed:?}"
-    );
-    let boot_tick = home.tick(at(1_020), crate::tick::TickBudget::default());
-    assert!(boot_tick.refused.is_empty(), "{:?}", boot_tick.refused);
-
-    let mut leaf = open_leaf(1_030);
-    p02_pair_home_and_leaf(&mut home, &mut leaf, 1_040);
+    let mut peer = peer_at(1_030);
+    pair(&mut home, &mut peer, None, 1_040);
+    crate::receive::exchange(&mut home, &mut peer, at(1_043));
     assert!(!sole_local_copy(&home));
     assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
-    let before = runs.load(Ordering::SeqCst);
 
-    // Clean paired Home reopen: no saved reconnect fence and 0 open tries.
-    drop(home);
-    let mut home = open_home(2_000, Start::NoRootYet);
-    assert!(!sole_local_copy(&home));
-    assert!(clean_paired_home_reopen(&home));
-    assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
-    assert_eq!(home.reconnect_state().reason, None);
-    assert!(home.may_act_now(at(2_000), None).is_ok());
-
-    let report = home.tick(at(2_000), crate::tick::TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert!(
-        runs.load(Ordering::SeqCst) > before,
-        "local HomeMachine job must run after clean paired Home reopen"
-    );
-
-    // No reconnect progress record was persisted, so a second clean reopen stays Ready.
-    let before_second = runs.load(Ordering::SeqCst);
-    drop(home);
-    let mut home = open_home(3_000, Start::NoRootYet);
-    assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
-    assert!(home.may_act_now(at(3_000), None).is_ok());
-    let second = home.tick(at(3_000), crate::tick::TickBudget::default());
-    assert!(second.refused.is_empty(), "{:?}", second.refused);
-    assert!(runs.load(Ordering::SeqCst) > before_second);
-
-    // A paired non-Home leaf with 0 open tries and no saved reconnect fence stays Fenced.
-    drop(leaf);
-    let mut leaf = open_leaf(3_100);
-    assert!(!clean_paired_home_reopen(&leaf));
-    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Fenced);
-    assert!(leaf.may_act_now(at(3_100), None).is_err());
+    for ms in [2_000, 3_000] {
+        let before = runs.load(SeqCst);
+        drop(home);
+        home = home_at(ms, Start::NoRootYet);
+        assert!(!sole_local_copy(&home));
+        assert!(clean_paired_home_reopen(&home));
+        assert_eq!(home.reconnect_state().phase, Ready);
+        assert_eq!(home.reconnect_state().reason, None);
+        home.may_act_now(at(ms), None).unwrap();
+        let report = home.tick(at(ms), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(
+            runs.load(SeqCst) > before,
+            "home job did not run on reopen at {ms}"
+        );
+    }
+    drop(peer);
+    let mut peer = peer_at(3_100);
+    assert!(!clean_paired_home_reopen(&peer));
+    assert_eq!(peer.reconnect_state().phase, Fenced);
+    assert!(peer.may_act_now(at(3_100), None).is_err());
 }
 
 #[test]
 fn p02_paired_home_reopen_with_saved_fence_or_open_try_stays_fenced() {
-    use core_base::fingerprint::Purpose;
-    use core_run::{NewPackWork, StartedUnder, TryState};
+    use core_run::{TryState, read_try, ready};
 
-    let open_home = |dir: &tempfile::TempDir, ms: u64, start: Start| {
-        opened(
-            OpenArgs::new(
-                StoreAt::Folder(dir.path().join("data")),
-                Keystore::open(&dir.path().join("keys")).expect("home keystore"),
-                at(ms),
-            )
-            .start(start)
-            .first_person("Owner")
-            .open(),
-        )
-    };
-    let open_leaf = |dir: &tempfile::TempDir, ms: u64| {
-        opened(
-            OpenArgs::new(
-                StoreAt::Folder(dir.path().join("data")),
-                Keystore::open(&dir.path().join("keys")).expect("leaf keystore"),
-                at(ms),
-            )
-            .start(Start::Joining)
-            .first_person("Owner")
-            .open(),
-        )
-    };
-
-    // (a) A paired Home with 0 open tries and a saved reconnect fence stays Fenced on reopen
-    //     and `may_act_now` fails until `reconnect_and_replay` completes.
-    {
-        let home_dir = tempfile::tempdir().expect("home tempdir");
-        let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
-        let mut home = open_home(&home_dir, 1, Start::OwnersKey);
-        let mut leaf = open_leaf(&leaf_dir, 2);
-        p02_pair_home_and_leaf(&mut home, &mut leaf, 3);
-        assert!(!sole_local_copy(&home));
-        assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
-
-        home.rotate_reconnect_fence(crate::ReconnectBlockReason::RestartFenced);
-        drop(home);
-
-        let mut home = open_home(&home_dir, 100, Start::NoRootYet);
-        assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
-        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Fenced);
-        assert!(home.may_act_now(at(100), None).is_err());
-
-        let exchange = crate::ReconnectExchange {
-            peer: MachineId(leaf.machine),
-            home_term: 1,
-            cut: Id::of(Purpose::new("test.p02_saved_fence"), &[b"cut"]),
-            exchange_id: Id::of(Purpose::new("test.p02_saved_fence"), &[b"exchange"]),
-            authenticated_at: Moment(102),
-            expires_at: Some(Moment(202)),
-        };
-        p02_compare_peer(&mut home, exchange, b"saved_fence_cmp");
-        let report = home
-            .reconnect_and_replay(exchange, vec![], at(102), None, false)
-            .expect("reconnect succeeds");
-        assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
-        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
-        assert!(home.may_act_now(at(102), None).is_ok());
+    #[derive(Clone, Copy)]
+    enum Restart {
+        SavedFence,
+        OpenTry,
+        OpenTryThenTick,
     }
-
-    // (b) A paired Home with no saved reconnect fence and an interrupted open earlier-boot try
-    //     stays Fenced on reopen and `may_act_now` fails until `reconnect_and_replay` completes.
-    {
-        let home_dir = tempfile::tempdir().expect("home tempdir");
-        let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
-        let mut home = open_home(&home_dir, 1, Start::OwnersKey);
-        let mut leaf = open_leaf(&leaf_dir, 2);
-        p02_pair_home_and_leaf(&mut home, &mut leaf, 3);
+    for restart in [
+        Restart::SavedFence,
+        Restart::OpenTry,
+        Restart::OpenTryThenTick,
+    ] {
+        let home_dir = tempfile::tempdir().unwrap();
+        let peer_dir = tempfile::tempdir().unwrap();
+        let mut home = disk(home_dir.path(), Start::OwnersKey, 1).open().unwrap();
+        let mut peer = disk(peer_dir.path(), Start::Joining, 2).open().unwrap();
+        pair(&mut home, &mut peer, None, 3);
+        crate::receive::exchange(&mut home, &mut peer, at(6));
         assert!(!sole_local_copy(&home));
-
-        let here = run_here(&home, at(12));
-        let pack = Name::new("notes");
-        let kind = Name::new("notes.index");
-        let new = NewPackWork {
-            pack: &pack,
-            kind: &kind,
-            may_be_taken_again: true,
-            tried_again_on: &[],
-            key: b"p02_open_try",
-            bytes: &[],
-            place: core_vault::log::log_place(),
-            started_under: StartedUnder {
-                act: Id::of(Purpose::new("test.p02_open_try"), &[b"act"]),
-                grant: None,
-            },
-            asker: None,
-            started_by: None,
+        assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
+        let interrupted = match restart {
+            Restart::SavedFence => {
+                home.rotate_reconnect_fence(crate::ReconnectBlockReason::RestartFenced);
+                None
+            }
+            Restart::OpenTry | Restart::OpenTryThenTick => {
+                let id = interrupted_pack_work(&mut home);
+                let running = read_try(&home.store.snapshot(), id).unwrap();
+                assert_eq!(running.state(), TryState::Running);
+                Some((id, running))
+            }
         };
-        let work = core_run::pack_work_id(new.pack, new.kind, new.key);
-        let batch =
-            core_run::enqueue_pack_work(&home.store.snapshot(), &here, new, 60).expect("enqueue");
-        p02_land_batch(&mut home, b"p02_open_try_enq", batch, 12);
-        let view = home.store.snapshot();
-        let tr = core_run::open_try_of(&view, work)
-            .expect("open try exists")
-            .id();
-        let holder = crate::tick::due::worker(&home);
-        let batch = core_run::claim_and_start(&view, &here, tr, holder, 60, true, None)
-            .expect("claim and start");
-        p02_land_batch(&mut home, b"p02_open_try_start", batch, 13);
         drop(home);
-
-        let mut home = open_home(&home_dir, 100, Start::NoRootYet);
+        let mut home = disk(home_dir.path(), Start::NoRootYet, 100).open().unwrap();
         assert!(!sole_local_copy(&home));
-        assert!(!clean_paired_home_reopen(&home));
-        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Fenced);
-        assert!(!home.reconnect_state().reclaimed_after_restart);
+        // The saved fence is checked separately on open, even when no tries remain.
+        assert_eq!(clean_paired_home_reopen(&home), interrupted.is_none());
+        assert_eq!(home.reconnect_state().phase, Fenced);
         assert!(home.may_act_now(at(100), None).is_err());
-        assert_eq!(
-            core_run::read_try(&home.store.snapshot(), tr)
-                .expect("try still present")
-                .state(),
-            TryState::Running
-        );
-
-        let exchange = crate::ReconnectExchange {
-            peer: MachineId(leaf.machine),
-            home_term: 1,
-            cut: Id::of(Purpose::new("test.p02_open_try"), &[b"cut"]),
-            exchange_id: Id::of(Purpose::new("test.p02_open_try"), &[b"exchange"]),
-            authenticated_at: Moment(102),
-            expires_at: Some(Moment(202)),
-        };
-        p02_compare_peer(&mut home, exchange, b"open_try_cmp");
+        if let Some((id, running)) = &interrupted {
+            assert!(!home.reconnect_state().reclaimed_after_restart);
+            assert_eq!(
+                read_try(&home.store.snapshot(), *id).as_ref(),
+                Some(running)
+            );
+            if matches!(restart, Restart::OpenTryThenTick) {
+                home.tick(at(101), crate::tick::TickBudget::default());
+                let view = home.store.snapshot();
+                assert_eq!(read_try(&view, *id).as_ref(), Some(running));
+                assert!(ready(&view).is_empty());
+            }
+        } else {
+            assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
+        }
+        let e = proof(MachineId(peer.machine), 102);
+        compare(&mut home, e);
         let report = home
-            .reconnect_and_replay(exchange, vec![], at(102), None, false)
-            .expect("reconnect succeeds");
-        assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
-        assert_eq!(report.reclaimed_tries, 1);
-        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
-        assert!(home.reconnect_state().reclaimed_after_restart);
-        assert!(home.may_act_now(at(102), None).is_ok());
+            .reconnect_and_replay(e, vec![], at(102), None, false)
+            .unwrap();
+        assert_eq!(report.phase, Ready, "{report:?}");
+        assert_eq!(home.reconnect_state().phase, Ready);
+        home.may_act_now(at(102), None).unwrap();
+        if let Some((id, _)) = interrupted {
+            assert_eq!(report.reclaimed_tries, 1);
+            assert!(home.reconnect_state().reclaimed_after_restart);
+            let view = home.store.snapshot();
+            let ready = ready(&view);
+            assert_eq!(ready.len(), 1);
+            assert_eq!(read_try(&view, ready[0]).unwrap().goes_on_from(), Some(id));
+        } else {
+            assert_eq!(report.reclaimed_tries, 0);
+        }
     }
 }
 

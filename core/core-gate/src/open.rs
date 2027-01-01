@@ -8,8 +8,6 @@ pub(crate) use core_gate_read::overlay;
 mod rooting;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod witness;
 
 use crate::folded::{FoldContext, Folded};
 use crate::tables::{CoreRow, core_decl, jobs_for_schedule, kinds_for_store, open_tables_from};

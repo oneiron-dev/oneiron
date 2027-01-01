@@ -2,6 +2,7 @@
 //! in a Gate with a scripted far side. The request leaves once for its act; the act run again is handed the first
 //! answer; the receipt states the cost the body read from it, and the act's hold on a line is settled at that cost.
 
+use super::issuer::{at, decode, done, encode, tick};
 use core_base::register::{Name, Refusal};
 use core_base::{Id, Purpose};
 use core_decls::secret::{RequestClass, RequestShape};
@@ -9,7 +10,7 @@ use core_decls::setting::{Loss, SlotValue, Value};
 use core_gate::effect::{FirstAnswer, LookUp, OutsidePort, SendOutcome, paid_read_of};
 use core_gate::open::{OpenArgs, Start, StoreAt};
 use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, Times};
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports};
 use core_line::{HeldFor, HoldStage, LineId, LineSpec, Unit, UnitClass};
 use core_machine::MachineId;
 use core_pack_api::{
@@ -17,11 +18,9 @@ use core_pack_api::{
     FarAnswer, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortCall, PortDecl, PortOperation,
     Quote, Reach, RequestFrame, Undo, VerbDecl, Version,
 };
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use core_rows::store::{Expected, RowKey, View};
 use core_secret::Keystore;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -245,20 +244,8 @@ fn answered(status: u16, body: &str) -> SendOutcome {
 fn id(s: &str) -> Id {
     Id::of(Purpose::new("test.paid_read"), &[s.as_bytes()])
 }
-fn at(n: u64) -> Times {
-    Times {
-        authority: Moment(n),
-        recording: Moment(n),
-    }
-}
 fn home() -> Place {
     Place::whole_world(id("home"))
-}
-fn encode<T: Serialize>(a: &T) -> Vec<u8> {
-    postcard::to_allocvec(a).unwrap()
-}
-fn decode<T: DeserializeOwned>(b: &[u8]) -> T {
-    postcard::from_bytes(b).unwrap()
 }
 fn cost() -> Option<Cost> {
     Some(Cost::actual(UNIT, COST))
@@ -295,8 +282,7 @@ impl Bench {
             now: 1_000,
         };
         bench.host("pack.install", declaration().encode());
-        let report = bench.gate.tick(at(1_500), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        tick(&mut bench.gate, 1_500);
         bench.now = 2_000;
         bench
     }
@@ -376,13 +362,6 @@ impl Bench {
     fn first_answer(&self, call: &str) -> Option<FirstAnswer> {
         let row = paid_read_of(&self.gate.store_snapshot(), &CallId(id(call)));
         row.expect("the row of the act's paid read").answer
-    }
-}
-
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-    match answer {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("{other:?}"),
     }
 }
 

@@ -1,18 +1,14 @@
-//! Two (and three) machines of one vault, each a Gate over its own `Store::open_in_memory()`, set
-//! up through the Gate's own entries: machine A opens with `Gate::open` in start A (the first
-//! commit and the rooting: the first machine's Grant to hold the vault and its level are in it);
-//! machines B and C open with `Start::Joining` (their first commit is their store row alone). The
-//! pairing goes through `call` on A by the Owner (`machine.show_link`, `machine.redeem`, its two
-//! acts folded as one run by the commit door) and `Gate::answer_pairing` on the new machine. One
-//! step has no verb of the core: the new machine's residence level as a signed act (`setting.set`
-//! refuses another machine's slot, `machine.set_residence` writes a row that stays on A), so the
-//! Owner's act for it is signed here with A's key and landed through the door (TRIAL[gate-j3-4]).
+//! Real Gate pairing and replication. The new machine starts with only its Store row.
+//! Machine A receives the Owner-signed residence act directly because setting.set
+//! refuses another machine's slot (TRIAL[gate-j3-4]).
 
 use super::*;
 use crate::commit;
 use crate::kinds::TABLE_RECEIPT;
 use crate::open::{OpenArgs, Start, StoreAt};
-use crate::types::{CallAnswer, CallReq};
+use crate::walk::bench::{done, signed_call};
+pub(super) use crate::walk::bench::at as t;
+use proofs_host::openings::plain;
 use core_grant::fold::{Give, act_kinds as grant_kinds, payload as grant_payload};
 use core_decls::grant::powers;
 use core_grant::{GrantKind, Reach};
@@ -21,9 +17,9 @@ use core_machine::{KEY_RESIDENCE, ResidenceLevel};
 use core_rows::memory::TABLE_RECORD;
 use core_rows::memory::{NewRecord, Source, record_key};
 use core_memory::{Mark, erase_begin, mark_of, purge, put_record};
-use core_pack_api::{ActInput, Declaration, Version};
+use core_pack_api::{Declaration, Version};
 use core_people::acts::{Admitted, KIND_PERSON_ADMITTED};
-use core_people::{PersonId, PersonKind, Presented};
+use core_people::{PersonId, PersonKind};
 use core_replica::{CarriedRow, MergeRule};
 use core_rows::scope::{Moment, Place};
 use core_secret::KeyHandle;
@@ -50,9 +46,6 @@ pub(super) fn id(s: &str) -> Id {
 pub(super) fn world(s: &str) -> Place {
     Place::whole_world(id(s))
 }
-pub(super) fn t(n: u64) -> Times {
-    Times { recording: Moment(n), authority: Moment(n) }
-}
 fn bytes<T: serde::Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("a payload encodes")
 }
@@ -69,18 +62,20 @@ fn compiled(with_pack: bool) -> Vec<Declaration> {
     if with_pack { vec![notes_pack()] } else { Vec::new() }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The machines, opened through `Gate::open`
-// ---------------------------------------------------------------------------------------------
-
-/// The vault's first person and the key that speaks for him, kept in A's keystore (start A: the
-/// owner's key roots the vault and is bound to the first person).
 pub(super) struct Owner {
     pub(super) first: PersonId,
     key: KeyHandle,
 }
 
 impl Owner {
+    fn of(gate: &Gate) -> Self {
+        Self {
+            first: gate.folded.people.first_person().expect("first person"),
+            key: gate.signing_key.expect("owner key"),
+        }
+    }
+
+
     fn header(&self, call: &str) -> ActHeader {
         let who = Holder::person(self.first);
         ActHeader { call: CallId(id(call)), verb: Name::new("gate.test_write"), actor: who, for_whom: who, place: log::log_place(), under: Vec::new(), origin: Origin::Host, proved: None }
@@ -98,15 +93,7 @@ fn open_a_at(at: StoreAt, with_pack: bool) -> (Owner, Gate) {
         .first_person("the owner")
         .open()
         .unwrap_or_else(|r| panic!("machine A opens in start A: {r}"));
-    let first = a
-        .folded
-        .people
-        .first_person()
-        .expect("the first commit wrote the first person");
-    let key = a
-        .signing_key
-        .expect("start A keeps the owner's key on the first machine");
-    (Owner { first, key }, a)
+    (Owner::of(&a), a)
 }
 
 /// Machine A: start A through `Gate::open`.
@@ -139,16 +126,8 @@ pub(super) fn pair_on_disk_with_keys(
     )
     .line_raise_allowed(true)
     .open()
-        .unwrap_or_else(|r| panic!("machine A opens on disk: {r}"));
-    let first = a
-        .folded
-        .people
-        .first_person()
-        .expect("the first commit wrote the first person");
-    let key = a
-        .signing_key
-        .expect("start A keeps the owner's key on the first machine");
-    let o = Owner { first, key };
+    .unwrap_or_else(|r| panic!("machine A opens on disk: {r}"));
+    let o = Owner::of(&a);
     let mut b = open_joining(false, 10);
     pair(&mut a, &o, &mut b, reach, 20);
     (o, a, me(&b))
@@ -167,24 +146,8 @@ pub(super) fn me(g: &Gate) -> MachineId {
     MachineId(g.machine)
 }
 
-/// The input frame of a core verb.
-fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-    ActInput { args: bytes(args), ..ActInput::default() }.encode()
-}
-
-/// One call by the Owner on A, proved by the owner's key against the Gate's challenge.
 fn call_as_owner<T: Serialize>(a: &mut Gate, o: &Owner, call: &str, verb: Name, args: &T, at: u64) -> (Vec<u8>, Receipt) {
-    let call = CallId(id(call));
-    let message = a.challenge_for(call, t(at)).message();
-    let presented = Presented::Key {
-        key: a.keystore.public(&o.key).expect("the owner's key is kept on A"),
-        signature: a.keystore.sign(&o.key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("it signs"),
-    };
-    let req = CallReq { call, verb: verb.clone(), input: frame(args), presented, for_whom: None, place: log::log_place() };
-    match a.call(req, t(at)) {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the Owner's {verb} is applied: {other:?}"),
-    }
+    done(signed_call(a, o.key, CallId(id(call)), verb, log::log_place(), plain(args), t(at)))
 }
 
 /// `machine.show_link`'s input, in the layout of part B's own (private) form.
@@ -195,11 +158,10 @@ struct ShowLinkArgs {
     temporary: Option<TemporaryUse>,
 }
 
-/// Signed acts by the Owner on A, chained after the log's heads, in ONE commit through the door
-/// with `batch`; every act must count (the door refuses the plan otherwise).
-fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at: u64) -> Vec<SignedAct> {
+/// Chain the Owner's acts after the heads of this log, without committing them.
+pub(super) fn signed_acts(a: &Gate, key: &KeyHandle, drafts: Vec<(Name, Vec<u8>)>, at: u64) -> Vec<SignedAct> {
     let view = a.store.snapshot();
-    let public = a.keystore.public(&o.key).expect("the owner's key");
+    let public = a.keystore.public(key).expect("the owner's key");
     let vault = a.folded.vault.vault().expect("a rooted vault");
     let mut seq = log::signer_seq(&view, &public).map_or(0, |s| s.last);
     let mut parents = log::heads(&view);
@@ -208,10 +170,15 @@ fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at:
     for (kind, payload) in drafts {
         seq += 1;
         let body = ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at), actor: None };
-        let act = SignedAct::sign(body, &a.keystore, &o.key).expect("the keystore signs");
+        let act = SignedAct::sign(body, &a.keystore, key).expect("the keystore signs");
         parents = vec![act.id()];
         out.push(act);
     }
+    out
+}
+
+fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at: u64) -> Vec<SignedAct> {
+    let out = signed_acts(a, &o.key, drafts, at);
     let mut p = plan(o.header(&format!("acts {at}")), ReceiptEnd::Applied, batch, Vec::new(), Vec::new());
     p.acts = out.clone();
     let done = commit::commit_at(a, p, t(at)).unwrap_or_else(|r| panic!("the acts land: {r}"));
@@ -220,7 +187,7 @@ fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at:
 }
 
 fn give(holder: Holder, power: Name, reach: Reach) -> (Name, Vec<u8>) {
-    let g = Give { holder, role: None, powers: [power].into(), reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    let g = Give::new(holder, None, [power].into(), reach, GrantKind::Ordinary);
     (grant_kinds::GIVE, grant_payload(&g))
 }
 
@@ -275,16 +242,15 @@ pub(super) struct Fixture {
     pub(super) a: Gate,
     pub(super) b: Gate,
     c: Gate,
-    b_paired: Pairing,
 }
 
 pub(super) fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
     let (o, mut a) = open_a(true);
     let mut b = open_joining(b_knows_pack, 10);
     let mut c = open_joining(true, 11);
-    let b_paired = pair(&mut a, &o, &mut b, b_reach, 20);
+    pair(&mut a, &o, &mut b, b_reach, 20);
     pair(&mut a, &o, &mut c, Reach::Vault, 30);
-    Fixture { o, a, b, c, b_paired }
+    Fixture { o, a, b, c }
 }
 
 /// A commit of rows by the Owner on `g` (what `call` would land for a write of the Owner's).

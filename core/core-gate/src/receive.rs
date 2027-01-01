@@ -775,24 +775,18 @@ impl Gate {
 mod reconnect_tests {
     use super::tests::{fixture, id, me, t};
     use super::*;
-    use crate::core_body::part_b::machine;
+    use crate::CallReq;
     use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::{CallAnswer, CallReq, tick};
+    use crate::walk::paired::{compare, disk, hand_lane, interrupted_pack_work, land, pair, proof};
+    use crate::{CallAnswer, tick};
     use core_grant::Reach;
     use core_run::{TryState, WorkId};
     use core_secret::Keystore;
+    use proofs_host::openings::plain;
     use tempfile::TempDir;
 
     fn on_disk(dir: &TempDir, start: Start, ms: u64) -> Gate {
-        OpenArgs::new(
-            StoreAt::Folder(dir.path().join("data")),
-            Keystore::open(&dir.path().join("keys")).unwrap(),
-            t(ms),
-        )
-        .start(start)
-        .first_person("Owner")
-        .open()
-        .unwrap()
+        disk(dir.path(), start, ms).open().unwrap()
     }
 
     fn leaf(dir: &TempDir, ms: u64) -> Gate {
@@ -806,27 +800,21 @@ mod reconnect_tests {
         input: &impl Serialize,
         ms: u64,
     ) -> CallAnswer {
-        let args = postcard::to_allocvec(input).unwrap();
-        let call = CallId::of(&[&args, &ms.to_le_bytes()]);
+        let input = plain(input);
+        let call = CallId::of(&[&input.args, &ms.to_le_bytes()]);
         let presented = signer
             .unwrap_or(g)
             .present_signing_key(call, t(ms))
             .unwrap();
-        g.call(
-            CallReq {
-                call,
-                verb,
-                presented,
-                input: core_pack_api::ActInput {
-                    args,
-                    ..Default::default()
-                }
-                .encode(),
-                for_whom: None,
-                place: log::log_place(),
-            },
-            t(ms),
-        )
+        let request = CallReq {
+            call,
+            verb,
+            input: input.encode(),
+            presented,
+            place: log::log_place(),
+            for_whom: None,
+        };
+        g.call(request, t(ms))
     }
 
     fn paired(dir: &TempDir) -> (Gate, Gate) {
@@ -840,74 +828,10 @@ mod reconnect_tests {
 
     fn pair_leaf(mut home: Gate, dir: &TempDir) -> (Gate, Gate) {
         let mut b = leaf(dir, 2);
-        let args = machine::ShowLinkArgs {
-            reach: Reach::Vault,
-            answer: None,
-            temporary: None,
-        };
-        let CallAnswer::Done { output, .. } = call(&mut home, None, machine::SHOW_LINK, &args, 3)
-        else {
-            panic!("pairing offer");
-        };
-        let answer = b
-            .answer_pairing(&postcard::from_bytes(&output).unwrap(), t(4))
-            .unwrap();
-        assert!(matches!(
-            call(&mut home, None, machine::REDEEM, &answer, 5),
-            CallAnswer::Done { .. }
-        ));
+        pair(&mut home, &mut b, None, 3);
         exchange(&mut home, &mut b, t(6));
         assert_eq!(b.folded.machine.effective_home(), Some(me(&home)));
         (home, b)
-    }
-
-    fn land(g: &mut Gate, batch: Batch, ms: u64) {
-        let commit = tick::CoreCommit::new(g, tick::VERB_TICK, &ms.to_le_bytes()).batch(batch);
-        tick::land(g, commit, t(ms)).unwrap();
-    }
-
-    fn proof(peer: MachineId, ms: u64) -> ReconnectExchange {
-        ReconnectExchange {
-            peer,
-            home_term: 1,
-            cut: id("compare"),
-            exchange_id: id(&format!("contact {ms}")),
-            authenticated_at: Moment(ms),
-            expires_at: Some(Moment(ms + 100)),
-        }
-    }
-
-    fn compare(g: &mut Gate, e: ReconnectExchange) {
-        use core_replica::behind::{StoredBehind, move_copy, peer_copy};
-        use core_replica::{BehindMove, BehindState};
-        let view = g.store.snapshot();
-        let by = match peer_copy(&view, e.peer).state {
-            StoredBehind::NotFilled => BehindMove::Fill,
-            StoredBehind::CaughtUp => BehindMove::Change,
-            other => panic!("{other:?}"),
-        };
-        let batch = move_copy(&view, e.peer, by, BehindState::Behind, None).unwrap();
-        land(g, batch, e.authenticated_at.0);
-        let batch = core_replica::exchanged(
-            &g.store.snapshot(),
-            e.peer,
-            e.cut,
-            e.cut,
-            e.authenticated_at,
-        )
-        .unwrap();
-        land(g, batch, e.authenticated_at.0);
-    }
-
-    fn hand_lane(g: &mut Gate, e: ReconnectExchange) {
-        g.set_authority_snapshot(AuthoritySnapshot {
-            home_term: e.home_term,
-            contact_generation: e.authenticated_at.0,
-            state: HomeLinkState::Handed,
-            executor_epoch: 2,
-            account_epoch: 3,
-            expires_at: e.expires_at,
-        });
     }
 
     fn abandoned(g: &mut Gate, started: bool) -> core_run::TryId {
@@ -932,34 +856,6 @@ mod reconnect_tests {
             core_run::claim(&g.store.snapshot(), &here, tr, holder, 60, None)
         };
         land(g, batch.unwrap(), 10);
-        tr
-    }
-
-    fn interrupted_pack_work(g: &mut Gate) -> core_run::TryId {
-        let here = crate::open::run_here(g, t(12));
-        let new = core_run::NewPackWork {
-            pack: &Name::new("notes"),
-            kind: &Name::new("notes.index"),
-            may_be_taken_again: true,
-            tried_again_on: &[],
-            key: b"index",
-            bytes: &[],
-            place: log::log_place(),
-            started_under: core_run::StartedUnder {
-                act: id("index"),
-                grant: None,
-            },
-            asker: None,
-            started_by: None,
-        };
-        let work = core_run::pack_work_id(new.pack, new.kind, new.key);
-        let batch = core_run::enqueue_pack_work(&g.store.snapshot(), &here, new, 60).unwrap();
-        land(g, batch, 12);
-        let view = g.store.snapshot();
-        let tr = core_run::open_try_of(&view, work).unwrap().id();
-        let holder = tick::due::worker(g);
-        let batch = core_run::claim_and_start(&view, &here, tr, holder, 60, true, None).unwrap();
-        land(g, batch, 12);
         tr
     }
 
@@ -988,38 +884,6 @@ mod reconnect_tests {
                 TryState::Unconfirmed
             );
         }
-    }
-
-    #[test]
-    fn a_paired_home_cannot_reclaim_on_open_or_first_tick() {
-        let dir = tempfile::tempdir().unwrap();
-        let peer_dir = tempfile::tempdir().unwrap();
-        let home = on_disk(&dir, Start::OwnersKey, 1);
-        let (mut g, b) = pair_leaf(home, &peer_dir);
-        let pack = interrupted_pack_work(&mut g);
-        let running = core_run::read_try(&g.store.snapshot(), pack).unwrap();
-        drop(g);
-        let mut g = on_disk(&dir, Start::NoRootYet, 100);
-        let state = g.reconnect_state();
-        assert_eq!(state.phase, ReconnectPhase::Fenced);
-        assert!(!state.reclaimed_after_restart);
-        g.tick(t(101), tick::TickBudget::default());
-        let view = g.store.snapshot();
-        assert_eq!(core_run::read_try(&view, pack).unwrap(), running);
-        assert!(core_run::ready(&view).is_empty());
-
-        let e = proof(me(&b), 102);
-        compare(&mut g, e);
-        let result = g
-            .reconnect_and_replay(e, vec![], t(102), None, false)
-            .unwrap();
-        assert_eq!(result.phase, ReconnectPhase::Ready, "{result:?}");
-        assert_eq!(result.reclaimed_tries, 1);
-        let view = g.store.snapshot();
-        let ready = core_run::ready(&view);
-        assert_eq!(ready.len(), 1);
-        let next = core_run::read_try(&view, ready[0]).unwrap();
-        assert_eq!(next.goes_on_from(), Some(pack));
     }
 
     #[test]

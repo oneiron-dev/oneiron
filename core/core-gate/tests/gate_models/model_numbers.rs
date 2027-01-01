@@ -4,23 +4,16 @@
 use core_base::{Id, Purpose, register::Name};
 use core_gate::Gate;
 use core_gate::kinds::model_numbers::LONG_BY_NAMED;
-use core_memory::{
-    EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass, entity_id, put_entity,
-};
 use core_replica::{MergeRule, Merged, merge_rows, rule_for};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{
-    Batch, Change, Draft, KindDecl, Row, RowKey, Shape, Stamp, View, Want, WholeView, words,
-};
+use core_rows::store::{Batch, Change, Draft, Row, RowKey, Stamp, View, Want, WholeView, words};
 use core_store::{Snapshot, Store, WriteHandle};
 use proofs_harness::proptest::prelude::*;
 use proofs_harness::{claim, join, two_copies, used_once};
 use std::collections::BTreeMap;
 use std::fmt;
 
-const NUMBER: Name = Name::new("gate.model_number");
 const LONG: Name = Name::new("gate.model_long");
-const SHORT: Name = Name::new("gate.model_short");
 
 fn id(tag: &str) -> Id {
     Id::of(Purpose::new("test.gate.model_numbers"), &[tag.as_bytes()])
@@ -46,13 +39,10 @@ struct Vault {
 }
 
 impl Vault {
-    fn over((store, mut writer): (Store, WriteHandle)) -> Vault {
+    fn new() -> Self {
+        let (store, mut writer) = Store::open_in_memory();
         writer.keep_index(LONG_BY_NAMED);
-        Vault { store, writer }
-    }
-
-    fn new() -> Vault {
-        Vault::over(Store::open_in_memory())
+        Self { store, writer }
     }
 
     fn now(&self) -> Snapshot {
@@ -63,13 +53,6 @@ impl Vault {
     fn land(&mut self, batch: Batch) -> Result<(), Name> {
         let landed = self.writer.apply(Change::from_batch(batch, &stamp(1)));
         landed.map(|_| ()).map_err(|refused| refused.word)
-    }
-
-    /// Lands the batch that numbers `thing` and reads its token back.
-    fn number(&mut self, prefix: &str, thing: Id) -> String {
-        let batch = Gate::number_subject(&self.now(), prefix, thing, home());
-        self.land(batch.expect("a number is proposed")).unwrap();
-        Gate::model_id(&self.now(), thing).expect("the thing has its token")
     }
 }
 
@@ -103,36 +86,6 @@ impl Rows {
         let (key, row) = draft.stamped(stamp);
         self.0.insert(key, row);
     }
-
-    /// The key of the row that holds `word` as the token of a thing or a place.
-    fn short(&self, word: &str) -> Option<RowKey> {
-        let holds = |row: &Row| row.read_in_form::<String>().is_ok_and(|held| held == word);
-        let mut rows = self.0.iter().filter(|(key, _)| key.table == SHORT);
-        rows.find(|(_, row)| holds(row)).map(|(key, _)| key.clone())
-    }
-}
-
-const LABEL: &str = "a name to forget";
-
-fn by_the_owner() -> WriteContext {
-    let writer = Writer {
-        id: id("owner"),
-        class: WriterClass::Human,
-    };
-    let at = Moment(1);
-    WriteContext { writer, at }
-}
-
-/// Makes a note of Memory's, labelled [`LABEL`].
-fn note(vault: &mut Vault, origin: &str) -> EntityId {
-    let kind = Name::new("test.note");
-    let kind = KindDecl::new(kind, TABLE_ENTITY, Shape::Entity { document: None });
-    let note = entity_id(&kind.name, origin.as_bytes());
-    let body = EntityBody::new(kind.name.clone(), LABEL);
-    let cx = by_the_owner();
-    let batch = put_entity(&vault.now(), &kind, &cx, note, home(), &body, &[]);
-    vault.land(batch.unwrap()).unwrap();
-    note
 }
 
 fn drafts(batch: &Batch) -> Vec<Draft> {
@@ -141,13 +94,6 @@ fn drafts(batch: &Batch) -> Vec<Draft> {
         other => panic!("numbering only puts rows, not {other:?}"),
     };
     batch.wants.iter().map(draft).collect()
-}
-
-/// The token a batch gives out.
-fn given(batch: &Batch) -> String {
-    let drafts = drafts(batch);
-    let long = drafts.iter().find(|draft| draft.key.table == LONG);
-    String::from_utf8(long.expect("a token's row").key.key.clone()).unwrap()
 }
 
 /// Two machines that both number things before they hear of each other. The tick has one machine do it; if two did,

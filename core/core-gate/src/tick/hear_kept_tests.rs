@@ -1,35 +1,22 @@
-//! Need ROOM-N3 (Design 12:33 + 14:01): the one core hearing rule for kept rows.
-//!
-//! Proves directly in `core-gate` (over a rooted `Gate` with real Scope rosters and real ticks):
-//! 1. Owner's turn runs the hearing entry, which reads every field of THAT turn and its room's
-//!    roster ONLY — while reading any other kept row (earlier turn of this room not in stretch,
-//!    turn of another room, sealed row) and another room's roster all answer absent / `None`;
-//!    non-entry acts of the same pack calling `scope.read_roster` answer `None`.
-//! 2. Writer provenance comes strictly from `row.stamp.who`, never from `TurnBody::author`, and
-//!    "as of the turn" still hears a turn whose writer left after posting while `scope.read_roster`
-//!    checks who is in NOW (and answers `None`).
-//! 3. Pack declaration enforcement: a hearing pack that omits `scope.read_roster` from
-//!    `grant_asked.powers` is refused with `grant.missing_power`.
-//! 4. Shown-rows accounting & private-thread isolation: both the heard turn and the roster row
-//!    enter `out.shown`/`out.sources`, a derived `ReadersOfSources` row written from a private
-//!    thread turn is readable ONLY by that private thread's members and the Owner, and a private
-//!    thread turn cannot widen `scope.read_roster` to the outer room.
+//! ROOM-N3 uses real hearing entries. Roster visibility depends on both the stamped
+//! writer's membership and the exact places served by this batch of turns.
 
 use super::*;
 use crate::core_body::part_a::scope::{
     ADD_TO_ROOM, ADD_TO_THREAD, History, MAKE_ROOM, Nothing, REMOVE_FROM_ROOM, RoomAdd, RoomMember,
     START_THREAD, ThreadAdd,
 };
-use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-use crate::types::{CallAnswer, CallId, CallReq, Ports, Receipt, ReceiptEnd};
+use crate::open::vault_place;
+use crate::types::ReceiptEnd;
+use crate::walk::bench::{Bench, at, done, done_as, open_with};
+use crate::walk::verbs::{Call, verbs};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{Holder, powers};
 use core_decls::schedule::{JobDecl, When};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, HeardChanges, HookOutcome, HookPoint, InnerCall, Pin, READ_ROSTER, ScopeRoster,
-    ScopeRosterQuery, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, Callers, CoreCalls, Declaration, EffectDecl, HeardChanges,
+    InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery, Undo, VerbDecl, Version,
 };
 use core_people::{PersonId, PersonKind};
 use core_rows::conversation::{
@@ -39,7 +26,7 @@ use core_rows::conversation::{
 use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_rows::scope::{Axis, Moment, Place, ScopeValue, Window, level};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
-use core_secret::Keystore;
+use proofs_host::openings::at as frame_at;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
@@ -55,13 +42,6 @@ const EAR_FORM: Name = Name::new("ear.form");
 
 fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
-}
-
-fn at(ms: u64) -> Times {
-    Times {
-        recording: Moment(ms),
-        authority: Moment(ms),
-    }
 }
 
 fn world() -> Place {
@@ -81,70 +61,6 @@ fn encode<T: Serialize>(v: &T) -> Vec<u8> {
 
 fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> T {
     postcard::from_bytes(bytes).expect("plain data decodes")
-}
-
-fn owner_call<T: Serialize>(
-    gate: &mut Gate,
-    tag: &str,
-    verb: &Name,
-    args: &T,
-    place: Place,
-    t: Times,
-) -> CallAnswer {
-    let call = CallId::of(&[tag.as_bytes()]);
-    let mut frame = ActInput {
-        args: encode(args),
-        ..ActInput::default()
-    };
-    if gate
-        .tables
-        .verbs
-        .get(verb)
-        .is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input)
-    {
-        frame.place = Some(place);
-    }
-    let presented = gate
-        .present_signing_key(call, t)
-        .expect("machine holds Owner signing key");
-    gate.call(
-        CallReq {
-            call,
-            verb: verb.clone(),
-            input: frame.encode(),
-            presented,
-            for_whom: None,
-            place,
-        },
-        t,
-    )
-}
-
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-    match answer {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("expected Done, got {other:?}"),
-    }
-}
-
-/// What the probe hearing entry observed during its run.
-#[derive(Clone, Debug, Default)]
-struct Observed {
-    heard_keys: Vec<RowKey>,
-    read_turn: Vec<(RowKey, Option<TurnBody>)>,
-    extra_reads: Vec<(String, bool)>,
-    rosters: Vec<(String, Result<Option<ScopeRoster>, Name>)>,
-    wrote_wake: Option<RowKey>,
-    non_entry_roster: Option<Result<Option<ScopeRoster>, Name>>,
-}
-
-#[derive(Clone)]
-struct ProbePlan {
-    extra_keys: Vec<(String, RowKey)>,
-    roster_queries: Vec<(String, Place, ScopeRosterQuery)>,
-    write_wake_for: Option<(RowKey, Place)>,
-    propagate_roster_refusal: bool,
-    non_entry_query: Option<(Place, ScopeRosterQuery)>,
 }
 
 fn ear_decl(declare_read_roster: bool) -> Declaration {
@@ -200,204 +116,333 @@ fn ear_decl(declare_read_roster: bool) -> Declaration {
     }
     d
 }
+type Roster = Result<Option<ScopeRoster>, Name>;
+type Query = (Place, ScopeRosterQuery);
 
-struct EarBody {
-    decl: Declaration,
+#[derive(Default)]
+struct Observed {
+    turns: Vec<(RowKey, Option<TurnBody>)>,
+    extra_reads: Vec<bool>,
+    rosters: Vec<Roster>,
+    wrote_wake: Option<RowKey>,
+    non_entry_roster: Option<Roster>,
+}
+
+impl Observed {
+    fn only_turn(&self, key: &RowKey) {
+        assert_eq!(self.turns.len(), 1);
+        assert_eq!(&self.turns[0].0, key);
+        assert!(self.turns[0].1.is_some());
+    }
+
+    fn roster(&self, index: usize) -> &ScopeRoster {
+        self.rosters[index]
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .expect("visible roster")
+    }
+
+    fn absent_from(&self, first: usize, count: usize) {
+        assert_eq!(self.rosters.len(), first + count);
+        for (i, result) in self.rosters.iter().enumerate().skip(first) {
+            assert_eq!(result, &Ok(None), "roster request {i}");
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ProbePlan {
+    extra_keys: Vec<RowKey>,
+    roster_queries: Vec<Query>,
+    write_wake_for: Option<(RowKey, Place)>,
+    propagate_roster_refusal: bool,
+    non_entry_query: Option<Query>,
+}
+
+fn query(of: Id, at: Place, labels: bool) -> Query {
+    (
+        at,
+        ScopeRosterQuery {
+            of,
+            within: Window::ALWAYS,
+            labels,
+        },
+    )
+}
+
+fn read_roster(
+    core: &dyn CoreCalls,
+    (place, query): Query,
+) -> Result<Option<ScopeRoster>, Refusal> {
+    match core.call_verb(&READ_ROSTER, &frame_at(place, &query).encode()) {
+        InnerCall::Done(bytes) => Ok(decode(&bytes)),
+        InnerCall::Refused(r) => Err(r),
+        other => panic!("unexpected read_roster answer {other:?}"),
+    }
+}
+
+#[derive(Clone, Default)]
+struct Probe {
     plan: Arc<Mutex<ProbePlan>>,
     obs: Arc<Mutex<Observed>>,
 }
 
-impl CompiledBody for EarBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-
-    fn call(
+impl Probe {
+    fn run(
         &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
+        Call {
+            verb,
+            context,
+            view,
+            input,
+            core,
+        }: Call<'_>,
     ) -> Result<Answer, Refusal> {
         let plan = self.plan.lock().unwrap().clone();
-        if name == &EAR_PROBE {
-            if let Some((place, q)) = plan.non_entry_query {
-                let raw = ActInput {
-                    place: Some(place),
-                    args: encode(&q),
-                    ..ActInput::default()
-                }
-                .encode();
-                let res = match core.call_verb(&READ_ROSTER, &raw) {
-                    InnerCall::Done(bytes) => Ok(decode::<Option<ScopeRoster>>(&bytes)),
-                    InnerCall::Refused(r) => Err(r.word),
-                    other => panic!("unexpected inner answer: {other:?}"),
-                };
-                self.obs.lock().unwrap().non_entry_roster = Some(res);
+        if *verb == EAR_PROBE {
+            if let Some(query) = plan.non_entry_query {
+                let result = read_roster(core, query).map_err(|r| r.word);
+                self.obs.lock().unwrap().non_entry_roster = Some(result);
             }
             return Ok(Answer::default());
         }
-        if name == &EAR_WRITE_WAKE {
+        if *verb == EAR_WRITE_WAKE {
             let frame: ActInput = decode(input);
             let source: RowKey = decode(&frame.args);
-            let wake_key = RowKey::by_id(EAR_WAKE, id("derived wake"));
-            let wake_kind = KindDecl::new(EAR_WAKE, EAR_WAKE, Shape::Table)
+            let key = RowKey::by_id(EAR_WAKE, id("derived wake"));
+            let kind = KindDecl::new(EAR_WAKE, EAR_WAKE, Shape::Table)
                 .read_by(ReaderRule::ReadersOfSources);
-            let draft = Draft::of(wake_key.clone(), EAR_WAKE, cx.place, &"wake".to_string());
+            let draft = Draft::of(key.clone(), EAR_WAKE, context.place, &"wake".to_string());
+            let writer = Writer {
+                id: context.actor.id,
+                class: WriterClass::Outside,
+            };
             let wcx = WriteContext {
-                writer: Writer {
-                    id: cx.actor.id,
-                    class: WriterClass::Outside,
-                },
-                at: cx.at,
+                writer,
+                at: context.at,
             };
             let batch = core
                 .memory()
-                .put_table_row(view, &wake_kind, &wcx, draft, &[source])?;
+                .put_table_row(view, &kind, &wcx, draft, &[source])?;
             return Ok(Answer {
-                output: encode(&wake_key),
+                output: encode(&key),
                 batch,
-                ..Answer::default()
+                ..Default::default()
             });
         }
-        assert_eq!(name, &EAR_HEARD);
+
+        assert_eq!(*verb, EAR_HEARD);
         let heard = HeardChanges::read(input)?;
         let mut obs = self.obs.lock().unwrap();
-        for ch in &heard.changes {
-            obs.heard_keys.push(ch.key.clone());
-            let body = view
-                .get(&ch.key)
+        for change in &heard.changes {
+            let turn = view
+                .get(&change.key)
                 .and_then(|row| row.read_in_form::<TurnBody>().ok());
-            obs.read_turn.push((ch.key.clone(), body));
+            obs.turns.push((change.key.clone(), turn));
         }
-        for (label, key) in &plan.extra_keys {
-            obs.extra_reads
-                .push((label.clone(), view.get(key).is_some()));
-        }
-        for (label, place, q) in &plan.roster_queries {
-            let raw = ActInput {
-                place: Some(*place),
-                args: encode(q),
-                ..ActInput::default()
-            }
-            .encode();
-            match core.call_verb(&READ_ROSTER, &raw) {
-                InnerCall::Done(bytes) => {
-                    obs.rosters
-                        .push((label.clone(), Ok(decode::<Option<ScopeRoster>>(&bytes))));
-                }
-                InnerCall::Refused(r) => {
-                    obs.rosters.push((label.clone(), Err(r.word.clone())));
+        obs.extra_reads
+            .extend(plan.extra_keys.iter().map(|key| view.get(key).is_some()));
+        for query in plan.roster_queries {
+            let result = read_roster(core, query);
+            match result {
+                Ok(roster) => obs.rosters.push(Ok(roster)),
+                Err(r) => {
+                    obs.rosters.push(Err(r.word.clone()));
                     if plan.propagate_roster_refusal {
                         return Err(r);
                     }
                 }
-                other => panic!("unexpected read_roster answer: {other:?}"),
             }
         }
         drop(obs);
         if let Some((source, place)) = plan.write_wake_for {
-            let raw = ActInput {
-                place: Some(place),
-                args: encode(&source),
-                ..ActInput::default()
-            }
-            .encode();
-            match core.call_verb(&EAR_WRITE_WAKE, &raw) {
-                InnerCall::Done(bytes) => {
-                    self.obs.lock().unwrap().wrote_wake = Some(decode(&bytes));
-                }
-                other => panic!("expected EAR_WRITE_WAKE to succeed, got {other:?}"),
-            }
+            let raw = frame_at(place, &source).encode();
+            let result = core.call_verb(&EAR_WRITE_WAKE, &raw);
+            let InnerCall::Done(bytes) = result else {
+                panic!("wake write failed {result:?}")
+            };
+            self.obs.lock().unwrap().wrote_wake = Some(decode(&bytes));
         }
         Ok(Answer::default())
     }
 
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    fn hear(&self, b: &mut Bench, ms: u64, plan: ProbePlan) -> Observed {
+        *self.plan.lock().unwrap() = plan;
+        for ms in [ms, ms + 10] {
+            b.gate.tick(at(ms), TickBudget::default());
+        }
+        std::mem::take(&mut *self.obs.lock().unwrap())
     }
 }
 
-fn open_with_ear(
-    dir: &tempfile::TempDir,
-    declare_read_roster: bool,
-    plan: ProbePlan,
-) -> (Gate, Id, Arc<Mutex<ProbePlan>>, Arc<Mutex<Observed>>) {
-    let decl = ear_decl(declare_read_roster);
-    let plan = Arc::new(Mutex::new(plan));
-    let obs = Arc::new(Mutex::new(Observed::default()));
-    let body = Arc::new(EarBody {
-        decl: decl.clone(),
-        plan: plan.clone(),
-        obs: obs.clone(),
-    });
-    let mut gate = Gate::open(OpenArgs {
-        store: StoreAt::Folder(dir.path().join("vault")),
-        keystore: Keystore::open(&dir.path().join("keys")).expect("keystore opens"),
-        compiled: vec![decl.clone()],
-        bodies: vec![body],
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "Ann".into(),
-        times: at(1_000),
-    })
-    .expect("rooted Gate opens");
-    let owner = gate.first_person().expect("first person").0;
-    let install_call = CallId::of(&[b"install ear"]);
-    let install_req = CallReq {
-        call: install_call,
-        verb: Name::new("pack.install"),
-        input: ActInput {
-            args: decl.encode(),
-            ..ActInput::default()
-        }
-        .encode(),
-        presented: gate
-            .present_signing_key(install_call, at(1_100))
-            .expect("machine holds Owner signing key"),
-        for_whom: None,
-        place: core_vault::log::log_place(),
-    };
-    done(gate.call(install_req, at(1_100)));
-    // Allow reversible work without Check-in holds so nested `ear.write_wake` and `ear.probe` run.
-    let author = core_checkin::mode::Author::PolicyHolder(PersonId(owner));
-    let about = core_checkin::mode::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let mode_row = core_checkin::mode::ModeRow {
-        id: core_checkin::mode::mode_row_id(
-            &about,
-            &core_decls::grant::Reach::Vault,
-            &core_checkin::mode::Whom::Everyone,
-            &author,
-        ),
+fn setup(declare_roster: bool) -> (Bench, Id, Probe) {
+    let decl = ear_decl(declare_roster);
+    let probe = Probe::default();
+    let listener = probe.clone();
+    let body = verbs(decl.pin(), move |call| listener.run(call));
+    let mut b = open_with(vec![decl.clone()], vec![Arc::new(body)]);
+    let owner = b.gate.first_person().unwrap().0;
+    let install = b.call_raw(
+        b.owner,
+        "install ear",
+        core_pack::verbs::INSTALL,
+        decl.encode(),
+        core_vault::log::log_place(),
+        1100,
+    );
+    done(install);
+    use crate::core_body::part_b::checkin::{ModeChange, WRITE_MODE_ROW};
+    use core_checkin::mode::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
+    let author = Author::PolicyHolder(PersonId(owner));
+    let about = Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
+    let reach = core_decls::grant::Reach::Vault;
+    let row = ModeRow {
+        id: mode_row_id(&about, &reach, &Whom::Everyone, &author),
         about,
-        at: core_decls::grant::Reach::Vault,
-        whom: core_checkin::mode::Whom::Everyone,
-        mode: core_checkin::mode::Mode::NeverAsk,
+        at: reach,
+        whom: Whom::Everyone,
+        mode: Mode::NeverAsk,
         author,
     };
-    done(owner_call(
-        &mut gate,
+    done(b.call(
+        b.owner,
         "never ask reversible",
-        &crate::core_body::part_b::checkin::WRITE_MODE_ROW,
-        &crate::core_body::part_b::checkin::ModeChange::Put(mode_row),
+        WRITE_MODE_ROW,
+        &ModeChange::Put(row),
         core_vault::log::log_place(),
-        at(1_120),
+        1120,
     ));
-    // Bring `ear` into force and initialize its feed cursor.
-    for ms in [1_150, 1_160] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    (gate, owner, plan, obs)
+    probe.hear(&mut b, 1150, ProbePlan::default());
+    (b, owner, probe)
 }
 
-/// Adds a person directly into People's part + person row so we can add them to Scope rosters.
+#[derive(Clone, Copy)]
+struct Room {
+    id: Id,
+    place: Place,
+}
+
+impl Room {
+    fn make(b: &mut Bench, place: Place, ms: u64) -> Self {
+        let id = done_as(b.call(
+            b.owner,
+            &format!("room {ms}"),
+            MAKE_ROOM,
+            &Nothing,
+            place,
+            ms,
+        ));
+        Self { id, place }
+    }
+
+    fn add(self, b: &mut Bench, person: PersonId, history: History, ms: u64) {
+        let add = RoomAdd {
+            room: self.id,
+            who: person.0,
+            history,
+            role: None,
+        };
+        done(b.call(
+            b.owner,
+            &format!("add {} to {}", person.0, self.id),
+            ADD_TO_ROOM,
+            &add,
+            self.place,
+            ms,
+        ));
+    }
+
+    fn thread(self, b: &mut Bench, place: Place, people: &[PersonId], ms: u64) -> Id {
+        let thread = done_as(b.call(
+            b.owner,
+            &format!("thread {ms}"),
+            START_THREAD,
+            &self.id,
+            place,
+            ms,
+        ));
+        for (i, person) in people.iter().enumerate() {
+            let add = ThreadAdd {
+                thread,
+                who: person.0,
+                history: History::Full,
+            };
+            done(b.call(
+                b.owner,
+                &format!("invite {ms} {i}"),
+                ADD_TO_THREAD,
+                &add,
+                place,
+                ms + 1 + i as u64,
+            ));
+        }
+        thread
+    }
+
+    fn turn(
+        self,
+        b: &mut Bench,
+        turn_place: Place,
+        stamp_who: Id,
+        body_author: Id,
+        band: u8,
+        ms: u64,
+    ) -> RowKey {
+        let gate = &mut b.gate;
+        let tag = format!("turn {ms}");
+        let room = self.id;
+        let conv_place = self.place;
+        let conv_id = ConversationId::of(&[b"conv", &room.to_stored()]);
+        let conv_key = conversation_key(conv_id);
+        let sess_id = SessionId::of(&[b"sess", tag.as_bytes()]);
+        let sess_key = session_key(conv_id, sess_id);
+        let turn_id = TurnId::of(&[b"turn", tag.as_bytes()]);
+        let t_key = turn_key(conv_id, turn_id);
+        let mut batch = Batch::new();
+        if gate.store.snapshot().get(&conv_key).is_none() {
+            let conv = ConversationBody {
+                person: stamp_who,
+                at: Moment(ms),
+                level: level::PUBLIC,
+                within: Some(Within::Room(room)),
+                kept: Vec::new(),
+            };
+            batch = batch
+                .expect(conv_key.clone(), Expected::Absent)
+                .put(Draft::in_form(conv_key, TABLE_CONVERSATION, conv_place, &conv).unwrap());
+        }
+        let sess = SessionBody {
+            conversation: conv_id,
+            at: Moment(ms),
+            anchor: None,
+            seated: None,
+            level: band,
+            kept: Vec::new(),
+        };
+        let turn = TurnBody {
+            conversation: conv_id,
+            session: sess_id,
+            author: body_author,
+            at: Moment(ms),
+            follows: None,
+            thread: None,
+            text: format!("body of {tag}"),
+            level: band,
+            kept: Vec::new(),
+        };
+        batch = batch
+            .expect(sess_key.clone(), Expected::Absent)
+            .put(Draft::in_form(sess_key, TABLE_SESSION, turn_place, &sess).unwrap())
+            .expect(t_key.clone(), Expected::Absent)
+            .put(Draft::in_form(t_key.clone(), TABLE_TURN, turn_place, &turn).unwrap());
+        let mut c = CoreCommit::new(gate, Name::new("test.turn"), tag.as_bytes()).batch(batch);
+        c.actor = Holder::person(stamp_who);
+        c.place = turn_place;
+        land(gate, c, at(ms)).expect("turn lands");
+        t_key
+    }
+}
 fn admit_person(gate: &mut Gate, owner: Id, label: &str, kind: PersonKind, ms: u64) -> PersonId {
     let person = PersonId(id(label));
     let row = core_people::person::PersonRow {
@@ -418,474 +463,6 @@ fn admit_person(gate: &mut Gate, owner: Id, label: &str, kind: PersonKind, ms: u
         .admit(person, kind);
     person
 }
-
-/// Commits a room conversation + session (once) and one turn stamped by `stamp_who` at `ms`,
-/// with `body_author` inside `TurnBody` (so tests can verify writer provenance ignores `body.author`).
-#[allow(clippy::too_many_arguments)]
-fn write_turn(
-    gate: &mut Gate,
-    tag: &str,
-    room: Id,
-    conv_place: Place,
-    turn_place: Place,
-    stamp_who: Id,
-    body_author: Id,
-    band: u8,
-    ms: u64,
-) -> RowKey {
-    let conv_id = ConversationId::of(&[b"conv", &room.to_stored()]);
-    let conv_key = conversation_key(conv_id);
-    let sess_id = SessionId::of(&[b"sess", tag.as_bytes()]);
-    let sess_key = session_key(conv_id, sess_id);
-    let turn_id = TurnId::of(&[b"turn", tag.as_bytes()]);
-    let t_key = turn_key(conv_id, turn_id);
-    let mut batch = Batch::new();
-    if gate.store.snapshot().get(&conv_key).is_none() {
-        let conv = ConversationBody {
-            person: stamp_who,
-            at: Moment(ms),
-            level: level::PUBLIC,
-            within: Some(Within::Room(room)),
-            kept: Vec::new(),
-        };
-        batch = batch
-            .expect(conv_key.clone(), Expected::Absent)
-            .put(Draft::in_form(conv_key, TABLE_CONVERSATION, conv_place, &conv).unwrap());
-    }
-    let sess = SessionBody {
-        conversation: conv_id,
-        at: Moment(ms),
-        anchor: None,
-        seated: None,
-        level: band,
-        kept: Vec::new(),
-    };
-    let turn = TurnBody {
-        conversation: conv_id,
-        session: sess_id,
-        author: body_author,
-        at: Moment(ms),
-        follows: None,
-        thread: None,
-        text: format!("body of {tag}"),
-        level: band,
-        kept: Vec::new(),
-    };
-    batch = batch
-        .expect(sess_key.clone(), Expected::Absent)
-        .put(Draft::in_form(sess_key, TABLE_SESSION, turn_place, &sess).unwrap())
-        .expect(t_key.clone(), Expected::Absent)
-        .put(Draft::in_form(t_key.clone(), TABLE_TURN, turn_place, &turn).unwrap());
-    let mut c = CoreCommit::new(gate, Name::new("test.turn"), tag.as_bytes()).batch(batch);
-    c.actor = Holder::person(stamp_who);
-    c.place = turn_place;
-    land(gate, c, at(ms)).expect("turn lands");
-    t_key
-}
-
-fn empty_plan() -> ProbePlan {
-    ProbePlan {
-        extra_keys: Vec::new(),
-        roster_queries: Vec::new(),
-        write_wake_for: None,
-        propagate_roster_refusal: false,
-        non_entry_query: None,
-    }
-}
-
-#[test]
-fn room_n3_owner_turn_narrow_sight_and_non_entry_returns_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
-    let bob = admit_person(&mut gate, owner, "bob", PersonKind::Human, 1_200);
-    let ada = admit_person(&mut gate, owner, "ada", PersonKind::Agent, 1_201);
-
-    let r1_place = place_rel("room1");
-    let r2_place = place_rel("room2");
-    let r1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r1",
-            &MAKE_ROOM,
-            &Nothing,
-            r1_place,
-            at(1_300),
-        ))
-        .0,
-    );
-    let r2: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r2",
-            &MAKE_ROOM,
-            &Nothing,
-            r2_place,
-            at(1_301),
-        ))
-        .0,
-    );
-    done(owner_call(
-        &mut gate,
-        "add ada r1",
-        &ADD_TO_ROOM,
-        &RoomAdd {
-            room: r1,
-            who: ada.0,
-            history: History::Full,
-            role: None,
-        },
-        r1_place,
-        at(1_302),
-    ));
-    done(owner_call(
-        &mut gate,
-        "add bob r2",
-        &ADD_TO_ROOM,
-        &RoomAdd {
-            room: r2,
-            who: bob.0,
-            history: History::Full,
-            role: None,
-        },
-        r2_place,
-        at(1_303),
-    ));
-
-    // Write an earlier turn in r1 and a turn in r2, and let `ear` finish that first stretch so
-    // neither is in the second stretch.
-    let earlier_r1 = write_turn(
-        &mut gate,
-        "earlier r1",
-        r1,
-        r1_place,
-        r1_place,
-        owner,
-        owner,
-        level::PRIVATE,
-        1_400,
-    );
-    let other_r2 = write_turn(
-        &mut gate,
-        "other r2",
-        r2,
-        r2_place,
-        r2_place,
-        owner,
-        owner,
-        level::PRIVATE,
-        1_401,
-    );
-    for ms in [1_450, 1_460] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    *obs.lock().unwrap() = Observed::default();
-
-    // Now write a SEALED turn by Owner AND a PRIVATE turn by Owner in r1.
-    let sealed_r1 = write_turn(
-        &mut gate,
-        "sealed r1",
-        r1,
-        r1_place,
-        r1_place,
-        owner,
-        owner,
-        level::SEALED,
-        1_500,
-    );
-    let owner_r1 = write_turn(
-        &mut gate,
-        "owner r1",
-        r1,
-        r1_place,
-        r1_place,
-        owner,
-        owner,
-        level::PRIVATE,
-        1_501,
-    );
-
-    *plan.lock().unwrap() = ProbePlan {
-        extra_keys: vec![
-            ("earlier_r1".into(), earlier_r1.clone()),
-            ("other_r2".into(), other_r2.clone()),
-            ("sealed_r1".into(), sealed_r1.clone()),
-        ],
-        roster_queries: vec![
-            (
-                "r1".into(),
-                r1_place,
-                ScopeRosterQuery {
-                    of: r1,
-                    within: Window::ALWAYS,
-                    labels: true,
-                },
-            ),
-            (
-                "r2_at_r1".into(),
-                r1_place,
-                ScopeRosterQuery {
-                    of: r2,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "r2_at_vault".into(),
-                vault_place(),
-                ScopeRosterQuery {
-                    of: r2,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-        ],
-        write_wake_for: None,
-        propagate_roster_refusal: false,
-        non_entry_query: Some((
-            vault_place(),
-            ScopeRosterQuery {
-                of: r1,
-                within: Window::ALWAYS,
-                labels: false,
-            },
-        )),
-    };
-
-    for ms in [1_550, 1_560] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-
-    let got = obs.lock().unwrap().clone();
-    assert_eq!(
-        got.heard_keys,
-        vec![owner_r1.clone()],
-        "sealed turn is NOT heard"
-    );
-    assert_eq!(got.read_turn.len(), 1);
-    assert!(
-        got.read_turn[0].1.is_some(),
-        "entry reads every field of Owner's non-sealed turn"
-    );
-    assert_eq!(
-        got.extra_reads,
-        vec![
-            ("earlier_r1".into(), false),
-            ("other_r2".into(), false),
-            ("sealed_r1".into(), false),
-        ],
-        "from the Owner's turn act, every other kept row (earlier turn, other room, sealed row) answers absent"
-    );
-    let r1_roster = got.rosters[0]
-        .1
-        .as_ref()
-        .expect("r1 query succeeds")
-        .as_ref()
-        .expect("r1 roster answered");
-    assert!(!r1_roster.private_thread);
-    assert!(
-        r1_roster
-            .members
-            .iter()
-            .any(|m| m.who == ada.0 && m.agent && m.in_now)
-    );
-    assert!(
-        r1_roster
-            .members
-            .iter()
-            .all(|m| m.label.is_none() && m.stretches.is_empty())
-    );
-    assert_eq!(
-        got.rosters[1].1,
-        Ok(None),
-        "room not in stretch answers None"
-    );
-    assert_eq!(
-        got.rosters[2].1,
-        Ok(None),
-        "room not in stretch at vault_place answers None"
-    );
-
-    // Non-entry act of the SAME pack (which holds scope.read_roster): arm ear.probe and tick.
-    let job = gate
-        .tables
-        .jobs
-        .iter()
-        .find(|d| d.what.name == EAR_PROBE)
-        .expect("ear.probe job")
-        .what
-        .clone();
-    let arming = core_schedule::Arming {
-        now: Moment(1_600),
-        place: vault_place(),
-        this_copy: gate.copy.storage,
-        armed_by: None,
-    };
-    let arm_batch = core_schedule::arm(
-        &gate.store.snapshot(),
-        &job,
-        None,
-        Some(core_schedule::Trigger::At(Moment(1_600))),
-        &core_schedule::InForce::new(),
-        &arming,
-    )
-    .expect("arm ear.probe");
-    let arm_commit = CoreCommit::new(&gate, Name::new("test.arm"), b"probe").batch(arm_batch);
-    land(&mut gate, arm_commit, at(1_600)).unwrap();
-    for ms in [1_650, 1_660] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    assert_eq!(
-        obs.lock().unwrap().non_entry_roster,
-        Some(Ok(None)),
-        "scope.read_roster from a non-entry pack act answers None"
-    );
-}
-
-#[test]
-fn room_n3_writer_left_after_posting_still_heard_and_stamp_wins_over_body_author() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
-    let bob = admit_person(&mut gate, owner, "bob", PersonKind::Human, 1_200);
-    let r1_place = place_rel("room1");
-    let r1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r1",
-            &MAKE_ROOM,
-            &Nothing,
-            r1_place,
-            at(1_300),
-        ))
-        .0,
-    );
-    done(owner_call(
-        &mut gate,
-        "add bob",
-        &ADD_TO_ROOM,
-        &RoomAdd {
-            room: r1,
-            who: bob.0,
-            history: History::FromNow,
-            role: None,
-        },
-        r1_place,
-        at(1_350),
-    ));
-
-    // Bob posts at t=1400 with `TurnBody::author` forged to `owner`, then is removed at t=1500
-    // BEFORE the tick runs at t=1600.
-    let bobs_turn = write_turn(
-        &mut gate,
-        "bob turn",
-        r1,
-        r1_place,
-        r1_place,
-        bob.0,
-        owner,
-        level::PRIVATE,
-        1_400,
-    );
-    done(owner_call(
-        &mut gate,
-        "remove bob",
-        &REMOVE_FROM_ROOM,
-        &RoomMember {
-            room: r1,
-            who: bob.0,
-        },
-        r1_place,
-        at(1_500),
-    ));
-    *plan.lock().unwrap() = ProbePlan {
-        roster_queries: vec![(
-            "r1".into(),
-            r1_place,
-            ScopeRosterQuery {
-                of: r1,
-                within: Window::ALWAYS,
-                labels: false,
-            },
-        )],
-        ..empty_plan()
-    };
-
-    for ms in [1_600, 1_610] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    let got = obs.lock().unwrap().clone();
-    assert_eq!(
-        got.heard_keys,
-        vec![bobs_turn],
-        "writer who left after posting is still heard as of the turn"
-    );
-    assert!(got.read_turn[0].1.is_some(), "entry reads Bob's turn");
-    assert_eq!(
-        got.rosters,
-        vec![("r1".into(), Ok(None))],
-        "scope.read_roster uses row.stamp.who (Bob, now out) — NEVER TurnBody::author (Owner)!"
-    );
-}
-
-#[test]
-fn room_n3_missing_read_roster_declaration_refuses_entry_with_missing_power() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, false, empty_plan());
-    let r1_place = place_rel("room1");
-    let r1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r1",
-            &MAKE_ROOM,
-            &Nothing,
-            r1_place,
-            at(1_300),
-        ))
-        .0,
-    );
-    let _turn = write_turn(
-        &mut gate,
-        "owner turn",
-        r1,
-        r1_place,
-        r1_place,
-        owner,
-        owner,
-        level::PRIVATE,
-        1_400,
-    );
-    *plan.lock().unwrap() = ProbePlan {
-        roster_queries: vec![(
-            "r1".into(),
-            r1_place,
-            ScopeRosterQuery {
-                of: r1,
-                within: Window::ALWAYS,
-                labels: false,
-            },
-        )],
-        propagate_roster_refusal: true,
-        ..empty_plan()
-    };
-
-    let mut refused = Vec::new();
-    for ms in [1_500, 1_510] {
-        let rep = gate.tick(at(ms), TickBudget::default());
-        refused.extend(rep.refused.into_iter().map(|r| r.word));
-    }
-    assert_eq!(
-        obs.lock().unwrap().rosters,
-        vec![("r1".into(), Err(core_grant::words::MISSING_POWER))],
-        "undeclared scope.read_roster is refused with grant.missing_power"
-    );
-    let receipts = crate::commit::every_receipt(&gate.store.snapshot());
-    assert!(
-        receipts.iter().any(|r| r.verb == EAR_HEARD
-            && r.end == ReceiptEnd::Refused
-            && r.word.as_ref() == Some(&core_grant::words::MISSING_POWER)),
-        "the entry itself is refused with grant.missing_power; receipts={receipts:?}, tick_refused={refused:?}"
-    );
-}
-
 fn scope_for(who: Id, is_owner: bool, at: Moment) -> ScopeValue {
     if is_owner {
         core_scope::reader::reader_scope(
@@ -907,166 +484,7 @@ fn scope_for(who: Id, is_owner: bool, at: Moment) -> ScopeValue {
         )
     }
 }
-
-#[test]
-fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
-    let ana = admit_person(&mut gate, owner, "ana", PersonKind::Human, 1_200);
-    let bob = admit_person(&mut gate, owner, "bob", PersonKind::Human, 1_201);
-    let ada = admit_person(&mut gate, owner, "ada", PersonKind::Agent, 1_202);
-
-    let r1_place = place_rel("room1");
-    let pt_place = place_rel("private-ana-ada");
-    let r1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r1",
-            &MAKE_ROOM,
-            &Nothing,
-            r1_place,
-            at(1_300),
-        ))
-        .0,
-    );
-    for (tag, who) in [("add ana", ana), ("add bob", bob), ("add ada", ada)] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_ROOM,
-            &RoomAdd {
-                room: r1,
-                who: who.0,
-                history: History::Full,
-                role: None,
-            },
-            r1_place,
-            at(1_310),
-        ));
-    }
-    let pt: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk pt",
-            &START_THREAD,
-            &r1,
-            pt_place,
-            at(1_320),
-        ))
-        .0,
-    );
-    for (tag, who) in [("pt ana", ana), ("pt ada", ada)] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_THREAD,
-            &ThreadAdd {
-                thread: pt,
-                who: who.0,
-                history: History::Full,
-            },
-            pt_place,
-            at(1_330),
-        ));
-    }
-
-    // Write a private-thread turn stamped by ana at pt_place (under room r1's conversation, as pack-talk does).
-    let pt_turn = write_turn(
-        &mut gate,
-        "pt turn",
-        r1,
-        r1_place,
-        pt_place,
-        ana.0,
-        ana.0,
-        level::RESTRICTED,
-        1_400,
-    );
-    *plan.lock().unwrap() = ProbePlan {
-        roster_queries: vec![
-            (
-                "pt_via_room_at_pt".into(),
-                pt_place,
-                ScopeRosterQuery {
-                    of: r1,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "room_at_vault_blocked".into(),
-                vault_place(),
-                ScopeRosterQuery {
-                    of: r1,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-        ],
-        write_wake_for: Some((pt_turn.clone(), pt_place)),
-        ..empty_plan()
-    };
-
-    for ms in [1_500, 1_510] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    let got = obs.lock().unwrap().clone();
-    assert_eq!(got.heard_keys, vec![pt_turn.clone()]);
-    let pt_roster = got.rosters[0]
-        .1
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .expect("private thread roster via room at pt_place");
-    assert!(pt_roster.private_thread);
-    assert!(pt_roster.members.iter().any(|m| m.who == ada.0 && m.agent));
-    assert!(
-        !pt_roster.members.iter().any(|m| m.who == bob.0),
-        "room member bob outside thread is not listed"
-    );
-    assert_eq!(
-        got.rosters[1].1,
-        Ok(None),
-        "private-thread turn never widens to room roster"
-    );
-
-    // Derived ReadersOfSources row written from pt_turn is readable ONLY by thread members + Owner, never room member bob!
-    let wake_key = got.wrote_wake.expect("derived wake row written");
-    let snap = gate.store.snapshot();
-    let wake_row = snap.get(&wake_key).expect("wake row stands");
-    let wake_kind = gate.tables.kinds.get(&EAR_WAKE).expect("ear.wake kind");
-    let ana_s = scope_for(ana.0, false, Moment(1_600));
-    let ada_s = scope_for(ada.0, false, Moment(1_600));
-    let bob_s = scope_for(bob.0, false, Moment(1_600));
-    let owner_s = scope_for(owner, true, Moment(1_600));
-    assert!(core_memory::plain_row_shown_to(
-        &snap,
-        wake_kind,
-        &wake_key,
-        &wake_row,
-        [&ana_s]
-    ));
-    assert!(core_memory::plain_row_shown_to(
-        &snap,
-        wake_kind,
-        &wake_key,
-        &wake_row,
-        [&ada_s]
-    ));
-    assert!(core_memory::plain_row_shown_to(
-        &snap,
-        wake_kind,
-        &wake_key,
-        &wake_row,
-        [&owner_s]
-    ));
-    assert!(
-        !core_memory::plain_row_shown_to(&snap, wake_kind, &wake_key, &wake_row, [&bob_s]),
-        "room member outside private thread MUST NOT read row derived from private-thread turn"
-    );
-}
-
-fn start_project(gate: &mut Gate, owner: Id, name: &str, ms: u64) -> Place {
+fn start_project(b: &mut Bench, owner: Id, name: &str, ms: u64) -> Place {
     use crate::core_body::part_a::project as project_body;
     use core_project::moves::{NewCard, birth_of, root_id};
     use core_project::{CardId, SignedRevision, Slice};
@@ -1082,38 +500,34 @@ fn start_project(gate: &mut Gate, owner: Id, name: &str, ms: u64) -> Place {
         world: world().world,
         slice: Slice::default(),
     };
-    let card_id: CardId = decode(
-        &done(owner_call(
-            gate,
-            &format!("propose-{name}"),
-            &project_body::PROPOSE,
-            &project_body::CardProposal {
-                card,
-                shown_to: owner_person,
-            },
-            vault_place(),
-            at(ms),
-        ))
-        .0,
-    );
-    let stored = core_project::moves::card(&gate.store.snapshot(), card_id).expect("card stored");
-    let key = gate.signing_key.expect("owner key");
-    let birth = SignedRevision::sign(birth_of(&stored), owner_person, &gate.keystore, &key)
-        .expect("signed birth");
-    let started: project_body::Started = decode(
-        &done(owner_call(
-            gate,
-            &format!("start-{name}"),
-            &project_body::START,
-            &project_body::StartInput {
-                card: card_id,
-                signed: Some(birth),
-            },
-            vault_place(),
-            at(ms + 1),
-        ))
-        .0,
-    );
+
+    let proposal = project_body::CardProposal {
+        card,
+        shown_to: owner_person,
+    };
+    let card_id: CardId = done_as(b.call(
+        b.owner,
+        &format!("propose {name}"),
+        project_body::PROPOSE,
+        &proposal,
+        vault_place(),
+        ms,
+    ));
+    let stored = core_project::moves::card(&b.gate.store.snapshot(), card_id).unwrap();
+    let birth =
+        SignedRevision::sign(birth_of(&stored), owner_person, &b.gate.keystore, &b.owner).unwrap();
+    let start = project_body::StartInput {
+        card: card_id,
+        signed: Some(birth),
+    };
+    let started: project_body::Started = done_as(b.call(
+        b.owner,
+        &format!("start {name}"),
+        project_body::START,
+        &start,
+        vault_place(),
+        ms + 1,
+    ));
     Place {
         project: Axis::One(started.project.0),
         ..world()
@@ -1121,606 +535,347 @@ fn start_project(gate: &mut Gate, owner: Id, name: &str, ms: u64) -> Place {
 }
 
 #[test]
-fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
-    let ana = admit_person(&mut gate, owner, "ana", PersonKind::Human, 1_200);
-    let ada = admit_person(&mut gate, owner, "ada", PersonKind::Agent, 1_201);
-    let outsider = admit_person(&mut gate, owner, "outsider", PersonKind::Human, 1_202);
-
-    let r_wide: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r_wide",
-            &MAKE_ROOM,
-            &Nothing,
-            world(),
-            at(1_300),
-        ))
-        .0,
-    );
-    let r_rel_place = place_rel("room-rel");
-    let r_rel: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r_rel",
-            &MAKE_ROOM,
-            &Nothing,
-            r_rel_place,
-            at(1_301),
-        ))
-        .0,
-    );
-    let sib_place = place_rel("room-sib");
-    let r_sib: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r_sib",
-            &MAKE_ROOM,
-            &Nothing,
-            sib_place,
-            at(1_302),
-        ))
-        .0,
-    );
-    for (tag, room, place, who, ms) in [
-        ("wide ana", r_wide, world(), ana, 1_310),
-        ("wide ada", r_wide, world(), ada, 1_311),
-        ("rel ana", r_rel, r_rel_place, ana, 1_312),
-        ("rel ada", r_rel, r_rel_place, ada, 1_313),
-        ("sib ana", r_sib, sib_place, ana, 1_314),
-    ] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_ROOM,
-            &RoomAdd {
-                room,
-                who: who.0,
-                history: History::Full,
-                role: None,
-            },
-            place,
-            at(ms),
-        ));
-    }
-
-    // Stretch 1 (Case 3): room at `world()`, turn at a strict project+facet sub-place.
-    let proj_a = start_project(&mut gate, owner, "proj-a", 1_320);
-    let proj_sub = Place {
-        facet: Axis::One(id("facet-a")),
-        ..proj_a
-    };
-    let wide_sub_turn = write_turn(
-        &mut gate,
-        "wide sub turn",
-        r_wide,
-        world(),
-        proj_sub,
-        ana.0,
-        ana.0,
-        level::PRIVATE,
-        1_400,
-    );
-    *plan.lock().unwrap() = ProbePlan {
+fn room_n3_owner_turn_narrow_sight_and_non_entry_returns_none() {
+    let (mut b, owner, probe) = setup(true);
+    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1200);
+    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1201);
+    let r1 = Room::make(&mut b, place_rel("room1"), 1300);
+    let r2 = Room::make(&mut b, place_rel("room2"), 1301);
+    r1.add(&mut b, ada, History::Full, 1302);
+    r2.add(&mut b, bob, History::Full, 1303);
+    let earlier = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE, 1400);
+    let other = r2.turn(&mut b, r2.place, owner, owner, level::PRIVATE, 1401);
+    probe.hear(&mut b, 1450, ProbePlan::default());
+    let sealed = r1.turn(&mut b, r1.place, owner, owner, level::SEALED, 1500);
+    let current = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE, 1501);
+    let plan = ProbePlan {
+        extra_keys: vec![earlier, other, sealed],
         roster_queries: vec![
-            (
-                "wide_at_proj_sub".into(),
-                proj_sub,
-                ScopeRosterQuery {
-                    of: r_wide,
-                    within: Window::ALWAYS,
-                    labels: true,
-                },
-            ),
-            (
-                "wide_at_vault".into(),
-                vault_place(),
-                ScopeRosterQuery {
-                    of: r_wide,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "wide_at_world_unserved".into(),
-                world(),
-                ScopeRosterQuery {
-                    of: r_wide,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
+            query(r1.id, r1.place, true),
+            query(r2.id, r1.place, false),
+            query(r2.id, vault_place(), false),
         ],
-        ..empty_plan()
+        ..Default::default()
     };
-    for ms in [1_500, 1_510] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    let got = obs.lock().unwrap().clone();
-    assert_eq!(got.heard_keys, vec![wide_sub_turn]);
-    let wide_roster = got.rosters[0]
-        .1
-        .as_ref()
-        .expect("sub-place query succeeds")
-        .as_ref()
-        .expect("room roster answered at strict sub-place of world()");
-    assert!(!wide_roster.private_thread);
+    let heard = probe.hear(&mut b, 1550, plan);
+    heard.only_turn(&current);
+    assert_eq!(heard.extra_reads, [false; 3]);
+    let room = heard.roster(0);
+    assert!(!room.private_thread);
     assert!(
-        wide_roster
-            .members
-            .iter()
-            .any(|m| m.who == ana.0 && !m.agent && m.in_now)
-    );
-    assert!(
-        wide_roster
-            .members
+        room.members
             .iter()
             .any(|m| m.who == ada.0 && m.agent && m.in_now)
     );
-    assert!(!wide_roster.members.iter().any(|m| m.who == outsider.0));
     assert!(
-        wide_roster
-            .members
+        room.members
             .iter()
-            .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+            .all(|m| m.label.is_none() && m.stretches.is_empty())
     );
-    assert_eq!(
-        got.rosters[1].1,
-        Ok(None),
-        "room query at vault_place() outside room answers None"
-    );
-    assert_eq!(
-        got.rosters[2].1,
-        Err(crate::core_body::part_a::words::OUTSIDE_THE_PLACE),
-        "place_named still refuses widening to unserved world() from proj_sub"
-    );
+    heard.absent_from(1, 2);
 
-    // Stretch 2 (Case 3 + Negative): room at `r_rel_place`, turn at strict facet sub-place, plus an
-    // unrelated turn in `r_wide` at `world()` so wider `world()` and sibling `sib_place` pass
-    // `place_named` and hit `heard_roster_seen` directly.
-    *obs.lock().unwrap() = Observed::default();
-    let rel_sub = Place {
-        facet: Axis::One(id("facet-b")),
-        ..r_rel_place
+    // Outside the hearing entry even this pack's own scheduled job cannot see the roster.
+    let gate = &mut b.gate;
+    let job = gate
+        .tables
+        .jobs
+        .iter()
+        .find(|d| d.what.name == EAR_PROBE)
+        .unwrap()
+        .what
+        .clone();
+    let arming = core_schedule::Arming {
+        now: Moment(1600),
+        place: vault_place(),
+        this_copy: gate.copy.storage,
+        armed_by: None,
     };
-    let _world_anchor = write_turn(
-        &mut gate,
-        "world anchor",
-        r_wide,
-        world(),
-        world(),
-        owner,
-        owner,
-        level::PRIVATE,
-        1_600,
-    );
-    let _rel_sub_turn = write_turn(
-        &mut gate,
-        "rel sub turn",
-        r_rel,
-        r_rel_place,
-        rel_sub,
-        ana.0,
-        ana.0,
-        level::PRIVATE,
-        1_601,
-    );
-    *plan.lock().unwrap() = ProbePlan {
-        roster_queries: vec![
-            (
-                "rel_at_rel_sub".into(),
-                rel_sub,
-                ScopeRosterQuery {
-                    of: r_rel,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "rel_at_wider_world".into(),
-                world(),
-                ScopeRosterQuery {
-                    of: r_rel,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "rel_at_sibling".into(),
-                sib_place,
-                ScopeRosterQuery {
-                    of: r_rel,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "rel_at_vault".into(),
-                vault_place(),
-                ScopeRosterQuery {
-                    of: r_rel,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-            (
-                "sib_not_in_stretch".into(),
-                sib_place,
-                ScopeRosterQuery {
-                    of: r_sib,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            ),
-        ],
-        ..empty_plan()
+    let batch = core_schedule::arm(
+        &gate.store.snapshot(),
+        &job,
+        None,
+        Some(core_schedule::Trigger::At(Moment(1600))),
+        &core_schedule::InForce::new(),
+        &arming,
+    )
+    .unwrap();
+    let commit = CoreCommit::new(gate, Name::new("test.arm"), b"probe").batch(batch);
+    land(gate, commit, at(1600)).unwrap();
+    let plan = ProbePlan {
+        non_entry_query: Some(query(r1.id, vault_place(), false)),
+        ..Default::default()
     };
-    for ms in [1_700, 1_710] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    let got2 = obs.lock().unwrap().clone();
-    let rel_roster = got2.rosters[0]
-        .1
-        .as_ref()
-        .expect("facet sub-place query succeeds")
-        .as_ref()
-        .expect("room roster answered at strict facet sub-place");
-    assert!(!rel_roster.private_thread);
-    assert!(rel_roster.members.iter().any(|m| m.who == ada.0 && m.agent));
-    assert!(!rel_roster.members.iter().any(|m| m.who == outsider.0));
     assert_eq!(
-        got2.rosters[1].1,
-        Ok(None),
-        "wider place world() outside r_rel_place answers None"
-    );
-    assert_eq!(
-        got2.rosters[2].1,
-        Ok(None),
-        "sibling place outside r_rel_place answers None"
-    );
-    assert_eq!(
-        got2.rosters[3].1,
-        Ok(None),
-        "vault_place() outside r_rel_place answers None"
-    );
-    assert_eq!(
-        got2.rosters[4].1,
-        Ok(None),
-        "room not in stretch answers None"
+        probe.hear(&mut b, 1650, plan).non_entry_roster,
+        Some(Ok(None))
     );
 }
 
 #[test]
-fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_places() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
-    let ana = admit_person(&mut gate, owner, "ana", PersonKind::Human, 1_200);
-    let ada_both = admit_person(&mut gate, owner, "ada_both", PersonKind::Agent, 1_201);
-    let bob_pt1 = admit_person(&mut gate, owner, "bob_pt1", PersonKind::Agent, 1_202);
-    let cara_pt2 = admit_person(&mut gate, owner, "cara_pt2", PersonKind::Agent, 1_203);
-    let dan_room = admit_person(&mut gate, owner, "dan_room", PersonKind::Agent, 1_204);
+fn room_n3_writer_left_after_posting_still_heard_and_stamp_wins_over_body_author() {
+    let (mut b, owner, probe) = setup(true);
+    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1200);
+    let room = Room::make(&mut b, place_rel("room1"), 1300);
+    room.add(&mut b, bob, History::FromNow, 1350);
+    let key = room.turn(&mut b, room.place, bob.0, owner, level::PRIVATE, 1400);
+    let remove = RoomMember {
+        room: room.id,
+        who: bob.0,
+    };
+    done(b.call(
+        b.owner,
+        "remove bob",
+        REMOVE_FROM_ROOM,
+        &remove,
+        room.place,
+        1500,
+    ));
+    let plan = ProbePlan {
+        roster_queries: vec![query(room.id, room.place, false)],
+        ..Default::default()
+    };
+    let heard = probe.hear(&mut b, 1600, plan);
+    heard.only_turn(&key);
+    heard.absent_from(0, 1);
+}
 
-    // Unrelated room at `world()` so stretches can serve a row at `world()`, letting `place_named`
-    // admit `r1_place`, `pt1_place`, `pt2_place`, `world()`, and `vault_place()` so `heard_roster_seen`
-    // itself is exercised on every negative place.
-    let r_world: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r_world",
-            &MAKE_ROOM,
-            &Nothing,
-            world(),
-            at(1_300),
-        ))
-        .0,
+#[test]
+fn room_n3_missing_read_roster_declaration_refuses_entry_with_missing_power() {
+    let (mut b, owner, probe) = setup(false);
+    let room = Room::make(&mut b, place_rel("room1"), 1300);
+    room.turn(&mut b, room.place, owner, owner, level::PRIVATE, 1400);
+    let plan = ProbePlan {
+        roster_queries: vec![query(room.id, room.place, false)],
+        propagate_roster_refusal: true,
+        ..Default::default()
+    };
+    let heard = probe.hear(&mut b, 1500, plan);
+    let word = core_grant::words::MISSING_POWER;
+    assert_eq!(heard.rosters, [Err(word.clone())]);
+    let receipts = crate::commit::every_receipt(&b.gate.store.snapshot());
+    assert!(
+        receipts.iter().any(|r| r.verb == EAR_HEARD
+            && r.end == ReceiptEnd::Refused
+            && r.word.as_ref() == Some(&word)),
+        "{receipts:?}"
     );
-    let r1_place = place_rel("room-parent");
-    let r1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk r1",
-            &MAKE_ROOM,
-            &Nothing,
-            r1_place,
-            at(1_301),
-        ))
-        .0,
-    );
-    for (tag, who, ms) in [
-        ("r1 ana", ana, 1_310),
-        ("r1 ada_both", ada_both, 1_311),
-        ("r1 bob_pt1", bob_pt1, 1_312),
-        ("r1 cara_pt2", cara_pt2, 1_313),
-        ("r1 dan_room", dan_room, 1_314),
-    ] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_ROOM,
-            &RoomAdd {
-                room: r1,
-                who: who.0,
-                history: History::Full,
-                role: None,
-            },
-            r1_place,
-            at(ms),
-        ));
-    }
+}
 
-    let pt1_place = place_rel("pt-outer");
-    let pt2_proj = start_project(&mut gate, owner, "pt-inner", 1_316);
-    let pt2_place = Place {
-        project: pt2_proj.project,
-        ..pt1_place
+fn check_wake(
+    b: &Bench,
+    heard: Observed,
+    ms: u64,
+    owner: Id,
+    admitted: &[PersonId],
+    absent: &[PersonId],
+) {
+    let key = heard.wrote_wake.expect("derived wake row");
+    let snap = b.gate.store.snapshot();
+    let row = snap.get(&key).unwrap();
+    let kind = b.gate.tables.kinds.get(&EAR_WAKE).unwrap();
+    let visible = |who| {
+        let s = scope_for(who, who == owner, Moment(ms));
+        core_memory::plain_row_shown_to(&snap, kind, &key, &row, [&s])
     };
-    let pt1: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk pt1",
-            &START_THREAD,
-            &r1,
-            pt1_place,
-            at(1_320),
-        ))
-        .0,
-    );
-    for (tag, who, ms) in [
-        ("pt1 ana", ana, 1_321),
-        ("pt1 ada_both", ada_both, 1_322),
-        ("pt1 bob_pt1", bob_pt1, 1_323),
-    ] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_THREAD,
-            &ThreadAdd {
-                thread: pt1,
-                who: who.0,
-                history: History::Full,
-            },
-            pt1_place,
-            at(ms),
-        ));
+    assert!(visible(owner));
+    for person in admitted {
+        assert!(visible(person.0), "{person:?}");
     }
-    let pt2: Id = decode(
-        &done(owner_call(
-            &mut gate,
-            "mk pt2",
-            &START_THREAD,
-            &r1,
-            pt2_place,
-            at(1_330),
-        ))
-        .0,
-    );
-    for (tag, who, ms) in [
-        ("pt2 ana", ana, 1_331),
-        ("pt2 ada_both", ada_both, 1_332),
-        ("pt2 cara_pt2", cara_pt2, 1_333),
-    ] {
-        done(owner_call(
-            &mut gate,
-            tag,
-            &ADD_TO_THREAD,
-            &ThreadAdd {
-                thread: pt2,
-                who: who.0,
-                history: History::Full,
-            },
-            pt2_place,
-            at(ms),
-        ));
+    for person in absent {
+        assert!(!visible(person.0), "{person:?}");
     }
+}
 
-    // Stretch 1 (Case 1 & Case 2 & Negative): single private thread `pt1` covering a turn at strict
-    // sub-place `pt1_sub` (not covered by `pt2`).
-    let pt1_sub = Place {
-        facet: Axis::One(id("pt1-sub-facet")),
-        ..pt1_place
-    };
-    let _world_anchor_1 = write_turn(
-        &mut gate,
-        "world anchor 1",
-        r_world,
-        world(),
-        world(),
-        owner,
-        owner,
-        level::PRIVATE,
-        1_400,
-    );
-    let _pt1_sub_turn = write_turn(
-        &mut gate,
-        "pt1 sub turn",
-        r1,
-        r1_place,
-        pt1_sub,
-        ana.0,
-        ana.0,
-        level::RESTRICTED,
-        1_401,
-    );
-    let q_r1 = ScopeRosterQuery {
-        of: r1,
-        within: Window::ALWAYS,
-        labels: true,
-    };
-    let q_pt1 = ScopeRosterQuery {
-        of: pt1,
-        within: Window::ALWAYS,
-        labels: true,
-    };
-    *plan.lock().unwrap() = ProbePlan {
+#[test]
+fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
+    let (mut b, owner, probe) = setup(true);
+    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
+    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1201);
+    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1202);
+    let room = Room::make(&mut b, place_rel("room1"), 1300);
+    for person in [ana, bob, ada] {
+        room.add(&mut b, person, History::Full, 1310);
+    }
+    let place = place_rel("private-ana-ada");
+    room.thread(&mut b, place, &[ana, ada], 1320);
+    let key = room.turn(&mut b, place, ana.0, ana.0, level::RESTRICTED, 1400);
+    let plan = ProbePlan {
         roster_queries: vec![
-            ("pt1_by_room_at_sub".into(), pt1_sub, q_r1),
-            ("pt1_by_thread_at_sub".into(), pt1_sub, q_pt1),
-            ("pt1_by_room_at_room_place".into(), r1_place, q_r1),
-            ("pt1_by_room_at_pt1_place".into(), pt1_place, q_r1),
-            ("pt1_by_room_at_vault".into(), vault_place(), q_r1),
-            ("pt1_by_thread_at_room_place".into(), r1_place, q_pt1),
-            ("pt1_by_thread_at_world".into(), world(), q_pt1),
-            ("pt1_by_thread_at_vault".into(), vault_place(), q_pt1),
+            query(room.id, place, false),
+            query(room.id, vault_place(), false),
         ],
-        ..empty_plan()
+        write_wake_for: Some((key.clone(), place)),
+        ..Default::default()
     };
-    for ms in [1_500, 1_510] {
-        gate.tick(at(ms), TickBudget::default());
+    let heard = probe.hear(&mut b, 1500, plan);
+    heard.only_turn(&key);
+    let roster = heard.roster(0);
+    assert!(roster.private_thread);
+    assert!(roster.members.iter().any(|m| m.who == ada.0 && m.agent));
+    assert!(!roster.members.iter().any(|m| m.who == bob.0));
+    heard.absent_from(1, 1);
+    check_wake(&b, heard, 1600, owner, &[ana, ada], &[bob]);
+}
+
+fn facet(at: Place, label: &str) -> Place {
+    Place {
+        facet: Axis::One(id(label)),
+        ..at
     }
-    let got1 = obs.lock().unwrap().clone();
-    let pt1_by_room = got1.rosters[0]
-        .1
-        .as_ref()
-        .expect("Case 2 query succeeds")
-        .as_ref()
-        .expect("Case 2 returns private thread roster at strict sub-place");
-    assert!(pt1_by_room.private_thread);
-    assert!(pt1_by_room.members.iter().any(|m| m.who == ana.0));
+}
+
+#[test]
+fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
+    let (mut b, owner, probe) = setup(true);
+    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
+    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1201);
+    let outsider = admit_person(&mut b.gate, owner, "outsider", PersonKind::Human, 1202);
+    let wide = Room::make(&mut b, world(), 1300);
+    let rel = Room::make(&mut b, place_rel("room-rel"), 1301);
+    let sib = Room::make(&mut b, place_rel("room-sib"), 1302);
+    for (i, (room, person)) in [(wide, ana), (wide, ada), (rel, ana), (rel, ada), (sib, ana)]
+        .into_iter()
+        .enumerate()
+    {
+        room.add(&mut b, person, History::Full, 1310 + i as u64);
+    }
+    let sub = facet(start_project(&mut b, owner, "proj-a", 1320), "facet-a");
+    let key = wide.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE, 1400);
+    let plan = ProbePlan {
+        roster_queries: vec![
+            query(wide.id, sub, true),
+            query(wide.id, vault_place(), false),
+            query(wide.id, world(), false),
+        ],
+        ..Default::default()
+    };
+    let heard = probe.hear(&mut b, 1500, plan);
+    heard.only_turn(&key);
+    let roster = heard.roster(0);
+    assert!(!roster.private_thread);
+    for (person, agent) in [(ana, false), (ada, true)] {
+        assert!(
+            roster
+                .members
+                .iter()
+                .any(|m| m.who == person.0 && m.agent == agent && m.in_now)
+        );
+    }
+    assert!(!roster.members.iter().any(|m| m.who == outsider.0));
     assert!(
-        pt1_by_room
-            .members
-            .iter()
-            .any(|m| m.who == ada_both.0 && m.agent)
-    );
-    assert!(
-        pt1_by_room
-            .members
-            .iter()
-            .any(|m| m.who == bob_pt1.0 && m.agent)
-    );
-    assert!(
-        !pt1_by_room.members.iter().any(|m| m.who == cara_pt2.0),
-        "member outside pt1 must not appear"
-    );
-    assert!(
-        !pt1_by_room.members.iter().any(|m| m.who == dan_room.0),
-        "room-only member must not appear in private thread roster"
-    );
-    assert!(
-        pt1_by_room
+        roster
             .members
             .iter()
             .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
     );
-    let pt1_by_thread = got1.rosters[1]
-        .1
-        .as_ref()
-        .expect("Case 1 query succeeds")
-        .as_ref()
-        .expect("Case 1 returns private thread roster at strict sub-place");
-    assert!(pt1_by_thread.private_thread);
-    assert_eq!(pt1_by_thread.members, pt1_by_room.members);
-    for (idx, why) in [
-        (2, "by room id at room.place() for private-thread turn"),
-        (3, "by room id at wider thread.place() for sub-place turn"),
-        (4, "by room id at vault_place() for private-thread turn"),
-        (5, "by thread id at room.place() outside thread"),
-        (6, "by thread id at wider world() outside thread"),
-        (7, "by thread id at vault_place() outside thread"),
-    ] {
-        assert_eq!(got1.rosters[idx].1, Ok(None), "must return None: {why}");
-    }
+    assert_eq!(heard.rosters[1], Ok(None));
+    assert_eq!(
+        heard.rosters[2],
+        Err(crate::core_body::part_a::words::OUTSIDE_THE_PLACE)
+    );
 
-    // Stretch 2 (Case 2 nested covering private threads at different ancestor places + Negative +
-    // ReadersOfSources isolation): `pt1` (at `pt1_place`) and `pt2` (at `pt2_place`) both cover
-    // `nested_sub`.
-    *obs.lock().unwrap() = Observed::default();
-    let nested_sub = Place {
-        facet: Axis::One(id("nested-sub-facet")),
-        ..pt2_place
-    };
-    let _world_anchor_2 = write_turn(
-        &mut gate,
-        "world anchor 2",
-        r_world,
-        world(),
-        world(),
-        owner,
-        owner,
-        level::PRIVATE,
-        1_600,
-    );
-    let nested_sub_turn = write_turn(
-        &mut gate,
-        "nested sub turn",
-        r1,
-        r1_place,
-        nested_sub,
-        ana.0,
-        ana.0,
-        level::RESTRICTED,
-        1_601,
-    );
-    *plan.lock().unwrap() = ProbePlan {
+    let sub = facet(rel.place, "facet-b");
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1600);
+    rel.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE, 1601);
+    let plan = ProbePlan {
         roster_queries: vec![
-            ("nested_by_room_at_sub".into(), nested_sub, q_r1),
-            ("nested_by_room_at_room_place".into(), r1_place, q_r1),
-            ("nested_by_room_at_pt1_place".into(), pt1_place, q_r1),
-            ("nested_by_room_at_pt2_place".into(), pt2_place, q_r1),
-            ("nested_by_room_at_vault".into(), vault_place(), q_r1),
+            query(rel.id, sub, false),
+            query(rel.id, world(), false),
+            query(rel.id, sib.place, false),
+            query(rel.id, vault_place(), false),
+            query(sib.id, sib.place, false),
         ],
-        write_wake_for: Some((nested_sub_turn, nested_sub)),
-        ..empty_plan()
+        ..Default::default()
     };
-    for ms in [1_700, 1_710] {
-        gate.tick(at(ms), TickBudget::default());
+    let heard = probe.hear(&mut b, 1700, plan);
+    let roster = heard.roster(0);
+    assert!(!roster.private_thread);
+    assert!(roster.members.iter().any(|m| m.who == ada.0 && m.agent));
+    assert!(!roster.members.iter().any(|m| m.who == outsider.0));
+    heard.absent_from(1, 4);
+}
+
+#[test]
+fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_places() {
+    let (mut b, owner, probe) = setup(true);
+    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
+    let ada = admit_person(&mut b.gate, owner, "ada_both", PersonKind::Agent, 1201);
+    let bob = admit_person(&mut b.gate, owner, "bob_pt1", PersonKind::Agent, 1202);
+    let cara = admit_person(&mut b.gate, owner, "cara_pt2", PersonKind::Agent, 1203);
+    let dan = admit_person(&mut b.gate, owner, "dan_room", PersonKind::Agent, 1204);
+    let wide = Room::make(&mut b, world(), 1300);
+    let room = Room::make(&mut b, place_rel("room-parent"), 1301);
+    for (i, person) in [ana, ada, bob, cara, dan].into_iter().enumerate() {
+        room.add(&mut b, person, History::Full, 1310 + i as u64);
     }
-    let got2 = obs.lock().unwrap().clone();
-    let nested_roster = got2.rosters[0]
-        .1
-        .as_ref()
-        .expect("Case 2 nested query succeeds")
-        .as_ref()
-        .expect("Case 2 returns intersection of nested private threads at nested_sub");
-    assert!(nested_roster.private_thread);
-    assert!(nested_roster.members.iter().any(|m| m.who == ana.0));
+    let outer = place_rel("pt-outer");
+    let inner = Place {
+        project: start_project(&mut b, owner, "pt-inner", 1316).project,
+        ..outer
+    };
+    let thread = room.thread(&mut b, outer, &[ana, ada, bob], 1320);
+    room.thread(&mut b, inner, &[ana, ada, cara], 1330);
+
+    // The world turn serves the wider places. The thread itself still limits the roster.
+    let sub = facet(outer, "outer-facet");
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1400);
+    room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED, 1401);
+    let by_room = |place| query(room.id, place, true);
+    let by_thread = |place| query(thread, place, true);
+    let plan = ProbePlan {
+        roster_queries: vec![
+            by_room(sub),
+            by_thread(sub),
+            by_room(room.place),
+            by_room(outer),
+            by_room(vault_place()),
+            by_thread(room.place),
+            by_thread(world()),
+            by_thread(vault_place()),
+        ],
+        ..Default::default()
+    };
+    let heard = probe.hear(&mut b, 1500, plan);
+    let roster = heard.roster(0);
+    assert!(roster.private_thread && heard.roster(1).private_thread);
+    assert_eq!(roster.members, heard.roster(1).members);
+    assert!(roster.members.iter().any(|m| m.who == ana.0));
+    for person in [ada, bob] {
+        assert!(roster.members.iter().any(|m| m.who == person.0 && m.agent));
+    }
+    for person in [cara, dan] {
+        assert!(!roster.members.iter().any(|m| m.who == person.0));
+    }
     assert!(
-        nested_roster
+        roster
             .members
             .iter()
-            .any(|m| m.who == ada_both.0 && m.agent)
+            .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
     );
-    assert!(
-        !nested_roster.members.iter().any(|m| m.who == bob_pt1.0),
-        "agent in pt1 only is outside the intersection"
-    );
-    assert!(
-        !nested_roster.members.iter().any(|m| m.who == cara_pt2.0),
-        "agent in pt2 only is outside the intersection"
-    );
-    assert!(
-        !nested_roster.members.iter().any(|m| m.who == dan_room.0),
-        "room-only agent is outside the intersection"
-    );
-    for (idx, why) in [
-        (1, "nested private-thread turn at room.place()"),
-        (2, "nested private-thread turn at outer thread place"),
-        (3, "nested private-thread turn at inner thread place"),
-        (4, "nested private-thread turn at vault_place()"),
-    ] {
-        assert_eq!(got2.rosters[idx].1, Ok(None), "must return None: {why}");
-    }
+    heard.absent_from(2, 6);
 
-    // Derived ReadersOfSources row written from nested_sub_turn is readable ONLY by the
-    // intersection (ana, ada_both) and the Owner, never by single-thread or room-only members.
-    let wake_key = got2.wrote_wake.expect("derived wake row written");
-    let snap = gate.store.snapshot();
-    let wake_row = snap.get(&wake_key).expect("wake row stands");
-    let wake_kind = gate.tables.kinds.get(&EAR_WAKE).expect("ear.wake kind");
-    for (who, is_owner, expected, label) in [
-        (ana.0, false, true, "ana in both threads"),
-        (ada_both.0, false, true, "ada_both in both threads"),
-        (owner, true, true, "Owner"),
-        (bob_pt1.0, false, false, "bob_pt1 in pt1 only"),
-        (cara_pt2.0, false, false, "cara_pt2 in pt2 only"),
-        (dan_room.0, false, false, "dan_room in room only"),
-    ] {
-        let s = scope_for(who, is_owner, Moment(1_800));
-        assert_eq!(
-            core_memory::plain_row_shown_to(&snap, wake_kind, &wake_key, &wake_row, [&s]),
-            expected,
-            "derived row visibility for {label}"
-        );
+    let sub = facet(inner, "inner-facet");
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1600);
+    let turn = room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED, 1601);
+    let plan = ProbePlan {
+        roster_queries: vec![
+            by_room(sub),
+            by_room(room.place),
+            by_room(outer),
+            by_room(inner),
+            by_room(vault_place()),
+        ],
+        write_wake_for: Some((turn, sub)),
+        ..Default::default()
+    };
+    let heard = probe.hear(&mut b, 1700, plan);
+    let roster = heard.roster(0);
+    assert!(roster.private_thread);
+    assert!(roster.members.iter().any(|m| m.who == ana.0));
+    assert!(roster.members.iter().any(|m| m.who == ada.0 && m.agent));
+    for person in [bob, cara, dan] {
+        assert!(!roster.members.iter().any(|m| m.who == person.0));
     }
+    heard.absent_from(1, 4);
+    check_wake(&b, heard, 1800, owner, &[ana, ada], &[bob, cara, dan]);
 }

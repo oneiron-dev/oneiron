@@ -1,21 +1,22 @@
-//! Tests of the tick's steps one by one. The vault is made with `Gate::open` (start C, in memory);
-//! after the first tick has drained what the first commit owes, the test's own kinds and jobs are
-//! laid beside the core's (the core's own declaration with a test job, which no pack could
-//! declare under the `gate.` prefix). The rows a step needs are written through
-//! `commit::commit_at` with the lower crates' own moves. The joined tests, with acts called
-//! through `Gate::call`, are in `joined.rs`.
+//! The trial jobs use the core namespace, which a pack cannot declare.
+//! All their firings advance through the real schedule and commit path.
 
 use super::due::{CoreMove, jobs_here};
 use super::markers::{index_one, vector_one};
 use super::*;
+use crate::host::model_channel::{ChannelKind, test_link};
 use crate::open::{OpenArgs, Start, StoreAt};
-use crate::types::{CallId, Ports};
+use crate::types::CallId;
+use crate::walk::{
+    bench::{at as times, done},
+    paired::{disk, owner, pair},
+    verbs::verbs,
+};
 use core_base::fingerprint::Purpose;
 use core_checkin::{
     Act, AskId, AskRow, AskState, AskTo, Mode, ProofWanted, Reply, SettledBy, Settlement, Silence,
     Undo,
 };
-use core_decls::grant::HolderKind;
 use core_decls::schedule::{JobDecl, When};
 use core_grant::Reach;
 use core_machine::MachineId;
@@ -33,14 +34,12 @@ const TRIAL_JOB: Name = Name::new("gate.trial_tick_job");
 /// A job a person arms under a power no holder here holds.
 const TRIAL_PERSON_JOB: Name = Name::new("gate.trial_person_job");
 const TRIAL_ARM_POWER: Name = Name::new("gate.trial_arm");
-/// A job that may be taken again and whose move always fails.
 const TRIAL_RETRIED: Name = Name::new("gate.trial_retried_job");
 const TRIAL_FAILS: Name = Name::new("gate.trial_fails");
 /// One row per occurrence a firing served, its body the number of firings (the test's counter).
 const KIND_RAN: Name = Name::new("gate.trial_ran");
 /// A row a parked try waits for.
 const KIND_NOTE: Name = Name::new("gate.trial_note");
-/// A record kind whose text gets a vector.
 const KIND_MEMO: Name = Name::new("gate.trial_memo");
 
 fn id(text: &str) -> Id {
@@ -52,27 +51,11 @@ fn place() -> Place {
 }
 
 fn ada() -> Holder {
-    Holder {
-        kind: HolderKind::Person,
-        id: id("ada"),
-    }
+    Holder::person(PersonId(id("ada")))
 }
 
-fn times(at: u64) -> Times {
-    Times {
-        recording: Moment(at),
-        authority: Moment(at),
-    }
-}
-
-/// The core's own declaration as `open` takes it, with the test's jobs and kinds.
 fn test_tables() -> core_pack::Tables {
-    test_tables_with(&[])
-}
-
-fn test_tables_with(more: &[KindDecl]) -> core_pack::Tables {
-    let mut d = crate::tables::core_decl().expect("the core's own declaration");
-    d.kinds.extend(more.iter().cloned());
+    let mut d = crate::tables::core_decl().unwrap();
     d.jobs
         .push(JobDecl::new(TRIAL_JOB, When::Every { period_ms: 100 }));
     d.jobs
@@ -96,32 +79,23 @@ fn test_tables_with(more: &[KindDecl]) -> core_pack::Tables {
     crate::tables::put_together(&d, &[]).expect("the trial tables put together")
 }
 
-/// Start C in memory. Its first tick drains the first commit's own markers under the build's
-/// tables (the rebuild it owes would otherwise put them back); then the test's tables are laid on
-/// and handed to the Store, and a second tick resyncs the feed reader past the cut that a change
-/// of the kinds known makes (store-20). `joined: false` makes the copy one that has not joined.
+// Drain the initial rebuild before installing trial kinds. The change cuts the feed
+// (store-20), so only FEED_GAP is expected while the reader catches up.
 fn gate_with(joined: bool) -> Gate {
-    let args = OpenArgs {
-        store: StoreAt::InMemory,
-        keystore: core_secret::Keystore::in_memory(),
-        compiled: Vec::new(),
-        bodies: Vec::new(),
-        ports: Ports::default(),
-        start: Start::NoRootYet,
-        first_person: "Ada".into(),
-        times: times(0),
-    };
-    let mut g = Gate::open(args).unwrap_or_else(|r| panic!("start C opens: {r}"));
-    quiet(&tick_with(
-        &mut g,
+    let mut g = OpenArgs::new(
+        StoreAt::InMemory,
+        core_secret::Keystore::in_memory(),
         times(0),
-        TickBudget::default(),
-        TRIAL_JOBS,
-    ));
+    )
+    .start(Start::NoRootYet)
+    .first_person("Ada")
+    .open()
+    .unwrap();
+    quiet(&tick(&mut g, 0));
     let tables = test_tables();
     commit::set_kinds(&mut g, &tables.kinds).expect("the test's kinds are handed to the Store");
     g.tables = Arc::new(tables);
-    let resync = tick_with(&mut g, times(0), TickBudget::default(), TRIAL_JOBS);
+    let resync = tick(&mut g, 0);
     assert!(
         resync
             .refused
@@ -138,38 +112,26 @@ fn gate() -> Gate {
     gate_with(true)
 }
 
-/// This copy's storage id: a due row armed with it is the copy's own (not the image's).
 fn own(g: &Gate) -> Id {
     g.copy.storage
 }
 
-/// The test's own writes: one commit by a person, through the commit door.
 fn write(g: &mut Gate, batch: Batch, at: u64) {
-    let header = ActHeader {
-        call: CallId(id(&format!("write {}", g.seq()))),
-        verb: Name::new("gate.trial_write"),
-        actor: ada(),
-        for_whom: ada(),
-        place: place(),
-        under: Vec::new(),
-        origin: Origin::Host,
-        proved: None,
-    };
-    let plan = CommitPlan {
-        header,
-        end: ReceiptEnd::Applied,
-        word: None,
+    let call = CallId(id(&format!("write {}", g.seq())));
+    let mut plan = crate::open::plan_of(
+        call,
+        Name::new("gate.trial_write"),
+        ada(),
+        Origin::Host,
+        ReceiptEnd::Applied,
         batch,
-        arrived: Vec::new(),
-        acts: Vec::new(),
-        clear: Vec::new(),
-        keep_answer: None,
-    };
+    );
+    plan.header.place = place();
     commit::commit_at(g, plan, times(at)).expect("the test's rows land");
 }
 
 /// The test's core job: one more firing counted on the row of the occurrence it serves.
-pub(super) fn trial_move(g: &mut Gate, item: &DueItem, _times: Times) -> Result<CoreMove, Refusal> {
+fn trial_move(g: &mut Gate, item: &DueItem, _times: Times) -> Result<CoreMove, Refusal> {
     let key = RowKey::new(KIND_RAN, item.occurrence.0.to_be_bytes().to_vec());
     let n = g
         .store
@@ -225,74 +187,61 @@ fn quiet(report: &TickReport) {
     );
 }
 
-/// The test's job armed by the core, about `subject`, on the copy `armed_on`.
-fn arm_trial(g: &mut Gate, at: u64, subject: Option<Id>, armed_on: Id) {
-    arm_job(g, TRIAL_JOB, at, subject, armed_on);
-}
-
-fn arm_job(g: &mut Gate, job: Name, at: u64, subject: Option<Id>, armed_on: Id) {
-    let job = g
-        .tables
-        .jobs
-        .get(&job)
-        .expect("the test's job is declared")
-        .clone();
-    let arming = Arming {
-        now: Moment(at),
-        place: place(),
-        this_copy: armed_on,
-        armed_by: None,
-    };
+fn arm(g: &mut Gate, job: Name, subject: Option<Id>, trigger: Option<Trigger>, arming: Arming) {
+    let decl = g.tables.jobs.get(&job).unwrap();
     let batch = core_schedule::arm(
         &g.store.snapshot(),
-        &job,
+        decl,
         subject,
-        None,
+        trigger,
         &InForce::new(),
         &arming,
     )
-    .expect("armed");
-    write(g, batch, at);
+    .unwrap();
+    write(g, batch, arming.now.0);
 }
 
-fn arm_under_missing_grant(g: &mut Gate, copy: Id) {
-    let job = g
-        .tables
-        .jobs
-        .get(&TRIAL_JOB)
-        .expect("the test's job is declared")
-        .clone();
+fn arm_trial(g: &mut Gate, job: Name, subject: Option<Id>, copy: Id) -> DueKey {
     let arming = Arming {
         now: Moment(0),
         place: place(),
         this_copy: copy,
-        armed_by: Some(ArmedBy {
-            who: ada().id,
-            grant: Some(id("a grant that does not stand")),
-            by_arming_power: false,
-        }),
+        armed_by: None,
     };
-    let batch = core_schedule::arm(
-        &g.store.snapshot(),
-        &job,
-        None,
-        None,
-        &InForce::new(),
-        &arming,
-    )
-    .expect("armed");
-    write(g, batch, 0);
+    arm(g, job.clone(), subject, None, arming);
+    DueKey::new(job, subject)
 }
 
-fn due_row(g: &Gate, subject: Option<Id>) -> DueRow {
-    g.store
-        .snapshot()
-        .get(&DueKey::new(TRIAL_JOB, subject).row_key())
-        .and_then(|r| DueRow::from_row(&r))
-        .expect("the due row is there")
+fn arm_here(g: &mut Gate, job: Name) -> DueKey {
+    let copy = own(g);
+    arm_trial(g, job, None, copy)
 }
 
-/// The firings counted so far: (occurrence, how many times it ran).
+fn arm_under_missing_grant(g: &mut Gate) {
+    let actor = ArmedBy {
+        who: ada().id,
+        grant: Some(id("a grant that does not stand")),
+        by_arming_power: false,
+    };
+    let arming = Arming {
+        now: Moment(0),
+        place: place(),
+        this_copy: own(g),
+        armed_by: Some(actor),
+    };
+    arm(g, TRIAL_JOB, None, None, arming);
+}
+
+fn due_row(g: &Gate, key: &DueKey) -> DueRow {
+    let row = g.store.snapshot().get(&key.row_key()).unwrap();
+    DueRow::from_row(&row).unwrap()
+}
+
+fn occurrence(g: &Gate, key: &DueKey, when: u64) -> Option<core_run::WorkRow> {
+    let work = core_run::work_of_occurrence(key, Moment(when));
+    core_run::read_work(&g.store.snapshot(), work)
+}
+
 fn firings(g: &Gate) -> Vec<(u64, u32)> {
     g.store
         .snapshot()
@@ -315,10 +264,6 @@ fn index_marker(g: &mut Gate, row: &str, at: u64) {
         at,
     );
 }
-
-// ---------------------------------------------------------------------------------------------
-// The order and the tables
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn every_job_the_core_declares_has_a_move_and_every_move_a_declaration() {
@@ -357,51 +302,10 @@ fn every_job_the_core_declares_has_a_move_and_every_move_a_declaration() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Step 2: markers
-// ---------------------------------------------------------------------------------------------
-
 struct Fixed;
 impl Embedder for Fixed {
     fn embed(&self, _text: &str) -> Option<Vec<f32>> {
         Some(vec![0.6, 0.8])
-    }
-}
-
-struct FixedBody(core_pack_api::Pin);
-
-impl core_pack_api::CompiledBody for FixedBody {
-    fn pin(&self) -> core_pack_api::Pin {
-        self.0.clone()
-    }
-
-    fn call(
-        &self,
-        _name: &Name,
-        _cx: &core_pack_api::ActContext,
-        _view: &dyn View,
-        _input: &[u8],
-        _core: &dyn core_pack_api::CoreCalls,
-    ) -> Result<core_pack_api::Answer, Refusal> {
-        Err(Refusal::new(Name::new("standin.unused"), "unused"))
-    }
-
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &core_pack_api::ActContext,
-        _view: &dyn View,
-        _point: &core_pack_api::HookPoint,
-    ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-struct FixedPort;
-
-impl crate::host::model_channel::ModelPort for FixedPort {
-    fn accept(&self, _generation: Id, bytes: &[u8]) -> Option<Vec<u8>> {
-        Some(bytes.to_vec())
     }
 }
 
@@ -413,50 +317,28 @@ fn bind_fixed_embedder(g: &mut Gate, at: u64) -> Arc<dyn Embedder + Send + Sync>
     let vault = g.folded.vault.vault().expect("rooted vault").0;
     let embedder: Arc<dyn Embedder + Send + Sync> = Arc::new(Fixed);
     g.ports.embedder = Some(embedder.clone());
-    let pack = Name::new("standin.tick_fixed_embedder");
-    let pin = core_pack_api::Pin {
-        name: pack.clone(),
-        version: core_pack_api::Version::new(1, 0, 0),
-        hash: core_pack_api::ContentHash::of(b"tick-fixed-embedder"),
-    };
-    let body: Arc<dyn core_pack_api::CompiledBody + Send + Sync> = Arc::new(FixedBody(pin.clone()));
-    let transport = crate::host::model_channel::Transport::Runtime(Arc::new(FixedPort));
-    let session_transport = transport.clone();
     let generation = id("fixed-embedder-gen");
-    let link = crate::host::model_channel::Link {
-        path: crate::host::model_channel::ModelPath {
-            call: core_pack_api::PortCall::new(crate::tables::ports::EMBEDDER, WORK_VECTOR)
-                .filled_by(pack),
-            entry: Name::new("standin.embed"),
-            pin,
-            body,
-            transport,
-            outside: Vec::new(),
-        },
-        expected: crate::host::model_channel::ChannelKind::InProcess,
-        attest: Some(Arc::new(move || {
-            Some(crate::host::model_channel::Session {
-                vault,
-                generation,
-                kind: crate::host::model_channel::ChannelKind::InProcess,
-                transport: session_transport.clone(),
-            })
-        })),
-    };
+    let link = test_link(ChannelKind::InProcess, move || {
+        (vault, generation, ChannelKind::InProcess)
+    });
     assert!(g.bind_index_embedder(embedder.clone(), link));
     embedder
 }
 
-/// A record of the vectored kind, written by Memory's own move: its batch owes `memory.index.vector`.
-fn memo(g: &mut Gate, at: u64) -> RowKey {
-    let kind = g.tables.kinds.get(&KIND_MEMO).expect("declared").clone();
-    let cx = core_rows::memory::WriteContext {
-        writer: core_rows::memory::Writer {
+fn writer(ms: u64) -> core_rows::memory::WriteContext {
+    use core_rows::memory::{WriteContext, Writer, WriterClass};
+    WriteContext {
+        writer: Writer {
             id: ada().id,
-            class: core_rows::memory::WriterClass::Human,
+            class: WriterClass::Human,
         },
-        at: Moment(at),
-    };
+        at: Moment(ms),
+    }
+}
+
+fn memo(g: &mut Gate, at: u64) -> RowKey {
+    let kind = g.tables.kinds.get(&KIND_MEMO).unwrap();
+    let cx = writer(at);
     let new = core_rows::memory::NewRecord {
         place: place(),
         text: "the boiler was serviced in March".to_string(),
@@ -468,7 +350,7 @@ fn memo(g: &mut Gate, at: u64) -> RowKey {
         occurred: None,
     };
     let (rid, batch) =
-        core_memory::put_record(&g.store.snapshot(), &kind, &cx, new).expect("a record");
+        core_memory::put_record(&g.store.snapshot(), kind, &cx, new).expect("a record");
     write(g, batch, at);
     core_rows::memory::record_key(rid)
 }
@@ -603,8 +485,8 @@ fn ask_row(ask: AskId, state: AskState, reply: Option<Reply>) -> AskRow {
     }
 }
 
-fn settled(g: &mut Gate, ask: AskId, state: AskState, reply: Option<Reply>, at: u64) {
-    let row = ask_row(ask, state, reply);
+fn settled(g: &mut Gate, row: AskRow, at: u64) {
+    let ask = row.id;
     let batch = Batch::new()
         .put(Draft::of(
             core_checkin::ask_key(ask),
@@ -616,14 +498,15 @@ fn settled(g: &mut Gate, ask: AskId, state: AskState, reply: Option<Reply>, at: 
     write(g, batch, at);
 }
 
-/// The joined path of a settled ask is in `joined.rs`; here the rows alone: an ask that still
-/// waits keeps its marker, calls nothing and writes nothing.
-/// Old-fix property GA18, the half "spends no approval while it waits": a waiting ask is neither
-/// answered nor refused by the tick, and its act is not called.
+// GA18: a waiting ask spends no approval.
 #[test]
 fn an_ask_that_still_waits_keeps_its_marker_and_calls_nothing() {
     let mut g = gate();
-    settled(&mut g, AskId(id("still open")), AskState::Open, None, 1);
+    settled(
+        &mut g,
+        ask_row(AskId(id("still open")), AskState::Open, None),
+        1,
+    );
     let before = g.store.markers(&core_checkin::WORK_SETTLED);
     let report = tick(&mut g, 2);
     quiet(&report);
@@ -645,40 +528,18 @@ fn an_ask_that_still_waits_keeps_its_marker_and_calls_nothing() {
 #[test]
 fn a_settled_erase_is_taken_on_before_another_settled_go() {
     let mut g = gate();
-    let (one, two) = (id("settled one"), id("settled two"));
-    let (go, erase) = if one.to_stored() < two.to_stored() {
-        (one, two)
-    } else {
-        (two, one)
-    };
-    let settle = |g: &mut Gate, ask: AskId, held: Id, class: Name, at: u64| {
-        let mut row = ask_row(ask, AskState::Answered, Some(Reply::ApproveOnce));
-        row.act.held_act = held;
+    let mut keys = [id("settled one"), id("settled two")];
+    keys.sort_by_key(|id| id.to_stored());
+    let [go, erase] = keys;
+    for (ask, held, class, ms) in [
+        (go, "held go", core_checkin::classes::REVERSIBLE_WORK, 1),
+        (erase, "held erase", core_checkin::classes::ERASE, 2),
+    ] {
+        let mut row = ask_row(AskId(ask), AskState::Answered, Some(Reply::ApproveOnce));
+        row.act.held_act = id(held);
         row.act.class = class;
-        let batch = Batch::new()
-            .put(Draft::of(
-                core_checkin::ask_key(ask),
-                core_checkin::KIND_ASK,
-                place(),
-                &row,
-            ))
-            .owe(core_checkin::WORK_SETTLED, ask.0.to_stored().to_vec());
-        write(g, batch, at);
-    };
-    settle(
-        &mut g,
-        AskId(go),
-        id("held go"),
-        core_checkin::classes::REVERSIBLE_WORK,
-        1,
-    );
-    settle(
-        &mut g,
-        AskId(erase),
-        id("held erase"),
-        core_checkin::classes::ERASE.clone(),
-        2,
-    );
+        settled(&mut g, row, ms);
+    }
     let report = tick(&mut g, 10);
     let settled: Vec<CallId> = report
         .receipts
@@ -694,128 +555,68 @@ fn a_settled_erase_is_taken_on_before_another_settled_go() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Step 3: what is due
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn sc_6_a_due_core_job_runs_once_as_a_run_and_has_a_next_due_time() {
     let mut g = gate();
-    let copy = own(&g);
-    arm_trial(&mut g, 0, None, copy);
-    assert_eq!(due_row(&g, None).due_at(), Moment(0));
-    let report = tick(&mut g, 10);
-    quiet(&report);
-    assert_eq!(
-        firings(&g),
-        vec![(0, 1)],
-        "one firing, of the occurrence at 0"
-    );
-    let row = due_row(&g, None);
-    assert_eq!(row.started_at(), None, "finished: the start marker is gone");
+    let key = arm_here(&mut g, TRIAL_JOB);
+    assert_eq!(due_row(&g, &key).due_at(), Moment(0));
+    quiet(&tick(&mut g, 10));
+    assert_eq!(firings(&g), [(0, 1)]);
+    let row = due_row(&g, &key);
+    assert_eq!(row.started_at(), None);
     assert_eq!(row.finished_at(), Some(Moment(10)));
-    assert_eq!(
-        row.next_due(),
-        Moment(100),
-        "SC-2: counts on along its grid"
-    );
-    assert!(
-        core_schedule::index_faults(&g.store.snapshot()).is_empty(),
-        "SC-1"
-    );
-    // SC-6: the firing was claimed as a Run, and its work ended done.
-    let key = DueKey::new(TRIAL_JOB, None);
-    let work = core_run::read_work(
-        &g.store.snapshot(),
-        core_run::work_of_occurrence(&key, Moment(0)),
-    )
-    .expect("the work of the occurrence at 0");
-    assert_eq!(work.outcome(), Some(&core_run::WorkOutcome::Done));
-    assert!(
-        core_run::read_work(
-            &g.store.snapshot(),
-            core_run::work_of_occurrence(&key, Moment(100))
-        )
-        .is_none(),
-        "the next occurrence is new work, not yet made"
-    );
-    // SC-8: not before its due time.
+    assert_eq!(row.next_due(), Moment(100));
+    assert!(core_schedule::index_faults(&g.store.snapshot()).is_empty());
+    let first = occurrence(&g, &key, 0).unwrap();
+    assert_eq!(first.outcome(), Some(&core_run::WorkOutcome::Done));
+    assert!(occurrence(&g, &key, 100).is_none());
     let report = tick(&mut g, 50);
     quiet(&report);
-    assert_eq!(firings(&g), vec![(0, 1)]);
-    assert_eq!(
-        report.next_wake,
-        Some(Moment(100)),
-        "the host may sleep until the next occurrence"
-    );
-    // The next occurrence, once.
-    tick(&mut g, 100);
-    assert_eq!(firings(&g), vec![(0, 1), (100, 1)]);
-    assert_eq!(due_row(&g, None).next_due(), Moment(200));
+    assert_eq!(firings(&g), [(0, 1)]);
+    assert_eq!(report.next_wake, Some(Moment(100)));
+    quiet(&tick(&mut g, 100));
+    assert_eq!(firings(&g), [(0, 1), (100, 1)]);
+    assert_eq!(due_row(&g, &key).next_due(), Moment(200));
 }
 
-/// Guards a firing running on a Grant that no longer stands behind its arming.
 #[test]
 fn sc_7_a_core_armed_firing_whose_armer_grant_no_longer_stands_runs_nothing() {
     let mut g = gate();
-    let copy = own(&g);
-    arm_under_missing_grant(&mut g, copy);
+    arm_under_missing_grant(&mut g);
     tick(&mut g, 10);
-    assert!(
-        firings(&g).is_empty(),
-        "the firing ran on a Grant that does not stand: {:?}",
-        firings(&g)
-    );
+    assert!(firings(&g).is_empty());
 }
 
-/// Guards a person-armed firing running after its armer lost the arming power.
 #[test]
 fn sc_7_a_person_armed_firing_whose_armer_holds_no_power_runs_nothing() {
     let mut g = gate();
-    let copy = own(&g);
-    let job = g
-        .tables
-        .jobs
-        .get(&TRIAL_PERSON_JOB)
-        .expect("the test's job is declared")
-        .clone();
+    let actor = ArmedBy {
+        who: ada().id,
+        grant: None,
+        by_arming_power: true,
+    };
     let arming = Arming {
         now: Moment(0),
         place: place(),
-        this_copy: copy,
-        armed_by: Some(ArmedBy {
-            who: ada().id,
-            grant: None,
-            by_arming_power: true,
-        }),
+        this_copy: own(&g),
+        armed_by: Some(actor),
     };
-    let batch = core_schedule::arm(
-        &g.store.snapshot(),
-        &job,
+    arm(
+        &mut g,
+        TRIAL_PERSON_JOB,
         None,
         Some(Trigger::At(Moment(0))),
-        &InForce::new(),
-        &arming,
-    )
-    .expect("armed");
-    write(&mut g, batch, 0);
-    tick(&mut g, 10);
-    assert!(
-        firings(&g).is_empty(),
-        "the firing ran on an arming whose power its armer does not hold: {:?}",
-        firings(&g)
+        arming,
     );
+    tick(&mut g, 10);
+    assert!(firings(&g).is_empty());
 }
 
-/// Guards the same money being freed twice when a possibly paid read's hold is given back on grant loss.
 #[test]
 fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
-    use core_line::{
-        Cap, HeldFor, HoldAnswer, HoldRequest, HoldState, LineSpec, ThisMachine, Unit, UnitClass,
-    };
+    use core_line::{Cap, HeldFor, HoldAnswer, HoldRequest, HoldState, LineSpec, Unit, UnitClass};
     let mut g = gate();
-    let copy = own(&g);
-    arm_under_missing_grant(&mut g, copy);
+    arm_under_missing_grant(&mut g);
     let items = core_schedule::due(&g.store.snapshot(), Moment(10), &super::due::this_copy(&g));
     let item = items
         .into_iter()
@@ -831,18 +632,12 @@ fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
         place: place(),
         issuer: None,
     };
-    let here = ThisMachine {
-        machine: MachineId(g.machine),
-        machines: &g.folded.machine,
-    };
+    let here = crate::effect::this_machine(&g);
     let (line, batch) =
         core_line::open_line(&g.store.snapshot(), &here, &spec, id("the firing's line"))
             .expect("a line opens");
     write(&mut g, batch, 1);
-    let here = ThisMachine {
-        machine: MachineId(g.machine),
-        machines: &g.folded.machine,
-    };
+    let here = crate::effect::this_machine(&g);
     let ask = HoldRequest {
         line,
         amount: 50,
@@ -881,7 +676,7 @@ fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
     write(&mut g, Batch::new().put(paid_draft), 3);
     tick(&mut g, 10);
     assert_eq!(
-        due_row(&g, None).failures(),
+        due_row(&g, &DueKey::new(TRIAL_JOB, None)).failures(),
         1,
         "the row was refused as the Grant's loss"
     );
@@ -899,192 +694,104 @@ fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
     );
 }
 
-/// Guards an owed purge being lost when only its marker is cleared at tick.
 #[test]
 fn an_owed_purge_lands_at_tick_and_is_not_only_cleared() {
+    use core_memory::words::WORK_ERASE_PURGE;
     let mut g = gate();
     let row = memo(&mut g, 1);
-    let cx = core_rows::memory::WriteContext {
-        writer: core_rows::memory::Writer {
-            id: ada().id,
-            class: core_rows::memory::WriterClass::Human,
-        },
-        at: Moment(2),
-    };
-    let (_, batch) =
-        core_memory::erase_begin(&g.store.snapshot(), &cx, &row).expect("the erase begins");
+    let (_, batch) = core_memory::erase_begin(&g.store.snapshot(), &writer(2), &row).unwrap();
     write(&mut g, batch, 2);
-    assert_eq!(
-        g.store.markers(&core_memory::words::WORK_ERASE_PURGE).len(),
-        1,
-        "the purge is owed on disk"
-    );
+    assert_eq!(g.store.markers(&WORK_ERASE_PURGE).len(), 1);
     tick(&mut g, 3);
-    assert!(
-        g.store.snapshot().get(&row).is_none(),
-        "the purge landed: the erased row is gone"
-    );
-    assert!(
-        g.store
-            .markers(&core_memory::words::WORK_ERASE_PURGE)
-            .is_empty(),
-        "the marker went with the purge"
-    );
+    assert!(g.store.snapshot().get(&row).is_none());
+    assert!(g.store.markers(&WORK_ERASE_PURGE).is_empty());
 }
 
 #[test]
 fn ga_10_on_a_copy_that_has_not_joined_a_due_row_of_the_image_is_not_claimed_and_index_work_drains()
 {
     let mut g = gate_with(false);
-    // A due row that came with the image (armed on the image's copy), and one this copy armed itself.
-    arm_trial(&mut g, 0, None, id("the image's copy"));
-    let own_row = Some(id("the join's own work"));
+    let image = arm_trial(&mut g, TRIAL_JOB, None, id("the image's copy"));
     let copy = own(&g);
-    arm_trial(&mut g, 0, own_row, copy);
+    let local = arm_trial(&mut g, TRIAL_JOB, Some(id("join work")), copy);
     index_marker(&mut g, "a", 1);
-    let report = tick(&mut g, 10);
-    quiet(&report);
-    let image_row = due_row(&g, None);
-    assert_eq!(
-        image_row.started_at(),
-        None,
-        "no start marker on the image's row"
-    );
-    assert_eq!(image_row.finished_at(), None, "and it did not run");
-    assert_eq!(
-        image_row.next_due(),
-        Moment(0),
-        "it waits, still due, until the copy joins"
-    );
-    assert_eq!(
-        due_row(&g, own_row).finished_at(),
-        Some(Moment(10)),
-        "the copy's own row ran (schedule-3)"
-    );
-    assert_eq!(firings(&g), vec![(0, 1)], "one firing: the copy's own");
-    let key = DueKey::new(TRIAL_JOB, None);
-    assert!(
-        core_run::read_work(
-            &g.store.snapshot(),
-            core_run::work_of_occurrence(&key, Moment(0))
-        )
-        .is_none(),
-        "no work claimed"
-    );
-    assert!(
-        g.store.markers(&WORK_INDEX_OWED).is_empty(),
-        "the copy's own index work drained"
-    );
-    // Once it has joined, the image's row runs.
+    quiet(&tick(&mut g, 10));
+    let row = due_row(&g, &image);
+    assert_eq!(row.started_at(), None);
+    assert_eq!(row.finished_at(), None);
+    assert_eq!(row.next_due(), Moment(0));
+    assert_eq!(due_row(&g, &local).finished_at(), Some(Moment(10)));
+    assert_eq!(firings(&g), [(0, 1)]);
+    assert!(occurrence(&g, &image, 0).is_none());
+    assert!(g.store.markers(&WORK_INDEX_OWED).is_empty());
     g.copy.joined = true;
     tick(&mut g, 20);
-    assert_eq!(due_row(&g, None).finished_at(), Some(Moment(20)));
+    assert_eq!(due_row(&g, &image).finished_at(), Some(Moment(20)));
 }
 
 #[test]
 fn a_core_job_with_no_move_fails_its_try_and_the_occurrence_ends_without_a_back_off() {
     let mut g = gate();
-    let copy = own(&g);
-    arm_trial(&mut g, 0, None, copy);
-    // The tick's real table has no move for the test's job.
-    let report = tick_with(&mut g, times(10), TickBudget::default(), CORE_JOBS);
+    let key = arm_here(&mut g, TRIAL_JOB);
+    let report = g.tick(times(10), TickBudget::default());
     assert!(
         report.refused.iter().any(|r| r.word == words::NO_CORE_MOVE),
         "{:?}",
         report.refused
     );
-    let row = due_row(&g, None);
-    assert_eq!(row.started_at(), None, "the start marker was answered");
-    // A job not taken again: Run's rule ends the occurrence (schedule-10), and the job counts on.
+    let row = due_row(&g, &key);
+    assert_eq!(row.started_at(), None);
     assert_eq!(row.next_due(), Moment(100));
-    let report = tick_with(&mut g, times(20), TickBudget::default(), CORE_JOBS);
-    assert!(
-        report.refused.is_empty(),
-        "nothing fires again before its next occurrence: {:?}",
-        report.refused
-    );
+    quiet(&g.tick(times(20), TickBudget::default()));
 }
 
 #[test]
 fn sc_9_a_job_taken_again_backs_off_and_its_next_firing_is_the_same_works_next_try() {
     let mut g = gate();
-    let copy = own(&g);
-    arm_job(&mut g, TRIAL_RETRIED, 0, None, copy);
-    let key = DueKey::new(TRIAL_RETRIED, None);
-    let report = tick(&mut g, 10);
-    assert_eq!(
-        report
-            .refused
-            .iter()
-            .map(|r| r.word.clone())
-            .collect::<Vec<_>>(),
-        vec![TRIAL_FAILS]
-    );
-    let row = g
-        .store
-        .snapshot()
-        .get(&key.row_key())
-        .and_then(|r| DueRow::from_row(&r))
-        .expect("the row stays");
-    assert_eq!(row.failures(), 1, "one failure");
-    assert_eq!(
-        row.next_due(),
-        Moment(0),
-        "the occurrence is kept: the grid never moves"
-    );
-    let again = row.due_at();
-    assert!(
-        again > Moment(10),
-        "SC-9: due later by the back-off, never at once"
-    );
-    // Before the back-off ends, nothing fires: no loop.
-    let report = tick(&mut g, again.0 - 1);
-    quiet(&report);
-    // At its end the Schedule fires the same occurrence; Run makes it the next try of the same work.
-    let report = tick(&mut g, again.0);
-    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
-    let work = core_run::read_work(
-        &g.store.snapshot(),
-        core_run::work_of_occurrence(&key, Moment(0)),
-    )
-    .expect("one work");
-    assert_eq!(
-        work.tries(),
-        2,
-        "schedule-10 by Run's rule: the Schedule says when, the Run says whether"
-    );
-    assert_eq!(work.outcome(), None, "still open: the core may try again");
-    let row = g
-        .store
-        .snapshot()
-        .get(&key.row_key())
-        .and_then(|r| DueRow::from_row(&r))
-        .expect("the row stays");
-    assert_eq!(row.failures(), 2);
-    assert!(row.due_at() > again, "and backs off again");
+    let key = arm_here(&mut g, TRIAL_RETRIED);
+    let mut at = Moment(10);
+    for n in [1, 2] {
+        let report = tick(&mut g, at.0);
+        assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+        assert_eq!(report.refused[0].word, TRIAL_FAILS);
+        let row = due_row(&g, &key);
+        assert_eq!(row.failures(), n);
+        assert_eq!(row.next_due(), Moment(0), "keep the same occurrence");
+        assert!(row.due_at() > at);
+        let work = occurrence(&g, &key, 0).unwrap();
+        assert_eq!(work.tries(), n);
+        assert_eq!(work.outcome(), None);
+        at = row.due_at();
+        quiet(&tick(&mut g, at.0 - 1));
+    }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Step 4: waits that wake
-// ---------------------------------------------------------------------------------------------
-
-/// A try of this machine claimed with a short lease, through Run's own moves; started when asked.
-fn claimed_try(g: &mut Gate, name: &str, lease: u64, started: bool) -> core_run::TryId {
-    let here = super::due::run_here(g, Moment(1));
-    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), g.boot);
-    let new = core_run::NewWork {
-        work: core_run::WorkId(id(name)),
+fn trial_work(g: &Gate, name: &str) -> core_run::NewWork {
+    let item = id(name);
+    core_run::NewWork {
+        work: core_run::WorkId(item),
         kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
         place: place(),
         paid: false,
-        named: BTreeSet::from([MachineId(g.machine)]),
+        named: [MachineId(g.machine)].into(),
         root: None,
         started_under: core_run::StartedUnder {
-            act: id(name),
+            act: item,
             grant: None,
         },
         parent: None,
-    };
+    }
+}
+
+fn claimed_try(
+    g: &mut Gate,
+    new: core_run::NewWork,
+    boot: Id,
+    lease: u64,
+    started: bool,
+) -> core_run::TryId {
+    let here = due::run_here(g, Moment(1));
+    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), boot);
     let (try_id, batch) =
         core_run::enqueue(&g.store.snapshot(), &here, new, lease).expect("enqueued");
     write(g, batch, 1);
@@ -1118,8 +825,11 @@ fn claimed_try(g: &mut Gate, name: &str, lease: u64, started: bool) -> core_run:
 fn rn_4_a_lapsed_claim_closes_and_an_unconfirmed_try_is_never_started_again_by_itself() {
     let mut g = gate();
     // Both of a kind that may not be taken again; one never started, one started.
-    let never = claimed_try(&mut g, "never started", 50, false);
-    let began = claimed_try(&mut g, "started", 50, true);
+    let boot = g.boot;
+    let never = trial_work(&g, "never started");
+    let never = claimed_try(&mut g, never, boot, 50, false);
+    let began = trial_work(&g, "started");
+    let began = claimed_try(&mut g, began, boot, 50, true);
     let report = tick(&mut g, 30);
     quiet(&report);
     let state = |g: &Gate, t| {
@@ -1158,10 +868,6 @@ fn rn_4_a_lapsed_claim_closes_and_an_unconfirmed_try_is_never_started_again_by_i
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// The budget
-// ---------------------------------------------------------------------------------------------
-
 /// Old-fix property GA18, the halves "neither denies nor charges work held only for pacing" and
 /// "drains eligible work fairly when due": work the budget leaves is not refused, it stays owed,
 /// the report says more, and the next ticks drain it. The tick charges nothing: money is held by
@@ -1172,8 +878,7 @@ fn the_budget_stops_the_tick_and_says_more() {
     for row in ["a", "b", "c"] {
         index_marker(&mut g, row, 1);
     }
-    let copy = own(&g);
-    arm_trial(&mut g, 0, None, copy);
+    arm_here(&mut g, TRIAL_JOB);
     let report = tick_with(&mut g, times(10), TickBudget { max_steps: 1 }, TRIAL_JOBS);
     quiet(&report);
     assert_eq!(report.drained, 1, "one piece of work");
@@ -1195,14 +900,12 @@ fn the_budget_stops_the_tick_and_says_more() {
     assert_eq!(firings(&g), vec![(0, 1)]);
 }
 
-// ---------------------------------------------------------------------------------------------
-// The markers whose carrier is outside the Store (`tick::owed`)
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn a_stop_asked_of_a_try_this_process_holds_is_confirmed_and_its_marker_cleared() {
     let mut g = gate();
-    let try_id = claimed_try(&mut g, "to cancel", 1_000_000, true);
+    let boot = g.boot;
+    let cancel = trial_work(&g, "to cancel");
+    let try_id = claimed_try(&mut g, cancel, boot, 1_000_000, true);
     let work = core_run::read_try(&g.store.snapshot(), try_id)
         .expect("the try")
         .work();
@@ -1219,7 +922,7 @@ fn a_stop_asked_of_a_try_this_process_holds_is_confirmed_and_its_marker_cleared(
     );
     let report = tick(&mut g, 3);
     quiet(&report);
-    let tr = core_run::read_try(&g.store.snapshot(), try_id).expect("the try");
+    let tr = core_run::read_try(&g.store.snapshot(), try_id).unwrap();
     assert_eq!(
         (tr.state(), tr.closed_as()),
         (TryState::Closed, Some(&core_run::ClosedAs::Cancelled)),
@@ -1232,9 +935,7 @@ fn a_stop_asked_of_a_try_this_process_holds_is_confirmed_and_its_marker_cleared(
 #[test]
 fn a_refused_firings_notice_is_one_line_of_the_report_and_its_marker_goes() {
     let mut g = gate();
-    let copy = own(&g);
-    arm_trial(&mut g, 0, None, copy);
-    let key = DueKey::new(TRIAL_JOB, None);
+    let key = arm_here(&mut g, TRIAL_JOB);
     // As Schedule's `refuse` owes it once (SC-7, C35).
     write(
         &mut g,
@@ -1328,39 +1029,12 @@ fn the_purposes_the_tick_makes_ids_under_are_in_the_cores_declaration() {
 fn stood_down_open_try_closes_cleanly_before_earlier_boot_and_lapsed_recovery() {
     let mut g = gate();
     let peer = MachineId(id("home peer"));
-    let work = core_run::WorkId(id("stood down work"));
-    let here = super::due::run_here(&g, Moment(1));
-    let old_boot = id("earlier boot");
-    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), old_boot);
-    let new = core_run::NewWork {
-        work,
-        kind: core_run::WorkKind::new(Name::new("gate.trial_work")).may_be_taken_again(),
-        place: place(),
-        paid: false,
-        named: BTreeSet::from([MachineId(g.machine), peer]),
-        root: None,
-        started_under: core_run::StartedUnder {
-            act: id("stood down act"),
-            grant: None,
-        },
-        parent: None,
-    };
-    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 50).expect("enqueued");
-    write(&mut g, batch, 1);
-    let batch =
-        core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 50, true, None)
-            .expect("claimed");
-    write(&mut g, batch, 1);
-    let fence = core_run::read_try(&g.store.snapshot(), try_id)
-        .expect("the try")
-        .fence();
-    let at = TryRef { try_id, fence };
-    let core_run::Started::Running(batch) =
-        core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
-    else {
-        panic!("expected running");
-    };
-    write(&mut g, batch, 1);
+    let mut new = trial_work(&g, "stood down work");
+    new.kind = new.kind.may_be_taken_again();
+    new.named.insert(peer);
+    new.started_under.act = id("stood down act");
+    let work = new.work;
+    let try_id = claimed_try(&mut g, new, id("earlier boot"), 50, true);
 
     // Peer takes over at fence 2 after lease expiry; its WorkRow arrives here.
     let peer_here = core_run::Here {
@@ -1378,19 +1052,19 @@ fn stood_down_open_try_closes_cleanly_before_earlier_boot_and_lapsed_recovery() 
     )
     .expect("peer takes over");
     let work_key = core_run::work_key(work);
-    let work_put = taken
+    let work_draft = taken
         .wants
         .into_iter()
-        .find(|w| matches!(w, core_rows::store::Want::Put(d) if d.key == work_key))
+        .find_map(|w| match w {
+            core_rows::store::Want::Put(d) if d.key == work_key => Some(d),
+            _ => None,
+        })
         .expect("take_over writes WorkRow");
-    let core_rows::store::Want::Put(work_draft) = work_put else {
-        unreachable!()
-    };
     write(&mut g, Batch::new().put(work_draft), 100);
 
     let report = tick(&mut g, 100);
     quiet(&report);
-    let tr = core_run::read_try(&g.store.snapshot(), try_id).expect("the try");
+    let tr = core_run::read_try(&g.store.snapshot(), try_id).unwrap();
     assert_eq!(tr.state(), TryState::Closed);
     assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::StoodDown));
 }
@@ -1449,137 +1123,52 @@ fn tick_pack() -> core_pack_api::Declaration {
     d
 }
 
-struct TickBody;
-
-impl core_pack_api::CompiledBody for TickBody {
-    fn pin(&self) -> core_pack_api::Pin {
-        tick_pack().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _cx: &core_pack_api::ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        _core: &dyn core_pack_api::CoreCalls,
-    ) -> Result<core_pack_api::Answer, Refusal> {
-        if *name == STEP || *name == ONCE {
-            core_pack_api::WorkTry::read(input)?;
+fn open_tick_machine(dir: &tempfile::TempDir, ms: u64, start: Start) -> Gate {
+    let (folder, name) = match start {
+        Start::Joining => ("peer", ""),
+        _ => ("home", "Ada"),
+    };
+    let path = dir.path().join(folder);
+    std::fs::create_dir_all(&path).unwrap();
+    let decl = tick_pack();
+    let body = verbs(decl.pin(), |call| {
+        if *call.verb == STEP || *call.verb == ONCE {
+            core_pack_api::WorkTry::read(call.input)?;
         }
         Ok(core_pack_api::Answer::default())
-    }
-
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &core_pack_api::ActContext,
-        _view: &dyn View,
-        _point: &core_pack_api::HookPoint,
-    ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-fn open_tick_peer(dir: &tempfile::TempDir, at: u64) -> Gate {
-    OpenArgs::new(
-        StoreAt::Folder(dir.path().join("peer")),
-        core_secret::Keystore::open(&dir.path().join("keys")).unwrap(),
-        times(at),
-    )
-    .start(Start::Joining)
-    .compiled(vec![tick_pack()])
-    .bodies(vec![Arc::new(TickBody)])
-    .open()
-    .unwrap()
-}
-
-fn open_tick_home(dir: &tempfile::TempDir, at: u64, start: Start) -> Gate {
-    OpenArgs::new(
-        StoreAt::Folder(dir.path().join("home")),
-        core_secret::Keystore::open(&dir.path().join("home-keys")).unwrap(),
-        times(at),
-    )
-    .start(start)
-    .first_person("Ada")
-    .compiled(vec![tick_pack()])
-    .bodies(vec![Arc::new(TickBody)])
-    .open()
-    .unwrap()
-}
-
-fn paired_tick_peer(dir: &tempfile::TempDir) -> Gate {
-    paired_tick_machines(dir).1
+    });
+    disk(&path, start, ms)
+        .first_person(name)
+        .compiled(vec![decl])
+        .bodies(vec![Arc::new(body)])
+        .open()
+        .unwrap()
 }
 
 fn paired_tick_machines(dir: &tempfile::TempDir) -> (Gate, Gate) {
-    use crate::core_body::part_b::machine::{
-        REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
+    use crate::core_body::part_b::machine::{ResidenceArgs, SET_RESIDENCE};
+    use core_machine::pairing::LinkAnswer;
+    use proofs_host::openings::plain;
+    let mut home = open_tick_machine(dir, 1, Start::OwnersKey);
+    let input = core_pack_api::ActInput {
+        args: tick_pack().encode(),
+        ..Default::default()
     };
-    use crate::{CallAnswer, CallReq};
-
-    let mut home = open_tick_home(dir, 1, Start::OwnersKey);
-    let owner = |g: &mut Gate, verb: Name, args: Vec<u8>, at| {
-        let call = CallId(id(verb.as_str()));
-        let req = CallReq {
-            call,
-            verb,
-            input: core_pack_api::ActInput {
-                args,
-                ..Default::default()
-            }
-            .encode(),
-            presented: g.present_signing_key(call, times(at)).unwrap(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        };
-        match g.call(req, times(at)) {
-            CallAnswer::Done { output, .. } => output,
-            answer => panic!("{answer:?}"),
-        }
-    };
-    owner(
-        &mut home,
-        core_pack::verbs::INSTALL,
-        tick_pack().encode(),
-        2,
-    );
+    done(owner(&mut home, core_pack::verbs::INSTALL, input, 2));
     home.tick(times(3), TickBudget::default());
-    let mut peer = open_tick_peer(dir, 4);
-    let link = ShowLinkArgs {
-        reach: Reach::Vault,
-        answer: Some(core_machine::pairing::LinkAnswer {
-            owner: home.first_person().unwrap(),
-            class: core_machine::MachineClass::Yours,
-        }),
-        temporary: None,
+    let mut peer = open_tick_machine(dir, 4, Start::Joining);
+    let answer = LinkAnswer {
+        owner: home.first_person().unwrap(),
+        class: core_machine::MachineClass::Yours,
     };
-    let offer = owner(
-        &mut home,
-        SHOW_LINK,
-        postcard::to_allocvec(&link).unwrap(),
-        5,
-    );
-    let answer = peer
-        .answer_pairing(&postcard::from_bytes(&offer).unwrap(), times(6))
-        .unwrap();
-    owner(
-        &mut home,
-        REDEEM,
-        postcard::to_allocvec(&answer).unwrap(),
-        7,
-    );
+    pair(&mut home, &mut peer, Some(answer), 5);
     let copy = ResidenceArgs {
         machine: MachineId(peer.machine),
         level: core_machine::ResidenceLevel::FullCopy,
     };
-    owner(
-        &mut home,
-        SET_RESIDENCE,
-        postcard::to_allocvec(&copy).unwrap(),
-        8,
-    );
-    crate::receive::exchange_until_quiet(&mut home, &mut peer, times(9), 10);
+    done(owner(&mut home, SET_RESIDENCE, plain(&copy), 8));
+    let sync = crate::receive::exchange_until_quiet(&mut home, &mut peer, times(9), 10);
+    assert!(sync.quiet);
     peer.tick(times(10), TickBudget::default());
     assert!(peer.verbs.get(&STEP).is_some());
     assert!(peer.copy.joined);
@@ -1599,23 +1188,20 @@ fn deadline(g: &mut Gate, job: Name, at: u64) -> DueKey {
         this_copy: own(g),
         armed_by: None,
     };
-    let batch = core_schedule::arm(
-        &g.store.snapshot(),
-        g.tables.jobs.get(&key.job).unwrap(),
+    arm(
+        g,
+        key.job.clone(),
         key.subject,
         Some(Trigger::At(Moment(at))),
-        &InForce::new(),
-        &arming,
-    )
-    .unwrap();
-    write(g, batch, 15);
+        arming,
+    );
     key
 }
 
 #[test]
 fn p02_tick_every_machine_job_and_lapse_run_on_paired_non_home_copy() {
     let dir = tempfile::tempdir().unwrap();
-    let mut peer = paired_tick_peer(&dir);
+    let mut peer = paired_tick_machines(&dir).1;
     let expired = deadline(&mut peer, HOME_JOB, 20);
     let waiting = deadline(&mut peer, HOME_JOB, 29);
     let local = deadline(&mut peer, LOCAL_JOB, 30);
@@ -1637,10 +1223,6 @@ fn p02_tick_every_machine_job_and_lapse_run_on_paired_non_home_copy() {
     assert!(work(&expired, 20).is_none());
     assert!(view.get(&waiting.row_key()).is_some());
     assert!(work(&waiting, 29).is_none());
-}
-
-fn queue_step(g: &mut Gate, key: &str, at: u64) -> core_run::WorkId {
-    queue_tick_work(g, STEP, key, at)
 }
 
 fn queue_tick_work(g: &mut Gate, kind: Name, key: &str, at: u64) -> core_run::WorkId {
@@ -1671,13 +1253,13 @@ fn queue_tick_work(g: &mut Gate, kind: Name, key: &str, at: u64) -> core_run::Wo
 fn p02_tick_pack_work_left_behind_and_peer_owned_run_on_non_home_while_fenced_restart_stays_blocked()
  {
     let dir = tempfile::tempdir().unwrap();
-    let mut peer = paired_tick_peer(&dir);
-    let over = queue_step(&mut peer, "over", 20);
+    let mut peer = paired_tick_machines(&dir).1;
+    let over = queue_tick_work(&mut peer, STEP, "over", 20);
     let here = due::run_here(&peer, Moment(21));
     let batch = core_run::cancel(&peer.store.snapshot(), &here, over).unwrap();
     write(&mut peer, batch, 21);
     assert!(core_run::pack_work_left_behind(&peer.store.snapshot(), over).is_some());
-    let local = queue_step(&mut peer, "local", 22);
+    let local = queue_tick_work(&mut peer, STEP, "local", 22);
     let report = peer.tick(times(23), TickBudget::default());
     quiet(&report);
     assert!(core_run::read_pack_work(&peer.store.snapshot(), over).is_none());
@@ -1690,7 +1272,7 @@ fn p02_tick_pack_work_left_behind_and_peer_owned_run_on_non_home_while_fenced_re
             .any(|r| r.verb == STEP && r.machine == peer.machine)
     );
 
-    let interrupted = queue_step(&mut peer, "interrupted", 24);
+    let interrupted = queue_tick_work(&mut peer, STEP, "interrupted", 24);
     run_steps(
         &mut peer,
         times(25),
@@ -1698,11 +1280,11 @@ fn p02_tick_pack_work_left_behind_and_peer_owned_run_on_non_home_while_fenced_re
         CORE_JOBS,
         Some(b"work started"),
     );
-    let ready = queue_step(&mut peer, "not started", 26);
+    let ready = queue_tick_work(&mut peer, STEP, "not started", 26);
     let before = core_run::open_try_of(&peer.store.snapshot(), interrupted).unwrap();
     assert_eq!(before.state(), TryState::Running);
     drop(peer);
-    let mut peer = open_tick_peer(&dir, 27);
+    let mut peer = open_tick_machine(&dir, 27, Start::Joining);
     assert_eq!(peer.reconnect_state().phase, crate::ReconnectPhase::Fenced);
     assert_ne!(before.holder().unwrap().boot, peer.boot);
     for at in [28, 1_000_000] {
@@ -1731,7 +1313,7 @@ fn p02_fenced_paired_home_does_not_claim_ready_non_repeatable_pack_work_before_r
     home.rotate_reconnect_fence(ReconnectBlockReason::RestartFenced);
     drop(home);
 
-    let mut home = open_tick_home(&dir, 21, Start::NoRootYet);
+    let mut home = open_tick_machine(&dir, 21, Start::NoRootYet);
     assert!(home.copy.joined);
     assert!(home.folded.machine.is_in(&MachineId(peer.machine)));
     assert!(due::home_in_force(&home, &home.store.snapshot()));
