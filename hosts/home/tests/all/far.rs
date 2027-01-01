@@ -44,11 +44,11 @@ import json, os, subprocess, sys
 from pathlib import Path
 home = Path.home()
 event = sys.stdin.read()
-if (home / 'record').exists():
-    with (home / 'crossed_raw').open("a+") as raw:
+record = home / "crossed_raw"
+if record.exists():
+    with record.open("a") as raw:
+        first = raw.tell() == 0
         raw.write(json.dumps([sys.argv, event]) + "\n")
-        raw.seek(0)
-        first = len(raw.readlines()) == 1
     fault = home / "ssh_fail"
     if first and fault.exists():
         spec = fault.read_text().strip()
@@ -59,7 +59,7 @@ if (home / 'record').exists():
             sys.exit(255)
 line = ["sh", "-c", " ".join(sys.argv[sys.argv.index("vault-host") + 1:])]
 far = {"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}
-sys.exit(subprocess.run(line, input=event, env=far, cwd=home / "vault-cwd", text=True).returncode)
+sys.exit(subprocess.run(line, input=event, env=far, cwd=os.environ["VAULT_CWD"], text=True).returncode)
 "#;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -216,6 +216,7 @@ pub(crate) enum Hook {
 pub(crate) struct Far<S> {
     // Wake the listener before its temporary socket path disappears.
     pub door: Door<S>,
+    pub vault_cwd: tempfile::TempDir,
     pub home_dir: tempfile::TempDir,
     pub seat: Seat,
     pub place: Value,
@@ -228,11 +229,14 @@ impl<S: Imports> Far<S> {
         let home_dir = tempfile::tempdir().unwrap();
         let root = home_dir.path();
         fs::create_dir(root.join("logs")).unwrap();
-        fs::create_dir(root.join("vault-cwd")).unwrap();
         script(root, "ssh", SSH);
-        let door = Door::open(root.join("proxy.sock"), home.seats.clone(), imports);
+        // SSH names the vault socket in argv. The far machine's home must never appear there.
+        let vault_cwd = tempfile::tempdir_in(home.machine.folder()).unwrap();
+        let socket = vault_cwd.path().join("proxy.sock");
+        let door = Door::open(socket, home.seats.clone(), imports);
         Self {
             door,
+            vault_cwd,
             home_dir,
             seat,
             room,
@@ -249,7 +253,7 @@ impl<S: Imports> Far<S> {
         let root = self.home_dir.path();
         let crossed = root.join("crossed_raw");
         if crossed.try_exists().unwrap() {
-            fs::remove_file(crossed).unwrap();
+            fs::write(crossed, "").unwrap();
         }
         let mut cmd = Command::new("python3");
         cmd.args(["-I", "-c"]);
@@ -268,6 +272,7 @@ impl<S: Imports> Far<S> {
             .arg(format!("{ROOM_VAR}={}", text(&self.room)))
             .args(["ONEIRON_HARNESS=claude-code", ONEIRON, "hook", verb])
             .env_clear()
+            .env("VAULT_CWD", self.vault_cwd.path())
             .env("HOME", root)
             .env("XDG_STATE_HOME", root.join(".local/state"))
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()));

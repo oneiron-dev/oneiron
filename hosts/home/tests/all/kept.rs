@@ -22,6 +22,7 @@ pub(crate) struct Kept {
     pub(crate) words: String,
 }
 
+#[track_caller]
 pub(crate) fn words(text: &str, expected: &[&str], forbidden: &[&str]) {
     for &word in expected {
         assert!(text.contains(word), "missing {word}: {text}");
@@ -67,17 +68,13 @@ impl Kept {
     }
 
     pub(crate) fn wrote(&self) -> BTreeSet<String> {
-        let mut lines = self
+        let lines = self
             .words
             .lines()
             .filter_map(|line| line.strip_prefix(WROTE));
         let mut entries = BTreeSet::new();
-        if let Some(line) = lines.next() {
-            assert!(
-                lines.next().is_none(),
-                "multiple note lists: {}",
-                self.words
-            );
+        for (index, line) in lines.enumerate() {
+            assert_eq!(index, 0, "multiple note lists: {}", self.words);
             for note in line.split(", ") {
                 assert!(entries.insert(note.to_owned()), "duplicate note: {line}");
             }
@@ -156,13 +153,8 @@ pub(crate) fn write_note(
         .env(SESSION_VAR, session)
         .arg("--as")
         .arg(&seat.folder)
-        .args([
-            "call",
-            "notes.create",
-            &words,
-            "--place",
-            &place.to_string(),
-        ]);
+        .args(["call", "notes.create", &words, "--place"])
+        .arg(place.to_string());
     let made: Value = serde_json::from_str(&said(call.output().unwrap())).unwrap();
     text(&made["output"]["note"]).to_owned()
 }
