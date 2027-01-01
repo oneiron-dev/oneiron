@@ -257,3 +257,41 @@ fn a_page_of_the_newest_is_cut_at_any_look_and_the_next_page_goes_on_from_there(
     let lengths: Vec<usize> = cut.iter().map(Vec::len).collect();
     assert_eq!(lengths, (LOOKED_AT_PAST_DEADLINE..ROWS).collect::<Vec<_>>());
 }
+
+/// The scores look at the clock once for each part of the postings as they stand, for a part of which none counts too:
+/// here 128 postings of another table come first, and the time is over at the fourth look, before the one that counts.
+#[test]
+fn a_part_of_which_no_posting_counts_is_a_look_at_the_clock_too() {
+    let (store, mut w) = Store::open_in_memory();
+    for n in 0..128 {
+        let row = key(&LETTER, &format!("r{n}"));
+        index(&store, &mut w, &doc(&row, room("a"), 100, 0, "heron", &[]));
+    }
+    let row = key(&NOTE, "last");
+    index(&store, &mut w, &doc(&row, room("a"), 100, 0, "heron", &[]));
+    let store = store.snapshot();
+    let query = Query {
+        words: Some("heron".into()),
+        tables: vec![NOTE],
+        limit: 10,
+        ..Query::default()
+    };
+    let scope = sees_all();
+    let index = store.word_index().unwrap();
+    let whole = |_: &core_rows::words::Facet| true;
+    let found_in = |looks: usize| {
+        let view = Ends::new(&store, looks);
+        let mut hits = Vec::new();
+        let inside = |_: &Place| true;
+        crate::index::impact::walk_words(&store, &view, &query, Some(&scope), &inside, &whole, &mut |hit| {
+            hits.push(hit);
+            true
+        });
+        (hits.len(), view.looks.get())
+    };
+    let term = crate::index::words::query_terms("heron").next().unwrap();
+    let parts: Vec<usize> = index.lots(&term).iter().map(|lot| lot.documents.len()).collect();
+    assert_eq!(parts, [129]);
+    assert_eq!(found_in(3), (0, 4), "two looks for the frequency, and one for the part that counts nothing");
+    assert_eq!(found_in(usize::MAX - 1).0, 1);
+}

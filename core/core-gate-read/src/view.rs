@@ -512,33 +512,24 @@ struct KeptSights<'a> {
 impl KeptScope<'_> {
     /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was
     /// made left out: no rule that gives a row reads it), the bound of the kept kinds, whether a core view
-    /// narrows rows to every reader, and which readers are packs on the way.
+    /// narrows rows to every reader, and which readers are packs on the way. Every id is written whole: the
+    /// `Debug` text of one is its first six bytes, which two places can share.
     fn kept_name(&self, what: &[u8]) -> Vec<u8> {
-        use KeptReader as Reader;
-        let readers: Vec<(u8, Id, &[Sight])> = self
-            .readers
-            .iter()
-            .map(|reader| match reader {
-                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
-                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
-                Reader::Value(value) => (2, value.reader, value.sights),
-            })
-            .collect();
-        let mut name = what.to_vec();
-        name.push(0);
-        name.extend_from_slice(
-            format!(
-                "{:?} {:?} {:?} {:?} {:?}",
-                self.body,
-                readers,
-                self.kept_from,
-                self.core_rows_seen_by_every_reader,
-                self.packs
-            )
-            .as_bytes(),
+        let pack = match self.body {
+            BodyOf::Core => None,
+            BodyOf::Pack(name) => Some(name),
+        };
+        let scope = (
+            what,
+            pack,
+            &self.readers,
+            self.kept_from,
+            self.core_rows_seen_by_every_reader,
+            self.packs,
+            self.own_pack_alone,
         );
-        name.push(u8::from(self.own_pack_alone));
-        name
+        let scope = postcard::to_allocvec(&scope).expect("reader scopes encode");
+        [b"gate.sum/".as_slice(), &scope].concat()
     }
 }
 
@@ -3810,7 +3801,8 @@ impl View for NarrowedView {
         let Some(read) = self.base.borrow_mut().reads_noted() else {
             return;
         };
-        if self.cut.get() {
+        // A read that could not be given answered as if nothing were there: no sum of it is kept.
+        if self.cut.get() || self.fault().is_some() {
             return;
         }
         let Some(scope) = self.kept_scope() else {

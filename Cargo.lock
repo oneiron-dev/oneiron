@@ -954,6 +954,7 @@ dependencies = [
  "postcard",
  "proofs-harness",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -6117,6 +6118,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-secret",
+ "core-store",
  "core-vault",
  "forms-artifacts",
  "forms-board",

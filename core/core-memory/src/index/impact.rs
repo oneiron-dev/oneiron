@@ -366,17 +366,23 @@ impl<'a> Search<'a> {
         let mut found = Vec::new();
         // The postings of one term that count, read once for its frequency and its scores.
         let mut counted = Vec::new();
+        // Where each part of the postings ends in `counted`, a part of which none counts too: the scores look at the
+        // clock once a part, as the frequency does.
+        let mut ends = Vec::new();
         for term in terms {
             let lots = self.index.lots(&term);
             // Old segments can still name deleted documents (NO_FACET). Even if all live
             // facets are visible, count only their postings, not the raw length of a lot.
             counted.clear();
+            ends.clear();
             for part in self.parts(&lots) {
                 counted.extend(self.kept(part, &counts, any_each));
+                ends.push(counted.len());
             }
             let weight = idf(corpus.documents, counted.len() as u64);
-            let in_time = counted.chunks(POSTINGS_A_LOOK).take_while(|_| !self.view.past_deadline());
-            for &(document, frequency, page, at) in in_time.flatten() {
+            let mut from = 0;
+            let in_time = self.parts(&lots).zip(&ends).flat_map(|(_, &end)| &counted[std::mem::replace(&mut from, end)..end]);
+            for &(document, frequency, page, at) in in_time {
                 let frequency = match frequency {
                     LARGE => self.index.frequency_in(document, &term),
                     packed => unpacked(packed),

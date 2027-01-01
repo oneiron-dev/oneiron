@@ -59,7 +59,7 @@ fn rooms(call: &Call<'_>) -> BTreeMap<Id, BTreeSet<Id>> {
 
 fn candidates(call: &Call<'_>, room: Id, mut ids: BTreeSet<Id>) -> BTreeSet<Id> {
     let replies = room_index::thread_replies(call, room);
-    let asks = room_index::asks_by_index(call, room, false);
+    let asks = room_index::asks_by_index_uncached(call, room);
     if ids.is_empty() && (replies.is_none() || asks.is_none()) {
         let legacy = call.view.scan(&TABLE_TURN, &conversation_prefix(room));
         ids.extend(legacy.iter().filter_map(|(key, _)| own_id(key)));
@@ -247,7 +247,7 @@ impl Drop for Weighing<'_> {
 /// Every thread that wants the reader, newest first. Nothing here hangs on the clock or on a
 /// Setting: the Gate keeps the count, with everything it was served and its proof, until a
 /// table it was read from changes ([`View::counted`]). Rows are only weighed here; what the
-/// answer names is read again by [`fill`].
+/// answer names is read again by [`fill`]. Nothing in here may keep a sum of its own ([`View::kept`]).
 fn attention(call: &Call<'_>) -> Result<Vec<Attention>, Refusal> {
     let view = call.view.view;
     let _ = view.weighs(true);

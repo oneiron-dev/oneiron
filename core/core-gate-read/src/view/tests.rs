@@ -25,6 +25,7 @@ use core_scope::{
     KIND_RELEASE, KIND_ROOM_ROSTER, ScopeValueRules, TABLE_RELEASE, TABLE_ROOM,
     disclosure::DisclosureProfile, placement::ReleaseRecord,
 };
+use core_store::Store;
 
 impl Vault {
     fn write_note(&mut self, caller: Reader, when: u64, new: NewRecord) -> RowKey {
@@ -852,6 +853,65 @@ fn kept_sum_key_separates_core_every_reader_and_packs_on_the_way() {
         assert_eq!(view.kept(b"sum"), Some(vec![i as u8]));
         assert_eq!(served(&view), expected[i]);
     }
+}
+
+/// An id is shown by its first six bytes: two projects that share them are still two.
+#[test]
+fn a_kept_sum_is_not_given_to_a_sight_whose_ids_only_look_the_same() {
+    let p = id("project");
+    let mut stored = p.to_stored();
+    stored[7] ^= 1;
+    let q = Id::from_stored(&stored).unwrap();
+    assert_eq!(format!("{p:?}"), format!("{q:?}"));
+    let [in_p, in_q] = [p, q].map(|project| Place { project: Axis::One(project), ..world("a") });
+    let mut v = vault();
+    let note = v.record(in_q, level::PRIVATE, "a heron");
+    let held = v.readers(&note, &["ann"]);
+    v.apply(Batch::new().put(held), 50);
+    let seen_in = |place: Place| view(&v, person("ann", &[place], level::PRIVATE));
+    // Each way round: what is kept for one is asked for by the other.
+    for (what, first, second) in [(b"one", in_p, in_q), (b"two", in_q, in_p)] {
+        let view = seen_in(first);
+        assert_eq!(view.kept(what), None);
+        let found = view.scan(&TABLE_RECORD, b"").len();
+        assert_eq!(found, usize::from(first == in_q));
+        view.keep(what, &[found as u8]);
+        assert_eq!(seen_in(first).kept(what), Some(vec![found as u8]));
+        let other = seen_in(second);
+        assert_eq!(other.kept(what), None);
+        assert!(other.served().is_empty());
+    }
+}
+
+/// A read that cannot be given answers as if nothing were there, and says so beside the answer. A sum of such reads
+/// is not kept for the moments after, in which the same rows stand and read.
+#[test]
+fn a_sum_of_a_scan_that_failed_is_not_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut v = vault();
+    let key = Arc::new(core_secret::FileKey::generate());
+    (v.store, v.write) = Store::open(folder.path(), key, "test").unwrap();
+    v.write.set_kinds(&v.tables.kinds).unwrap();
+    let note = v.record(world("home"), level::PRIVATE, "a heron");
+    let sum = |view: &NarrowedView, break_off: &mut dyn FnMut()| {
+        assert_eq!(view.kept(b"sum"), None);
+        break_off();
+        let found = view.scan(&TABLE_RECORD, b"").len();
+        view.keep(b"sum", &[found as u8]);
+        found
+    };
+    // A moment taken before an erase gives nothing after it.
+    let failed = view(&v, owner());
+    let found = sum(&failed, &mut || {
+        v.write.compact_erasing(0).unwrap();
+    });
+    assert_eq!(found, 0);
+    assert!(failed.fault().is_some());
+
+    let healthy = view(&v, owner());
+    assert_eq!(sum(&healthy, &mut || ()), 1);
+    assert!(healthy.fault().is_none() && healthy.get(&note).is_some());
+    assert_eq!(view(&v, owner()).kept(b"sum"), Some(vec![1]));
 }
 
 fn clock_rows(v: &mut Vault, origin: Vec<u8>, when: u64) -> (RowKey, RowKey) {
