@@ -516,7 +516,7 @@ pub(crate) fn import_session(act: &Act<'_>, input: &[u8]) -> Result<Answer, Refu
             format!("session log did not decode as {}: {err}", args.harness),
         )
     })?;
-    let (ingested, batch) = match ingest.land(act, link)? {
+    let (ingested, batch) = match ingest.land(act, RoomLinks::Merge(link))? {
         KeeperOutcome::Landed(ingested, batch) => (ingested, batch),
         KeeperOutcome::Held(held) => return Ok(Answer::waiting_on(held)),
         KeeperOutcome::KeeperAbsent => {
@@ -653,7 +653,7 @@ pub(crate) fn ingest_from_run(
     let Ok(ingest) = log.prepare(act.cx.at.0, None) else {
         return Ok(KeeperOutcome::KeeperAbsent);
     };
-    ingest.land(act, None)
+    ingest.land(act, RoomLinks::Preserve)
 }
 
 /// Only the marker-substituted text goes to the decoder. Talk receives the
@@ -710,8 +710,15 @@ impl<'a> SessionLog<'a> {
     }
 }
 
+// Talk compares links in wire order. An upload carries the ledger verbatim,
+// while an explicit session merges a set even when no new link was supplied.
+enum RoomLinks {
+    Preserve,
+    Merge(Option<(Id, Id)>),
+}
+
 impl TalkIngestSession<'_> {
-    fn land(mut self, act: &Act<'_>, link: Option<(Id, Id)>) -> Result<KeeperOutcome, Refusal> {
+    fn land(mut self, act: &Act<'_>, update: RoomLinks) -> Result<KeeperOutcome, Refusal> {
         let key = session_ledger_key(act.place, &self.source, &self.native_session);
         let raw_hash = ContentHash::of(self.raw);
         let spans_hash = hash_spans(&self.spans);
@@ -720,13 +727,15 @@ impl TalkIngestSession<'_> {
         let mut links = Vec::new();
         if let Some(prev) = act.own::<SessionLedgerRow>(&key) {
             let session = session_key(ConversationId(prev.conversation), SessionId(prev.session));
+            let new_link =
+                matches!(&update, RoomLinks::Merge(Some(pair)) if !prev.links.contains(pair));
             // Erasure wins even when the incoming bytes differ.
             if act.view.get(&session).is_none()
                 || (prev.raw_hash == raw_hash
                     && prev.spans_hash == spans_hash
                     && prev.metadata_hash == metadata_hash
                     && prev.messages == messages
-                    && link.is_none_or(|pair| prev.links.contains(&pair)))
+                    && !new_link)
             {
                 let known = TalkIngested {
                     session: prev.session,
@@ -738,8 +747,8 @@ impl TalkIngestSession<'_> {
             }
             links = prev.links;
         }
-        if let Some(link) = link {
-            links.push(link);
+        if let RoomLinks::Merge(link) = update {
+            links.extend(link);
             links.sort_unstable();
             links.dedup();
         }
@@ -785,4 +794,82 @@ impl TalkIngestSession<'_> {
         let batch = Batch::new().put(act.row(key, kinds::SESSION_LEDGER, &updated)?);
         Ok(KeeperOutcome::Landed(ingested, batch))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_explicit_session_canonicalizes_links_from_an_older_ledger() {
+    use core_pack_api::rows::store::Draft;
+    use pack_talk::session::IngestSession;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id, stamp};
+
+    let place = Place::whole_world(id("world"));
+    let mut links = [(id("a"), id("first")), (id("b"), id("second"))];
+    links.sort();
+    let old = vec![links[1], links[0], links[1]];
+    let hash = ContentHash::of(b"before");
+    let ledger = SessionLedgerRow {
+        session: id("session"),
+        conversation: id("conversation"),
+        raw_hash: hash,
+        spans_hash: hash,
+        metadata_hash: hash,
+        links: old.clone(),
+        messages: Vec::new(),
+    };
+    let key = session_ledger_key(place, "claude-code", "s-1");
+    let live = session_key(
+        ConversationId(ledger.conversation),
+        SessionId(ledger.session),
+    );
+    let mut rows = Rows::default();
+    let record = Draft::in_form(key, kinds::SESSION_LEDGER, place, &ledger).unwrap();
+    let session = Draft::of(live, Name::new("talk.session"), place, &());
+    rows.0.extend([
+        record.stamped(&stamp("ledger")),
+        session.stamped(&stamp("live")),
+    ]);
+
+    // Capture both calls at the Talk boundary, before the receiver checks room membership.
+    let body = crate::body();
+    let core = BodyAlone::new(
+        &body,
+        call_of_a_person(place, 10, Default::default()),
+        rows,
+        [],
+    );
+    let raw = br#"{"type":"user","uuid":"u-1","sessionId":"s-1","message":{"role":"user","content":"changed"}}"#;
+    let args: SessionAsked = serde_json::from_value(json!({
+        "harness":"claude-code", "native":"s-1", "bytes":raw.as_slice(),
+    }))
+    .unwrap();
+    assert_eq!(
+        core.call(&verbs::SESSION, encode(&args)).unwrap_err().word,
+        words::NO_SUCH_ENTRY
+    );
+    let act = Act {
+        decl: &crate::declaration(),
+        cx: &core.cx,
+        view: &core.rows,
+        core: &core,
+        place,
+    };
+    let run = ingest_from_run(&act, Format::ClaudeCodeLog, raw, Some("s-1"), None);
+    assert!(matches!(run, Err(r) if r.word == words::NO_SUCH_ENTRY));
+
+    let sent: Vec<Vec<_>> = core
+        .verbs
+        .into_inner()
+        .into_iter()
+        .map(|(verb, bytes)| {
+            assert_eq!(verb, pack_talk::verbs::SESSION_INGEST);
+            let request: IngestSession = proofs_host::decode(&bytes);
+            request
+                .links
+                .into_iter()
+                .map(|l| (l.room, l.turn))
+                .collect()
+        })
+        .collect();
+    assert_eq!(sent, [links.to_vec(), old]);
 }
