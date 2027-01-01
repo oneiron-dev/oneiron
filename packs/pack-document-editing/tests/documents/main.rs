@@ -6,7 +6,7 @@ mod layout_line;
 mod mend;
 mod text_door;
 
-use core_gate::types::Receipt;
+use core_gate::types::{HeldId, Receipt};
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
@@ -22,13 +22,28 @@ use pack_document_editing::{
     forms::{self, *},
     keys, kinds, verbs, words,
 };
-use proofs_host::{LetIn, Vault, decode, done, refused};
+use proofs_host::{KeyHandle, LetIn, Vault, decode, done, refused};
 
 const TEXT: &str = "the heron stood in the shallows at dawn";
 const DUSK: &str = "the heron stood in the shallows at dusk";
 
-fn page(v: &mut Vault, name: &str, text: &str) -> DocumentId {
-    pages::write(v, pages::PAGE, name, text, vec![])
+fn heron(kind: Name) -> (Vault, DocumentId) {
+    let mut v = vault();
+    let head = pages::write(&mut v, kind, "heron", TEXT);
+    (v, head)
+}
+
+fn member_key(v: &mut Vault) -> KeyHandle {
+    v.let_in("a member", Some(home())).key
+}
+
+fn grant_at_home(v: &mut Vault, holder: Holder, powers: &[Name]) {
+    v.give(holder, None, powers, Reach::At(home()));
+}
+
+#[track_caller]
+fn expect_refusal(v: &mut Vault, verb: Name, args: &impl serde::Serialize, word: Name) {
+    assert_eq!(refused(v.owner_answer(verb, args, home())).word, word);
 }
 
 fn tree(
@@ -69,22 +84,60 @@ fn rewrite_args(entity: EntityId, text: &str, proposal: Option<Id>) -> RewriteAr
     }
 }
 
-fn proposal(fork: &Forked) -> AcceptArgs {
+fn rewrite(
+    v: &mut Vault,
+    who: Option<KeyHandle>,
+    entity: EntityId,
+    text: &str,
+    proposal: Option<Id>,
+) -> Forked {
+    let args = rewrite_args(entity, text, proposal);
+    v.done_by(who, verbs::REWRITE, &args, home())
+}
+
+fn accept_fork(v: &mut Vault, fork: DocumentId, how: AcceptHow) -> Settled {
+    v.owner(verbs::ACCEPT, &AcceptArgs::Fork { fork, how }, home())
+}
+
+fn undo_args(head: DocumentId, moved: &Settled) -> UndoAcceptArgs {
+    UndoAcceptArgs {
+        entity: head.entity,
+        head_move: moved.forks[0].head_move.expect("a head move"),
+    }
+}
+
+fn shipped_file() -> ShippedFile {
+    ShippedFile {
+        pack: PACK,
+        path: "PACK.md".into(),
+    }
+}
+
+fn shipped_fork(proposal: Option<Id>, reason: Option<&str>) -> ForkOf {
+    ForkOf::File(ForkFile {
+        file: shipped_file(),
+        proposal,
+        reason: reason.map(str::to_owned),
+    })
+}
+
+fn proposal(fork: &Forked, each: Vec<(DocumentId, Verdict)>) -> AcceptArgs {
     AcceptArgs::Proposal {
         entity: fork.fork.entity,
         proposal: fork.proposal,
         how: AcceptHow::Merge,
-        each: vec![],
+        each,
     }
 }
 
+type Change<'a> = (Placement, &'a str, &'a str);
+const AT_DUSK: Change<'static> = (Placement::ReplaceQuotedSpan, "dawn", "dusk");
+
 fn edit(
     v: &mut Vault,
-    who: Option<&LetIn>,
+    who: Option<KeyHandle>,
     document: DocumentId,
-    placement: Placement,
-    quote: &str,
-    text: &str,
+    (placement, quote, text): Change<'_>,
 ) -> EditArgs {
     let original = read(v, document).text;
     let start = original[..original.find(quote).unwrap()].chars().count() as u32;
@@ -95,8 +148,7 @@ fn edit(
         start,
         end,
     };
-    let AnchorSeen::Made(anchor) = v.done_by(who.map(|p| p.key), verbs::ANCHOR, &make, home())
-    else {
+    let AnchorSeen::Made(anchor) = v.done_by(who, verbs::ANCHOR, &make, home()) else {
         panic!("anchor on {quote}")
     };
     assert_eq!(anchor.quote, quote);
@@ -112,15 +164,16 @@ fn edit(
     }
 }
 
-fn dusk_edit(v: &mut Vault, document: DocumentId) -> EditArgs {
-    edit(
-        v,
-        None,
-        document,
-        Placement::ReplaceQuotedSpan,
-        "dawn",
-        "dusk",
-    )
+fn edited_fork(
+    v: &mut Vault,
+    who: Option<KeyHandle>,
+    args: &ForkArgs,
+    change: Change<'_>,
+) -> Forked {
+    let opened: Forked = v.done_by(who, verbs::FORK, args, home());
+    let edits = edit(v, who, opened.fork, change);
+    let _: Edited = v.done_by(who, verbs::EDIT, &edits, home());
+    opened
 }
 
 fn entity_key(entity: EntityId) -> RowKey {

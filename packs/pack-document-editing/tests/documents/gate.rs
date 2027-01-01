@@ -1,19 +1,29 @@
+// An agent with no named machine must ask even after receiving ACCEPT.
+fn asking_agent(v: &mut Vault) -> LetIn {
+    v.agents_act_only_where_named();
+    v.let_in_agent("an agent of the studio", Some(home()))
+}
+
+fn held_accept(v: &mut Vault, agent: LetIn, accept: &AcceptArgs) -> HeldId {
+    grant_at_home(v, Holder::person(agent.person), &[verbs::ACCEPT]);
+    let answer = v.call_as(&agent.key, verbs::ACCEPT, accept, home());
+    let CallAnswer::Held { held, receipt } = answer else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(
+        (receipt.verb, receipt.end),
+        (verbs::ACCEPT, ReceiptEnd::Held)
+    );
+    held
+}
+
 #[test]
 fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork_its_text_and_the_ask_are_there_and_the_yes_merges_once()
  {
-    let mut v = vault();
-    let head = page(&mut v, "heron", TEXT);
-    let branch: Forked = v.owner(
-        verbs::FORK,
-        &fork_args(head, None, Some("a calmer ending")),
-        home(),
-    );
-    let fork = branch.fork;
-    let change = dusk_edit(&mut v, fork);
-    let _: Edited = v.owner(verbs::EDIT, &change, home());
-
-    v.agents_act_only_where_named();
-    let agent = v.let_in_agent("an agent of the studio", Some(home()));
+    let (mut v, head) = heron(pages::PAGE);
+    let args = fork_args(head, None, Some("a calmer ending"));
+    let fork = edited_fork(&mut v, None, &args, AT_DUSK).fork;
+    let agent = asking_agent(&mut v);
     let accept = AcceptArgs::Fork {
         fork,
         how: AcceptHow::Merge,
@@ -22,20 +32,7 @@ fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork
     assert_eq!(refusal.word.as_str(), "grant.missing_power");
     assert!(v.open_asks().is_empty());
 
-    v.give(
-        Holder::person(agent.person),
-        None,
-        &[verbs::ACCEPT],
-        Reach::At(home()),
-    );
-    let answer = v.call_as(&agent.key, verbs::ACCEPT, &accept, home());
-    let CallAnswer::Held { held, receipt } = answer else {
-        panic!("{answer:?}")
-    };
-    assert_eq!(
-        (receipt.verb, receipt.end),
-        (verbs::ACCEPT, ReceiptEnd::Held)
-    );
+    let held = held_accept(&mut v, agent, &accept);
     let before = v.open_asks();
     assert_eq!(before.len(), 1);
     let ran = |v: &mut Vault| {
@@ -76,7 +73,7 @@ fn settle_pair(
 ) {
     let entity = first.fork.entity;
     let head = DocumentId::head(entity);
-    let answer = v.owner_answer(verbs::ACCEPT, &proposal(&first), home());
+    let answer = v.owner_answer(verbs::ACCEPT, &proposal(&first, vec![]), home());
     let (now, forks, moves) = tree(v, entity, true);
     let lines = [first.fork, second.fork];
     let state = if expected.is_some() {
@@ -119,8 +116,7 @@ fn settle_pair(
     };
     let _: Settled = v.owner(verbs::UNDO_ACCEPT, &undo, home());
     assert_eq!(read(v, head).text, original);
-    let again = v.owner_answer(verbs::UNDO_ACCEPT, &undo, home());
-    assert_eq!(refused(again).word, words::NO_SUCH_HEAD_MOVE);
+    expect_refusal(v, verbs::UNDO_ACCEPT, &undo, words::NO_SUCH_HEAD_MOVE);
 }
 
 #[test]
@@ -132,16 +128,9 @@ fn documents_accept_proposal_merges_multiple_forks_atomically() {
         ("owl", "hen", "duck", None),
     ] {
         let mut v = vault();
-        let entity = page(&mut v, "bird", base).entity;
-        let mut rewrite = |text: &str, proposal| {
-            v.owner(
-                verbs::REWRITE,
-                &rewrite_args(entity, text, proposal),
-                home(),
-            )
-        };
-        let a: Forked = rewrite(left, None);
-        let b = rewrite(right, Some(a.proposal));
+        let entity = pages::write(&mut v, pages::PAGE, "bird", base).entity;
+        let a = rewrite(&mut v, None, entity, left, None);
+        let b = rewrite(&mut v, None, entity, right, Some(a.proposal));
         settle_pair(&mut v, base, a, b, merged);
     }
 }
@@ -160,17 +149,10 @@ fn joint_accept_refuses_insert_inside_deleted_span() {
             Some("the egret waded in the shallows at dawn quietly"),
         ),
     ] {
-        let mut v = vault();
-        let head = page(&mut v, "heron", TEXT);
-        let mut apply = |proposal, (placement, quote, text): (Placement, &str, &str)| {
-            let open = fork_args(head, proposal, None);
-            let fork: Forked = v.owner(verbs::FORK, &open, home());
-            let change = edit(&mut v, None, fork.fork, placement, quote, text);
-            let _: Edited = v.owner(verbs::EDIT, &change, home());
-            fork
-        };
-        let a = apply(None, first);
-        let b = apply(Some(a.proposal), second);
+        let (mut v, head) = heron(pages::PAGE);
+        let a = edited_fork(&mut v, None, &fork_args(head, None, None), first);
+        let join = fork_args(head, Some(a.proposal), None);
+        let b = edited_fork(&mut v, None, &join, second);
         settle_pair(&mut v, TEXT, a, b, merged);
     }
 }
@@ -194,28 +176,16 @@ fn documents_accept_refuses_child_in_openers_lineage() {
         .with_pack(runner, Steered::new(runs, steps.clone()));
     let mut vault = pages::install(build);
     vault.never_ask_for_reversible_work();
-    let head = page(&mut vault, "heron", TEXT);
+    let head = pages::write(&mut vault, pages::PAGE, "heron", TEXT);
     let opener = vault.let_in_agent("author", Some(home()));
     vault.name_agent(opener.person);
     let author = Holder::person(opener.person);
-    vault.give(
-        author,
-        None,
-        &[START, step.clone(), verbs::ACCEPT],
-        Reach::At(home()),
-    );
-    vault.give(
-        worker,
-        None,
-        &[powers::READ, verbs::ACCEPT],
-        Reach::At(home()),
-    );
-    let rewrite = rewrite_args(head.entity, "the egret", None);
-    let fork = vault.done_by(Some(opener.key), verbs::REWRITE, &rewrite, home());
-    let accept = proposal(&fork);
+    grant_at_home(&mut vault, author, &[START, step.clone(), verbs::ACCEPT]);
+    grant_at_home(&mut vault, worker, &[powers::READ, verbs::ACCEPT]);
+    let fork = rewrite(&mut vault, Some(opener.key), head.entity, "the egret", None);
+    let accept = proposal(&fork, vec![]);
 
-    // Run the child under the worker's own grant, not a forward as the author.
-    // The Gate retains the parent run's lineage across the two work commits.
+    // The Gate retains the parent's lineage across both work commits, even under the worker's own grant.
     let input = frame(postcard::to_allocvec(&accept).unwrap());
     let (send, received) = std::sync::mpsc::channel();
     let child_steps = steps.clone();

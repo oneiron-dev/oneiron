@@ -48,18 +48,12 @@ struct Page {
     sources: Vec<RowKey>,
 }
 
-pub fn write(
-    v: &mut Vault,
-    kind: Name,
-    name: &str,
-    text: &str,
-    sources: Vec<RowKey>,
-) -> DocumentId {
+pub fn write(v: &mut Vault, kind: Name, name: &str, text: &str) -> DocumentId {
     let page = Page {
         kind,
         name: name.into(),
         text: text.into(),
-        sources,
+        sources: vec![],
     };
     DocumentId::head(v.owner(WRITE, &page, home()))
 }

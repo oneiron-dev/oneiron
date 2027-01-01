@@ -49,7 +49,6 @@ fn read_tree_with_json_through_the_door_answers_document_seen() {
         pages::PAGE,
         "heron",
         "the heron stood in the shallows",
-        vec![],
     );
     let params = json!({
         "verb":read.as_str(),

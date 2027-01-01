@@ -7,21 +7,12 @@ const REEDS: &str = "an egret waded in the reeds";
 #[test]
 fn sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_an_unmoved_switch_is_undone_once()
  {
-    let mut v = vault();
-    let head = page(&mut v, "heron", TEXT);
-    let member = v.let_in("a member", Some(home()));
-    let rewrite = |v: &mut Vault, text| -> Forked {
-        v.done_by(
-            Some(member.key),
-            verbs::REWRITE,
-            &rewrite_args(head.entity, text, None),
-            home(),
-        )
-    };
-    let fork = rewrite(&mut v, DUSK).fork;
+    let (mut v, head) = heron(pages::PAGE);
+    let member = Some(member_key(&mut v));
+    let fork = rewrite(&mut v, member, head.entity, DUSK, None).fork;
     assert_eq!(read(&mut v, head).text, TEXT);
     assert_eq!(read(&mut v, fork).text, DUSK);
-    let grey = edit(&mut v, None, head, InsertAfterAnchor, "the ", "grey ");
+    let grey = edit(&mut v, None, head, (InsertAfterAnchor, "the ", "grey "));
     let _: Edited = v.owner(verbs::EDIT, &grey, home());
     let after = read(&mut v, head).version;
     let wrong_line = ReadArgs::Text {
@@ -39,53 +30,26 @@ fn sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_a
         "the grey heron stood in the shallows at dawn"
     );
     assert_eq!(tree(&mut v, head.entity, false).1[0].state, ForkState::Open);
-    let _: Settled = v.owner(
-        verbs::ACCEPT,
-        &AcceptArgs::Fork { fork, how: Merge },
-        home(),
-    );
+    accept_fork(&mut v, fork, Merge);
     let merged = "the grey heron stood in the shallows at dusk";
     assert_eq!(read(&mut v, head).text, merged);
 
-    let change = edit(
-        &mut v,
-        None,
-        head,
-        ReplaceQuotedSpan,
-        merged,
-        "a grey heron at dusk",
-    );
+    let shorten = (ReplaceQuotedSpan, merged, "a grey heron at dusk");
+    let change = edit(&mut v, None, head, shorten);
     let _: Edited = v.owner(verbs::EDIT, &change, home());
     let old = read(&mut v, head);
-    let fork = rewrite(&mut v, REEDS).fork;
-    let switched: Settled = v.owner(
-        verbs::ACCEPT,
-        &AcceptArgs::Fork { fork, how: Switch },
-        home(),
-    );
+    let fork = rewrite(&mut v, member, head.entity, REEDS, None).fork;
+    let switched = accept_fork(&mut v, fork, Switch);
     assert_eq!(switched.forks[0].state, ForkState::Switched);
     assert_eq!(read(&mut v, head).text, REEDS);
-    let at = |v: &mut Vault, version| {
-        let args = ReadArgs::Text {
-            document: head,
-            at: Some(version),
-        };
-        let DocumentSeen::Text(seen) = v.owner(verbs::READ, &args, home()) else {
-            panic!("text")
-        };
-        seen.text
-    };
+    let at = |v: &mut Vault, version| fixture::read_at(v, head, Some(version)).text;
     assert_eq!(at(&mut v, old.version.clone()), old.text);
-    let undo = |settled: &Settled| UndoAcceptArgs {
-        entity: head.entity,
-        head_move: settled.forks[0].head_move.unwrap(),
-    };
-    let undone: Settled = v.owner(verbs::UNDO_ACCEPT, &undo(&switched), home());
+    let undone: Settled = v.owner(verbs::UNDO_ACCEPT, &undo_args(head, &switched), home());
     assert_eq!(read(&mut v, head).text, old.text);
     assert_eq!(at(&mut v, switched.head.clone().unwrap()), REEDS);
     assert_eq!(at(&mut v, old.version), old.text);
     for taken in [switched, undone] {
-        let why = refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo(&taken), home()));
+        let why = refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo_args(head, &taken), home()));
         assert_eq!(why.word.as_str(), "documents.no_such_head_move");
     }
     let moves = tree(&mut v, head.entity, true).2;
@@ -99,19 +63,13 @@ fn sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_a
 #[test]
 fn sentence_7_an_erase_with_the_body_off_takes_forks_their_text_proposals_and_head_moves_in_its_own_commit()
  {
-    let mut v = vault();
-    let head = page(&mut v, "heron", TEXT);
+    let (mut v, head) = heron(pages::PAGE);
     let reason = "REASON-MARKER-7";
     let marker = "FORK-MARKER-7";
-    let open: Forked = v.owner(verbs::FORK, &fork_args(head, None, Some(reason)), home());
-    let change = edit(&mut v, None, open.fork, ReplaceQuotedSpan, "dawn", marker);
-    let _: Edited = v.owner(verbs::EDIT, &change, home());
+    let open = fork_args(head, None, Some(reason));
+    edited_fork(&mut v, None, &open, (ReplaceQuotedSpan, "dawn", marker));
     let merged: Forked = v.owner(verbs::FORK, &fork_args(head, None, None), home());
-    let accept = AcceptArgs::Fork {
-        fork: merged.fork,
-        how: Merge,
-    };
-    let settled: Settled = v.owner(verbs::ACCEPT, &accept, home());
+    let settled = accept_fork(&mut v, merged.fork, Merge);
     assert!(settled.forks[0].head_move.is_some());
 
     let entity = entity_key(head.entity);
@@ -172,55 +130,37 @@ fn whole(head: DocumentId, text: &str, proposal: Option<Id>) -> WriteWholeArgs {
 #[test]
 fn sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whole_text_with_no_wait_is_a_rewrite_fork()
  {
-    let mut v = vault();
-    let head = page(&mut v, "heron", TEXT);
-    let member = v.let_in("a member", Some(home()));
+    let (mut v, head) = heron(pages::PAGE);
+    let member = Some(member_key(&mut v));
     let open = fork_args(head, None, None);
-    let branch: Forked = v.done_by(Some(member.key), verbs::FORK, &open, home());
+    let branch = edited_fork(&mut v, member, &open, AT_DUSK);
     let fork = branch.fork;
-    let change = edit(
-        &mut v,
-        Some(&member),
-        fork,
-        ReplaceQuotedSpan,
-        "dawn",
-        "dusk",
-    );
-    let _: Edited = v.done_by(Some(member.key), verbs::EDIT, &change, home());
     let line = ForkRef { fork };
-    let branch_tip = read(&mut v, fork).version;
+    let read_fork = ReadArgs::Text {
+        document: fork,
+        at: None,
+    };
+    let at = Some(read(&mut v, fork).version);
+    let read_head = ReadArgs::Text {
+        document: head,
+        at: at.clone(),
+    };
+    let anchor = AnchorArgs::Make {
+        document: head,
+        at: at.clone(),
+        start: 0,
+        end: 3,
+    };
+    let copy = ForkArgs { at, ..open };
     for (who, how, state) in [
         (None, verbs::REJECT, ForkState::Rejected),
-        (Some(member.key), verbs::WITHDRAW, ForkState::Withdrawn),
+        (member, verbs::WITHDRAW, ForkState::Withdrawn),
     ] {
         let archived: Settled = v.done_by(who, how, &line, home());
         assert_eq!(archived.forks[0].state, state);
         assert!(archived.head.is_none() && archived.forks[0].head_move.is_none());
-        let text = ReadArgs::Text {
-            document: fork,
-            at: None,
-        };
-        assert_eq!(
-            refused(v.owner_answer(verbs::READ, &text, home()))
-                .word
-                .as_str(),
-            "documents.fork_not_open"
-        );
-        let at = Some(branch_tip.clone());
-        let read_head = ReadArgs::Text {
-            document: head,
-            at: at.clone(),
-        };
-        let anchor = AnchorArgs::Make {
-            document: head,
-            at: at.clone(),
-            start: 0,
-            end: 3,
-        };
-        let copy = ForkArgs {
-            at,
-            ..fork_args(head, None, None)
-        };
+        let hidden = refused(v.owner_answer(verbs::READ, &read_fork, home()));
+        assert_eq!(hidden.word.as_str(), "documents.fork_not_open");
         for answer in [
             v.owner_answer(verbs::READ, &read_head, home()),
             v.owner_answer(verbs::ANCHOR, &anchor, home()),
@@ -267,10 +207,9 @@ fn sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whol
 #[test]
 fn on_a_page_whose_kind_admits_no_documents_writer_the_door_refuses_every_write_and_the_text_still_reads()
  {
-    let mut v = vault();
-    let head = pages::write(&mut v, pages::CLOSED, "heron", TEXT, vec![]);
+    let (mut v, head) = heron(pages::CLOSED);
     assert_eq!(read(&mut v, head).text, TEXT);
-    let change = edit(&mut v, None, head, ReplaceQuotedSpan, "dawn", "dusk");
+    let change = edit(&mut v, None, head, AT_DUSK);
     for answer in [
         v.owner_answer(verbs::EDIT, &change, home()),
         v.owner_answer(verbs::FORK, &fork_args(head, None, None), home()),

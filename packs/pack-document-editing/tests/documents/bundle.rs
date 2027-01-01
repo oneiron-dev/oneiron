@@ -2,6 +2,13 @@ use super::*;
 use core_pack_api::rows::store::BlobHash;
 use fixture::{entry, id, request, unchanged};
 
+fn two_files(a: &str, b: &str) -> (Vault, StageBundleV1, [EntityId; 2]) {
+    let mut v = vault();
+    let files = [entry(&mut v, "a", a), entry(&mut v, "b", b)];
+    let entities = files.each_ref().map(|file| file.entity);
+    (v, request(files.into()), entities)
+}
+
 fn head(v: &mut Vault, entity: EntityId) -> TextSeen {
     read(v, DocumentId::head(entity))
 }
@@ -16,16 +23,9 @@ fn committed(v: &mut Vault, args: &StageBundleV1) -> BundleSettledV1 {
         &verbs::STAGE_BUNDLE,
     );
     let result: BundleSettledV1 = decode(&output);
+    assert!(result.receipt_covered && result.conflicts.is_none());
     assert!(receipt.changed.contains(&result.receipt_key().unwrap()));
     result
-}
-
-fn rewrite(v: &mut Vault, entity: EntityId, text: &str, proposal: Option<Id>) -> Forked {
-    v.owner(
-        verbs::REWRITE,
-        &rewrite_args(entity, text, proposal),
-        home(),
-    )
 }
 
 fn accept(fork: DocumentId) -> BundleForkAcceptV1 {
@@ -38,25 +38,17 @@ fn accept(fork: DocumentId) -> BundleForkAcceptV1 {
 }
 
 fn fork(v: &mut Vault, entity: EntityId, text: &str) -> BundleForkAcceptV1 {
-    accept(rewrite(v, entity, text, None).fork)
+    accept(rewrite(v, None, entity, text, None).fork)
 }
 
 // Bundles exclude shipped files. Exercise the same proposal enumeration through accept,
 // with review of each fork on and a verdict only for the sibling of the active fork.
 fn shipped_home_is_not_pending(vault: &mut Vault) {
     let place = core_vault::log::log_place();
-    let fork = |proposal| {
-        ForkOf::File(ForkFile {
-            file: ShippedFile {
-                pack: PACK,
-                path: "PACK.md".into(),
-            },
-            proposal,
-            reason: None,
-        })
-    };
-    let active: Forked = vault.owner(verbs::FORK, &fork(None), place);
-    let sibling: Forked = vault.owner(verbs::FORK, &fork(Some(active.proposal)), place);
+    let mut open =
+        |proposal| -> Forked { vault.owner(verbs::FORK, &shipped_fork(proposal, None), place) };
+    let active = open(None);
+    let sibling = open(Some(active.proposal));
     let entity = active.fork.entity;
     let mut bundle = request(vec![unchanged(entity, "page")]);
     bundle.request_id = id(b"shipped");
@@ -65,12 +57,8 @@ fn shipped_home_is_not_pending(vault: &mut Vault) {
         refused(vault.owner_answer(verbs::STAGE_BUNDLE, &bundle, place)).word,
         words::NOT_SHOWN
     );
-    let accept = AcceptArgs::Proposal {
-        entity,
-        proposal: active.proposal,
-        how: AcceptHow::Merge,
-        each: vec![(sibling.fork, Verdict::Accept(AcceptHow::Merge))],
-    };
+    let each = vec![(sibling.fork, Verdict::Accept(AcceptHow::Merge))];
+    let accept = proposal(&active, each);
     let settled: Settled = vault.owner(verbs::ACCEPT, &accept, place);
     assert_eq!(settled.forks.len(), 1);
     assert_eq!(settled.forks[0].fork, sibling.fork);
@@ -78,10 +66,7 @@ fn shipped_home_is_not_pending(vault: &mut Vault) {
 
 #[test]
 fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
-    let mut v = vault();
-    let a = entry(&mut v, "a", "first");
-    let b = entry(&mut v, "b", "middle");
-    let (first, second) = (a.entity, b.entity);
+    let (mut v, mut args, [first, second]) = two_files("first", "middle");
     let opener = v.let_in_agent("author", Some(home()));
     // A held rewrite returns a receipt. Recover its fork from the tree.
     let mut propose = |text: &str, proposal| {
@@ -97,7 +82,6 @@ fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
     assert_eq!(left.proposal, right.proposal);
     assert!(pair.iter().all(|f| f.state == ForkState::Open));
 
-    let mut args = request(vec![a, b]);
     args.fork_accepts = vec![fork(&mut v, first, "first!"), accept(right.fork)];
     // HEAD_MOVE includes the immutable request and the receipt-covered root key.
     let snapshot = |v: &mut Vault| {
@@ -122,11 +106,10 @@ fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
     // With every power present, only authorship stops the opener.
     v.name_agent(opener.person);
     let power = core_pack_api::act_power_name(verbs::STAGE_BUNDLE.as_str()).unwrap();
-    v.give(
+    grant_at_home(
+        &mut v,
         Holder::person(opener.person),
-        None,
         &[verbs::STAGE_BUNDLE, power],
-        Reach::At(home()),
     );
     args.fork_accepts.push(accept(left.fork));
     let own = v.call_as(&opener.key, verbs::STAGE_BUNDLE, &args, home());
@@ -149,16 +132,12 @@ fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
 
 #[test]
 fn bundle_imports_chain_across_documents_and_one_undo_survives_reopen_and_replay() {
-    let mut v = vault();
-    let a = entry(&mut v, "a", "middle");
-    let b = entry(&mut v, "b", "second");
-    let (first, second) = (a.entity, b.entity);
-    let sibling = rewrite(&mut v, second, "discarded", None);
-    let chosen = rewrite(&mut v, second, "second!", Some(sibling.proposal));
-    let other = rewrite(&mut v, second, "unrelated", None);
+    let (mut v, mut args, [first, second]) = two_files("middle", "second");
+    let sibling = rewrite(&mut v, None, second, "discarded", None);
+    let chosen = rewrite(&mut v, None, second, "second!", Some(sibling.proposal));
+    let other = rewrite(&mut v, None, second, "unrelated", None);
     let rejected = ForkRef { fork: sibling.fork };
     let _: Settled = v.owner(verbs::REJECT, &rejected, home());
-    let mut args = request(vec![a, b]);
     args.fork_accepts = vec![
         fork(&mut v, first, "left middle"),
         fork(&mut v, first, "middle right"),
@@ -188,43 +167,29 @@ fn bundle_imports_chain_across_documents_and_one_undo_survives_reopen_and_replay
     let replay = stage(&mut v, &args);
     assert_eq!(replay.pin.act, answer.pin.act);
     assert_eq!(head(&mut v, first).text, "middle");
-    assert_eq!(
-        refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo, home())).word,
-        words::NO_SUCH_HEAD_MOVE
-    );
+    expect_refusal(&mut v, verbs::UNDO_ACCEPT, &undo, words::NO_SUCH_HEAD_MOVE);
     args.change_id = id(b"different");
-    assert_eq!(
-        refused(v.owner_answer(verbs::STAGE_BUNDLE, &args, home())).word,
-        words::INPUT_UNREADABLE
-    );
+    expect_refusal(&mut v, verbs::STAGE_BUNDLE, &args, words::INPUT_UNREADABLE);
 }
 
 #[test]
 fn stale_bundle_returns_tree_terms_and_a_revoked_writer_cannot_move_other_heads() {
-    let mut v = vault();
-    let mut a = entry(&mut v, "a", "one");
-    let mut b = entry(&mut v, "b", "two");
-    let first = a.entity;
-    let other = fork(&mut v, b.entity, "two!");
-    let accept = AcceptArgs::Fork {
-        fork: other.fork,
-        how: AcceptHow::Merge,
-    };
-    let _: Settled = v.owner(verbs::ACCEPT, &accept, home());
-    let write = |s: &str| BundlePayloadV1::TextLayout {
-        text: Some(s.into()),
-        layout: Vec::new(),
-    };
-    a.payload = write("three");
-    b.payload = write("four");
-    let mut args = request(vec![a, b]);
+    let (mut v, mut args, [first, second]) = two_files("one", "two");
+    let other = fork(&mut v, second, "two!");
+    accept_fork(&mut v, other.fork, AcceptHow::Merge);
+    for (file, text) in args.entries.iter_mut().zip(["three", "four"]) {
+        file.payload = BundlePayloadV1::TextLayout {
+            text: Some(text.into()),
+            layout: vec![],
+        };
+    }
     let answer = stage(&mut v, &args);
     let conflict = answer.conflicts.unwrap();
     assert_eq!(conflict.conflicting_paths, vec![b"b".to_vec()]);
     assert!(!conflict.tree.is_resolved());
     assert!(!answer.receipt_covered);
     assert_eq!(head(&mut v, first).text, "one");
-    let closed = pages::write(&mut v, pages::CLOSED, "closed", "sealed", vec![]).entity;
+    let closed = pages::write(&mut v, pages::CLOSED, "closed", "sealed").entity;
     args.entries[1].entity = closed;
     args.entries[1].expected_head = None;
     refused(v.owner_answer(verbs::STAGE_BUNDLE, &args, home()));
@@ -258,7 +223,7 @@ fn native_bytes_rename_mode_and_proofs_survive_projection_but_not_lineage_erasur
     args.entries[2].mode = FileMode::Exec;
     // Submit paths in descending byte order. The proof indices must still sort by native path.
     args.entries.reverse();
-    let answer = stage(&mut v, &args);
+    let answer = committed(&mut v, &args);
     assert_eq!(answer.change_id, checkpoint.change_id);
     assert_ne!(answer.pin.parents, answer.pin.predecessors);
     let mut full = answer.project(|_| true);
@@ -292,7 +257,7 @@ fn native_bytes_rename_mode_and_proofs_survive_projection_but_not_lineage_erasur
     mode_only.mode = FileMode::File;
     let mut next = request(vec![mode_only]);
     next.request_id = id(b"chmod");
-    let chmod = stage(&mut v, &next);
+    let chmod = committed(&mut v, &next);
     assert_eq!(chmod.proofs[0].mode, 0o100644);
     assert_eq!(head(&mut v, args.entries[0].entity).text, "line\r\n");
 
@@ -306,71 +271,56 @@ fn native_bytes_rename_mode_and_proofs_survive_projection_but_not_lineage_erasur
 
 #[test]
 fn a_released_path_survives_erasure_of_another_bundle_member_and_undo_respects_reuse() {
-    let mut v = vault();
-    let a = entry(&mut v, "a", "one");
-    let b = entry(&mut v, "b", "two");
-    let source = entity_key(a.entity);
-    let mut args = request(vec![a, b]);
-    let first = stage(&mut v, &args);
-    assert!(first.receipt_covered);
+    let (mut v, mut args, [source, survivor]) = two_files("one", "two");
+    committed(&mut v, &args);
 
     args.request_id = id(b"rename");
     args.entries[1].previous_path_bytes = Some(b"b".to_vec());
     args.entries[1].path_bytes = b"c".to_vec();
-    let renamed = stage(&mut v, &args);
-    assert!(renamed.receipt_covered);
-    erase(&mut v, &source);
+    committed(&mut v, &args);
+    erase(&mut v, &entity_key(source));
 
     args.request_id = id(b"return");
     args.entries.remove(0);
     args.entries[0].previous_path_bytes = Some(b"c".to_vec());
     args.entries[0].path_bytes = b"b".to_vec();
-    let back = stage(&mut v, &args);
-    assert!(back.receipt_covered && back.conflicts.is_none());
+    let back = committed(&mut v, &args);
 
     // Only the released path changes; the head of the file we try to undo stays put.
-    let mut reuse = entry(&mut v, "replacement", "new");
+    let mut reuse = entry(&mut v, "d", "new");
     reuse.path_bytes = b"a".to_vec();
     let mut other = request(vec![entry(&mut v, "c", "another file"), reuse]);
     other.request_id = id(b"occupy");
-    let occupied = stage(&mut v, &other);
-    assert!(occupied.receipt_covered && occupied.conflicts.is_none());
+    committed(&mut v, &other);
     let undo = UndoAcceptArgs {
-        entity: args.entries[0].entity,
+        entity: survivor,
         head_move: back.pin.head_move,
     };
-    assert_eq!(
-        refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo, home())).word,
-        words::BASE_MOVED
-    );
+    expect_refusal(&mut v, verbs::UNDO_ACCEPT, &undo, words::BASE_MOVED);
 }
 
 #[test]
 fn replacing_a_bundle_path_requires_both_setting_authority_and_explicit_opt_in() {
     let mut v = vault();
     let first = request(vec![entry(&mut v, "first", "first")]);
-    let seed = stage(&mut v, &first);
+    let seed = committed(&mut v, &first);
     assert!(!seed.pin.policy.allow_replace);
     let mut replacement = entry(&mut v, "second", "second");
     replacement.path_bytes = b"first".to_vec();
     let mut args = request(vec![replacement]);
     args.request_id = id(b"replace");
-    let denied = |v: &mut Vault, args: &StageBundleV1| {
-        let why = refused(v.owner_answer(verbs::STAGE_BUNDLE, args, home()));
-        assert_eq!(why.word, words::REPLACE_DISABLED);
-    };
-    denied(&mut v, &args);
+    expect_refusal(&mut v, verbs::STAGE_BUNDLE, &args, words::REPLACE_DISABLED);
     let member = v.let_in("a reviewer", Some(home()));
     refused(v.set_signed(Some(member.key), keys::ALLOW_REPLACE, Value::Bool(true)));
     let policy = BundlePolicyOverride {
         allow_replace: true,
     };
     args.policy = Some(policy);
-    denied(&mut v, &args);
+    expect_refusal(&mut v, verbs::STAGE_BUNDLE, &args, words::REPLACE_DISABLED);
     let requested = policy.replacement();
     let set = v.set_signed(None, requested.target, requested.value);
     v.done_or_confirmed(set, &Name::new("setting.set"));
-    let answer = stage(&mut v, &args);
+    let answer = committed(&mut v, &args);
     assert!(answer.pin.policy.allow_replace);
 }
 

@@ -5,26 +5,17 @@ use core_pack_api::decls::grant::powers;
 
 #[test]
 fn undo_accept_refuses_when_a_restored_source_is_not_shown_and_erase_leaves_no_copy() {
-    let mut v = vault();
-    let head = page(&mut v, "heron", TEXT);
-    let source = entity_key(page(&mut v, "source", "a note").entity);
+    let (mut v, head) = heron(pages::PAGE);
+    let source = entity_key(pages::write(&mut v, pages::PAGE, "source", "a note").entity);
     let marker = "UNSHOWN-SOURCE-MARKER";
-    let mut cited = edit(&mut v, None, head, ReplaceQuotedSpan, "dawn", marker);
+    let mut cited = edit(&mut v, None, head, (ReplaceQuotedSpan, "dawn", marker));
     cited.sources.push(source.clone());
     let _: Edited = v.owner(verbs::EDIT, &cited, home());
-    let branch: Forked = v.owner(verbs::FORK, &fork_args(head, None, None), home());
-    let fork = branch.fork;
-    let replace = edit(&mut v, None, fork, ReplaceQuotedSpan, marker, "dusk");
-    let _: Edited = v.owner(verbs::EDIT, &replace, home());
-    let accept = AcceptArgs::Fork {
-        fork,
-        how: AcceptHow::Merge,
-    };
-    let merged: Settled = v.owner(verbs::ACCEPT, &accept, home());
-    let undo = UndoAcceptArgs {
-        entity: head.entity,
-        head_move: merged.forks[0].head_move.unwrap(),
-    };
+    let args = fork_args(head, None, None);
+    let replace = (ReplaceQuotedSpan, marker, "dusk");
+    let branch = edited_fork(&mut v, None, &args, replace);
+    let merged = accept_fork(&mut v, branch.fork, AcceptHow::Merge);
+    let undo = undo_args(head, &merged);
 
     // Only the source is hidden. The head and its move must still be visible.
     let archive = ActInput {
