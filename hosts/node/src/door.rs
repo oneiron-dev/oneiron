@@ -166,11 +166,12 @@ pub use host_door_client::{
     MachineStream, OWN_KEY_FILE, OwnKey, PATH_SILENT, PURPOSE_MACHINE_JOIN_PROOF, REFUSAL_HEADER,
     SIGN_THIS_FIRST, SILENT_AFTER, WS_DOOR_CANNOT_PROVE, WS_DOOR_MACHINE_MISMATCH,
     WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_batch, ask_batch_raw, ask_calls,
-    ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, connect_machine_join,
-    door_in, found_door, fresh_name, fresh_proofs_as, join_by_invite_line,
-    machine_join_challenge_message, mcp_books_in, mcp_http_door_in, parse_machine_door_address,
-    plain_bytes, proofs_as, read_mcp_http_door, read_ws_door, refusal_word,
-    resolve_machine_door_target, submit_machine_redeem, ws_door_in,
+    ask_calls_with, ask_calls_with_moments, ask_raw, ask_waiting, call_as, calls_with_arrivals,
+    connect_machine_join, door_in, found_door, fresh_name, fresh_proofs_as,
+    fresh_proofs_as_with_moments, join_by_invite_line, machine_join_challenge_message,
+    mcp_books_in, mcp_http_door_in, parse_machine_door_address, plain_bytes, proofs_as,
+    read_mcp_http_door, read_ws_door, refusal_word, resolve_machine_door_target,
+    submit_machine_redeem, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
@@ -1933,7 +1934,33 @@ impl Host {
         if stock.is_some() {
             status["stock_packs_not_in_force"] = json!(stock_missing);
         }
-        status
+        self.with_host_moments(status)
+    }
+
+    /// Advertise only installed observers, on replies a start already needs.
+    fn with_host_moments(&self, mut reply: Value) -> Value {
+        use core_pack_api::{HostMoment, Phase};
+
+        let active = self.gate.active_host_moments();
+        if !active.is_empty() {
+            let keys = active.into_iter().map(|(moment, phase)| {
+                let moment = match moment {
+                    HostMoment::TurnGenerate => "turn_generate",
+                    HostMoment::SessionOpen => "session_open",
+                    HostMoment::SessionClose => "session_close",
+                    HostMoment::Compact => "compact",
+                    HostMoment::Wake => "wake",
+                    HostMoment::BudgetHit => "budget_hit",
+                };
+                let phase = match phase {
+                    Phase::Before => "before",
+                    Phase::After => "after",
+                };
+                Value::String(format!("{moment}:{phase}"))
+            });
+            reply["host_moments"] = Value::Array(keys.collect());
+        }
+        reply
     }
 
     /// Ephemeral presence/cursor lane at the door: pure in-memory routing with ZERO Store mutations,
@@ -2797,7 +2824,8 @@ impl Host {
 
     fn door_challenge(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
         let Some(names) = &params.calls else {
-            return Ok(self.challenge_of(call_id(params)));
+            let challenge = self.challenge_of(call_id(params));
+            return Ok(self.with_host_moments(challenge));
         };
         let mut challenges = Vec::new();
         for name in names {
@@ -2810,7 +2838,7 @@ impl Host {
             })?;
             challenges.push(self.challenge_of(CallId::of(&[name.as_bytes()])));
         }
-        Ok(json!({"challenges": challenges}))
+        Ok(self.with_host_moments(json!({"challenges": challenges})))
     }
 
     fn challenge_of(&mut self, call: CallId) -> Value {
@@ -2949,7 +2977,7 @@ impl Host {
         // room after its calls, in their line, so the start is three lines at the door.
         let answers = Value::Array(answers);
         let Some(arrived) = &params.arrived else {
-            return Ok(object([("answers", answers)]));
+            return Ok(self.with_host_moments(object([("answers", answers)])));
         };
         let arrived = match serde_json::from_str::<Params>(arrived.get()) {
             Ok(one) => self.door_arrived(&one, side),
@@ -2968,7 +2996,7 @@ impl Host {
                 json!({"error": {"code": code, "message": message, "data": data}})
             }
         };
-        Ok(object([("answers", answers), ("arrived", arrived)]))
+        Ok(self.with_host_moments(object([("answers", answers), ("arrived", arrived)])))
     }
 
     /// The frames of a call, for the key that proves it is theirs: `as` is read as `call` reads it. With no key

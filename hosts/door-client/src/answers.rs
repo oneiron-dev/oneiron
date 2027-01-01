@@ -173,6 +173,17 @@ fn error_message(asked: &Value) -> &str {
         .unwrap_or("its answer names none")
 }
 
+/// The optional observer list on a challenge, calls or status reply. Older doors omit it.
+pub fn host_moments(asked: &Value) -> Vec<String> {
+    asked["result"]["host_moments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 pub(crate) fn call_answers(asked: &Value, n: usize) -> io::Result<(Vec<Value>, Option<Value>)> {
     match asked.pointer("/result/answers").and_then(Value::as_array) {
         Some(answers) if answers.len() == n => {
@@ -306,6 +317,15 @@ pub fn proofs_as(door: &Path, key: &OwnKey, names: &[String]) -> io::Result<Vec<
 /// challenge of fresh names applies nothing and its names are never told again, so a path silent
 /// under it loses nothing (its calls were not sent).
 pub fn fresh_proofs_as(door: &Path, key: &OwnKey, n: usize) -> io::Result<Vec<(String, Value)>> {
+    fresh_proofs_as_with_moments(door, key, n).map(|(proofs, _)| proofs)
+}
+
+/// As [`fresh_proofs_as`], also returning the host moments advertised with the challenges.
+pub fn fresh_proofs_as_with_moments(
+    door: &Path,
+    key: &OwnKey,
+    n: usize,
+) -> io::Result<(Vec<(String, Value)>, Vec<String>)> {
     let names: Vec<String> = (0..n).map(|_| fresh_name()).collect();
     let asked = ask_line(
         door,
@@ -313,7 +333,7 @@ pub fn fresh_proofs_as(door: &Path, key: &OwnKey, n: usize) -> io::Result<Vec<(S
         &json!({"calls": names}).to_string(),
         true,
     )?;
-    names
+    let proofs = names
         .into_iter()
         .zip(challenges(&asked, n)?)
         .map(|(name, c)| {
@@ -321,7 +341,8 @@ pub fn fresh_proofs_as(door: &Path, key: &OwnKey, n: usize) -> io::Result<Vec<(S
                 .map(|proof| (name, proof))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
         })
-        .collect()
+        .collect::<io::Result<_>>()?;
+    Ok((proofs, host_moments(&asked)))
 }
 
 /// The JSON object `params` with the fields of `first` written before its own, in the order each

@@ -1,6 +1,6 @@
 //! Discover the door and send one JSON-RPC request per connection.
 
-use crate::answers::{call_answers, parse_answer};
+use crate::answers::{call_answers, host_moments, parse_answer};
 use crate::clock::{Clock, Wait, read_line};
 use serde::de;
 use serde_json::value::RawValue;
@@ -773,6 +773,15 @@ pub fn ask_calls_with(
     calls: &[String],
     arrived: Option<&Value>,
 ) -> io::Result<(Vec<Value>, Option<Value>)> {
+    ask_calls_with_moments(door, calls, arrived).map(|(answers, arrived, _)| (answers, arrived))
+}
+
+/// As [`ask_calls_with`], also returning the host moments advertised with the answers.
+pub fn ask_calls_with_moments(
+    door: &Path,
+    calls: &[String],
+    arrived: Option<&Value>,
+) -> io::Result<(Vec<Value>, Option<Value>, Vec<String>)> {
     let more = arrived
         .map(|a| format!(",\"arrived\":{a}"))
         .unwrap_or_default();
@@ -781,7 +790,8 @@ pub fn ask_calls_with(
         "calls",
         &format!("{{\"calls\":[{}]{more}}}", calls.join(",")),
     )?;
-    call_answers(&asked, calls.len())
+    let (answers, arrived) = call_answers(&asked, calls.len())?;
+    Ok((answers, arrived, host_moments(&asked)))
 }
 
 /// A verb's arguments written as JSON, in the plain bytes of the verb's form: an object's fields

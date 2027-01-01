@@ -1413,10 +1413,50 @@ fn trim_id_opt(raw: Option<String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// A start keeps its provisional deadline until recall answers, and its lifecycle
+/// arguments until recovery ends. Other events have neither.
+struct StartWindow {
+    deadline: Option<Deadline>,
+    observed_host_moments: RefCell<Option<BTreeSet<String>>>,
+    goes_on: bool,
+    is_compact: bool,
+    moment_args: Value,
+    fired: bool,
+}
+
+impl StartWindow {
+    fn fire(&self, hook: &Hook, phase: &str) {
+        let observed = self.observed_host_moments.borrow();
+        let Some(active) = observed.as_ref().filter(|set| !set.is_empty()) else {
+            return;
+        };
+        let fire = |moment: &str| {
+            if active.contains(&format!("{moment}:{phase}")) {
+                hook.fire_host_moment(moment, phase, self.moment_args.clone());
+            }
+        };
+        if self.is_compact {
+            fire("compact");
+        } else if !self.goes_on {
+            fire("session_open");
+        }
+        fire("turn_generate");
+    }
+
+    fn observe(&mut self, hook: &Hook, moments: Vec<String>) {
+        self.observed_host_moments
+            .replace(Some(moments.into_iter().collect()));
+        if !self.fired {
+            self.fired = true;
+            self.fire(hook, "before");
+        }
+    }
+}
+
 struct Hook {
     started: Instant,
     count_set: bool,
-    initial_limit: RefCell<Option<Deadline>>,
+    initial_limit: RefCell<Option<StartWindow>>,
     /// The start's limit for log recovery, so a slow second read cannot shorten it.
     known_deadline: std::cell::Cell<Option<Duration>>,
     notice: RefCell<Option<String>>,
@@ -1595,7 +1635,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let mut hook = Hook {
         started,
         count_set: count.is_some(),
-        initial_limit: RefCell::new(initial_limit),
+        initial_limit: RefCell::new(None),
         known_deadline: std::cell::Cell::new(None),
         notice: RefCell::new(None),
         silent: Default::default(),
@@ -1649,22 +1689,17 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 "goes_on": goes_on,
                 "compact": is_compact,
             });
-            if !goes_on && !is_compact {
-                hook.fire_host_moment("session_open", "before", moment_args.clone());
-            }
-            if is_compact {
-                hook.fire_host_moment("compact", "before", moment_args.clone());
-            }
-            hook.fire_host_moment("turn_generate", "before", moment_args.clone());
+            hook.initial_limit.replace(Some(StartWindow {
+                deadline: initial_limit,
+                observed_host_moments: RefCell::new(None),
+                goes_on,
+                is_compact,
+                moment_args,
+                fired: false,
+            }));
             let started = resumed::run_start(&hook, &words, count, session, epoch, log, goes_on);
             live_import::recover(&hook, logged.as_deref(), live_import::from_kit(&input));
-            if !goes_on && !is_compact {
-                hook.fire_host_moment("session_open", "after", moment_args.clone());
-            }
-            if is_compact {
-                hook.fire_host_moment("compact", "after", moment_args.clone());
-            }
-            hook.fire_host_moment("turn_generate", "after", moment_args);
+            hook.finish_start_moments(&words);
             started
         }
         "end" => {
@@ -5282,6 +5317,30 @@ impl Hook {
         result_of(verb, &raw)
     }
 
+    /// The first advertisement precedes recall on a seated door and the post on an owner door.
+    fn observe_host_moments(&self, moments: Vec<String>) {
+        if let Some(start) = self.initial_limit.borrow_mut().as_mut() {
+            start.observe(self, moments);
+        }
+    }
+
+    fn finish_start_moments(&self, words: &str) {
+        let Some(mut start) = self.initial_limit.take() else {
+            return;
+        };
+        // A start refused before recall (for example, no place) had no reply to learn from.
+        if start.observed_host_moments.borrow().is_none()
+            && !self.silent.get()
+            && !exchange::sensitive(words)
+        {
+            let moments = door::ask_raw(&self.door, "status", "{}")
+                .map(|reply| host_door_client::answers::host_moments(&reply))
+                .unwrap_or_default();
+            start.observe(self, moments);
+        }
+        start.fire(self, "after");
+    }
+
     /// Fires a host lifecycle moment over the door, failing open on older doors, TestDoor,
     /// or elapsed deadlines so existing hook flows never break.
     fn fire_host_moment(&self, moment: &str, phase: &str, args: Value) -> Option<Value> {
@@ -5601,14 +5660,18 @@ impl Hook {
                 })
                 .collect()),
             // Fresh names: their challenge needs no beat before it (row hole-hook-start-time-red-on-head).
-            Some(key) => Ok(door::fresh_proofs_as(&self.door, key, n)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|(name, proof)| Told {
-                    name,
-                    proof: Some(proof),
-                })
-                .collect()),
+            Some(key) => {
+                let (proofs, moments) = door::fresh_proofs_as_with_moments(&self.door, key, n)
+                    .map_err(|e| e.to_string())?;
+                self.observe_host_moments(moments);
+                Ok(proofs
+                    .into_iter()
+                    .map(|(name, proof)| Told {
+                        name,
+                        proof: Some(proof),
+                    })
+                    .collect())
+            }
         }
     }
 
@@ -6600,9 +6663,15 @@ impl Hook {
         } else {
             0
         };
+        let failed = |why: &str| {
+            if why.contains(door::PATH_SILENT) {
+                self.silent.set(true);
+            }
+            self.start_failed(why)
+        };
         let mut told = match self.told(told_n + arrived_n + names_n) {
             Ok(told) => told,
-            Err(e) => return self.start_failed(&e),
+            Err(e) => return failed(&e),
         };
         let names_told = told.split_off(told_n + arrived_n);
         let arrived_told = told.split_off(told_n);
@@ -6634,11 +6703,12 @@ impl Hook {
             .chain(self.name_params(&names_told))
             .collect();
         let reading = Instant::now();
-        let reply = door::ask_calls_with(&self.door, &params, arrived_args.as_ref());
-        let (mut answers, arrived_asked) = match reply {
+        let reply = door::ask_calls_with_moments(&self.door, &params, arrived_args.as_ref());
+        let (mut answers, arrived_asked, moments) = match reply {
             Ok(answers) => answers,
-            Err(e) => return self.start_failed(&e.to_string()),
+            Err(e) => return failed(&e.to_string()),
         };
+        self.observe_host_moments(moments);
         self.take_names(&names_told, answers.split_off(calls.len()));
         let mut answered: BTreeMap<&str, Result<Value, String>> = calls
             .iter()
@@ -6658,7 +6728,9 @@ impl Hook {
                 Duration::from_millis(deadline_ms.min(86_400_000))
             }));
         // Replace the provisional guard, keeping the default deadline even without a Board.
-        self.initial_limit.take();
+        if let Some(start) = self.initial_limit.borrow_mut().as_mut() {
+            start.deadline.take();
+        }
         let mut recall_limit = Some(Deadline::enter(self.started + self.start_budget()));
         let mut start_view = start_blocks::View::read(self, &answered, asked_at);
         let mut board = stream::Policy::read(self, &answered, count, &start_view)
@@ -10345,6 +10417,136 @@ mod tests {
     }
 
     const B8_HOOK_CHILD: &str = "ONEIRON_TEST_B8_HOOK_CHILD";
+
+    #[test]
+    fn b8_hook_start_skips_rpcs_without_observers_and_fires_before_and_after_when_installed() {
+        use core_base::register::Name;
+        use core_gate::commit::every_receipt;
+        use core_gate::host_moment_verb;
+        use core_pack_api::decls::grant::powers;
+        use core_pack_api::{HookAt, HookDecl, HostMoment, OutcomeKind, Phase};
+        use proofs_host::between::Between;
+        use proofs_host::calling_pack::calling_any;
+        use proofs_host::seats::Served;
+        use proofs_host::{Steered, output_of};
+        use std::sync::Arc;
+
+        let (mut decl, body) = calling_any([powers::READ]);
+        let observe = |name, moment, phase| HookDecl {
+            name: Name::new(name),
+            at: HookAt::Host { moment, phase },
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::Continue],
+        };
+        decl.hooks = vec![
+            observe("caller.open", HostMoment::SessionOpen, Phase::Before),
+            observe("caller.opened", HostMoment::SessionOpen, Phase::After),
+            observe("caller.turn", HostMoment::TurnGenerate, Phase::Before),
+            observe("caller.generated", HostMoment::TurnGenerate, Phase::After),
+        ];
+        let encoded = core_base::hex::encode(&decl.encode());
+        let body = Arc::new(Steered::pinned(decl.pin(), body, Default::default()));
+        let mut home = Served::opening_bare(move |opening| {
+            opening.compiled.push(decl.clone());
+            opening.bodies.push(body.clone());
+        });
+        let seat = home.owner_key("starter");
+        let start = |home: &Served| {
+            let wire = Between::new(&home.seats, |_| None);
+            let args = json!([
+                "start",
+                "--place",
+                home.place.to_string(),
+                "--query",
+                "hello"
+            ]);
+            let output = output_of(
+                Command::new(std::env::current_exe().unwrap())
+                    .env_clear()
+                    .env(door::DOOR_VAR, &wire.door)
+                    .env(AS_VAR, &seat.folder)
+                    .env(B8_HOOK_CHILD, args.to_string())
+                    .args([
+                        "--exact",
+                        "hook::tests::b8_door_host_moment_rpc_and_hook_cli_fire_session_open_close_and_wake",
+                        "--nocapture",
+                    ]),
+            );
+            assert!(output.status.success(), "{output:?}");
+            let requests = wire.asked();
+            assert_eq!(requests[0]["method"], "challenge");
+            assert!(!requests.iter().any(|r| r["method"] == "status"));
+            let recall = requests
+                .iter()
+                .position(|r| r["method"] == "calls")
+                .unwrap();
+            requests
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r["method"] == "host_moment")
+                .map(|(i, r)| {
+                    let p = &r["params"];
+                    (i < recall, p["moment"].clone(), p["phase"].clone())
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Linked, not yet installed: neither the wire nor the start sees observers.
+        let probes = [
+            ("status", json!({})),
+            ("challenge", json!({"call": "single"})),
+            ("challenge", json!({"calls": ["batch"]})),
+            ("calls", json!({"calls": []})),
+            ("calls", json!({"calls": [], "arrived": {}})),
+        ];
+        for (method, params) in &probes {
+            let reply = home.ask(method, params.clone());
+            assert!(reply["result"].is_object(), "{reply}");
+            assert!(reply["result"].get("host_moments").is_none(), "{reply}");
+        }
+        assert!(start(&home).is_empty());
+
+        let install = home.ask("call", json!({"verb": "pack.install", "args_raw": encoded}));
+        assert_eq!(install["result"]["answer"], "done", "{install}");
+        home.machine.later(100);
+        home.stop().tick(Default::default());
+        home.serve();
+        for (method, params) in probes {
+            let reply = home.ask(method, params);
+            let mut advertised = host_door_client::answers::host_moments(&reply);
+            advertised.sort();
+            assert_eq!(
+                advertised,
+                [
+                    "session_open:after",
+                    "session_open:before",
+                    "turn_generate:after",
+                    "turn_generate:before",
+                ],
+                "{method}: {reply}"
+            );
+        }
+        assert_eq!(
+            start(&home),
+            [
+                (true, json!("session_open"), json!("before")),
+                (true, json!("turn_generate"), json!("before")),
+                (false, json!("session_open"), json!("after")),
+                (false, json!("turn_generate"), json!("after")),
+            ]
+        );
+        home.reopen();
+        let receipts = every_receipt(&home.stop().gate().store_snapshot());
+        for moment in [HostMoment::SessionOpen, HostMoment::TurnGenerate] {
+            let verb = host_moment_verb(moment);
+            assert_eq!(
+                receipts.iter().filter(|r| r.verb == verb).count(),
+                2,
+                "{verb}"
+            );
+        }
+    }
 
     #[test]
     fn b8_door_host_moment_rpc_and_hook_cli_fire_session_open_close_and_wake() {

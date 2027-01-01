@@ -1094,6 +1094,21 @@ fn host_moment_reach(
 }
 
 impl Gate {
+    /// Each host moment and phase observed by an installed hook, in first firing order.
+    pub fn active_host_moments(&self) -> Vec<(HostMoment, Phase)> {
+        let mut active = Vec::new();
+        for hook in &self.tables.hooks {
+            // The declaration tables include linked packs even before installation.
+            if let HookAt::Host { moment, phase } = hook.decl.at
+                && self.verbs.runs_here(&hook.owner)
+                && !active.contains(&(moment, phase))
+            {
+                active.push((moment, phase));
+            }
+        }
+        active
+    }
+
     /// Proves a caller presenting a signed key for a host lifecycle moment using the Gate's
     /// standard challenge verification (`judge::prove_actor`).
     pub fn prove_host_moment_actor(
@@ -1984,6 +1999,64 @@ mod tests {
         assert!(
             snap.get(&bad_conv_key).is_none(),
             "second proposal must still enforce shown/sources and refuse PRIVATE kept row after reading RESTRICTED"
+        );
+    }
+
+    #[test]
+    fn b8_host_moments_active_list_empty_by_default_and_tracks_installed_hooks() {
+        let plain = bench_on(Store::open_in_memory(), None);
+        assert!(plain.active_host_moments().is_empty());
+
+        struct Observer(Pin);
+        impl CompiledBody for Observer {
+            fn pin(&self) -> Pin {
+                self.0.clone()
+            }
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                unreachable!()
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(vec![HookOutcome::Continue])
+            }
+        }
+
+        let mut decl = Declaration::new(Name::new("observer"), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        let observe = |name, moment, phase, priority| HookDecl {
+            name: Name::new(name),
+            at: HookAt::Host { moment, phase },
+            actors: Vec::new(),
+            priority,
+            outcomes: vec![OutcomeKind::Continue],
+        };
+        decl.hooks = vec![
+            observe("observer.open", HostMoment::SessionOpen, Phase::Before, 4),
+            observe("observer.wake", HostMoment::Wake, Phase::After, 3),
+            observe("observer.again", HostMoment::SessionOpen, Phase::Before, 2),
+            observe("observer.opened", HostMoment::SessionOpen, Phase::After, 1),
+        ];
+        let body = Arc::new(Observer(decl.pin()));
+        let gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        assert_eq!(
+            gate.active_host_moments(),
+            [
+                (HostMoment::SessionOpen, Phase::Before),
+                (HostMoment::Wake, Phase::After),
+                (HostMoment::SessionOpen, Phase::After),
+            ]
         );
     }
 
