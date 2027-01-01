@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::part::{KIND_ROOT_HANDED_ON, PinnedRootHandedOn, RootHandedOn};
-use core_secret::{DualSuite, SignatureUse, SignatureVerdict};
+use core_secret::SignatureUse;
 
 fn hand_over<T: serde::Serialize>(ks: &Keystore, k: &KeyHandle, chain: &Chain, payload: &T, use_of: Option<SignatureUse>) -> SignedAct {
     let body = chain.next_body(KIND_ROOT_HANDED_ON, payload, Moment(2));
@@ -17,7 +17,7 @@ fn hand_over<T: serde::Serialize>(ks: &Keystore, k: &KeyHandle, chain: &Chain, p
 // Another key's proved pins must not install a new root judged by keys it never proved.
 #[test]
 fn a_hand_over_installs_only_the_incoming_roots_own_proved_pins() {
-    let (mut ks, k, chain, _) = rooted();
+    let (mut ks, k, chain) = rooted();
     let (_, next_public) = key(&mut ks);
     let (other, _) = key(&mut ks);
     let anothers = PinnedRootHandedOn { handed: RootHandedOn { to: next_public }, pinned: signer_pinned(&ks, &other, chain.vault()).unwrap() };
@@ -30,7 +30,7 @@ fn a_hand_over_installs_only_the_incoming_roots_own_proved_pins() {
 // A stolen classical key alone must not hand a pinned root to an attacker's chosen root.
 #[test]
 fn a_pinned_root_hands_over_only_by_dual_signature_naming_the_incoming_pins() {
-    let (mut ks, k, chain, _) = rooted();
+    let (mut ks, k, chain) = rooted();
     let (next, next_public) = key(&mut ks);
     let pinned = PinnedRootHandedOn { handed: RootHandedOn { to: next_public }, pinned: signer_pinned(&ks, &next, chain.vault()).unwrap() };
     let refused = |act: SignedAct| fold(&[chain.first().clone(), act], None).1.last().unwrap().1.clone().unwrap_err().word;

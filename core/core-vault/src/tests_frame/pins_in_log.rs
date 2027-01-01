@@ -1,24 +1,14 @@
-//! The switch's piece 11 in the log itself (live append, receive, an archive's order): the pins of a vault rooted now,
-//! of a vault rooted before and pinned since, and of an incoming root count every format-2 act of their key, and a
-//! format-2 act that arrives before the first act on a paired machine waits for it.
+//! The live log, archive and fold must agree on which legacy pins count.
 
 use super::*;
-use crate::part::KIND_SIGNER_PINNED;
 use core_secret::SignatureUse;
 
-/// The promise: in a vault rooted before format 2, the root's act that pins its keys makes its next format-2 act count
-/// in live append and in an archive's order ([`count_in_order`]), as the fold counts it. The door: a pin act whose
-/// proof is of another vault pins nothing, and the format-2 act after it is refused by both.
 #[test]
 fn a_legacy_vaults_pins_count_in_live_append_and_in_an_archives_order() {
-    let mut ks = Keystore::in_memory();
-    let (k, kp) = key(&mut ks);
-    let before = SignedAct::sign(start::first_act_body(kp, [4; 32], RootedBy::OwnerKey, Moment(1)), &ks, &k).unwrap();
-    let mut chain = Chain::after(before.clone());
+    let (ks, k, chain) = pinned_legacy();
     let elsewhere = signer_pinned(&ks, &k, VaultId::of(&[b"another vault"])).unwrap();
-    let mut refused_chain = chain.clone();
-    chain.sign_next(&ks, &k, KIND_SIGNER_PINNED, &signer_pinned(&ks, &k, chain.vault()).unwrap(), Moment(2)).unwrap();
-    refused_chain.sign_next(&ks, &k, KIND_SIGNER_PINNED, &elsewhere, Moment(2)).unwrap();
+    let mut refused_chain = Chain::after(chain.first().clone());
+    refused_chain.sign_next(&ks, &k, part::KIND_SIGNER_PINNED, &elsewhere, Moment(2)).unwrap();
     for (chain, counts) in [(chain, true), (refused_chain, false)] {
         let after = SignedAct::sign_for_use(chain.next_body(OTHER_KIND, &"an act on the policy", Moment(3)), &ks, &k, SignatureUse::PolicyAct).unwrap();
         let mut m = Machine::new();
