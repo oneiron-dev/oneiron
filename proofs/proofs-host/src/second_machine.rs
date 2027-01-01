@@ -2,7 +2,7 @@
 //! joining machine's own host answers it, the Owner redeems the answer, and the two hosts carry the vault across
 //! the path between them.
 
-use crate::{Machine, Vault};
+use crate::{Vault, vault::Origin};
 use core_gate::core_body::part_b::machine::{REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs};
 use core_gate::types::CallAnswer;
 use core_grant::Reach;
@@ -16,6 +16,19 @@ use host_node::outside::SharedPath;
 use serde::Serialize;
 
 impl Vault {
+    fn pairing_offer(&mut self) -> ChallengeBoundPin {
+        let answer = LinkAnswer {
+            owner: self.owner_person(),
+            class: MachineClass::Yours,
+        };
+        let link = ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: Some(answer),
+            temporary: None,
+        };
+        self.owner(SHOW_LINK, &link, core_vault::log::log_place())
+    }
+
     /// Pairs a second machine of this vault and gives it back with its own folders, its own host and the same
     /// build, on the same clock. The link reaches the whole vault and is answered "yours, the first person's".
     /// This vault is closed and opened again on a path in memory that the two hosts share; the copies are
@@ -24,14 +37,16 @@ impl Vault {
     /// [`Vault::this_machine`]) and carried over by one more exchange. One vault of a test pairs ONE second
     /// machine: a second pairing would take the first pair's path away and number two machines alike.
     pub fn pair_a_second_machine(&mut self) -> Vault {
-        assert!(!self.paired && !self.joining, "the first machine of a test pairs one second machine, once");
+        assert!(
+            !self.paired && self.origin != Origin::Joining,
+            "the first machine of a test pairs one second machine, once"
+        );
         self.paired = true;
         self.path = SharedPath::new(MemoryPort::new());
         self.reopen();
-        let mut second = Vault::on(Machine::beside(&self.machine), self.build.clone(), true, self.path.clone(), self.device.clone(), self.number + 1);
+        let mut second = self.joining_copy(self.path.clone(), self.number + 1);
         let place = core_vault::log::log_place();
-        let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: self.owner_person(), class: MachineClass::Yours }), temporary: None };
-        let offer: ChallengeBoundPin = self.owner(SHOW_LINK, &link, place);
+        let offer = self.pairing_offer();
         let answer = second.host().answer_pairing(&offer).unwrap_or_else(|refusal| panic!("the joining machine answers the link: {refusal}"));
         let joined: MachineId = self.owner(REDEEM, &answer, place);
         assert_eq!(second.this_machine(), Holder::machine(joined.0), "the joining machine knows itself as the machine paired");
@@ -55,9 +70,7 @@ impl Vault {
             return;
         }
         let place = core_vault::log::log_place();
-        let answer = LinkAnswer { owner: self.owner_person(), class: MachineClass::Yours };
-        let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(answer), temporary: None };
-        let offer: ChallengeBoundPin = self.owner(SHOW_LINK, &link, place);
+        let offer = self.pairing_offer();
         let mut keys = core_secret::Keystore::in_memory();
         let key = keys.generate();
         let answer = core_machine::pairing::answer_pin(&keys, &key, &offer)

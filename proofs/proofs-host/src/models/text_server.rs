@@ -6,17 +6,14 @@
 //! linked::linked().pack(text_server::declaration(), SERVER.clone(), |_| ())
 //! ```
 
-use super::encode;
-use crate::decode;
+use super::slot::Slot;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
 };
-use forms_model_call::{CallKind, Failure, FailureClass, Finish, Part, SlotAnswer, Terminal};
-use forms_model_slot::{ModelHere, SlotDescribed, SlotRequest};
+use forms_model_call::{CallKind, Part};
+use forms_model_slot::SlotRequest;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -24,11 +21,14 @@ use std::time::Duration;
 /// The pack, which a provider's row names as its filler, and the one model it holds, by an offer's `wire_model`.
 pub const PACK: Name = Name::new("text-server");
 pub const MODEL: &str = "alpha";
-const DESCRIBE: Name = Name::new("text-server.describe");
-const SERVE: Name = Name::new("text-server.serve");
-const ANSWERS: Name = Name::new("text-server.answers");
-/// The port it fills.
-const SLOT: Name = Name::new("model.slot");
+const SLOT: Slot = Slot {
+    pack: PACK,
+    describe: Name::new("text-server.describe"),
+    serve: Name::new("text-server.serve"),
+    answers: Name::new("text-server.answers"),
+    kind: CallKind::Generate,
+    answer_not_kept: true,
+};
 
 /// The longest a call waits for its answer.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -47,28 +47,7 @@ struct Talk {
 }
 
 pub fn declaration() -> Declaration {
-    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: ANSWERS,
-        guarded: false,
-    }];
-    let nothing = Name::new("model.form.nothing");
-    let described = Name::new("model.form.slot_described");
-    let request = Name::new("model.form.slot_request");
-    let answer = Name::new("model.form.slot_answer");
-    let undo = Undo::Unstated;
-    let mut serve = VerbDecl::write(SERVE, request, answer, REVERSIBLE_WORK, undo, &[ANSWERS])
-        .filling(SLOT, Name::new("model.slot.serve"));
-    serve.answer_not_kept = true;
-    d.verbs = vec![
-        VerbDecl::read(DESCRIBE, nothing, described)
-            .filling(SLOT, Name::new("model.slot.describe")),
-        serve,
-    ];
-    d.ports_filled = vec![SLOT];
-    d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
-    d
+    SLOT.declaration()
 }
 
 impl TextServer {
@@ -98,7 +77,7 @@ impl TextServer {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn served(&self, request: SlotRequest) -> SlotAnswer {
+    fn served(&self, request: SlotRequest) -> Option<Vec<Part>> {
         let mut talk = self.talk();
         talk.asked.push_back(request);
         let (mut talk, _) = self
@@ -106,21 +85,11 @@ impl TextServer {
             .1
             .wait_timeout_while(talk, PATIENCE, |talk| talk.said.is_empty() && !talk.silent)
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(text) = talk.said.pop_front() else {
-            return SlotAnswer::Failed(Failure::of(FailureClass::InvalidRequest));
-        };
-        SlotAnswer::Served {
-            parts: vec![Part::Text {
-                text,
-                signature: None,
-            }],
-            terminal: Terminal {
-                finish: Finish::Stop,
-                usage: None,
-                model_answered: None,
-                partial: None,
-            },
-        }
+        let text = talk.said.pop_front()?;
+        Some(vec![Part::Text {
+            text,
+            signature: None,
+        }])
     }
 }
 
@@ -137,23 +106,12 @@ impl CompiledBody for TextServer {
         input: &[u8],
         _: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let output = if *verb == DESCRIBE {
-            encode(&SlotDescribed {
-                models: vec![ModelHere {
-                    model: MODEL.to_owned(),
-                    ready: true,
-                    kinds: vec![CallKind::Generate],
-                }],
-                serve_keeps_no_answer: true,
-            })
-        } else {
-            let frame: ActInput = decode(input);
-            encode(&self.served(decode(&frame.args)))
-        };
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
+        Ok(SLOT.answer(
+            verb,
+            input,
+            || vec![MODEL.to_owned()],
+            |request| self.served(request),
+        ))
     }
 
     fn hook(

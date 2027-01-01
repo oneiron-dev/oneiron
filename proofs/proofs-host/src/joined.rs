@@ -10,7 +10,6 @@
 //! pair.mend();
 //! ```
 
-use crate::output_of;
 use crate::program::{Home, Seat, fed, output, said, text, wait_for};
 use host_node::door;
 use serde_json::{Value, json};
@@ -31,40 +30,51 @@ pub struct Joined {
     pub second: Home,
 }
 
+/// The joining copy must already be serving. Each transport chooses when its peers start dialing.
+fn pair_machines(first: &Home, second: &Home) -> Value {
+    let whole = json!({
+        "reach": "Vault",
+        "answer": {"owner": first.first_person(), "class": "Yours"},
+        "temporary": null,
+    });
+    let offer = first.owner_act(&Value::Null, "machine.show_link", whole);
+    let answer = fed(
+        second.program().args(["pair", "answer"]),
+        offer.to_string().as_bytes(),
+    );
+    let mut answer: Value = serde_json::from_str(&said(answer)).expect("the answer to the link");
+    let redeem = json!({
+        "verb": "machine.redeem",
+        "args_raw": answer["output_raw"],
+        "call": door::fresh_name(),
+    });
+    output(first.ask("call", redeem));
+    answer["machine"].take()
+}
+
+fn member(first: &Home, second: &Home, label: &str) -> Seat {
+    let person = first.person(label);
+    first.member(&person);
+    wait_for("the second machine to know them", || {
+        let rooms = second.call_as(&person, &second.place, "scope.read_rooms", Value::Null);
+        (rooms["result"]["answer"] == "done").then_some(())
+    });
+    person
+}
+
 impl Joined {
     /// A vault with these packs installed and a second machine in it, the link between the two up.
     pub fn with(packs: &[&str]) -> Joined {
-        let (first, second) = (Home::with(packs), Home::unmade(&[]));
-        let mut make = second.program();
-        make.arg("make").arg(second.machine.data());
-        said(output_of(make.arg(second.machine.keys()).arg("--joining")));
+        let first = Home::with(packs);
+        let (second, _) = Home::joining_copy();
         let mut pair = Joined { first, second };
         pair.mend();
         let home = pair.first.status["machine"].clone();
         finds(&mut pair.second, &home);
         pair.second.open();
 
-        // The Owner shows a link at the first machine, the second answers it, and he takes the answer in at the first.
-        let whole = json!({
-            "reach": "Vault",
-            "answer": {"owner": pair.first.first_person(), "class": "Yours"},
-            "temporary": null,
-        });
-        let link = pair
-            .first
-            .owner_act(&Value::Null, "machine.show_link", whole);
-        let mut answers = pair.second.program();
-        let answer = fed(
-            answers.args(["pair", "answer"]),
-            link.to_string().as_bytes(),
-        );
-        let answer: Value = serde_json::from_str(&said(answer)).expect("the answer to the link");
-        let redeem = json!({
-            "verb": "machine.redeem", "args_raw": answer["output_raw"], "call": door::fresh_name(),
-        });
-        output(pair.first.ask("call", redeem));
-
-        finds(&mut pair.first, &answer["machine"]);
+        let machine = pair_machines(&pair.first, &pair.second);
+        finds(&mut pair.first, &machine);
         pair.first.restart();
         pair.second.status = wait_for("the second machine to join", || {
             let status = pair.second.ask("status", json!({}))["result"].take();
@@ -91,16 +101,7 @@ impl Joined {
     /// A person let in at the first machine, a member of the home's world with a key of their own, once the second
     /// machine answers them too.
     pub fn member(&self, label: &str) -> Seat {
-        let person = self.first.person(label);
-        self.first.member(&person);
-        let place = &self.second.place;
-        wait_for("the second machine to know them", || {
-            let rooms = self
-                .second
-                .call_as(&person, place, "scope.read_rooms", Value::Null);
-            (rooms["result"]["answer"] == "done").then_some(())
-        });
-        person
+        member(&self.first, &self.second, label)
     }
 
     /// Waits until the second machine names to `who`, among what there is, the thing of this title, opened there or not.
@@ -339,36 +340,12 @@ impl NetworkJoined {
     pub fn with(packs: &[&str]) -> Self {
         let first = Home::with(packs);
         let link = TcpLink::to(first.ws_door());
-        let mut second = Home::unmade(&[]);
-        let mut make = second.program();
-        make.arg("make").arg(second.machine.data());
-        said(output_of(make.arg(second.machine.keys()).arg("--joining")));
-        // Open `second` without `--peer` first so pairing completes before the first dial; then
-        // exactly one dialled TCP connection carries the whole join and bidirectional sync.
+        // Pair before enabling the only dialer, so the connection count is deterministic.
+        let (mut second, _) = Home::joining_copy();
         second.open();
+        pair_machines(&first, &second);
 
-        let whole = json!({
-            "reach": "Vault",
-            "answer": {"owner": first.first_person(), "class": "Yours"},
-            "temporary": null,
-        });
-        let offer = first.owner_act(&Value::Null, "machine.show_link", whole);
-        let mut answers = second.program();
-        let answer = fed(
-            answers.args(["pair", "answer"]),
-            offer.to_string().as_bytes(),
-        );
-        let answer: Value = serde_json::from_str(&said(answer)).expect("the answer to the link");
-        let redeem = json!({
-            "verb": "machine.redeem",
-            "args_raw": answer["output_raw"],
-            "call": door::fresh_name(),
-        });
-        output(first.ask("call", redeem));
-
-        let first_id = text(&first.status["machine"]).to_owned();
-        second.flags = vec!["--peer".into(), format!("{first_id}={}", link.addr())];
-        second.restart();
+        second.with_peer(text(&first.status["machine"]), &link.addr());
         second.status = wait_for("the second machine to join over the outside door", || {
             let status = second.ask("status", json!({}))["result"].take();
             (status["joined"] == true && status["rooted"] == true).then_some(status)
@@ -393,15 +370,6 @@ impl NetworkJoined {
 
     /// Enrols `label` as a member on `first` and waits until `second` knows them.
     pub fn member(&self, label: &str) -> Seat {
-        let person = self.first.person(label);
-        self.first.member(&person);
-        let place = &self.second.place;
-        wait_for("the second machine to know them", || {
-            let rooms = self
-                .second
-                .call_as(&person, place, "scope.read_rooms", Value::Null);
-            (rooms["result"]["answer"] == "done").then_some(())
-        });
-        person
+        member(&self.first, &self.second, label)
     }
 }

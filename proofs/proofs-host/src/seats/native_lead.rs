@@ -15,10 +15,8 @@
 //! this process serves, by a clock that the test sets.
 
 use super::clock::Clock;
-use super::{
-    CARRIER, INPUT, Linking, Served, Team, Unit, WORKER, id, private, runs_programs, scope_of,
-    shows,
-};
+use super::remote::{Remote, stream};
+use super::{CARRIER, Linking, Served, Team, Unit, id, private, runs_programs, scope_of, shows};
 use crate::native::protected;
 use crate::output_of;
 use crate::program::{Home, Made, Seat, files_of, read, said, tagged, text, with};
@@ -35,12 +33,11 @@ use host_node::hook::utc_text;
 use host_node::native_serving::{NativeServing, QuoteFn, Tap};
 use host_node::outside::local_scope::{self, LocalScope};
 use host_node::program::{DEADLINE, LARGEST_ANSWER, network_of};
-use proofs_outside_service::{Answer, Route, Seen, Service};
+use proofs_outside_service::{Answer, Seen};
 use serde_json::{Value, json};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 
 const PACKS: [&str; 11] = [
@@ -57,7 +54,6 @@ const PACKS: [&str; 11] = [
     "board",
 ];
 
-/// The lead's model, the one offer that serves it, and where and under which login the offer is asked.
 pub const MODEL: &str = "fam/alpha-1";
 pub const OFFER: &str = "orchard-alpha";
 const ASKS: &str = "/team/v1/messages";
@@ -83,15 +79,12 @@ pub const PAPER: &str = "tides/june.md";
 pub const COMMITTED: &str = "High water is at nine.";
 pub const CHANGED: &str = "High water is at ten.";
 
-/// What an answer of the lead's model is, as its definition says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    /// One of the forms it is offered.
     OneAct,
     /// A program, whole, as a definition that says nothing of it has it. This one names all that a lead can do; the two
     /// others leave `notes.find` out.
     Program,
-    /// A program in one fenced block.
     FencedProgram,
 }
 
@@ -105,39 +98,11 @@ impl Line {
         }
     }
 
-    /// Whether the guest of code mode runs for it.
     fn runs(self) -> bool {
         self != Line::OneAct
     }
 }
 
-/// The far side of the model: each ask waits until the test answers it.
-struct Far {
-    /// Let go before the service: an ask that nobody answers any more ends with it.
-    says: Sender<Answer>,
-    asks: Receiver<Seen>,
-    service: Service,
-}
-
-impl Far {
-    fn start() -> Far {
-        let ((heard, asks), (says, answers)) = (mpsc::channel(), mpsc::channel());
-        let route = Route::new("POST", ASKS, move |ask| {
-            let _ = heard.send(ask.clone());
-            answers
-                .recv()
-                .unwrap_or_else(|_| Answer::new(503, "nobody answers"))
-        });
-        let service = Service::start(vec![route]);
-        Far {
-            says,
-            asks,
-            service,
-        }
-    }
-}
-
-/// `words` as the wire streams them, with the reason the model stopped.
 fn streamed(words: &str, stop: &str) -> Answer {
     let opens = json!({
         "role": "assistant", "model": "alpha", "content": [],
@@ -156,17 +121,9 @@ fn streamed(words: &str, stop: &str) -> Answer {
         json!({"type": "message_delta", "delta": ended, "usage": usage}),
         json!({"type": "message_stop"}),
     ];
-    let body: String = events.map(|event| format!("data: {event}\n\n")).concat();
-    let head = [
-        "HTTP/1.1 200 OK",
-        "Content-Type: text/event-stream",
-        "Connection: close",
-        &format!("Content-Length: {}", body.len()),
-    ];
-    Answer::as_written(format!("{}\r\n\r\n{body}", head.join("\r\n")))
+    stream(events, "")
 }
 
-/// The words in a part of an ask's body, wherever they stand.
 fn words(part: &Value) -> String {
     match part {
         Value::String(text) => text.clone(),
@@ -180,7 +137,6 @@ fn words(part: &Value) -> String {
     }
 }
 
-/// One ask as the model gets it: what stands above every ask of the turn, and what it is told now.
 pub struct Ask {
     pub system: String,
     pub data: String,
@@ -204,7 +160,6 @@ impl Ask {
             .collect()
     }
 
-    /// What the host observed last.
     pub fn observed(&self) -> &str {
         let (_, seen) = self
             .data
@@ -244,7 +199,6 @@ impl Serving {
     }
 }
 
-/// The home of a lead's house, by who serves it.
 pub enum House {
     /// The program, by this machine's own clock.
     Program(Home),
@@ -262,18 +216,16 @@ impl Deref for House {
     }
 }
 
-/// The house of one native lead.
 pub struct NativeLead {
     /// Let go before the home it is of.
     clock: Option<Clock>,
     /// Let go before it too: a host that waits for the model ends only once it is answered.
-    far: Far,
+    far: Remote<Seen>,
     pub home: House,
     /// The lead, its carrier and their room; the Grant is the lead's last one.
     pub team: Team,
     /// The lead's Grants, in the order they were asked for.
     pub grants: Vec<String>,
-    /// The commit its papers are read in.
     pub commit: String,
     /// The version the resident was made from, as its profile names it.
     resident: Value,
@@ -350,7 +302,7 @@ impl NativeLead {
             home.owner("codemode.execute", first);
         }
 
-        let far = Far::start();
+        let far = Remote::start(ASKS, |seen| Ok(seen.clone()), Answer::new(503, "nobody answers"));
         reaches(&home, &far.service.address().to_string());
         let maxima = json!({(text(&facts["line"])): 200, (text(&facts["credit"])): 64});
         let grants: Vec<String> = grants
@@ -432,7 +384,6 @@ impl NativeLead {
             .join(text(&self.team.lead.id))
     }
 
-    /// The clock, running.
     pub fn clock(&mut self) -> &mut Clock {
         self.clock.as_mut().expect("the clock runs")
     }
@@ -442,7 +393,6 @@ impl NativeLead {
         self.clock.take().expect("the clock runs").stop();
     }
 
-    /// The Owner asks the lead this in the room: his turn.
     pub fn is_asked(&self, words: &str) -> Value {
         let lead = json!([{"Person": self.team.lead.id}]);
         let post = self.home.post(&self.team.room, words, lead);
@@ -465,7 +415,6 @@ impl NativeLead {
         json!({"note": note, "first": seen["note"]["version"], "task": task, "asked": asked})
     }
 
-    /// Waits for the next ask of the model.
     pub fn asked(&mut self) -> Ask {
         let clock = self.clock.as_mut().expect("the clock runs");
         let ask = clock.until("an ask of the model", || self.far.asks.try_recv().ok());
@@ -482,13 +431,11 @@ impl NativeLead {
         }
     }
 
-    /// The model answers the ask with these words, whole.
     pub fn answers(&self, words: &str) {
         let told = self.far.says.send(streamed(words, "end_turn"));
         told.expect("the far side serves");
     }
 
-    /// The same, with one of the forms it is offered.
     pub fn says(&self, act: Value) {
         self.answers(&act.to_string());
     }
@@ -519,7 +466,6 @@ impl NativeLead {
         shows(&self.home.wake(&self.team), json!({"takes": takes}));
     }
 
-    /// The lead's turns in the room, the oldest first.
     pub fn turns(&self) -> Vec<Value> {
         let mut turns: Vec<Value> = read(&self.home.turns(&self.team.room, 64)["turns"]);
         turns.retain(|turn| turn["row"]["author"] == self.team.lead.id);
@@ -555,13 +501,11 @@ impl NativeLead {
         assert!(kept.starts_with("kept turn "), "{kept}");
     }
 
-    /// The session of the turn the clock started last.
     pub fn session(&self) -> String {
         let started = self.home.clock_events("start");
         text(&started.last().expect("a turn")["session"]).into()
     }
 
-    /// How many turns of the lead's are marked open.
     pub fn open_marks(&self) -> usize {
         std::fs::read_dir(self.team.lead.folder.join("sessions-open")).map_or(0, Iterator::count)
     }
@@ -607,7 +551,6 @@ impl NativeLead {
         self.steps_in(&self.home.file("home"))
     }
 
-    /// The same, reading from a clock whose `HOME` folder is `home_dir`.
     pub fn steps_in(&self, home_dir: &Path) -> Vec<(String, Value)> {
         let rows = self.home.clock_events_in(home_dir, "native");
         let state = |call: &Value| {
@@ -690,7 +633,6 @@ fn reaches(home: &Home, host: &str) {
     home.owner("model.here.report", Value::Null);
 }
 
-/// The files of the house without what only one test has, and the ids of what is in it.
 fn made(answers: Line) -> (Made, Value) {
     let mut home = Home::with(&PACKS);
     if answers.runs() {
@@ -698,11 +640,7 @@ fn made(answers: Line) -> (Made, Value) {
     }
     home.never_ask();
     for kind in ["plan", "decision", "result"] {
-        let kind = json!({
-            "kind": kind, "name": kind, "level": "vault", "extraction": "allowed",
-            "retention": "durable", "archive_after_days": null,
-        });
-        home.owner("notes.kind.register", kind);
+        home.notes_of(kind, kind);
     }
     let lines = [
         (["linux-scope", "ComputeSeconds", "second"], 200),
@@ -710,15 +648,7 @@ fn made(answers: Line) -> (Made, Value) {
     ];
     let limits = lines.map(|(line, cap)| home.limit_on(line, None, cap));
     home.sign("caps", limits.into());
-    let [line, credit] = lines.map(|([_, class, unit], cap)| {
-        let line = json!({
-            "payer": home.first_person(), "unit": {"class": class, "name": unit},
-            "place": home.place, "issuer": null,
-        });
-        let line = home.owner("line.open", line);
-        home.set_at("line.cap", json!({"Item": line}), json!({"Int": cap}));
-        line
-    });
+    let [line, credit] = lines.map(|([_, class, unit], cap)| home.opens_line(class, unit, cap));
     let free = json!({
         "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "image": 0,
         "audio_in_second": 0, "audio_out_second": 0,
@@ -768,11 +698,8 @@ fn made(answers: Line) -> (Made, Value) {
     });
     home.stop();
     let mut files = files_of(home.machine.folder(), home.machine.folder());
-    for (name, bytes) in [("mirror/bin/worker", WORKER), ("mirror/data/in.txt", INPUT)] {
-        files.push((name.into(), 0o600, bytes.to_vec()));
-    }
-    // An empty file makes each folder that starts empty.
-    let folders = ["state", "scratch", "orders", "new", "home"];
+    files.extend(super::unit_files());
+    let folders = ["orders", "new", "home"];
     files.extend(folders.map(|name| (format!("{name}/made"), 0o600, vec![])));
     (files, facts)
 }

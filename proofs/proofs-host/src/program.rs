@@ -86,7 +86,6 @@ pub fn program() -> PathBuf {
                 "proofs.named_program: {by} names {}, which tells {of}\n",
                 path.display()
             );
-            // Past the lines that a test's runner keeps to itself.
             let _ = std::io::stderr().write_all(line.as_bytes());
             *told = Some(path.clone());
         }
@@ -100,7 +99,6 @@ pub fn program() -> PathBuf {
     beside.clone().unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
-/// `program`, while it tells the stamp of the tree under test.
 fn of_the_tree(program: PathBuf) -> Result<PathBuf, Refusal> {
     let own = tree_under_test().and_then(|tree| stamp_of(&tree));
     let of = built_from(&program);
@@ -116,7 +114,6 @@ fn of_the_tree(program: PathBuf) -> Result<PathBuf, Refusal> {
     Err(Refusal::new(PROGRAM_OF_ANOTHER_TREE, why))
 }
 
-/// Said in the place of a stamp.
 const NO_STAMP: &str = "no stamp";
 
 /// The stamp that a program tells of its sources (`oneiron built-from`): `None` when it tells none, or is not there.
@@ -170,6 +167,23 @@ pub fn one_byte_apart(tree: &Path, file: &str) -> tempfile::TempDir {
     apart
 }
 
+// libtest selectors omit the crate name even inside the aggregated host-home test binary.
+pub(crate) fn test_name(module: &str, name: &str) -> String {
+    match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
+// An exact selector with no matches still exits successfully. With --nocapture a
+// test's output can appear between its name and the trailing "ok".
+pub(crate) fn one_passed(name: &str, output: &str) -> bool {
+    output.contains(&format!("test {name} ... "))
+        && output.lines().rfind(|line| line.starts_with("test result: ")).is_some_and(|line| {
+            line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
+        })
+}
+
 /// Runs this very test once more in a process of its own, whose home folder is a new empty one, and only there does
 /// what `test` says; for code that reads the environment of its process. `module` is the caller's `module_path!()`.
 pub fn in_a_home_of_its_own(module: &str, name: &str, test: impl FnOnce(&Path)) {
@@ -189,8 +203,7 @@ pub fn log_in_a_home_of_its_own(
         return None;
     }
     let folder = crate::a_folder();
-    let inside = module.split_once("::").map(|(_, inside)| inside);
-    let name = inside.map_or(name.to_string(), |inside| format!("{inside}::{name}"));
+    let name = test_name(module, name);
     let ran = output_of(
         Command::new(std::env::current_exe().expect("a test knows its program"))
             .args(["--exact", &name])
@@ -199,7 +212,7 @@ pub fn log_in_a_home_of_its_own(
     );
     let log = String::from_utf8_lossy(&ran.stderr).into_owned();
     let own = said(ran);
-    assert!(own.contains(&format!("test {name} ... ok")), "{own}");
+    assert!(one_passed(&name, &own), "{name} did not pass alone:\n{own}");
     Some(log)
 }
 
@@ -215,7 +228,6 @@ pub fn wait_for<T>(what: &str, there: impl FnMut() -> Option<T>) -> T {
     wait_within(PATIENCE, what, there)
 }
 
-/// The same, at most `longest`: for work that the program itself ends by then.
 pub fn wait_within<T>(longest: Duration, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
@@ -227,14 +239,18 @@ pub fn wait_within<T>(longest: Duration, what: &str, mut there: impl FnMut() -> 
     }
 }
 
-/// Runs a command to its end with `input` on its standard input.
-pub fn fed(command: &mut Command, input: &[u8]) -> Output {
-    let mut child = command
+fn piped(command: &mut Command) -> Child {
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("the program starts");
+        .expect("the program starts")
+}
+
+/// Runs a command to its end with `input` on its standard input.
+pub fn fed(command: &mut Command, input: &[u8]) -> Output {
+    let mut child = piped(command);
     child
         .stdin
         .take()
@@ -262,12 +278,7 @@ impl Drop for Staying {
 
 impl Staying {
     pub fn started(command: &mut Command) -> Staying {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the program starts");
+        let mut child = piped(command);
         let mut lines = BufReader::new(child.stdout.take().expect("its output"));
         let (says, from) = mpsc::channel();
         std::thread::spawn(move || {
@@ -287,14 +298,12 @@ impl Staying {
         }
     }
 
-    /// One line to its standard input.
     pub fn tell(&mut self, line: &str) {
         let to = self.to.as_mut().expect("its input is open");
         to.write_all(format!("{line}\n").as_bytes())
             .expect("the program takes the line");
     }
 
-    /// The next line it says, whole: one JSON value.
     #[track_caller]
     pub fn hear(&mut self) -> Value {
         let line = self.from.recv_timeout(PATIENCE);
@@ -304,7 +313,6 @@ impl Staying {
         serde_json::from_str(&line).unwrap_or_else(|why| panic!("{why}: {line}"))
     }
 
-    /// Its standard input ends.
     pub fn let_go(&mut self) {
         self.to = None;
     }
@@ -351,14 +359,12 @@ pub fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_else(|| panic!("a text: {value}"))
 }
 
-/// An object with other fields put over its own.
 pub fn with(base: &Value, more: Value) -> Value {
     let mut fields = base.as_object().expect("an object").clone();
     fields.extend(more.as_object().expect("an object").clone());
     Value::Object(fields)
 }
 
-/// A place of its own: a new world.
 pub fn world() -> Value {
     serde_json::from_str(&door::new_world_place()).expect("a place")
 }
@@ -399,7 +405,6 @@ pub fn tagged(value: &Value) -> Value {
     }
 }
 
-/// A value of the door's as the type a test names.
 pub fn read<T: serde::de::DeserializeOwned>(value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap_or_else(|why| panic!("{why}: {value}"))
 }
@@ -484,10 +489,8 @@ pub(crate) fn files_of(folder: &Path, base: &Path) -> Made {
     files
 }
 
-/// A vault made and served by the program, and the Owner at its door.
 pub struct Home {
     pub machine: Machine,
-    /// The Owner's door and the seats'.
     pub door: PathBuf,
     pub seats: PathBuf,
     /// The world the Owner's calls are made in when none is named.
@@ -513,17 +516,14 @@ impl Drop for Home {
 }
 
 impl Home {
-    /// A new vault with these packs installed, served.
     pub fn with(packs: &[&str]) -> Home {
         Home::with_env(packs, &[])
     }
 
-    /// The same, the program run with these variables beside its own few.
-    ///
-    /// A vault is made once in this process for each list of packs and copied for every home with that list: two
-    /// such homes are one vault, each in folders of its own. A test of two vaults takes [`Home::of_its_own`].
+    /// One vault is made per pack list and copied for each test. Use [`Home::of_its_own`] for
+    /// independent identities. The extra environment applies to the serving program.
     pub fn with_env(packs: &[&str], env: &[(&str, &str)]) -> Home {
-        Home::unmade(env).of_packs(packs).serve()
+        Home::copied(packs, env).serve()
     }
 
     /// The same, `oneiron run` told these flags (`--reach <name>=<host:port>`, `--code-fence none`).
@@ -533,7 +533,6 @@ impl Home {
         home.of_packs(packs).serve()
     }
 
-    /// The same, not yet served.
     pub(crate) fn copied(packs: &[&str], env: &[(&str, &str)]) -> Home {
         Home::unmade(env).of_packs(packs)
     }
@@ -545,8 +544,7 @@ impl Home {
             first.make(&[]);
             first.open();
             packs.iter().for_each(|pack| first.install(pack));
-            // As the in-process vault's install: a home with talk wakes at a room's first turn (no settle debounce);
-            // a test of the debounce sets it again.
+            // Match [`Vault::install`](crate::Vault::install) until a test sets its own debounce.
             if packs.contains(&"talk") {
                 first.set("talk.wake.debounce_ms", serde_json::json!({"Int": 0}));
             }
@@ -559,7 +557,6 @@ impl Home {
         self
     }
 
-    /// Files of another home put at the same places of this one, in private folders.
     pub(crate) fn put(&self, made: &Made) {
         for (path, mode, bytes) in made {
             let path = self.file(path);
@@ -583,9 +580,7 @@ impl Home {
     /// A vault of its own whose making is told these words too (`--companion <name>`), served, and what the
     /// making said on its standard output.
     pub fn of_a_making(more: &[&str]) -> (Home, String) {
-        let home = Home::unmade(&[]);
-        let said = home.make(more);
-        (home.serve(), said)
+        Self::of_a_making_with_flags(more, &[])
     }
 
     /// Like [`Home::of_a_making`], passing `flags` to `oneiron run` from the vault's very first open.
@@ -601,17 +596,15 @@ impl Home {
         Self::joining_with_output().0
     }
 
-    /// Like [`Home::joining`], also returning what `make --joining` printed.
     pub fn joining_with_output() -> (Home, String) {
-        let home = Home::unmade(&[]);
-        let made = said(output_of(
-            home.program()
-                .arg("make")
-                .arg(home.machine.data())
-                .arg(home.machine.keys())
-                .arg("--joining"),
-        ));
+        let (home, made) = Self::joining_copy();
         (home.serve(), made)
+    }
+
+    pub(crate) fn joining_copy() -> (Home, String) {
+        let home = Home::unmade(&[]);
+        let made = said(output_of(home.make_command().arg("--joining")));
+        (home, made)
     }
 
     /// A vault made by `oneiron host init --no-shell-changes --path <vault>` in a private HOME,
@@ -637,9 +630,8 @@ impl Home {
         home.serve()
     }
 
-    /// A vault of its own with no pack installed, served at both doors on listeners the program is handed, as the
-    /// trusted host that swaps a serving program starts each one (`host update --now`). No copy of them is kept
-    /// here: a connection the program leaves in their queue ends when the program does.
+    /// Serve on inherited listeners as `host update --now` does. Retain no duplicate
+    /// listener so queued connections close with the child.
     pub fn supplied() -> Home {
         let mut home = Home::unmade(&[]);
         home.make(&[]);
@@ -678,13 +670,18 @@ impl Home {
         self
     }
 
-    /// Makes the vault, told these words too: what the program says of it.
+    fn make_command(&self) -> Command {
+        let mut command = self.program();
+        command
+            .arg("make")
+            .arg(self.machine.data())
+            .arg(self.machine.keys());
+        command
+    }
+
     fn make(&self, more: &[&str]) -> String {
         let made = said(output_of(
-            self.program()
-                .arg("make")
-                .arg(self.machine.data())
-                .arg(self.machine.keys())
+            self.make_command()
                 .args(["--first-person", "Ann"])
                 .args(more),
         ));
@@ -697,7 +694,6 @@ impl Home {
         made
     }
 
-    /// The folders of a home before its vault is made.
     pub(crate) fn unmade(env: &[(&str, &str)]) -> Home {
         let machine = Machine::new();
         let folder = machine.folder();
@@ -757,12 +753,10 @@ impl Home {
         said(self.run(["install", pack]));
     }
 
-    /// A path in the test's folder.
     pub fn file(&self, name: &str) -> PathBuf {
         self.machine.folder().join(name)
     }
 
-    /// The program told to serve the vault at both doors, not yet started.
     fn serving(&self) -> Command {
         let said = std::fs::File::create(self.file(SAID)).expect("a file for what it says");
         let mut program = self.program();
@@ -778,7 +772,6 @@ impl Home {
         program
     }
 
-    /// Serves the vault at both doors.
     pub fn open(&mut self) {
         let mut host = self.serving().spawn().expect("the program starts");
         wait_for("the doors", || {
@@ -842,14 +835,12 @@ impl Home {
         self.restart();
     }
 
-    /// The calls answered with a receipt since the program started, oldest first. They are read from the door's own
-    /// log (`host_node::door`): a plain read leaves nothing in the vault, so nothing else says that it was made.
+    /// Only the door log records plain reads. Return its receipted calls oldest first.
     pub fn calls(&self) -> Vec<Called> {
         let said = std::fs::read(self.file(SAID)).expect("what the program says");
         let said = String::from_utf8_lossy(&said);
         let mut actors = BTreeMap::new();
         let mut calls = Vec::new();
-        // A line is whole once its end is written.
         for line in said
             .split_inclusive('\n')
             .filter_map(|line| line.strip_suffix('\n'))
@@ -876,8 +867,7 @@ impl Home {
         calls
     }
 
-    /// The lines that begin with `mark` of what the program has said on its standard error since it last started,
-    /// oldest first: each once its end is written.
+    /// Complete stderr lines starting with `mark`, oldest first.
     pub fn said_lines(&self, mark: &str) -> Vec<String> {
         let said = std::fs::read(self.file(SAID)).expect("what the program says");
         let said = String::from_utf8_lossy(&said);
@@ -890,7 +880,6 @@ impl Home {
             .collect()
     }
 
-    /// One question at the Owner's door, its answer as it is.
     pub fn ask(&self, method: &str, params: Value) -> Value {
         door::ask(&self.door, method, &params).expect("the door answers")
     }
@@ -915,7 +904,6 @@ impl Home {
         )
     }
 
-    /// The same with the parameters of the door's `call` as they stand.
     #[track_caller]
     fn owner_told(&self, verb: &str, params: Value) -> Value {
         let mut answer = self.ask("call", params.clone());
@@ -935,13 +923,11 @@ impl Home {
         answer["result"].take()
     }
 
-    /// The same, its output alone.
     #[track_caller]
     pub fn owner_at(&self, place: &Value, verb: &str, args: Value) -> Value {
         self.owner_act(place, verb, args)["output"].take()
     }
 
-    /// One call of the Owner in the home's world.
     #[track_caller]
     pub fn owner(&self, verb: &str, args: Value) -> Value {
         self.owner_at(&self.place, verb, args)
@@ -970,7 +956,6 @@ impl Home {
         framed["place"].clone()
     }
 
-    /// The Owner says yes, by hand, to his one open ask.
     pub fn confirm_the_open_ask(&self) {
         let asks = self.owner("checkin.open_asks", Value::Null);
         let [ask] = asks.as_array().expect("a list of asks").as_slice() else {
@@ -979,7 +964,6 @@ impl Home {
         self.owner("checkin.answer", json!({"ask": ask["ask"], "effect": ask["effect"], "reply": "ApproveOnce", "proof": "ConfirmByHand"}));
     }
 
-    /// The Owner's own id.
     pub fn first_person(&self) -> &Value {
         &self.status["first_person"]
     }
@@ -1002,7 +986,6 @@ impl Home {
         self.mode(effect, Whom::Everyone, Mode::AlwaysAsk);
     }
 
-    /// The Owner's mode for these acts by these people, in the whole vault.
     pub fn mode(&self, about: Subject, whom: Whom, mode: Mode) {
         let author = Author::PolicyHolder(read(self.first_person()));
         let id = mode_row_id(&about, &Reach::Vault, &whom, &author);
@@ -1073,7 +1056,6 @@ impl Home {
         (seat, known)
     }
 
-    /// The seat is a member of the home's world.
     pub fn member(&self, seat: &Seat) {
         self.member_at(seat, &self.place);
     }
@@ -1098,7 +1080,6 @@ impl Home {
         self.owner("grant.take_back", json!({ "grant": grant }));
     }
 
-    /// Every Grant of the seat's taken back.
     pub fn revoke(&self, seat: &Seat) {
         let shown = self.owner("grant.show", Value::Null);
         for given in shown["grants"].as_array().expect("the Grants") {
@@ -1118,7 +1099,6 @@ impl Home {
         plain(&self.owner("setting.read", json!(key))["value"])
     }
 
-    /// The Owner sets a key at the vault, to a value as the door writes it (`{"Bool": true}`).
     pub fn set(&self, key: &str, value: Value) {
         self.owner(
             "setting.set",
@@ -1126,7 +1106,6 @@ impl Home {
         );
     }
 
-    /// The Owner sets a machine-scoped key for this machine, to a value as the door writes it.
     pub fn set_machine(&self, key: &str, value: Value) {
         self.owner_at(
             &Value::Null,
@@ -1160,7 +1139,6 @@ impl Home {
         door::read_ws_door(&self.machine.keys()).expect("the host publishes ws-door")
     }
 
-    /// This serving machine's id, as published in `status["machine"]`.
     pub fn machine_id(&self) -> core_pack_api::base::fingerprint::Id {
         read(&self.status["machine"])
     }
@@ -1254,7 +1232,6 @@ impl Home {
         self.asks_of_at(seat, &Value::Null)
     }
 
-    /// The open asks that reached `seat`, called at `place`.
     pub fn asks_of_at(&self, seat: &Seat, place: &Value) -> Vec<Value> {
         let asks = self.call_as(seat, place, "checkin.open_asks", Value::Null);
         read(&output(asks))
@@ -1270,7 +1247,6 @@ impl Home {
         self.answer_ask_as(seat, ask, reply);
     }
 
-    /// The same to this one of the asks that reached it.
     pub fn answer_ask_as(&self, seat: &Seat, ask: &Value, reply: &str) {
         let answer = json!({
             "ask": ask["ask"], "effect": ask["effect"], "reply": reply, "proof": "HolderKey",
@@ -1308,7 +1284,6 @@ impl Home {
         )
     }
 
-    /// The same with the parameters of the door's `call` as they stand.
     pub fn tell_as(&self, seat: &Seat, params: Value) -> Value {
         door::call_as(&self.seats, &seat.key(), &params.to_string())
             .expect("the seats' door answers")
@@ -1332,7 +1307,6 @@ impl Home {
         })
     }
 
-    /// The same in the verb's own types, as a program that links its pack calls it (`args_raw`, `output_raw`).
     pub fn typed<A: serde::Serialize, O: serde::de::DeserializeOwned>(
         &self,
         seat: &Seat,
@@ -1352,7 +1326,6 @@ impl Home {
         crate::decode(&hex::decode_vec_any_case(raw).expect("hex"))
     }
 
-    /// A note of the Owner's: what `notes.create` answers.
     pub fn note(&self, kind: &str, title: &str, words: &str, tags: &[&str]) -> Value {
         self.owner("notes.create", note(kind, title, words, tags))
     }
@@ -1373,7 +1346,6 @@ impl Home {
         self.by(seat, "notes.create", note)
     }
 
-    /// The kind `plan` of notes, which the starts of seats read.
     pub fn plans(&self) {
         self.notes_of("plan", "Plan");
     }
@@ -1395,7 +1367,6 @@ impl Home {
         ))
     }
 
-    /// The newest turns of a room, as `talk.read.room` answers.
     pub fn turns(&self, room: &Value, rows: u64) -> Value {
         self.turns_at(&self.place, room, rows)
     }
@@ -1410,7 +1381,6 @@ impl Home {
         self.post_at(&self.place, room, words, addressed)
     }
 
-    /// The same for a room of another place.
     pub fn post_at(&self, place: &Value, room: &Value, words: &str, addressed: Value) -> Value {
         json!({"placing": {"room": room, "thread": null, "head": self.turns_at(place, room, 1)["head"], "answers": null, "addressed": addressed, "once_for": null, "continues": null, "regenerates": null, "started_session": null},
             "parts": [{"text": words, "quote": null}], "end": "Complete"})
@@ -1440,7 +1410,6 @@ pub fn kit_env(servers: &Path, name: &str, value: &str) {
     std::fs::write(servers, kit.to_string()).expect("the kit is written");
 }
 
-/// The arguments of `notes.create`.
 pub fn note(kind: &str, title: &str, words: &str, tags: &[&str]) -> Value {
     json!({"kind": kind, "title": title, "tags": tags, "about": [], "text": words, "overrides": {}, "source": "UserStated", "written_from": [], "origin": null})
 }
@@ -1455,7 +1424,6 @@ pub fn definition(powers: &[&str], dials: Value) -> Value {
     })
 }
 
-/// The arguments of `tasks.create` for a task of this one line.
 pub fn task(line: &str) -> Value {
     json!({"line": line, "role": "Task", "parent": null, "waits_on": [], "due": null, "type_ref": null, "assignee": null, "open_to_take": null, "watch": false, "origin": null, "written_from": [],
         "brief": {"objective": "", "intent": "", "limits": [], "read_first": [], "done_means": [], "ask_when": []}})

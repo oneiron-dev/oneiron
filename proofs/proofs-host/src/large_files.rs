@@ -1,14 +1,6 @@
-//! Large files in a test's vault (objective 52, the move): a small pack that files bytes as a LARGE FILE of one row
-//! and opens them again ([`filing`], [`Vault::file`], [`Vault::open_file`]), how the open vault's Store keeps such
-//! a file and what it reads of it ([`Vault::file_kept`], [`Vault::file_bytes`]), a tick whose budget cuts the
-//! mover's pass ([`Vault::tick_of_steps`]), what lies in the closed vault's folder, opened with its key and unpacked
-//! ([`Vault::folder_seen`], [`Machine::folder_seen`]), and the Store of the closed vault with its write handle, on
-//! files that stop it after a named step ([`Machine::closed_store_writing`]).
+//! File a row's large bytes, run a bounded mover pass, and inspect the closed Store on disk.
 
-use crate::{
-    FORMAT_STAMP, Machine, NO_STARTED_PROCESS_RUNS, Vault, keystore_again,
-    once_a_started_copy_lets_go,
-};
+use crate::{FORMAT_STAMP, Machine, Vault};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::tier_of::{copies_for, pair_kept};
 use core_pack_api::base::register::{Name, Refusal};
@@ -21,11 +13,10 @@ use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
-use core_secret::FileKey;
-use core_store::{CopyPair, FolderFiles, StepFiles, Store, Unpacked, WriteHandle};
+use core_store::{CopyPair, StepFiles, Store, Unpacked, WriteHandle};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 pub use core_store::StopAfter;
 
@@ -212,43 +203,16 @@ fn names_in(folder: &Path) -> Vec<String> {
 }
 
 impl Machine {
-    /// The file key of the CLOSED vault's Store, found by its folder in the machine's keystore.
-    fn store_key(&self) -> Arc<FileKey> {
-        let mut keystore = keystore_again(&self.keys());
-        let (_, key) = keystore
-            .file_key_for_folder(&self.data())
-            .expect("the Store's file key, found by the folder");
-        Arc::new(key)
-    }
-
-    /// The Store of the CLOSED vault WITH ITS WRITE HANDLE, on files that stop it after a named step
-    /// ([`StopAfter`]): for what only the Store's own door does (a move cut at a step, the Store's part of an
-    /// erase). The host must be closed first, and the two values dropped before it opens again: the folder has one
-    /// writer.
+    /// Like [`Machine::closed_store_with_writer`] on files that stop after [`StopAfter`].
     pub fn closed_store_writing(&self) -> (Store, WriteHandle) {
-        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let key = self.store_key();
-        let open = || {
-            Store::open_on(
-                Arc::new(StepFiles::new(&self.data())),
-                key.clone(),
-                FORMAT_STAMP,
-            )
-        };
-        once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, open)
-            .expect("the Store opens again")
+        self.open_closed_store(|key| {
+            Store::open_on(Arc::new(StepFiles::new(&self.data())), key, FORMAT_STAMP)
+        })
     }
 
     /// What lies in the folder of the CLOSED vault's Store ([`FolderSeen`]). Nothing is written.
     pub fn folder_seen(&self) -> FolderSeen {
-        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let key = self.store_key();
-        let unpacked =
-            core_store::unpack(&FolderFiles::new(&self.data()), &key).expect("the folder is read");
+        let unpacked = self.unpacked();
         FolderSeen {
             names: names_in(&self.data()),
             staged: names_in(&self.data().join("blobs")),

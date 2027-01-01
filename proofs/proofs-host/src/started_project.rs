@@ -1,19 +1,18 @@
 //! A project started in a rooted vault as the Owner's own device starts one (needs SETUP-PROJECT, OFFER-N2): his
 //! card proposed with Project's verb, the birth signed by his key, and the project started from that card.
 
-use crate::{NO_STARTED_PROCESS_RUNS, Vault, frame_of, keystore_again};
+use crate::{Vault, frame_of, vault::Origin};
 use core_gate::core_body::part_a::project::{
     self as project_verbs, CardProposal, RenameInput, Revised, StartInput, Started,
 };
 use core_gate::types::CallAnswer;
-use core_gate::types::{CallId, Times};
+use core_gate::types::{CallId, Clock};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::{Axis, Moment, Place};
+use core_pack_api::rows::scope::{Axis, Place};
 use core_people::{PersonId, Presented};
 use core_project::moves::{NewCard, birth_of, root_id};
 use core_project::{CardId, ProjectId, Revision, Seats, SignedRevision, Slice};
 use core_secret::KeyHandle;
-use std::sync::PoisonError;
 
 impl Vault {
     /// The Owner starts the project `name` in the vault's root project, its rows in `world`, and gets back the
@@ -43,7 +42,7 @@ impl Vault {
         world: Id,
     ) -> Place {
         assert!(
-            !self.joining && !self.hosted,
+            self.origin == Origin::Rooted,
             "the Owner's key that signs the birth is kept on the vault's first machine"
         );
         let owner = self.owner_person();
@@ -65,10 +64,7 @@ impl Vault {
             },
             core_vault::log::log_place(),
         );
-        let times = Times {
-            recording: Moment(self.now()),
-            authority: Moment(self.now()),
-        };
+        let times = self.machine.clock.now();
         let Some(Presented::Key { key, .. }) = self.host().gate().present_signing_key(
             CallId::of(&[b"proofs host: the key that signs a birth"]),
             times,
@@ -80,12 +76,10 @@ impl Vault {
             // The birth is made from the card as it is stored, with the moment of the act that proposed it.
             let card = core_project::moves::card(&self.machine.closed_store().snapshot(), card)
                 .expect("the card the Owner proposed is stored");
-            let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let keystore = keystore_again(&self.machine.keys());
-            SignedRevision::sign(birth_of(&card), owner, &keystore, &KeyHandle(key.id()))
-                .expect("the Owner's key signs the birth")
+            crate::with_keys(&self.machine.keys(), |keys| {
+                SignedRevision::sign(birth_of(&card), owner, &keys, &KeyHandle(key.id()))
+                    .expect("the Owner's key signs the birth")
+            })
         };
         self.reopen();
         let started: Started = self.owner(
@@ -111,7 +105,12 @@ impl Vault {
     }
 
     /// The project's members and its lead are these from now on; the board and every Grant stay.
-    pub fn set_project_seats(&mut self, place: Place, members: &[PersonId], lead: Option<PersonId>) {
+    pub fn set_project_seats(
+        &mut self,
+        place: Place,
+        members: &[PersonId],
+        lead: Option<PersonId>,
+    ) {
         self.revise_seats(place, |seats| {
             seats.members = members.to_vec();
             seats.members.sort();
@@ -153,7 +152,7 @@ impl Vault {
         change: impl FnOnce(&mut Revision),
     ) {
         assert!(
-            !self.joining && !self.hosted,
+            self.origin == Origin::Rooted,
             "the Owner's key is kept on the vault's first machine"
         );
         let mut revision: Revision = self.owner(project_verbs::DRAFT_REVISION, &project, place);
@@ -166,20 +165,14 @@ impl Vault {
 
         let owner = self.owner_person();
         let keys = self.host().gate().speaking_keys();
-        self.close();
-        let signed = {
-            let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let keystore = keystore_again(&self.machine.keys());
+        let signed = self.with_closed_keys(|_, keystore| {
             let (key, _) = keys
                 .into_iter()
                 .find(|(key, who)| *who == owner && keystore.holds(&KeyHandle(key.id())))
                 .expect("this machine holds the Owner's key");
             SignedRevision::sign(revision, owner, &keystore, &KeyHandle(key.id()))
                 .expect("the Owner's key signs the revision")
-        };
-        self.reopen();
+        });
         let mut frame = frame_of(&Revised::Signed(signed));
         frame.place = Some(place);
         let answer = self.owner_frame(project_verbs::REVISE, frame, place);

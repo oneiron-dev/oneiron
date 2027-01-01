@@ -1,36 +1,11 @@
-//! The set-up every pack's tests through the Gate share: what a pack or a host would see is tested through the real
-//! Gate on a vault in a temporary folder, opened by the base host.
-//!
-//! A pack's tests name this crate for their set-up and write none of it again:
+//! Pack proofs run against a temporary vault opened by the base host. Install, grant, hold and
+//! approval all go through the Gate. Use [`Machine`] when the test drives the host itself.
 //!
 //! ```text
 //! let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
 //! vault.install(&declaration());
 //! let put: PutOutput = vault.owner(verbs::PUT, &PutArgs { text: "buy seeds".into() }, home);
 //! ```
-//!
-//! - [`Machine`]: one machine's two folders and the clock a test sets; what a test of the host itself opens.
-//! - [`Vault`]: a machine with its ROOTED vault opened through the base host, and every call a test makes: the
-//!   Owner's ([`Vault::owner`]), a person's on a device ([`Vault::call_as`]), the ticks, close and reopen, the
-//!   install of a pack, the Owner's confirm of a held act, a Setting, the erase, the scan of every stored row.
-//! - [`Vault::let_in`]: a second person, invited and accepted the real way, with a role.
-//! - [`Vault::pair_a_second_machine`]: a second machine of the same vault with a host of its own, so that a call
-//!   "as a machine" exists ([`Vault::as_this_machine`]).
-//! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
-//!   pack" exists.
-//! - [`linking_pack`]: a small pack of entities linked by edges of its own, so that a walk of the graph index has
-//!   links to follow.
-//! - [`running_pack`]: a small pack whose run makes one call for the agent who started it, so that an agent's narrowed
-//!   run exists.
-//! - [`long_turns`]: ten thousand long turns of a working conversation and forty questions about them, put in a vault
-//!   the program serves ([`program::Home::put_long_turns`]): the fill the bars at ten thousand turns are measured on.
-//! - [`Steered`]: a pack's body with one step of the test's in front of it, for a race or a row of an earlier build.
-//! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
-//!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
-//!   [`Build::reaching_over_tls`].
-//!
-//! Nothing here writes a row by hand, gives a Grant by hand or lifts a hold by hand: every step is a verb of the
-//! core's, called as the Owner, or a tick.
 
 mod archive;
 pub mod between;
@@ -62,7 +37,6 @@ pub mod texts;
 pub mod threads;
 mod second_machine;
 pub mod sessions;
-mod signed_set_at;
 pub mod stage;
 mod started_project;
 mod steered;
@@ -104,11 +78,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-/// Written while a process that a test started runs, read while a test opens a keystore or a vault. A started
-/// process holds, from its start until a moment after it runs its own program, a copy of every lock file the
-/// tests of this process have open: a keystore or a Store that a test closes inside that moment stays locked, and
-/// its next open is refused ("another process holds this keystore"). The system lets the starter go on before
-/// the copies are closed, so the lock is kept until the process has ended: an open that waits here starts after.
+// A fork inherits open keystore and Store descriptors until exec has closed them.
+// The parent can resume first, so the write lock must span the whole command (ph-10).
 static NO_STARTED_PROCESS_RUNS: RwLock<()> = RwLock::new(());
 
 /// Does `work`, which starts programs; no test of this process opens a keystore or a vault before it is done.
@@ -123,15 +94,10 @@ pub fn output_of(program: &mut Command) -> Output {
     while_none_opens(|| program.output().expect("the program runs"))
 }
 
-/// How long the open of a CLOSED vault's folder waits for a started process to let go of its copy of their lock.
+// Hosts, clients and sandboxes can also start children outside output_of.
+// Retry only a *closed* vault's transient inherited locks, never a different refusal.
 const A_STARTED_COPY_LETS_GO: Duration = Duration::from_secs(10);
 
-/// Runs `open` again while it is refused with `locked`, for at most [`A_STARTED_COPY_LETS_GO`]. A process that is
-/// started outside [`output_of`] (a host or a client a test of this binary runs, a host's own child, an outside
-/// program, a sandbox) holds, as [`NO_STARTED_PROCESS_RUNS`] says, a copy of every lock file open here until a
-/// moment after it runs its own program: the keystore or the Store that a test has just closed is refused for that
-/// moment. The vault was closed, so that copy is the only other holder and lets go. A lock that is still held
-/// after the bound is refused as before.
 fn once_a_started_copy_lets_go<T>(locked: Name, mut open: impl FnMut() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let since = Instant::now();
     loop {
@@ -142,10 +108,18 @@ fn once_a_started_copy_lets_go<T>(locked: Name, mut open: impl FnMut() -> Result
     }
 }
 
-/// The keystore of a CLOSED vault, opened again at `keys` by a test (the host is closed first: one writer). The
-/// caller holds [`NO_STARTED_PROCESS_RUNS`] for reading while it is open.
-pub(crate) fn keystore_again(keys: &Path) -> Keystore {
-    once_a_started_copy_lets_go(core_secret::words::KEYSTORE_LOCKED, || Keystore::open(keys)).expect("the keystore opens again")
+fn opening_files() -> std::sync::RwLockReadGuard<'static, ()> {
+    NO_STARTED_PROCESS_RUNS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn with_keys<T>(path: &Path, read: impl FnOnce(Keystore) -> T) -> T {
+    let _guard = opening_files();
+    let keys =
+        once_a_started_copy_lets_go(core_secret::words::KEYSTORE_LOCKED, || Keystore::open(path))
+            .expect("the keystore opens again");
+    read(keys)
 }
 
 /// A clock the test sets: the host reads its time from the value it is handed.
@@ -158,9 +132,7 @@ impl Clock for SetClock {
     }
 }
 
-/// A steady clock on which a millisecond passes with each look at it, and at no other time. An act's deadline of `n` ms
-/// then ends its reads at the `n`th look they take, on a fast machine and on a slow one. A host reads its time from it
-/// when it is handed in as the opening's `ports.steady` ([`Build::opening_with`]).
+/// Advances a millisecond per read, so a deadline allows the same number of reads on every host.
 #[derive(Default)]
 pub struct MillisecondALook(AtomicU64);
 
@@ -170,15 +142,11 @@ impl SteadyClock for MillisecondALook {
     }
 }
 
-/// A steady clock that stands still however often it is looked at, and moves when the test moves it
-/// ([`MovedByHand::later`]): the time of an act is then over at the very step of it the test moves the clock in. Its
-/// clones are one clock: the host reads its time from the one it is handed as the opening's `ports.steady`
-/// ([`Build::opening_with`]), and the test moves another.
+/// Clones share one steady clock. Only [`MovedByHand::later`] advances it.
 #[derive(Clone, Default)]
 pub struct MovedByHand(Arc<AtomicU64>);
 
 impl MovedByHand {
-    /// `ms` milliseconds pass.
     pub fn later(&self, ms: u64) {
         self.0.fetch_add(ms * 1_000, Ordering::SeqCst);
     }
@@ -202,12 +170,15 @@ impl Default for Machine {
     }
 }
 
-/// A temporary folder whose path is short: a door's socket stands in it, and the system takes 107 bytes for the path of one.
-/// Where the runner's own temporary folder is deep, `/tmp` holds it.
+/// Leave room for door sockets and give workers a real path even where /tmp is a symlink.
 pub(crate) fn a_folder() -> tempfile::TempDir {
-    let own = std::env::temp_dir();
-    let short = if own.as_os_str().len() > 40 { Path::new("/tmp") } else { &own };
-    tempfile::tempdir_in(short).expect("a temporary folder")
+    let root = std::env::temp_dir().canonicalize().expect("the temporary root");
+    let root = if root.as_os_str().len() > 40 {
+        Path::new("/tmp").canonicalize().expect("the short temporary root")
+    } else {
+        root
+    };
+    tempfile::tempdir_in(root).expect("a temporary folder")
 }
 
 /// Copies a folder's files and folders, each as private as it was; a door's socket is left out.
@@ -236,17 +207,14 @@ impl Machine {
         Machine { dir: a_folder(), clock: other.clock.clone() }
     }
 
-    /// The temporary directory that holds the two folders.
     pub fn folder(&self) -> &Path {
         self.dir.path()
     }
 
-    /// The Store's folder.
     pub fn data(&self) -> PathBuf {
         self.dir.path().join("vault")
     }
 
-    /// The keystore's folder.
     pub fn keys(&self) -> PathBuf {
         self.dir.path().join("keys")
     }
@@ -257,17 +225,14 @@ impl Machine {
         Opening { clock: self.clock.clone(), first_person: "Ann".to_string(), ..Opening::on_this_machine(self.data(), self.keys()) }
     }
 
-    /// Opens the vault of these folders with the base host as it stands.
     pub fn open(&self) -> Host {
         open(self.opening())
     }
 
-    /// Sets the clock.
     pub fn at(&self, ms: u64) {
         self.clock.0.store(ms, Ordering::SeqCst);
     }
 
-    /// The clock, `ms` later.
     pub fn later(&self, ms: u64) {
         self.clock.0.fetch_add(ms, Ordering::SeqCst);
     }
@@ -276,26 +241,29 @@ impl Machine {
         self.clock.0.load(Ordering::SeqCst)
     }
 
-    /// The Store of the CLOSED vault: its folder opened again with the machine's keystore (no verb shows every
-    /// row). The host must be closed first: the folder has one writer.
+    /// Only after closing the host. The keystore and Store both require a single writer.
     pub fn closed_store(&self) -> Store {
         self.closed_store_with_writer().0
     }
 
-    /// Like [`Machine::closed_store`], keeping the [`core_store::WriteHandle`] for tests that
-    /// seed legacy on-disk rows before starting the host.
     pub fn closed_store_with_writer(&self) -> (Store, core_store::WriteHandle) {
-        let _no_started_process_runs =
-            NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
-        let mut keystore = keystore_again(&self.keys());
-        let (_, key) = keystore
-            .file_key_for_folder(&self.data())
-            .expect("the Store's file key, found by the folder");
-        let key: Arc<FileKey> = Arc::new(key);
-        once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, || {
-            Store::open(&self.data(), key.clone(), FORMAT_STAMP)
+        self.open_closed_store(|key| Store::open(&self.data(), key, FORMAT_STAMP))
+    }
+
+    fn with_store_key<T>(&self, read: impl FnOnce(Arc<FileKey>) -> T) -> T {
+        with_keys(&self.keys(), |mut keys| {
+            let (_, key) = keys
+                .file_key_for_folder(&self.data())
+                .expect("the Store's file key, found by the folder");
+            read(Arc::new(key))
         })
-        .expect("the Store opens again")
+    }
+
+    fn open_closed_store<T>(&self, open: impl Fn(Arc<FileKey>) -> Result<T, Refusal>) -> T {
+        self.with_store_key(|key| {
+            once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, || open(key.clone()))
+                .expect("the Store opens again")
+        })
     }
 
     /// Every row of the closed vault as it is stored: the scan behind "no token in any row" and "no content after
@@ -307,12 +275,10 @@ impl Machine {
     /// The files of the CLOSED vault's Store, opened with the folder's key and unpacked: the files of rows the
     /// journal's head names, a compaction's among them. The host must be closed first.
     pub fn unpacked(&self) -> core_store::Unpacked {
-        let mut keystore = keystore_again(&self.keys());
-        let (_, key) = keystore
-            .file_key_for_folder(&self.data())
-            .expect("the Store's file key, found by the folder");
-        let files = core_store::FolderFiles::new(&self.data());
-        core_store::unpack(&files, &key).expect("the Store's files unpack")
+        self.with_store_key(|key| {
+            let files = core_store::FolderFiles::new(&self.data());
+            core_store::unpack(&files, &key).expect("the Store's files unpack")
+        })
     }
 
     /// Every row that is on the disk while a host serves the vault, for a test whose act keeps the door from answering:
@@ -321,9 +287,7 @@ impl Machine {
         let copy = Machine::beside(self);
         copied(&self.data(), &copy.data()).ok()?;
         copied(&self.keys(), &copy.keys()).ok()?;
-        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _guard = opening_files();
         let mut keystore = Keystore::open(&copy.keys()).ok()?;
         let (_, key) = keystore.file_key_for_folder(&copy.data()).ok()?;
         let (store, _) = Store::open(&copy.data(), Arc::new(key), FORMAT_STAMP).ok()?;
@@ -346,7 +310,7 @@ impl Machine {
 
 /// Opens a vault with the base host; a refusal fails the test with its words.
 pub fn open(opening: Opening) -> Host {
-    let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
+    let _guard = opening_files();
     Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
 }
 

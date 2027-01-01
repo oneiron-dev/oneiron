@@ -1,32 +1,11 @@
 //! The program `decision_worker.rs` starts as the device worker, compiled there by `rustc` alone: no module of the
 //! crate. Its own arguments are the five pins of its runtime, as the text of a load has them, and how many bytes of its
 //! room one model fills. What it hears has to be the recorded request to the byte, with the host's own values in it.
-use std::fs::{self, File, Permissions};
+#[path = "../worker_wire.rs"]
+mod wire;
+
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Seek, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-
-#[repr(C)]
-struct Message {
-    name: *mut u8,
-    name_len: u32,
-    parts: *mut (*mut u8, usize),
-    parts_len: usize,
-    control: *mut u8,
-    control_len: usize,
-    flags: i32,
-}
-
-unsafe extern "C" {
-    fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
-    fn fcntl(fd: i32, command: i32, ...) -> i32;
-}
-
-const F_GET_SEALS: i32 = 1034;
-/// Sealed against more seals, shrinking, growing and writing.
-const EVERY_SEAL: i32 = 15;
 
 const EPOCH: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
 /// The pins of a runtime, in the order of the recorded load.
@@ -54,40 +33,6 @@ const END: u32 = 2;
 const NO: u32 = 3;
 const YES: u32 = 4;
 const BYTES: u32 = 5;
-
-/// The host's next frame, and the bytes of the file that came with its first byte. None when the host is gone.
-fn hear(host: &mut UnixStream) -> Option<(String, Vec<u8>)> {
-    let (mut length, mut control) = ([0u8; 8], [0u64; 4]);
-    let mut part = (length.as_mut_ptr(), 1);
-    let mut message = Message {
-        name: std::ptr::null_mut(),
-        name_len: 0,
-        parts: &mut part,
-        parts_len: 1,
-        control: control.as_mut_ptr().cast(),
-        control_len: size_of_val(&control),
-        flags: 0,
-    };
-    // SAFETY: every pointer names a live buffer of the length beside it.
-    if unsafe { recvmsg(host.as_raw_fd(), &mut message, 0) } < 1 {
-        return None;
-    }
-    let mut beside = Vec::new();
-    if message.control_len > 0 {
-        // SAFETY: a control message of one descriptor, which nobody else owns.
-        let mut file = unsafe { File::from_raw_fd(control[2] as i32) };
-        // SAFETY: the command reads the seals of an open file.
-        let seals = unsafe { fcntl(file.as_raw_fd(), F_GET_SEALS) };
-        assert_eq!(seals, EVERY_SEAL, "the file is sealed");
-        assert!(file.write_all(b"x").is_err(), "the file is read only");
-        file.rewind().unwrap();
-        file.read_to_end(&mut beside).unwrap();
-    }
-    host.read_exact(&mut length[1..]).unwrap();
-    let mut frame = vec![0; u64::from_be_bytes(length) as usize];
-    host.read_exact(&mut frame).unwrap();
-    Some((String::from_utf8(frame).unwrap(), beside))
-}
 
 /// The value of the first such key, as the text has it: a string without its quotes, numbers without their brackets.
 fn value<'a>(text: &'a str, key: &str) -> &'a str {
@@ -458,11 +403,8 @@ fn main() {
         models: Vec::new(),
         region: None,
     };
-    let listener = UnixListener::bind(socket).unwrap();
-    fs::set_permissions(socket, Permissions::from_mode(0o600)).unwrap();
-    println!("ready");
-    let (mut host, _) = listener.accept().unwrap();
-    while let Some((heard, file)) = hear(&mut host) {
+    let (_listener, mut host) = wire::accept(socket);
+    while let Some((heard, file)) = wire::hear(&mut host) {
         let answer = device.answers(&heard, &file);
         let (frames, refused) = match answer {
             Ok(frames) => (frames, false),
@@ -479,8 +421,7 @@ fn main() {
             let frame = format!(
                 r#"{{"v":1,"op":"{op}","request_id":{id},"epoch":"{EPOCH}","body":{body}{seq}}}"#
             );
-            host.write_all(&(frame.len() as u64).to_be_bytes()).unwrap();
-            host.write_all(frame.as_bytes()).unwrap();
+            wire::send(&mut host, &frame);
         }
         if value(&heard, "op") == "shutdown" {
             return;

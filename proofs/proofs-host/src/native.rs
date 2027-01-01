@@ -15,8 +15,8 @@
 
 use crate::output_of;
 use crate::program::{
-    Home, PATIENCE, Seat, counters, definition, kit_env, now_ms, output, program, script, wait_for,
-    with,
+    Home, PATIENCE, Seat, counters, definition, kit_env, now_ms, output, program, script, text,
+    wait_for, with,
 };
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
@@ -37,17 +37,15 @@ use tempfile::NamedTempFile;
 /// What the carrier may do: the powers of `tools/m3/carrier.sh`.
 const CARRIES: [&str; 3] = ["talk.wake.read", "talk.wake.take", "talk.turn.job_end"];
 
-/// The stand-in harness. It reads `plan` beside itself (`{"mode", "nonce", "answer"}`), writes to `trace` what it was
-/// started with, writes a note titled with the nonce through the kit's MCP server, and says the answer. In the mode
-/// `hold` it waits for the file `finish` first. In the mode `tree` it calls no MCP server and says nothing: right after
-/// its row `start` it installs its SIGTERM handler and forks a child that leaves its session (the row `detached`), and
-/// both hear TERM and stay.
+/// Harness modes come from `plan`. Normally write a note over MCP, or wait for `finish`
+/// in hold mode. In tree mode both the parent and a detached child ignore termination
+/// after tracing SIGTERM so the test can observe how the supervisor stops the tree.
 const HARNESS: &str = r#"#!/usr/bin/python3 -I
 import json, os, pathlib, signal, subprocess, sys, time
 root = pathlib.Path(__file__).parent
 plan = json.loads((root/'plan').read_text())
 def trace(event, **details):
-    row = dict(event=event, at=time.monotonic_ns()//1000000, pid=os.readlink('/proc/self'), nonce=plan['nonce'], **details)
+    row = dict(event=event, at=time.monotonic_ns()//1000000, pid=os.readlink('/proc/self') if sys.platform == 'linux' else str(os.getpid()), nonce=plan['nonce'], **details)
     with open(root/'trace', 'ab', buffering=0) as f:
         f.write((json.dumps(row)+'\n').encode())
 trace('start', cwd=os.getcwd(), argv=sys.argv[1:], stdin=sys.stdin.read(), env=dict(os.environ), session=os.environ['ONEIRON_SESSION'])
@@ -78,37 +76,29 @@ print(plan['answer'], flush=True)
 trace('exit')
 "#;
 
-/// One company of the house: its lead, its room and its place.
 pub struct Company {
     pub lead: Seat,
     pub room: Value,
     pub place: Value,
 }
 
-/// A house with its vault open.
 pub struct House {
     pub vault: Home,
     pub p: Company,
     pub q: Company,
     pub carrier: Seat,
-    /// The HOME of the clocks and turns.
     home: PathBuf,
 }
 
-/// How long a test may take in a process of its own ([`in_a_house`]). What it waits for there ends by itself after
-/// [`PATIENCE`] and says what it was: this is for a wait that does not, and wide enough for a loaded machine.
+/// The outer deadline allows for multiple waits bounded by PATIENCE on a loaded host.
 const RUN_AGAIN_DEADLINE: Duration = Duration::from_secs(10 * PATIENCE.as_secs());
 
-/// Runs the test `test` of the module `module` in a process of its own with this environment, whose HOME is a house's:
-/// the clock and the turn read HOME from their process. In that process it gives the house; in the one that started
-/// it, `None` once the test passed there, and each line of that process that begins with `told: ` (a time it measured)
-/// is printed again. The house's host has the step profile on where this environment has (`door::STEP_PROFILE_VAR`).
-/// A process that has not ended after `RUN_AGAIN_DEADLINE` is killed, and the test fails with what it printed.
+/// Run this test with an isolated HOME and a deadline. The child receives the house.
+/// The parent checks its exit and repeats its `told: ` timing lines.
 pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<House> {
     in_a_house_within(module, test, env, RUN_AGAIN_DEADLINE)
 }
 
-/// [`in_a_house`] with a deadline of the test's own.
 pub fn in_a_house_within(
     module: &str,
     test: &str,
@@ -122,9 +112,7 @@ pub fn in_a_house_within(
         ));
     }
     let home = crate::a_folder();
-    let name = module
-        .split_once("::")
-        .map_or(test.to_string(), |(_, path)| format!("{path}::{test}"));
+    let name = crate::program::test_name(module, test);
     let mut again = Command::new(std::env::current_exe().expect("a test knows its program"));
     again
         .args(["--exact", &name, "--nocapture"])
@@ -136,7 +124,7 @@ pub fn in_a_house_within(
         panic!("{name} did not end within {deadline:?}: killed. It printed:\n{said}{erred}");
     };
     assert!(
-        ended.success() && said.contains("1 passed"),
+        ended.success() && crate::program::one_passed(&name, &said),
         "{said}{erred}"
     );
     for told in said.lines().filter(|line| line.starts_with("told: ")) {
@@ -145,9 +133,7 @@ pub fn in_a_house_within(
     None
 }
 
-/// Runs `program` to its end, as `Command::output` does, and kills it when it has not ended after `deadline`: how it
-/// ended (`None`: it was killed), its standard output and its standard error. Both go to files: a pipe stays open while
-/// anything that the program started lives, and whoever reads it to its end would wait on after the kill.
+/// Use files instead of pipes, which can remain open in descendants after the child is killed.
 fn ended_within(program: &mut Command, deadline: Duration) -> (Option<ExitStatus>, String, String) {
     let [out, err] = [(); 2].map(|()| NamedTempFile::new().expect("a file for what it prints"));
     let mut child = program
@@ -183,20 +169,39 @@ pub fn protected(path: &Path, text: &str) {
 
 /// The rows of a file of JSON lines; none when it is not there yet.
 pub fn json_lines(path: &Path) -> Vec<Value> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
+    let lines = match fs::read_to_string(path) {
+        Ok(lines) => lines,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("reading {}: {e}", path.display()),
+    };
+    lines
         .lines()
         .map(|line| serde_json::from_str(line).expect("a row is JSON"))
         .collect()
 }
 
-/// The arguments of `notes.create` for a note of the kind `plan`.
 pub fn plan_note(title: &str, text: &str, tags: &[&str]) -> Value {
     json!({"kind": "plan", "title": title, "tags": tags, "about": [], "text": text, "source": "Observed",
         "overrides": {"extraction": null, "level": null, "retention": null, "archive_after_days": null}, "written_from": [], "origin": null})
 }
 
 impl Home {
+    pub(crate) fn kit_servers(
+        &self,
+        lead: &Seat,
+        room: &Value,
+        place: &Value,
+        model: &str,
+    ) -> String {
+        let env = json!({
+            "ONEIRON_DOOR": self.seats, "ONEIRON_PLACE": place.to_string(), "ONEIRON_ROOM": room,
+            "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": model,
+        });
+        let server =
+            json!({"command": program(), "args": ["--as", lead.folder, "mcp"], "env": env});
+        json!({"mcpServers": {"oneiron": server}}).to_string()
+    }
+
     /// Every receipt of the vault, oldest first.
     pub fn receipts(&self) -> Vec<Value> {
         let (mut all, mut after) = (Vec::new(), None);
@@ -262,8 +267,7 @@ impl House {
         let vault = Home::with_env(&["notes", "talk"], &profile.collect::<Vec<_>>());
         vault.never_ask();
         for kind in ["plan", "decision"] {
-            let of = json!({"kind": kind, "name": kind, "extraction": "allowed", "level": "vault", "retention": "durable", "archive_after_days": null});
-            vault.owner("notes.kind.register", of);
+            vault.notes_of(kind, kind);
         }
         let home = home.unwrap_or_else(|| vault.file("home"));
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).expect("the home is private");
@@ -301,11 +305,9 @@ impl House {
     /// The installed kit in `folder`, made when it is not there, for a harness of this model.
     pub fn kit_in(&self, folder: &Path, model: &str) {
         fs::create_dir_all(folder.join(".oneiron")).expect("the kit's folder");
-        let env = json!({"ONEIRON_DOOR": self.vault.seats, "ONEIRON_PLACE": self.p.place.to_string(), "ONEIRON_ROOM": self.p.room,
-            "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": model});
-        let server =
-            json!({"command": program(), "args": ["--as", self.p.lead.folder, "mcp"], "env": env});
-        let servers = json!({"mcpServers": {"oneiron": server}}).to_string();
+        let servers = self
+            .vault
+            .kit_servers(&self.p.lead, &self.p.room, &self.p.place, model);
         fs::write(folder.join(".mcp.json"), &servers).expect("the kit's servers");
         fs::write(folder.join(".oneiron/kit.txt"), servers).expect("the kit");
     }
@@ -358,10 +360,8 @@ impl House {
 
     /// The Owner's limits of the lead's wakes: seconds between two, how many an hour, seconds for one.
     pub fn limits(&self, gap: u64, per_hour: u64, deadline: u64) {
-        let fields = json!({"gap_s": {"Int": gap}, "per_hour": {"Int": per_hour}, "deadline_s": {"Int": deadline}});
-        let world = self.p.place["world"].as_str().expect("a world");
         self.vault
-            .set("talk.wake.clock", json!({"Map": {world: {"Map": fields}}}));
+            .wake_limits_at(&self.p.place, gap, per_hour, deadline);
     }
 
     /// The Owner's word on the wakes: `resumed` or `paused`.
@@ -383,7 +383,6 @@ impl House {
         self.vault.by(&self.p.lead, "notes.create", note);
     }
 
-    /// The wake as the vault has it.
     pub fn wake(&self) -> Value {
         self.vault.owner(
             "talk.wake.read",
@@ -391,7 +390,6 @@ impl House {
         )
     }
 
-    /// The room of a company, as the Owner reads it.
     pub fn room(&self, company: &Company) -> Value {
         self.vault.owner_at(
             &company.place,
@@ -426,7 +424,6 @@ impl House {
         posted["turn"].as_str().expect("a turn").into()
     }
 
-    /// Every receipt of the vault, oldest first.
     pub fn receipts(&self) -> Vec<Value> {
         self.vault.receipts()
     }
@@ -445,21 +442,20 @@ impl House {
 
     /// The clock's journal of this house, its oldest row first.
     pub fn journal(&self) -> Vec<Value> {
-        let world = self.p.place["world"].as_str().expect("a world");
-        let journal = self
-            .home
-            .join(".oneiron/clock")
-            .join(self.vault.status["vault"].as_str().expect("a vault"))
-            .join(world)
-            .join("events.jsonl");
-        json_lines(&journal)
+        crate::seats::clock::clock_journal_at(
+            &self.home,
+            text(&self.vault.status["vault"]),
+            text(&self.p.place["world"]),
+        )
     }
 
-    /// Its rows of `kind`.
     pub fn events(&self, kind: &str) -> Vec<Value> {
-        let mut rows = self.journal();
-        rows.retain(|row| row["kind"] == kind);
-        rows
+        crate::seats::clock::clock_events_at(
+            &self.home,
+            text(&self.vault.status["vault"]),
+            text(&self.p.place["world"]),
+            kind,
+        )
     }
 
     /// Waits for the end of the `n`-th attempt and gives its row.
@@ -499,7 +495,6 @@ impl House {
         profile
     }
 
-    /// The stand-in harness as a program in the house.
     pub fn harness(&self) -> PathBuf {
         script(self.vault.machine.folder(), "harness", HARNESS)
     }
@@ -531,7 +526,6 @@ impl House {
         })
     }
 
-    /// What the harness wrote of itself, its rows of `event`.
     pub fn trace(&self, event: &str) -> Vec<Value> {
         json_lines(&self.file("trace"))
             .into_iter()
@@ -539,7 +533,6 @@ impl House {
             .collect()
     }
 
-    /// `oneiron host clock <profile>`, not started.
     pub fn clock(&self, profile: &Path) -> Command {
         self.clock_of(program(), profile)
     }
@@ -567,7 +560,7 @@ impl House {
 
 /// Runs a native clock on `profile` in this process until it delivered one wake, which `turn` is given: what came of it.
 /// Such a clock reads HOME from its process, so the test begins with [`in_a_house`].
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn delivered<T>(
     profile: &Path,
     turn: impl FnOnce(host_node::clock::native::Delivery) -> (host_node::clock::native::Outcome, T),
@@ -575,7 +568,6 @@ pub fn delivered<T>(
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let stop = Arc::new(AtomicBool::new(false));
-    // A clock with nothing to deliver looks for ever: it is ended, as every wait of a test is.
     let (woken, no_wake) = channel::<()>();
     let ends = stop.clone();
     std::thread::spawn(move || {
@@ -651,7 +643,6 @@ impl StandInDoor {
         std::mem::take(&mut *self.heard.lock().expect("what it heard"))
     }
 
-    /// A folder with a key of a seat's own.
     pub fn key_folder(&self) -> PathBuf {
         let folder = self.folder.path().join("seat");
         if !folder.exists() {
@@ -711,7 +702,6 @@ impl Clock {
         );
     }
 
-    /// Kills it, as a crash does.
     pub fn kill(self) {}
 }
 

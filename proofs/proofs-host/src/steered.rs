@@ -145,18 +145,14 @@ impl Steered {
         body: impl CompiledBody + Send + Sync + 'static,
         steps: Steps,
     ) -> Steered {
-        Steered {
-            pin,
-            body: Arc::new(body),
-            steps,
-            files: None,
-            indexes: true,
-        }
+        Self::of_a_build(pin, Arc::new(body), steps)
     }
 
-    /// A body a build holds already, under the pin of an earlier declaration (`Build::linked_before`).
-    pub(crate) fn of_a_build(pin: Pin, body: Arc<dyn CompiledBody + Send + Sync>) -> Steered {
-        let steps = Steps::default();
+    pub(crate) fn of_a_build(
+        pin: Pin,
+        body: Arc<dyn CompiledBody + Send + Sync>,
+        steps: Steps,
+    ) -> Steered {
         Steered {
             pin,
             body,

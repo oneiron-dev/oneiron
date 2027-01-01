@@ -14,8 +14,10 @@
 //! door's JSON, and every step is a call at a door.
 
 pub mod clock;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod native_lead;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod remote;
 #[cfg(target_os = "linux")]
 pub mod native_seat;
 pub mod table;
@@ -61,7 +63,6 @@ use std::time::Duration;
 /// The packs a test's program links, handed to this laboratory.
 pub type Linking = fn() -> Linked;
 
-/// An id of a test's own.
 pub fn id(label: &str) -> Id {
     Id::of(Purpose::new("proofs.seats"), &[label.as_bytes()])
 }
@@ -162,7 +163,6 @@ pub fn runs_programs(opening: &mut Opening) {
     opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
 }
 
-/// What an opening of a served home is changed by. A test may take its home to another thread ([`at_a_door`]).
 type Change = Box<dyn Fn(&mut Opening) + Send>;
 
 /// A [`Home`] served in this process: its clock stands still until a test moves it.
@@ -191,12 +191,10 @@ impl Drop for Served {
 }
 
 impl Served {
-    /// A new vault with these packs installed, a word each, served, its clock at the machine's own time.
     pub fn with(linked: Linking, packs: &str) -> Served {
         Served::changed(linked, packs, |_| ())
     }
 
-    /// The same, each opening of the vault changed by `change` first: a port, a network, one more pack.
     pub fn changed(
         linked: Linking,
         packs: &str,
@@ -216,13 +214,11 @@ impl Served {
         served
     }
 
-    /// A home whose vault is made, served.
     fn on(home: Home, linked: Linking, change: Change) -> Served {
         home.machine.at(now_ms());
         Served::by_its_clock(home, linked, change)
     }
 
-    /// The same, its clock where the test set it.
     fn by_its_clock(home: Home, linked: Linking, change: Change) -> Served {
         let mut served = Served {
             home,
@@ -236,7 +232,6 @@ impl Served {
         served
     }
 
-    /// The opening this home is opened with.
     pub fn opening(&self) -> Opening {
         let (mut opening, packs) = (self.machine.opening(), (self.linked)());
         opening.compiled = packs.compiled;
@@ -246,13 +241,11 @@ impl Served {
         opening
     }
 
-    /// Opens the vault and serves it at both doors.
     pub fn open(&mut self) {
         self.host = Some(crate::open(self.opening()));
         self.serve();
     }
 
-    /// Serves the open host at both doors again.
     pub fn serve(&mut self) {
         let mut host = self.host.take().expect("an open host");
         let (owner, seats) = (self.door.clone(), self.seats.clone());
@@ -300,7 +293,6 @@ impl Served {
         (0..n).for_each(|_| self.pass());
     }
 
-    /// Passes until `there` gives a value.
     pub fn until<T>(&self, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
         for _ in 0..200 {
             if let Some(value) = there() {
@@ -339,7 +331,6 @@ impl Home {
         self.hook_at(seat, &self.place, room, args)
     }
 
-    /// The same in a room of another place.
     pub fn hook_at(&self, seat: &Seat, place: &Value, room: &Value, args: &[&str]) -> Command {
         let mut command = self.program();
         command.env(door::DOOR_VAR, &self.seats);
@@ -365,12 +356,10 @@ impl Home {
         self.by(seat, "notes.create", args)["note"].take()
     }
 
-    /// The Owner's door's reply to a request as another door took it ([`at_a_door`]).
     pub fn passes_on(&self, request: &Value) -> Value {
         passed_on(&self.door, request)
     }
 
-    /// The word a seat's call in the home's world is refused with.
     pub fn refused(&self, seat: &Seat, verb: &str, args: Value) -> String {
         word(&self.call_as(seat, &self.place, verb, args)).to_owned()
     }
@@ -384,24 +373,20 @@ impl Home {
         }
     }
 
-    /// The word the Owner's call in the home's world is refused with.
     pub fn owner_refused(&self, verb: &str, args: Value) -> String {
         let call = json!({"verb": verb, "args": args, "place": self.place});
         word(&self.ask("call", call)).to_owned()
     }
 
-    /// The seat is in the room, and reads all of it.
     pub fn enters(&self, room: &Value, seat: &Seat) {
         let args = json!({"room": room, "who": seat.id, "history": "Full", "role": null});
         self.owner("scope.add_to_room", args);
     }
 
-    /// The Owner tells the clock of leads "paused" or "resumed".
     pub fn wakes(&self, state: &str) {
         self.note("observation", state, state, &["wake-pause"]);
     }
 
-    /// A task of the Owner's in `place`: its id.
     pub fn task(&self, place: &Value, line: &str, to: Option<&Seat>, more: Value) -> Value {
         let brief = json!({"objective": line, "intent": "", "limits": [], "read_first": [], "done_means": [], "ask_when": []});
         let args = json!({"line": line, "role": "Task", "assignee": to.map(|seat| &seat.id), "brief": brief, "parent": null, "waits_on": [],
@@ -417,7 +402,6 @@ impl Home {
         self.offers_with(name, paid, json!({ "login": login }), json!({}));
     }
 
-    /// The same, with these fields put over those of its provider `prov-<name>` and of its model.
     pub fn offers_with(&self, name: &str, paid: &str, provider: Value, model: Value) {
         let (its_provider, its_model) = (format!("prov-{name}"), format!("fam/{name}-1"));
         let row = json!({
@@ -447,7 +431,6 @@ impl Home {
         self.owner("model.offer.put", offer);
     }
 
-    /// The Owner's order of offers for hard work: his signed rule.
     pub fn house_order(&self, offers: &[&str]) -> Value {
         let list: Vec<Value> = offers.iter().map(|offer| json!({"Text": offer})).collect();
         let hard = json!({"Map": {"build.hard": {"List": list}, "review.hard": {"List": list}}});
@@ -482,7 +465,6 @@ impl Home {
         given(&self.owner_act(&self.place, "grant.give", json!({"holder": seat.holder(), "role": null, "powers": powers, "reach": {"At": self.place}, "kind": "Ordinary", "line_maxima": maxima, "widens": null})))
     }
 
-    /// A line of the Owner's in the home's world, in this class and unit, with his cap: its id.
     pub fn opens_line(&self, class: &str, unit: &str, cap: u64) -> Value {
         let spec = json!({
             "payer": self.first_person(), "unit": {"class": class, "name": unit},
@@ -493,8 +475,7 @@ impl Home {
         line
     }
 
-    /// This machine runs the jobs of the home's world in its local scope: how often it looks for orders to place, and how
-    /// often after those it serves.
+    /// Run local jobs on independent placement and service schedules.
     pub fn runs_jobs(&self, places: &Trigger, serves: &Trigger) {
         let machine = json!({"Machine": self.status["machine"]});
         let own = [
@@ -612,21 +593,17 @@ impl Home {
         fed(&mut command, words.as_bytes())
     }
 
-    /// The authorized ticket of a dispatch.
     pub fn chosen(&self, team: &Team, dispatch: &Value) -> Value {
         let ticket = said(self.authorize(team, &self.place, &dispatch.to_string()));
         serde_json::from_str(&ticket).expect("a ticket")
     }
 
-    /// The lead authorizes the ticket.
     pub fn authorized(&self, team: &Team, ticket: &Value) {
         let named = self.by(&team.lead, "gpu.order.authorize", ticket.clone());
         assert_eq!(named, ticket["ticket"]);
     }
 
-    /// The lead cancels an order no machine placed, and this machine publishes that end: the kept result. The pack
-    /// keeps `last: null` for a cancel before the placement alone, so the order is one no pass can place first, as
-    /// one of [`Company::waiting_order`]: an order that a pass may place makes this end a race.
+    /// A cancellation records `last: null` only before placement. Use [`Company::waiting_order`] to avoid a race.
     pub fn called_off(&self, team: &Team, order: &Value) -> Value {
         let cancel = json!({"order": order, "why": "gpu.cancelled", "key": null});
         self.by(&team.lead, "gpu.order.cancel", cancel);
@@ -661,7 +638,6 @@ impl Home {
         self.owner("budget.limits.change", change);
     }
 
-    /// The carrier places the order of an authorized ticket: its id.
     pub fn placed(&self, team: &Team, ticket: &Value) -> Value {
         self.by(&team.carrier, "gpu.order.place_bound", json!({"ticket": ticket["ticket"], "request": ticket["target"]["request"], "expected": ticket}))["order"].take()
     }
@@ -693,7 +669,6 @@ const DATA: &str = "data/in.txt";
 const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
 const INPUT: &[u8] = b"pinned input\n";
 
-/// What the unit of a [`Home::ticket`] runs: the entry and its one input, pinned.
 fn unit_spec() -> UnitSpec {
     UnitSpec {
         entry: ENTRY.into(),
@@ -797,7 +772,7 @@ impl Company {
 
     /// Run the team's trusted test script under the house supervisor. The default
     /// supervisor needs unprivileged user namespaces, unavailable on some builders.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn house_profile(&self, harness: &str) -> PathBuf {
         use std::fs;
 
@@ -817,7 +792,6 @@ impl Company {
         scope_of(self, &self.status["machine"], &self.team, &self.line)
     }
 
-    /// The files of a company, and the ids of what is in it.
     fn made(linked: Linking) -> (Made, Value) {
         let mut home = Served::with(
             linked,
@@ -852,13 +826,11 @@ impl Company {
         self.passes(2);
     }
 
-    /// The Owner's cap of the compute line.
     pub fn cap(&self, seconds: u64) {
         let cap = json!({"Int": seconds});
         self.set_at("line.cap", json!({"Item": self.line}), cap);
     }
 
-    /// [`Home::dispatch_to`] of a new task and the team's carrier.
     pub fn dispatch(&self, team: &Team, label: &str, product: &str, more: Value) -> Value {
         let task = self.task(&self.place, label, None, json!({}));
         self.dispatch_to(team, (&task, &team.carrier), label, 8_000, product, more)
@@ -882,7 +854,6 @@ impl Company {
         self.sign("caps", limits.collect());
     }
 
-    /// Caps nobody reaches.
     pub fn ample(&self) {
         let [lead, rival] = [&self.team, &self.rival].map(|team| Some(&team.lead));
         self.limits(&[(None, 200), (lead, 200), (rival, 200)]);
@@ -893,10 +864,8 @@ impl Company {
         self.order_of(team, &self.ticket(team, label, cutoff_ms, |_, _| ()))
     }
 
-    /// The same job that no machine takes: it wishes a warm input that is no cache, and no machine holds it. That
-    /// reason (`gpu.warm_input_absent`) clears by waiting, so a pass leaves the order open, neither placed nor given
-    /// up while its wait lasts: whenever a pass comes, it is still before its placement when it is called off
-    /// ([`Home::called_off`]).
+    /// A missing warm input keeps this order waiting until cutoff (`gpu.warm_input_absent`),
+    /// so [`Home::called_off`] can cancel it before any pass places it.
     pub fn waiting_order(&self, team: &Team, label: &str, cutoff_ms: u64) -> Value {
         let ticket = self.ticket(team, label, cutoff_ms, |_, order| {
             order["wishes"]["warm"] = json!([{"name": "held by no machine", "is_cache": false}]);
@@ -909,7 +878,6 @@ impl Company {
         self.placed(team, ticket)
     }
 
-    /// The order as the Owner reads it.
     pub fn read(&self, order: &Value) -> Value {
         self.owner("gpu.order.read", json!({"order": order}))
     }
@@ -987,7 +955,6 @@ impl Company {
     }
 }
 
-/// The local scope of a company's machine: its folders are the home's, and its jobs the team's.
 fn scope_of(home: &Home, machine: &Value, team: &Team, line: &Value) -> LocalScope {
     LocalScope {
         machine: read(machine),
@@ -1003,7 +970,7 @@ fn scope_of(home: &Home, machine: &Value, team: &Team, line: &Value) -> LocalSco
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
@@ -1032,7 +999,7 @@ pub fn apart(name: &str, body: impl FnOnce()) {
         .filter(|line| !line.starts_with("door."))
         .collect();
     assert!(
-        ran.status.success(),
+        ran.status.success() && crate::program::one_passed(name, &out),
         "{name} failed in its own process:\n{out}\n{}",
         err.join("\n")
     );
@@ -1052,7 +1019,6 @@ struct Card {
     /// Each entry that runs now, by its attempt: its process and its working folder.
     running: BTreeMap<Id, (u32, PathBuf)>,
     planted: Vec<u32>,
-    /// The attempt the scope looks at now.
     asking: Option<Id>,
 }
 
@@ -1067,7 +1033,6 @@ struct Units {
     launch_owner_readable: Vec<Vec<PathBuf>>,
     stops: Vec<Id>,
     seen: BTreeMap<Id, Observation>,
-    /// The answer of the next launch is lost.
     lost: bool,
     /// Whether a launch runs its entry, and what each that ran has printed.
     runs: bool,
@@ -1082,7 +1047,6 @@ impl Unit {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Every launch, in order.
     pub fn launches(&self) -> Vec<Plan> {
         self.units().plans.clone()
     }
@@ -1097,7 +1061,6 @@ impl Unit {
         self.units().launch_owner_readable.clone()
     }
 
-    /// How often this attempt was asked to stop.
     pub fn stops(&self, attempt: Id) -> usize {
         let stops = &self.units().stops;
         stops.iter().filter(|key| **key == attempt).count()
@@ -1153,7 +1116,6 @@ impl Unit {
         self.units().alongside = true;
     }
 
-    /// The entry of this attempt runs beside the test still.
     pub fn is_running(&self, attempt: Id) -> bool {
         self.units().running.contains_key(&attempt)
     }
