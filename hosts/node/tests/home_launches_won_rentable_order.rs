@@ -10,8 +10,8 @@ mod seats;
 
 #[path = "support/limit.rs"]
 mod budget;
-use core_gate::effect::{OutsidePort, RequestFrame, SendOutcome, WireRequest};
-use core_gate::types::{CallId, Times};
+use core_gate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome, WireRequest};
+use core_gate::types::{CallId, ReadState};
 use core_grant::{GrantId, Reach};
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
@@ -37,7 +37,7 @@ use seats::{Seats, lead_grant_on, place};
 use std::collections::BTreeMap;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 const SECOND: u64 = 1_000;
 const RUN: u64 = 1_800 * SECOND;
@@ -46,11 +46,78 @@ const ENTRY: &str = "score";
 const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
 const LAUNCH: Name = Name::new("linux-scope.host.launch");
 
+/// A launch the home is asked for out of turn, and what it said: to what the run may cost, and at its own door.
+#[derive(Default)]
+struct Question {
+    launch: Option<ScopeLaunch>,
+    answer: Option<(Result<(), Refusal>, SendOutcome)>,
+}
+
+/// Asks the home's own scope, at the next tick and with what the vault holds then, as the Gate asks it for a launch.
+struct Asker {
+    scope: Arc<dyn OutsidePort + Send + Sync>,
+    lead: Id,
+    question: Arc<Mutex<Question>>,
+}
+
+impl OutsidePort for Asker {
+    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+        SendOutcome::Unknown
+    }
+
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+
+    fn observes_vault(&self) -> bool {
+        true
+    }
+
+    fn on_tick(&self, read: &ReadState) {
+        let mut question = self.question.lock().unwrap();
+        let Some(launch) = question.launch.take() else {
+            return;
+        };
+        let frame = RequestFrame {
+            host: pack_linux_scope::HOST.into(),
+            method: "POST".into(),
+            path: "/scope/launch".into(),
+            body: bytes(&launch),
+            ..RequestFrame::default()
+        };
+        let quoted = self.scope.meter_quote(
+            read,
+            CallId::of(&[b"what may this run cost"]),
+            self.lead,
+            place(),
+            Some(&LAUNCH),
+            &frame.encode(),
+            read.times.authority,
+        );
+        let act = id("a launch at the home's own door");
+        let wire = WireRequest {
+            act,
+            number: 0,
+            destination: frame.host,
+            method: frame.method,
+            path: frame.path,
+            query: frame.query,
+            headers: frame.headers,
+            header: None,
+            payload: frame.body,
+            is_look_up: false,
+            within_ms: None,
+        };
+        let sent = self.scope.send(act, &bytes(&wire));
+        question.answer = Some((quoted.map(drop), sent));
+    }
+}
+
 struct Home {
     s: Seats,
     here: Id,
     unit: Arc<Units>,
-    scope: Arc<dyn OutsidePort + Send + Sync>,
+    question: Arc<Mutex<Question>>,
     cash: LineId,
 }
 
@@ -121,9 +188,8 @@ impl Home {
             line: seconds.0,
             unit: Name::new("second"),
         };
-        let unit = Arc::<Units>::default();
-        let port = Arc::new(OnceLock::new());
-        let (backend, installed) = (unit.clone(), port.clone());
+        let (unit, question) = (Arc::<Units>::default(), Arc::<Mutex<Question>>::default());
+        let (backend, asked) = (unit.clone(), question.clone());
         let added = [
             pack_linux_scope::declaration(),
             pack_budget_presets::declaration(),
@@ -135,8 +201,13 @@ impl Home {
             .with_pack(budget, pack_budget_presets::body())
             .opening_with(move |opening| {
                 local_scope::install(opening, scope.clone(), backend.clone()).unwrap();
-                let host = Name::new(pack_linux_scope::HOST);
-                assert!(installed.set(opening.ports.outside[&host].clone()).is_ok());
+                let outside = &mut opening.ports.outside;
+                let asker = Asker {
+                    scope: outside[&Name::new(pack_linux_scope::HOST)].clone(),
+                    lead: scope.lead,
+                    question: asked.clone(),
+                };
+                outside.insert(Name::new("test.asker"), Arc::new(asker));
             });
         s.v.reopen();
         for pack in &added {
@@ -146,7 +217,7 @@ impl Home {
             s,
             here,
             unit,
-            scope: port.get().expect("installed scope").clone(),
+            question,
             cash,
         };
         home.signs(owner.0);
@@ -311,46 +382,13 @@ impl Home {
         self.unit.end(key, Cause::Exited, Some(0), SECOND);
     }
 
+    /// Queues the launch for the next tick, where the Asker quotes it with that tick's read and then sends it.
     fn refusal(&mut self, launch: ScopeLaunch) -> (Refusal, SendOutcome) {
+        self.question.lock().unwrap().launch = Some(launch);
         self.passes(1);
-        let now = Moment(self.s.v.now());
-        // A repeated launch can be answered from the journal without asking the meter.
-        let read = self.s.v.host().gate().read_state(Times {
-            recording: now,
-            authority: now,
-        });
-        let frame = RequestFrame {
-            host: pack_linux_scope::HOST.into(),
-            method: "POST".into(),
-            path: "/scope/launch".into(),
-            body: bytes(&launch),
-            ..RequestFrame::default()
-        };
-        let quoted = self.scope.meter_quote(
-            &read,
-            CallId::of(&[b"what may this run cost"]),
-            self.s.lead.person.0,
-            place(),
-            Some(&LAUNCH),
-            &frame.encode(),
-            now,
-        );
-        let act = id("a launch at the home's own door");
-        let wire = WireRequest {
-            act,
-            number: 0,
-            destination: frame.host,
-            method: frame.method,
-            path: frame.path,
-            query: frame.query,
-            headers: frame.headers,
-            header: None,
-            payload: frame.body,
-            is_look_up: false,
-            within_ms: None,
-        };
-        let sent = self.scope.send(act, &bytes(&wire));
-        (quoted.err().expect("the home refuses it"), sent)
+        let answer = self.question.lock().unwrap().answer.take();
+        let (quoted, sent) = answer.expect("the home was asked");
+        (quoted.expect_err("the home refuses it"), sent)
     }
 
     fn refused_here(&mut self, launch: ScopeLaunch) {
