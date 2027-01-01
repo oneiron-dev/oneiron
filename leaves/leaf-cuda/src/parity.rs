@@ -5,7 +5,7 @@
 //! `components/cuda-kernels/proof/on_a_card.sh` takes it for each form on each shape; a test takes it with rows on
 //! the host for the buffer and a stand-in for the launch.
 
-use crate::driver::Buffer;
+use crate::driver::{Buffer, check_copy_len};
 use crate::refusal::Refusal;
 
 /// Where a launch stores the loss of each row: a buffer on the card, or rows on the host that stand in for one.
@@ -29,11 +29,7 @@ impl LossRows for Buffer<f32> {
 
 impl LossRows for [f32] {
     fn write(&mut self, rows: &[f32]) -> Result<(), Refusal> {
-        if rows.len() != self.len() {
-            return Err(Refusal::Size {
-                why: "a host slice of another length than the buffer",
-            });
-        }
+        check_copy_len(rows.len(), self.len())?;
         self.copy_from_slice(rows);
         Ok(())
     }

@@ -19,6 +19,17 @@ impl Arch {
         Arch { major, minor }
     }
 
+    fn require(self, wanted: Arch) -> Result<(), Refusal> {
+        if self == wanted {
+            Ok(())
+        } else {
+            Err(Refusal::OtherArch {
+                built_for: self,
+                wanted,
+            })
+        }
+    }
+
     /// Reads the name a build is given, `sm_89`: the last digit is the minor, the digits before it the major.
     pub fn named(name: &str) -> Option<Arch> {
         let digits = name.strip_prefix("sm_")?;
@@ -50,7 +61,6 @@ pub struct Module {
     arch: Arch,
     /// What the driver is handed: a cubin as it came, PTX text with the NUL the driver reads up to.
     image: Vec<u8>,
-    text: bool,
 }
 
 /// A cubin is an ELF file.
@@ -69,7 +79,6 @@ impl Module {
             return Ok(Module {
                 arch,
                 image: bytes.to_vec(),
-                text: false,
             });
         }
         let text = std::str::from_utf8(bytes)
@@ -81,19 +90,11 @@ impl Module {
         let built_for = target_of(text).ok_or(Refusal::NotAModule {
             why: "PTX text with no .target line",
         })?;
-        if built_for != arch {
-            return Err(Refusal::OtherArch {
-                built_for,
-                wanted: arch,
-            });
-        }
-        let mut image = bytes.to_vec();
+        built_for.require(arch)?;
+        let mut image = Vec::with_capacity(bytes.len() + 1);
+        image.extend_from_slice(bytes);
         image.push(0);
-        Ok(Module {
-            arch,
-            image,
-            text: true,
-        })
+        Ok(Module { arch, image })
     }
 
     pub fn arch(&self) -> Arch {
@@ -102,30 +103,23 @@ impl Module {
 
     /// PTX text (true) or a cubin (false).
     pub fn is_text(&self) -> bool {
-        self.text
+        !self.image.starts_with(CUBIN_START)
     }
 
     /// Whether a card of that arch takes this module: only the arch it was built for. `Card::load` asks this before
     /// it asks the driver.
     pub fn fits(&self, card: Arch) -> Result<(), Refusal> {
-        if self.arch == card {
-            Ok(())
-        } else {
-            Err(Refusal::OtherArch {
-                built_for: self.arch,
-                wanted: card,
-            })
-        }
+        self.arch.require(card)
     }
 
     /// The kernels a PTX module declares, in the order of its text. A cubin answers none: its table is the driver's
     /// to read.
     pub fn entries(&self) -> Vec<Entry> {
-        if !self.text {
+        if !self.is_text() {
             return Vec::new();
         }
         let text = String::from_utf8_lossy(&self.image[..self.image.len() - 1]);
-        let code = without_comments(&text);
+        let code = code_lines(&text).collect::<Vec<_>>().join("\n");
         let mut entries = Vec::new();
         let mut rest = code.as_str();
         while let Some(at) = rest.find(".entry") {
@@ -179,20 +173,14 @@ impl Module {
 
 /// The arch a PTX text names: the first word after `.target` (`.target sm_89, debug` names `sm_89`).
 fn target_of(text: &str) -> Option<Arch> {
-    let code = without_comments(text);
-    let line = code
-        .lines()
-        .find_map(|line| line.trim_start().strip_prefix(".target"))?;
+    let line = code_lines(text).find_map(|line| line.trim_start().strip_prefix(".target"))?;
     Arch::named(line.split(',').next()?.trim())
 }
 
 /// The text without its `//` comments (a comment may hold any word, a directive's too).
-fn without_comments(text: &str) -> String {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect();
-    lines.join("\n")
+fn code_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
 }
 
 /// The type of one declared parameter: `.param .u64 .ptr .align 2 name` is `.u64`, `.param .align 4 .b8 name[4]`
