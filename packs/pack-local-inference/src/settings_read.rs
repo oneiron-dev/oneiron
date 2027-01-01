@@ -88,8 +88,11 @@ mod tests {
         assert_eq!(settings, machine_settings(&SettingsInForce::new()));
         let licence = Licence { id: "cc-by-nc-4.0".into(), file: "LICENSE".into() };
         let asks = |settings: &SettingsInForce| {
-            let consent = machine_settings(settings).licences_noncommercial;
-            matches!(admit_want("m", Some(&licence.id), &licence, consent, false), LicenceAnswer::ShowFirst { .. })
+            let licences_noncommercial = machine_settings(settings).licences_noncommercial;
+            matches!(
+                admit_want("m", Some(&licence.id), &licence, licences_noncommercial, false),
+                LicenceAnswer::ShowFirst { .. }
+            )
         };
         let mut gated = defaults.clone();
         gated.insert(keys::LICENCES_NONCOMMERCIAL, Value::Bool(false));

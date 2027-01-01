@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_rechecks_the_card_against_the_stored_consent() {
+    fn undo_rechecks_the_card_against_the_stored_licence_approval() {
         let req = asked(Some(NC));
         let Taken { row } = with_card(&req, CARD_NONCOMMERCIAL) else { panic!() };
         let undo = drop_row(Some(fetch_whole(&row).row())).unwrap();

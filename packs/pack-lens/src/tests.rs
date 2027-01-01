@@ -476,43 +476,31 @@ mod limits {
         });
         boundary(keys::PATCH_COPIED_VALUES_MAX, 1_048_576, |p, n| {
             let mut doc = json!({"items":vec![0;1023]});
-            let mut ops = vec![
-                Op::Copy {
-                    from: "/items".into(),
-                    path: "/copy".into()
-                };
-                n / 1024
-            ];
-            ops.extend(vec![
-                Op::Copy {
-                    from: "/items/0".into(),
-                    path: "/one".into()
-                };
-                n % 1024
-            ]);
+            let copy = |from: &str, path: &str| Op::Copy {
+                from: from.into(),
+                path: path.into(),
+            };
+            let mut ops = vec![copy("/items", "/copy"); n / 1024];
+            ops.extend(std::iter::repeat_n(copy("/items/0", "/one"), n % 1024));
             let result = apply_json_patch_with_limits(&mut doc, &ops, &p);
             if result.is_err() {
                 assert!(doc.get("copy").is_none());
             }
             result.map_err(|e| e.to_string())
         });
-        boundary(keys::DRAWING_NODES_MAX, 4096, |p, n| {
-            let svg = format!("<svg>{}</svg>", "<g/>".repeat(n - 1));
-            lower_svg_to_drawing(&svg, "Groups", &p)
+        let drawing = |limits, label: &str, elements: String| {
+            lower_svg_to_drawing(&format!("<svg>{elements}</svg>"), label, &limits)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
+        };
+        boundary(keys::DRAWING_NODES_MAX, 4096, |p, n| {
+            drawing(p, "Groups", "<g/>".repeat(n - 1))
         });
         boundary(keys::DRAWING_PATH_BYTES_MAX, 1_048_576, |p, n| {
-            let svg = format!("<svg><path d='M0 0{}'/></svg>", " ".repeat(n - 4));
-            lower_svg_to_drawing(&svg, "Path", &p)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            drawing(p, "Path", format!("<path d='M0 0{}'/>", " ".repeat(n - 4)))
         });
         boundary(keys::DRAWING_FILTERS_MAX, 64, |p, n| {
-            let svg = format!("<svg>{}</svg>", "<filter/>".repeat(n));
-            lower_svg_to_drawing(&svg, "Layers", &p)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            drawing(p, "Layers", "<filter/>".repeat(n))
         });
         boundary(keys::EXPRESSION_WORK_MAX, 10_000, |p, n| {
             let component: GeneratedUiComponentAtom = serde_json::from_value(json!({

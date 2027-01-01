@@ -37,7 +37,6 @@ fn the_port_has_one_operation_inside_the_vault_and_a_member_holds_every_verb_but
     assert_eq!((member.role.clone(), delegate.role.clone()), (roles::MEMBER, roles::DELEGATE));
     assert_eq!(member.powers, delegate.powers);
     assert!(!member.powers.contains(&verbs::FRAME_FOLD) && member.powers.len() == decl.verbs.len() - 1);
-    // Every undo names a verb the pack declares.
     for verb in &decl.verbs {
         if let core_pack_api::Access::Write { undo: Undo::ByVerb { verb: undone_by }, .. } = &verb.access {
             assert!(decl.verbs.iter().any(|other| &other.name == undone_by), "{} is undone by a declared verb", verb.name);
@@ -97,6 +96,14 @@ fn snapshot(epoch: u64, rows: &BTreeMap<String, String>) -> Snapshot {
 
 fn rows() -> impl Strategy<Value = BTreeMap<String, String>> {
     proptest::collection::btree_map("[a-c]{1,2}[\n\u{2028}]?", "[x-z \n]{0,4}", 0..6)
+}
+
+fn expected_line(value: &str) -> String {
+    value.replace(['\n', '\r', '\t', '\0', '\u{2028}', '\u{2029}'], " ")
+}
+
+fn source(version: u64, text: &str) -> LiveSource {
+    LiveSource { version, text: text.into() }
 }
 
 fn layout_of(sections: &[(&str, SectionLayout)]) -> Layout {
@@ -188,7 +195,6 @@ fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_
             format!("{} {total} · {total} open · {OPEN_TASKS}", sections[index].name())
         );
     }
-    // The counts the build saw, for the baseline the fold keeps: the key's sum and each section's own.
     let seen = &laid.fold_counts["tasks"];
     assert_eq!((seen.total.total, seen.total.counts["open"], seen.sections["TASKS one"].total, seen.sections["TASKS two"].total), (8, 8, 5, 3));
     assert!(folds.fold("tasks").unwrap().baseline.is_none());
@@ -224,8 +230,6 @@ proptest! {
         }
     }
 
-    /// A share fits its sections: every section of the key together counts no more than the share, in order, each
-    /// shows whole rows from the top or its count rows, and a section the share already holds is left as it was.
     #[test]
     fn a_share_is_one_budget_across_every_section_of_its_key_in_order(first in 0usize..12, second in 0usize..12, percent in 1u8..=100, cap in 40usize..600) {
         let sections = vec![section("TASKS one", first, false), section("TASKS two", second, false)];
@@ -249,8 +253,6 @@ proptest! {
         prop_assert_eq!(laid.fitted.is_empty(), laid.sections == sections);
     }
 
-    /// A section key is a short lower-case token that starts with a letter; a section's layout key is the first
-    /// word of its name in lower case.
     #[test]
     fn a_section_key_is_a_short_lower_case_token(key in "[a-zA-Z0-9_.\\- ]{0,40}", rest in "[a-z =]{0,10}") {
         let is_key = !key.is_empty() && key.len() <= 32 && key.as_bytes()[0].is_ascii_lowercase() && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-.".contains(&byte));
@@ -260,8 +262,6 @@ proptest! {
         }
     }
 
-    /// An edit that leaves a section with no share, fold or filter takes it out of the layout; a share reads back
-    /// as that part of the cap, and the rows to read are never fewer than the default.
     #[test]
     fn an_edit_sets_one_thing_and_a_section_left_empty_leaves_the_layout(percent in 0u8..=100, cap in 0usize..100_000, default_rows in 0usize..200) {
         let section = || "tasks".to_string();
@@ -277,8 +277,6 @@ proptest! {
         prop_assert_eq!(both.with_edit(&LayoutEdit::Reset { section: section() }), Layout::default());
     }
 
-    /// Shares that sum past the cap are scaled down in proportion: they then sum to no more than the cap, none
-    /// grows, and their order stands; shares within the cap are left as they are.
     #[test]
     fn shares_past_the_cap_are_scaled_down_in_proportion(shares in proptest::collection::btree_map("[a-e]", 0u32..300, 0..5)) {
         let (scaled, was_scaled) = layout::scaled_shares(&shares);
@@ -295,7 +293,6 @@ proptest! {
         }
     }
 
-    /// A reader with no frame, of another epoch, or holding a line that is gone, is handed a full frame.
     #[test]
     fn a_full_frame_is_handed_when_there_is_no_base_the_epoch_differs_or_a_line_of_the_base_is_gone(old in rows(), new in rows(), epoch in 0u64..3) {
         let current = snapshot(1, &new);
@@ -309,14 +306,15 @@ proptest! {
         }
     }
 
-    /// Against a base whose lines all stand, the delta holds the lines that are new or changed, each one physical
-    /// line, in key order, one per key; nothing changed is no frame, and against a named base an empty delta.
     #[test]
     fn a_delta_holds_exactly_the_new_and_changed_lines_one_physical_line_each_in_key_order(old in rows(), added in rows()) {
         let mut new = old.clone();
         new.extend(added);
         let (base, current) = (snapshot(1, &old), snapshot(1, &new));
-        let changed: BTreeMap<String, String> = new.iter().filter(|(key, line)| old.get(*key) != Some(*line)).map(|(key, line)| (one_line(key), one_line(line))).collect();
+        let changed: BTreeMap<_, _> = new.iter()
+            .filter(|(key, line)| old.get(*key) != Some(*line))
+            .map(|(key, line)| (expected_line(key), expected_line(line)))
+            .collect();
         match current.frame_since(Some(&base)) {
             None => prop_assert!(changed.is_empty()),
             Some(StreamFrame { epoch: 1, kind: FrameKind::Delta(lines) }) => {
@@ -333,17 +331,11 @@ proptest! {
         }
     }
 
-    /// One physical line: no control character and neither Unicode line separator survives, and nothing else changes.
     #[test]
     fn a_value_is_always_one_physical_line(value in "[a-z\n\r\t\u{2028}\u{2029}\u{0}é ]{0,30}") {
-        let line = one_line(&value);
-        let breaks = line.chars().any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'));
-        prop_assert!(!breaks);
-        prop_assert_eq!(line.chars().count(), value.chars().count());
-        prop_assert!(value.chars().zip(line.chars()).all(|(before, after)| before == after || after == ' '));
+        prop_assert_eq!(one_line(&value), expected_line(&value));
     }
 
-    /// The board's count of tokens never shrinks when text is added, and an empty text counts nothing.
     #[test]
     fn the_count_of_tokens_grows_with_the_text(text in ".{0,200}", more in ".{0,50}") {
         let count = crate::body::count_tokens;
@@ -352,9 +344,7 @@ proptest! {
         prop_assert!(count(&longer) >= count(&text));
         prop_assert!(count(&text) * 4 >= text.len());
     }
-}
 
-proptest! {
     #[test]
     fn only_newer_changed_words_are_told_and_only_once(
         gap in "[ \\t\\r\\n\u{2003}]{1,10}",
@@ -366,7 +356,7 @@ proptest! {
         let mut step = |version, text: &str| {
             compute_drift(
                 &mut locks,
-                |_| Some(LiveSource { version, text: text.into() }),
+                |_| Some(source(version, text)),
                 &DriftOptions::default(),
             )
         };
@@ -399,16 +389,7 @@ fn drift_fences_a_600_byte_edit_as_one_leaf_and_omits_a_601_byte_edit() {
     let large = format!("é{}", "y".repeat(599));
     let report = compute_drift(
         &mut locks,
-        |key| {
-            Some(LiveSource {
-                version: 2,
-                text: if key == &a_row(1) {
-                    short.clone()
-                } else {
-                    large.clone()
-                },
-            })
-        },
+        |key| Some(source(2, if key == &a_row(1) { &short } else { &large })),
         &DriftOptions::default(),
     );
     let [
@@ -426,7 +407,7 @@ fn drift_fences_a_600_byte_edit_as_one_leaf_and_omits_a_601_byte_edit() {
     else {
         panic!("expected one inline update and one pointer");
     };
-    assert_eq!(line, &one_line(&short));
+    assert_eq!(line, &expected_line(&short));
     let block = render_drift_append(&report).unwrap();
     assert!(block.contains("&lt;/drift&gt;") && block.contains("&lt;memory&gt;"));
     assert_eq!(block.matches("</drift>").count(), 1);
@@ -451,10 +432,7 @@ fn a_citation_reaches_each_basis_key_once_and_stops_at_three_edges_even_in_a_cyc
     let live = |key: &RowKey| {
         seen.borrow_mut().push(key.clone());
         let text = if key == &a_row(3) { "changed" } else { "old" };
-        Some(LiveSource {
-            version: 2,
-            text: text.into(),
-        })
+        Some(source(2, text))
     };
     let verdict = verify_citations_fresh(&cited, &locks, live, &DriftOptions::default(), false);
     let CitationVerdict::NeedsRevision(report) = verdict else {
@@ -483,12 +461,7 @@ fn a_missing_or_hidden_source_discloses_only_its_key() {
     upstream.record_read(a_row(2), 1, "public", vec![a_row(1)]);
     let again = compute_drift(
         &mut upstream,
-        |key| {
-            (key == &a_row(2)).then(|| LiveSource {
-                version: 1,
-                text: "public".into(),
-            })
-        },
+        |key| (key == &a_row(2)).then(|| source(1, "public")),
         &DriftOptions::default(),
     );
     assert_eq!(report, again);
@@ -503,12 +476,7 @@ fn verification_uses_citations_or_the_whole_read_set_and_allows_one_revision() {
         verify_citations_fresh(
             cited,
             &locks,
-            |_| {
-                Some(LiveSource {
-                    version: 2,
-                    text: "current".into(),
-                })
-            },
+            |_| Some(source(2, "current")),
             &DriftOptions::default(),
             used,
         )
@@ -532,7 +500,7 @@ proptest! {
         for i in (0..count).rev() {
             locks.record_read(a_row(i), 1, "old", vec![]);
         }
-        let live = |_: &RowKey| Some(LiveSource { version: 2, text: "new".into() });
+        let live = |_: &RowKey| Some(source(2, "new"));
         let options = DriftOptions { max_events: cap, ..DriftOptions::default() };
         let check = verify_citations_fresh(&[], &locks, live, &options, false);
         let mut first = compute_drift(&mut locks, live, &options);

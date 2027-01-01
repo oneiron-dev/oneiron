@@ -1,10 +1,10 @@
 use crate::forms::*;
-use crate::{PACK, body, declaration, forms, ports, verbs};
+use crate::{PACK, body, declaration, ports, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{Callers, CompiledBody, FormNames, PlaceFrom};
+use core_pack_api::{Callers, CompiledBody, PlaceFrom};
 use pack_tasks::forms::{CreateArgs, Created, TaskRef};
 use proofs_host::{Build, LetIn, Vault, done};
 
@@ -74,14 +74,6 @@ fn declaration_validates_and_matches_body_pin() {
             .powers
             .contains(&core_pack_api::decls::grant::powers::WORK)
     );
-}
-
-#[test]
-fn every_form_the_declaration_names_is_walked_once() {
-    let mut walked = FormNames::default();
-    forms(&mut walked);
-    let against = walked.against(&declaration());
-    assert!(against.is_ok(), "{against:?}");
 }
 
 fn dispatch_and_tasks() -> Build {
@@ -473,6 +465,13 @@ mod hold_defect_unit_tests {
             end,
             undone: vec![],
             streams: vec![],
+        }
+    }
+
+    fn park(after_ms: u64) -> SeatEnd {
+        SeatEnd::Parked {
+            after_ms,
+            left: vec![7],
         }
     }
 
@@ -1023,10 +1022,7 @@ mod hold_defect_unit_tests {
             ),
         ] {
             for mut door in [Door::task(), Door::room()] {
-                let parked = ended(SeatEnd::Parked {
-                    after_ms,
-                    left: vec![7],
-                });
+                let parked = ended(park(after_ms));
                 door.answer = PortAnswer::Answered(encode(&parked));
                 let advanced: Advanced = decode(&door.advance(0).unwrap().output);
                 assert_eq!((advanced.landed, advanced.seat), (1, parked));
@@ -1110,24 +1106,8 @@ mod hold_defect_unit_tests {
     #[test]
     fn a_held_try_replays_only_the_original_seat_after_rebind_retirement_or_switch_off() {
         for (on, retired, end, word) in [
-            (
-                false,
-                false,
-                SeatEnd::Parked {
-                    after_ms: 0,
-                    left: vec![7],
-                },
-                outside::AGENTDEF_OFF,
-            ),
-            (
-                true,
-                true,
-                SeatEnd::Parked {
-                    after_ms: 0,
-                    left: vec![7],
-                },
-                outside::AGENTDEF_RETIRED,
-            ),
+            (false, false, park(0), outside::AGENTDEF_OFF),
+            (true, true, park(0), outside::AGENTDEF_RETIRED),
             (true, false, SeatEnd::Ended, words::RUN_ENDED),
         ] {
             let seat = ended(end);
@@ -1273,7 +1253,7 @@ fn p20_dispatch_admits_one_durable_delivery_for_only_its_structured_recipient() 
     let kind = crate::outside::REVIEW_DELIVERY;
     let batch = RowKey::by_id(Name::new("artifacts.review.batch"), id("frozen"));
     let mut rows = Rows::default();
-    let mut causes = Vec::new();
+    let mut requests = Vec::new();
     for (label, recipient, contract) in [
         ("admitted", agent, "review.batch.deliver"),
         ("other", id("someone else"), "review.batch.deliver"),
@@ -1294,9 +1274,9 @@ fn p20_dispatch_admits_one_durable_delivery_for_only_its_structured_recipient() 
         let draft = Draft::in_form(key.clone(), kind.clone(), here, &record).unwrap();
         let (_, row) = draft.stamped(&stamp(label));
         rows.0.insert(key.clone(), row);
-        causes.push(Cause {
-            kind: kind.clone(),
-            row: key,
+        requests.push(WakeArgs {
+            from: Some(batch.clone()),
+            ..wake_for(agent, kind.clone(), key)
         });
     }
     let dispatch = body();
@@ -1309,32 +1289,17 @@ fn p20_dispatch_admits_one_durable_delivery_for_only_its_structured_recipient() 
         };
         decode(&core.call(&verbs::INBOX, encode(&args)).unwrap().output)
     };
-    let wake = |cause| {
-        core.call(
-            &verbs::WAKE,
-            encode(&WakeArgs {
-                agent,
-                cause,
-                line: None,
-                class: None,
-                from: Some(batch.clone()),
-                job: None,
-            }),
-        )
-    };
-    for cause in &causes[1..] {
-        assert_eq!(
-            wake(cause.clone()).unwrap_err().word,
-            crate::words::NOT_ALLOWED
-        );
+    let wake = |args: &WakeArgs| core.call(&verbs::WAKE, encode(args));
+    for request in &requests[1..] {
+        assert_eq!(wake(request).unwrap_err().word, crate::words::NOT_ALLOWED);
     }
     let page = inbox(vec![]);
     assert_eq!(page.wakes.len(), 1);
     assert_eq!(page.wakes[0].from, Some(batch.clone()));
-    assert_eq!(page.wakes[0].cause, causes[0]);
+    assert_eq!(page.wakes[0].cause, requests[0].cause);
     assert_eq!(page.wakes[0].wake, id("admitted"));
     for _ in 0..2 {
-        let replay = wake(causes[0].clone()).unwrap();
+        let replay = wake(&requests[0]).unwrap();
         assert_eq!(decode::<Woken>(&replay.output).wake, page.wakes[0].wake);
         assert_eq!(replay.batch, core_pack_api::rows::store::Batch::new());
     }

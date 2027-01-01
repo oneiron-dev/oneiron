@@ -624,7 +624,6 @@ mod tests {
         }
     }
 
-    /// Items under ids of their own, each in whatever it names for its zone.
     fn loose() -> impl Strategy<Value = Vec<Item>> {
         vec(an_item(), 0..6).prop_map(|items| {
             let own = items.into_iter().map(|item| (item.id.clone(), item));
@@ -657,7 +656,6 @@ mod tests {
     }
 
     proptest! {
-        /// What a document says of `wanted`, whatever it said before, reads as `wanted` over what it is made on.
         #[test]
         fn a_document_says_what_was_wanted_whatever_it_said_before(
             wanted in a_content(),
@@ -684,7 +682,6 @@ mod tests {
             prop_assert!(base.with(&sheet, Fit::Rest).is_ok());
         }
 
-        /// One text is read back to the letter, and takes nothing from what is no text.
         #[test]
         fn a_save_of_one_text_reads_as_it_and_leaves_the_other_blocks(
             stands in a_content(),
@@ -701,8 +698,6 @@ mod tests {
             prop_assert_eq!(others(&saved), others(&stands));
         }
 
-        /// A change made of one version is made of another as it was meant: where one of the two changed nothing the
-        /// other is the answer, and there always is one.
         #[test]
         fn a_change_is_joined_to_whatever_stands_by_then(
             read in a_content(),
@@ -718,20 +713,16 @@ mod tests {
             prop_assert!(joined(&wanted, &stands).is_ok());
         }
 
-        /// Two changes of one text, each of another word, both stand in it, and all else of it is as it was.
         #[test]
         fn two_changes_of_one_text_both_stand_in_it(one in 0usize..5, by in 1usize..5) {
             let other = (one + by) % 5;
-            let text = |changed: &[(usize, &str)]| {
-                let word = |at: usize| {
-                    let new = changed.iter().find(|(place, _)| *place == at);
-                    new.map_or_else(|| format!("w{at}"), |(_, new)| (*new).to_owned())
-                };
-                (0..5).map(word).collect::<Vec<String>>().join(" ")
-            };
-            let (ours, theirs) = ((one, "here"), (other, "there"));
-            let joined = joined_words(&text(&[]), &text(&[ours]), &text(&[theirs]));
-            prop_assert_eq!(joined, text(&[ours, theirs]));
+            let base = ["w0", "w1", "w2", "w3", "w4"];
+            let (mut ours, mut theirs) = (base, base);
+            ours[one] = "here";
+            theirs[other] = "there";
+            let joined = joined_words(&base.join(" "), &ours.join(" "), &theirs.join(" "));
+            ours[other] = "there";
+            prop_assert_eq!(joined, ours.join(" "));
         }
     }
 }
