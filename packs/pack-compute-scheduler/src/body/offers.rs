@@ -211,7 +211,7 @@ impl Entry<'_> {
     }
 
     /// Everything that speaks against the account before its provider is asked.
-    fn before_the_quote(
+    pub(super) fn before_the_quote(
         &self,
         work: Work<'_>,
         book: &Book,
@@ -279,7 +279,7 @@ impl Entry<'_> {
                 ..blocked(words::COOLDOWN)
             });
         }
-        let open = book.open_of(account);
+        let open = book.open_of(account, work.permit);
         if open >= account.max_open {
             return Err(short(
                 words::ACCOUNT_FULL,

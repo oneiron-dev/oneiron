@@ -13,14 +13,14 @@ use crate::forms::{
     AttemptKey, AttemptPhase, DrawRuleRow, LeaseRow, PermitRow, Revision, Route, RouteRow, V1,
     WorkRequest, encode,
 };
-use crate::names::words;
+use crate::names::{verb, words};
 use crate::permit::{self, Move};
 use crate::{purposes, spec};
-use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::{Answer, ArmMove};
 
 /// The longest key a caller names an order by, and the longest label of one.
 const KEY_MAX: usize = 256;
@@ -164,7 +164,7 @@ impl Entry<'_> {
     pub(super) fn order_status(&self) -> Result<Answer, Refusal> {
         let a: OrderStatusArgs = self.args()?;
         let (_, permit) = self.order(&a.order)?;
-        let book = Book::read(self, &permit.key.place);
+        let book = Book::read(self);
         let plan = (permit.phase == AttemptPhase::Waiting).then(|| self.known_of(&permit, &book));
         let route = self.find::<RouteRow>(&stored::route(&permit.key), Cut::Inside);
         let lease = permit.effect.map(|effect| lease_id(&effect));
@@ -221,7 +221,7 @@ impl Entry<'_> {
         row: &Row,
         permit: &PermitRow,
         why: Name,
-    ) -> Result<(Batch, Vec<core_pack_api::ArmMove>), Refusal> {
+    ) -> Result<(Batch, Vec<ArmMove>), Refusal> {
         let over = || refuse(words::BUSY, "the order is over");
         let next = permit::step(permit, Move::Cancel(why), self.cx.at).map_err(|_| over())?;
         let next = PermitRow {
@@ -237,7 +237,17 @@ impl Entry<'_> {
                 batch = batch.and(freed.over(row.place, Some(&row)));
             }
         }
-        Ok((batch, Vec::new()))
+        // What may stand for it is ended by the lease's own end, now.
+        let lease = permit
+            .effect
+            .map(|effect| stored::lease(&lease_id(&effect)));
+        let ends = lease.filter(|_| permit::may_stand(permit.phase));
+        let end = |about| ArmMove::Arm {
+            job: verb::LEASE_EXPIRE,
+            about,
+            due_at: self.cx.at,
+        };
+        Ok((batch, ends.map(end).into_iter().collect()))
     }
 }
 

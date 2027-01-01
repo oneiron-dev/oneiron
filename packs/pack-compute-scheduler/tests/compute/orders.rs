@@ -13,14 +13,6 @@ use pack_compute_scheduler::forms::{
 use pack_compute_scheduler::names::{key, verb, words};
 use proofs_host::models::id;
 
-/// The one attempt of an order.
-fn attempt(b: &mut Bench, order: &str) -> PermitRow {
-    let id = b.order_of(order);
-    let mut rows = b.rows::<PermitRow>().into_iter().map(|(_, one)| one);
-    rows.find(|one| one.key.order == id)
-        .expect("the attempt stands")
-}
-
 fn taken(b: &mut Bench, order: &str) -> (AttemptPhase, Option<usize>) {
     let permit = attempt(b, order);
     let account = permit.plan.as_ref().map(|offer| offer.account);

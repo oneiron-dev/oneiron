@@ -3,6 +3,8 @@
 mod bench;
 mod far;
 mod pay;
+mod rent;
+mod spoof;
 
 mod catalog;
 mod orders;

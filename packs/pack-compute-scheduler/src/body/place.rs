@@ -1,6 +1,7 @@
 //! The one loop that chooses. Each waiting attempt gets the first of everything that fits it now, in one write with
 //! the locks on what the accounts share; a choice whose money was refused, or that nobody took up in time, goes back
-//! and another is made. An attempt whose money is held, or whose create may have left, is not touched here.
+//! and another is made. An attempt whose money is held, or whose create may have left, waits until the issuer closed
+//! the hold: given back, it is chosen for again; charged, it is over.
 
 use super::book::Book;
 use super::offers::{Quotes, Work};
@@ -8,7 +9,7 @@ use super::{Entry, Settings, answer};
 use crate::forms::kit::{idem, moment};
 use crate::forms::rent::ComputeOffer;
 use crate::forms::seen::{FundingView, PassSeen, Plan, Take};
-use crate::forms::{AttemptPhase, DenialAt, OrderClass, PermitRow, V1};
+use crate::forms::{AttemptPhase, BoxUsageRow, Closed, DenialAt, OrderClass, PermitRow, V1};
 use crate::names::words;
 use crate::permit::{self, Move};
 use core_pack_api::base::fingerprint::Id;
@@ -49,13 +50,14 @@ impl Entry<'_> {
     }
 
     pub(super) fn place_pass(&self) -> Result<Answer, Refusal> {
-        let mut book = Book::read(self, &self.cx.place);
+        let mut book = Book::read(self);
         let mut due: Vec<PermitRow> = book
             .permits()
             .map(|(_, permit)| permit)
             .filter(|permit| {
                 use AttemptPhase as P;
-                matches!(permit.phase, P::Waiting | P::AwaitYes | P::Issuing)
+                permit::may_stand(permit.phase)
+                    || matches!(permit.phase, P::Waiting | P::AwaitYes | P::Issuing)
             })
             .cloned()
             .collect();
@@ -66,7 +68,7 @@ impl Entry<'_> {
                 OrderClass::Normal => 1,
                 OrderClass::Background => 2,
             };
-            let waits = permit.phase != AttemptPhase::Issuing;
+            let waits = matches!(permit.phase, AttemptPhase::Waiting | AttemptPhase::AwaitYes);
             (waits, class, permit.submitted_at, permit.key)
         });
         let quotes = Quotes::default();
@@ -107,6 +109,9 @@ impl Entry<'_> {
 
     fn advance(&self, permit: &PermitRow, book: &mut Book, quotes: &Quotes) -> Now {
         let now = self.cx.at;
+        if permit::may_stand(permit.phase) {
+            return self.closed(permit, book);
+        }
         let ext = &permit.work.spec.ext;
         let too_late = now
             .0
@@ -184,6 +189,54 @@ impl Entry<'_> {
         }
     }
 
+    /// An attempt that was asked for, and whose hold the issuer may have closed since. Only a hold that was given back
+    /// lets another be asked, and only where nothing was ever shown to stand: a word of the provider alone does not.
+    fn closed(&self, permit: &PermitRow, book: &mut Book) -> Now {
+        let (Some(offer), Some(effect)) = (&permit.plan, permit.effect) else {
+            return Now::Missed(words::BAD_FORM);
+        };
+        let Some(made) = book.made_by(&effect).cloned() else {
+            return Now::Missed(words::NOT_FOUND);
+        };
+        let money = match self.money_of(effect, &permit.key.place) {
+            Ok(money) => money,
+            Err(refusal) => return Now::Missed(refusal.word),
+        };
+        let at = self.cx.at;
+        match money {
+            EffectMoney::Returned if made.resource.is_some() => Now::Missed(words::IN_DOUBT),
+            EffectMoney::Returned => {
+                let Ok(gone) = permit::step(permit, Move::Gone, at) else {
+                    return Now::Missed(words::BUSY);
+                };
+                let word = words::NEVER_CREATED;
+                let denial = denial(&gone, offer, book, word, at, NOT_TAKEN_UP_MS);
+                let moved = self.moved(&gone, Move::Deny(denial), book);
+                if matches!(moved, Now::Moved) {
+                    book.drop_route(self, &permit.key);
+                    book.put_box(BoxUsageRow {
+                        closed: Some(Closed::Returned { at }),
+                        ..made
+                    });
+                }
+                moved
+            }
+            EffectMoney::Settled(seen) if permit.phase == AttemptPhase::AwaitInvoice => {
+                let moved = self.moved(permit, Move::Charged, book);
+                if matches!(moved, Now::Moved) {
+                    let amount = seen.amount;
+                    book.put_box(BoxUsageRow {
+                        closed: Some(Closed::Charged { at, amount }),
+                        ..made
+                    });
+                }
+                moved
+            }
+            EffectMoney::None | EffectMoney::NoRoom => Now::Missed(words::IN_DOUBT),
+            EffectMoney::Reserved(_) | EffectMoney::Settled(_) => Now::Left,
+        }
+    }
+
     /// An attempt that was chosen and waits for its money.
     fn issued(&self, permit: &PermitRow, book: &mut Book) -> Now {
         let (Some(offer), Some(effect)) = (&permit.plan, permit.effect) else {
@@ -216,7 +269,7 @@ impl Entry<'_> {
 }
 
 /// The offer can still be taken up.
-fn in_time(offer: &ComputeOffer, now: Moment) -> bool {
+pub(super) fn in_time(offer: &ComputeOffer, now: Moment) -> bool {
     now < offer.expires && now < offer.latest_accept
 }
 

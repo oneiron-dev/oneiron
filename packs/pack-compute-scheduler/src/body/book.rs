@@ -2,17 +2,17 @@
 //! pass of the loop writes into it as it goes, so that the second order it places sees what the first one took.
 
 use super::{Cut, Entry};
-use crate::forms::stored::Kept;
+use crate::forms::stored::{self, Kept};
 use crate::forms::{
     AccountRow, AttemptKey, AttemptPhase, BoxUsageRow, BucketSnapshotRow, CreditBucketRow,
-    DomainRow, FundingPolicyRow, PermitRow, UnknownRow,
+    DomainRow, FundingPolicyRow, PermitRow, RouteRow, UnknownRow,
 };
 use crate::ledger::{self, Purse};
 use crate::permit;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::rows::store::{Batch, Expected, Row, RowKey};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,12 +29,15 @@ pub(super) struct Book {
     policies: Vec<(Row, FundingPolicyRow)>,
     /// The last reading of each balance.
     readings: BTreeMap<Id, BucketSnapshotRow>,
-    boxes: Vec<BoxUsageRow>,
+    boxes: Vec<(Row, BoxUsageRow)>,
     unknown: Vec<UnknownRow>,
     domains: BTreeMap<Id, (Row, DomainRow)>,
     permits: Vec<(Row, PermitRow)>,
     changed_domains: BTreeSet<Id>,
     changed_permits: BTreeSet<AttemptKey>,
+    changed_boxes: BTreeSet<Id>,
+    /// The routes of attempts that may go another way after all.
+    dropped_routes: Vec<(RowKey, Id)>,
 }
 
 fn forms<T>(rows: Vec<(Row, T)>) -> Vec<T> {
@@ -42,13 +45,10 @@ fn forms<T>(rows: Vec<(Row, T)>) -> Vec<T> {
 }
 
 impl Book {
-    /// What holds at `place`, and for a job of the whole vault every row.
-    pub fn read(entry: &Entry<'_>, place: &Place) -> Book {
-        let cut = if entry.own() {
-            Cut::Inside
-        } else {
-            Cut::Around(place)
-        };
+    /// Every row: a balance is drawn from more than one place, and one that is read in part looks fuller than it is.
+    /// What is enrolled for a place is told apart by [`Book::chains`]; no row of another place is ever answered.
+    pub fn read(entry: &Entry<'_>) -> Book {
+        let cut = Cut::All;
         // A later key is a later reading: the last one of a balance is what is known of it.
         let mut readings = BTreeMap::new();
         for (_, one) in entry.all::<BucketSnapshotRow>(&[], cut) {
@@ -60,12 +60,14 @@ impl Book {
             buckets: entry.all(&[], cut),
             policies: entry.all(&[], cut),
             readings,
-            boxes: forms(entry.all(&[], cut)),
+            boxes: entry.all(&[], cut),
             unknown: forms(entry.all(&[], cut)),
             domains: domains.map(|(row, one)| (one.domain, (row, one))).collect(),
-            permits: entry.all(&[], Cut::Inside),
+            permits: entry.all(&[], cut),
             changed_domains: BTreeSet::new(),
             changed_permits: BTreeSet::new(),
+            changed_boxes: BTreeSet::new(),
+            dropped_routes: Vec::new(),
         }
     }
 
@@ -128,26 +130,31 @@ impl Book {
     ) -> Purse<'a> {
         let balance = &chain.account.billing_domain;
         let permits: Vec<PermitRow> = self.permits.iter().map(|(_, one)| one.clone()).collect();
+        let boxes: Vec<BoxUsageRow> = self.boxes.iter().map(|(_, one)| one.clone()).collect();
         Purse {
             tranches: chain.tranches.clone(),
             reading: self.readings.get(balance),
-            owed: ledger::owed(balance, &self.boxes, &permits, &self.unknown, now, but),
+            owed: ledger::owed(balance, &boxes, &permits, &self.unknown, now, but),
         }
     }
 
-    /// How many boxes the account holds, or is about to.
-    pub fn open_of(&self, account: &AccountRow) -> u32 {
+    /// How many boxes the account holds, or is about to. `but`: the attempt that asks.
+    pub fn open_of(&self, account: &AccountRow, but: Option<&PermitRow>) -> u32 {
         let same =
             |provider: &Name, id: &Id| *provider == account.provider && *id == account.account;
         let mut made: BTreeSet<Id> = self
             .boxes
             .iter()
+            .map(|(_, one)| one)
             .filter(|one| one.gone_at.is_none() && one.closed.is_none())
             .filter(|one| same(&one.provider, &one.account))
             .map(|one| one.effect)
             .collect();
         made.extend(self.permits.iter().filter_map(|(_, one)| {
             let offer = one.plan.as_ref()?;
+            if but.is_some_and(|but| but.key == one.key) {
+                return None;
+            }
             let coming = matches!(one.phase, AttemptPhase::Issuing | AttemptPhase::Requested);
             (coming && same(&offer.provider, &offer.account)).then_some(one.effect)?
         }));
@@ -184,6 +191,28 @@ impl Book {
         }
     }
 
+    /// What one create may have made.
+    pub fn made_by(&self, effect: &Id) -> Option<&BoxUsageRow> {
+        let mut made = self.boxes.iter().map(|(_, one)| one);
+        made.find(|one| one.effect == *effect)
+    }
+
+    pub fn put_box(&mut self, new: BoxUsageRow) {
+        let same = |one: &&mut (Row, BoxUsageRow)| one.1.create_key == new.create_key;
+        if let Some((_, one)) = self.boxes.iter_mut().find(same) {
+            self.changed_boxes.insert(new.create_key);
+            *one = new;
+        }
+    }
+
+    /// The attempt may go another way: nothing stands where it went.
+    pub fn drop_route(&mut self, entry: &Entry<'_>, key: &AttemptKey) {
+        let at = stored::route(key);
+        let route = entry.find::<RouteRow>(&at, Cut::All);
+        self.dropped_routes
+            .extend(route.map(|(row, _)| (at, row.version())));
+    }
+
     /// Every changed row, each once and over the version that was read: a pass whose ground moved writes nothing.
     pub fn writes(&self) -> Batch {
         let mut batch = Batch::new();
@@ -197,6 +226,14 @@ impl Book {
             .filter(|(_, one)| self.changed_permits.contains(&one.key));
         for (row, new) in changed {
             batch = batch.and(new.over(row.place, Some(row)));
+        }
+        let boxes = self.boxes.iter();
+        for (row, new) in boxes.filter(|(_, one)| self.changed_boxes.contains(&one.create_key)) {
+            batch = batch.and(new.over(row.place, Some(row)));
+        }
+        for (at, version) in &self.dropped_routes {
+            let is = Expected::Version(*version);
+            batch = batch.expect(at.clone(), is).delete(at.clone());
         }
         batch
     }

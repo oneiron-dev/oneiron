@@ -161,13 +161,10 @@ pub struct BoxUsageRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Closed {
     /// It was proved that nothing was sent or made.
-    Returned {
-        at: Moment,
-    },
-    Charged {
-        at: Moment,
-        amount: u64,
-    },
+    Returned { at: Moment },
+    /// The Gate says that a hold was charged and not how much of it: this is the whole of what was held, which counts
+    /// against the balance until a reading holds the charge itself.
+    Charged { at: Moment, amount: u64 },
 }
 
 /// One volume or snapshot (`compute.volume_usage`, by storage domain, id and incarnation).

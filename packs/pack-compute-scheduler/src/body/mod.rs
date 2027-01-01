@@ -6,10 +6,12 @@
 
 mod book;
 mod catalog;
+mod lease;
 mod offers;
 mod orders;
 mod place;
 mod settings;
+mod told;
 
 pub use orders::{lease_id, order_id};
 pub use settings::Settings;
@@ -17,6 +19,7 @@ pub use settings::Settings;
 use crate::forms::seen::Written;
 use crate::forms::stored::Kept;
 use crate::forms::{V1, Versioned, encode, read_whole};
+use crate::names::unit::{JPY_MICRO, SECOND, USD_MICRO};
 use crate::names::{op, verb as verbs, words};
 use crate::{PACK, declaration};
 use core_pack_api::base::fingerprint::Id;
@@ -79,9 +82,10 @@ impl CompiledBody for ComputeBody {
         {
             return Ok(Answer::default());
         }
-        if verb.fills.is_some() {
-            told_by_a_provider(cx, core)?;
-        }
+        let told_by = match &verb.fills {
+            Some(_) => Some(told_by_a_provider(cx, core)?),
+            None => None,
+        };
         let input = read_input(verb, &cx.place, input)?;
         let entry = Entry {
             cx,
@@ -100,6 +104,11 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::ORDER_CANCEL => entry.cancel_order(),
             n if n == &verbs::ORDER_STATUS => entry.order_status(),
             n if n == &verbs::LOOP_PLACE => entry.place_pass(),
+            n if n == &verbs::LEASE_RENT_CREDIT_USD => entry.rent_credit(USD_MICRO),
+            n if n == &verbs::LEASE_RENT_CREDIT_JPY => entry.rent_credit(JPY_MICRO),
+            n if n == &verbs::LEASE_RENT_SECONDS => entry.rent_credit(SECOND),
+            n if n == &verbs::RENT_TOLD => entry.rent_told(told_by),
+            n if n == &verbs::EXEC_TOLD => entry.exec_told(told_by),
             _ => Err(refuse(
                 words::NOT_BUILT,
                 format!("{name} is declared and its body is not written yet"),
@@ -177,6 +186,8 @@ fn told_by_a_provider(cx: &ActContext, core: &dyn CoreCalls) -> Result<Name, Ref
 /// Which rows an entry looks for.
 #[derive(Clone, Copy)]
 pub(crate) enum Cut<'a> {
+    /// Every row. What is read so is counted and compared, and never answered.
+    All,
     /// The rows at the act's place and inside it; for a job of the whole vault, every one.
     Inside,
     /// The rows that hold for this place: what the Owner set there or around it.
@@ -201,6 +212,7 @@ impl Entry<'_> {
 
     fn reaches(&self, cut: Cut<'_>, row: &Row) -> bool {
         match cut {
+            Cut::All => true,
             Cut::Inside => self.own() || row.place.is_inside(&self.cx.place),
             Cut::Around(place) => place.is_inside(&row.place),
         }

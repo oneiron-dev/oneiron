@@ -15,8 +15,8 @@ use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::stored::{self, ANY_SKU, Kept};
 use pack_compute_scheduler::forms::{
     Arch, BillUnit, BillUnitClass, ComputeSpec, FillerTrust, FundingTier, IsolationTier, Limits,
-    MeterSource, NetworkEgress, OrderClass, Os, OwnerAttests, PayerBinding, Preemptible, Request,
-    Revision, SettleBasis, SpecExt, V1, WorkloadKind, encode, kit::idem,
+    MeterSource, NetworkEgress, OrderClass, Os, OwnerAttests, PayerBinding, PermitRow, Preemptible,
+    Request, Revision, SettleBasis, SpecExt, V1, WorkloadKind, encode, kit::idem,
 };
 use pack_compute_scheduler::names::{data, key, unit, verb, words};
 use pack_provider_standin::forms::{AccountSeen, ConnectArgs};
@@ -33,6 +33,15 @@ pub const WORKSPACES: [(&str, &str); 2] =
 
 pub fn home() -> Place {
     Place::whole_world(id("home"))
+}
+
+/// Runs the same check on each case in a vault of its own, all at the same time.
+pub fn side_by_side<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| check(case));
+        }
+    });
 }
 
 pub struct Bench {
@@ -69,11 +78,13 @@ impl Bench {
             pack_gpu_jobs::declaration(),
             pack_compute_scheduler::declaration(),
             pack_provider_standin::declaration(),
+            crate::spoof::declaration(),
         ];
         let build = Build::default()
             .with_pack(packs[0].clone(), pack_gpu_jobs::body())
             .with_pack(packs[1].clone(), pack_compute_scheduler::body())
             .with_pack(packs[2].clone(), pack_provider_standin::body())
+            .with_pack(packs[3].clone(), crate::spoof::Spoof)
             .reaching(wire::HOST, &far.service);
         let mut v = Vault::open(build);
         for pack in &packs {
@@ -406,4 +417,12 @@ impl Bench {
 pub fn holds_field(row: &Row, field: &str) -> bool {
     let name = [&[0xa0 | field.len() as u8][..], field.as_bytes()].concat();
     row.body.windows(name.len()).any(|part| part == name) && !encode(&field).is_empty()
+}
+
+/// The one attempt of an order.
+pub fn attempt(b: &mut Bench, order: &str) -> PermitRow {
+    let id = b.order_of(order);
+    let mut rows = b.rows::<PermitRow>().into_iter().map(|(_, one)| one);
+    rows.find(|one| one.key.order == id)
+        .expect("the attempt stands")
 }
