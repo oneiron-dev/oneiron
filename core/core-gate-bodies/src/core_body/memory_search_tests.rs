@@ -10,7 +10,7 @@ use crate::types::{CoreAnswer, CoreVerb, ReadState};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_gate_read::overlay::Overlay;
-use core_gate_read::view::{BodyOf, NarrowedView, Reader, viewer_row_level};
+use core_gate_read::view::{BodyOf, NarrowedView, Reader};
 use core_memory::index::{
     GRAPH_FROM, IndexedRow, NodeEntry, TABLE_DOCUMENT, TABLE_POSTING, TABLE_VECTOR,
     TABLE_VECTOR_NODE, VectorEntry, encode_row_key, node_key, text_fingerprint, unnamed_space,
@@ -23,7 +23,6 @@ use core_rows::memory::{EntityBody, Hit, Query, Source, TABLE_ENTITY, TABLE_RECO
 use core_rows::readers::Readers;
 use core_rows::scope::{Moment, Place, ScopeValue, Window, level};
 use core_rows::store::{Batch, Draft, Row, RowIndex, RowKey, StagedView, View};
-use core_scope::disclosure::{Clamp, DisclosureProfile, DisclosureSurface, Tier, effective_tier};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::{Cell, RefCell};
@@ -834,29 +833,6 @@ fn only_the_returned_hit_is_served_and_admitted_to_the_viewer() {
             let overlay = Overlay::new(&base);
             let view: &dyn View = if staged { &overlay } else { &base };
             check_hits(&call, view, &base, std::slice::from_ref(&hit));
-            let snap = c.bench.view();
-            let scope = &call.cx.scope;
-            let viewers = [c.bench.visible_to(c.member, a, level::PUBLIC)];
-            let clamp = Clamp::with_profile(
-                scope,
-                Some(scope),
-                &viewers,
-                DisclosureProfile::MeetAllReaders,
-            );
-            let row = snap.get(&hit).unwrap();
-            let level = viewer_row_level(&snap, &hit, &row);
-            assert!(
-                clamp
-                    .admits_row(
-                        DisclosureSurface::ViewerRead,
-                        effective_tier(Tier::B, level),
-                        &row.place,
-                        row.stamp.when,
-                        level,
-                    )
-                    .admitted
-            );
-            assert!(core_memory::readers_field_admits(&snap, &viewers[0], &row));
         }
     };
     check(

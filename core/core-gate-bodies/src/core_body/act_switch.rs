@@ -1810,10 +1810,7 @@ mod tests {
     use core_decls::setting::{CompareRule, KeyDecl};
     use core_grant::{LegacyOpeningGrant, words};
     use core_people::PersonKind;
-    use core_project::fold::InForce;
-    use core_project::revision::folded_digest;
-    use core_project::{ProjectId, ProjectState, Seats, Slice};
-    use core_rows::store::{Draft, RowKey};
+    use core_project::{ProjectId, Seats};
 
     const RECEIPTS: Name = Name::new("vault.receipts");
 
@@ -1861,34 +1858,21 @@ mod tests {
 
     fn project(bed: &mut Bed, label: &str, parents: Vec<ProjectId>) -> (ProjectId, Place) {
         let project = ProjectId(id(label));
-        let place = core_project::revision::place_of(project, vault_place().world);
-        let state = InForce {
-            project,
-            state: ProjectState::Started,
-            head: None,
-            seats: Seats {
-                lead: None,
-                board: vec![person("ann")],
-                members: vec![],
-                parents,
-            },
-            goal: None,
-            home_room: id(&format!("room-{label}")),
-            place,
-            slice: Slice::default(),
-            fork: None,
-            folded: folded_digest(&BTreeSet::new()),
-            quarantined: vec![],
-            held_aside: vec![],
+        let owner = person("ann");
+        let seats = Seats {
+            board: vec![owner],
+            parents,
+            ..Seats::default()
         };
-        let table = core_project::TABLE_IN_FORCE;
-        let row = Draft::of(
-            RowKey::by_id(table.clone(), project.0),
-            table,
-            place,
-            &state,
+        let (place, rows) = crate::core_body::part_a::testing::project_birth(
+            &bed.store.snapshot(),
+            &bed.folded,
+            owner,
+            project,
+            vault_place().world,
+            seats,
         );
-        bed.apply(Batch::new().put(row));
+        bed.apply(rows);
         (project, place)
     }
 

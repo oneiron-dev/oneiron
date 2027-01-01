@@ -337,6 +337,33 @@ pub(crate) mod testing {
         }
     }
 
+    pub(crate) fn project_birth(
+        view: &dyn core_rows::store::View,
+        folded: &Folded,
+        owner: PersonId,
+        project: core_project::ProjectId,
+        world: Id,
+        seats: core_project::Seats,
+    ) -> (Place, Batch) {
+        use core_project::{Handed, Revision, RevisionKind, SignedRevision, Slice};
+        let place = core_project::revision::place_of(project, world);
+        let birth = Revision {
+            project,
+            kind: RevisionKind::Birth,
+            follows: None,
+            seats: core_project::normalized(&seats),
+            goal: None,
+            home_room: core_project::revision::home_room_of(project),
+            place,
+            slice: Slice::whole(),
+            at: Moment(1),
+        };
+        let revision = SignedRevision::unsigned(birth, owner);
+        let handed = Handed::new(&folded.people, [owner], false);
+        let rows = core_project::moves::receive(view, &revision, &handed).unwrap();
+        (place, rows)
+    }
+
     pub(crate) fn direct_basis(folded: &Folded, actor: &Holder) -> GrantBasis {
         if !actor
             .as_person()

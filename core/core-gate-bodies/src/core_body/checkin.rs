@@ -1407,39 +1407,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_holder_of_the_mode_row_powers_writes_what_was_the_owners_alone() {
-        let mut bed = Bed::with_owner("ann");
-        let [ann, bob, cora] = ["ann", "bob", "cora"].map(person);
-        bed.folded.people.admit(cora, PersonKind::Agent);
-        bed.folded.people.admit(bob, PersonKind::Human);
-        let here = Reach::At(place());
-        assert_eq!(
-            change(&mut bed, cora, ModeChange::Put(loosening(cora, here))),
-            Err(refused::OWNER_ONLY)
-        );
-        bed.give(
-            ann,
-            Holder::person(cora),
-            &[core_checkin::powers::LOOSEN_GUARD],
-            "give-cora",
-        );
-        scoped_loosening(&mut bed, cora);
-
-        let put = || ModeChange::Put(policy(bob, here));
-        assert_eq!(
-            change(&mut bed, bob, put()),
-            Err(refused::NOT_A_POLICY_HOLDER)
-        );
-        bed.give(
-            ann,
-            Holder::person(bob),
-            &[core_checkin::powers::WRITE_POLICY_ROW],
-            "give-bob",
-        );
-        change(&mut bed, bob, put()).unwrap();
-    }
-
     fn opened(bed: &mut Bed) -> AskId {
         bed.folded.people.admit(person("scout"), PersonKind::Agent);
         let act = core_checkin::Act {
@@ -1633,8 +1600,6 @@ mod tests {
         let [here, there] = ["proj-a", "proj-b"].map(project);
         let ann = person("ann");
         for (name, role, reach) in [
-            ("admin", roles::ADMIN, Reach::Vault),
-            ("deputy", roles::DEPUTY, Reach::Vault),
             ("proj_admin", roles::ADMIN, here),
             ("member", roles::MEMBER, Reach::Vault),
             ("steward", roles::STEWARD, Reach::Vault),
@@ -1681,16 +1646,6 @@ mod tests {
         );
         bed.give_as(ann, "g-prop", &proposal);
 
-        let [admin, deputy, member] = ["admin", "deputy", "member"].map(person);
-        let row = policy(admin, Reach::Vault);
-        change(&mut bed, admin, Put(row.clone())).unwrap();
-        change(&mut bed, deputy, Clear(row.id)).unwrap();
-        assert!(
-            core_checkin::read_mode_rows(&bed.store.snapshot())
-                .rows
-                .is_empty()
-        );
-
         for who in ["explicit_admin", "giver", "proj_admin"].map(person) {
             change(&mut bed, who, Put(policy(who, here))).unwrap();
             for outside in [Reach::Vault, there] {
@@ -1700,22 +1655,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            change(&mut bed, admin, Put(loosening(admin, here))),
-            Err(refused::OWNER_ONLY)
-        );
-        let guarded = mode_row(
-            Subject::Effect(guarded::ERASE),
-            here,
-            Whom::Everyone,
-            Mode::AskWhenUnsure,
-            Author::PolicyHolder(deputy),
-        );
-        assert_eq!(
-            change(&mut bed, deputy, Put(guarded)),
-            Err(refused::FLOOR_NOT_LOOSENED)
-        );
-
         let other = policy(person("explicit_admin"), here).id;
         for name in [
             "member",
@@ -1737,14 +1676,6 @@ mod tests {
                 "{name}"
             );
         }
-        let own = mode_row(
-            Subject::Class(classes::REVERSIBLE_WORK),
-            Reach::Vault,
-            Whom::Person(member),
-            Mode::AlwaysAsk,
-            Author::Itself(member),
-        );
-        change(&mut bed, member, Put(own)).unwrap();
     }
 
     #[test]

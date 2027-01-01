@@ -3168,12 +3168,8 @@ mod tests {
     }
 
     fn project(b: &mut Bench, owner: Holder, tag: &str, others: &[Holder]) -> (Id, Place) {
-        use core_project::{ProjectId, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_project::{ProjectId, Seats};
         let project = ProjectId(id(tag));
-        let place = Place {
-            project: Axis::One(project.0),
-            ..world()
-        };
         let lead = PersonId(owner.id);
         let seats = Seats {
             lead: Some(lead),
@@ -3183,29 +3179,15 @@ mod tests {
                 .chain(others.iter().map(|who| PersonId(who.id)))
                 .collect(),
         };
-        let birth = SignedRevision::unsigned(
-            Revision {
-                project,
-                kind: RevisionKind::Birth,
-                follows: None,
-                seats: core_project::normalized(&seats),
-                goal: None,
-                home_room: id("home"),
-                place,
-                slice: Slice::whole(),
-                at: Moment(1),
-            },
+        let (place, rows) = super::super::testing::project_birth(
+            &b.view(),
+            &b.folded,
             lead,
+            project,
+            world().world,
+            seats,
         );
-        let key = core_project::read::revision_key(project, birth.id());
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(key, core_project::KIND_REVISION, place, &birth)),
-        )
-        .unwrap();
-        let handed = core_project::Handed::new(&b.folded.people, [lead], false);
-        let refresh = core_project::moves::refresh(&b.view(), project, &handed).unwrap();
-        b.apply(owner.id, refresh).unwrap();
+        b.apply(owner.id, rows).unwrap();
         (project.0, place)
     }
 

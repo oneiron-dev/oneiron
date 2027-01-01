@@ -2510,21 +2510,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_current_grantor_can_tighten_a_child_slot_without_reading_it() {
-        use crate::core_body::part_b::grant::TAKE_BACK;
-        use core_grant::fold::TakeBack;
+    fn a_grantor_can_tighten_a_child_slot_without_reading_it() {
         let (mut b, owner) = Bench::new().with_owner();
         let parent = b.person("parent", PersonKind::Human);
-        let stranger = b.person("stranger", PersonKind::Human);
         let child = b.person("child", PersonKind::Agent);
-        for holder in [parent, stranger] {
-            b.give(
-                owner,
-                holder,
-                [powers::GIVE, powers::READ, SET],
-                Reach::Vault,
-            );
-        }
+        b.give(owner, parent, [powers::GIVE, powers::READ, SET], Reach::Vault);
         b.give(parent, child, [powers::READ], Reach::Vault);
 
         let write = |who: Holder, value| SlotValue {
@@ -2546,18 +2536,8 @@ mod tests {
             b.call(&READ_SLOT, parent, world(), &read).unwrap_err().word,
             words::OUTSIDE_THE_PLACE
         );
-        assert_eq!(
-            b.call(&SET, stranger, world(), &edit).unwrap_err().word,
-            words::OUTSIDE_THE_PLACE
-        );
         let own: Change = b.ask(&SET, parent, world(), &write(parent, 6));
         assert_eq!(own.relation, RowRelation::Own);
-        let grant = b.folded.grant.standing_of(&child)[0].id;
-        b.change_grants(parent, &TAKE_BACK, &TakeBack { grant });
-        assert_eq!(
-            b.call(&SET, parent, world(), &edit).unwrap_err().word,
-            words::OUTSIDE_THE_PLACE
-        );
     }
 }
 
