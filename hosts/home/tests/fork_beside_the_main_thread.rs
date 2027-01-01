@@ -96,7 +96,12 @@ impl Desk {
             "--table",
             &table,
         ];
-        self.hook(of, &args, "")
+        let shown = self.hook(of, &args, "");
+        #[cfg(target_os = "macos")]
+        if of.session != self.main.session {
+            crate::mac_session::kept(&self.resident, of.session);
+        }
+        shown
     }
 
     fn end(&self, of: &Process, asked: &str, said: &str) {

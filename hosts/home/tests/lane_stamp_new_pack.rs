@@ -2,6 +2,9 @@
 //! written, and a caller that reserved its copy is given the measured line. A plain forms pack is
 //! left unstamped.
 
+#[path = "lane/probe.rs"]
+mod probe;
+
 use core_pack_api::base::register::Name;
 use core_pack_api::{ContentHash, Declaration, Version};
 use serde_json::{Value, json};
@@ -254,7 +257,7 @@ impl Repo {
         let refs_before = self.refs_and_head();
         let stamp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane/day_stamp.py");
         let text = run(
-            Command::new("nice")
+            probe::command("nice")
                 .current_dir(self.0.path())
                 .args(["-n", "19", "python3", "-I", "-B", "-c", DRIVER])
                 .arg(stamp)

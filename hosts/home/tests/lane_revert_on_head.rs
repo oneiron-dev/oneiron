@@ -1,5 +1,8 @@
 //! Submit a mechanical inverse against today's tree, not the published tip.
 
+#[path = "lane/probe.rs"]
+mod probe;
+
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
@@ -148,7 +151,7 @@ impl Repo {
 
     fn driver(&self, case: Value) -> Value {
         let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane");
-        let text = run(Command::new("python3")
+        let text = run(probe::command("python3")
             .current_dir(self.local.path())
             .args(["-I", "-B", "-c", DRIVER])
             .arg(kit)

@@ -1,6 +1,9 @@
 //! Merge the same two hand-ins in either order. Build the expected pins from the
 //! installed Rust declarations, independently of the scratch build in day_stamp.
 
+#[path = "lane/probe.rs"]
+mod probe;
+
 use core_pack_api::base::register::Name;
 use core_pack_api::{Declaration, Version};
 use host_home as _;
@@ -117,7 +120,7 @@ impl Repo {
         let before = self.git(&["diff"]);
         let stamp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane/day_stamp.py");
         let text = run(
-            Command::new("python3")
+            probe::command("python3")
                 .current_dir(self.0.path())
                 .args(["-I", "-B", "-c", DRIVER])
                 .arg(stamp)

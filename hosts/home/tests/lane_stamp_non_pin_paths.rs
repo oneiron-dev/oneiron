@@ -12,6 +12,9 @@
 //! Case D: every refusal still holds, on any path.
 //! Case E: two orders, one tree, with a dirty index and worktree in the caller.
 
+#[path = "lane/probe.rs"]
+mod probe;
+
 use core_pack_api::Declaration;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
@@ -176,7 +179,7 @@ impl Repo {
         // At the lowest priority: a merge that measures every pack builds them all, and the
         // tests that run beside this one must not starve.
         let text = run(
-            Command::new("nice")
+            probe::command("nice")
                 .current_dir(self.0.path())
                 .args(["-n", "19", "python3", "-I", "-B", "-c", DRIVER])
                 .arg(stamp)
