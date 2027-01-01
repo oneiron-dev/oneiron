@@ -3,7 +3,7 @@
 //! parents, and the moment. "A missing power is a missing verb" (ARCH-0082 `#powers-title`).
 
 use crate::ends::{ActAt, narrowings_for, stands_for};
-use crate::fold::{GrantPart, saw};
+use crate::fold::{Entry, GrantPart, merge_min, saw};
 use crate::role_table::{RoleTable, roles};
 use crate::types::*;
 use crate::words;
@@ -102,36 +102,30 @@ impl Allowed {
                 self.under.push(under);
             }
         }
-        crate::fold::merge_min(&mut self.line_maxima, other.line_maxima);
+        merge_min(&mut self.line_maxima, other.line_maxima);
         self
     }
-    /// Who GAVE the Grant that sets each line's maximum here (the Line join): the giver of the Grant
-    /// under this yes whose maximum on the line is the strictest. The Gate builds the payer's
-    /// permission (`core_line::PayerPermission`) for the proved caller from it.
+    /// The payer's permission traces to the giver of the strictest cited limit on each line.
     pub fn line_givers(&self, part: &GrantPart) -> BTreeMap<Id, Giver> {
         let mut out = BTreeMap::new();
+        let grants = || self.under.iter()
+            .filter_map(|u| u.basis.grant())
+            .filter_map(|id| part.grant(&id).map(|(g, _)| g));
         for (line, most) in &self.line_maxima {
-            let giver = self
-                .under
-                .iter()
-                .filter_map(|u| u.basis.grant())
-                .filter_map(|id| part.grant(&id).map(|(g, _)| g))
-                .find(|g| g.line_maxima.get(line) == Some(most))
-                // A maximum lowered by a proved end not folded yet differs from the folded
-                // number: the Grant under this yes that names the line set it.
-                .or_else(|| {
-                    self.under.iter().filter_map(|u| u.basis.grant()).filter_map(|id| part.grant(&id).map(|(g, _)| g)).find(|g| g.line_maxima.contains_key(line))
-                })
-                .map(|g| g.giver);
-            if let Some(giver) = giver {
-                out.insert(*line, giver);
+            // A proved lowering may precede the folded value. Prefer an exact match,
+            // otherwise keep the first cited grant that names the line.
+            for grant in grants() {
+                let Some(limit) = grant.line_maxima.get(line) else { continue };
+                if limit == most {
+                    out.insert(*line, grant.giver);
+                    break;
+                }
+                out.entry(*line).or_insert(grant.giver);
             }
         }
         out
     }
-}
 
-impl Allowed {
     /// [`Allowed::line_givers`] for a yes of [`judge_act`]: a line that a proved narrowing not
     /// folded yet ADDED to a Grant under this yes is on no stored Grant; its maximum is that
     /// Grant's, and the payer's permission traces to that Grant's giver, as it will once the
@@ -151,6 +145,16 @@ impl Allowed {
 }
 
 impl Verdict {
+    fn for_holder(actor: &Holder, result: Result<(Basis, BTreeMap<Id, u64>), Refusal>) -> Self {
+        match result {
+            Ok((basis, line_maxima)) => Self::Yes(Allowed {
+                under: vec![Under { holder: *actor, basis }],
+                line_maxima,
+            }),
+            Err(r) => Self::No(r),
+        }
+    }
+
     pub fn is_yes(&self) -> bool {
         matches!(self, Verdict::Yes(_))
     }
@@ -199,39 +203,27 @@ pub(crate) fn owner_grant_at(person: PersonId, part: &GrantPart, people: &People
 /// ("revocations project onto concurrent history", the same anchor; GR-3).
 pub(crate) fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
     let Some(e) = part.grants.get(id) else {
-        return at.is_none().then(|| part.house_room_grants.get(id)).flatten().map(Cow::Borrowed);
+        if at.is_some() {
+            return None;
+        }
+        return part.house_room_grants.get(id).map(Cow::Borrowed);
     };
-    if let Some(act) = at.and_then(|a| a.act) {
-        // Card T2: the Grant as it stood for this act, with every narrowing that had not seen it.
+    if let Some(history) = at
+        && let Some(act) = history.act
+    {
         if !stands_for(part, id, &act) {
             return None;
         }
         let (narrowings, lower) = narrowings_for(part, id, &act)?;
-        let mut known = version_of_widenings(e, act.parents, act.ancestry).into_owned();
-        // A lowering folded already reaches only the acts it had not seen.
-        let reaches = |by: &Option<ActId>| by.is_none_or(|b| act.reaches_by(&b));
-        let unseen = e.widenings.iter().rev().take_while(|(w, _)| !saw(act.parents, act.ancestry, w)).count();
+        let mut known = version_of_widenings(e, history).into_owned();
         if e.widenings.iter().all(|(w, _)| saw(act.parents, act.ancestry, w)) {
-            known.line_maxima = e.maxima_with(reaches);
+            known.line_maxima = e.maxima_with(|by| by.is_none_or(|b| act.reaches_by(&b)));
             known.narrowings = narrowings;
         } else {
-            // The act is judged under the Grant before the first widening it had not seen: that
-            // version's lowerings reach it by the same rule, and each later version only lowers.
-            let first = e.widenings.len() - unseen;
-            if let Some((lowered, given)) = e.lowered_before.get(first).filter(|(l, _)| unseen > 0 && !l.is_empty()) {
-                let mut most = crate::fold::maxima_of(given, lowered, reaches);
-                for later in e.widenings[first + 1..].iter().map(|(_, g)| g).chain(std::iter::once(&e.grant)) {
-                    crate::fold::merge_min(&mut most, later.line_maxima.clone());
-                }
-                known.line_maxima = most;
-            }
-            // Every narrowing of the versions the act is judged under stays (kept by
-            // `version_of_widenings`); the proved ones not folded yet are added.
+            // The earlier versions may contain additional narrowings.
             known.narrowings.extend(narrowings);
         }
-        for (line, most) in lower {
-            known.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
-        }
+        merge_min(&mut known.line_maxima, lower);
         return Some(Cow::Owned(known));
     }
     if e.state != GrantState::Standing {
@@ -241,23 +233,31 @@ pub(crate) fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtPar
     if !e.stood_at(a.parents, a.ancestry) {
         return None;
     }
-    Some(version_of_widenings(e, a.parents, a.ancestry))
+    Some(version_of_widenings(e, a))
 }
 
-/// The Grant as an act with these parents knew it: a widening it had not seen does not count.
-fn version_of_widenings<'p>(e: &'p crate::fold::Entry, parents: &[ActId], ancestry: &Ancestry) -> Cow<'p, Grant> {
-    let a = AtParents { parents, ancestry, act: None };
-    let unknown = e.widenings.iter().rev().take_while(|(act, _)| !saw(a.parents, a.ancestry, act)).count();
-    if unknown == 0 {
+/// Roll back the unseen suffix of widenings. Later versions can only narrow
+/// the powers and lower the line limits of the version the act knew.
+fn version_of_widenings<'p>(e: &'p Entry, at: AtParents<'_>) -> Cow<'p, Grant> {
+    let first = e.widenings.iter()
+        .rposition(|(act, _)| saw(at.parents, at.ancestry, act))
+        .map_or(0, |last| last + 1);
+    let Some((_, before)) = e.widenings.get(first) else {
         return Cow::Borrowed(&e.grant);
+    };
+    let mut known = before.clone();
+    if let Some(act) = at.act
+        && let Some((lowered, given)) = e.lowered_before.get(first)
+        && !lowered.is_empty()
+    {
+        known.line_maxima = crate::fold::maxima_of(given, lowered, |by| {
+            by.is_none_or(|b| act.reaches_by(&b))
+        });
     }
-    let first = e.widenings.len() - unknown;
-    let mut known = e.widenings[first].1.clone();
-    for later in e.widenings[first + 1..].iter().map(|(_, g)| g).chain(std::iter::once(&e.grant)) {
-        known.narrowings.extend(later.narrowings.iter().cloned());
-        for (line, most) in &later.line_maxima {
-            known.line_maxima.entry(*line).and_modify(|m| *m = (*m).min(*most)).or_insert(*most);
-        }
+    let later = e.widenings[first + 1..].iter().map(|(_, grant)| grant);
+    for grant in later.chain(std::iter::once(&e.grant)) {
+        known.narrowings.extend(grant.narrowings.iter().cloned());
+        merge_min(&mut known.line_maxima, &grant.line_maxima);
     }
     Cow::Owned(known)
 }
@@ -491,12 +491,10 @@ pub(crate) fn grant_gives(
         }
         id = sponsor_basis;
     }
-    for _ in 0..depth {
-        let Some(left) = walk.remaining.checked_sub(1) else {
-            return Ok(None);
-        };
-        walk.remaining = left;
-    }
+    let Some(left) = walk.remaining.checked_sub(usize::from(depth)) else {
+        return Ok(None);
+    };
+    walk.remaining = left;
     loop {
         let Some(g) = version_of(part, &id, at_parents) else {
             return Ok(None);
@@ -543,7 +541,7 @@ pub(crate) fn grant_gives(
         if !named {
             return Ok(None);
         }
-        crate::fold::merge_min(&mut maxima, g.line_maxima.clone());
+        merge_min(&mut maxima, &g.line_maxima);
         let parent = if g.kind.is_delegate() {
             let Some(parent) = g.parent else {
                 return Ok(None);
@@ -741,10 +739,7 @@ pub fn judge_with(
     parents: &ParentChain,
     now: Moment,
 ) -> Verdict {
-    match holds(actor, power, at, part, table, people, parents, now, false) {
-        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
-        Err(r) => Verdict::No(r),
-    }
+    Verdict::for_holder(actor, holds(actor, power, at, part, table, people, parents, now, false))
 }
 
 /// [`judge_with`] for the fold's use: the judgement of an act by the Grants as they stood at its
@@ -768,10 +763,7 @@ pub fn judge_at(
     ancestry: &Ancestry,
 ) -> Verdict {
     let at_parents = Some(AtParents { parents, ancestry, act: None });
-    match holds_at(actor, power, at, part, table, people, chain, now, false, at_parents) {
-        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
-        Err(r) => Verdict::No(r),
-    }
+    Verdict::for_holder(actor, holds_at(actor, power, at, part, table, people, chain, now, false, at_parents))
 }
 
 /// The judgement of deferred work (GR15): `actor` may use `power` at `at` now under EXACTLY the
@@ -912,10 +904,8 @@ pub fn judge_act(
     now: Moment,
     act: &ActAt<'_>,
 ) -> Verdict {
-    match holds_at(actor, power, at, part, table, people, chain, now, false, Some(AtParents::of_act(act))) {
-        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
-        Err(r) => Verdict::No(r),
-    }
+    let history = Some(AtParents::of_act(act));
+    Verdict::for_holder(actor, holds_at(actor, power, at, part, table, people, chain, now, false, history))
 }
 
 /// [`judge_with`] for an act that runs on a machine: GR-8, "An agent's Grant counts on a machine
@@ -989,9 +979,7 @@ pub fn judge_all_with(
             Verdict::No(r) => return Verdict::No(r),
             Verdict::Yes(a) => {
                 all.under.extend(a.under);
-                for (line, most) in a.line_maxima {
-                    all.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
-                }
+                merge_min(&mut all.line_maxima, a.line_maxima);
             }
         }
     }

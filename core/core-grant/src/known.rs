@@ -1,22 +1,37 @@
-//! The part as an act's own ancestors knew it (card T2; ARCH-0040 `#vault-authority`: "a grant
-//! authorizes only its own causal descendants").
-//!
-//! Grant's own signed acts (a give, a narrowing, a take-back or give-up, a delegation, a pass) are
-//! judged on what their signer held AT THE ACT'S PARENTS, never on the part as folded so far: the
-//! fold meets two acts of one moment in either order, and the authority of each must be the same in
-//! both. An end the act had not seen does not take its authority away here; it reaches the act by
-//! the one rule of [`crate::ends::reaches_whole`], met in both orders.
+//! A Grant authorizes only its causal descendants (ARCH-0040, card T2). Signed
+//! acts must see the same authority in either fold order. Unseen ends reach
+//! an act through [`crate::ends::reaches_whole`] outside this projection.
 
+use crate::act_power::LegacyOpeningGrant;
+use crate::ends::EndCause;
 use crate::fold::GrantPart;
 use crate::types::GrantState;
 use core_vault::ActId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Old rows may record only a single end, or an end without an act id.
+fn project_end(
+    known: &BTreeSet<ActId>,
+    state: &mut GrantState,
+    ends: &mut BTreeMap<ActId, EndCause>,
+    ended_by: &mut Option<ActId>,
+    cause: &mut Option<EndCause>,
+) {
+    if *state != GrantState::Ended {
+        return;
+    }
+    if ends.is_empty() && ended_by.is_none_or(|by| known.contains(&by)) {
+        return;
+    }
+    ends.retain(|act, _| known.contains(act));
+    (*state, *ended_by, *cause) = match ends.first_key_value() {
+        Some((&by, &how)) => (GrantState::Ended, Some(by), Some(how)),
+        None => (GrantState::Standing, None, None),
+    };
+}
 
 impl GrantPart {
-    /// The part as an act that knew exactly the acts in `known` saw it: a Grant whose give it had
-    /// not seen is absent; a Grant whose end it had not seen stands; a widening or a narrowing it had
-    /// not seen is not applied (a maximum lowered by it included); a take-back it had not seen is
-    /// not held.
+    /// Reconstruct grants, roles and openings visible at an act's parents.
     pub(crate) fn as_known(&self, known: &BTreeSet<ActId>) -> GrantPart {
         let unseen = |act: &Option<ActId>| act.is_some_and(|a| !known.contains(&a));
         let mut out = self.clone();
@@ -27,10 +42,14 @@ impl GrantPart {
         for e in out.grants.values_mut() {
             if let Some(first) = e.widenings.iter().position(|(act, _)| !known.contains(act)) {
                 e.grant = e.widenings[first].1.clone();
-                e.given_by = first.checked_sub(1).map(|i| e.widenings[i].0).or(e.started_by);
+                e.given_by = first
+                    .checked_sub(1)
+                    .map(|i| e.widenings[i].0)
+                    .or(e.started_by);
                 e.widenings.truncate(first);
                 e.narrowed_by.clear();
-                (e.lowered_by, e.maxima_given) = e.lowered_before.get(first).cloned().unwrap_or_default();
+                (e.lowered_by, e.maxima_given) =
+                    e.lowered_before.get(first).cloned().unwrap_or_default();
                 e.lowered_before.truncate(first);
             }
             if !e.lowered_by.is_empty() {
@@ -39,20 +58,19 @@ impl GrantPart {
             }
             if !e.narrowed_by.is_empty() {
                 let acts = std::mem::take(&mut e.narrowed_by);
-                let kept: Vec<_> = e.grant.narrowings.drain(..).zip(acts.iter().copied().chain(std::iter::repeat(None))).filter(|(_, by)| !unseen(by)).collect();
-                (e.grant.narrowings, e.narrowed_by) = kept.into_iter().unzip();
+                (e.grant.narrowings, e.narrowed_by) = std::mem::take(&mut e.grant.narrowings)
+                    .into_iter()
+                    .zip(acts.into_iter().chain(std::iter::repeat(None)))
+                    .filter(|(_, by)| !unseen(by))
+                    .unzip();
             }
-            if e.state == GrantState::Ended && !e.ends.is_empty() {
-                e.ends.retain(|act, _| known.contains(act));
-                match e.ends.first_key_value().map(|(a, c)| (*a, *c)) {
-                    Some((first, how)) => (e.ended_by, e.cause) = (Some(first), Some(how)),
-                    None => (e.state, e.ended_by, e.cause) = (GrantState::Standing, None, None),
-                }
-            } else if e.state == GrantState::Ended && unseen(&e.ended_by) {
-                e.state = GrantState::Standing;
-                e.ended_by = None;
-                e.cause = None;
-            }
+            project_end(
+                known,
+                &mut e.state,
+                &mut e.ends,
+                &mut e.ended_by,
+                &mut e.cause,
+            );
         }
         for ids in out.by_holder.values_mut() {
             ids.retain(|id| out.grants.contains_key(id));
@@ -65,46 +83,39 @@ impl GrantPart {
             .into_iter()
             .filter_map(|(cell, hist)| hist.as_known(known).map(|h| (cell, h)))
             .collect();
-        out.legacy_take_backs.retain(|_, rec| {
-            if !rec
-                .snapshot
+        let sources_known = |grant: &LegacyOpeningGrant| {
+            grant
                 .source_ids
                 .iter()
-                .all(|sid| known.contains(&ActId(*sid)))
-            {
+                .all(|id| known.contains(&ActId(*id)))
+        };
+        out.legacy_take_backs.retain(|_, rec| {
+            if !sources_known(&rec.snapshot) {
                 return false;
             }
             rec.ends.retain(|act, _| known.contains(act));
-            rec.ended_by = rec.ends.first_key_value().map(|(a, _)| *a);
-            rec.cause = rec.ends.first_key_value().map(|(_, c)| *c);
-            !rec.ends.is_empty()
+            let Some((&by, &how)) = rec.ends.first_key_value() else {
+                return false;
+            };
+            rec.ended_by = Some(by);
+            rec.cause = Some(how);
+            true
         });
         out.legacy_openings.retain(|_, entry| {
-            entry
-                .grant
-                .source_ids
-                .iter()
-                .all(|sid| known.contains(&ActId(*sid)))
-        });
-        for (id, entry) in &mut out.legacy_openings {
-            if entry.grant.state == GrantState::Ended && !entry.ends.is_empty() {
-                entry.ends.retain(|act, _| known.contains(act));
-                match entry.ends.first_key_value().map(|(a, c)| (*a, *c)) {
-                    Some((first, how)) => (entry.ended_by, entry.cause) = (Some(first), Some(how)),
-                    None => {
-                        entry.grant.state = GrantState::Standing;
-                        entry.ended_by = None;
-                        entry.cause = None;
-                    }
-                }
-            } else if entry.grant.state == GrantState::Ended && unseen(&entry.ended_by) {
-                entry.grant.state = GrantState::Standing;
-                entry.ended_by = None;
-                entry.cause = None;
+            if !sources_known(&entry.grant) {
+                return false;
             }
-            let _ = id;
-        }
-        out.translated_grants.retain(|id, _| out.grants.contains_key(id));
+            project_end(
+                known,
+                &mut entry.grant.state,
+                &mut entry.ends,
+                &mut entry.ended_by,
+                &mut entry.cause,
+            );
+            true
+        });
+        out.translated_grants
+            .retain(|id, _| out.grants.contains_key(id));
         out
     }
 }

@@ -94,8 +94,6 @@ pub const ACT_KINDS: &[Name] = &[
     act_kinds::ROLE_POWER_CHANGE,
 ];
 
-// --- Payloads -----------------------------------------------------------------------------------
-
 /// One line of the engine's default Grants (ARCH-0093 1.5): given by the build, never an Owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultLine {
@@ -240,8 +238,6 @@ pub fn payload<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a payload of plain data encodes")
 }
 
-// --- The part -----------------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
     pub(crate) grant: Grant,
@@ -297,7 +293,7 @@ pub(crate) type Lowerings = Vec<(Option<ActId>, BTreeMap<Id, u64>)>;
 pub(crate) fn maxima_of(given: &BTreeMap<Id, u64>, lowered: &Lowerings, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
     let mut out = given.clone();
     for (_, set) in lowered.iter().filter(|(by, _)| applies(by)) {
-        merge_min(&mut out, set.clone());
+        merge_min(&mut out, set);
     }
     out
 }
@@ -317,10 +313,7 @@ impl Entry {
                 let (first, how) = self.ends.first_key_value().map(|(a, c)| (*a, *c)).expect("an end was just kept");
                 (self.ended_by, self.cause) = (Some(first), Some(how));
             }
-            None => {
-                self.ended_by = self.ended_by.or(by);
-                self.cause = self.cause.or(Some(cause));
-            }
+            None => self.cause = self.cause.or(Some(cause)),
         }
     }
 
@@ -520,39 +513,27 @@ impl GrantPart {
     /// A Delegate's Grant whose parent Grant has ended has no standing: it is met with its parent
     /// at each use, so the stored state says what the judgement on use says.
     pub fn standing_of(&self, holder: &Holder) -> Vec<&Grant> {
-        let mut out: Vec<&Grant> = self
-            .by_holder
-            .get(holder)
-            .into_iter()
-            .flatten()
-            .filter(|id| self.stands_with_parents(id))
-            .filter_map(|id| self.grants.get(id))
-            .map(|e| &e.grant)
-            .collect();
-        if let Some(gid) = self.house_room_by_holder.get(holder)
-            && let Some(g) = self.house_room_grants.get(gid)
-        {
-            out.push(g);
-        }
-        out
+        self.grants_for(holder, |id| self.stands_with_parents(id))
     }
     /// Every Grant of a holder, standing or ended, explicit Grants in id order followed by any
     /// derived automatic house-room Talk Grant.
     pub(crate) fn all_of(&self, holder: &Holder) -> Vec<&Grant> {
-        let mut out: Vec<&Grant> = self
-            .by_holder
+        self.grants_for(holder, |_| true)
+    }
+
+    fn grants_for(&self, holder: &Holder, include: impl Fn(&GrantId) -> bool) -> Vec<&Grant> {
+        let house = self.house_room_by_holder
+            .get(holder)
+            .and_then(|id| self.house_room_grants.get(id));
+        self.by_holder
             .get(holder)
             .into_iter()
             .flatten()
+            .filter(|id| include(id))
             .filter_map(|id| self.grants.get(id))
             .map(|e| &e.grant)
-            .collect();
-        if let Some(gid) = self.house_room_by_holder.get(holder)
-            && let Some(g) = self.house_room_grants.get(gid)
-        {
-            out.push(g);
-        }
-        out
+            .chain(house)
+            .collect()
     }
     /// Standing, and for a Delegate's Grant, its chain of parents standing too.
     fn stands_with_parents(&self, id: &GrantId) -> bool {
@@ -1264,8 +1245,6 @@ fn apply_opened(
     }
 }
 
-// --- The rules ----------------------------------------------------------------------------------
-
 /// The first Owner and the engine's default Grants, once, on an empty part (step 2, 4.5; GR-10).
 fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     if part.first_done || !part.grants.is_empty() {
@@ -1390,8 +1369,11 @@ fn check_pass_make_basis(auth: &GrantPart, basis: &Basis, power: &Name) -> Resul
     Ok(())
 }
 
-pub(crate) fn merge_min(into: &mut BTreeMap<Id, u64>, from: BTreeMap<Id, u64>) {
-    for (line, most) in from {
+pub(crate) fn merge_min(
+    into: &mut BTreeMap<Id, u64>,
+    from: impl std::borrow::Borrow<BTreeMap<Id, u64>>,
+) {
+    for (&line, &most) in from.borrow() {
         into.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
     }
 }
@@ -2380,8 +2362,6 @@ pub fn would_leave_no_owner(person: PersonId, part: &GrantPart, people: &PeopleP
     let left = owners(part, people);
     !left.is_empty() && left.iter().all(|p| *p == person)
 }
-
-// --- Holders that are not persons: a pack's own Grant, and the take-back of a holder ------------
 
 /// The standing Grants of a holder, in id order: what the Gate takes back when a machine is
 /// unpaired or a pack is removed (grant-1: Grant cannot tell a gone machine or pack from one that

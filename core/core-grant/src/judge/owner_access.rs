@@ -38,7 +38,7 @@ pub struct OwnerAccessIn<'a> {
     pub recording_now: Moment,
     /// Value in force of `grant.agent_access_pauses_after_unused_ms`.
     pub pause_after: &'a Value,
-    /// Whether the effective risky Setting key `<first>.owner_open.<rest>` is `true`.
+    /// Retained for callers reading the old Setting. It grants no authority.
     pub setting_open: bool,
 }
 
@@ -54,6 +54,7 @@ pub struct OwnerAccessAtIn<'a> {
     pub chain: &'a ParentChain,
     pub act_moment: Moment,
     pub act: &'a ActAt<'a>,
+    /// Replaying a legacy Setting alone never grants authority.
     pub setting_open: bool,
 }
 
@@ -71,7 +72,6 @@ pub fn owner_access(
     if let Some((grant, giver)) = named_grant(input, person, &last_use_of) {
         return OwnerAccess::Named { grant, giver };
     }
-    let _ = input.setting_open;
     OwnerAccess::Closed
 }
 
@@ -136,7 +136,6 @@ pub fn owner_access_at(input: &OwnerAccessAtIn<'_>) -> OwnerAccess {
     if let Some((grant, giver)) = named_grant_at(input, person, at_parents) {
         return OwnerAccess::Named { grant, giver };
     }
-    let _ = input.setting_open;
     OwnerAccess::Closed
 }
 
@@ -147,45 +146,36 @@ fn named_grant(
 ) -> Option<(GrantId, PersonId)> {
     let key = owner_open_key(input.verb.as_str())?;
     let power = setting_key_power(&key)?;
-    let holder = Holder::person(person);
+    let branch_power = crate::act_power::act_power_name(input.verb.as_str());
     input
         .grants
-        .standing_of(&holder)
+        .standing_of(&Holder::person(person))
         .into_iter()
-        .filter(|g| grant_opens_live(g, person, &power, input, last_use_of))
+        .filter(|g| {
+            grant_matches_power_and_reach(
+                g,
+                person,
+                &power,
+                branch_power.as_ref(),
+                input.at,
+                input.chain,
+                input.authority_now,
+            )
+        })
+        .filter(|g| {
+            crate::access::paused(
+                g,
+                last_use_of(&g.id),
+                input.pause_after,
+                input.people,
+                input.recording_now,
+            )
+            .is_ok()
+        })
         .filter_map(|g| {
             strict_owner_giver(g, person, input.grants, input.people).map(|giver| (g.id, giver))
         })
         .min_by_key(|(id, _)| *id)
-}
-
-fn grant_opens_live(
-    g: &Grant,
-    person: PersonId,
-    power: &Name,
-    input: &OwnerAccessIn<'_>,
-    last_use_of: &impl Fn(&GrantId) -> Option<Moment>,
-) -> bool {
-    let branch_power = crate::act_power::act_power_name(input.verb.as_str());
-    if !grant_matches_power_and_reach(
-        g,
-        person,
-        power,
-        branch_power.as_ref(),
-        input.at,
-        input.chain,
-        input.authority_now,
-    ) {
-        return false;
-    }
-    crate::access::paused(
-        g,
-        last_use_of(&g.id),
-        input.pause_after,
-        input.people,
-        input.recording_now,
-    )
-    .is_ok()
 }
 
 fn grant_matches_power_and_reach(
@@ -215,6 +205,20 @@ fn grant_matches_power_and_reach(
     })
 }
 
+fn giver_and_parent(
+    grant: &Grant,
+    holder: PersonId,
+    people: &PeoplePart,
+) -> Option<(PersonId, GrantId)> {
+    let Giver::Person(giver) = grant.giver else {
+        return None;
+    };
+    if giver == holder || !people.is_in(&giver) {
+        return None;
+    }
+    Some((giver, grant.parent?))
+}
+
 /// Strict provenance: distinct `Giver::Person` who is currently a live Owner AND whose standing
 /// Owner Grant is `g.parent` (`grant.parent == Some(own_standing)`).
 pub(crate) fn strict_owner_giver(
@@ -223,13 +227,7 @@ pub(crate) fn strict_owner_giver(
     grants: &GrantPart,
     people: &PeoplePart,
 ) -> Option<PersonId> {
-    let Giver::Person(giver) = g.giver else {
-        return None;
-    };
-    if giver == holder || !people.is_in(&giver) {
-        return None;
-    }
-    let parent = g.parent?;
+    let (giver, parent) = giver_and_parent(g, holder, people)?;
     let parent_is_live_owner = grants
         .standing_of(&Holder::person(giver))
         .into_iter()
@@ -275,13 +273,7 @@ pub(crate) fn strict_owner_giver_at(
     people: &PeoplePart,
     at: Option<AtParents<'_>>,
 ) -> Option<PersonId> {
-    let Giver::Person(giver) = g.giver else {
-        return None;
-    };
-    if giver == holder || !people.is_in(&giver) {
-        return None;
-    }
-    let parent = g.parent?;
+    let (giver, parent) = giver_and_parent(g, holder, people)?;
     let parent_stood = candidates(grants, &Holder::person(giver), at)
         .into_iter()
         .any(|own| {
