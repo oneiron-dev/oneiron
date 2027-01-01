@@ -2367,7 +2367,7 @@ fn after_commit(gate: &mut Gate, cx: &Receiving, thens: Vec<Then>, report: &mut 
         match then {
             Then::RebuildTables if !rebuilt => {
                 rebuilt = true;
-                match crate::open::rebuild_tables(gate, cx.times) {
+                match crate::open::rebuild_tables(gate) {
                     Ok(()) => {}
                     // In this wave `open` is a stub: the row is kept and the tables wait for it.
                     Err(r) if r.word == crate::words::NOT_BUILT => {}

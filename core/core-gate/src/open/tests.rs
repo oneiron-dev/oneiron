@@ -317,14 +317,14 @@ fn pk_4_a_compiled_pack_is_in_the_tables_and_its_verbs_are_inert_until_it_is_ins
 
     let (_, b) = core_pack::install(&gate.store.snapshot(), &mail, vault_place()).expect("the install's rows");
     commit_rows(&mut gate, b"install", b, at(2_000));
-    rebuild_tables(&mut gate, at(2_000)).expect("rebuilt");
+    rebuild_tables(&mut gate).expect("rebuilt");
     assert!(gate.verbs.get(&send).is_none(), "a candidate's verbs do not run (PK-4)");
     let verdict = Verdict { hash: mail.content_hash(), passed: true };
     let b = core_pack::record_verdict(&gate.store.snapshot(), &mail.name, verdict, vault_place()).expect("the verdict's rows");
     commit_rows(&mut gate, b"verdict", b, at(2_001));
     assert!(gate.verbs.get(&send).is_none(), "the table of verbs moves only when it is built again");
     assert!(!gate.store.markers(&core_pack::WORK_REBUILD_VERB_TABLE).is_empty(), "the install owes the rebuild");
-    rebuild_tables(&mut gate, at(2_002)).expect("rebuilt");
+    rebuild_tables(&mut gate).expect("rebuilt");
     assert!(matches!(gate.verbs.get(&send).map(|r| &r.body), Some(VerbBody::Pack(_))), "installed, on, its body here");
     assert!(gate.verbs.runs_here(&mail.name));
     assert_eq!(gate.folded.store_seq, gate.seq(), "the rebuild keeps the folded state current");

@@ -7333,7 +7333,7 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
     }
     if changed(&core_pack::TABLE_CATALOGUE) {
         // A stub in this copy (`gate.not_built`): ignored, as the brief says.
-        let _ = crate::open::rebuild_tables(gate, times);
+        let _ = crate::open::rebuild_tables(gate);
     }
 }
 

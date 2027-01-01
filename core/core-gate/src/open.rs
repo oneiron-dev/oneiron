@@ -932,11 +932,7 @@ fn rooting_left_undone(gate: &Gate) -> Option<Start> {
     }
 }
 
-/// Builds the tables of declarations and the table of verbs again from the catalogue as it is
-/// now (after an install, a switch, a removal: the marker `pack.rebuild_verb_table`), hands each
-/// notion its table (`commit::set_kinds`), and keeps both on the Gate.
-#[allow(dead_code)] // a seam for tick.rs (the marker `pack.rebuild_verb_table`) and call.rs (an install), built beside this
-pub(crate) fn rebuild_tables(gate: &mut Gate, _times: Times) -> Result<(), Refusal> {
+pub(crate) fn rebuild_tables(gate: &mut Gate) -> Result<(), Refusal> {
     rebuild_with(gate, &core_decl()?)
 }
 

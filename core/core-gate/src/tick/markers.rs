@@ -159,7 +159,7 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     // Need G2: a pack the catalogue no longer holds in any state but "removed" keeps no told mark and no place in the feed.
-    if let Err(r) = crate::open::rebuild_tables(gate, pass.times)
+    if let Err(r) = crate::open::rebuild_tables(gate)
         .and_then(|()| super::hear::drop_removed(gate, pass))
     {
         pass.refuse(r);
