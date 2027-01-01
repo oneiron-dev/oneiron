@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -82,13 +82,13 @@ impl Shell {
         self.init_in(text(&self.home), moved, path, args)
     }
 
-    pub fn runs(&self, moved: Option<&str>, path: &str, script: &str) -> Vec<String> {
+    pub fn runs(&self, path: &str, script: &str) -> Vec<String> {
         let program = ["/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin"]
             .iter()
             .map(|dir| Path::new(dir).join(self.name))
             .find(|file| file.is_file())
             .expect("the shell is on this machine");
-        let mut command = self.command(program.as_os_str(), text(&self.home), moved, path);
+        let mut command = self.command(program.as_os_str(), text(&self.home), None, path);
         command.args(["-i", "-c", script]);
         let (code, out, err) = Shell::ends(command);
         assert_eq!(code, 0, "{err}");
@@ -105,6 +105,64 @@ impl Shell {
         file
     }
 
+    pub fn check_path(
+        &self,
+        file: &Path,
+        script: &str,
+        before: Option<&str>,
+        after: &str,
+        permissions: u32,
+    ) {
+        let bin = self.home.join(".oneiron/bin");
+        let other = self.outside("other bin");
+        let decoy = self.program(&other, "decoy");
+        let path = format!("{0}:{1}:/usr/bin:{1}:/bin", text(&other), text(&bin));
+        let (code, snippet, warning) = self.init(None, &path, &["--no-shell-changes"]);
+        assert_eq!(code, 0, "{warning}");
+        assert_eq!(warning.lines().count(), 1);
+        assert!(warning.contains(text(&decoy)), "{warning}");
+        if let Some(bytes) = before {
+            assert_eq!(fs::read_to_string(file).unwrap(), bytes);
+        } else {
+            assert!(snippet.starts_with("# oneiron PATH\n") && !file.exists());
+        }
+        let before = before.map(|s| format!("{s}\n")).unwrap_or_default();
+        let (code, installed, _) = self.init(None, &path, &[]);
+        assert_eq!((code, installed), (0, format!("{}\n", text(file))));
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            format!("{before}{snippet}")
+        );
+        assert!(!bin.exists() && !self.outside("ran").exists());
+
+        let engine = self.program(&bin, "first");
+        let on_path = format!("{}:{}:{SYSTEM}", text(&bin), text(&other));
+        assert_eq!(self.runs(&path, script), [text(&engine), "first", &on_path]);
+        assert!(self.outside("ran").exists());
+        write(file, &format!("{before}{snippet}{after}"), permissions);
+        let inode = fs::metadata(file).unwrap().ino();
+        let (code, _, warning) = self.init(None, &on_path, &[]);
+        assert_eq!((code, warning.as_str()), (0, ""));
+        assert_eq!(fs::metadata(file).unwrap().ino(), inode);
+
+        let tricky = self
+            .home
+            .join("a''b \"q\" \\d\\'c $HOME (touch x) $(touch y) `touch z` * ? #n ;e");
+        let second = self.program(&tricky.join("bin"), "second");
+        let dest = text(&tricky);
+        let (code, line, _) = self.init(None, SYSTEM, &["--to", dest, "--no-shell-changes"]);
+        assert_eq!(code, 0);
+        for _ in 0..2 {
+            assert_eq!(self.init(None, SYSTEM, &["--to", dest]).0, 0);
+            assert_eq!(mode(file), permissions);
+            assert_eq!(
+                fs::read_to_string(file).unwrap(),
+                format!("{before}{line}{after}")
+            );
+        }
+        assert_eq!(self.runs(SYSTEM, script)[..2], [text(&second), "second"]);
+        assert_eq!(fs::read_dir(self.outside("work")).unwrap().count(), 0);
+    }
     /// Bad arguments are usage, a home or an engine home that is not the person's own folder is refused, and nothing is written.
     pub fn refuses_what_is_not_in_the_home(&self) {
         let home = text(&self.home);
@@ -180,8 +238,6 @@ impl Shell {
         );
     }
 
-    /// A startup file that is a link, a folder, in a read-only folder or `not_ours` is refused and stays as it is.
-    /// `file` names the startup file under a moved configuration.
     pub fn refuses_the_startup_files(&self, file: &str, not_ours: &[&str]) {
         let at = |name: &str| (self.home.join(name), self.home.join(name).join(file));
         let kept = self.home.join("kept");

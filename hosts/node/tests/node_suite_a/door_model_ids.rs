@@ -13,12 +13,13 @@ use core_store::{Store, WriteHandle};
 use host_node::door::{ask, door_in};
 use host_node::forms::Forms;
 use proofs_host::linking_pack::{WALK, link, linking, node};
-use proofs_host::program::log_in_a_home_of_its_own;
+use proofs_host::program::{log_in_a_home_of_its_own, read, text};
 use proofs_host::{Build, Machine, Vault};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,6 +122,25 @@ fn numbered_machine() -> Machine {
     machine
 }
 
+fn served<T: Send>(
+    host: &mut host_node::Host,
+    keys: &Path,
+    client: impl FnOnce(&Path) -> T + Send,
+) -> T {
+    let door = door_in(keys);
+    let listener = UnixListener::bind(&door).unwrap();
+    std::fs::set_permissions(&door, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            let result = catch_unwind(AssertUnwindSafe(|| client(&door)));
+            ask(&door, "stop", &json!({})).unwrap();
+            result
+        });
+        host.serve_listeners(&door, None, vec![listener]).unwrap();
+        call.join().unwrap().unwrap_or_else(|e| resume_unwind(e))
+    })
+}
+
 fn call(door: &Path, params: Value) -> Value {
     let answer = ask(door, "call", &params).unwrap();
     assert_eq!(answer["result"]["answer"], "done", "{answer}");
@@ -189,22 +209,12 @@ fn through_door(door: &Path, proved: Vec<Value>) -> (Value, Value, Value) {
     assert!(whole.get("result").is_some(), "{whole}");
     assert_eq!(detached(json!("sp1"))["result"], whole["result"]);
     for at in ["sp9", "laptop:sp1"] {
-        assert!(
-            detached(json!(at))["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains(at)
-        );
+        assert!(text(&detached(json!(at))["error"]["message"]).contains(at));
     }
     let bad = json!({"verb":CLAIM,"args":claim("laptop:en1"),"id_view":"model"});
     let refused = ask(door, "call", &bad).unwrap();
     assert_eq!(refused["error"]["data"]["word"], "host.door_frame");
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("laptop:en1")
-    );
+    assert!(text(&refused["error"]["message"]).contains("laptop:en1"));
     assert!(refused.get("result").is_none());
     let oracle = ask(door, "resolve_model_id", &json!({"id":"en1"})).unwrap();
     assert_eq!(oracle["error"]["code"], -32601);
@@ -236,22 +246,12 @@ fn canonical_before_judgment_and_only_the_marked_view_gets_a_second_rendering() 
         }
         proved.push(params);
     }
-    let socket = door_in(&machine.keys());
-    let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let client = std::thread::spawn({
-        let door = socket.clone();
-        move || {
-            let result = std::panic::catch_unwind(|| through_door(&door, proved));
-            ask(&door, "stop", &json!({})).unwrap();
-            result.unwrap()
-        }
+    let (key, plain, shown) = served(&mut host, &machine.keys(), |door| {
+        through_door(door, proved)
     });
-    host.serve_listeners(&socket, None, vec![listener]).unwrap();
-    let (key, plain, shown) = client.join().unwrap();
     let snapshot = host.gate().store_snapshot();
     for result in [&plain, &shown] {
-        let handed: core_gate::Receipt = serde_json::from_value(result["receipt"].clone()).unwrap();
+        let handed: core_gate::Receipt = read(&result["receipt"]);
         assert_eq!(result["receipt"], json!(handed), "every id in full");
         assert_eq!(
             (handed.call, &handed.verb, handed.place),
@@ -260,7 +260,7 @@ fn canonical_before_judgment_and_only_the_marked_view_gets_a_second_rendering() 
         let kept = core_gate::commit::read_receipt(&snapshot, &handed.id);
         assert_eq!(kept, None, "a plain read leaves no receipt");
     }
-    let raw = core_base::hex::decode_vec_any_case(plain["output_raw"].as_str().unwrap()).unwrap();
+    let raw = core_base::hex::decode_vec_any_case(text(&plain["output_raw"])).unwrap();
     assert_eq!(forms.output(&READ, &raw).unwrap(), plain["output"]);
     program_reads_and_reuses_short_id(forms, key, raw);
 }
@@ -315,104 +315,14 @@ fn program_reads_and_reuses_short_id(forms: Forms, key: Value, raw: Vec<u8>) {
 }
 
 #[test]
-fn talk_post_resolves_typed_person_short_id_and_ignores_prose_at_mention() {
-    use core_rows::conversation::TurnBody;
-    use core_rows::store::View;
-    use pack_room_participation::wake_rule::{
-        NewTurn, UnnamedWake, WakeCause, WakeableRoom, whom_a_turn_wakes,
-    };
-    use pack_talk::kept_forms::{TurnKept, turn_row_key};
-    use pack_talk::turn_plan::PlanRefused;
-    use proofs_host::program::read;
-    use std::collections::BTreeSet;
-
-    let talk = pack_talk::declaration();
-    let build = Build::default()
-        .with_pack(talk.clone(), pack_talk::body())
-        .opening_with(|opening| opening.forms.push(pack_talk::forms));
-    let mut vault = Vault::open(build);
-    // Admit Nyx before the first tick numbers the older rows of the vault.
-    let nyx = vault.let_in_agent("Nyx", Some(place())).person;
-    vault.install(&talk);
-    vault.never_ask_for_reversible_work();
-    let room = vault.make_room(place(), &[nyx]);
-    let view = vault.host().gate().store_snapshot();
-    assert_eq!(Gate::resolve_model_id(&view, "pr1"), Some(nyx.0));
-
-    let socket = door_in(&vault.machine.keys());
-    let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let door = socket.clone();
-    let client = std::thread::spawn(move || {
-        let post = |head: &Value, addressed: Value, text: &str| {
-            json!({"verb":"talk.turn.post", "place":place(), "args":{
-                "placing":{"room":room, "head":head, "addressed":addressed},
-                "parts":[{"text":text}], "end":"Complete"
-            }})
-        };
-        let result = std::panic::catch_unwind(|| {
-            let typed = post(&Value::Null, json!([{"Person":"pr1"}]), "Hello");
-            let sent = call(&door, typed);
-            let head = &sent["output"]["turn"];
-            let handle = post(head, json!([{"Handle":"pr1"}]), "By name");
-            let refused = ask(&door, "call", &handle).unwrap();
-            let plain = call(&door, post(head, json!([]), "@Nyx, is pr1 your id?"));
-            (sent, refused, plain)
-        });
-        ask(&door, "stop", &json!({})).unwrap();
-        result.unwrap()
-    });
-    let host = vault.host();
-    host.serve_listeners(&socket, None, vec![listener]).unwrap();
-    let (typed, handle, plain) = client.join().unwrap();
-    let nobody = PlanRefused::HandleNamesNobody("pr1".into());
-    let error = &handle["error"]["data"];
-    assert_eq!(error["word"], nobody.word().as_str(), "{handle}");
-    assert_eq!(error["why"], nobody.reason());
-
-    // Run the room's wake rule on the stamped names. Nyx is its only agent.
-    let view = host.gate().store_snapshot();
-    let around = WakeableRoom {
-        wakeable: &BTreeSet::from([nyx.0]),
-        watchers: &BTreeSet::new(),
-        unnamed_wake: UnnamedWake::Nobody,
-        host: None,
-        writers_companion: None,
-    };
-    let recorded = |post: &Value| {
-        let key = turn_row_key(room, read(&post["output"]["turn"]));
-        let body: TurnBody = view.get(&key).unwrap().read_in_form().unwrap();
-        let kept: TurnKept = core_rows::form::decode(&body.kept).unwrap();
-        let turn = NewTurn {
-            speaker: &body.author,
-            speaker_is_human: true,
-            named_agents: &kept.addressed_to,
-            answers_turn_of: None,
-            task_holders: &BTreeSet::new(),
-            explicitly_addressed: !kept.addressed_to.is_empty(),
-            thread_participants: &BTreeSet::new(),
-        };
-        let wakes = whom_a_turn_wakes(&turn, &around).unwrap();
-        (kept.addressed_to, wakes)
-    };
-    let (addressed_to, wakes) = recorded(&typed);
-    assert_eq!(addressed_to, [nyx.0]);
-    assert_eq!(wakes.get(&nyx.0), Some(&WakeCause::Named));
-    let (addressed_to, wakes) = recorded(&plain);
-    assert!(addressed_to.is_empty());
-    assert!(wakes.is_empty());
-}
-
-#[test]
 fn talk_post_typed_handle_succeeds_and_refuses_cleanly_in_room_with_scoped_seat() {
     use core_gate::core_body::part_b::people::{RENAME, RenameArgs};
     use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
-    use core_rows::conversation::TurnBody;
     use core_rows::scope::{Axis, Window};
-    use core_rows::store::View;
-    use pack_talk::kept_forms::{TurnKept, turn_row_key};
-    use pack_talk::turn_plan::PlanRefused;
-    use proofs_host::program::read;
+    use pack_room_participation::wake_rule::{
+        NewTurn, UnnamedWake, WakeCause, WakeableRoom, whom_a_turn_wakes,
+    };
+    use std::collections::BTreeSet;
 
     let talk = pack_talk::declaration();
     let build = Build::default()
@@ -428,7 +338,6 @@ fn talk_post_typed_handle_succeeds_and_refuses_cleanly_in_room_with_scoped_seat(
     vault.install(&talk);
     vault.never_ask_for_reversible_work();
 
-    // Rename Nyx -> NyxPrime (keeps "Nyx" as alias) and Former -> ExMember (keeps "Former" as alias).
     for (person, label) in [(nyx.person, "NyxPrime"), (departed.person, "ExMember")] {
         let ans = vault.owner_answer(
             RENAME,
@@ -449,148 +358,90 @@ fn talk_post_typed_handle_succeeds_and_refuses_cleanly_in_room_with_scoped_seat(
     let other_room = vault.make_room(other_place, &[outsider.person]);
     vault.remove_person(departed.person);
 
-    let socket = door_in(&vault.machine.keys());
-    let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let door = socket.clone();
-    let client = std::thread::spawn(move || {
-        let post = |head: &Value, addressed: Value, text: &str| {
-            json!({"verb":"talk.turn.post", "place":place(), "args":{
-                "placing":{"room":room, "head":head, "addressed":addressed},
-                "parts":[{"text":text}], "end":"Complete"
-            }})
+    let snapshot = vault.host().gate().store_snapshot();
+    assert_eq!(Gate::resolve_model_id(&snapshot, "pr1"), Some(nyx.person.0));
+    let keys = vault.machine.keys();
+    served(vault.host(), &keys, |door| {
+        let post = |head: &Value, addressed: Value, words: &str| {
+            json!({
+                "verb":"talk.turn.post","place":place(),
+                "args":{"placing":{"room":room,"head":head,"addressed":addressed},
+                    "parts":[{"text":words}],"end":"Complete"}
+            })
         };
-        let result = std::panic::catch_unwind(|| {
-            let by_label = call(
-                &door,
-                post(&Value::Null, json!([{"Handle":"NyxPrime"}]), "By label"),
+        let around = WakeableRoom {
+            wakeable: &BTreeSet::from([nyx.person.0]),
+            watchers: &BTreeSet::new(),
+            unnamed_wake: UnnamedWake::Nobody,
+            host: None,
+            writers_companion: None,
+        };
+        let mut head = Value::Null;
+        for (addressed, words, named) in [
+            (json!([{"Person":"pr1"}]), "Hello", true),
+            (json!([{"Handle":"NyxPrime"}]), "By label", true),
+            (json!([{"Handle":"Nyx"}]), "By alias", true),
+            (json!([]), "@Nyx, is pr1 your id?", false),
+        ] {
+            head = call(door, post(&head, addressed, words))["output"]["turn"].take();
+            let read_turn = call(
+                door,
+                json!({"verb":"talk.read.turn","place":place(),
+                "args":{"room":room,"turn":head}}),
             );
-            let head = &by_label["output"]["turn"];
-            let by_alias = call(&door, post(head, json!([{"Handle":"Nyx"}]), "By alias"));
-            let head = &by_alias["output"]["turn"];
-            let outsider_refused = ask(
-                &door,
-                "call",
-                &post(head, json!([{"Handle":"Outsider"}]), "Outsider"),
-            )
-            .unwrap();
-            let unknown_refused = ask(
-                &door,
-                "call",
-                &post(head, json!([{"Handle":"Ghost"}]), "Unknown"),
-            )
-            .unwrap();
-            let put_out_label_refused = ask(
-                &door,
-                "call",
-                &post(head, json!([{"Handle":"ExMember"}]), "Put out label"),
-            )
-            .unwrap();
-            let put_out_alias_refused = ask(
-                &door,
-                "call",
-                &post(head, json!([{"Handle":"Former"}]), "Put out alias"),
-            )
-            .unwrap();
-            (
-                by_label,
-                by_alias,
-                outsider_refused,
-                unknown_refused,
-                put_out_label_refused,
-                put_out_alias_refused,
-            )
-        });
-        ask(&door, "stop", &json!({})).unwrap();
-        result.unwrap()
+            let row = &read_turn["output"]["turn"]["row"];
+            let ids: Vec<Id> = read(&row["addressed_to"]);
+            let expected: Vec<_> = named.then_some(nyx.person.0).into_iter().collect();
+            assert_eq!(ids, expected, "{words}");
+            let turn = NewTurn {
+                speaker: &read(&row["author"]),
+                speaker_is_human: true,
+                named_agents: &ids,
+                answers_turn_of: None,
+                task_holders: &BTreeSet::new(),
+                explicitly_addressed: !ids.is_empty(),
+                thread_participants: &BTreeSet::new(),
+            };
+            let wakes = whom_a_turn_wakes(&turn, &around).unwrap();
+            assert_eq!(wakes.len(), usize::from(named));
+            assert_eq!(wakes.get(&nyx.person.0), named.then_some(&WakeCause::Named));
+        }
+        for handle in ["pr1", "Outsider", "Ghost", "ExMember", "Former"] {
+            let params = post(&head, json!([{"Handle":handle}]), "unknown here");
+            let reply = ask(door, "call", &params).unwrap();
+            let error = &reply["error"]["data"];
+            assert_eq!(error["word"], "talk.not_in_room", "{reply}");
+            assert_eq!(
+                error["why"],
+                format!(
+                    "a handle addressed names nobody on the roster of the room; address the person by id, or by the name they carry: {handle}"
+                )
+            );
+        }
     });
-    {
-        let host = vault.host();
-        host.serve_listeners(&socket, None, vec![listener]).unwrap();
-    }
-    let (
-        by_label,
-        by_alias,
-        outsider_refused,
-        unknown_refused,
-        put_out_label_refused,
-        put_out_alias_refused,
-    ) = client.join().unwrap();
 
-    // Valid label and renamed alias succeed without scope.audience_wider and stamp addressed_to.
-    let view = vault.host().gate().store_snapshot();
-    for sent in [&by_label, &by_alias] {
-        let key = turn_row_key(room, read(&sent["output"]["turn"]));
-        let body: TurnBody = view.get(&key).unwrap().read_in_form().unwrap();
-        let kept: TurnKept = core_rows::form::decode(&body.kept).unwrap();
-        assert_eq!(kept.addressed_to, [nyx.person.0]);
-    }
-
-    // Outsider, unknown, and put-out handles refuse with talk.not_in_room, never scope.audience_wider.
-    for (handle, resp) in [
-        ("Outsider", &outsider_refused),
-        ("Ghost", &unknown_refused),
-        ("ExMember", &put_out_label_refused),
-        ("Former", &put_out_alias_refused),
-    ] {
-        let nobody = PlanRefused::HandleNamesNobody(handle.into());
-        let error = &resp["error"]["data"];
-        assert_eq!(error["word"], "talk.not_in_room", "{resp}");
-        assert_eq!(error["word"], nobody.word().as_str(), "{resp}");
-        assert_eq!(error["why"], nobody.reason(), "{resp}");
-    }
-
-    // Scoped agent reading its own room sees mates' labels/aliases, sees None/no aliases for the
-    // put-out member, and cannot read labels of non-roster people.
-    let owner_id = vault.owner_person();
-    let own_roster: Option<ScopeRoster> = vault.done_by(
-        Some(nyx.key),
-        READ_ROSTER,
-        &ScopeRosterQuery {
-            of: room,
+    let owner = vault.owner_person();
+    let mut roster = |of, at| -> Option<ScopeRoster> {
+        let args = ScopeRosterQuery {
+            of,
             within: Window::ALWAYS,
             labels: true,
-        },
-        place(),
-    );
-    let own_roster = own_roster.expect("scoped agent sees its own room roster");
-    assert_eq!(
-        own_roster.member(&nyx.person.0).unwrap().label.as_deref(),
-        Some("NyxPrime")
-    );
-    assert!(
-        own_roster
-            .aliases
-            .contains(&(nyx.person.0, "Nyx".to_string()))
-    );
-    assert_eq!(
-        own_roster.member(&mate.person.0).unwrap().label.as_deref(),
-        Some("Mara")
-    );
-    assert!(own_roster.member(&owner_id.0).unwrap().label.is_some());
-    let departed_member = own_roster
-        .member(&departed.person.0)
-        .expect("put-out member remains in room history");
-    assert!(!departed_member.in_now);
-    assert_eq!(departed_member.label, None);
-    assert_eq!(own_roster.aliases_of(&departed.person.0).count(), 0);
-    assert!(own_roster.member(&outsider.person.0).is_none());
-    assert_eq!(own_roster.aliases_of(&outsider.person.0).count(), 0);
-
-    let other_roster: Option<ScopeRoster> = vault.done_by(
-        Some(nyx.key),
-        READ_ROSTER,
-        &ScopeRosterQuery {
-            of: other_room,
-            within: Window::ALWAYS,
-            labels: true,
-        },
-        other_place,
-    );
-    assert_eq!(
-        other_roster, None,
-        "scoped agent cannot read labels of a room it is not in"
-    );
+        };
+        vault.done_by(Some(nyx.key), READ_ROSTER, &args, at)
+    };
+    let own = roster(room, place()).unwrap();
+    for (person, label) in [(nyx.person, "NyxPrime"), (mate.person, "Mara")] {
+        assert_eq!(own.member(&person.0).unwrap().label.as_deref(), Some(label));
+    }
+    assert!(own.aliases.contains(&(nyx.person.0, "Nyx".into())));
+    assert!(own.member(&owner.0).unwrap().label.is_some());
+    let former = own.member(&departed.person.0).unwrap();
+    assert!(!former.in_now && former.label.is_none());
+    assert!(own.member(&outsider.person.0).is_none());
+    for person in [departed.person, outsider.person] {
+        assert_eq!(own.aliases_of(&person.0).count(), 0);
+    }
+    assert_eq!(roster(other_room, other_place), None);
 }
 
 /// Successive immutable snapshots published to an already walked set of forms.
@@ -640,9 +491,7 @@ impl SteadyClock for Counting {
     }
 }
 
-/// Three reads that may run beside each other, asked in one `calls` line while the step profile is on: the run log has a
-/// record of each of the Owner's two, and of each what its reads were made of, a walk of the graph. The one between
-/// them, of a person who is not the Owner, leaves none.
+// The Owner's two reads in a mixed batch should leave distinct nonzero traces.
 #[test]
 fn each_recorded_read_of_a_calls_line_has_a_step_record_of_its_own() {
     let name = "each_recorded_read_of_a_calls_line_has_a_step_record_of_its_own";
@@ -659,8 +508,6 @@ fn each_recorded_read_of_a_calls_line_has_a_step_record_of_its_own() {
     assert!(!walked.contains(&"0"), "{log}");
 }
 
-/// Serves a vault of two linked nodes with the profile on from its open, and asks its door for three walks in one line:
-/// two of the Owner's, and between them one of Ben's, who may read there.
 fn three_walks_in_a_line() {
     let (links, body) = linking();
     let build = Build::default().with_pack(links.clone(), body);
@@ -694,20 +541,10 @@ fn three_walks_in_a_line() {
             "args_raw":from
         })
     });
-    let door = door_in(&vault.machine.keys());
-    let listener = UnixListener::bind(&door).unwrap();
-    std::fs::set_permissions(&door, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let client = std::thread::spawn({
-        let door = door.clone();
-        move || {
-            let answered = ask(&door, "calls", &json!({"calls":calls}));
-            ask(&door, "stop", &json!({})).unwrap();
-            answered.unwrap()
-        }
+    let keys = vault.machine.keys();
+    let line = served(vault.host(), &keys, |door| {
+        ask(door, "calls", &json!({"calls":calls})).unwrap()
     });
-    let host = vault.host();
-    host.serve_listeners(&door, None, vec![listener]).unwrap();
-    let line = client.join().unwrap();
     for at in 0..3 {
         let answer = &line["result"]["answers"][at]["result"]["answer"];
         assert_eq!(answer, "done", "{line}");

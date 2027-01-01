@@ -14,7 +14,6 @@ struct Codex {
     hooks: Value,
 }
 
-/// Whether the hooks are emitted for this binding.
 fn emits(binding: &Path) -> bool {
     let mut command = Command::new(env!("CARGO_BIN_EXE_company_codex"));
     command
@@ -31,7 +30,6 @@ fn mode(path: &Path, mode: u32) {
 }
 
 impl Codex {
-    /// The seat's binding with these fields put over its own.
     fn binding(&self, name: &str, env: Value, more: Value) -> PathBuf {
         let company = &self.company;
         let own = json!({"ONEIRON_DOOR":company.seats, "ONEIRON_AS":company.lead.folder,
@@ -54,11 +52,28 @@ impl Codex {
             .filter(|command| command.contains("company_codex"))
             .collect();
         assert_eq!(own.len(), 1);
-        let mut words = own[0]
-            .split_whitespace()
-            .map(|word| word.trim_matches('\''));
-        let mut command = Command::new(words.next().unwrap());
-        command.args(words).env_clear();
+        let (exe, args) = own[0].split_once(" hook ").unwrap();
+        let (name, binding) = args.split_once(" --binding ").unwrap();
+        assert_eq!(name, event);
+        let exe = fs::canonicalize(exe.trim_matches('\'')).unwrap();
+        assert_eq!(
+            exe,
+            fs::canonicalize(env!("CARGO_BIN_EXE_company_codex")).unwrap()
+        );
+        let binding = fs::canonicalize(binding.trim_matches('\'')).unwrap();
+        assert_eq!(
+            binding,
+            self.company
+                .new
+                .join(".oneiron/kit.txt")
+                .canonicalize()
+                .unwrap()
+        );
+        let mut command = Command::new(exe);
+        command
+            .args(["hook", name, "--binding"])
+            .arg(binding)
+            .env_clear();
         let wrong = json!({"ONEIRON_DOOR":self.company.door, "ONEIRON_AS":self.company.carrier.folder, "ONEIRON_PLACE":"{}",
             "ONEIRON_ROOM":"other", "ONEIRON_TABLE":"not json", "ONEIRON_SESSION":"other", "ONEIRON_PROGRAM":"/bin/false"});
         for (name, value) in wrong.as_object().unwrap() {
@@ -87,7 +102,6 @@ impl Codex {
         path
     }
 
-    /// The session's newest turn: its end and its words, and how many turns the session has.
     fn newest(&self, session: &str) -> (String, String, usize) {
         let mut turns = self.company.session(session);
         let count = turns.len();
@@ -109,17 +123,19 @@ fn company_codex_hooks() {
         hooks: Value::Null,
     };
     let binding = seat.binding("new/.oneiron/kit.txt", json!({}), json!({}));
-    // Emitted twice, each event has one command of ours beside what stood there, and no key or door in it.
-    let prior = json!({"other":true, "hooks":{"Stop":[{"hooks":[{"type":"command", "command":"/usr/bin/other"}]}]}});
-    fs::write(settings.join("hooks.json"), prior.to_string()).unwrap();
-    assert!(emits(&binding) && emits(&binding));
-    let emitted = fs::read_to_string(settings.join("hooks.json")).unwrap();
-    assert!(!emitted.contains("ONEIRON_") && !emitted.contains("sh -c"));
-    seat.hooks = serde_json::from_str(&emitted).unwrap();
-    assert_eq!(
-        (&seat.hooks["other"], &seat.hooks["hooks"]["Stop"][0]),
-        (&json!(true), &prior["hooks"]["Stop"][0])
-    );
+    let prior = json!([{"hooks":[{"type":"command", "command":"/usr/bin/other"}]}]);
+    let original = json!({"other":true, "hooks":{"Stop":prior, "PreToolUse":prior}});
+    let config = settings.join("hooks.json");
+    fs::write(&config, original.to_string()).unwrap();
+    assert!(emits(&binding));
+    let once = fs::read_to_string(&config).unwrap();
+    assert!(emits(&binding));
+    assert_eq!(fs::read_to_string(&config).unwrap(), once);
+    assert!(!once.contains("ONEIRON_") && !once.contains("sh -c"));
+    seat.hooks = serde_json::from_str(&once).unwrap();
+    assert_eq!(seat.hooks["other"], true);
+    assert_eq!(seat.hooks["hooks"]["Stop"][0], prior[0]);
+    assert_eq!(seat.hooks["hooks"]["PreToolUse"], prior);
 
     // No binding that names the Owner's door, his key, an unread place or a far host, or that others read.
     let link = seat.company.file("link.seat");
@@ -169,10 +185,8 @@ fn company_codex_hooks() {
             && !shown.contains(text(&plan["note"])),
         "{shown}"
     );
-    assert_eq!(
-        (seat.newest("one").0, seat.newest("one").2),
-        ("Incomplete".into(), 1)
-    );
+    let (end, _, turns) = seat.newest("one");
+    assert_eq!((&*end, turns), ("Incomplete", 1));
     // Its stop completes that turn with the transcript's words, never with the event's own.
     seat.transcript("one.jsonl", "one", &[(asked, "All seven are in order.")]);
     seat.send(

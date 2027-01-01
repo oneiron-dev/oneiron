@@ -1,7 +1,6 @@
-//! The clock of a house (`host clock`) at a door that is slow or silent once a wake is taken: slowness stops no turn
-//! and loses no wake, silence stops a turn one lease after the last moment that its wake stood, and a wake that ended
-//! is over as soon as that is heard.
+//! The real clock renews a wake from the time its door read it, even when the reply arrives late.
 
+use crate::clock_profiles::plan;
 use proofs_host::between::Between;
 use proofs_host::native::{Clock, House};
 use proofs_host::program::{now_ms, wait_for};
@@ -14,9 +13,7 @@ use std::time::{Duration, Instant};
 
 const READ: &str = "talk.wake.read";
 const TAKE: &str = "talk.wake.take";
-/// How long a turn outlives the last moment that its wake stood. All times here are in milliseconds.
 const LEASE: u64 = 10_000;
-/// How long a slow door takes for an answer.
 const SLOW: u64 = 3_000;
 
 fn rests(ms: u64) {
@@ -24,37 +21,29 @@ fn rests(ms: u64) {
 }
 
 fn waits_while(flag: &AtomicBool) {
-    while flag.load(SeqCst) {
-        rests(10);
-    }
+    wait_for("door released", || (!flag.load(SeqCst)).then_some(()));
 }
 
-/// A house whose lead may be woken, with what its harness does next.
 fn house(mode: &str) -> House {
     let h = House::new();
     h.limits(1, 10, 60);
     h.control("resumed");
-    plans(&h, mode);
+    plan(&h, mode);
     h
 }
 
-fn plans(h: &House, mode: &str) {
-    h.plan(mode, |nonce| format!("said {nonce}"));
-}
-
-/// The clock at the door `between`, run by this crate's own program: cargo builds that one for these tests, so it is
-/// the clock of this tree. The `oneiron` that serves the vault is of another crate and may be older.
 fn starts(h: &House, between: &Between) -> Clock {
-    let program = env!("CARGO_BIN_EXE_host-node");
-    Clock::started_by(program, h, &h.clocked_at(&between.door))
+    Clock::started_by(
+        env!("CARGO_BIN_EXE_host-node"),
+        h,
+        &h.clocked_at(&between.door),
+    )
 }
 
 fn ms(row: &Value, key: &str) -> u64 {
     row[key].as_u64().expect("a time")
 }
 
-/// Every look at a taken wake is answered after three seconds. Its turn starts, runs on for longer than a lease and
-/// ends as it would at a quick door: one take, one start, one end.
 #[test]
 fn a_door_that_answers_after_three_seconds_stops_no_turn() {
     let h = house("hold");
@@ -86,23 +75,26 @@ fn a_door_that_answers_after_three_seconds_stops_no_turn() {
     assert_eq!(h.wake()["takes"], 1);
 }
 
-/// The door falls silent while a turn runs. Its answer to the first look comes six seconds late and counts from when
-/// the door read it; the one to the second look comes too late. So the turn is told to end one lease after the last
-/// moment that its wake stood, and not before, and the late answer grants nothing. No look is asked on top of another.
+// The first delayed answer still counts from the read. A later answer cannot extend the lease.
 #[test]
 fn a_silent_door_stops_the_turn_at_the_end_of_its_lease() {
     let h = house("tree");
     let silent = Arc::new(AtomicBool::new(false));
-    // When the door had read each look, and whether it was silent by then.
-    let looks = Arc::new(Mutex::new(Vec::new()));
+    let looks = Arc::new(Mutex::new((None, Vec::new())));
     let between = Between::new(&h.vault.seats, {
         let (silent, looks) = (silent.clone(), looks.clone());
         move |call| {
             if call["verb"] == READ {
                 let nth = {
-                    let mut looks = looks.lock().unwrap();
-                    looks.push((now_ms(), silent.load(SeqCst)));
-                    looks.iter().filter(|(_, silent)| *silent).count()
+                    let mut observations = looks.lock().unwrap();
+                    let (last, late) = &mut *observations;
+                    if silent.load(SeqCst) {
+                        late.push(now_ms());
+                    } else {
+                        *last = Some(now_ms());
+                        return None;
+                    }
+                    late.len()
                 };
                 match nth {
                     0 => {}
@@ -118,15 +110,16 @@ fn a_silent_door_stops_the_turn_at_the_end_of_its_lease() {
     wait_for("the tree", || h.trace("detached").pop());
     silent.store(true, SeqCst);
     let term = wait_for("TERM", || h.trace("term").into_iter().next());
-    let looks = looks.lock().unwrap().clone();
+    let (before, waited) = looks.lock().unwrap().clone();
     silent.store(false, SeqCst);
-    let (heard, waited): (Vec<_>, Vec<_>) = looks.into_iter().partition(|(_, silent)| !silent);
-    assert!(waited.len() <= 2, "one look at a time: {waited:?}");
+    assert!(
+        (1..=2).contains(&waited.len()),
+        "one look at a time: {waited:?}"
+    );
     // The harness dates what it is told by the clock that only goes on, and the start has its moment by both.
     let start = h.events("start").pop().unwrap();
     let term = ms(&term, "at") + ms(&start, "wall_ms") - ms(&start, "elapsed_ms");
-    // The first look of the silence was asked after the last answer before it was heard.
-    let (before, first) = (heard.last().unwrap().0, waited[0].0);
+    let (before, first) = (before.unwrap(), waited[0]);
     assert!(
         before + LEASE <= term,
         "{} ms too soon",
@@ -144,9 +137,6 @@ fn a_silent_door_stops_the_turn_at_the_end_of_its_lease() {
     assert_eq!((h.events("start").len(), h.trace("start").len()), (1, 1));
 }
 
-/// The first look at a taken wake is answered late, by three seconds and then by more than a lease. The wake waits for
-/// a word that still permits something, and its turn starts. A pause that is heard in that wait ends it at once, and
-/// nothing starts.
 #[test]
 fn a_taken_wake_waits_to_hear_before_it_is_lost() {
     let h = house("normal");
@@ -172,7 +162,7 @@ fn a_taken_wake_waits_to_hear_before_it_is_lost() {
     let clock = starts(&h, &between);
     for (n, waits) in [(1, SLOW), (2, LEASE + 1_000)] {
         late.store(waits, SeqCst);
-        plans(&h, "normal");
+        plan(&h, "normal");
         h.timer(1, &[]);
         let end = h.taken_end(n);
         assert_eq!(end["outcome"], "complete", "{waits} ms");

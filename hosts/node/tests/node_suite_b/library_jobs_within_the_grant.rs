@@ -1,29 +1,18 @@
-//! Library jobs from the asking to the one return, over the real Gate and the packs as they are:
-//! the library holds, an operator approves, and the GPU queue's own bound order runs on a scope
-//! kept in memory. No device, network or model. The figures here are the test Owner's Settings; no
-//! pack and no host compiles one.
-
-use core_gate::core_body::part_a::{scope, setting};
-use core_gate::core_body::part_b::grant;
-use core_gate::types::{CallAnswer, CallId, CallReq};
+//! Library approval, queue execution and return share one frozen ticket.
+use crate::{
+    laboratory::{self, Scope, card, id},
+    seats::team::{self, Team},
+};
+use core_gate::types::CallAnswer;
 use core_grant::Reach;
-use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::base::fingerprint::{Id, file_hash};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::{SettingPlace, Value};
-use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
-use core_pack_api::rows::store::{BlobHash, View};
-use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
-};
-use core_people::Presented;
-use core_people::proof::PURPOSE_CALLER_PROOF;
-use core_secret::{KeyHandle, Keystore};
+use core_pack_api::rows::store::View;
 use host_node::library_job::{self, Error, Preset, filing, freeze, pinned_args, prepare};
-use pack_gpu_jobs::{self as gpu, forms::*, jobs, keys, kinds, ports, scope_bounds, verbs, words};
+use pack_gpu_jobs::{self as gpu, forms::*, jobs, keys, kinds, verbs, words};
 use pack_model_library as library;
 use pack_model_library::forms::{Build, Entry, Hub, List, PlanRevision, Put, PutResult, Read};
 use pack_model_library::job::{
@@ -32,11 +21,9 @@ use pack_model_library::job::{
 };
 use pack_notes as notes;
 use pack_tasks::{self as tasks, forms as task};
-use proofs_host::{LetIn, Vault, decode, done, refused};
+use proofs_host::{Vault, decode, done, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 const HOUR: u64 = 3_600_000;
 const GPU: job::Preset = job::Preset::Gpu { gpus: 1 };
@@ -45,10 +32,6 @@ const DEVICE: &str = "gpu-0";
 /// The words of the research. They stand where they are kept, and never in a library job.
 const GOAL: &str = "Find out whether the smaller build forgets the harbour names";
 const VERDICT: &str = "worse by two points on the harbour names";
-
-fn id(text: &str) -> Id {
-    Id::of(Purpose::new("test.library_jobs"), &[text.as_bytes()])
-}
 
 fn place() -> Place {
     Place {
@@ -59,17 +42,6 @@ fn place() -> Place {
 
 fn other_place() -> Place {
     Place::whole_world(id("other work"))
-}
-
-fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_allocvec(value).unwrap()
-}
-
-fn frame(args: Vec<u8>) -> ActInput {
-    ActInput {
-        args,
-        ..ActInput::default()
-    }
 }
 
 fn evidence() -> Vec<Evidence> {
@@ -105,243 +77,45 @@ fn entry(name: &str) -> Entry {
     }
 }
 
-// ---- One machine's scope, in memory ----
-
-struct Run {
-    launch: ScopeLaunch,
-    ended: Option<(End, Vec<(String, Vec<u8>)>)>,
-}
-
-#[derive(Default)]
-struct Runs {
-    machine: Option<Id>,
-    runs: BTreeMap<Id, Run>,
-}
-
-/// It offers one GPU, and a launched key runs until the test ends it.
-#[derive(Clone, Default)]
-struct Scope(Arc<Mutex<Runs>>);
-
-impl Scope {
-    fn declaration() -> Declaration {
-        let effect = Name::new("testscope.run");
-        let entry = |op: &str| Name::parse(&format!("testscope.{op}")).unwrap();
-        let read = |op, input, output, port| {
-            VerbDecl::read(entry(op), input, output).filling(ports::SCOPE, port)
-        };
-        let write = |op, input, port| {
-            let fx = [effect.clone()];
-            let out = names::SCOPE_STATE;
-            VerbDecl::write(entry(op), input, out, REVERSIBLE_WORK, Undo::Unstated, &fx)
-                .filling(ports::SCOPE, port)
-        };
-        let mut d = Declaration::new(SCOPE, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: effect.clone(),
-            guarded: false,
-        }];
-        d.ports_filled = vec![ports::SCOPE];
-        let (key, state) = (names::SCOPE_KEY, names::SCOPE_STATE);
-        let (ask, output) = (names::SCOPE_OUTPUT_ASK, names::SCOPE_OUTPUT_BYTES);
-        d.verbs = vec![
-            read(
-                "describe",
-                names::NOTHING,
-                names::SCOPE_FACTS,
-                ports::SCOPE_DESCRIBE,
-            ),
-            read("look_up", key.clone(), state, ports::SCOPE_LOOK_UP),
-            read("output", ask, output, ports::SCOPE_OUTPUT),
-            write("launch", names::SCOPE_LAUNCH, ports::SCOPE_LAUNCH),
-            write("stop", key.clone(), ports::SCOPE_STOP),
-            write("signal", names::SCOPE_SIGNAL, ports::SCOPE_SIGNAL),
-            write("forget", key, ports::SCOPE_FORGET),
-        ];
-        d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
-        d
-    }
-
-    fn end(&self, key: Id, occupied_ms: u64, outputs: &[(&str, String)]) -> End {
-        let end = End {
-            cause: words::EXITED,
-            occupied_ms,
-            exit: Some(0),
-            checkpoint: None,
-        };
-        let owned = |(name, text): &(&str, String)| (name.to_string(), text.clone().into_bytes());
-        let outputs = outputs.iter().map(owned).collect();
-        let mut state = self.0.lock().unwrap();
-        state.runs.get_mut(&key).unwrap().ended = Some((end.clone(), outputs));
-        end
-    }
-
-    fn launched(&self) -> Vec<ScopeLaunch> {
-        let state = self.0.lock().unwrap();
-        state.runs.values().map(|run| run.launch.clone()).collect()
-    }
-}
-
-impl Runs {
-    fn facts(&self) -> ScopeFacts {
-        let holder = self.runs.iter().find(|(_, run)| run.ended.is_none());
-        let bounds = REQUIRE_DEFAULT.iter().chain(scope_bounds::MINIMUM_CONTRACT);
-        let ended = self.runs.iter().filter(|(_, run)| run.ended.is_some());
-        let running = self.runs.iter().filter(|(_, run)| run.ended.is_none());
-        ScopeFacts {
-            machine: self.machine.unwrap(),
-            scopes: vec![Name::new("test.local")],
-            bounds: bounds.cloned().collect(),
-            tools: vec![],
-            warm: vec![],
-            devices: vec![DeviceFacts {
-                id: DEVICE.into(),
-                kind: Name::new("gpu"),
-                memory_mib: 16_384,
-                features: vec![],
-                held_by: holder
-                    .filter(|(_, run)| !run.launch.devices.is_empty())
-                    .map(|(key, _)| *key),
-                busy_until: None,
-            }],
-            threads_total: 8,
-            threads_free: 8,
-            memory_total_mib: 16_384,
-            memory_free_mib: 16_384,
-            disk_free_mib: 65_536,
-            running: running
-                .map(|(key, run)| RunningHere {
-                    key: *key,
-                    cutoff_at: run.launch.cutoff_at,
-                })
-                .collect(),
-            ended: ended.map(|(key, _)| *key).collect(),
-            ready: true,
-            drained_since: None,
-        }
-    }
-
-    fn state(&self, key: Id) -> ScopeState {
-        match self.runs.get(&key) {
-            None => ScopeState::NotKnown,
-            Some(Run {
-                ended: Some((end, outputs)),
-                ..
-            }) => ScopeState::Ended {
-                end: end.clone(),
-                outputs: outputs.iter().map(output_of).collect(),
-            },
-            Some(run) => ScopeState::Running {
-                cutoff_at: run.launch.cutoff_at,
-            },
-        }
-    }
-}
-
-fn output_of((name, data): &(String, Vec<u8>)) -> ScopeOutput {
-    ScopeOutput {
-        name: name.clone(),
-        hash: BlobHash(file_hash(data)),
-        bytes: data.len() as u64,
-    }
-}
-
-impl CompiledBody for Scope {
-    fn pin(&self) -> Pin {
-        Self::declaration().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let args = postcard::from_bytes::<ActInput>(input).unwrap().args;
-        let key = |args: &[u8]| postcard::from_bytes::<ScopeKey>(args).unwrap().key;
-        let mut state = self.0.lock().unwrap();
-        let output = match name.as_str() {
-            "testscope.describe" => bytes(&state.facts()),
-            "testscope.launch" => {
-                let launch: ScopeLaunch = postcard::from_bytes(&args).unwrap();
-                let key = launch.key;
-                let run = Run {
-                    launch,
-                    ended: None,
-                };
-                state.runs.entry(key).or_insert(run);
-                bytes(&state.state(key))
-            }
-            "testscope.output" => {
-                let ask: ScopeOutputAsk = postcard::from_bytes(&args).unwrap();
-                let outputs = &state.runs[&ask.key].ended.as_ref().unwrap().1;
-                let (_, data) = outputs.iter().find(|(name, _)| *name == ask.name).unwrap();
-                data[ask.from as usize..(ask.from + ask.len) as usize].to_vec()
-            }
-            "testscope.look_up" => bytes(&state.state(key(&args))),
-            "testscope.forget" => {
-                state.runs.remove(&key(&args));
-                bytes(&ScopeState::NotKnown)
-            }
-            other => panic!("no order here is stopped or signalled: {other}"),
-        };
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
-}
-
-// ---- The house ----
-
 struct House {
     v: Vault,
     scope: Scope,
-    lead: LetIn,
-    carrier: LetIn,
-    grant: Id,
-    room: Id,
+    team: Team,
     machine: Id,
     plan: PlanRevision,
-    calls: u64,
 }
 
 impl House {
     fn new() -> House {
         let scope = Scope::default();
+        let (decl, body) = laboratory::named(SCOPE, scope.clone(), crate::SCOPE_OPS, &[]);
         let mut v = Vault::open(
             proofs_host::Build::default()
                 .with_pack(tasks::declaration(), tasks::body())
                 .with_pack(notes::declaration(), notes::body())
                 .with_pack(gpu::declaration(), gpu::body())
                 .with_pack(library::declaration(), library::body())
-                .with_pack(Scope::declaration(), scope.clone()),
+                .with_pack(decl, body),
         );
-        for pack in [
-            tasks::declaration(),
-            notes::declaration(),
-            gpu::declaration(),
-            library::declaration(),
-            Scope::declaration(),
-        ] {
+        for pack in v.build.compiled.clone() {
             v.install(&pack);
         }
         v.never_ask_for_reversible_work();
         let this_machine = v.this_machine();
         let machine = this_machine.id;
-        scope.0.lock().unwrap().machine = Some(machine);
+        scope.known().home = Some(machine);
+        scope.tell(machine, |facts| {
+            facts.scopes = vec![Name::new("test.local")];
+            facts.devices = vec![DeviceFacts {
+                memory_mib: 16_384,
+                ..card(DEVICE, None)
+            }];
+            facts.threads_total = 8;
+            facts.threads_free = 8;
+            facts.memory_total_mib = 16_384;
+            facts.memory_free_mib = 16_384;
+            facts.disk_free_mib = 65_536;
+        });
         for (key, value) in [
             (
                 keys::SCOPE_FILLED_BY,
@@ -349,11 +123,8 @@ impl House {
             ),
             (keys::MACHINE_EXECUTION, Value::Name(Name::new("on"))),
         ] {
-            let at = SettingPlace::Machine(machine);
-            let set = v.set_signed_at(None, key, at, value);
-            v.done_or_confirmed(set, &setting::SET);
+            v.put_setting_at(key, SettingPlace::Machine(machine), value);
         }
-
         let lead = v.let_in("Lead", None);
         let carrier = v.let_in("Carrier", None);
         let task_reads = [powers::READ, tasks::verbs::GET, tasks::verbs::BRIEF];
@@ -375,34 +146,26 @@ impl House {
         let of_the_carrier = [verbs::ORDER_BY_KEY, verbs::ORDER_PLACE_BOUND];
         let of_the_machine = [verbs::RESULT_OBSERVE, verbs::RESULT_FINISH];
         let both = |own: &[Name]| [&task_reads[..], own].concat();
-        for (holder, powers) in [
-            (pack_holder(&gpu::PACK), both(&[])),
-            (this_machine, of_the_machine.to_vec()),
-            (Holder::person(lead.person), both(&of_the_lead)),
-            (Holder::person(carrier.person), both(&of_the_carrier)),
-        ] {
-            v.give(holder, None, &powers, Reach::At(place()));
-        }
-        let shown: grant::Shown = v.owner(grant::SHOW, &(), core_vault::log::log_place());
-        let mut grants = shown.grants.into_iter().map(|(grant, _)| grant);
-        let grant = grants.find(|g| g.powers.contains(&verbs::ORDER_AUTHORIZE));
-
-        let mut owner_moves = |verb: Name, args: Vec<u8>| {
-            let at = ActInput {
-                place: Some(place()),
-                ..frame(args)
-            };
-            done(v.owner_frame(verb.clone(), at, place()), &verb).0
-        };
-        let room: Id = decode(&owner_moves(scope::MAKE_ROOM, bytes(&scope::Nothing)));
-        let add = scope::RoomAdd {
+        let here = Reach::At(place());
+        v.give(pack_holder(&gpu::PACK), None, &task_reads, here);
+        v.give(this_machine, None, &of_the_machine, here);
+        v.give(
+            Holder::person(carrier.person),
+            None,
+            &both(&of_the_carrier),
+            here,
+        );
+        let grant = v
+            .grant(Holder::person(lead.person), None, &both(&of_the_lead), here)
+            .0;
+        let room = v.make_room(place(), &[lead.person]);
+        let team = Team {
+            place: place(),
+            lead,
+            carrier,
+            grant,
             room,
-            who: lead.person.0,
-            history: scope::History::Full,
-            role: None,
         };
-        owner_moves(scope::ADD_TO_ROOM, bytes(&add));
-
         let first = Put {
             expected: None,
             source: "catalogue".into(),
@@ -414,13 +177,9 @@ impl House {
         House {
             v,
             scope,
-            lead,
-            carrier,
-            grant: grant.unwrap().id.0,
-            room,
+            team,
             machine,
             plan: list.plan.unwrap(),
-            calls: 0,
         }
     }
 
@@ -436,34 +195,18 @@ impl House {
             (library::FACTS_PER_DAY, Value::Int(10)),
             (library::GPU_MACHINES, machine),
         ] {
-            house.set(key, value);
+            house.v.put_setting(key, value);
         }
         house
     }
 
-    fn set(&mut self, key: Name, value: Value) {
-        let set = self.v.set(None, key, value);
-        self.v.done_or_confirmed(set, &setting::SET);
-    }
-
     fn lead<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T) -> O {
-        self.v.done_by(Some(self.lead.key), verb, args, place())
+        self.v
+            .done_by(Some(self.team.lead.key), verb, args, place())
     }
 
     fn lead_asks<T: Serialize>(&mut self, verb: Name, args: &T) -> CallAnswer {
-        self.v.call_as(&self.lead.key, verb, args, place())
-    }
-
-    fn assignment(&mut self, task: Id) -> DispatchSeen {
-        let query = DispatchQuery {
-            task,
-            dispatch_view: true,
-        };
-        let answer = self.lead_asks(tasks::verbs::GET, &query);
-        let reply = done(answer, &tasks::verbs::GET).0;
-        let (prefix, len) = reply.split_last_chunk::<4>().unwrap();
-        let tail = &prefix[prefix.len() - u32::from_le_bytes(*len) as usize..];
-        decode::<Option<DispatchSeen>>(tail).unwrap()
+        self.v.call_as(&self.team.lead.key, verb, args, place())
     }
 
     fn revision(&mut self, path: &ReturnPath) -> Result<Id, Error> {
@@ -475,49 +218,12 @@ impl House {
     fn preset(&mut self, name: &str, takes: job::Preset, run_ms: u64) -> Preset {
         let mut create = task::CreateArgs::line("Judge a library choice");
         create.brief.objective = format!("{GOAL} ({name})");
-        let task::Created { task, .. } = self.v.owner(tasks::verbs::CREATE, &create, place());
-        let to = self.carrier.person.0;
-        let gives = vec![task::AssignArgs { task, to }];
-        let dispatch = task::DispatchArgs { gives };
-        let _: task::Dispatched = self.lead(tasks::verbs::DISPATCH, &dispatch);
-        let assignment = self.assignment(task);
-
         let ticket = id(name);
-        let text = format!("ticket:{}", ticket.to_hex());
-        let note = notes::forms::CreateArgs {
-            kind: "observation".into(),
-            title: format!("request job: {text}"),
-            text,
-            tags: vec!["request".into(), "request-job".into()],
-            about: vec![],
-            overrides: Default::default(),
-            source: Source::UserStated,
-            written_from: vec![],
-            origin: None,
-        };
-        let made: notes::forms::Created = self.lead(notes::verbs::CREATE, &note);
-        let target = ReturnPath {
-            place: place(),
-            lead: self.lead.person.0,
-            carrier: to,
-            room: self.room,
-            request: made.note,
-            task,
-            dispatch: assignment.given,
-            attempt: assignment.attempt,
-            grant: self.grant,
-        };
+        let (target, assignment) = self.team.dispatch(&mut self.v, ticket, create, false);
         let revision = self.revision(&target).unwrap();
 
         let rule = file_hash(b"higher is better, two seeds");
         let small = self.plan.entries[0].smaller.clone().unwrap();
-        let claim = |gpus| DeviceClaim {
-            kind: Name::new("gpu"),
-            count: gpus,
-            memory_mib: 512,
-            features: vec![],
-            sharing: Sharing::Exclusive,
-        };
         let pin = WorkloadPin {
             spec: b"judge the smaller build".to_vec(),
             scope_form: Name::new("test.local"),
@@ -527,7 +233,10 @@ impl House {
                 memory_mib: 512,
                 disk_mib: 128,
                 devices: match takes {
-                    job::Preset::Gpu { gpus } => vec![claim(gpus)],
+                    job::Preset::Gpu { gpus } => vec![DeviceClaim {
+                        count: gpus,
+                        ..laboratory::exclusive_gpu(512)
+                    }],
                     job::Preset::Facts { .. } => vec![],
                 },
                 ..Request::default()
@@ -604,7 +313,7 @@ impl House {
             request: ticket.target.request,
             expected: Some(ticket.clone()),
         };
-        let carrier = Some(self.carrier.key);
+        let carrier = Some(self.team.carrier.key);
         let verb = verbs::ORDER_PLACE_BOUND;
         let first: OrderOutcome = self.v.done_by(carrier, verb.clone(), &redemption, place());
         let again: OrderOutcome = self.v.done_by(carrier, verb, &redemption, place());
@@ -619,31 +328,21 @@ impl House {
         tables.into_iter().filter(stands).collect()
     }
 
-    /// A call this machine signs with its own key, as the queue's measured end comes in.
     fn as_machine<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T) -> O {
-        self.calls += 1;
-        let call = CallId::of(&[b"the machine's own call", &self.calls.to_le_bytes()]);
-        let public = self.v.host().gate().peer_signer().unwrap().public();
-        let kept = Keystore::read(&self.v.machine.keys()).unwrap();
-        let signer = kept.signer_for(&KeyHandle(public.id()), PURPOSE_CALLER_PROOF);
-        let challenge = self.v.host().challenge(call);
-        let signature = signer.unwrap().sign(&challenge.message());
-        let answer = self.v.host().call(CallReq {
-            call,
-            verb: verb.clone(),
-            input: frame(bytes(args)).encode(),
-            presented: Presented::Key {
-                key: public,
-                signature,
-            },
-            for_whom: None,
-            place: place(),
-        });
+        let answer = self.v.as_the_machine(verb.clone(), args, place());
         decode(&done(answer, &verb).0)
     }
 
     fn pass(&mut self, of: Name) -> PassReport {
-        self.v.owner(of, &(), place())
+        let report = self.v.owner(of, &(), place());
+        assert!(
+            self.scope
+                .known()
+                .asked
+                .iter()
+                .all(|(op, _, _)| op == "launch")
+        );
+        report
     }
 
     /// The queue's own loops run the order to its end, and the machine publishes what it measured.
@@ -659,7 +358,13 @@ impl House {
             ("verdict.txt", format!("{VERDICT}\n")),
             ("report.md", format!("# {GOAL}\n{VERDICT}\n")),
         ];
-        let end = self.scope.end(placement.key, occupied_ms, &outputs);
+        let end = laboratory::end(words::EXITED, Some(0), occupied_ms);
+        let files = outputs
+            .each_ref()
+            .map(|(file, text)| (*file, text.as_bytes()));
+        let outputs = self
+            .scope
+            .ended(self.machine, placement.key, end.clone(), &files);
         self.pass(jobs::LOOP_SERVE);
         self.pass(jobs::LOOP_PLACE);
         let measured = EndEvidence {
@@ -673,10 +378,7 @@ impl House {
             evidence: id("the machine's meter"),
             evaluated_model: ticket.model.clone(),
             worker_model: None,
-            outputs: outputs
-                .iter()
-                .map(|(name, text)| output_of(&(name.to_string(), text.clone().into_bytes())))
-                .collect(),
+            outputs,
             charge: None,
         };
         let cost: Cost = self.as_machine(verbs::RESULT_OBSERVE, &measured);
@@ -752,7 +454,7 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
         expected: None,
     };
     let early = house.v.call_as(
-        &house.carrier.key,
+        &house.team.carrier.key,
         verbs::ORDER_PLACE_BOUND,
         &redemption,
         place(),
@@ -795,10 +497,10 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
     over(answer, &library::GPU_MACHINES);
 
     // A limit drawn tighter while the job waits is the one that is judged.
-    house.set(library::RUN_MS_PER_JOB, hours(3));
+    house.v.put_setting(library::RUN_MS_PER_JOB, hours(3));
     let answer = house.approve(&long);
     over(answer, &library::RUN_MS_PER_JOB);
-    house.set(library::RUN_MS_PER_JOB, hours(4));
+    house.v.put_setting(library::RUN_MS_PER_JOB, hours(4));
     house.approved(&long);
     let answer = house.approve(&short);
     over(answer, &library::ACTIVE_JOBS);
@@ -811,7 +513,7 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
         .owner(library::JOB_READ, &Query::default(), other_place());
     assert_eq!((there.jobs, there.counted), (vec![], Counted::default()));
     let ask = approved.job.ask;
-    let lead = house.lead.key;
+    let lead = house.team.lead.key;
     let away = house
         .v
         .call_as(&lead, library::JOB_REQUEST, &ask, other_place());
@@ -904,7 +606,7 @@ fn an_approved_job_runs_only_as_it_was_approved() {
     // What was frozen is read again, not taken from the asking: the note is the lead's own, and an
     // edit of its words or a revised goal after the yes stops the job.
     let mut path = preset.target.clone();
-    path.lead = house.carrier.person.0;
+    path.lead = house.team.carrier.person.0;
     assert_eq!(house.revision(&path), Err(Error::Revision));
     let edit = notes::forms::EditArgs {
         note: preset.target.request,
@@ -919,7 +621,8 @@ fn an_approved_job_runs_only_as_it_was_approved() {
     revise.objective = Some("Find out something else".into());
     let _: task::Revised = house.v.owner(tasks::verbs::REVISE, &revise, place());
     let mut now = preset.clone();
-    now.assignment = house.assignment(preset.target.task);
+    now.assignment =
+        team::assignment(&mut house.v, house.team.lead, place(), preset.target.task).unwrap();
     assert_eq!(prepare(&now, &seen, start_by), Err(Error::Goal));
 }
 
@@ -961,7 +664,7 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
     assert_eq!(bound.ticket, ticket);
     let record = house.run(order, &ticket, 90 * 60_000);
     assert_eq!(record.state, OrderState::Done);
-    let [launch] = house.scope.launched().try_into().unwrap();
+    let [launch] = house.scope.known().launches.clone().try_into().unwrap();
     assert_eq!(launch.args, preset.pin.args);
     assert_eq!(launch.devices, [DEVICE]);
 
@@ -1057,7 +760,7 @@ fn an_order_that_never_ran_returns_as_a_negative_filing() {
         panic!("an approved job comes back with its one end: {once:?}")
     };
     assert_eq!(end, back.end);
-    assert!(house.scope.launched().is_empty());
+    assert!(house.scope.known().launches.is_empty());
     assert_eq!(house.jobs().counted.active, 0);
 }
 
@@ -1106,6 +809,7 @@ fn a_facts_run_is_told_the_limit_its_day_is_charged() {
     let ticket = prepare(&six, &seen, house.start_by()).unwrap();
     let order = house.order(&ticket);
     house.run(order, &ticket, 60_000);
-    let [launch] = house.scope.launched().try_into().unwrap();
+    let [launch] = house.scope.known().launches.clone().try_into().unwrap();
+    assert!(launch.devices.is_empty());
     assert_eq!(launch.args[launch.args.len() - 2..], ["facts", "6"]);
 }

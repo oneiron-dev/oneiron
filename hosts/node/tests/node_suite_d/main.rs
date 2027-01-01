@@ -2,8 +2,12 @@
 mod journal;
 #[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
 mod laboratory;
+#[path = "../support/limit.rs"]
+mod limit;
 #[path = "../../src/clock/record.rs"]
 mod record;
+#[path = "../support/rentals.rs"]
+mod rentals;
 #[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/seats.rs"]
 #[allow(dead_code)]
 mod seats;
@@ -20,6 +24,7 @@ mod awaited_duplex;
 mod boxed_company_turn;
 mod clock_attempts;
 mod clock_exchange_completion;
+mod clock_journal;
 mod fleet_notes_and_measured_history_host;
 mod fleet_reserve_the_right_disk;
 mod host_install;

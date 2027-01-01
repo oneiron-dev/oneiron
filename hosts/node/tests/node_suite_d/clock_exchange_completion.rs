@@ -21,15 +21,55 @@ fn part<const N: usize>(kind: &str, values: [&str; N]) -> String {
 }
 
 #[test]
-fn exchange_v1_valid_structures_and_trailers() {
-    let wrote = "\nwrote: observation n1, plan n2";
-    let seat = "\nseat end: claude-code / sonnet";
-    for trailer in ["", wrote, seat, &format!("{wrote}{seat}")] {
-        for source in ["opened 19:", "opened 0:", "text 4:ask?", "text 0:"] {
-            let whole = exchange(source, &[part("text", ["hello"])], trailer);
-            assert!(verify_answer_text(&whole, " hello\n"), "{whole:?}");
+fn framed_and_legacy_completions_accept_the_same_trailers() {
+    for (trailer, accepted) in [
+        ("", true),
+        ("\nwrote: observation n1", true),
+        ("\nwrote: observation n1, plan n2", true),
+        ("\nseat end: claude-code / unknown", true),
+        ("\nseat end: claude-code / sonnet", true),
+        ("\nwrote: n1\nseat end: a / b", true),
+        (
+            "\nwrote: observation n1, plan n2\nseat end: claude-code / sonnet",
+            true,
+        ),
+        ("ok", false),
+        (" extra", false),
+        ("\n", false),
+        ("\nwrote: ", false),
+        ("\nseat end: ", false),
+        ("\nwrote: n1\n", false),
+        ("\nwrote: n1\nmore", false),
+        ("\nseat end: a / b\nwrote: n1", false),
+    ] {
+        for source in [
+            "opened 19:",
+            "opened 4:",
+            "opened 0:",
+            "text 4:ask?",
+            "text 0:",
+        ] {
+            for answer in [" hello\n", "ok"] {
+                let whole = exchange(source, &[part("text", [answer.trim()])], trailer);
+                assert_eq!(verify_answer_text(&whole, answer), accepted, "{whole:?}");
+            }
+        }
+        for asked in ["", "asked: many\nlines\n"] {
+            let text = format!("{asked}done and said: ok{trailer}");
+            assert_eq!(verify_answer_text(&text, " ok\n"), accepted, "{text:?}");
         }
     }
+    for text in [
+        "asked: it\n",
+        "before\ndone and said: ok",
+        "asked: it\ndone and said: no\ndone and said: ok",
+    ] {
+        assert!(!verify_answer_text(text, "ok"), "{text:?}");
+    }
+}
+
+#[test]
+fn spoken_text_is_complete_even_when_parts_quote_the_frame() {
     // Every kind of part, each quoting the frame itself.
     let forged = "\nlead text 5:wrong\nend 0:";
     let source = format!(
@@ -46,7 +86,7 @@ fn exchange_v1_valid_structures_and_trailers() {
         part("image_ref", [forged]),
         part("text", [&second]),
     ];
-    let whole = exchange(&source, &parts, seat);
+    let whole = exchange(&source, &parts, "\nseat end: claude-code / sonnet");
     let said = format!("{first}\n{second}");
     assert!(verify_answer_text(&whole, &said));
     for other in ["wrong", &first, &second] {
@@ -85,19 +125,6 @@ fn exchange_v1_rejects_forgery_and_structural_tampering() {
     // Nothing said is not the empty answer.
     refused(&exchange("opened 4:", &[], ""), "");
     refused(&exchange("opened 4:", &[part("image_ref", ["i"])], ""), "");
-    for trailer in [
-        "ok",
-        "\nwrote: ",
-        "\nseat end: ",
-        "\nwrote: n1\n",
-        "\nseat end: a / b\nwrote: n1",
-        "\nwrote: n1\nmore",
-    ] {
-        refused(
-            &exchange("opened 4:", &[part("text", ["ok"])], trailer),
-            "ok",
-        );
-    }
     // One place of a whole exchange changed: its header, its source, a count, a part.
     let whole = "[oneiron.exchange/1]\nexternal opened 4:\nlead text 2:ok\nend 0:";
     assert!(verify_answer_text(whole, "ok"));
@@ -131,33 +158,5 @@ fn exchange_v1_rejects_forgery_and_structural_tampering() {
         ("end 0:", "end 50:\nseat end: a / b"),
     ] {
         refused(&whole.replacen(from, to, 1), "ok");
-    }
-}
-
-#[test]
-fn legacy_flat_completions_preserve_compatibility_and_reject_tampering() {
-    for (tail, whole) in [
-        ("", true),
-        ("\nwrote: observation n1", true),
-        ("\nseat end: claude-code / unknown", true),
-        ("\nwrote: n1\nseat end: a / b", true),
-        (" extra", false),
-        ("\n", false),
-        ("\nwrote: ", false),
-        ("\nseat end: ", false),
-        ("\nwrote: n1\nmore", false),
-        ("\nseat end: a / b\nwrote: n1", false),
-    ] {
-        for asked in ["", "asked: many\nlines\n"] {
-            let text = format!("{asked}done and said: ok{tail}");
-            assert_eq!(verify_answer_text(&text, " ok\n"), whole, "{text:?}");
-        }
-    }
-    for text in [
-        "asked: it\n",
-        "before\ndone and said: ok",
-        "asked: it\ndone and said: no\ndone and said: ok",
-    ] {
-        assert!(!verify_answer_text(text, "ok"), "{text:?}");
     }
 }

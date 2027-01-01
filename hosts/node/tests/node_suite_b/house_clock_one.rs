@@ -1,12 +1,10 @@
-//! The installed clock (`oneiron host clock`) in the house of a resident lead: what wakes the lead, what holds it
-//! back, and how a turn ends when it must.
-
-use proofs_host::native::{Clock, House, STOPPED_BEFORE_RUN_MESSAGE, protected};
-use proofs_host::program::{now_ms, wait_for, with};
+//! Installed house clock wake, limit and restart behavior.
+use crate::{clock_profile::profile, clock_profiles::plan};
+use proofs_host::native::{Clock, House, STOPPED_BEFORE_RUN_MESSAGE};
+use proofs_host::program::{now_ms, wait_for};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -15,13 +13,6 @@ const JOB: &str = "a job's end in the room";
 const TIMER: &str = "the wake the lead set: check the ledger";
 /// Longer than the clock's own beat.
 const A_BEAT: Duration = Duration::from_millis(4_300);
-
-fn profile(h: &House, name: &str, more: Value) -> PathBuf {
-    let runs = json!({"program": proofs_host::program::program(), "harness": h.harness(), "resume": "local-fixed"});
-    let path = h.file(name);
-    protected(&path, &with(&with(&h.profile(), runs), more).to_string());
-    path
-}
 
 /// The `n`-th attempt ran whole for `reason`: one take, one harness as the lead in its folder, one turn kept.
 fn ran(h: &House, n: usize, reason: &str, nonce: &str) {
@@ -69,10 +60,6 @@ fn ran(h: &House, n: usize, reason: &str, nonce: &str) {
             .contains(&format!("said {nonce}"))
     );
     assert_eq!(h.wake()["takes"], n);
-}
-
-fn plan(h: &House, mode: &str) -> String {
-    h.plan(mode, |nonce| format!("said {nonce}"))
 }
 
 fn quiet(h: &House, n: usize) {
@@ -195,19 +182,8 @@ fn limits_and_deadline() {
         h.control("resumed");
         let tree = h.wait_for_trace("the tree", "detached", n - 2);
         let pid = tree["pid"].as_str().unwrap();
-        let procfs = Path::new("/proc");
-        let alive = || {
-            if procfs.is_dir() {
-                procfs.join(pid).exists()
-            } else {
-                Command::new("kill")
-                    .args(["-0", pid])
-                    .output()
-                    .expect("check the tree with kill -0")
-                    .status
-                    .success()
-            }
-        };
+        let process = Path::new("/proc").join(pid);
+        let alive = || process.try_exists().unwrap();
         assert!(alive());
         let start = h.events("start")[n - 1]["elapsed_ms"].as_u64().unwrap();
         let asked = Instant::now();
@@ -268,7 +244,9 @@ fn sigkill_restart_closes_stale_opening() {
     assert_eq!(opened(&h, session)[0]["end"], "Incomplete");
     clock.kill();
     let harness = Path::new("/proc").join(start["pid"].as_str().unwrap());
-    wait_for("the harness's end", || (!harness.exists()).then_some(()));
+    wait_for("the harness's end", || {
+        (!harness.try_exists().unwrap()).then_some(())
+    });
     let nonce = plan(&h, "normal");
     // The dead turn's own guard may hold the slot a moment longer.
     let clock = wait_for("a clock", || {

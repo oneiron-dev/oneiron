@@ -56,8 +56,7 @@ fn warm(h: &House, answer: &str) -> String {
 }
 
 fn kept(h: &House, id: &str) -> Value {
-    let turns = h.room(&h.p)["turns"].take();
-    turns
+    h.room(&h.p)["turns"]
         .as_array()
         .unwrap()
         .iter()
@@ -257,97 +256,19 @@ fn no_release_on_invisible_outcome() {
     h.kit_in(&h.file("fresh"), "unknown");
     h.kit_in(&h.file("named"), "another-model");
     let (missing, upper) = (format!("01{}", "5a".repeat(32)), own.to_uppercase());
-    let ok = &ENTRY[..];
-    let resumes = [&ENTRY[..], &["--resume", "x"]].concat();
-    let cases: [(&str, &str, &[&str], Option<(&str, &str)>, usize); 14] = [
-        (
-            "predecessor_unread",
-            "fresh",
-            ok,
-            Some((&missing, TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "predecessor_unread",
-            "fresh",
-            ok,
-            Some((&foreign, TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "predecessor_unverified",
-            "fresh",
-            ok,
-            Some((&owners, TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "predecessor_unverified",
-            "fresh",
-            ok,
-            Some((&open, TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "predecessor_lag",
-            "fresh",
-            ok,
-            Some((&own, "another-tree")),
-            ALLOWANCE,
-        ),
-        ("predecessor_unfit", "fresh", ok, Some((&own, TREE)), 200),
-        (
-            "invalid_predecessor",
-            "fresh",
-            ok,
-            Some((&own[..12], TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "invalid_predecessor",
-            "fresh",
-            ok,
-            Some((&upper, TREE)),
-            ALLOWANCE,
-        ),
-        ("invalid_entry", "fresh", &["--verbose"], None, ALLOWANCE),
-        ("invalid_entry", "fresh", &resumes, None, ALLOWANCE),
-        (
-            "invalid_entry",
-            "fresh",
-            &["--continue", "--model", "entry-model"],
-            None,
-            ALLOWANCE,
-        ),
-        (
-            "invalid_entry",
-            "fresh",
-            &["--print", "--model", "entry-model"],
-            None,
-            ALLOWANCE,
-        ),
-        (
-            "invalid_revision",
-            "fresh",
-            ok,
-            Some((&own, TREE)),
-            ALLOWANCE,
-        ),
-        (
-            "entry_model_mismatch",
-            "named",
-            ok,
-            Some((&own, TREE)),
-            ALLOWANCE,
-        ),
-    ];
     let (runs, before) = (h.trace("start").len(), h.room(&h.p));
-    for (n, (why, folder, entry, pin, allowance)) in cases.into_iter().enumerate() {
-        let tree = if why == "invalid_revision" { "" } else { TREE };
+    let mut session = 0;
+    let mut reject = |why: &str,
+                      folder: &str,
+                      entry: &[&str],
+                      tree: &str,
+                      pin: Option<(&str, &str)>,
+                      allowance| {
+        session += 1;
         let req = turn_in(
             &h,
             folder,
-            &format!("refused-{n}"),
+            &format!("refused-{session}"),
             "",
             "a task that must not run",
         );
@@ -357,8 +278,52 @@ fn no_release_on_invisible_outcome() {
         assert_eq!(
             (ran.failure.as_deref(), ran.code, ran.kept_turn),
             (Some(why), None, None),
-            "case {n}"
+            "{session}: {pin:?} {entry:?}"
         );
+    };
+    for (predecessor, why) in [
+        (missing.as_str(), "predecessor_unread"),
+        (&foreign, "predecessor_unread"),
+        (&owners, "predecessor_unverified"),
+        (&open, "predecessor_unverified"),
+        (&own[..12], "invalid_predecessor"),
+        (&upper, "invalid_predecessor"),
+    ] {
+        reject(
+            why,
+            "fresh",
+            &ENTRY,
+            TREE,
+            Some((predecessor, TREE)),
+            ALLOWANCE,
+        );
+    }
+    let pinned = Some((own.as_str(), TREE));
+    reject(
+        "predecessor_lag",
+        "fresh",
+        &ENTRY,
+        TREE,
+        Some((&own, "another-tree")),
+        ALLOWANCE,
+    );
+    reject("predecessor_unfit", "fresh", &ENTRY, TREE, pinned, 200);
+    reject("invalid_revision", "fresh", &ENTRY, "", pinned, ALLOWANCE);
+    reject(
+        "entry_model_mismatch",
+        "named",
+        &ENTRY,
+        TREE,
+        pinned,
+        ALLOWANCE,
+    );
+    for words in [
+        &["--verbose"][..],
+        &["--model", "entry-model", "--resume", "x"],
+        &["--continue", "--model", "entry-model"],
+        &["--print", "--model", "entry-model"],
+    ] {
+        reject("invalid_entry", "fresh", words, TREE, None, ALLOWANCE);
     }
     assert_eq!(
         (h.trace("start").len(), h.room(&h.p)),

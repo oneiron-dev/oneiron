@@ -1,7 +1,4 @@
-//! A paired machine reads real folders and reports them through the Gate. The digests come from the
-//! disk alone: the vault holds no file, and the machine's word about another machine counts for
-//! none.
-
+//! A paired machine verifies real files. Only its evidence crosses the Gate.
 use core_base::{Id, Purpose};
 use core_gate::types::{Clock, Times};
 use core_grant::Reach;
@@ -25,8 +22,8 @@ use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
-use tempfile::TempDir;
 
 const WEIGHTS: &str = "model.safetensors";
 const POOLING: &str = "1_Pooling/config.json";
@@ -41,45 +38,46 @@ fn sha256(bytes: &[u8]) -> String {
     core_base::hex::encode(digest(&SHA256, bytes).as_ref())
 }
 
-/// The files of the copy, the licence and the files that are no weights among them.
-fn contents() -> Vec<(&'static str, Vec<u8>)> {
-    vec![
-        ("LICENSE", b"the licence".to_vec()),
-        (POOLING, b"{\"pooling\":\"mean\"}".to_vec()),
-        ("tokenizer.json", b"{\"pooling\":\"mean\"}".to_vec()),
-        // More than two pieces of the reader, so that a run can be cut inside the file.
-        (
-            WEIGHTS,
-            (0..2_500_000u32).map(|n| (n % 251) as u8).collect(),
-        ),
+// More than two reader chunks so a run can be interrupted inside the weights.
+static BYTES: LazyLock<Vec<u8>> =
+    LazyLock::new(|| (0..2_500_000u32).map(|n| (n % 251) as u8).collect());
+const CONFIG: &[u8] = br#"{"pooling":"mean"}"#;
+const FILES: [&str; 5] = [RECORD, "LICENSE", POOLING, "tokenizer.json", WEIGHTS];
+
+fn contents() -> [(&'static str, &'static [u8]); 4] {
+    [
+        ("LICENSE", b"the licence"),
+        (POOLING, CONFIG),
+        ("tokenizer.json", CONFIG),
+        (WEIGHTS, &BYTES),
     ]
 }
 
-fn pin() -> ModelPin {
-    let pinned = |(path, bytes): &(&str, Vec<u8>)| PinnedFile {
-        path: path.to_string(),
-        sha256: sha256(bytes),
-        bytes: bytes.len() as u64,
-    };
-    ModelPin {
-        model: "first".into(),
-        source: WeightsSource {
-            repo: "example/first".into(),
-            revision: "a1".repeat(20),
-        },
-        files: contents().iter().map(pinned).collect(),
-        licence: Licence {
-            id: "apache-2.0".into(),
-            file: "LICENSE".into(),
-        },
-    }
-}
+static PIN: LazyLock<ModelPin> = LazyLock::new(|| ModelPin {
+    model: "first".into(),
+    source: WeightsSource {
+        repo: "example/first".into(),
+        revision: "a1".repeat(20),
+    },
+    files: contents()
+        .into_iter()
+        .map(|(path, bytes)| PinnedFile {
+            path: path.into(),
+            sha256: sha256(bytes),
+            bytes: bytes.len() as u64,
+        })
+        .collect(),
+    licence: Licence {
+        id: "apache-2.0".into(),
+        file: "LICENSE".into(),
+    },
+});
 
 fn build() -> Build {
-    let source = pin().source;
+    let source = &PIN.source;
     Build {
-        repo: source.repo,
-        revision: source.revision,
+        repo: source.repo.clone(),
+        revision: source.revision.clone(),
         format: "safetensors".into(),
         size_bytes: None,
     }
@@ -116,12 +114,12 @@ fn lay(folder: &Path) {
     for (path, bytes) in contents() {
         fs::write(folder.join(path), bytes).unwrap();
     }
-    fs::write(folder.join(RECORD), manifest(&pin())).unwrap();
+    fs::write(folder.join(RECORD), manifest(&PIN)).unwrap();
 }
 
 /// Waits until the disk says how many blocks each file takes: it may place them after the write.
 fn settle(folder: &Path) {
-    for (path, _) in contents().into_iter().chain([(RECORD, vec![])]) {
+    for path in FILES {
         File::open(folder.join(path)).unwrap().sync_all().unwrap();
     }
 }
@@ -140,26 +138,30 @@ impl Clock for At {
 
 /// One machine's disk: a folder for each volume, and what the process keeps of its readings.
 struct Disk {
-    dir: TempDir,
+    dir: proofs_host::Machine,
     machine: Id,
     shelf: Shelf,
 }
 
 impl Disk {
     fn new(machine: Id) -> Disk {
-        let dir = tempfile::tempdir().unwrap();
-        let shelf = Shelf::default();
         Disk {
-            dir,
+            dir: proofs_host::Machine::new(),
             machine,
-            shelf,
+            shelf: Shelf::default(),
         }
     }
 
     fn root(&self, volume: &str) -> PathBuf {
-        let root = self.dir.path().canonicalize().unwrap().join(volume);
+        let root = self.dir.folder().join(volume);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    fn install(&self) -> (PathBuf, CopyAsked) {
+        let folder = self.root("one").join(FOLDER);
+        lay(&folder);
+        (folder, self.asked("one", FOLDER))
     }
 
     fn asked(&self, volume: &str, folder: &str) -> CopyAsked {
@@ -169,7 +171,7 @@ impl Disk {
             volume: Volume::at(id(volume), &self.root(volume)).unwrap(),
             folder: folder.into(),
             build: BuildName::from(&build()),
-            pin: pin(),
+            pin: PIN.clone(),
         }
     }
 
@@ -239,10 +241,11 @@ impl Pair {
     }
 
     fn rows(&mut self) -> Vec<(RowKey, Row)> {
-        let ours = |(key, _): &(RowKey, Row)| key.table == COPY || key.table == DUE;
-        let rows = self.node.stored_rows().into_iter().filter(ours).collect();
-        self.node.reopen();
-        rows
+        self.node
+            .rows_and_reopen()
+            .into_iter()
+            .filter(|(key, _)| key.table == COPY || key.table == DUE)
+            .collect()
     }
 
     /// Whether the Schedule fired on the machine that keeps the copies within `ms`.
@@ -268,18 +271,14 @@ fn reason(evidence: &Evidence) -> (Option<&str>, Reason) {
     (failure.file.as_deref(), failure.reason)
 }
 
-/// The blocks of the regular files under a folder, each inode once: what the disk itself says.
-fn blocks_under(folder: &Path, each: &mut BTreeMap<u64, u64>) -> u64 {
-    for entry in fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
-        let data = fs::symlink_metadata(&path).unwrap();
-        if data.is_dir() {
-            blocks_under(&path, each);
-        } else {
-            each.insert(data.ino(), data.blocks() * 512);
-        }
+// Hard-linked files share one physical charge, independent of their names.
+fn allocated(folder: &Path) -> u64 {
+    let mut blocks = BTreeMap::new();
+    for path in FILES {
+        let meta = fs::metadata(folder.join(path)).unwrap();
+        blocks.insert((meta.dev(), meta.ino()), meta.blocks());
     }
-    each.values().sum()
+    blocks.values().sum::<u64>() * 512
 }
 
 #[test]
@@ -287,20 +286,15 @@ fn verified_manifest_and_charge() {
     let mut pair = Pair::new();
     let wanted = [BuildName::from(&build())];
     let before = pair.there();
-    assert_eq!(
-        (&before.wanted[..], &before.copies[..]),
-        (&wanted[..], &[][..])
-    );
+    assert_eq!(before.wanted, wanted);
+    assert!(before.copies.is_empty());
     assert_eq!(before.verify_every, "not set");
 
-    let folder = pair.disk.root("one").join(FOLDER);
-    lay(&folder);
+    let (folder, asked) = pair.disk.install();
     // Two pinned files of the same bytes are one file on this disk: it is charged once.
     fs::remove_file(folder.join("tokenizer.json")).unwrap();
     fs::hard_link(folder.join(POOLING), folder.join("tokenizer.json")).unwrap();
     settle(&folder);
-
-    let asked = pair.disk.asked("one", FOLDER);
     let at = pair.now();
     let evidence = pair.disk.verify(&asked, at);
     assert_eq!(evidence.failed, None);
@@ -308,7 +302,7 @@ fn verified_manifest_and_charge() {
     assert_eq!(evidence.manifest_sha256, Some(sha256(&text)));
     let lengths: usize = contents().iter().map(|(_, bytes)| bytes.len()).sum();
     assert_eq!(evidence.logical_bytes, (lengths + text.len()) as u64);
-    let blocks = blocks_under(&folder, &mut BTreeMap::new());
+    let blocks = allocated(&folder);
     assert_eq!(evidence.measured_bytes, blocks);
     assert_eq!(
         (evidence.machine, evidence.volume),
@@ -316,7 +310,6 @@ fn verified_manifest_and_charge() {
     );
     assert_eq!((evidence.began, evidence.ended), (at, at));
 
-    // The word of another caller, or for another place, is no evidence.
     let owner = pair.home.owner_answer(REPORT, &evidence, place());
     assert_eq!(refused(owner).word, WRONG_CALLER);
     let elsewhere = Evidence {
@@ -324,7 +317,6 @@ fn verified_manifest_and_charge() {
         ..evidence.clone()
     };
     assert_eq!(pair.refusal(&elsewhere), WRONG_CALLER);
-    // Nor is one that would show readers a path of the machine as the name of a build.
     let mut told = evidence.clone();
     told.build.repo = folder.to_str().unwrap().into();
     told.failed = Some(Failure {
@@ -343,18 +335,14 @@ fn verified_manifest_and_charge() {
     );
     assert!(found.planned && !found.due && there.wanted.is_empty());
     assert_eq!(pair.hints(), [evidence.pin.to_hex()]);
-    // Nothing a reader is shown names a path of the machine.
     let shown = serde_json::to_string(&there).unwrap();
     assert!(!shown.contains(folder.to_str().unwrap()) && !shown.contains(FOLDER));
 
-    // Asked again with nothing changed: the same run, and no row is written.
     let rows = pair.rows();
-    let later = pair.now();
-    assert_eq!(pair.disk.verify(&asked, later), evidence);
+    assert_eq!(pair.disk.verify(&asked, pair.now()), evidence);
     assert!(!pair.report(&evidence).changed);
     assert_eq!(pair.rows(), rows);
 
-    // Whether it is served is the machine's to say, and only of a proved copy.
     let served = Evidence {
         served: true,
         ..evidence.clone()
@@ -362,11 +350,10 @@ fn verified_manifest_and_charge() {
     assert!(pair.report(&served).changed);
     assert_eq!(only(&pair.there()).standing, Standing::Served);
 
-    // More names for the same files cost nothing. The same bytes on another volume are paid again.
     assert_eq!(pair.disk.shelf.charge(), blocks);
     let linked = pair.disk.root("one").join("linked");
     fs::create_dir_all(linked.join("1_Pooling")).unwrap();
-    for (path, _) in contents().into_iter().chain([(RECORD, vec![])]) {
+    for path in FILES {
         fs::hard_link(folder.join(path), linked.join(path)).unwrap();
     }
     let second = pair.disk.root("two").join(FOLDER);
@@ -384,12 +371,10 @@ fn verified_manifest_and_charge() {
     assert_ne!(other.copy, evidence.copy);
     assert_eq!(pair.disk.shelf.charge(), blocks + other.measured_bytes);
 
-    // Other bytes of the same length: held, no longer proved, and wanted again.
-    let mut bytes = contents().pop().unwrap().1;
+    let mut bytes = BYTES.clone();
     bytes[2_000_000] ^= 1;
     fs::write(folder.join(WEIGHTS), bytes).unwrap();
-    let now = pair.now();
-    let broken = pair.disk.verify(&asked, now);
+    let broken = pair.disk.verify(&asked, pair.now());
     assert_eq!(reason(&broken), (Some(WEIGHTS), Reason::OtherBytes));
     assert!(pair.report(&broken).changed);
     let there = pair.there();
@@ -406,14 +391,11 @@ fn verified_manifest_and_charge() {
     let there = pair.there();
     assert!(!only(&there).planned && !only(&there).eligible());
     assert_eq!(there.wanted, [BuildName::from(&next)]);
-    let now = pair.now();
-    let mended = pair.disk.verify(&asked, now);
+    let mended = pair.disk.verify(&asked, pair.now());
     assert_eq!(mended.failed, None);
     assert_eq!(pair.refusal(&mended), NOT_IN_PLAN);
-    // That the copy is gone is taken all the same.
     fs::remove_dir_all(&folder).unwrap();
-    let now = pair.now();
-    let gone = pair.disk.verify(&asked, now);
+    let gone = pair.disk.verify(&asked, pair.now());
     assert!(pair.report(&gone).changed);
     assert_eq!(only(&pair.there()).standing, Standing::Missing);
 }
@@ -421,10 +403,8 @@ fn verified_manifest_and_charge() {
 #[test]
 fn a_machine_that_is_sent_no_plan_reports_and_is_judged_where_the_plan_is() {
     let mut pair = Pair::shallow();
-    lay(&pair.disk.root("one").join(FOLDER));
-    let asked = pair.disk.asked("one", FOLDER);
-    let at = pair.now();
-    let evidence = pair.disk.verify(&asked, at);
+    let (_, asked) = pair.disk.install();
+    let evidence = pair.disk.verify(&asked, pair.now());
     assert!(pair.report(&evidence).changed);
     let here = pair.here();
     assert_eq!(here.plan, None);
@@ -433,7 +413,6 @@ fn a_machine_that_is_sent_no_plan_reports_and_is_judged_where_the_plan_is() {
 
     let there = pair.there();
     assert!(only(&there).eligible() && there.wanted.is_empty());
-    // Shown what the first machine says, this one offers its copy.
     let hints = pair.disk.shelf.warm_hints(pair.disk.machine, &there);
     assert_eq!(hints, [evidence.pin.to_hex()]);
 }
@@ -441,26 +420,25 @@ fn a_machine_that_is_sent_no_plan_reports_and_is_judged_where_the_plan_is() {
 #[test]
 fn interrupted_scan_is_not_present() {
     let mut pair = Pair::new();
-    let folder = pair.disk.root("one").join(FOLDER);
-    lay(&folder);
-    let asked = pair.disk.asked("one", FOLDER);
+    let (folder, asked) = pair.disk.install();
 
     // Cut at any piece, the run says nothing, and the next one starts from the first byte.
-    let mut pieces = 0;
     let at = pair.now();
-    let mut count = || {
-        pieces += 1;
-        true
-    };
-    let whole = Shelf::default().verify(&asked, &At(at), &mut count);
-    assert_eq!(whole.unwrap().failed, None);
+    let mut pieces = 0;
+    let whole = Shelf::default()
+        .verify(&asked, &At(at), &mut || {
+            pieces += 1;
+            true
+        })
+        .unwrap();
+    assert_eq!(whole.failed, None);
+    assert!(pieces >= 7);
     for cut in 0..pieces {
-        let mut left = cut;
-        let mut go_on = || {
-            left -= 1;
-            left >= 0
-        };
-        let read = pair.disk.shelf.verify(&asked, &At(at), &mut go_on);
+        let mut allowed = 0..cut;
+        let read = pair
+            .disk
+            .shelf
+            .verify(&asked, &At(at), &mut || allowed.next().is_some());
         assert_eq!(read, Err(NoEvidence::Cut), "cut at piece {cut} of {pieces}");
         assert_eq!(pair.disk.shelf.charge(), 0);
     }
@@ -495,7 +473,6 @@ fn interrupted_scan_is_not_present() {
     assert_eq!(older, Err(NoEvidence::Cut));
     let second = newer.unwrap().unwrap();
     assert!(pair.report(&second).changed);
-    // Nor does the vault take an older run back, or one from the future, or the same run retold.
     assert_eq!(pair.refusal(&first), OLD_RUN);
     let ahead = Evidence {
         run: id("ahead"),
@@ -529,8 +506,7 @@ fn interrupted_scan_is_not_present() {
     assert!(pair.hints().is_empty());
     fs::rename(&away, &root).unwrap();
     fs::remove_dir_all(&folder).unwrap();
-    let now = pair.now();
-    let missing = pair.disk.verify(&asked, now);
+    let missing = pair.disk.verify(&asked, pair.now());
     assert_eq!(reason(&missing), (None, Reason::NotThere));
     assert_eq!((missing.logical_bytes, missing.measured_bytes), (0, 0));
     pair.report(&missing);
@@ -542,22 +518,18 @@ fn interrupted_scan_is_not_present() {
 #[test]
 fn the_schedule_asks_once_and_a_new_run_answers() {
     let mut pair = Pair::new();
-    lay(&pair.disk.root("one").join(FOLDER));
-    let asked = pair.disk.asked("one", FOLDER);
+    let (_, asked) = pair.disk.install();
     let at = pair.now();
     let first = pair.disk.verify(&asked, at);
     pair.report(&first);
 
-    // Not set: no check is scheduled, however long it takes.
     let day = 86_400_000;
     assert!(!pair.asked_within(day));
     let here = pair.here();
     assert_eq!((&*here.verify_every, only(&here).due), ("not set", false));
 
-    let set = pair
-        .home
-        .set(None, VERIFY_EVERY, Value::Int(7 * day as i64));
-    pair.home.done_or_confirmed(set, &Name::new("setting.set"));
+    pair.home
+        .put_setting(VERIFY_EVERY, Value::Int(7 * day as i64));
     assert!(!only(&pair.there()).due);
     // The next report, a repeat of the evidence that stands, brings the Schedule in line.
     assert!(!pair.report(&first).changed);
@@ -576,11 +548,9 @@ fn the_schedule_asks_once_and_a_new_run_answers() {
     assert!(!pair.report(&first).changed);
     assert!(!pair.asked_within(day));
     assert_eq!(pair.rows(), rows);
-    // The Schedule alone asks: called by hand, by the Owner too, the same verb is refused.
     let by_hand = pair.home.owner_answer(VERIFY, &(), place());
     assert_eq!(refused(by_hand).word, WRONG_CALLER);
 
-    // An unchanged copy is read whole again for it, and the new run answers.
     let now = pair.now();
     let second = pair.disk.shelf.read_again(&asked, &At(now), &mut || true);
     let second = second.unwrap();
@@ -600,69 +570,64 @@ fn what_leads_out_of_the_folder_or_into_it_is_no_copy() {
     let folder = disk.root("one").join(FOLDER);
     let outside = disk.root("outside");
     let asked = disk.asked("one", FOLDER);
-    let judged = |change: &dyn Fn()| {
-        fs::remove_dir_all(disk.root("one").join("models")).ok();
+    let check = |file: Option<&str>, why, change: &dyn Fn()| {
+        let models = folder.parent().unwrap();
+        if models.try_exists().unwrap() {
+            fs::remove_dir_all(models).unwrap();
+        }
         lay(&folder);
         change();
-        let evidence = Shelf::default().verify(&asked, &At(1), &mut || true);
-        let evidence = evidence.unwrap();
-        let (file, reason) = reason(&evidence);
-        (file.map(String::from), reason)
+        let evidence = Shelf::default()
+            .verify(&asked, &At(1), &mut || true)
+            .unwrap();
+        assert_eq!(reason(&evidence), (file, why));
     };
-    let at = |file: &str, reason| (Some(file.to_string()), reason);
-
-    // A link to the very bytes the pin names, for a file, for a folder and for the copy itself.
     let weights = folder.join(WEIGHTS);
-    let linked = judged(&|| {
-        fs::rename(&weights, outside.join(WEIGHTS)).unwrap();
-        symlink(outside.join(WEIGHTS), &weights).unwrap();
-    });
-    assert_eq!(linked, at(WEIGHTS, Reason::NotPlain));
-    let linked = judged(&|| {
-        fs::rename(folder.join("1_Pooling"), outside.join("1_Pooling")).unwrap();
-        symlink(outside.join("1_Pooling"), folder.join("1_Pooling")).unwrap();
-    });
-    assert_eq!(linked, at(POOLING, Reason::NotPlain));
-    let linked = judged(&|| {
-        fs::rename(&folder, outside.join("copy")).unwrap();
-        symlink(outside.join("copy"), &folder).unwrap();
-    });
-    assert_eq!(linked, at(RECORD, Reason::NotPlain));
-
-    // One file or folder more than the pin names, wherever it lies.
+    for (source, target, file) in [
+        (&weights, WEIGHTS, WEIGHTS),
+        (&folder.join("1_Pooling"), "1_Pooling", POOLING),
+        (&folder, "copy", RECORD),
+    ] {
+        check(Some(file), Reason::NotPlain, &|| {
+            fs::rename(source, outside.join(target)).unwrap();
+            symlink(outside.join(target), source).unwrap();
+        });
+    }
     for more in [
         "modeling.py",
         "1_Pooling/more.json",
         "model.safetensors.partial",
     ] {
-        let found = judged(&|| fs::write(folder.join(more), b"more").unwrap());
-        assert_eq!(found, (None, Reason::NotPinned), "{more}");
+        check(None, Reason::NotPinned, &|| {
+            fs::write(folder.join(more), b"more").unwrap()
+        });
     }
-    let found = judged(&|| fs::create_dir(folder.join("empty")).unwrap());
-    assert_eq!(found, (None, Reason::NotPinned));
-    // One less, or a folder in its place.
-    for less in [RECORD, "LICENSE", POOLING] {
-        let found = judged(&|| fs::remove_file(folder.join(less)).unwrap());
-        assert_eq!(found, at(less, Reason::NotThere));
+    check(None, Reason::NotPinned, &|| {
+        fs::create_dir(folder.join("empty")).unwrap()
+    });
+    for file in [RECORD, "LICENSE", POOLING] {
+        check(Some(file), Reason::NotThere, &|| {
+            fs::remove_file(folder.join(file)).unwrap()
+        });
     }
-    let found = judged(&|| {
-        fs::remove_file(&weights).unwrap();
-        fs::create_dir(&weights).unwrap();
-    });
-    assert_eq!(found, at(WEIGHTS, Reason::NotPlain));
-    // What is no file at all is not opened: a reader of a pipe or a socket could wait for ever.
-    let found = judged(&|| {
-        fs::remove_file(&weights).unwrap();
-        drop(UnixListener::bind(&weights).unwrap());
-    });
-    assert_eq!(found, at(WEIGHTS, Reason::NotPlain));
-    // A manifest that says another revision, and a file cut short.
-    let mut other = pin();
+    for socket in [false, true] {
+        check(Some(WEIGHTS), Reason::NotPlain, &|| {
+            fs::remove_file(&weights).unwrap();
+            if socket {
+                drop(UnixListener::bind(&weights).unwrap());
+            } else {
+                fs::create_dir(&weights).unwrap();
+            }
+        });
+    }
+    let mut other = PIN.clone();
     other.source.revision = "b2".repeat(20);
-    let found = judged(&|| fs::write(folder.join(RECORD), manifest(&other)).unwrap());
-    assert_eq!(found, at(RECORD, Reason::OtherBytes));
-    let found = judged(&|| fs::write(&weights, b"short").unwrap());
-    assert_eq!(found, at(WEIGHTS, Reason::OtherBytes));
+    check(Some(RECORD), Reason::OtherBytes, &|| {
+        fs::write(folder.join(RECORD), manifest(&other)).unwrap()
+    });
+    check(Some(WEIGHTS), Reason::OtherBytes, &|| {
+        fs::write(&weights, b"short").unwrap()
+    });
 
     // A request that names another commit than the pin, or a folder out of the volume, reads
     // nothing.
@@ -677,7 +642,7 @@ fn what_leads_out_of_the_folder_or_into_it_is_no_copy() {
         };
         assert_eq!(refused(&wrong), Err(NoEvidence::NotThisCopy), "{folder:?}");
     }
-    let mut wrong = asked.clone();
+    let mut wrong = asked;
     wrong.pin.files[0].path = "../LICENSE".into();
     assert!(matches!(refused(&wrong), Err(NoEvidence::Pin(_))));
 }
@@ -694,12 +659,10 @@ proptest! {
         when in 0usize..7,
     ) {
         let disk = Disk::new(id("machine"));
-        let folder = disk.root("one").join(FOLDER);
-        lay(&folder);
-        // Where change times are kept in coarse ticks, the change must fall in a later one.
+        let (folder,asked)=disk.install();
+        // Separate creation and mutation even on coarse filesystem clocks.
         std::thread::sleep(Duration::from_millis(20));
-        let file = [RECORD, "LICENSE", POOLING, "tokenizer.json", WEIGHTS][which];
-        let file = folder.join(file);
+        let file=folder.join(FILES[which]);
         let bytes = fs::read(&file).unwrap();
         let change = || match how {
             // Written over with the same bytes, or with others.
@@ -712,7 +675,6 @@ proptest! {
             }
             _ => fs::remove_file(&file).unwrap(),
         };
-        let asked = disk.asked("one", FOLDER);
         let mut piece = 0;
         let mut go_on = || {
             if piece == when {

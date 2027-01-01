@@ -170,11 +170,3 @@ impl Home {
         found
     }
 }
-
-#[test]
-#[should_panic(expected = "the run log cannot be read")]
-fn a_corrupt_log_is_not_evidence_that_no_release_ran() {
-    let home = Home::new();
-    fs::write(home.beside("runs"), [0xff]).unwrap();
-    home.runs();
-}

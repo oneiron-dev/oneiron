@@ -1,17 +1,13 @@
 //! What a machine samples of its attempts, from the kernel's files and the cards' own table through the door's JSON,
 //! the machine's Gate and its serving pass, to the history another machine tells as JSON.
 
-#[path = "../../../../packs/pack-gpu-jobs/tests/fleet_runs/mod.rs"]
-#[allow(dead_code)]
-mod fleet_runs;
-
+use crate::laboratory::{Rig, facet, id, merged, world};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{Value, ValueInForce};
 use core_pack_api::rows::scope::Moment;
-use fleet_runs::{Rig, facet, id, merged, set_vault, world};
 use host_node::forms::Forms;
 use host_node::outside::peaks::{Cards, Sampler};
 use pack_gpu_jobs::declaration;
@@ -62,7 +58,7 @@ fn adapter_round_trip() {
     rig.place();
     rig.serve();
     let running @ [on_a_card, on_none] = orders.map(|order| rig.key(order, 1));
-    set_vault(&mut rig.home, SAMPLE_PERIOD_MS, Value::Int(2_000));
+    rig.home.put_setting(SAMPLE_PERIOD_MS, Value::Int(2_000));
     let period: ValueInForce =
         rig.home
             .owner(Name::new("setting.read"), &SAMPLE_PERIOD_MS, world());

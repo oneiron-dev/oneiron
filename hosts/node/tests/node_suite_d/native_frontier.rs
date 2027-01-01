@@ -1,59 +1,13 @@
 //! The steps of a native turn in the clock's journal: an intent is written before its effect, only the effect's own
 //! receipt finishes it, and the work goes on after a hold, a crash or a late receipt without being done twice.
 
-use crate::record::{
-    Decision, NativeState, NativeStep, Request, Store, Time, create_dir, read_events,
-};
+use crate::clock_journal::{at, journal, open, request, start};
+use crate::record::{Decision, NativeState, NativeStep, Request, Store, read_events};
 use std::fs;
 use tempfile::TempDir;
 
-const HOUR: u64 = 3_600_000;
-
-fn clock() -> TempDir {
-    let root = tempfile::tempdir().unwrap();
-    create_dir(&root.path().join("v")).unwrap();
-    root
-}
-
-fn open(root: &TempDir) -> std::io::Result<Store> {
-    Store::open_clock(root.path(), "v", "w", "r")
-}
-
-fn at(ms: u64) -> Time {
-    Time {
-        elapsed_ms: ms,
-        wall_ms: ms,
-        boot_id: "boot".into(),
-    }
-}
-
-fn request(session: &str, prior_takes: u64, busy: bool) -> Request {
-    Request {
-        session: session.into(),
-        call: format!("take-{session}"),
-        lead: "p".into(),
-        carrier: "c".into(),
-        due_token: session.into(),
-        reason: "due".into(),
-        prior_takes,
-        gap_s: 60,
-        per_hour: 1,
-        busy,
-    }
-}
-
 fn begin(store: &mut Store, session: &str, prior: u64) {
-    let now = prior * HOUR;
-    assert_eq!(
-        store
-            .admit(&request(session, prior, false), at(now))
-            .unwrap(),
-        Decision::Admit
-    );
-    store
-        .won(session, prior + 1, &format!("win-{session}"), "due")
-        .unwrap();
-    store.start(session, at(now)).unwrap();
+    start(store, request(session, prior, 1), prior * 3_600_000);
 }
 
 fn step(session: &str, ordinal: u64, operation: &str, after: Option<&str>) -> NativeStep {
@@ -130,19 +84,18 @@ fn crashed(root: &TempDir, store: Store, session: &str) -> Store {
 /// An intent without a receipt lets nothing else of the work go on, also in a later session.
 #[test]
 fn native_frontier() {
-    let root = clock();
-    let mut store = open(&root).unwrap();
+    let (root, mut store) = journal();
     let edit = step("a", 1, "import", None);
     assert!(store.native_step(&edit, None).is_err(), "no session yet");
     begin(&mut store, "a", 0);
     store.native_step(&edit, None).unwrap();
     assert!(store.native_step(&edit, None).is_err());
     assert!(store.close("a", "success", Some(0), None, Some(1)).is_err());
-    // Another poll of the clock changes nothing of it.
-    assert_eq!(
-        store.admit(&request("b", 1, true), at(5)).unwrap(),
-        Decision::Busy
-    );
+    let busy = Request {
+        busy: true,
+        ..request("b", 1, 1)
+    };
+    assert_eq!(store.admit(&busy, at(5)).unwrap(), Decision::Busy);
     let mut store = crashed(&root, store, "a");
     assert_eq!(store.native_fold("p", "a").unwrap(), [(edit.clone(), None)]);
     assert!(store.native_fold("other", "a").unwrap().is_empty());
@@ -172,19 +125,11 @@ fn native_frontier() {
 /// A held step parks the work until the same hold is cleared; the last step is posted once.
 #[test]
 fn parked() {
-    let root = clock();
-    let mut store = open(&root).unwrap();
+    let (root, mut store) = journal();
     begin(&mut store, "a", 0);
-    done(
-        &mut store,
-        &step("a", 1, "import", None),
-        applied("inspect"),
-    );
-    done(
-        &mut store,
-        &step("a", 2, "import", Some("inspect")),
-        applied("limit"),
-    );
+    for (n, after, next) in [(1, None, "inspect"), (2, Some("inspect"), "limit")] {
+        done(&mut store, &step("a", n, "import", after), applied(next));
+    }
     let cap = step("a", 3, "cap", Some("limit"));
     done(
         &mut store,
@@ -240,12 +185,10 @@ fn parked() {
     );
 }
 
-/// A journal that was cut or changed under the controller is believed by nobody, and is left as it is.
 #[test]
 fn damaged() {
     for torn in [true, false] {
-        let root = clock();
-        let mut store = open(&root).unwrap();
+        let (root, mut store) = journal();
         begin(&mut store, "a", 0);
         let edit = step("a", 1, "import", None);
         store.native_step(&edit, None).unwrap();
@@ -265,15 +208,13 @@ fn damaged() {
     }
 }
 
-/// One bit of difference in the receipt's identity leaves the intent open.
 #[test]
 fn receipt_binds_both_digests() {
-    let root = clock();
-    let mut store = open(&root).unwrap();
+    let (_root, mut store) = journal();
     begin(&mut store, "a", 0);
     let edit = step("a", 1, "import", None);
     store.native_step(&edit, None).unwrap();
-    for bit in [0, 9, 255, 256, 300, 511] {
+    for bit in 0..512 {
         let mut proof = edit.clone();
         let digest = if bit < 256 {
             &mut proof.input
@@ -281,7 +222,10 @@ fn receipt_binds_both_digests() {
             &mut proof.policy
         };
         digest[(bit / 8) % 32] ^= 1 << (bit % 8);
-        assert!(observe(&mut store, &edit, &proof, &applied("next")).is_err());
+        assert!(
+            observe(&mut store, &edit, &proof, &applied("next")).is_err(),
+            "bit {bit}"
+        );
     }
     assert_eq!(store.native_fold("p", "a").unwrap(), [(edit, None)]);
 }

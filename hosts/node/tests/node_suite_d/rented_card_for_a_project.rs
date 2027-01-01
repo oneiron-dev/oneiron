@@ -1,33 +1,25 @@
-//! The whole life of a rented card for one project, from its rent to its end: the placing and the serving loop, the Gate
-//! with its meter and the signed limits, and this machine as the issuer of the line that pays. The provider is a
-//! stand-in that counts every call it gets, and the machine a box is, one that keeps its files in memory: no account, no
-//! cash, no card and no network. Who rents is a person each time: the ticket's carrier proves the rent with his key.
-
-use crate::laboratory::{RATE, Scope, bytes, card, end, id, offer_for};
+//! A rented card over its lifetime, including the provider's bill and the files read home.
+use crate::laboratory::{Backend, RATE, Scope, bytes, card, end, id, named, offer_for};
+use crate::rentals::{Cash, account};
 use crate::seats::{Seats, elsewhere, place};
 use core_grant::Reach;
+use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
-};
 use host_node::native_job::attempt_key_for;
 use host_node::rental::{self, Admitted, Attempt, Counted, Ledger, Rent};
-use pack_budget_presets::policy;
-use pack_budget_presets::verbs::{LIMITS_CHANGE, LIMITS_READ};
+use pack_budget_presets::verbs::LIMITS_READ;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::fleet::boxes::{EVIDENCE_TAG, Evidence, HISTORY, Loss, Operation};
 use pack_gpu_jobs::forms::all_in::{self, Ask, Offer, Up};
-use pack_gpu_jobs::forms::{names as form, *};
-use pack_gpu_jobs::{keys, ports, verbs, words};
-use proofs_host::{LetIn, LineId, Unit, UnitClass, decode, done};
+use pack_gpu_jobs::forms::*;
+use pack_gpu_jobs::{keys, verbs, words};
+use proofs_host::{LetIn, decode};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -45,12 +37,6 @@ const PROVIDER: Name = Name::new("rent-co");
 const VERDICT: &str = "verdict.txt";
 const LOG: &str = "train.log";
 const CHECKPOINT: &str = "checkpoint.bin";
-
-fn account() -> Id {
-    id("the account")
-}
-
-// ---- the provider ----
 
 /// A box as its provider knows it: the key of the run it is for, what is shown of it, and between which moments it bills.
 struct Shown {
@@ -84,48 +70,12 @@ impl Far {
 /// The one filler of the port `gpu.rent` here.
 #[derive(Clone)]
 struct Provider {
-    declared: Declaration,
     far: Arc<Mutex<Far>>,
     scope: Scope,
     home: Id,
 }
 
 impl Provider {
-    fn new(scope: Scope, home: Id) -> Provider {
-        let entry = |last: &str| Name::parse(&format!("{PROVIDER}.{last}")).unwrap();
-        let rows = [entry("rows")];
-        let read = |last: &str, operation: Name, ask: Name, told: Name| {
-            VerbDecl::read(entry(last), ask, told).filling(ports::RENT, operation)
-        };
-        let write = |last: &str, operation: Name, ask: Name| {
-            let (class, undo) = (REVERSIBLE_WORK, Undo::Unstated);
-            VerbDecl::write(entry(last), ask, form::RENT_STATE, class, undo, &rows)
-                .filling(ports::RENT, operation)
-        };
-        let mut declared = Declaration::new(PROVIDER, Version::new(0, 1, 0));
-        declared.body = BodyForm::Compiled;
-        declared.effects = vec![EffectDecl {
-            name: entry("rows"),
-            guarded: false,
-        }];
-        let (ask, seen) = (form::RENT_QUOTE_ASK, form::RENT_LOOK_UP);
-        declared.verbs = vec![
-            read("quote", ports::RENT_QUOTE, ask, form::RENT_TERMS),
-            read("look_up", ports::RENT_LOOK_UP, seen, form::RENT_STATE),
-            write("up", ports::RENT_UP, form::RENT_UP),
-            write("down", ports::RENT_DOWN, form::RENT_DOWN),
-        ];
-        declared.ports_filled = vec![ports::RENT];
-        let powers = declared.verbs.iter().map(|verb| verb.power.clone());
-        declared.grant_asked.powers = powers.collect();
-        Provider {
-            declared,
-            far: Arc::default(),
-            scope,
-            home,
-        }
-    }
-
     /// The box is over and is shown so. What lay on it went with it, and its machine tells nothing more.
     fn ends(&self, box_id: Id, shown: RentState, at: Moment) {
         let mut far = self.far.lock().unwrap();
@@ -161,29 +111,17 @@ impl Provider {
     }
 }
 
-impl CompiledBody for Provider {
-    fn pin(&self) -> Pin {
-        self.declared.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let args = decode::<ActInput>(input).args;
+impl Backend for Provider {
+    fn answer(&self, op: &str, cx: &ActContext, args: &[u8]) -> Result<Vec<u8>, Refusal> {
         let called = |op, box_id| self.far.lock().unwrap().calls.push((op, box_id));
-        let output = match name.as_str().rsplit('.').next().unwrap() {
+        let output = match op {
             "quote" => {
                 called("quote", None);
-                let ask: Ask = all_in::decode(&args).expect("a box of a claim is quoted all in");
+                let ask: Ask = all_in::decode(args).expect("a box of a claim is quoted all in");
                 all_in::encode(&offered(ask, cx.at))
             }
             "up" => {
-                let up: Up = all_in::decode(&args).expect("a box of a claim is made by its offer");
+                let up: Up = all_in::decode(args).expect("a box of a claim is made by its offer");
                 called("up", Some(up.key));
                 let made = Shown {
                     run: up.offer.ask.job,
@@ -195,32 +133,20 @@ impl CompiledBody for Provider {
                 bytes(&RentState::Asked)
             }
             "down" => {
-                let box_id = decode::<RentDown>(&args).key;
+                let box_id = decode::<RentDown>(args).key;
                 called("down", Some(box_id));
                 let gone = RentState::Gone { billed_ms: None };
                 self.ends(box_id, gone.clone(), cx.at);
                 bytes(&gone)
             }
-            _ => {
-                let box_id = decode::<RentLookUp>(&args).key;
+            "box" => {
+                let box_id = decode::<RentLookUp>(args).key;
                 called("look_up", Some(box_id));
                 self.shows(box_id)
             }
+            other => panic!("unexpected rental operation {other}"),
         };
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+        Ok(output)
     }
 }
 
@@ -232,117 +158,70 @@ fn offered(ask: Ask, now: Moment) -> Offer {
     }
 }
 
-// ---- the project ----
-
 /// A project at its place. Its home has one card, which other work holds, so an order that may rent finds none. One
 /// line pays, under the limit the Owner signed.
 struct Project {
     s: Seats,
     home: Id,
-    cash: LineId,
+    cash: Cash,
     provider: Provider,
-    signed: Vec<Id>,
 }
 
 impl Project {
     fn open(cap: u64) -> Project {
         let mut s = Seats::open();
-        let (home, owner) = (s.v.this_machine().id, s.v.owner_person());
-        let unit = Unit::new(UnitClass::Cash, UNIT_OF_PAYER);
-        let cash = s.v.open_line_with_cap(owner, unit, place(), PLENTY as i64);
+        let home = s.v.this_machine().id;
+        let mut cash = Cash::open(&mut s.v, PROVIDER, PLENTY as i64);
         let rents = [verbs::BOX_QUOTE, verbs::BOX_RENT];
         let reads = [HISTORY, verbs::OUTPUT_READ, LIMITS_READ, powers::BILLING];
         let lead = Holder::person(s.lead.person);
         s.may(lead, &[&rents[..], &reads].concat());
         let carrier = Holder::person(s.carrier.person);
-        let pays = BTreeMap::from([(cash.0, PLENTY)]);
+        let pays = BTreeMap::from([(cash.line.0, PLENTY)]);
         s.v.give_with_line_maxima(carrier, None, &rents, Reach::At(place()), pays);
 
-        let provider = Provider::new(s.scope.clone(), home);
+        let provider = Provider {
+            far: Arc::default(),
+            scope: s.scope.clone(),
+            home,
+        };
+        let (rent, body) = named(
+            PROVIDER,
+            provider.clone(),
+            &["quote", "up", "down", "box"],
+            &[],
+        );
         let budget = pack_budget_presets::declaration();
-        let added = [budget.clone(), provider.declared.clone()];
-        let build = s.v.build.clone();
-        s.v.build = build
-            .with_pack(budget, pack_budget_presets::body())
-            .with_pack(provider.declared.clone(), provider.clone());
+        s.v.build =
+            s.v.build
+                .clone()
+                .with_pack(budget.clone(), pack_budget_presets::body())
+                .with_pack(rent.clone(), body);
         s.v.reopen();
-        for pack in &added {
-            s.v.install(pack);
+        for pack in [budget, rent] {
+            s.v.install(&pack);
         }
         let every = Trigger::Every {
             period_ms: SECOND / 2,
             first: None,
         };
-        let named = format!("{PROVIDER}/{}", account().to_hex());
-        let line = Value::List(vec![Value::Text(cash.0.to_hex())]);
-        let accounts = Value::Map(BTreeMap::from([(named, line)]));
+        cash.accounts(&mut s.v, &[account()]);
         for (key, value) in [
             (keys::LOOP_PLACE_EVERY, every.to_value()),
             (keys::LOOP_SERVE_EVERY, every.to_value()),
             (keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(60)),
-            (keys::RENT_ACCOUNTS, accounts),
         ] {
             s.v.put_setting(key, value);
         }
         let busy = card("gpu0", Some(id("other work")));
         s.scope.tell(home, |facts| facts.devices = vec![busy]);
-        let mut project = Project {
+        cash.sign(&mut s.v, cap);
+        Self {
             s,
             home,
             cash,
             provider,
-            signed: Vec::new(),
-        };
-        project.signs(cap);
-        project
-    }
-
-    /// The Owner signs how much this provider may take of the line for the project, in the place of what he signed last.
-    fn signs(&mut self, cap: u64) {
-        let owner = self.s.v.owner_person().0;
-        let line = policy::LineKey {
-            provider: PROVIDER.to_string(),
-            payer: owner,
-            class: policy::Class::Cash,
-            unit: UNIT_OF_PAYER,
-        };
-        let limit = policy::Limit {
-            scope: policy::Scope {
-                line,
-                place: place(),
-                account: None,
-                person: None,
-                tree: None,
-                project: None,
-                purpose: None,
-            },
-            aliases: Vec::new(),
-            owner,
-            kind: policy::Kind::Authority,
-            from: Moment(0),
-            until: Moment(u64::MAX / 4),
-            zone: "UTC".into(),
-            windows: Vec::new(),
-            cap,
-            max_price: None,
-            slots: None,
-            permission: id("the Owner's word"),
-        };
-        let change = policy::Change {
-            source: "rented cards".into(),
-            place: place(),
-            revision: self.signed.len() as u64 + 1,
-            replaces: self.signed.last().copied(),
-            words: format!("up to {cap} for rented cards"),
-            spoken_at: Moment(self.s.v.now()),
-            limits: vec![limit],
-        };
-        let signed = self.s.v.owner_answer(LIMITS_CHANGE, &change, place());
-        self.signed.push(done(signed, &LIMITS_CHANGE).1.call.0);
-    }
-
-    fn set(&mut self, key: Name, value: Value) {
-        self.s.v.put_setting(key, value);
+        }
     }
 
     /// So much time, with a pass of both loops at each step.
@@ -374,13 +253,7 @@ impl Project {
         let mut job = s.job_with(lead, grant, tag, false, |pin| {
             pin.outputs = [VERDICT, LOG, CHECKPOINT].map(String::from).to_vec();
             pin.retry_safe = true;
-            pin.request.devices = vec![DeviceClaim {
-                kind: Name::new("gpu"),
-                count: 1,
-                memory_mib: 16_000,
-                features: Vec::new(),
-                sharing: Sharing::Exclusive,
-            }];
+            pin.request.devices = vec![crate::laboratory::exclusive_gpu(16_000)];
         });
         let ticket = &mut job.ticket;
         ticket.deadline = Moment(now + 4 * RUN);
@@ -388,7 +261,7 @@ impl Project {
         ticket.budget = PLENTY;
         ticket.order.wait = Wait::Until(Moment(now + RUN));
         ticket.order.cutoff_ms = Some(RUN);
-        ticket.order.rent_from = Some(self.cash.0);
+        ticket.order.rent_from = Some(self.cash.line.0);
         s.authorize(lead, &job);
         let order = s.redeemed(&job).0;
         s.call(lead, verbs::ORDER_BOUND, &OrderRef { order })
@@ -413,14 +286,7 @@ impl Project {
     /// The carrier rents a box for attempt `n` at the provider's own offer, as soon as one is proposed.
     fn rented(&mut self, bound: &BoundOrder, n: u16) -> (Offer, Attempt) {
         self.proposed(bound, n);
-        let args = RentArgs {
-            order: bound.order.order,
-            n,
-            provider: PROVIDER,
-            account: account(),
-            class: String::new(),
-            region: String::new(),
-        };
+        let args = self.cash.request(bound.order.order, n);
         let prove = self.s.v.signer(self.s.carrier.key);
         let offer = rental::quote(self.s.v.host(), bound, &args, &prove);
         let offer = offer.expect("an offer for a box");
@@ -594,7 +460,10 @@ fn a_rent_runs_its_order_the_tail_is_read_while_it_runs_and_the_ledger_shows_res
 fn a_card_unused_for_the_settings_time_is_taken_down_and_the_end_says_why() {
     const UNUSED: u64 = 5 * MINUTE;
     let mut project = Project::open(PLENTY);
-    project.set(keys::RENT_KEEP_OUTPUT_MS, Value::Int(UNUSED as i64));
+    project
+        .s
+        .v
+        .put_setting(keys::RENT_KEEP_OUTPUT_MS, Value::Int(UNUSED as i64));
 
     // The box is up, and its machine never joins.
     let bound = project.ordered("nothing runs there");
@@ -639,7 +508,10 @@ fn a_box_the_provider_takes_away_keeps_what_was_read_home_and_the_order_may_be_p
     let once = [("count", 1), ("first_ms", 0)];
     let once = once.map(|(field, n)| (field.to_string(), Value::Int(n)));
     let once = (words::LOST.to_string(), Value::Map(once.into()));
-    project.set(keys::RETRY, Value::Map([once].into()));
+    project
+        .s
+        .v
+        .put_setting(keys::RETRY, Value::Map([once].into()));
     let bound = project.ordered("taken away");
     let order = bound.order.order;
     let taken = project.rented(&bound, 1).1;
@@ -707,7 +579,7 @@ fn a_rent_over_the_limit_is_refused_before_any_call_to_the_provider() {
     assert_eq!(project.ledger(), Ledger::default());
 
     // What stood in its way was the limit alone.
-    project.signs(MAXIMUM);
+    project.cash.sign(&mut project.s.v, MAXIMUM);
     let offer = in_hand(&mut project);
     let Admitted::Claimed(rent) = project.admit(&bound, 1, &offer) else {
         panic!("the box takes the attempt")
@@ -720,7 +592,10 @@ fn a_rent_over_the_limit_is_refused_before_any_call_to_the_provider() {
 fn a_box_that_stops_answering_is_taken_down_by_the_providers_call_and_nothing_is_spent_after() {
     const WAIT: u64 = 10 * MINUTE;
     let mut project = Project::open(PLENTY);
-    project.set(keys::WRITE_OFF_WAIT_MS, Value::Int(WAIT as i64));
+    project
+        .s
+        .v
+        .put_setting(keys::WRITE_OFF_WAIT_MS, Value::Int(WAIT as i64));
     let bound = project.ordered("stops answering");
     let order = bound.order.order;
     let rent = project.rented(&bound, 1).1;
@@ -786,7 +661,7 @@ fn one_read_shows_a_projects_rents_and_their_sum_against_the_limit() {
     let counted = Counted {
         provider: PROVIDER,
         account: account(),
-        line: project.cash.0,
+        line: project.cash.line.0,
         sum: 2 * MAXIMUM,
         limit: Some(cap),
         left: Some(cap - 2 * MAXIMUM),
