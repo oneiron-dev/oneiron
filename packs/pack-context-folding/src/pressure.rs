@@ -288,17 +288,11 @@ mod tests {
         let begin = flight.observe(100, 100, || mark(1, None, None));
         assert_eq!(begin, FoldDirective::Begin { watermark: mark(1, None, None) });
         assert_eq!(flight.observe(500, 100, || mark(2, None, None)), FoldDirective::Quiet, "a second crossing is quiet");
+        flight.abandon();
+        assert_eq!(flight.landed, None);
+        assert_eq!(flight.observe(100, 100, || mark(1, None, None)), begin);
         flight.land();
         assert_eq!(flight.observe(500, 100, || mark(1, None, None)), FoldDirective::Quiet, "no fold at the same point");
         assert!(matches!(flight.observe(500, 100, || mark(2, None, None)), FoldDirective::Begin { .. }));
-    }
-
-    #[test]
-    fn an_abandoned_fold_moves_no_watermark_and_the_next_crossing_begins_again() {
-        let mut flight = FoldFlight::default();
-        assert!(matches!(flight.observe(100, 100, || mark(1, None, None)), FoldDirective::Begin { .. }));
-        flight.abandon();
-        assert_eq!(flight.landed, None);
-        assert!(matches!(flight.observe(100, 100, || mark(1, None, None)), FoldDirective::Begin { .. }));
     }
 }

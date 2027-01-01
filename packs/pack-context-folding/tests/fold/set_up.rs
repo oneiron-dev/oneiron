@@ -1,13 +1,13 @@
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{CompiledBody, Declaration};
 use pack_context_folding::forms::{
-    CompactArgs, CompactAsked, FoldKind, FoldList, ListArgs, MarkArgs, Window, WindowArgs,
-    WindowWithPlan,
+    CompactArgs, CompactAsked, FoldKind, FoldList, FoldedTurn, ListArgs, MarkArgs, Marked,
+    StubArgs, Window, WindowArgs, WindowWithPlan,
 };
 use pack_context_folding::{body, declaration, verbs};
 use proofs_host::{Build, Vault};
@@ -49,13 +49,8 @@ pub fn open(
 pub fn turn_at(v: &mut Vault, text: &str, place: Place, level: u8) -> RowKey {
     let input = PutRecordInput {
         kind: proofs_test_client::kinds::NOTE,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::UserStated,
         level,
-        written_from: vec![],
-        origin: vec![],
-        occurred: None,
+        ..crate::memory::record_input("", text)
     };
     v.owner_at(PUT_RECORD, &input, place)
 }
@@ -79,6 +74,21 @@ pub fn mark(turns: &[RowKey], turn: u64, kind: Option<FoldKind>, note: &str) -> 
     }
 }
 
+pub fn stub(v: &mut Vault, args: MarkArgs) -> StubArgs {
+    let marked: Marked = v.owner(verbs::MARK, &args, home());
+    let turn = args.from;
+    StubArgs {
+        run: args.run,
+        fold: marked.fold,
+        turns: args.turns,
+        outputs: vec![FoldedTurn {
+            turn,
+            handles: vec![format!("output:{turn}")],
+            ids: vec![format!("id-{turn}")],
+        }],
+    }
+}
+
 pub fn list(v: &mut Vault, run: Id) -> FoldList {
     v.owner(verbs::LIST, &ListArgs { run }, home())
 }
@@ -90,14 +100,18 @@ pub fn entities(v: &mut Vault, kind: Name) -> usize {
         .count()
 }
 
-pub fn window(v: &mut Vault, turns: &[RowKey], step: u64) -> WindowWithPlan {
-    let args = WindowArgs {
+pub fn window_args(turns: Vec<RowKey>, step: u64) -> WindowArgs {
+    WindowArgs {
         run: run(),
-        turns: turns.to_vec(),
+        turns,
         step,
         used_tokens: 10,
         window_tokens: 1000,
-    };
+    }
+}
+
+pub fn window(v: &mut Vault, turns: &[RowKey], step: u64) -> WindowWithPlan {
+    let args = window_args(turns.to_vec(), step);
     let (bytes, _) =
         proofs_host::done(v.owner_answer(verbs::WINDOW, &args, home()), &verbs::WINDOW);
     let full: WindowWithPlan = proofs_host::decode(&bytes);

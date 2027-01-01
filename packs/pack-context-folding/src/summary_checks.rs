@@ -401,24 +401,12 @@ mod tests {
         assert_eq!(detail(&prose(60)), Ok(()));
     }
 
-    /// The old scan, kept here as the reference the linear one must agree with.
     fn old_loop(words: &[&str], repeats: usize) -> bool {
-        if repeats < 2 {
-            return false;
-        }
-        for width in 1..=8_usize {
-            let span = width * repeats;
-            if span > words.len() {
-                break;
-            }
-            for start in 0..=words.len() - span {
-                let first = &words[start..start + width];
-                if (1..repeats).all(|k| &words[start + k * width..start + (k + 1) * width] == first) {
-                    return true;
-                }
-            }
-        }
-        false
+        repeats >= 2 && (1..=8).any(|width| {
+            words.windows(width * repeats).any(|span| {
+                span.chunks_exact(width).all(|piece| piece == &span[..width])
+            })
+        })
     }
 
     #[test]

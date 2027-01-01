@@ -21,30 +21,28 @@ fn whole(fold: u64, from: u64, through: u64, summary: &str) -> FoldRecord {
 fn rejected_marks_leave_the_ledger_untouched_and_by_kind_marks_may_overlap() {
     use FoldRefusal::*;
     let mut ledger = FoldLedger::default();
-    for (from, through, prefix, why) in [
-        (
-            5,
-            4,
-            None,
-            EmptySpan {
-                from: 5,
-                through: 4,
-            },
-        ),
-        (
-            1,
-            10,
-            None,
-            NotRunYet {
-                through: 10,
-                step: 9,
-            },
-        ),
-        (1, 3, Some(3), AlreadyCompacted { prefix_end: 3 }),
-    ] {
-        assert_eq!(ledger.mark(from, through, None, None, 9, prefix), Err(why));
+    let mut refused = |from, through, prefix| {
+        let why = ledger
+            .mark(from, through, None, None, 9, prefix)
+            .unwrap_err();
         assert_eq!(ledger, FoldLedger::default());
-    }
+        why
+    };
+    assert_eq!(
+        refused(5, 4, None),
+        EmptySpan {
+            from: 5,
+            through: 4
+        }
+    );
+    assert_eq!(
+        refused(1, 10, None),
+        NotRunYet {
+            through: 10,
+            step: 9
+        }
+    );
+    assert_eq!(refused(1, 3, Some(3)), AlreadyCompacted { prefix_end: 3 });
     let first = ledger.mark(2, 5, None, None, 9, None).unwrap();
     assert_eq!(
         (first.fold, first.from, first.through, first.kind),
@@ -158,15 +156,9 @@ fn output(step: u64, ids: &[&str]) -> FoldedOutput {
 
 fn by_kind(kind: FoldKind, from: u64, through: u64, outputs: Vec<FoldedOutput>) -> FoldRecord {
     let mut ledger = FoldLedger::default();
+    let note = Some("old logs".into());
     ledger
-        .mark(
-            from,
-            through,
-            Some("old logs".into()),
-            Some(kind),
-            through,
-            None,
-        )
+        .mark(from, through, note, Some(kind), through, None)
         .unwrap();
     FoldRecord::of_kind(&ledger.marks[0], kind, outputs)
 }

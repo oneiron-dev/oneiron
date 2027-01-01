@@ -7,19 +7,9 @@ use proofs_host::{Vault, decode};
 
 fn output_stub(v: &mut Vault, turns: &[RowKey], turn: u64) -> u64 {
     let args = mark(turns, turn, Some(FoldKind::ReplOutput), "output");
-    let marked: Marked = v.owner(verbs::MARK, &args, home());
-    let stub = StubArgs {
-        run: run(),
-        fold: marked.fold,
-        turns: turns.to_vec(),
-        outputs: vec![FoldedTurn {
-            turn,
-            handles: vec![format!("output:{turn}")],
-            ids: vec![format!("id-{turn}")],
-        }],
-    };
+    let stub = crate::set_up::stub(v, args);
     let _: StubPut = v.owner(verbs::STUB_PUT, &stub, home());
-    marked.fold
+    stub.fold
 }
 
 #[test]
@@ -130,7 +120,7 @@ fn fold_boundaries_require_a_complete_talk_message_chain() {
     use core_pack_api::rows::conversation::*;
     use core_pack_api::rows::form;
     use core_pack_api::rows::scope::{Moment, level};
-    use core_pack_api::rows::store::Row;
+    use core_pack_api::rows::store::Draft;
     use forms_talk::{End, MessageKept, TurnKept};
     use proofs_host::models::stamp;
 
@@ -182,7 +172,6 @@ fn fold_boundaries_require_a_complete_talk_message_chain() {
         (&complete, vec![&vec![0xff, 0xff]], None),
         (&complete, vec![&done, &next], None),
     ] {
-        let mut rows = Rows::default();
         let head = TurnBody {
             conversation,
             session: SessionId(id("session")),
@@ -194,15 +183,9 @@ fn fold_boundaries_require_a_complete_talk_message_chain() {
             level: level::PUBLIC,
             kept: kept.clone(),
         };
-        rows.0.insert(
-            turn_key(conversation, turn),
-            Row::new(
-                TABLE_TURN,
-                home(),
-                stamp("head"),
-                form::encode(&head).unwrap(),
-            ),
-        );
+        let key = turn_key(conversation, turn);
+        let header = Draft::in_form(key, TABLE_TURN, home(), &head).unwrap();
+        let mut rows = Rows([header.stamped(&stamp("head"))].into());
         let mut turns = Vec::new();
         for (order, kept) in parts.iter().enumerate() {
             let key = message_key(conversation, turn, MessageId([first, second][order]));
@@ -214,15 +197,9 @@ fn fold_boundaries_require_a_complete_talk_message_chain() {
                 level: level::PUBLIC,
                 kept: kept.to_vec(),
             };
-            rows.0.insert(
-                key.clone(),
-                Row::new(
-                    TABLE_MESSAGE,
-                    home(),
-                    stamp("part"),
-                    form::encode(&message).unwrap(),
-                ),
-            );
+            let part = Draft::in_form(key.clone(), TABLE_MESSAGE, home(), &message).unwrap();
+            let (_, stored) = part.stamped(&stamp("part"));
+            rows.0.insert(key.clone(), stored);
             turns.push(key);
         }
         let body = pack_context_folding::body();
@@ -234,13 +211,7 @@ fn fold_boundaries_require_a_complete_talk_message_chain() {
                 RowKey::by_id(TABLE_TURN, id("hot")),
                 RowKey::by_id(TABLE_TURN, id("last")),
             ]);
-            let args = WindowArgs {
-                run: run(),
-                turns,
-                step: 4,
-                used_tokens: 10,
-                window_tokens: 1000,
-            };
+            let args = crate::set_up::window_args(turns, 4);
             let answer = alone.call(&verbs::WINDOW, encode(&args)).unwrap();
             let window: WindowWithPlan = decode(&answer.output);
             let ends = window

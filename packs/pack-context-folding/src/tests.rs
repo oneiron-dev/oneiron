@@ -1,5 +1,5 @@
 use crate::{body, declaration, words};
-use core_pack_api::{CompiledBody, Declaration, Undo};
+use core_pack_api::{Access, CompiledBody, Declaration};
 
 #[test]
 fn the_declaration_is_pinned_and_reads_back_as_written_and_every_refusal_ends_in_a_declared_word() {
@@ -10,16 +10,10 @@ fn the_declaration_is_pinned_and_reads_back_as_written_and_every_refusal_ends_in
         assert!(decl.words.error_words.contains(word));
     }
     for verb in &decl.verbs {
-        if let core_pack_api::Access::Write {
-            undo: Undo::ByVerb { verb: undone_by },
-            ..
-        } = &verb.access
+        if let Access::Write { undo, .. } = &verb.access
+            && let Some(name) = undo.verb()
         {
-            assert!(
-                decl.verbs.iter().any(|other| &other.name == undone_by),
-                "{} is undone by a declared verb",
-                verb.name
-            );
+            assert!(decl.verbs.iter().any(|other| &other.name == name), "{name}");
         }
     }
 }
@@ -182,10 +176,6 @@ mod rebase {
         updates.rotate_left(1);
         let next = build_rebase_manifest(&base, &updates, lookup, &options);
         assert_eq!(first, next);
-        assert_eq!(
-            render_rebase_manifest(&first),
-            render_rebase_manifest(&next)
-        );
     }
 
     #[test]

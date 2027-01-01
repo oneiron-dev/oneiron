@@ -37,25 +37,18 @@ fn the_longest_whole_prefix_must_fit_with_every_pin_and_no_duplicate() {
 }
 
 #[test]
-fn a_large_first_turn_must_fit_every_piece_or_stay_raw() {
-    let text: String = (0..300).map(|i| format!("w{i} ")).collect();
-    let cost = |n: usize, _: &[String]| if n == 0 { 0 } else { tokens(&text) + 10 };
-    let flight = |room| {
-        size_flight_window(&[&text, "next"], &[], 40, Some(300), 16, |_| Some(room), &cost, &request, &tokens)
-    };
-    let first = flight(120).unwrap();
-    assert_eq!(first.turns, 1);
-    assert!(first.pieces.is_some());
-    assert_eq!(flight(5), Err(FlightWindowRefusal::TurnPastInputRoom));
-}
-
-#[test]
 fn piece_summaries_round_trip_only_with_complete_unambiguous_ranges() {
     let text: String = (0..400).map(|i| format!("word{i} ")).collect();
-    let plan = |budget, room| plan_turn_pieces(&text, &[], budget, 400, 16, |_| Some(room), &request, tokens);
-    assert!(plan(10, 150).is_none());
-    assert!(plan(60, 10).is_none());
-    let plan = plan(60, 150).unwrap();
+    let cost = |n: usize, _: &[String]| n as u64 * (tokens(&text) + 10);
+    let flight = |budget, room| {
+        size_flight_window(&[&text, "next"], &[], budget, Some(400), 16, |_| Some(room), &cost, &request, &tokens)
+    };
+    for (budget, room) in [(10, 150), (60, 10)] {
+        assert_eq!(flight(budget, room), Err(FlightWindowRefusal::TurnPastInputRoom));
+    }
+    let first = flight(60, 150).unwrap();
+    assert_eq!(first.turns, 1);
+    let plan = first.pieces.unwrap();
     assert!(plan.ranges.len() > 1 && plan.fits(&text, &[], 60, &request));
     let mut next = 0;
     for (range, piece) in plan.ranges.iter().zip(plan.piece_texts(&text)) {

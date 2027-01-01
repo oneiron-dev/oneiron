@@ -19,7 +19,18 @@ use pack_context_folding::forms::*;
 use pack_context_folding::{body, declaration, keys, kinds, loop_step::STEP, verbs, words};
 use proofs_host::models::encode;
 use proofs_host::running_pack::{Runs, START};
-use proofs_host::{Build, Reach, Steered, Steps, Vault, calling_pack, frame, refused};
+use proofs_host::{Build, Reach, Steered, Steps, Vault, frame, refused};
+
+fn step_key(run: Id, step: u64, half: &[u8]) -> RowKey {
+    let key = [
+        run.to_stored().as_slice(),
+        b"/step/",
+        &step.to_be_bytes(),
+        half,
+    ]
+    .concat();
+    RowKey::new(STEP, key)
+}
 
 fn closed_steps(v: &mut Vault, source: RowKey, consoles: &[&str]) -> Vec<RowKey> {
     const PUT: Name = Name::new("loop.try");
@@ -40,8 +51,22 @@ fn closed_steps(v: &mut Vault, source: RowKey, consoles: &[&str]) -> Vec<RowKey>
         Undo::Unstated,
         &[EFFECT],
     ));
-    let steps = Steps::default();
-    let fixture = Steered::pinned(d.pin(), calling_pack::calling_any([]).1, steps.clone());
+    let fixture = crate::support::probe(&d, move |call| {
+        let row: StepRow = call.args();
+        let key = step_key(row.run, row.step, b"/1");
+        let draft = Draft::in_form(key, STEP, home(), &row).unwrap();
+        let memory = call.core.memory();
+        let writer = WriteContext {
+            writer: memory.writer().unwrap(),
+            at: call.cx.at,
+        };
+        let sources = std::slice::from_ref(&source);
+        let batch = memory.put_table_row(call.view, &kind, &writer, draft, sources)?;
+        Ok(Answer {
+            batch,
+            ..Answer::default()
+        })
+    });
     v.build = v.build.clone().with_pack(d.clone(), fixture);
     v.reopen();
     v.install(&d);
@@ -50,16 +75,6 @@ fn closed_steps(v: &mut Vault, source: RowKey, consoles: &[&str]) -> Vec<RowKey>
         .enumerate()
         .map(|(n, console)| {
             let step = n as u64;
-            let key = RowKey::new(
-                STEP,
-                [
-                    run().to_stored().as_slice(),
-                    b"/step/",
-                    &step.to_be_bytes(),
-                    b"/1",
-                ]
-                .concat(),
-            );
             let row = StepRow {
                 run: run(),
                 step,
@@ -71,23 +86,8 @@ fn closed_steps(v: &mut Vault, source: RowKey, consoles: &[&str]) -> Vec<RowKey>
                     end: StepEnd::Ran,
                 }),
             };
-            let draft = Draft::in_form(key.clone(), STEP, home(), &row).unwrap();
-            let kind = kind.clone();
-            let source = source.clone();
-            steps.next(PUT, move |call| {
-                let memory = call.core.memory();
-                let writer = WriteContext {
-                    writer: memory.writer().unwrap(),
-                    at: call.cx.at,
-                };
-                let batch = memory.put_table_row(call.view, &kind, &writer, draft, &[source])?;
-                Ok(Answer {
-                    batch,
-                    ..Answer::default()
-                })
-            });
             let _: () = v.owner(PUT, &row, home());
-            key
+            step_key(row.run, step, b"/1")
         })
         .collect()
 }
@@ -301,21 +301,8 @@ fn resident_agent_run_writes_own_run_and_refuses_other_run() {
             step: 2,
         };
         if verb == verbs::UNFOLD {
-            let marked: Marked = v.owner(verbs::MARK, &mark(own), home());
-            let _: StubPut = v.owner(
-                verbs::STUB_PUT,
-                &StubArgs {
-                    run: own,
-                    fold: marked.fold,
-                    turns: turns.clone(),
-                    outputs: vec![FoldedTurn {
-                        turn: 0,
-                        handles: vec!["out:0".into()],
-                        ids: Vec::new(),
-                    }],
-                },
-                home(),
-            );
+            let stub = crate::set_up::stub(&mut v, mark(own));
+            let _: StubPut = v.owner(verbs::STUB_PUT, &stub, home());
         }
         let input = |run| {
             frame(match verb.as_str() {
@@ -424,18 +411,7 @@ fn the_window_rejects_open_foreign_and_misordered_steps_even_if_the_row_is_absen
     use core_pack_api::rows::conversation::TABLE_MESSAGE;
     use proofs_host::models::id;
     let mut v = vault();
-    let step = |run: Id, half: &[u8]| {
-        RowKey::new(
-            STEP,
-            [
-                run.to_stored().as_slice(),
-                b"/step/",
-                &0u64.to_be_bytes(),
-                half,
-            ]
-            .concat(),
-        )
-    };
+    let step = |run, half: &[u8]| step_key(run, 0, half);
     let closed = step(run(), b"/1");
     let message = RowKey::new(TABLE_MESSAGE, vec![1; 99]);
     for turns in [vec![closed.clone()], vec![message.clone(), closed.clone()]] {
@@ -446,13 +422,7 @@ fn the_window_rejects_open_foreign_and_misordered_steps_even_if_the_row_is_absen
         vec![step(id("elsewhere"), b"/1")],
         vec![closed, message],
     ] {
-        let args = WindowArgs {
-            run: run(),
-            turns,
-            step: 2,
-            used_tokens: 10,
-            window_tokens: 1000,
-        };
+        let args = crate::set_up::window_args(turns, 2);
         let denied = refused(v.owner_answer(verbs::WINDOW, &args, home()));
         assert_eq!(denied.word, words::INPUT_UNREADABLE);
     }

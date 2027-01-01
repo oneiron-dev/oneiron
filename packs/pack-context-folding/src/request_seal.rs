@@ -199,14 +199,13 @@ mod tests {
 
     #[test]
     fn an_epoch_carries_at_most_64_distinct_live_references_the_first_highest() {
-        let refs: Vec<u32> = (0..100).chain([0, 1]).collect();
+        let refs: Vec<u32> = (0..100).flat_map(|id| [id, id]).collect();
         let carried = carried_with_weights(&refs, |row| row % 10 != 9);
         assert_eq!(carried.len(), MAX_CARRIED_REFS);
         assert_eq!(carried[0], (0, 1.0));
         assert_eq!(carried[63].1, 1.0 / 64.0);
-        assert!(carried.iter().all(|(row, _)| row % 10 != 9));
         let back = carried_order(carried.iter().map(|(row, weight)| (*weight, *row)).rev().collect()).expect("in bound");
-        assert_eq!(back, carried.iter().map(|(row, _)| *row).collect::<Vec<_>>());
+        assert_eq!(back, (0..100).filter(|id| id % 10 != 9).take(64).collect::<Vec<_>>());
         assert_eq!(carried_order((0..65).map(|i| (1.0, i)).collect()), None);
     }
 }

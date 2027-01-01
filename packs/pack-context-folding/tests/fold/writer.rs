@@ -5,9 +5,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, RowKey};
 use pack_context_folding::forms::Marked;
 use pack_context_folding::{body, declaration, keys, kinds, verbs};
-use pack_model_routing::forms::{
-    CallKind, InputUsage, OutputUsage, Part, RowsChanged, Season, Usage,
-};
+use pack_model_routing::forms::{CallKind, Part, RowsChanged, Season};
 use pack_model_routing::verbs as hub;
 use proofs_host::{Build, Vault, models::id};
 use std::sync::{Arc, Mutex};
@@ -89,19 +87,7 @@ pub fn writers(primary: &'static str) -> (Vault, Arc<Mutex<Writer>>) {
                     }
                 };
                 let answer = serde_json::json!({"from": asked["from"], "through": asked["through"], "summary": summary});
-                let usage = Usage {
-                    input: InputUsage {
-                        total: 12,
-                        cache_read: 0,
-                        cache_write: 0,
-                    },
-                    output: OutputUsage {
-                        total: 5,
-                        text: 5,
-                        reasoning: 0,
-                    },
-                };
-                (served(answer.to_string(), Some(usage)), Batch::new())
+                (served(answer.to_string(), None), Batch::new())
             },
         );
         build = build.with_pack(filler.declaration.clone(), filler);

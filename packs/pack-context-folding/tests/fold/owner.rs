@@ -31,25 +31,9 @@ fn mark(v: &mut Vault, n: u32) -> MarkArgs {
     }
 }
 
-fn marked(v: &mut Vault, n: u32) -> (MarkArgs, u64) {
-    let args = mark(v, n);
-    let marked: Marked = v.owner(verbs::MARK, &args, place());
-    (args, marked.fold)
-}
-
 fn stub(v: &mut Vault, n: u32) -> StubArgs {
-    let (args, fold) = marked(v, n);
-    let outputs = vec![FoldedTurn {
-        turn: 1,
-        handles: vec!["output:1".into()],
-        ids: vec!["id-1".into()],
-    }];
-    StubArgs {
-        run: args.run,
-        fold,
-        turns: args.turns,
-        outputs,
-    }
+    let args = mark(v, n);
+    crate::set_up::stub(v, args)
 }
 
 #[test]
@@ -76,9 +60,11 @@ fn owner_key_fold() {
         )
         .verb(verbs::MARK, closed.clone(), |v, n| plain(&mark(v, n)))
         .verb(verbs::UNMARK, closed.clone(), |v, n| {
+            let args = mark(v, n);
+            let marked: Marked = v.owner(verbs::MARK, &args, place());
             plain(&FoldRef {
-                run: run(n),
-                fold: marked(v, n).1,
+                run: args.run,
+                fold: marked.fold,
             })
         })
         .verb(verbs::STUB_PUT, closed.clone(), |v, n| plain(&stub(v, n)))
