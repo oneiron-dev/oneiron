@@ -6,6 +6,7 @@
 //! ([`super::Words`]): a document of the file is never changed, it goes ([`super::Words::killed`]) and comes again
 //! under a new number. A read that fails is noted in the moment's [`crate::pages::stand::Fault`], like one of a row.
 
+use super::below::damaged;
 use super::{Doc, Header, Id, LARGE, PAGE, Rest, Sum, TERM, unpacked};
 use crate::files::StoreFiles;
 use crate::pages::cache::Cache;
@@ -19,9 +20,10 @@ use crate::state::over::OWN;
 use crate::{Row, RowKey, Stamp};
 use core_base::register::Name;
 use core_rows::readers::Readers;
-use core_rows::words::{ByChannel, Facet, NO_FACET, Page, TABLE_LIST};
+use core_rows::words::{ByChannel, Facet, NO_FACET, Page, TABLE_LIST, TABLE_POSTING};
 use core_secret::FileKey;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The key of the one entry that says the file holds the index in pages.
@@ -54,6 +56,58 @@ pub(super) struct Meta {
 impl Meta {
     pub fn mostly_gone(&self) -> bool {
         u64::from(self.next) > (2 * self.standing).max(GONE_NUMBERS)
+    }
+
+    /// True when the sums can be those of one set of documents.
+    fn is_sound(&self) -> bool {
+        let numbers: BTreeSet<u32> = self.facets.iter().map(|(number, ..)| *number).collect();
+        let facets: BTreeSet<&Facet> = self.facets.iter().map(|(_, facet, _)| facet).collect();
+        let once = numbers.len() == self.facets.len() && facets.len() == self.facets.len();
+        let numbered = numbers.last().is_none_or(|last| *last < self.next_facet && *last != NO_FACET);
+        let counted = self.lists.checked_add(self.kept_documents).is_some_and(|counted| counted <= self.standing);
+        let fits = |n: u64| usize::try_from(n).is_ok();
+        let sums = self.facets.iter().all(|(.., Sum { corpus, docs })| {
+            *docs > 0 && *docs <= self.standing && corpus.documents <= *docs && corpus.with.iter().all(|with| *with <= corpus.documents)
+        });
+        once && numbered && counted && sums && self.standing <= u64::from(self.next) && fits(self.postings) && fits(self.unusable)
+    }
+
+    /// True when the columns hold the documents these sums are of: as many in each facet, and as long. Postings that
+    /// came without a word document are in a facet and not in its corpus, so where there are some the corpus is less.
+    /// A document that counts scores under one that scores as itself, and no place behind the last number is used.
+    pub fn agrees(&self, columns: &[Arc<Page>]) -> bool {
+        let mut sums: HashMap<u32, Sum> = HashMap::new();
+        let mut used = 0;
+        for (number, (page, at)) in (0..).zip(columns.iter().flat_map(|page| (0..PAGE).map(move |at| (page, at)))) {
+            let (facet, length, first) = (page.facet[at], page.length[at], page.scored_as[at]);
+            if first >= self.next.max(1) || (number >= self.next && (facet, length, first) != (NO_FACET, [0; 4], 0)) {
+                return false;
+            }
+            if facet == NO_FACET {
+                continue;
+            }
+            let of = &columns[first as usize / PAGE];
+            if of.scored_as[first as usize % PAGE] != first {
+                return false;
+            }
+            used += 1;
+            let sum = sums.entry(facet).or_default();
+            sum.docs += 1;
+            for (c, n) in length.iter().enumerate() {
+                sum.corpus.with[c] += u64::from(*n != 0);
+                sum.corpus.length[c] += u64::from(*n);
+            }
+        }
+        let all_count = self.lists + self.kept_documents == self.standing;
+        let same = |(number, _, said): &(u32, Facet, Sum)| {
+            let Some(has) = sums.get(number).filter(|has| has.docs == said.docs) else { return false };
+            let within = |said: &[u64; 4], has: &[u64; 4]| said.iter().zip(has).all(|(said, has)| said <= has);
+            match all_count {
+                true => said.corpus.documents == has.docs && said.corpus.with == has.corpus.with && said.corpus.length == has.corpus.length,
+                false => within(&said.corpus.with, &has.corpus.with) && within(&said.corpus.length, &has.corpus.length),
+            }
+        };
+        used <= self.standing && sums.len() == self.facets.len() && self.facets.iter().all(same)
     }
 }
 
@@ -94,6 +148,19 @@ impl Told {
     fn read(bytes: &[u8]) -> Option<Told> {
         let (said, (list, document), (terms, alone, large)): ToldPlain = postcard::from_bytes(bytes).ok()?;
         let (of, stamp, readers, seq, length) = said;
+        // A list says its words itself, and a word document kept as a row has none.
+        let says = match (list, &document) {
+            (true, Some(_)) => false,
+            (true, None) => alone.is_empty() && large.len() <= terms as usize,
+            (false, Some(_)) => terms == 0 && alone.is_empty() && large.is_empty(),
+            (false, None) => {
+                let named = |(id, packed): &(Id, u32)| *packed != LARGE || large.iter().any(|(of, _)| of == id);
+                alone.len() == terms as usize && alone.iter().all(named)
+            }
+        };
+        if !says {
+            return None;
+        }
         let doc = Doc {
             of,
             stamp,
@@ -127,10 +194,6 @@ impl Told {
         self.frequency(term, *packed)
     }
 
-}
-
-fn damaged(what: &str) -> Unread {
-    Unread::Damaged(format!("the file of the words holds {what}"))
 }
 
 pub(super) fn own(part: u8, key: Vec<u8>) -> Slot {
@@ -185,7 +248,7 @@ impl Base {
 
     pub fn meta(&self) -> Result<Meta, Unread> {
         let bytes = self.bytes_at(&own(PART_WORD_META, META.to_vec()))?;
-        let meta = bytes.and_then(|bytes| postcard::from_bytes(&bytes).ok());
+        let meta = bytes.and_then(|bytes| postcard::from_bytes(&bytes).ok()).filter(Meta::is_sound);
         meta.ok_or_else(|| damaged("no sums that can be read"))
     }
 
@@ -256,15 +319,37 @@ impl Base {
         all.map(|next| next.and_then(|(slot, entry)| Ok((slot.table, slot.key, bytes_in(entry)?)))).collect()
     }
 
-    /// The documents of `row`, by its encoded key, in their order.
+    /// The documents of `row`, by its encoded key, in their order; none of a row the file does not know. One whose list
+    /// it holds it knows.
     pub fn docs_of(&self, row: &[u8]) -> Result<Vec<u32>, Unread> {
-        let Some(bytes) = self.bytes_at(&own(PART_WORD_BY_ROW, row.to_vec()))? else { return Ok(Vec::new()) };
+        match self.bytes_at(&own(PART_WORD_BY_ROW, row.to_vec()))? {
+            Some(bytes) => self.docs_in(&bytes),
+            None if self.list(row)?.is_some() => Err(damaged("a list of no document")),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The documents an entry names for its row: one at least, growing, each one of the file's.
+    pub fn docs_in(&self, bytes: &[u8]) -> Result<Vec<u32>, Unread> {
         let (numbers, rest) = bytes.as_chunks::<4>();
         let docs: Vec<u32> = numbers.iter().map(|number| u32::from_le_bytes(*number)).collect();
-        match rest.is_empty() && docs.is_sorted() && docs.last().is_some_and(|last| *last < self.next) {
+        let grow = docs.windows(2).all(|two| two[0] < two[1]);
+        match rest.is_empty() && grow && docs.last().is_some_and(|last| *last < self.next) {
             true => Ok(docs),
             false => Err(damaged("documents of a row that cannot be read")),
         }
+    }
+
+    /// The number of the document an entry is of.
+    pub fn document_in(&self, slot: &Slot) -> Result<u32, Unread> {
+        let number = number_in(slot)?;
+        (number < self.next).then_some(number).ok_or_else(|| damaged("a document past its last number"))
+    }
+
+    /// True when it holds the posting of `term` in `row` as a row of its own.
+    pub fn holds_posting(&self, row: &[u8], term: &Id) -> Result<bool, Unread> {
+        let key = [&term.to_stored()[..], row].concat();
+        Ok(self.at(&Slot { part: PART_ROWS, table: TABLE_POSTING, key })?.is_some())
     }
 
     pub fn told_in(entry: Entry) -> Result<Told, Unread> {
@@ -313,10 +398,16 @@ impl Base {
                 more = chunk_read(&bytes_in(entry)?, &mut documents, &mut frequency)?;
             }
         }
-        if documents.last().is_some_and(|last| *last >= self.next) {
-            return Err(damaged("a posting of no document"));
-        }
+        self.hold_postings(&documents)?;
         Ok((documents, frequency))
+    }
+
+    /// Refuses postings, in the order of their documents, of one that is not the file's.
+    pub fn hold_postings(&self, documents: &[u32]) -> Result<(), Unread> {
+        match documents.last() {
+            Some(last) if *last >= self.next => Err(damaged("a posting of no document")),
+            _ => Ok(()),
+        }
     }
 
     /// The term of an entry of postings, and which of its stretches it is.
@@ -340,7 +431,7 @@ pub(super) fn columns_plain(page: &Page) -> Vec<u8> {
     out
 }
 
-fn columns_read(bytes: &[u8]) -> Option<Page> {
+pub(super) fn columns_read(bytes: &[u8]) -> Option<Page> {
     let (all, rest) = bytes.as_chunks::<4>();
     if bytes.len() != COLUMNS || !rest.is_empty() {
         return None;

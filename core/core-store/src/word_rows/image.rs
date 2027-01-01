@@ -45,7 +45,8 @@ impl Words {
     /// as a row of its own as it came. (A word document that came as a row is among the rows kept.)
     pub fn written(&self) -> Vec<(RowKey, Written)> {
         let known = self.dictionary.read();
-        let mut out = Vec::with_capacity(self.lists);
+        // As many as the documents in memory: `lists` counts those of the file too.
+        let mut out = Vec::with_capacity(self.docs().count());
         for (number, doc) in self.docs() {
             if doc.list.is_some() {
                 out.push((RowKey::new(TABLE_LIST, encoded(&doc.of.0)), Written { number, at: 0 }));
@@ -119,6 +120,8 @@ impl Words {
         let Some((number, doc, at)) = self.posting_here(row, &term) else { return };
         if doc.seq == 0 {
             self.edit(number, |doc| doc.seq = seq);
+            // Which document of a row is its first goes by their commits too.
+            self.score_as_one(row);
         } else if doc.seq != seq {
             // A posting of the same header from another commit is a document of its own.
             let frequency = doc.frequency_at(at);
@@ -149,17 +152,17 @@ impl Words {
                 let first = RowKey::new(table.clone(), Vec::new());
                 for (key, kept) in kept.from(Some(&first), true).take_while(|(key, _)| key.table == table) {
                     match table == TABLE_DOCUMENT {
-                        true => self.count_document(&key, &kept.row),
+                        true => self.count_document(&key, &kept),
                         false => self.unusable += 1,
                     }
                 }
             }
         }
+        // A guard that is there and does not read is no row without one.
+        let guards = sides.guards.into_iter().map(|(row, bytes)| Some((row, whole::<GuardKept>(&bytes)?)));
+        let Some(guards) = guards.collect::<Option<BTreeMap<Vec<u8>, GuardKept>>>() else { return false };
         let guard_of = |doc: &Doc| {
-            let said = sides
-                .guards
-                .get(&encoded(&doc.of.0))
-                .and_then(|bytes| whole::<GuardKept>(bytes));
+            let said = guards.get(&encoded(&doc.of.0)).cloned();
             let (kind, held_by, individual) = said.unwrap_or((None, None, false));
             Guard { kind, held_by, individual }
         };
@@ -170,9 +173,10 @@ impl Words {
     /// Every row of the image is in: each document is counted once, by the rows as they stand, and the inverted index
     /// is made of them all.
     pub fn settle(&mut self, kept: &KeptRows, kinds: Option<&Kinds>) {
-        for (key, row) in kept.here().iter().map(|(key, kept)| (key, &kept.row)) {
+        for (key, kept) in kept.here().iter() {
+            let row = &kept.row;
             if key.table == TABLE_DOCUMENT {
-                self.count_document(key, row);
+                self.count_document(key, kept);
             }
             if super::CONTENT.contains(&key.table) {
                 self.kinds_changed(key, None, Some((row.place, &row.kind)));
@@ -244,11 +248,11 @@ impl Words {
     }
 
     /// The mark of a word document kept as a row, uncounted; [`Words::settle`] counts it.
-    fn count_document(&mut self, key: &RowKey, row: &Row) {
+    fn count_document(&mut self, key: &RowKey, Kept { row, seq }: &Kept) {
         match whole::<(Header, ByChannel)>(&row.body).filter(|_| row.kind == TABLE_DOCUMENT) {
             Some((of, length)) => {
                 let document = Some(Box::new(key.clone()));
-                self.place(Doc { document, ..Doc::empty(of, row, 0, length) }, None);
+                self.place(Doc { document, ..Doc::empty(of, row, *seq, length) }, None);
             }
             None => self.unusable += 1,
         }

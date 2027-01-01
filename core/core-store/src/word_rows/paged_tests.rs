@@ -19,11 +19,11 @@ const TERMS: u8 = 30;
 /// A kind whose reader rule turns in the middle of a walk.
 const TURNS: Name = Name::new("test.turns");
 
-fn term(n: u8) -> Id {
+pub(super) fn term(n: u8) -> Id {
     Id::of(P, &[&[n]])
 }
 
-fn open_at(dir: &Path, fk: &Arc<FileKey>) -> (Store, WriteHandle) {
+pub(super) fn open_at(dir: &Path, fk: &Arc<FileKey>) -> (Store, WriteHandle) {
     (JOURNAL.open_on)(Arc::new(FolderFiles::new(dir)), fk.clone(), BUILD).unwrap()
 }
 
@@ -35,7 +35,7 @@ fn kinds(holders: bool) -> Register<KindDecl> {
     table_of(vec![KindDecl::new(K, TABLE_RECORD, Shape::Table), turns])
 }
 
-fn of_row(n: u64) -> RowKey {
+pub(super) fn of_row(n: u64) -> RowKey {
     RowKey::new(TABLE_RECORD, format!("r{n:05}").into_bytes())
 }
 
@@ -82,14 +82,14 @@ impl Draw {
     }
 
     fn posting(&mut self, n: u64) -> (RowKey, Row) {
-        let header: Header = (of_row(n), place(), Moment(1), 0, vec![]);
+        let header: Header = (of_row(n), place(), Moment(1 + self.below(4)), 0, vec![]);
         let key = [&term(self.below(u64::from(TERMS)) as u8).to_stored()[..], &encoded(&header.0)].concat();
         let body = bytes_of(&(&header, self.frequency(), [7u32, 0, 0, 0]));
         (RowKey::new(TABLE_POSTING, key), Row::new(TABLE_POSTING, place(), stamp(), body))
     }
 
     fn document(&mut self, n: u64) -> (RowKey, Row) {
-        let header: Header = (of_row(n), place(), Moment(1), 0, vec![]);
+        let header: Header = (of_row(n), place(), Moment(1 + self.below(4)), 0, vec![]);
         let key = [partition_key(&TABLE_RECORD, &place(), 0, None), encoded(&header.0)].concat();
         let row = Row::new(TABLE_DOCUMENT, place(), stamp(), bytes_of(&(&header, self.frequency())));
         (RowKey::new(TABLE_DOCUMENT, key), row)
@@ -124,9 +124,11 @@ impl Draw {
     }
 }
 
+/// The document a posting is scored as: its row, when it was written, its length, its facet.
+type First = (RowKey, Moment, ByChannel, Option<Facet>);
 /// A posting as a search takes it: the row, when it was written, how often, in how long a text, in which facet, and
-/// the row it is scored as.
-type Scored = (RowKey, Moment, ByChannel, ByChannel, Facet, Option<RowKey>);
+/// what it is scored as.
+type Scored = (RowKey, Moment, ByChannel, ByChannel, Facet, First);
 
 /// All that a reader sees of the words.
 #[derive(Debug, PartialEq)]
@@ -204,7 +206,10 @@ fn seen(store: &Store) -> Seen {
                 let frequency = if *packed == LARGE { index.frequency_in(*document, &term(n)) } else { unpacked(*packed) };
                 assert_eq!(frequency, index.frequency_in(*document, &term(n)));
                 witnesses.insert(index.witness(*document).expect("a row stands for it"));
-                let first = index.named(page.scored_as[at]).map(|(row, _)| row);
+                let first = page.scored_as[at];
+                let (of, when) = index.named(first).expect("the document it is scored as stands");
+                let (page_of, place_of) = (pages[first as usize / PAGE], first as usize % PAGE);
+                let first = (of, when, page_of.length[place_of], facet_of(page_of.facet[place_of]));
                 of_term.push((row, written, frequency, page.length[at], facet, first));
             }
         }
@@ -215,6 +220,11 @@ fn seen(store: &Store) -> Seen {
     let words = store.now().rows.words;
     let walked = words.walked();
     assert!(words.unread().is_none());
+    for (number, (page, at)) in (0..).zip(pages.iter().flat_map(|page| (0..PAGE).map(move |at| (page, at)))) {
+        let stands = index.named(number).is_some();
+        let empty = (page.facet[at], page.length[at], page.scored_as[at]) == (NO_FACET, [0; 4], 0);
+        assert!(stands || empty, "nothing of document {number}, which has gone, is left");
+    }
     assert_eq!(walked.iter().map(|(_, n)| *n as usize).sum::<usize>(), words.rows());
     assert!(view.fault().is_none(), "{:?}", view.fault());
     Seen { rows, parts, facets, lots, witnesses, kinds: kinds.into(), walked }
@@ -286,7 +296,7 @@ fn words_on_a_file_read_as_the_words_in_memory_do() {
 }
 
 /// `count` lists of rows from `first` on, each with the one term all share and two of its own.
-fn lists(first: u64, count: u64) -> Vec<Op> {
+pub(super) fn lists(first: u64, count: u64) -> Vec<Op> {
     let list = |n: u64| {
         let header: Header = (of_row(n), place(), Moment(n), 0, vec![]);
         let terms = vec![term(0), Id::of(P, &[b"own", &n.to_le_bytes()]), Id::of(P, &[b"some", &(n % 97).to_le_bytes()])];
@@ -298,7 +308,7 @@ fn lists(first: u64, count: u64) -> Vec<Op> {
     (first..first + count).map(list).collect()
 }
 
-fn words_file(store: &Store) -> crate::pages::file::FileName {
+pub(super) fn words_file(store: &Store) -> crate::pages::file::FileName {
     store.now().stand().unwrap().words.as_ref().expect("a file of the words").file.name()
 }
 
@@ -353,12 +363,17 @@ fn a_compaction_writes_the_words_again_only_when_they_changed_or_for_an_erase() 
 }
 
 /// The file of the words written again in place as `make` leaves its entries.
-fn rewritten(dir: &Path, fk: &Arc<FileKey>, name: crate::pages::file::FileName, make: impl Fn(&Slot, &mut Entry) -> bool) {
+pub(super) fn rewritten(dir: &Path, fk: &Arc<FileKey>, name: crate::pages::file::FileName, make: impl Fn(&Slot, &mut Entry) -> bool) {
+    rewritten_as(dir, fk, name, |slot, mut entry| make(&slot, &mut entry).then_some((slot, entry)));
+}
+
+/// [`rewritten`], with each entry under the slot `make` gives it.
+pub(super) fn rewritten_as(dir: &Path, fk: &Arc<FileKey>, name: crate::pages::file::FileName, make: impl Fn(Slot, Entry) -> Option<(Slot, Entry)>) {
     let files = FolderFiles::new(dir);
     let _lock = files.lock_writer().unwrap();
     let file = PageFile::open(&files, fk, name).unwrap();
     let entries: Vec<(Slot, Entry)> = file.ahead(&files, fk, None).map(Result::unwrap).collect();
-    let mut entries = entries.into_iter().filter_map(|(slot, mut entry)| make(&slot, &mut entry).then_some(Ok((slot, entry))));
+    let mut entries = entries.into_iter().filter_map(|(slot, entry)| make(slot, entry).map(Ok));
     let written = write_run(&files, fk, name, Packing::of(false), false, &mut entries).unwrap();
     put_in_place(&files, &written).unwrap();
 }

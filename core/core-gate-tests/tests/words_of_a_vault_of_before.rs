@@ -5,12 +5,12 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::SourceMark;
 use core_memory::index::{
-    Hit, INDEX_TABLES, IndexDoc, Posting, Query, RowEntries, TABLE_DOCUMENT, TABLE_POSTING, TABLE_ROW, WordDocument, document_key, encode_row_key,
+    Hit, INDEX_TABLES, IndexDoc, IndexedRow, Posting, Query, RowEntries, TABLE_DOCUMENT, TABLE_POSTING, TABLE_ROW, WordDocument, document_key, encode_row_key,
     entries_for, posting_key, remove_entries, search, search_narrowed, term_id,
 };
 use core_rows::scope::{Axis, Moment, Place, Window};
-use core_rows::words::Counted;
-use core_rows::store::{Batch, Change, Draft, Indexed, Row, RowKey, Stamp, View, Want, WholeView};
+use core_rows::words::{Counted, NO_FACET, PAGE};
+use core_rows::store::{Batch, Change, Draft, Indexed, Op, Row, RowKey, Stamp, View, Want, WholeView};
 use core_scope::{ScopeValue, Sight};
 use core_secret::FileKey;
 use core_store::{Snapshot, Store, WriteHandle};
@@ -324,5 +324,101 @@ fn a_row_whose_list_came_apart_opens_the_same_and_is_erased_whole() {
         }
         assert!(listed(&vault).counted.is_none(), "{write}: the rows beside it say the words");
         vault.erase_all(2, 4);
+    }
+}
+
+/// One row's words in two documents, each from its own write: which of them the row is scored as, and so which of two
+/// rows with one score comes first, hangs on what was written and not on when the words went to the disk.
+#[test]
+fn a_row_in_two_documents_ranks_the_same_whenever_the_store_wrote_its_words() {
+    const R: &str = "r";
+    const Q: &str = "q";
+    const WRITTEN: [(&str, &str, u64); 4] = [(R, "x", 1), (R, "y", 1), (R, "z", 3), (Q, "x", 2)];
+    let posting = |(row, term, at): (&str, &str, u64)| {
+        let of = IndexedRow { row: RowKey::new(Name::new("test.note"), row.as_bytes()), place: world(), written: Moment(at), level: 0, sources: vec![] };
+        let key = posting_key(&term_id(term), &encode_row_key(&of.row));
+        let row = Posting { of, frequency: [1, 0, 0, 0], length: [4, 0, 0, 0] };
+        (key, Row::new(TABLE_POSTING, world(), stamp(at), postcard::to_allocvec(&row).unwrap()))
+    };
+    let put = |w: &mut WriteHandle, written: &[(&str, &str, u64)]| {
+        let ops = written.iter().map(|one| posting(*one)).map(|(key, row)| Op::Put { key, row }).collect();
+        w.apply(Change { expects: vec![], ops }).unwrap();
+    };
+    let take_out = |w: &mut WriteHandle| {
+        let (key, _) = posting((R, "y", 1));
+        w.apply(Change { expects: vec![], ops: vec![Op::Delete { key }] }).unwrap();
+    };
+    type Ranked = Vec<(RowKey, u32, Moment)>;
+    let ranked = |store: &Store| -> (Ranked, Ranked) {
+        let view = store.snapshot();
+        let index = view.word_index().unwrap();
+        let (pages, lots) = (index.pages(), index.lots(&term_id("x")));
+        // When the document each row is scored as was written.
+        let scored = lots.iter().flat_map(|lot| lot.documents.iter()).filter_map(|number| {
+            let (page, at) = (pages[*number as usize / PAGE], *number as usize % PAGE);
+            (page.facet[at] != NO_FACET).then(|| index.named(page.scored_as[at]).unwrap())
+        });
+        let scored: BTreeMap<RowKey, Moment> = scored.collect();
+        let asked = |limit| -> Ranked {
+            let query = Query { words: Some("x".into()), limit, ..Query::default() };
+            let hits = search(&view, &sees(world(), None, u8::MAX), &query);
+            hits.into_iter().map(|hit| (hit.row.clone(), hit.score.to_bits(), scored[&hit.row])).collect()
+        };
+        let all = (asked(10), asked(1));
+        assert!(view.fault().is_none());
+        all
+    };
+    let in_a_folder = |run: &dyn Fn(&mut WriteHandle), after: &dyn Fn(&mut WriteHandle)| {
+        let (dir, key) = (TempDir::new().unwrap(), Arc::new(FileKey::generate()));
+        let (store, mut w) = Store::open(dir.path(), key.clone(), "test").unwrap();
+        run(&mut w);
+        let live = ranked(&store);
+        after(&mut w);
+        let told = ranked(&store);
+        drop((store, w));
+        let (store, _w) = Store::open(dir.path(), key, "test").unwrap();
+        [live, told, ranked(&store)]
+    };
+    let nothing = |_: &mut WriteHandle| {};
+    let compact = |w: &mut WriteHandle| drop(w.compact().unwrap());
+
+    let (store, mut w) = Store::open_in_memory();
+    put(&mut w, &WRITTEN);
+    take_out(&mut w);
+    let whole = ranked(&store);
+    let rows: Vec<&[u8]> = whole.0.iter().map(|(row, ..)| &row.key[..]).collect();
+    assert_eq!(rows, [Q.as_bytes(), R.as_bytes()], "one score: the newer first, and {R} is of moment 1");
+    assert!(whole.0[0].1 == whole.0[1].1 && whole.0[1].2 == Moment(1));
+    assert_eq!(whole.1, whole.0[..1]);
+
+    let same = |ways: [(Ranked, Ranked); 3], when: &str| {
+        for (n, way) in ways.iter().enumerate() {
+            assert_eq!(way, &whole, "{when}, read {n}");
+        }
+    };
+    // In one commit, and a commit for each: then the three of a row differ in their commits too.
+    for apart in [false, true] {
+        let write = |w: &mut WriteHandle| WRITTEN.chunks(if apart { 1 } else { 4 }).for_each(|some| put(w, some));
+        let live = |w: &mut WriteHandle| (write(w), take_out(w)).1;
+        same(in_a_folder(&live, &nothing), "never compacted, and read again from the log");
+        same(in_a_folder(&live, &compact), "compacted after");
+        let before = |w: &mut WriteHandle| (write(w), compact(w), take_out(w)).2;
+        same(in_a_folder(&before, &nothing), "compacted before, and read again over the file");
+        same(in_a_folder(&before, &compact), "compacted before and after");
+        let meanwhile = |w: &mut WriteHandle| {
+            write(w);
+            assert!(w.compact_past_image_beside(0).unwrap().is_none());
+            take_out(w);
+        };
+        same(in_a_folder(&meanwhile, &|w| drop(w.finish_compaction().unwrap())), "while a file was written");
+        // So many more documents that a segment holds the first.
+        let in_a_segment = |w: &mut WriteHandle| {
+            write(w);
+            for n in 0..300u64 {
+                put(w, &[(&format!("more {n}"), "w", 9)]);
+            }
+            take_out(w);
+        };
+        same(in_a_folder(&in_a_segment, &nothing), "in a segment");
     }
 }

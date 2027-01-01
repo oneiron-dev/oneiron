@@ -1,11 +1,12 @@
 //! What a moment reads of the file of the words under its own changes ([`super::paged`]), and how it comes to stand
 //! on one: at an open, and when a compaction has written the next.
 
-use super::paged::{Base, Told, number_in};
+use super::paged::{Base, Told};
 use super::{
     Doc, Id, LARGE, ListRead, Lot, NO_FACET, PAGE, Said, Since, TERM, TOLD_TOGETHER, Words, encoded, partition_key,
-    posting_parts, row_of_document_key, whole,
+    posting_parts, posting_read, row_of_document_key, whole,
 };
+use crate::engine::hold;
 use crate::pages::file::{Entry, Held, Slot, Unread};
 use crate::pages::stand::{Fault, Stand};
 use crate::pages::{PART_ROWS, PART_WORD_DOC};
@@ -61,7 +62,10 @@ impl Words {
     /// An index row reads as none, or one that did goes.
     pub(super) fn misread(&mut self, more: bool) {
         self.soil();
-        self.unusable = if more { self.unusable + 1 } else { self.unusable - 1 };
+        match if more { self.unusable.checked_add(1) } else { self.unusable.checked_sub(1) } {
+            Some(unusable) => self.unusable = unusable,
+            None => self.fault.note(damaged("fewer rows that read as none than there are")),
+        }
     }
 
     // --- documents by number
@@ -72,8 +76,23 @@ impl Words {
         (!self.killed.contains_key(&number)).then_some(base)
     }
 
+    /// What the file says of document `number`, which something of this moment names: where the file has none of it,
+    /// that is noted as damage. `None` in quiet: the file is not where it lies, or it has gone since.
     pub(super) fn told(&self, number: u32) -> Option<Told> {
-        self.noted(self.base_of(number)?.told(number))?
+        let told = self.base_of(number)?.told(number);
+        self.noted(told.and_then(|told| told.ok_or_else(|| damaged("no document that another entry names"))))
+    }
+
+    /// [`Words::told`] of a number that comes from outside the moment: one that counts in no facet may be of none.
+    pub(super) fn told_at(&self, number: u32) -> Option<Told> {
+        match self.facet_at(number) {
+            NO_FACET => self.noted(self.base_of(number)?.told(number))?,
+            _ => self.told(number),
+        }
+    }
+
+    fn facet_at(&self, number: u32) -> u32 {
+        self.columns.get(number as usize / PAGE).map_or(NO_FACET, |page| page.facet[number as usize % PAGE])
     }
 
     /// The documents of `row` that the file holds and that stand, in their order.
@@ -91,6 +110,14 @@ impl Words {
         self.told(number).map(Said::of)
     }
 
+    /// [`Words::said`] of a number that comes from outside the moment ([`Words::told_at`]).
+    pub(super) fn said_at(&self, number: u32) -> Option<Said> {
+        match self.here(number) {
+            Some(_) => self.said(number),
+            None => self.told_at(number).map(Said::of),
+        }
+    }
+
     /// [`Words::said`] of each of `numbers`, the pages of the file asked for together.
     pub(super) fn said_each(&self, numbers: &[u32]) -> Vec<Option<Said>> {
         let below: Vec<u32> = numbers.iter().copied().filter(|number| self.base_of(*number).is_some()).collect();
@@ -98,6 +125,9 @@ impl Words {
             Some(base) if !below.is_empty() => self.noted(base.told_each(&below)).unwrap_or_default(),
             _ => Vec::new(),
         };
+        if told.iter().any(Option::is_none) {
+            self.fault.note(damaged("no document that another entry names"));
+        }
         let mut told: HashMap<u32, Told> = below.into_iter().zip(told).filter_map(|(n, told)| Some((n, told?))).collect();
         let said = |number: &u32| match self.here(*number) {
             Some(doc) => Some(Said { doc: doc.clone(), terms: doc.terms.len() }),
@@ -113,7 +143,7 @@ impl Words {
         }
         let told = self.told(number)?;
         if told.doc.list.is_some() {
-            let list = self.list_read_below(&encoded(&told.doc.of.0))?;
+            let list = self.list_read_below(&told)?;
             return Some(Arc::new(list.numbered(&self.dictionary)));
         }
         let ids: Vec<Id> = told.alone().iter().map(|(term, _)| *term).collect();
@@ -125,10 +155,17 @@ impl Words {
         Some(Arc::new(doc))
     }
 
-    /// The list the file holds of `row`, read whole.
-    fn list_read_below(&self, row: &[u8]) -> Option<ListRead> {
-        let (list, seq) = self.noted(self.base.as_ref()?.list(row))??;
-        self.noted(list_in(row, &list, seq))
+    /// The list that the document `told` of the file is, read whole. Both are of one write, or that is noted.
+    fn list_read_below(&self, told: &Told) -> Option<ListRead> {
+        let row = encoded(&told.doc.of.0);
+        let list = self.base.as_ref()?.list(&row).and_then(|list| {
+            let (list, seq) = list.ok_or_else(|| damaged("a document without its list"))?;
+            let read = list_in(&row, &list, seq)?;
+            let (doc, of) = (&read.doc, &told.doc);
+            let one = doc.of == of.of && doc.seq == of.seq && doc.length == of.length && read.ids.len() == told.terms as usize;
+            one.then_some(read).ok_or_else(|| damaged("another list than its document says"))
+        });
+        self.noted(list)
     }
 
     // --- rows
@@ -147,11 +184,17 @@ impl Words {
 
     /// The document of the file that holds a posting of `term` in `row` which came as a row of its own.
     fn posting_below(&self, row: &[u8], term: &Id) -> Option<(u32, Told, ByChannel)> {
-        self.docs_below(row).into_iter().rev().find_map(|number| {
+        let base = self.base.as_ref()?;
+        let found = self.docs_below(row).into_iter().rev().find_map(|number| {
             let told = self.told(number)?;
             let frequency = told.frequency_alone(term)?;
             Some((number, told, frequency))
-        })
+        });
+        // No document of an untouched row has gone: a posting the file holds as a row is one of theirs.
+        if found.is_none() && self.touched.get(row) != Some(&true) && self.noted(base.holds_posting(row, term)) == Some(true) {
+            self.fault.note(damaged("a posting of no document"));
+        }
+        found
     }
 
     /// The document of `row` that holds a posting of `term`: the newest, should there be two.
@@ -162,9 +205,10 @@ impl Words {
         if let Some((number, told, _)) = self.posting_below(row, term) {
             return Some((number, Said::of(told)));
         }
-        let number = self.docs_below(row).into_iter().find(|n| self.told(*n).is_some_and(|told| told.doc.list.is_some()))?;
-        let list = self.list_read_below(row)?;
-        list.ids.contains(term).then(|| self.said(number)).flatten().map(|said| (number, said))
+        let list = |number: u32| self.told(number).filter(|told| told.doc.list.is_some()).map(|told| (number, told));
+        let (number, told) = self.docs_below(row).into_iter().find_map(list)?;
+        let list = self.list_read_below(&told)?;
+        list.ids.contains(term).then(|| (number, Said::of(told)))
     }
 
     pub(super) fn get_below(&self, key: &RowKey) -> Option<(Row, u64)> {
@@ -177,10 +221,10 @@ impl Words {
         };
         let list = self.noted(base.list(row))?.filter(|_| self.list_stands_below(row));
         if let Some((list, seq)) = list {
+            let read = self.noted(list_in(row, &list, seq))?;
             if key.table == TABLE_LIST {
                 return Some((list, seq));
             }
-            let read = self.noted(list_in(row, &list, seq))?;
             let Some(Some((term, _))) = posting else {
                 return (read.doc.document_key() == key.key).then(|| (read.doc.word_document(), seq));
             };
@@ -221,7 +265,9 @@ impl Words {
                 return Ok(false);
             }
             if within(&slot.key) && self.list_stands_below(&slot.key) {
-                out.push((slot.key.clone(), row_in(entry)?.clone()));
+                let list = row_in(entry)?;
+                list_in(&slot.key, list, entry.seq)?;
+                out.push((slot.key.clone(), list.clone()));
             }
             Ok(true)
         })
@@ -247,10 +293,19 @@ impl Words {
         let numbers = facets.filter(|(facet, _)| may.get(facet) == Some(&true)).map(|(_, number)| number);
         let numbers: Vec<u32> = numbers.filter(|number| !self.killed.contains_key(number)).collect();
         if numbers.len() > base.next as usize / 8 {
-            return self.each_told(base, &mut |_, told| give(told));
+            return self.each_told(base, &mut |_, told| {
+                give(told);
+                true
+            });
         }
         for together in numbers.chunks(TOLD_TOGETHER) {
-            base.told_each(together)?.into_iter().flatten().for_each(&mut give);
+            for (number, told) in together.iter().zip(base.told_each(together)?) {
+                match told {
+                    Some(told) => give(told),
+                    None if self.facet_at(*number) == NO_FACET => {}
+                    None => return Err(damaged("no document that its columns count")),
+                }
+            }
         }
         Ok(())
     }
@@ -297,28 +352,39 @@ impl Words {
                 return Ok(false);
             }
             if within(&slot.key) && self.posting_stands_below(&slot.key) {
-                out.push((slot.key.clone(), row_in(entry)?.clone()));
+                let (key, row) = (RowKey::new(TABLE_POSTING, slot.key.clone()), row_in(entry)?);
+                posting_read(&key, row).ok_or_else(|| damaged("a posting that cannot be read"))?;
+                out.push((key.key, row.clone()));
             }
             Ok(true)
         })
     }
 
-    /// Every document of the file that stands, in their order, for a pass that takes them all.
-    fn each_told(&self, base: &Base, give: &mut dyn FnMut(u32, Told)) -> Result<(), Unread> {
+    /// Every document of the file that stands, in their order, for a pass that takes them all; until `give` says no.
+    /// A pass that went to the end met as many as stand there, or it is damage. Nothing is noted here.
+    pub(super) fn each_told(&self, base: &Base, give: &mut dyn FnMut(u32, Told) -> bool) -> Result<(), Unread> {
+        let mut left = self.standing_below()?;
         for next in base.part(PART_WORD_DOC) {
             let (slot, entry) = next?;
-            let number = number_in(&slot)?;
+            let number = base.document_in(&slot)?;
             if !self.killed.contains_key(&number) {
-                give(number, Base::told_in(entry)?);
+                let told = Base::told_in(entry)?;
+                left = left.checked_sub(1).ok_or_else(|| damaged("more documents than it counts"))?;
+                if !give(number, told) {
+                    return Ok(());
+                }
             }
         }
-        Ok(())
+        match left {
+            0 => Ok(()),
+            _ => Err(damaged("fewer documents than it counts")),
+        }
     }
 
-    pub(super) fn walk_below(&self, give: &mut dyn FnMut(u32, Told)) {
-        if let Some(base) = &self.base {
-            self.noted(self.each_told(base, give));
-        }
+    /// How many of the documents that stand are the file's.
+    fn standing_below(&self) -> Result<u64, Unread> {
+        let here = self.docs().count() as u64;
+        self.standing.checked_sub(here).ok_or_else(|| damaged("smaller sums than its documents have"))
     }
 
     /// The documents of the file that are postings beside a word document, each a row of its own. The sums say when
@@ -326,11 +392,14 @@ impl Words {
     pub(super) fn alone_below(&self) -> Vec<u32> {
         let mut alone = Vec::new();
         if self.kept_documents > 0 && self.standing > self.lists as u64 + self.kept_documents {
-            self.walk_below(&mut |number, told| {
-                if told.doc.list.is_none() && told.doc.document.is_none() {
-                    alone.push(number);
-                }
-            });
+            if let Some(base) = &self.base {
+                self.noted(self.each_told(base, &mut |number, told| {
+                    if told.doc.list.is_none() && told.doc.document.is_none() {
+                        alone.push(number);
+                    }
+                    true
+                }));
+            }
         }
         alone
     }
@@ -342,16 +411,22 @@ impl Words {
         (!documents.is_empty()).then_some(Lot { documents: Cow::Owned(documents), frequency: Cow::Owned(frequency) })
     }
 
-    /// The frequency of `term` in a document of the file. Where a lot says [`LARGE`] the document itself says it.
+    /// The frequency of `term` in a document of the file. Where a lot says [`LARGE`] the document itself says it, so
+    /// one that does not hold the term at all is damage, and not a frequency of nought.
     pub(super) fn frequency_below(&self, number: u32, term: &Id) -> Option<ByChannel> {
-        let told = self.told(number)?;
+        let told = self.told_at(number)?;
         if let Some(frequency) = told.frequency(term, LARGE).or_else(|| told.frequency_alone(term)) {
             return Some(frequency);
         }
-        told.doc.list.as_ref()?;
-        let list = self.list_read_below(&encoded(&told.doc.of.0))?;
-        let at = list.ids.iter().position(|id| id == term)?;
-        Some(list.doc.frequency_at(at))
+        let at = match told.doc.list {
+            Some(_) => {
+                let list = self.list_read_below(&told)?;
+                let at = list.ids.iter().position(|id| id == term);
+                at.map(|at| list.doc.frequency_at(at))
+            }
+            None => None,
+        };
+        self.noted(at.ok_or_else(|| damaged("a posting that its document does not say")))
     }
 
     // --- standing on a file
@@ -370,10 +445,14 @@ impl Words {
         let base = Base::of(open, stand, meta.next);
         let known: HashSet<u32> = meta.facets.iter().map(|(number, ..)| *number).collect();
         let columns = base.columns(&|facet| known.contains(&facet))?;
+        if !meta.agrees(&columns) {
+            return Err(damaged("sums that its columns do not have"));
+        }
         for (table, key, bytes) in base.kinds()?.into_iter().filter(|(table, ..)| *table != OWN) {
             let read = whole::<(Place, Name)>(&key).zip(<[u8; 8]>::try_from(&bytes[..]).ok());
+            let read = read.map(|(of, count)| (of, u64::from_le_bytes(count))).filter(|(_, count)| *count > 0);
             let ((place, kind), count) = read.ok_or_else(|| damaged("a count that cannot be read"))?;
-            self.kinds.insert((table, place, kind), u64::from_le_bytes(count));
+            self.kinds.insert((table, place, kind), count);
         }
         for (number, facet, sum) in meta.facets {
             self.facets.insert(facet.clone(), number);
@@ -409,6 +488,12 @@ impl Words {
         if file.is_some() && file == self.base.as_ref().map(|base| base.open.file.name()) {
             return;
         }
+        let holes = std::mem::take(&mut *hold(&self.holes));
+        let numbers = self.columns.len() * PAGE;
+        for number in holes.into_iter().filter(|number| (*number as usize) < numbers) {
+            let (columns, at) = (self.columns_mut(number), number as usize % PAGE);
+            (columns.length[at], columns.scored_as[at]) = ([0; 4], 0);
+        }
         let first = since.next as usize / PAGE;
         let before = (first - self.docs_from).min(self.docs.len());
         self.docs.drain_front(before);
@@ -437,6 +522,12 @@ impl Words {
         (self.killed, self.touched, self.dirty) = (since.killed, since.touched, since.dirty);
         self.upgrade = false;
         self.segments = Arc::default();
+        if self.base.is_none() && self.standing == 0 {
+            // No file and no document: the numbers begin again, and no column of one that has gone is kept.
+            (self.columns, self.docs, self.docs_from, self.next) = (Chunks::default(), Chunks::default(), 0, 0);
+            self.killed = SharedMap::default();
+            self.touched = SharedMap::default();
+        }
         self.through = self.in_file();
         if self.away.is_none() {
             self.make_segments();
@@ -451,7 +542,7 @@ impl Said {
     }
 }
 
-fn damaged(what: &str) -> Unread {
+pub(super) fn damaged(what: &str) -> Unread {
     Unread::Damaged(format!("the file of the words holds {what}"))
 }
 

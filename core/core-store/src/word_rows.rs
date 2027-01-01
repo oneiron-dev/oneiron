@@ -20,6 +20,7 @@
 
 use crate::held::key_heap;
 use crate::kinds::{KindDecl, ReaderRule};
+use crate::pages::file::Unread;
 use crate::pages::stand::Fault;
 use crate::rows::{Kept, KeptRows};
 use crate::shared::{Chunks, Held, SharedMap};
@@ -37,7 +38,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 mod paged;
 mod segment;
@@ -55,6 +56,8 @@ const RECENT: u32 = 256;
 const TERM: usize = 33;
 /// So many documents of the file are asked for together where many are wanted.
 const TOLD_TOGETHER: usize = 256;
+/// A walk over the documents asks whether it goes on each time it went through this many.
+const WALK_LOOK: u64 = 1_024;
 
 // ---------------------------------------------------------------------------------------------
 // The bodies, as Memory writes them (positional)
@@ -521,6 +524,10 @@ pub(crate) struct Words {
     upgrade: bool,
     /// Where a read of the file that fails is noted: the moment's own cell.
     fault: Fault,
+    /// Numbers of no document whose columns a write found not to be empty, as an older build left them: the file it
+    /// wrote holds nothing there, and the words that come to stand on it forget it too ([`Words::stand_on`]). Shared
+    /// with the copy that is written; a number that has gone is never given again.
+    holes: Arc<Mutex<Vec<u32>>>,
     /// Each facet as [`Counts`], made at the first ask.
     views: OnceLock<Vec<(Facet, FacetCounts)>>,
 }
@@ -553,6 +560,7 @@ impl Clone for Words {
             since: self.since.clone(),
             upgrade: self.upgrade,
             fault: self.fault.clone(),
+            holes: self.holes.clone(),
             views: OnceLock::new(),
         }
     }
@@ -586,6 +594,7 @@ impl Default for Words {
             since: None,
             upgrade: false,
             fault: Fault::default(),
+            holes: Arc::default(),
             views: OnceLock::new(),
         }
     }
@@ -745,23 +754,41 @@ impl Words {
     }
 
     /// How many rows of each word table it stands for, counted by going through its documents as a read that makes
-    /// the rows does, and never by the sums kept beside them ([`Words::rows`]).
-    pub fn walked(&self) -> [(Name, u64); 3] {
-        let (mut lists, mut postings) = (0, 0);
-        for (_, doc) in self.docs() {
-            postings += doc.terms.len() as u64;
-            lists += u64::from(doc.list.is_some());
+    /// the rows does, and never by the sums kept beside them ([`Words::rows`]). A document that does not read is the
+    /// refusal this gives, never a smaller number, and it is told here alone: nothing is noted as unread in the
+    /// moment or the store. `None`: `go_on`, asked now and again and at the end, said no. An erase that `let_go`
+    /// tells of, also asked at the end, is [`Unread::LetGo`] whatever was counted.
+    pub fn walked_checked(&self, go_on: &dyn Fn() -> bool, let_go: &dyn Fn() -> bool) -> Option<Result<[(Name, u64); 3], Unread>> {
+        let (mut lists, mut postings, mut seen) = (0u64, 0u64, 0u64);
+        let mut stopped = false;
+        let mut take = |list: bool, terms: u64| {
+            lists += u64::from(list);
+            postings += terms;
+            seen += 1;
+            if !seen.is_multiple_of(WALK_LOOK) {
+                return true;
+            }
+            stopped = !go_on();
+            !stopped && !let_go()
+        };
+        let here = self.docs().all(|(_, doc)| take(doc.list.is_some(), doc.terms.len() as u64));
+        let below = match &self.base {
+            Some(base) if here => self.each_told(base, &mut |_, told| take(told.doc.list.is_some(), u64::from(told.terms))),
+            _ => Ok(()),
+        };
+        if stopped || !go_on() {
+            return None;
         }
-        self.walk_below(&mut |_, told| {
-            postings += u64::from(told.terms);
-            lists += u64::from(told.doc.list.is_some());
-        });
+        if let_go() {
+            return Some(Err(Unread::LetGo));
+        }
         // Each whole list has its word document with it.
-        [
-            (TABLE_LIST, lists),
-            (TABLE_DOCUMENT, lists),
-            (TABLE_POSTING, postings),
-        ]
+        Some(below.map(|()| [(TABLE_LIST, lists), (TABLE_DOCUMENT, lists), (TABLE_POSTING, postings)]))
+    }
+
+    #[cfg(test)]
+    fn walked(&self) -> [(Name, u64); 3] {
+        self.walked_checked(&|| true, &|| false).expect("nobody stops it").expect("every document reads")
     }
 
     /// Every document in memory, by its number.
@@ -875,8 +902,9 @@ impl Words {
         } else {
             let Some(term) = self.numbered(number).and_then(|_| self.dictionary.number(&term)) else { return };
             self.change(rows, kinds, number, |doc| {
-                let at = doc.position(term).expect("a posting's document holds its term");
-                doc.take(at);
+                if let Some(at) = doc.position(term) {
+                    doc.take(at);
+                }
             });
         }
     }
@@ -908,17 +936,18 @@ impl Words {
         }
     }
 
-    /// The count of a word document kept as a row goes, or the mark that it read as none.
+    /// The count of a word document kept as a row goes, or the mark that it read as none. One that reads was counted:
+    /// where its document is not found the file could not give it or does not say it, and no count is changed for that.
     fn forget_document(&mut self, rows: &KeptRows, key: &RowKey) {
         let Some(kept) = rows.get(key) else { return };
         let of = whole::<(Header, ByChannel)>(&kept.row.body).filter(|_| kept.row.kind == TABLE_DOCUMENT);
-        let counted = of.and_then(|(of, _)| {
-            let docs = self.docs_of(&encoded(&of.0)).into_owned();
-            docs.into_iter().find(|n| self.said(*n).is_some_and(|said| said.doc.document.as_deref() == Some(key)))
-        });
+        let Some((of, _)) = of else { return self.misread(false) };
+        let docs = self.docs_of(&encoded(&of.0)).into_owned();
+        let counted = docs.into_iter().find(|n| self.said(*n).is_some_and(|said| said.doc.document.as_deref() == Some(key)));
         match counted {
             Some(number) => self.kill(number),
-            None => self.misread(false),
+            None if self.fault.seen().is_some() => {}
+            None => self.fault.note(below::damaged("no document of a word document kept as a row")),
         }
     }
 
@@ -963,8 +992,15 @@ impl Words {
 
     fn kill(&mut self, number: u32) {
         let Some(Said { doc, terms }) = self.said(number) else { return };
-        let facet = self.facet_of(number);
-        self.columns_mut(number).facet[number as usize % PAGE] = NO_FACET;
+        let (facet, at) = (self.facet_of(number), number as usize % PAGE);
+        let columns = self.columns_mut(number);
+        if columns.length[at] != doc.length {
+            return self.fault.note(below::damaged("another length of a document than its columns"));
+        }
+        // Nothing of a document that goes stays in the columns: they are written to the file as they stand.
+        columns.facet[at] = NO_FACET;
+        columns.length[at] = [0; 4];
+        columns.scored_as[at] = 0;
         match self.here_mut(number) {
             Some(here) => *here = None,
             None => drop(self.killed.insert(number, ())),
@@ -1016,27 +1052,54 @@ impl Words {
             self.kept_documents += kept;
             self.postings += terms;
             self.lists += list;
-        } else {
-            self.standing -= 1;
-            self.kept_documents -= kept;
-            self.postings -= terms;
-            self.lists -= list;
+            return;
+        }
+        let left = (
+            self.standing.checked_sub(1),
+            self.kept_documents.checked_sub(kept),
+            self.postings.checked_sub(terms),
+            self.lists.checked_sub(list),
+        );
+        let (Some(standing), Some(kept_documents), Some(postings), Some(lists)) = left else {
+            return self.fault.note(below::damaged("smaller sums than its documents have"));
+        };
+        (self.standing, self.kept_documents, self.postings, self.lists) = (standing, kept_documents, postings, lists);
+    }
+
+    /// The postings of one row that came apart into several documents score as one: under the first of them
+    /// ([`Words::first_of`]).
+    fn score_as_one(&mut self, row: &[u8]) {
+        let docs = self.docs_of(row);
+        let first = match docs.as_ref() {
+            [] => return,
+            [alone] => Some(*alone),
+            several => self.first_of(several),
+        };
+        // `None`: one of them does not read, which is noted.
+        let Some(first) = first else { return };
+        let scored_as = |n: &u32| self.columns[*n as usize / PAGE].scored_as[*n as usize % PAGE];
+        if docs.iter().all(|n| scored_as(n) == first) {
+            return;
+        }
+        for number in docs.into_owned() {
+            self.columns_mut(number).scored_as[number as usize % PAGE] = first;
         }
     }
 
-    /// The postings of one row that came apart into several documents score as one: under the first of them.
-    fn score_as_one(&mut self, row: &[u8]) {
-        let docs = self.docs_of(row);
-        if docs.len() < 2 {
-            let alone = docs.first().is_none_or(|n| self.columns[*n as usize / PAGE].scored_as[*n as usize % PAGE] == *n);
-            if alone {
-                return;
-            }
-        }
-        let docs = docs.into_owned();
-        for number in &docs {
-            self.columns_mut(*number).scored_as[*number as usize % PAGE] = docs[0];
-        }
+    /// The document of one row that stands for all of `docs` in a search: the one written first. It is told by what the
+    /// documents say and not by their numbers: a change gives a document that a segment or a file holds a new number,
+    /// and one that neither holds keeps its own, so by the numbers the answer of a search would hang on when the
+    /// words were last written. The number decides only between documents that say the same but for their terms.
+    fn first_of(&self, docs: &[u32]) -> Option<u32> {
+        let said = docs.iter().zip(self.said_each(docs)).map(|(number, said)| Some((*number, said?.doc)));
+        let said: Vec<(u32, Arc<Doc>)> = said.collect::<Option<_>>()?;
+        let written = |doc: &Doc| (doc.of.2, doc.seq, doc.document.is_none());
+        let rest = |doc: &Doc| bytes_of(&(&doc.of, doc.stamp, &doc.readers, doc.length));
+        let first = said.iter().min_by(|(n, a), (m, b)| {
+            let by_what_they_say = written(a).cmp(&written(b)).then_with(|| rest(a).cmp(&rest(b)));
+            by_what_they_say.then(n.cmp(m))
+        });
+        first.map(|(number, _)| *number)
     }
 
     // --- the counts
@@ -1065,7 +1128,12 @@ impl Words {
             }
         };
         let (_, sum) = self.sums.get_mut(&number).expect("a numbered facet");
-        let change = |n: &mut u64, by: u64| if add { *n += by } else { *n -= by };
+        let mut short = false;
+        let mut change = |n: &mut u64, by: u64| match n.checked_sub(by) {
+            _ if add => *n += by,
+            Some(left) => *n = left,
+            None => short = true,
+        };
         change(&mut sum.docs, 1);
         if doc.counts() {
             change(&mut sum.corpus.documents, 1);
@@ -1077,6 +1145,9 @@ impl Words {
         if sum.docs == 0 {
             self.sums.remove(&number);
             self.facets.remove(&facet);
+        }
+        if short {
+            self.fault.note(below::damaged("smaller sums than its documents have"));
         }
         number
     }
@@ -1147,10 +1218,10 @@ impl Words {
         self.soil();
         if let Some((place, kind)) = old {
             let at = (key.table.clone(), place, kind.clone());
-            let count = self.kinds.get_mut(&at).expect("filed kind");
-            *count -= 1;
-            if *count == 0 {
-                self.kinds.remove(&at);
+            match self.kinds.get(&at).copied() {
+                Some(0) | None => self.fault.note(below::damaged("no count of a kind that stands")),
+                Some(1) => drop(self.kinds.remove(&at)),
+                Some(_) => *self.kinds.get_mut(&at).expect("filed kind") -= 1,
             }
         }
         if let Some((place, kind)) = new {
@@ -1394,7 +1465,7 @@ impl WordIndex for Words {
     }
 
     fn witness(&self, document: u32) -> Option<(RowKey, bool)> {
-        let Said { doc, .. } = self.said(document)?;
+        let Said { doc, .. } = self.said_at(document)?;
         if let Some(kept) = &doc.document {
             return Some(((**kept).clone(), true));
         }
@@ -1413,7 +1484,7 @@ impl WordIndex for Words {
     fn named(&self, document: u32) -> Option<(RowKey, Moment)> {
         match self.here(document) {
             Some(doc) => Some((doc.of.0.clone(), doc.of.2)),
-            None => self.told(document).map(|told| (told.doc.of.0, told.doc.of.2)),
+            None => self.told_at(document).map(|told| (told.doc.of.0, told.doc.of.2)),
         }
     }
 }
@@ -1426,3 +1497,5 @@ pub(crate) use image::{Sides, Written};
 mod tests;
 #[cfg(test)]
 mod paged_tests;
+#[cfg(test)]
+mod sound_tests;

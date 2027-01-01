@@ -828,5 +828,24 @@ impl Rows {
     }
 }
 
-/// The rows of the words as a snapshot lends them: made at the first ask.
-pub(crate) type Made = std::sync::OnceLock<Arc<Vec<(RowKey, Row)>>>;
+/// The rows of the words as a snapshot lends them: made at the first ask. A copy of the snapshot makes them itself:
+/// where a page did not read they are not all there, and the cell that says so may not be the copy's
+/// (`Snapshot::with_isolated_fault`).
+#[derive(Default)]
+pub(crate) struct Made(std::sync::OnceLock<Arc<Vec<(RowKey, Row)>>>);
+
+impl Made {
+    pub fn new() -> Made {
+        Made::default()
+    }
+
+    pub fn get_or_init(&self, make: impl FnOnce() -> Arc<Vec<(RowKey, Row)>>) -> &Arc<Vec<(RowKey, Row)>> {
+        self.0.get_or_init(make)
+    }
+}
+
+impl Clone for Made {
+    fn clone(&self) -> Made {
+        Made::default()
+    }
+}
