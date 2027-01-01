@@ -31,9 +31,9 @@ const MEMORY_NOT_SHOWN: &str = "memory.not_shown";
 /// One mention that names an entity: its text, the kind the label map gives its label, and whose "my" it is.
 #[derive(Clone, Copy)]
 pub(super) struct Named<'a> {
-    name: &'a str,
-    kind: &'a str,
-    label: &'a str,
+    pub(super) name: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) label: &'a str,
 }
 
 /// The provisional rows ONE act makes, by id, each with its place: a later mention of the same act (in the same
@@ -308,7 +308,7 @@ impl ResolveBody {
 
     /// The rungs for one name, in the old order (`rungs::decide`).
     #[allow(clippy::too_many_arguments)]
-    fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, named: Named<'_>, author: Option<EntityId>, by_name: &ByName, mint: Option<&mut Mint<'_>>) -> (Binding, Rung, f32) {
+    pub(super) fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, named: Named<'_>, author: Option<EntityId>, by_name: &ByName, mint: Option<&mut Mint<'_>>) -> (Binding, Rung, f32) {
         let role = self.role_words.role_word(named.name);
         let role_word = role.is_some();
         // FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER (old `T/provisional.rs` lines 184 to 221): a role phrase's
@@ -561,7 +561,7 @@ pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Resu
 /// mention is not known by a place's or a message's label). Need G11: the core's read by a field's exact value, with
 /// archived rows, is not built; the word search and the read of the kind's entities, joined, stand for the key until
 /// it is, and an archived entity is not found.
-fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>, by_name: &ByName) -> Vec<EntityId> {
+pub(super) fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>, by_name: &ByName) -> Vec<EntityId> {
     let include_aliases = rungs::matches_aliases(named.label, named.kind);
     let query = Query {
         words: Some(named.name.to_string()),

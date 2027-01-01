@@ -6,6 +6,9 @@ pub mod conversation;
 pub mod memory;
 #[path = "../../../test_agent_pack.rs"]
 pub mod support;
+#[path = "../../../pack-entity-resolution/tests/real_vault/tag_stand_in.rs"]
+#[allow(dead_code)]
+mod tag_stand_in;
 #[path = "../../../test_notes.rs"]
 pub mod test_notes;
 
@@ -30,6 +33,7 @@ use support::installed;
 
 mod health;
 mod markers;
+mod named_subject;
 mod settle;
 
 const TEST: Purpose = Purpose::new("consolidate.test");

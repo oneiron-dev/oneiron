@@ -13,3 +13,6 @@ Rung, every case	09000102030405060708	["ExactKey","Hint","SoundsLike","Role","Ve
 SourceAt	086b6570742e6b6579036b657921015ca4f3850ccc331aaf8a257d6086e526a3b42a63e18cb11d020847985b31d188	{"key":{"table":"kept.key","key":[107,101,121]},"version":"015ca4f3850ccc331aaf8a257d6086e526a3b42a63e18cb11d020847985b31d188"}
 Speaker, every case	0700010203040506	["Person","Agent","Counterparty","System","Tool","Injected","Unknown"]
 Subject, every case	02000b6b6570742e656e7469747906656e7469747901046b696e64046e616d65	[{"Entity":{"entity":{"table":"kept.entity","key":[101,110,116,105,116,121]}}},{"Named":{"kind":"kind","name":"name"}}]
+BindName, every case	0200210157d45c7bcc73ef8211b87e3d6dc5dc9423c44089f400e3bbc0b6fa966a08400601	[{"Known":"0157d45c7bcc73ef8211b87e3d6dc5dc9423c44089f400e3bbc0b6fa966a084006"},"Unresolved"]
+BindNameArgs	046b696e64046e616d6501086b6570742e6b6579036b657921015ca4f3850ccc331aaf8a257d6086e526a3b42a63e18cb11d020847985b31d188	{"kind":"kind","name":"name","witnesses":[{"key":{"table":"kept.key","key":[107,101,121]},"version":"015ca4f3850ccc331aaf8a257d6086e526a3b42a63e18cb11d020847985b31d188"}]}
+BindNameOutput	00210157d45c7bcc73ef8211b87e3d6dc5dc9423c44089f400e3bbc0b6fa966a084006	{"bind":{"Known":"0157d45c7bcc73ef8211b87e3d6dc5dc9423c44089f400e3bbc0b6fa966a084006"}}

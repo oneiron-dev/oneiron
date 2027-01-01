@@ -1,6 +1,6 @@
 //! The bytes of every form of this crate, kept in `kept_bytes.tsv`: each line is read as the crate's type and as the
 //! type of the same name that `pack-claim-extraction` publishes (`pack-entity-resolution` publishes those of
-//! `resolve.read`), and written again to the same bytes.
+//! `resolve.read` and `resolve.bind_name`), and written again to the same bytes.
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
@@ -36,6 +36,13 @@ fn kept_bytes_read_and_write_the_same() {
     );
     kept.holds::<Vec<forms::Subject>, Vec<pack_claim_extraction::forms::Subject>>(
         "Subject, every case",
+    );
+    kept.holds::<Vec<forms::BindName>, Vec<pack_entity_resolution::forms::BindName>>(
+        "BindName, every case",
+    );
+    kept.holds::<forms::BindNameArgs, pack_entity_resolution::forms::BindNameArgs>("BindNameArgs");
+    kept.holds::<forms::BindNameOutput, pack_entity_resolution::forms::BindNameOutput>(
+        "BindNameOutput",
     );
     kept.all_were_read();
 }

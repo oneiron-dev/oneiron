@@ -5745,6 +5745,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "forms-claim-extraction",
+ "pack-entity-resolution",
  "postcard",
  "proofs-host",
  "proptest",
