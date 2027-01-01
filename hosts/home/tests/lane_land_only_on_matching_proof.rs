@@ -104,14 +104,25 @@ impl Lane {
         let machine = Machine::new();
         let tools = machine.folder();
         let root = tools.display().to_string();
-        fs::create_dir_all(tools.join("sys")).unwrap();
-        for folder in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
-            for tool in fs::read_dir(folder).into_iter().flatten().flatten() {
-                let name = tool.file_name();
-                if name != "gitleaks" && name != "cargo" {
-                    let _ = symlink(tool.path(), tools.join("sys").join(name));
-                }
-            }
+        // land.sh uses GNU find -perm /222 and realpath -m. Isolate its tools
+        // so removing a stand-in cannot reveal a developer's Cargo or gitleaks.
+        let sys = tools.join("sys");
+        fs::create_dir(&sys).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let find = |name: &str| {
+            std::env::split_paths(&path)
+                .map(|p| p.join(name))
+                .find(|p| p.is_file())
+        };
+        let commands = "awk bash cat cut date env find flock git grep head ls mkdir mktemp mv od \
+            paste python3 realpath rm rmdir sed sh sha256sum sleep sort tail timeout touch tr";
+        for name in commands.split_ascii_whitespace() {
+            let gnu = cfg!(target_os = "macos") && matches!(name, "find" | "realpath" | "timeout");
+            let tool = if gnu { find(&format!("g{name}")) } else { None };
+            let tool = tool
+                .or_else(|| find(name))
+                .unwrap_or_else(|| panic!("land.sh requires {name}"));
+            symlink(tool, sys.join(name)).unwrap();
         }
         let path = format!("{root}/bin:{root}/sys");
         let cargo = format!("{root}/bin/cargo");
