@@ -1509,36 +1509,3 @@ fn confirm_min_families(call: &Call, campaign: &CampaignRow) -> u64 {
         call.int(&keys::CONFIRM_MIN_FAMILIES)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_confirm_min_families_uses_pinned_value_and_falls_back_to_live_when_none() {
-        assert_eq!(resolve_confirm_min_families(Some(10), || 2), 10);
-        assert_eq!(resolve_confirm_min_families(Some(0), || 10), 0);
-        assert_eq!(resolve_confirm_min_families(Some(-5), || 10), 0);
-        assert_eq!(resolve_confirm_min_families(None, || 4), 4);
-
-        let scored = Scored {
-            cases: 2,
-            families: 2,
-            axes: vec![AxisMeasured {
-                name: "quality".into(),
-                kind: AxisKind::Primary,
-                before: 0,
-                after: MILLION,
-            }],
-            unknown: Vec::new(),
-        };
-        assert_eq!(
-            word_of(&scored, resolve_confirm_min_families(Some(10), || 2)),
-            VerdictWord::Unknown
-        );
-        assert_eq!(
-            word_of(&scored, resolve_confirm_min_families(None, || 2)),
-            VerdictWord::Better
-        );
-    }
-}

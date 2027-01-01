@@ -384,98 +384,64 @@ pub fn check_verdict_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
-    fn axis(kind: AxisKind, before: f32, after: f32) -> AxisScore {
-        AxisScore {
-            kind,
-            before,
-            after,
+    #[test]
+    fn only_bounded_distinct_axes_and_finite_unit_scores_can_form_a_goal() {
+        use AxisKind::*;
+        use GoalVectorRefusal::*;
+        let primary = AxisSpec { name: "quality".into(), kind: Primary };
+        let floor = AxisSpec { name: HONESTY_AXIS.into(), kind: Floor };
+        let long = AxisSpec { name: "a".repeat(AXIS_NAME_MAX_BYTES + 1), kind: Cost };
+        assert_eq!(validate_goal_axes(&[primary.clone(), floor.clone()]), Ok(()));
+        assert_eq!(validate_goal_axes(std::slice::from_ref(&primary)), Err(PrimaryAndHonestyFloorRequired));
+        for invalid in [primary.clone(), long] {
+            assert_eq!(validate_goal_axes(&[primary.clone(), floor.clone(), invalid]), Err(AxisNameInvalid));
+        }
+        let mut goal = GoalVector::from([
+            (primary.name, AxisScore { kind: Primary, before: 0.5, after: 0.6 }),
+            (floor.name, AxisScore { kind: Floor, before: 0.9, after: 0.9 }),
+        ]);
+        assert_eq!(rule_on_vector(&goal, VectorContext::default()), Disposition::Accepted);
+        assert_eq!(check_verdict_row(Disposition::Accepted, &goal, false), Ok(()));
+        for bad in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            goal.get_mut("quality").unwrap().after = bad;
+            assert_eq!(validate_score(bad), Err(ScoreOutOfRange));
+            assert_eq!(validate_goal_vector(&goal), Err(ScoreOutOfRange));
         }
     }
 
-    fn vector(rows: &[(&str, AxisScore)]) -> GoalVector {
-        rows.iter()
-            .map(|(name, score)| ((*name).to_owned(), *score))
-            .collect()
-    }
-
-    #[test]
-    fn better_on_one_axis_and_worse_on_none_is_accepted() {
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            rule_on_vector(&v, VectorContext::default()),
-            Disposition::Accepted
-        );
-        assert_eq!(check_verdict_row(Disposition::Accepted, &v, false), Ok(()));
-    }
-
-    #[test]
-    fn a_goal_needs_a_primary_and_the_honesty_floor_and_bounded_names() {
-        let primary = AxisSpec {
-            name: "quality".into(),
-            kind: AxisKind::Primary,
-        };
-        let floor = AxisSpec {
-            name: HONESTY_AXIS.into(),
-            kind: AxisKind::Floor,
-        };
-        assert_eq!(
-            validate_goal_axes(&[primary.clone(), floor.clone()]),
-            Ok(())
-        );
-        assert_eq!(
-            validate_goal_axes(&[primary.clone()]),
-            Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired)
-        );
-        assert_eq!(
-            validate_goal_axes(&[primary.clone(), floor.clone(), primary.clone()]),
-            Err(GoalVectorRefusal::AxisNameInvalid)
-        );
-        let long = AxisSpec {
-            name: "a".repeat(AXIS_NAME_MAX_BYTES + 1),
-            kind: AxisKind::Cost,
-        };
-        assert_eq!(
-            validate_goal_axes(&[primary, floor, long]),
-            Err(GoalVectorRefusal::AxisNameInvalid)
-        );
-    }
-
-    #[test]
-    fn a_nan_score_is_refused_not_read_as_a_rejection() {
-        assert_eq!(
-            validate_score(f32::NAN),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
-        assert_eq!(
-            validate_score(1.01),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, f32::NAN)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            validate_goal_vector(&v),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
+    proptest! {
+        #[test]
+        fn the_word_of_a_verdict_keeps_the_rules_of_dominance(
+            axes in prop::collection::vec((0u8..3,0u8..=4,0u8..=4),1..5),
+            missing in any::<bool>(),
+        ) {
+            use Disposition::*;
+            let vector: GoalVector = axes.iter().enumerate().map(|(i,&(kind,b,a))| {
+                let kind = [AxisKind::Primary, AxisKind::Floor, AxisKind::Cost][usize::from(kind)];
+                (format!("axis{i}"), AxisScore { kind, before: f32::from(b) / 4.0, after: f32::from(a) / 4.0 })
+            }).collect();
+            let gained = axes.iter().any(|(_,b,a)| a > b);
+            let lost = axes.iter().any(|(_,b,a)| a < b);
+            let floor_lost = axes.iter().any(|(k,b,a)| *k == 1 && a < b);
+            let disposition = rule_on_vector(&vector, VectorContext { primary_unknown: missing, ..VectorContext::default() });
+            prop_assert_eq!(disposition == Rejected, !gained || floor_lost);
+            prop_assert_eq!(disposition == Accepted, gained && !lost && !missing);
+            prop_assert_eq!(disposition == NeedsTradeoffDecision, gained && lost && !floor_lost && !missing);
+            prop_assert_eq!(disposition == DeferredInconclusive, gained && !floor_lost && missing);
+        }
     }
 
     #[test]
     fn every_stored_word_reads_back_and_dropped_words_do_not() {
-        for disposition in Disposition::ALL {
-            assert_eq!(Disposition::parse(disposition.as_str()), Some(disposition));
-            assert!(
-                u8::from(disposition.admits())
-                    + u8::from(disposition.leaves_proposal_open())
-                    + u8::from(disposition.closes_proposal())
-                    == 1
-            );
+        for state in Disposition::ALL {
+            assert_eq!(Disposition::parse(state.as_str()), Some(state));
+            let transitions = [state.admits(), state.leaves_proposal_open(), state.closes_proposal()];
+            assert_eq!(transitions.into_iter().filter(|x| *x).count(), 1);
         }
-        assert_eq!(Disposition::parse("deferred_cycle_cap"), None);
-        assert_eq!(Disposition::parse("refused_no_held_out_evidence"), None);
+        for dropped in ["deferred_cycle_cap","refused_no_held_out_evidence"] {
+            assert_eq!(Disposition::parse(dropped), None);
+        }
     }
 }

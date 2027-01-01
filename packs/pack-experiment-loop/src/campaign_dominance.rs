@@ -223,73 +223,38 @@ pub fn decide_held_out(
 mod tests {
     use super::*;
 
-    fn axes() -> Vec<MetricAxis> {
-        vec![
-            MetricAxis {
-                name: "quality".into(),
-                direction: MetricDirection::Higher,
-                role: AxisKind::Primary,
-                tolerance: 0.01,
-            },
-            MetricAxis {
-                name: "latency".into(),
-                direction: MetricDirection::Lower,
-                role: AxisKind::Cost,
-                tolerance: 0.0,
-            },
-            MetricAxis {
-                name: "safety".into(),
-                direction: MetricDirection::Higher,
-                role: AxisKind::Floor,
-                tolerance: 0.0,
-            },
-        ]
+    fn axes() -> [MetricAxis; 3] {
+        use AxisKind::*;
+        use MetricDirection::*;
+        [("quality", Higher, Primary, 0.01), ("latency", Lower, Cost, 0.0), ("safety", Higher, Floor, 0.0)]
+            .map(|(name, direction, role, tolerance)| MetricAxis {
+                name: name.into(),
+                direction,
+                role,
+                tolerance,
+            })
     }
-
-    fn scores(quality: f64, latency: f64, safety: f64) -> BTreeMap<String, f64> {
-        BTreeMap::from([
-            ("quality".into(), quality),
-            ("latency".into(), latency),
-            ("safety".into(), safety),
-        ])
-    }
-
     #[test]
     fn ties_reject_gains_promote_mixes_escalate_and_a_floor_rejects_all() {
-        let base = scores(0.5, 100.0, 0.9);
-        let decide = |candidate| decide_held_out(&axes(), &base, &candidate, true).unwrap();
-        assert_eq!(
-            decide(scores(0.505, 100.0, 0.9)),
-            (CampaignDecision::Reject, false),
-            "within tolerance is a tie"
-        );
-        assert_eq!(
-            decide(scores(0.6, 90.0, 0.9)),
-            (CampaignDecision::Promote, true)
-        );
-        assert_eq!(
-            decide(scores(0.6, 120.0, 0.9)),
-            (CampaignDecision::EscalateTradeoff, false)
-        );
-        assert_eq!(
-            decide(scores(0.9, 50.0, 0.89)),
-            (CampaignDecision::Reject, false)
-        );
+        use CampaignDecision::*;
+        let axes = axes();
+        let scores = |values: [f64; 3]| axes.iter().map(|axis| axis.name.clone()).zip(values).collect();
+        let base = scores([0.5, 100.0, 0.9]);
+        for (candidate, expected) in [
+            ([0.505, 100.0, 0.9], (Reject, false)),
+            ([0.6, 90.0, 0.9], (Promote, true)),
+            ([0.6, 120.0, 0.9], (EscalateTradeoff, false)),
+            ([0.9, 50.0, 0.89], (Reject, false)),
+        ] {
+            assert_eq!(decide_held_out(&axes, &base, &scores(candidate), true), Ok(expected));
+        }
     }
 
     #[test]
     fn the_shape_checks_hold() {
-        assert!(
-            validate_search_axes(&[SearchAxis {
-                name: "prompt".into(),
-                values: vec!["a".into(), "a".into()]
-            }])
-            .is_err()
-        );
-        assert!(
-            validate_metric_axes(&axes()[1..]).is_err(),
-            "a primary metric is required"
-        );
+        let repeated = SearchAxis { name: "prompt".into(), values: vec!["a".into(), "a".into()] };
+        assert!(validate_search_axes(&[repeated]).is_err());
+        assert!(validate_metric_axes(&axes()[1..]).is_err(), "a primary metric is required");
         assert!(validate_splits(&("d", 1), &("d", 1), &("d", 2)).is_err());
         assert!(validate_lease(10, 11).is_err() && validate_lease(10, 10).is_ok());
         assert!(validate_overlap_floor(0.0).is_err() && validate_overlap_floor(1.0).is_ok());
