@@ -172,10 +172,6 @@ pub fn component_frames(component: &[u8]) -> impl Iterator<Item = HostFrame<'_>>
 mod tests {
     use super::*;
 
-    fn frame(json: &str) -> GuestFrame {
-        decode_guest_frame(json.as_bytes()).unwrap()
-    }
-
     #[test]
     fn a_frame_header_of_zero_or_past_the_bound_is_refused() {
         assert_eq!(

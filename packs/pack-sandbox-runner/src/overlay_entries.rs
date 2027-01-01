@@ -195,52 +195,35 @@ mod tests {
     #[test]
     fn a_link_a_bad_marker_a_device_or_a_special_file_is_refused() {
         let mut overlay = OverlayChanges::new(GuestMount::Workspace);
-        assert_eq!(
-            overlay.entry("", b"l", EntryKind::Symlink),
-            Err("overlay entry is a symlink")
-        );
-        assert_eq!(
-            overlay.entry("", &[0xff], EntryKind::Dir),
-            Err("overlay entry name is not utf-8")
-        );
-        assert_eq!(
-            overlay.entry("", b".wh..wh..opq", EntryKind::File { len: 1 }),
-            Err("invalid opaque directory marker")
-        );
-        assert_eq!(
-            overlay.entry("", b".wh.", EntryKind::File { len: 0 }),
-            Err("invalid whiteout marker")
-        );
-        assert_eq!(
-            overlay.entry("", b".wh.x", EntryKind::Dir),
-            Err("invalid whiteout marker")
-        );
-        assert_eq!(
-            overlay.entry("", b"tty", EntryKind::CharDevice { rdev: 5 }),
-            Err("overlay entry is not a whiteout")
-        );
-        assert_eq!(
-            overlay.entry("", b"fifo", EntryKind::Other),
-            Err("overlay entry is not a plain file")
-        );
-        assert_eq!(
-            overlay.entry("", b"a:b", EntryKind::File { len: 1 }),
-            Err("sandbox virtual path contains drive or stream separator")
-        );
+        use EntryKind::*;
+        for (name, kind, why) in [
+            (b"l".as_slice(), Symlink, "overlay entry is a symlink"),
+            (&[0xff], Dir, "overlay entry name is not utf-8"),
+            (b".wh..wh..opq", File { len: 1 }, "invalid opaque directory marker"),
+            (b".wh.", File { len: 0 }, "invalid whiteout marker"),
+            (b".wh.x", Dir, "invalid whiteout marker"),
+            (b"tty", CharDevice { rdev: 5 }, "overlay entry is not a whiteout"),
+            (b"fifo", Other, "overlay entry is not a plain file"),
+            (b"a:b", File { len: 1 }, "sandbox virtual path contains drive or stream separator"),
+        ] {
+            assert_eq!(overlay.entry("", name, kind), Err(why));
+        }
     }
 
-    /// The twin of SECOND-READING MED `guest_frame.rs:326` (old `overlay.rs` spooled a file before its write was
-    /// kept): a file whose spool the caller never closed is a write of no list of changes.
     #[test]
     fn a_file_is_a_write_only_after_its_spool_closed() {
         let mut overlay = OverlayChanges::new(GuestMount::Workspace);
         let Ok(EntryStep::SpoolFile(new)) = overlay.entry("", b"new.rs", EntryKind::File { len: 9 }) else {
             panic!()
         };
+        let duplicate = overlay.entry("", b".wh.new.rs", EntryKind::File { len: 0 });
+        assert_eq!(duplicate, Err("overlay path has conflicting entries"));
         assert_eq!(overlay.clone().into_changes(), [], "the spool did not close: nothing is kept");
         assert_eq!(overlay.spool_closed(&path("/mnt/workspace/other.rs")), Err("overlay file is not spooling"));
         assert_eq!(overlay.spool_closed(&new), Ok(()));
         assert_eq!(overlay.spool_closed(&new), Err("overlay file is not spooling"), "once");
+        let duplicate = overlay.entry("", b"new.rs", EntryKind::File { len: 9 });
+        assert_eq!(duplicate, Err("overlay path has conflicting entries"));
         assert_eq!(overlay.into_changes(), [ProposedChange::Write(new)]);
     }
 

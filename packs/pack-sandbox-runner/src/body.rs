@@ -11,14 +11,6 @@ use core_pack_api::rows::store::View;
 use core_pack_api::runner;
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 
-/// The machine with no strong fence used by the original floor test.
-#[cfg(test)]
-pub(crate) const FENCES_OF_THIS_CORE: FencesHere = FencesHere {
-    kvm_device: false,
-    microvm_installed: false,
-    container: false,
-};
-
 /// Host-supplied fence capability probe for [`SandboxBody`]: which strong fences this machine can
 /// start and whether [`crate::InProgram`] passed its readiness probe.
 ///

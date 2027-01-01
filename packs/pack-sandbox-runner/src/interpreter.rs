@@ -138,11 +138,6 @@ impl InProgramFence for InProgram {
 }
 
 impl InProgram {
-    #[cfg(test)]
-    pub(crate) fn load_guest(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
-        self.start_guest(GuestProgram::read(code)?, code.len(), input, fuel)
-    }
-
     fn start_guest(
         &self,
         program: GuestProgram,

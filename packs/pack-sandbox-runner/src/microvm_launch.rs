@@ -210,40 +210,17 @@ mod tests {
 
     #[test]
     fn a_budget_with_a_zero_axis_or_past_a_ceiling_is_refused_before_boot() {
-        let ok = GuestBudget {
-            wall_clock_secs: 30,
-            mem_mib: 512,
-            pids: 64,
-        };
-        assert_eq!(check_guest_budget(ok), Ok(()));
-        let at_ceiling = GuestBudget {
-            wall_clock_secs: 86_400,
-            mem_mib: 65_536,
-            pids: 4096,
-        };
-        assert_eq!(check_guest_budget(at_ceiling), Ok(()));
-        for budget in [
-            GuestBudget {
-                wall_clock_secs: 0,
-                ..ok
-            },
-            GuestBudget { mem_mib: 0, ..ok },
-            GuestBudget { pids: 0, ..ok },
-            GuestBudget {
-                wall_clock_secs: 86_401,
-                ..ok
-            },
-            GuestBudget {
-                mem_mib: 65_537,
-                ..ok
-            },
-            GuestBudget { pids: 4097, ..ok },
-        ] {
-            assert_eq!(
-                check_guest_budget(budget),
-                Err("execution budget outside supported bounds"),
-                "{budget:?}"
-            );
+        for wall_clock_secs in [0, 1, 30, 86_400, 86_401, u64::MAX] {
+            for mem_mib in [0, 1, 512, 65_536, 65_537, u32::MAX] {
+                for pids in [0, 1, 64, 4096, 4097, u32::MAX] {
+                    let budget = GuestBudget { wall_clock_secs, mem_mib, pids };
+                    let expected = match (wall_clock_secs, mem_mib, pids) {
+                        (1..=86_400, 1..=65_536, 1..=4096) => Ok(()),
+                        _ => Err("execution budget outside supported bounds"),
+                    };
+                    assert_eq!(check_guest_budget(budget), expected, "{budget:?}");
+                }
+            }
         }
     }
 
@@ -251,64 +228,23 @@ mod tests {
     fn the_jailer_settings_refuse_root_unbounded_vcpus_a_bad_cgroup_or_a_relative_path() {
         assert_eq!(check_jailer_settings(&settings()), Ok(()));
         let identity = "jailer requires non-root identity and bounded vcpus";
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                uid: 0,
-                ..settings()
-            }),
-            Err(identity)
-        );
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                gid: 0,
-                ..settings()
-            }),
-            Err(identity)
-        );
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                vcpus: 0,
-                ..settings()
-            }),
-            Err(identity)
-        );
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                vcpus: 33,
-                ..settings()
-            }),
-            Err(identity)
-        );
-        for parent in ["", "a/b", "a b", &"x".repeat(65)] {
-            let refused = check_jailer_settings(&JailerSettings {
-                cgroup_parent: parent,
-                ..settings()
-            });
-            assert_eq!(refused, Err("invalid cgroup parent"), "{parent:?}");
-        }
         let binary = "jailer binary path must be absolute and normalized";
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                jailer: "bin/jailer",
-                ..settings()
-            }),
-            Err(binary)
-        );
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                firecracker: "/usr/../fc",
-                ..settings()
-            }),
-            Err(binary)
-        );
         let state = "jailer state path must be absolute and normalized";
-        assert_eq!(
-            check_jailer_settings(&JailerSettings {
-                chroot_base: "/srv/../x",
-                ..settings()
-            }),
-            Err(state)
-        );
+        for (bad, word) in [
+            (JailerSettings { uid: 0, ..settings() }, identity),
+            (JailerSettings { gid: 0, ..settings() }, identity),
+            (JailerSettings { vcpus: 0, ..settings() }, identity),
+            (JailerSettings { vcpus: 33, ..settings() }, identity),
+            (JailerSettings { jailer: "bin/jailer", ..settings() }, binary),
+            (JailerSettings { firecracker: "/usr/../fc", ..settings() }, binary),
+            (JailerSettings { chroot_base: "/srv/../x", ..settings() }, state),
+        ] {
+            assert_eq!(check_jailer_settings(&bad), Err(word));
+        }
+        for cgroup_parent in ["", "a/b", "a b", &"x".repeat(65)] {
+            let bad = JailerSettings { cgroup_parent, ..settings() };
+            assert_eq!(check_jailer_settings(&bad), Err("invalid cgroup parent"));
+        }
     }
 
     #[test]
