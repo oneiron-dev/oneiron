@@ -79,22 +79,24 @@ fn far(status: u16, body: &str) -> FarAnswer {
 }
 
 proptest! {
-    /// The old offer file's rules (`GpuOfferFile::resolve`): a class or a region with whitespace or a control
-    /// character, a price per second not above zero, or no named price list is never offered.
     #[test]
-    fn a_class_row_that_breaks_the_old_offer_rules_is_never_offered(class in "[a-z][a-z0-9 \t\n-]{0,12}", region in "[a-z][a-z0-9 \t-]{0,10}", rate in -3i64..4, reason in "[ a-z]{0,6}") {
+    fn a_class_row_that_breaks_the_old_offer_rules_is_never_offered(
+        class in "[a-z][a-z0-9 \t\n-]{0,12}", region in "[a-z][a-z0-9 \t-]{0,10}",
+        rate in -3i64..4, reason in "[ a-z]{0,6}", disk_rate in -2i64..3,
+    ) {
         let zone = format!("{region}-a");
-        let offered = class_rows::rows(Some(&classes_value(&class, &region, rate, &reason, &zone)));
         let plain = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
         let lawful = plain(&class) && plain(&region) && rate > 0 && !reason.trim().is_empty() && !class.ends_with('-');
-        prop_assert_eq!(offered.len(), usize::from(lawful));
-    }
+        for disk in [1, disk_rate] {
+            let row = classes_value_with_disk(&class, &region, rate, &reason, &zone, disk);
+            prop_assert_eq!(class_rows::rows(Some(&row)).len(), usize::from(lawful && disk > 0));
+        }
 
-    // A stopped box keeps a billable disk.
-    #[test]
-    fn a_row_with_no_disk_rate_is_not_offered(disk_rate in -2i64..3) {
-        let offered = class_rows::rows(Some(&classes_value_with_disk("g2-standard-8", "us-central1", 3, "list", "us-central1-a", disk_rate)));
-        prop_assert_eq!(offered.len(), usize::from(disk_rate > 0));
+        // A stopped box keeps a billable disk.
+        let priced = classes_value_with_disk(
+            "g2-standard-8", "us-central1", 3, "list", "us-central1-a", disk_rate,
+        );
+        prop_assert_eq!(class_rows::rows(Some(&priced)).len(), usize::from(disk_rate > 0));
     }
 
     /// A box's name stands as GCE takes names (a letter first, lower-case letters, digits and hyphens, at most 63),

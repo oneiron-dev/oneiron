@@ -406,6 +406,22 @@ fn band_and_max() {
     assert_eq!(rig.provider().posts[0]["scratchGiB"], 100);
     assert_eq!(rig.provider().posts[0]["maxCents"], 149);
     assert!(rig.gpu.heard.lock().unwrap()[0].sent);
+
+    // One reservation pays for one request. Stopping the pod leaves the paid custody
+    // extension unresolved until the next Down.
+    rig.provider().snapshot["balance"] = json!(10_000);
+    rig.provider().snapshot["disks"][0]["failed"] = json!(true);
+    rig.provider().snapshot["expires"] = json!(60 * H);
+    rig.vault.machine.at(offer.custody_until.0 - 10_000);
+    rig.down(key);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
+    assert_eq!(rig.provider().posts.len(), 1, "the create alone");
+    assert!(rig.statement(key).unresolved);
+    rig.down(key);
+    let kept = rig.statement(key);
+    assert_eq!(kept.custody_until, offer.custody_until.0 + 6 * H);
+    assert!(!kept.unresolved);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
 }
 
 #[test]
@@ -465,28 +481,6 @@ fn preemption_and_custody() {
     rig.down(key);
     assert_eq!(rig.provider().deletes, ["gpu-2", "disk-1"]);
     assert_eq!(rig.provider().reads, reads);
-}
-
-/// One reservation pays for one request: the Down that stops compute leaves the paid custody
-/// step to the next Down, and the custody reads as unresolved between the two.
-#[test]
-fn a_stop_and_a_paid_custody_step_leave_in_acts_of_their_own() {
-    let mut rig = Rig::new();
-    let key = id("rent");
-    let offer = rig.quote(H);
-    rig.start(key, &offer);
-    rig.provider().snapshot["disks"][0]["failed"] = json!(true);
-    rig.provider().snapshot["expires"] = json!(60 * H);
-    rig.vault.machine.at(offer.custody_until.0 - 10_000);
-    rig.down(key);
-    assert_eq!(rig.provider().deletes, ["gpu-1"]);
-    assert_eq!(rig.provider().posts.len(), 1, "the create alone");
-    assert!(rig.statement(key).unresolved);
-    rig.down(key);
-    let kept = rig.statement(key);
-    assert_eq!(kept.custody_until, offer.custody_until.0 + 6 * H);
-    assert!(!kept.unresolved);
-    assert_eq!(rig.provider().deletes, ["gpu-1"]);
 }
 
 #[test]
