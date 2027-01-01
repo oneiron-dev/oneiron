@@ -87,10 +87,6 @@ fn parses_tiny_metadata_vocab_and_tensors() {
         m.tokens[..4],
         ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|fim_pad|>"]
     );
-    assert_eq!(
-        (tiny::EOS_ID, tiny::IM_START_ID, tiny::IM_END_ID),
-        (0, 1, 2)
-    );
     assert_eq!(m.eos, Some(0));
     assert_eq!(m.template, tiny::TEMPLATE);
     assert!(m.merges.is_empty());
@@ -98,16 +94,19 @@ fn parses_tiny_metadata_vocab_and_tensors() {
     assert_eq!(m.token_types[4..], [6; 256]);
     let bytes = [b'A', b' ', b'\n', 0, 255, 161, 127];
     assert_eq!(
-        bytes.map(tiny::byte_char),
-        ['A', 'Ġ', 'Ċ', 'Ā', 'ÿ', '¡', 'ġ']
+        bytes.map(|byte| m.tokens[byte_id(byte) as usize].as_str()),
+        ["A", "Ġ", "Ċ", "Ā", "ÿ", "¡", "ġ"]
     );
-    let mut seen = std::collections::HashSet::new();
+    let tokens = &m.tokens[4..];
+    assert_eq!(
+        tokens
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        256
+    );
     for b in 0..=255 {
         assert_eq!(m.tokens[byte_id(b) as usize], tiny::byte_token(b));
-        assert!(
-            seen.insert(tiny::byte_char(b)),
-            "byte char collision at {b}"
-        );
     }
 
     let t = &m.tensors;
@@ -272,30 +271,6 @@ fn layouts(base: Opts) -> Vec<Opts> {
 }
 
 #[test]
-fn cache_clone_branches_and_continuation_match_fresh_runs() {
-    let model = parse(&SPLIT);
-    let mut ids = byte_ids(b"hello world");
-    ids.extend([tiny::IM_END_ID, byte_id(b'!')]);
-    let (prefix, suffix) = ids.split_at(5);
-    let run =
-        |cache: &mut CpuCache, tokens: &[u32]| forward(&model, &SPLIT, cache, tokens).unwrap();
-    let mut cache = CpuCache::default();
-    run(&mut cache, prefix);
-    let branch = run(&mut cache.clone(), suffix);
-    engine_bits::assert_bits(&run(&mut cache.clone(), suffix), &branch, "branches");
-    engine_bits::assert_bits(&run(&mut cache, suffix), &branch, "original");
-    let whole = batch(&SPLIT, &ids);
-    assert_close_tol(&branch, &whole, 1e-4, "clone continuation");
-    let mut cache = CpuCache::default();
-    run(&mut cache, prefix);
-    for (i, token) in suffix.chunks(1).enumerate() {
-        let row = run(&mut cache, token);
-        let want = batch(&SPLIT, &ids[..=prefix.len() + i]);
-        assert_close_tol(&row, &want, 1e-4, "stepped continuation");
-    }
-}
-
-#[test]
 fn packed_mixed_weights_match_expanded_f32() {
     let (packed, expanded) = &*MIXED;
     let model = parse(packed);
@@ -311,17 +286,6 @@ fn packed_mixed_weights_match_expanded_f32() {
         &expected,
         "mixed stream",
     );
-}
-
-#[test]
-fn parse_rejects_truncation_bad_magic_and_wrong_arch() {
-    assert!(Model::parse(&SPLIT[..SPLIT.len() / 2]).is_err());
-    let at = SPLIT.windows(6).position(|w| w == b"qwen35").unwrap();
-    for (offset, byte) in [(0, b'X'), (at + 5, b'6')] {
-        let mut bad = SPLIT.clone();
-        bad[offset] = byte;
-        assert!(Model::parse(&bad).is_err());
-    }
 }
 
 #[cfg(target_os = "macos")]

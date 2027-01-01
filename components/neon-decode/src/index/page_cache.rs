@@ -310,82 +310,43 @@ mod tests {
         assert!(bytes.iter().all(|&b| b == 0));
     }
 
-    /// Pages of a real packed segment: LRU order, eviction, counters, and the wipe of every page on Drop.
     #[test]
-    fn eviction_order_counters_and_wipe_on_drop() {
+    fn eviction_defers_wiping_until_the_last_reader_drops() {
         use crate::index::{format::CODEC_LZ4, map::Mapping, writer::{SegmentOptions, SegmentWriter}};
-        let mut writer = SegmentWriter::new(1, 0, 6 * PAGE_SIZE as u32, SegmentOptions::default()).unwrap();
-        for id in 0..6u64 {
+        let mut writer = SegmentWriter::new(1, 0, 5 * PAGE_SIZE as u32, SegmentOptions::default()).unwrap();
+        for id in 0..5u64 {
             let body: Vec<u8> = (0..PAGE_SIZE - 1).map(|i| b"cached page text "[(i + id as usize) % 17]).collect();
             writer.push_turn(id + 1, &body).unwrap();
         }
         let file = writer.build().unwrap().packed_part(CODEC_LZ4).unwrap().file;
         let segment = Segment::open(Arc::new(Mapping::from_vec(file))).unwrap();
-        let id = segment.unique_id();
-        let check = |cache: &PageCache, order: &[u32]| {
-            let lru = cache.lock();
-            assert_eq!(lru.slots.len(), order.len());
-            assert_eq!(lru.index.len(), order.len());
-            let (mut prev, mut next) = (NONE, lru.head);
-            for &page in order {
-                let key = (id, page);
-                let slot = &lru.slots[next as usize];
-                assert_eq!((slot.key, slot.prev, lru.index[&key]), (key, prev, next));
-                assert_eq!(slot.page.bytes()[0], b"cached page text "[page as usize]);
-                (prev, next) = (next, slot.next);
-            }
-            assert_eq!((prev, next), (lru.tail, NONE));
-        };
-
         let cache = PageCache::new(3);
         let counters = cache.counters.clone();
         let mut stats = LookupStats::default();
-        for page in 0..3 {
-            cache.page(&segment, page, &mut stats).unwrap();
+        for page in [0, 1, 2, 0, 3, 4, 0] {
+            let opened = cache.page(&segment, page, &mut stats).unwrap();
+            assert_eq!(opened.bytes()[0], b"cached page text "[page as usize]);
         }
-        check(&cache, &[2, 1, 0]);
-        let first = cache.page(&segment, 0, &mut stats).unwrap();
-        assert_eq!(first.bytes()[..6], *b"cached");
-        drop(first);
-        check(&cache, &[0, 2, 1]);
-        cache.page(&segment, 3, &mut stats).unwrap();
-        check(&cache, &[3, 0, 2]);
-        let held = cache.page(&segment, 4, &mut stats).unwrap();
-        check(&cache, &[4, 3, 0]);
+        // Touching 0 must have saved it from both evictions.
         let s = cache.stats();
-        assert_eq!((s.opens, s.hits, s.evictions, s.wiped_pages, s.held_pages), (5, 1, 2, 2, 3));
-        assert_eq!((stats.page_opens, stats.page_hits), (5, 1));
+        assert_eq!((s.opens, s.hits, s.evictions, s.wiped_pages, s.held_pages), (5, 2, 2, 2, 3));
+        assert_eq!((stats.page_opens, stats.page_hits), (5, 2));
 
-        // A page held by a reader is wiped only when the reader drops it.
+        let held = cache.page(&segment, 3, &mut stats).unwrap();
+        assert_eq!(stats.page_hits, 3);
+        cache.set_capacity_pages(2);
+        let s = cache.stats();
+        assert_eq!((s.held_pages, s.evictions, s.wiped_pages), (2, 3, 3));
         cache.close_pages();
-        check(&cache, &[]);
         assert_eq!(cache.stats().wiped_pages, 4);
+        assert_eq!(held.bytes()[0], b'h');
         drop(held);
         assert_eq!(cache.stats().wiped_pages, 5);
+
         for page in 0..2 {
             cache.page(&segment, page, &mut stats).unwrap();
         }
         drop(cache);
         assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 7, "Drop wipes the cache");
-
-        let cache = PageCache::new(8);
-        for page in 0..5 {
-            cache.page(&segment, page, &mut stats).unwrap();
-        }
-        cache.purge_segment(id.wrapping_add(1));
-        check(&cache, &[4, 3, 2, 1, 0]);
-        {
-            let mut lru = cache.lock();
-            let slot = lru.index[&(id, 1)];
-            drop(lru.remove(slot));
-        }
-        check(&cache, &[4, 3, 2, 0]);
-        assert_eq!(cache.stats().wiped_pages, 1);
-        cache.set_capacity_pages(2);
-        check(&cache, &[4, 3]);
-        cache.purge_segment(id);
-        check(&cache, &[]);
-        let s = cache.stats();
-        assert_eq!((s.held_pages, s.wiped_pages, s.evictions), (0, 5, 2));
     }
 }

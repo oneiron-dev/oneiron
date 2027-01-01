@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The index reader against the Wonder company's layout vectors (`tests/fixtures/onix/layout_20261224`): their
-//! SHA-256, attach-time validation and the deep check of every file, the manifest's hits in every form, and,
-//! for each validation rule, one mutated copy that is refused for that rule.
 use neon_decode::index::{
     format::{self, SegmentHeader},
     AnchorHit, DenseText, ExactText, FileKind, Generation, GenerationEntry, IndexError, Mapping, OpenedFile,
@@ -642,8 +639,6 @@ include!("support/cases.rs");
 cases!(
     index_seed, "index_layout_vectors/index_seed.rs",
     dense_vectors_agree_with_the_shared_base,
-    packed_vectors_have_the_file_length_of_section_9,
-    tail_vector_has_the_header_of_section_4,
 );
 
 cases!(
@@ -682,7 +677,6 @@ cases!(
     the_dense_vectors_are_written_again_byte_for_byte,
     the_tail_vector_is_written_again_byte_for_byte,
     the_tail_writer_refuses_what_section_4_forbids,
-    the_lz4_vectors_are_packed_again_byte_for_byte,
     the_packed_vectors_derive_to_the_dense_pairs,
     #[cfg(all(feature = "index-zstd", target_os = "linux"))]
     the_zstd_vectors_against_the_system_libzstd_at_level_1,

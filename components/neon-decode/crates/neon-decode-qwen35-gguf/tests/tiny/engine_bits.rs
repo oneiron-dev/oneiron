@@ -116,7 +116,13 @@ pub(super) fn branches_refusals_and_reset_preserve_reference_bits() {
     run(&mut cache, &ids(tiny::CONTEXT, 0));
     assert!(plan.forward(&SPLIT, &mut cache, &[1]).is_err());
 
-    for (prompt, warm, more) in [(ids(40, 1), 0, ids(3, 2)), (ids(41, 7), 3, ids(9, 9))] {
+    let mut suffix = tiny::byte_ids(b" world");
+    suffix.extend([tiny::IM_END_ID, tiny::byte_id(b'!')]);
+    for (prompt, warm, more) in [
+        (tiny::byte_ids(b"hello"), 0, suffix),
+        (ids(40, 1), 0, ids(3, 2)),
+        (ids(41, 7), 3, ids(9, 9)),
+    ] {
         let mut reference = ReferenceCache::default();
         let mut oracle =
             |tokens: &[u32]| reference_forward(&model, &SPLIT, &mut reference, tokens).unwrap();
@@ -124,11 +130,24 @@ pub(super) fn branches_refusals_and_reset_preserve_reference_bits() {
         let original = oracle(&prompt);
         assert_bits(&run(&mut cache, &prompt), &original, "prompt");
         let step = ids(1, 8);
+        let mut history = prompt.clone();
         for _ in 0..warm {
+            history.extend_from_slice(&step);
             assert_bits(&run(&mut cache, &step), &oracle(&step), "decode");
         }
         let mut branch = cache.clone();
+        let mut stream = cache.clone();
+        let mut fresh = Vec::new();
+        for token in more.chunks(1) {
+            history.extend_from_slice(token);
+            let row = forward(&model, &SPLIT, &mut stream, token).unwrap();
+            fresh = forward(&model, &SPLIT, &mut CpuCache::default(), &history).unwrap();
+            super::assert_close_tol(&row, &fresh, 1e-4, "stepped clone");
+        }
         let want = oracle(&more);
+        let unpacked = forward(&model, &SPLIT, &mut cache.clone(), &more).unwrap();
+        assert_bits(&unpacked, &want, "unpacked clone");
+        super::assert_close_tol(&unpacked, &fresh, 1e-4, "clone continuation");
         run(&mut branch.clone(), &ids(9, 3));
         assert_bits(&run(&mut branch, &more), &want, "clone regrows scratch");
         assert_bits(&run(&mut cache, &more), &want, "original");

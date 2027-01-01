@@ -123,3 +123,55 @@ pub fn read_answer(stream: &UnixStream, op: &str) -> Vec<Frame> {
         }
     }
 }
+
+pub fn exact_memory_defaults() -> Value {
+    json!({"suffix_window_bytes":128, "min_len_bytes":16, "len_ramp_bytes":12.0,
+        "lookahead_bytes":64, "max_tied_hits":16, "max_hits_examined":256, "policy":"newest_wins",
+        "recency_gamma":0.35, "lam_max":0.85, "entropy_gate":true, "base":0.45, "uncert_scale":0.55})
+}
+
+#[cfg(feature = "qwen35")]
+pub fn check_qwen_execution(execution: &Value, backend: &str, needed: usize, limit: usize) {
+    let keys: Vec<_> = execution.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(execution["packed_bytes_needed"], needed);
+    assert_eq!(execution["packed_bytes_limit"], limit);
+    if backend == "auto" && execution["backend"] == "metal" {
+        assert!(cfg!(target_os = "macos"));
+        assert_eq!(
+            keys,
+            [
+                "backend",
+                "packed_bytes",
+                "packed_bytes_needed",
+                "packed_bytes_limit",
+                "fallback_reason",
+                "metal_device",
+                "metal_family",
+                "startup_check"
+            ]
+        );
+        assert_eq!(execution["packed_bytes"], 0);
+        assert_eq!(execution["fallback_reason"], Value::Null);
+        assert_eq!(execution["startup_check"]["passed"], true);
+    } else {
+        assert_eq!(
+            keys,
+            [
+                "backend",
+                "cpu_packed",
+                "packed_bytes",
+                "packed_bytes_needed",
+                "packed_bytes_limit",
+                "fallback_reason"
+            ]
+        );
+        assert_eq!(execution["backend"], "cpu");
+        if backend == "auto" && cfg!(target_os = "macos") {
+            assert!(execution["fallback_reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+        } else {
+            assert_eq!(execution["fallback_reason"], Value::Null);
+        }
+        assert_eq!(execution["cpu_packed"], needed <= limit);
+        assert_eq!(execution["packed_bytes"], if needed <= limit { needed } else { 0 });
+    }
+}

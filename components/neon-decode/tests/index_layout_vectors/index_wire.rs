@@ -122,19 +122,20 @@ pub(super) fn hello_and_observe_advertise_the_index_capability() {
     }
 
     let dir = Dir::new();
-    let config = dir.0.join("single.json");
-    fs::write(&config, "{}").unwrap();
-    let observed = Command::new(BIN).args(["observe", "--execution"]).arg(&config).output().unwrap();
-    assert!(observed.status.success(), "{}", String::from_utf8_lossy(&observed.stderr));
-    let observed: Value = serde_json::from_slice(&observed.stdout).unwrap();
+    let config = dir.config(&json!({}));
+    let observed = worker::process::output(Command::new(BIN).args(["observe", "--execution"]).arg(&config));
     assert_eq!(observed.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
     assert_eq!(&observed["capabilities"]["index"], index);
     let memory = &observed["capabilities"]["exact_memory"];
     assert_eq!(memory, &neon_decode::exact_memory_wire::capability());
-    assert_eq!(memory["modes"], json!(["csm8_cursor_mix_v2_text"]));
-    let plain = Command::new(BIN).arg("observe").arg(&config).output().unwrap();
-    assert!(plain.status.success());
-    assert_eq!(plain.stdout, format!("{}\n", observed["identity"]).as_bytes());
+    let defaults = worker::exact_memory_defaults();
+    let keys: Vec<_> = defaults.as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 12);
+    assert_eq!(memory, &json!({"modes": ["csm8_cursor_mix_v2_text"], "params": keys}));
+    let advertised = client.hello["capabilities"].get("exact_memory");
+    assert_eq!(advertised, cfg!(any(feature = "keepsake", feature = "qwen35")).then_some(memory));
+    let plain = worker::process::stdout(Command::new(BIN).arg("observe").arg(&config));
+    assert_eq!(plain, format!("{}\n", observed["identity"]).as_bytes());
     assert!(observed["identity"].get("capabilities").is_none());
     // The index settings belong to the device worker.
     fs::write(&config, r#"{"index": {"page_cache_pages": 64}}"#).unwrap();

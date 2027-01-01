@@ -3,7 +3,7 @@
 use super::xorshift::Rng;
 use neon_decode::index::format::{RULE_HYBRID, RULE_STRIDE_K, RULE_WORD_CJK};
 use neon_decode::index::{anchor, format, xxh64::xxh64};
-use super::{dense_turns, vector, Laid, TAIL, VECTORS};
+use super::{dense_turns, vector, Laid, VECTORS};
 
 /// The dense pair of a vector: header, section offsets, page hashes, and anchors == the anchor rule over the text.
 fn check_dense_pair(segment_name: &str, text_name: &str) {
@@ -55,28 +55,6 @@ pub(super) fn dense_vectors_agree_with_the_shared_base() {
     for v in VECTORS {
         check_dense_pair(v.segment, v.text);
     }
-}
-
-pub(super) fn packed_vectors_have_the_file_length_of_section_9() {
-    for name in VECTORS.iter().flat_map(|v| [v.packed("lz4"), v.packed("zstd1")]) {
-        let file = vector(&name);
-        let header = format::SegmentHeader::parse(&file).unwrap();
-        assert!(header.is_packed(), "{name}");
-        let layout = header.layout();
-        let at = layout.v21_file_bytes as usize;
-        assert_eq!(format::u32_at(&file, at), header.text_codec, "{name}: codec_id");
-        assert_eq!(format::u32_at(&file, at + 4) as usize, format::PAGE_SIZE, "{name}: page_size");
-        let payload_bytes = format::u64_at(&file, at + 8);
-        assert_eq!(layout.packed_file_bytes(header.n_pages, payload_bytes), Some(file.len() as u64), "{name}");
-    }
-}
-
-pub(super) fn tail_vector_has_the_header_of_section_4() {
-    let file = vector(TAIL);
-    let header = format::TailHeader::parse(&file).unwrap();
-    assert_eq!(header.encode()[..], file[..format::TAIL_HEADER_BYTES]);
-    assert_eq!((header.scope, header.n_turns, header.stream_bytes), (7, 4, 32703));
-    assert_eq!(header.file_bytes(), file.len() as u64);
 }
 
 fn anchors(rule: u32, stride: u32, turn: &[u8]) -> Vec<u32> {

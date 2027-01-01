@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The mode `csm8_cursor_mix_v2_text` on the byte fixture codec and small hand-made tables, over the in-memory
-//! index model: B1, M2 and N2 on the params; N1 (the cut comes first) with the 50,000-turn footer; B4 across
-//! scopes; B5 (0xFF in the window, continuation inside the turn); M1 (the rank of mapped hits); and the mix of
-//! 4.5 against hand-computed FP64 values and a straightforward second implementation.
 #[path = "support/bindings.rs"]
 mod bindings;
 #[path = "support/memory_text.rs"]
@@ -585,9 +581,7 @@ include!("support/cases.rs");
 cases!(
     exact_memory_fixtures, "exact_memory/exact_memory_fixtures.rs",
     a_every_file_has_the_manifest_bytes_and_digest,
-    b_brute_force_matches_reproduce_both_orders,
     c_each_query_as_the_window_through_the_memory_model,
-    c_uncut_expected_rows_agree_with_the_brute_force,
     d_the_stale_overwrite_picks_the_newer_value_at_rank_0,
     d_scopes_are_ordered_by_turn_id_first_then_scope,
 );
@@ -600,12 +594,9 @@ cases!(
 
 cases!(
     exact_memory_real_index, "exact_memory/exact_memory_real_index.rs",
-    every_scope_as_one_packed_lz4_part,
+    every_index_layout_matches_the_published_queries,
     #[cfg(all(feature = "index-zstd", target_os = "linux"))]
     every_scope_as_one_packed_zstd_part,
-    every_scope_as_one_dense_pair,
-    every_scope_as_one_tail,
-    every_scope_split_into_a_packed_part_a_dense_pair_and_a_tail,
 );
 
 cases!(

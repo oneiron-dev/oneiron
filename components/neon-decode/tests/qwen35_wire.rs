@@ -166,20 +166,7 @@ fn observe_execution_option_keeps_the_pins_byte_for_byte() {
             ["identity", "execution", "capabilities"]
         );
         assert_eq!(format!("{}\n", with["identity"]).as_bytes(), &plain[..], "{args:?}");
-        let exec = &with["execution"];
-        assert_eq!(exec["packed_bytes_needed"], needed);
-        assert_eq!(exec["packed_bytes_limit"], limit);
-        if cfg!(not(target_os = "macos")) {
-            assert_eq!(exec["backend"], "cpu");
-            assert_eq!(exec["fallback_reason"], Value::Null);
-        }
-        if exec["backend"] == "cpu" {
-            assert_eq!(exec["cpu_packed"], limit >= needed);
-            assert_eq!(exec["packed_bytes"], if limit >= needed { needed } else { 0 });
-        } else {
-            assert_eq!(exec["backend"], "metal");
-            assert_eq!(exec["packed_bytes"], 0);
-        }
+        worker::check_qwen_execution(&with["execution"], "auto", needed, limit);
     }
     for args in [["serve", "--execution"], ["--execution", "qualify"]] {
         let reason = dir.reject_before_bind(Command::new(BIN).args(args).stdin(dir.model()), &config());

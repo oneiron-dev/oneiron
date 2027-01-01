@@ -6,7 +6,8 @@ use neon_decode_qwen35_gguf::{row_bytes, Model};
 // one layer of each kind, and a tokenizer with an actual merge.
 fn build(case: &str) -> Vec<u8> {
     let mut kv = Kv::default();
-    kv.string("general.architecture", "qwen35");
+    let arch = if case == "arch" { "qwen36" } else { "qwen35" };
+    kv.string("general.architecture", arch);
     kv.u32("general.alignment", 32);
     kv.u32("qwen35.block_count", 2);
     kv.u32("qwen35.context_length", 64);
@@ -209,6 +210,7 @@ fn layouts_and_optional_metadata() {
 #[test]
 fn refuses_malformed_gguf_for_the_right_reason() {
     for (case, reason) in [
+        ("arch", "general.architecture is not qwen35"),
         ("down", "tensor blk.0.ffn_down.weight has dims"),
         ("missing", "missing tensor for ssm_a"),
         ("ambiguous", "ambiguous tensors for ssm_a"),
@@ -224,6 +226,7 @@ fn refuses_malformed_gguf_for_the_right_reason() {
         assert!(error.contains(reason), "{case}: {error}");
     }
     let mut bytes = build("split");
+    assert!(Model::parse(&bytes[..bytes.len() / 2]).is_err());
     assert!(Model::parse(&bytes[..bytes.len() - 1]).is_err());
     bytes[0] = b'X';
     assert_eq!(Model::parse(&bytes).unwrap_err(), "bad GGUF magic");

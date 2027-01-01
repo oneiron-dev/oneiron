@@ -184,19 +184,14 @@ fn reference_eval_with_explicit_and_default_logits() {
 
 #[cfg(feature = "keepsake")]
 #[test]
-fn keepsake_observe_execution_option() {
-    observe(
-        json!({"pages":2,"model_fd":0,"input_encoding":"text_json"}),
-        Some(&fixture::moon()),
-        KEEPSAKE_EXECUTION,
-    );
-}
-
-#[cfg(feature = "keepsake")]
-#[test]
 fn keepsake_device_lifecycle_pins_memory_and_multi_handle() {
     use neon_decode::execution::{CUDA_UNSUPPORTED, KEEPSAKE_CPU_ONLY, METAL_NOT_COMPILED};
     let moon = fixture::moon();
+    observe(
+        json!({"pages":2,"model_fd":0,"input_encoding":"text_json"}),
+        Some(&moon),
+        KEEPSAKE_EXECUTION,
+    );
     let eos = fixture::constant(2);
     let budget = moon.len() + 512 * 1024;
     let w = Worker::start(json!({"mode":"device","gpu_budget_bytes":budget}));
@@ -452,6 +447,7 @@ fn device_chat_json_streamed_final_message_and_utf8_split() {
 #[test]
 fn packed_bytes_at_most_cli_option_and_unchanged_wire() {
     use neon_decode::prompt::DEFAULT_PACKED_BYTES_AT_MOST;
+    use neon_decode_qwen35_gguf::{CpuPlan, Model, PACKED_BYTES_AT_MOST};
     let config = json!({"mode":"device"});
     let default: Config = serde_json::from_value(config.clone()).unwrap();
     assert_eq!(default.packed_bytes_at_most().unwrap(), DEFAULT_PACKED_BYTES_AT_MOST);
@@ -476,12 +472,27 @@ fn packed_bytes_at_most_cli_option_and_unchanged_wire() {
     let bytes = tiny::tiny();
     let doc = json!({"probes":[{"id":"p0","input_encoding":"token_ids","tokens":[1,10,20,30,40],
                             "teacher_force_ids":[50,51,52,53]}],"tasks":[]});
-    let run = |options: &[&str]| {
+    let needed = CpuPlan::new(&Model::parse(&bytes).unwrap(), &bytes).unwrap().packed_bytes_needed();
+    assert!(needed > 0 && needed <= PACKED_BYTES_AT_MOST);
+    let run = |options: &[&str], limit: usize| {
         let dir = Dir::new();
         let w = dir.launch(Command::new(BIN).args(options), &dir.config(&config));
         let client = &w.client;
-        let (observed, loaded) =
-            w.pin_and_load("q", json!({"input_encoding":"chat_json","backend":"cpu"}), &bytes);
+        let load = |handle: &str, backend: &str| {
+            let options = json!({"input_encoding":"chat_json","backend":backend});
+            let (observed, live) = w.pin_and_load(handle, options, &bytes);
+            assert_eq!(observed["execution"], live["execution"]);
+            worker::check_qwen_execution(&live["execution"], backend, needed, limit);
+            assert!(observed["identity"].get("backend_epoch").is_none());
+            assert_eq!(live["worker"]["identity"], live["identity"]);
+            assert!(live.get("packed_bytes").is_none() && live.get("cpu_packed").is_none());
+            let mut pins = live["identity"].clone();
+            let nonce = pins.as_object_mut().unwrap().remove("backend_epoch").unwrap();
+            assert_eq!(nonce.as_str().unwrap().len(), 32);
+            assert_eq!(pins, observed["identity"]);
+            (live, pins.to_string())
+        };
+        let (loaded, cpu_pins) = load("q", "cpu");
         let (answer, _) = chat(client, "q", 8, true);
         let request = json!({"model":"q","logits":{"mode":"full"}});
         let (eval, data) = client.eval_run(request, &doc).unwrap();
@@ -492,111 +503,33 @@ fn packed_bytes_at_most_cli_option_and_unchanged_wire() {
             assert_eq!(entry["gpu_bytes"], bytes.len());
             assert!(entry.get("packed_bytes").is_none());
         }
-        json!([
-            observed["identity"],
-            answer["token_ids"],
-            answer["top_two_gaps"],
-            answer["message"],
-            eval["logits_sha256"]
-        ])
-    };
-    let default = run(&[]);
-    for args in [&["--packed-bytes-at-most", "0"][..], &["--packed-bytes-at-most=1048576"]] {
-        assert_eq!(run(args), default, "{args:?}");
-    }
-}
-
-#[cfg(feature = "qwen35")]
-fn check_qwen_execution(execution: &Value, backend: &str, needed: usize, limit: usize) {
-    let keys: Vec<_> = execution.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(execution["packed_bytes_needed"], needed);
-    assert_eq!(execution["packed_bytes_limit"], limit);
-    if backend == "auto" && execution["backend"] == "metal" {
-        assert!(cfg!(target_os = "macos"));
-        assert_eq!(
-            keys,
-            [
-                "backend",
-                "packed_bytes",
-                "packed_bytes_needed",
-                "packed_bytes_limit",
-                "fallback_reason",
-                "metal_device",
-                "metal_family",
-                "startup_check"
-            ]
-        );
-        assert_eq!(execution["packed_bytes"], 0);
-        assert_eq!(execution["fallback_reason"], Value::Null);
-        assert_eq!(execution["startup_check"]["passed"], true);
-    } else {
-        assert_eq!(
-            keys,
-            [
-                "backend",
-                "cpu_packed",
-                "packed_bytes",
-                "packed_bytes_needed",
-                "packed_bytes_limit",
-                "fallback_reason"
-            ]
-        );
-        assert_eq!(execution["backend"], "cpu");
-        if backend == "auto" && cfg!(target_os = "macos") {
-            assert!(execution["fallback_reason"].as_str().is_some_and(|reason| !reason.is_empty()));
-        } else {
-            assert_eq!(execution["fallback_reason"], Value::Null);
-        }
-        assert_eq!(execution["cpu_packed"], needed <= limit);
-        assert_eq!(execution["packed_bytes"], if needed <= limit { needed } else { 0 });
-    }
-}
-
-#[cfg(feature = "qwen35")]
-#[test]
-fn execution_reports_the_packed_and_the_unpacked_cpu_path() {
-    use neon_decode_qwen35_gguf::{CpuPlan, Model, PACKED_BYTES_AT_MOST};
-    let bytes = tiny::tiny();
-    let needed = CpuPlan::new(&Model::parse(&bytes).unwrap(), &bytes).unwrap().packed_bytes_needed();
-    assert!(needed > 0 && needed <= PACKED_BYTES_AT_MOST);
-    let run = |limit: Option<usize>| {
-        let dir = Dir::new();
-        let path = dir.config(&json!({"mode":"device"}));
-        let option = limit.map(|n| format!("--packed-bytes-at-most={n}"));
-        let w = dir.launch(Command::new(BIN).args(option), &path);
-        let mut models = Vec::new();
-        for backend in ["cpu", "auto"] {
-            let handle = format!("q-{backend}");
-            let options = json!({"input_encoding":"chat_json","backend":backend});
-            let (observed, live) = w.pin_and_load(&handle, options, &bytes);
-            assert_eq!(observed["execution"], live["execution"]);
-            check_qwen_execution(&live["execution"], backend, needed, limit.unwrap_or(PACKED_BYTES_AT_MOST));
-            assert!(observed["identity"].get("backend_epoch").is_none());
-            assert_eq!(live["worker"]["identity"], live["identity"]);
-            assert!(live.get("packed_bytes").is_none() && live.get("cpu_packed").is_none());
-            let mut pins = live["identity"].clone();
-            let nonce = pins.as_object_mut().unwrap().remove("backend_epoch").unwrap();
-            assert_eq!(nonce.as_str().unwrap().len(), 32);
-            assert_eq!(pins, observed["identity"]);
-            models.push((handle, live, pins.to_string()));
-        }
+        let (auto, auto_pins) = load("q-auto", "auto");
         let list = w.client.model_list().unwrap();
         let entries = list["models"].as_array().unwrap();
         assert_eq!(entries.len(), 2);
         let hello = Client::connect(&w.socket).unwrap().hello;
         let from_hello = hello["models"].as_array().unwrap();
         assert_eq!(from_hello.len(), 2);
-        for (handle, live, _) in &models {
+        for (handle, live) in [("q", loaded), ("q-auto", auto)] {
             let (entry, hello) =
-                entries.iter().zip(from_hello).find(|(entry, _)| entry["handle"] == handle.as_str()).unwrap();
-            assert_eq!(hello["handle"], handle.as_str());
+                entries.iter().zip(from_hello).find(|(entry, _)| entry["handle"] == handle).unwrap();
+            assert_eq!(hello["handle"], handle);
             assert_eq!(entry["identity"], live["identity"]);
             assert_eq!(entry["execution"].to_string(), live["execution"].to_string());
             assert_eq!(hello["execution"], entry["execution"]);
         }
-        models.into_iter().map(|(_, _, identity)| identity).collect::<Vec<_>>()
+        let result = ["token_ids", "top_two_gaps", "message"].map(|key| answer[key].clone());
+        (cpu_pins, auto_pins, result, eval["logits_sha256"].clone())
     };
-    assert_eq!(run(Some(needed - 1)), run(None));
+    let expected = run(&[], PACKED_BYTES_AT_MOST);
+    let below = format!("--packed-bytes-at-most={}", needed - 1);
+    for (args, limit) in [
+        (&["--packed-bytes-at-most", "0"][..], 0),
+        (&["--packed-bytes-at-most=1048576"], 1048576),
+        (&[below.as_str()], needed - 1),
+    ] {
+        assert_eq!(run(args, limit), expected, "{args:?}");
+    }
 }
 
 #[cfg(feature = "qwen35")]

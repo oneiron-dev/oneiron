@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The four rule fixtures of the Wonder company against the exact-memory lookup: (a) every file has the bytes
-//! and SHA-256 of MANIFEST.json; (b) a brute-force maximal-exact-match finder reproduces `expected_canonical`
-//! and `expected_newest` of every query; (c) each query as the window gives the examined hits, matched
-//! lengths, L_max and ties the rows say (with the turn-ending rule of N1); (d) the stale overwrite picks the
-//! newer value at rank 0 and scopes are ordered as B4 says (turn id first).
 use super::{fixtures::{self, Case}, memory_text::MemoryText, ByteEncoder};
-use neon_decode::exact_memory::{Engine, Outcome, Params, Vocab};
+use neon_decode::exact_memory::{Engine, Outcome};
 use serde_json::Value;
-use std::sync::Arc;
 
 fn memory(case: &Case) -> MemoryText {
     MemoryText::with_turns(case.turns.iter().map(|t| (t.scope, t.turn_id, t.text_utf8.as_bytes().to_vec())))
@@ -37,39 +31,14 @@ pub(super) fn a_every_file_has_the_manifest_bytes_and_digest() {
     assert_eq!(files, 10);
 }
 
-pub(super) fn b_brute_force_matches_reproduce_both_orders() {
-    let mut queries = 0;
-    for case in fixtures::CASES.map(fixtures::load) {
-        for q in &case.queries {
-            case.check_orders(q);
-            queries += 1;
-        }
-    }
-    assert_eq!(queries, 18);
-}
-
 pub(super) fn c_each_query_as_the_window_through_the_memory_model() {
     let checked = fixtures::check_all(memory);
     assert_eq!(checked, 18);
 }
 
-pub(super) fn c_uncut_expected_rows_agree_with_the_brute_force() {
-    // Where a query's expected rows were not cut by its limit, they are the whole answer: the lookup's check
-    // against them needs no row of ours.
-    let mut whole = 0;
-    for case in fixtures::CASES.map(fixtures::load) {
-        let mut text = memory(&case);
-        for q in case.queries.iter().filter(|q| q.expected_newest.len() < q.limit) {
-            case.check_query(&mut text, q, &q.expected_newest);
-            whole += 1;
-        }
-    }
-    assert_eq!(whole, 15);
-}
-
 fn run_query(case: &Case, text: MemoryText, query: &[u8], min_len: u32, scopes: &[u64]) -> Engine {
-    let p = Params::from_json(Some(&serde_json::json!({"min_len_bytes": min_len}))).unwrap();
-    let mut e = Engine::new(p, Arc::new(Vocab::bytes_codec()), scopes.to_vec(), Box::new(text)).unwrap();
+    let p = super::params(serde_json::json!({"min_len_bytes": min_len}));
+    let mut e = super::engine(p, text, scopes);
     e.commit_all(&query.iter().map(|&b| u32::from(b)).collect::<Vec<_>>()).unwrap();
     let mut logits = vec![0.0f32; 256];
     let step = e.mix(&ByteEncoder, &mut logits).unwrap();

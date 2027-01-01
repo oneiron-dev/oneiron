@@ -499,9 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn the_capability_and_the_refusal_forms() {
-        assert_eq!(capability()["modes"], json!([MODE]));
-        assert_eq!(capability()["params"].as_array().unwrap().len(), 12);
+    fn stride_and_unsupported_mode_refusals() {
         let n2 = check_stride(&Params { min_len_bytes: 8, ..Params::default() }, 12).unwrap_err().body;
         assert_eq!((n2["code"].as_str(), n2["key"].as_str(), n2["stride"].as_u64()),
                    (Some("invalid_input"), Some("min_len_bytes"), Some(12)));

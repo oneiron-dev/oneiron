@@ -114,20 +114,18 @@ impl Case {
         rows
     }
 
-    pub fn check_orders(&self, q: &Query) {
+    fn checked_rows(&self, q: &Query) -> Vec<Row> {
         let mut newest = self.matches(q);
         let mut canonical = newest.clone();
         canonical.sort_by_key(|r| (Reverse(r[1]), r[2], r[0], r[4], r[5]));
         newest.sort_by_key(|r| (Reverse((r[1], r[4], r[3], r[5])), r[2], r[0]));
-        if q.limit > 0 {
-            canonical.truncate(q.limit);
-            newest.truncate(q.limit);
-        }
-        assert_eq!(canonical, q.expected_canonical, "{}/{}: canonical", self.name, q.qid);
-        assert_eq!(newest, q.expected_newest, "{}/{}: newest", self.name, q.qid);
+        let n = if q.limit == 0 { newest.len() } else { q.limit.min(newest.len()) };
+        assert_eq!(&canonical[..n], q.expected_canonical.as_slice(), "{}/{}: canonical", self.name, q.qid);
+        assert_eq!(&newest[..n], q.expected_newest.as_slice(), "{}/{}: newest", self.name, q.qid);
+        newest
     }
 
-    pub fn check_query(&self, text: &mut dyn ExactText, q: &Query, rows: &[Row]) {
+    fn check_query(&self, text: &mut dyn ExactText, q: &Query, rows: &[Row]) {
         let ctx = format!("{}/{}", self.name, q.qid);
         let query = q.query_utf8.as_bytes();
         let p = Params {
@@ -175,12 +173,21 @@ impl Case {
 
 pub fn check_all<T: ExactText>(make: impl Fn(&Case) -> T) -> usize {
     let mut checked = 0;
+    let mut uncut = 0;
     for case in CASES.map(load) {
         let mut text = make(&case);
         for q in &case.queries {
-            case.check_query(&mut text, q, &case.matches(q));
+            let rows = case.checked_rows(q);
+            let expected = if q.expected_newest.len() < q.limit {
+                uncut += 1;
+                &q.expected_newest
+            } else {
+                &rows
+            };
+            case.check_query(&mut text, q, expected);
             checked += 1;
         }
     }
+    assert_eq!(uncut, 15);
     checked
 }

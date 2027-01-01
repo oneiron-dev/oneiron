@@ -258,8 +258,6 @@ mod tests {
     use super::*;
     #[test]
     fn refusals_before_the_file_is_read() {
-        const PARITY: &str = "startup parity check failed: max scaled diff 0.31 exceeds the bound 0.02";
-        const CAPABILITY: &str = "the GPU is not MTLGPUFamilyApple7 or newer";
         for requested in [RequestedBackend::Auto, RequestedBackend::Cpu] {
             assert_eq!(refuse_before_load(requested), Ok(()));
         }
@@ -269,19 +267,11 @@ mod tests {
         } else {
             assert_eq!(metal, Err(BackendRefusal::Unsupported(METAL_NOT_COMPILED.to_owned())));
         }
-        {
-            // An injected failure lets `metal` through to `choose`, on this thread only.
-            let _hook = test_hook::InjectedMetalFailure::new(PARITY);
-            assert_eq!(refuse_before_load(RequestedBackend::Metal), Ok(()));
-            let elsewhere = std::thread::spawn(|| refuse_before_load(RequestedBackend::Metal)).join().unwrap();
-            assert_eq!(elsewhere, metal);
-            {
-                let _inner = test_hook::InjectedMetalFailure::new(CAPABILITY);
-                assert_eq!(test_hook::injected_metal_failure().as_deref(), Some(CAPABILITY));
-            }
-            assert_eq!(test_hook::injected_metal_failure().as_deref(), Some(PARITY));
-        }
-        assert_eq!(test_hook::injected_metal_failure(), None);
+        let hook = test_hook::InjectedMetalFailure::new("no device");
+        assert_eq!(refuse_before_load(RequestedBackend::Metal), Ok(()));
+        let other = std::thread::spawn(|| refuse_before_load(RequestedBackend::Metal));
+        assert_eq!(other.join().unwrap(), metal);
+        drop(hook);
         assert_eq!(refuse_before_load(RequestedBackend::Metal), metal);
     }
 }

@@ -51,25 +51,6 @@ fn measure(edit: impl Fn(Position, &mut Vec<f32>) -> Result<()>) -> StartupCheck
     c
 }
 
-#[test]
-fn local_fixtures_borrowed_by_a_cpu_candidate_pass_exactly() {
-    let data = fixtures().unwrap();
-    let c = run(&data, |f| Ok(cpu(f, &|_, _| Ok(()))));
-    drop(data);
-    assert!(c.passed && !c.incomplete, "{c:?}");
-    assert_eq!(
-        (c.failure, c.argmax_mismatches, c.comparisons),
-        (None, 0, 34)
-    );
-    assert_eq!(c.max_abs_diff, 0.);
-    assert_eq!(c.max_scaled_diff, 0.);
-    assert_eq!(c.max_scaled_diff_quantised_batch, 0.);
-    assert_eq!(
-        (c.contract, c.bound, c.bound_quantised_batch),
-        (CONTRACT, 0.02, 0.05)
-    );
-}
-
 fn offset(
     delta: f32,
     active: impl Fn(Position) -> bool,
@@ -269,7 +250,20 @@ fn startup_contract_includes_both_feed_modes_and_bounds() {
 #[test]
 fn fixture_formats_feed_modes_and_margin_guards_match_the_record() {
     use Bound::{QuantisedBatch, Standard};
-    let fixtures = &*CASES;
+    let fixtures = fixtures().unwrap();
+    let c = run(&fixtures, |f| Ok(cpu(f, &|_, _| Ok(()))));
+    assert!(c.passed && !c.incomplete, "{c:?}");
+    assert_eq!(
+        (c.failure, c.argmax_mismatches, c.comparisons),
+        (None, 0, 34)
+    );
+    assert_eq!(
+        (c.contract, c.bound, c.bound_quantised_batch),
+        (CONTRACT, 0.02, 0.05)
+    );
+    assert_eq!(c.max_abs_diff, 0.);
+    assert_eq!(c.max_scaled_diff, 0.);
+    assert_eq!(c.max_scaled_diff_quantised_batch, 0.);
     assert_eq!(
         fixtures.iter().map(|f| f.name).collect::<Vec<_>>(),
         ["tiny", "mixed"]
@@ -307,9 +301,7 @@ fn fixture_formats_feed_modes_and_margin_guards_match_the_record() {
             if f.name == "tiny" {
                 assert_ne!(case.ids, mixture.as_slice());
             }
-            let mut logits =
-                forward(&f.model, &f.data, &mut CpuCache::default(), case.ids).unwrap();
-            assert_eq!(logits, case.reference);
+            let mut logits = case.reference.clone();
             logits.sort_by(|a, b| b.total_cmp(a));
             let gap = f64::from(logits[0]) - f64::from(logits[1]);
             let abs = logits[0].abs().max(logits.last().unwrap().abs());

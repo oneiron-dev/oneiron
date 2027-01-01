@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The writer of the exact index against the Wonder company's layout vectors (answer 27): the dense pairs and
-//! the tail are written again byte for byte from the turns they hold; the packed vectors derive to the dense
-//! pairs; the parts this writer packs pass every check of Section 9 and derive back to what it wrote dense.
+//! Answer 27 pins the ONIX writer's dense, LZ4 and tail files byte for byte.
 use neon_decode::index::format::{
     self, SegmentHeader, CODEC_LZ4, CODEC_PLAIN, CODEC_ZSTD, PAGE_SIZE, SEG_BLKMAX, SEG_FENCE, SEG_HEAD4,
     SEG_HEAD8, SEG_PACKED_TEXT, SEG_TAG8,
@@ -11,7 +9,7 @@ use neon_decode::index::writer::{
     SegmentOptions, SegmentWriter,
 };
 use neon_decode::index::IndexError;
-use super::{dense_turns, manifest, vector, xorshift::Rng, Vector, TAIL, VECTORS, ZSTD};
+use super::{dense_turns, vector, xorshift::Rng, Vector, TAIL, VECTORS, ZSTD};
 
 /// The SHA-256 values answer 27 gives for the nine files (the manifest repeats the packed ones).
 fn letter_sha256(file: &str) -> &'static str {
@@ -62,22 +60,23 @@ fn rewrite(v: &Vector, sequential: bool) -> SegmentIndex {
 
 pub(super) fn the_dense_vectors_are_written_again_byte_for_byte() {
     for v in VECTORS {
-        let (segment_name, text_name) = (v.segment, v.text);
-        let (segment, text) = (vector(segment_name), vector(text_name));
-        assert_eq!(neon_decode::sha256(&segment), letter_sha256(segment_name));
-        assert_eq!(neon_decode::sha256(&text), letter_sha256(text_name));
+        let (segment, text) = (vector(v.segment), vector(v.text));
+        assert_eq!(neon_decode::sha256(&segment), letter_sha256(v.segment));
+        assert_eq!(neon_decode::sha256(&text), letter_sha256(v.text));
+        assert_eq!(verify_dense_pair(&segment, &text).unwrap().n_turns, 4);
+        let lz4 = vector(&v.packed("lz4"));
         for sequential in [false, true] {
             let built = rewrite(&v, sequential);
-            assert_eq!(neon_decode::sha256(built.dense_segment()), letter_sha256(segment_name), "{segment_name}");
-            assert_eq!(neon_decode::sha256(built.dense_text()), letter_sha256(text_name), "{text_name}");
-            assert!(built.dense_segment() == segment.as_slice() && built.dense_text() == text.as_slice());
+            assert!(built.dense_segment() == segment.as_slice(), "{}", v.segment);
+            assert!(built.dense_text() == text.as_slice(), "{}", v.text);
+            let part = built.packed_part(CODEC_LZ4).unwrap();
+            assert_eq!(part.summary.raw_pages, 1);
+            assert!(part.file == lz4, "LZ4 differs for {}", v.key);
             match built.write().unwrap() {
                 SegmentFiles::Dense { segment: s, text: t } => assert!(s == segment && t == text),
                 SegmentFiles::Packed(_) => panic!("options without SEG_PACKED_TEXT give form B"),
             }
         }
-        let summary = verify_dense_pair(&segment, &text).unwrap();
-        assert_eq!(summary.n_turns, 4);
     }
 }
 
@@ -85,9 +84,11 @@ pub(super) fn the_tail_vector_is_written_again_byte_for_byte() {
     let laid = VECTORS[0].turns();
     let turns: Vec<_> = laid.iter().map(|turn| (turn.turn_id, turn.bytes.as_slice())).collect();
     let tail = write_tail(7, 0, &turns).unwrap();
-    assert_eq!(neon_decode::sha256(&tail), letter_sha256("vec_c_tail.onixtail"));
+    assert_eq!(neon_decode::sha256(&tail), letter_sha256(TAIL));
     assert_eq!(tail, vector(TAIL));
-    assert_eq!(manifest()["vec_c_onixtail"]["tail_sha256"], neon_decode::sha256(&tail));
+    let header = format::TailHeader::parse(&tail).unwrap();
+    assert_eq!(header.encode()[..], tail[..format::TAIL_HEADER_BYTES]);
+    assert_eq!(header.file_bytes(), tail.len() as u64);
 }
 
 pub(super) fn the_tail_writer_refuses_what_section_4_forbids() {
@@ -102,31 +103,27 @@ pub(super) fn the_tail_writer_refuses_what_section_4_forbids() {
     assert_eq!(one[one.len() - 1], 0xFF);
 }
 
-pub(super) fn the_lz4_vectors_are_packed_again_byte_for_byte() {
-    for v in VECTORS {
-        let built = rewrite(&v, false);
-        let name = &v.packed("lz4");
-        let expected = vector(name);
-        assert_eq!(neon_decode::sha256(&expected), letter_sha256(name));
-        assert_eq!(manifest()[v.key]["lz4"]["packed_sha256"], neon_decode::sha256(&expected));
-        let part = built.packed_part(CODEC_LZ4).unwrap();
-        assert_eq!(part.file.len(), expected.len(), "{name}");
-        assert_eq!(neon_decode::sha256(&part.file), letter_sha256(name), "{name}: this writer's LZ4 differs");
-        assert_eq!(part.summary.raw_pages, 1, "{name}");
-    }
-}
-
 pub(super) fn the_packed_vectors_derive_to_the_dense_pairs() {
     for v in VECTORS {
         for (name, codec) in [(v.packed("lz4"), CODEC_LZ4), (v.packed("zstd1"), CODEC_ZSTD)] {
+            let file = vector(&name);
+            assert_eq!(neon_decode::sha256(&file), letter_sha256(&name));
+            let header = SegmentHeader::parse(&file).unwrap();
+            assert!(header.is_packed(), "{name}");
+            let layout = header.layout();
+            let at = layout.v21_file_bytes as usize;
+            assert_eq!(format::u32_at(&file, at), header.text_codec, "{name}: codec_id");
+            assert_eq!(format::u32_at(&file, at + 4) as usize, PAGE_SIZE, "{name}: page_size");
+            let payload_bytes = format::u64_at(&file, at + 8);
+            assert_eq!(layout.packed_file_bytes(header.n_pages, payload_bytes), Some(file.len() as u64), "{name}");
             if codec == CODEC_ZSTD && !ZSTD {
-                assert!(matches!(derive_dense_pair(&vector(&name)), Err(IndexError::UnsupportedCodec(2))));
+                assert!(matches!(derive_dense_pair(&file), Err(IndexError::UnsupportedCodec(2))));
                 continue;
             }
-            let (segment, text) = derive_dense_pair(&vector(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(neon_decode::sha256(&segment), letter_sha256(v.segment), "{name}");
-            assert_eq!(neon_decode::sha256(&text), letter_sha256(v.text), "{name}");
-            let (summary, dense) = check_packed_part(&vector(&name)).unwrap();
+            let (segment, text) = derive_dense_pair(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(segment == vector(v.segment), "{name}: segment");
+            assert!(text == vector(v.text), "{name}: text");
+            let (summary, dense) = check_packed_part(&file).unwrap();
             assert_eq!((summary.text_codec, summary.raw_pages), (codec, 1), "{name}");
             assert_eq!(dense.n_turns, 4);
         }

@@ -401,11 +401,8 @@ mod tests {
                 assert_eq!(fallen.backend(), "cpu");
                 let refused = load(&data, "metal", gg::PACKED_BYTES_AT_MOST).err().unwrap();
                 assert_eq!(refused, LoadError::Backend(BackendRefusal::Unsupported(PARITY.to_owned())));
-                // The string form keeps the code callers matched on before.
                 assert_eq!(String::from(refused), "unsupported_backend");
-                // `cpu` never attempts Metal, so it never names a reason.
                 assert_eq!(load(&data, "cpu", gg::PACKED_BYTES_AT_MOST).unwrap().fallback_reason(), None);
-                // Another thread sees no hook.
                 let elsewhere = std::thread::spawn({
                     let data = data.clone();
                     move || load(&data, "auto", gg::PACKED_BYTES_AT_MOST).unwrap().fallback_reason().map(str::to_owned)
@@ -417,14 +414,13 @@ mod tests {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            // Nothing attempted, nothing fell back; `metal` names why not, and
-            // before the file is read: an unusable file gets the same answer.
+            // An unavailable backend takes precedence over a malformed model.
             let not_compiled = LoadError::Backend(BackendRefusal::Unsupported(
                 crate::execution::METAL_NOT_COMPILED.to_owned()));
             assert_eq!(load(&data, "auto", gg::PACKED_BYTES_AT_MOST).unwrap().fallback_reason(), None);
-            assert_eq!(load(&data, "metal", 0).err().unwrap(), not_compiled);
-            assert_eq!(load(&data[..data.len() / 2], "metal", 0).err().unwrap(), not_compiled);
-            assert_eq!(load(&data[..24], "metal", 0).err().unwrap(), not_compiled);
+            for bytes in [&data[..], &data[..data.len() / 2], &data[..24]] {
+                assert_eq!(load(bytes, "metal", 0).err().unwrap(), not_compiled);
+            }
             assert!(matches!(load(&data[..data.len() / 2], "auto", 0), Err(LoadError::Model(_))));
         }
         assert_eq!(load(&data, "cuda", 0).err().unwrap(), LoadError::Backend(BackendRefusal::Unsupported(

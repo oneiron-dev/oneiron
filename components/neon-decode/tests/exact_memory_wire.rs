@@ -14,10 +14,10 @@ mod fixture;
 mod tiny;
 
 use neon_decode::frame::Frame;
-use neon_decode::index::{
-    format::{SegmentHeader, CODEC_LZ4, SEG_PACKED_TEXT},
-    writer::{write_tail, SegmentFiles, SegmentOptions, SegmentWriter},
-};
+#[path = "support/memory_files.rs"]
+mod memory_files;
+use memory_files::{part, tail, VaultFile, PAGE};
+use neon_decode::index::format::{SegmentHeader, CODEC_LZ4};
 use serde_json::{json, Value};
 use std::{
     io::{ErrorKind, Read},
@@ -35,64 +35,12 @@ use worker::{read_answer, Worker};
 #[path = "support/bindings.rs"]
 mod bindings;
 use bindings::{binding, word, MODE};
-const PARAM_KEYS: [&str; 12] = [
-    "suffix_window_bytes",
-    "min_len_bytes",
-    "len_ramp_bytes",
-    "lookahead_bytes",
-    "max_tied_hits",
-    "max_hits_examined",
-    "policy",
-    "recency_gamma",
-    "lam_max",
-    "entropy_gate",
-    "base",
-    "uncert_scale",
-];
 const SCOPE_A: u64 = 0x0a;
 const SCOPE_B: u64 = 0x14;
-const PAGE: usize = 16384;
-
-struct VaultFile {
-    scope: u64,
-    base: u64,
-    kind: &'static str,
-    bytes: Vec<u8>,
-}
-
-fn part(scope: u64, turns: &[(u64, &[u8])], stride: u32, codec: Option<u32>) -> Vec<VaultFile> {
-    let mut options = SegmentOptions { stride, ..SegmentOptions::default() };
-    if let Some(codec) = codec {
-        options.flags |= SEG_PACKED_TEXT;
-        options.text_codec = codec;
-    }
-    let used: usize = turns.iter().map(|(_, bytes)| bytes.len() + 1).sum();
-    let mut writer = SegmentWriter::new(scope, 0, span_of(used) as u32, options).unwrap();
-    for &(id, bytes) in turns {
-        writer.push_turn(id, bytes).unwrap();
-    }
-    match writer.build().unwrap().write().unwrap() {
-        SegmentFiles::Packed(packed) => {
-            vec![VaultFile { scope, base: 0, kind: "segment", bytes: packed.file }]
-        }
-        SegmentFiles::Dense { segment, text } => vec![
-            VaultFile { scope, base: 0, kind: "segment", bytes: segment },
-            VaultFile { scope, base: 0, kind: "text", bytes: text },
-        ],
-    }
-}
-
-fn span_of(used: usize) -> u64 {
-    used.div_ceil(PAGE).max(1) as u64 * PAGE as u64
-}
-
-fn tail(scope: u64, base: u64, turns: &[(u64, &[u8])]) -> VaultFile {
-    VaultFile { scope, base, kind: "tail", bytes: write_tail(scope, base, turns).unwrap() }
-}
 
 // Keep the attachment digest valid while forcing an LZ4 offset-zero refusal on the first read.
 fn corrupt_vault(turn: &[u8]) -> Vec<VaultFile> {
-    let mut files = part(SCOPE_A, &[(1, turn)], 3, Some(CODEC_LZ4));
+    let mut files = part(SCOPE_A, 0, &[(1, turn)], 3, Some(CODEC_LZ4));
     assert_eq!(files.len(), 1);
     let data = &mut files[0].bytes;
     let h = SegmentHeader::parse(data).unwrap();
@@ -110,7 +58,13 @@ impl Worker {
     fn attach(&self, vault: &str, generation: u64, files: &[VaultFile]) -> Value {
         let regions: Vec<_> = files.iter().map(|file| self.sealed(&file.bytes)).collect();
         let mut entries: Vec<_> = files.iter().map(|f| {
-            index_digest::staged(f.scope, f.base, f.kind, &f.bytes)
+            use neon_decode::index::FileKind;
+            let kind = match f.kind {
+                FileKind::Segment => "segment",
+                FileKind::Text => "text",
+                FileKind::Tail => "tail",
+            };
+            index_digest::staged(f.scope, f.base, kind, &f.bytes)
         }).collect();
         self.ok("index.stage", json!({"vault":vault,"files":entries}), &regions.iter().collect::<Vec<_>>());
         for item in &mut entries {
@@ -152,12 +106,10 @@ fn wait_in_flight(worker: &Worker, vault: &str) {
 
 #[cfg(feature = "qwen35")]
 fn check_echo(echo: &Value, overrides: &Value) {
-    let mut defaults = json!({"suffix_window_bytes":128, "min_len_bytes":16, "len_ramp_bytes":12.0,
-        "lookahead_bytes":64, "max_tied_hits":16, "max_hits_examined":256, "policy":"newest_wins",
-        "recency_gamma":0.35, "lam_max":0.85, "entropy_gate":true, "base":0.45, "uncert_scale":0.55});
-    for key in PARAM_KEYS {
-        if let Some(value) = overrides.get(key) {
-            defaults[key] = value.clone();
+    let mut defaults = worker::exact_memory_defaults();
+    for (key, value) in defaults.as_object_mut().unwrap() {
+        if let Some(replacement) = overrides.get(key) {
+            *value = replacement.clone();
         }
     }
     assert_eq!(echo["exact_memory"]["params"], defaults);
@@ -181,15 +133,6 @@ fn check_record(record: &Value, vault: &str, generation: u64, steps: usize, mixe
     assert_eq!(memory["steps"], steps, "{record}");
     assert_eq!(memory["steps_mixed"], mixed, "{record}");
     assert!(memory["hits_examined"].as_u64().unwrap() >= mixed as u64, "{record}");
-}
-
-#[test]
-fn hello_advertises_the_mode_and_its_params() {
-    let worker = Worker::device();
-    assert_eq!(
-        worker.client.hello["capabilities"]["exact_memory"],
-        json!({"modes": [MODE], "params": PARAM_KEYS})
-    );
 }
 
 struct Scenario {
@@ -257,9 +200,9 @@ impl Scenario {
         let packed = self.rendered(self.moon) + a;
         let dense = self.rendered(self.moon) + b;
         let extra = self.rendered(self.sun) + sun;
-        let mut files = part(SCOPE_A, &[(1, packed.as_bytes())], 3, Some(CODEC_LZ4));
+        let mut files = part(SCOPE_A, 0, &[(1, packed.as_bytes())], 3, Some(CODEC_LZ4));
         files.push(tail(SCOPE_A, PAGE as u64, &[(5, extra.as_bytes())]));
-        files.extend(part(SCOPE_B, &[(3, dense.as_bytes())], 3, None));
+        files.extend(part(SCOPE_B, 0, &[(3, dense.as_bytes())], 3, None));
         files
     }
     fn deciding(&self) -> Value {
@@ -346,7 +289,7 @@ fn check_grants(model: &Scenario) {
         assert_eq!(done(&defaults)["token_ids"], plain["token_ids"]);
         check_record(&done(&defaults)["vault_index"], "moon", 1, n, 0);
         let stored = model.rendered(model.moon) + a;
-        worker.attach("thin", 1, &part(SCOPE_A, &[(1, stored.as_bytes())], 12, Some(CODEC_LZ4)));
+        worker.attach("thin", 1, &part(SCOPE_A, 0, &[(1, stored.as_bytes())], 12, Some(CODEC_LZ4)));
         let thin = |scope| run(1, Some(binding("thin", &[scope], json!({"min_len_bytes":8}))));
         let frames = thin(SCOPE_A);
         let err = refused(&frames, "invalid_input");
@@ -626,7 +569,7 @@ mod qwen35 {
     fn a_session_binds_at_its_open_and_its_params_change_by_update() {
         let w = CHAT.start();
         w.attach("moon", 1, &CHAT.vault_files());
-        w.attach("thin", 1, &part(SCOPE_A, &[(1, CHAT.rendered(MOON).as_bytes())], 12, Some(CODEC_LZ4)));
+        w.attach("thin", 1, &part(SCOPE_A, 0, &[(1, CHAT.rendered(MOON).as_bytes())], 12, Some(CODEC_LZ4)));
         let open =
             || reply(create(&w, 1, Some(binding("moon", &[SCOPE_A], CHAT.deciding()))), "session.create");
         let first = open();
