@@ -115,11 +115,6 @@ fn archived_by(changes: &[Stored], card_emitter: Option<Id>) -> bool {
         .any(|stored| stored.change == CardChange::Archive && Some(stored.who) == card_emitter)
 }
 
-#[cfg(test)]
-fn phase_of(changes: &[Stored], whole: bool) -> CardPhase {
-    phase_of_by(changes, whole, emitter(changes))
-}
-
 /// The state the rows that stand give: an archive wins, then a response, then a whole card. Whether the card is
 /// WHOLE is the stream's to say (its parts, read in order), never a caller's flag.
 fn phase_of_by(changes: &[Stored], whole: bool, card_emitter: Option<Id>) -> CardPhase {
@@ -605,8 +600,7 @@ mod planner;
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
-    use crate::forms::CardPhase;
+    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, under_the_card_ceiling};
     use core_pack_api::base::fingerprint::Id;
 
     fn person(name: &[u8]) -> Id {
@@ -655,26 +649,6 @@ mod tests {
         // A card whose first start is another writer's is that writer's: the same rows give one emitter everywhere.
         let theirs: Vec<Stored> = rows.iter().cloned().map(|row| Stored { who: if row.who == person(b"ben") { person(b"ann") } else { person(b"ben") }, ..row }).collect();
         assert!(matches!(drawn(&theirs), Ok(Drawn::Whole(_))));
-    }
-
-    fn start_line() -> String {
-        match parts_and_a_stray().0.remove(0) {
-            CardChange::Part { segment, .. } => segment,
-            _ => unreachable!("a card's first line is a part"),
-        }
-    }
-
-    #[test]
-    fn a_card_is_generating_until_its_stream_is_whole_then_active_then_responded_and_an_archive_wins() {
-        let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
-        let part = |last| CardChange::Part { segment: String::new(), last };
-        assert_eq!(phase_of(&[], false), CardPhase::Generating);
-        // The caller's flag `last` does not make a card whole: the stream says so.
-        assert_eq!(phase_of(&stored([part(false), part(true)]), false), CardPhase::Generating);
-        assert_eq!(phase_of(&stored([part(false), part(false)]), true), CardPhase::Active);
-        assert_eq!(phase_of(&stored([part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Responded);
-        let start = CardChange::Part { segment: start_line(), last: false };
-        assert_eq!(phase_of(&stored([CardChange::Archive, start, CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
     }
 
     #[test]

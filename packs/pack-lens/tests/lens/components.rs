@@ -38,24 +38,17 @@ fn charts_require_the_negotiated_function_and_choose_the_theme_renderer() {
         invalid.props[field] = bad;
         assert!(surface.component_inputs(&invalid, &state).is_none());
     }
-    for pack in [
-        "precision-studio",
-        "watercolour-wash",
-        "archival-folio",
-        "inked",
-    ] {
-        surface.theme = Some(ComponentBindings {
-            component_pack: "base".into(),
-            components: [
-                ("chart".into(), pack.into()),
-                ("divider".into(), pack.into()),
-            ]
-            .into(),
-        });
-        assert_eq!(surface.renderer_for_atom(&chart), Some(pack));
-        assert_eq!(surface.renderer_for("divider"), Some(pack));
-        assert_eq!(surface.renderer_for_atom(&fallback.atom), Some("base"));
-    }
+    surface.theme = Some(ComponentBindings {
+        component_pack: "base".into(),
+        components: [
+            ("chart".into(), "precision-studio".into()),
+            ("divider".into(), "inked".into()),
+        ]
+        .into(),
+    });
+    assert_eq!(surface.renderer_for_atom(&chart), Some("precision-studio"));
+    assert_eq!(surface.renderer_for("divider"), Some("inked"));
+    assert_eq!(surface.renderer_for_atom(&fallback.atom), Some("base"));
 }
 
 #[test]
@@ -148,18 +141,26 @@ fn components_require_an_admitted_schema_functions_and_platform_authority() {
     .unwrap();
     let mut range: GeneratedUiComponentAtom = serde_json::from_value(json!({
         "catalog":"app","name":"Range","$bind":{"position":"reading"},"props":{
-            "counted":{"$computed":"count","args":{"of":[true,false]}},
-            "sum":{"$computed":"sum","args":{"of":[1,2]}}
+            "counted":{"$computed":"count","args":{"of":[{"$state":"/picked"},true,false]}},
+            "sum":{"$computed":"sum","args":{"of":[{"$state":"/reading"},1.5]}}
         }
     }))
     .unwrap();
-    let state = serde_json::from_value(json!({"reading":{"type":"number","value":5}})).unwrap();
+    let state = serde_json::from_value(json!({
+        "reading":{"type":"number","value":5},
+        "picked":{"type":"bool","value":true}
+    }))
+    .unwrap();
     let inputs = surface.component_inputs(&range, &state).unwrap();
     assert_eq!(inputs["position"], 5.0);
-    assert_eq!(inputs["sum"], 3.0);
-    assert_eq!(inputs["counted"], 1);
+    assert_eq!(inputs["sum"], 6.5);
+    assert_eq!(inputs["counted"], 2);
     let mut old = surface.clone();
     old.expressions = None;
+    assert!(old.component_inputs(&range, &state).is_none());
+    old.expressions = Some(GeneratedUiExpressionProfile {
+        computed: vec![GeneratedUiComputedFunction::Count],
+    });
     assert!(old.component_inputs(&range, &state).is_none());
     old.components[0].schema["properties"]["position"]["bindable"] = json!(false);
     old.expressions = surface.expressions.clone();

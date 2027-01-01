@@ -2,8 +2,7 @@
 
 use crate::live_filler;
 use crate::set_up::{
-    bound, facet, file, home, note, notes_read, propose, propose_answer, render_slot,
-    render_version, section, text, tree, vault, words,
+    bound, facet, file, home, note, notes_read, propose, render_slot, render_version, section, text, tree, vault, words,
 };
 use core_gate::core_body::part_a::memory::{SeenRow, TableSelection};
 use core_grant::Reach;
@@ -35,8 +34,8 @@ fn rows_of(rendered: &Rendered, handle: &str) -> Vec<RowKey> {
 #[test]
 fn one_lens_over_two_read_verbs_rendered_for_two_viewers_shows_each_only_their_own_rows_the_counts_differ_and_no_row_id_comes_from_the_tree() {
     let mut vault = vault();
-    let at_home = [note(&mut vault, None, home(), "seeds for the tomatoes"), note(&mut vault, None, home(), "a letter to the bank")];
-    let in_facet = note(&mut vault, None, facet(), "the plan of the garden");
+    let at_home = [note(&mut vault, home(), "seeds for the tomatoes"), note(&mut vault, home(), "a letter to the bank")];
+    let in_facet = note(&mut vault, facet(), "the plan of the garden");
     let by_place = ReadDecl {
         handle: "records".into(),
         role: ReadRole::EntitySet,
@@ -117,7 +116,7 @@ fn click(what: RenderWhat, element: &str, saw: Id) -> ActionArgs {
 #[test]
 fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_grant_lacks_that_verb_is_refused_by_the_gate_although_the_card_showed_the_button() {
     let mut vault = vault();
-    let row = note(&mut vault, None, home(), "a note to archive");
+    let row = note(&mut vault, home(), "a note to archive");
     let note_id = Id::from_stored(&row.key).expect("a record's key is its stored id");
     let lens = ledger(proofs_test_client::verbs::ARCHIVE,encode(&ArchiveArgs{note:note_id}));
     let version = propose(&mut vault, home(), &lens).version;
@@ -125,11 +124,9 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     let carla = vault.let_in("Carla", None);
     vault.give(Holder::person(carla.person), None, &[verbs::RENDER, verbs::ACTION_RESOLVE, core_pack_api::decls::grant::powers::READ, proofs_test_client::verbs::LIST], Reach::At(home()));
 
-    // The card shows her the button.
     let drawn: Rendered = vault.done_by(Some(carla.key),verbs::RENDER,&render_version(version),home());
     let render: serde_json::Value = serde_json::from_str(&drawn.render).expect("a render is JSON");
     assert_eq!(render["actions"][0]["actionId"], "archive_note", "the render declares the button's action: {}", drawn.render);
-    // What it means: ONE verb call, with the input the file bound; nothing was executed.
     let resolve = click(RenderWhat::Version(version),"archive",drawn.fingerprint);
     let action: Action = vault.done_by(Some(carla.key),verbs::ACTION_RESOLVE,&resolve,home());
     assert_eq!((action.verb.clone(), action.input.clone()), (proofs_test_client::verbs::ARCHIVE, encode(&ArchiveArgs { note: note_id })));
@@ -149,7 +146,7 @@ fn a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_reso
     let mut vault = live_filler::vault();
     let old = ledger(Name::new("notes.archive"),vec![]);
     let slot = old.slot.clone();
-    let (first,receipt) = done(propose_answer(&mut vault,None,home(),&old),&verbs::PROPOSE);
+    let (first,receipt) = done(vault.call_at(None,verbs::PROPOSE,&old,home()),&verbs::PROPOSE);
     let first: Proposed = decode(&first);
     assert_eq!(receipt.word, Some(pack_lens::words::PROPOSED), "a done proposal's receipt ends in the pack's word");
     let second = propose(&mut vault, home(), &ledger(Name::new("notes.erase"),vec![]));

@@ -141,13 +141,12 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
         }))
         .unwrap()
     };
-    let state = GeneratedUiStateSnapshot::default();
-    let lower = |card: &GeneratedUiCard, surface: &Surface| {
-        let render = card.render_for_surface(surface).unwrap();
-        assert_eq!(render.nodes.len(), 1);
-        let fallback = &render.nodes[0].atom;
-        assert!(matches!(fallback, LensAtom::TextBlock(_)));
-        assert_eq!(fallback.default_fallback_text().as_str(), "API to store");
+    let fallback = |render: &GeneratedUiRender| {
+        let [node] = &render.nodes[..] else {
+            panic!("one diagram")
+        };
+        assert!(matches!(node.atom, LensAtom::TextBlock(_)));
+        assert_eq!(node.atom.default_fallback_text().as_str(), "API to store");
     };
     let basic =
         json!({"title":"Deployment","groups":[],"edges":[],"nodes":[{"id":"api","label":"API"}]});
@@ -155,17 +154,7 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
     for surface in [&stock, &app] {
         for props in [&basic, &props] {
             let card = card(surface, props.clone());
-            let atom = &card.tree.root().atom;
-            let LensAtom::Component(node) = atom else {
-                panic!("diagram")
-            };
-            assert!(surface.supports_atom(atom, &state));
-            assert_eq!(surface.component_inputs(node, &state).as_ref(), Some(props));
-            let render = card.render_for_surface(surface).unwrap();
-            assert_eq!(render.nodes.len(), 1);
-            assert_eq!(&render.nodes[0].atom, atom);
             let plain = Surface::text_only();
-            lower(&card, &plain);
             let tree = serde_json::to_string(&card.tree).unwrap();
             let source = file("deployment", tree, vec![], vec![]);
             let mut args = render_version(propose(&mut v, home(), &source).version);
@@ -173,6 +162,13 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
                 args.surface = serde_json::to_string(target).unwrap();
                 let drawn: Rendered = v.owner(verbs::RENDER, &args, home());
                 assert_eq!(drawn.lowered, expected, "{}", target.catalog.as_str());
+                let render: GeneratedUiRender = serde_json::from_str(&drawn.render).unwrap();
+                if expected == 0 {
+                    assert_eq!(render.nodes.len(), 1);
+                    assert_eq!(render.nodes[0].atom, card.tree.root().atom);
+                } else {
+                    fallback(&render);
+                }
             }
         }
     }
@@ -213,9 +209,9 @@ fn architecture_diagrams_keep_their_content_or_lower_to_the_authored_fallback() 
         *broken.pointer_mut(path).unwrap() = bad;
         let invalid = card(&stock, broken);
         assert!(
-            !stock.supports_atom(&invalid.tree.root().atom, &state),
+            !stock.supports_atom(&invalid.tree.root().atom, &Default::default()),
             "{path}"
         );
-        lower(&invalid, &stock);
+        fallback(&invalid.render_for_surface(&stock).unwrap());
     }
 }

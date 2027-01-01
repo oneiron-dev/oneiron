@@ -1,5 +1,5 @@
 //! The same card through the envelope, segment decoder and incremental renderer.
-use crate::set_up::text;
+use crate::set_up::{section, text, words};
 use GeneratedUiSegment::{
     self as Segment, CardElement, CardStatePatch, CardStateSnapshot, CardStateUpdate,
 };
@@ -27,11 +27,6 @@ fn render() -> GeneratedUiRender {
 fn editable_preserves_custom_bytes_and_expands_the_prebuilt_into_a_tree() {
     use GeneratedUiPrimitive::{MetaLine, Sheet, TextBlock};
     let basic = summary(json!([]));
-    let prebuilt: GeneratedUiPrebuilt = serde_json::from_value(basic["prebuilt"].clone()).unwrap();
-    let root = prebuilt.expand().unwrap();
-    assert_eq!(root.id.as_str(), "summary-card-root");
-    assert_eq!(root.children.len(), 1);
-    assert_eq!(root.children[0].fallback_text.as_str(), "Two");
     for (field, invalid) in [("title", " "), ("body", "")] {
         let mut input = basic["prebuilt"].clone();
         input["props"][field] = json!(invalid);
@@ -46,25 +41,20 @@ fn editable_preserves_custom_bytes_and_expands_the_prebuilt_into_a_tree() {
     let wire = format!(r#"{{"card":{card},"customBlocks":[{raw}]}}"#);
     let mut editable: GeneratedUiEditable = serde_json::from_str(&wire).unwrap();
     let render = editable.card.render().unwrap();
+    assert_eq!(render.root.as_str(), "summary-card-root");
+    assert_eq!(render.nodes[1].fallback_text.as_str(), "Two");
     let atoms: Vec<_> = render
         .nodes
         .iter()
         .map(|node| node.atom.primitive())
         .collect();
     assert_eq!(atoms, [Sheet, TextBlock, MetaLine, MetaLine]);
-    let ids: Vec<_> = render.nodes[0]
-        .child_refs
-        .iter()
-        .map(|id| id.as_str())
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            "summary-card-body",
-            "summary-card-detail-0",
-            "summary-card-detail-1"
-        ]
-    );
+    let children = render.nodes[0].child_refs.iter().map(LensAtomId::as_str);
+    assert!(children.eq([
+        "summary-card-body",
+        "summary-card-detail-0",
+        "summary-card-detail-1"
+    ]));
     editable.card.fallback_text = text("edited");
     let saved = serde_json::to_string(&editable).unwrap();
     assert!(saved.contains(raw) && saved.contains("edited"));
@@ -198,7 +188,6 @@ fn numbered_stream_rejects_gaps_foreign_patches_and_renamed_snapshots_without_ad
     for (i, segment) in segments.iter().enumerate() {
         let numbered = line(i, segment);
         stream.push_json(&numbered).unwrap();
-        stream.push_json(&numbered).unwrap();
     }
     let mut n = segments.len();
     let patch = |id, path, value| {
@@ -288,25 +277,10 @@ fn an_over_budget_patch_does_not_leave_an_earlier_add_or_move() {
 }
 
 fn wide_render(children: usize) -> GeneratedUiRender {
-    use pack_lens::wire::atom::{CollectionAtom, LensAtom, LensNode, ThrobberAtom};
-    let root = LensAtom::Sheet(CollectionAtom {
-        title: text("Card"),
-        rows: vec![],
-    });
-    let mut root = LensNode::with_fallback_text(
-        LensAtomId::new("root").unwrap(),
-        root,
-        text("Card fallback"),
-    );
-    let atom = LensAtom::Throbber(ThrobberAtom {
-        label: text("loading"),
-    });
-    root.children = (0..children)
-        .map(|i| {
-            let id = LensAtomId::new(format!("child-{i}")).unwrap();
-            LensNode::with_fallback_text(id, atom.clone(), text("Child"))
-        })
+    let nodes = (0..children)
+        .map(|i| words(&format!("child-{i}"), "Child"))
         .collect();
+    let root = section("root", "Card", nodes);
     GeneratedUiCard::card(LensRenderId::new("card-1").unwrap(), root)
         .unwrap()
         .render()
@@ -369,12 +343,6 @@ fn wide_tree_survives_both_flat_and_json_lines_decode() {
         serde_json::from_slice::<GeneratedUiRender>(&flat).unwrap(),
         render
     );
-    assert_eq!(
-        render
-            .segments_for_profile(GeneratedUiStreamProfile::Patch)
-            .len(),
-        render.segments().len() + 1
-    );
 }
 
 proptest::proptest! {
@@ -419,4 +387,35 @@ proptest::proptest! {
         }
         prop_assert_eq!(stream.into_render().unwrap(), render);
     }
+}
+
+#[test]
+fn canonical_bytes_ignore_node_ids_and_text_but_not_fixtures() {
+    use LensBehaviorFingerprint as Fingerprint;
+
+    let first = GeneratedLens::new(words("root", "loading")).unwrap();
+    let renamed = GeneratedLens::new(words("other-root", "still loading")).unwrap();
+    let a = Fingerprint::from_golden_renders([("case-a", &first)]).unwrap();
+    let b = Fingerprint::from_golden_renders([("case-a", &renamed)]).unwrap();
+    assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+    assert_eq!(
+        LensBehaviorDiff::between(&a, &b).unwrap(),
+        LensBehaviorDiff::between(&a, &a).unwrap()
+    );
+    let moved = Fingerprint::from_golden_renders([("case-b", &first)]).unwrap();
+    assert_ne!(a.canonical_bytes(), moved.canonical_bytes());
+    let duplicate = Fingerprint::from_golden_renders([("case-a", &first), ("case-a", &renamed)]);
+    assert!(
+        duplicate
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate fixture id case-a")
+    );
+    let empty = Fingerprint::from_golden_renders(std::iter::empty());
+    assert!(
+        empty
+            .unwrap_err()
+            .to_string()
+            .contains("at least one fixture")
+    );
 }

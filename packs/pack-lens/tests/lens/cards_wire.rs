@@ -14,7 +14,7 @@ fn stores(
 ) -> pack_lens::Result<GeneratedUiCard> {
     let filter = LensNode::with_fallback_text(
         LensAtomId::new(id).unwrap(),
-        serde_json::from_value(atom).unwrap(),
+        serde_json::from_value(atom).map_err(|e| pack_lens::Error::InvalidConfig(e.to_string()))?,
         text("component unavailable"),
     );
     let sheet =
@@ -24,7 +24,7 @@ fn stores(
     root.children.push(filter);
     GeneratedUiCard::interactive(
         LensRenderId::new("stores-card").unwrap(),
-        GeneratedLens::new(root).unwrap(),
+        GeneratedLens::new(root)?,
         serde_json::from_value(actions).unwrap(),
         serde_json::from_value(state).unwrap(),
     )
@@ -74,54 +74,54 @@ fn quick_filter_keeps_its_action_only_on_surfaces_that_draw_it() {
     );
 
     let surface = GeneratedUiSurfaceCapabilities::text_only();
-    for card in [
-        card,
-        stores(
-            "busy",
-            json!({"kind":"throbber","props":{"label":"loading"}}),
-            json!([]),
-            json!({}),
-        )
-        .unwrap(),
-    ] {
-        let render = card.render_for_surface(&surface).unwrap();
-        assert!(render.actions.is_empty());
-        assert!(
-            render
-                .nodes
-                .iter()
-                .all(|node| matches!(node.atom, LensAtom::TextBlock(_)))
-        );
-        let [root, child] = &render.nodes[..] else {
-            panic!("two nodes")
-        };
-        assert_eq!(root.child_refs, [child.id.clone()]);
-        assert_eq!(root.fallback_text, card.tree.root().fallback_text);
-        assert_eq!(
-            child.atom.default_fallback_text().as_str(),
-            "component unavailable"
-        );
-        let mut stream = GeneratedUiStream::new();
-        for segment in card.segments_for_surface(&surface).unwrap() {
-            stream.push(segment).unwrap();
-        }
-        assert_eq!(stream.into_render().unwrap(), render);
+    let render = card.render_for_surface(&surface).unwrap();
+    assert!(render.actions.is_empty());
+    assert!(
+        render
+            .nodes
+            .iter()
+            .all(|node| matches!(node.atom, LensAtom::TextBlock(_)))
+    );
+    let [root, child] = &render.nodes[..] else {
+        panic!("two nodes")
+    };
+    assert_eq!(root.child_refs, [child.id.clone()]);
+    assert_eq!(root.fallback_text, card.tree.root().fallback_text);
+    assert_eq!(
+        child.atom.default_fallback_text().as_str(),
+        "component unavailable"
+    );
+    let mut stream = GeneratedUiStream::new();
+    for segment in card.segments_for_surface(&surface).unwrap() {
+        stream.push(segment).unwrap();
     }
+    assert_eq!(stream.into_render().unwrap(), render);
 }
 
-#[test]
-fn predicate_algebra_controls_schema_lowering() {
-    let surface = serde_json::from_value(json!({
-        "catalog":"stores", "catalogVersion":"1.0.0", "primitives":["sheet","text_block"],
-        "expressions":{"computed":["count"]}, "components":[{"name":"badge","schema":{
-            "type":"object","properties":{"label":{"const":"yes"}}
-        }}]
-    }))
-    .unwrap();
+fn badge(label: Value) -> pack_lens::Result<GeneratedUiCard> {
     let state = json!({
         "count":{"type":"number","value":2}, "reading":{"type":"token","value":"units"},
         "name":{"type":"text","value":"reader"}, "picked":{"type":"bool","value":true}
     });
+    let atom = json!({"kind":"component","props":{
+        "catalog":"stores","name":"badge","props":{"label":label}
+    }});
+    stores("badge", atom, json!([]), state)
+}
+
+fn badge_surface(label: &str) -> GeneratedUiSurfaceCapabilities {
+    serde_json::from_value(json!({
+        "catalog":"stores", "catalogVersion":"1.0.0", "primitives":["sheet","text_block"],
+        "expressions":{"computed":["count"]}, "components":[{"name":"badge","schema":{
+            "type":"object","required":["label"],"properties":{"label":{"const":label}}
+        }}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn predicate_algebra_controls_schema_lowering() {
+    let surface = badge_surface("yes");
     let count = |op: &str, literal: f64| json!({ "$state": "/count", op: literal });
     let reading = |op: &str, literal: &str| json!({ "$state": "/reading", op: literal });
     let cases = [
@@ -148,10 +148,7 @@ fn predicate_algebra_controls_schema_lowering() {
     ];
     for (predicate, expected) in cases {
         let label = json!({"$cond":predicate,"$then":"yes","$else":"no"});
-        let badge = json!({"kind":"component","props":{
-            "catalog":"stores","name":"badge","props":{"label":label}
-        }});
-        let card = stores("badge", badge, json!([]), state.clone()).unwrap();
+        let card = badge(label).unwrap();
         let render = card.render_for_surface(&surface).unwrap();
         let badge = &render.nodes[1];
         assert_eq!(badge.id.as_str(), "badge");
@@ -160,6 +157,76 @@ fn predicate_algebra_controls_schema_lowering() {
             expected,
             "{predicate}"
         );
+    }
+}
+
+#[test]
+fn badge_expressions_reject_unknown_predicates_and_wrong_state_types() {
+    for predicate in [
+        json!({ "not": { "$state": "/picked", "eq": true } }),
+        json!({ "$not": { "$state": "/picked", "eq": true } }),
+        json!({ "$state": "/count", "in": [1, 2] }),
+        json!({ "$state": "/count", "eq": 1, "neq": 2 }),
+        json!({ "$state": "/count" }),
+        json!({ "$state": "/count", "eq": null }),
+        json!({ "$state": "/count", "eq": { "$state": "/count" } }),
+        json!({ "$state": "/reading", "gt": "a" }),
+        json!({ "$state": "count", "eq": 2 }),
+        json!([]),
+        json!({ "$and": [] }),
+        json!({ "$or": "picked" }),
+        json!({ "$and": [true], "$or": [true] }),
+        json!(1),
+        json!("true"),
+        json!(null),
+        json!({ "$state": "/missing", "eq": 1 }),
+        json!({ "$state": "/count", "eq": "2" }),
+        json!({ "$state": "/reading", "eq": true }),
+        json!({ "$state": "/reading", "gt": 1 }),
+        json!({ "$state": "/picked", "lte": 1 }),
+    ] {
+        let condition = json!({"$cond":predicate,"$then":"yes","$else":"no"});
+        assert!(badge(condition).is_err(), "{predicate}");
+    }
+    for invalid in [
+        json!({ "$cond": true, "$then": "yes" }),
+        json!({ "$cond": true, "$else": "no" }),
+        json!({ "$cond": true, "$then": "yes", "$else": "no", "$default": "maybe" }),
+    ] {
+        assert!(badge(invalid).is_err());
+    }
+    let bad_count = json!({"$computed":"count","args":{"of":[{"$state":"/count"}]}});
+    assert_eq!(
+        badge(bad_count).unwrap_err().to_string(),
+        "generated-ui $computed Count takes bool values, not number"
+    );
+}
+
+#[test]
+fn a_template_reads_at_most_one_declared_key() {
+    for (template, label) in [
+        ("Hello, ${/name}!", "Hello, reader!"),
+        ("${/count} of 3 in", "2 of 3 in"),
+        ("reading ${/reading}", "reading units"),
+        ("no read at all", "no read at all"),
+    ] {
+        let card = badge(json!({"$template": template})).unwrap();
+        let rendered = card.render_for_surface(&badge_surface(label)).unwrap();
+        assert!(
+            matches!(rendered.nodes[1].atom, LensAtom::Component(_)),
+            "{template}"
+        );
+    }
+    for template in [
+        json!({ "$template": "${/name} reads ${/reading}" }),
+        json!({ "$template": "${/picked}" }),
+        json!({ "$template": "${name}" }),
+        json!({ "$template": "${/missing}" }),
+        json!({ "$template": "${/name" }),
+        json!({ "$template": 3 }),
+        json!({ "$template": "x", "fallback": "y" }),
+    ] {
+        assert!(badge(template).is_err());
     }
 }
 

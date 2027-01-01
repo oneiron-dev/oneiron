@@ -9,7 +9,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use pack_artifacts::forms::*;
 use pack_artifacts::{keys, kinds, pointer_key, verbs};
-use pack_lens::forms::{LensFile, Proposed, Slot};
+use pack_lens::forms::LensFile;
 use proofs_host::openings::plain;
 use proofs_host::{Vault, done, refused};
 
@@ -37,20 +37,14 @@ fn file(sections: &[(&str, &str)]) -> LensFile {
         .iter()
         .map(|(id, title)| section(id, title, vec![]))
         .collect();
-    LensFile {
-        slot: Slot {
-            pack: pack_lens::PACK,
-            view: "birds".into(),
-        },
-        tree: tree(section("root", "Birds", children)),
-        reads: vec![],
-        actions: vec![],
-        intent: "Compare birds".into(),
-    }
+    let tree = tree(section("root", "Birds", children));
+    let mut file = crate::set_up::file("birds", tree, vec![], vec![]);
+    file.slot.pack = pack_lens::PACK;
+    file
 }
 
 fn freeze(vault: &mut Vault, file: &LensFile) -> RowKey {
-    let saved: Proposed = vault.owner_at(pack_lens::verbs::PROPOSE, file, home());
+    let saved = crate::set_up::propose(vault, home(), file);
     RowKey::by_id(TABLE_ENTITY, saved.version)
 }
 

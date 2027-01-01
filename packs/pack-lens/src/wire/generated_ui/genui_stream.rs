@@ -791,29 +791,17 @@ mod tests {
 
     #[test]
     fn the_free_text_of_a_stream_is_held_to_its_ceiling_in_code() {
-        let mut stream = GeneratedUiStream::new();
-        let line = "a".repeat(STREAM_TEXT_CEILING_BYTES / 4);
-        for _ in 0..3 {
-            stream.push_json(&line).expect("free text under the ceiling");
-        }
-        let refused = stream.push_json(&line).expect_err("free text at the ceiling");
-        assert_eq!(
-            refused,
-            Error::InvalidConfig(format!(
-                "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes (lens.stream.text_bytes_max)"
-            ))
-        );
-        assert!(matches!(stream.outcome(), GeneratedUiStreamOutcome::Text(text) if text.len() < STREAM_TEXT_CEILING_BYTES), "a refused line is not kept");
-    }
-
-    #[test]
-    fn free_text_ceiling_is_inclusive_and_counts_emitted_newlines() {
         use GeneratedUiStreamOutcome::Text;
 
         let limit = STREAM_TEXT_CEILING_BYTES;
         let line = "x".repeat(limit + 1);
         let mut single = GeneratedUiStream::new();
-        assert!(single.push_json(&line).is_err());
+        assert_eq!(
+            single.push_json(&line).unwrap_err(),
+            Error::InvalidConfig(format!(
+                "generated-ui stream free text must be at most {limit} bytes (lens.stream.text_bytes_max)"
+            ))
+        );
         assert_eq!(single.outcome(), Text(String::new()));
         single.push_json(&line[..limit]).unwrap();
         assert!(matches!(single.outcome(), Text(text) if text.len() == limit));

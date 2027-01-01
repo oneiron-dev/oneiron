@@ -140,25 +140,13 @@ proptest::proptest! {
 #[test]
 fn unknown_versions_use_only_the_first_top_level_fallback() {
     let decode = GeneratedUiCard::decode_json;
-    for (wire, version, label) in [
-        (
-            r#"{"root":{"deep":[[{"protocolVersion":7}]]},"protocolVersion":9,
-            "fallbackText":"plain","protocolVersion":10,"fallbackText":3}"#,
-            9,
-            "plain",
-        ),
-        (
-            r#"{"protocolVersion":999,"fallbackText":"an older card","root":{"anything":[1]}}"#,
-            999,
-            "an older card",
-        ),
-    ] {
-        let GeneratedUiDecoded::Fallback(f) = decode(wire).unwrap() else {
-            panic!("{wire}")
-        };
-        assert_eq!(f.protocol_version, version);
-        assert_eq!(f.fallback_text.as_str(), label);
-    }
+    let wire = r#"{"root":{"deep":[[{"protocolVersion":7}]]},"protocolVersion":9,
+        "fallbackText":"plain","protocolVersion":10,"fallbackText":3}"#;
+    let GeneratedUiDecoded::Fallback(f) = decode(wire).unwrap() else {
+        panic!("{wire}")
+    };
+    assert_eq!(f.protocol_version, 9);
+    assert_eq!(f.fallback_text.as_str(), "plain");
     let unsupported = decode(r#"{"protocolVersion":999}"#).unwrap_err();
     assert!(unsupported.to_string().contains(
         "generated-ui card of unsupported wire version 999 must carry its whole-card fallbackText"

@@ -2,8 +2,7 @@
 
 use crate::planner::{CARD, planner};
 use crate::set_up::{
-    component, file, home, note, propose, propose_answer, render_version, section, text, tree,
-    vault, words,
+    component, file, home, note, propose, render_version, section, text, tree, vault, words,
 };
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
@@ -21,7 +20,7 @@ use pack_lens::{
     verbs::*,
     words::{ADDRESS_IN_LEAF, NO_SUCH, OVER_BOUND, STALE_REF, TREE_REFUSED},
 };
-use proofs_host::{Vault, decode, done, openings::at, refused};
+use proofs_host::{Vault, decode, done, refused};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -35,15 +34,12 @@ struct Turn {
 impl Turn {
     fn new(question: &str) -> Self {
         let mut vault = vault();
-        let row = note(&mut vault, None, home(), question);
+        let row = note(&mut vault, home(), question);
         Self { vault, row }
     }
 
     fn write(&mut self, verb: Name, args: &impl Serialize) -> Result<CardState, Name> {
-        match self
-            .vault
-            .call(None, verb.clone(), at(home(), args), home())
-        {
+        match self.vault.call_at(None, verb.clone(), args, home()) {
             CallAnswer::Refused { refusal, .. } => Err(refusal.word),
             answer => Ok(decode(&done(answer, &verb).0)),
         }
@@ -100,7 +96,10 @@ impl Turn {
     }
 }
 
-fn ledger_lines() -> Vec<String> {
+#[test]
+fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_that_atoms_fallback_text()
+ {
+    let mut turn = Turn::new("what happened this week?");
     let ledger = LensNode::with_fallback_text(
         LensAtomId::new("ledger").expect("an id"),
         LensAtom::LedgerRow(LedgerRowAtom {
@@ -113,23 +112,7 @@ fn ledger_lines() -> Vec<String> {
         }),
         text(FALLBACK),
     );
-    let card = GeneratedUiCard::card(
-        LensRenderId::new(CARD).expect("an id"),
-        section(
-            "root",
-            "This week",
-            vec![words("lead", "a summary of the week"), ledger],
-        ),
-    )
-    .expect("a card of the closed set");
-    card.json_lines().expect("a card frames into segments")
-}
-
-#[test]
-fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_that_atoms_fallback_text()
- {
-    let mut turn = Turn::new("what happened this week?");
-    let lines = ledger_lines();
+    let lines = raw_lines(CARD, vec![words("lead", "a summary of the week"), ledger]);
     turn.emit(&lines).unwrap();
     let (whole, receipt) = turn.read(String::new(), None);
     assert_eq!(
@@ -202,12 +185,13 @@ fn a_bound_choice_rejects_invalid_patches_and_a_removed_note_keeps_its_declared_
     };
     let boolean = json!({"type":"bool","value":true});
     for (i, line) in lines.iter().enumerate() {
-        let last = i + 1 == lines.len();
-        let part = turn.part(line, last).unwrap();
+        // The stream decides completeness, even when the sender marks the first part as last.
+        let part = turn.part(line, i == 0).unwrap();
         if i == 0 {
+            assert_eq!(part.phase, CardPhase::Generating);
             assert_eq!(turn.patch(pace("pace", "brisk")).unwrap_err(), NO_SUCH);
         }
-        if last {
+        if i + 1 == lines.len() {
             assert_eq!(part.phase, CardPhase::Active);
         }
     }
@@ -270,34 +254,15 @@ fn chart(label: &str, color: &str) -> LensNode {
 
 // The emitter receives authored atoms before an unsupported component can lower to fallback text.
 fn raw_lines(id: &str, children: Vec<LensNode>) -> Vec<String> {
-    let root = section("root", "Overview", vec![]);
-    let refs = children.iter().map(|c| c.id.clone()).collect();
-    let node = |n: LensNode, parent, child_refs| GeneratedUiNode {
-        id: n.id,
-        parent,
-        child_refs,
-        atom: n.atom,
-        fallback_text: n.fallback_text,
-        bindings: n.bindings,
-        state_bindings: n.state_bindings,
-    };
-    let root_id = root.id.clone();
-    let mut nodes = vec![node(root, None, refs)];
-    nodes.extend(
-        children
-            .into_iter()
-            .map(|n| node(n, Some(root_id.clone()), vec![])),
-    );
-    GeneratedUiRender::new(
-        LensRenderId::new(id).unwrap(),
-        GeneratedUiCatalog::LensAtomKit,
-        GeneratedUiCatalogVersion::lens_atom_kit(),
-        root_id,
-        nodes,
-    )
-    .unwrap()
-    .json_lines()
-    .unwrap()
+    let root = section("root", "Overview", children);
+    let card = GeneratedUiCard::card(LensRenderId::new(id).unwrap(), root).unwrap();
+    let mut render = card.render().unwrap();
+    assert_eq!(render.nodes.len(), card.tree.root().children.len() + 1);
+    for (node, authored) in render.nodes[1..].iter_mut().zip(&card.tree.root().children) {
+        assert_eq!(node.id, authored.id);
+        node.atom = authored.atom.clone();
+    }
+    render.json_lines().unwrap()
 }
 
 #[test]
@@ -334,7 +299,7 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
         let chart = chart(label, color);
         let root = section("root", "Overview", vec![chart.clone()]);
         let proposal = file("chart", tree(root), vec![], vec![]);
-        let answer = propose_answer(&mut turn.vault, None, home(), &proposal);
+        let answer = turn.vault.call_at(None, PROPOSE, &proposal, home());
         assert_eq!(refused(answer).word, ADDRESS_IN_LEAF, "{label} {color}");
 
         let parts = raw_lines(&format!("chart-{i}"), vec![chart]);
@@ -351,28 +316,12 @@ fn chart_addresses_agree_at_the_proposal_and_the_stream() {
             "{label} {color}"
         );
     }
-    let root = section("root", "Overview", vec![chart("Sales", "token:accent")]);
-    let card = GeneratedUiCard::card(LensRenderId::new(CARD).unwrap(), root.clone()).unwrap();
-    let lines = card.json_lines().unwrap();
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("\"color\":\"token:accent\""))
-    );
-    turn.emit(&lines).unwrap();
-    let p = propose(
-        &mut turn.vault,
-        home(),
-        &file("chart", tree(root), vec![], vec![]),
-    );
-    let args = render_version(p.version);
-    let shown: Rendered = turn.vault.owner(RENDER, &args, home());
+    let chart = chart("Sales", "token:accent");
+    let proposal = file("chart", tree(chart.clone()), vec![], vec![]);
+    let version = propose(&mut turn.vault, home(), &proposal).version;
+    let shown: Rendered = turn.vault.owner(RENDER, &render_version(version), home());
     assert!(shown.render.contains("\"token:accent\""));
-}
 
-#[test]
-fn drawing_and_stroke_tokens_survive_card_emission() {
-    let mut turn = Turn::new("Sketch");
     let svg = "<svg viewBox='0 0 20 20'><path d='M0 1 L2 3' stroke='token:ink'/></svg>";
     let drawing = lower_svg_to_drawing(svg, "Sketch", &LensLimits::SEED).unwrap();
     assert!(
@@ -397,7 +346,12 @@ fn drawing_and_stroke_tokens_survive_card_emission() {
             "stroke":"token:ink","fill":"token:surface.muted"
         }),
     );
-    let lines = raw_lines("card-drawing", vec![sketch, stroke]);
+    let lines = raw_lines(CARD, vec![chart, sketch, stroke]);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("\"color\":\"token:accent\""))
+    );
     for field in ["color", "stroke"] {
         let token = format!(r#""{field}":"token:ink""#);
         assert!(lines.iter().any(|line| line.contains(&token)));

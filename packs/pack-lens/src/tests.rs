@@ -77,45 +77,29 @@ fn lens_slots_shares_lens_lists_power_and_declares_its_page_setting() {
 }
 
 mod bounds {
-    use crate::wire::bounds::{NEWTYPE_STATE_PATH, NEWTYPE_TEXT, NEWTYPE_TOKEN, STATE_PATH_PREFIX_BYTES, WireBounds, check_wire_bounds};
+    use crate::wire::atom::LensText;
+    use crate::wire::bounds::{WireBounds, check_wire_bounds};
+    use crate::wire::generated_ui::GeneratedUiStatePatch;
+    use crate::wire::wire_ids::LensAtomId;
     use proptest::prelude::*;
-    use serde::{Serialize, Serializer};
-
-    /// A part as the wire serializes it: a newtype struct of a known name around its text.
-    struct Part(&'static str, String);
-
-    impl Serialize for Part {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_newtype_struct(self.0, &self.1)
-        }
-    }
-
-    #[derive(Serialize)]
-    struct Nested {
-        plain: String,
-        parts: Vec<Option<Part>>,
-        pair: (u8, Part),
-    }
-
-    fn nested(name: &'static str, len: usize) -> Nested {
-        Nested { plain: "x".repeat(1_000_000), parts: vec![None, Some(Part(name, "a".repeat(len)))], pair: (1, Part(name, String::new())) }
-    }
 
     proptest! {
-        /// A text, a token and a `$state` path are within their bound exactly up to it, wherever they sit in a
-        /// value; a plain string of any length is no bounded part.
         #[test]
-        fn a_part_is_within_its_bound_exactly_up_to_it(text_max in 0usize..300, token_max in 0usize..300, len in 0usize..320) {
-            let bounds = WireBounds { text_max, token_max, prop_expression_depth: 8 };
-            prop_assert_eq!(check_wire_bounds(&nested(NEWTYPE_TEXT, len), &bounds).is_ok(), len <= text_max);
-            prop_assert_eq!(check_wire_bounds(&nested(NEWTYPE_TOKEN, len), &bounds).is_ok(), len <= token_max);
-            prop_assert_eq!(check_wire_bounds(&nested(NEWTYPE_STATE_PATH, len), &bounds).is_ok(), len <= token_max + STATE_PATH_PREFIX_BYTES);
+        fn a_part_is_within_its_bound_exactly_up_to_it(
+            text_max in 0usize..300, token_max in 0usize..300, len in 0usize..320,
+        ) {
+            let bounds = WireBounds { text_max, token_max, ..WireBounds::TODAY };
+            let plain = "x".repeat(1_000_000);
+            let text = LensText::new("a".repeat(len)).unwrap();
+            let token = LensAtomId::new("a".repeat(len.max(1))).unwrap();
+            let patch = GeneratedUiStatePatch::Remove { path: format!("/$state/{}", token.as_str()) };
+            let fits = token.as_str().len() <= token_max;
+            prop_assert_eq!(check_wire_bounds(&(plain, vec![None, Some(text)]), &bounds).is_ok(), len <= text_max);
+            prop_assert_eq!(check_wire_bounds(&[token], &bounds).is_ok(), fits);
+            prop_assert_eq!(check_wire_bounds(&[patch], &bounds).is_ok(), fits);
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The check of a lens file: pure, a file and the bounds in.
 
 pub(crate) mod file {
     use crate::{body, keys, verbs};
