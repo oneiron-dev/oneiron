@@ -10,17 +10,15 @@
 //! jieba emits tokens with **character** (code-point) positions. Plan §3.3
 //! requires a char→byte table per field so our emitted tokens always have
 //! byte-accurate `byte_start` / `byte_end` into the caller's original UTF-8.
-//! This is what [`char_to_byte_table`] and the `analyze_morphological`
-//! function build and consume.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jieba_rs::{Jieba, Token as JiebaToken, TokenizeMode};
+use jieba_rs::{Jieba, TokenizeMode};
 
-use super::cjk_ngram;
 use super::manifest::{AnalyzerAssetManifest, AnalyzerMode};
 use super::token::{AnalyzerChannel, Token, TokenKind};
+use super::{Dictionary, cjk_ngram};
 
 pub const DICT_FILENAME: &str = "jieba.dict.utf8";
 pub const DICT_SUBDIR: &str = "zh";
@@ -34,40 +32,30 @@ const ZH_ASSET_LICENSE: &str = "user-supplied";
 /// Chinese analyzer. Cheaply cloneable — internal Jieba is `Arc`-shared.
 #[derive(Clone)]
 pub struct ChineseAnalyzer {
-    jieba: Option<Arc<Jieba>>,
-    dict_path: Option<PathBuf>,
-    asset: Option<AnalyzerAssetManifest>,
+    dictionary: Option<Dictionary<Arc<Jieba>>>,
 }
 
 impl std::fmt::Debug for ChineseAnalyzer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChineseAnalyzer")
             .field("mode", &self.mode())
-            .field("dict_path", &self.dict_path)
+            .field("dict_path", &self.dict_path())
             .finish()
     }
 }
 
 impl ChineseAnalyzer {
-    /// Analyzer with no dict — Portable path only.
     pub fn portable() -> Self {
-        Self {
-            jieba: None,
-            dict_path: None,
-            asset: None,
-        }
+        Self { dictionary: None }
     }
 
     /// Walk `search_paths` in order and load the first
     /// `<path>/zh/jieba.dict.utf8` found. Returns Portable if none.
     pub fn discover(search_paths: &[PathBuf]) -> Result<Self, DictLoadError> {
-        for root in search_paths {
-            let candidate = root.join(DICT_SUBDIR).join(DICT_FILENAME);
-            if candidate.is_file() {
-                return Self::with_dict(&candidate);
-            }
+        match super::find_dictionary(search_paths, DICT_SUBDIR, DICT_FILENAME) {
+            Some(path) => Self::with_dict(&path),
+            None => Ok(Self::portable()),
         }
-        Ok(Self::portable())
     }
 
     /// Build a Chinese analyzer around a specific jieba dict file.
@@ -93,29 +81,24 @@ impl ChineseAnalyzer {
             source: e,
         })?;
         Ok(Self {
-            jieba: Some(Arc::new(jieba)),
-            dict_path: Some(path.to_path_buf()),
-            asset: Some(asset),
+            dictionary: Some(Dictionary {
+                engine: Arc::new(jieba),
+                path: path.to_path_buf(),
+                asset,
+            }),
         })
     }
 
     pub fn mode(&self) -> AnalyzerMode {
-        if self.jieba.is_some() {
-            AnalyzerMode::Morphological
-        } else {
-            AnalyzerMode::Portable
-        }
+        AnalyzerMode::for_asset(self.asset_manifest())
     }
 
     pub fn dict_path(&self) -> Option<&Path> {
-        self.dict_path.as_deref()
+        self.dictionary.as_ref().map(|dict| dict.path.as_path())
     }
 
-    /// Fingerprint of the currently-loaded jieba dict, or None in Portable
-    /// mode. Wired into the analyzer manifest so the LMDB text-index hash
-    /// binds to the exact dict bytes.
     pub fn asset_manifest(&self) -> Option<&AnalyzerAssetManifest> {
-        self.asset.as_ref()
+        self.dictionary.as_ref().map(|dict| &dict.asset)
     }
 
     /// Analyze `text` as Chinese and append tokens to `out`.
@@ -131,34 +114,18 @@ impl ChineseAnalyzer {
         text: &str,
         offset_base: u32,
         position_base: u32,
-        query_mode: bool,
+        _query_mode: bool,
         out: &mut Vec<Token>,
     ) -> u32 {
         if text.is_empty() {
             return position_base;
         }
-        match self.jieba.as_ref() {
-            None => cjk_ngram::analyze(text, offset_base, position_base, out),
-            Some(jieba) => {
-                self.analyze_morphological(jieba, text, offset_base, position_base, query_mode, out)
-            }
-        }
-    }
-
-    fn analyze_morphological(
-        &self,
-        jieba: &Jieba,
-        text: &str,
-        offset_base: u32,
-        position_base: u32,
-        query_mode: bool,
-        out: &mut Vec<Token>,
-    ) -> u32 {
+        let Some(dict) = &self.dictionary else {
+            return cjk_ngram::analyze(text, offset_base, position_base, out);
+        };
         let c2b = char_to_byte_table(text);
-        let jtokens: Vec<JiebaToken<'_>> = jieba.tokenize(text, TokenizeMode::Search, true);
-
         let mut position = position_base;
-        for t in &jtokens {
+        for t in dict.engine.tokenize(text, TokenizeMode::Search, true) {
             let start = offset_base + c2b.byte_of_char(t.start) as u32;
             let end = offset_base + c2b.byte_of_char(t.end) as u32;
             out.push(Token::new(
@@ -172,17 +139,12 @@ impl ChineseAnalyzer {
             position += 1;
         }
 
-        // Character bigram overlay — emit regardless of query_mode. CjkNgram
-        // is the generated-ngram channel and a query like "京大" needs to
-        // hit the bigram channel to recall docs indexed via jieba-segmented
-        // "東京大学". Its contribution is additive across docs, not an IDF
-        // inflation risk for the same doc.
-        let _ = query_mode;
-        cjk_ngram::emit_bigram_overlay(text, offset_base, position_base, out);
-
-        let morph_count = position - position_base;
-        let bigram_count = (c2b.char_count() as u32).saturating_sub(1);
-        position_base + morph_count.max(bigram_count)
+        position.max(cjk_ngram::emit_bigram_overlay(
+            text,
+            offset_base,
+            position_base,
+            out,
+        ))
     }
 }
 

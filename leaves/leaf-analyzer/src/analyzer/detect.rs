@@ -1,16 +1,6 @@
 // COPIED FROM crates/oneiron-retrieval/src/analyzer/detect.rs @ fc850abbb26
-//! Language detection + `LanguageHint` resolution.
-//!
-//! Per-run resolution chain (applied by the composer, cheapest first):
-//!   1. script-class inference for unambiguous scripts (Hiragana/Katakana → Ja,
-//!      Hangul → Ko, Hebrew → He, Thai → Th, Lao → Lo, Khmer → Km, Myanmar → My)
-//!   2. explicit hint passed through `AnalyzerContext`
-//!   3. `detect_with_whichlang` over the run's own bytes (first 512)
-//!   4. `None` — caller falls back to DualHanFallback (Han-only runs) or
-//!      Portable (everything else)
-//!
-//! whichlang does not cover Hindi in the `LanguageHint` v1 variant set; it
-//! maps to `None` here and falls through to the caller's Portable path.
+//! Language detection for one script run. A hint from a neighboring script must
+//! never influence the choice of stemmer.
 
 use whichlang::{Lang, detect_language as whichlang_detect};
 
@@ -19,86 +9,41 @@ use super::token::LanguageHint;
 
 pub const DETECT_WINDOW_BYTES: usize = 512;
 
-/// Minimum byte count before whichlang is trusted on pure-ASCII Latin input.
-/// whichlang 0.1.1 misroutes short pure-ASCII (`"running"` → Ita,
-/// `"runs"` → Deu) because it is a bare byte-n-gram argmax with no
-/// confidence signal. Below this threshold we short-circuit to English to
-/// preserve symmetry between short English queries and English docs.
+// whichlang 0.1.1 guesses Italian for "running", German for "runs" and French
+// for repeated "apple". Keep index and query stemming consistent on short or
+// repetitive ASCII. Callers can supply an explicit language to override this.
 const MIN_WHICHLANG_ASCII_BYTES: usize = 64;
-/// Minimum distinct ASCII letter tokens before whichlang is trusted on
-/// pure-ASCII. Catches the low-entropy failure case (`"apple "` ×20)
-/// that byte count alone lets through — 120 bytes of repeated `"apple "`
-/// still surfaces as `Fra` empirically.
 const MIN_WHICHLANG_ASCII_UNIQUE_WORDS: usize = 3;
 
-/// Resolve a `LanguageHint` from free-form text.
-///
-/// Pure-ASCII Latin that is short (< `MIN_WHICHLANG_ASCII_BYTES` bytes)
-/// or low-entropy (< `MIN_WHICHLANG_ASCII_UNIQUE_WORDS` unique letter
-/// tokens) short-circuits to [`LanguageHint::En`] because whichlang
-/// misclassifies such inputs; longer, diverser pure-ASCII routes through
-/// whichlang and can resolve to Spanish/Portuguese/etc. correctly on the
-/// index side. Queries are usually short and thus continue to resolve to
-/// English; callers indexing accent-less non-English Latin who want
-/// symmetric stem recall must pass an explicit
-/// [`AnalyzerContext::with_language`](super::token::AnalyzerContext::with_language)
-/// on the query side as well. A confidence-aware detector will obsolete
-/// this heuristic (tracked as a follow-up).
+/// Detect a language from at most [`DETECT_WINDOW_BYTES`] bytes of text.
 pub fn detect_with_whichlang(text: &str) -> Option<LanguageHint> {
     if text.is_empty() {
         return None;
     }
     let window = &text[..text.floor_char_boundary(DETECT_WINDOW_BYTES)];
-    if is_pure_ascii_latin(window)
-        && (window.len() < MIN_WHICHLANG_ASCII_BYTES
-            || unique_ascii_letter_tokens(window) < MIN_WHICHLANG_ASCII_UNIQUE_WORDS)
+    if window.is_ascii()
+        && window.bytes().any(|b| b.is_ascii_alphabetic())
+        && (window.len() < MIN_WHICHLANG_ASCII_BYTES || !has_enough_words(window))
     {
         return Some(LanguageHint::En);
     }
     map_whichlang_lang(whichlang_detect(window))
 }
 
-fn is_pure_ascii_latin(text: &str) -> bool {
-    let mut has_letter = false;
-    for b in text.bytes() {
-        if !b.is_ascii() {
-            return false;
+fn has_enough_words(text: &str) -> bool {
+    let mut seen = [""; MIN_WHICHLANG_ASCII_UNIQUE_WORDS];
+    let mut count = 0;
+    for word in text.split(|ch: char| !ch.is_ascii_alphabetic()) {
+        if word.is_empty() || seen[..count].iter().any(|w| w.eq_ignore_ascii_case(word)) {
+            continue;
         }
-        if b.is_ascii_alphabetic() {
-            has_letter = true;
-        }
-    }
-    has_letter
-}
-
-/// Count distinct ASCII letter-runs in `text`, case-insensitive.
-///
-/// Input is bounded by the caller's 512-byte detection window, so the
-/// `Vec` backing the uniqueness check never exceeds ~50 entries.
-fn unique_ascii_letter_tokens(text: &str) -> usize {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut start: Option<usize> = None;
-    for (i, b) in text.bytes().enumerate() {
-        let is_letter = b.is_ascii_alphabetic();
-        match (start, is_letter) {
-            (None, true) => start = Some(i),
-            (Some(s), false) => {
-                push_unique(&mut seen, &text[s..i]);
-                start = None;
-            }
-            _ => {}
+        seen[count] = word;
+        count += 1;
+        if count == seen.len() {
+            return true;
         }
     }
-    if let Some(s) = start {
-        push_unique(&mut seen, &text[s..]);
-    }
-    seen.len()
-}
-
-fn push_unique<'a>(seen: &mut Vec<&'a str>, word: &'a str) {
-    if !seen.iter().any(|w| w.eq_ignore_ascii_case(word)) {
-        seen.push(word);
-    }
+    false
 }
 
 pub fn map_whichlang_lang(lang: Lang) -> Option<LanguageHint> {

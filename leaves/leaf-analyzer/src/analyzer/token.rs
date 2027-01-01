@@ -128,16 +128,7 @@ impl AnalyzerChannel {
     }
 
     pub fn from_field_id(id: u16) -> Option<Self> {
-        match id {
-            0 => Some(AnalyzerChannel::Surface),
-            1 => Some(AnalyzerChannel::Stem),
-            2 => Some(AnalyzerChannel::NormalizedOverlay),
-            3 => Some(AnalyzerChannel::CjkNgram),
-            4 => Some(AnalyzerChannel::Shingle),
-            5 => Some(AnalyzerChannel::Synonym),
-            6 => Some(AnalyzerChannel::Phonetic),
-            _ => None,
-        }
+        Self::ALL_RESERVED.get(usize::from(id)).copied()
     }
 
     /// Whether this channel may legitimately persist a per-doc field
@@ -182,7 +173,7 @@ pub enum TokenKind {
 /// `query_mode` lets analyzers short-circuit overlay emission for query-side
 /// text where the extra channels would only inflate IDF without improving
 /// recall. `language_hint` is either set explicitly by the caller or resolved
-/// by `analyzer::detect` (wired in a follow-up commit).
+/// by `analyzer::detect`.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyzerContext {
     pub query_mode: bool,
