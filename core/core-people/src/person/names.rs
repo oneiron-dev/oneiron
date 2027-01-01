@@ -7,7 +7,9 @@
 
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::{Name, Refusal};
-use core_rows::memory::{EntityBody, read_entity};
+use core_rows::memory::EntityBody;
+#[cfg(test)]
+use core_rows::memory::read_entity;
 use core_rows::scope::Place;
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
@@ -82,46 +84,43 @@ fn parse_alias_index(key: &str) -> Option<usize> {
     (idx.to_string() == rest).then_some(idx)
 }
 
-/// Reads distinct former spellings in their numeric `alias.<n>` slot order, excluding empty
-/// values and the current `body.label`.
-fn ordered_aliases_of(body: &EntityBody) -> Vec<String> {
-    let mut indexed: Vec<(usize, &str)> = body
-        .fields
-        .iter()
-        .filter_map(|(k, v)| parse_alias_index(k).map(|i| (i, v.as_str())))
-        .collect();
-    indexed.sort_by_key(|(i, _)| *i);
-    let mut out = Vec::with_capacity(indexed.len());
-    for (_, value) in indexed {
-        if value.is_empty() || value == body.label || out.iter().any(|seen| seen == value) {
-            continue;
-        }
-        out.push(value.to_string());
-    }
-    out
+fn alias_slots(body: &EntityBody) -> impl Iterator<Item = (usize, &str)> {
+    body.fields.iter().filter_map(|(key, value)| {
+        let index = parse_alias_index(key)?;
+        (!value.is_empty() && *value != body.label).then_some((index, value.as_str()))
+    })
 }
 
-/// Reads distinct former spellings from a `people.person` entity body, ordered by exact string
-/// and never duplicating the current `body.label`.
+// Edits preserve slot order, including alias.9 before alias.10.
+fn ordered_aliases_of(body: &EntityBody) -> Vec<String> {
+    let mut indexed: Vec<_> = alias_slots(body).collect();
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    let mut seen = BTreeSet::new();
+    indexed
+        .into_iter()
+        .filter(|&(_, value)| seen.insert(value))
+        .map(|(_, value)| value.to_owned())
+        .collect()
+}
+
+fn write_aliases(body: &mut EntityBody, aliases: Vec<String>) {
+    body.fields.retain(|key, _| parse_alias_index(key).is_none());
+    for (index, alias) in aliases.into_iter().enumerate() {
+        body.fields.insert(format!("{ALIAS_PREFIX}{index}"), alias);
+    }
+}
+
+/// Reads distinct former spellings in lexical order, excluding the current label.
 pub fn aliases_of(body: &EntityBody) -> Vec<String> {
-    let set: BTreeSet<String> = body
-        .fields
-        .iter()
-        .filter(|(k, v)| parse_alias_index(k).is_some() && !v.is_empty() && *v != &body.label)
-        .map(|(_, v)| v.clone())
-        .collect();
-    set.into_iter().collect()
+    let aliases: BTreeSet<_> = alias_slots(body).map(|(_, value)| value).collect();
+    aliases.into_iter().map(str::to_owned).collect()
 }
 
 /// Reads distinct former spellings of a person's stored entity row, ordered by exact string.
 pub fn read_aliases(view: &dyn View, person: &PersonId) -> Vec<String> {
-    let Some((_, body)) = read_entity(view, &super::entity_of(person)) else {
-        return Vec::new();
-    };
-    if super::PersonRow::from_body(*person, &body).is_none() {
-        return Vec::new();
-    }
-    aliases_of(&body)
+    super::read_person_with_aliases(view, person)
+        .map(|(_, aliases)| aliases)
+        .unwrap_or_default()
 }
 
 /// Mutates a `people.person` entity body in place to set `label` as its current shown name
@@ -135,26 +134,12 @@ pub fn apply_rename(body: &mut EntityBody, label: &str) -> Result<(), Refusal> {
         ));
     }
     let mut aliases = ordered_aliases_of(body);
-    let alias_keys: Vec<String> = body
-        .fields
-        .keys()
-        .filter(|k| parse_alias_index(k).is_some())
-        .cloned()
-        .collect();
-    for key in alias_keys {
-        body.fields.remove(&key);
-    }
-    let previous = std::mem::replace(&mut body.label, label.to_string());
-    aliases.retain(|existing| existing != label);
-    if !previous.is_empty()
-        && previous != label
-        && !aliases.iter().any(|existing| existing == &previous)
-    {
+    let previous = std::mem::replace(&mut body.label, label.to_owned());
+    aliases.retain(|alias| alias != label);
+    if !previous.is_empty() && previous != label {
         aliases.push(previous);
     }
-    for (idx, alias) in aliases.into_iter().enumerate() {
-        body.fields.insert(format!("{ALIAS_PREFIX}{idx}"), alias);
-    }
+    write_aliases(body, aliases);
     Ok(())
 }
 
@@ -190,31 +175,23 @@ pub fn apply_edit_aliases(
             "a person's alias cannot be blank",
         ));
     }
-    if add.iter().any(|alias| remove.iter().any(|r| r == alias)) {
+    let removed: BTreeSet<_> = remove.iter().collect();
+    if add.iter().any(|alias| removed.contains(alias)) {
         return Err(Refusal::new(
             words::BAD_PAYLOAD,
             "an alias cannot be both added and removed in one call",
         ));
     }
     let mut aliases = ordered_aliases_of(body);
-    let alias_keys: Vec<String> = body
-        .fields
-        .keys()
-        .filter(|k| parse_alias_index(k).is_some())
+    aliases.retain(|alias| !removed.contains(alias));
+    let mut known: BTreeSet<_> = aliases.iter().collect();
+    let additions: Vec<_> = add
+        .iter()
+        .filter(|&alias| alias != &body.label && known.insert(alias))
         .cloned()
         .collect();
-    for key in alias_keys {
-        body.fields.remove(&key);
-    }
-    aliases.retain(|existing| !remove.iter().any(|r| r == existing));
-    for alias in add {
-        if alias != &body.label && !aliases.iter().any(|existing| existing == alias) {
-            aliases.push(alias.clone());
-        }
-    }
-    for (idx, alias) in aliases.into_iter().enumerate() {
-        body.fields.insert(format!("{ALIAS_PREFIX}{idx}"), alias);
-    }
+    aliases.extend(additions);
+    write_aliases(body, aliases);
     Ok(())
 }
 
@@ -238,9 +215,9 @@ pub fn edit_aliases(
 }
 
 fn match_from_ids(ids: BTreeSet<PersonId>) -> NameMatch {
-    match ids.len() {
-        0 => NameMatch::None,
-        1 => NameMatch::One(ids.into_iter().next().expect("checked len == 1")),
+    match (ids.first(), ids.len()) {
+        (None, _) => NameMatch::None,
+        (Some(id), 1) => NameMatch::One(*id),
         _ => NameMatch::Many(ids.into_iter().collect()),
     }
 }
@@ -252,17 +229,11 @@ pub fn find_in_pairs(
     labels: &[(PersonId, String)],
     aliases: &[(PersonId, String)],
 ) -> NameMatch {
-    let mut ids = BTreeSet::new();
-    for (person, label) in labels {
-        if label == name {
-            ids.insert(*person);
-        }
-    }
-    for (person, alias) in aliases {
-        if alias == name {
-            ids.insert(*person);
-        }
-    }
+    let ids = labels
+        .iter()
+        .chain(aliases)
+        .filter_map(|(person, spelling)| (spelling == name).then_some(*person))
+        .collect();
     match_from_ids(ids)
 }
 
@@ -270,10 +241,10 @@ pub fn find_in_pairs(
 pub fn find_in_view(view: &dyn View, part: &PeoplePart, name: &str) -> NameMatch {
     let mut ids = BTreeSet::new();
     for person in part.everyone_in() {
-        let Some((row, aliases)) = super::read_person_with_aliases(view, &person) else {
+        let Some(stored) = super::StoredPerson::read(view, person) else {
             continue;
         };
-        if row.label == name || aliases.iter().any(|alias| alias == name) {
+        if stored.body.label == name || alias_slots(&stored.body).any(|(_, alias)| alias == name) {
             ids.insert(person);
         }
     }
