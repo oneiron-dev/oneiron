@@ -1,21 +1,21 @@
 # Untangle scoreboard
 
-At `8fab312c3b`, the branch has removed **252,076 test lines (29.72%)** and **27,210 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **279.286 KLOC removed**. The target is 45–55% fewer test lines.
+At `70058be01d`, the branch has removed **263,164 test lines (31.03%)** and **27,550 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **290.714 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +179 other text lines, excluding this scoreboard. The net change across all those files is **-276,857 lines**.
+Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +183 other text lines, excluding this scoreboard. The net change across all those files is **-288,281 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | leaves | 29,981 | 28,876 | 12,310 | 8,129 | 4,181 | 206 → 161 |
-| core | 334,197 | 324,242 | 319,331 | 201,420 | 117,911 | 3,331 → 3,241 |
-| packs | 310,233 | 303,900 | 218,038 | 164,840 | 53,198 | 3,695 → 3,375 |
-| hosts | 202,288 | 195,216 | 234,104 | 171,102 | 63,002 | 2,385 → 2,127 |
-| proofs | 0 | 0 | 36,883 | 29,504 | 7,379 | 108 → 105 |
-| components | 42,063 | 39,516 | 25,670 | 19,421 | 6,249 | 438 → 285 |
+| core | 334,197 | 324,240 | 319,331 | 198,324 | 121,007 | 3,331 → 3,185 |
+| packs | 310,233 | 303,562 | 218,038 | 161,234 | 56,804 | 3,695 → 3,231 |
+| hosts | 202,288 | 195,216 | 234,104 | 167,194 | 66,910 | 2,385 → 2,063 |
+| proofs | 0 | 0 | 36,883 | 29,266 | 7,617 | 108 → 104 |
+| components | 42,063 | 39,516 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | import | 2,758 | 2,560 | 1,742 | 1,586 | 156 | 46 → 42 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 894,311 | 848,121 | 596,045 | 252,076 | 10,209 → 9,336 |
+| **All Rust** | 921,521 | 893,971 | 848,121 | 584,957 | 263,164 | 10,209 → 9,064 |
 
 ## Next pass for Nixi
 
@@ -57,6 +57,9 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Node | A single reader consumes frames concurrently with their producer. The test staging directory resolves the Mac temporary symlink before exercising symlink rejection. | A fresh pre-diet library run passed 733 of 735. Stage locking passed with a canonical temp path. The outer TLS carrier failed twice to join. The C integration suite passed 39 of 42. The company clock and both wake-definition scenarios timed out. |
 | Mac build | Small suites now use the same clock, model and caller fixtures as their parent packs. | The all-targets locked Mac check passed with the new Node, Home, Talk and MCP suites. A Node code-generation comparison passed three tests. |
 | Open Mac runs | The executable checks include sandbox, process and door constraints. | An earlier host-native-tools run failed nine tests in the Apple developer tool environment. Historical Home, Node and related pack runs also had failures. The superseded Node diagnostic failed 91 and ignored two, with one filter and an interrupted library binary. These are incomplete runs. No workspace pass is claimed. |
+| Fixture reruns | A shared test helper now calculates bundle digests without a shell utility. Recall physics runs the ranking and stopword laws on the supplied records. | The eight-crate selection covering Memory, dispatch, GPU, model packs and MCP passed 1,036 active tests, with eight ignored. MCP changed during this run. Neon passed 223 with all features, with 19 ignored. All 17 recall-physics Gate tests passed. |
+| Duplex and host checks | A public two-call connection test replaces a second private WebSocket harness. | Both implementations passed before removal. The Home process launch, Node journal lock and outer TLS tests also passed. The latest locked Mac check of all targets passed. The feature check found the same features on all 107 shared dependencies. |
+| Home snapshot | The main suite exercises the real executable. | 595 passed and 28 failed on the earlier frozen snapshot. Follow-up work covers the remote proxy, schema, clock and seat fixtures, project settings, replication and provider metering. Linux process and Python requirements remain open. |
 
 ### Guard evidence
 
@@ -96,41 +99,41 @@ The table includes crates with committed Rust changes. A negative cut means the 
 
 | Crate or path | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `components/neon-decode` | 39,665 | 37,118 | 25,670 | 19,421 | 6,249 | 438 → 285 |
+| `components/neon-decode` | 39,665 | 37,118 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | `core/core-base` | 1,267 | 1,231 | 717 | 531 | 186 | 27 → 24 |
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
-| `core/core-checkin` | 6,264 | 6,095 | 6,132 | 3,477 | 2,655 | 94 → 91 |
+| `core/core-checkin` | 6,264 | 6,094 | 6,132 | 3,427 | 2,705 | 94 → 88 |
 | `core/core-decls` | 2,767 | 2,719 | 669 | 569 | 100 | 29 → 27 |
-| `core/core-gate` | 112,648 | 108,675 | 87,535 | 50,242 | 37,293 | 548 → 537 |
-| `core/core-gate-bodies` | 27,332 | 26,511 | 20,417 | 11,184 | 9,233 | 195 → 180 |
-| `core/core-gate-read` | 33,214 | 30,956 | 37,989 | 19,570 | 18,419 | 238 → 240 |
-| `core/core-gate-tests` | 11 | 0 | 57,445 | 36,294 | 21,151 | 444 → 443 |
-| `core/core-grant` | 10,401 | 10,352 | 7,758 | 5,666 | 2,092 | 97 → 97 |
+| `core/core-gate` | 112,648 | 108,675 | 87,535 | 49,715 | 37,820 | 548 → 528 |
+| `core/core-gate-bodies` | 27,332 | 26,511 | 20,417 | 11,064 | 9,353 | 195 → 179 |
+| `core/core-gate-read` | 33,214 | 30,955 | 37,989 | 18,992 | 18,997 | 238 → 235 |
+| `core/core-gate-tests` | 11 | 0 | 57,445 | 35,605 | 21,840 | 444 → 431 |
+| `core/core-grant` | 10,401 | 10,352 | 7,758 | 5,654 | 2,104 | 97 → 96 |
 | `core/core-line` | 1,996 | 1,965 | 1,343 | 1,087 | 256 | 40 → 40 |
 | `core/core-machine` | 4,613 | 4,430 | 2,796 | 1,992 | 804 | 62 → 54 |
-| `core/core-memory` | 24,931 | 24,455 | 17,808 | 13,064 | 4,744 | 235 → 220 |
-| `core/core-pack` | 6,720 | 6,451 | 7,284 | 5,948 | 1,336 | 141 → 143 |
+| `core/core-memory` | 24,931 | 24,455 | 17,808 | 12,767 | 5,041 | 235 → 212 |
+| `core/core-pack` | 6,720 | 6,451 | 7,284 | 5,658 | 1,626 | 141 → 138 |
 | `core/core-pack-api` | 12,540 | 12,440 | 4,248 | 2,084 | 2,164 | 66 → 56 |
 | `core/core-people` | 5,149 | 5,088 | 2,689 | 1,969 | 720 | 63 → 61 |
 | `core/core-project` | 2,708 | 2,666 | 2,060 | 1,433 | 627 | 48 → 43 |
-| `core/core-replica` | 16,677 | 15,756 | 20,538 | 11,230 | 9,308 | 212 → 207 |
+| `core/core-replica` | 16,677 | 15,756 | 20,538 | 11,014 | 9,524 | 212 → 202 |
 | `core/core-rows` | 5,336 | 5,326 | 1,319 | 1,008 | 311 | 46 → 40 |
 | `core/core-run` | 5,858 | 5,834 | 2,387 | 1,972 | 415 | 55 → 56 |
 | `core/core-schedule` | 2,083 | 2,063 | 921 | 841 | 80 | 34 → 35 |
 | `core/core-scope` | 5,585 | 5,513 | 3,830 | 2,964 | 866 | 86 → 85 |
-| `core/core-secret` | 15,722 | 15,500 | 13,041 | 10,351 | 2,690 | 245 → 240 |
-| `core/core-setting` | 6,437 | 6,352 | 6,942 | 4,701 | 2,241 | 105 → 104 |
+| `core/core-secret` | 15,722 | 15,500 | 13,041 | 10,123 | 2,918 | 245 → 235 |
+| `core/core-setting` | 6,437 | 6,352 | 6,942 | 4,612 | 2,330 | 105 → 102 |
 | `core/core-vault` | 2,664 | 2,614 | 1,135 | 915 | 220 | 35 → 32 |
 | `hosts` | 0 | 107 | 0 | 76 | -76 | 0 → 0 |
 | `hosts/built-from` | 537 | 536 | 0 | 0 | 0 | 0 → 0 |
 | `hosts/door-client` | 7,719 | 7,394 | 2,834 | 2,206 | 628 | 52 → 40 |
-| `hosts/home` | 18,415 | 17,157 | 104,025 | 73,267 | 30,758 | 811 → 766 |
+| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,835 | 33,190 | 811 → 716 |
 | `hosts/host-swarm-history` | 1,415 | 1,316 | 1,479 | 1,116 | 363 | 31 → 9 |
 | `hosts/iroh-transport` | 4,306 | 4,241 | 3,088 | 1,976 | 1,112 | 57 → 47 |
 | `hosts/job-unit` | 3,045 | 2,743 | 4,310 | 1,893 | 2,417 | 40 → 15 |
 | `hosts/mcp` | 19,867 | 18,695 | 14,895 | 9,664 | 5,231 | 162 → 119 |
 | `hosts/native-tools` | 1,512 | 1,507 | 1,513 | 1,210 | 303 | 18 → 15 |
-| `hosts/node` | 145,472 | 141,520 | 101,960 | 79,694 | 22,266 | 1,214 → 1,116 |
+| `hosts/node` | 145,472 | 141,520 | 101,960 | 78,218 | 23,742 | 1,214 → 1,102 |
 | `import/old` | 2,758 | 2,560 | 1,742 | 1,586 | 156 | 46 → 42 |
 | `leaves/leaf-analyzer` | 4,765 | 4,351 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
@@ -145,54 +148,55 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/forms-talk` | 745 | 763 | 156 | 156 | 0 | 3 → 3 |
 | `packs/forms-tasks` | 1,119 | 1,120 | 310 | 288 | 22 | 6 → 6 |
 | `packs/forms-themes` | 438 | 438 | 135 | 117 | 18 | 5 → 4 |
-| `packs/pack-agent-definitions` | 6,349 | 6,286 | 4,526 | 3,765 | 761 | 56 → 61 |
-| `packs/pack-agent-dispatch` | 5,645 | 5,301 | 10,888 | 6,301 | 4,587 | 62 → 57 |
-| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,059 | 1,884 | 75 → 64 |
+| `packs/pack-agent-definitions` | 6,349 | 6,286 | 4,526 | 3,628 | 898 | 56 → 53 |
+| `packs/pack-agent-dispatch` | 5,645 | 5,301 | 10,888 | 6,255 | 4,633 | 62 → 55 |
+| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,018 | 1,925 | 75 → 59 |
 | `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 440 | 20 | 7 → 7 |
 | `packs/pack-budget-presets` | 1,543 | 1,524 | 1,835 | 1,207 | 628 | 31 → 28 |
-| `packs/pack-claim-extraction` | 5,620 | 5,517 | 4,546 | 2,617 | 1,929 | 73 → 66 |
-| `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,648 | 934 | 80 → 67 |
-| `packs/pack-context-board` | 6,839 | 6,789 | 4,812 | 3,872 | 940 | 88 → 87 |
-| `packs/pack-context-folding` | 8,497 | 8,335 | 3,606 | 2,649 | 957 | 88 → 72 |
-| `packs/pack-document-editing` | 5,577 | 5,482 | 4,068 | 3,394 | 674 | 74 → 66 |
-| `packs/pack-entity-resolution` | 2,521 | 2,482 | 2,504 | 1,853 | 651 | 44 → 41 |
-| `packs/pack-experiment-loop` | 10,535 | 10,428 | 4,422 | 3,051 | 1,371 | 93 → 85 |
-| `packs/pack-gpu-jobs` | 30,727 | 30,402 | 22,828 | 17,939 | 4,889 | 228 → 223 |
+| `packs/pack-claim-extraction` | 5,620 | 5,517 | 4,546 | 2,449 | 2,097 | 73 → 65 |
+| `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,629 | 953 | 80 → 65 |
+| `packs/pack-context-board` | 6,839 | 6,789 | 4,812 | 3,812 | 1,000 | 88 → 83 |
+| `packs/pack-context-folding` | 8,497 | 8,335 | 3,606 | 2,534 | 1,072 | 88 → 70 |
+| `packs/pack-document-editing` | 5,577 | 5,481 | 4,068 | 3,251 | 817 | 74 → 61 |
+| `packs/pack-entity-resolution` | 2,521 | 2,482 | 2,504 | 1,822 | 682 | 44 → 37 |
+| `packs/pack-experiment-loop` | 10,535 | 10,428 | 4,422 | 3,049 | 1,373 | 93 → 85 |
+| `packs/pack-gpu-jobs` | 30,727 | 30,401 | 22,828 | 17,635 | 5,193 | 228 → 214 |
 | `packs/pack-grant-slate` | 1,717 | 1,706 | 577 | 530 | 47 | 22 → 20 |
-| `packs/pack-hubs` | 4,483 | 4,497 | 2,429 | 1,778 | 651 | 65 → 58 |
+| `packs/pack-hubs` | 4,483 | 4,497 | 2,429 | 1,755 | 674 | 65 → 58 |
 | `packs/pack-lane-economy` | 5,132 | 4,998 | 1,331 | 1,220 | 111 | 42 → 40 |
-| `packs/pack-lens` | 15,281 | 15,011 | 6,342 | 5,435 | 907 | 121 → 101 |
+| `packs/pack-lens` | 15,281 | 15,004 | 6,342 | 5,113 | 1,229 | 121 → 95 |
 | `packs/pack-linux-scope` | 711 | 697 | 1,610 | 907 | 703 | 17 → 12 |
-| `packs/pack-memory-consolidation` | 4,492 | 4,413 | 3,352 | 2,707 | 645 | 80 → 77 |
+| `packs/pack-local-inference` | 5,309 | 4,983 | 2,431 | 2,168 | 263 | 113 → 97 |
+| `packs/pack-memory-consolidation` | 4,492 | 4,413 | 3,352 | 2,648 | 704 | 80 → 76 |
 | `packs/pack-model-library` | 1,905 | 1,909 | 1,490 | 1,321 | 169 | 24 → 20 |
-| `packs/pack-model-routing` | 5,738 | 5,452 | 6,143 | 4,051 | 2,092 | 122 → 107 |
-| `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 5,731 | 2,380 | 99 → 86 |
-| `packs/pack-model-wire` | 9,312 | 9,113 | 5,796 | 4,714 | 1,082 | 144 → 129 |
-| `packs/pack-notes` | 6,886 | 6,734 | 6,899 | 5,185 | 1,714 | 111 → 105 |
-| `packs/pack-personal-asr` | 2,562 | 2,586 | 1,424 | 1,152 | 272 | 38 → 28 |
-| `packs/pack-program` | 6,696 | 6,681 | 2,997 | 2,347 | 650 | 38 → 32 |
-| `packs/pack-recall-graph` | 4,222 | 3,256 | 1,138 | 540 | 598 | 31 → 22 |
-| `packs/pack-recall-physics` | 3,385 | 2,470 | 919 | 435 | 484 | 27 → 13 |
-| `packs/pack-recall-ranking` | 16,233 | 16,058 | 16,185 | 14,038 | 2,147 | 358 → 319 |
+| `packs/pack-model-routing` | 5,738 | 5,452 | 6,143 | 4,032 | 2,111 | 122 → 106 |
+| `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 5,708 | 2,403 | 99 → 85 |
+| `packs/pack-model-wire` | 9,312 | 9,113 | 5,796 | 4,548 | 1,248 | 144 → 122 |
+| `packs/pack-notes` | 6,886 | 6,734 | 6,899 | 5,043 | 1,856 | 111 → 100 |
+| `packs/pack-personal-asr` | 2,562 | 2,586 | 1,424 | 1,149 | 275 | 38 → 28 |
+| `packs/pack-program` | 6,696 | 6,681 | 2,997 | 2,196 | 801 | 38 → 31 |
+| `packs/pack-recall-graph` | 4,222 | 3,256 | 1,138 | 535 | 603 | 31 → 21 |
+| `packs/pack-recall-physics` | 3,385 | 2,470 | 919 | 439 | 480 | 27 → 13 |
+| `packs/pack-recall-ranking` | 16,233 | 16,056 | 16,185 | 13,401 | 2,784 | 358 → 297 |
 | `packs/pack-rented-machine-providers` | 5,194 | 5,105 | 2,893 | 2,154 | 739 | 33 → 33 |
-| `packs/pack-room-participation` | 4,674 | 4,535 | 4,767 | 3,085 | 1,682 | 81 → 78 |
+| `packs/pack-room-participation` | 4,674 | 4,535 | 4,767 | 3,017 | 1,750 | 81 → 75 |
 | `packs/pack-sandbox-runner` | 2,838 | 2,816 | 2,154 | 1,365 | 789 | 51 → 46 |
 | `packs/pack-seat-attach` | 1,632 | 1,609 | 1,134 | 912 | 222 | 29 → 25 |
-| `packs/pack-seat-endpoint` | 676 | 632 | 1,311 | 804 | 507 | 26 → 20 |
-| `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 4,205 | 975 | 102 → 97 |
-| `packs/pack-source-import` | 18,092 | 17,943 | 7,667 | 6,011 | 1,656 | 132 → 128 |
+| `packs/pack-seat-endpoint` | 676 | 632 | 1,311 | 784 | 527 | 26 → 20 |
+| `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 4,126 | 1,054 | 102 → 91 |
+| `packs/pack-source-import` | 18,092 | 17,943 | 7,667 | 5,863 | 1,804 | 132 → 120 |
 | `packs/pack-storage-tiers` | 1,678 | 1,607 | 4,177 | 2,495 | 1,682 | 70 → 53 |
-| `packs/pack-tagging` | 2,348 | 2,349 | 1,290 | 995 | 295 | 27 → 26 |
-| `packs/pack-talk` | 24,670 | 23,701 | 22,987 | 16,870 | 6,117 | 321 → 288 |
-| `packs/pack-tasks` | 8,980 | 8,923 | 4,444 | 4,117 | 327 | 80 → 80 |
-| `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 751 | 752 | 25 → 17 |
-| `packs/pack-timers` | 1,584 | 1,488 | 2,740 | 1,505 | 1,235 | 19 → 18 |
-| `packs/pack-typed-judgments` | 2,751 | 2,598 | 1,620 | 1,316 | 304 | 52 → 50 |
+| `packs/pack-tagging` | 2,348 | 2,349 | 1,290 | 988 | 302 | 27 → 25 |
+| `packs/pack-talk` | 24,670 | 23,701 | 22,987 | 16,588 | 6,399 | 321 → 271 |
+| `packs/pack-tasks` | 8,980 | 8,922 | 4,444 | 4,036 | 408 | 80 → 75 |
+| `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 738 | 765 | 25 → 17 |
+| `packs/pack-timers` | 1,584 | 1,488 | 2,740 | 1,487 | 1,253 | 19 → 18 |
+| `packs/pack-typed-judgments` | 2,751 | 2,598 | 1,620 | 1,301 | 319 | 52 → 49 |
 | `packs/pack-vault-federation` | 4,812 | 4,535 | 5,711 | 3,580 | 2,131 | 71 → 78 |
 | `proofs/proofs-gate` | 0 | 0 | 1,974 | 1,610 | 364 | 4 → 4 |
 | `proofs/proofs-harness` | 0 | 0 | 1,419 | 1,275 | 144 | 8 → 9 |
 | `proofs/proofs-home-all` | 0 | 0 | 113 | 91 | 22 | 0 → 0 |
-| `proofs/proofs-host` | 0 | 0 | 27,458 | 22,029 | 5,429 | 64 → 59 |
+| `proofs/proofs-host` | 0 | 0 | 27,458 | 21,791 | 5,667 | 64 → 58 |
 | `proofs/proofs-outside-service` | 0 | 0 | 656 | 571 | 85 | 8 → 5 |
 | `proofs/proofs-test-client` | 0 | 0 | 1,150 | 701 | 449 | 6 → 7 |
 | `proofs/store-pilot` | 0 | 0 | 4,113 | 3,227 | 886 | 18 → 21 |
@@ -210,9 +214,9 @@ Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 f
 <details>
 <summary>Named tests unavailable on Apple Silicon macOS</summary>
 
-At `8fab312c3b72`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
+At `70058be01d49`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
 
-## Workspace Linux targets (166)
+## Workspace Linux targets (165)
 
 ### `host-home` · `src/lib.rs` · Linux x86-64 unobserved
 
@@ -269,7 +273,6 @@ At `8fab312c3b72`, these named registrations cannot run on Apple Silicon macOS. 
 - `lead_reply::a_clipped_answer_is_no_reply`
 - `lead_reply::a_grant_taken_back_parks_the_turn`
 - `lead_reply::a_lead_reads_rules_orders_and_speaks_in_one_turn`
-- `lead_reply::a_question_is_answered_by_the_leads_reply`
 - `lead_reply::a_reply_whose_answer_is_lost_is_said_once`
 - `lead_reply::a_turn_that_another_ended_is_not_ended_again`
 - `lead_reply::a_wake_that_no_route_serves_waits`
