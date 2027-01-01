@@ -115,13 +115,12 @@ stored row after a try finds no word of the answer).
 - The run entry stays `Undo::Unstated`, not the guide's "a send is one-way": agent-dispatch's port part fixes it as
   reversible work that must not be held (a one-way entry is held for an ask and the run fails).
 
-## Stand-ins of the tests
-`dispatch` (agent-dispatch's port and a try that fills it; its Grant holds the three powers the seat's entry calls
-and `tasks.cancel.force`), `agentdef` (`agentdef.get`), `wire` (a filler of `model.slot`, the shape of model-routing's own
-test filler, keeping the host and the message texts of each request it sends; a class made before any send stores
-none). The stand-in try reads a refused run entry as a failed try and ends done (NAMES[agent-dispatch]). `dispatch`
-and `agentdef` give the `member` role their one verb: a member's try is held where the Owner's is not. No outside
-service: the request never leaves the vault.
+## Stand-ins in the Gate tests
+
+The Gate runs the seat, model routing and tasks together. Local peers issue dispatch tries, serve the agent's
+versioned definition and compile its optional persona kit. The model slot uses `TextServer` from `proofs_host`.
+Tests check the host, message parts and send count against that server’s request log. The log survives a Gate
+rollback. No request reaches an external provider.
 
 ## Names others lean on
 In `NAMES.md` of the job: the entries `seatendpoint.seat.{describe,run,note}`, the verb `seatendpoint.describe`, the
