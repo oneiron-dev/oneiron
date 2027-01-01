@@ -319,6 +319,20 @@ pub(crate) mod tests {
         }
     }
 
+    pub(super) fn map(fields: Vec<(&str, Value)>) -> Vec<u8> {
+        let fields = fields.into_iter().map(|(name, value)| (name.into(), value));
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
+        bytes
+    }
+
+    pub(super) fn wrapper(frame: &[u8]) -> Vec<u8> {
+        map(vec![
+            ("codec", "zstd".into()),
+            ("payload", Value::Binary(frame.to_vec())),
+        ])
+    }
+
     /// An envelope written with rmpv's own values, in another field order than the encoder's.
     fn written(frame: &Frame) -> Vec<u8> {
         let mut fields = vec![
@@ -328,42 +342,9 @@ pub(crate) mod tests {
             ("id", frame.id.into()),
         ];
         fields.extend(frame.last.map(|last| ("last", last.into())));
-        let fields = fields
-            .into_iter()
-            .map(|(name, value)| (Value::from(name), value));
-        let mut bytes = Vec::new();
-        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
-        bytes
+        map(fields)
     }
 
-    /// The next message the client reads, read with rmpv alone: every field once, and no other.
-    fn returned(client: &mut WebSocket<UnixStream>) -> Frame {
-        let Message::Binary(bytes) = client.read().unwrap() else {
-            panic!("a binary message")
-        };
-        let Value::Map(fields) = rmpv::decode::read_value(&mut &bytes[..]).unwrap() else {
-            panic!("one map")
-        };
-        let of = |name: &str| {
-            fields
-                .iter()
-                .find(|(field, _)| field.as_str() == Some(name))
-                .map(|(_, value)| value)
-        };
-        let last = of("last").map(|last| last.as_bool().unwrap());
-        assert_eq!(fields.len(), 4 + usize::from(last.is_some()));
-        let number = |name| of(name).unwrap().as_u64().unwrap();
-        frame(
-            of("type").unwrap().as_str().unwrap(),
-            number("id"),
-            number("seq"),
-            last,
-            of("payload").unwrap().as_slice().unwrap(),
-        )
-    }
-
-    /// Every field crosses as it is, an absent `last` too, between this end, the format as another library writes it, and
-    /// the door client. A peer's decoders are kept, and to a peer that named none every envelope goes plain.
     #[test]
     fn ws_server_carry_binary_app_envelopes_public() {
         let (mut client, mut wire) = pair(1 << 16, 64, &[]);
@@ -372,18 +353,13 @@ pub(crate) mod tests {
             frame("event", u64::MAX, 258, None, &[0xfe, 0x00, 0x7f]),
             frame("\u{e9}", 1, u64::MAX, Some(false), &[0; 4096]),
         ] {
-            client.send(Message::binary(written(&frame))).unwrap();
-            assert_eq!(wire.receive().unwrap(), frame);
-            wire.send(&frame).unwrap();
-            assert_eq!(returned(&mut client), frame);
-
             let other = theirs(&frame);
-            client
-                .send(Message::binary(other.encode().unwrap()))
-                .unwrap();
-            assert_eq!(wire.receive().unwrap(), frame);
-            wire.send(&frame).unwrap();
-            assert_eq!(receive(&mut client), other);
+            for bytes in [written(&frame), other.encode().unwrap()] {
+                client.send(Message::binary(bytes)).unwrap();
+                assert_eq!(wire.receive().unwrap(), frame);
+                wire.send(&frame).unwrap();
+                assert_eq!(receive(&mut client), other);
+            }
         }
         client.close(None).unwrap();
         assert_eq!(
@@ -392,7 +368,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A call is answered in parts under its id, in the order of the calls; nothing that is no call reaches the route.
     #[test]
     fn a_call_is_answered_in_parts_under_its_id_and_nothing_else_reaches_the_route() {
         let (mut client, mut wire) = pair(1024, 3, &[]);
@@ -422,8 +397,8 @@ pub(crate) mod tests {
             (42, 0, "", true),
         ] {
             assert_eq!(
-                returned(&mut client),
-                frame("rpc.response", id, seq, Some(last), part.as_bytes())
+                receive(&mut client),
+                theirs(&frame("rpc.response", id, seq, Some(last), part.as_bytes()))
             );
         }
         client.close(None).unwrap();
@@ -431,8 +406,6 @@ pub(crate) mod tests {
         assert_eq!(server.join().unwrap(), [41, 42]);
     }
 
-    /// A text, an envelope over the limit, and one that can be read in two ways or lacks a field, are refused before any
-    /// route.
     #[test]
     fn text_and_ambiguous_envelopes_are_refused_before_any_route() {
         let good = written(&frame("rpc.request", 4, 0, None, b""));
@@ -526,16 +499,11 @@ pub(crate) mod tests {
             .unwrap();
         wire.handshake_hello().unwrap();
         assert_eq!(wire.peer(), ["zstd"]);
-        let reply = returned(&mut client);
-        let mut expected_ours = Vec::new();
-        rmpv::encode::write_value(
-            &mut expected_ours,
-            &Value::Array(decoders().iter().map(|&name| name.into()).collect()),
-        )
-        .unwrap();
-        assert_eq!(reply, frame("hello", 0, 0, None, &expected_ours));
+        assert_eq!(
+            receive(&mut client),
+            theirs(&frame("hello", 0, 0, None, &offer))
+        );
 
-        // Non-hello frames and malformed payloads are refused as InvalidData.
         for bad in [
             frame("rpc.request", 0, 0, None, &offer),
             frame("hello", 1, 0, None, &offer),
@@ -583,7 +551,6 @@ pub(crate) mod tests {
         // First frame is read directly from `pre_buffered` before anything is written to the stream.
         assert_eq!(wire.receive().unwrap(), first);
 
-        // Remaining bytes of `second` followed by `third` come from the underlying stream.
         raw_client.write_all(&second_raw[split..]).unwrap();
         let mut client = WebSocket::from_raw_socket(raw_client, Role::Client, None);
         client.send(Message::binary(written(&third))).unwrap();

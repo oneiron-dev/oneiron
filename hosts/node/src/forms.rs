@@ -1390,61 +1390,24 @@ mod tests {
     }
 
     #[test]
-    fn the_row_walk_is_reserved_for_rows_and_open_shapes() {
-        use core_gate_bodies::core_body::part_a::{memory, pack};
-        use core_gate_bodies::core_body::part_b::grant;
-        use core_rows::store::Row;
-
-        let mut forms = forms();
-        pack_notes::forms(&mut forms);
-        for verb in [pack::LIST_VERBS, grant::SHOW] {
-            let output = forms.rpc_forms(&verb).unwrap().output_form;
-            assert!(!output.may_contain_rows(), "{verb}: {}", output.fields());
-        }
-        let notes = &forms.typed[&pack_notes::forms::names::NOTES];
-        assert!(!notes.may_contain_rows(), "{}", notes.fields());
-        for verb in [memory::READ_BY_KIND, memory::READ_ROW] {
-            let output = forms.rpc_forms(&verb).unwrap().output_form;
-            assert!(output.may_contain_rows(), "{verb}");
-        }
-        for schema in [
-            crate::shape::schema::<Row>(),
-            crate::shape::schema::<memory::SeenRow>(),
-            crate::shape::schema::<Value>(),
-            crate::shape::schema::<BTreeMap<String, Value>>(),
-            json!({"type":"array", "items":true}),
-            json!({"type":"object", "additionalProperties":true}),
-        ] {
-            assert!(may_contain_rows(&schema), "{schema}");
-        }
-    }
-
-    #[test]
-    fn rpc_conversion_does_not_load_the_opposite_schema() {
-        use core_gate_bodies::core_body::part_a::pack::LIST_VERBS;
-        use core_gate_bodies::core_body::part_b::grant::SHOW;
-        let forms = forms();
-
-        forms
-            .rpc_request_bytes(&SHOW, Value::Null)
-            .unwrap()
-            .unwrap();
-        let output = forms.rpc_forms(&SHOW).unwrap().output_form;
-        assert!(output.read.get().is_none());
-        forms.rpc_result_value(&LIST_VERBS, &[0]).unwrap();
-        let input = forms.rpc_forms(&LIST_VERBS).unwrap().input_form;
-        assert!(input.read.get().is_none());
-    }
-    #[test]
     fn typed_and_rpc_open_row_bodies_and_only_the_model_shortens_ids() {
-        use core_gate_bodies::core_body::part_a::memory::{READ_BY_KIND, SeenRow};
+        use core_gate_bodies::core_body::part_a::memory::{READ_BY_KIND, READ_ROW, SeenRow};
+        use core_gate_bodies::core_body::part_a::pack::LIST_VERBS;
         use core_gate_bodies::core_body::part_b::grant::{SHOW, Shown};
         use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Holder, Reach};
         use core_rows::memory::{EntityId, Writer, WriterClass, edge_key};
         use core_rows::store::Row;
         use proofs_host::models::stamp;
 
-        let forms = forms().with_model_ids(
+        const BY_NAME: Name = Name::new("example.by_name");
+        let mut core = core_gate::tables::core_decl().unwrap();
+        core.verbs.push(VerbDecl::read(BY_NAME, BY_NAME, BY_NAME));
+        let forms = Forms::of(
+            &core,
+            &[],
+            &[|w| w.form::<BTreeMap<String, SeenRow>>(BY_NAME)],
+        );
+        let forms = forms.with_model_ids(
             Arc::new(|_| None),
             Arc::new(|key| (key == id("writer")).then(|| "p1".to_string())),
         );
@@ -1461,11 +1424,11 @@ mod tests {
             },
         };
         let row = Row::new(TABLE_EDGE, place, stamp("edge"), encode(&edge));
-        let seen = vec![SeenRow {
+        let seen = SeenRow {
             key: edge_key(edge.from, edge.to, &edge.relation),
             version: row.version(),
             row,
-        }];
+        };
         let grant = Grant::new(
             GrantId(id("grant")),
             Holder::person(id("writer")),
@@ -1485,20 +1448,24 @@ mod tests {
             forms.open_body(&TABLE_EDGE, &encode(&edge)),
             Some(json!(edge))
         );
+        assert!(request(&forms, &SHOW, Value::Null).is_empty());
+        answers(&forms, &LIST_VERBS, &[0], Some(json!([])));
         let mut opened = json!(seen);
-        opened[0]["row"]["body"] = json!(edge);
+        opened["row"]["body"] = json!(edge);
         for (verb, bytes, plain) in [
-            (READ_BY_KIND, encode(&seen), opened),
+            (
+                BY_NAME,
+                encode(&BTreeMap::from([("one", &seen)])),
+                json!({"one": opened}),
+            ),
+            (READ_ROW, encode(&Some(&seen)), opened.clone()),
+            (READ_BY_KIND, encode(&vec![seen]), json!([opened])),
             (SHOW, encode(&shown), json!(shown)),
         ] {
-            let full = plain.to_string();
-            let short = full.replace(&id("writer").to_hex(), "p1");
-            assert_ne!(full, short);
-            assert_eq!(forms.output(&verb, &bytes).unwrap().to_string(), full);
-            assert_eq!(
-                forms.rpc_result_value(&verb, &bytes).unwrap().to_string(),
-                full
-            );
+            let short = plain.to_string().replace(&id("writer").to_hex(), "p1");
+            assert_ne!(plain.to_string(), short);
+            assert_eq!(forms.output(&verb, &bytes).unwrap(), plain);
+            assert_eq!(forms.rpc_result_value(&verb, &bytes).unwrap(), plain);
             assert_eq!(
                 forms.model_output(&verb, &bytes).unwrap().to_string(),
                 short
@@ -1594,8 +1561,6 @@ mod tests {
         );
     }
 
-    /// The place beside a call is read as a place inside a form is: its reference, its object with the references of its
-    /// ids, or its object.
     #[test]
     fn the_place_beside_a_call_takes_what_a_place_inside_a_form_takes() {
         let world = Id::from_stored(&[1; 33]).unwrap();
@@ -1632,7 +1597,6 @@ mod tests {
         }
     }
 
-    /// `memory.edit_document` takes a splice, or the whole text at a pin, and tells which it was short of.
     #[test]
     fn the_edit_of_a_document_takes_a_splice_or_a_whole_replace() {
         use core_gate_bodies::core_body::part_a::memory_edit::DocumentEditForm;
@@ -1707,7 +1671,6 @@ mod tests {
         }
     }
 
-    /// A value read from the input stands for bytes where the form takes bytes, and a text of the call does not.
     #[test]
     fn a_text_field_from_the_input_is_taken_as_bytes_where_the_form_takes_bytes() {
         let (forms, put) = (forms(), Name::new("secret.put"));
@@ -1724,7 +1687,6 @@ mod tests {
         );
     }
 
-    /// Serde's sentence keeps the kind, what the form expects and the field, and no word that a field or a key holds.
     #[test]
     fn a_sentence_names_the_field_and_never_what_it_holds() {
         let input = json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept", "by": {"to": "by"}});

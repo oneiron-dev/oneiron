@@ -354,17 +354,14 @@ mod tests {
     use tungstenite::protocol::frame::coding::{Data, OpCode};
 
     use tungstenite::Message;
-    type Calls = mpsc::Receiver<(Vec<u8>, Complete)>;
+    type Calls = mpsc::Receiver<(Vec<u8>, Complete<Answer>)>;
 
-    /// How long a test waits for what a broken pump never sends.
     const WAIT: Duration = Duration::from_secs(10);
     fn serve(mut wire: Wire<UnixStream>) -> (Calls, JoinHandle<io::Result<()>>) {
         let (send, calls) = mpsc::channel();
         let queue = move |call, complete| send.send((call, complete)).map_err(|_| closed());
         (calls, thread::spawn(move || wire.pump_queued(queue)))
     }
-
-    /// An envelope as the door client writes it.
 
     fn answered(peer: &mut Peer, id: u64, bytes: &[u8]) {
         let frame = receive(peer);
@@ -387,11 +384,9 @@ mod tests {
         let (fast, finish_fast) = calls.recv_timeout(WAIT).unwrap();
         assert_eq!(fast, b"fast");
 
-        // Both calls are pending on the one connection. The second answer is read before the first
-        // is given.
-        finish_fast(b"to fast".to_vec()).unwrap();
+        finish_fast(b"to fast".to_vec().into()).unwrap();
         answered(&mut client, 12, b"to fast");
-        finish_slow(b"to slow".to_vec()).unwrap();
+        finish_slow(b"to slow".to_vec().into()).unwrap();
         answered(&mut client, 71, b"to slow");
 
         // An answered id is free again, and a call still pending at the close has no way back.
@@ -401,7 +396,7 @@ mod tests {
         client.close(None).unwrap();
         assert!(matches!(client.read().unwrap(), Message::Close(_)));
         server.join().unwrap().unwrap();
-        assert!(finish_open(b"late".to_vec()).is_err());
+        assert!(finish_open(b"late".to_vec().into()).is_err());
     }
 
     #[test]
@@ -420,7 +415,7 @@ mod tests {
         // The pong shows that the pump has read this far before the answer is given.
         client.send(Message::Ping(vec![9].into())).unwrap();
         assert_eq!(client.read().unwrap(), Message::Pong(vec![9].into()));
-        finish(b"to one".to_vec()).unwrap();
+        finish(b"to one".to_vec().into()).unwrap();
         answered(&mut client, 1, b"to one");
 
         client.send(part(tail, Data::Continue, true)).unwrap();
@@ -498,17 +493,10 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
-    /// Behind the connection's last answer comes the close. What was answered before it goes out
-    /// before it, and a call that is still open has no way back.
     #[test]
     fn the_last_answer_goes_out_and_the_connection_is_closed_behind_it() {
-        let (mut client, mut wire) = pair(1024, 64, &[]);
-        let (send_on, calls) = mpsc::channel();
-        let server = thread::spawn(move || {
-            wire.pump_queued(|call, complete: Complete<Answer>| {
-                send_on.send((call, complete)).map_err(|_| closed())
-            })
-        });
+        let (mut client, wire) = pair(1024, 64, &[]);
+        let (calls, server) = serve(wire);
         for id in [1, 2, 3] {
             send(&mut client, "rpc.request", id, b"");
         }

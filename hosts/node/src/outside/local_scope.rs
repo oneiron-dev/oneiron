@@ -4590,14 +4590,7 @@ pub(in crate::outside) mod tests {
             });
             assert!(matches, "scratch space differs from statvfs for {path:?}");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_unmeasurable_scratch_does_not_offer_disk_space() {
-        let machine = proofs_host::Machine::new();
-        let invalid = machine.folder().join("bad\0path");
-        assert_eq!(host_capacity(&invalid).2, 0);
+        assert_eq!(host_capacity(&root.join("bad\0path")).2, 0);
     }
 
     fn tid(label: &str) -> Id {
@@ -5072,9 +5065,9 @@ pub(in crate::outside) mod tests {
     }
 
     #[test]
-    fn the_scope_offers_the_cards_of_its_machine() {
+    fn an_attempt_placed_on_a_card_launches_its_unit_with_that_card() {
         let root = Machine::new();
-        let (port, _) = scope_on(&root, two_cards());
+        let (port, unit) = scope_on(&root, two_cards());
         let card = |id: &str| DeviceFacts {
             id: id.into(),
             kind: Name::new("gpu"),
@@ -5085,19 +5078,6 @@ pub(in crate::outside) mod tests {
         };
         assert_eq!(offer_of(&port).devices, CARDS.map(card));
 
-        let root = Machine::new();
-        let no_tool = root.folder().join("no-tool");
-        let (port, _) = scope_on(&root, move |_| Command::new(&no_tool));
-        assert!(
-            offer_of(&port).devices.is_empty(),
-            "a machine with no card tool"
-        );
-    }
-
-    #[test]
-    fn an_attempt_placed_on_a_card_launches_its_unit_with_that_card() {
-        let root = Machine::new();
-        let (port, unit) = scope_on(&root, two_cards());
         let elsewhere = launch(&port, tid("elsewhere"), &["GPU-of-another-machine"]);
         assert!(matches!(elsewhere, SendOutcome::Failed { .. }));
         let scratch = fs::read_dir(root.folder().join("scratch")).expect("the scratch");
@@ -5109,14 +5089,20 @@ pub(in crate::outside) mod tests {
         assert_eq!(state, ScopeState::Running { cutoff_at });
         let again = launch(&port, tid("on the same card"), &CARDS[1..]);
         assert!(matches!(again, SendOutcome::Failed { .. }), "{again:?}");
-        let given = unit.launches();
-        let given = given
-            .iter()
-            .map(|plan| plan.request.bounds.device.as_deref());
-        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1")]);
+        let launched = unit.launches();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(
+            launched[0].request.bounds.device.as_deref(),
+            Some("nvidia1")
+        );
         let held = offer_of(&port).devices.into_iter();
         let held: Vec<_> = held.map(|card| (card.held_by, card.busy_until)).collect();
         assert_eq!(held, [(None, None), (Some(key), cutoff_at)]);
+
+        let bare = Machine::new();
+        let no_tool = bare.folder().join("no-tool");
+        let (unavailable, _) = scope_on(&bare, move |_| Command::new(&no_tool));
+        assert!(offer_of(&unavailable).devices.is_empty());
     }
 
     #[test]
@@ -5134,11 +5120,11 @@ pub(in crate::outside) mod tests {
             let refused = matches!(sent, SendOutcome::Failed { .. });
             assert!(refused, "{tag}: {sent:?}");
         }
-        let given = unit.launches();
-        let given = given
-            .iter()
-            .map(|plan| plan.request.bounds.device.as_deref());
-        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1"); 2]);
+        let launched = unit.launches();
+        assert_eq!(launched.len(), 2);
+        for plan in launched {
+            assert_eq!(plan.request.bounds.device.as_deref(), Some("nvidia1"));
+        }
     }
 
     #[test]
@@ -5231,10 +5217,7 @@ pub(in crate::outside) mod tests {
         let key = tid("resumable");
         let running: ScopeState = answered(launch(&port, key, &[]));
         assert!(matches!(running, ScopeState::Running { .. }));
-        let told = || {
-            let seen: ScopeLookedUp = lookup(&port, key);
-            seen.told
-        };
+        let told = || lookup(&port, key).told;
         assert_eq!(told(), None);
         let marker = port
             .scope
@@ -5287,7 +5270,7 @@ pub(in crate::outside) mod tests {
         let scratch = root.folder().join("scratch").join(key.to_hex());
         let writes = |text: &str| fs::write(scratch.join("log"), text).expect("the log");
         let told = || {
-            let seen: ScopeLookedUp = lookup(&port, key);
+            let seen = lookup(&port, key);
             assert!(matches!(seen.state, ScopeState::Running { .. }));
             seen.so_far
         };

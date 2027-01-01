@@ -187,7 +187,7 @@ mod tests {
     use super::*;
     use crate::ws::{
         Complete, Limits,
-        tests::{Peer, masked, pair, receive},
+        tests::{Peer, frame, map, masked, pair, receive, theirs, wrapper},
     };
     use host_door_client::ws::Frame as ClientFrame;
     use proptest::prelude::*;
@@ -247,17 +247,17 @@ mod tests {
         }
     }
 
-    fn read(limit: usize, codecs: &[&str], message: Vec<u8>, payload: &[u8]) {
+    fn read(limit: usize, codecs: &[&str], message: Vec<u8>, expected: &ClientFrame) {
         let (calls, end, mut peer) = pumped(limit, codecs, message);
         end.unwrap();
-        let [call] = &calls[..] else {
-            panic!("expected one call")
-        };
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.kind, expected.kind);
         assert_eq!(
-            (call.kind.as_str(), call.id, call.seq, call.last),
-            ("rpc.request", 7, 0, None)
+            (call.id, call.seq, call.last),
+            (expected.id, expected.seq, expected.last)
         );
-        assert!(call.payload == payload, "wrong payload");
+        assert!(call.payload == expected.payload, "wrong payload");
         let response = receive(&mut peer);
         assert_eq!((response.id, &response.payload[..]), (7, &b"answer"[..]));
     }
@@ -274,11 +274,8 @@ mod tests {
     /// A call as the door client writes it, in an envelope of exactly `size` bytes (over 64 KiB).
     fn call(size: usize) -> (ClientFrame, Vec<u8>) {
         let call = |len: usize| ClientFrame {
-            kind: "rpc.request".into(),
-            id: 7,
-            seq: 0,
-            last: None,
             payload: (0..len).map(|at| (at / 251) as u8).collect(),
+            ..small()
         };
         let around = call(1 << 16).encode().unwrap().len() - (1 << 16);
         let call = call(size - around);
@@ -289,27 +286,7 @@ mod tests {
 
     /// A call that takes less than a socket's buffer, however it is sent.
     fn small() -> ClientFrame {
-        ClientFrame {
-            kind: "rpc.request".into(),
-            id: 7,
-            seq: 0,
-            last: None,
-            payload: vec![7; 64],
-        }
-    }
-
-    fn map(fields: Vec<(&str, Value)>) -> Vec<u8> {
-        let fields = fields.into_iter().map(|(name, value)| (name.into(), value));
-        let mut bytes = Vec::new();
-        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
-        bytes
-    }
-
-    fn wrapper(frame: &[u8]) -> Vec<u8> {
-        map(vec![
-            ("codec", "zstd".into()),
-            ("payload", Value::Binary(frame.to_vec())),
-        ])
+        theirs(&frame("rpc.request", 7, 0, None, &[7; 64]))
     }
 
     /// One zstd frame that names the length of `bytes`.
@@ -334,7 +311,7 @@ mod tests {
             for frame in [named, |bytes: &[u8]| unnamed(bytes, 23)] {
                 let message = wrapper(&frame(&at));
                 assert!(message.len() < limit / 64, "{}", message.len());
-                read(limit, &["zstd"], message, &call.payload);
+                read(limit, &["zstd"], message, &call);
                 let over = wrapper(&frame(&over));
                 assert_eq!(refused(limit, &["zstd"], over, "one byte over"), OVER);
             }
@@ -345,7 +322,7 @@ mod tests {
     fn a_wrapper_the_peer_did_not_agree_on_is_refused() {
         let (call, envelope) = call(1 << 17);
         let message = wrapper(&named(&envelope));
-        read(DEFAULT, &["future", "zstd"], message.clone(), &call.payload);
+        read(DEFAULT, &["future", "zstd"], message.clone(), &call);
         for codecs in [&[][..], &["future"], &["ZSTD"], &["zstd2", ""]] {
             refused(DEFAULT, codecs, message.clone(), "not agreed on");
         }
@@ -356,7 +333,7 @@ mod tests {
         let (call, envelope) = call(1 << 17);
         let limit = envelope.len();
         let frame = unnamed(&envelope, 20);
-        read(limit, &["zstd"], wrapper(&frame), &call.payload);
+        read(limit, &["zstd"], wrapper(&frame), &call);
 
         let mut damaged = frame.clone();
         *damaged.last_mut().unwrap() ^= 1;
@@ -417,7 +394,7 @@ mod tests {
             let larger = wrapper(&unnamed(&envelope, most + 1));
             refused(limit, &["zstd"], larger, "a larger window");
             let largest = wrapper(&unnamed(&envelope, most));
-            read(limit, &["zstd"], largest, &call.payload);
+            read(limit, &["zstd"], largest, &call);
         }
     }
 
@@ -425,7 +402,7 @@ mod tests {
     fn what_else_a_peer_may_not_send_closes_the_connection_too() {
         let plain = small().encode().unwrap();
         let limit = plain.len();
-        read(limit, &[], plain.clone(), &small().payload);
+        read(limit, &[], plain.clone(), &small());
         assert_eq!(
             refused(limit - 1, &[], plain.clone(), "one byte over"),
             OVER

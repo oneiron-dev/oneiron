@@ -581,7 +581,7 @@ impl<S: Read + Write> Wire<S> {
 mod tests {
     use super::*;
 
-    use crate::ws::tests::{Peer, pair, theirs};
+    use crate::ws::tests::{Peer, frame, pair, theirs};
     use host_door_client::ws::{Frame as ClientFrame, rpc::Inbox};
     use proptest::collection::vec;
     use proptest::prelude::*;
@@ -607,7 +607,6 @@ mod tests {
         }
     }
 
-    /// Hands the stand-in Gate every call that has arrived, until nothing is left to read.
     fn serve(wire: &mut Wire<UnixStream>, gate: &mut Vec<Frame>) {
         loop {
             match wire.next_rpc() {
@@ -624,33 +623,20 @@ mod tests {
         let (mut client, mut wire) = ready();
         let mut waiting = Inbox::default();
         waiting.begin(7).unwrap();
-        let call = Frame {
-            kind: "rpc.request".into(),
-            id: 7,
-            payload: b"slow".to_vec(),
-            ..Frame::default()
-        };
+        let call = frame("rpc.request", 7, 0, None, b"slow");
         send(&mut client, &call);
-        // The Gate takes the call, and its answer is held back.
         let mut gate = Vec::new();
         serve(&mut wire, &mut gate);
         assert_eq!(gate, [call.clone()]);
 
         // In all but its kind this ping is the final answer to the held call.
-        let ping = Frame {
-            kind: "ping".into(),
-            id: 7,
-            seq: 0,
-            last: Some(true),
-            payload: vec![0x00, 0xff, 0x0a, 0x80],
-        };
+        let ping = frame("ping", 7, 0, Some(true), &[0x00, 0xff, 0x0a, 0x80]);
         send(&mut client, &ping);
         serve(&mut wire, &mut gate);
         let echo = read(&mut client).unwrap();
         assert_eq!(echo, theirs(&ping));
         assert_eq!(waiting.accept(echo).unwrap(), None);
 
-        // Only the call's own answer completes it, and the Gate was called once in all.
         wire.reply(7, b"late").unwrap();
         let answer = read(&mut client).unwrap();
         assert_eq!(waiting.accept(answer).unwrap(), Some((7, b"late".to_vec())));
@@ -677,7 +663,6 @@ mod tests {
     }
 
     proptest! {
-        // In any order and under any ids: calls alone go up, pings alone come back, each as sent.
         #[test]
         fn calls_alone_go_up_and_pings_alone_come_back(sent in vec(envelopes(), 0..12)) {
             let (mut client, mut wire) = ready();

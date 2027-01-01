@@ -350,10 +350,13 @@ mod tests {
                 .clone()
         }
 
-        fn kill_all_workers(&self) {
-            for worker in self.workers.lock().unwrap().iter() {
-                worker.alive.store(false, SeqCst);
-            }
+        fn kill_all_workers(&self) -> usize {
+            self.workers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|worker| worker.alive.swap(false, SeqCst))
+                .count()
         }
 
         fn launch(&self, pins: Option<&NativePins>) -> Result<Box<dyn WorkerChannel>, Refusal> {
@@ -409,12 +412,7 @@ mod tests {
 
         fn revoke(&self, _: &Id) -> usize {
             self.revoked.store(true, SeqCst);
-            self.workers
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|w| w.alive.swap(false, SeqCst))
-                .count()
+            self.kill_all_workers()
         }
     }
 
@@ -752,34 +750,21 @@ mod tests {
                 host: "remote".into(),
             },
         ] {
-            reject(
-                PrefillRequest {
-                    target,
-                    ..prefill_request()
-                },
-                CloudSpeculationDisallowed,
-            );
+            let mut request = prefill_request();
+            request.target = target;
+            reject(request, CloudSpeculationDisallowed);
         }
         assert_eq!(pool.stats(), PoolStats::default());
         assert_eq!(launcher.spawns(), 0);
 
         draw(&pool).unwrap();
-        let worker = launcher.workers.lock().unwrap()[0].clone();
         let before = pool.stats();
-        reject(
-            PrefillRequest {
-                read_only: false,
-                ..prefill_request()
-            },
-            WriteToolsDisallowed,
-        );
-        reject(
-            PrefillRequest {
-                write_tools_present: true,
-                ..prefill_request()
-            },
-            WriteToolsDisallowed,
-        );
+        let mut writable = prefill_request();
+        writable.read_only = false;
+        reject(writable, WriteToolsDisallowed);
+        let mut tools = prefill_request();
+        tools.write_tools_present = true;
+        reject(tools, WriteToolsDisallowed);
         for p_send in [0.749, f32::NAN, f32::INFINITY, 1.01] {
             let mut req = prefill_request();
             req.confidence.p_send = p_send;
@@ -792,15 +777,11 @@ mod tests {
             String::new(),
             "é".repeat(pool::MAX_PREFILL_PROMPT_BYTES / 2 + 1),
         ] {
-            reject(
-                PrefillRequest {
-                    prompt,
-                    ..prefill_request()
-                },
-                PromptBounds,
-            );
+            let mut request = prefill_request();
+            request.prompt = prompt;
+            reject(request, PromptBounds);
         }
-        assert_eq!(worker.generates.lock().unwrap().len(), 1);
+        assert_eq!(launcher.generated(), 1);
         assert_eq!(pool.stats(), before);
     }
 
@@ -1005,8 +986,9 @@ mod tests {
         }
         assert_eq!(gpu.acquired.load(SeqCst), 1);
         assert!(gpu.busy.load(SeqCst));
-        let pid = launcher.workers.lock().unwrap()[0].pid;
-        launcher.worker(pid).crash.store(true, SeqCst);
+        launcher.workers.lock().unwrap()[0]
+            .crash
+            .store(true, SeqCst);
         assert!(matches!(
             pool.talk(call.clone(), None),
             Ok(Ended::NotServed(_))
@@ -1064,12 +1046,11 @@ mod tests {
             assert_eq!(pins.backend, backend);
             assert_eq!(pins.features, "mini,lean,room-turn");
 
-            fs::write(&exe, b"broken").unwrap();
-            let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
-            assert!(error.contains("sha256 mismatch"));
-            fs::write(&exe, b"short").unwrap();
-            let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
-            assert!(error.contains("length"));
+            for (contents, reason) in [("broken", "sha256 mismatch"), ("short", "length")] {
+                fs::write(&exe, contents).unwrap();
+                let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
+                assert!(error.contains(reason), "{error}");
+            }
             let invalid = LocalModelsConfig {
                 runtime_executable: Some(exe),
                 release_record: Some(record),

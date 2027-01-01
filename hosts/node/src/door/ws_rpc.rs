@@ -1752,26 +1752,6 @@ pub(in crate::door) mod tests {
     }
 
     #[test]
-    fn ws_rpc_offload_runs_concurrently_while_writer_blocked() {
-        let machine = Machine::new();
-        let (mut host, bound) = bound_machine(&machine);
-        let (pool, route, asked) = with_pool(&host);
-        let (mut writer, _) = connected(&route, bound.clone());
-        let (mut reader, _) = connected(&route, bound);
-        writer.send(METHOD, 1, put_record("blocked"));
-        // This thread owns the writer. Don't let it execute the queued write until the
-        // independent read has actually completed on the other WebSocket.
-        let write = asked.recv_timeout(PATIENCE).unwrap();
-        assert!(matches!(write.what, What::Rpc(_)));
-        reader.send(METHOD, 1, records("beside writer"));
-        assert_eq!(reader.read("rpc.response")["result"]["answer"], "done");
-        assert!(pool.metrics().dispatched > 0);
-        let (pending, _) = mpsc::channel();
-        host.take_up(write, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(writer.read("rpc.response")["result"]["answer"], "done");
-    }
-
-    #[test]
     fn ws_rpc_pipelined_write_then_read_preserves_causality() {
         let machine = Machine::new();
         let (mut host, bound) = bound_machine(&machine);
@@ -1810,6 +1790,14 @@ pub(in crate::door) mod tests {
         let (mut reader, _) = connected(&route, bound);
         writer.send(METHOD, 1, put_record("published"));
         let mut write = asked.recv_timeout(PATIENCE).unwrap();
+        assert!(matches!(write.what, What::Rpc(_)));
+
+        // The writer is still queued while the other socket reads the old view.
+        reader.send(METHOD, 1, records("beside writer"));
+        let before = reader.read("rpc.response");
+        assert_eq!(before["result"]["answer"], "done");
+        assert_eq!(pool.metrics().dispatched, 1);
+
         let Reply::Rpc(complete) = write.reply else {
             panic!("expected a writer reply")
         };
@@ -1818,13 +1806,18 @@ pub(in crate::door) mod tests {
         write.reply = Reply::Rpc(Box::new(move |answer| {
             complete(answer)?;
             let write = writer.read("rpc.response");
-            reader.send(METHOD, 1, records("after theirs"));
-            assert_visible(write, reader.read("rpc.response"));
+            reader.send(METHOD, 2, records("after theirs"));
+            let after = reader.read("rpc.response");
+            assert_ne!(
+                before["result"]["output_raw"],
+                after["result"]["output_raw"]
+            );
+            assert_visible(write, after);
             Ok(())
         }));
         let (pending, _) = mpsc::channel();
         host.take_up(write, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(pool.metrics().dispatched, 1);
+        assert_eq!(pool.metrics().dispatched, 2);
     }
 
     #[test]

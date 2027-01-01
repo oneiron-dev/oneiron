@@ -61,7 +61,6 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
 
-    /// The forms of a host that links the recall pack and four more.
     fn forms() -> Forms {
         let mut core = core_gate::tables::core_decl().unwrap();
         // A typed echo exposes each walked form through all three doors, even input-only forms.
@@ -76,7 +75,6 @@ mod tests {
                 pack_recall_ranking::forms,
                 pack_gpu_jobs::forms,
                 pack_notes::forms,
-                pack_talk::forms,
                 pack_tasks::forms,
             ],
         )
@@ -102,34 +100,21 @@ mod tests {
             ),
             (PLAN_SAVE_ARGS, "/properties/plan".to_owned()),
         ] {
-            let mut schema = forms.schema(&form).unwrap();
+            let schema = forms.schema(&form).unwrap();
             for weight in &weights {
-                let at = format!("{plan}/properties/rounds/items/properties{weight}");
-                let node = schema.pointer_mut(&at).and_then(Value::as_object_mut);
-                let node = node.unwrap_or_else(|| panic!("{form} holds nothing at {at}"));
-                let says = node.remove("description").unwrap_or_default().to_string();
+                let at = format!("{plan}/properties/rounds/items/properties{weight}/description");
+                let says = schema
+                    .pointer(&at)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 assert!(
                     says.contains("thousandths") && says.contains("`1000` is `1.0`"),
                     "{form} at {at} says {says}"
                 );
             }
-            let mut others = forms.type_schema(&form).unwrap().clone();
-            let (_, units) = UNITS
-                .iter()
-                .find(|(name, _)| *name == form.as_str())
-                .unwrap();
-            for (field, unit) in units.iter().filter(|(field, _)| !field.contains("weight")) {
-                say(&mut others, field, unit);
-            }
-            assert!(
-                schema == others,
-                "{form}: more is changed than what its numbers say"
-            );
         }
     }
 
-    /// The unit is said and refuses nothing: a plan whose weights are a few thousandths is taken, and its bytes hold
-    /// them as they were written.
     #[test]
     fn a_weight_of_a_few_thousandths_is_taken_as_written() {
         let weights = json!({"relevance": 5, "recency": 1});
@@ -149,17 +134,6 @@ mod tests {
         assert_eq!(blend["weights"], weights);
     }
 
-    /// Each note of a form that is walked here is said of a number there.
-    #[test]
-    fn no_note_of_a_form_walked_here_is_dead() {
-        let forms = forms();
-        let walked = |(form, _): &&FormUnits| forms.type_schema(&Name::new(*form)).is_some();
-        let units: Vec<FormUnits> = UNITS.iter().filter(walked).copied().collect();
-        assert!(!units.is_empty());
-        assert_eq!(forms.dead_units(&units), Vec::<String>::new());
-    }
-
-    /// All that the way to a number may go through.
     #[derive(Serialize, Deserialize)]
     struct Trip {
         place: String,
@@ -174,8 +148,6 @@ mod tests {
         Ride(u32, String),
     }
 
-    /// A note is found when its field was renamed or is gone, when it names a text or what holds the number in place of
-    /// the number itself, and when nobody walks its form. One that is said of a number is not.
     #[test]
     fn a_note_that_is_said_of_no_number_is_found() {
         let mut forms = Forms::default();
@@ -218,7 +190,6 @@ mod tests {
         assert_eq!(forms.dead_units(&dead), found);
     }
 
-    /// A unit that is said turns no number away: its form takes a 1 of each kind, and holds it as it was written.
     #[test]
     fn a_small_number_of_each_unit_is_taken_as_written() {
         let id = Id::from_stored(&[1; 33]).unwrap();

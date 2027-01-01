@@ -82,14 +82,13 @@ mod tests {
     use super::super::{Limits, decoders};
     use super::*;
 
-    use crate::ws::tests::{pair_with, theirs, wrapped};
+    use crate::ws::tests::{pair_with, theirs, wrapped, wrapper};
     use proptest::prelude::*;
     use std::num::NonZeroUsize;
     use tungstenite::Message;
 
     const THRESHOLD: usize = 16 * 1024;
 
-    /// Bytes that look drawn at random and are the same in every run.
     fn noise() -> impl Iterator<Item = u8> {
         std::iter::successors(Some(1u64), |state| {
             let next = state.wrapping_mul(6_364_136_223_846_793_005);
@@ -152,14 +151,6 @@ mod tests {
         bytes.to_vec()
     }
 
-    /// What a wrapper around `original` takes, counted by hand from the MessagePack format: the
-    /// map's byte, `codec`, `zstd`, `payload`, the binary's header and zstd's own level 3 bytes.
-    fn whole(original: &[u8]) -> usize {
-        let compressed = zstd::bulk::compress(original, 3).unwrap().len();
-        let header = if compressed < 256 { 2 } else { 3 };
-        1 + 6 + 5 + 8 + header + compressed
-    }
-
     #[test]
     fn ws_server_zstd_only_if_smaller_and_agreed_public() {
         let frame = at_threshold();
@@ -172,15 +163,7 @@ mod tests {
             let at_level = zstd::bulk::compress(&original, level).unwrap();
             assert_eq!(at_level == compressed, level == 3, "level {level}");
         }
-        // The peer decodes it, and this end advertises the same codec for what it reads itself.
         assert_eq!(decoders(), ["zstd"]);
-    }
-
-    #[test]
-    fn an_envelope_goes_plain_when_any_one_condition_is_missing() {
-        let frame = at_threshold();
-        let original = plain(&frame);
-        assert!(wrapped(&sent(&frame, THRESHOLD, &["zstd"])).is_some());
         for peer in [&[][..], &["gzip"], &["ZSTD"], &["zstd-19"]] {
             assert_eq!(sent(&frame, THRESHOLD, peer), original, "{peer:?}");
         }
@@ -188,6 +171,7 @@ mod tests {
         let random = mixed(THRESHOLD, 0);
         assert_eq!(sent(&random, THRESHOLD, &["zstd"]), plain(&random));
     }
+
     #[test]
     fn the_whole_wrapper_is_weighed_and_a_tie_goes_plain() {
         let (mut ties, mut lost_to_the_wrapper) = (0, 0);
@@ -196,12 +180,12 @@ mod tests {
             let original = plain(&frame);
             let compressed = zstd::bulk::compress(&original, 3).unwrap();
             let message = sent(&frame, 0, &["zstd"]);
-            if whole(&original) < original.len() {
-                assert_eq!(message.len(), whole(&original));
-                assert_eq!(wrapped(&message), Some(compressed));
+            let coded = wrapper(&compressed);
+            if coded.len() < original.len() {
+                assert_eq!(message, coded);
             } else {
                 assert_eq!(message, original);
-                ties += usize::from(whole(&original) == original.len());
+                ties += usize::from(coded.len() == original.len());
                 lost_to_the_wrapper += usize::from(compressed.len() < original.len());
             }
         }
@@ -209,8 +193,6 @@ mod tests {
     }
 
     proptest! {
-        // The peer gets the exact plain envelope, bare or out of a wrapper, and a wrapper if and
-        // only if this peer reads zstd, the envelope is at the threshold and the wrapper is smaller.
         #[test]
         fn a_codec_wraps_exactly_the_agreed_large_and_shrinking_envelopes(
             random in 0usize..1500,
@@ -228,7 +210,8 @@ mod tests {
                     prop_assert_eq!(zstd::decode_all(&compressed[..]).unwrap(), original);
                 }
                 None => {
-                    prop_assert!(!eligible || whole(&original) >= original.len());
+                    let coded = wrapper(&zstd::bulk::compress(&original, 3).unwrap());
+                    prop_assert!(!eligible || coded.len() >= original.len());
                     prop_assert_eq!(message, original);
                 }
             }
