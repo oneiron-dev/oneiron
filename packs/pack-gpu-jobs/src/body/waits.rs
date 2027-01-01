@@ -12,7 +12,7 @@ use crate::forms::waits::{
     AFTER_MS, AFTER_MS_DEFAULT, CHANGE, CURSOR, HISTORY, NOTICE, ORDER_SPELL, QUEUE_SPELL,
 };
 use crate::forms::{
-    AttemptPhase, AttemptRow, Blocker, CancelRow, JobTicket, OpenRow, OrderRow, OrderState,
+    AttemptPhase, AttemptRow, Blocker, CancelRow, OpenRow, OrderRow, OrderState,
     OrderStateRow, OrderWaitCursor, PlacementRow, QueueCrossing, QueueWaitCursor, WaitEvent,
     WaitHistory, WaitMark, WaitMember, WaitNotice, WaitStart,
 };
@@ -24,8 +24,8 @@ use core_pack_api::rows::form;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, Want};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key of the queue's cursor, and the head of the keys of its crossings: no order's id starts it, so no
@@ -76,13 +76,6 @@ fn start_key(order: Id, n: u16) -> RowKey {
 
 fn order_key(order: Id) -> RowKey {
     RowKey::by_id(kinds::ORDER, order)
-}
-
-/// A row expected exactly as this act read it: its version, or no row.
-fn as_read(call: &Call, key: &RowKey) -> Expected {
-    call.view
-        .get(key)
-        .map_or(Expected::Absent, |row| Expected::Version(row.version()))
 }
 
 /// The rows as the pass's own batch leaves them: what it puts reads as put, what it deletes as gone, and any other
@@ -239,7 +232,7 @@ pub(super) fn served(call: &Call, mut answer: Answer) -> Result<Answer, Refusal>
         if call.view.get(&key).is_some() {
             continue;
         }
-        let guarded = answer.batch.expect(slot.clone(), as_read(call, &slot));
+        let guarded = call.expect_as_read(answer.batch, slot);
         let batch = once(call, guarded, Some(order), key, &start)?;
         answer.batch = pending(call, batch, order, &n.to_be_bytes())?;
     }
@@ -522,19 +515,9 @@ fn queue_crossing_id(queue: &QueueWaitCursor) -> Option<Id> {
     ))
 }
 
-/// An order's binding, as `gpu.order.bound` keeps it: read here for its return destination only.
-#[derive(Serialize, Deserialize)]
-struct BindingSeen {
-    ticket: JobTicket,
-    authorised_by: Id,
-    placed: bool,
-}
-
 /// The return destination of a bound order whose binding is placed: unbound work has none, and is counted only.
 fn destination(call: &Call, order: Id) -> Option<Vec<u8>> {
-    let bound = call
-        .row::<BindingSeen>(&part(kinds::BINDING, order, &[]))
-        .filter(|bound| bound.placed)?;
+    let bound = super::orders::order_binding(call, order).filter(|bound| bound.placed)?;
     let target = &bound.ticket.target;
     Some(encode(&(target.place, target.lead, target.room)))
 }
@@ -546,7 +529,7 @@ fn guarded(call: &Call, batch: Batch, seen: &Seen) -> Batch {
     let id = seen.id;
     let rows = [
         order_key(id),
-        part(kinds::BINDING, id, &[]),
+        super::orders::binding_key(id),
         part(kinds::OPEN, id, &[]),
         part(kinds::CANCEL, id, &[]),
         part(kinds::ORDER_STATE, id, &[]),
@@ -562,14 +545,12 @@ fn guarded(call: &Call, batch: Batch, seen: &Seen) -> Batch {
     let dependency = call
         .row::<OrderRow>(&order_key(id))
         .and_then(|row| row.after);
-    rows.into_iter()
+    let keys = rows
+        .into_iter()
         .chain(dependency.map(|other| part(kinds::ORDER_STATE, other, &[])))
         .chain(attempts)
-        .chain([cursor_key(id)])
-        .fold(batch, |batch, key| {
-            let is = as_read(call, &key);
-            batch.expect(key, is)
-        })
+        .chain([cursor_key(id)]);
+    call.expect_all(batch, keys)
 }
 
 /// A row of the history, written once: one already written is not written again.
@@ -909,7 +890,7 @@ impl Queue {
                 local.crossed = false;
             }
             let key = queue_cursor_key(place);
-            batch = batch.expect(key.clone(), as_read(call, &key));
+            batch = call.expect_as_read(batch, key.clone());
             if queue_changed(self.slices.get(&place), &local) {
                 let draft = Draft::in_form(key, CURSOR, place, &local)
                     .map_err(|_| super::refuse(words::INPUT_UNREADABLE, "invalid queue cursor"))?;
@@ -929,8 +910,9 @@ fn observations(call: &Call, batch: &mut Batch, queue: &QueueWaitCursor, now: Mo
     ids.extend(&queue.members);
     for (bytes, id) in call.rows::<Id>(&CHANGE, &[]) {
         let key = RowKey::new(CHANGE, bytes);
-        let is = as_read(call, &key);
-        *batch = std::mem::take(batch).expect(key.clone(), is).delete(key);
+        *batch = call
+            .expect_as_read(std::mem::take(batch), key.clone())
+            .delete(key);
         ids.insert(id);
     }
     let after = After::of(call, batch);
@@ -1054,11 +1036,9 @@ fn notices(
                 .chain(causes.iter().map(|cause| cause.to_stored().to_vec()))
                 .collect();
             let id = Id::of(NOTICE, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
-            let binding = part(kinds::BINDING, anchor, &[]);
-            let is = as_read(call, &binding);
             batch = once(
                 call,
-                batch.expect(binding, is),
+                call.expect_as_read(batch, super::orders::binding_key(anchor)),
                 Some(anchor),
                 history_key(anchor, NOTICE_OF, &id.to_stored()),
                 &WaitNotice { id, causes },
@@ -1075,11 +1055,11 @@ fn visible(call: &Call, id: Id, owner: bool) -> bool {
     if call.row::<OrderRow>(&order_key(id)).is_none() || call.state(id).is_none() {
         return false;
     }
-    let key = part(kinds::BINDING, id, &[]);
+    let key = super::orders::binding_key(id);
     if owner || call.view.get(&key).is_none() {
         return true;
     }
-    call.row::<BindingSeen>(&key).is_some_and(|bound| {
+    super::orders::order_binding(call, id).is_some_and(|bound| {
         bound.placed
             && bound.ticket.target.place == call.cx.place
             && call.cx.actor == call.cx.for_whom

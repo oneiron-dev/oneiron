@@ -650,7 +650,7 @@ fn book(c: &Call) -> Result<Answer, Refusal> {
         gpu: request.devices.iter().any(|claim| claim.count > 0),
     };
     suits(c, &booking)?;
-    let batch = pool::expect_as_read(c, Batch::new(), state_key);
+    let batch = c.expect_as_read(Batch::new(), state_key);
     Ok(Answer {
         batch: c.put_as_read(batch, c.draft(key, &booking)?),
         ..answer(&order)
@@ -741,7 +741,7 @@ fn claim(c: &Call) -> Result<Answer, Refusal> {
         until: after(c.cx.at, lasts).min(free_until),
     };
     let key = part(CLAIMED, card, c.cx.act.as_bytes());
-    let batch = pool::expect_as_read(c, Batch::new(), RowKey::by_id(pool::ASSIGNMENT, card));
+    let batch = c.expect_as_read(Batch::new(), RowKey::by_id(pool::ASSIGNMENT, card));
     Ok(Answer {
         batch: c.put_as_read(batch, c.draft(key, &claim)?),
         ..answer(&claim)
@@ -864,14 +864,11 @@ fn start(c: &Call) -> Result<Answer, Refusal> {
             Begun::Held(blocked)
         }
     };
-    let mut batch = Batch::new();
-    for key in [
+    let batch = c.expect_all(Batch::new(), [
         withdrawn_key(order),
         part(kinds::CANCEL, order, &[]),
         RowKey::by_id(pool::ASSIGNMENT, card),
-    ] {
-        batch = pool::expect_as_read(c, batch, key);
-    }
+    ]);
     Ok(Answer {
         output: encode(&begun),
         batch: pool::put(c, batch, standing_key(order), &one.standing)?,

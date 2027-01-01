@@ -35,7 +35,10 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View, Want};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome,
+    HookPoint, InnerCall, InputRead, Pin, PortAnswer, PortCall, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -147,11 +150,26 @@ impl Call<'_> {
     }
 
     /// Bind a decision to a row even when the other writer alone changes that row.
-    fn expect_as_read(&self, batch: Batch, key: RowKey) -> Batch {
+    pub(crate) fn expect_as_read(&self, batch: Batch, key: RowKey) -> Batch {
         let is = self.view.get(&key).map_or(Expected::Absent, |row| {
             Expected::Version(row.version())
         });
         batch.expect(key, is)
+    }
+
+    pub(crate) fn expect_all(&self, batch: Batch, keys: impl IntoIterator<Item = RowKey>) -> Batch {
+        keys.into_iter()
+            .fold(batch, |batch, key| self.expect_as_read(batch, key))
+    }
+
+    /// A nested read under the caller and this pack's Grant at the current place.
+    fn read_verb(&self, verb: &Name, args: Vec<u8>) -> InnerCall {
+        let frame = ActInput {
+            args,
+            ..Default::default()
+        }
+        .encode();
+        self.core.call_verb(verb, &frame)
     }
 
     pub fn setting(&self, key: &Name) -> Option<&Value> {

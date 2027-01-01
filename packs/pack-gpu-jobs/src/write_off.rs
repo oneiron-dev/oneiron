@@ -1,9 +1,5 @@
 // PORTED FROM crates/oneiron/src/gpu_job/write_off.rs @ fc850abbb26
 //! The write-off of a try whose end cannot be confirmed: an Owner may write it off after the bound.
-//!
-//! Ported from the old `crates/oneiron/src/gpu_job/write_off.rs`: values in, values out. The old door's other
-//! steps (the backend closes its dispatch first, the try ends `unconfirmed`, settles zero, and a later receipt is
-//! evidence only) are the body's.
 
 use crate::forms::AttemptPhase;
 use core_pack_api::rows::scope::Moment;
@@ -11,8 +7,7 @@ use core_pack_api::rows::scope::Moment;
 /// `Ok` when an attempt in `phase`, unconfirmed since `since`, may be written off at `now` under the wait
 /// `wait_ms` (`gpu.write_off.wait_ms`); `Err` with the moment from which it may. An attempt with no end whose
 /// scope told the end and whose output is owed since `output_owed_since` is written off under the same wait,
-/// counted from that moment. Any other attempt is never written off (`Err(None)`): the old door refused a job that
-/// had ended (`Ended`), and a running one is the backend's to confirm. Old: `write_off_gpu_job`'s checks.
+/// counted from that moment. Any other attempt is ineligible (`Err(None)`).
 pub fn may_write_off(phase: AttemptPhase, since: Moment, output_owed_since: Option<Moment>, wait_ms: u64, now: Moment) -> Result<(), Option<Moment>> {
     let from = open_from(phase, since, output_owed_since, wait_ms).ok_or(None)?;
     if now < from { Err(Some(from)) } else { Ok(()) }

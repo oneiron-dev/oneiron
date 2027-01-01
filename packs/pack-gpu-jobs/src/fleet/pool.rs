@@ -41,7 +41,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Expected, KindDecl, RowKey, Shape};
+use core_pack_api::rows::store::{Batch, KindDecl, RowKey, Shape};
 use core_pack_api::{Answer, Declaration, Undo, VerbDecl};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -772,10 +772,7 @@ fn claim(c: &Call) -> Result<Answer, Refusal> {
     let machine = by_the_carrier(c, generation)?;
     let mut book = Book::load(c)?;
     let (intent, rests_on) = book.claim(c.cx.act, machine, line, choice)?;
-    let mut batch = Batch::new();
-    for key in [rests_on, enrolled_key(machine)] {
-        batch = expect_as_read(c, batch, key);
-    }
+    let batch = c.expect_all(Batch::new(), [rests_on, enrolled_key(machine)]);
     Ok(Answer {
         output: encode(&intent),
         batch: book.save(c, batch)?,
@@ -811,8 +808,7 @@ fn start(c: &Call) -> Result<Answer, Refusal> {
     if !(booked && open && book::permitted(c).iter().any(allowed)) {
         return Err(not_open());
     }
-    let batch = expect_as_read(c, Batch::new(), gate_key);
-    let batch = expect_as_read(c, batch, RowKey::by_id(WANT, choice.want));
+    let batch = c.expect_all(Batch::new(), [gate_key, RowKey::by_id(WANT, choice.want)]);
     wrote(c.put_as_read(batch, c.draft(started_key, &intent)?))
 }
 
@@ -853,12 +849,6 @@ fn wrote(batch: Batch) -> Result<Answer, Refusal> {
         batch,
         ..Answer::default()
     })
-}
-
-/// Holds the act to the row as it was read, without a write of it.
-pub(super) fn expect_as_read(c: &Call, batch: Batch, key: RowKey) -> Batch {
-    let read = c.view.get(&key).map(|row| Expected::Version(row.version()));
-    batch.expect(key, read.unwrap_or(Expected::Absent))
 }
 
 /// `value` at `key`, where the row already lies; nothing when the row holds it.

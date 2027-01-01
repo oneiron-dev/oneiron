@@ -344,8 +344,7 @@ fn close_unused(call: &Call, batch: Batch, slot: &RowKey, id: Id) -> Result<Batc
     }
     let open = part(kinds::OPEN, id, &[]);
     let cancel = part(kinds::CANCEL, id, &[]);
-    let batch = call.expect_as_read(batch, intake);
-    let batch = call.expect_as_read(batch, order);
+    let batch = call.expect_all(batch, [intake, order]);
     match prior.state {
         OrderState::Open { .. } => {
             super::stored_row::<super::OpenRow>(call, &open)?;
@@ -369,8 +368,7 @@ fn close_unused(call: &Call, batch: Batch, slot: &RowKey, id: Id) -> Result<Batc
                 return Err(conflict());
             }
             super::stored_row::<CancelRow>(call, &cancel)?;
-            let batch = call.expect_as_read(batch, cancel);
-            let batch = call.expect_as_read(batch, state);
+            let batch = call.expect_all(batch, [cancel, state]);
             Ok(batch
                 .expect(open, Expected::Absent)
                 .expect(super::numbered(kinds::PLACEMENT, id, 1), Expected::Absent)
@@ -402,8 +400,7 @@ fn coalesce(
     let cancelled = matches!(state, OrderState::Cancelled);
     let mut done = answer(&OrderOutcome { order: id, state });
     next.source = old.source;
-    let batch = call.expect_as_read(batch, order);
-    let batch = call.expect_as_read(batch, part(kinds::ORDER_STATE, id, &[]));
+    let batch = call.expect_all(batch, [order, part(kinds::ORDER_STATE, id, &[])]);
     done.batch = if same || cancelled {
         call.expect_as_read(batch, key)
     } else {

@@ -1,9 +1,6 @@
 // PORTED FROM crates/oneiron/src/job_workload/pin.rs @ fc850abbb26
 //! The pinned workload: its shape is checked before it is hashed and again before a machine takes it; a pin is
 //! written once under its digest.
-//!
-//! Ported from the old `crates/oneiron/src/job_workload/pin.rs`, `job_workload/pin_shape.rs` and the digest key of
-//! `job_workload/record.rs` (with the old `request_within` of `job_workload/screen.rs`): values in, values out.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +35,7 @@ pub fn grace_ms(pin: &WorkloadPin) -> Option<u64> {
     Some(spec.grace_ms)
 }
 
-/// The grammar of a name a pin carries. Old: `NAME_GRAMMAR`.
+/// The grammar of a name a pin carries.
 const NAME_GRAMMAR: &str = "a name of 1-64 characters a-z, 0-9, '-', '_' or '.'";
 
 /// The bounds of a pin's shape, each a Setting that starts not set: a pin of any size.
@@ -72,13 +69,13 @@ impl PinBounds {
     }
 }
 
-/// Whether `text` follows [`NAME_GRAMMAR`]. Old: `is_name`.
+/// Whether `text` follows [`NAME_GRAMMAR`].
 fn is_name(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte))
 }
 
 /// Whether `path` is a plain relative path: not empty, not absolute, no empty, `.` or `..` part, no backslash
-/// and no NUL. Old: `is_relative_path`.
+/// and no NUL.
 fn is_relative_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('/') && !path.contains('\\') && !path.contains('\0') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
@@ -86,7 +83,6 @@ fn is_relative_path(path: &str) -> bool {
 /// Why `pin` is not a pin, in one phrase; `Ok` when its shape holds: the counts and lengths inside `bounds`, a
 /// name's grammar (1 to 64 of a-z, 0-9, `-`, `_`, `.`) for the scope form, an output that is a relative path with
 /// no `..`, no output named twice, and the request's own shape. The order of the checks is the old one.
-/// Old: `check_pin_shape`, `is_name`, `is_relative_path`.
 pub fn check_pin_shape(pin: &WorkloadPin, bounds: &PinBounds) -> Result<(), String> {
     if !is_name(pin.scope_form.as_str()) {
         return Err(format!("scope_form is {NAME_GRAMMAR}"));
@@ -117,7 +113,7 @@ pub fn check_pin_shape(pin: &WorkloadPin, bounds: &PinBounds) -> Result<(), Stri
 
 /// Why `request` is not a request, in one phrase: at most `device_claims_max` claims, a claim's count above 0,
 /// a kind's and a feature's grammar. A request with no claim is a CPU-only run (old pass 34 row G1); a claim of 0
-/// devices would take no lease, so it is refused. Old: the request part of `check_pin_shape`.
+/// devices would take no lease, so it is refused.
 pub fn check_request_shape(request: &Request, bounds: &PinBounds) -> Result<(), String> {
     if request.devices.len() > bounds.device_claims_max {
         return Err(format!("request.devices carries at most {} claims", bounds.device_claims_max));
@@ -137,7 +133,7 @@ pub fn check_request_shape(request: &Request, bounds: &PinBounds) -> Result<(), 
 }
 
 /// A pin's digest: the id of its stored bytes. The same pin gives the same digest on every machine: the stored
-/// form has one encoding, its fields in their declared order. Old: `WorkloadPin::digest`.
+/// form has one encoding, its fields in their declared order.
 pub fn digest(pin: &WorkloadPin) -> Id {
     let bytes = postcard::to_allocvec(pin).expect("a pin is plain data");
     Id::of(purposes::WORKLOAD, &[&bytes])
@@ -146,7 +142,7 @@ pub fn digest(pin: &WorkloadPin) -> Id {
 /// True when every part of `request` is within `bound` (an order's request within its workload's): threads,
 /// memory, disk, every tool among the bound's, and every claimed device taking its own device of the bound, of
 /// the same kind, features and sharing, with at least its memory (0, any device, counts as the most), no device
-/// of the bound serving two. Old: `request_within`, `devices_within`, `memory_fits` of `job_workload/screen.rs`.
+/// of the bound serving two.
 pub fn request_within(request: &Request, bound: &Request) -> bool {
     request.threads <= bound.threads
         && request.memory_mib <= bound.memory_mib
@@ -155,7 +151,7 @@ pub fn request_within(request: &Request, bound: &Request) -> bool {
         && devices_within(&request.devices, &bound.devices)
 }
 
-/// A device class: kind, sharing and the features as a set. Old: `same_device_class`, `feature_set`.
+/// A device class: kind, sharing and the features as a set.
 type DeviceClass<'a> = (&'a str, bool, Vec<&'a str>);
 
 fn class_of(claim: &DeviceClaim) -> DeviceClass<'_> {
@@ -166,7 +162,7 @@ fn class_of(claim: &DeviceClaim) -> DeviceClass<'_> {
 }
 
 /// The claims grouped by class, as runs of (memory per device, how many), most memory first; a claim of any
-/// device (0) counts as the most. Old: `device_runs`. One pass and a sort: no scan per claim.
+/// device (0) counts as the most.
 fn runs_by_class(claims: &[DeviceClaim]) -> BTreeMap<DeviceClass<'_>, Vec<(u64, u64)>> {
     let mut by_class: BTreeMap<DeviceClass<'_>, Vec<(u64, u64)>> = BTreeMap::new();
     for claim in claims {
@@ -186,7 +182,6 @@ fn devices_within(asked: &[DeviceClaim], bound: &[DeviceClaim]) -> bool {
 
 /// Whether the asked devices, most memory first, each take the next bound device, most memory first, with at
 /// least as much memory: a matching of each asked device to its own bound one exists exactly then.
-/// Old: `memory_fits`.
 fn memory_fits(asked: &[(u64, u64)], bound: &[(u64, u64)]) -> bool {
     let mut bound = bound.iter().copied();
     let mut held: Option<(u64, u64)> = None;

@@ -15,22 +15,25 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::{SlotStanding, Value as SettingValue, ValueInForce};
 use core_pack_api::rows::form;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{Answer, InnerCall, PortAnswer, PortCall};
 use forms_model_call::{
-    Bind, CallKind, CooldownWhy, Locality, OfferAble, OfferRoute, OffersAsked, OffersShownOnRoutes,
-    PaidBy, PassedOver,
+    Bind, CallKind, CooldownWhy, Locality, Model, OfferAble, OfferRoute, OffersAsked,
+    OffersShownOnRoutes, PaidBy, PassedOver,
 };
 use forms_model_slot::{LoginHandle, ModelHere};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
-pub(super) const PLAN_V1_PREFIX: &str = "plan-v1:";
-pub(super) const VERDICT_FILE: &str = "VERDICT";
-pub(super) const COMPLETE_FILE: &str = "COMPLETE";
-pub(super) const PRODUCT_MAX_BYTES: usize = 65_536;
-pub(super) const COMPLETE_MAX_BYTES: usize = 4_096;
-const VERDICT_MAX_BYTES: usize = 256;
+#[path = "../../../detached_output.rs"]
+mod output;
+#[path = "../../../detached_plan.rs"]
+mod plan;
+
+pub(super) use output::{COMPLETE_FILE, COMPLETE_MAX_BYTES, PRODUCT_MAX_BYTES, valid_verdict_shape};
+use plan::{DecodeError, PLAN_V1_PREFIX, is_plain_rel};
+pub(super) use plan::VERDICT_FILE;
+
 const MODEL_ROLES_KEY: Name = Name::new("model.roles");
 const MODEL_OFFERS_VERB: Name = Name::new("model.offers");
 const SETTING_READ_VERB: Name = Name::new("setting.read");
@@ -100,51 +103,6 @@ struct WireProvider {
     max_output_tokens: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct WirePrices {
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    image: u64,
-    audio_in_second: u64,
-    audio_out_second: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireScored {
-    name: String,
-    milli: i64,
-    source: String,
-    date: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum WireModelAbility {
-    Streaming,
-    ToolCalling,
-    ToolResults,
-    JsonResponse,
-    Reasoning,
-    Prefill,
-    ReasoningHistory,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireModel {
-    id: String,
-    kinds: Vec<CallKind>,
-    takes_images: bool,
-    takes_audio: bool,
-    context_tokens: u64,
-    max_output_tokens: u64,
-    prices: WirePrices,
-    descriptions: [String; 4],
-    scores: Vec<WireScored>,
-    retires_at: Option<Moment>,
-    abilities: Vec<WireModelAbility>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WireOfferRow {
     name: String,
@@ -187,20 +145,6 @@ type DetachedFactsReply = Option<(
     Vec<Vec<u8>>,
 )>;
 
-fn is_plain_rel(path: &str) -> bool {
-    if path.is_empty()
-        || path.trim().is_empty()
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return false;
-    }
-    path.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-}
-
 fn difficulty_str(d: &Difficulty) -> &'static str {
     match d {
         Difficulty::Easy => "easy",
@@ -229,23 +173,10 @@ fn route_name_of(offer: &str) -> String {
 }
 
 pub(super) fn decode_selection(rule: &str) -> Result<WireSelection, Refusal> {
-    let hex_str = route_of(rule)
-        .strip_prefix(PLAN_V1_PREFIX)
-        .ok_or_else(invalid)?;
-    if hex_str.is_empty()
-        || !hex_str.len().is_multiple_of(2)
-        || !hex_str
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(invalid());
-    }
-    let bytes = hex::decode_vec(hex_str).ok_or_else(invalid)?;
-    let selection: WireSelection = exact(&bytes)?;
-    if encode(&selection) != bytes {
-        return Err(invalid());
-    }
-    Ok(selection)
+    plan::decode_plan_v1(route_of(rule)).map_err(|error| match error {
+        DecodeError::Rule => invalid(),
+        DecodeError::Payload => super::orders::invalid(),
+    })
 }
 
 fn check_selection_shape(ticket: &JobTicket, choice: &WireSelection) -> Result<(), Refusal> {
@@ -366,15 +297,6 @@ pub(super) fn pin_agrees_plan_v1(call: &Call, ticket: &JobTicket, pin: &Workload
         expected_args.push(hex::encode(hash));
     }
     pin.args == expected_args
-}
-
-fn call_verb(call: &Call, verb: &Name, args: Vec<u8>) -> InnerCall {
-    let frame = ActInput {
-        args,
-        ..Default::default()
-    }
-    .encode();
-    call.core.call_verb(verb, &frame)
 }
 
 fn role_list(roles: &SettingValue, key: &str) -> Result<Vec<String>, Refusal> {
@@ -552,7 +474,7 @@ fn live_offers(
     role: &str,
 ) -> Result<ControlFlow<Answer, LiveOffers>, Refusal> {
     // 1. Live caller-bound `setting.read("model.roles")` through the Gate.
-    let vif: ValueInForce = match call_verb(call, &SETTING_READ_VERB, encode(&MODEL_ROLES_KEY)) {
+    let vif: ValueInForce = match call.read_verb(&SETTING_READ_VERB, encode(&MODEL_ROLES_KEY)) {
         InnerCall::Done(bytes) => exact(&bytes)?,
         InnerCall::Held(held) => return Ok(ControlFlow::Break(Answer::waiting_on(held))),
         InnerCall::Refused(r) => return Err(r),
@@ -569,7 +491,7 @@ fn live_offers(
         bind: Bind::Role(role_key.clone()),
         kind: CallKind::Generate,
     };
-    let shown = match call_verb(call, &MODEL_OFFERS_VERB, encode(&asked)) {
+    let shown = match call.read_verb(&MODEL_OFFERS_VERB, encode(&asked)) {
         InnerCall::Done(bytes) => read_shown(&bytes)?,
         InnerCall::Held(held) => return Ok(ControlFlow::Break(Answer::waiting_on(held))),
         InnerCall::Refused(r) => return Err(r),
@@ -595,7 +517,7 @@ fn live_offers(
     };
     let offers = nearest_offers(offer_rows);
     let providers = nearest_by_name::<WireProvider>(provider_rows, |p| p.name.clone());
-    let models = nearest_by_name::<WireModel>(model_rows, |m| m.id.clone());
+    let models = nearest_by_name::<Model>(model_rows, |m| m.id.clone());
 
     let mut live = LiveOffers {
         rule_revision: rule_revision.ok_or_else(invalid)?,
@@ -617,7 +539,7 @@ fn eligible(
     shown: &OffersShownOnRoutes,
     offers: &BTreeMap<String, (Id, WireOfferRow)>,
     providers: &BTreeMap<String, WireProvider>,
-    models: &BTreeMap<String, WireModel>,
+    models: &BTreeMap<String, Model>,
 ) -> Result<Eligible, WireExclusion> {
     if let Some(passed) = shown.offers.unable.iter().find(|p| p.offer == name) {
         return Err(WireExclusion::Catalogue(passed.clone()));
@@ -771,7 +693,7 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
 
     let offers = nearest_offers(offer_rows);
     let providers = nearest_by_name::<WireProvider>(provider_rows, |p| p.name.clone());
-    let models = nearest_by_name::<WireModel>(model_rows, |m| m.id.clone());
+    let models = nearest_by_name::<Model>(model_rows, |m| m.id.clone());
 
     let Some((offer_ver, offer)) = offers.get(&selection.selected.offer) else {
         return Err(invalid());
@@ -795,8 +717,7 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
             .as_deref()
             .is_some_and(forms_model_call::is_literal_loopback_endpoint)
     {
-        match call_verb(
-            call,
+        match call.read_verb(
             &SETTING_READ_VERB,
             encode(&forms_model_call::WIRE_CHAT_SERVERS_KEY),
         ) {
@@ -875,18 +796,7 @@ pub(super) struct ParsedCompletion {
 }
 
 pub(super) fn validate_verdict_bytes(bytes: &[u8]) -> Option<&str> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty()
-        || line.trim().is_empty()
-        || line.len() > VERDICT_MAX_BYTES
-        || line.contains('\n')
-        || line.contains('\r')
-        || line.bytes().any(|b| b == 0)
-    {
-        return None;
-    }
-    Some(line)
+    output::validate_verdict_line(std::str::from_utf8(bytes).ok()?)
 }
 
 fn product_to_deliverable(product: &str) -> Option<&'static str> {

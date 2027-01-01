@@ -2,7 +2,7 @@
 //! and safety-incident reporting / conditional clearing (`gpu.machine.drained`,
 //! `gpu.machine.clear_incident`).
 
-use super::super::body::{Call, answer, refuse};
+use crate::body::{Call, answer, place_exit, refuse};
 use crate::forms::{Blocker, OfferRow};
 use crate::{blocker, effects, fit, keys, kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -11,7 +11,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SetBy, Value};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape};
 use core_pack_api::{Answer, Declaration, FormWalker, Undo, VerbDecl};
 use serde::{Deserialize, Serialize};
 
@@ -280,13 +280,25 @@ fn status_of(req: &SwitchRequestRow, ack: Option<&SwitchAckRow>) -> SwitchStatus
     }
 }
 
-pub(crate) fn current_status(c: &Call, machine: Id) -> Option<SwitchStatus> {
+fn switch_rows(
+    c: &Call,
+    machine: Id,
+) -> Result<(Option<SwitchRequestRow>, Option<SwitchAckRow>), Refusal> {
     let (req, req_ok) = read_request(c, machine);
     let (ack, ack_ok) = read_ack(c, machine);
-    if !req_ok || !ack_ok {
-        return None;
+    if req_ok && ack_ok {
+        Ok((req, ack))
+    } else {
+        Err(refuse(
+            words::INPUT_UNREADABLE,
+            "corrupted machine switch row",
+        ))
     }
-    req.as_ref().map(|r| status_of(r, ack.as_ref()))
+}
+
+pub(crate) fn current_status(c: &Call, machine: Id) -> Option<SwitchStatus> {
+    let (req, ack) = switch_rows(c, machine).ok()?;
+    Some(status_of(&req?, ack.as_ref()))
 }
 
 fn vault_place() -> Place {
@@ -335,56 +347,46 @@ fn observed_superseding_direct(c: &Call, machine: Id, ack: &SwitchAckRow) -> Opt
     if Some(row.version()) == ack.drain_ack_version_at_ack {
         return None;
     }
-    let obs = super::super::body::place_exit::recorded_ack(c, machine)?;
+    let obs = place_exit::recorded_ack(c, machine)?;
     (obs != ack.setting_act).then_some(obs)
 }
 
-fn current_revision(c: &Call, machine: Id) -> Result<Option<Id>, Refusal> {
-    let (req, req_ok) = read_request(c, machine);
-    let (ack, ack_ok) = read_ack(c, machine);
-    if !req_ok || !ack_ok {
-        return Err(refuse(
-            words::INPUT_UNREADABLE,
-            "corrupted machine switch row",
-        ));
+/// A direct person setting can supersede a switch. An unacknowledged request
+/// keeps the original setting as its base until a newer setting is visible.
+fn revisions(c: &Call, machine: Id) -> Result<(Option<Id>, Option<Id>), Refusal> {
+    let (req, ack) = switch_rows(c, machine)?;
+    let (_, head, _) = live_machine_setting(c, machine, false);
+    let live = head.map(|(id, _)| id);
+    let direct = head.and_then(|(id, who)| who.person_id().map(|_| id));
+    let Some(req) = req else {
+        let current = if head.is_some() {
+            direct
+        } else {
+            place_exit::recorded_ack(c, machine)
+        };
+        return Ok((current, live));
+    };
+    if let Some(ack) = ack.filter(|a| ack_matches_request(&req, a)) {
+        let newer = if head.is_some() {
+            direct
+        } else {
+            observed_superseding_direct(c, machine, &ack)
+        };
+        return Ok((Some(newer.unwrap_or(ack.setting_act)), live));
     }
-    let (_, live_head, _) = live_machine_setting(c, machine, false);
-    let observed_ack = super::super::body::place_exit::recorded_ack(c, machine);
-    if let Some(req) = req {
-        if let Some(ack) = ack.filter(|a| ack_matches_request(&req, a)) {
-            if let Some((act_id, who)) = live_head
-                && who.person_id().is_some()
-                && act_id != ack.setting_act
-            {
-                return Ok(Some(act_id));
-            }
-            if live_head.is_none()
-                && let Some(direct) = observed_superseding_direct(c, machine, &ack)
-            {
-                return Ok(Some(direct));
-            }
-            return Ok(Some(ack.setting_act));
-        }
-        if let Some((act_id, who)) = live_head
-            && who.person_id().is_some()
-            && Some(act_id) != req.base_setting_act
-        {
-            return Ok(Some(act_id));
-        }
-        return Ok(Some(req.revision));
-    }
-    if let Some((act_id, who)) = live_head {
-        return Ok(who.person_id().map(|_| act_id));
-    }
-    Ok(observed_ack)
+    let changed = direct.filter(|act| Some(*act) != req.base_setting_act);
+    Ok((
+        Some(changed.unwrap_or(req.revision)),
+        live.or(req.base_setting_act),
+    ))
 }
 
-fn expect_as_read(c: &Call, batch: Batch, key: RowKey) -> Batch {
-    let is = c
-        .view
-        .get(&key)
-        .map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    batch.expect(key, is)
+fn switch_keys(machine: Id) -> [RowKey; 3] {
+    [
+        request_key(machine),
+        ack_key(machine),
+        RowKey::by_id(kinds::DRAIN_ACK, machine),
+    ]
 }
 
 /// `gpu.machine.switch`: Owner or delegated operator (holding `setting.key.gpu.machine.execution`)
@@ -408,26 +410,13 @@ fn switch_request(c: &Call) -> Result<Answer, Refusal> {
             "switch reason exceeds maximum length",
         ));
     }
-    let current = current_revision(c, args.machine)?;
+    let (current, base_setting_act) = revisions(c, args.machine)?;
     if args.expected_revision != current {
         return Err(refuse(
             SWITCH_STALE,
             "expected execution revision does not match the revision in force",
         ));
     }
-    let (prev_req, _) = read_request(c, args.machine);
-    let (prev_ack, _) = read_ack(c, args.machine);
-    let (_, live_head, _) = live_machine_setting(c, args.machine, false);
-    let live_act = live_head.map(|(id, _)| id);
-    let base_setting_act = match (prev_req, prev_ack) {
-        (Some(pr), pa)
-            if !pa.as_ref().is_some_and(|a| ack_matches_request(&pr, a))
-                && (live_act.is_none() || live_act == pr.base_setting_act) =>
-        {
-            pr.base_setting_act
-        }
-        _ => live_act,
-    };
     let row = SwitchRequestRow {
         machine: args.machine,
         revision: c.cx.act,
@@ -438,18 +427,13 @@ fn switch_request(c: &Call) -> Result<Answer, Refusal> {
         requested_at: c.cx.at,
         base_setting_act,
     };
-    let req_key = request_key(args.machine);
-    let target_place = vault_place();
-    let mut batch = expect_as_read(c, Batch::new(), req_key.clone());
-    batch = expect_as_read(c, batch, ack_key(args.machine));
-    batch = expect_as_read(c, batch, RowKey::by_id(kinds::DRAIN_ACK, args.machine));
-    let draft = Draft::in_form(req_key, SWITCH_ROW, target_place, &row)
+    let draft = Draft::in_form(request_key(args.machine), SWITCH_ROW, vault_place(), &row)
         .map_err(|_| refuse(words::INPUT_UNREADABLE, "the switch row has no stored form"))?;
-    batch = batch.put(draft);
-    let out = status_of(&row, None);
     Ok(Answer {
-        batch,
-        ..answer(&out)
+        batch: c
+            .expect_all(Batch::new(), switch_keys(args.machine))
+            .put(draft),
+        ..answer(&status_of(&row, None))
     })
 }
 
@@ -466,14 +450,7 @@ fn switch_ack(c: &Call) -> Result<Answer, Refusal> {
             "only the target machine itself may acknowledge its execution switch",
         ));
     }
-    let (req, req_ok) = read_request(c, args.machine);
-    let (prev_ack, ack_ok) = read_ack(c, args.machine);
-    if !req_ok || !ack_ok {
-        return Err(refuse(
-            words::INPUT_UNREADABLE,
-            "corrupted machine switch row",
-        ));
-    }
+    let (req, prev_ack) = switch_rows(c, args.machine)?;
     let Some(req) = req else {
         return Err(refuse(
             SWITCH_STALE,
@@ -534,17 +511,12 @@ fn switch_ack(c: &Call) -> Result<Answer, Refusal> {
         acked_at: c.cx.at,
         drain_ack_version_at_ack,
     };
-    let r_key = request_key(args.machine);
-    let a_key = ack_key(args.machine);
-    let mut batch = expect_as_read(c, Batch::new(), r_key.clone());
-    batch = expect_as_read(c, batch, a_key.clone());
-    batch = expect_as_read(c, batch, drain_ack_key);
-    let draft = c.draft_beside(&r_key, a_key, &ack)?;
-    batch = batch.put(draft);
-    let out = status_of(&req, Some(&ack));
+    let draft = c.draft_beside(&request_key(args.machine), ack_key(args.machine), &ack)?;
     Ok(Answer {
-        batch,
-        ..answer(&out)
+        batch: c
+            .expect_all(Batch::new(), switch_keys(args.machine))
+            .put(draft),
+        ..answer(&status_of(&req, Some(&ack)))
     })
 }
 
@@ -566,10 +538,7 @@ pub(crate) fn paired_execution_proof(
     else {
         return false;
     };
-    let (Some(req), true) = read_request(c, machine) else {
-        return false;
-    };
-    let (Some(ack), true) = read_ack(c, machine) else {
+    let Ok((Some(req), Some(ack))) = switch_rows(c, machine) else {
         return false;
     };
     ack_matches_request(&req, &ack) && req.mode == mode && ack.setting_act == setting_act
@@ -704,7 +673,7 @@ pub fn evaluate_fence(input: &FenceInput<'_>) -> Vec<Blocker> {
     blocked
 }
 
-/// Evaluates switch and safety-incident blockers for `machine` in `at_offer` / `at_offer_live`.
+/// Evaluates switch and safety-incident blockers for `machine`.
 pub(crate) fn fence_blockers(
     c: &Call,
     machine: Id,
@@ -729,7 +698,7 @@ pub(crate) fn fence_blockers(
         .view
         .get(&RowKey::by_id(kinds::DRAIN_ACK, machine))
         .map(|r| r.version());
-    let observed_drain_ack = super::super::body::place_exit::recorded_ack(c, machine);
+    let observed_drain_ack = place_exit::recorded_ack(c, machine);
     let (live_val_name, live_setting_act, live_conflicted) =
         live_machine_setting(c, machine, is_live);
     let mut blocked = evaluate_fence(&FenceInput {
@@ -756,26 +725,22 @@ pub(crate) fn fence_blockers(
 }
 
 /// Adds switch and safety-incident row expectations to `expect_slot_evidence`.
-pub(crate) fn expect_evidence(c: &Call, mut batch: Batch, machine: Id) -> Batch {
-    batch = expect_as_read(c, batch, request_key(machine));
-    batch = expect_as_read(c, batch, ack_key(machine));
-    batch = expect_as_read(c, batch, RowKey::by_id(kinds::DRAIN_ACK, machine));
-    batch = expect_as_read(c, batch, incident::row_key(machine));
+pub(crate) fn expect_evidence(c: &Call, batch: Batch, machine: Id) -> Batch {
     let offer = c.offer(machine);
-    for box_id in incident::leased_boxes_for_machine(c, machine, offer.as_ref()) {
-        batch = expect_as_read(c, batch, incident::row_key(box_id));
-    }
-    batch
+    let boxes = incident::leased_boxes_for_machine(c, machine, offer.as_ref());
+    let keys = switch_keys(machine)
+        .into_iter()
+        .chain([incident::row_key(machine)])
+        .chain(boxes.into_iter().map(incident::row_key));
+    c.expect_all(batch, keys)
 }
 
-/// Shared safety-incident record, inspection (`gpu.machine.drained`), and conditional clear
-/// (`gpu.machine.clear_incident`) exported for both this row and child `fleet-drain-on-fast-ends`.
+/// Shared safety incidents, inspection and conditional clear.
 pub mod incident {
-    use super::super::super::body::{Call, answer, refuse};
     use super::{
         CLEAR_INCIDENT, DRAINED, INCIDENT_ROW, INCIDENT_STALE, SwitchStatus, current_status,
-        expect_as_read,
     };
+    use crate::body::{Call, answer, orders, refuse, reports};
     use crate::forms::{BoxRow, BoxState, DrainClearRow, OfferRow};
     use crate::{kinds, words};
     use core_pack_api::Answer;
@@ -784,7 +749,7 @@ pub mod incident {
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{Batch, Draft, RowKey};
     use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
 
     /// Fingerprint purpose for deterministic incident ids.
     pub const PURPOSE_INCIDENT: Purpose = Purpose::new("gpu.machine_incident");
@@ -1096,10 +1061,7 @@ pub mod incident {
     }
 
     fn eligible_for_machine(c: &Call, machine: Id) -> bool {
-        if c.own
-            || is_owner_direct(c)
-            || super::super::super::body::reports::has_explicit_machine_list(c)
-        {
+        if c.own || is_owner_direct(c) || reports::has_explicit_machine_list(c) {
             return true;
         }
         if let Some(snap_row) = c.view.get(&RowKey::by_id(super::super::HEAD, machine))
@@ -1110,16 +1072,15 @@ pub mod incident {
                 .iter()
                 .any(|d| d.mount.lane.is_inside(&c.cx.place));
         }
-        if let Some(offer_row) = c.view.get(&RowKey::by_id(kinds::OFFER, machine)) {
-            return offer_row.place.is_inside(&c.cx.place);
-        }
-        if let Some(inc_row) = c.view.get(&row_key(machine)) {
-            return inc_row.place.is_inside(&c.cx.place);
-        }
-        if let Some(sw_row) = c.view.get(&super::request_key(machine)) {
-            return sw_row.place.is_inside(&c.cx.place);
-        }
-        false
+        // The first existing row determines scope, even if a later row would be visible.
+        [
+            RowKey::by_id(kinds::OFFER, machine),
+            row_key(machine),
+            super::request_key(machine),
+        ]
+        .iter()
+        .find_map(|key| c.view.get(key))
+        .is_some_and(|row| row.place.is_inside(&c.cx.place))
     }
 
     fn box_in_scope(c: &Call, box_id: Id) -> Option<BoxRow> {
@@ -1170,133 +1131,123 @@ pub mod incident {
             .find(|(_, offer)| offer.rented == Some(box_id))
     }
 
-    /// Resolves the live incident record (if active) or last clear for one target.
-    /// Returns `None` when the target is unknown or outside the caller's scope.
-    fn resolve_target(
-        c: &Call,
+    struct Resolved {
+        entry: DrainedEntry,
+        offered_by: Option<Id>,
+        scope_since: Option<Moment>,
+    }
+
+    fn drain_state(
         target: IncidentTarget,
-    ) -> Result<(TargetDrainState, Option<SwitchStatus>), Refusal> {
-        match target.kind {
+        stored: Option<IncidentRecord>,
+        scope_since: Option<Moment>,
+    ) -> TargetDrainState {
+        let last_cleared = match stored {
+            Some(record) if is_active(&record) => return TargetDrainState::Drained(record),
+            Some(record) => record.cleared,
+            None => None,
+        };
+        if let Some(since) = scope_since {
+            let mut incident = scope_incident_for(target, since);
+            incident.cleared = last_cleared;
+            return if is_active(&incident) {
+                TargetDrainState::Drained(incident)
+            } else {
+                TargetDrainState::Clear {
+                    last_cleared: incident.cleared,
+                }
+            };
+        }
+        TargetDrainState::Clear { last_cleared }
+    }
+
+    fn resolve_target(c: &Call, target: IncidentTarget) -> Result<Resolved, Refusal> {
+        let missing = Resolved {
+            entry: DrainedEntry {
+                target,
+                state: TargetDrainState::Missing,
+                switch: None,
+            },
+            offered_by: None,
+            scope_since: None,
+        };
+        let (stored, offer, switch) = match target.kind {
             TargetKind::Machine => {
                 if !eligible_for_machine(c, target.id) {
-                    return Ok((TargetDrainState::Missing, None));
+                    return Ok(missing);
                 }
-                let offer = c.offer(target.id);
-                let (stored_inc, ok) = read_record(c, target);
+                let (stored, ok) = read_record(c, target);
                 if !ok {
                     return Err(refuse(
                         words::INPUT_UNREADABLE,
                         "corrupted machine incident row",
                     ));
                 }
-                let sw = current_status(c, target.id);
-                let scope_since = offer
-                    .as_ref()
-                    .and_then(|o| scope_drain_active(c, target.id, o));
-                let known = offer.is_some() || stored_inc.is_some() || sw.is_some();
-                if !known {
-                    return Ok((TargetDrainState::Missing, None));
+                let switch = current_status(c, target.id);
+                let offer = c.offer(target.id).map(|offer| (target.id, offer));
+                if offer.is_none() && stored.is_none() && switch.is_none() {
+                    return Ok(missing);
                 }
-                if let Some(rec) = stored_inc.as_ref().filter(|r| is_active(r)) {
-                    return Ok((TargetDrainState::Drained(rec.clone()), sw));
-                }
-                if let Some(since) = scope_since {
-                    let mut synth = scope_incident_for(target, since);
-                    if !stored_inc
-                        .as_ref()
-                        .and_then(|r| r.cleared.as_ref())
-                        .is_some_and(|cl| cl.incident == synth.incident && cl.cleared_at > since)
-                    {
-                        synth.cleared = stored_inc.and_then(|r| r.cleared);
-                        return Ok((TargetDrainState::Drained(synth), sw));
-                    }
-                }
-                Ok((
-                    TargetDrainState::Clear {
-                        last_cleared: stored_inc.and_then(|r| r.cleared),
-                    },
-                    sw,
-                ))
+                (stored, offer, switch)
             }
             TargetKind::Box => {
-                let box_row = box_in_scope(c, target.id);
-                let stored_inc = incident_in_scope(c, target.id);
-                if box_row.is_none() && stored_inc.is_none() {
-                    return Ok((TargetDrainState::Missing, None));
+                let row = box_in_scope(c, target.id);
+                let stored = incident_in_scope(c, target.id);
+                if row.is_none() && stored.is_none() {
+                    return Ok(missing);
                 }
-                let linked_offer = offer_for_box(c, target.id, box_row.as_ref());
-                let scope_since = linked_offer
-                    .as_ref()
-                    .and_then(|(m, o)| scope_drain_active(c, *m, o));
-                if let Some(rec) = stored_inc.as_ref().filter(|r| is_active(r)) {
-                    return Ok((TargetDrainState::Drained(rec.clone()), None));
-                }
-                if let Some(since) = scope_since {
-                    let mut synth = scope_incident_for(target, since);
-                    if !stored_inc
-                        .as_ref()
-                        .and_then(|r| r.cleared.as_ref())
-                        .is_some_and(|cl| cl.incident == synth.incident && cl.cleared_at > since)
-                    {
-                        synth.cleared = stored_inc.and_then(|r| r.cleared);
-                        return Ok((TargetDrainState::Drained(synth), None));
-                    }
-                }
-                Ok((
-                    TargetDrainState::Clear {
-                        last_cleared: stored_inc.and_then(|r| r.cleared),
-                    },
-                    None,
-                ))
+                (stored, offer_for_box(c, target.id, row.as_ref()), None)
             }
-        }
+        };
+        let scope_since = offer
+            .as_ref()
+            .and_then(|(m, o)| scope_drain_active(c, *m, o));
+        let state = drain_state(target, stored, scope_since);
+        Ok(Resolved {
+            entry: DrainedEntry {
+                target,
+                state,
+                switch,
+            },
+            offered_by: offer.map(|(machine, _)| machine),
+            scope_since,
+        })
     }
 
-    /// `gpu.machine.drained`: lists drained incidents when `targets` is empty,
-    /// or returns per-id results for named home machines / leased incarnations (by box `Id`).
-    pub(crate) fn drained(c: &Call) -> Result<Answer, Refusal> {
-        let ask: DrainedAsk = c.args()?;
-        if !ask.targets.is_empty() {
-            let mut entries = Vec::with_capacity(ask.targets.len());
-            for target in ask.targets {
-                let (state, switch) = resolve_target(c, target)?;
-                entries.push(DrainedEntry {
-                    target,
-                    state,
-                    switch,
-                });
-            }
-            return Ok(answer(&DrainedSeen { entries }));
-        }
-
-        // Empty targets: collect all currently drained targets in scope, deduplicated and ordered.
-        let mut candidates: BTreeMap<IncidentTarget, ()> = BTreeMap::new();
+    fn candidates(c: &Call) -> BTreeSet<IncidentTarget> {
+        let mut targets = BTreeSet::new();
         for (machine, offer) in c.offers() {
-            candidates.insert(IncidentTarget::machine(machine), ());
+            targets.insert(IncidentTarget::machine(machine));
             if let Some(box_id) = offer.rented {
-                candidates.insert(IncidentTarget::leased(box_id), ());
+                targets.insert(IncidentTarget::leased(box_id));
             }
         }
         for (_, row) in c.view.scan(&INCIDENT_ROW, &[]) {
             if let Ok(rec) = row.read_in_form::<IncidentRecord>() {
-                candidates.insert(rec.target, ());
+                targets.insert(rec.target);
             }
         }
         for (raw_key, _) in c.rows::<BoxRow>(&kinds::BOX, &[]) {
             if let Some(box_id) = Id::from_stored(&raw_key) {
-                candidates.insert(IncidentTarget::leased(box_id), ());
+                targets.insert(IncidentTarget::leased(box_id));
             }
         }
+        targets
+    }
 
-        let mut entries = Vec::new();
-        for target in candidates.into_keys() {
-            let (state, switch) = resolve_target(c, target)?;
-            if matches!(state, TargetDrainState::Drained(_)) {
-                entries.push(DrainedEntry {
-                    target,
-                    state,
-                    switch,
-                });
+    pub(crate) fn drained(c: &Call) -> Result<Answer, Refusal> {
+        let DrainedAsk { targets } = c.args()?;
+        let mut entries = Vec::with_capacity(targets.len());
+        if targets.is_empty() {
+            for target in candidates(c) {
+                let entry = resolve_target(c, target)?.entry;
+                if matches!(entry.state, TargetDrainState::Drained(_)) {
+                    entries.push(entry);
+                }
+            }
+        } else {
+            for target in targets {
+                entries.push(resolve_target(c, target)?.entry);
             }
         }
         Ok(answer(&DrainedSeen { entries }))
@@ -1307,8 +1258,8 @@ pub mod incident {
     pub(crate) fn clear_incident(c: &Call) -> Result<Answer, Refusal> {
         let args: ClearIncidentArgs = c.args()?;
         let stamp = args.clear_at.unwrap_or(c.cx.at);
-        let (state, _) = resolve_target(c, args.target)?;
-        let active_record = match state {
+        let resolved = resolve_target(c, args.target)?;
+        let active_record = match resolved.entry.state {
             TargetDrainState::Missing => {
                 return Err(refuse(
                     words::NO_SUCH_MACHINE,
@@ -1341,64 +1292,47 @@ pub mod incident {
             },
         )?;
 
-        let mut batch = Batch::new();
         let inc_key = row_key(args.target.id);
-        batch = expect_as_read(c, batch, inc_key.clone());
-
+        let mut batch = c.expect_as_read(Batch::new(), inc_key.clone());
         let anchor = match args.target.kind {
             TargetKind::Machine => {
-                let offer_key = RowKey::by_id(kinds::OFFER, args.target.id);
-                batch = expect_as_read(c, batch, offer_key.clone());
-                if let Some(offer) = c.offer(args.target.id) {
-                    if scope_drain_active(c, args.target.id, &offer)
-                        .is_some_and(|since| since <= active_record.tripped_at)
-                    {
-                        let drain_batch = super::super::super::body::orders::clear_drain_at(
-                            c,
-                            args.target.id,
-                            stamp,
-                        )?;
-                        batch = expect_as_read(
-                            c,
-                            batch,
-                            RowKey::by_id(kinds::DRAIN_CLEAR, args.target.id),
-                        );
-                        batch = batch.and(drain_batch);
-                    }
-                    offer_key
-                } else {
-                    inc_key.clone()
-                }
+                let offer = RowKey::by_id(kinds::OFFER, args.target.id);
+                batch = c.expect_as_read(batch, offer.clone());
+                resolved.offered_by.map(|_| offer)
             }
             TargetKind::Box => {
-                let box_key = RowKey::by_id(kinds::BOX, args.target.id);
-                let box_row = box_in_scope(c, args.target.id);
-                if let Some((machine, offer)) = offer_for_box(c, args.target.id, box_row.as_ref())
-                    && scope_drain_active(c, machine, &offer)
-                        .is_some_and(|since| since <= active_record.tripped_at)
-                {
-                    let offer_key = RowKey::by_id(kinds::OFFER, machine);
-                    if c.view
-                        .get(&offer_key)
-                        .is_some_and(|r| c.own || r.place.is_inside(&c.cx.place))
-                    {
-                        batch = expect_as_read(c, batch, offer_key);
-                        batch =
-                            expect_as_read(c, batch, RowKey::by_id(kinds::DRAIN_CLEAR, machine));
-                        let drain_batch =
-                            super::super::super::body::orders::clear_drain_at(c, machine, stamp)?;
-                        batch = batch.and(drain_batch);
-                    }
-                }
-                if c.view.get(&box_key).is_some() {
-                    box_key
-                } else {
-                    inc_key.clone()
-                }
+                let key = RowKey::by_id(kinds::BOX, args.target.id);
+                c.view.get(&key).map(|_| key)
             }
         };
 
-        let draft: Draft = c.draft_beside(&anchor, inc_key, &updated)?;
+        // A leased box can clear its machine's older scope drain only where it can write the offer.
+        if let Some(machine) = resolved.offered_by
+            && resolved
+                .scope_since
+                .is_some_and(|since| since <= active_record.tripped_at)
+        {
+            let offer = RowKey::by_id(kinds::OFFER, machine);
+            let machine_target = args.target.kind == TargetKind::Machine;
+            if machine_target
+                || c.view
+                    .get(&offer)
+                    .is_some_and(|r| c.own || r.place.is_inside(&c.cx.place))
+            {
+                if !machine_target {
+                    batch = c.expect_as_read(batch, offer);
+                }
+                batch = c
+                    .expect_as_read(batch, RowKey::by_id(kinds::DRAIN_CLEAR, machine))
+                    .and(orders::clear_drain_at(c, machine, stamp)?);
+            }
+        }
+
+        let draft: Draft = c.draft_beside(
+            anchor.as_ref().unwrap_or(&inc_key),
+            inc_key.clone(),
+            &updated,
+        )?;
         batch = batch.put(draft);
         Ok(Answer {
             batch,

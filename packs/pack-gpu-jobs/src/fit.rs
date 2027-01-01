@@ -3,8 +3,6 @@
 //! The placing side computes it to place and to explain; the serving machine computes it again from its own facts
 //! before a launch, and the serving machine's answer is the one that counts. A stale fact costs an attempt of
 //! zero seconds, never a wrong start. A fact a machine does not offer limits nothing.
-//!
-//! Ported from the old `crates/oneiron/src/work_order/fit.rs`: values in, values out.
 use crate::forms::{Blocker, NETWORK_NONE, OfferRow, OrderRow, Request, RunningHere, Tool, WorkloadPin};
 use std::collections::BTreeSet;
 use crate::fleet::disk;
@@ -18,7 +16,6 @@ use core_pack_api::rows::scope::Moment;
 /// The machine's switches and standing come first, then what it cannot do (the scope form,
 /// a bound, a tool, a warm input that is no cache, a limit that excludes it), then devices,
 /// then room.
-/// Old: `fit`, `fit_devices`, `fit_room` of `work_order/fit.rs`.
 pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, now: Moment) -> Vec<Blocker> {
     let facts = &offer.facts;
     let on = |word: Name| blocker::because(word, Some(machine));
@@ -45,14 +42,12 @@ pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, n
     if offer.accepts.as_str() == ACCEPTS_RESUMABLE_ONLY && !pin.resumable {
         blocked.push(on(words::RESUMABLE_ONLY));
     }
-    // What the machine cannot do.
     if !facts.scopes.contains(&pin.scope_form) || !scope_bounds::meets_minimum_contract(&facts.bounds) {
         blocked.push(on(words::NO_SCOPE));
     }
     if !scope_bounds::missing(&facts.bounds, &scope_bounds::required_of(pin)).is_empty() {
         blocked.push(on(words::BOUND_MISSING));
     }
-    // Sets, so a long list on either side costs a lookup each, never a scan of the other list.
     let tools: BTreeSet<(&str, &str)> = facts.tools.iter().map(|tool| (tool.name.as_str(), tool.version.as_str())).collect();
     let has_tool = |tool: &Tool| match tool.version.as_str() {
         "" => tools.range((tool.name.as_str(), "")..).next().is_some_and(|(name, _)| *name == tool.name),
@@ -79,15 +74,13 @@ pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, n
 /// Whether the stamp `since` (an offer's `seen_at`, a placement's `at`) lies more than `window_ms` before `now`:
 /// the machine that wrote the offer went away, or no machine took the placement in its start window. Both sides
 /// read the same stamp of the same row against the moment of their own act, so the same rows give the same state.
-/// Old: `jobs.status.stale_after_steps` (two job steps) and `DispatchClose::StartWindowPassed`.
 pub fn window_passed(since: Moment, now: Moment, window_ms: u64) -> bool {
     now.0.saturating_sub(since.0) > window_ms
 }
 
 /// The window `gpu.offer.stale_after_ms` stands for under a serving loop of `cadence_ms`: a value under two
 /// cadences is read as two cadences. A machine writes its offer once a cadence, so a shorter window would read
-/// every machine as gone and take every placement back. Old: `jobs.status.stale_after_steps` counted steps, and
-/// meant two.
+/// every machine as gone and take every placement back.
 pub fn window_of(value_ms: u64, cadence_ms: u64) -> u64 {
     value_ms.max(cadence_ms.saturating_mul(2))
 }
@@ -99,17 +92,19 @@ pub const EXECUTION_DRAINING: &str = "draining";
 /// The value of `gpu.machine.accepts` under which a machine takes only resumable work.
 pub const ACCEPTS_RESUMABLE_ONLY: &str = "resumable_only";
 
-/// The earliest cutoff of the attempts that run on the machine: when held room first frees. Old: `Room::frees_at_ms`.
+/// The earliest cutoff of the attempts that run on the machine: when held room first frees.
 fn frees_at(offer: &OfferRow) -> Option<Moment> {
     offer.facts.running.iter().filter_map(|running| running.cutoff_at).min()
 }
 
 /// A request for the whole machine waits while anything runs there, until the last cutoff (none known: no moment);
-/// then the device claims by the one placement rule. Old: `fit_devices`.
+/// then the device claims by the one placement rule.
 fn fit_devices(order: &OrderRow, machine: Id, offer: &OfferRow, blocked: &mut Vec<Blocker>) {
     let running = &offer.facts.running;
     if order.request.whole_machine && !running.is_empty() {
-        let last = running.iter().map(|attempt| attempt.cutoff_at).collect::<Option<Vec<_>>>().and_then(|cutoffs| cutoffs.into_iter().max());
+        let last = running.iter().try_fold(Moment(0), |last, attempt| {
+            attempt.cutoff_at.map(|at| last.max(at))
+        });
         blocked.push(Blocker { clears_at: last, ..blocker::because(words::THREADS_BUSY, Some(machine)) });
     }
     if let Err(reasons) = device::place_devices(&order.request, &offer.facts.devices, &order.limits.devices) {
@@ -118,7 +113,7 @@ fn fit_devices(order: &OrderRow, machine: Id, offer: &OfferRow, blocked: &mut Ve
 }
 
 /// Threads, memory, disk, then what the Owner keeps free, which counts only when nothing else blocks. A total of 0
-/// is a measure the machine does not offer, and limits nothing. Old: `fit_room`.
+/// is a measure the machine does not offer, and limits nothing.
 fn fit_room(
     request: &Request,
     by_scalar: bool,
@@ -130,36 +125,50 @@ fn fit_room(
     let facts = &offer.facts;
     let on = |word: Name| blocker::because(word, Some(machine));
     let busy = |word: Name| Blocker { clears_at: frees_at(offer).filter(|at| *at > now), ..on(word) };
-    let measured = |total: u64| total > 0;
-    if measured(u64::from(facts.threads_total)) && facts.threads_total < request.threads {
-        blocked.push(on(words::ABOVE_CEILING));
-    } else if measured(u64::from(facts.threads_total)) && facts.threads_free < request.threads {
-        blocked.push(busy(words::THREADS_BUSY));
-    }
-    if measured(facts.memory_total_mib) && facts.memory_total_mib < request.memory_mib {
-        blocked.push(on(words::ABOVE_CEILING));
-    } else if measured(facts.memory_total_mib) && facts.memory_free_mib < request.memory_mib {
-        blocked.push(busy(words::MEMORY_BUSY));
+    let keep = offer.keep_free;
+    let resources = [
+        (
+            u64::from(facts.threads_total),
+            u64::from(facts.threads_free),
+            u64::from(request.threads),
+            u64::from(keep.threads),
+            words::THREADS_BUSY,
+        ),
+        (
+            facts.memory_total_mib,
+            facts.memory_free_mib,
+            request.memory_mib,
+            keep.memory_mib,
+            words::MEMORY_BUSY,
+        ),
+    ];
+    let mut below_reserve = false;
+    for (total, free, need, reserve, word) in resources {
+        if total > 0 {
+            if need > total {
+                blocked.push(on(words::ABOVE_CEILING));
+            } else if need > free {
+                blocked.push(busy(word));
+            }
+        }
+        below_reserve |= free.saturating_sub(need) < reserve;
     }
     if by_scalar && facts.disk_free_mib < request.disk_mib {
         blocked.push(on(words::DISK_SHORT));
     }
-    let keep = offer.keep_free;
-    let short = |free: u64, need: u64, kept: u64| kept > 0 && free.saturating_sub(need) < kept;
-    if blocked.is_empty() && (short(u64::from(facts.threads_free), u64::from(request.threads), u64::from(keep.threads)) || short(facts.memory_free_mib, request.memory_mib, keep.memory_mib)) {
+    if blocked.is_empty() && below_reserve {
         blocked.push(on(words::KEEP_FREE));
     }
 }
 
 /// The devices of `offer` that `request` would take among `allowed` (empty: any), by the one placement rule;
 /// `None` when they cannot be placed now. A request with no device claim takes none (`Some(empty)`).
-/// Old: `MachineFacts::devices_for`.
 pub fn devices_for(request: &Request, offer: &OfferRow, allowed: &[String]) -> Option<Vec<String>> {
     device::place_devices(request, &offer.facts.devices, allowed).ok()
 }
 
 /// `offer` after `request` was placed there on `devices` under `key` until `until`: the room and the devices a
-/// later order of the same pass no longer finds free. Old: `MachineFacts::hold`.
+/// later order of the same pass no longer finds free.
 pub fn hold(offer: &mut OfferRow, request: &Request, devices: &[String], key: Id, until: Option<Moment>) {
     let facts = &mut offer.facts;
     if request.whole_machine {
@@ -179,7 +188,7 @@ pub fn hold(offer: &mut OfferRow, request: &Request, devices: &[String], key: Id
 }
 
 /// The room left on the machine after `request`, in tenths of its whole; `None` when the machine offers no
-/// measure. Old: `MachineFacts::headroom_after_tenths`.
+/// measure.
 pub fn headroom_after_tenths(offer: &OfferRow, request: &Request) -> Option<u64> {
     let facts = &offer.facts;
     let share = |total: u64, free: u64, need: u64| (total > 0).then(|| free.saturating_sub(need).saturating_mul(10) / total);

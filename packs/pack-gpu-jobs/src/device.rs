@@ -2,20 +2,18 @@
 //! Devices in a request: what an attempt claims, what a machine offers of each device, and the one placement
 //! rule both sides apply. A device is matched by its kind, its features and its memory, never by a vendor or a
 //! model name. A request with no device claim takes no device.
-//!
-//! Ported from the old `crates/oneiron/src/job_workload/device.rs`: values in, values out.
 
 use crate::forms::{Blocker, DeviceClaim, DeviceFacts, Request, Sharing};
 use crate::{blocker, words};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// True when `device` meets `claim`: the kind, every feature, the least memory. Whether it is free is not asked
-/// here. Old: `DeviceClaim::is_met_by`.
+/// here.
 pub fn is_met_by(claim: &DeviceClaim, device: &DeviceFacts) -> bool {
     device.kind == claim.kind && claim.features.iter().all(|feature| device.features.contains(feature)) && device.memory_mib >= claim.memory_mib
 }
 
-/// True when a device held by another attempt still admits `claim` (both share). Old: `HeldDevice::admits`.
+/// True when a device held by another attempt still admits `claim` (both share).
 pub fn held_admits(held_shared: bool, claim: &DeviceClaim) -> bool {
     held_shared && claim.sharing == Sharing::Shared
 }
@@ -37,7 +35,6 @@ pub const ATTEMPT_DEVICES_MAX: u64 = 256;
 /// gets its count of distinct devices, matched so that a device two claims could take goes where both are served
 /// (the old augmenting match). `Err` with every reason (`gpu.no_device`: none of the kind and features exists;
 /// `gpu.above_ceiling`: none has the memory; `gpu.device_busy` with the moment the first frees).
-/// Old: `ResourceRequest::place_devices`, `leasable`, `match_units`, `augment`.
 pub fn place_devices(request: &Request, devices: &[DeviceFacts], allowed: &[String]) -> Result<Vec<String>, Vec<Blocker>> {
     let claims: Vec<&DeviceClaim> = request.devices.iter().filter(|claim| claim.count > 0).collect();
     if claims.is_empty() {
@@ -89,7 +86,7 @@ pub fn place_devices(request: &Request, devices: &[DeviceFacts], allowed: &[Stri
 }
 
 /// The devices that may be leased: those `allowed` names (empty: any), and none whose id two entries of the offer
-/// share (a doubled id is no one device). Old: `leasable`.
+/// share (a doubled id is no one device).
 fn leasable<'a>(devices: &'a [DeviceFacts], allowed: &[String]) -> Vec<&'a DeviceFacts> {
     let mut rows_of: BTreeMap<&str, usize> = BTreeMap::new();
     for device in devices {
@@ -100,13 +97,13 @@ fn leasable<'a>(devices: &'a [DeviceFacts], allowed: &[String]) -> Vec<&'a Devic
 }
 
 /// A matching of every unit to a distinct device that `fits`: for each device, the unit that holds it. `None` when
-/// some unit cannot be served. Old: `match_units`.
+/// some unit cannot be served.
 fn match_units(units: &[&DeviceClaim], devices: &[&DeviceFacts], fits: fn(&DeviceClaim, &DeviceFacts) -> bool) -> Option<Vec<Option<usize>>> {
     let mut owners: Vec<Option<usize>> = vec![None; devices.len()];
     (0..units.len()).all(|root| augment(root, units, devices, fits, &mut owners)).then_some(owners)
 }
 
-/// One breadth-first search for a free device for `root`, moving holders along the way. Old: `augment`.
+/// One breadth-first search for a free device for `root`, moving holders along the way.
 fn augment(root: usize, units: &[&DeviceClaim], devices: &[&DeviceFacts], fits: fn(&DeviceClaim, &DeviceFacts) -> bool, owners: &mut [Option<usize>]) -> bool {
     let mut seen = vec![false; devices.len()];
     // The unit that reached each device, which takes it if its holder moves.

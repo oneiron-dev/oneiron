@@ -1,7 +1,5 @@
 // PORTED FROM crates/oneiron/src/gpu_job/offer.rs @ fc850abbb26
 //! The quote of a rented attempt: the rate times the maximum, plus startup, teardown and rounding.
-//!
-//! Ported from the old `crates/oneiron/src/gpu_job/offer.rs`: values in, values out.
 
 use crate::forms::RentTerms;
 use core_pack_api::rows::scope::Moment;
@@ -23,7 +21,6 @@ pub struct Quote {
 /// asked at `now`. `None` when a sum or a product leaves the range of the numbers (the old code refuses there),
 /// and for a maximum of 0 (the old `ZeroMaximum`). As the old quote, the rounding step is added whole to the
 /// overhead, so the amount covers any rounding of the provider's; the seconds billed are rounded up.
-/// Old: `GpuOffer::quote` with its `PriceShape` and rounding.
 pub fn quote(terms: &RentTerms, cutoff_ms: u64, keep_output_ms: u64, now: Moment) -> Option<Quote> {
     if cutoff_ms == 0 {
         return None;
@@ -39,7 +36,7 @@ pub fn quote(terms: &RentTerms, cutoff_ms: u64, keep_output_ms: u64, now: Moment
 }
 
 /// True when `terms` were read longer ago than `valid_ms` (`gpu.quote.valid_ms`, old `GPU_QUOTE_VALID_MS`): the
-/// provider is asked again before a box is rented on them. Old: `GpuJobQuote::check`'s `QuoteExpired`.
+/// provider is asked again before a box is rented on them.
 pub fn is_stale(terms: &RentTerms, now: Moment, valid_ms: u64) -> bool {
     now.0 > terms.quoted_at.0.saturating_add(valid_ms)
 }

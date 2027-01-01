@@ -11,7 +11,7 @@ use super::cards::{Cards, Holder};
 use super::renting::claim;
 use super::{Call, answer, numbered, part, parted, refuse};
 use super::{orders, place_exit, renting};
-use crate::after::{AfterPick, RetryPolicy, after_rule, pick_of, retry_schedule};
+use crate::after::{AfterPick, RetryPolicy, after_decision, pick_of};
 use crate::decider::{self, SlotPolicy};
 use crate::fleet::cache::Warm;
 use crate::fleet::card;
@@ -137,10 +137,7 @@ fn after_end(
     }
     let pinned = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
     let tries = &state.tries_by_cause;
-    let (default_pick, rule) = after_rule(order, &pinned.pin, end, tries, retry, now);
-    // A retry stays lawful once the rule's own tries are used: it then waits as the next one would have.
-    let schedule = retry_schedule(&end.cause, order, tries, retry);
-    let retry_at = schedule.map(|(_, _, wait)| Moment(now.0.saturating_add(wait)));
+    let (default_pick, rule, retry_at) = after_decision(order, &pinned.pin, end, tries, retry, now);
     let (tried, retry_safe) = (attempt.try_number, pinned.pin.retry_safe);
     let ended = format!(
         "cause={}, tries={tried}, retry_safe={retry_safe}",
@@ -533,6 +530,36 @@ struct PassState<'a> {
 }
 
 impl PassState<'_> {
+    fn count_active(
+        &mut self,
+        order: &OrderRow,
+        machine: Id,
+        devices: &[String],
+        company: Option<Id>,
+        split: bool,
+    ) {
+        self.shares
+            .count(machine, devices, company, order.cutoff_ms, split);
+        *self.running.entry(order.workload).or_default() += 1;
+        for cap in &order.limits.caps {
+            *self.capped.entry(cap.clone()).or_default() += 1;
+        }
+    }
+
+    // A late report from the machine takes precedence over an inference made
+    // here. A concurrent report changes the version and rejects the whole batch.
+    fn update_attempt(&mut self, id: Id, n: u16, row: &AttemptRow) -> Result<(), Refusal> {
+        let draft = self.call.draft_beside(
+            &RowKey::by_id(kinds::ORDER, id),
+            numbered(kinds::ATTEMPT, id, n),
+            row,
+        )?;
+        self.batch = self
+            .call
+            .put_as_read(std::mem::take(&mut self.batch), draft);
+        Ok(())
+    }
+
     /// `by`, whose attempt has no end, still has the cards of its placement (`Cards::take_by_run`).
     fn still_has(&mut self, order: &OrderRow, placement: &PlacementRow, by: Holder, known: bool) {
         let mut offers = self.offers.iter();
@@ -666,14 +693,7 @@ impl PassState<'_> {
             },
         )?;
         self.report.placed.push((id, n, machine));
-        *self.running.entry(order.workload).or_default() += 1;
-        order
-            .limits
-            .caps
-            .iter()
-            .for_each(|cap| *self.capped.entry(cap.clone()).or_default() += 1);
-        self.shares
-            .count(machine, &devices, job.company, order.cutoff_ms, split);
+        self.count_active(order, machine, &devices, job.company, split);
         self.starts.push(Start {
             chosen,
             devices,
@@ -1019,21 +1039,6 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 ..Holder::placed(id, &order, &placement)
             };
             let split = multi_device(&state.offers, placement.machine);
-            let mut count_active = |order: &OrderRow| {
-                state.shares.count(
-                    placement.machine,
-                    &placement.devices,
-                    company,
-                    order.cutoff_ms,
-                    split,
-                );
-                *state.running.entry(order.workload).or_default() += 1;
-                order
-                    .limits
-                    .caps
-                    .iter()
-                    .for_each(|cap| *state.capped.entry(cap.clone()).or_default() += 1);
-            };
             match attempts
                 .into_iter()
                 .find(|(m, _)| *m == n)
@@ -1058,15 +1063,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         end: Some(end),
                         ..attempt
                     };
-                    let batch = std::mem::take(&mut state.batch);
-                    state.batch = call.put_as_read(
-                        batch,
-                        call.draft_beside(
-                            &RowKey::by_id(kinds::ORDER, id),
-                            numbered(kinds::ATTEMPT, id, n),
-                            &ended,
-                        )?,
-                    );
+                    state.update_attempt(id, n, &ended)?;
                     let batch = std::mem::take(&mut state.batch);
                     state.batch =
                         super::serving::record_stop(call, batch, id, cancel, None, &ended)?;
@@ -1100,15 +1097,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         end: Some(end),
                         ..attempt
                     };
-                    let batch = std::mem::take(&mut state.batch);
-                    state.batch = call.put_as_read(
-                        batch,
-                        call.draft_beside(
-                            &RowKey::by_id(kinds::ORDER, id),
-                            numbered(kinds::ATTEMPT, id, n),
-                            &lost,
-                        )?,
-                    );
+                    state.update_attempt(id, n, &lost)?;
                     state.report.waiting += 1;
                     continue;
                 }
@@ -1130,7 +1119,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     state.report.waiting += 1;
                     continue;
                 }
-                Some(attempt) => match attempt.end.clone() {
+                Some(attempt) => match &attempt.end {
                     // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
                     // (An attempt that was unconfirmed and whose end the scope told after all is attempt n as well.)
                     Some(end)
@@ -1139,7 +1128,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             && !cancelled =>
                     {
                         if let Some(closed) =
-                            after_end(call, &order, &attempt, &end, &mut order_state, &retry, now)
+                            after_end(call, &order, &attempt, end, &mut order_state, &retry, now)
                         {
                             close(
                                 call,
@@ -1170,10 +1159,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                                 },
                             )?;
                         }
-                        // An open attempt on a machine whose offer is old: its machine does not look it up, so the
-                        // placing side writes it unconfirmed. The Owner can then write it off; the machine, back,
-                        // takes the state its scope tells. The row is expected as this pass read it: an end the
-                        // serving pass wrote meanwhile is never written over with no end.
+                        // Keep the order open for the machine's return or the Owner's write-off.
                         if state
                             .offers
                             .iter()
@@ -1187,17 +1173,15 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                                 unconfirmed_since: Some(now),
                                 ..attempt
                             };
-                            let batch = std::mem::take(&mut state.batch);
-                            state.batch = call.put_as_read(
-                                batch,
-                                call.draft_beside(
-                                    &RowKey::by_id(kinds::ORDER, id),
-                                    numbered(kinds::ATTEMPT, id, n),
-                                    &row,
-                                )?,
-                            );
+                            state.update_attempt(id, n, &row)?;
                         }
-                        count_active(&order);
+                        state.count_active(
+                            &order,
+                            placement.machine,
+                            &placement.devices,
+                            company,
+                            split,
+                        );
                         state.still_has(&order, &placement, Holder { until, ..by }, true);
                         continue;
                     }
@@ -1220,7 +1204,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?,
                         );
                     }
-                    count_active(&order);
+                    state.count_active(
+                        &order,
+                        placement.machine,
+                        &placement.devices,
+                        company,
+                        split,
+                    );
                     state.still_has(&order, &placement, by, true);
                     continue;
                 }
@@ -1255,15 +1245,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             )?;
             continue;
         }
-        // Both writes compare revisions: this batch expects the side row as this pass read it,
-        // and a steer's batch expects the order's state as it read it. A steer and a pass made
-        // from the same read never both land.
+        // A concurrent steer or pool booking invalidates this placement, and vice versa.
         let steer_key = part(kinds::STEER, id, &[]);
-        state.batch = call.expect_as_read(std::mem::take(&mut state.batch), steer_key.clone());
-        // The same between a placement and a booking: an order goes to a machine or to the pool.
-        let booking = card::booking_key(id);
-        state.batch = call.expect_as_read(std::mem::take(&mut state.batch), booking);
         let steering = call.row::<SteerRow>(&steer_key);
+        state.batch = call.expect_all(
+            std::mem::take(&mut state.batch),
+            [steer_key, card::booking_key(id)],
+        );
         if let Some(row) = steering.as_ref().filter(|row| row.held) {
             let next = last.map_or(1, |n| n + 1);
             state.batch = claim::interrupted(call, std::mem::take(&mut state.batch), id, next)?;

@@ -1,21 +1,10 @@
 // PORTED FROM crates/oneiron/src/gpu_job/step.rs @ fc850abbb26
-//! What is due while a rented attempt runs: checkpoint signals at 50, 80 and 95 percent of its maximum, a warning
-//! at 95, a stop at the maximum; and the moment the next paid attempt of a long session is placed.
-//!
-//! Ported from the old `crates/oneiron/src/gpu_job/step.rs` with the rule behind its signals, the old
-//! `JobMaximum::record_usage` of `crates/oneiron-run-budget/src/run_budget/job_maximum.rs`: values in, values out.
-//! Whether the warning reached the Owner, which checkpoint counts for the stop and whether an overrun was reported
-//! already are the body's rows.
+//! Budget signals for rented attempts. Delivery and checkpoint receipts live in the body.
 
 use core_pack_api::rows::scope::Moment;
 
-/// The checkpoint percents, lowest first. Old: `CHECKPOINT_PERCENTS`.
-const CHECKPOINT_PERCENTS: [u8; 3] = [50, 80, 95];
-
-/// The percent of the maximum at which the warning is due.
 const WARNING_PERCENT: u8 = 95;
 
-/// One thing due at a step. Old: the chunk signals of `observe_gpu_chunk`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Due {
     /// A checkpoint signal at this percent of the maximum (50, 80, 95).
@@ -26,16 +15,6 @@ pub enum Due {
     Stop,
 }
 
-/// Whether `used_ms` reached `percent` of `maximum_ms`, without overflow.
-fn reached(used_ms: u64, maximum_ms: u64, percent: u8) -> bool {
-    u128::from(used_ms) * 100 >= u128::from(maximum_ms) * u128::from(percent)
-}
-
-/// The highest checkpoint percent `used_ms` reached, 0 below the first. Old: `reached_checkpoint_percent`.
-fn checkpoint_percent(used_ms: u64, maximum_ms: u64) -> u8 {
-    CHECKPOINT_PERCENTS.into_iter().rev().find(|percent| reached(used_ms, maximum_ms, *percent)).unwrap_or(0)
-}
-
 /// The whole percent of `maximum_ms` that passed between `started_at` and `now`, 100 at the most: what a checkpoint
 /// signal asked for out of turn (a stop somebody asked for) says of the maximum.
 pub fn percent_used(started_at: Moment, maximum_ms: u64, now: Moment) -> u8 {
@@ -44,24 +23,22 @@ pub fn percent_used(started_at: Moment, maximum_ms: u64, now: Moment) -> u8 {
     percent.min(100) as u8
 }
 
-/// What became due between `last_step` and `now` for an attempt started at `started_at` with the maximum
-/// `maximum_ms`, in the old order: a checkpoint, the warning, the stop. As the old `record_usage`, a step that
-/// passes several checkpoint percents gives the highest alone; the warning is due once, at the step that
-/// crosses 95 percent; the stop is due at every step at or past the maximum, so a stop the body could not make
-/// (no checkpoint yet) is asked again at the next step (old ruling L10-31-NO-CHECKPOINT = A).
-/// Old: `gpu_job_step`, `observe_gpu_chunk`, `take_up_gpu_chunk`.
+/// Emit only the highest checkpoint crossed by this step. A stop that
+/// could not run yet (no checkpoint) stays due on every subsequent step.
 pub fn due(started_at: Moment, maximum_ms: u64, last_step: Moment, now: Moment) -> Vec<Due> {
-    let before = last_step.0.saturating_sub(started_at.0);
-    let used = now.0.saturating_sub(started_at.0).max(before);
+    let before = percent_used(started_at, maximum_ms, last_step);
+    let after = percent_used(started_at, maximum_ms, now.max(last_step));
     let mut due = Vec::new();
-    let percent = checkpoint_percent(used, maximum_ms);
-    if percent > checkpoint_percent(before, maximum_ms) {
+    if let Some(percent) = [WARNING_PERCENT, 80, 50]
+        .into_iter()
+        .find(|&p| before < p && p <= after)
+    {
         due.push(Due::Checkpoint(percent));
+        if percent == WARNING_PERCENT {
+            due.push(Due::Warning);
+        }
     }
-    if reached(used, maximum_ms, WARNING_PERCENT) && !reached(before, maximum_ms, WARNING_PERCENT) {
-        due.push(Due::Warning);
-    }
-    if used >= maximum_ms {
+    if after == 100 {
         due.push(Due::Stop);
     }
     due

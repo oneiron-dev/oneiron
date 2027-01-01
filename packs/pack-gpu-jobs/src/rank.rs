@@ -5,8 +5,6 @@
 //! Which rule that is, the Setting `gpu.rank.rule` says in one of two words. `first_come` is the ported rule
 //! ([`RANK_RULE`]). `by_share`, the default, puts the lanes before it: the orders of no lane are served first, then
 //! those of the lane that has used the smallest part of its allowance, and inside each the ported rule stands.
-//!
-//! Ported from the old `crates/oneiron/src/work_order/rank.rs`: values in, values out. The shares are not from there.
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, OrderClass, OrderRow};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -84,7 +82,7 @@ pub fn share_reason(part: Option<&Part>) -> String {
 }
 
 /// `orders` in the rule's order: class (interactive, normal, background), then the order whose workload has the
-/// fewest running attempts in `running` (by workload), then the oldest, then the lowest id. Old: `rank`.
+/// fewest running attempts in `running` (by workload), then the oldest, then the lowest id.
 pub fn rank(orders: &[(Id, &OrderRow)], running: &BTreeMap<Id, u32>) -> Vec<Id> {
     let running_of = |order: &OrderRow| running.get(&order.workload).copied().unwrap_or(0);
     let mut ranked: Vec<(OrderClass, u32, Moment, Id)> = orders.iter().map(|(id, order)| (order.class, running_of(order), order.placed_at, *id)).collect();
@@ -93,7 +91,7 @@ pub fn rank(orders: &[(Id, &OrderRow)], running: &BTreeMap<Id, u32>) -> Vec<Id> 
 }
 
 /// The decision that put an order at `position` (from 0) of `ranked`, with at most `options_max` options
-/// (`gpu.rank.options_max`). Old: `rank_decision`.
+/// (`gpu.rank.options_max`).
 pub fn rank_decision(ranked: &[Id], position: usize, options_max: usize) -> Decision {
     let why = if position == 0 {
         "first by class, then the fewest running of its workload, then the oldest".to_string()

@@ -199,9 +199,14 @@ pub(super) fn steer(call: &Call) -> Result<Answer, Refusal> {
         .expect(part(kinds::CANCEL, order, &[]), Expected::Absent)
         .expect(numbered(kinds::PLACEMENT, order, next), Expected::Absent)
         .expect(numbered(kinds::ATTEMPT, order, next), Expected::Absent);
-    let batch = call.expect_as_read(batch, RowKey::by_id(kinds::ORDER, order));
-    let batch = call.expect_as_read(batch, part(kinds::OPEN, order, &[]));
-    let batch = call.expect_as_read(batch, part(kinds::ORDER_STATE, order, &[]));
+    let batch = call.expect_all(
+        batch,
+        [
+            RowKey::by_id(kinds::ORDER, order),
+            part(kinds::OPEN, order, &[]),
+            part(kinds::ORDER_STATE, order, &[]),
+        ],
+    );
     let batch = call.put_as_read(batch, call.draft(key, &row)?);
     let outcome = SteerOutcome {
         order,

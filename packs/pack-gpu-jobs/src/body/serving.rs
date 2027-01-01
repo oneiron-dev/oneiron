@@ -98,12 +98,8 @@ fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64
             (AttemptPhase::Ended, Some(end.clone()), attempt.cutoff_at)
         }
         // A launch that was asked and whose answer is not known: "not known" once is no proof that nothing started.
-        // The attempt stays asked and is looked up again through its start window. After it, as for a running
-        // attempt the scope does not know or cannot tell of, it is unconfirmed: never launched again by itself,
-        // whatever its pin says of a retry, and looked up at every pass until the scope can tell.
-        // This machine's own word on a key whose launch it never asked: it does not hold the key, so nothing started.
-        // Old: the close `StartWindowPassed` came only after the node's own status "absent" on a dispatch its journal
-        // never took (`gpu_execution_node/issuer/connector/sends.rs`, `status_absent`).
+        // An absent key proves nothing after a launch request. Only this
+        // machine knows whether it ever asked its scope to launch the key.
         ScopeState::NotKnown if attempt.launch_not_asked => (
             AttemptPhase::Ended,
             Some(ended_at_zero(words::START_WINDOW_PASSED)),
@@ -464,50 +460,33 @@ fn launched(
                 clear_suspension(call, batch, &susp_key);
                 attempt
             }
-            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == METER_NO_ROOM => {
-                record_suspension(
-                    call,
-                    batch,
-                    &order_key,
-                    &susp_key,
-                    current_susp,
-                    MeterSuspension::NoRoom {
-                        machine: placement.machine,
-                    },
-                )?;
-                return Ok(Ok(None));
-            }
-            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == METER_UNAVAILABLE => {
-                record_suspension(
-                    call,
-                    batch,
-                    &order_key,
-                    &susp_key,
-                    current_susp,
-                    MeterSuspension::Unavailable {
-                        machine: placement.machine,
-                    },
-                )?;
-                return Ok(Ok(None));
-            }
-            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == ENVELOPE_CHANGED => {
-                return Err(refusal);
-            }
-            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == ASK_DENIED => {
-                clear_suspension(call, batch, &susp_key);
-                AttemptRow {
-                    phase: AttemptPhase::Ended,
-                    end: Some(ended_at_zero(words::STOPPED)),
-                    ..attempt
-                }
-            }
             Err(PortAnswer::Refused(refusal)) => {
+                let machine = placement.machine;
+                let cause = match refusal.word.as_str() {
+                    word @ (METER_NO_ROOM | METER_UNAVAILABLE) => {
+                        let suspended = if word == METER_NO_ROOM {
+                            MeterSuspension::NoRoom { machine }
+                        } else {
+                            MeterSuspension::Unavailable { machine }
+                        };
+                        record_suspension(
+                            call,
+                            batch,
+                            &order_key,
+                            &susp_key,
+                            current_susp,
+                            suspended,
+                        )?;
+                        return Ok(Ok(None));
+                    }
+                    ENVELOPE_CHANGED => return Err(refusal),
+                    ASK_DENIED => words::STOPPED,
+                    _ => refused_launch(&blocker::of_scope_refusal(&refusal.word)),
+                };
                 clear_suspension(call, batch, &susp_key);
                 AttemptRow {
                     phase: AttemptPhase::Ended,
-                    end: Some(ended_at_zero(refused_launch(&blocker::of_scope_refusal(
-                        &refusal.word,
-                    )))),
+                    end: Some(ended_at_zero(cause)),
                     ..attempt
                 }
             }
@@ -889,20 +868,18 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             // A placement with no attempt: launch it. A refusal (its order or its workload is not shown to this act)
             // starts nothing and writes nothing.
             let cards = cards.get_or_insert_with(|| Cards::of_machine(call, &offer));
-            match crate::fleet::with_serving_machine(machine, || {
-                launched(
-                    call,
-                    &book,
-                    id,
-                    n,
-                    &placement,
-                    &filler,
-                    &mut available,
-                    cards,
-                    &mut report,
-                    &mut batch,
-                )
-            }) {
+            match launched(
+                call,
+                &book,
+                id,
+                n,
+                &placement,
+                &filler,
+                &mut available,
+                cards,
+                &mut report,
+                &mut batch,
+            ) {
                 Ok(Ok(Some(attempt))) => {
                     let cancel = call.row(&super::part(kinds::CANCEL, id, &[]));
                     batch = record_stop(call, batch, id, cancel, None, &attempt)?;
@@ -1058,7 +1035,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             continue;
         }
         if let ScopeState::Ended { outputs, .. } = &state {
-            let bound_ticket = super::orders::order_binding(call, id).map(|b| b.ticket);
+            let bound_ticket = super::orders::bound_ticket(call, id);
             let check_detached = bound_ticket
                 .as_ref()
                 .is_some_and(|t| super::detached::is_plan_v1(&t.rule))
@@ -1170,12 +1147,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     },
                 )?);
             }
-            // While an output is owed the attempt has no end: its key stays out of the settled ones, so the scope is
-            // not told to forget the payload, and the order does not close on bytes that are not home. The row keeps
-            // the moment since which it is owed: past the wait the Owner may write the attempt off. A recorded
-            // cancel does not wait for bytes nobody wants any more: the end is written though an output is owed.
-            // Old: the order closed on the node's signed receipt; what landed was a record apart from the job
-            // (`gpu_execution_node/issuer/returns.rs`), so an output never held an order open.
+            // Settling would let the scope forget the bytes. Keep the key
+            // open until the bytes arrive, the Owner writes it off, or cancellation wins.
             if owed && !cancelled {
                 if attempt.output_owed_since.is_none() {
                     batch = call.put_as_read(

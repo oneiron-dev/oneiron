@@ -3,14 +3,12 @@
 //! (`gpu.require.file_wall`); a requirement that ends in `.kernel` is met only by a bound the scope offers at that
 //! strength. Tree kill, the cutoff with the engine stopped and emptiness are the least a scope must offer: a
 //! scope without one of them runs no work.
-//!
-//! Ported from the old `crates/oneiron/src/job_workload/scope_bounds.rs`: values in, values out.
 use crate::fleet::disk;
 use crate::forms::{NETWORK_NONE, REQUIRE_CLOSED_NETWORK, REQUIRE_DEFAULT, WorkloadPin};
 use std::collections::BTreeSet;
 use core_pack_api::base::register::Name;
 
-/// The bounds without which a scope runs nothing. Old: `ScopeCapabilities::meets_minimum_contract`.
+/// The bounds without which a scope runs nothing.
 pub const MINIMUM_CONTRACT: &[Name] = &[Name::new("gpu.require.tree_kill"), Name::new("gpu.require.cutoff_without_engine"), Name::new("gpu.require.emptiness")];
 
 /// True when `offered` holds every bound of [`MINIMUM_CONTRACT`].
@@ -19,18 +17,17 @@ pub fn meets_minimum_contract(offered: &[Name]) -> bool {
 }
 
 /// The requirements of `required` that `offered` does not meet, in the order asked.
-/// Old: `ScopeCapabilities::missing`, `BoundRequirement::is_met_by`.
 pub fn missing(offered: &[Name], required: &[Name]) -> Vec<Name> {
     let offered: BTreeSet<&str> = offered.iter().map(Name::as_str).collect();
     required.iter().filter(|requirement| !is_met(&offered, requirement.as_str())).cloned().collect()
 }
 
 /// The strength a requirement asks for when it ends so: a scope that offers the bound only under supervision does
-/// not meet it. Old: `BoundRequirement`'s `:kernel`.
+/// not meet it.
 const KERNEL_SUFFIX: &str = ".kernel";
 
 /// Whether `offered` meets `requirement`: the bound at kernel strength meets both forms of it; the plain bound meets
-/// only the plain requirement. Old: `BoundRequirement::is_met_by`.
+/// only the plain requirement.
 fn is_met(offered: &BTreeSet<&str>, requirement: &str) -> bool {
     offered.contains(requirement) || (!requirement.ends_with(KERNEL_SUFFIX) && offered.contains(format!("{requirement}{KERNEL_SUFFIX}").as_str()))
 }
