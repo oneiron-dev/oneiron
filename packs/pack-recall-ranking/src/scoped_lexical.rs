@@ -720,3 +720,60 @@ impl ScopedLexical {
         })
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::plan::{Process, shipped};
+    use core_pack_api::base::{Id, Purpose};
+    use core_pack_api::rows::scope::Place;
+
+    fn step(name: &str) -> BlockStep {
+        let Process::Block(block) = &shipped(name).unwrap().rounds[0].process else {
+            panic!("a block")
+        };
+        block.clone()
+    }
+
+    #[test]
+    fn scoped_lexical_parses_v1_and_v2_optional_defaults() {
+        let parsed = |name| {
+            let c = ScopedLexical::of(&step(name)).unwrap();
+            (c.allow_text_mentions, c.hop_seeds, c.hop_rows)
+        };
+        assert_eq!(parsed("scoped_lexical_v1"), (true, 0, 0));
+        assert_eq!(parsed("scoped_lexical_v2"), (false, 15, 60));
+    }
+
+    #[test]
+    fn scoped_lexical_corpus_idf_uses_visible_stats_over_shown_lengths() {
+        let config = ScopedLexical::of(&step("scoped_lexical_v1")).unwrap();
+        let place = Place::whole_world(Id::of(Purpose::new("recall.block_test"), &[b"here"]));
+        let mut rows: Vec<RowAsked> = (0..)
+            .zip(["blue", "green", "red"])
+            .map(|(n, text)| RowAsked {
+                n,
+                kind: core_memory::shapes::KIND_RECORD,
+                place,
+                text: text.into(),
+                fields: Default::default(),
+                occurred: None,
+                learned: 0,
+                legs: Default::default(),
+            })
+            .collect();
+        rows[0].fields.insert("title".into(), "Cobalt".into());
+        let docs: Vec<_> = rows.iter().map(Document::of).collect();
+        let query = Query::new("cobalt silver copper zinc nickel", &config);
+        let i = query.terms["cobalt"];
+        let stats = WordCorpusStats {
+            documents: 100,
+            term_df: [("cobalt".into(), 1)].into(),
+        };
+        let local = Corpus::new(&docs, &query, &config, None);
+        let visible = Corpus::new(&docs, &query, &config, Some(&stats));
+        assert_eq!(visible.average, 2.0);
+        assert_eq!(visible.idf[i], (99.5_f64 / 1.5).ln_1p());
+        assert!(local.idf[i] < 3.0 && visible.idf[i] >= 3.0);
+    }
+}
