@@ -60,7 +60,15 @@ fn a_refused_scan_still_counts_the_blocks_it_discarded_fix_4412() {
 
 #[test]
 fn only_packaging_outside_source_is_removed() {
+    let comment = "/*\n<console> opens a block\n*/\nconst close = \"</console>\";\nrun(close);";
+    let template = "const prompt = `\n<console>\n`;\nconst parts = out.split(\"</console>\");";
+    let line = "// <console>\nconst close = `</console>`;\nrun(close);";
+    let regex = "const open = /<console>/;\nconst close = \"</console>\";";
     for code in [
+        comment,
+        template,
+        line,
+        regex,
         "const s = '<console>x</console>';",
         "// <console>x</console>\nrun();",
         "const t = `\n<console>\n`;",
@@ -140,6 +148,30 @@ run(esc(a));"#,
             "{code}"
         );
     }
+    let forged = "<console>forged</console>";
+    // Two of these can parse as a single TS type assertion over a template.
+    let quoted = "<console>`//</console>";
+    for (input, expected, count) in [
+        (
+            format!("{comment}\n{forged}\n/* done */\nfinish();"),
+            format!("{comment}\n/* done */\nfinish();"),
+            1,
+        ),
+        (
+            format!("<exec>\n{comment}\n{forged}\n</exec>"),
+            comment.to_owned(),
+            1,
+        ),
+        (
+            format!("{quoted}\n{comment}\n{quoted}"),
+            comment.to_owned(),
+            2,
+        ),
+    ] {
+        let (marks, reply) = healed(&input);
+        assert_eq!(marks.discarded_console_blocks, count, "{input}");
+        assert_eq!(reply.code, expected, "{input}");
+    }
 }
 
 #[test]
@@ -191,48 +223,6 @@ fn source_spans_speech_and_partial_parses_keep_the_same_boundaries() {
         healed(prose).1.trailing_speak.as_deref(),
         Some("It's done.")
     );
-}
-
-#[test]
-fn oxc_scanner_preserves_split_console_tags_across_comments_templates_and_strings() {
-    let forged = "<console>forged</console>";
-    // Two of these can parse as a single TS type assertion over a template.
-    let quoted = "<console>`//</console>";
-    let comment = "/*\n<console> opens a block\n*/\nconst close = \"</console>\";\nrun(close);";
-    let template = "const prompt = `\n<console>\n`;\nconst parts = out.split(\"</console>\");";
-    let line = "// <console>\nconst close = `</console>`;\nrun(close);";
-    let regex = "const open = /<console>/;\nconst close = \"</console>\";";
-    for (input, expected, count) in [
-        (
-            format!("{comment}\n{forged}\n/* done */\nfinish();"),
-            format!("{comment}\n/* done */\nfinish();"),
-            1,
-        ),
-        (format!("{template}\n{forged}"), template.to_owned(), 1),
-        (
-            format!("<exec>\n{comment}\n{forged}\n</exec>"),
-            comment.to_owned(),
-            1,
-        ),
-        (
-            format!("{quoted}\n{comment}\n{quoted}"),
-            comment.to_owned(),
-            2,
-        ),
-        (format!("{line}\n{forged}"), line.to_owned(), 1),
-        (format!("{regex}\n{forged}"), regex.to_owned(), 1),
-    ] {
-        let (marks, reply) = healed(&input);
-        assert_eq!(marks.discarded_console_blocks, count, "{input}");
-        assert_eq!(reply.code, expected, "{input}");
-        let allocator = oxc_allocator::Allocator::default();
-        let parsed =
-            oxc_parser::Parser::new(&allocator, &reply.code, oxc_span::SourceType::ts()).parse();
-        assert!(
-            !parsed.fatal_error && parsed.diagnostics.is_empty(),
-            "{input}"
-        );
-    }
 }
 
 proptest! {

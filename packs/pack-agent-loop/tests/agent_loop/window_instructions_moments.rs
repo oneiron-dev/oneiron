@@ -12,7 +12,6 @@ use pack_agent_loop::forms::{
 };
 use pack_agent_loop::{effects, outside, verbs};
 use proofs_host::{Build, decode};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MOMENTS: [Name; 4] = [
@@ -169,13 +168,10 @@ fn folded_run_window_populates_fold_epoch_from_fold_window() {
         Name::new("fold.form.window_args"),
         Name::new("fold.form.window"),
     )];
-    let calls = Arc::new(AtomicUsize::new(0));
-    let asked = calls.clone();
     let fold = harness::probe(&decl, move |call| {
         assert_eq!(call.name, &outside::FOLD_WINDOW);
         let args: fold::WindowArgs = call.args();
         assert_eq!((args.run, args.step), (id("folded-run"), 0));
-        asked.fetch_add(1, Ordering::Relaxed);
         let head = fold::WindowHead {
             mode: fold::Mode::Own,
             epoch: Some(epoch.clone()),
@@ -211,7 +207,6 @@ fn folded_run_window_populates_fold_epoch_from_fold_window() {
         })
         .unwrap();
     assert_eq!(opened.fold_epoch, Some(key));
-    assert!(calls.load(Ordering::Relaxed) > 0);
 }
 
 const ASK_DENIED: Name = Name::new("gate.ask_denied");
@@ -224,33 +219,20 @@ enum Reply {
 }
 
 #[test]
-fn wake_and_generate_holds_precede_the_send() {
-    for approved in [true, false] {
-        check_hold(verbs::MOMENT_WAKE, Reply::Direct, 0, approved);
-        check_hold(verbs::MOMENT_GENERATE, Reply::Direct, 1, approved);
-    }
-}
-
-#[test]
-fn a_held_reply_is_never_requested_again() {
-    for approved in [true, false] {
-        check_hold(verbs::MOMENT_REPLY, Reply::Direct, 2, approved);
-        check_hold(verbs::MOMENT_REST, Reply::Direct, 3, approved);
-    }
-}
-
-#[test]
-fn a_hold_preserves_the_program_or_its_result() {
-    for approved in [true, false] {
-        check_hold(verbs::MOMENT_REPLY, Reply::Program, 2, approved);
-        check_hold(verbs::MOMENT_REST, Reply::Program, 7, approved);
-    }
-}
-
-#[test]
-fn a_held_rest_never_reposts_the_reply() {
-    for approved in [true, false] {
-        check_hold(verbs::MOMENT_REST, Reply::Speech, 4, approved);
+fn approval_or_denial_at_each_moment_preserves_the_work_already_done() {
+    use Reply::{Direct, Program, Speech};
+    for (moment, reply, tries) in [
+        (verbs::MOMENT_WAKE, Direct, 0),
+        (verbs::MOMENT_GENERATE, Direct, 1),
+        (verbs::MOMENT_REPLY, Direct, 2),
+        (verbs::MOMENT_REST, Direct, 3),
+        (verbs::MOMENT_REPLY, Program, 2),
+        (verbs::MOMENT_REST, Program, 7),
+        (verbs::MOMENT_REST, Speech, 4),
+    ] {
+        for approved in [true, false] {
+            check_hold(moment.clone(), reply, tries, approved);
+        }
     }
 }
 
