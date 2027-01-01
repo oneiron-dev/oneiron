@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 /// A parameter that would choose the model or the route: the binding does that (old `route_selector_override`).
 const ROUTE_SELECTORS: [&str; 4] = ["model", "models", "route", "provider"];
 
-/// The bounds of a call, checked before anything is bound or sent.
-pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
+/// The quote and the slot must use the same parameters after route filtering.
+pub(super) fn check(call: &CallAsked) -> Result<BTreeMap<String, String>, Refusal> {
     let Some((inner, _)) = call.bind.peel_on_device() else {
         return Err(Refusal::new(
             FailureClass::InvalidRequest.word(),
@@ -48,10 +48,22 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
     if let Some(fault) = call.schema.as_ref().and_then(|schema| schema_fit::fault(schema)) {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the call's schema cannot hold a reply ({fault}): nothing is sent")));
     }
-    if crate::forms::wire_params(&call.params, Locality::ThirdParty).is_none() {
-        return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {} is not a JSON array of parameter names", crate::forms::OWN_SERVER_ONLY_PARAM)));
+    wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).ok_or_else(|| {
+        Refusal::new(
+            FailureClass::InvalidRequest.word(),
+            format!("the parameter {} is not a JSON array of parameter names", crate::forms::OWN_SERVER_ONLY_PARAM),
+        )
+    })
+}
+
+pub(super) fn rung(offer: &str, kind: CallKind, call: CallAsked) -> RungAsked {
+    RungAsked {
+        offer: offer.to_owned(),
+        kind,
+        ends_when_held: call.nobody_waits,
+        call,
+        rung_of_walk: true,
     }
-    Ok(())
 }
 
 /// Gate and Line refusals before a paid attempt can start. A declined ask is not a budget
@@ -118,7 +130,7 @@ fn keep(act: &Act<'_>, record: SlotRecord) -> Result<(), Refusal> {
 /// A kind of call: bind, then walk.
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let asked: CallAsked = read(&act.input.args, "the call")?;
-    check(&asked)?;
+    let params = check(&asked)?;
     let deadline = CallDeadline::of_caller(asked.deadline);
     // The first call of every run: at the first run it binds, at a later one the Gate hands the kept binding.
     let Bound { at: bound_at, offers: bound, first_provider } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
@@ -211,8 +223,6 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     "the rows needed to quote a bound attempt are gone: nothing is sent again",
                 ));
             };
-            let params = wire_params(&asked.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
-                .unwrap_or_default();
             let units = quote::request_units(model, provider, kind, &asked, &params);
             Some(quote::required_quote(&model.prices, &units))
         } else {
@@ -222,13 +232,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             keep(act, SlotRecord::Start(amount))?;
         }
         let input = ActInput {
-            args: encode(&RungAsked {
-                offer: name.clone(),
-                kind,
-                call: asked.clone(),
-                ends_when_held: asked.nobody_waits,
-                rung_of_walk: true,
-            }),
+            args: encode(&rung(name, kind, asked.clone())),
             amount,
             binds,
             ..ActInput::default()
@@ -457,14 +461,26 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
     }
 }
 
-/// `model.choose`: one typed question, asked of the role `choose`: task and model descriptions in, one model and
-/// its effort out, and where the question was answered. The answer is a name and a state, never the reply's words.
-pub(super) fn choose(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let asked: ChooseAsked = read(&act.input.args, "the choice")?;
+pub(super) fn choice_call(asked: &ChooseAsked) -> Result<CallAsked, Refusal> {
     if asked.models.is_empty() || asked.models.len() > bounds::LIST_ENTRIES {
         return Err(Refusal::new(words::OVER_BOUND, format!("a choice is among 1 to {} models", bounds::LIST_ENTRIES)));
     }
-    let call = CallAsked { bind: Bind::Role("choose".to_string()), messages: model_facts::choice_messages(&asked.task, &asked.models), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: None, nobody_waits: false, voice: None };
+    Ok(CallAsked {
+        bind: Bind::Role("choose".to_owned()),
+        messages: model_facts::choice_messages(&asked.task, &asked.models),
+        tools: Vec::new(),
+        params: BTreeMap::new(),
+        schema: None,
+        deadline: None,
+        nobody_waits: false,
+        voice: None,
+    })
+}
+
+/// Return only the chosen model, effort and where the question was answered.
+pub(super) fn choose(act: &Act<'_>) -> Result<Answer, Refusal> {
+    let asked: ChooseAsked = read(&act.input.args, "the choice")?;
+    let call = choice_call(&asked)?;
     let answered: CallAnsweredWithHost = match act.core.call_verb(
         &verbs::GENERATE,
         &ActInput {
