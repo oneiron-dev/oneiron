@@ -30,7 +30,7 @@ pub use forms_compute::names;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = names::PACK_COMPUTE;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ComputeBody {
@@ -69,5 +69,7 @@ pub mod purposes {
     pub const ORDER: Purpose = Purpose::new("compute.order.v1");
     /// A lease: its create's key.
     pub const LEASE: Purpose = Purpose::new("compute.lease.v1");
-    pub const ALL: [Purpose; 2] = [ORDER, LEASE];
+    /// What the labels at the providers are made from: the world the accounts stand in.
+    pub const SCOPE: Purpose = Purpose::new("compute.scope.v1");
+    pub const ALL: [Purpose; 3] = [ORDER, LEASE, SCOPE];
 }

@@ -1,15 +1,28 @@
-//! The body of the compute pack. This build holds the declaration alone: every entry checks who calls it and refuses
-//! with `compute.not_built`, so an installed pack answers nothing it does not know and places, rents and pays nothing.
-//! While `compute.enabled` is off its loops find nothing to do, and say nothing.
+//! The body of the compute pack: who may call each entry, what each reads, and the rows it answers with. The rules
+//! themselves are the pure modules beside this one.
+//!
+//! An entry whose body is not written yet refuses with `compute.not_built`. While `compute.enabled` is off the loops
+//! find nothing to do, and say nothing.
 
-use crate::names::{key, op, verb as verbs, words};
+mod catalog;
+mod settings;
+
+pub use settings::Settings;
+
+use crate::forms::seen::Written;
+use crate::forms::stored::Kept;
+use crate::forms::{V1, Versioned, encode, read_whole};
+use crate::names::{op, verb as verbs, words};
 use crate::{PACK, declaration};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead,
+    Pin, read_input,
 };
+use serde::Serialize;
 
 pub struct ComputeBody {
     declaration: Declaration,
@@ -29,6 +42,14 @@ impl Default for ComputeBody {
     }
 }
 
+/// What every entry works with.
+pub(crate) struct Entry<'a> {
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+    pub input: InputRead,
+}
+
 impl CompiledBody for ComputeBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
@@ -38,29 +59,43 @@ impl CompiledBody for ComputeBody {
         &self,
         name: &Name,
         cx: &ActContext,
-        _view: &dyn View,
-        _input: &[u8],
+        view: &dyn View,
+        input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let no_verb = || Refusal::new(words::NOT_FOUND, format!("{PACK} has no verb {name}"));
+        let no_verb = || refuse(words::NOT_FOUND, format!("{PACK} has no verb {name}"));
         let verb = self.declaration.verbs.iter().find(|v| &v.name == name);
         let verb = verb.ok_or_else(no_verb)?;
         if self.declaration.jobs.iter().any(|job| &job.name == name) {
             own_act(cx, core)?;
         }
-        // No order and no lease stands in a vault of this build: a loop has work only once the Owner lets the pack in.
-        let loops = [verbs::LOOP_PLACE, verbs::LOOP_METER, verbs::LOOP_SWEEP];
-        let on = cx.settings.get(&key::ENABLED).and_then(Value::as_bool);
-        if loops.contains(name) && on != Some(true) {
+        if [verbs::LOOP_PLACE, verbs::LOOP_METER, verbs::LOOP_SWEEP].contains(name)
+            && !Settings(cx).enabled()
+        {
             return Ok(Answer::default());
         }
         if verb.fills.is_some() {
             told_by_a_provider(cx, core)?;
         }
-        Err(Refusal::new(
-            words::NOT_BUILT,
-            format!("{name} is declared and its body is not written yet"),
-        ))
+        let input = read_input(verb, &cx.place, input)?;
+        let entry = Entry {
+            cx,
+            view,
+            core,
+            input,
+        };
+        match name {
+            n if n == &verbs::ACCOUNT_BIND => entry.bind_account(),
+            n if n == &verbs::BUCKET_ENROLL => entry.enroll_bucket(),
+            n if n == &verbs::POLICY_PUT => entry.put_policy(),
+            n if n == &verbs::POLICY_REVOKE => entry.revoke_policy(),
+            n if n == &verbs::DRAW_RULE_PUT => entry.put_draw_rule(),
+            n if n == &verbs::PROVIDER_DRAIN => entry.drain_provider(),
+            _ => Err(refuse(
+                words::NOT_BUILT,
+                format!("{name} is declared and its body is not written yet"),
+            )),
+        }
     }
 
     fn hook(
@@ -74,17 +109,50 @@ impl CompiledBody for ComputeBody {
     }
 }
 
+pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+/// The row is not as the caller saw it.
+pub(crate) fn stale(what: &str) -> Refusal {
+    refuse(
+        words::STALE_ROW,
+        format!("{what} changed since it was read: read it again"),
+    )
+}
+
+pub(crate) fn not_found(what: &str) -> Refusal {
+    refuse(
+        words::NOT_FOUND,
+        format!("no {what} of this id stands here"),
+    )
+}
+
+pub(crate) fn answer<T: Serialize>(value: &T, batch: Batch) -> Answer {
+    Answer {
+        output: encode(value),
+        batch,
+        ..Answer::default()
+    }
+}
+
+/// What a write answers: ids and words alone.
+pub(crate) fn written(about: Id, word: Name, batch: Batch) -> Answer {
+    let said = Written { v: V1, about, word };
+    answer(&said, batch)
+}
+
 /// A job runs by the pack's own firing: its verb called by hand, or by another body, does nothing.
 fn own_act(cx: &ActContext, core: &dyn CoreCalls) -> Result<(), Refusal> {
     if cx.is_own_act_of(&PACK) && !core.called_by_a_body() {
         return Ok(());
     }
     let why = format!("a job of {PACK} runs by its own firing alone");
-    Err(Refusal::new(words::NOT_OWN_ACT, why))
+    Err(refuse(words::NOT_OWN_ACT, why))
 }
 
 /// A word on a create or a command is a provider's, said in that provider's own act. Which provider was asked is in
-/// the attempt's row, which the entry compares once it is built.
+/// the attempt's row, which the entry compares.
 fn told_by_a_provider(cx: &ActContext, core: &dyn CoreCalls) -> Result<Name, Refusal> {
     let told = core.calling_pack().filter(|pack| cx.is_own_act_of(pack));
     told.ok_or_else(|| {
@@ -93,6 +161,66 @@ fn told_by_a_provider(cx: &ActContext, core: &dyn CoreCalls) -> Result<Name, Ref
             op::UP_TOLD,
             op::EXEC_TOLD
         );
-        Refusal::new(words::NOT_THE_PROVIDER, why)
+        refuse(words::NOT_THE_PROVIDER, why)
     })
+}
+
+/// Which rows an entry looks for.
+#[derive(Clone, Copy)]
+pub(crate) enum Cut<'a> {
+    /// The rows at the act's place and inside it; for a job of the whole vault, every one.
+    Inside,
+    /// The rows that hold for this place: what the Owner set there or around it.
+    Around(&'a Place),
+}
+
+impl Entry<'_> {
+    /// The arguments: whole, and of this version.
+    fn args<T: Versioned>(&self) -> Result<T, Refusal> {
+        let bad = || {
+            refuse(
+                words::BAD_FORM,
+                "the arguments do not read as the verb's form",
+            )
+        };
+        read_whole(&self.input.args).ok_or_else(bad)
+    }
+
+    fn own(&self) -> bool {
+        self.cx.is_own_act_of(&PACK)
+    }
+
+    fn reaches(&self, cut: Cut<'_>, row: &Row) -> bool {
+        match cut {
+            Cut::Inside => self.own() || row.place.is_inside(&self.cx.place),
+            Cut::Around(place) => place.is_inside(&row.place),
+        }
+    }
+
+    /// The row of a key, as it stands. One out of reach is one that is not there.
+    fn find<T: Kept>(&self, key: &RowKey, cut: Cut<'_>) -> Option<(Row, T)> {
+        let row = self.view.get(key)?;
+        let form = T::of(&row)?;
+        self.reaches(cut, &row).then_some((row, form))
+    }
+
+    /// Every row of a kind in reach whose key begins so, in the order of the keys.
+    fn all<T: Kept>(&self, prefix: &[u8], cut: Cut<'_>) -> Vec<(Row, T)> {
+        let rows = self.view.scan(&T::KIND, prefix).into_iter();
+        rows.filter(|(_, row)| self.reaches(cut, row))
+            .filter_map(|(_, row)| T::of(&row).map(|form| (row, form)))
+            .collect()
+    }
+
+    /// The Owner decided this call himself: in person, for himself, and through no program.
+    fn by_the_owner(&self) -> Result<(), Refusal> {
+        let direct = !self.core.called_by_a_body()
+            && self.cx.actor == self.cx.for_whom
+            && self.cx.actor_is_owner(&self.core.owners()?)
+            && self.core.grant_basis().is_direct_owner();
+        let why = "only an Owner does this, in person and for himself";
+        direct
+            .then_some(())
+            .ok_or_else(|| refuse(words::NOT_OWNER, why))
+    }
 }

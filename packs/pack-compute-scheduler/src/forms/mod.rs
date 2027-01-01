@@ -1,7 +1,16 @@
 //! The forms of the pack's verbs and of the port it offers. Every one is published: the types are the crate
-//! `forms-compute`'s, handed on here. The pack's stored rows are its own and stand here too, once they are built.
+//! `forms-compute`'s, handed on here. The pack's stored rows are its own: [`catalog`] holds what the Owner enrolled and
+//! what the providers' meters said, [`work`] the attempts, the leases and what stands at a provider, and [`stored`]
+//! the keys they stand under.
 
+pub mod catalog;
+pub mod stored;
+pub mod work;
+
+pub use catalog::*;
 pub use forms_compute::*;
+pub use stored::Kept;
+pub use work::*;
 
 use core_pack_api::FormWalker;
 use core_pack_api::rows::store::RowKey;
