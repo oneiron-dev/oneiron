@@ -162,21 +162,7 @@ impl Turn {
         );
         let p = &house.p;
         let turn = house.post(Some(&p.lead), p, "talk.turn.post", &words, "Incomplete");
-        let about = NativeStep {
-            vault: named.vault.clone(),
-            resident: named.person.clone(),
-            session: wake.session.clone(),
-            turn: Some(turn.clone()),
-            order: None,
-            attempt: None,
-            ordinal: 0,
-            operation: String::new(),
-            tool: None,
-            input: [0; 32],
-            policy: [0; 32],
-            call: String::new(),
-            after: None,
-        };
+        let about = ports::about(wake, &turn, &Value::Null);
         Turn {
             binding: Binding {
                 writer: seats.builder,

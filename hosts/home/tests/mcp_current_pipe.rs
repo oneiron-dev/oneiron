@@ -4,6 +4,16 @@ use proofs_host::mcp::{page, revision};
 use proofs_host::program::{Home, task, with};
 use serde_json::{Value, json};
 
+pub(super) fn all_served_versions() -> Value {
+    json!([
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+    ])
+}
+
 #[test]
 fn stateless_and_legacy() {
     let home = Home::with(&["tasks"]);
@@ -26,16 +36,7 @@ fn stateless_and_legacy() {
     assert!(alone[0].contains("\"2025-06-18\"") && alone[4].contains("\"2025-11-25\""));
     mcp.meta = revision(json!({}));
     let found = mcp.result("server/discover", json!({}));
-    assert_eq!(
-        found["supportedVersions"],
-        json!([
-            "2026-07-28",
-            "2025-11-25",
-            "2025-06-18",
-            "2025-03-26",
-            "2024-11-05"
-        ])
-    );
+    assert_eq!(found["supportedVersions"], all_served_versions());
     for (line, answer) in legacy.iter().zip(&alone) {
         assert_eq!(&mcp.line(line), answer);
         mcp.meta = revision(json!({"extensions": {"io.modelcontextprotocol/tasks": {}}}));

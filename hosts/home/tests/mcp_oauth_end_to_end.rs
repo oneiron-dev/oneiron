@@ -1,15 +1,17 @@
 //! Owner consent, OAuth session lifetime and projected tools on the live MCP HTTP door.
 
-use crate::mcp_wire::{HttpReply, current_msg, free_loopback_addr, post, raw_http};
+use crate::mcp_http_access::seat_note_args;
+use crate::mcp_http_served_on_loopback::{bind_loopback_door, call_tool_msg, parsed};
+use crate::mcp_wire::{HttpReply, current_msg, post, raw_http};
 use host_mcp::oauth::{parse_form_unique, percent_encode, pkce_s256_challenge};
-use proofs_host::program::{Home, Staying, note, program, said, with};
+use proofs_host::program::{Home, Staying, program, with};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 
 const PUBLIC_HOST: &str = "mcp.example.test";
 const PUBLIC_ENDPOINT: &str = "https://mcp.example.test/mcp";
@@ -151,6 +153,11 @@ impl Client<'_> {
         (access, refresh, connection)
     }
 
+    fn check_in(&mut self, state: &str) -> (String, String, Value) {
+        let verifier = format!("e2e-verifier-with-plenty-of-unreserved-chars-{state}");
+        self.mint(&verifier, state, Approval::CheckIn)
+    }
+
     fn record(&mut self, tokens: Value) -> (String, String) {
         let access = tokens["access_token"].as_str().unwrap().to_owned();
         let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
@@ -177,10 +184,6 @@ impl Client<'_> {
             assert!(!text.contains(secret.as_str()), "leaked raw token or code");
         }
     }
-}
-
-fn command_json(output: Output) -> Value {
-    serde_json::from_str(&said(output)).unwrap()
 }
 
 fn only_active_family(list: &Value) -> &str {
@@ -214,18 +217,9 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
     let create_grant = home.give_at(&place, alice.holder(), &["notes.create"], json!("Ordinary"));
 
-    command_json(home.run(["mcp-books", "issuer", PUBLIC_ISSUER, "--scope", SCOPE_MCP]));
-    command_json(home.run(["mcp-books", "public-endpoint", PUBLIC_ENDPOINT]));
-    let door_addr = free_loopback_addr();
-    home.set_machine(
-        "machine.mcp_http_listen",
-        json!({"Text": door_addr.to_string()}),
-    );
-    assert_eq!(
-        home.ask("status", json!({}))["result"]["mcp_http_door"],
-        door_addr.to_string()
-    );
-
+    parsed(home.run(["mcp-books", "issuer", PUBLIC_ISSUER, "--scope", SCOPE_MCP]));
+    parsed(home.run(["mcp-books", "public-endpoint", PUBLIC_ENDPOINT]));
+    let door_addr = bind_loopback_door(&home);
     let oauth = |args: &[&str]| {
         home.program()
             .arg("mcp-oauth")
@@ -235,7 +229,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
             .output()
             .unwrap()
     };
-    let cli = |args: &[&str]| command_json(oauth(args));
+    let cli = |args: &[&str]| parsed(oauth(args));
     let bad_serve = oauth(&[
         "serve",
         "--listen",
@@ -264,7 +258,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     for (subject, path) in [("owner-attempt", &keys_dir), ("owner-alias", &owner_alias)] {
         assert!(!add(subject, path, &[]).status.success(), "{subject}");
     }
-    let seat_added = command_json(add(
+    let seat_added = parsed(add(
         "alice",
         &alice.folder,
         &["--tools", "notes.create,notes.list"],
@@ -391,22 +385,13 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         );
     };
     let call = |token: &str, id, name: &str, args: &Value| {
-        let params = json!({"name":name, "arguments":{"args":args,"view":"whole"}});
-        let reply = post_mcp(token, &current_msg(id, "tools/call", params));
+        let reply = post_mcp(token, &call_tool_msg(id, name, args.clone()));
         reply.check(200);
         reply
     };
     let (access, refresh, connection) = client.mint(verifier, "e2e-state-1", ConsentCode);
     projection(&access, 1, &["notes_create", "notes_list", "reply_more"]);
-    let create_args = with(
-        &note(
-            "observation",
-            "OAuthRemoteNote",
-            "Written via OAuth 2.1 remote connector",
-            &[],
-        ),
-        json!({"source":"Observed"}),
-    );
+    let create_args = seat_note_args("OAuthRemoteNote", "Written via OAuth 2.1 remote connector");
     let created = call(&access, 2, "notes_create", &create_args);
     assert_eq!(created.json()["result"]["isError"], false);
     assert!(
@@ -433,20 +418,12 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     assert_eq!(replay.json()["error"], "invalid_grant");
     invalid(&retry, 61);
 
-    let (access, _, _) = client.mint(
-        "e2e-verifier-three-with-plenty-of-unreserved-chars-01234567",
-        "e2e-state-3",
-        CheckIn,
-    );
+    let (access, _, _) = client.check_in("e2e-state-3");
     list(&access, 7).check(200);
     post_form(addr, "/oauth/revoke", &form_encode(&[("token", &access)])).check(200);
     invalid(&access, 8);
 
-    let (access, refresh, connection) = client.mint(
-        "e2e-verifier-revoke-with-plenty-of-unreserved-chars-012345",
-        "vault-revoke",
-        CheckIn,
-    );
+    let (access, refresh, connection) = client.check_in("vault-revoke");
     list(&access, 55).check(200);
     assert!(
         home.owner("mcp.oauth.revoke", json!({"connection":connection}))
@@ -478,28 +455,20 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     invalid(&signed_out, 55);
     client.refresh(&refresh).check(400);
 
-    let (access, refresh, new_id) = client.mint(
-        "e2e-verifier-four-with-plenty-of-unreserved-chars-012345678",
-        "e2e-state-4",
-        CheckIn,
-    );
+    let (access, refresh, new_id) = client.check_in("e2e-state-4");
     assert_ne!(old_id, new_id);
     invalid(&signed_out, 55);
     home.take_back(&create_grant);
     let denied = call(&access, 9, "notes_create", &create_args);
     assert_eq!(denied.json()["result"]["isError"], true);
     assert!(denied.body.contains("grant.missing_power"));
-    command_json(home.run(["mcp-books", "revoke", "--subject", "alice"]));
+    parsed(home.run(["mcp-books", "revoke", "--subject", "alice"]));
     invalid(&access, 10);
     let after = client.refresh(&refresh);
     after.check(400);
     assert_eq!(after.json()["error"], "invalid_grant");
 
-    let (mut access, mut refresh, connection) = client.mint(
-        "e2e-verifier-five-with-plenty-of-unreserved-chars-012345678",
-        "e2e-state-5",
-        CheckIn,
-    );
+    let (mut access, mut refresh, connection) = client.check_in("e2e-state-5");
     list(&access, 11).check(200);
     let connections = || cli(&["connection", "list"]);
     let set_length = |id: &str, length: &str| {
@@ -520,7 +489,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
 
     // Both the vault and the CLI must retain each change across the next refresh.
     for length in ["7d", "until_revoked"] {
-        let updated = command_json(set_length(family, length));
+        let updated = parsed(set_length(family, length));
         assert_eq!(updated["session_length"], length);
         let row = vault_row(&connection);
         assert_eq!(row["length"], length);
@@ -548,11 +517,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     invalid(&access, 12);
     assert!(!set_length(family, "7d").status.success());
 
-    let (access, _, connection) = client.mint(
-        "e2e-verifier-six-with-plenty-of-unreserved-chars-0123456789",
-        "e2e-state-6",
-        CheckIn,
-    );
+    let (access, _, connection) = client.check_in("e2e-state-6");
     list(&access, 13).check(200);
     let listed = connections();
     let family = only_active_family(&listed);
@@ -572,16 +537,12 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         "--reply-view",
         "model",
     ];
-    let changed = command_json(add("alice", &alice.folder, &options));
+    let changed = parsed(add("alice", &alice.folder, &options));
     assert_eq!(changed["tools"], json!(["notes.list"]));
     assert_eq!(changed["reply_budget"], 8000);
     assert_eq!(changed["reply_view"], "model");
 
-    let (access, _, _) = client.mint(
-        "e2e-verifier-seven-with-plenty-of-unreserved-chars-01234567",
-        "e2e-state-7",
-        CheckIn,
-    );
+    let (access, _, _) = client.check_in("e2e-state-7");
     projection(&access, 130, &["notes_list", "reply_more"]);
     let clients = cli(&["client", "list"]);
     client.no_secrets(&clients.to_string());

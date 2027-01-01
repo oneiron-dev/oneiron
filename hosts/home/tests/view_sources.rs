@@ -338,7 +338,7 @@ fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() 
         ..ReviseArgs::of(task)
     };
     revise(&mut v, &again);
-    let after = view(&mut v, None, sources);
+    let after = view(&mut v, None, sources.clone());
     for n in 0..2 {
         assert_eq!(before[n]["state"], ran("Finished", "draw the plan"));
         assert_eq!(after[n]["state"], ran("Finished", "draw it again"));
@@ -352,26 +352,16 @@ fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() 
         (&program["writer"], &program["source"]),
         (&json!("Human"), &json!("UserStated"))
     );
+    // With review enabled, only the inline text waits. The saved program still sees the edit.
+    v.set_open(&keys::OUTSIDE_CODE_REVIEW, true);
+    let reviewed = view(&mut v, None, sources);
+    assert_eq!(reviewed[0]["state"], ran("AwaitingReview", ""));
+    assert_eq!(reviewed[1]["state"], ran("Finished", "draw it again"));
     let rows = v.stored_rows();
     assert!(
         rows.iter()
             .all(|(_, row)| !row.kind.as_str().starts_with("codemode."))
     );
-}
-
-#[test]
-fn handed_text_awaits_its_review_beside_the_owners_saved_program() {
-    let mut v = vault();
-    v.set_open(&keys::OUTSIDE_CODE_REVIEW, true);
-    let task = task(&mut v, "draw the plan");
-    let (_, source) = saved_text(&mut v, LINE);
-    let sources = json!([
-        on_task(LINE, json!("Vault"), GET, task),
-        on_task("", source, GET, task),
-    ]);
-    let answers = view(&mut v, None, sources);
-    assert_eq!(answers[0]["state"], ran("AwaitingReview", ""));
-    assert_eq!(answers[1]["state"], ran("Finished", "draw the plan"));
 }
 
 #[test]
@@ -388,6 +378,7 @@ fn a_view_starts_nothing_that_writes_or_leaves_the_vault() {
         question(FAR, json!(task)),
         on_task(code, json!("Vault"), CANCEL, task),
         question(SLY, json!(task)),
+        question(WHERE, json!(task)),
     ]);
     let answers = view(&mut v, None, sources);
     let said = [
@@ -397,6 +388,8 @@ fn a_view_starts_nothing_that_writes_or_leaves_the_vault() {
         &answers[3]["state"]["Rows"]["output"],
     ];
     assert_eq!(said, [&json!(READ_WROTE); 4], "{answers:?}");
+    // A source with no place of its own is read where the view is.
+    assert_eq!(answers[4]["state"]["Rows"]["output"], json!(project()));
     let seen: TaskSeen = v.owner(GET, &TaskRef { task }, project());
     assert!(!seen.state.is_end());
 }
@@ -448,14 +441,6 @@ fn a_pack_that_asks_is_held_to_its_own_grant_too() {
     assert_eq!(listed(&board(&mut v)), ids(&[]), "it has no sight of them");
     v.give(holder, None, &[powers::READ], at);
     assert_eq!(listed(&board(&mut v)), ids(&[task]));
-}
-
-#[test]
-fn a_question_that_names_no_place_is_read_where_the_view_is() {
-    let mut v = vault();
-    let task = task(&mut v, "draw the plan");
-    let answers = view(&mut v, None, json!([question(WHERE, json!(task))]));
-    assert_eq!(answers[0]["state"]["Rows"]["output"], json!(project()));
 }
 
 /// The flag is one more field at the end of the published form: without it the bytes are those of before, and bytes
@@ -513,35 +498,28 @@ fn a_question_is_written_as_the_read_of_a_lens() {
 }
 
 #[test]
-fn a_view_block_without_imports_still_answers_help_lazily() {
+fn a_refused_saved_block_still_links_its_record() {
     let mut v = vault();
+    let (record, source) = saved_text(&mut v, "function (");
+    let broken = block("", source, &[], &[]);
     let help = block(
         "const text = await help('tasks'); finish(text);",
         json!("Vault"),
         &[],
         &[],
     );
-    let answer = view(&mut v, None, json!([help])).remove(0);
-    let run = &answer["state"]["Ran"];
-    assert_eq!(run["state"], "Finished", "{answer}");
-    assert!(
-        run["output"].as_str().unwrap().contains("tasks"),
-        "{answer}"
-    );
-}
-
-#[test]
-fn a_refused_saved_block_still_links_its_record() {
-    let mut v = vault();
-    let (record, source) = saved_text(&mut v, "function (");
-    let broken = block("", source, &[], &[]);
-    let answer = view(&mut v, None, json!([broken])).remove(0);
+    let answers = view(&mut v, None, json!([broken, help]));
+    // The next block can use help even without imports.
+    let run = &answers[1]["state"]["Ran"];
+    assert_eq!(run["state"], "Finished", "{run}");
+    assert!(run["output"].as_str().unwrap().contains("tasks"), "{run}");
+    let answer = &answers[0];
     assert_eq!(
         answer["state"]["Refused"]["word"],
         json!(words::SCRIPT_REFUSED),
         "invalid saved JS must be refused by prepare: {answer}"
     );
-    let program = link(&answer, &record);
+    let program = link(answer, &record);
     assert_eq!(
         (&program["writer"], &program["source"]),
         (&json!("Human"), &json!("UserStated"))

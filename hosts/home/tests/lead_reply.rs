@@ -43,14 +43,9 @@ fn reply(words: &str) -> Value {
     json!({"op": "reply", "text": words})
 }
 
-#[test]
-fn a_question_is_answered_by_the_leads_reply() {
+pub(super) fn check_tide() {
     // An extra grant beyond the definition must not expand the menu.
-    assert_eq!(check_tide(&[LEAD_READS, "notes.find"]), 6);
-}
-
-pub(super) fn check_tide(grants: &[&str]) -> usize {
-    let mut lead = NativeLead::open(grants);
+    let mut lead = NativeLead::open(&[LEAD_READS, "notes.find"]);
     let question = lead.is_asked_of_the_tide();
     let [note, first, task, asked] =
         ["note", "first", "task", "asked"].map(|field| &question[field]);
@@ -83,12 +78,8 @@ pub(super) fn check_tide(grants: &[&str]) -> usize {
     let ended = lead.ends(1);
     shows!(ended, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
     let steps = "model read.1 model read.2 model read.3 model read.4 model read.5 model close";
-    let seen = whole(&lead);
-    assert_eq!(seen, steps);
+    assert_eq!(whole(&lead), steps);
     stands(&mut lead, &["At nine."], "Complete");
-    seen.split_whitespace()
-        .filter(|word| *word == "model")
-        .count()
 }
 
 #[test]

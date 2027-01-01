@@ -1814,54 +1814,43 @@ mod tests {
         }
     }
 
+    fn edit_only(mut input: Value, flag: Option<bool>, expected: Action) {
+        use Phase::{Check, Claim, Edit, End, HandIn, Plan};
+        if let Some(flag) = flag {
+            input["more"] = json!(flag);
+        }
+        let words = input.to_string();
+        assert_eq!(action::decode(Edit, &words), Some(expected));
+        for phase in [Claim, Plan, Check, HandIn, End] {
+            assert_eq!(action::decode(phase, &words), None, "{phase:?}: {words}");
+        }
+        input["extra"] = json!(true);
+        assert_eq!(action::decode(Edit, &input.to_string()), None);
+    }
+
     #[test]
     fn native_multifile_c6_action_decode_keeps_edit_and_create_in_edit_phase_with_more_flag() {
-        for (input, expected) in [
-            (
-                r#"{"op":"edit","before":"a","after":"b"}"#,
-                Action::Edit {
-                    path: None,
-                    before: "a".into(),
-                    after: "b".into(),
-                    more: false,
-                },
-            ),
-            (
-                r#"{"op":"edit","path":"src/b.rs","before":"a","after":"b","more":true}"#,
+        for flag in [None, Some(false), Some(true)] {
+            let more = flag.unwrap_or_default();
+            edit_only(
+                json!({"op":"edit","path":"src/b.rs","before":"a","after":"b"}),
+                flag,
                 Action::Edit {
                     path: Some("src/b.rs".into()),
                     before: "a".into(),
                     after: "b".into(),
-                    more: true,
+                    more,
                 },
-            ),
-            (
-                r#"{"op":"create_file","path":"src/new.rs","content":"hi"}"#,
+            );
+            edit_only(
+                json!({"op":"create_file","path":"src/new.rs","content":"hi"}),
+                flag,
                 Action::CreateFile {
                     path: "src/new.rs".into(),
                     content: "hi".into(),
-                    more: false,
+                    more,
                 },
-            ),
-            (
-                r#"{"op":"create_file","path":"src/new.rs","content":"hi","more":true}"#,
-                Action::CreateFile {
-                    path: "src/new.rs".into(),
-                    content: "hi".into(),
-                    more: true,
-                },
-            ),
-        ] {
-            assert_eq!(action::decode(Phase::Edit, input), Some(expected));
-            for other in [
-                Phase::Claim,
-                Phase::Plan,
-                Phase::Check,
-                Phase::HandIn,
-                Phase::End,
-            ] {
-                assert_eq!(action::decode(other, input), None, "{other:?}: {input}");
-            }
+            );
         }
         assert_eq!(phase_after_edit(true, true), Phase::Edit);
         assert_eq!(phase_after_edit(true, false), Phase::Check);
@@ -1872,42 +1861,25 @@ mod tests {
     fn delete_file_and_edit_batch_keep_more_only_in_the_edit_phase() {
         use host_native_tools::FileChange;
 
-        for more in [None, Some(false), Some(true)] {
-            let delete = json!({"op":"delete_file", "path":"old"});
-            let batch = json!({"op":"edit_batch", "changes":[delete]});
-            for (mut value, expected) in [
-                (
-                    delete,
-                    Action::DeleteFile {
-                        path: "old".into(),
-                        more: more.unwrap_or_default(),
-                    },
-                ),
-                (
-                    batch,
-                    Action::EditBatch {
-                        changes: vec![FileChange::DeleteFile { path: "old".into() }],
-                        more: more.unwrap_or_default(),
-                    },
-                ),
-            ] {
-                if let Some(flag) = more {
-                    value["more"] = json!(flag);
-                }
-                let input = value.to_string();
-                assert_eq!(action::decode(Phase::Edit, &input), Some(expected));
-                for phase in [
-                    Phase::Claim,
-                    Phase::Plan,
-                    Phase::Check,
-                    Phase::HandIn,
-                    Phase::End,
-                ] {
-                    assert_eq!(action::decode(phase, &input), None, "{phase:?}: {input}");
-                }
-                value["extra"] = json!(true);
-                assert_eq!(action::decode(Phase::Edit, &value.to_string()), None);
-            }
+        let delete = json!({"op":"delete_file", "path":"old"});
+        for flag in [None, Some(false), Some(true)] {
+            let more = flag.unwrap_or_default();
+            edit_only(
+                delete.clone(),
+                flag,
+                Action::DeleteFile {
+                    path: "old".into(),
+                    more,
+                },
+            );
+            edit_only(
+                json!({"op":"edit_batch", "changes":[delete]}),
+                flag,
+                Action::EditBatch {
+                    changes: vec![FileChange::DeleteFile { path: "old".into() }],
+                    more,
+                },
+            );
         }
         let nested =
             r#"{"op":"edit_batch","changes":[{"op":"delete_file","path":"old","more":true}]}"#;

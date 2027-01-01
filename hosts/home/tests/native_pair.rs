@@ -19,11 +19,11 @@ use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_home::linked;
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
-use host_node::detached::{Dispatch, Product};
+use host_node::detached::Dispatch;
 use host_node::door;
 use host_node::hook;
 use host_node::native_job;
-use host_node::outside::local_scope::{LocalScope, UNIT, UnitSpec};
+use host_node::outside::local_scope::{LocalScope, UnitSpec};
 use host_node::program::Units;
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu};
@@ -935,8 +935,6 @@ impl Lab {
         create.brief.done_means = vec![COMMAND.into(), EXPECT.into()];
         let made = self.home.owner("tasks.create", json!(create));
         let task = read(&made["task"]);
-        let gives = json!({"gives": [{"task": task, "to": builder}]});
-        self.home.by(&self.pine.lead, "tasks.dispatch", gives);
         Work {
             builder,
             carrier,
@@ -952,7 +950,6 @@ impl Lab {
         let people = [&self.builder, &self.helper].map(person);
         let work = self.work(name, people, self.own, self.own_room);
         let task = work.task;
-        let assignment: DispatchSeen = read(&self.home.dispatched(&self.pine.lead, &json!(task)));
         let input = fs::read(self.home.file("mirror/data/in.txt")).unwrap();
         let spec = UnitSpec {
             entry: "bin/worker".into(),
@@ -961,80 +958,31 @@ impl Lab {
             tasks: 16,
             grace_ms: 1_000,
         };
-        let pin = WorkloadPin {
-            scope_form: UNIT,
-            spec: postcard::to_allocvec(&spec).unwrap(),
-            args: vec![
-                spec.entry.clone(),
-                "data/in.txt".into(),
-                hex::encode(&file_hash(&input)),
-            ],
-            outputs: ["RESULT", "VERDICT", "COMPLETE"].map(String::from).into(),
-            network: NETWORK_NONE,
-            require: vec![],
-            request: Request {
-                threads: 1,
-                memory_mib: 64,
-                disk_mib: 64,
-                devices: vec![],
-                tools: vec![],
-                whole_machine: false,
-            },
-            retry_safe: false,
-            resumable: false,
-        };
-        let pinned: WorkloadRef = self.home.typed(
-            &self.pine.lead,
-            &self.home.place,
-            gpu::WORKLOAD_PIN.as_str(),
-            &pin,
-        );
-        let ticket = id(&format!("ticket {name}"));
-        let reference = format!("ticket:{}", ticket.to_hex());
-        let request = read(&self.home.asks_for(&self.pine.lead, "job", &reference));
         let longest = WAIT.as_millis() as u64;
-        let dispatch = Dispatch {
-            ticket,
-            target: ReturnPath {
-                place: self.orders,
-                room: self.orders_room,
-                request,
-                task: assignment.task,
-                dispatch: assignment.given,
-                lead: person(&self.pine.lead),
-                carrier: person(&self.pine.carrier),
-                grant: read(&json!(self.pine.grant)),
-                attempt: assignment.attempt,
+        let hash = file_hash(&input);
+        let ticket = self.home.ticket_to(
+            &self.pine,
+            (&json!(task), &self.builder),
+            name,
+            longest,
+            |pin, order| {
+                pin["spec"] = json!(postcard::to_allocvec(&spec).unwrap());
+                pin["args"] = json!([spec.entry, "data/in.txt", hex::encode(&hash)]);
+                pin["request"]["threads"] = json!(1);
+                pin["request"]["disk_mib"] = json!(64);
+                order["wait"] = json!({"Until": now_ms() + longest});
             },
-            assignment,
-            order: PlaceArgs {
-                workload: pinned.workload,
-                request: None,
-                cutoff_ms: Some(longest),
-                limits: Limits {
-                    machines: vec![self.machine],
-                    ..Limits::default()
-                },
-                wishes: Wishes::default(),
-                class: OrderClass::Normal,
-                wait: Wait::Until(Moment(now_ms() + longest)),
-                retry_on: vec![],
-                rent_from: None,
-                after: None,
-                output_to: Some(request),
-            },
-            role: "build".into(),
-            difficulty: Difficulty::Hard,
-            need: "source".into(),
-            prompt: "Make the pears green.".into(),
-            product: Product::Result,
-            unit: "second".into(),
-            entry: spec.entry.clone(),
-            inputs: vec![("data/in.txt".into(), file_hash(&input))],
-            deadline: Moment(now_ms() + 2 * longest),
-            effort: None,
-            offer: None,
-        };
+        );
+        // Only the dispatch goes to the chooser. The offer determines the remaining fields.
+        let dispatch: Dispatch = read(&with(
+            &ticket,
+            json!({
+                "role": "build", "product": "Result", "effort": null, "offer": null,
+                "need": "source", "prompt": "Make the pears green.",
+                "entry": spec.entry, "inputs": [["data/in.txt", hash]],
+                "deadline": now_ms() + 2 * longest,
+            }),
+        ));
         let ticket: JobTicket = read(&self.home.chosen(&self.pine, &json!(dispatch)));
         let files = folder(&self.home.file(&format!("native/{name}")));
         let write = |file: &str, words: Value| protected(&files.join(file), &words);
@@ -1597,6 +1545,8 @@ fn attached(lab: &Lab, name: &str) -> Option<Left> {
     lab.clock_world(kit);
     let people = [&builder, &carrier].map(person);
     let work = lab.work(&format!("attached-{name}"), people, kit, room);
+    let gives = json!({"gives": [{"task": work.task, "to": work.builder}]});
+    lab.home.by(&lab.pine.lead, "tasks.dispatch", gives);
     let harness = lab.harness(&work);
     let profile = lab.attached_profile(name, [&builder, &carrier], (kit, room), &harness);
     let before = lab.applied();

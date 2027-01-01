@@ -1,7 +1,8 @@
 //! Live HTTP/1.1 framing, admission and paging against the loopback server.
 //! Observe signed dispatch at the seat door separately from the Owner's live settings reads.
 
-use crate::mcp_http_access::{Books, ISSUER, NOW, Registry, Seats};
+use crate::mcp_current_pipe::all_served_versions;
+use crate::mcp_http_access::{Books, ISSUER, NOW, Registry, Seats, seat_note_args};
 use crate::mcp_wire::{
     HttpReply, REVISION, connect, current_msg, current_msg_with_caps, finish_pages, one_reply,
     request, success,
@@ -9,12 +10,12 @@ use crate::mcp_wire::{
 use host_mcp::http::{
     DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, Limits, LoopbackServer, Resource,
 };
-use host_mcp::{DoorStart, HELD_REPLIES, PROTOCOL_VERSIONS, Replies, START_FIELD, Server};
+use host_mcp::{DoorStart, HELD_REPLIES, Replies, START_FIELD, Server};
 use host_node::door;
 use host_node::forms::Forms;
 use proofs_host::between::Between;
-use proofs_host::mcp::page;
-use proofs_host::program::{Home, Seat as LabSeat, note, task, wait_within, with, world};
+use proofs_host::mcp::{page, revision};
+use proofs_host::program::{Home, Seat as LabSeat, task, wait_within, with, world};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -30,12 +31,20 @@ const ORIGIN_OK: &str = "https://client.example.test";
 const EVENTS_EXT: &str = "io.modelcontextprotocol/events";
 const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+const DUPLICATE_METHOD: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":21,"method":"tools/list","method":"server/discover","#,
+    r#""params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+    r#""io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+);
 
-fn seat_note_args(title: &str, text: &str) -> Value {
-    with(
-        &note("observation", title, text, &[]),
-        json!({"source": "Observed"}),
-    )
+fn resource_at(addr: SocketAddr, issuer: &str, scope: &str, metadata_path: &str) -> Resource {
+    Resource {
+        endpoint: format!("http://{addr}/mcp"),
+        metadata_url: format!("http://{addr}{metadata_path}"),
+        origins: vec![ORIGIN_OK.into()],
+        issuer: issuer.into(),
+        scope: scope.into(),
+    }
 }
 
 fn read_live_limits(owner_door: &Path, place: &Value) -> io::Result<Limits> {
@@ -88,13 +97,7 @@ impl RunningServer {
     ) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let resource = Resource {
-            endpoint: format!("http://{addr}/mcp"),
-            metadata_url: format!("http://{addr}{metadata_path}"),
-            origins: vec![ORIGIN_OK.to_string()],
-            issuer: issuer.to_string(),
-            scope: scope.to_string(),
-        };
+        let resource = resource_at(addr, issuer, scope, metadata_path);
         let server =
             LoopbackServer::from_listeners(addr, vec![listener], resource.clone()).unwrap();
         let clock = Arc::new(Mutex::new(NOW));
@@ -175,6 +178,18 @@ impl RunningServer {
         self.send_wire(request(method, target, headers, body).as_bytes())
     }
 
+    fn json_request(&self, body: &str, extra: &[(&str, &str)]) -> String {
+        let host = self.addr.to_string();
+        let len = body.len().to_string();
+        let mut headers = vec![
+            ("Host", host.as_str()),
+            ("Content-Type", "application/json"),
+            ("Content-Length", len.as_str()),
+        ];
+        headers.extend_from_slice(extra);
+        request("POST", "/mcp", &headers, body)
+    }
+
     fn post_json(&self, bearer: &str, extra: &[(&str, &str)], body: &str) -> HttpReply {
         let mut headers = vec![("MCP-Protocol-Version", REVISION)];
         headers.extend_from_slice(extra);
@@ -182,19 +197,16 @@ impl RunningServer {
     }
 
     fn post_legacy(&self, bearer: &str, extra: &[(&str, &str)], body: &str) -> HttpReply {
-        let host = self.addr.to_string();
-        let len = body.len().to_string();
         let auth = format!("Bearer {bearer}");
-        let mut hdrs: Vec<(&str, &str)> = vec![
-            ("Host", &host),
+        let mut headers = vec![
             ("Origin", ORIGIN_OK),
-            ("Content-Type", "application/json"),
             ("Accept", "application/json, text/event-stream"),
-            ("Content-Length", &len),
-            ("Authorization", &auth),
+            ("Authorization", auth.as_str()),
         ];
-        hdrs.extend_from_slice(extra);
-        self.send_raw("POST", "/mcp", &hdrs, body)
+        headers.extend_from_slice(extra);
+        let reply = self.send_wire(self.json_request(body, &headers).as_bytes());
+        assert!(!format!("{:?}{}", reply.headers, reply.body).contains(bearer));
+        reply
     }
 }
 
@@ -210,10 +222,7 @@ impl Drop for RunningServer {
 fn verb_calls(asked: &[Value], verb: &str) -> usize {
     asked
         .iter()
-        .filter(|v| {
-            v.get("method").and_then(Value::as_str) == Some("call")
-                && v.pointer("/params/verb").and_then(Value::as_str) == Some(verb)
-        })
+        .filter(|v| v["method"] == "call" && v["params"]["verb"] == verb)
         .count()
 }
 
@@ -238,28 +247,17 @@ fn assert_clean_transport_headers(resp: &HttpReply, asked: &[Value], bearers: &[
             "{ct}"
         );
     }
+    let requests = serde_json::to_string(asked).unwrap();
     for bearer in bearers {
-        assert!(!resp.body.contains(bearer));
-        for (k, v) in &resp.headers {
+        assert!(!resp.body.contains(bearer), "bearer leaked in HTTP body");
+        for (name, value) in &resp.headers {
             assert!(
-                !k.contains(bearer) && !v.contains(bearer),
-                "bearer leaked to header"
+                !name.contains(bearer) && !value.contains(bearer),
+                "bearer leaked in HTTP headers"
             );
         }
-        for req in asked {
-            assert!(
-                !req.to_string().contains(bearer),
-                "bearer leaked to seat door"
-            );
-        }
+        assert!(!requests.contains(bearer), "bearer leaked to seat door");
     }
-}
-
-fn all_served_versions() -> Value {
-    let versions: Vec<&str> = std::iter::once(REVISION)
-        .chain(PROTOCOL_VERSIONS.iter().copied())
-        .collect();
-    json!(versions)
 }
 
 #[test]
@@ -283,11 +281,6 @@ fn one_post_one_reply() {
     );
 
     let defaults_snapshot = home.owner("setting.read", json!(LEAD_DEFAULTS_KEY));
-    let unset_limits = Limits::from_lead_defaults(&defaults_snapshot).unwrap();
-    assert_eq!(unset_limits.header_bytes(), Some(DEFAULT_HTTP_HEADER_BYTES));
-    assert_eq!(unset_limits.body_bytes(), Some(DEFAULT_HTTP_BODY_BYTES));
-    assert_eq!(unset_limits.io_ms(), None);
-
     // Missing mcp group fails closed before accepting traffic.
     let mut without_mcp = defaults_snapshot["value"].clone();
     without_mcp["Map"].as_object_mut().unwrap().remove("mcp");
@@ -296,13 +289,7 @@ fn one_post_one_reply() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let bound = listener.local_addr().unwrap();
     let local = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let resource = |addr: SocketAddr| Resource {
-        endpoint: format!("http://{addr}/mcp"),
-        metadata_url: format!("http://{addr}{METADATA}"),
-        origins: vec![ORIGIN_OK.into()],
-        issuer: ISSUER.into(),
-        scope: "notes.read".into(),
-    };
+    let resource = |addr| resource_at(addr, ISSUER, "notes.read", METADATA);
     for bad in [
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, bound.port())),
         local(0),
@@ -343,15 +330,11 @@ fn one_post_one_reply() {
         let pad = "h".repeat(20_000);
         let padded = format!("{}{discover}", " ".repeat(1_100_000));
         for (body, extra) in [(&discover, Some(("X-Pad", pad.as_str()))), (&padded, None)] {
-            let len = body.len().to_string();
-            let mut headers = vec![("Host", host.as_str()), ("Origin", ORIGIN_OK)];
+            let mut headers = vec![("Origin", ORIGIN_OK), ("Accept", "application/json")];
             headers.extend(extra);
-            headers.extend([
-                ("Content-Type", "application/json"),
-                ("Accept", "application/json"),
-                ("Content-Length", &len),
-            ]);
-            server.send_raw("POST", "/mcp", &headers, body).check(200);
+            server
+                .send_wire(server.json_request(body, &headers).as_bytes())
+                .check(200);
         }
         let mut slow = server.connect();
         let part1 = format!(
@@ -408,21 +391,16 @@ fn one_post_one_reply() {
         assert_eq!(smeta.json()["resource"], suffixed.resource.endpoint);
     }
 
-    let disc_len = discover.len().to_string();
-    let disc = server.send_raw(
-        "POST",
-        "/mcp",
+    let wire = server.json_request(
+        &discover,
         &[
-            ("Host", &host),
             ("Origin", ORIGIN_OK),
-            ("Content-Type", "application/json"),
             ("Accept", "application/json, text/event-stream"),
-            ("Content-Length", &disc_len),
             ("MCP-Protocol-Version", REVISION),
             ("Mcp-Method", "server/discover"),
         ],
-        &discover,
     );
+    let disc = server.send_wire(wire.as_bytes());
     disc.check(200);
 
     assert_eq!(disc.header("Content-Type"), Some("application/json"));
@@ -517,10 +495,7 @@ fn one_post_one_reply() {
     }
     let cancelled = json!({
         "jsonrpc":"2.0", "method":"notifications/cancelled",
-        "params":{"requestId":2,"_meta":{
-            "io.modelcontextprotocol/protocolVersion":REVISION,
-            "io.modelcontextprotocol/clientCapabilities":{}
-        }}
+        "params":{"requestId":2,"_meta":revision(json!({}))}
     });
     let reply = server.post_json(
         alice_bearer,
@@ -553,23 +528,17 @@ fn one_post_one_reply() {
     assert_eq!(elicited["result"]["resultType"], "input_required");
     assert_ne!(form(6, json!({}))["result"]["resultType"], "input_required");
 
+    let auth = format!("Bearer {bob_bearer}");
     let bob_post = |body: &str, method, name: Option<&str>| {
-        let len = body.len().to_string();
-        let auth = format!("Bearer {bob_bearer}");
         let mut headers = vec![
-            ("Host", host.as_str()),
             ("Origin", ORIGIN_OK),
-            ("Content-Type", "application/json"),
             ("Accept", "application/json"),
-            ("Content-Length", &len),
-            ("Authorization", &auth),
+            ("Authorization", auth.as_str()),
             ("MCP-Protocol-Version", REVISION),
             ("Mcp-Method", method),
         ];
-        if let Some(name) = name {
-            headers.push(("Mcp-Name", name));
-        }
-        request("POST", "/mcp", &headers, body)
+        headers.extend(name.map(|name| ("Mcp-Name", name)));
+        server.json_request(body, &headers)
     };
     let create = |id, title: &str, words: &str| {
         let args = seat_note_args(title, words);
@@ -643,19 +612,12 @@ fn unsigned_stops_before_read() {
 
     let discover = current_msg(1, "server/discover", json!({}));
     let large_header = |body: &str| {
-        server.send_raw(
-            "POST",
-            "/mcp",
-            &[
-                ("Host", &host),
-                ("X-Pad", &"x".repeat(600)),
-                ("Content-Type", "application/json"),
-                ("Content-Length", &body.len().to_string()),
-            ],
-            body,
-        )
+        let wire = server.json_request(body, &[("X-Pad", &"x".repeat(600))]);
+        server.send_wire(wire.as_bytes())
     };
-    large_header(&discover).check(200);
+    let found = large_header(&discover).ok();
+    assert_eq!(found["result"]["resultType"], "complete");
+    server.no_admission();
 
     let orig_snapshot = home.owner("setting.read", json!(LEAD_DEFAULTS_KEY));
     let mut overridden = orig_snapshot["value"].clone();
@@ -721,18 +683,8 @@ fn unsigned_stops_before_read() {
         current_msg(4, "events/list", json!({})),
         current_msg(5, "tasks/get", json!({"taskId": "v1.x"})),
     ] {
-        let len = body.len().to_string();
-        let resp = server.send_raw(
-            "POST",
-            "/mcp",
-            &[
-                ("Host", &host),
-                ("Content-Type", "application/json"),
-                ("Accept", "application/json"),
-                ("Content-Length", &len),
-            ],
-            &body,
-        );
+        let wire = server.json_request(&body, &[("Accept", "application/json")]);
+        let resp = server.send_wire(wire.as_bytes());
         resp.check(401);
 
         let www = resp.header("WWW-Authenticate").unwrap();
@@ -763,12 +715,11 @@ fn unsigned_stops_before_read() {
     let bare = [host_header];
     let signed = [host_header, bearer];
     let empty = [host_header, ("Content-Length", "0")];
-    let metadata = "/.well-known/oauth-protected-resource";
     for (method, path, headers, status, allow) in [
         ("GET", "/mcp", &signed[..], 405, Some("POST")),
         ("DELETE", "/mcp", &signed, 405, Some("POST")),
         ("OPTIONS", "/mcp", &bare, 405, Some("POST")),
-        ("POST", metadata, &empty, 405, Some("GET")),
+        ("POST", METADATA, &empty, 405, Some("GET")),
         ("GET", "/sse", &bare, 404, None),
         ("POST", "/messages", &empty, 404, None),
     ] {
@@ -839,107 +790,60 @@ fn unsigned_stops_before_read() {
     );
     rejected(server.truncated(&partial), 400, "truncated body");
 
-    let batch_two = format!("[{list_body},{discover}]");
-    let batch_one = format!("[{list_body}]");
-    let multi_rpc = format!("{list_body}{list_body}");
-    let dup_keys = concat!(
-        r#"{"jsonrpc":"2.0","id":21,"method":"tools/list","method":"server/discover","#,
-        r#""params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{}}}}"#,
-    );
     let july_inited = json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized",
-        "params": {
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": REVISION,
-                "io.modelcontextprotocol/clientCapabilities": {}
-            }
-        }
-    })
-    .to_string();
+        "params": {"_meta":revision(json!({}))}
+    });
     let call_find = current_msg(
         24,
         "tools/call",
         json!({"name": "notes.find", "arguments": {"args": {"words": "x"}}}),
     );
 
-    for (label, extra_hdrs, body) in [
-        ("JSON batch of 2", vec![], batch_two.as_str()),
-        ("JSON batch of 1", vec![], batch_one.as_str()),
-        ("multiple RPCs in one body", vec![], multi_rpc.as_str()),
-        ("duplicate JSON keys", vec![], dup_keys),
-        (
-            "inconsistent Mcp-Method",
-            vec![("Mcp-Method", "tools/call")],
-            list_body.as_str(),
-        ),
-        (
-            "stray Mcp-Name on tools/list",
-            vec![("Mcp-Name", "notes.find")],
-            list_body.as_str(),
-        ),
-        (
-            "inconsistent Mcp-Name on tools/call",
-            vec![("Mcp-Method", "tools/call"), ("Mcp-Name", "notes.create")],
-            call_find.as_str(),
-        ),
-        (
-            "July-enveloped notifications/initialized refused",
-            vec![("Mcp-Method", "notifications/initialized")],
-            july_inited.as_str(),
-        ),
-        (
-            "legacy initialize with mismatched MCP-Protocol-Version: 2026-07-28 header",
-            vec![],
-            legacy_init.as_str(),
-        ),
-    ] {
-        let resp = server.post_json(alice_bearer, &extra_hdrs, body);
-        assert_eq!(resp.status, 400, "{label}: {}", resp.body);
+    let malformed = |headers: &[(&str, &str)], body: &str| {
+        let reply = server.post_json(alice_bearer, headers, body);
+        assert_eq!(reply.status, 400, "{headers:?} {body}: {}", reply.body);
+        assert_clean_transport_headers(&reply, &spy.asked()[mark..], &all_bearers);
+    };
+    malformed(&[], &format!("[{list_body},{discover}]"));
+    malformed(&[], &format!("[{list_body}]"));
+    malformed(&[], &format!("{list_body}{list_body}"));
+    malformed(&[], DUPLICATE_METHOD);
+    malformed(&[("Mcp-Method", "tools/call")], &list_body);
+    malformed(&[("Mcp-Name", "notes.find")], &list_body);
+    malformed(
+        &[("Mcp-Method", "tools/call"), ("Mcp-Name", "notes.create")],
+        &call_find,
+    );
+    malformed(
+        &[("Mcp-Method", "notifications/initialized")],
+        &july_inited.to_string(),
+    );
+    malformed(&[], &legacy_init);
 
-        assert_clean_transport_headers(&resp, &spy.asked()[mark..], &all_bearers);
-    }
-
-    // Inconsistent MCP-Protocol-Version header vs body -> 400; consistent unsupported version
-    // inside July _meta -> 400 + -32022 advertising all served revisions.
-    {
-        let bad_ver_body = json!({
-            "jsonrpc": "2.0",
-            "id": 25,
-            "method": "tools/list",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2025-11-25",
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
-            }
-        })
-        .to_string();
-        let mismatch = server.post_json(alice_bearer, &[], &bad_ver_body);
-        mismatch.check(400);
-
-        let len = bad_ver_body.len().to_string();
-        let unsup = server.send_raw(
-            "POST",
-            "/mcp",
-            &[
-                ("Host", &host),
-                ("Origin", ORIGIN_OK),
-                ("Content-Type", "application/json"),
-                ("Accept", "application/json"),
-                ("Content-Length", &len),
-                ("Authorization", &auth),
-                ("MCP-Protocol-Version", "2025-11-25"),
-                ("Mcp-Method", "tools/list"),
-            ],
-            &bad_ver_body,
-        );
-        unsup.check(400);
-        let parsed = unsup.json();
-        assert_eq!(parsed["error"]["code"], -32022);
-        assert_eq!(parsed["error"]["data"]["supported"], all_served_versions());
-    }
+    let mut meta = revision(json!({}));
+    meta["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    let unsupported = json!({
+        "jsonrpc": "2.0", "id": 25, "method": "tools/list", "params": {"_meta": meta}
+    })
+    .to_string();
+    server.post_json(alice_bearer, &[], &unsupported).check(400);
+    let wire = server.json_request(
+        &unsupported,
+        &[
+            ("Origin", ORIGIN_OK),
+            ("Accept", "application/json"),
+            ("Authorization", auth.as_str()),
+            ("MCP-Protocol-Version", "2025-11-25"),
+            ("Mcp-Method", "tools/list"),
+        ],
+    );
+    let reply = server.send_wire(wire.as_bytes());
+    reply.check(400);
+    let error = &reply.json()["error"];
+    assert_eq!(error["code"], -32022);
+    assert_eq!(error["data"]["supported"], all_served_versions());
     assert!(
         spy.asked()[mark..].is_empty(),
         "all pre-dispatch rejections must make 0 vault calls: {:?}",
@@ -982,7 +886,7 @@ fn pages_require_fresh_admission() {
     );
 
     let cedar_payload = "cedar-paged-secret-segment-alpha-beta-gamma ".repeat(30);
-    home.note("observation", "CedarPaged", &cedar_payload, &[]);
+    let cedar = home.note("observation", "CedarPaged", &cedar_payload, &[]);
 
     let spy = Between::new(&home.seats, |_| None);
     let alice_bearer = "bearer-pages-alice-01";
@@ -1053,6 +957,15 @@ fn pages_require_fresh_admission() {
     let decoded = finish(alice_bearer, 2, &cursor, initial);
     assert_eq!(decoded["output"][0]["note"]["title"], "CedarPaged");
     let cedar_note_key = decoded["output"][0]["note"]["key"].clone();
+
+    let doc = json!({"args":{"document":{"entity":cedar["note"]}}});
+    let first = call(&server, alice_bearer, 20, "memory_read_document_at", doc);
+    let (handle, _) = first_page(first);
+    refused(more(&server, bob_bearer, 21, &handle));
+    let (live, _) = first_page(more(&server, alice_bearer, 22, &handle));
+    server.books.lock().unwrap().revoke(alice_bearer, true);
+    more(&server, alice_bearer, 23, &live).check(401);
+    server.books.lock().unwrap().revoke(alice_bearer, false);
 
     let legacy = |token: &str, id: i64, name: &str, arguments: Value| {
         let body = json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name,"arguments":arguments}});
@@ -1265,12 +1178,7 @@ fn chunked_transfer_encoding_and_proxy_framing() {
 
     let session = chunked("chunked", "Mcp-Session-Id: sess-1\r\n", &list_chunks);
     server.send_wire(&session).check(400);
-    let dup_keys = concat!(
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","method":"server/discover","#,
-        r#""params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{}}}}"#,
-    )
-    .as_bytes();
+    let dup_keys = DUPLICATE_METHOD.as_bytes();
     let dup = encode_chunks(&[&dup_keys[..32], &dup_keys[32..]], "");
     server.send_wire(&chunked("chunked", "", &dup)).check(400);
 

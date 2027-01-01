@@ -15,10 +15,8 @@ use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::{SettingPlace, Value as SettingValue};
-use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use host_node::door::{self, OwnKey};
-use host_node::hook;
 use laboratory::Scope;
 use pack_gpu_jobs::{
     self as gpu, forms as gpu_forms, jobs as gpu_jobs, keys as gpu_keys, verbs as gpu_verbs,
@@ -27,7 +25,7 @@ use pack_gpu_jobs::{
 use pack_notes as notes;
 use pack_talk::{self as talk, powers as talk_powers};
 use pack_tasks::{self as tasks, forms as task_forms, verbs as task_verbs};
-use proofs_host::program::{Staying, said, text, with};
+use proofs_host::program::{Staying, note, read, said, text, wait_within, with};
 use proofs_host::{Build, Machine, Vault, decode, done, shows};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -36,7 +34,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TASKS_EXT: &str = "io.modelcontextprotocol/tasks";
 const SCOPE_PACK: Name = Name::new("testscope");
@@ -167,18 +165,9 @@ impl Lab<'_> {
             .arg(&self.socket)
             .arg("--place")
             .arg(json!(place).to_string())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.home.path());
-        for name in [
-            hook::AS_VAR,
-            hook::PLACE_VAR,
-            hook::SESSION_VAR,
-            hook::ROOM_VAR,
-            hook::TABLE_VAR,
-            door::DOOR_VAR,
-            host_mcp::BUDGET_VAR,
-        ] {
-            cmd.env_remove(name);
-        }
         McpPipe(Staying::started(&mut cmd))
     }
 
@@ -288,17 +277,12 @@ impl Lab<'_> {
 
         let ticket_id = tid(&format!("ticket-{label}"));
         let reference = format!("ticket:{}", ticket_id.to_hex());
-        let note_args = notes::forms::CreateArgs {
-            kind: "observation".into(),
-            title: format!("request job: {reference}"),
-            text: reference,
-            tags: vec!["request".into(), "request-job".into()],
-            about: Vec::new(),
-            overrides: Default::default(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-            origin: None,
-        };
+        let note_args: notes::forms::CreateArgs = read(&note(
+            "observation",
+            &format!("request job: {reference}"),
+            &reference,
+            &["request", "request-job"],
+        ));
         let notes::forms::Created { note: request, .. } =
             self.raw(Some(&lead.key), notes::verbs::CREATE, &note_args);
 
@@ -622,11 +606,10 @@ fn with_lab(test: impl FnOnce(&Lab<'_>)) {
             opening.forms = vec![talk::forms, tasks::forms, notes::forms, gpu::forms];
             proofs_host::open(opening).serve(&server_socket).unwrap();
         });
-        let started = Instant::now();
-        while UnixStream::connect(&socket).is_err() {
-            assert!(!server.is_finished() && started.elapsed() < Duration::from_secs(20));
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_within(Duration::from_secs(20), "builder task door", || {
+            assert!(!server.is_finished(), "the host ended early");
+            UnixStream::connect(&socket).ok()
+        });
         struct StopDoor(PathBuf);
         impl Drop for StopDoor {
             fn drop(&mut self) {
@@ -773,8 +756,7 @@ fn ticket_until_verified_return() {
         let placed = carrier.ask(10, "tools/call", place, true);
         ordinary(&placed, false);
         let order_hex = text(&placed["result"]["structuredContent"]["output"]["order"]);
-        let order =
-            proofs_host::program::read(&placed["result"]["structuredContent"]["output"]["order"]);
+        let order = read(&placed["result"]["structuredContent"]["output"]["order"]);
         assert_eq!(lab.owner_order_count(), 1);
         let replay = lead.ask(101, "tools/call", authorize, true);
         in_progress(&replay);
@@ -999,22 +981,18 @@ fn only_the_lead_can_poll_or_stop() {
         working(&reply);
         let task = text(&reply["result"]["taskId"]);
 
-        let methods = |key: &str| {
-            [
-                ("tasks/get", json!({})),
-                (
-                    "tasks/update",
-                    json!({"inputResponses":{(key):{"action":"accept"}}}),
-                ),
-                ("tasks/cancel", json!({})),
-            ]
-        };
-        for (method, extra) in methods("a") {
-            let real = lead.ask(21, method, with(&extra, json!({"taskId":task})), false);
+        let update = json!({"inputResponses":{"k":{"action":"accept"}}});
+        let methods = [
+            ("tasks/get", json!({})),
+            ("tasks/update", update),
+            ("tasks/cancel", json!({})),
+        ];
+        for (method, extra) in &methods {
+            let real = lead.ask(21, method, with(extra, json!({"taskId":task})), false);
             let bogus = lead.ask(
                 22,
                 method,
-                with(&extra, json!({"taskId":"not-a-task-id"})),
+                with(extra, json!({"taskId":"not-a-task-id"})),
                 false,
             );
             assert_eq!(real["error"]["code"], -32021, "{method}: {real}");
@@ -1033,8 +1011,8 @@ fn only_the_lead_can_poll_or_stop() {
                 ("unkeyed owner", &mut owner),
                 ("wrong place", &mut wrong_place),
             ] {
-                for (method, extra) in methods("k") {
-                    let params = with(&extra, json!({"taskId":task}));
+                for (method, extra) in &methods {
+                    let params = with(extra, json!({"taskId":task}));
                     let reply = pipe.ask(id, method, params, true);
                     assert_eq!(reply["error"], missing, "{who} {method}: {reply}");
                 }

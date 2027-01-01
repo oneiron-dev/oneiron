@@ -6,10 +6,9 @@ use proofs_host::program::{Home, PATIENCE, Seat, note, output, task, text, with,
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const TICK_DEADLINE: Duration = Duration::from_secs(10);
@@ -398,106 +397,66 @@ fn refusal_stays_open_until_grant_held_rows_never_leak_and_revoked_key_disconnec
     author.wire.close().unwrap();
 }
 
-// Keep both sockets open while dropping traffic in both directions.
-#[derive(Default)]
-struct Relay {
-    frozen: AtomicBool,
-    stop: AtomicBool,
-}
-
-impl Relay {
-    fn copy(&self, mut src: TcpStream, mut dst: TcpStream) {
-        src.set_read_timeout(Some(Duration::from_millis(25)))
-            .unwrap();
-        dst.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 4096];
-        while !self.stop.load(Ordering::SeqCst) {
-            match src.read(&mut buf) {
-                Ok(0) => break,
-                Ok(_) if self.frozen.load(Ordering::SeqCst) => continue,
-                Ok(n) if dst.write_all(&buf[..n]).is_err() => break,
-                Ok(_) => (),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = dst.shutdown(Shutdown::Write);
-    }
-}
-
-struct FreezeProxy {
-    addr: String,
-    relay: Arc<Relay>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl FreezeProxy {
-    fn start(target: String) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let relay = Arc::new(Relay::default());
-        let run = relay.clone();
-        let thread = thread::spawn(move || {
-            let (client, _) = listener.accept().unwrap();
-            if run.stop.load(Ordering::SeqCst) {
-                return;
-            }
-            let server = TcpStream::connect(target).unwrap();
-            let from_client = client.try_clone().unwrap();
-            let to_server = server.try_clone().unwrap();
-            thread::scope(|scope| {
-                scope.spawn(|| run.copy(from_client, to_server));
-                run.copy(server, client);
-            });
-        });
-        Self {
-            addr,
-            relay,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for FreezeProxy {
-    fn drop(&mut self) {
-        self.relay.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(&self.addr);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 #[test]
 fn door_client_holder_configured_silence_beat_fires_when_path_goes_silent() {
     let home = Home::with(&["tasks"]);
     home.never_ask();
     let mia = home.seat("mia");
     home.member(&mia);
-    let proxy = FreezeProxy::start(home.ws_door());
-    let threshold = Duration::from_millis(240);
-    let beat = Beat::with_interval(threshold, Duration::from_millis(60)).unwrap();
-    let mut feed = Feed {
-        wire: home.connect_ws_with_beat(&mia, &proxy.addr, ORIGIN, Some(beat)),
-        key: mia.key(),
-        place: &home.place,
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stream = crate::mcp_wire::connect(addr, PATIENCE).unwrap();
+    let (client, _) = listener.accept().unwrap();
+    let server = TcpStream::connect(home.ws_door()).unwrap();
+
+    // Stop forwarding in both directions while keeping both sockets open.
+    for socket in [&client, &server] {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(25)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    }
+    let frozen = AtomicBool::new(false);
+    let relay = |mut src: &TcpStream, mut dst: &TcpStream| {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        let mut buf = [0; 4096];
+        while !frozen.load(Ordering::SeqCst) {
+            match src.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) if frozen.load(Ordering::SeqCst) => break,
+                Ok(n) if dst.write_all(&buf[..n]).is_err() => break,
+                Ok(_) => (),
+                Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => continue,
+                Err(_) => break,
+            }
+        }
+        frozen.store(true, Ordering::SeqCst);
     };
-    feed.tasks(1);
-    feed.snapshots([1]);
-    assert_eq!(
-        feed.wire.next_timeout(Duration::from_millis(550)).unwrap(),
-        None
-    );
-    proxy.relay.frozen.store(true, Ordering::SeqCst);
-    let began = Instant::now();
-    assert_eq!(feed.wire.next().unwrap(), Event::Silent);
-    assert!(began.elapsed() < Duration::from_secs(2));
-    let _ = feed.wire.close();
+    thread::scope(|scope| {
+        scope.spawn(|| relay(&client, &server));
+        scope.spawn(|| relay(&server, &client));
+        let threshold = Duration::from_millis(240);
+        let beat = Beat::with_interval(threshold, Duration::from_millis(60)).unwrap();
+        let uri = format!("ws://{addr}/door");
+        let key = mia.key();
+        let wire = Wire::open_with_beat(stream, &uri, ORIGIN, &key, None, Some(beat)).unwrap();
+        let mut feed = Feed {
+            wire,
+            key,
+            place: &home.place,
+        };
+        feed.tasks(1);
+        feed.snapshots([1]);
+        assert_eq!(
+            feed.wire.next_timeout(Duration::from_millis(550)).unwrap(),
+            None
+        );
+        assert!(!frozen.swap(true, Ordering::SeqCst));
+        let began = Instant::now();
+        assert_eq!(feed.wire.next().unwrap(), Event::Silent);
+        assert!(began.elapsed() < Duration::from_secs(2));
+        let _ = feed.wire.close();
+    });
 }

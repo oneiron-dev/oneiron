@@ -92,8 +92,7 @@ fn runs(lead: &NativeLead) -> (usize, usize) {
 
 #[test]
 fn a_question_takes_one_ask_where_it_took_six() {
-    let asks = |lead: &NativeLead| steps(lead).matches("model").count();
-    assert_eq!(lead_reply::check_tide(&[LEAD_READS]), 6);
+    lead_reply::check_tide();
     let all = [LEAD_READS, LEAD_WORKS, LEAD_PROGRAMS, "notes.find"];
     let mut lead = NativeLead::of(Line::Program, &all);
     let tide = lead.is_asked_of_the_tide();
@@ -115,7 +114,7 @@ for (const [seen, words] of [
 await reply("At nine.");"#
     ));
     shows!(lead.ends(1), {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
-    assert_eq!((asks(&lead), &steps(&lead)[..]), (1, "model program close"));
+    assert_eq!(steps(&lead), "model program close");
     let reads = "board.room_pin.read memory.read_document_at notes.brief.view notes.find \
         talk.read.turn tasks.get";
     let reply = "talk.read.room talk.turn.post";

@@ -1,5 +1,6 @@
 //! Home serves MCP on loopback. Each request resolves its bearer against the current
 //! host-kept books and acts with that seat's live grants.
+use crate::mcp_http_access::{ISSUER, seat_note_args};
 use crate::mcp_wire::{
     HttpReply, IO_TIMEOUT, connect, current_msg, finish_pages, free_loopback_addr, one_reply, post,
     post_wire, raw_http, read_http_reply, success,
@@ -8,9 +9,10 @@ use host_mcp::http::books::{BearerDigest, Books};
 use host_mcp::http::{DEFAULT_HTTP_IO_TIMEOUT, Limits};
 use host_node::door;
 use proofs_host::mcp::page;
-use proofs_host::program::{Home, Seat, fed, note, said, task, text, with, word, world};
+use proofs_host::program::{Home, Seat, fed, said, task, text, with, word, world};
+use proofs_host::shows;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -22,7 +24,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCOPE_MCP: &str = "mcp";
-const ISSUER: &str = "https://issuer.example.test";
 const METADATA: &str = "/.well-known/oauth-protected-resource";
 const SCOPED: &str = "/.well-known/oauth-protected-resource/mcp";
 
@@ -43,7 +44,7 @@ fn books(home: &Home, args: &[&str]) -> Value {
     parsed(out)
 }
 
-fn parsed(out: Output) -> Value {
+pub(super) fn parsed(out: Output) -> Value {
     serde_json::from_str(&said(out)).unwrap()
 }
 
@@ -102,50 +103,22 @@ impl<'a> Registration<'a> {
     }
 }
 
-// The external front owns the association between residents and raw bearers.
-// Home receives only the bearer on POST /mcp and must resolve the seat itself.
-struct Front {
-    issuer: String,
-    door: SocketAddr,
-    sessions: BTreeMap<String, String>,
+fn loopback(home: &Home, addr: SocketAddr) -> String {
+    let issuer = format!("http://{}", free_loopback_addr());
+    configure_issuer(home, &issuer, SCOPE_MCP);
+    bind_at(home, addr);
+    issuer
 }
 
-impl Front {
-    fn at(home: &Home, door: SocketAddr) -> Self {
-        let issuer = format!("http://{}", free_loopback_addr());
-        configure_issuer(home, &issuer, SCOPE_MCP);
-        bind_at(home, door);
-        Self {
-            issuer,
-            door,
-            sessions: BTreeMap::new(),
-        }
-    }
-
-    fn issue(&mut self, resident: &str, bearer: &str) {
-        self.sessions.insert(resident.to_owned(), bearer.to_owned());
-    }
-
-    fn enrol(&mut self, home: &Home, resident: &str, seat: &Seat, bearer: &str) -> Value {
-        self.issue(resident, bearer);
-        Registration::new(home, &self.issuer, resident, &seat.folder).add(bearer)
-    }
-
-    fn post_as(&self, resident: &str, body: &str) -> HttpReply {
-        self.post_with_bearer(Some(&self.sessions[resident]), body)
-    }
-
-    fn post_with_bearer(&self, bearer: Option<&str>, body: &str) -> HttpReply {
-        post(self.door, &self.door.to_string(), bearer, &[], body)
-    }
-
-    fn notes_list(&self, resident: &str, id: i64) -> Value {
-        let reply = self.post_as(resident, &call_tool_msg(id, "notes_list", json!({})));
-        success(reply)
-    }
+fn post_local(addr: SocketAddr, bearer: &str, body: &str) -> HttpReply {
+    post(addr, &addr.to_string(), Some(bearer), &[], body)
 }
 
-fn call_tool_msg(id: i64, tool: &str, args: Value) -> String {
+fn list_notes(addr: SocketAddr, bearer: &str) -> HttpReply {
+    post_local(addr, bearer, &call_tool_msg(1, "notes_list", json!({})))
+}
+
+pub(super) fn call_tool_msg(id: i64, tool: &str, args: Value) -> String {
     current_msg(
         id,
         "tools/call",
@@ -159,7 +132,7 @@ fn configure_issuer(home: &Home, issuer: &str, scope: &str) {
     assert_eq!(out["scope"], scope);
 }
 
-fn bind_loopback_door(home: &Home) -> SocketAddr {
+pub(super) fn bind_loopback_door(home: &Home) -> SocketAddr {
     let addr = free_loopback_addr();
     bind_at(home, addr);
     addr
@@ -195,7 +168,7 @@ fn with_the_setting_unset_nothing_listens_and_set_the_door_answers_on_that_loopb
 
     let chosen = free_loopback_addr();
     unbound(&home, chosen);
-    let front = Front::at(&home, chosen);
+    let issuer = loopback(&home, chosen);
     let meta_json = raw_http(
         chosen,
         "GET",
@@ -206,12 +179,12 @@ fn with_the_setting_unset_nothing_listens_and_set_the_door_answers_on_that_loopb
     .unwrap()
     .ok();
     assert_eq!(meta_json["resource"], json!(format!("http://{chosen}/mcp")));
-    assert_eq!(meta_json["authorization_servers"], json!([front.issuer]));
+    assert_eq!(meta_json["authorization_servers"], json!([issuer]));
     assert_eq!(meta_json["scopes_supported"], json!([SCOPE_MCP]));
 
-    let discover = front.post_with_bearer(None, &current_msg(1, "server/discover", json!({})));
-    discover.check(200);
-    assert_eq!(discover.json()["result"]["resultType"], json!("complete"));
+    let discover = current_msg(1, "server/discover", json!({}));
+    let reply = post(chosen, &chosen.to_string(), None, &[], &discover);
+    assert_eq!(reply.ok()["result"]["resultType"], "complete");
 
     // macOS need not route every address in 127/8 to the loopback interface.
     for other in [
@@ -301,68 +274,21 @@ fn two_bearers_are_judged_as_their_two_seats_and_a_verb_one_lacks_is_refused_to_
         &["memory.read", "notes.list", "notes.create"],
     );
 
-    let mut front = Front::at(&home, free_loopback_addr());
-
-    let reader_bearer = "front-bearer-reader-111111";
-    let writer_bearer = "front-bearer-writer-222222";
-    for (name, seat, token) in [
-        ("reader", &reader, reader_bearer),
-        ("writer", &writer, writer_bearer),
-    ] {
-        assert_eq!(front.enrol(&home, name, seat, token)["revoked"], false);
-    }
-    let listed = books(&home, &["list"]);
-    assert_eq!(listed["entries"].as_array().unwrap().len(), 2);
-    assert!(!listed.to_string().contains(reader_bearer));
-    assert!(!listed.to_string().contains(writer_bearer));
-    for name in ["reader", "writer"] {
-        front.notes_list(name, 1);
-    }
-
-    let create_args = with(
-        &note("observation", "Harbour", "Tide rose at dawn", &[]),
-        json!({"source": "Observed"}),
-    );
-    let denied = front
-        .post_as(
-            "reader",
-            &call_tool_msg(2, "notes_create", create_args.clone()),
-        )
-        .ok();
-    assert_eq!(denied["result"]["isError"], true);
-    assert!(denied.to_string().contains("grant.missing_power"));
-    let elsewhere = current_msg(
-        3,
-        "tools/call",
-        json!({
-            "name": "notes_create",
-            "arguments": {"args": create_args, "place": world(), "view": "whole"},
-        }),
-    );
-    assert_eq!(front.post_as("writer", &elsewhere).status, 403);
-
-    success(front.post_as("writer", &call_tool_msg(4, "notes_create", create_args)));
-    let notes = front.notes_list("reader", 5)["result"]["structuredContent"]["output"].take();
-    let notes = notes.as_array().expect("notes array");
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0]["writer"], writer.id, "must act as writer seat");
-    assert_eq!(notes[0]["title"], json!("Harbour"));
-}
-
-#[test]
-fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works() {
-    let home = notes_home();
-
-    let mut front = Front::at(&home, free_loopback_addr());
+    let addr = free_loopback_addr();
+    let issuer = loopback(&home, addr);
     let tokens = [
         "secret-resident-bearer-alice-91c7e4f2",
         "secret-resident-bearer-bob-38a5d0b6",
     ];
-    let digests = tokens.map(|token| BearerDigest::for_bearer(&front.issuer, token).to_hex());
-    for ((name, token), digest) in ["alice", "bob"].into_iter().zip(tokens).zip(&digests) {
-        let added = front.enrol(&home, name, &reader(&home, name), token);
-        assert_eq!(added["digest"], digest.as_str());
-        front.notes_list(name, 1);
+    let digests = tokens.map(|token| BearerDigest::for_bearer(&issuer, token).to_hex());
+    for (i, (name, seat)) in [("reader", &reader), ("writer", &writer)]
+        .into_iter()
+        .enumerate()
+    {
+        let added = Registration::new(&home, &issuer, name, &seat.folder).add(tokens[i]);
+        assert_eq!(added["digest"], digests[i]);
+        assert_eq!(added["revoked"], false);
+        success(list_notes(addr, tokens[i]));
     }
     let path = door::mcp_books_in(&home.machine.keys());
     assert_eq!(
@@ -377,13 +303,63 @@ fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works()
         }
     };
     digests_only(&fs::read_to_string(&path).unwrap());
-    digests_only(&books(&home, &["list"]).to_string());
+    let listed = books(&home, &["list"]);
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 2);
+    digests_only(&listed.to_string());
+
+    let [read, write] = tokens;
+    let args = seat_note_args("Harbour", "Tide rose at dawn");
+    let create = call_tool_msg(2, "notes_create", args.clone());
+    let denied = post_local(addr, read, &create).ok();
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(denied.to_string().contains("grant.missing_power"));
+    let call = |token, name: &str, arguments: Value| {
+        let params = json!({"name": name, "arguments": arguments});
+        post_local(addr, token, &current_msg(3, "tools/call", params))
+    };
+    let forged = json!({"args": args, "as": {"key": writer.folder}});
+    let denied = call(read, "notes_create", forged).ok();
+    assert!(denied.to_string().contains("grant.missing_power"));
+    fs::write(reader.folder.join("start-map"), "a local map").unwrap();
+    call(read, "start_map", json!({})).check(403);
+
+    // Both people have grants elsewhere. Neither bearer may leave its bound world.
+    let elsewhere = world();
+    for (seat, powers) in [
+        (&reader, &["memory.read"][..]),
+        (&writer, &["memory.read", "notes.create"]),
+    ] {
+        home.give_at(&elsewhere, seat.holder(), powers, json!("Ordinary"));
+    }
+    let create_at = |token, place: &Value| {
+        call(
+            token,
+            "notes_create",
+            json!({"args": args, "place": place, "view": "whole"}),
+        )
+    };
+    let nowhere = world();
+    let malformed = with(&home.place, json!({"extra":true}));
+    for place in [&elsewhere, &malformed, &nowhere] {
+        create_at(write, place).check(403);
+    }
+    create_at(read, &elsewhere).check(403);
+    call(read, "notes_list", json!({"args": {}, "place": nowhere})).check(403);
+    success(post_local(addr, write, &create));
+    let notes = success(list_notes(addr, read))["result"]["structuredContent"]["output"].take();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    shows!(notes[0], {"writer":writer.id, "title":"Harbour"});
+
+    let inside = with(&home.place, json!({"facet": {"One": nowhere["world"]}}));
+    for _ in 0..2 {
+        success(create_at(write, &inside));
+    }
 
     let revoked = books(&home, &["revoke", "--digest", &digests[0]]);
     assert_eq!(revoked["count"], 1);
     assert_eq!(revoked["revoked"], json!([digests[0]]));
     digests_only(&fs::read_to_string(&path).unwrap());
-    let after = front.post_as("alice", &call_tool_msg(2, "notes_list", json!({})));
+    let after = list_notes(addr, read);
     after.check(401);
     assert!(
         after
@@ -391,7 +367,7 @@ fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works()
             .unwrap()
             .contains("error=\"invalid_token\"")
     );
-    front.notes_list("bob", 3);
+    success(list_notes(addr, write));
 
     let cmd = &mut home.program();
     let revoked = parsed(fed(
@@ -399,9 +375,7 @@ fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works()
         tokens[1].as_bytes(),
     ));
     assert_eq!(revoked["count"], 1);
-    front
-        .post_as("bob", &call_tool_msg(4, "notes_list", json!({})))
-        .check(401);
+    list_notes(addr, write).check(401);
 }
 
 #[test]
@@ -410,11 +384,12 @@ fn unknown_and_wrongly_scoped_bearers_are_refused_as_the_landed_access_rule_stat
 
     let alice = reader(&home, "alice");
     let narrow = reader(&home, "narrow");
-    let mut front = Front::at(&home, free_loopback_addr());
-    front.enrol(&home, "alice", &alice, "front-bearer-good-scope-mcp");
+    let addr = free_loopback_addr();
+    let issuer = loopback(&home, addr);
+    let valid = "front-bearer-good-scope-mcp";
+    Registration::new(&home, &issuer, "alice", &alice.folder).add(valid);
     let restricted = "front-bearer-wrong-scope-read";
-    front.issue("narrow", restricted);
-    let mut registration = Registration::new(&home, &front.issuer, "narrow", &narrow.folder);
+    let mut registration = Registration::new(&home, &issuer, "narrow", &narrow.folder);
     registration.scope = "read-only";
     registration.add(restricted);
     let other = "front-bearer-other-issuer-999";
@@ -427,9 +402,9 @@ fn unknown_and_wrongly_scoped_bearers_are_refused_as_the_landed_access_rule_stat
     .add(other);
 
     let list = current_msg(1, "tools/list", json!({}));
-    let metadata = format!("resource_metadata=\"http://{}{METADATA}\"", front.door);
+    let metadata = format!("resource_metadata=\"http://{addr}{METADATA}\"");
     for token in [None, Some("totally-unknown-bearer-xyz"), Some(other)] {
-        let reply = front.post_with_bearer(token, &list);
+        let reply = post(addr, &addr.to_string(), token, &[], &list);
         reply.check(401);
         let www = reply.header("www-authenticate").unwrap();
         assert!(www.contains(&metadata), "{www}");
@@ -439,13 +414,13 @@ fn unknown_and_wrongly_scoped_bearers_are_refused_as_the_landed_access_rule_stat
             assert!(!www.contains("invalid_token"), "{www}");
         }
     }
-    let bad = front.post_as("narrow", &list);
+    let bad = post_local(addr, restricted, &list);
     bad.check(403);
     let challenge = bad.header("www-authenticate").unwrap();
     for expected in ["error=\"insufficient_scope\"", "scope=\"mcp\"", &metadata] {
         assert!(challenge.contains(expected), "{challenge}");
     }
-    assert!(front.post_as("alice", &list).ok()["result"]["tools"].is_array());
+    assert!(post_local(addr, valid, &list).ok()["result"]["tools"].is_array());
 }
 
 #[test]
@@ -472,13 +447,10 @@ fn an_outside_resident_reads_its_task_by_name_writes_its_result_and_the_giver_is
     );
     let room = home.room(&[&giver, &resident]);
 
-    // Before the resident acts, nothing is due for the giver.
     let wake_args = json!({"room": room, "lead": giver.id});
-    let before_wake = home.by(&giver, "talk.wake.read", wake_args.clone());
-    assert_eq!(before_wake["line"], json!("nothing due"), "{before_wake}");
-    assert_eq!(before_wake["takes"], json!(0));
+    let wake = |verb| home.by(&giver, verb, wake_args.clone());
+    shows!(wake("talk.wake.read"), {"line":"nothing due","takes":0});
 
-    // The giver creates a task given to the outside resident by name, with its brief.
     let brief = json!({
         "objective": "Verify the harbour beacon schedule",
         "intent": "Confirm high-water timing before departure",
@@ -497,16 +469,12 @@ fn an_outside_resident_reads_its_task_by_name_writes_its_result_and_the_giver_is
     );
     let task_id = home.by(&giver, "tasks.create", create_args)["task"].take();
 
-    let mut front = Front::at(&home, free_loopback_addr());
-
-    front.enrol(
-        &home,
-        "outside-resident",
-        &resident,
-        "front-bearer-outside-resident-77",
-    );
+    let addr = free_loopback_addr();
+    let issuer = loopback(&home, addr);
+    let bearer = "front-bearer-outside-resident-77";
+    Registration::new(&home, &issuer, "outside-resident", &resident.folder).add(bearer);
     let mut next_id = 1;
-    let send = |body: &str| front.post_as("outside-resident", body);
+    let send = |body: &str| post_local(addr, bearer, body);
     let mut call_as_resident = |tool: &str, args: Value| {
         let body = success(send(&call_tool_msg(next_id, tool, args)));
         next_id += 1;
@@ -528,24 +496,16 @@ fn an_outside_resident_reads_its_task_by_name_writes_its_result_and_the_giver_is
             "count": 10,
         }),
     );
-    let items = listed["tasks"].as_array().expect("tasks list");
-    assert_eq!(items.len(), 1, "{listed}");
-    assert_eq!(items[0][1]["task"], task_id);
-    assert_eq!(items[0][1]["assignee"], resident.id);
-    assert_eq!(items[0][1]["line"], json!("Check harbour beacons"));
-
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+    shows!(listed["tasks"][0][1], {
+        "task":task_id, "assignee":resident.id, "line":"Check harbour beacons"
+    });
     let seen = call_as_resident("tasks_get", json!({"task": task_id}));
-    assert_eq!(seen["task"], task_id);
-    assert_eq!(seen["assignee"], resident.id);
-    assert_eq!(
-        seen["brief"]["objective"],
-        json!("Verify the harbour beacon schedule")
-    );
+    shows!(seen, {
+        "task":task_id, "assignee":resident.id, "brief":{"objective":brief["objective"]}
+    });
     let seen_brief = call_as_resident("tasks_brief", json!({"task": task_id, "revision": 0}));
-    assert_eq!(
-        seen_brief["brief"]["done_means"],
-        json!(["Report exact beacon hours"])
-    );
+    assert_eq!(seen_brief["brief"]["done_means"], brief["done_means"]);
 
     let taken = call_as_resident("tasks_take", json!({"task": task_id}));
     let attempt = taken["attempt"].clone();
@@ -564,44 +524,19 @@ fn an_outside_resident_reads_its_task_by_name_writes_its_result_and_the_giver_is
     );
     assert_eq!(finished["state"], json!("Done"), "{finished}");
 
-    let report_post = json!({
-        "placing": {
-            "room": room,
-            "thread": null,
-            "head": null,
-            "answers": null,
-            "addressed": [{"Person": giver.id}],
-            "once_for": null,
-            "continues": null,
-            "regenerates": null,
-            "started_session": null,
-        },
-        "parts": [{"text": format!("Finished task {}: {result_text}", text(&task_id)), "quote": null}],
-        "end": "Complete",
-    });
-    let posted = call_as_resident("talk_turn_post", report_post);
+    let report = format!("Finished task {}: {result_text}", text(&task_id));
+    let mut post = home.post(&room, &report, json!([{"Person": giver.id}]));
+    post["placing"]["head"] = Value::Null;
+    let posted = call_as_resident("talk_turn_post", post);
     assert!(posted["turn"].is_string(), "{posted}");
 
     let after_task = home.by(&giver, "tasks.get", json!({"task": task_id}));
-    assert_eq!(after_task["state"], json!("Done"), "{after_task}");
-    assert_eq!(after_task["result"]["text"], json!(result_text));
-    assert_eq!(after_task["result"]["by"], resident.id);
-
-    let due = home.by(&giver, "talk.wake.read", wake_args.clone());
-    assert!(
-        text(&due["line"]).starts_with("due now:"),
-        "expected giver wake due now: {due}"
-    );
-    let first_take = home.by(&giver, "talk.wake.take", wake_args.clone());
-    assert_eq!(first_take["taken"], json!(true), "{first_take}");
-    assert_eq!(first_take["takes"], json!(1), "{first_take}");
-
-    let after_take = home.by(&giver, "talk.wake.read", wake_args.clone());
-    assert_eq!(after_take["line"], json!("nothing due"), "{after_take}");
-    assert_eq!(after_take["takes"], json!(1), "{after_take}");
-    let second_take = home.by(&giver, "talk.wake.take", wake_args);
-    assert_eq!(second_take["taken"], json!(false), "{second_take}");
-    assert_eq!(second_take["takes"], json!(1), "{second_take}");
+    shows!(after_task, {"state":"Done","result":{"text":result_text,"by":resident.id}});
+    let due = wake("talk.wake.read");
+    assert!(text(&due["line"]).starts_with("due now:"), "{due}");
+    shows!(wake("talk.wake.take"), {"taken":true, "takes":1});
+    shows!(wake("talk.wake.read"), {"line":"nothing due", "takes":1});
+    shows!(wake("talk.wake.take"), {"taken":false, "takes":1});
 }
 
 #[test]
@@ -614,26 +549,17 @@ fn a_key_folder_given_by_a_relative_path_serves_from_any_working_directory() {
         &["memory.read", "notes.list", "notes.create"],
     );
 
-    let mut front = Front::at(&home, free_loopback_addr());
-
-    let seat_parent = intended.folder.parent().expect("seat parent dir");
-    let seat_name = intended
-        .folder
-        .file_name()
-        .and_then(|n| n.to_str())
-        .expect("seat folder name");
-    let cli_cwd = seat_parent.join("cli-relative-cwd");
-    fs::create_dir_all(&cli_cwd).expect("create CLI cwd");
-    let rel_arg = format!("../{seat_name}");
-
+    let addr = free_loopback_addr();
+    let issuer = loopback(&home, addr);
+    let parent = intended.folder.parent().unwrap();
+    let cwd = parent.join("cli-relative-cwd");
+    fs::create_dir(&cwd).unwrap();
+    let path = Path::new("..").join(intended.folder.file_name().unwrap());
     let bearer = "front-bearer-relative-path-101";
-    front.issue("intended", bearer);
-    let mut reg = Registration::new(&home, &front.issuer, "intended", Path::new(&rel_arg));
-    reg.cwd = Some(&cli_cwd);
-    let added = reg.add(bearer);
-
-    let canonical = fs::canonicalize(&intended.folder).expect("canonical seat folder");
-    assert_eq!(added["key_folder"], json!(canonical.to_str().unwrap()));
+    let mut reg = Registration::new(&home, &issuer, "intended", &path);
+    reg.cwd = Some(&cwd);
+    let canonical = fs::canonicalize(&intended.folder).unwrap();
+    assert_eq!(reg.add(bearer)["key_folder"], json!(canonical));
 
     let books_path = door::mcp_books_in(&home.machine.keys());
     let loaded = Books::load(&books_path).expect("books load");
@@ -641,28 +567,15 @@ fn a_key_folder_given_by_a_relative_path_serves_from_any_working_directory() {
     assert_eq!(loaded.entries[0].key_folder, canonical);
     assert!(loaded.entries[0].key_folder.is_absolute());
 
-    // The serving process runs in a different working directory than `cli_cwd` and must still
-    // open `intended`'s canonical key folder (never 403, never a different seat).
-    let create_args = with(
-        &note(
-            "observation",
-            "RelativePath",
-            "Served from canonical path",
-            &[],
-        ),
-        json!({"source": "Observed"}),
-    );
-    let created = front.post_as("intended", &call_tool_msg(1, "notes_create", create_args));
-    created.check(200);
-    assert_eq!(created.json()["result"]["isError"], json!(false));
-
-    let listed = front.post_as("intended", &call_tool_msg(2, "notes_list", json!({})));
-    listed.check(200);
-    let notes = listed.json()["result"]["structuredContent"]["output"].take();
-    let notes = notes.as_array().expect("notes array");
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0]["writer"], intended.id);
-    assert_eq!(notes[0]["title"], json!("RelativePath"));
+    let args = seat_note_args("RelativePath", "Served from canonical path");
+    success(post_local(
+        addr,
+        bearer,
+        &call_tool_msg(1, "notes_create", args),
+    ));
+    let notes = success(list_notes(addr, bearer))["result"]["structuredContent"]["output"].take();
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    shows!(notes[0], {"writer":intended.id,"title":"RelativePath"});
 
     // A relative path written into the books file before this row must be refused by name at load
     // and never resolved against the serving process's working directory.
@@ -683,8 +596,7 @@ fn a_key_folder_given_by_a_relative_path_serves_from_any_working_directory() {
         "CLI stderr must name the refused relative path: {}",
         String::from_utf8_lossy(&list_out.stderr)
     );
-    let refused = front.post_as("intended", &call_tool_msg(3, "notes_list", json!({})));
-    refused.check(500);
+    list_notes(addr, bearer).check(500);
 }
 
 #[test]
@@ -693,51 +605,34 @@ fn two_spellings_of_one_key_folder_are_one_seat() {
 
     let alice = reader(&home, "alice");
     let other = reader(&home, "other");
-    let mut front = Front::at(&home, free_loopback_addr());
-
-    let seat_parent = alice.folder.parent().expect("alice parent dir");
-    let seat_name = alice
-        .folder
-        .file_name()
-        .and_then(|n| n.to_str())
-        .expect("alice folder name");
-    let rel_spelling = format!("./{seat_name}");
-    let link_spelling = home.machine.folder().join("alice-key-symlink");
-    symlink(&alice.folder, &link_spelling).expect("create symlink to alice key folder");
-    let detour = seat_parent.join("detour");
-    fs::create_dir_all(&detour).expect("create detour dir");
-    let dotdot_spelling = detour.join("..").join(seat_name);
-
+    let addr = free_loopback_addr();
+    let issuer = loopback(&home, addr);
+    let parent = alice.folder.parent().unwrap();
+    let name = alice.folder.file_name().unwrap();
+    let link = home.file("alice-key-symlink");
+    symlink(&alice.folder, &link).unwrap();
+    let detour = parent.join("detour");
+    fs::create_dir(&detour).unwrap();
+    let paths = [
+        Path::new(".").join(name),
+        link.clone(),
+        detour.join("..").join(name),
+    ];
     let canonical = fs::canonicalize(&alice.folder).unwrap();
-    for (name, token, path, cwd) in [
-        (
-            "alice-1",
-            "front-bearer-alice-spelling-1",
-            Path::new(&rel_spelling),
-            Some(seat_parent),
-        ),
-        (
-            "alice-2",
-            "front-bearer-alice-spelling-2",
-            &link_spelling,
-            None,
-        ),
-        (
-            "alice-3",
-            "front-bearer-alice-spelling-3",
-            &dotdot_spelling,
-            None,
-        ),
-    ] {
-        front.issue(name, token);
-        let mut reg = Registration::new(&home, &front.issuer, "alice", path);
-        reg.cwd = cwd;
+    let tokens = [
+        "front-bearer-alice-spelling-1",
+        "front-bearer-alice-spelling-2",
+        "front-bearer-alice-spelling-3",
+    ];
+    for (path, token) in paths.iter().zip(tokens) {
+        let mut reg = Registration::new(&home, &issuer, "alice", path);
+        reg.cwd = path.is_relative().then_some(parent);
         assert_eq!(reg.add(token)["key_folder"], json!(canonical));
     }
-    for who in ["alice-1", "alice-2", "alice-3"] {
-        front.notes_list(who, 1);
+    for token in tokens {
+        success(list_notes(addr, token));
     }
-    let other = Registration::new(&home, &front.issuer, "alice", &other.folder);
+    let other = Registration::new(&home, &issuer, "alice", &other.folder);
     assert!(
         !other
             .run("front-bearer-alice-conflict-4", &[])
@@ -750,11 +645,11 @@ fn two_spellings_of_one_key_folder_are_one_seat() {
     let books_path = door::mcp_books_in(&home.machine.keys());
     let mut on_disk: Value =
         serde_json::from_str(&fs::read_to_string(&books_path).unwrap()).unwrap();
-    on_disk["entries"][1]["key_folder"] = json!(link_spelling.to_str().unwrap());
+    on_disk["entries"][1]["key_folder"] = json!(link);
     fs::write(&books_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
     Books::load(&books_path).expect("two absolute spellings of one folder must validate");
-    for who in ["alice-1", "alice-2"] {
-        front.notes_list(who, 2);
+    for token in &tokens[..2] {
+        success(list_notes(addr, token));
     }
 }
 
@@ -961,7 +856,7 @@ fn two_requests_of_one_seat_at_once_keep_both_cursors() {
     let mut next_id = 100i64;
     for (i, (first_cursor, joined)) in first_pages.into_iter().enumerate() {
         let decoded = finish_pages((Some(first_cursor), joined), &mut next_id, |body| {
-            post(door_addr, &door_addr.to_string(), Some(bearer), &[], body)
+            post_local(door_addr, bearer, body)
         });
         assert_eq!(
             decoded["output"]["note"]["title"],
@@ -1170,15 +1065,8 @@ fn seat_projection_tools_budget_and_live_refresh() {
     }
 
     let addr = bind_loopback_door(&home);
-    let send = |id, method: &str, params| {
-        post(
-            addr,
-            &addr.to_string(),
-            Some(bearer),
-            &[],
-            &current_msg(id, method, params),
-        )
-    };
+    let send =
+        |id, method: &str, params| post_local(addr, bearer, &current_msg(id, method, params));
     let projection = |id, expected: &[&str], budget: &str| {
         let list = send(id, "tools/list", json!({})).ok();
         let tools = list["result"]["tools"].as_array().unwrap();
@@ -1193,15 +1081,7 @@ fn seat_projection_tools_budget_and_live_refresh() {
         "16000 bytes",
     );
 
-    let create_args = with(
-        &note(
-            "observation",
-            "ProjectedNote",
-            "Created over scoped HTTP",
-            &[],
-        ),
-        json!({"source":"Observed"}),
-    );
+    let create_args = seat_note_args("ProjectedNote", "Created over scoped HTTP");
     let call = |id, name: &str, args: Value| {
         send(
             id,
