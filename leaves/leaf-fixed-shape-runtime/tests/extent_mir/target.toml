@@ -1,0 +1,13 @@
+source = "ane/layout/extent.rs"
+root = "extent::occupied_span"
+lemmas = ["Decisions", "Lemmas"]
+
+[[fault]]
+name = "last row counts trailing padding"
+before = "offset.checked_add(width)"
+after = "offset.checked_add(stride)"
+
+[[fault]]
+name = "stride overflow reported as extent overflow"
+before = "return Err(Overflow::Offset)"
+after = "return Err(Overflow::End)"
