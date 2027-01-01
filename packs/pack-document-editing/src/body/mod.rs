@@ -3,16 +3,14 @@
 
 mod bundle;
 #[cfg(test)]
-mod bundle_tests;
+#[path = "../../tests/documents/fixture.rs"]
+mod fixture;
 mod edit;
 mod forks;
 mod generation;
 mod layout;
 mod preset;
 mod read;
-
-#[cfg(test)]
-pub(crate) use edit::{changed_runs, smallest_change};
 
 use crate::declaration::{PACK_TEXT, declaration};
 use crate::forms::{AcceptArgs, AcceptHow, ForkRow, ForkState, HeadMoveRow, ProposalRow};
