@@ -67,3 +67,64 @@ fn the_network_table_holds_the_hosts_the_linked_packs_declare() {
         .collect();
     assert_eq!(reaches, expected);
 }
+
+// The turn runner for shell harnesses requires a private Linux PID namespace.
+#[cfg(target_os = "macos")]
+pub(crate) fn house_clock_refused(
+    home: &Home,
+    team: &proofs_host::seats::Team,
+    profile: &std::path::Path,
+) {
+    let takes = home.wake(team)["takes"].as_u64().unwrap();
+    let intents = home.clock_events("intent");
+    let result = proofs_host::output_of(home.program().args(["host", "clock"]).arg(profile));
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap().trim(),
+        "clock.unavailable"
+    );
+    assert_eq!(home.wake(team)["takes"], takes);
+    assert_eq!(home.clock_events("intent"), intents);
+}
+
+#[test]
+fn pending_handoffs_survive_a_restart_without_an_order_or_wake() {
+    use proofs_host::seats::clock::Carrying;
+    let kinds = ["fetch", "queue-order", "picture"];
+    let mut lane = Carrying::to(&kinds, "exit 1");
+    let ask = lane.ask_owner();
+    let lead = &lane.team.lead;
+    let requested = kinds.map(|kind| lane.home.asks_for(lead, kind, "Check these figures"));
+    let tickets = ["alpha", "beta"].map(|label| {
+        let ticket = lane
+            .home
+            .ticket(&lane.team, label, 1_000, |_, job| job["wait"] = json!("No"));
+        lane.home.authorized(&lane.team, &ticket);
+        ticket["target"]["request"].clone()
+    });
+    assert_ne!(tickets[0], tickets[1]);
+    let pending = |lane: &Carrying| {
+        let home = &lane.home;
+        assert_eq!(home.wake(&lane.team)["takes"], 0);
+        assert!(lane.peers.iter().all(|peer| peer.heard().is_empty()));
+        let orders = home.by(&lane.team.lead, "gpu.order.list", serde_json::Value::Null);
+        assert_eq!(orders, json!([]));
+        let open = lane.open();
+        let items = open["items"].as_array().unwrap();
+        for id in std::iter::once(&ask).chain(&requested).chain(&tickets) {
+            assert!(id.is_string());
+            assert_eq!(
+                items.iter().filter(|item| item["id"] == *id).count(),
+                1,
+                "{id}"
+            );
+        }
+    };
+    lane.home.wakes("paused");
+    pending(&lane);
+    lane.home.restart();
+    lane.home.wakes("resumed");
+    #[cfg(target_os = "macos")]
+    house_clock_refused(&lane.home, &lane.team, &lane.home.file("profile"));
+    pending(&lane);
+}

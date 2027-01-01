@@ -1,5 +1,7 @@
 //! What became of a lead's requests, jobs and asks wakes that lead and stands in its next opening, once: carried
 //! into the room by the carrier, never as the Owner's word, and shown again until a turn of the lead's is complete.
+// Carrying runs a shell turn under the Linux clock's private PID namespace.
+#![cfg(target_os = "linux")]
 use host_node::clock::handoff::{Outcome, Request, Status};
 use proofs_host::program::{kit_env, text};
 use proofs_host::seats::clock::{Carrying, Clock};
