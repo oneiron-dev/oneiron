@@ -2188,6 +2188,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms-compute"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-pack-api",
+ "forms-gpu",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "forms-dispatch"
 version = "0.0.1"
 dependencies = [
