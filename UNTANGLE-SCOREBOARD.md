@@ -1,21 +1,42 @@
 # Untangle scoreboard
 
-At `7e8e808a7d`, the branch has removed **264,863 test lines (31.23%)** and **27,552 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **292.415 KLOC removed**. The target is 45–55% fewer test lines.
+At `8639cfa9e4`, the branch has removed **265,407 test lines (31.29%)** and **28,561 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **293.968 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +183 other text lines, excluding this scoreboard. The net change across all those files is **-289,982 lines**.
+Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +35 other text lines, excluding this scoreboard. The net change across all those files is **-291,683 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | leaves | 29,981 | 28,876 | 12,310 | 8,129 | 4,181 | 206 → 161 |
-| core | 334,197 | 324,239 | 319,331 | 197,972 | 121,359 | 3,331 → 3,175 |
-| packs | 310,233 | 303,561 | 218,038 | 161,022 | 57,016 | 3,695 → 3,219 |
-| hosts | 202,288 | 195,216 | 234,104 | 166,130 | 67,974 | 2,385 → 2,028 |
+| core | 334,197 | 323,816 | 319,331 | 197,854 | 121,477 | 3,331 → 3,172 |
+| packs | 310,233 | 303,274 | 218,038 | 161,009 | 57,029 | 3,695 → 3,218 |
+| hosts | 202,288 | 194,917 | 234,104 | 165,717 | 68,387 | 2,385 → 2,023 |
 | proofs | 0 | 0 | 36,883 | 29,266 | 7,617 | 108 → 104 |
 | components | 42,063 | 39,516 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | import | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 893,969 | 848,121 | 583,258 | 264,863 | 10,209 → 9,002 |
+| **All Rust** | 921,521 | 892,960 | 848,121 | 582,714 | 265,407 | 10,209 → 8,993 |
+
+## Production changes
+
+At `8639cfa9e412`, the production and other Rust files have **22,343 fewer lines containing code**, 5,741 fewer comment-only lines and 477 fewer blank lines. The test reduction includes 220,619 lines containing code. The same source comparison found 1,584 fewer `if` expressions and 1,102 fewer `match` arms outside tests.
+
+| Selected area | Code before | Code now | Code lines cut |
+| --- | ---: | ---: | ---: |
+| `hosts/node` | 125,095 | 121,209 | 3,886 |
+| `core/core-gate` | 96,572 | 92,877 | 3,695 |
+| `components/neon-decode` | 33,582 | 31,310 | 2,272 |
+| `hosts/home` | 16,186 | 15,210 | 976 |
+| `packs/pack-talk` | 21,150 | 20,177 | 973 |
+| `core/core-replica` | 13,345 | 12,641 | 704 |
+
+The split uses the same Rust test regions as the totals. A blank line has no non-whitespace bytes. On other lines the Rust syntax tree identifies comment spans. A line with any remaining code counts once, including a line with a trailing comment. Syntax counts are before macro expansion. They describe the source and do not measure runtime cost.
+
+The most recent changes bring together decisions that used to live in several callers.
+
+- Gate checks a quoted charge in one place for both preview and reservation. Duplex connections settle through one path. Gate reads keep the original snapshot beside the staged rows, so newer staged data still goes through the original disclosure checks.
+- Both memory search paths share term selection and frequency counts. A timed scan moves one page of pending rows at a time. GPU job placement and service both reserve the same card and capacity amounts.
+- Node handles local job replay and receipt lookup together. It uses one request decoder and reply format for the shared parts of the door protocols. Session hooks read and write one mark format. Talk classifies a request the same way when reading and posting it.
 
 ## Next pass for Nixi
 
@@ -25,13 +46,13 @@ Start with `host-node` (1,716), `core-gate` (1,365), `core-pack-api` (1,202), `p
 
 ### Targeted reviews after the concurrent work lands
 
-The hard fence contains **19,761 test lines** in this inventory. At `7e8e808a7d`, another 85,137 lines would be needed to reach even 350,000 lines of savings. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
+The hard fence contains **19,761 test lines** in this inventory. At `8639cfa9e4`, another 84,593 lines would be needed to reach even 350,000 lines of savings. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
 
 | Suggested owner | Scope at `70058be01d` | What to check |
 | --- | --- | --- |
 | Store | 12,328 test lines in `core/core-store/` | After the owner releases the fence, compare repeated setup across rounds. Keep durability and recovery checks. |
 | Artifacts | 3,673 in the two artifacts packages | Check for repeated declaration and fixture setup. Keep schema, pin, private data and refusal checks. |
-| HTTP | 3,304 in MCP HTTP and 456 in the Home HTTP door | Compare independent client and server coverage. Keep wire compatibility, authorization and consent checks. |
+| HTTP | 3,304 in MCP HTTP and 456 in the Home HTTP door | Compare independent client and server coverage. Keep wire compatibility, authorization and explicit approval checks. |
 | Proofs | Outside the fence, 3,914 in 12 files listed by [authority.paths](tools/price_proof/authority.paths) and 8,355 in other proof inputs | Start with `act_power.rs`, `run_cut.rs` and `tables.rs`. Verify the extracted bytes, replay on Linux and check the negative controls before accepting any changed pin. |
 | Guard tooling | 1,885 tracked test names and 682 valid mutation locations | Names overlap with the file counts. Move callers, scripts and selectors together. Recheck the unmodified suite and its deliberate break. Reconcile already missing trial names separately. |
 
@@ -78,7 +99,10 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Legacy imports | Public ZIP and signed-log fixtures cover bad entries and missing stamps together. | All 37 active tests passed. |
 | API and transport | Default pack behavior, message framing, history and ticket filters use shared public fixtures. MCP changes cover OAuth and projections. | 224 active tests passed across the four packages. All 13 changed files matched both source snapshots. |
 | Gate, Replica and packs | Gate reuses membership and traversal setups. Replica checks current and historical images together. Talk tests literal exchanges at the room boundary. Inference checks codecs at the peer. | The 12-package selection passed 2,058 tests with eight existing ignores. The 45 changed files matched both source snapshots. |
-| Board and memory fixtures | The frozen run found an incomplete Notes declaration, invalid Memory origins, extra place fields and a fixture that treated context as a source. | 459 passed and 13 failed. All three affected targets are being rerun. |
+| Board and memory fixtures | The first run found incomplete fixture data in Notes, Memory and Board. The next run isolated forwarded child acknowledgments and a stale executable. | The second run passed 1,417 tests with 14 ignored. All six Memory and claim cases passed. Seven Board fork tests failed, then all eight passed after repair. The Board memory query still needs a fresh Home binary with the matching source stamp. |
+| Gate and duplex | Proposal checks now live beside caller replay. Preview and reservation use the same quota checks. Active exchanges have one cleanup path. | Gate and Gate Tests passed 953 tests with eight ignored. A test-only import was corrected while the build ran. |
+| Test dependencies | Removed 72 direct development dependencies across 43 crates. The lockfile lost only those edges. | Cargo showed identical workspace package versions and enabled features for Apple Silicon macOS and x86-64 Linux. The locked all-targets check passed on macOS. |
+| Search, GPU, Node and Talk | The seven refactors above removed 696 lines in 21 files. | The locked all-targets workspace check passed after each group of production changes. Runtime results are being collected separately. |
 
 ### Guard evidence
 
@@ -123,14 +147,14 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
 | `core/core-checkin` | 6,264 | 6,094 | 6,132 | 3,427 | 2,705 | 94 → 88 |
 | `core/core-decls` | 2,767 | 2,719 | 669 | 569 | 100 | 29 → 27 |
-| `core/core-gate` | 112,648 | 108,675 | 87,535 | 49,565 | 37,970 | 548 → 526 |
-| `core/core-gate-bodies` | 27,332 | 26,511 | 20,417 | 11,064 | 9,353 | 195 → 179 |
-| `core/core-gate-read` | 33,214 | 30,955 | 37,989 | 18,992 | 18,997 | 238 → 235 |
+| `core/core-gate` | 112,648 | 108,363 | 87,535 | 49,566 | 37,969 | 548 → 526 |
+| `core/core-gate-bodies` | 27,332 | 26,511 | 20,417 | 11,029 | 9,388 | 195 → 178 |
+| `core/core-gate-read` | 33,214 | 30,898 | 37,989 | 18,974 | 19,015 | 238 → 235 |
 | `core/core-gate-tests` | 11 | 0 | 57,445 | 35,513 | 21,932 | 444 → 428 |
 | `core/core-grant` | 10,401 | 10,352 | 7,758 | 5,654 | 2,104 | 97 → 96 |
 | `core/core-line` | 1,996 | 1,965 | 1,343 | 1,087 | 256 | 40 → 40 |
 | `core/core-machine` | 4,613 | 4,430 | 2,796 | 1,992 | 804 | 62 → 54 |
-| `core/core-memory` | 24,931 | 24,455 | 17,808 | 12,767 | 5,041 | 235 → 212 |
+| `core/core-memory` | 24,931 | 24,401 | 17,808 | 12,701 | 5,107 | 235 → 210 |
 | `core/core-pack` | 6,720 | 6,451 | 7,284 | 5,658 | 1,626 | 141 → 138 |
 | `core/core-pack-api` | 12,540 | 12,439 | 4,248 | 2,048 | 2,200 | 66 → 53 |
 | `core/core-people` | 5,149 | 5,088 | 2,689 | 1,969 | 720 | 63 → 61 |
@@ -146,13 +170,13 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `hosts` | 0 | 107 | 0 | 76 | -76 | 0 → 0 |
 | `hosts/built-from` | 537 | 536 | 0 | 0 | 0 | 0 → 0 |
 | `hosts/door-client` | 7,719 | 7,394 | 2,834 | 2,206 | 628 | 52 → 40 |
-| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,805 | 33,220 | 811 → 716 |
+| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,508 | 33,517 | 811 → 715 |
 | `hosts/host-swarm-history` | 1,415 | 1,316 | 1,479 | 1,097 | 382 | 31 → 9 |
 | `hosts/iroh-transport` | 4,306 | 4,241 | 3,088 | 1,964 | 1,124 | 57 → 45 |
 | `hosts/job-unit` | 3,045 | 2,743 | 4,310 | 1,893 | 2,417 | 40 → 15 |
 | `hosts/mcp` | 19,867 | 18,695 | 14,895 | 9,616 | 5,279 | 162 → 117 |
 | `hosts/native-tools` | 1,512 | 1,507 | 1,513 | 1,210 | 303 | 18 → 15 |
-| `hosts/node` | 145,472 | 141,520 | 101,960 | 77,263 | 24,697 | 1,214 → 1,071 |
+| `hosts/node` | 145,472 | 141,221 | 101,960 | 77,147 | 24,813 | 1,214 → 1,067 |
 | `import/old` | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | `leaves/leaf-analyzer` | 4,765 | 4,351 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
@@ -169,17 +193,17 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/forms-themes` | 438 | 438 | 135 | 117 | 18 | 5 → 4 |
 | `packs/pack-agent-definitions` | 6,349 | 6,286 | 4,526 | 3,628 | 898 | 56 → 53 |
 | `packs/pack-agent-dispatch` | 5,645 | 5,301 | 10,888 | 6,255 | 4,633 | 62 → 55 |
-| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,018 | 1,925 | 75 → 59 |
+| `packs/pack-agent-loop` | 5,590 | 5,425 | 4,943 | 3,014 | 1,929 | 75 → 59 |
 | `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 440 | 20 | 7 → 7 |
 | `packs/pack-budget-presets` | 1,543 | 1,524 | 1,835 | 1,199 | 636 | 31 → 27 |
-| `packs/pack-claim-extraction` | 5,620 | 5,517 | 4,546 | 2,449 | 2,097 | 73 → 65 |
+| `packs/pack-claim-extraction` | 5,620 | 5,517 | 4,546 | 2,452 | 2,094 | 73 → 65 |
 | `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,629 | 953 | 80 → 65 |
-| `packs/pack-context-board` | 6,839 | 6,789 | 4,812 | 3,812 | 1,000 | 88 → 83 |
+| `packs/pack-context-board` | 6,839 | 6,789 | 4,812 | 3,892 | 920 | 88 → 83 |
 | `packs/pack-context-folding` | 8,497 | 8,335 | 3,606 | 2,534 | 1,072 | 88 → 70 |
 | `packs/pack-document-editing` | 5,577 | 5,481 | 4,068 | 3,251 | 817 | 74 → 61 |
 | `packs/pack-entity-resolution` | 2,521 | 2,482 | 2,504 | 1,822 | 682 | 44 → 37 |
 | `packs/pack-experiment-loop` | 10,535 | 10,428 | 4,422 | 3,049 | 1,373 | 93 → 85 |
-| `packs/pack-gpu-jobs` | 30,727 | 30,401 | 22,828 | 17,635 | 5,193 | 228 → 214 |
+| `packs/pack-gpu-jobs` | 30,727 | 30,233 | 22,828 | 17,622 | 5,206 | 228 → 214 |
 | `packs/pack-grant-slate` | 1,717 | 1,706 | 577 | 525 | 52 | 22 → 19 |
 | `packs/pack-hubs` | 4,483 | 4,497 | 2,429 | 1,755 | 674 | 65 → 58 |
 | `packs/pack-lane-economy` | 5,132 | 4,998 | 1,331 | 1,216 | 115 | 42 → 39 |
@@ -189,8 +213,8 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/pack-memory-consolidation` | 4,492 | 4,413 | 3,352 | 2,648 | 704 | 80 → 76 |
 | `packs/pack-model-library` | 1,905 | 1,909 | 1,490 | 1,321 | 169 | 24 → 20 |
 | `packs/pack-model-routing` | 5,738 | 5,452 | 6,143 | 4,032 | 2,111 | 122 → 106 |
-| `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 5,708 | 2,403 | 99 → 85 |
-| `packs/pack-model-wire` | 9,312 | 9,113 | 5,796 | 4,548 | 1,248 | 144 → 122 |
+| `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 5,687 | 2,424 | 99 → 85 |
+| `packs/pack-model-wire` | 9,312 | 9,113 | 5,796 | 4,499 | 1,297 | 144 → 121 |
 | `packs/pack-notes` | 6,886 | 6,734 | 6,899 | 5,043 | 1,856 | 111 → 100 |
 | `packs/pack-personal-asr` | 2,562 | 2,586 | 1,424 | 1,149 | 275 | 38 → 28 |
 | `packs/pack-program` | 6,696 | 6,681 | 2,997 | 2,196 | 801 | 38 → 31 |
@@ -203,10 +227,10 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/pack-seat-attach` | 1,632 | 1,609 | 1,134 | 912 | 222 | 29 → 25 |
 | `packs/pack-seat-endpoint` | 676 | 632 | 1,311 | 784 | 527 | 26 → 20 |
 | `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 4,126 | 1,054 | 102 → 91 |
-| `packs/pack-source-import` | 18,092 | 17,943 | 7,667 | 5,863 | 1,804 | 132 → 120 |
+| `packs/pack-source-import` | 18,092 | 17,943 | 7,667 | 5,854 | 1,813 | 132 → 120 |
 | `packs/pack-storage-tiers` | 1,678 | 1,607 | 4,177 | 2,483 | 1,694 | 70 → 53 |
 | `packs/pack-tagging` | 2,348 | 2,349 | 1,290 | 988 | 302 | 27 → 25 |
-| `packs/pack-talk` | 24,670 | 23,700 | 22,987 | 16,528 | 6,459 | 321 → 270 |
+| `packs/pack-talk` | 24,670 | 23,581 | 22,987 | 16,528 | 6,459 | 321 → 270 |
 | `packs/pack-tasks` | 8,980 | 8,922 | 4,444 | 4,036 | 408 | 80 → 75 |
 | `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 738 | 765 | 25 → 17 |
 | `packs/pack-timers` | 1,584 | 1,488 | 2,740 | 1,487 | 1,253 | 19 → 18 |
@@ -233,7 +257,7 @@ Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 f
 <details>
 <summary>Named tests unavailable on Apple Silicon macOS</summary>
 
-At `7e8e808a7d2d`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
+At `8639cfa9e412`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
 
 ## Workspace Linux targets (165)
 
