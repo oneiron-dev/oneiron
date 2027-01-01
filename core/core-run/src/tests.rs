@@ -288,7 +288,13 @@ fn rn_15_a_parked_try_is_not_reclaimed_on_its_own_machine_and_moves_when_the_lea
     let later = a.here(10_000);
     assert_eq!(word(lease_over(&a.view(), &later, t1)), words::LEASE_LIVE);
     assert!(after_restart(&a.view(), &later, id("boot 2")).is_empty());
-    a.apply(renew_executor(&a.view(), &a.here(50), work, LEASE), 50);
+    let old = a.work(work).executor().unwrap();
+    assert_eq!(word(renew_executor(&a.view(), &b.here(50), work, LEASE)), words::NOT_THE_EXECUTOR);
+    assert_eq!(word(renew_executor(&a.view(), &a.here(LEASE), work, LEASE)), words::LEASE_OVER);
+    for (at, duration, until) in [(40, 1, LEASE), (50, LEASE, 50 + LEASE), (59, u64::MAX, u64::MAX)] {
+        a.apply(renew_executor(&a.view(), &a.here(at), work, duration), at);
+        assert_eq!(a.work(work).executor(), Some(Executor { lease_end: Moment(until), ..old }));
+    }
     a.apply(give_up(&a.view(), &a.here(60), work), 60);
     assert_eq!(a.tr(t1).closed_as(), Some(&ClosedAs::GivenBack));
     carry(&a, &mut b, work, 60);

@@ -23,6 +23,8 @@ fn the_queued_row_of_an_ask_again_is_not_taken_away_by_an_older_failed_copy() {
     refuse(&mut a, work, 1, Moment(50));
     carry(&a, &mut b, work, 4);
     a.apply(enqueue_pack_work(&a.view(), &a.here(60), step(b"second"), LEASE), 60);
+    let renewed = Executor { machine: ma(), fence: 1, lease_end: Moment(60 + LEASE) };
+    assert_eq!(a.work(work).executor(), Some(renewed));
     carry_queued(&a, &mut b, work, 61);
     assert!(pack_work_left_behind(&b.view(), work).is_none(), "the copy here is older than the ask");
     carry(&a, &mut b, work, 62);

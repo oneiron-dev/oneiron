@@ -129,7 +129,7 @@ pub fn may_act_here(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Here, Home, MachineId, Moment, may_act_here};
 
     #[test]
     fn elapsed_recording_time_cannot_create_or_extend_a_delegation() {
@@ -181,6 +181,10 @@ pub(crate) fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, 
     }
 }
 
+fn renewed_until(old: u64, now: u64, lease_ms: u64) -> u64 {
+    old.max(now.saturating_add(lease_ms))
+}
+
 /// Renew (the first table): the executor, and only it, moves its lease end later. A lease that
 /// has run out is not renewed: the executor takes the work again under the next fence number.
 /// The Gate's `tick` calls it for the work this machine executes, also while its try is parked
@@ -195,7 +199,7 @@ pub fn renew_executor(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64)
         return Err(Refusal::new(words::LEASE_OVER, "the executor's lease has run out; take the work again"));
     }
     EXECUTOR_LIFE.go(state, ExecutorMove::Renew, ExecutorState::Held)?;
-    executor.lease_end = executor.lease_end.max(Moment(here.now.0.saturating_add(lease_ms)));
+    executor.lease_end = Moment(renewed_until(executor.lease_end.0, here.now.0, lease_ms));
     row.executor = Some(executor);
     Ok(stored.expect_unchanged(Batch::new()).put(work_draft(stored.place(), &row)?))
 }
@@ -348,7 +352,7 @@ pub(crate) fn renewed_or_taken_again(row: &WorkRow, old: Executor, here: &Here, 
         return taken_again(row, here, Home::default(), lease_ms);
     }
     EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
-    Ok(Executor { lease_end: old.lease_end.max(Moment(here.now.0.saturating_add(lease_ms))), ..old })
+    Ok(Executor { lease_end: Moment(renewed_until(old.lease_end.0, here.now.0, lease_ms)), ..old })
 }
 
 /// The checks of "take again" and the executor it names: this machine again, under the next fence number. The
