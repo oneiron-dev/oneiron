@@ -15,7 +15,6 @@ use crate::{CEILINGS, Ceilings, ImportRefusal, MemberKind, RecordKind, read_arch
 const VAULT: &str = "7f0e6a1c9b3d2e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f";
 
 /// One archive's content before it is zipped: the record files (kind, path, body) and the attached files.
-#[derive(Clone)]
 struct Fixture {
     version: u16,
     records: Vec<(&'static str, String, Vec<u8>)>,
@@ -76,7 +75,14 @@ impl Fixture {
         })
     }
 
-    /// The members in the pinned order.
+    fn refuse_manifest(&self, edit: impl FnOnce(&mut serde_json::Value)) -> ImportRefusal {
+        let mut manifest = self.manifest();
+        edit(&mut manifest);
+        let mut members = self.members();
+        members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
+        refused_with_nothing_written(&zip_of(&members))
+    }
+
     fn members(&self) -> Vec<(String, Vec<u8>)> {
         let mut members = vec![("manifest.json".to_owned(), serde_json::to_vec_pretty(&self.manifest()).unwrap())];
         members.extend(self.records.iter().map(|(_, path, body)| (path.clone(), body.clone())));
@@ -132,63 +138,67 @@ fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn a_pinned_archive_comes_into_a_new_folder_as_its_old_bytes() {
-    let fixture = Fixture::standard();
-    let at = place(&zip_of(&fixture.members()));
-    let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-    assert_eq!(read.folder(), at.destination);
-    assert_eq!(read.manifest_version(), 6);
-    assert_eq!(read.source_vault(), Some(VAULT));
-    // No format is upgraded on the way: each member lies in the folder as the bytes it was in the archive.
-    let expected: BTreeMap<String, Vec<u8>> = fixture.members().into_iter().collect();
-    assert_eq!(tree(&at.destination), expected);
-    // The members were written beside it and renamed onto it: nothing else is left in the parent.
-    let parent: Vec<_> = std::fs::read_dir(at.source.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(parent.len(), 2, "{parent:?}");
-    let kinds: Vec<_> = read.members().iter().map(|m| (m.name.as_str(), m.kind, m.rows)).collect();
-    assert_eq!(kinds[0], ("manifest.json", MemberKind::Manifest, None));
-    assert_eq!(kinds[1], ("records/entity/memory.jsonl", MemberKind::Records(RecordKind::Entity), Some(2)));
-    assert_eq!(kinds[3], ("records/edge.jsonl", MemberKind::Records(RecordKind::Edge), Some(0)));
-    assert_eq!(kinds[5].1, MemberKind::File);
-    for member in read.members() {
-        assert_eq!(member.blake3, *blake3::hash(&expected[&member.name]).as_bytes(), "{}", member.name);
-        assert_eq!(member.bytes, expected[&member.name].len() as u64);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn the_new_folder_and_its_files_are_the_owners_alone() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut fixture = Fixture::standard();
-    fixture.records.push(("secret_custody", "records/secret_custody.jsonl".into(), b"{\"id\":\"made-up-custody-0001\"}\n".to_vec()));
-    let at = place(&zip_of(&fixture.members()));
-    read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&at.destination), 0o700);
-    for folder in ["records", "records/entity", "files"] {
-        assert_eq!(mode(&at.destination.join(folder)), 0o700, "{folder}");
-    }
-    for name in tree(&at.destination).keys() {
-        assert_eq!(mode(&at.destination.join(name)), 0o600, "{name}");
+    use MemberKind::{File, Manifest, Records};
+    for version in [5, 6] {
+        let mut fixture = Fixture::standard();
+        fixture.version = version;
+        fixture.records.extend([
+            ("secret_custody", "records/secret_custody.jsonl".into(), b"{\"id\":\"made-up-custody-0001\"}\n".to_vec()),
+            ("entity", "records/entity/owner_work_request.jsonl".into(),
+                b"{\"kind\":\"owner_work_request\",\"work\":\"made-up send to stand-in-address-0001\"}\n".to_vec()),
+        ]);
+        let members = fixture.members();
+        let source = zip_of(&members);
+        let at = place(&source);
+        let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
+        assert_eq!(read.folder(), at.destination);
+        assert_eq!(read.manifest_version(), version);
+        assert_eq!(read.source_vault(), Some(VAULT));
+        assert_eq!(std::fs::read(&at.source).unwrap(), source);
+        assert_eq!(std::fs::read_dir(at.source.parent().unwrap()).unwrap().count(), 2);
+        let expected = [
+            (Manifest, None), (Records(RecordKind::Entity), Some(2)),
+            (Records(RecordKind::Claim), Some(1)), (Records(RecordKind::Edge), Some(0)),
+            (Records(RecordKind::Run), Some(1)), (Records(RecordKind::SecretCustody), Some(1)),
+            (Records(RecordKind::Entity), Some(1)), (File, None), (File, None),
+        ];
+        assert_eq!(read.members().len(), expected.len());
+        for ((member, (name, bytes)), (kind, rows)) in read.members().iter().zip(&members).zip(expected) {
+            assert_eq!(&member.name, name);
+            assert_eq!((member.kind, member.rows), (kind, rows), "{name}");
+            assert_eq!(member.blake3, *blake3::hash(bytes).as_bytes(), "{name}");
+            assert_eq!(member.bytes, bytes.len() as u64, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |name: &str| std::fs::metadata(at.destination.join(name)).unwrap().permissions().mode() & 0o777;
+            for folder in ["", "records", "records/entity", "files"] {
+                assert_eq!(mode(folder), 0o700, "{folder}");
+            }
+            for (name, _) in &members {
+                assert_eq!(mode(name), 0o600, "{name}");
+            }
+        }
+        assert_eq!(tree(&at.destination), members.into_iter().collect());
     }
 }
 
 #[test]
 fn an_existing_folder_is_never_written_into() {
-    let at = place(&zip_of(&Fixture::standard().members()));
-    // A live vault's folder, as the new Store marks one; and a plain folder with nothing in it.
-    std::fs::create_dir(&at.destination).unwrap();
-    std::fs::write(at.destination.join("oneiron.format"), b"made-up format line").unwrap();
-    let before = tree(&at.destination);
-    assert_eq!(
-        read_archive_into_new_folder(&at.source, &at.destination),
-        Err(ImportRefusal::DestinationExists(at.destination.clone()))
-    );
-    assert_eq!(tree(&at.destination), before);
-    let empty = at.destination.with_file_name("empty-folder");
-    std::fs::create_dir(&empty).unwrap();
-    assert_eq!(read_archive_into_new_folder(&at.source, &empty), Err(ImportRefusal::DestinationExists(empty.clone())));
-    assert!(tree(&empty).is_empty());
+    for marker in [false, true] {
+        let at = place(&zip_of(&Fixture::standard().members()));
+        std::fs::create_dir(&at.destination).unwrap();
+        if marker {
+            std::fs::write(at.destination.join("oneiron.format"), b"made-up format line").unwrap();
+        }
+        let before = tree(&at.destination);
+        assert_eq!(
+            read_archive_into_new_folder(&at.source, &at.destination),
+            Err(ImportRefusal::DestinationExists(at.destination.clone()))
+        );
+        assert_eq!(tree(&at.destination), before);
+    }
 }
 
 #[test]
@@ -207,12 +217,18 @@ fn a_new_folder_inside_a_vaults_folder_is_refused() {
     }
 }
 
-/// A refusal that leaves nothing written: the destination does not exist afterwards.
 fn refused_with_nothing_written(archive: &[u8]) -> ImportRefusal {
     let at = place(archive);
     let refused = read_archive_into_new_folder(&at.source, &at.destination).unwrap_err();
-    assert!(!at.destination.exists(), "written before the refusal {refused:?}");
+    assert_untouched(&at, archive);
     refused
+}
+
+fn assert_untouched(at: &Place, archive: &[u8]) {
+    assert_eq!(std::fs::read(&at.source).unwrap(), archive);
+    let mut files = std::fs::read_dir(at.source.parent().unwrap()).unwrap();
+    assert_eq!(files.next().unwrap().unwrap().path(), at.source);
+    assert!(files.next().is_none(), "a refusal left files behind");
 }
 
 #[test]
@@ -228,20 +244,21 @@ fn a_truncated_archive_is_refused_before_anything_is_written() {
 #[test]
 fn a_reordered_archive_is_refused_before_anything_is_written() {
     let members = Fixture::standard().members();
-    let mut manifest_last = members.clone();
-    manifest_last.rotate_left(1);
-    let mut records_swapped = members.clone();
-    records_swapped.swap(1, 2);
-    let mut files_swapped = members.clone();
-    let last = files_swapped.len() - 1;
-    files_swapped.swap(last - 1, last);
-    let mut files_before_records = members.clone();
-    files_before_records[1..].rotate_right(2);
-    for reordered in [manifest_last, records_swapped, files_swapped, files_before_records] {
+    let check = |i: usize, reorder: fn(&mut [(String, Vec<u8>)])| {
+        let mut reordered = members.clone();
+        reorder(&mut reordered);
         let refused = refused_with_nothing_written(&zip_of(&reordered));
-        assert!(matches!(refused, ImportRefusal::OutOfOrder { .. }), "{refused:?}");
-    }
-    // Bytes before the first member move every member: refused as well.
+        let expected = members[i].0.clone();
+        let found = reordered[i].0.clone();
+        assert_eq!(refused, ImportRefusal::OutOfOrder { position: i as u64, expected, found });
+    };
+    check(0, |items| items.rotate_left(1));
+    check(1, |items| items.swap(1, 2));
+    check(members.len() - 2, |items| {
+        let last = items.len() - 1;
+        items.swap(last - 1, last);
+    });
+    check(1, |items| items[1..].rotate_right(2));
     let mut prefixed = b"made-up bytes before the archive".to_vec();
     prefixed.extend(zip_of(&members));
     let refused = refused_with_nothing_written(&prefixed);
@@ -250,88 +267,67 @@ fn a_reordered_archive_is_refused_before_anything_is_written() {
 
 #[test]
 fn an_oversized_archive_is_refused_before_anything_is_written() {
-    // Through the one set of ceilings: a record file the manifest declares one byte over a member's ceiling.
     let fixture = Fixture::standard();
-    let mut manifest = fixture.manifest();
-    manifest["records"][0]["bytes"] = json!(CEILINGS.member_bytes + 1);
-    let mut members = fixture.members();
-    members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
-    let refused = refused_with_nothing_written(&zip_of(&members));
-    assert!(matches!(refused, ImportRefusal::OverCeiling { .. }), "{refused:?}");
+    let found = CEILINGS.member_bytes + 1;
+    let refused = fixture.refuse_manifest(|m| m["records"][0]["bytes"] = json!(found));
+    let what = "a record file's bytes";
+    assert_eq!(refused, ImportRefusal::OverCeiling { what, found, ceiling: CEILINGS.member_bytes });
 
-    // Each ceiling bites at its own value: one under what the standard archive needs.
-    let archive = zip_of(&fixture.members());
-    let manifest_len = fixture.members()[0].1.len() as u64;
-    let longest_row = fixture.records.iter().flat_map(|r| r.2.split(|b| *b == b'\n')).map(<[u8]>::len).max().unwrap() as u64;
-    let total: u64 = fixture.members().iter().map(|(_, body)| body.len() as u64).sum();
+    let members = fixture.members();
+    let archive = zip_of(&members);
+    let manifest_len = members[0].1.len() as u64;
+    let longest_row = fixture.records.iter()
+        .flat_map(|r| r.2.split(|b| *b == b'\n'))
+        .map(<[u8]>::len)
+        .max().unwrap() as u64;
+    let total: u64 = members.iter().map(|(_, body)| body.len() as u64).sum();
     let cases: [(&str, fn(&mut Ceilings, u64), u64); 9] = [
-        ("archive", |c, v| c.archive_bytes = v, archive.len() as u64 - 1),
-        ("directory", |c, v| c.directory_bytes = v, le(&archive, archive.len() - 22 + 12, 4) - 1),
-        ("total", |c, v| c.total_bytes = v, total - 1),
-        ("members", |c, v| c.members = v, fixture.members().len() as u64 - 1),
-        ("name", |c, v| c.name_bytes = v, "files/".len() as u64 + 64 - 1),
-        ("manifest", |c, v| c.manifest_bytes = v, manifest_len - 1),
-        ("member", |c, v| c.member_bytes = v, manifest_len - 1),
-        ("row", |c, v| c.row_bytes = v, longest_row - 1),
-        ("rows", |c, v| c.rows = v, 1),
+        ("the archive's bytes", |c, v| c.archive_bytes = v, archive.len() as u64),
+        ("the archive's directory bytes", |c, v| c.directory_bytes = v, le(&archive, archive.len() - 10, 4)),
+        ("the members' bytes together", |c, v| c.total_bytes = v, total),
+        ("the archive's members", |c, v| c.members = v, members.len() as u64),
+        ("a member's name", |c, v| c.name_bytes = v, "files/".len() as u64 + 64),
+        ("the manifest's bytes", |c, v| c.manifest_bytes = v, manifest_len),
+        ("a member's bytes", |c, v| c.member_bytes = v, manifest_len),
+        ("a row's bytes", |c, v| c.row_bytes = v, longest_row),
+        ("a record file's rows", |c, v| c.rows = v, 2),
     ];
-    for (what, set, value) in cases {
+    for (what, set, found) in cases {
         let mut ceilings = CEILINGS;
-        set(&mut ceilings, value);
         let at = place(&archive);
+        let ceiling = found - 1;
+        set(&mut ceilings, ceiling);
         let refused = read_with_ceilings(&at.source, &at.destination, &ceilings).unwrap_err();
-        assert!(matches!(refused, ImportRefusal::OverCeiling { .. }), "{what}: {refused:?}");
-        assert!(!at.destination.exists(), "{what}");
-        let mut at_value = ceilings;
-        set(&mut at_value, value + 1);
-        let at = place(&archive);
-        read_with_ceilings(&at.source, &at.destination, &at_value).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(refused, ImportRefusal::OverCeiling { what, found, ceiling });
+        assert_untouched(&at, &archive);
+        set(&mut ceilings, found);
+        read_with_ceilings(&at.source, &at.destination, &ceilings).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     }
 }
 
 #[test]
 fn a_member_the_manifest_does_not_list_or_lists_and_lacks_is_refused() {
     let members = Fixture::standard().members();
-    let mut extra = members.clone();
-    extra.push(("files/".to_owned() + &hex(b"x"), b"x".to_vec()));
-    assert!(matches!(refused_with_nothing_written(&zip_of(&extra)), ImportRefusal::NotListed(_)));
-    let mut lacking = members.clone();
-    lacking.pop();
-    assert!(matches!(refused_with_nothing_written(&zip_of(&lacking)), ImportRefusal::ListedButAbsent(_)));
+    let mut extended = members.clone();
+    let unexpected = format!("files/{}", hex(b"x"));
+    extended.push((unexpected.clone(), b"x".to_vec()));
+    assert_eq!(refused_with_nothing_written(&zip_of(&extended)), ImportRefusal::NotListed(unexpected));
+    let (last, fewer) = members.split_last().unwrap();
+    assert_eq!(refused_with_nothing_written(&zip_of(fewer)), ImportRefusal::ListedButAbsent(last.0.clone()));
     let mut twice = members.clone();
     twice.push(members[1].clone());
-    let refused = refused_with_nothing_written(&zip_of_unchecked(&twice));
-    assert!(matches!(refused, ImportRefusal::MemberTwice(_) | ImportRefusal::NotAWholeZip(_)), "{refused:?}");
-}
-
-/// The ZIP writer refuses a name twice; a hand-joined archive does not. Two archives whose second member is the
-/// same name are joined by writing the duplicate under a placeholder of the same length and patching the name.
-fn zip_of_unchecked(members: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let last = members.last().unwrap();
-    let placeholder: String = std::iter::repeat_n('z', last.0.len()).collect();
-    let placeholder = format!("records/{}", &placeholder[8..]);
-    let mut renamed = members.to_vec();
-    renamed.last_mut().unwrap().0 = placeholder.clone();
-    let mut bytes = zip_of(&renamed);
-    let (from, to) = (placeholder.as_bytes(), last.0.as_bytes());
-    let mut at = 0;
-    while let Some(found) = bytes[at..].windows(from.len()).position(|w| w == from) {
-        bytes[at + found..at + found + from.len()].copy_from_slice(to);
-        at += found + from.len();
-    }
-    bytes
+    assert_eq!(refused_with_nothing_written(&zip_of(&twice)), ImportRefusal::MemberTwice(members[1].0.clone()));
 }
 
 #[test]
 fn a_member_whose_bytes_or_rows_disagree_with_the_manifest_is_refused() {
     let fixture = Fixture::standard();
-    for (field, value) in [("blake3", json!(hex(b"other"))), ("bytes", json!(3)), ("rows", json!(5))] {
-        let mut manifest = fixture.manifest();
-        manifest["records"][1][field] = value;
-        let mut members = fixture.members();
-        members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
-        let refused = refused_with_nothing_written(&zip_of(&members));
-        assert!(matches!(refused, ImportRefusal::Disagrees { .. }), "{field}: {refused:?}");
+    for (field, value, what) in [
+        ("blake3", json!(hex(b"other")), "digest"), ("bytes", json!(3), "length"), ("rows", json!(5), "row count"),
+    ] {
+        let refused = fixture.refuse_manifest(|m| m["records"][1][field] = value);
+        let name = fixture.records[1].1.clone();
+        assert_eq!(refused, ImportRefusal::Disagrees { name, what });
     }
 }
 
@@ -342,32 +338,29 @@ fn a_name_outside_the_pinned_layout_is_refused() {
         let mut members = Fixture::standard().members();
         members.push((name.to_owned(), b"made-up".to_vec()));
         let refused = refused_with_nothing_written(&zip_of(&members));
-        assert!(matches!(refused, ImportRefusal::PathRefused(_) | ImportRefusal::NotListed(_)), "{name}: {refused:?}");
+        assert_eq!(refused, ImportRefusal::PathRefused(name.into()));
     }
 }
 
 #[test]
 fn a_manifest_that_is_not_the_pinned_form_is_refused() {
     let fixture = Fixture::standard();
-    let edits: [(&str, fn(&mut serde_json::Value)); 5] = [
-        ("an unknown key", |m| m["made_up_key"] = json!(1)),
-        ("a missing key", |m| drop(m.as_object_mut().unwrap().remove("diary_holds"))),
-        ("another format", |m| m["format"] = json!("okf-0.1")),
-        ("an unread version", |m| m["manifest_version"] = json!(4)),
-        ("a record file at another kind's path", |m| m["records"][2]["kind"] = json!("pack")),
+    let malformed: [fn(&mut serde_json::Value); 3] = [
+        |m| m["made_up_key"] = json!(1),
+        |m| drop(m.as_object_mut().unwrap().remove("diary_holds")),
+        |m| m["records"][2]["kind"] = json!("pack"),
     ];
-    for (what, edit) in edits {
-        let mut manifest = fixture.manifest();
-        edit(&mut manifest);
-        let mut members = fixture.members();
-        members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
-        let refused = refused_with_nothing_written(&zip_of(&members));
-        assert!(
-            matches!(refused, ImportRefusal::ManifestRefused(_) | ImportRefusal::FormatUnknown { .. }),
-            "{what}: {refused:?}"
-        );
+    for edit in malformed {
+        let refused = fixture.refuse_manifest(edit);
+        assert!(matches!(refused, ImportRefusal::ManifestRefused(_)), "{refused:?}");
     }
-    // A key written twice is refused too, not read as its last value.
+    for (format, version) in [("okf-0.1", 6), ("oneiron-vault-archive", 4)] {
+        let refused = fixture.refuse_manifest(|m| {
+            m["format"] = json!(format);
+            m["manifest_version"] = json!(version);
+        });
+        assert_eq!(refused, ImportRefusal::FormatUnknown { format: format.into(), version });
+    }
     let mut members = fixture.members();
     let text = String::from_utf8(members[0].1.clone()).unwrap();
     members[0].1 = text.replacen("\"files\":", "\"files\": [],\n  \"files\":", 1).into_bytes();
@@ -375,34 +368,19 @@ fn a_manifest_that_is_not_the_pinned_form_is_refused() {
 }
 
 #[test]
-fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() {
-    // An old archive whose rows hold work the old vault had asked for (an owner's work request, an outbound send):
-    // after the read they are the same bytes in the new folder, and nothing else happened.
-    let mut fixture = Fixture::standard();
-    fixture.records.push((
-        "entity",
-        "records/entity/owner_work_request.jsonl".into(),
-        b"{\"kind\":\"owner_work_request\",\"work\":\"made-up send to stand-in-address-0001\"}\n".to_vec(),
-    ));
-    let at = place(&zip_of(&fixture.members()));
-    read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-    let written = tree(&at.destination);
-    assert_eq!(written["records/entity/owner_work_request.jsonl"], fixture.records.last().unwrap().2);
-    assert_eq!(written.len(), fixture.members().len(), "the read wrote the members and nothing else");
-    // Nothing here can act: the crate names no crate of the core, a pack, a host or a proof, and no outside crate
-    // but the nine it reads, checks and writes bytes with.
+fn production_dependencies_and_source_exclude_execution_and_networking() {
     let manifest = include_str!("../Cargo.toml");
     let dependencies = manifest.split("[dependencies]").nth(1).unwrap().split("\n[").next().unwrap();
-    let named: Vec<&str> = dependencies
+    let mut named: Vec<&str> = dependencies
         .lines()
         .filter(|line| !line.trim_start().starts_with('#') && line.contains('='))
         .map(|line| line.split('=').next().unwrap().trim())
         .collect();
-    assert_eq!(named, ["blake3", "ed25519-dalek", "p256", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
-    // And its own code starts no process, thread or connection.
+    named.sort_unstable();
+    assert_eq!(named, ["blake3", "ed25519-dalek", "p256", "rmpv", "serde", "serde_json", "thiserror", "zip"]);
     let shipped = [
         include_str!("lib.rs"), include_str!("archive.rs"), include_str!("identity.rs"), include_str!("claim_body.rs"),
-        include_str!("grant_body.rs"), include_str!("signed_log.rs"), include_str!("legacy.rs"), include_str!("refusal.rs"),
+        include_str!("grant_body.rs"), include_str!("signed_log.rs"), include_str!("refusal.rs"),
     ];
     for door in ["std::process", "Command::new", "std::net", "thread::spawn", "TcpStream", "UdpSocket"] {
         assert!(shipped.iter().all(|code| !code.contains(door)), "{door}");

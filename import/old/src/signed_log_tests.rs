@@ -3,6 +3,7 @@
 //! (`transcript_value` of log_entry_op.rs: the domain, then the map of the unsigned entry, the signer's key and the
 //! co-signers' keys). Keys are made from fixed made-up seeds.
 
+use crate::msgpack_tests::{Fields, bytes, map, refused};
 use ed25519_dalek::{Signer, SigningKey};
 use rmpv::Value;
 
@@ -64,19 +65,12 @@ const VAULT: [u8; 32] = [0x7f; 32];
 
 struct Entry {
     vault: Option<[u8; 32]>,
-    seq: u64,
     parents: Vec<[u8; 32]>,
-    op: Vec<(Value, Value)>,
+    op: Fields,
     signer: Box<dyn OldSigner>,
     cosigners: Vec<Box<dyn OldSigner>>,
-    ts: u64,
 }
 
-fn map(entries: Vec<(&str, Value)>) -> Value {
-    Value::Map(entries.into_iter().map(|(k, v)| (Value::from(k), v)).collect())
-}
-
-/// A device as the old encoder lays it out (`device_value`).
 fn device_value(key: &SigningKey, roles: u64) -> Value {
     map(vec![
         ("key", key_value(key)),
@@ -87,41 +81,36 @@ fn device_value(key: &SigningKey, roles: u64) -> Value {
     ])
 }
 
-/// A genesis's payload as the old encoder lays it out (`op_value`), the device being the signer.
-fn genesis_op(signer: &SigningKey) -> Vec<(Value, Value)> {
-    vec![
-        (Value::from("kind"), Value::from("genesis")),
-        (Value::from("device"), device_value(signer, 0x01)),
-        (Value::from("genesis_nonce"), Value::Binary(vec![0x42; 32])),
-        (Value::from("recovery_secret_step"), map(vec![
-            ("commitment", Value::Binary(vec![0x43; 32])),
-            ("outcome", Value::from("saved")),
-        ])),
-    ]
-}
-
-/// The bytes of a well-signed genesis (for the identity check's tests).
 pub(crate) fn genesis_bytes() -> Vec<u8> {
     entry("genesis").bytes()
 }
 
-/// The bytes of a well-signed slip revocation (for the identity check's tests).
 pub(crate) fn slip_revoke_bytes() -> Vec<u8> {
     let mut entry = entry("slip_revoke");
-    entry.op.push((Value::from("slip_id"), Value::Binary(vec![0x31; 32])));
+    entry.op.push(("slip_id", Value::Binary(vec![0x31; 32])));
     entry.bytes()
 }
 
 fn entry(kind: &str) -> Entry {
     let signer = SigningKey::from_bytes(&[7; 32]);
+    let mut op = vec![("kind", kind.into())];
+    let genesis = kind == "genesis";
+    if genesis {
+        op.extend([
+            ("device", device_value(&signer, 0x01)),
+            ("genesis_nonce", Value::Binary(vec![0x42; 32])),
+            ("recovery_secret_step", map([
+                ("commitment", Value::Binary(vec![0x43; 32])),
+                ("outcome", "saved".into()),
+            ])),
+        ]);
+    }
     Entry {
-        vault: (kind != "genesis").then_some(VAULT),
-        seq: 5,
-        parents: if kind == "genesis" { vec![] } else { vec![[0x11; 32], [0x22; 32]] },
-        op: if kind == "genesis" { genesis_op(&signer) } else { vec![(Value::from("kind"), Value::from(kind))] },
+        vault: (!genesis).then_some(VAULT),
+        parents: if genesis { vec![] } else { vec![[0x11; 32], [0x22; 32]] },
+        op,
         signer: Box::new(signer),
         cosigners: vec![],
-        ts: 1_700_000_000,
     }
 }
 
@@ -133,41 +122,28 @@ fn key_value(key: &SigningKey) -> Value {
 }
 
 impl Entry {
-    fn unsigned(&self) -> Vec<(Value, Value)> {
-        vec![
-            (Value::from("schema_version"), Value::from(1)),
-            (Value::from("vault_id"), self.vault.map_or(Value::Nil, |id| Value::Binary(id.to_vec()))),
-            (Value::from("seq"), Value::from(self.seq)),
-            (Value::from("parent_hashes"), Value::Array(self.parents.iter().map(|h| Value::Binary(h.to_vec())).collect())),
-            (Value::from("op"), Value::Map(self.op.clone())),
-            (Value::from("ts"), Value::from(self.ts)),
-        ]
-    }
-
-    fn transcript(&self) -> Vec<u8> {
-        let mut out = b"oneiron/authority/v1".to_vec();
-        let value = Value::Map(vec![
-            (Value::from("entry"), Value::Map(self.unsigned())),
-            (Value::from("signer"), self.signer.key_value()),
-            (Value::from("cosign_keys"), Value::Array(self.cosigners.iter().map(|key| key.key_value()).collect())),
-        ]);
-        rmpv::encode::write_value(&mut out, &value).unwrap();
-        out
-    }
-
-    /// The signed bytes; `tamper` changes the unsigned fields after signing.
-    fn bytes_with(&self, tamper: impl FnOnce(&mut Vec<(Value, Value)>)) -> Vec<u8> {
-        let transcript = self.transcript();
-        let mut fields = self.unsigned();
-        let ts = fields.pop().unwrap();
-        fields.push((Value::from("signer"), self.signer.signature_value(&transcript)));
+    fn bytes_with(&self, edit: impl FnOnce(&mut Fields)) -> Vec<u8> {
+        let parents = self.parents.iter().map(|h| Value::Binary(h.to_vec())).collect();
+        let mut fields = vec![
+            ("schema_version", 1.into()),
+            ("vault_id", self.vault.map_or(Value::Nil, |id| Value::Binary(id.to_vec()))),
+            ("seq", 5_u64.into()),
+            ("parent_hashes", Value::Array(parents)),
+            ("op", map(self.op.clone())),
+            ("ts", 1_700_000_000_u64.into()),
+        ];
+        let keys = self.cosigners.iter().map(|key| key.key_value()).collect();
+        let mut transcript = b"oneiron/authority/v1".to_vec();
+        transcript.extend(bytes(vec![
+            ("entry", map(fields.clone())),
+            ("signer", self.signer.key_value()),
+            ("cosign_keys", Value::Array(keys)),
+        ]));
         let cosigns = self.cosigners.iter().map(|key| key.signature_value(&transcript)).collect();
-        fields.push((Value::from("cosigns"), Value::Array(cosigns)));
-        fields.push(ts);
-        tamper(&mut fields);
-        let mut out = Vec::new();
-        rmpv::encode::write_value(&mut out, &Value::Map(fields)).unwrap();
-        out
+        fields.insert(5, ("signer", self.signer.signature_value(&transcript)));
+        fields.insert(6, ("cosigns", Value::Array(cosigns)));
+        edit(&mut fields);
+        bytes(fields)
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -176,13 +152,9 @@ impl Entry {
 }
 
 fn frame_refused(bytes: &[u8]) -> &'static str {
-    match decode_old_log_entry(bytes) {
-        Err(ImportRefusal::OldBodyRefused { body: "signed log entry", reason }) => reason,
-        other => panic!("not refused by the frame: {other:?}"),
-    }
+    refused("signed log entry", decode_old_log_entry(bytes))
 }
 
-// Loss: a genuine genesis hashes to the wrong vault id.
 #[test]
 fn the_hash_of_a_genesis_is_the_blake3_of_its_signed_bytes() {
     let bytes = genesis_bytes();
@@ -198,12 +170,12 @@ fn every_kind_not_checked_yet_is_refused_by_its_name_and_never_passed() {
         let answer = decode_old_log_entry(&entry(kind).bytes());
         assert_eq!(answer, Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))));
     }
-    refused_unknown_kind();
+    assert_eq!(frame_refused(&entry("made_up_kind").bytes()), "op kind is not one of the 49");
 }
 
 #[test]
 fn a_genesis_payload_that_breaks_a_rule_is_refused() {
-    let edits: [(&str, fn(&mut Vec<(Value, Value)>)); 7] = [
+    let edits: [(&str, fn(&mut Fields)); 7] = [
         ("a zero nonce", |op| op[2].1 = Value::Binary(vec![0; 32])),
         ("an outcome not saved or dismissed", |op| {
             let Value::Map(step) = &mut op[3].1 else { unreachable!() };
@@ -226,33 +198,28 @@ fn a_genesis_payload_that_breaks_a_rule_is_refused() {
     }
 }
 
-fn set_device(op: &mut [(Value, Value)], at: usize, value: Value) {
+fn set_device(op: &mut [(&str, Value)], at: usize, value: Value) {
     let Value::Map(device) = &mut op[1].1 else { unreachable!() };
     device[at].1 = value;
 }
 
-fn refused_unknown_kind() {
-    let mut made_up = entry("enroll_device");
-    made_up.op[0].1 = Value::from("made_up_kind");
-    assert_eq!(frame_refused(&made_up.bytes()), "op kind is not one of the 49");
+fn checks_signed_fields(signed: &Entry, other: Vec<u8>) {
+    let moved = signed.bytes_with(|fields| fields[7].1 = Value::from(1_700_000_001_u64));
+    let claimed = with_signer_changed(signed, |signer| signer[1].1 = Value::Binary(other));
+    for altered in [moved, claimed] {
+        assert_eq!(frame_refused(&altered), "a signature does not verify over the entry");
+    }
 }
 
 #[test]
 fn a_changed_entry_or_a_signature_by_another_key_is_refused() {
     let signed = entry("enroll_device");
-    let moved = signed.bytes_with(|fields| fields[7].1 = Value::from(1_700_000_001_u64));
-    assert_eq!(frame_refused(&moved), "a signature does not verify over the entry");
     let other = SigningKey::from_bytes(&[8; 32]);
-    let claimed = signed.bytes_with(|fields| {
-        let Value::Map(signer) = &mut fields[5].1 else { unreachable!() };
-        signer[1].1 = Value::Binary(other.verifying_key().to_bytes().to_vec());
-    });
-    assert_eq!(frame_refused(&claimed), "a signature does not verify over the entry");
-    let weak = signed.bytes_with(|fields| {
-        let Value::Map(signer) = &mut fields[5].1 else { unreachable!() };
-        let mut identity = [0_u8; 32];
+    checks_signed_fields(&signed, other.verifying_key().to_bytes().to_vec());
+    let weak = with_signer_changed(&signed, |signer| {
+        let mut identity = vec![0_u8; 32];
         identity[0] = 1;
-        signer[1].1 = Value::Binary(identity.to_vec());
+        signer[1].1 = Value::Binary(identity);
     });
     assert_eq!(frame_refused(&weak), "a key is not a strong Ed25519 point");
     let mut cosigned = entry("machine_profile");
@@ -268,21 +235,21 @@ fn a_changed_entry_or_a_signature_by_another_key_is_refused() {
 
 #[test]
 fn the_frame_holds_its_shape() {
-    let mut genesis_with_vault = entry("genesis");
-    genesis_with_vault.vault = Some(VAULT);
-    frame_refused(&genesis_with_vault.bytes());
-    let mut genesis_with_parent = entry("genesis");
-    genesis_with_parent.parents = vec![[0x11; 32]];
-    frame_refused(&genesis_with_parent.bytes());
+    let mut genesis = entry("genesis");
+    let reason = "a genesis names no vault, no parent and no co-signer";
+    genesis.vault = Some(VAULT);
+    assert_eq!(frame_refused(&genesis.bytes()), reason);
+    genesis.vault = None;
+    genesis.parents.push([0x11; 32]);
+    assert_eq!(frame_refused(&genesis.bytes()), reason);
     let mut no_vault = entry("enroll_device");
     no_vault.vault = None;
     assert_eq!(frame_refused(&no_vault.bytes()), "an entry after the genesis names its vault");
-    let mut unsorted = entry("enroll_device");
-    unsorted.parents.reverse();
-    assert_eq!(frame_refused(&unsorted.bytes()), "parents are not sorted, each once");
-    let mut twice = entry("enroll_device");
-    twice.parents = vec![[0x11; 32], [0x11; 32]];
-    assert_eq!(frame_refused(&twice.bytes()), "parents are not sorted, each once");
+    for first in [0x11, 0x22] {
+        let mut bad = entry("enroll_device");
+        bad.parents = vec![[first; 32], [0x11; 32]];
+        assert_eq!(frame_refused(&bad.bytes()), "parents are not sorted, each once");
+    }
     let many = |kind: &str| {
         let mut many = entry(kind);
         many.parents = (0..33_u8).map(|at| [at; 32]).collect();
@@ -292,7 +259,7 @@ fn the_frame_holds_its_shape() {
     assert!(matches!(many("frontier_join"), Err(ImportRefusal::NotCheckedYet(_))), "a frontier join names any number");
     let mut self_cosigned = entry("enroll_device");
     self_cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[7; 32]))];
-    frame_refused(&self_cosigned.bytes());
+    assert_eq!(frame_refused(&self_cosigned.bytes()), "co-signers are not ordered by key, each once, none the signer");
     let swapped = entry("enroll_device").bytes_with(|fields| fields.swap(0, 2));
     assert_eq!(frame_refused(&swapped), "entry keys are not the eight pinned keys in their order");
     let version = entry("enroll_device").bytes_with(|fields| fields[0].1 = Value::from(2));
@@ -325,16 +292,10 @@ fn with_signer_changed(signed: &Entry, change: impl FnOnce(&mut Vec<(Value, Valu
 fn a_p256_signature_is_checked_as_the_old_crypto_checks_it() {
     let p256 = P256Signer::from_seed(0x21);
     let mut signed = entry("revoke_device");
-    signed.op.push((Value::from("revoked_key"), key_value(&SigningKey::from_bytes(&[9; 32]))));
+    signed.op.push(("revoked_key", key_value(&SigningKey::from_bytes(&[9; 32]))));
     signed.signer = Box::new(P256Signer::from_seed(0x21));
     assert_eq!(decode_old_log_entry(&signed.bytes()).map(|read| read.signer), Ok(OldKey::P256(p256.compressed())));
-    // Moved after signing, or claimed by another P-256 key: refused.
-    let moved = signed.bytes_with(|fields| fields[7].1 = Value::from(1_700_000_001_u64));
-    assert_eq!(frame_refused(&moved), "a signature does not verify over the entry");
-    let other = P256Signer::from_seed(0x22).compressed().to_vec();
-    let claimed = with_signer_changed(&signed, |signer| signer[1].1 = Value::Binary(other));
-    assert_eq!(frame_refused(&claimed), "a signature does not verify over the entry");
-    // The same signature with s in the high half (the low one written twice): refused.
+    checks_signed_fields(&signed, P256Signer::from_seed(0x22).compressed().to_vec());
     let high = with_signer_changed(&signed, |signer| {
         let Value::Binary(bytes) = &signer[2].1 else { unreachable!() };
         let (r, s) = p256::ecdsa::Signature::from_slice(bytes).unwrap().split_scalars();
@@ -353,17 +314,16 @@ fn a_p256_signature_is_checked_as_the_old_crypto_checks_it() {
     );
     // A P-256 co-signer comes after every Ed25519 co-signer, as the old keys were ordered.
     let mut cosigned = entry("revoke_device");
-    cosigned.op.push((Value::from("revoked_key"), key_value(&SigningKey::from_bytes(&[9; 32]))));
+    cosigned.op.push(("revoked_key", key_value(&SigningKey::from_bytes(&[9; 32]))));
     cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[8; 32])), Box::new(P256Signer::from_seed(0x21))];
     assert!(decode_old_log_entry(&cosigned.bytes()).is_ok());
     cosigned.cosigners.reverse();
     assert_eq!(frame_refused(&cosigned.bytes()), "co-signers are not ordered by key, each once, none the signer");
 }
 
-/// An entry of `kind` whose op is `entries` after the kind.
-fn with_op(kind: &str, entries: Vec<(&str, Value)>) -> Result<OldLogOp, ImportRefusal> {
+fn with_op(kind: &str, entries: Fields) -> Result<OldLogOp, ImportRefusal> {
     let mut entry = entry(kind);
-    entry.op.extend(entries.into_iter().map(|(k, v)| (Value::from(k), v)));
+    entry.op.extend(entries);
     decode_old_log_entry(&entry.bytes()).map(|read| read.op)
 }
 
@@ -418,7 +378,7 @@ fn each_checked_kind_reads_and_holds_its_rules() {
 }
 
 /// An owner's own act from this install, as the old encoder lays it out (`owner_act_value`), its keys in order.
-fn owner_act_entries(act: &str, target: &str) -> Vec<(&'static str, Value)> {
+fn owner_act_entries(act: &str, target: &str) -> Fields {
     vec![
         ("owner", Value::from("7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b")),
         ("by", Value::from("owner")),
@@ -433,20 +393,19 @@ fn owner_act_entries(act: &str, target: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn agent_act(act: &str, target: &str) -> Fields {
+    let mut fields = owner_act_entries(act, target);
+    fields[1].1 = "agent".into();
+    fields[2].1 = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a".into();
+    fields[3].1 = "797979797979797979797979797979ff".into();
+    fields
+}
+
 #[test]
 fn a_device_succession_carries_the_owners_own_act_on_the_clients_derived_id() {
     let (client, device_key) = (3_u64, [0x44_u8; 32]);
-    // The target as the old engine derives it (`device_succession_target`, `EntityId::derive`), written out here.
-    let mut hasher = blake3::Hasher::new_derive_key("oneiron/device-succession-target/v1");
-    for part in [&client.to_le_bytes()[..], &device_key[..]] {
-        hasher.update(&(part.len() as u64).to_le_bytes());
-        hasher.update(part);
-    }
-    let mut target = hasher.finalize().as_bytes()[..16].to_vec();
-    target[6] = (target[6] & 0x0F) | 0x80;
-    target[8] = (target[8] & 0x3F) | 0x80;
-    let target: String = target.iter().map(|byte| format!("{byte:02x}")).collect();
-    let succession = |act: Vec<(&'static str, Value)>, client: u64| {
+    let target = derived_hex("oneiron/device-succession-target/v1", &[&client.to_le_bytes(), &device_key]);
+    let succession = |act: Fields, client: u64| {
         with_op("device_succession", vec![
             ("act", map(act)),
             ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
@@ -459,30 +418,24 @@ fn a_device_succession_carries_the_owners_own_act_on_the_clients_derived_id() {
     let OldLogOp::DeviceSuccession { act, client: 3, .. } = read else { panic!("{read:?}") };
     assert_eq!((act.act, act.agent, act.surface, act.answer), ("device_succession", None, "this_install", None));
 
-    // Each break of the old rules is refused: another target, another act kind, an agent's act, an answered ask, client
-    // zero, an act kind the old engine did not name, a linked device with no machine, a key out of order.
-    let mut breaks = vec![
+    let owner = || owner_act_entries("device_succession", &target);
+    let mut answered = owner();
+    answered[9].1 = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a".into();
+    let mut linked = owner();
+    linked[4].1 = "linked_device".into();
+    let mut swapped = owner();
+    swapped.swap(7, 8);
+    for (act, client) in [
         (owner_act_entries("device_succession", "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"), client),
         (owner_act_entries("origin_cut", &target), client),
-        (owner_act_entries("device_succession", &target), 0),
+        (owner(), 0),
         (owner_act_entries("made_up_act", &target), client),
-    ];
-    let mut by_agent = owner_act_entries("device_succession", &target);
-    by_agent[1].1 = Value::from("agent");
-    by_agent[2].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
-    by_agent[3].1 = Value::from("797979797979797979797979797979ff");
-    breaks.push((by_agent, client));
-    let mut answered = owner_act_entries("device_succession", &target);
-    answered[9].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
-    breaks.push((answered, client));
-    let mut linked = owner_act_entries("device_succession", &target);
-    linked[4].1 = Value::from("linked_device");
-    breaks.push((linked, client));
-    let mut swapped = owner_act_entries("device_succession", &target);
-    swapped.swap(7, 8);
-    breaks.push((swapped, client));
-    for (at, (act, client)) in breaks.into_iter().enumerate() {
-        assert!(matches!(succession(act, client), Err(ImportRefusal::OldBodyRefused { .. })), "break {at}");
+        (agent_act("device_succession", &target), client),
+        (answered, client),
+        (linked, client),
+        (swapped, client),
+    ] {
+        refused("signed log entry", succession(act, client));
     }
 }
 
@@ -536,7 +489,7 @@ fn an_origin_cut_and_a_home_node_pick_carry_the_owners_own_act_on_their_target()
 fn a_full_copy_mark_is_signed_by_one_ed25519_key_alone() {
     let mark = |held: Value| {
         let mut entry = entry("full_copy_mark");
-        entry.op.extend([(Value::from("machine"), Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")), (Value::from("held"), held)]);
+        entry.op.extend([("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")), ("held", held)]);
         entry
     };
     assert!(matches!(decode_old_log_entry(&mark(Value::from(true)).bytes()).map(|read| read.op), Ok(OldLogOp::FullCopyMark { held: true, .. })));
@@ -553,7 +506,7 @@ fn a_full_copy_mark_is_signed_by_one_ed25519_key_alone() {
 fn an_export_act_names_the_reserved_export_target_and_revision_zero() {
     // `owner_act_target("vault.export")` of the old engine, written out.
     let target: String = blake3::derive_key("oneiron owner act target v1", b"vault.export")[..16].iter().map(|b| format!("{b:02x}")).collect();
-    let export = |act: Vec<(&'static str, Value)>, format: &str, digest: Value| {
+    let export = |act: Fields, format: &str, digest: Value| {
         with_op("export_act", vec![
             ("act", map(act)),
             ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
@@ -566,10 +519,7 @@ fn an_export_act_names_the_reserved_export_target_and_revision_zero() {
     let read = export(owner_act_entries("export", &target), "oneiron-vault-archive", Value::Binary(vec![0x66; 32]));
     assert!(matches!(read, Ok(OldLogOp::ExportAct { bytes: Some(4096), digest: Some(_), .. })), "{read:?}");
     // An agent under a Grant may carry an export; an agent may not answer an ask.
-    let mut by_agent = owner_act_entries("export", &target);
-    by_agent[1].1 = Value::from("agent");
-    by_agent[2].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
-    by_agent[3].1 = Value::from("797979797979797979797979797979ff");
+    let mut by_agent = agent_act("export", &target);
     assert!(export(by_agent.clone(), "okf", Value::Nil).is_ok());
     by_agent[9].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
     assert!(export(by_agent, "okf", Value::Nil).is_err());

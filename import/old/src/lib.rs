@@ -7,14 +7,8 @@ mod archive;
 mod claim_body;
 mod grant_body;
 mod identity;
-#[cfg(test)]
-mod legacy;
 mod refusal;
 mod signed_log;
-
-/// The length of an old digest (`DIGEST_LEN` of crates/oneiron-fingerprint/src/lib.rs).
-#[cfg(test)]
-const DIGEST_LEN: usize = 32;
 
 /// `N` bytes written as exactly `2N` hex digits: lowercase only, or with `either_case` uppercase too. The crate's one
 /// reader of hex (a digest in a manifest, a vault id, an old entity id).
@@ -69,6 +63,8 @@ pub use signed_log::{
     decode_old_log_entry, old_log_entry_hash,
 };
 
+#[cfg(test)]
+mod msgpack_tests;
 #[cfg(test)]
 mod archive_tests;
 #[cfg(test)]
