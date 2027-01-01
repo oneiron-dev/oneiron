@@ -3,15 +3,10 @@
 //! envelope; a request carries no login of its own; an answer that is not text is screened for known values.
 
 use super::*;
-use core_pack_api::{PortCall};
+use core_pack_api::PortCall;
 
 fn frame_of(method: &str, path: &str, headers: Vec<(String, String)>, body: &[u8]) -> Vec<u8> {
     RequestFrame { host: "smtp.example".into(), method: method.into(), path: path.into(), headers, body: body.to_vec(), ..RequestFrame::default() }.encode()
-}
-
-fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let operation = PortCall::new(SMTP, Name::new("mail.smtp.status"));
-    read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, false, times(100))
 }
 
 /// Need BROWSER-N6, the run-again guard of a marked read: it is known by its port, operation and request, not by its
@@ -79,7 +74,7 @@ fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_jour
     let mut frame = RequestFrame::read(&named.request).expect("the bench's request is a frame");
     frame.headers = vec![("AUTHORIZATION".into(), "Bearer of the pack's own".into())];
     named.request = frame.encode();
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", named, None, 100);
     tick(&mut g, 1_000);
     assert_eq!(script.sends(), 0, "it is not sent");
     assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { ref word, before_send: true, .. }) if *word == words::REQUEST_CARRIES_LOGIN), "{:?}", intent(&g, key("act", 0)).outcome);
@@ -93,9 +88,9 @@ fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_jour
 fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_bytes() {
     let script = Script::new();
     let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", request(b"hello"), None, 100);
     let named = OutsideRequest { look_up: Some(true), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
-    journal_act(&mut g, &header("named", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 110);
+    queue(&mut g, "named", named, None, 110);
     let view = g.store.snapshot();
     let plain = view.get(&key("act", 0).row_key()).expect("the intent is stored");
     assert_eq!(plain.body.first(), Some(&core_rows::form::FORM_V1), "the stored form, version 1");
@@ -118,7 +113,7 @@ fn an_unframed_port_answer_is_unknown_not_sent() {
         .on_send(vec![SendOutcome::Sent { answer: unframed() }])
         .on_look_up(vec![LookUp::Sent { answer: unframed() }]);
     let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", request(b"hello"), None, 100);
     tick(&mut g, 1_000);
     let row = intent(&g, key("act", 0));
     assert!(row.outcome.is_none(), "not recorded as sent: {:?}", row.outcome);
@@ -134,7 +129,7 @@ fn a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_ke
     let mut g = gate(&script);
     keep_what_was_sent(&mut g);
     kept_secret(&mut g);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", request(b"hello"), None, 100);
     tick(&mut g, 1_000);
     let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
     let far = core_pack_api::FarAnswer::read(&answer).expect("the screened answer is still the contract's form");

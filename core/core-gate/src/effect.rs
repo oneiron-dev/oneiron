@@ -15,7 +15,7 @@ pub(crate) mod renewal;
 pub mod rows;
 mod step;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use core_checkin::ask::UnknownSendSettlement;
 pub use paid::{FirstAnswer, PaidRead, paid_read_of};
