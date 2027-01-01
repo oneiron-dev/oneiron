@@ -16,9 +16,7 @@
 //! only removed positions and invalidates anchor hints. Bulk initialization
 //! and rewind recover anchors from history on a subsequent short match.
 
-// A trigram's previous bucket occupant doubles as its undo record. A
-// collision may only cost a lookup; it can never confirm a token. The
-// scan cap also bounds pathological, highly repetitive inputs.
+// The previous occupant of a trigram's bucket doubles as its undo record.
 const BUCKETS: usize = 1 << 15;
 const SCAN_LIMIT: usize = 64;
 #[derive(Debug, Clone, Copy)]
@@ -48,8 +46,11 @@ pub const SOURCE_JUMP_WIDE: usize = 48;
 pub const MAX_CANDIDATES_PER_KEY: usize = 8;
 /// Per-candidate backward-run cap used only for ranking candidates.
 pub const RANK_RUN_CAP: usize = 64;
-/// Run-scan cap applied once, to the winning candidate / chosen anchor.
+/// Upper bound on the length scanned for any one run.
 pub const MAX_RUN_SCAN: usize = 256;
+
+// Once a run reaches the ranking cap, its exact length cannot affect the anchor.
+const _: () = assert!(RESUME_MINIMUM <= RANK_RUN_CAP && RANK_RUN_CAP <= MAX_RUN_SCAN);
 
 /// A match of at least `RESUME_MINIMUM` tokens: `ids[a..target_end]`
 /// equals an earlier `ids[b..source_end]` segment-wise (run-capped).
@@ -73,7 +74,6 @@ pub struct ContextCopy {
 }
 
 impl ContextCopy {
-    /// New drafter over verified `ids`; builds the trigram index.
     pub fn new(ids: &[u32]) -> Self {
         let mut this = Self {
             ids: Vec::with_capacity(ids.len() + 4096),
@@ -84,27 +84,21 @@ impl ContextCopy {
         this
     }
 
-    /// Append verified tokens and index only the new trigram positions.
-    /// Refreshes `last_long_anchor` if the new tail is a long match.
+    /// Append verified tokens, retaining the previous anchor across short edits.
     pub fn extend(&mut self, verified: &[u32]) {
-        if verified.is_empty() {
-            return;
-        }
-        self.index(verified);
-        let n = self.len();
-        if n >= RESUME_MINIMUM {
-            if let Some((source_end, run)) = self.best_match(n) {
-                if run >= RESUME_MINIMUM {
-                    self.last_long_anchor = Some(LongAnchor {
-                        target_end: n,
-                        source_end,
-                    });
-                }
+        if !verified.is_empty() {
+            self.index(verified);
+            if let Some(anchor) = self.long_anchor(self.len()) {
+                self.last_long_anchor = Some(anchor);
             }
         }
     }
 
     fn index(&mut self, verified: &[u32]) {
+        self.ids.extend_from_slice(verified);
+        if self.ids.len() < 3 {
+            return;
+        }
         if self.head.is_empty() {
             self.head.resize(
                 BUCKETS,
@@ -114,23 +108,15 @@ impl ContextCopy {
                 },
             );
         }
-        let old_len = self.ids.len();
-        self.ids.extend_from_slice(verified);
-        let n = self.ids.len();
-        if n >= 3 {
-            let start = old_len.saturating_sub(2);
-            for p in start..=n - 3 {
-                self.index_position(p);
-            }
+        for p in self.previous.len()..self.ids.len() - 2 {
+            self.index_position(p);
         }
     }
 
     /// The live loop always queries immediately. `propose` itself refreshes
     /// the long anchor on a hit, so don't run the same lookup twice.
     pub(crate) fn extend_and_propose(&mut self, verified: &[u32], width: usize) -> Vec<u32> {
-        if !verified.is_empty() {
-            self.index(verified);
-        }
+        self.index(verified);
         self.propose(width)
     }
 
@@ -138,29 +124,23 @@ impl ContextCopy {
     /// Removes only the truncated trigram positions from the index and
     /// clears tracked anchor state. `resumes` is cumulative.
     pub fn truncate(&mut self, len: usize) {
-        let old_len = self.ids.len();
-        if len >= old_len {
+        if len >= self.len() {
             return;
         }
-        if old_len >= 3 {
-            let start = len.saturating_sub(2);
-            for p in (start..=old_len - 3).rev() {
-                let (key, _) = self.key(p);
-                debug_assert_eq!(self.head[key].pos, p);
-                self.head[key] = self.previous.pop().unwrap();
-            }
+        for p in (len.saturating_sub(2)..self.previous.len()).rev() {
+            let (key, _) = self.key(p);
+            debug_assert_eq!(self.head[key].pos, p);
+            self.head[key] = self.previous.pop().unwrap();
         }
         self.ids.truncate(len);
         self.last_long_anchor = None;
         self.counted_resume = None;
     }
 
-    /// Verified history length.
     pub fn len(&self) -> usize {
         self.ids.len()
     }
 
-    /// True iff the verified history is empty.
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
@@ -179,8 +159,6 @@ impl ContextCopy {
         if width == 0 || self.ids.len() < 3 {
             return Vec::new();
         }
-        // Fresh fast path: best_match starts with a single trigram lookup
-        // when the tail trigram is unseen; no gap scan happens here.
         let Some((source_end, run)) = self.best_match(self.len()) else {
             return Vec::new();
         };
@@ -206,23 +184,25 @@ impl ContextCopy {
         self.continuation(source_end, width)
     }
 
+    fn long_anchor(&self, target_end: usize) -> Option<LongAnchor> {
+        if target_end < RESUME_MINIMUM {
+            return None;
+        }
+        let (source_end, run) = self.best_match(target_end)?;
+        (run >= RESUME_MINIMUM).then_some(LongAnchor {
+            target_end,
+            source_end,
+        })
+    }
+
     fn recover(&mut self, tail_start: usize) -> Option<(usize, usize, bool)> {
         for gap in 0..=MAX_TARGET_GAP {
-            let end = tail_start.checked_sub(gap)?;
-            if end < RESUME_MINIMUM {
-                break;
-            }
-            if let Some((source_end, run)) = self.best_match(end) {
-                if run >= RESUME_MINIMUM {
-                    let a = LongAnchor {
-                        source_end,
-                        target_end: end,
-                    };
-                    if let Some(found) = self.local_alignment(a) {
-                        self.last_long_anchor = Some(a);
-                        return Some(found);
-                    }
-                }
+            let Some(anchor) = self.long_anchor(tail_start.checked_sub(gap)?) else {
+                continue;
+            };
+            if let Some(found) = self.local_alignment(anchor) {
+                self.last_long_anchor = Some(anchor);
+                return Some(found);
             }
         }
         None
@@ -309,60 +289,22 @@ impl ContextCopy {
         .map(|p| p + 3)
     }
 
-    /// Length of the common suffix ending at `target_end`/`source_end`,
-    /// counting from `already` matched tokens, capped at `cap`.
-    fn backward_run(
-        &self,
-        target_end: usize,
-        source_end: usize,
-        already: usize,
-        cap: usize,
-    ) -> usize {
-        let mut run = already;
-        while run < cap
-            && run < target_end
-            && run < source_end
-            && self.ids[target_end - 1 - run] == self.ids[source_end - 1 - run]
-        {
-            run += 1;
-        }
-        run
-    }
-
-    /// Winning tail match `(source_end, run)`: most recent candidates
-    /// ranked by a capped run, winner extended once to `MAX_RUN_SCAN`.
-    /// `None` on a fresh tail trigram (one lookup, no candidate scan).
     fn best_match(&self, n: usize) -> Option<(usize, usize)> {
-        if n < 3 {
-            return None;
-        }
-        let mut best: Option<(usize, usize)> = None;
+        let mut best = None;
         for source_end in self.candidates(n) {
-            let run = self.backward_run(n, source_end, 3, RANK_RUN_CAP);
-            // Iterating most-recent first, strict improvement keeps the
-            // most recent source on run ties (deterministic). At the
-            // rank cap, equal capped runs are indistinguishable by
-            // length, so prefer the older source: it has more
-            // continuation tokens available
-            // (a source ending at n-1 would propose a single token).
-            let better = match best {
-                None => true,
-                Some((best_source_end, best_run)) => {
-                    run > best_run
-                        || (run == best_run && run >= RANK_RUN_CAP && source_end < best_source_end)
-                }
-            };
-            if better {
+            let mut run = 3;
+            while run < RANK_RUN_CAP
+                && run < source_end
+                && self.ids[n - 1 - run] == self.ids[source_end - 1 - run]
+            {
+                run += 1;
+            }
+            // Newest first. At the cap prefer the older tie for its longer continuation.
+            if run == RANK_RUN_CAP || best.is_none_or(|(_, longest)| run > longest) {
                 best = Some((source_end, run));
             }
         }
-        let (source_end, run) = best?;
-        if run >= RANK_RUN_CAP {
-            let run = self.backward_run(n, source_end, run, MAX_RUN_SCAN);
-            Some((source_end, run))
-        } else {
-            Some((source_end, run))
-        }
+        best
     }
 
     fn continuation(&self, source_end: usize, width: usize) -> Vec<u32> {

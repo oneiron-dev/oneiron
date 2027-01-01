@@ -60,22 +60,12 @@ pub trait ScoreBatchTarget {
 /// A lane outside the pass, or arithmetic overflow, is a backend
 /// contract violation and becomes a call-level `InvalidInput`.
 fn global_refusal(base: usize, pass_len: usize, refusal: ScoreRefusal) -> ScoreRefusal {
-    match refusal.tail {
-        None => refusal,
-        Some(lane) if lane < pass_len => match base.checked_add(lane) {
-            Some(tail) => ScoreRefusal {
-                tail: Some(tail),
-                reason: refusal.reason,
-            },
-            None => ScoreRefusal {
-                tail: None,
-                reason: Reason::InvalidInput,
-            },
-        },
-        Some(_) => ScoreRefusal {
-            tail: None,
-            reason: Reason::InvalidInput,
-        },
+    let Some(lane) = refusal.tail else {
+        return refusal;
+    };
+    match base.checked_add(lane) {
+        Some(i) if lane < pass_len => at(i, refusal.reason),
+        _ => call(Reason::InvalidInput),
     }
 }
 
@@ -131,6 +121,9 @@ pub struct ScoreRefusal {
     pub tail: Option<usize>,
     pub reason: Reason,
 }
+fn call(reason: Reason) -> ScoreRefusal {
+    ScoreRefusal { tail: None, reason }
+}
 fn at(tail: usize, reason: Reason) -> ScoreRefusal {
     ScoreRefusal {
         tail: Some(tail),
@@ -182,6 +175,63 @@ fn logprobs(
     Ok(out)
 }
 
+enum Projection<'a> {
+    Scalar(&'a mut dyn ScoreTarget),
+    Batched(&'a mut dyn ScoreBatchTarget),
+}
+
+impl Projection<'_> {
+    fn project(
+        &mut self,
+        base: usize,
+        prefix_len: usize,
+        states: &[Hybrid],
+        results: &mut [TailScore],
+        vocab: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), ScoreRefusal> {
+        match self {
+            Self::Scalar(target) => {
+                for (lane, (result, &state)) in results.iter_mut().zip(states).enumerate() {
+                    let i = base + lane;
+                    poll(cancel, i)?;
+                    let logits = target.logits(state);
+                    poll(cancel, i)?;
+                    if logits.len() != vocab {
+                        return Err(at(i, Reason::InvalidInput));
+                    }
+                    result.logprobs = logprobs(logits, &result.label_ids, i, cancel)?;
+                    poll(cancel, i)?;
+                }
+            }
+            Self::Batched(target) => {
+                poll(cancel, base)?;
+                let closing_lens: Vec<_> = results.iter().map(|r| r.tail_tokens).collect();
+                let label_ids: Vec<_> = results.iter().map(|r| r.label_ids.as_slice()).collect();
+                let rows = target
+                    .score_batch(prefix_len, states, &closing_lens, &label_ids, cancel)
+                    .map_err(|e| global_refusal(base, results.len(), e))?;
+                if rows.len() != results.len() {
+                    return Err(call(Reason::InvalidInput));
+                }
+                for (lane, (result, row)) in results.iter_mut().zip(rows).enumerate() {
+                    let i = base + lane;
+                    poll(cancel, i)?;
+                    if row.len() != result.label_ids.len() {
+                        return Err(at(i, Reason::InvalidInput));
+                    }
+                    if row.iter().any(|x| !x.is_finite()) {
+                        return Err(at(i, Reason::NonFiniteLogit));
+                    }
+                    result.logprobs = row;
+                    poll(cancel, i)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Session {
     /// Read from a published pin. The tokenizer callback encodes a label alone
     /// without special tokens. A deadline can set the same flag as a stop.
@@ -193,108 +243,19 @@ impl Session {
         shared_path: &[u32],
         tails: &[Tail],
         max_batch_width: usize,
-        mut encode_label_alone: impl FnMut(&str) -> Vec<u32>,
+        encode_label_alone: impl FnMut(&str) -> Vec<u32>,
         target: &mut dyn ScoreTarget,
         cancel: Option<&AtomicBool>,
     ) -> Result<ScoreOutput, ScoreRefusal> {
-        let start = Instant::now();
-        self.check(cp).map_err(|_| ScoreRefusal {
-            tail: None,
-            reason: Reason::InvalidCheckpoint,
-        })?;
-        if tails.is_empty() || max_batch_width == 0 {
-            return Err(ScoreRefusal {
-                tail: None,
-                reason: Reason::InvalidInput,
-            });
-        }
-        poll(cancel, 0)?;
-        let vocab = target.vocab_size();
-        let mut results = Vec::with_capacity(tails.len());
-        let mut tail_tokens = 0;
-        // Preflight every label before projecting even the first row.
-        for (i, tail) in tails.iter().enumerate() {
-            poll(cancel, i)?;
-            if tail.labels.is_empty() {
-                return Err(at(i, Reason::EmptyLabels));
-            }
-            if shared_path.is_empty() && tail.closing_tokens.is_empty() {
-                return Err(at(i, Reason::InvalidInput));
-            }
-            let mut label_ids = Vec::with_capacity(tail.labels.len());
-            let mut seen = HashSet::with_capacity(tail.labels.len());
-            for label in &tail.labels {
-                let ids = encode_label_alone(label);
-                poll(cancel, i)?;
-                let &[id] = ids.as_slice() else {
-                    return Err(at(i, Reason::NotOneToken));
-                };
-                if id as usize >= vocab {
-                    return Err(at(i, Reason::LabelOutOfVocab));
-                }
-                if !seen.insert(id) {
-                    return Err(at(i, Reason::LabelsNotApart));
-                }
-                label_ids.push(id);
-            }
-            tail_tokens += tail.closing_tokens.len();
-            results.push(TailScore {
-                label_ids,
-                logprobs: Vec::new(),
-                tail_tokens: tail.closing_tokens.len(),
-            });
-        }
-
-        let cached_tokens = cp
-            .ids()
-            .iter()
-            .zip(shared_path)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mut shared = cp.state_at(cached_tokens);
-        for (pos, &id) in shared_path.iter().enumerate().skip(cached_tokens) {
-            poll(cancel, 0)?;
-            shared.step(id, pos);
-        }
-
-        let mut num_passes = 0;
-        for pass in tails.chunks(max_batch_width) {
-            let base = num_passes * max_batch_width;
-            num_passes += 1;
-            // Only recurrent state is private to a lane. No page, staging
-            // slot, speculative journal, matcher or sampler participates.
-            let mut states = vec![shared; pass.len()];
-            let depth = pass.iter().map(|t| t.closing_tokens.len()).max().unwrap();
-            for pos in 0..depth {
-                for (lane, tail) in pass.iter().enumerate() {
-                    if let Some(&id) = tail.closing_tokens.get(pos) {
-                        poll(cancel, base + lane)?;
-                        states[lane].step(id, shared_path.len() + pos);
-                    }
-                }
-            }
-            for (lane, state) in states.into_iter().enumerate() {
-                let i = base + lane;
-                poll(cancel, i)?;
-                let logits = target.logits(state);
-                poll(cancel, i)?;
-                if logits.len() != vocab {
-                    return Err(at(i, Reason::InvalidInput));
-                }
-                results[i].logprobs = logprobs(logits, &results[i].label_ids, i, cancel)?;
-                poll(cancel, i)?;
-            }
-        }
-        Ok(ScoreOutput {
-            results,
-            receipt: ScoreReceipt {
-                prompt_tokens: shared_path.len() - cached_tokens + tail_tokens,
-                cached_tokens,
-                prefill_us: start.elapsed().as_micros(),
-                num_tails: tails.len(),
-                num_passes,
-            },
-        })
+        self.read_scores(
+            cp,
+            shared_path,
+            tails,
+            max_batch_width,
+            encode_label_alone,
+            Projection::Scalar(target),
+            cancel,
+        )
     }
 
     /// Batched read from a published pin, with one backend call per pass.
@@ -312,23 +273,43 @@ impl Session {
         shared_path: &[u32],
         tails: &[Tail],
         max_batch_width: usize,
-        mut encode_label_alone: impl FnMut(&str) -> Vec<u32>,
+        encode_label_alone: impl FnMut(&str) -> Vec<u32>,
         target: &mut dyn ScoreBatchTarget,
         cancel: Option<&AtomicBool>,
     ) -> Result<ScoreOutput, ScoreRefusal> {
+        self.read_scores(
+            cp,
+            shared_path,
+            tails,
+            max_batch_width,
+            encode_label_alone,
+            Projection::Batched(target),
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_scores(
+        &self,
+        cp: &Checkpoint,
+        shared_path: &[u32],
+        tails: &[Tail],
+        max_batch_width: usize,
+        mut encode_label_alone: impl FnMut(&str) -> Vec<u32>,
+        mut projection: Projection<'_>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<ScoreOutput, ScoreRefusal> {
         let start = Instant::now();
-        self.check(cp).map_err(|_| ScoreRefusal {
-            tail: None,
-            reason: Reason::InvalidCheckpoint,
-        })?;
+        self.check(cp)
+            .map_err(|_| call(Reason::InvalidCheckpoint))?;
         if tails.is_empty() || max_batch_width == 0 {
-            return Err(ScoreRefusal {
-                tail: None,
-                reason: Reason::InvalidInput,
-            });
+            return Err(call(Reason::InvalidInput));
         }
         poll(cancel, 0)?;
-        let vocab = target.vocab_size();
+        let vocab = match &projection {
+            Projection::Scalar(t) => t.vocab_size(),
+            Projection::Batched(t) => t.vocab_size(),
+        };
         let mut results = Vec::with_capacity(tails.len());
         let mut tail_tokens = 0;
         // Preflight every label before projecting even the first row.
@@ -364,23 +345,19 @@ impl Session {
             });
         }
 
-        let cached_tokens = cp
-            .ids()
-            .iter()
-            .zip(shared_path)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mut shared = cp.state_at(cached_tokens);
+        let (cached_tokens, mut shared) = cp.shared_prefix(shared_path);
         for (pos, &id) in shared_path.iter().enumerate().skip(cached_tokens) {
             poll(cancel, 0)?;
             shared.step(id, pos);
         }
 
-        let mut num_passes = 0;
-        for pass in tails.chunks(max_batch_width) {
-            let base = num_passes * max_batch_width;
-            num_passes += 1;
-            poll(cancel, base)?;
+        let passes = tails.chunks(max_batch_width);
+        let num_passes = passes.len();
+        for (index, pass) in passes.enumerate() {
+            let base = index * max_batch_width;
+            if matches!(projection, Projection::Batched(_)) {
+                poll(cancel, base)?;
+            }
             let mut states = vec![shared; pass.len()];
             let depth = pass.iter().map(|t| t.closing_tokens.len()).max().unwrap();
             for pos in 0..depth {
@@ -391,34 +368,14 @@ impl Session {
                     }
                 }
             }
-            poll(cancel, base)?;
-            let closing_lens: Vec<usize> =
-                pass.iter().map(|t| t.closing_tokens.len()).collect();
-            let label_ids: Vec<&[u32]> = results[base..base + pass.len()]
-                .iter()
-                .map(|row| row.label_ids.as_slice())
-                .collect();
-            let rows = target
-                .score_batch(shared_path.len(), &states, &closing_lens, &label_ids, cancel)
-                .map_err(|refusal| global_refusal(base, pass.len(), refusal))?;
-            if rows.len() != pass.len() {
-                return Err(ScoreRefusal {
-                    tail: None,
-                    reason: Reason::InvalidInput,
-                });
-            }
-            for (lane, row) in rows.into_iter().enumerate() {
-                let i = base + lane;
-                poll(cancel, i)?;
-                if row.len() != results[i].label_ids.len() {
-                    return Err(at(i, Reason::InvalidInput));
-                }
-                if row.iter().any(|x| !x.is_finite()) {
-                    return Err(at(i, Reason::NonFiniteLogit));
-                }
-                results[i].logprobs = row;
-                poll(cancel, i)?;
-            }
+            projection.project(
+                base,
+                shared_path.len(),
+                &states,
+                &mut results[base..base + pass.len()],
+                vocab,
+                cancel,
+            )?;
         }
         Ok(ScoreOutput {
             results,

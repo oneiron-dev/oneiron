@@ -13,15 +13,12 @@ use std::collections::BTreeSet;
 /// Number of leading frequent token ids (`0..FREQUENT_COUNT`).
 pub const FREQUENT_COUNT: u32 = 49_152;
 
-/// Session draft-list: frequent prefix plus committed rare ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DraftList {
     rare: BTreeSet<u32>,
 }
 
 impl DraftList {
-    /// Build a list seeded with `ids`: ids `< FREQUENT_COUNT` are already
-    /// in the frequent prefix (no-op); ids `>= FREQUENT_COUNT` enter `rare`.
     pub fn new(ids: &[u32]) -> Self {
         let mut this = Self::default();
         this.extend(ids);
@@ -30,11 +27,8 @@ impl DraftList {
 
     /// Add committed session ids. Duplicates and frequent ids are no-ops.
     pub fn extend(&mut self, ids: &[u32]) {
-        for &id in ids {
-            if id >= FREQUENT_COUNT {
-                self.rare.insert(id);
-            }
-        }
+        self.rare
+            .extend(ids.iter().copied().filter(|&id| id >= FREQUENT_COUNT));
     }
 
     /// True iff `id` is in the frequent prefix or committed as rare.
@@ -42,9 +36,7 @@ impl DraftList {
         id < FREQUENT_COUNT || self.rare.contains(&id)
     }
 
-    /// Iterate every shortlisted id in ascending order: the frequent
-    /// prefix `0..49_152`, then `rare` in ascending order (no overlap,
-    /// since `rare` only holds ids `>= 49_152`). Lazy, allocates nothing.
+    /// Ascending, lazy and allocation-free.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..FREQUENT_COUNT).chain(self.rare.iter().copied())
     }

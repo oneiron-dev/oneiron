@@ -145,8 +145,6 @@ pub fn greedy(logits: &[f32]) -> Result<u32, &'static str> {
     if logits.len() > u32::MAX as usize {
         return Err("token id overflow");
     }
-    // One streaming pass. Strict `>` keeps the earliest maximum, which is
-    // the lowest-id tie rule; `i as u32` is safe by the length guard above.
     let mut best = f32::NEG_INFINITY;
     let mut id: u32 = 0;
     for (i, &x) in logits.iter().enumerate() {
@@ -161,57 +159,9 @@ pub fn greedy(logits: &[f32]) -> Result<u32, &'static str> {
     Ok(id)
 }
 
-/// Greedy verification of one row: [`greedy`] decides, and `proposal` is
-/// accepted iff it equals the argmax. `None` yields the argmax, unaccepted.
-fn verify_greedy(logits: &[f32], proposal: Option<u32>) -> Result<VerifyOutcome, &'static str> {
-    if let Some(x) = proposal {
-        if x as usize >= logits.len() {
-            return Err("proposal id out of range");
-        }
-    }
-    let id = greedy(logits)?;
-    Ok(VerifyOutcome {
-        id,
-        accepted: proposal == Some(id),
-    })
-}
-
-/// Sampled verification of one row at `temperature > 0` (Leviathan-Chen):
-/// accept `proposal ~ q` with probability `min(1, p(x)/q(x))`, else resample
-/// from `norm(max(0, p - q))`; with no proposal, sample directly from `p`.
-///
-/// `q` is required iff `proposal` is `Some` and is ignored otherwise. See the
-/// module docs for normalization and PRNG draw discipline.
-fn verify_sampled(
-    logits: &[f32],
-    proposal: Option<u32>,
-    q: Option<&[f32]>,
-    temperature: f64,
-    rng: &mut Prng,
-) -> Result<VerifyOutcome, &'static str> {
-    let sm = softmax_denominator(logits, temperature)?;
-    let Some(x) = proposal else {
-        return Ok(VerifyOutcome {
-            id: sample_from_softmax(logits, temperature, &sm, rng),
-            accepted: false,
-        });
-    };
-    let xi = x as usize;
-    if xi >= logits.len() {
-        return Err("proposal id out of range");
-    }
-    let q = q.ok_or("proposal without draft distribution")?;
-    let q_sum = validate_draft_q(q, logits.len())?;
-    let px = weight(logits[xi], sm.max, temperature) / sm.sum;
-    let qx = f64::from(q[xi]) / q_sum;
-    accept_or_resample(x, px, qx, rng, |rng| {
-        residual_from_logits(logits, temperature, &sm, q, q_sum, rng)
-    })
-}
-
-/// Unified single-row verification: `temperature == 0` (including `-0.0`)
-/// is greedy and ignores `q` and `rng`; `temperature > 0` is sampled.
-/// Negative, NaN, or infinite temperatures are errors.
+/// At zero temperature (including `-0.0`), the target argmax wins without
+/// consulting `q` or advancing `rng`. Sampling requires draft weights
+/// exactly when a proposal is present.
 pub fn verify_row(
     logits: &[f32],
     proposal: Option<u32>,
@@ -219,11 +169,55 @@ pub fn verify_row(
     temperature: f64,
     rng: &mut Prng,
 ) -> Result<VerifyOutcome, &'static str> {
-    if is_sampled(temperature)? {
-        verify_sampled(logits, proposal, q, temperature, rng)
-    } else {
-        verify_greedy(logits, proposal)
+    if !is_sampled(temperature)? {
+        if proposal.is_some_and(|x| x as usize >= logits.len()) {
+            return Err("proposal id out of range");
+        }
+        let id = greedy(logits)?;
+        return Ok(VerifyOutcome {
+            id,
+            accepted: proposal == Some(id),
+        });
     }
+
+    // The argmax validates the entire vocabulary, including non-proposal rows.
+    let peak = f64::from(logits[greedy(logits)? as usize]);
+    let weight = |&x: &f32| ((f64::from(x) - peak) / temperature).exp();
+    let weights = logits.iter().map(weight);
+    let total = weights.clone().sum::<f64>();
+    let Some(id) = proposal else {
+        return Ok(VerifyOutcome {
+            id: sample(weights, total, rng),
+            accepted: false,
+        });
+    };
+    let logit = logits.get(id as usize).ok_or("proposal id out of range")?;
+    let q = q.ok_or("proposal without draft distribution")?;
+    let q_sum = validate_draft_q(q, logits.len())?;
+    let px = weight(logit) / total;
+    let qx = f64::from(q[id as usize]) / q_sum;
+    if qx == 0.0 {
+        return Err("proposal outside draft support");
+    }
+    // Only a nontrivial acceptance probability consumes an acceptance draw.
+    if px >= qx || (px > 0.0 && rng.next_f64() < px / qx) {
+        return Ok(VerifyOutcome { id, accepted: true });
+    }
+
+    let residual = weights
+        .clone()
+        .zip(q)
+        .map(|(w, &draft)| (w / total - f64::from(draft) / q_sum).max(0.0));
+    let mass = residual.clone().sum::<f64>();
+    let id = if mass > 0.0 && mass.is_finite() {
+        sample(residual, mass, rng)
+    } else {
+        sample(weights, total, rng)
+    };
+    Ok(VerifyOutcome {
+        id,
+        accepted: false,
+    })
 }
 
 /// Unified window verification: `T = 0` (including `-0.0`) is greedy and
@@ -242,7 +236,9 @@ pub fn verify_window(
     kind: DraftKind,
 ) -> Result<WindowOutcome, &'static str> {
     let sampled = is_sampled(temperature)?;
-    check_window(rows.len(), proposals.len())?;
+    if rows.len() != proposals.len() && rows.len() != proposals.len() + 1 {
+        return Err("window length mismatch");
+    }
     if sampled && qs.len() != proposals.len() {
         return Err("draft distribution count mismatch");
     }
@@ -275,102 +271,6 @@ fn is_sampled(temperature: f64) -> Result<bool, &'static str> {
     Ok(temperature > 0.0)
 }
 
-fn check_window(rows: usize, proposals: usize) -> Result<(), &'static str> {
-    if rows == proposals || rows == proposals + 1 {
-        Ok(())
-    } else {
-        Err("window length mismatch")
-    }
-}
-
-/// `proposal` must be in q's support. If p >= q, no random draw is needed.
-fn accept_or_resample<F>(
-    proposal: u32,
-    px: f64,
-    qx: f64,
-    rng: &mut Prng,
-    residual: F,
-) -> Result<VerifyOutcome, &'static str>
-where
-    F: FnOnce(&mut Prng) -> u32,
-{
-    if qx == 0.0 {
-        return Err("proposal outside draft support");
-    }
-    if px == 0.0 {
-        return Ok(VerifyOutcome {
-            id: residual(rng),
-            accepted: false,
-        });
-    }
-    if px >= qx {
-        return Ok(VerifyOutcome {
-            id: proposal,
-            accepted: true,
-        });
-    }
-    if rng.next_f64() < px / qx {
-        Ok(VerifyOutcome {
-            id: proposal,
-            accepted: true,
-        })
-    } else {
-        Ok(VerifyOutcome {
-            id: residual(rng),
-            accepted: false,
-        })
-    }
-}
-
-/// Softmax denominator state: row max, `sum_j exp((x_j - max) / T)`, and the
-/// last index whose unnormalized weight is positive (`exp` underflow can
-/// zero out far-below-max bins at low temperature; the max bin always has
-/// weight exactly 1, so `sum >= 1`).
-struct Softmax {
-    max: f32,
-    sum: f64,
-    last_positive: u32,
-}
-
-fn weight(x: f32, max: f32, temperature: f64) -> f64 {
-    ((f64::from(x) - f64::from(max)) / temperature).exp()
-}
-
-fn softmax_denominator(logits: &[f32], temperature: f64) -> Result<Softmax, &'static str> {
-    if logits.is_empty() {
-        return Err("empty logits");
-    }
-    if logits.len() > u32::MAX as usize {
-        return Err("token id overflow");
-    }
-    if !temperature.is_finite() || temperature <= 0.0 {
-        return Err("invalid temperature");
-    }
-    let mut max = f32::NEG_INFINITY;
-    for &x in logits {
-        if !x.is_finite() {
-            return Err("invalid logit");
-        }
-        if x > max {
-            max = x;
-        }
-    }
-    let mut sum = 0.0f64;
-    let mut last_positive: u32 = 0;
-    for (i, &x) in logits.iter().enumerate() {
-        let w = weight(x, max, temperature);
-        sum += w;
-        if w > 0.0 {
-            last_positive = i as u32;
-        }
-    }
-    Ok(Softmax {
-        max,
-        sum,
-        last_positive,
-    })
-}
-
 /// Validates draft weights `q` against the vocabulary length and returns
 /// their total mass (callers normalize by it on the fly).
 fn validate_draft_q(q: &[f32], len: usize) -> Result<f64, &'static str> {
@@ -393,59 +293,22 @@ fn validate_draft_q(q: &[f32], len: usize) -> Result<f64, &'static str> {
     Ok(sum)
 }
 
-/// Sample from `softmax(logits / T)` by inverse CDF over unnormalized
-/// weights, so no normalized `p` vector is ever built.
-fn sample_from_softmax(logits: &[f32], temperature: f64, sm: &Softmax, rng: &mut Prng) -> u32 {
-    let target = rng.next_f64() * sm.sum;
-    let mut cumulative = 0.0f64;
-    for (i, &x) in logits.iter().enumerate() {
-        let w = weight(x, sm.max, temperature);
-        if w > 0.0 {
-            cumulative += w;
-            if target < cumulative {
-                return i as u32;
-            }
-        }
-    }
-    sm.last_positive
-}
-
-/// Sample from `norm(max(0, p - q))` for `p = softmax(logits / T)`,
-/// streaming over logits and draft weights. Falls back to sampling from
-/// `p` when the residual has no mass.
-fn residual_from_logits(
-    logits: &[f32],
-    temperature: f64,
-    sm: &Softmax,
-    q: &[f32],
-    q_sum: f64,
-    rng: &mut Prng,
-) -> u32 {
-    let mut total = 0.0f64;
-    let mut last_positive = sm.last_positive;
-    for (j, (&x, &qj)) in logits.iter().zip(q.iter()).enumerate() {
-        let pj = weight(x, sm.max, temperature) / sm.sum;
-        let w = (pj - f64::from(qj) / q_sum).max(0.0);
-        if w > 0.0 {
-            total += w;
-            last_positive = j as u32;
-        }
-    }
-    if total <= 0.0 || !total.is_finite() {
-        return sample_from_softmax(logits, temperature, sm, rng);
-    }
+/// Inverse CDF over unnormalized weights. If rounding puts the draw
+/// exactly at the upper bound, the last positive bin keeps it in support.
+fn sample(weights: impl Iterator<Item = f64>, total: f64, rng: &mut Prng) -> u32 {
     let target = rng.next_f64() * total;
-    let mut cumulative = 0.0f64;
-    for (j, (&x, &qj)) in logits.iter().zip(q.iter()).enumerate() {
-        let w = (weight(x, sm.max, temperature) / sm.sum - f64::from(qj) / q_sum).max(0.0);
+    let mut cumulative = 0.0;
+    let mut last = 0;
+    for (i, w) in weights.enumerate() {
         if w > 0.0 {
+            last = i as u32;
             cumulative += w;
             if target < cumulative {
-                return j as u32;
+                break;
             }
         }
     }
-    last_positive
+    last
 }
 
 #[cfg(test)]
