@@ -427,15 +427,16 @@ mod declaration_pin;
 
 
 mod hold_defect_unit_tests {
+    use super::{Id, accepted, assigned, dispatch_and_tasks, opened};
     use crate::body::wake::{run_key, wake_key};
     use crate::forms::*;
     use crate::room::{conversation_of, message_row_key, turn_row_key};
-    use crate::{body, holder_run_id, outside, room_run_id, verbs, wake_id, words};
+    use crate::{body, holder_run_id, outside, room_run_id, verbs, words};
     use core_pack_api::base::register::{Name, Refusal};
     use core_pack_api::rows::conversation::{MessageBody, SessionId, TurnBody, TurnId};
     use core_pack_api::rows::form;
     use core_pack_api::rows::memory::{
-        Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, TABLE_ENTITY, WriteContext,
+        Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
     };
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{
@@ -449,13 +450,13 @@ mod hold_defect_unit_tests {
     use forms_talk::{
         End, Message, MessageKept, MessageSeen, RoomPage, Turn, TurnKept, TurnRead, TurnSeen,
     };
-    use forms_tasks::{Role, TaskSeen, TaskState};
-    use pack_tasks::{facts::Fact, forms::FactRow};
+    use forms_tasks::{TaskRef, TaskSeen};
     use proofs_host::models::{Rows, call_of_a_person, encode, id, stamp};
     use proofs_host::{decode, frame};
     use serde::Serialize;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
+    use std::sync::LazyLock;
 
     const SEAT_A: Name = Name::new("seat.a");
     const SEAT_B: Name = Name::new("seat.b");
@@ -475,6 +476,33 @@ mod hold_defect_unit_tests {
         }
     }
 
+    fn desk() -> Place {
+        Place::whole_world(id("world"))
+    }
+
+    struct AcceptedTask {
+        wake: WakeArgs,
+        seen: TaskSeen,
+        rows: Rows,
+    }
+
+    // Avoid opening a fresh vault for each generated advance.
+    static TASK: LazyLock<AcceptedTask> = LazyLock::new(|| {
+        let place = desk();
+        let (mut vault, resident) = opened(dispatch_and_tasks(), place);
+        let task = assigned(&mut vault, resident, place, "unit test task");
+        let wake = accepted(&mut vault, resident, place, task);
+        let who = Some(resident.key);
+        let woken: Woken = vault.done_by(who, verbs::WAKE, &wake, place);
+        let seen: TaskSeen = vault.done_by(who, pack_tasks::verbs::GET, &TaskRef { task }, place);
+        let snapshot = vault.host().gate().store_snapshot();
+        let mut rows = Rows::default();
+        for key in [&seen.key, &wake.cause.row, &wake_key(woken.wake)] {
+            rows.0.insert(key.clone(), snapshot.get(key).unwrap());
+        }
+        AcceptedTask { wake, seen, rows }
+    });
+
     // Cursor moves commit as nested calls, even if the outer advance is held or refused.
     struct Door {
         cx: ActContext,
@@ -493,9 +521,8 @@ mod hold_defect_unit_tests {
 
     impl Door {
         fn new(wake: AdvanceWake) -> Self {
-            let place = Place::whole_world(id("world"));
             let mut door = Self {
-                cx: call_of_a_person(place, 100, Default::default()),
+                cx: call_of_a_person(desk(), 100, Default::default()),
                 wake,
                 rows: RefCell::default(),
                 reads: BTreeMap::new(),
@@ -537,80 +564,14 @@ mod hold_defect_unit_tests {
         }
 
         fn task() -> Self {
-            let task = id("task");
-            let attempt = id("attempt");
-            let cause = Cause {
-                kind: outside::TASKS_FACT,
-                row: RowKey::new(
-                    outside::TASKS_FACT,
-                    [
-                        task.to_stored().as_slice(),
-                        b"/",
-                        id("fact").to_stored().as_slice(),
-                    ]
-                    .concat(),
-                ),
-            };
             let mut door = Self::new(AdvanceWake::Task {
-                cause: cause.clone(),
+                cause: TASK.wake.cause.clone(),
             });
-            let agent = door.cx.actor.id;
-            let seen = TaskSeen {
-                task,
-                line: "unit test task".to_owned(),
-                role: Role::Task,
-                state: TaskState::Taken,
-                ready: true,
-                parent: None,
-                waits_on: Vec::new(),
-                due: None,
-                type_ref: None,
-                owner: None,
-                assignee: Some(agent),
-                holder: Some(agent),
-                attempt: Some(attempt),
-                partner: None,
-                open_to_take: false,
-                watch: false,
-                blocked_on: Vec::new(),
-                fork: None,
-                brief: None,
-                result: None,
-                ask: None,
-                key: RowKey::by_id(TABLE_ENTITY, task),
-                done_at: None,
-            };
-            door.reads.insert(outside::TASKS_GET, encode(&seen));
-            door.put(seen.key, &());
-            door.put(
-                cause.row.clone(),
-                &FactRow {
-                    task,
-                    fact: Fact::Accepted {
-                        by: agent,
-                        attempt,
-                        number: 1,
-                        after: None,
-                        machine: None,
-                    },
-                },
-            );
-            let wake = wake_id(&agent, &cause);
-            door.put(
-                wake_key(wake),
-                &CursorRow::Wake(WakeRecord {
-                    wake,
-                    agent,
-                    cause,
-                    line: None,
-                    class: None,
-                    job: None,
-                    from: None,
-                    woken_by: agent,
-                    woken_at: Moment(1),
-                    place: door.cx.place,
-                }),
-            );
+            door.cx.actor.id = TASK.wake.agent;
+            door.cx.for_whom = door.cx.actor;
+            door.cx.scope.reader = TASK.wake.agent;
+            door.reads.insert(outside::TASKS_GET, encode(&TASK.seen));
+            door.rows = RefCell::new(TASK.rows.clone());
             door
         }
 
@@ -717,16 +678,21 @@ mod hold_defect_unit_tests {
             door
         }
 
-        fn cursor(&self) -> CursorRow {
-            let run = match self.wake {
+        fn run_id(&self) -> Id {
+            let agent = &self.cx.actor.id;
+            let place = &self.cx.place;
+            match self.wake {
                 AdvanceWake::Task { .. } => {
-                    holder_run_id(&self.cx.actor.id, &self.cx.place, &id("attempt"))
+                    holder_run_id(agent, place, &TASK.seen.attempt.unwrap())
                 }
-                AdvanceWake::Room { room, turn } => {
-                    room_run_id(&self.cx.actor.id, &self.cx.place, &room, &turn)
-                }
-            };
-            self.rows.borrow().0[&run_key(run)].read_in_form().unwrap()
+                AdvanceWake::Room { room, turn } => room_run_id(agent, place, &room, &turn),
+            }
+        }
+
+        fn cursor(&self) -> CursorRow {
+            self.rows.borrow().0[&run_key(self.run_id())]
+                .read_in_form()
+                .unwrap()
         }
 
         fn phase(&self, generation: u64, landed: u64, fence: u64) -> RunPhase {
@@ -757,6 +723,13 @@ mod hold_defect_unit_tests {
                 expected,
             };
             self.call(&verbs::ADVANCE, &frame(encode(&request)))
+        }
+
+        fn expect_advance(&self, expected: u64, seat: &SeatEnded) {
+            let next: Advanced = decode(&self.advance(expected).unwrap().output);
+            assert_eq!(next.run, self.run_id());
+            assert_eq!(next.landed, expected + 1);
+            assert_eq!(&next.seat, seat);
         }
 
         fn refused(&self, expected: u64, word: Name) {
@@ -892,7 +865,7 @@ mod hold_defect_unit_tests {
     #[test]
     fn only_the_tasks_current_holder_can_advance_its_run() {
         let mut door = Door::task();
-        let mut seen: TaskSeen = decode(&door.reads[&outside::TASKS_GET]);
+        let mut seen = TASK.seen.clone();
         seen.holder = Some(id("other"));
         door.reads.insert(outside::TASKS_GET, encode(&seen));
         door.answer = PortAnswer::Answered(encode(&ended(SeatEnd::Ended)));
@@ -907,11 +880,11 @@ mod hold_defect_unit_tests {
         door.reserve(0);
         for (generation, owner_act) in [(99, door.cx.act), (1, id("other"))] {
             let mov = CursorMove::SettleEnded {
-                run: holder_run_id(&door.cx.actor.id, &door.cx.place, &id("attempt")),
+                run: door.run_id(),
                 agent: door.cx.actor.id,
                 expected_generation: generation,
                 owner_act,
-                source: RowKey::by_id(TABLE_ENTITY, id("task")),
+                source: TASK.seen.key.clone(),
                 ended: ended(SeatEnd::Ended),
             };
             let input = frame(encode(&mov));
@@ -945,9 +918,7 @@ mod hold_defect_unit_tests {
                     left: left.clone(),
                 });
                 door.prior = Some((SEAT_A, PortAnswer::Answered(encode(&park))));
-                let first: Advanced = decode(&door.advance(0).unwrap().output);
-                assert_eq!(first.seat, park);
-                assert_eq!(first.landed, 1);
+                door.expect_advance(0, &park);
                 let due = 100u64.saturating_add(after_ms);
                 assert!(
                     matches!(door.phase(2,1,1), RunPhase::Idle{due_at,..} if due_at==Moment(due))
@@ -965,9 +936,9 @@ mod hold_defect_unit_tests {
                 assert_eq!(runs[1].1.landed, 1);
 
                 drop(runs);
-                door.prior = Some((SEAT_A, PortAnswer::Answered(encode(&ended(SeatEnd::Ended)))));
-                let second: Advanced = decode(&door.advance(1).unwrap().output);
-                assert_eq!(second.landed, 2);
+                let finish = ended(SeatEnd::Ended);
+                door.prior = Some((SEAT_A, PortAnswer::Answered(encode(&finish))));
+                door.expect_advance(1, &finish);
                 assert!(matches!(
                     door.phase(4, 2, 2),
                     RunPhase::Terminal {
@@ -1024,8 +995,7 @@ mod hold_defect_unit_tests {
             for mut door in [Door::task(), Door::room()] {
                 let parked = ended(park(after_ms));
                 door.answer = PortAnswer::Answered(encode(&parked));
-                let advanced: Advanced = decode(&door.advance(0).unwrap().output);
-                assert_eq!((advanced.landed, advanced.seat), (1, parked));
+                door.expect_advance(0, &parked);
                 assert!(matches!(
                     door.phase(2, 1, 1), RunPhase::Idle { due_at, .. } if due_at == Moment(due)
                 ));
@@ -1081,11 +1051,11 @@ mod hold_defect_unit_tests {
                         assert_eq!(
                             moves[1],
                             CursorMove::SettleUnknown {
-                                run: holder_run_id(&agent, &door.cx.place, &id("attempt")),
+                                run: door.run_id(),
                                 agent,
                                 expected_generation: 1,
                                 owner_act: door.cx.act,
-                                source: RowKey::by_id(TABLE_ENTITY, id("task")),
+                                source: TASK.seen.key.clone(),
                             }
                         );
                     }
@@ -1116,9 +1086,7 @@ mod hold_defect_unit_tests {
                 door.bind(SEAT_B, on, retired);
                 door.prior = Some((SEAT_A, PortAnswer::Answered(encode(&seat))));
                 for _ in 0..2 {
-                    let result: Advanced = decode(&door.advance(0).unwrap().output);
-                    assert_eq!(result.seat, seat);
-                    assert_eq!(result.landed, 1);
+                    door.expect_advance(0, &seat);
                 }
                 assert_eq!(door.seat_reads.get(), 1);
                 assert_eq!(*door.probes.borrow(), [SEAT_A, SEAT_A]);
@@ -1199,17 +1167,17 @@ mod hold_defect_unit_tests {
         fn room_and_legacy_task_advances_have_disjoint_encodings(
             expected in proptest::num::u64::ANY,
         ) {
-            let AdvanceWake::Task { cause } = Door::task().wake else {
-                unreachable!()
+            let legacy = Advance {
+                cause: TASK.wake.cause.clone(),
+                expected,
             };
-            let legacy = Advance { cause, expected };
             let task = AdvanceRequest::from(legacy.clone());
             assert_eq!(encode(&legacy), encode(&task));
             assert_eq!(decode::<AdvanceRequest>(&encode(&legacy)), task);
             let tagged = encode(&("", task.wake, expected));
             assert!(postcard::from_bytes::<AdvanceRequest>(&tagged).is_err());
             let room = AdvanceRequest {
-                wake: Door::room().wake,
+                wake: AdvanceWake::Room { room: id("room"), turn: id("turn") },
                 expected,
             };
             let bytes = encode(&room);
