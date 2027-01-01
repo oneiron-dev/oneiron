@@ -325,38 +325,49 @@ pub fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
     }
 }
 
-/// A probe can see staged rows. It must never consume or populate the
-/// ordinary read caches. Disclosure proofs always use the original snapshot.
+/// Admission sees staged changes in `rows`. Disclosure proofs and the check
+/// for newly staged inputs always use the original snapshot.
+#[derive(Clone, Copy)]
+struct Probe<'a> {
+    base: &'a Snapshot,
+    rows: &'a dyn View,
+}
+
+impl<'a> Probe<'a> {
+    fn snapshot(base: &'a Snapshot) -> Self {
+        Self { base, rows: base }
+    }
+}
+
+/// Only live reads may consume or populate the ordinary read caches.
 #[derive(Clone, Copy)]
 enum RowRead<'a> {
     Live {
         base: &'a Snapshot,
         heard: Option<&'a HeardRow>,
     },
-    Probe {
-        base: &'a Snapshot,
-        rows: &'a dyn View,
-    },
+    Probe(Probe<'a>),
 }
 
 impl<'a> RowRead<'a> {
     fn base(self) -> &'a Snapshot {
         match self {
-            Self::Live { base, .. } | Self::Probe { base, .. } => base,
+            Self::Live { base, .. } => base,
+            Self::Probe(probe) => probe.base,
         }
     }
 
     fn rows(self) -> &'a dyn View {
         match self {
             Self::Live { base, .. } => base,
-            Self::Probe { rows, .. } => rows,
+            Self::Probe(probe) => probe.rows,
         }
     }
 
     fn heard(self) -> Option<&'a HeardRow> {
         match self {
             Self::Live { heard, .. } => heard,
-            Self::Probe { .. } => None,
+            Self::Probe(_) => None,
         }
     }
 }
@@ -767,7 +778,7 @@ impl<'a> AllHoldersWordView<'a> {
         }
         let ok = self
             .view
-            .row_admitted_for_all_holders_in(self.base, self.base, key);
+            .row_admitted_for_all_holders_in(Probe::snapshot(self.base), key);
         self.admitted.borrow_mut().insert(key.clone(), ok);
         ok
     }
@@ -776,19 +787,15 @@ impl<'a> AllHoldersWordView<'a> {
         let Some(of) = core_memory::index::entry_of(key, row) else {
             return false;
         };
-        if !self.view.gives_in(self.base, self.base, key, row) {
+        let probe = Probe::snapshot(self.base);
+        if !self.view.gives_in(probe, key, row) {
             return false;
         }
         if self.without_scope
             && !self.view.core_rows_seen_by_every_reader
-            && !self.view.core_memory_admits_in(
-                RowRead::Probe {
-                    base: self.base,
-                    rows: self.base,
-                },
-                key,
-                row,
-            )
+            && !self
+                .view
+                .core_memory_admits_in(RowRead::Probe(probe), key, row)
         {
             return false;
         }
@@ -867,9 +874,7 @@ impl View for AllHoldersWordView<'_> {
     }
 }
 
-/// Effective view combining staged changes (puts and tombstones) from an overlay/batch over the
-/// raw base snapshot for document and multi-holder row admission checks without re-entering
-/// [`NarrowedView::get`] / [`NarrowedView::scan`].
+/// Probes bypass [`NarrowedView::get`] and [`NarrowedView::scan`] to avoid serving rows.
 struct StagedOverBase<'a> {
     staged: &'a dyn StagedView,
     base: &'a Snapshot,
@@ -1750,7 +1755,7 @@ impl NarrowedView {
             RowRead::Live { base, .. } => {
                 self.document_admits_over_scan(base, reader, held, entity)
             }
-            RowRead::Probe { rows, .. } => self.document_admits_in_view(rows, reader, held, entity),
+            RowRead::Probe(probe) => self.document_admits_in_view(probe.rows, reader, held, entity),
         }
     }
 
@@ -1814,22 +1819,18 @@ impl NarrowedView {
             || self.readers.iter().any(Reader::has_narrowed_grants)
     }
 
-    fn document_admitted_in(
-        &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
-        entity: EntityId,
-    ) -> bool {
+    fn document_admitted_in(&self, probe: Probe<'_>, entity: EntityId) -> bool {
+        let view = probe.rows;
         let ekey = core_memory::entity_key(entity);
         if view.get(&ekey).is_none() {
             return false;
         }
-        let newly_staged = !self.inputs.is_empty() && raw_base.get(&ekey).is_none();
+        let newly_staged = !self.inputs.is_empty() && probe.base.get(&ekey).is_none();
         if !newly_staged && !self.inputs.names(&ekey) {
             return false;
         }
         if let Some(state) = self.run_sight.as_deref() {
-            let excl = self.effective_case_exclusion(raw_base);
+            let excl = self.effective_case_exclusion(probe.base);
             if !state
                 .sight
                 .admits_document(view, &self.tables, &self.body, entity, excl.as_deref())
@@ -1892,7 +1893,7 @@ impl NarrowedView {
     ) -> bool {
         let staged_over = match read {
             RowRead::Live { .. } => None,
-            RowRead::Probe { base, .. } => Some(base),
+            RowRead::Probe(probe) => Some(probe.base),
         };
         if !self.inputs.admits(key, row, staged_over) {
             return false;
@@ -2214,8 +2215,8 @@ impl NarrowedView {
         false
     }
 
-    fn gives_in(&self, rows: &dyn View, base: &Snapshot, key: &RowKey, row: &Row) -> bool {
-        self.judge_row(RowRead::Probe { base, rows }, &self.body, key, row)
+    fn gives_in(&self, probe: Probe<'_>, key: &RowKey, row: &Row) -> bool {
+        self.judge_row(RowRead::Probe(probe), &self.body, key, row)
     }
 
     fn judge_row(&self, read: RowRead<'_>, body: &BodyOf, key: &RowKey, row: &Row) -> bool {
@@ -2370,13 +2371,28 @@ impl NarrowedView {
         true
     }
 
-    fn callers_value_in(
+    fn with_probe<T>(
         &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
-        key: &RowKey,
-        row: &Row,
-    ) -> Option<ScopeValue> {
+        staged: Option<&dyn StagedView>,
+        read: impl FnOnce(Probe<'_>) -> T,
+    ) -> T {
+        let base = self.base.borrow();
+        let Some(staged) = staged else {
+            return read(Probe::snapshot(&base));
+        };
+        let rows = StagedOverBase {
+            staged,
+            base: &base,
+            tables: &self.tables,
+        };
+        read(Probe {
+            base: &base,
+            rows: &rows,
+        })
+    }
+
+    fn callers_value_in(&self, probe: Probe<'_>, key: &RowKey, row: &Row) -> Option<ScopeValue> {
+        let view = probe.rows;
         let judges: Vec<ScopeValue> = self
             .readers
             .iter()
@@ -2385,15 +2401,7 @@ impl NarrowedView {
             .map(|(reader, _)| reader.value_for_row_in(view, key, row))
             .collect();
         let (caller, others) = judges.split_first()?;
-        if !self.run_sight_admits_row_in(
-            RowRead::Probe {
-                base: raw_base,
-                rows: view,
-            },
-            &self.body,
-            key,
-            row,
-        ) {
+        if !self.run_sight_admits_row_in(RowRead::Probe(probe), &self.body, key, row) {
             return Some(ScopeValue::nothing(caller.reader, caller.at));
         }
         if !others.is_empty() {
@@ -2466,24 +2474,17 @@ impl NarrowedView {
         })
     }
 
-    /// Evaluates multi-holder read admission strictly read-only against `view` without mutating
-    /// `self.served`, `self.served_again`, `self.served_at`, or `self.weighed`.
-    fn row_admitted_for_all_holders_in(
-        &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
-        key: &RowKey,
-    ) -> bool {
-        let Some(row) = view.get(key) else {
+    fn row_admitted_for_all_holders_in(&self, probe: Probe<'_>, key: &RowKey) -> bool {
+        let Some(row) = probe.rows.get(key) else {
             return false;
         };
-        if !self.gives_in(view, raw_base, key, &row) {
+        if !self.gives_in(probe, key, &row) {
             return false;
         }
-        let Some(checked) = self.callers_value_in(view, raw_base, key, &row) else {
+        let Some(checked) = self.callers_value_in(probe, key, &row) else {
             return false;
         };
-        !checked.sights.is_empty() && core_memory::read_row(view, &checked, key).is_some()
+        !checked.sights.is_empty() && core_memory::read_row(probe.rows, &checked, key).is_some()
     }
 
     fn probe_target_row(key: &RowKey, row: &Row) -> Option<RowKey> {
@@ -2515,12 +2516,9 @@ impl NarrowedView {
         true
     }
 
-    /// Evaluates one candidate search-index row strictly read-only against `view` without mutating
-    /// `self.served`, `self.served_again`, `self.served_at`, or `self.weighed`.
     fn probe_admits_in(
         &self,
-        view: &dyn View,
-        raw_base: &Snapshot,
+        probe: Probe<'_>,
         key: &RowKey,
         row: &Row,
         cache: &RefCell<HashMap<RowKey, bool>>,
@@ -2529,12 +2527,12 @@ impl NarrowedView {
             return false;
         }
         if key.table == core_memory::index::TABLE_VECTOR_NODE {
-            return matches!(self.body, BodyOf::Core) && self.gives_in(view, raw_base, key, row);
+            return matches!(self.body, BodyOf::Core) && self.gives_in(probe, key, row);
         }
         if !is_filtered_index_table(&key.table) {
             return false;
         }
-        if !self.gives_in(view, raw_base, key, row) {
+        if !self.gives_in(probe, key, row) {
             return false;
         }
         let Some(target) = Self::probe_target_row(key, row) else {
@@ -2545,8 +2543,8 @@ impl NarrowedView {
         }
         let is_order = key.table == core_memory::index::TABLE_ORDER
             || key.table == core_memory::index::TABLE_ORDER_ROW;
-        let ok = self.row_admitted_for_all_holders_in(view, raw_base, &target)
-            && (is_order || Self::shared_index_allows_row(view, &target));
+        let ok = self.row_admitted_for_all_holders_in(probe, &target)
+            && (is_order || Self::shared_index_allows_row(probe.rows, &target));
         cache.borrow_mut().insert(target, ok);
         ok
     }
@@ -2562,25 +2560,12 @@ impl NarrowedView {
         if key.key.is_empty() && is_keyed_by_row_index(&key.table) {
             return None;
         }
-        let base = self.base.borrow();
         let cache = RefCell::new(HashMap::new());
-        match staged {
-            Some(staged) => {
-                let merged = StagedOverBase {
-                    staged,
-                    base: &base,
-                    tables: &self.tables,
-                };
-                let row = merged.get(key)?;
-                self.probe_admits_in(&merged, &base, key, &row, &cache)
-                    .then_some(row)
-            }
-            None => {
-                let row = base.get(key)?;
-                self.probe_admits_in(&*base, &base, key, &row, &cache)
-                    .then_some(row)
-            }
-        }
+        self.with_probe(staged, |probe| {
+            let row = probe.rows.get(key)?;
+            self.probe_admits_in(probe, key, &row, &cache)
+                .then_some(row)
+        })
     }
 
     fn emit_probe_batch(
@@ -2594,31 +2579,20 @@ impl NarrowedView {
         if rows.is_empty() {
             return;
         }
-        if *table == core_memory::index::TABLE_VECTOR_NODE {
-            let base = self.base.borrow();
-            match staged {
-                Some(staged) => {
-                    let merged = StagedOverBase {
-                        staged,
-                        base: &base,
-                        tables: &self.tables,
-                    };
-                    for (k, row) in rows {
-                        let key = RowKey::new(table.clone(), k);
-                        if self.probe_admits_in(&merged, &base, &key, &row, cache) {
-                            on_row(key.key, row);
-                        }
-                    }
-                }
-                None => {
-                    for (k, row) in rows {
-                        let key = RowKey::new(table.clone(), k);
-                        if self.probe_admits_in(&*base, &base, &key, &row, cache) {
-                            on_row(key.key, row);
-                        }
-                    }
-                }
+        let mut emit = |probe: Probe<'_>, (k, row): (Vec<u8>, Row)| {
+            let key = RowKey::new(table.clone(), k);
+            if !self.probe_admits_in(probe, &key, &row, cache) {
+                return HitRead::Dropped;
             }
+            on_row(key.key, row);
+            HitRead::Kept
+        };
+        if *table == core_memory::index::TABLE_VECTOR_NODE {
+            self.with_probe(staged, |probe| {
+                for row in rows {
+                    emit(probe, row);
+                }
+            });
             return;
         }
         let read_by = |(k, row): &(Vec<u8>, Row)| {
@@ -2626,26 +2600,8 @@ impl NarrowedView {
             let target = Self::probe_target_row(&key, row)?;
             (!cache.borrow().contains_key(&target)).then_some(target)
         };
-        read_back(self, HowFar::Whole, 0, in_order(rows), read_by, |(k, row)| {
-            let key = RowKey::new(table.clone(), k);
-            let base = self.base.borrow();
-            let ok = match staged {
-                Some(staged) => {
-                    let merged = StagedOverBase {
-                        staged,
-                        base: &base,
-                        tables: &self.tables,
-                    };
-                    self.probe_admits_in(&merged, &base, &key, &row, cache)
-                }
-                None => self.probe_admits_in(&*base, &base, &key, &row, cache),
-            };
-            if ok {
-                on_row(key.key, row);
-                HitRead::Kept
-            } else {
-                HitRead::Dropped
-            }
+        read_back(self, HowFar::Whole, 0, in_order(rows), read_by, |row| {
+            self.with_probe(staged, |probe| emit(probe, row))
         });
     }
 
@@ -2661,24 +2617,23 @@ impl NarrowedView {
         }
         let mut pending = Pending::scan(staged, table, prefix);
         let cache = RefCell::new(HashMap::new());
-        let mut on_row = |_, row: Row| each(row);
+        let mut emit = |rows| {
+            self.emit_probe_batch(staged, table, rows, &cache, &mut |_, row| each(row));
+        };
         if self.ends.borrow().is_none() {
             let merged = pending.merge(self.base.borrow().scan(table, prefix));
-            self.emit_probe_batch(staged, table, merged, &cache, &mut on_row);
+            emit(merged);
             return true;
         }
-        let whole = self.scan_pages_in_time(table, prefix, |rows| {
-            self.emit_probe_batch(staged, table, pending.page(rows), &cache, &mut on_row);
-        });
-        if !whole {
+        if !self.scan_pages_in_time(table, prefix, |rows| emit(pending.page(rows))) {
             return false;
         }
-        let remaining: Vec<_> = pending.remaining().collect();
-        for chunk in remaining.chunks(ROWS_A_LOOK) {
+        let mut remaining = pending.remaining().peekable();
+        while remaining.peek().is_some() {
             if self.past_deadline() {
                 return false;
             }
-            self.emit_probe_batch(staged, table, chunk.to_vec(), &cache, &mut on_row);
+            emit(remaining.by_ref().take(ROWS_A_LOOK).collect());
         }
         true
     }
@@ -2714,6 +2669,13 @@ impl NarrowedView {
         }
         let mut pending = Pending::range(staged, table, from, to);
         let cache = RefCell::new(HashMap::new());
+        let append = |rows, out: &mut Vec<_>| {
+            self.emit_probe_batch(staged, table, rows, &cache, &mut |k, row| {
+                if out.len() < limit {
+                    out.push((k, row));
+                }
+            });
+        };
         let mut out = Vec::new();
         let mut cursor = from.to_vec();
         let mut window = limit;
@@ -2729,26 +2691,14 @@ impl NarrowedView {
             cursor.clone_from(last);
             cursor.push(0);
             let ended = rows.len() < take;
-            let batch = pending.page(rows);
-            let mut on_row = |k: Vec<u8>, row: Row| {
-                if out.len() < limit {
-                    out.push((k, row));
-                }
-            };
-            self.emit_probe_batch(staged, table, batch, &cache, &mut on_row);
+            append(pending.page(rows), &mut out);
             if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
                 break;
             }
             window = window.saturating_mul(2);
         }
         if out.len() < limit {
-            let remaining = pending.remaining().collect();
-            let mut on_row = |k: Vec<u8>, row: Row| {
-                if out.len() < limit {
-                    out.push((k, row));
-                }
-            };
-            self.emit_probe_batch(staged, table, remaining, &cache, &mut on_row);
+            append(pending.remaining().collect(), &mut out);
         }
         out
     }
@@ -3603,9 +3553,10 @@ impl View for NarrowedView {
     /// and machines on the act's way, not a pack's own Grant): a core verb's write lands only where each of them is
     /// shown the row. `met_into_one` keeps the caller's name, so a holder and the writer of a sealed row stay named.
     fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-        let base = self.base.borrow();
-        let row = base.get(key)?;
-        self.callers_value_in(&*base, &base, key, &row)
+        self.with_probe(None, |probe| {
+            let row = probe.rows.get(key)?;
+            self.callers_value_in(probe, key, &row)
+        })
     }
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
@@ -3616,8 +3567,7 @@ impl View for NarrowedView {
         if !self.needs_document_admission_check() {
             return true;
         }
-        let base = self.base.borrow();
-        self.document_admitted_in(&*base, &base, entity)
+        self.with_probe(None, |probe| self.document_admitted_in(probe, entity))
     }
 
     fn document_admitted_over(&self, staged: &dyn StagedView, entity: EntityId) -> Option<bool> {
@@ -3628,18 +3578,15 @@ impl View for NarrowedView {
         if !self.needs_document_admission_check() {
             return Some(true);
         }
-        let base = self.base.borrow();
-        let merged = StagedOverBase {
-            staged,
-            base: &base,
-            tables: &self.tables,
-        };
-        Some(self.document_admitted_in(&merged, &base, entity))
+        Some(self.with_probe(Some(staged), |probe| {
+            self.document_admitted_in(probe, entity)
+        }))
     }
 
     fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
-        let base = self.base.borrow();
-        Some(self.row_admitted_for_all_holders_in(&*base, &base, key))
+        Some(self.with_probe(None, |probe| {
+            self.row_admitted_for_all_holders_in(probe, key)
+        }))
     }
 
     fn row_admitted_for_all_holders_over(
@@ -3650,13 +3597,9 @@ impl View for NarrowedView {
         if matches!(staged.staged_get(key), Some(StagedEntry::Delete)) {
             return Some(false);
         }
-        let base = self.base.borrow();
-        let merged = StagedOverBase {
-            staged,
-            base: &base,
-            tables: &self.tables,
-        };
-        Some(self.row_admitted_for_all_holders_in(&merged, &base, key))
+        Some(self.with_probe(Some(staged), |probe| {
+            self.row_admitted_for_all_holders_in(probe, key)
+        }))
     }
 
     fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
