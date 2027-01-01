@@ -15,6 +15,7 @@
 
 use crate::{
     generate::DecodeProjection, DecodeInput, DecodeSdpaSession, Neon3abcContext, ScoreEngine3abc,
+    MAX_BATCH_WIDTH as MAX_WIDTH,
 };
 use neon_decode_room_turn::{
     cow_pool::{Append, Background, Hybrid, PoolStats},
@@ -28,12 +29,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
-
-const MAX_WIDTH: usize = 32;
-
-fn map_room<T>(value: neon_decode_room_turn::Result<T>) -> Result<T, String> {
-    value.map_err(|e| e.to_string())
-}
 
 fn require(cond: bool, msg: &str) -> Result<(), String> {
     if cond {
@@ -93,25 +88,25 @@ struct Fixture {
 }
 
 fn fixture() -> Result<Fixture, String> {
-    let pool = map_room(Pool::new(16, 8))?;
+    let pool = Pool::new(16, 8)?;
     let base_ids: Vec<u32> = (0..77).collect();
-    let room = map_room(pool.create(identity(), &base_ids))?;
-    let cp = map_room(room.checkpoint())?;
+    let room = pool.create(identity(), &base_ids)?;
+    let cp = room.checkpoint()?;
     let board: Vec<u32> = (100..140).collect();
-    let job = map_room(room.prepare(
+    let job = room.prepare(
         &cp,
         board.clone(),
         Background {
             chunk: 16,
             priority: 1,
         },
-    ))?;
-    if !map_room(job.join())? {
+    )?;
+    if !job.join()? {
         return Err("prepared board did not finish".to_string());
     }
     let staged_ids = vec![50333];
-    let stage = map_room(Session::append(&room, &cp, &staged_ids))?;
-    let before_snap = map_room(cp.export())?;
+    let stage = room.append(&cp, &staged_ids)?;
+    let before_snap = cp.export()?;
     Ok(Fixture {
         before_stats: pool.stats(),
         pool,
@@ -205,11 +200,11 @@ fn generate_ids(
     want_attached: usize,
     width: usize,
 ) -> Result<Vec<u32>, String> {
-    let mut branch = map_room(room.fork(cp))?;
+    let mut branch = room.fork(cp)?;
     let mut sdpa = DecodeSdpaSession::edges()?;
     let mut target = sdpa.target(RoomProjection::new(cp, board));
     let mut rng = Prng::new(11);
-    let run = map_room(branch.generate(
+    let run = branch.generate(
         Instant::now(),
         board,
         &mut target,
@@ -222,7 +217,7 @@ fn generate_ids(
             return_token_ids: false,
         },
         &mut rng,
-    ))?;
+    )?;
     require(
         run.attached == want_attached,
         &format!(
@@ -230,21 +225,15 @@ fn generate_ids(
             run.attached
         ),
     )?;
-    let ids = run.ids.clone();
+    let ids = run.ids;
     let mut expected = cp.ids();
     expected.extend_from_slice(board);
     expected.extend_from_slice(&ids);
-    map_room(branch.audit(&expected))?;
+    branch.audit(&expected)?;
     branch.discard();
     Ok(ids)
 }
 
-/// No-trace finale, run after every scenario. The read must have left
-/// pool counters, the published checkpoint, and its snapshot exactly
-/// as captured. The prepared board and the staged suffix are then
-/// consumed deliberately: full attachment and a successful commit
-/// prove neither was disturbed, and the forked generation must match
-/// a clean room token for token.
 fn finish_no_trace(fx: Fixture) -> Result<(), String> {
     let Fixture {
         pool,
@@ -258,40 +247,40 @@ fn finish_no_trace(fx: Fixture) -> Result<(), String> {
         before_snap,
     } = fx;
     require(pool.stats() == before_stats, "score changed pool counters")?;
-    let snap_now = map_room(cp.export())?;
+    let snap_now = cp.export()?;
     require(snap_now == before_snap, "score changed checkpoint snapshot")?;
-    let current = map_room(room.checkpoint())?;
+    let current = room.checkpoint()?;
     require(
         current.epoch() == cp.epoch(),
         "score changed checkpoint epoch",
     )?;
     require(
-        map_room(current.export())? == before_snap,
+        current.export()? == before_snap,
         "published checkpoint changed during score",
     )?;
     require(
         current.ids() == base_ids && cp.ids() == base_ids,
         "score changed checkpoint ids",
     )?;
-    let clean_pool = map_room(Pool::new(16, 4))?;
-    let clean_room = map_room(clean_pool.create(identity(), &base_ids))?;
-    let clean_cp = map_room(clean_room.checkpoint())?;
+    let clean_pool = Pool::new(16, 4)?;
+    let clean_room = clean_pool.create(identity(), &base_ids)?;
+    let clean_cp = clean_room.checkpoint()?;
     let want_ids = generate_ids(&clean_room, &clean_cp, &board, 0, 1)?;
     let got_ids = generate_ids(&room, &cp, &board, board.len(), 1)?;
     require(
         got_ids == want_ids,
         "post-score generation differs from clean room",
     )?;
-    let published = map_room(room.suffix_commit(stage))?;
-    let mut committed = base_ids.clone();
+    let published = room.suffix_commit(stage)?;
+    let mut committed = base_ids;
     committed.extend_from_slice(&staged_ids);
-    map_room(published.audit(&committed))?;
+    published.audit(&committed)?;
     require(
         published.epoch() == cp.epoch() + 1,
         "staged suffix commit did not publish the next epoch",
     )?;
     require(
-        map_room(room.checkpoint())?.epoch() == published.epoch(),
+        room.checkpoint()?.epoch() == published.epoch(),
         "published checkpoint is not the current checkpoint",
     )?;
     Ok(())
@@ -346,61 +335,30 @@ fn require_receipt(
 }
 
 fn require_finite(results: &[TailScore], what: &str) -> Result<(), String> {
-    for row in results {
-        for &x in &row.logprobs {
-            require(x.is_finite(), &format!("{what}: non-finite logprob"))?;
-        }
+    if results
+        .iter()
+        .flat_map(|row| &row.logprobs)
+        .any(|x| !x.is_finite())
+    {
+        return Err(format!("{what}: non-finite logprob"));
     }
     Ok(())
 }
 
 fn result_bits(results: &[TailScore]) -> Vec<u32> {
-    let mut bits = Vec::new();
-    for row in results {
-        bits.extend(row.logprobs.iter().map(|x| x.to_bits()));
-    }
-    bits
+    results
+        .iter()
+        .flat_map(|row| &row.logprobs)
+        .map(|x| x.to_bits())
+        .collect()
 }
 
-/// Wrapper around the context engine. It counts backend passes and,
-/// in faulting mode, refuses one chosen pass with a pass-local lane,
-/// exactly as a backend refusing its own scan would. The session
-/// remapping of that lane to a global tail is what the faulting mode
-/// exercises; real engine faults are exercised separately through
-/// fault injection and the armed cancel on the context itself.
+/// Inject a pass-local refusal to check lane remapping independently
+/// of the engine's own non-finite scan and armed cancellation.
 struct PassWrapper<'a> {
     engine: ScoreEngine3abc<'a>,
     calls: usize,
-    fault_pass: Option<usize>,
-    fault_lane: usize,
-    fault_reason: Reason,
-}
-
-impl<'a> PassWrapper<'a> {
-    fn counting(engine: ScoreEngine3abc<'a>) -> Self {
-        Self {
-            engine,
-            calls: 0,
-            fault_pass: None,
-            fault_lane: 0,
-            fault_reason: Reason::NonFiniteLogit,
-        }
-    }
-
-    fn faulting(
-        engine: ScoreEngine3abc<'a>,
-        fault_pass: usize,
-        fault_lane: usize,
-        fault_reason: Reason,
-    ) -> Self {
-        Self {
-            engine,
-            calls: 0,
-            fault_pass: Some(fault_pass),
-            fault_lane,
-            fault_reason,
-        }
-    }
+    fault: Option<(usize, ScoreRefusal)>,
 }
 
 impl ScoreBatchTarget for PassWrapper<'_> {
@@ -418,11 +376,8 @@ impl ScoreBatchTarget for PassWrapper<'_> {
     ) -> Result<Vec<Vec<f32>>, ScoreRefusal> {
         let pass = self.calls;
         self.calls += 1;
-        if self.fault_pass == Some(pass) {
-            return Err(ScoreRefusal {
-                tail: Some(self.fault_lane),
-                reason: self.fault_reason,
-            });
+        if let Some((_, refusal)) = self.fault.filter(|(at, _)| *at == pass) {
+            return Err(refusal);
         }
         self.engine
             .score_batch(prefix_len, states, closing_lens, label_ids, cancel)
@@ -444,7 +399,11 @@ fn expect_backend_free_refusal(
     want_reason: Reason,
     what: &str,
 ) -> Result<(), String> {
-    let mut wrapper = PassWrapper::counting(ctx.engine());
+    let mut wrapper = PassWrapper {
+        engine: ctx.engine(),
+        calls: 0,
+        fault: None,
+    };
     let result = fx.room.score_batched(
         &cp,
         shared,
@@ -455,11 +414,9 @@ fn expect_backend_free_refusal(
         cancel,
     );
     let calls = wrapper.calls;
-    drop(wrapper);
-    let err = match result {
-        Ok(_) => return Err(format!("{what}: score unexpectedly succeeded")),
-        Err(e) => e,
-    };
+    let err = result
+        .err()
+        .ok_or_else(|| format!("{what}: score unexpectedly succeeded"))?;
     require_refusal(&err, want_tail, want_reason, what)?;
     require(
         calls == 0,
@@ -481,7 +438,15 @@ fn expect_wrapper_fault(
     want_calls: usize,
     what: &str,
 ) -> Result<(), String> {
-    let mut wrapper = PassWrapper::faulting(ctx.engine(), fault_pass, fault_lane, fault_reason);
+    let refusal = ScoreRefusal {
+        tail: Some(fault_lane),
+        reason: fault_reason,
+    };
+    let mut wrapper = PassWrapper {
+        engine: ctx.engine(),
+        calls: 0,
+        fault: Some((fault_pass, refusal)),
+    };
     let result = fx.room.score_batched(
         &fx.cp,
         shared,
@@ -492,11 +457,9 @@ fn expect_wrapper_fault(
         None,
     );
     let calls = wrapper.calls;
-    drop(wrapper);
-    let err = match result {
-        Ok(_) => return Err(format!("{what}: score unexpectedly succeeded")),
-        Err(e) => e,
-    };
+    let err = result
+        .err()
+        .ok_or_else(|| format!("{what}: score unexpectedly succeeded"))?;
     require_refusal(&err, Some(want_tail), fault_reason, what)?;
     require(
         calls == want_calls,
@@ -524,20 +487,17 @@ fn non_label_fault_case(
     ctx.inject_non_label(value)?;
     let result = score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None);
     ctx.clear_fault();
-    let err = match result {
-        Ok(_) => return Err(format!("{what}: faulted score unexpectedly succeeded")),
-        Err(e) => e,
-    };
+    let err = result
+        .err()
+        .ok_or_else(|| format!("{what}: faulted score unexpectedly succeeded"))?;
     require_refusal(&err, Some(0), Reason::NonFiniteLogit, what)?;
-    let out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-        Ok(o) => o,
-        Err(e) => {
-            return Err(format!(
+    let out =
+        score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None).map_err(|e| {
+            format!(
                 "{what}: rescore after clear refused tail={:?} reason={:?}",
                 e.tail, e.reason
-            ))
-        }
-    };
+            )
+        })?;
     require(
         result_bits(&out.results).as_slice() == want_bits,
         &format!("{what}: rescore bits differ from clean baseline"),
@@ -554,15 +514,13 @@ fn armed_cancel_case(
     let fx = fixture()?;
     let shared = shared_path();
     let tails = make_tails(3);
-    let baseline_out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-        Ok(o) => o,
-        Err(e) => {
-            return Err(format!(
+    let baseline_out = score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None)
+        .map_err(|e| {
+            format!(
                 "{what}: baseline refused tail={:?} reason={:?}",
                 e.tail, e.reason
-            ))
-        }
-    };
+            )
+        })?;
     let baseline = result_bits(&baseline_out.results);
     require(
         baseline.as_slice() == want_bits,
@@ -579,17 +537,16 @@ fn armed_cancel_case(
         MAX_WIDTH,
         Some(&flag),
     );
-    let err = match result {
-        Ok(_) => return Err(format!("{what}: cancelled score unexpectedly succeeded")),
-        Err(e) => e,
-    };
+    let err = result
+        .err()
+        .ok_or_else(|| format!("{what}: cancelled score unexpectedly succeeded"))?;
     require_refusal(&err, Some(0), Reason::Cancelled, what)?;
     require(
         flag.load(Ordering::Acquire),
         &format!("{what}: armed pass did not set the cancel flag"),
     )?;
     let fresh = AtomicBool::new(false);
-    let out = match score_plain(
+    let out = score_plain(
         ctx,
         &fx.room,
         &fx.cp,
@@ -597,15 +554,13 @@ fn armed_cancel_case(
         &tails,
         MAX_WIDTH,
         Some(&fresh),
-    ) {
-        Ok(o) => o,
-        Err(e) => {
-            return Err(format!(
-                "{what}: recovery refused tail={:?} reason={:?}",
-                e.tail, e.reason
-            ))
-        }
-    };
+    )
+    .map_err(|e| {
+        format!(
+            "{what}: recovery refused tail={:?} reason={:?}",
+            e.tail, e.reason
+        )
+    })?;
     require(
         result_bits(&out.results).as_slice() == baseline.as_slice(),
         &format!("{what}: recovery bits differ from baseline"),
@@ -620,23 +575,23 @@ fn armed_cancel_case(
 
 fn snapshot_cross_toggle_case(ctx: &mut Neon3abcContext, want_bits: &[u32]) -> Result<(), String> {
     let fx = fixture()?;
-    let snap = map_room(fx.cp.export())?;
+    let snap = fx.cp.export()?;
     require(
         snap == fx.before_snap,
         "fixture snapshot differs from captured snapshot",
     )?;
     let copy_id = CacheIdentity::fixture(CacheMode::Q8_0, DraftKind::NgramCopy);
-    let other_pool = map_room(Pool::new(16, 4))?;
-    let restored = map_room(other_pool.import(&copy_id, &fx.base_ids, &snap.bytes, snap.sha256))?;
-    let restored_cp = map_room(restored.checkpoint())?;
+    let other_pool = Pool::new(16, 4)?;
+    let restored = other_pool.import(&copy_id, &fx.base_ids, &snap.bytes, snap.sha256)?;
+    let restored_cp = restored.checkpoint()?;
     require(
-        map_room(restored_cp.export())? == snap,
+        restored_cp.export()? == snap,
         "restored snapshot differs after copy toggle",
     )?;
     let before_other = other_pool.stats();
     let shared = shared_path();
     let tails = make_tails(3);
-    let out = match score_plain(
+    let out = score_plain(
         ctx,
         &restored,
         &restored_cp,
@@ -644,15 +599,13 @@ fn snapshot_cross_toggle_case(ctx: &mut Neon3abcContext, want_bits: &[u32]) -> R
         &tails,
         MAX_WIDTH,
         None,
-    ) {
-        Ok(o) => o,
-        Err(e) => {
-            return Err(format!(
-                "restored score refused tail={:?} reason={:?}",
-                e.tail, e.reason
-            ))
-        }
-    };
+    )
+    .map_err(|e| {
+        format!(
+            "restored score refused tail={:?} reason={:?}",
+            e.tail, e.reason
+        )
+    })?;
     require(
         result_bits(&out.results).as_slice() == want_bits,
         "restored score bits differ from original room",
@@ -663,7 +616,7 @@ fn snapshot_cross_toggle_case(ctx: &mut Neon3abcContext, want_bits: &[u32]) -> R
         "restored score changed pool counters",
     )?;
     require(
-        map_room(restored_cp.export())? == snap,
+        restored_cp.export()? == snap,
         "restored score changed restored snapshot",
     )?;
     let mtp_id = CacheIdentity::fixture(CacheMode::Q8_0, DraftKind::Mtp);
@@ -686,21 +639,141 @@ fn snapshot_cross_toggle_case(ctx: &mut Neon3abcContext, want_bits: &[u32]) -> R
     finish_no_trace(fx)
 }
 
-/// Answer-4 proof on the small context, for both the live and the
-/// CPU-oracle test and bench entry points. Success cases cover the
-/// receipt at prefix lengths 0, 77, and 129 plus a chunked call; the
-/// refusal cases cover every refusal reason, a non-label fault on
-/// row 256 for both NaN and infinity, an armed mid-pass cancel, a
-/// preset cancel, pass-local to global tail mapping, and a snapshot
-/// restored under the toggled identity. Each case ends with the
-/// no-trace finale in `finish_no_trace`.
+fn score_case(
+    ctx: &mut Neon3abcContext,
+    shared: &[u32],
+    count: usize,
+    width: usize,
+    cached: usize,
+    passes: usize,
+    what: &str,
+) -> Result<Vec<TailScore>, String> {
+    let fx = fixture()?;
+    let tails = make_tails(count);
+    let out = score_plain(ctx, &fx.room, &fx.cp, shared, &tails, width, None)
+        .map_err(|e| format!("{what} refused tail={:?} reason={:?}", e.tail, e.reason))?;
+    let prompt =
+        shared.len() - cached + tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
+    require_receipt(&out, cached, prompt, count, passes, what)?;
+    require_finite(&out.results, what)?;
+    require(
+        out.results.len() == count,
+        &format!("{what} result count differs"),
+    )?;
+    for (row, tail) in out.results.iter().zip(&tails) {
+        let want = tail.labels.iter().flat_map(|l| encode_label(l));
+        require(
+            row.label_ids.iter().copied().eq(want),
+            &format!("{what} label ids differ"),
+        )?;
+        require(
+            row.logprobs.len() == tail.labels.len(),
+            &format!("{what} logprob count differs"),
+        )?;
+        require(
+            row.tail_tokens == tail.closing_tokens.len(),
+            &format!("{what} tail token count differs"),
+        )?;
+    }
+    finish_no_trace(fx)?;
+    Ok(out.results)
+}
+
+fn check_preflight(ctx: &mut Neon3abcContext, shared: &[u32]) -> Result<(), String> {
+    use Reason::*;
+    for (index, labels, reason, what) in [
+        (1, &[][..], EmptyLabels, "empty labels"),
+        (2, &["yes no"], NotOneToken, "label is not one token"),
+        (
+            1,
+            &["yes", "also yes"],
+            LabelsNotApart,
+            "duplicate label token",
+        ),
+        (2, &["outside"], LabelOutOfVocab, "label outside vocab"),
+    ] {
+        let fx = fixture()?;
+        let cp = fx.cp.clone();
+        let mut tails = make_tails(3);
+        tails[index].labels = labels.iter().map(|&s| s.into()).collect();
+        expect_backend_free_refusal(
+            ctx,
+            fx,
+            cp,
+            shared,
+            &tails,
+            MAX_WIDTH,
+            None,
+            Some(index),
+            reason,
+            what,
+        )?;
+    }
+    {
+        let fx = fixture()?;
+        let cp = fx.cp.clone();
+        let mut tails = make_tails(3);
+        tails[1].closing_tokens.clear();
+        expect_backend_free_refusal(
+            ctx,
+            fx,
+            cp,
+            &[],
+            &tails,
+            MAX_WIDTH,
+            None,
+            Some(1),
+            InvalidInput,
+            "empty shared path and empty closing",
+        )?;
+    }
+    for (count, width, what) in [
+        (0, MAX_WIDTH, "empty tail list"),
+        (2, 0, "zero batch width"),
+    ] {
+        let fx = fixture()?;
+        let cp = fx.cp.clone();
+        expect_backend_free_refusal(
+            ctx,
+            fx,
+            cp,
+            shared,
+            &make_tails(count),
+            width,
+            None,
+            None,
+            InvalidInput,
+            what,
+        )?;
+    }
+
+    let mut fx = fixture()?;
+    let foreign = fx.pool.create(identity(), &[4, 5])?;
+    let foreign_cp = foreign.checkpoint()?;
+    fx.before_stats = fx.pool.stats();
+    expect_backend_free_refusal(
+        ctx,
+        fx,
+        foreign_cp,
+        shared,
+        &make_tails(2),
+        MAX_WIDTH,
+        None,
+        None,
+        InvalidCheckpoint,
+        "foreign checkpoint",
+    )
+}
+
+/// Exercise the same small-context contract before timing and under libtest,
+/// with both the live backend and the CPU oracle.
 pub fn answer4(ctx: &mut Neon3abcContext) -> Result<(), String> {
     ctx.clear_fault();
+    let shared = shared_path();
     // Exercise the alternate generation width across a score, not just
     // standalone SDPA dispatch. Drop this fixture after consuming its board.
     {
         let fx = fixture()?;
-        let shared = shared_path();
         score_plain(
             ctx,
             &fx.room,
@@ -720,265 +793,13 @@ pub fn answer4(ctx: &mut Neon3abcContext) -> Result<(), String> {
         )?;
     }
 
-    let first_bits = {
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(3);
-        let out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "basic score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        let prompt =
-            shared.len() - 19 + tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
-        require_receipt(&out, 19, prompt, 3, 1, "basic score")?;
-        require_finite(&out.results, "basic score")?;
-        for (row, tail) in out.results.iter().zip(tails.iter()) {
-            let want_ids: Vec<u32> = tail.labels.iter().flat_map(|l| encode_label(l)).collect();
-            require(row.label_ids == want_ids, "basic score label ids differ")?;
-            require(
-                row.logprobs.len() == tail.labels.len(),
-                "basic score logprob count differs",
-            )?;
-            require(
-                row.tail_tokens == tail.closing_tokens.len(),
-                "basic score tail token count differs",
-            )?;
-        }
-        let bits = result_bits(&out.results);
-        finish_no_trace(fx)?;
-        bits
-    };
-
-    {
-        let fx = fixture()?;
-        let shared_empty: Vec<u32> = Vec::new();
-        let tails = make_tails(2);
-        let prompt = tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
-        let out = match score_plain(
-            ctx,
-            &fx.room,
-            &fx.cp,
-            &shared_empty,
-            &tails,
-            MAX_WIDTH,
-            None,
-        ) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "empty shared score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        require_receipt(&out, 0, prompt, 2, 1, "empty shared score")?;
-        require_finite(&out.results, "empty shared score")?;
-        finish_no_trace(fx)?;
-    }
-
-    {
-        let fx = fixture()?;
-        let shared: Vec<u32> = (0..129).collect();
-        let tails = make_tails(3);
-        let prompt =
-            shared.len() - 77 + tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
-        let out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "prefix 129 score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        require_receipt(&out, 77, prompt, 3, 1, "prefix 129 score")?;
-        require_finite(&out.results, "prefix 129 score")?;
-        finish_no_trace(fx)?;
-    }
-
-    {
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(5);
-        let prompt =
-            shared.len() - 19 + tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
-        let out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, 2, None) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "chunked score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        require_receipt(&out, 19, prompt, 5, 3, "chunked score")?;
-        require_finite(&out.results, "chunked score")?;
-        finish_no_trace(fx)?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let mut tails = make_tails(3);
-        tails[1].labels.clear();
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            Some(1),
-            Reason::EmptyLabels,
-            "empty labels",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let mut tails = make_tails(3);
-        tails[2].labels = vec!["yes no".to_string()];
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            Some(2),
-            Reason::NotOneToken,
-            "label is not one token",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let mut tails = make_tails(3);
-        tails[1].labels = vec!["yes".to_string(), "also yes".to_string()];
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            Some(1),
-            Reason::LabelsNotApart,
-            "duplicate label token",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let mut tails = make_tails(3);
-        tails[2].labels = vec!["outside".to_string()];
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            Some(2),
-            Reason::LabelOutOfVocab,
-            "label outside vocab",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared_empty: Vec<u32> = Vec::new();
-        let mut tails = make_tails(3);
-        tails[1].closing_tokens.clear();
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared_empty,
-            &tails,
-            MAX_WIDTH,
-            None,
-            Some(1),
-            Reason::InvalidInput,
-            "empty shared path and empty closing",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let tails: Vec<Tail> = Vec::new();
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            None,
-            Reason::InvalidInput,
-            "empty tail list",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let tails = make_tails(2);
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            0,
-            None,
-            None,
-            Reason::InvalidInput,
-            "zero batch width",
-        )?;
-    }
-
-    {
-        let mut fx = fixture()?;
-        let foreign = map_room(fx.pool.create(identity(), &[4, 5]))?;
-        let foreign_cp = map_room(foreign.checkpoint())?;
-        fx.before_stats = fx.pool.stats();
-        let shared = shared_path();
-        let tails = make_tails(2);
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            foreign_cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            None,
-            None,
-            Reason::InvalidCheckpoint,
-            "foreign checkpoint",
-        )?;
-    }
+    let basic = score_case(ctx, &shared, 3, MAX_WIDTH, 19, 1, "basic score")?;
+    let first_bits = result_bits(&basic);
+    score_case(ctx, &[], 2, MAX_WIDTH, 0, 1, "empty shared score")?;
+    let long: Vec<u32> = (0..129).collect();
+    score_case(ctx, &long, 3, MAX_WIDTH, 77, 1, "prefix 129 score")?;
+    score_case(ctx, &shared, 5, 2, 19, 3, "chunked score")?;
+    check_preflight(ctx, &shared)?;
 
     for (value, what) in [
         (f32::NAN, "non-label NaN fault"),
@@ -988,67 +809,50 @@ pub fn answer4(ctx: &mut Neon3abcContext) -> Result<(), String> {
     }
 
     armed_cancel_case(ctx, &first_bits, "armed mid-pass cancel")?;
+    let fx = fixture()?;
+    let cp = fx.cp.clone();
+    let flag = AtomicBool::new(true);
+    expect_backend_free_refusal(
+        ctx,
+        fx,
+        cp,
+        &shared,
+        &make_tails(2),
+        MAX_WIDTH,
+        Some(&flag),
+        Some(0),
+        Reason::Cancelled,
+        "preset cancel flag",
+    )?;
 
-    {
-        let fx = fixture()?;
-        let cp = fx.cp.clone();
-        let shared = shared_path();
-        let tails = make_tails(2);
-        let flag = AtomicBool::new(true);
-        expect_backend_free_refusal(
-            ctx,
-            fx,
-            cp,
-            &shared,
-            &tails,
-            MAX_WIDTH,
-            Some(&flag),
-            Some(0),
-            Reason::Cancelled,
-            "preset cancel flag",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(5);
-        expect_wrapper_fault(
-            ctx,
-            fx,
-            &shared,
-            &tails,
-            2,
+    let tails = make_tails(5);
+    for (pass, lane, reason, tail, calls, what) in [
+        (
             1,
             1,
             Reason::NonFiniteLogit,
             3,
             2,
             "second pass lane mapping",
-        )?;
-    }
-
-    {
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(5);
+        ),
+        (2, 0, Reason::Cancelled, 4, 3, "third pass lane mapping"),
+    ] {
         expect_wrapper_fault(
             ctx,
-            fx,
+            fixture()?,
             &shared,
             &tails,
             2,
-            2,
-            0,
-            Reason::Cancelled,
-            4,
-            3,
-            "third pass lane mapping",
+            pass,
+            lane,
+            reason,
+            tail,
+            calls,
+            what,
         )?;
     }
 
-    snapshot_cross_toggle_case(ctx, &first_bits)?;
-    Ok(())
+    snapshot_cross_toggle_case(ctx, &first_bits)
 }
 
 #[cfg(test)]
