@@ -669,15 +669,18 @@ fn pk_3_install_asks_nothing_and_lands_active_or_as_a_candidate() {
     refused_with(install(&store.snapshot(), &core(), place()), words::RESERVED_NAME);
 }
 
-/// Row pack-refusal-true (M2-32): a build before opens a vault that holds a newer declaration; the act its refusal
-/// names, the Owner's one acceptance of the linked declaration, runs there and takes the older one back. The newer
-/// declaration keeps its bytes, and the newer build takes its own again with the same act.
-#[test]
-fn the_owners_one_act_takes_an_older_linked_declaration_back() {
+fn approved_mail() -> (Store, WriteHandle, Declaration) {
     let (store, mut w) = store_with_core();
     let m1 = mail(Version::new(1, 0, 0));
     apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
     apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    (store, w, m1)
+}
+
+/// M2-32: the older build must be able to carry out the remedy its refusal names.
+#[test]
+fn the_owners_one_act_takes_an_older_linked_declaration_back() {
+    let (store, mut w, m1) = approved_mail();
     let mut m2 = mail(Version::new(1, 1, 0));
     m2.grant_asked.powers.insert(n("mail.message.send"));
     let (wider, b) = accept_declared(&store.snapshot(), &m2, place()).unwrap();
@@ -893,24 +896,15 @@ fn t15_a_name_under_a_pack_not_in_the_build_waits_for_it_and_refuses_nothing() {
     refused_with(put_together(&core(), &[fills, calendar]), words::UNKNOWN_REFERENCE);
 }
 
-fn wire_send(safe_to_repeat: bool) -> PortDecl {
-    let mut port = PortDecl::new(n("mail.wire"), n("mail.draft"), n("mail.receipt"));
-    port.operations = vec![core_pack_api::PortOperation {
-        name: n("mail.wire.send"),
-        reach: core_pack_api::Reach::EffectOutside,
-        request: n("mail.draft"),
-        answer: n("mail.receipt"),
-        look_up: true,
-        safe_to_repeat,
-        awaited: false,
-        host_filled: false,
-    }];
-    port
-}
-
 fn mail_with_port(safe_to_repeat: bool) -> Declaration {
     let mut d = mail(Version::new(1, 0, 0));
-    d.ports_offered = vec![wire_send(safe_to_repeat)];
+    let port = PortDecl::new(n("mail.wire"), n("mail.draft"), n("mail.receipt"));
+    let mut send = core_pack_api::PortOperation::new(
+        n("mail.wire.send"), core_pack_api::Reach::EffectOutside, port.input.clone(), port.output.clone(),
+    );
+    send.look_up = true;
+    send.safe_to_repeat = safe_to_repeat;
+    d.ports_offered = vec![port.with(send)];
     let heard = VerbDecl::write(n("mail.message.outcome"), n("mail.outcome"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
     d.verbs.push(VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..heard });
     d.verbs[0].ports = vec![core_pack_api::PortCall::new(n("mail.wire"), n("mail.wire.send"))];
@@ -969,15 +963,6 @@ fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
     refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
 }
 
-fn recipe() -> OrganRecipe {
-    OrganRecipe {
-        version: Some("1.0.0".into()),
-        threads: None,
-        memory_bytes: None,
-        builds: vec![OrganBuild { platform: "x86_64-unknown-linux-gnu".into(), hash: ContentHash::of(b"the organ"), bytes: 9 }],
-    }
-}
-
 struct Runner(bool);
 impl OrganRunner for Runner {
     fn start(&self, _build: &OrganBuild) -> Result<(), Refusal> {
@@ -986,35 +971,28 @@ impl OrganRunner for Runner {
 }
 
 #[test]
-fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_an_absent_runner_is_a_visible_non_start() {
-    let r = recipe();
+fn pk6_only_the_pinned_platform_build_reaches_the_runner() {
+    let linux = "x86_64-unknown-linux-gnu";
+    let r = OrganRecipe {
+        version: Some("1.0.0".into()),
+        threads: None,
+        memory_bytes: None,
+        builds: vec![OrganBuild { platform: linux.into(), hash: ContentHash::of(b"the organ"), bytes: 9 }],
+    };
     r.check().expect("a recipe with one plain build");
     let pinned = r.hash();
-    let linux = "x86_64-unknown-linux-gnu";
+    let build = build_to_start(&r, &pinned, linux).expect("the pinned build");
+    assert_eq!(build, &r.builds[0]);
+    Runner(true).start(build).unwrap();
+    refused_with(Runner(false).start(build), n("host.sandbox_refused"));
+    refused_with(build_to_start(&r, &pinned, "aarch64-apple-darwin"), words::ORGAN_NOT_STARTED);
+    refused_with(build_to_start(&r, &ContentHash::of(b"another recipe"), linux), words::ORGAN_NOT_STARTED);
 
-    let host = |runner: Option<&dyn OrganRunner>, pinned: &ContentHash, platform: &str| match (build_to_start(&r, pinned, platform), runner) {
-        (Err(e), _) => OrganStart::NotStarted { word: e.word, why: e.why },
-        (Ok(_), None) => OrganStart::NotStarted { word: words::ORGAN_NOT_STARTED, why: "this host has no runner for organs".into() },
-        (Ok(build), Some(runner)) => match runner.start(build) {
-            Ok(()) => OrganStart::Started { platform: platform.to_string(), hash: build.hash },
-            Err(e) => OrganStart::NotStarted { word: e.word, why: e.why },
-        },
-    };
-    assert_eq!(build_to_start(&r, &pinned, linux).expect("the pinned build").hash, ContentHash::of(b"the organ"));
-    assert!(matches!(host(Some(&Runner(true)), &pinned, linux), OrganStart::Started { .. }));
-    let not = |s: OrganStart| match s {
-        OrganStart::NotStarted { word, .. } => word,
-        OrganStart::Started { .. } => panic!("started where it must not"),
-    };
-    assert_eq!(not(host(Some(&Runner(true)), &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(host(Some(&Runner(true)), &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(host(Some(&Runner(false)), &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
-
-    let mut twice = recipe();
+    let mut twice = r.clone();
     twice.builds.push(twice.builds[0].clone());
     refused_with(twice.check(), words::ORGAN_RECIPE);
-    refused_with(OrganRecipe { builds: Vec::new(), ..recipe() }.check(), words::ORGAN_RECIPE);
-    refused_with(OrganRecipe { threads: Some(0), ..recipe() }.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { builds: Vec::new(), ..r.clone() }.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { threads: Some(0), ..r }.check(), words::ORGAN_RECIPE);
 }
 
 proptest::proptest! {
@@ -1075,14 +1053,9 @@ fn pk13_the_packs_own_list_and_the_vaults_are_compared_and_a_line_only_the_vault
     assert_eq!(missing.only_in_pack.len(), 2);
 }
 
-/// PK2, PK9, PK18: a body installed again with the same fingerprint (content hash) keeps its approval; any other
-/// hash is tested again.
 #[test]
 fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
-    let (store, mut w) = store_with_core();
-    let m1 = mail(Version::new(1, 0, 0));
-    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    let (store, mut w, m1) = approved_mail();
     apply(&mut w, remove(&store.snapshot(), &n("mail"), place()).unwrap());
 
     let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
@@ -1118,13 +1091,9 @@ fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refus
 #[path = "tests_job_call.rs"]
 mod job_call;
 
-// An upgrade wanting new powers must not gain them without the owner's ask settling.
 #[test]
 fn an_upgrade_that_wants_more_powers_waits_for_the_ask_to_be_answered() {
-    let (store, mut w) = store_with_core();
-    let m1 = mail(Version::new(1, 0, 0));
-    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    let (store, mut w, _) = approved_mail();
     let mut m2 = mail(Version::new(1, 1, 0));
     m2.grant_asked.powers.insert(n("mail.message.send"));
     let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
