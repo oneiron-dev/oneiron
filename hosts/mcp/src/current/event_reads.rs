@@ -5,7 +5,9 @@
 //! Cursors bind `(reader scope, event name, canonical args)` under a versioned tag, never carry
 //! body text, and are never trusted as authority.
 
-use super::{Refusal, Server, scope};
+use super::{
+    LEAD_DEFAULTS_KEY, Refusal, SETTING_READ_VERB, Server, format_moment, is_lower_hex, scope,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
@@ -18,8 +20,6 @@ pub(super) const JOB_CHANGED: &str = "job.changed";
 const VERB_READ_ASKS: &str = "talk.read.asks";
 const VERB_TASKS_LIST: &str = "tasks.list";
 const VERB_ORDER_BOUND: &str = "gpu.order.bound";
-const VERB_SETTING_READ: &str = "setting.read";
-const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const SETTING_UNKNOWN_KEY: &str = "setting.unknown_key";
 
 /// Fallback poll interval when `talk.lead.defaults` is uninstalled or lacks `mcp.poll_ms`.
@@ -103,17 +103,6 @@ pub(super) fn descriptor(name: &str) -> Option<&'static EventDescriptor> {
     DESCRIPTORS.iter().find(|desc| desc.name == name)
 }
 
-/// Whether `verb` is installed in force, executable on this host, read-only, and granted to the
-/// proved caller according to `pack.list_verbs`.
-pub(super) fn verb_available_and_granted(verbs: &[Value], verb: &str) -> bool {
-    verbs.iter().any(|entry| {
-        entry.get("name").and_then(Value::as_str) == Some(verb)
-            && entry.get("granted") == Some(&Value::Bool(true))
-            && entry.get("not_here").is_none_or(Value::is_null)
-            && entry.get("writes") == Some(&Value::Bool(false))
-    })
-}
-
 /// Validated, canonicalized arguments for one event type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ValidatedArgs {
@@ -146,20 +135,6 @@ impl ValidatedArgs {
                 "after": after.as_ref().map(IdHex::as_str),
             }),
             Self::JobChanged { order } => json!({"order": order.as_str()}),
-        }
-    }
-
-    pub(super) fn after(&self) -> Option<&str> {
-        match self {
-            Self::BoardChanged { after } => after.as_ref().map(IdHex::as_str),
-            _ => None,
-        }
-    }
-
-    pub(super) fn order(&self) -> Option<&str> {
-        match self {
-            Self::JobChanged { order } => Some(order.as_str()),
-            _ => None,
         }
     }
 }
@@ -251,22 +226,7 @@ pub(super) struct DoorRead {
     pub receipt_at: u64,
 }
 
-fn ask_door(server: &Server, verb: &str, args: Value) -> Result<Value, Refusal> {
-    let place = server
-        .place
-        .as_ref()
-        .map(|p| format!(",\"place\":{p}"))
-        .unwrap_or_default();
-    let request = format!("{{\"verb\":{}{place},\"args\":{args}}}", json!(verb));
-    server
-        .ask(&request)
-        .map_err(|e| Refusal::Internal(format!("host.door: {e}")))
-}
-
-/// Runs one typed read verb at the server's configured place as the proved seat. A refusal,
-/// held answer, or missing receipt/output is always an error — never an empty poll.
-pub(super) fn read_verb(server: &Server, verb: &str, args: Value) -> Result<DoorRead, Refusal> {
-    let mut answer = ask_door(server, verb, args)?;
+fn require_done(verb: &str, answer: &Value) -> Result<(), Refusal> {
     if let Some(error) = answer.get("error") {
         let msg = error
             .get("message")
@@ -277,6 +237,14 @@ pub(super) fn read_verb(server: &Server, verb: &str, args: Value) -> Result<Door
     if answer.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
         return Err(Refusal::Internal(format!("{verb} did not complete")));
     }
+    Ok(())
+}
+
+/// Runs one typed read verb at the server's configured place as the proved seat. A refusal,
+/// held answer, or missing receipt/output is always an error — never an empty poll.
+pub(super) fn read_verb(server: &Server, verb: &str, args: Value) -> Result<DoorRead, Refusal> {
+    let mut answer = server.ask_at(verb, args).map_err(Refusal::of)?;
+    require_done(verb, &answer)?;
     let receipt_at = answer
         .pointer("/result/receipt/at")
         .and_then(Value::as_u64)
@@ -292,24 +260,13 @@ pub(super) fn read_verb(server: &Server, verb: &str, args: Value) -> Result<Door
 /// honoring Owner overrides and falling back to [`DEFAULT_POLL_MS`] only when the key or field
 /// is absent.
 pub(super) fn poll_interval_ms(server: &Server) -> Result<u64, Refusal> {
-    let answer = ask_door(server, VERB_SETTING_READ, json!(LEAD_DEFAULTS_KEY))?;
-    if let Some(error) = answer.get("error") {
-        if error.pointer("/data/word").and_then(Value::as_str) == Some(SETTING_UNKNOWN_KEY) {
-            return Ok(DEFAULT_POLL_MS);
-        }
-        let msg = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the door gave no answer");
-        return Err(Refusal::Internal(format!(
-            "{VERB_SETTING_READ} was refused: {msg}"
-        )));
+    let answer = server
+        .ask_at(SETTING_READ_VERB, json!(LEAD_DEFAULTS_KEY))
+        .map_err(Refusal::of)?;
+    if answer.pointer("/error/data/word").and_then(Value::as_str) == Some(SETTING_UNKNOWN_KEY) {
+        return Ok(DEFAULT_POLL_MS);
     }
-    if answer.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
-        return Err(Refusal::Internal(format!(
-            "{VERB_SETTING_READ} did not complete"
-        )));
-    }
+    require_done(SETTING_READ_VERB, &answer)?;
     Ok(answer
         .pointer("/result/output/value/Map/mcp/Map/poll_ms/Int")
         .and_then(Value::as_u64)
@@ -370,28 +327,31 @@ pub(super) fn encode_cursor(bind: &str, state: &CursorState) -> String {
     }
 }
 
+pub(super) fn invalid_cursor() -> Refusal {
+    Refusal::Params("events/poll: invalid or mismatched cursor".into())
+}
+
 /// Parses and verifies an opaque cursor against `expected_bind` and `kind`.
 pub(super) fn decode_cursor(
     raw: &str,
     expected_bind: &str,
     kind: EventKind,
 ) -> Result<CursorState, Refusal> {
-    let invalid = || Refusal::Params("events/poll: invalid or mismatched cursor".into());
     let parts: Vec<&str> = raw.split('.').collect();
     if parts.len() < 5 || parts[0] != CURSOR_VERSION {
-        return Err(invalid());
+        return Err(invalid_cursor());
     }
     if !is_lower_hex(parts[1], DIGEST_HEX) || !eq_bytes_ct(parts[1], expected_bind) {
-        return Err(invalid());
+        return Err(invalid_cursor());
     }
     match (kind, parts[2]) {
         (EventKind::AskOpen, "a") => decode_ask_cursor(&parts)
             .map(CursorState::Ask)
-            .ok_or_else(invalid),
+            .ok_or_else(invalid_cursor),
         (EventKind::BoardChanged | EventKind::JobChanged, "s") => {
-            decode_snapshot_cursor(&parts).ok_or_else(invalid)
+            decode_snapshot_cursor(&parts).ok_or_else(invalid_cursor)
         }
-        _ => Err(invalid()),
+        _ => Err(invalid_cursor()),
     }
 }
 
@@ -725,33 +685,6 @@ fn job_digest(
     hasher.finalize().to_hex()[..DIGEST_HEX].to_string()
 }
 
-/// Formats a Unix millisecond `Moment` as ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`).
-pub(super) fn format_moment(ms: u64) -> String {
-    let secs = ms / 1_000;
-    let millis = ms % 1_000;
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
-}
-
-/// Howard Hinnant's `civil_from_days`: proleptic Gregorian `(year, month, day)` from Unix days.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (y + i64::from(m <= 2), m, d)
-}
-
 fn opt_str(value: Option<&Value>) -> Option<Option<String>> {
     match value {
         None | Some(Value::Null) => Some(None),
@@ -761,11 +694,7 @@ fn opt_str(value: Option<&Value>) -> Option<Option<String>> {
 }
 
 fn is_id_hex(text: &str) -> bool {
-    text.len() == ID_HEX_LEN && text.starts_with("01") && is_lower_hex(text, ID_HEX_LEN)
-}
-
-fn is_lower_hex(text: &str, width: usize) -> bool {
-    text.len() == width && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    text.starts_with("01") && is_lower_hex(text, ID_HEX_LEN)
 }
 
 fn eq_bytes_ct(a: &str, b: &str) -> bool {

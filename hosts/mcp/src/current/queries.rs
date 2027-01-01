@@ -5,7 +5,6 @@
 
 use super::{
     Group, Refusal, Replies, Request, SERVER_KEY, Server, capabilities, identity, kind, supported,
-    tools,
 };
 use crate::head;
 use serde_json::{Map, Value, json};
@@ -28,7 +27,7 @@ const TYPES: [&str; 7] = [
 pub(super) const GROUP: Group = Group {
     methods: &[DISCOVER, LIST],
     fresh: &[DISCOVER],
-    capabilities: tools,
+    extension: None,
     answer,
 };
 

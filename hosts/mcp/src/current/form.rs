@@ -13,11 +13,11 @@
 //! through the ordinary keyed Gate path. Decline and cancel stop cleanly without effect; forged,
 //! mismatched, excess, partial, or mistyped answers are rejected without effect.
 
-use super::invoke::Pages;
 use super::{
     CAPABILITIES_KEY, Refusal, Replies, Request, Server, framed, framed_error, hash_part,
     path_bytes,
 };
+use crate::pages::Pages;
 use crate::{
     CallArguments, CallParams, LIST_VERBS, VIEW_FIELD, args_text, kind, names_of, sent_width,
 };
@@ -143,6 +143,7 @@ fn handle_retry(
         VerbsRead::DoorRefused { message, .. } => {
             return pages
                 .refused_word(request.id, "mcp.form.not_granted", &message)
+                .map_err(Refusal::of)
                 .map(Decision::Reply);
         }
         VerbsRead::NotReleased => {
@@ -167,6 +168,7 @@ fn handle_retry(
                 "mcp.form.not_granted",
                 "tasks.create is not granted at this place",
             )
+            .map_err(Refusal::of)
             .map(Decision::Reply);
     }
     match action {
@@ -176,6 +178,7 @@ fn handle_retry(
                 "mcp.form.declined",
                 "tasks.create declined: no task was created",
             )
+            .map_err(Refusal::of)
             .map(Decision::Reply),
         ElicitAction::Cancel => pages
             .refused_word(
@@ -183,6 +186,7 @@ fn handle_retry(
                 "mcp.form.cancelled",
                 "tasks.create cancelled: no task was created",
             )
+            .map_err(Refusal::of)
             .map(Decision::Reply),
         ElicitAction::Accept(content) => {
             let completed = apply_answers(&parsed, &form, &content)?;
@@ -398,16 +402,13 @@ fn list_verbs_at(server: &Server, effective_place: Option<&Value>) -> VerbsRead 
     if answer.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
         return VerbsRead::NotReleased;
     }
-    let Some(Value::Array(verbs)) = answer.pointer_mut("/result/output").map(Value::take) else {
-        return VerbsRead::NotReleased;
-    };
-    for verb in &verbs {
-        let name = verb["name"].as_str().and_then(host_node::forms::form_name);
-        if name.is_none() || verb.get("granted").is_some_and(|g| !g.is_boolean()) {
-            return VerbsRead::NotReleased;
-        }
+    match answer
+        .pointer_mut("/result/output")
+        .and_then(|output| crate::checked_verbs(output.take()))
+    {
+        Some(verbs) => VerbsRead::Done(verbs),
+        None => VerbsRead::NotReleased,
     }
-    VerbsRead::Done(verbs)
 }
 
 struct PreparedForm {

@@ -1,28 +1,12 @@
 //! MCP Tasks add-on (`io.modelcontextprotocol/tasks`) provider for one bound GPU builder
 //! authorization (`gpu.order.authorize`).
 //!
-//! Only a proved lead at its fixed place calling `gpu.order.authorize` (never the carrier's
-//! `gpu.order.place_bound` or ordinary `gpu.order.place`) with `gpu.order.for_ticket`,
-//! `gpu.order.bound`, and `gpu.result.read` all in force and granted at that fixed place enters
-//! task mode. Nothing is stored in memory or on disk. Only the committed returned ticket id from a
-//! `done` `gpu.order.authorize` answer becomes a reversible, unambiguous locator
-//! (`v1.gpu-builder.<place_hex>.<ticket_hex>.<check_hex>`); a keyed replay returns the same
-//! committed ticket and therefore the same task id without creating a second ticket or order.
-//!
-//! Every `tasks/get`, `tasks/update`, and `tasks/cancel` re-authorizes live as the current proved
-//! lead by polling `gpu.order.for_ticket` at the server's fixed place (never falling back to
-//! `gpu.order.list`, `gpu.order.read`, `gpu.order.by_key`, or `gpu.order.status`). Before
-//! placement, the task is `working` (never missing) using the immutable `authorised_at` timestamp
-//! from `gpu.order.for_ticket`. After placement, both `gpu.order.bound` and `gpu.result.read` are
-//! re-read through the same door and cross-checked on ticket, order, place, return-path binding,
-//! proved lead, and current `done` release. Cost, prompts, machine details, and raw returns are
-//! never emitted. Stopping a live placed order sends a separate authorized `gpu.order.cancel` on
-//! that exact placed order (`key` omitted); missing, cross-seat, wrong-place, or revoked reads
-//! fail identically (`-32602` `Task not found`), and missing, terminal, or unplaced work never
-//! triggers a new order or extra writes.
+//! The committed ticket is stable across keyed replay. Before placement we can only
+//! report progress. After placement we verify the bound order, result, return path,
+//! lead and current release at the same door. Missing or closed work must never
+//! create a new order. Only a live placed order admits cancellation.
 
-use super::{Refusal, Request, Server, tasks};
-use crate::{CallParams, arguments_text, names_of, parse_call_arguments, strip_untrusted_as};
+use super::{Refusal, Server, granted_here, is_lower_hex, readable_here, tasks};
 use serde_json::{Map, Value, json};
 
 const VERSION: &str = "v1";
@@ -33,13 +17,12 @@ const BLOB_HASH_HEX: usize = 64;
 const VERDICT_MAX_BYTES: usize = 256;
 const WORD_MAX_BYTES: usize = 96;
 
-const AUTHORIZE_VERB: &str = "gpu.order.authorize";
-const AUTHORIZE_TOOL: &str = "gpu_order_authorize";
+pub(super) const AUTHORIZE_VERB: &str = "gpu.order.authorize";
 const FOR_TICKET_VERB: &str = "gpu.order.for_ticket";
 const BOUND_VERB: &str = "gpu.order.bound";
 const RESULT_READ_VERB: &str = "gpu.result.read";
-const CANCEL_VERB: &str = "gpu.order.cancel";
-const CANCEL_WHY: &str = "gpu.stopped";
+
+pub(super) const CLOSED_ORDER: &str = "cannot cancel task: builder order is already closed";
 
 const UNPUBLISHABLE_FAILURES: &[&str] = &[
     "gpu.written_off",
@@ -48,166 +31,25 @@ const UNPUBLISHABLE_FAILURES: &[&str] = &[
     "gpu.lost",
 ];
 
-/// Pre-dispatch proof that a `tools/call` targeting `gpu.order.authorize` is eligible for task
-/// mode: tasks add-on declared, proved seat, fixed place not overridden, and `gpu.order.for_ticket`,
-/// `gpu.order.bound`, and `gpu.result.read` all in force and granted at the fixed place.
-pub(super) struct PreparedBuilder {
-    place: Value,
-    poll_ms: Option<u64>,
+pub(super) fn granted(verbs: &[Value]) -> bool {
+    verbs
+        .iter()
+        .any(|entry| granted_here(entry, AUTHORIZE_VERB))
+        && [FOR_TICKET_VERB, BOUND_VERB, RESULT_READ_VERB]
+            .iter()
+            .all(|name| readable_here(verbs, name))
 }
 
-/// Checks builder task-mode eligibility BEFORE dispatch. Returns `None` for any ineligible call so
-/// the ordinary `tools/call` reply stays unchanged.
-pub(super) fn prepare(
-    server: &Server,
-    request: &Request,
-    call: &CallParams,
-) -> Option<PreparedBuilder> {
-    if !tasks::declared(request) || !matches!(call.name.as_str(), AUTHORIZE_VERB | AUTHORIZE_TOOL) {
-        return None;
-    }
-    server.key.as_ref()?;
-    let place = tasks::fixed_place(server)?;
-    if !call_at_fixed_place(server, call, &place) {
-        return None;
-    }
-    let verbs = server.verbs().ok()?;
-    if !resolves_to_authorize(&call.name, &verbs)
-        || !verb_granted_here(&verbs, AUTHORIZE_VERB, None)
-        || !verb_granted_here(&verbs, FOR_TICKET_VERB, Some(false))
-        || !verb_granted_here(&verbs, BOUND_VERB, Some(false))
-        || !verb_granted_here(&verbs, RESULT_READ_VERB, Some(false))
-    {
-        return None;
-    }
-    let poll_ms = tasks::read_poll_ms(server);
-    Some(PreparedBuilder { place, poll_ms })
-}
-
-/// Wraps an already-dispatched `gpu.order.authorize` reply into a task handle ONLY when it
-/// succeeded (`done`, not `held`, not `isError`), returned a committed ticket id, and a live read
-/// through `gpu.order.for_ticket` (plus `gpu.order.bound` and `gpu.result.read` when already
-/// placed, e.g. on keyed replay) confirms the exact ticket for the same proved lead. Never
-/// dispatches `gpu.order.authorize` a second time.
-pub(super) fn wrap(server: &Server, ready: PreparedBuilder, result: &Value) -> Option<Value> {
-    if result.get("isError") != Some(&Value::Bool(false)) {
-        return None;
-    }
-    let structured = result.get("structuredContent")?;
-    if structured.get("answer").and_then(Value::as_str) != Some("done") {
-        return None;
-    }
-    let door_receipt = structured.get("receipt")?;
-    if door_receipt.get("verb").and_then(Value::as_str) != Some(AUTHORIZE_VERB) {
-        return None;
-    }
-    let actor = tasks::proved_person_actor(door_receipt)?;
-    if door_receipt.get("place") != Some(&ready.place) {
-        return None;
-    }
-    let ticket_hex = structured.get("output").and_then(Value::as_str)?;
-    let locator = BuilderLocator::new(tasks::place_binding(&ready.place), ticket_hex.to_string())?;
-    let verified = read_verified_builder(server, &ready.place, &locator)?;
-    if verified.actor != actor {
-        return None;
-    }
-    let task_id = locator.encode();
-    Some(detailed_task(&task_id, &verified, ready.poll_ms))
-}
-
-/// Answers `tasks/get` for a bound builder locator by re-reading live under the current proved lead.
-pub(super) fn get_task(
-    server: &Server,
-    task_id: &str,
-    locator: &BuilderLocator,
-) -> Result<Value, Refusal> {
-    let resolved = resolve_builder(server, locator)?;
-    let poll_ms = tasks::read_poll_ms(server);
-    Ok(detailed_task(task_id, &resolved.verified, poll_ms))
-}
-
-/// Answers `tasks/update` for a bound builder locator: re-authorizes live first so missing,
-/// cross-seat, wrong-place, or revoked callers receive identical `-32602` `Task not found`.
-pub(super) fn update_task(server: &Server, locator: &BuilderLocator) -> Result<Value, Refusal> {
-    let _resolved = resolve_builder(server, locator)?;
-    Err(Refusal::Params(tasks::UNSOLICITED_INPUT.into()))
-}
-
-/// Answers `tasks/cancel` for a bound builder locator: re-authorizes live first, refuses missing /
-/// cross-seat / wrong-place / revoked identically as `Task not found`, refuses unplaced or closed
-/// orders without calling `gpu.order.cancel` or creating any order, and issues a separate
-/// authorized `gpu.order.cancel` on the exact live placed order otherwise.
-pub(super) fn cancel_task(server: &Server, locator: &BuilderLocator) -> Result<Value, Refusal> {
-    let resolved = resolve_builder(server, locator)?;
-    let order_hex = match &resolved.verified.cancel_target {
-        CancelTarget::LivePlaced { order } => order,
-        CancelTarget::Unplaced => {
-            return Err(Refusal::Params(
+impl VerifiedBuilder {
+    pub(super) fn live_order(&self) -> Result<&str, Refusal> {
+        match &self.cancel_target {
+            CancelTarget::LivePlaced { order } => Ok(order),
+            CancelTarget::Unplaced => Err(Refusal::Params(
                 "cannot cancel task: builder order is not yet placed".into(),
-            ));
-        }
-        CancelTarget::Closed => {
-            return Err(Refusal::Params(
-                "cannot cancel task: builder order is already closed".into(),
-            ));
-        }
-    };
-    let request = json!({
-        "verb": CANCEL_VERB,
-        "place": resolved.place,
-        "args": {
-            "order": order_hex,
-            "why": CANCEL_WHY,
-        },
-    });
-    let answer = server
-        .ask(&request.to_string())
-        .map_err(|e| Refusal::Internal(format!("host.door: {e}")))?;
-    if let Some(error) = answer.get("error") {
-        let word = error.pointer("/data/word").and_then(Value::as_str);
-        let msg = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("gpu.order.cancel was refused");
-        return match word {
-            Some("gpu.order_closed") => Err(Refusal::Params(
-                "cannot cancel task: builder order is already closed".into(),
             )),
-            Some(w)
-                if w.starts_with("grant.")
-                    || w == "gpu.no_such_order"
-                    || w == "gate.no_such_verb" =>
-            {
-                Err(Refusal::Params(format!("cannot cancel task: {msg}")))
-            }
-            _ => Err(Refusal::Internal(format!(
-                "{CANCEL_VERB} was refused: {msg}"
-            ))),
-        };
+            CancelTarget::Closed => Err(Refusal::Params(CLOSED_ORDER.into())),
+        }
     }
-    let result = answer
-        .get("result")
-        .ok_or_else(|| Refusal::Internal(format!("{CANCEL_VERB} gave no result")))?;
-    if result.get("answer").and_then(Value::as_str) != Some("done") {
-        return Err(Refusal::Internal(format!("{CANCEL_VERB} did not complete")));
-    }
-    let receipt = result
-        .get("receipt")
-        .ok_or_else(|| Refusal::Internal(format!("{CANCEL_VERB} gave no receipt")))?;
-    if receipt.get("verb").and_then(Value::as_str) != Some(CANCEL_VERB)
-        || tasks::proved_person_actor(receipt) != Some(resolved.verified.actor.as_str())
-        || receipt.get("place") != Some(&resolved.place)
-    {
-        return Err(Refusal::Internal(format!(
-            "{CANCEL_VERB} receipt did not match the authorized lead and place"
-        )));
-    }
-    if result.pointer("/output/order").and_then(Value::as_str) != Some(order_hex.as_str()) {
-        return Err(Refusal::Internal(format!(
-            "{CANCEL_VERB} output did not match the target order"
-        )));
-    }
-    Ok(json!({}))
 }
 
 /// Reversible, unambiguous, stateless locator for a bound builder ticket:
@@ -215,27 +57,25 @@ pub(super) fn cancel_task(server: &Server, locator: &BuilderLocator) -> Result<V
 /// Holds no prompt, cost, machine detail, return payload, or secret, and confers zero authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BuilderLocator {
-    place: String,
+    pub(super) place: String,
     ticket: String,
 }
 
 impl BuilderLocator {
-    fn new(place: String, ticket: String) -> Option<Self> {
-        if !tasks::is_lower_hex(&place, Some(tasks::PLACE_HEX))
-            || !tasks::is_lower_hex(&ticket, Some(ID_HEX))
-        {
+    pub(super) fn new(place: String, ticket: String) -> Option<Self> {
+        if !is_lower_hex(&place, tasks::PLACE_HEX) || !is_lower_hex(&ticket, ID_HEX) {
             return None;
         }
         Some(Self { place, ticket })
     }
 
-    fn encode(&self) -> String {
+    pub(super) fn encode(&self) -> String {
         let check = locator_check(&self.place, &self.ticket);
         format!("{VERSION}.{ADAPTER}.{}.{}.{check}", self.place, self.ticket)
     }
 
     pub(super) fn decode(task_id: &str) -> Option<Self> {
-        let [version, adapter, place, ticket, check] = split_locator(task_id)?;
+        let [version, adapter, place, ticket, check] = tasks::split_locator(task_id)?;
         if version != VERSION || adapter != ADAPTER {
             return None;
         }
@@ -243,18 +83,6 @@ impl BuilderLocator {
         let expected = locator_check(&locator.place, &locator.ticket);
         (check == expected).then_some(locator)
     }
-}
-
-fn split_locator(task_id: &str) -> Option<[&str; 5]> {
-    let mut parts = task_id.split('.');
-    let out = [
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-    ];
-    parts.next().is_none().then_some(out)
 }
 
 fn locator_check(place: &str, ticket: &str) -> String {
@@ -266,8 +94,6 @@ fn locator_check(place: &str, ticket: &str) -> String {
     digest.finalize().to_hex()[..tasks::CHECK_HEX].to_string()
 }
 
-/// Strictly typed target of a `tasks/cancel` call: prevents sending `gpu.order.cancel` on
-/// unplaced or already-closed work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CancelTarget {
     Unplaced,
@@ -275,8 +101,7 @@ enum CancelTarget {
     LivePlaced { order: String },
 }
 
-/// Safe working sub-phase for an unplaced, live, stalled, stop-requested, unconfirmed, or
-/// awaiting-publication bound builder task. Carries no result, cost, prompt, machine, or raw data.
+/// Working phases expose progress without prompts, costs or machine details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkingPhase {
     AwaitingPlacement,
@@ -308,7 +133,7 @@ impl WorkingPhase {
     }
 }
 
-/// Verified safe output reference from a published `ResultRecord`: metadata only, never bytes.
+/// Output metadata only. Raw bytes stay in the vault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SafeOutputRef {
     attempt: u16,
@@ -319,8 +144,8 @@ struct SafeOutputRef {
     refused: Option<String>,
 }
 
-/// Strictly typed verified published settlement. By construction, carries NO cost, prompt,
-/// machine details, `Report.call`, `Report.args`, or raw output bytes.
+/// The public settlement omits costs, prompts, machine details, report calls and report
+/// arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PublishedSettlement {
     ticket: String,
@@ -337,8 +162,6 @@ struct PublishedSettlement {
     outputs: Vec<SafeOutputRef>,
 }
 
-/// Closed task outcome enum: makes fabricating a result during working/failed/cancelled
-/// impossible by type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BuilderOutcome {
     Working(WorkingPhase),
@@ -347,19 +170,13 @@ enum BuilderOutcome {
     Cancelled(Option<String>),
 }
 
-/// Live-verified state of one bound builder task; constructible only after live door verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct VerifiedBuilder {
-    actor: String,
+pub(super) struct VerifiedBuilder {
+    pub(super) actor: String,
     authorised_at: u64,
     updated_at: u64,
     cancel_target: CancelTarget,
     outcome: BuilderOutcome,
-}
-
-struct ResolvedBuilder {
-    place: Value,
-    verified: VerifiedBuilder,
 }
 
 struct DoorDone {
@@ -397,28 +214,17 @@ struct VerifiedBinding {
     bound_state: ParsedOrderState,
 }
 
-fn resolve_builder(server: &Server, locator: &BuilderLocator) -> Result<ResolvedBuilder, Refusal> {
-    let missing = || Refusal::Params(tasks::MISSING_TASK.into());
-    server.key.as_ref().ok_or_else(missing)?;
-    let place = tasks::fixed_place(server).ok_or_else(missing)?;
-    if locator.place != tasks::place_binding(&place) {
-        return Err(missing());
-    }
-    let verified = read_verified_builder(server, &place, locator).ok_or_else(missing)?;
-    Ok(ResolvedBuilder { place, verified })
-}
-
 fn door_done(server: &Server, place: &Value, verb: &str, args: Value) -> Option<DoorDone> {
     let request = json!({
         "verb": verb,
         "place": place,
         "args": args,
     });
-    let answer = server.ask(&request.to_string()).ok()?;
+    let mut answer = server.ask(&request.to_string()).ok()?;
     if answer.get("error").is_some() {
         return None;
     }
-    let result = answer.get("result")?;
+    let result = answer.get_mut("result")?;
     if result.get("answer").and_then(Value::as_str) != Some("done") {
         return None;
     }
@@ -426,23 +232,18 @@ fn door_done(server: &Server, place: &Value, verb: &str, args: Value) -> Option<
     if receipt.get("verb").and_then(Value::as_str) != Some(verb) {
         return None;
     }
-    let actor = tasks::proved_person_actor(receipt)?;
+    let actor = tasks::proved_person_actor(receipt)?.to_owned();
     if receipt.get("place") != Some(place) {
         return None;
     }
     let _at = receipt.get("at").and_then(Value::as_u64)?;
-    let output = result.get("output")?.clone();
-    Some(DoorDone {
-        actor: actor.to_string(),
-        output,
-    })
+    let output = result.get_mut("output")?.take();
+    Some(DoorDone { actor, output })
 }
 
-/// Polls `gpu.order.for_ticket` live as the current proved lead. Before placement, returns
-/// `Working(AwaitingPlacement)` with the immutable `authorised_at`. After placement, re-reads
-/// both `gpu.order.bound` and `gpu.result.read` through the same door and verifies ticket/order,
-/// place, return-path binding, lead, and current `done` release.
-fn read_verified_builder(
+/// A ticket can report progress before placement. Once placed, verify the order and released
+/// result as the current lead at the same door.
+pub(super) fn read_verified_builder(
     server: &Server,
     place: &Value,
     locator: &BuilderLocator,
@@ -452,7 +253,7 @@ fn read_verified_builder(
     let authorised_at = ticket_read.output.get("authorised_at")?.as_u64()?;
     let placed_order = match ticket_read.output.get("order")? {
         Value::Null => None,
-        Value::String(id) if tasks::is_lower_hex(id, Some(ID_HEX)) => Some(id.as_str()),
+        Value::String(id) if is_lower_hex(id, ID_HEX) => Some(id.as_str()),
         _ => return None,
     };
     let Some(order_hex) = placed_order else {
@@ -512,7 +313,7 @@ fn verify_bound_order(
 ) -> Option<VerifiedBinding> {
     let bound_obj = bound.as_object()?;
     let authorised_by = bound_obj.get("authorised_by")?.as_str()?;
-    if !tasks::is_lower_hex(authorised_by, Some(ID_HEX)) {
+    if !is_lower_hex(authorised_by, ID_HEX) {
         return None;
     }
     let ticket = bound_obj.get("ticket")?.as_object()?;
@@ -542,7 +343,7 @@ fn verify_bound_order(
         return None;
     }
     let workload = row_obj.get("workload")?.as_str()?;
-    if !tasks::is_lower_hex(workload, Some(ID_HEX))
+    if !is_lower_hex(workload, ID_HEX)
         || ticket_order.get("workload").and_then(Value::as_str) != Some(workload)
     {
         return None;
@@ -579,13 +380,13 @@ fn verify_return_path(target: &Value, expected_place: &Value, expected_lead: &st
     }
     for field in ["carrier", "room", "request", "task", "dispatch", "grant"] {
         let id = map.get(field)?.as_str()?;
-        if !tasks::is_lower_hex(id, Some(ID_HEX)) {
+        if !is_lower_hex(id, ID_HEX) {
             return None;
         }
     }
     match map.get("attempt") {
         Some(Value::Null) => {}
-        Some(Value::String(id)) if tasks::is_lower_hex(id, Some(ID_HEX)) => {}
+        Some(Value::String(id)) if is_lower_hex(id, ID_HEX) => {}
         _ => return None,
     }
     Some(())
@@ -657,7 +458,7 @@ fn verify_published(
     unread: bool,
 ) -> Option<BuilderOutcome> {
     let handle = record.get("handle")?.as_str()?;
-    if !tasks::is_lower_hex(handle, Some(ID_HEX)) {
+    if !is_lower_hex(handle, ID_HEX) {
         return None;
     }
     if record.get("order").and_then(Value::as_str) != Some(order_hex) {
@@ -667,7 +468,7 @@ fn verify_published(
         return None;
     }
     let report_id = record.get("report")?.as_str()?;
-    if !tasks::is_lower_hex(report_id, Some(ID_HEX)) {
+    if !is_lower_hex(report_id, ID_HEX) {
         return None;
     }
     if report.get("id").and_then(Value::as_str) != Some(report_id) {
@@ -942,8 +743,8 @@ fn final_attempt_exit(order: &Map<String, Value>) -> Option<Option<i64>> {
     Some(find_attempt(attempts, last_n)?.and_then(|att| att.exit))
 }
 
-/// Computes a stable, monotonic `lastUpdatedAt` exclusively from stored order transition
-/// timestamps (never from poll-time door receipts, `Cost`, or `occupied_ms`).
+/// Use persisted transition times for `lastUpdatedAt`. Poll-time receipts, costs and occupied
+/// time cannot advance it.
 fn compute_updated_at(
     authorised_at: u64,
     order: &Map<String, Value>,
@@ -992,7 +793,7 @@ fn parse_delivery(value: &Value) -> Option<&'static str> {
     let applied = value.as_object()?.get("Applied")?.as_object()?;
     let receipt = applied.get("receipt")?.as_str()?;
     let turn = applied.get("turn")?.as_str()?;
-    if !tasks::is_lower_hex(receipt, Some(ID_HEX)) || !tasks::is_lower_hex(turn, Some(ID_HEX)) {
+    if !is_lower_hex(receipt, ID_HEX) || !is_lower_hex(turn, ID_HEX) {
         return None;
     }
     Some("applied")
@@ -1033,7 +834,7 @@ fn parse_safe_outputs(entries: &[Value]) -> Option<Vec<SafeOutputRef>> {
 
 fn parse_blob_hash(value: &Value) -> Option<String> {
     match value {
-        Value::String(hex) if tasks::is_lower_hex(hex, Some(BLOB_HASH_HEX)) => Some(hex.clone()),
+        Value::String(hex) if is_lower_hex(hex, BLOB_HASH_HEX) => Some(hex.clone()),
         Value::Array(bytes) if bytes.len() == 32 => {
             let mut out = String::with_capacity(BLOB_HASH_HEX);
             for item in bytes {
@@ -1067,52 +868,33 @@ fn is_safe_word(word: &str) -> bool {
         })
 }
 
-fn detailed_task(task_id: &str, verified: &VerifiedBuilder, poll_ms: Option<u64>) -> Value {
-    let mut fields = Map::new();
-    fields.insert("taskId".into(), json!(task_id));
-    fields.insert(
-        "createdAt".into(),
-        json!(tasks::iso8601_utc(verified.authorised_at)),
-    );
-    fields.insert(
-        "lastUpdatedAt".into(),
-        json!(tasks::iso8601_utc(verified.updated_at)),
-    );
-    fields.insert("ttlMs".into(), Value::Null);
-    if let Some(ms) = poll_ms {
-        fields.insert("pollIntervalMs".into(), json!(ms));
-    }
-    match &verified.outcome {
-        BuilderOutcome::Working(phase) => {
-            fields.insert("status".into(), json!("working"));
-            fields.insert("statusMessage".into(), json!(phase.message()));
-        }
+pub(super) fn detailed_task(
+    task_id: &str,
+    verified: &VerifiedBuilder,
+    poll_ms: Option<u64>,
+) -> Value {
+    use tasks::Status;
+    let status = match &verified.outcome {
+        BuilderOutcome::Working(phase) => Status::Working(phase.message()),
         BuilderOutcome::Completed(settled) => {
-            fields.insert("status".into(), json!("completed"));
-            fields.insert("statusMessage".into(), json!(settled.verdict));
-            fields.insert("result".into(), completed_result(settled));
+            Status::Completed(&settled.verdict, completed_result(settled))
         }
         BuilderOutcome::Failed(why) => {
-            let message = format!("builder order failed without result ({why})");
-            fields.insert("status".into(), json!("failed"));
-            fields.insert("statusMessage".into(), json!(message));
-            fields.insert("error".into(), json!({"code": -32603, "message": message}));
+            Status::Failed(format!("builder order failed without result ({why})"))
         }
-        BuilderOutcome::Cancelled(why) => {
-            let message = match why {
-                Some(word) => format!("builder order cancelled ({word})"),
-                None => "builder order cancelled".to_string(),
-            };
-            fields.insert("status".into(), json!("cancelled"));
-            fields.insert("statusMessage".into(), json!(message));
-        }
-    }
-    Value::Object(fields)
+        BuilderOutcome::Cancelled(why) => Status::Cancelled(match why {
+            Some(word) => format!("builder order cancelled ({word})"),
+            None => "builder order cancelled".to_owned(),
+        }),
+    };
+    status.details(
+        task_id,
+        verified.authorised_at,
+        verified.updated_at,
+        poll_ms,
+    )
 }
 
-/// Safe `CallToolResult` for a published bound builder settlement: carries verified ticket, order,
-/// result handle, report id, verdict/outcome, delivery state, and safe output metadata only —
-/// never cost, prompts, machine details, or raw return bytes.
 fn completed_result(settled: &PublishedSettlement) -> Value {
     let partial = !settled.passed
         && settled
@@ -1151,57 +933,7 @@ fn completed_result(settled: &PublishedSettlement) -> Value {
         })
         .collect();
     summary.insert("outputs".into(), Value::Array(outputs));
-    let structured = Value::Object(summary);
-    json!({
-        "content": [{"type": "text", "text": structured.to_string()}],
-        "structuredContent": structured,
-        "isError": !settled.passed,
-    })
-}
-
-fn call_at_fixed_place(server: &Server, call: &CallParams, fixed: &Value) -> bool {
-    let Some(raw) = call.arguments.as_deref() else {
-        return false;
-    };
-    if raw.get().trim() == "null" {
-        return false;
-    }
-    let text = strip_untrusted_as(arguments_text(raw.get()));
-    let Ok(arguments) = parse_call_arguments(&call.name, text) else {
-        return false;
-    };
-    if let Some(given_place) = arguments.place.as_deref()
-        && serde_json::from_str::<Value>(given_place.get())
-            .ok()
-            .as_ref()
-            != Some(fixed)
-    {
-        return false;
-    }
-    if let Some(given_call) = arguments.call.as_ref()
-        && server.call_name(given_call).is_err()
-    {
-        return false;
-    }
-    true
-}
-
-fn resolves_to_authorize(tool_name: &str, verbs: &[Value]) -> bool {
-    if tool_name == AUTHORIZE_VERB {
-        return verbs
-            .iter()
-            .any(|v| v.get("name").and_then(Value::as_str) == Some(AUTHORIZE_VERB));
-    }
-    names_of(verbs).get(tool_name).map(String::as_str) == Some(AUTHORIZE_VERB)
-}
-
-fn verb_granted_here(verbs: &[Value], verb: &str, expected_writes: Option<bool>) -> bool {
-    verbs.iter().any(|entry| {
-        entry.get("name").and_then(Value::as_str) == Some(verb)
-            && entry.get("granted") == Some(&Value::Bool(true))
-            && entry.get("not_here").is_none_or(Value::is_null)
-            && expected_writes.is_none_or(|w| entry.get("writes") == Some(&Value::Bool(w)))
-    })
+    crate::structured_result(Value::Object(summary), !settled.passed)
 }
 
 #[cfg(test)]

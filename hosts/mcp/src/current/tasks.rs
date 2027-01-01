@@ -1,21 +1,17 @@
 //! MCP Tasks add-on (`io.modelcontextprotocol/tasks`) for durable `program.run` and bound
 //! builder (`gpu.order.authorize`) tasks.
 //!
-//! Only a proved seat at its fixed place issuing a durable (named-`call`) `program.run` with
-//! `program.receipts` granted and a valid catalogue cadence (`talk.lead.defaults` `mcp.poll_ms`)
-//! is wrapped as a task. Eligibility is checked before dispatch, `program.run` is dispatched once
-//! through the existing route, and the task id is a reversible, unambiguous locator
-//! (`v1.program-run.<place>.<receipt>.<work_hex>.<created_hex>.<check_hex>`) that carries
-//! non-authoritative issued-time metadata (`created_hex`) bound by `check_hex` against tampering,
-//! carries no path, command, result, or secret, and is never trusted as authority. Every `tasks/get`,
-//! `tasks/update`, and `tasks/cancel` re-authorizes live through `program.receipts` as the current
-//! proved seat, checks exact work,
-//! receipt, scope, and `who == newly proved actor`, and answers missing, cross-seat, wrong-place,
-//! or revoked requests identically (`-32602`). Only a running task can request `program.stop`,
-//! separately authorized for its exact receipt at that place.
+//! Locators identify work and confer no authority. Every operation re-reads its exact
+//! receipt or ticket as the current proved person at the fixed place. Missing, revoked,
+//! cross-seat and wrong-place requests all return the same `Task not found` error.
 
-use super::{CAPABILITIES_KEY, Group, Refusal, Replies, Request, Server, builder, kind};
-use crate::{CallArguments, CallParams, arguments_text, names_of};
+use super::{
+    Group, LEAD_DEFAULTS_KEY, Refusal, Replies, Request, SETTING_READ_VERB, Server, builder,
+    format_moment, granted_here, is_lower_hex, kind,
+};
+use crate::{
+    CallArguments, CallParams, arguments_text, names_of, parse_call_arguments, strip_untrusted_as,
+};
 use serde_json::{Map, Value, json};
 
 /// Extension identifier published in `ext-tasks-2026-07-28`.
@@ -37,269 +33,290 @@ const RUN_VERB: &str = "program.run";
 const STOP_VERB: &str = "program.stop";
 const RUN_TOOL: &str = "program_run";
 const RECEIPTS_VERB: &str = "program.receipts";
-const SETTING_READ_VERB: &str = "setting.read";
-const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
+const AUTHORIZE_TOOL: &str = "gpu_order_authorize";
+const CANCEL_VERB: &str = "gpu.order.cancel";
+const CANCEL_WHY: &str = "gpu.stopped";
 const GATE_SEND_FAILED: &str = "gate.send_failed";
 const MACHINE_WORD_PROOF: &str = "proved by the machine's word";
 
-pub(super) const MISSING_TASK: &str = "Task not found";
-pub(super) const UNSOLICITED_INPUT: &str = "task is not awaiting input: unsolicited input rejected";
+const MISSING_TASK: &str = "Task not found";
+const UNSOLICITED_INPUT: &str = "task is not awaiting input: unsolicited input rejected";
 
 /// The task methods (`tasks/get`, `tasks/update`, `tasks/cancel`). None is in `fresh`: an
 /// envelope-less message naming one stays a legacy message.
 pub(super) const GROUP: Group = Group {
     methods: &[GET, UPDATE, CANCEL],
     fresh: &[],
-    capabilities,
+    extension: Some(EXTENSION),
     answer,
 };
 
-/// Advertises `io.modelcontextprotocol/tasks: {}` statically under `capabilities.extensions`,
-/// preserving any other add-on already present.
-fn capabilities(all: &mut Map<String, Value>) {
-    let extensions = all
-        .entry("extensions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(map) = extensions.as_object_mut() {
-        map.insert(EXTENSION.into(), json!({}));
+enum Provider {
+    Program,
+    Builder,
+}
+
+impl Provider {
+    fn check_call(&self, server: &Server, call: &CallParams, place: &Value) -> Option<()> {
+        let raw = call.arguments.as_deref()?.get();
+        if raw.trim() == "null" {
+            return None;
+        }
+        let text = arguments_text(raw);
+        let arguments = match self {
+            Self::Program => serde_json::from_str::<CallArguments>(&text).ok()?,
+            Self::Builder => parse_call_arguments(&call.name, strip_untrusted_as(text)).ok()?,
+        };
+        if let Some(given) = arguments.place.as_deref()
+            && &serde_json::from_str::<Value>(given.get()).ok()? != place
+        {
+            return None;
+        }
+        let name = match arguments.call.as_ref() {
+            Some(value) => server.call_name(value).ok()?,
+            None => None,
+        };
+        (name.is_some() || matches!(self, Self::Builder)).then_some(())
+    }
+
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Program => RUN_VERB,
+            Self::Builder => builder::AUTHORIZE_VERB,
+        }
     }
 }
 
-/// Whether the request's `2026-07-28` envelope declares `io.modelcontextprotocol/tasks`.
-pub(super) fn declared(request: &Request) -> bool {
-    request
-        .params
-        .get("_meta")
-        .and_then(|meta| meta.get(CAPABILITIES_KEY))
-        .and_then(|caps| caps.get("extensions"))
-        .and_then(|exts| exts.get(EXTENSION))
-        .is_some_and(Value::is_object)
-}
-
-/// Pre-dispatch proof that a `tools/call` is eligible for task wrapping under one of the
-/// registered task providers (`program.run` or `gpu.order.authorize`).
-pub(super) enum PreparedTask {
-    ProgramRun(PreparedRun),
-    Builder(builder::PreparedBuilder),
-}
-
-/// Pre-dispatch proof that a `tools/call` is eligible for `program.run` task wrapping: extension
-/// declared, proved seat, fixed place not overridden, named durable `call`, `program.receipts`
-/// granted at that place, and live `poll_ms` cadence read from `talk.lead.defaults`.
-pub(super) struct PreparedRun {
+pub(super) struct PreparedTask {
+    provider: Provider,
     place: Value,
-    poll_ms: u64,
+    poll_ms: Option<u64>,
 }
 
-/// Checks task-wrapping eligibility BEFORE dispatch. Returns `None` for any ineligible call so the
-/// ordinary `tools/call` handle stays unchanged.
+/// Eligibility must be known before the single dispatch. A durable run requires a named
+/// call and catalogue cadence. Builder tickets are durable even without either.
 pub(super) fn prepare(
     server: &Server,
     request: &Request,
     call: &CallParams,
 ) -> Option<PreparedTask> {
-    if !declared(request) {
+    if !request.declares(EXTENSION) {
         return None;
     }
-    if matches!(call.name.as_str(), RUN_VERB | RUN_TOOL) {
-        return prepare_program_run(server, call).map(PreparedTask::ProgramRun);
-    }
-    builder::prepare(server, request, call).map(PreparedTask::Builder)
-}
-
-fn prepare_program_run(server: &Server, call: &CallParams) -> Option<PreparedRun> {
+    let provider = match call.name.as_str() {
+        RUN_VERB | RUN_TOOL => Provider::Program,
+        builder::AUTHORIZE_VERB | AUTHORIZE_TOOL => Provider::Builder,
+        _ => return None,
+    };
     server.key.as_ref()?;
     let place = fixed_place(server)?;
-    if !durable_at_fixed_place(server, call, &place) {
-        return None;
-    }
+    provider.check_call(server, call, &place)?;
     let verbs = server.verbs().ok()?;
-    if !resolves_to_program_run(&call.name, &verbs) || !can_read_receipts(&verbs) {
+    let verb = provider.verb();
+    let resolves = if call.name == verb {
+        verbs
+            .iter()
+            .any(|v| v.get("name").and_then(Value::as_str) == Some(verb))
+    } else {
+        names_of(&verbs).get(&call.name).map(String::as_str) == Some(verb)
+    };
+    if !resolves {
         return None;
     }
-    let poll_ms = read_poll_ms(server)?;
-    Some(PreparedRun { place, poll_ms })
+    let poll_ms = match provider {
+        Provider::Program if verbs.iter().any(|entry| granted_here(entry, RECEIPTS_VERB)) => {
+            Some(read_poll_ms(server)?)
+        }
+        Provider::Builder if builder::granted(&verbs) => read_poll_ms(server),
+        _ => return None,
+    };
+    Some(PreparedTask {
+        provider,
+        place,
+        poll_ms,
+    })
 }
 
-/// Wraps an already-dispatched tool reply into a task handle ONLY when its provider confirms a
-/// committed durable ticket/receipt for the same proved actor. Never dispatches again: returns
-/// `None` if wrapping is not confirmed so the caller receives the accepted ordinary reply.
+/// A missing or inconsistent commitment leaves the ordinary reply intact. Never retry the write.
 pub(super) fn wrap(server: &Server, ready: PreparedTask, result: &Value) -> Option<Value> {
-    match ready {
-        PreparedTask::ProgramRun(run) => wrap_program_run(server, run, result),
-        PreparedTask::Builder(ready) => builder::wrap(server, ready, result),
-    }
-}
-
-fn wrap_program_run(server: &Server, ready: PreparedRun, result: &Value) -> Option<Value> {
-    if result.get("isError") != Some(&Value::Bool(false)) {
-        return None;
-    }
     let structured = result.get("structuredContent")?;
-    if structured.get("answer").and_then(Value::as_str) != Some("done") {
+    let receipt = structured.get("receipt")?;
+    if result.get("isError") != Some(&Value::Bool(false))
+        || structured.get("answer")?.as_str()? != "done"
+        || receipt.get("verb")?.as_str()? != ready.provider.verb()
+        || receipt.get("place")? != &ready.place
+    {
         return None;
     }
-    let door_receipt = structured.get("receipt")?;
-    if door_receipt.get("verb").and_then(Value::as_str) != Some(RUN_VERB) {
-        return None;
-    }
-    let actor = proved_person_actor(door_receipt)?;
-    if door_receipt.get("place") != Some(&ready.place) {
-        return None;
-    }
-    let receipt_call = door_receipt.get("call").and_then(Value::as_str)?;
-    let created_ms = door_receipt.get("at").and_then(Value::as_u64)?;
-    let work = structured
-        .get("output")
-        .and_then(|output| output.get("work"))
-        .and_then(Value::as_str)?;
-
-    let locator = TaskLocator::new(
-        place_binding(&ready.place),
-        work.to_string(),
-        receipt_call.to_string(),
-        created_ms,
-    )?;
-    let verified = read_verified_receipt(server, &ready.place, &locator)?;
-    if verified.who != actor {
-        return None;
-    }
-    let task_id = locator.encode();
-    let updated_ms = task_updated_ms(created_ms, &verified);
-    Some(detailed_task(
-        &task_id,
-        &verified.outcome,
-        created_ms,
-        updated_ms,
-        Some(ready.poll_ms),
-    ))
+    let actor = proved_person_actor(receipt)?;
+    let output = structured.get("output")?;
+    let binding = place_binding(&ready.place);
+    let (task_id, task) = match ready.provider {
+        Provider::Program => {
+            let locator = TaskLocator::new(
+                binding,
+                output.get("work")?.as_str()?.to_owned(),
+                receipt.get("call")?.as_str()?.to_owned(),
+                receipt.get("at")?.as_u64()?,
+            )?;
+            let verified = read_verified_receipt(server, &ready.place, &locator)?;
+            if verified.who != actor {
+                return None;
+            }
+            (locator.encode(), Task::Program(locator, verified))
+        }
+        Provider::Builder => {
+            let locator = builder::BuilderLocator::new(binding, output.as_str()?.to_owned())?;
+            let verified = builder::read_verified_builder(server, &ready.place, &locator)?;
+            if verified.actor != actor {
+                return None;
+            }
+            (locator.encode(), Task::Builder(verified))
+        }
+    };
+    Some(task.details(&task_id, ready.poll_ms))
 }
 
-/// Answers `tasks/get`, `tasks/update`, and `tasks/cancel`. Non-declaring callers receive `-32021`
-/// before any parameter or task id is inspected.
 fn answer(server: &Server, _replies: &Replies, request: &Request) -> Result<Value, Refusal> {
-    if !declared(request) {
+    if !request.declares(EXTENSION) {
         return Err(Refusal::Capability(EXTENSION));
     }
     match request.method {
-        GET => get_task(server, request.params),
-        UPDATE => update_task(server, request.params),
+        GET => {
+            let id = required_task_id(request.params)?;
+            let (_, task) = resolve(server, id)?;
+            Ok(task.details(id, read_poll_ms(server)))
+        }
+        UPDATE => {
+            let id = required_task_id(request.params)?;
+            require_input_responses(request.params)?;
+            // Authorize first, even though neither provider solicits input.
+            resolve(server, id)?;
+            Err(Refusal::Params(UNSOLICITED_INPUT.into()))
+        }
         CANCEL => cancel_task(server, request.params),
         other => Err(Refusal::Method(format!("no method {other}"))),
     }
 }
 
-enum DecodedLocator {
-    ProgramRun(TaskLocator),
-    Builder(builder::BuilderLocator),
+enum Task {
+    Program(TaskLocator, VerifiedReceipt),
+    Builder(builder::VerifiedBuilder),
 }
 
-fn decode_locator(task_id: &str) -> Option<DecodedLocator> {
-    if let Some(locator) = TaskLocator::decode(task_id) {
-        return Some(DecodedLocator::ProgramRun(locator));
-    }
-    builder::BuilderLocator::decode(task_id).map(DecodedLocator::Builder)
-}
-
-fn get_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
-    let task_id = required_task_id(params)?;
-    match decode_locator(task_id) {
-        Some(DecodedLocator::ProgramRun(locator)) => {
-            let resolved = resolve_program_task(server, locator)?;
-            let poll_ms = read_poll_ms(server);
-            let created_ms = resolved.locator.created_ms;
-            let updated_ms = task_updated_ms(created_ms, &resolved.verified);
-            Ok(detailed_task(
-                task_id,
-                &resolved.verified.outcome,
-                created_ms,
-                updated_ms,
-                poll_ms,
-            ))
+impl Task {
+    fn details(&self, id: &str, poll_ms: Option<u64>) -> Value {
+        match self {
+            Self::Program(locator, verified) => {
+                let created = locator.created_ms;
+                let elapsed = match &verified.outcome {
+                    RunOutcome::Running => 0,
+                    RunOutcome::Ended(ended) => ended.millis,
+                    RunOutcome::Failed(_) => verified.millis,
+                };
+                detailed_task(
+                    id,
+                    &verified.outcome,
+                    created,
+                    created.saturating_add(elapsed),
+                    poll_ms,
+                )
+            }
+            Self::Builder(verified) => builder::detailed_task(id, verified, poll_ms),
         }
-        Some(DecodedLocator::Builder(locator)) => builder::get_task(server, task_id, &locator),
-        None => Err(Refusal::Params(MISSING_TASK.into())),
     }
 }
 
-fn task_updated_ms(created_ms: u64, verified: &VerifiedReceipt) -> u64 {
-    match &verified.outcome {
-        RunOutcome::Running => created_ms,
-        RunOutcome::Ended(ended) => created_ms.saturating_add(ended.millis),
-        RunOutcome::Failed(_) => created_ms.saturating_add(verified.millis),
-    }
-}
-
-fn update_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
-    let task_id = required_task_id(params)?;
-    require_input_responses(params)?;
-    match decode_locator(task_id) {
-        Some(DecodedLocator::ProgramRun(locator)) => {
-            let _verified = resolve_program_task(server, locator)?;
-            Err(Refusal::Params(UNSOLICITED_INPUT.into()))
+fn resolve(server: &Server, id: &str) -> Result<(Value, Task), Refusal> {
+    let missing = || Refusal::Params(MISSING_TASK.into());
+    server.key.as_ref().ok_or_else(missing)?;
+    let place = fixed_place(server).ok_or_else(missing)?;
+    let binding = place_binding(&place);
+    let task = if let Some(locator) = TaskLocator::decode(id) {
+        if locator.place != binding {
+            return Err(missing());
         }
-        Some(DecodedLocator::Builder(locator)) => builder::update_task(server, &locator),
-        None => Err(Refusal::Params(MISSING_TASK.into())),
-    }
+        let verified = read_verified_receipt(server, &place, &locator).ok_or_else(missing)?;
+        Task::Program(locator, verified)
+    } else {
+        let locator = builder::BuilderLocator::decode(id).ok_or_else(missing)?;
+        if locator.place != binding {
+            return Err(missing());
+        }
+        let verified =
+            builder::read_verified_builder(server, &place, &locator).ok_or_else(missing)?;
+        Task::Builder(verified)
+    };
+    Ok((place, task))
+}
+
+enum Cancellation<'a> {
+    Run(&'a TaskLocator),
+    Order(&'a str),
 }
 
 fn cancel_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
-    let task_id = required_task_id(params)?;
-    match decode_locator(task_id) {
-        Some(DecodedLocator::ProgramRun(locator)) => {
-            let resolved = resolve_program_task(server, locator)?;
-            stop_program_run(server, &resolved)
+    let (place, task) = resolve(server, required_task_id(params)?)?;
+    let (actor, target) = match &task {
+        Task::Program(locator, run) if matches!(run.outcome, RunOutcome::Running) => {
+            (&run.who, Cancellation::Run(locator))
         }
-        Some(DecodedLocator::Builder(locator)) => builder::cancel_task(server, &locator),
-        None => Err(Refusal::Params(MISSING_TASK.into())),
-    }
-}
-
-fn stop_program_run(server: &Server, resolved: &ResolvedTask) -> Result<Value, Refusal> {
-    if !matches!(resolved.verified.outcome, RunOutcome::Running) {
-        return Err(Refusal::Params(
-            "cannot cancel task: program run has already ended".into(),
-        ));
-    }
-    let locator = &resolved.locator;
-    let request = json!({
-        "verb": STOP_VERB,
-        "place": resolved.place,
-        "args": locator.receipt,
-    });
+        Task::Program(..) => {
+            return Err(Refusal::Params(
+                "cannot cancel task: program run has already ended".into(),
+            ));
+        }
+        Task::Builder(builder) => (&builder.actor, Cancellation::Order(builder.live_order()?)),
+    };
+    let (verb, role, args) = match target {
+        Cancellation::Run(locator) => (STOP_VERB, "starter", json!(locator.receipt)),
+        Cancellation::Order(order) => (
+            CANCEL_VERB,
+            "lead",
+            json!({"order": order, "why": CANCEL_WHY}),
+        ),
+    };
+    let request = json!({"verb": verb, "place": place, "args": args});
     let answer = server
         .ask(&request.to_string())
         .map_err(|e| Refusal::Internal(format!("host.door: {e}")))?;
     if let Some(error) = answer.get("error") {
-        return Err(stop_refusal(error));
+        return Err(cancel_refusal(verb, error));
     }
     let result = answer
         .get("result")
-        .ok_or_else(|| Refusal::Internal(format!("{STOP_VERB} gave no result")))?;
+        .ok_or_else(|| Refusal::Internal(format!("{verb} gave no result")))?;
     if result.get("answer").and_then(Value::as_str) != Some("done") {
-        return Err(Refusal::Internal(format!("{STOP_VERB} did not complete")));
+        return Err(Refusal::Internal(format!("{verb} did not complete")));
     }
     let receipt = result
         .get("receipt")
-        .ok_or_else(|| Refusal::Internal(format!("{STOP_VERB} gave no receipt")))?;
-    if receipt.get("verb").and_then(Value::as_str) != Some(STOP_VERB)
-        || proved_person_actor(receipt) != Some(resolved.verified.who.as_str())
-        || receipt.get("place") != Some(&resolved.place)
+        .ok_or_else(|| Refusal::Internal(format!("{verb} gave no receipt")))?;
+    if receipt.get("verb").and_then(Value::as_str) != Some(verb)
+        || proved_person_actor(receipt) != Some(actor.as_str())
+        || receipt.get("place") != Some(&place)
     {
         return Err(Refusal::Internal(format!(
-            "{STOP_VERB} receipt did not match the authorized starter and place"
+            "{verb} receipt did not match the authorized {role} and place"
         )));
     }
     let output = &result["output"];
-    if output["work"] != locator.work || output["receipt"] != locator.receipt {
-        return Err(Refusal::Internal(format!(
-            "{STOP_VERB} output did not match the target run"
-        )));
+    match target {
+        Cancellation::Run(locator)
+            if output["work"] != locator.work || output["receipt"] != locator.receipt =>
+        {
+            Err(Refusal::Internal(format!(
+                "{verb} output did not match the target run"
+            )))
+        }
+        Cancellation::Order(order) if output["order"].as_str() != Some(order) => Err(
+            Refusal::Internal(format!("{verb} output did not match the target order")),
+        ),
+        _ => Ok(json!({})),
     }
-    Ok(json!({}))
 }
 
-fn stop_refusal(error: &Value) -> Refusal {
+fn cancel_refusal(verb: &str, error: &Value) -> Refusal {
     let word = error
         .pointer("/data/word")
         .and_then(Value::as_str)
@@ -307,16 +324,15 @@ fn stop_refusal(error: &Value) -> Refusal {
     let msg = error
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or("program.stop was refused");
-    if word.starts_with("grant.")
-        || matches!(
-            word,
-            "program.no_such_run" | "program.not_the_starter" | "gate.no_such_verb"
-        )
-    {
-        Refusal::Params(format!("cannot cancel task: {msg}"))
-    } else {
-        Refusal::Internal(format!("{STOP_VERB} was refused: {msg}"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{verb} was refused"));
+    match (verb, word) {
+        (CANCEL_VERB, "gpu.order_closed") => Refusal::Params(builder::CLOSED_ORDER.into()),
+        (CANCEL_VERB, "gpu.no_such_order")
+        | (STOP_VERB, "program.no_such_run" | "program.not_the_starter")
+        | (_, "gate.no_such_verb") => Refusal::Params(format!("cannot cancel task: {msg}")),
+        _ if word.starts_with("grant.") => Refusal::Params(format!("cannot cancel task: {msg}")),
+        _ => Refusal::Internal(format!("{verb} was refused: {msg}")),
     }
 }
 
@@ -360,7 +376,11 @@ struct TaskLocator {
 
 impl TaskLocator {
     fn new(place: String, work: String, receipt: String, created_ms: u64) -> Option<Self> {
-        if !is_lower_hex(&place, Some(PLACE_HEX)) || !is_lower_hex(&receipt, None) {
+        if !is_lower_hex(&place, PLACE_HEX)
+            || receipt.is_empty()
+            || !receipt.len().is_multiple_of(2)
+            || !receipt.bytes().all(|byte| hex_nibble(byte).is_some())
+        {
             return None;
         }
         Some(Self {
@@ -403,22 +423,17 @@ impl TaskLocator {
     }
 }
 
-fn split_locator(task_id: &str) -> Option<[&str; 7]> {
+pub(super) fn split_locator<const N: usize>(task_id: &str) -> Option<[&str; N]> {
     let mut parts = task_id.split('.');
-    let out = [
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-    ];
-    parts.next().is_none().then_some(out)
+    let mut fields = [""; N];
+    for field in &mut fields {
+        *field = parts.next()?;
+    }
+    parts.next().is_none().then_some(fields)
 }
 
 fn parse_created_hex(text: &str) -> Option<u64> {
-    is_lower_hex(text, Some(CREATED_HEX))
+    is_lower_hex(text, CREATED_HEX)
         .then(|| u64::from_str_radix(text, 16).ok())
         .flatten()
 }
@@ -446,13 +461,6 @@ struct VerifiedReceipt {
     outcome: RunOutcome,
 }
 
-/// The exact run and fixed place checked together by the live receipt read.
-struct ResolvedTask {
-    locator: TaskLocator,
-    place: Value,
-    verified: VerifiedReceipt,
-}
-
 enum RunOutcome {
     Running,
     Ended(EndedRun),
@@ -472,24 +480,6 @@ struct EndedRun {
     commit: Option<String>,
     changed: bool,
     not_started: Option<String>,
-}
-
-/// Resolves `task_id` live through `program.receipts` as the current proved seat at the server's
-/// fixed place. Every failure (malformed id, wrong place, cross-seat, revoked grant, missing
-/// receipt) maps to the exact same missing-task error so nothing is leaked.
-fn resolve_program_task(server: &Server, locator: TaskLocator) -> Result<ResolvedTask, Refusal> {
-    let missing = || Refusal::Params(MISSING_TASK.into());
-    server.key.as_ref().ok_or_else(missing)?;
-    let place = fixed_place(server).ok_or_else(missing)?;
-    if locator.place != place_binding(&place) {
-        return Err(missing());
-    }
-    let verified = read_verified_receipt(server, &place, &locator).ok_or_else(missing)?;
-    Ok(ResolvedTask {
-        locator,
-        place,
-        verified,
-    })
 }
 
 /// Calls `program.receipts` as the current proved seat at `place`, requiring `done`, matching
@@ -596,6 +586,47 @@ fn parse_ended(row: &Value, work: &str, receipt: &str) -> Option<RunOutcome> {
     }))
 }
 
+pub(super) enum Status<'a> {
+    Working(&'a str),
+    Completed(&'a str, Value),
+    Failed(String),
+    Cancelled(String),
+}
+
+impl Status<'_> {
+    pub(super) fn details(
+        self,
+        id: &str,
+        created: u64,
+        updated: u64,
+        poll_ms: Option<u64>,
+    ) -> Value {
+        let mut task = json!({
+            "taskId": id,
+            "createdAt": format_moment(created),
+            "lastUpdatedAt": format_moment(updated),
+            "ttlMs": null,
+        });
+        if let Some(ms) = poll_ms {
+            task["pollIntervalMs"] = json!(ms);
+        }
+        let (status, message) = match &self {
+            Self::Working(msg) => ("working", *msg),
+            Self::Completed(msg, _) => ("completed", *msg),
+            Self::Failed(msg) => ("failed", msg.as_str()),
+            Self::Cancelled(msg) => ("cancelled", msg.as_str()),
+        };
+        task["status"] = json!(status);
+        task["statusMessage"] = json!(message);
+        match self {
+            Self::Completed(_, result) => task["result"] = result,
+            Self::Failed(msg) => task["error"] = json!({"code": -32603, "message": msg}),
+            _ => {}
+        }
+        task
+    }
+}
+
 fn detailed_task(
     task_id: &str,
     outcome: &RunOutcome,
@@ -603,31 +634,12 @@ fn detailed_task(
     updated_ms: u64,
     poll_ms: Option<u64>,
 ) -> Value {
-    let mut fields = Map::new();
-    fields.insert("taskId".into(), json!(task_id));
-    fields.insert("createdAt".into(), json!(iso8601_utc(created_ms)));
-    fields.insert("lastUpdatedAt".into(), json!(iso8601_utc(updated_ms)));
-    fields.insert("ttlMs".into(), Value::Null);
-    if let Some(ms) = poll_ms {
-        fields.insert("pollIntervalMs".into(), json!(ms));
-    }
-    match outcome {
-        RunOutcome::Running => {
-            fields.insert("status".into(), json!("working"));
-            fields.insert("statusMessage".into(), json!("program run is running"));
-        }
-        RunOutcome::Ended(ended) => {
-            fields.insert("status".into(), json!("completed"));
-            fields.insert("statusMessage".into(), json!(ended.reads));
-            fields.insert("result".into(), completed_result(ended));
-        }
-        RunOutcome::Failed(message) => {
-            fields.insert("status".into(), json!("failed"));
-            fields.insert("statusMessage".into(), json!(message));
-            fields.insert("error".into(), json!({"code": -32603, "message": message}));
-        }
-    }
-    Value::Object(fields)
+    let status = match outcome {
+        RunOutcome::Running => Status::Working("program run is running"),
+        RunOutcome::Ended(ended) => Status::Completed(&ended.reads, completed_result(ended)),
+        RunOutcome::Failed(message) => Status::Failed((*message).to_owned()),
+    };
+    status.details(task_id, created_ms, updated_ms, poll_ms)
 }
 
 /// Safe `CallToolResult` for an ended program run: carries the run reference and outcome only,
@@ -651,58 +663,12 @@ fn completed_result(ended: &EndedRun) -> Value {
     if let Some(why) = &ended.not_started {
         summary.insert("not_started".into(), json!(why));
     }
-    let structured = Value::Object(summary);
-    json!({
-        "content": [{"type": "text", "text": structured.to_string()}],
-        "structuredContent": structured,
-        "isError": !ended.passed,
-    })
-}
-
-fn durable_at_fixed_place(server: &Server, call: &CallParams, fixed: &Value) -> bool {
-    let Some(raw) = call.arguments.as_deref() else {
-        return false;
-    };
-    if raw.get().trim() == "null" {
-        return false;
-    }
-    let Ok(arguments) = serde_json::from_str::<CallArguments>(&arguments_text(raw.get())) else {
-        return false;
-    };
-    if let Some(given_place) = arguments.place.as_deref()
-        && serde_json::from_str::<Value>(given_place.get())
-            .ok()
-            .as_ref()
-            != Some(fixed)
-    {
-        return false;
-    }
-    let Some(given_call) = arguments.call.as_ref() else {
-        return false;
-    };
-    matches!(server.call_name(given_call), Ok(Some(_)))
-}
-
-fn resolves_to_program_run(tool_name: &str, verbs: &[Value]) -> bool {
-    if tool_name == RUN_VERB {
-        return verbs
-            .iter()
-            .any(|v| v.get("name").and_then(Value::as_str) == Some(RUN_VERB));
-    }
-    names_of(verbs).get(tool_name).map(String::as_str) == Some(RUN_VERB)
-}
-
-fn can_read_receipts(verbs: &[Value]) -> bool {
-    verbs.iter().any(|verb| {
-        verb.get("name").and_then(Value::as_str) == Some(RECEIPTS_VERB)
-            && verb.get("granted") == Some(&Value::Bool(true))
-            && verb.get("not_here").is_none_or(Value::is_null)
-    })
+    crate::structured_result(Value::Object(summary), !ended.passed)
 }
 
 /// Reads `mcp.poll_ms` from the real installed catalogue (`talk.lead.defaults`) as this seat.
 /// Never falls back to a hard-coded literal and never enforces a rate limit.
-pub(super) fn read_poll_ms(server: &Server) -> Option<u64> {
+fn read_poll_ms(server: &Server) -> Option<u64> {
     let output = server
         .read_at(SETTING_READ_VERB, json!(LEAD_DEFAULTS_KEY))
         .ok()?;
@@ -712,7 +678,7 @@ pub(super) fn read_poll_ms(server: &Server) -> Option<u64> {
     (ms > 0).then_some(ms as u64)
 }
 
-pub(super) fn fixed_place(server: &Server) -> Option<Value> {
+fn fixed_place(server: &Server) -> Option<Value> {
     let raw = server.place.as_deref()?;
     let value: Value = serde_json::from_str(raw).ok()?;
     value.is_object().then_some(value)
@@ -738,14 +704,6 @@ pub(super) fn proved_person_actor(receipt: &Value) -> Option<&str> {
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
-}
-
-pub(super) fn is_lower_hex(text: &str, exact_len: Option<usize>) -> bool {
-    let len_ok = match exact_len {
-        Some(len) => text.len() == len,
-        None => !text.is_empty() && text.len().is_multiple_of(2),
-    };
-    len_ok && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -776,30 +734,6 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         _ => None,
     }
-}
-
-/// Formats Unix-epoch milliseconds as an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS.sssZ`).
-pub(super) fn iso8601_utc(ms: u64) -> String {
-    let secs = ms / 1_000;
-    let millis = ms % 1_000;
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let second = rem % 60;
-
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
 #[cfg(test)]

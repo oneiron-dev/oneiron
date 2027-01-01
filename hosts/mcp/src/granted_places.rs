@@ -1,87 +1,28 @@
-//! The places inside its bound one where an HTTP seat may call (row engine-seat-upgrade-places, 29 Dec 2026).
-//!
-//! A seat is bound to one place, which is both its default place and a hard confinement perimeter (C-1): a call that
-//! names another place is refused before touching the Gate unless the requested place is a strictly valid, canonical
-//! place object CONTAINED inside the seat's bound place (same `world`; every `One` axis on the bound place must match
-//! exactly; only `Whole` axes may be narrowed). An OAuth seat can therefore never escape into Owner Home, Other World, or
-//! any sibling world/project regardless of what grants the underlying key holds elsewhere.
-//!
-//! Inside that bound perimeter, a sub-place is let through to the Gate only when the seat's own enrolled key holds a
-//! grant there, as `pack.list_verbs` asked AT that place with that key says: at least one verb requiring a grant (not
-//! in [`UNGRANTED_PLACE_VERBS`]) is marked `granted: true`. Any error, refusal or listing without such a verb is a no.
-//! The Gate still judges every call at its place; this only decides whether the host passes the call on at all.
-//!
-//! Both yeses ([`GRANTED_PLACE_TTL`]) and Gate-answered nos ([`DENIED_PLACE_TTL`]) are cached in bounded maps in the
-//! seat's own [`crate::Replies`] state (pooled by issuer, subject and scope, and dropped with it when the books no
-//! longer resolve the seat), keyed by canonical place JSON plus door, seat key and bound place (H-5).
+//! A keyed HTTP seat may only narrow its bound place, never change worlds or widen a
+//! pinned axis. The Gate must report a place-scoped grant under the same key. It still
+//! decides each call. Positive and negative answers have separate cache limits.
 
+use super::{KeyedServer, LIST_VERBS, Replies};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-/// How long the Gate's yes for one seat at one contained sub-place is kept.
-pub(crate) const GRANTED_PLACE_TTL: Duration = Duration::from_secs(15);
-/// How long the Gate's no for one seat at one contained sub-place is kept (prevents repeated IPC probing).
-pub(crate) const DENIED_PLACE_TTL: Duration = Duration::from_secs(15);
-/// At most this many yeses are kept for one seat.
-pub(crate) const MAX_GRANTED_PLACES: usize = 64;
-/// At most this many nos are kept for one seat.
-pub(crate) const MAX_DENIED_PLACES: usize = 64;
-/// The core verb every live person may ask at any place: its `granted` mark says nothing of a grant there.
-pub(crate) const REQUEST_OPENING_VERB: &str = "checkin.request_opening";
-/// Core verbs that do not prove a place-scoped grant (self-scoped / no-grant / introspection verbs).
-pub(crate) const UNGRANTED_PLACE_VERBS: &[&str] =
-    &[REQUEST_OPENING_VERB, "people.accept", "pack.list_verbs"];
+const DECISION_TTL: Duration = Duration::from_secs(15);
+const MAX_PER_DECISION: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Axis<'a> {
-    Whole,
-    One(&'a str),
-}
+#[cfg(test)]
+const GRANTED_PLACE_TTL: Duration = DECISION_TTL;
+#[cfg(test)]
+const DENIED_PLACE_TTL: Duration = DECISION_TTL;
+#[cfg(test)]
+const MAX_GRANTED_PLACES: usize = MAX_PER_DECISION;
 
-impl Axis<'_> {
-    fn is_inside(self, bound: Self) -> bool {
-        match (self, bound) {
-            (_, Axis::Whole) => true,
-            (Axis::One(req), Axis::One(bnd)) => req == bnd,
-            (Axis::Whole, Axis::One(_)) => false,
-        }
-    }
+const REQUEST_OPENING_VERB: &str = "checkin.request_opening";
 
-    fn canonical_json(self) -> String {
-        match self {
-            Axis::Whole => "\"Whole\"".into(),
-            Axis::One(id) => format!("{{\"One\":{}}}", json!(id)),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PlaceObj<'a> {
-    world: &'a str,
-    facet: Axis<'a>,
-    relationship: Axis<'a>,
-    project: Axis<'a>,
-}
-
-impl PlaceObj<'_> {
-    fn is_inside(&self, bound: &Self) -> bool {
-        self.world == bound.world
-            && self.facet.is_inside(bound.facet)
-            && self.relationship.is_inside(bound.relationship)
-            && self.project.is_inside(bound.project)
-    }
-
-    fn canonical_json(&self) -> String {
-        format!(
-            "{{\"facet\":{},\"project\":{},\"relationship\":{},\"world\":{}}}",
-            self.facet.canonical_json(),
-            self.project.canonical_json(),
-            self.relationship.canonical_json(),
-            json!(self.world),
-        )
-    }
-}
+/// Self-service and introspection verbs do not prove a grant at the requested place.
+const UNGRANTED_PLACE_VERBS: &[&str] = &[REQUEST_OPENING_VERB, "people.accept", LIST_VERBS];
+const AXES: [&str; 3] = ["facet", "project", "relationship"];
 
 fn valid_id(raw: &str) -> bool {
     !raw.is_empty()
@@ -91,129 +32,87 @@ fn valid_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn parse_axis(value: &Value) -> Option<Axis<'_>> {
-    match value {
-        Value::String(word) if word == "Whole" => Some(Axis::Whole),
-        Value::Object(obj) if obj.len() == 1 => {
-            let one = obj.get("One")?.as_str()?;
-            valid_id(one).then_some(Axis::One(one))
-        }
-        _ => None,
-    }
+fn valid_place(place: &Value) -> bool {
+    place.as_object().is_some_and(|fields| fields.len() == 4)
+        && place["world"].as_str().is_some_and(valid_id)
+        && AXES.iter().all(|axis| match &place[*axis] {
+            Value::String(word) => word == "Whole",
+            Value::Object(one) if one.len() == 1 => {
+                one.get("One").and_then(Value::as_str).is_some_and(valid_id)
+            }
+            _ => false,
+        })
 }
 
-fn parse_place(value: &Value) -> Option<PlaceObj<'_>> {
-    let obj = value.as_object()?;
-    if obj.len() != 4 {
+/// Keep the canonical wire order independent of the map's insertion order.
+fn canonical_contained_place(requested: &Value, bound: &Value) -> Option<(String, String)> {
+    if !valid_place(requested)
+        || !valid_place(bound)
+        || requested["world"] != bound["world"]
+        || AXES
+            .into_iter()
+            .any(|key| bound[key] != "Whole" && bound[key] != requested[key])
+    {
         return None;
     }
-    let world = obj.get("world")?.as_str().filter(|id| valid_id(id))?;
-    let facet = parse_axis(obj.get("facet")?)?;
-    let relationship = parse_axis(obj.get("relationship")?)?;
-    let project = parse_axis(obj.get("project")?)?;
-    Some(PlaceObj {
-        world,
-        facet,
-        relationship,
-        project,
-    })
+    let canonical = |place: &Value| {
+        json!({
+            "facet":place["facet"],
+            "project":place["project"],
+            "relationship":place["relationship"],
+            "world":place["world"],
+        })
+        .to_string()
+    };
+    Some((canonical(bound), canonical(requested)))
 }
 
-/// Validates and canonicalizes both `requested` and `bound` as strict 4-axis Oneiron places and enforces that
-/// `requested` lies inside `bound` (C-1 & H-5). Returns `(bound_canonical_json, requested_canonical_json)` or `None`
-/// (fail-closed) for malformed objects, unknown extra keys, or any escape outside `bound`.
-pub(crate) fn canonical_contained_place(
-    requested: &Value,
-    bound: &Value,
-) -> Option<(String, String)> {
-    let req = parse_place(requested)?;
-    let bnd = parse_place(bound)?;
-    if !req.is_inside(&bnd) {
-        return None;
-    }
-    Some((bnd.canonical_json(), req.canonical_json()))
-}
-
-/// Which seat asked for which place: the door, the seat key (format and bytes), the seat's bound place and the
-/// place asked, each as canonical JSON text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PlaceAsked {
-    pub(crate) door: std::path::PathBuf,
-    pub(crate) key: (u8, [u8; 32]),
-    pub(crate) bound: String,
-    pub(crate) asked: String,
+struct PlaceAsked {
+    door: std::path::PathBuf,
+    key: (u8, [u8; 32]),
+    bound: String,
+    asked: String,
 }
 
-/// The Gate's recent yeses and nos for one seat, each bounded and with the moment it was given.
 #[derive(Default)]
 pub(crate) struct GrantedPlaces {
     yes: BTreeMap<PlaceAsked, Instant>,
     no: BTreeMap<PlaceAsked, Instant>,
 }
 
-fn evict_and_insert(
-    map: &mut BTreeMap<PlaceAsked, Instant>,
-    asked: PlaceAsked,
-    now: Instant,
-    ttl: Duration,
-    max: usize,
-) {
-    if !map.contains_key(&asked) && map.len() >= max {
-        map.retain(|_, at| now.saturating_duration_since(*at) < ttl);
-        while map.len() >= max {
-            let Some(oldest) = map
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            map.remove(&oldest);
-        }
-    }
-    map.insert(asked, now);
-}
-
 impl GrantedPlaces {
-    /// Looks up a fresh cached decision for `asked` at `now` (`Some(true)` = yes, `Some(false)` = no, `None` = miss;
-    /// stale entries are dropped).
-    pub(crate) fn lookup(&mut self, asked: &PlaceAsked, now: Instant) -> Option<bool> {
-        if let Some(at) = self.yes.get(asked).copied() {
-            if now.saturating_duration_since(at) < GRANTED_PLACE_TTL {
-                return Some(true);
+    fn lookup(&mut self, asked: &PlaceAsked, now: Instant) -> Option<bool> {
+        for (cache, granted) in [(&mut self.yes, true), (&mut self.no, false)] {
+            if let Some(&at) = cache.get(asked) {
+                if now.saturating_duration_since(at) < DECISION_TTL {
+                    return Some(granted);
+                }
+                cache.remove(asked);
             }
-            self.yes.remove(asked);
-        }
-        if let Some(at) = self.no.get(asked).copied() {
-            if now.saturating_duration_since(at) < DENIED_PLACE_TTL {
-                return Some(false);
-            }
-            self.no.remove(asked);
         }
         None
     }
 
-    /// Keeps a yes or no for `asked` given at `now`, within its bounded capacity: stale entries go first, then oldest.
-    pub(crate) fn keep(&mut self, asked: PlaceAsked, granted: bool, now: Instant) {
-        if granted {
-            self.no.remove(&asked);
-            evict_and_insert(
-                &mut self.yes,
-                asked,
-                now,
-                GRANTED_PLACE_TTL,
-                MAX_GRANTED_PLACES,
-            );
+    fn keep(&mut self, asked: PlaceAsked, granted: bool, now: Instant) {
+        let (cache, other) = if granted {
+            (&mut self.yes, &mut self.no)
         } else {
-            self.yes.remove(&asked);
-            evict_and_insert(
-                &mut self.no,
-                asked,
-                now,
-                DENIED_PLACE_TTL,
-                MAX_DENIED_PLACES,
-            );
+            (&mut self.no, &mut self.yes)
+        };
+        other.remove(&asked);
+        if cache.len() >= MAX_PER_DECISION && !cache.contains_key(&asked) {
+            cache.retain(|_, at| now.saturating_duration_since(*at) < DECISION_TTL);
+            if cache.len() >= MAX_PER_DECISION
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
         }
+        cache.insert(asked, now);
     }
 
     #[cfg(test)]
@@ -229,7 +128,7 @@ impl GrantedPlaces {
 
 /// Whether a `pack.list_verbs` output gives the caller at least one verb by a grant: some verb not in
 /// [`UNGRANTED_PLACE_VERBS`] marked exactly `granted: true` (and not `requires_grant: false`).
-pub(crate) fn grants_any_verb(output: Option<&Value>) -> bool {
+fn grants_any_verb(output: Option<&Value>) -> bool {
     let Some(Value::Array(verbs)) = output else {
         return false;
     };
@@ -241,6 +140,50 @@ pub(crate) fn grants_any_verb(output: Option<&Value>) -> bool {
                 .and_then(Value::as_str)
                 .is_some_and(|name| !UNGRANTED_PLACE_VERBS.contains(&name))
     })
+}
+
+impl KeyedServer<'_> {
+    pub(crate) fn admits_place(&self, requested: &Value, replies: &Replies) -> bool {
+        if requested == &self.place {
+            return true;
+        }
+        let Some((bound_canon, asked_canon)) = canonical_contained_place(requested, &self.place)
+        else {
+            return false;
+        };
+        if asked_canon == bound_canon {
+            return true;
+        }
+        let public = self.key.public();
+        let asked = PlaceAsked {
+            door: self.server.door.clone(),
+            key: (public.format(), *public.as_bytes()),
+            bound: bound_canon,
+            asked: asked_canon,
+        };
+        let lock = || {
+            replies
+                .state
+                .granted_places
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(cached) = lock().lookup(&asked, Instant::now()) {
+            return cached;
+        }
+        // Do not hold the cache lock over IPC or remember a transport failure as a denial.
+        let Ok(answer) = self.server.ask(&format!(
+            "{{\"verb\":{},\"place\":{},\"args\":null}}",
+            json!(LIST_VERBS),
+            asked.asked
+        )) else {
+            return false;
+        };
+        let granted =
+            answer.get("error").is_none() && grants_any_verb(answer.pointer("/result/output"));
+        lock().keep(asked, granted, Instant::now());
+        granted
+    }
 }
 
 #[cfg(test)]

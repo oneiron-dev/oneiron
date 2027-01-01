@@ -5,13 +5,14 @@
 //! availability and Grants before running the real read verb as the proved seat.
 
 use super::event_reads::{
-    ASK_OPEN, AskCursor, AskRef, CursorState, DESCRIPTORS, DoorRead, EventDescriptor, EventKind,
-    SnapshotProjection, ValidatedArgs, ask_cursor_for, ask_prefix_digest, cursor_bind,
-    decode_cursor, descriptor, encode_cursor, format_moment, poll_interval_ms, project_asks,
-    project_board, project_job, read_verb, validate_args, verb_available_and_granted,
+    AskCursor, AskRef, CursorState, DESCRIPTORS, EventDescriptor, SnapshotProjection,
+    ValidatedArgs, ask_cursor_for, ask_prefix_digest, cursor_bind, decode_cursor, descriptor,
+    encode_cursor, invalid_cursor, poll_interval_ms, project_asks, project_board, project_job,
+    read_verb, validate_args,
 };
 use super::{
-    CAPABILITIES_KEY, Group, Refusal, Replies, Request, Server, framed, framed_error, queries,
+    Group, Refusal, Replies, Request, Server, format_moment, framed, framed_error, queries,
+    readable_here,
 };
 use crate::{head, kind};
 use serde_json::{Map, Value, json};
@@ -29,30 +30,15 @@ const POLL_PARAM_KEYS: [&str; 6] = [
     "maxAgeMs",
 ];
 
-/// The events group: `events/list` and `events/poll`, both new in revision 2026-07-28, adding
-/// `io.modelcontextprotocol/events: {}` to `capabilities.extensions`.
 pub(super) const GROUP: Group = Group {
     methods: &[EVENTS_LIST, EVENTS_POLL],
     fresh: &[EVENTS_LIST, EVENTS_POLL],
-    capabilities,
+    extension: Some(EVENTS_EXTENSION),
     answer,
 };
 
-/// Advertises `io.modelcontextprotocol/events: {}` in `capabilities.extensions`, preserving any
-/// sibling extensions (such as `io.modelcontextprotocol/tasks`) already registered.
-fn capabilities(all: &mut Map<String, Value>) {
-    let extensions = all
-        .entry("extensions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(map) = extensions.as_object_mut() {
-        map.insert(EVENTS_EXTENSION.into(), json!({}));
-    }
-}
-
-/// Serves `events/list` and `events/poll` only when the request declares the events add-on in
-/// `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions`.
 fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value, Refusal> {
-    if !declares_events(request.params) {
+    if !request.declares(EVENTS_EXTENSION) {
         return Err(Refusal::Method(format!(
             "{} requires the {EVENTS_EXTENSION} add-on in clientCapabilities.extensions",
             request.method
@@ -67,17 +53,7 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
     }
 }
 
-fn declares_events(params: &Map<String, Value>) -> bool {
-    params
-        .get("_meta")
-        .and_then(|meta| meta.get(CAPABILITIES_KEY))
-        .and_then(|caps| caps.get("extensions"))
-        .and_then(|ext| ext.get(EVENTS_EXTENSION))
-        .is_some_and(Value::is_object)
-}
-
-/// `events/list`: sorted by exact name, containing ONLY event types whose backing read verb is
-/// installed, available on this host, and granted to the proved seat.
+/// Expose only event types backed by an available, granted read here.
 fn listed(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
     for key in params.keys() {
         if key != "_meta" && key != "cursor" {
@@ -95,7 +71,7 @@ fn listed(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal
     let verbs = server.verbs().map_err(Refusal::of)?;
     let mut descriptors: Vec<&EventDescriptor> = DESCRIPTORS
         .iter()
-        .filter(|desc| verb_available_and_granted(&verbs, desc.verb))
+        .filter(|desc| readable_here(&verbs, desc.verb))
         .collect();
     descriptors.sort_by_key(|desc| desc.name);
     let mut events = Vec::with_capacity(descriptors.len());
@@ -198,16 +174,13 @@ fn parse_min_u64(value: Option<&Value>, field: &str, min: u64) -> Result<Option<
     }
 }
 
-/// `events/poll`: validates params and args, verifies availability and Grant via live
-/// `pack.list_verbs`, validates the bound cursor, runs the real typed read at the configured
-/// place as the proved seat, and formats occurrences within `maxEvents` and `replies.budget`.
 fn polled(server: &Server, replies: &Replies, request: &Request) -> Result<Value, Refusal> {
     let poll = parse_poll_params(request.params)?;
     let desc = descriptor(poll.name)
         .ok_or_else(|| Refusal::Params(format!("unknown event type {}", head(poll.name))))?;
     let args = validate_args(desc.kind, poll.arguments)?;
     let verbs = server.verbs().map_err(Refusal::of)?;
-    if !verb_available_and_granted(&verbs, desc.verb) {
+    if !readable_here(&verbs, desc.verb) {
         return Err(Refusal::Params(format!(
             "event type {} is not available or not granted for this seat at this place",
             desc.name
@@ -219,135 +192,144 @@ fn polled(server: &Server, replies: &Replies, request: &Request) -> Result<Value
         .map(|raw| decode_cursor(raw, &bind, desc.kind))
         .transpose()?;
     let read = read_verb(server, desc.verb, args.door_args())?;
-    let next_poll_ms = poll_interval_ms(server)?;
-    deliver(
-        request.id,
-        replies.budget,
-        desc,
-        &args,
-        &bind,
-        cursor,
-        &read,
-        poll.max_events,
-        poll.max_age_ms,
-        next_poll_ms,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn deliver(
-    id: &Value,
-    budget: usize,
-    desc: &EventDescriptor,
-    args: &ValidatedArgs,
-    bind: &str,
-    cursor: Option<CursorState>,
-    read: &DoorRead,
-    max_events: Option<u64>,
-    max_age_ms: Option<u64>,
-    next_poll_ms: u64,
-) -> Result<Value, Refusal> {
-    match desc.kind {
-        EventKind::AskOpen => {
+    let reply = PollReply {
+        id: request.id,
+        budget: replies.budget,
+        name: desc.name,
+        bind,
+        receipt_at: read.receipt_at,
+        next_poll_ms: poll_interval_ms(server)?,
+    };
+    match args {
+        ValidatedArgs::AskOpen => {
             let prev = match cursor {
                 None => None,
-                Some(CursorState::Ask(ask)) => Some(ask),
-                Some(_) => {
-                    return Err(Refusal::Params(
-                        "events/poll: invalid or mismatched cursor".into(),
-                    ));
-                }
+                Some(CursorState::Ask(previous)) => Some(previous),
+                Some(_) => return Err(invalid_cursor()),
             };
-            let asks = project_asks(&read.output)?;
-            poll_asks(
-                id,
-                budget,
-                bind,
-                prev,
-                &asks,
-                read.receipt_at,
-                max_events,
-                max_age_ms,
-                next_poll_ms,
-            )
+            reply.asks(&poll, prev, &project_asks(&read.output)?)
         }
-        EventKind::BoardChanged => {
-            let projection = project_board(&read.output, args.after())?;
-            poll_snapshot(
-                id,
-                budget,
-                desc.name,
-                bind,
-                cursor,
-                projection,
-                read.receipt_at,
-                next_poll_ms,
-            )
+        ValidatedArgs::BoardChanged { after } => {
+            let board = project_board(&read.output, after.as_ref().map(|id| id.as_str()))?;
+            reply.snapshot(cursor, board)
         }
-        EventKind::JobChanged => {
-            let order = args
-                .order()
-                .ok_or_else(|| Refusal::Internal("missing validated order id".into()))?;
-            let projection = project_job(&read.output, order)?;
-            poll_snapshot(
-                id,
-                budget,
-                desc.name,
-                bind,
-                cursor,
-                projection,
-                read.receipt_at,
-                next_poll_ms,
-            )
+        ValidatedArgs::JobChanged { order } => {
+            let job = project_job(&read.output, order.as_str())?;
+            reply.snapshot(cursor, job)
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn poll_asks(
-    id: &Value,
+struct PollReply<'a> {
+    id: &'a Value,
     budget: usize,
-    bind: &str,
-    prev: Option<AskCursor>,
-    asks: &[AskRef],
+    name: &'static str,
+    bind: String,
     receipt_at: u64,
-    max_events: Option<u64>,
-    max_age_ms: Option<u64>,
     next_poll_ms: u64,
-) -> Result<Value, Refusal> {
-    let (base_len, truncated) = ask_window(prev, asks, receipt_at, max_age_ms);
-    let pending = &asks[base_len..];
-    let cap = max_events
-        .and_then(|n| usize::try_from(n).ok())
-        .map_or(pending.len(), |n| pending.len().min(n));
-    let build = |take: usize| {
-        let delivered = &asks[..base_len + take];
-        let next_cursor = encode_cursor(bind, &CursorState::Ask(ask_cursor_for(delivered)));
-        let events: Vec<Value> = pending[..take].iter().map(AskRef::occurrence).collect();
+}
+
+impl PollReply<'_> {
+    fn result(
+        &self,
+        cursor: CursorState,
+        events: Vec<Value>,
+        truncated: bool,
+        more: bool,
+    ) -> Value {
         json!({
             "events": events,
-            "cursor": next_cursor,
+            "cursor": encode_cursor(&self.bind, &cursor),
             "truncated": truncated,
-            "hasMore": take < pending.len(),
-            "nextPollMs": next_poll_ms,
+            "hasMore": more,
+            "nextPollMs": self.next_poll_ms,
         })
-    };
-    if cap == 0 {
-        let result = build(0);
-        return check_budget(id, budget, ASK_OPEN, result);
     }
-    if budget == 0 {
-        return Ok(build(cap));
+
+    /// Fit whole events only. A budget too small for one event must leave the cursor unchanged.
+    fn asks(
+        &self,
+        poll: &PollParams,
+        prev: Option<AskCursor>,
+        asks: &[AskRef],
+    ) -> Result<Value, Refusal> {
+        let (start, truncated) = ask_window(prev, asks, self.receipt_at, poll.max_age_ms);
+        let pending = &asks[start..];
+        let cap = poll
+            .max_events
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(pending.len(), |n| pending.len().min(n));
+        let batch = |n: usize| {
+            let cursor = CursorState::Ask(ask_cursor_for(&asks[..start + n]));
+            let events = pending[..n].iter().map(AskRef::occurrence).collect();
+            self.result(cursor, events, truncated, n < pending.len())
+        };
+        if self.budget == 0 || cap == 0 {
+            return self.fit(batch(cap));
+        }
+        let mut best = self.fit(batch(1))?;
+        let (mut lo, mut hi) = (1, cap);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let candidate = batch(mid);
+            if framed(self.id, &candidate).len() <= self.budget {
+                lo = mid;
+                best = candidate;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Ok(best)
     }
-    fit_ask_batch(id, budget, cap, build)
+
+    fn snapshot(
+        &self,
+        cursor: Option<CursorState>,
+        projection: SnapshotProjection,
+    ) -> Result<Value, Refusal> {
+        let (changed, generation) = match cursor {
+            None => (true, 0),
+            Some(CursorState::Snapshot { generation, digest }) if digest == projection.digest => {
+                (false, generation)
+            }
+            Some(CursorState::Snapshot { generation, .. }) => {
+                let next = generation
+                    .checked_add(1)
+                    .ok_or_else(|| Refusal::Internal("snapshot generation overflow".into()))?;
+                (true, next)
+            }
+            Some(_) => return Err(invalid_cursor()),
+        };
+        let events = if changed {
+            vec![json!({
+                "eventId": format!("{}:g{generation}:{}", self.name, projection.digest),
+                "name": self.name,
+                "timestamp": format_moment(self.receipt_at),
+                "data": projection.data,
+            })]
+        } else {
+            Vec::new()
+        };
+        let next = CursorState::Snapshot {
+            generation,
+            digest: projection.digest,
+        };
+        self.fit(self.result(next, events, false, false))
+    }
+
+    fn fit(&self, result: Value) -> Result<Value, Refusal> {
+        if self.budget > 0 {
+            let needed = framed(self.id, &result).len();
+            if needed > self.budget {
+                return Err(budget_refusal(self.id, self.budget, self.name, needed));
+            }
+        }
+        Ok(result)
+    }
 }
 
-/// Computes `(base_len, truncated)` for `ask.open`:
-/// - `cursor == None`: starts at 0 and ignores `maxAgeMs`.
-/// - `cursor == Some(prev)`: continues past the delivered prefix iff it still matches `(count,
-///   digest)`; otherwise rebases onto the full visible set (0) so a late older ask is never
-///   silently skipped. Applies `maxAgeMs` only on a non-null cursor, setting `truncated = true`
-///   only when older pending asks were actually skipped.
+/// A fresh poll ignores `maxAgeMs`. On continuation, a prefix mismatch requires rebasing to
+/// include late arrivals. Only skipping older pending asks sets `truncated`.
 fn ask_window(
     prev: Option<AskCursor>,
     asks: &[AskRef],
@@ -357,8 +339,21 @@ fn ask_window(
     let Some(prev) = prev else {
         return (0, false);
     };
-    let start = if prefix_agrees(&prev, asks) {
-        prefix_len(&prev, asks)
+    let (start, count, digest) = match prev {
+        AskCursor::Empty { digest } => (0, 0, digest),
+        AskCursor::At {
+            at,
+            turn,
+            count,
+            digest,
+        } => {
+            let end =
+                asks.partition_point(|ask| (ask.at, ask.turn.as_str()) <= (at, turn.as_str()));
+            (end, count.get(), digest)
+        }
+    };
+    let start = if start as u64 == count && ask_prefix_digest(&asks[..start]) == digest {
+        start
     } else {
         0
     };
@@ -370,120 +365,6 @@ fn ask_window(
     (start + skipped, skipped > 0)
 }
 
-fn prefix_len(prev: &AskCursor, asks: &[AskRef]) -> usize {
-    match prev {
-        AskCursor::Empty { .. } => 0,
-        AskCursor::At { at, turn, .. } => {
-            asks.partition_point(|ask| (ask.at, ask.turn.as_str()) <= (*at, turn.as_str()))
-        }
-    }
-}
-
-fn prefix_agrees(prev: &AskCursor, asks: &[AskRef]) -> bool {
-    let len = prefix_len(prev, asks);
-    let (expected_count, expected_digest) = match prev {
-        AskCursor::Empty { digest } => (0, digest.as_str()),
-        AskCursor::At { count, digest, .. } => (count.get(), digest.as_str()),
-    };
-    len as u64 == expected_count && ask_prefix_digest(&asks[..len]) == expected_digest
-}
-
-/// Finds the largest non-empty batch `1..=cap` whose framed JSON-RPC response fits within
-/// `budget`. When even 1 event exceeds `budget`, refuses cleanly without advancing position.
-fn fit_ask_batch(
-    id: &Value,
-    budget: usize,
-    cap: usize,
-    build: impl Fn(usize) -> Value,
-) -> Result<Value, Refusal> {
-    let first = build(1);
-    let first_len = framed(id, &first).len();
-    if first_len > budget {
-        return Err(budget_refusal(id, budget, ASK_OPEN, first_len));
-    }
-    let mut lo = 1usize;
-    let mut hi = cap;
-    let mut best = first;
-    while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
-        let candidate = build(mid);
-        if framed(id, &candidate).len() <= budget {
-            lo = mid;
-            best = candidate;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    Ok(best)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn poll_snapshot(
-    id: &Value,
-    budget: usize,
-    name: &str,
-    bind: &str,
-    cursor: Option<CursorState>,
-    projection: SnapshotProjection,
-    receipt_at: u64,
-    next_poll_ms: u64,
-) -> Result<Value, Refusal> {
-    let (changed, generation) = match cursor {
-        None => (true, 0),
-        Some(CursorState::Snapshot { generation, digest }) if digest == projection.digest => {
-            (false, generation)
-        }
-        Some(CursorState::Snapshot { generation, .. }) => {
-            let next = generation
-                .checked_add(1)
-                .ok_or_else(|| Refusal::Internal("snapshot generation overflow".into()))?;
-            (true, next)
-        }
-        Some(_) => {
-            return Err(Refusal::Params(
-                "events/poll: invalid or mismatched cursor".into(),
-            ));
-        }
-    };
-    let next_cursor = encode_cursor(
-        bind,
-        &CursorState::Snapshot {
-            generation,
-            digest: projection.digest.clone(),
-        },
-    );
-    let events = if changed {
-        vec![json!({
-            "eventId": format!("{name}:g{generation}:{}", projection.digest),
-            "name": name,
-            "timestamp": format_moment(receipt_at),
-            "data": projection.data,
-        })]
-    } else {
-        Vec::new()
-    };
-    let result = json!({
-        "events": events,
-        "cursor": next_cursor,
-        "truncated": false,
-        "hasMore": false,
-        "nextPollMs": next_poll_ms,
-    });
-    check_budget(id, budget, name, result)
-}
-
-fn check_budget(id: &Value, budget: usize, name: &str, result: Value) -> Result<Value, Refusal> {
-    if budget > 0 {
-        let needed = framed(id, &result).len();
-        if needed > budget {
-            return Err(budget_refusal(id, budget, name, needed));
-        }
-    }
-    Ok(result)
-}
-
-/// Builds an actionable JSON-RPC error whose framed line obeys `budget` when no whole occurrence
-/// fits, leaving the caller's persisted cursor untouched.
 fn budget_refusal(id: &Value, budget: usize, name: &str, needed: usize) -> Refusal {
     let full = format!(
         "events/poll: reply budget ({budget} bytes) cannot fit one {name} event ({needed} bytes); raise --reply-budget"
@@ -495,6 +376,9 @@ fn budget_refusal(id: &Value, budget: usize, name: &str, needed: usize) -> Refus
     let room = budget.saturating_sub(base);
     Refusal::Params(full[..room.min(full.len())].to_string())
 }
+
+#[cfg(test)]
+use super::event_reads::{ASK_OPEN, EventKind};
 
 #[cfg(test)]
 mod tests {

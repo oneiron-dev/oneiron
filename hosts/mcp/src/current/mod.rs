@@ -1,24 +1,11 @@
-//! THE REVISION ON EACH REQUEST (row mcp-version-on-each-request): MCP `2026-07-28` beside the legacy revisions, in
-//! the same server, one message at a time. A message whose `params._meta` holds the namespaced revision
-//! (`io.modelcontextprotocol/protocolVersion`) is checked and answered here; so is one that holds part of that
-//! envelope without the revision, or names a method of this revision alone (`server/discover`) without it: each of
-//! those is refused, never served as legacy. Every other message is the legacy server's, answered as before, byte for
-//! byte. Nothing is kept between messages: no handshake, no mode of the connection, no client remembered.
+//! MCP `2026-07-28` is selected per message (row mcp-version-on-each-request).
+//! A partial revision envelope or a new method also selects this path. Neither can fall
+//! back to legacy dispatch. Check the frame and revision before capabilities and method,
+//! so an unsupported revision gets -32022 before a seat, hook or door is touched.
 //!
-//! The check comes before the method is looked up, in this order: the frame (`jsonrpc` "2.0", an id that is a text
-//! or an integer, a method, params that are an object); the revision, a text, which is [`REVISION`] or is answered
-//! `UnsupportedProtocolVersionError` (-32022) with every revision this server speaks, before anything is listed,
-//! started or called; then the rest of the envelope, read each time from its one place, `params._meta`: the client's
-//! capabilities (an object; its add-ons, each an object under a namespaced id), its identity (optional: a name and a
-//! version, never trusted) and the W3C trace parent (optional). The trace parent is accepted and goes nowhere: no
-//! baggage is read, nothing of the envelope grants anything, and nothing of it is echoed.
-//!
-//! Discovery and dispatch use four groups: [`queries`] (`server/discover`, `tools/list`), [`invoke`]
-//! (`tools/call`, its raw call read by [`arguments`]), [`tasks`] (`tasks/get`, `tasks/update`, `tasks/cancel`)
-//! and [`events`] (`events/list`, `events/poll`). Each group declares its methods and capabilities. Every success
-//! carries a `resultType` discriminator. Dispatch defaults it to `"complete"` and preserves `"input_required"`
-//! when [`form`] emits it.
-//! Every protocol error uses one of this revision's codes ([`Refusal`]).
+//! Client identity, capabilities and trace context confer no authority. Nothing in the
+//! envelope persists between requests or is echoed. A form may return `input_required`
+//! where ordinary replies default to `complete`.
 
 mod arguments;
 mod builder;
@@ -26,7 +13,6 @@ mod event_reads;
 mod events;
 mod form;
 mod invoke;
-pub(crate) use invoke::{PageOrigin, build_page_release, verify_page_release};
 mod queries;
 mod tasks;
 
@@ -48,18 +34,20 @@ const TRACE_KEY: &str = "traceparent";
 /// The key of the server's identity in a result's `_meta`.
 const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
+const SETTING_READ_VERB: &str = "setting.read";
+const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
+
 /// The context of the BLAKE3 key derivation that makes a page's scope ([`scope`]): no other digest is one.
 const PAGE_SCOPE: &str = "oneiron host-mcp 2026-07-28 page scope v1";
 
 /// How many hex digits of a page's scope its handle carries (128 bits).
 const SCOPE_HEX: usize = 32;
 
-/// A group of methods: the methods it answers, those of them new in this revision (no legacy message means them),
-/// what it adds to the server's capabilities, and its answer to a checked request.
+/// `fresh` methods unambiguously select this revision, even without an envelope.
 struct Group {
     methods: &'static [&'static str],
     fresh: &'static [&'static str],
-    capabilities: fn(&mut Map<String, Value>),
+    extension: Option<&'static str>,
     answer: fn(&Server, &Replies, &Request) -> Result<Value, Refusal>,
 }
 
@@ -75,9 +63,17 @@ struct Request<'a> {
     line: &'a str,
 }
 
+impl Request<'_> {
+    fn declares(&self, extension: &str) -> bool {
+        self.params
+            .get("_meta")
+            .is_some_and(|meta| meta[CAPABILITIES_KEY]["extensions"][extension].is_object())
+    }
+}
+
 /// A protocol error of this revision, by its table: the frame (-32600), the method (-32601), the params and the
 /// envelope (-32602), the server's own failure (-32603), and a revision it does not speak (-32022, the one asked).
-enum Refusal {
+pub(super) enum Refusal {
     Request(String),
     Method(String),
     Params(String),
@@ -201,12 +197,12 @@ fn answer(server: &Server, replies: &Replies, line: &str, message: &Value) -> Op
 }
 
 /// The line the client gets for `result`, the answer to the request `id`, as it is sent: what the budget counts.
-fn framed(id: &Value, result: &Value) -> String {
+pub(super) fn framed(id: &Value, result: &Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "result": complete(result.clone())}).to_string()
 }
 
 /// The line the client gets for a protocol error `refusal`, echoing `id` per JSON-RPC 2.0.
-fn framed_error(id: &Value, refusal: Refusal) -> String {
+pub(super) fn framed_error(id: &Value, refusal: Refusal) -> String {
     json!({"jsonrpc": "2.0", "id": echoed(id), "error": refusal.error()}).to_string()
 }
 
@@ -389,25 +385,68 @@ fn trace_fault(value: &Value) -> Option<String> {
         .then(|| format!("_meta.{TRACE_KEY} is no W3C trace parent (00-<32 hex>-<16 hex>-<2 hex>)"))
 }
 
+/// Unlike the legacy catalogue, these operations require an explicit local grant.
+pub(super) fn granted_here(entry: &Value, name: &str) -> bool {
+    entry.get("name").and_then(Value::as_str) == Some(name)
+        && entry.get("granted") == Some(&Value::Bool(true))
+        && entry.get("not_here").is_none_or(Value::is_null)
+}
+
+fn readable_here(verbs: &[Value], name: &str) -> bool {
+    verbs
+        .iter()
+        .any(|entry| granted_here(entry, name) && entry.get("writes") == Some(&Value::Bool(false)))
+}
+
+/// Formats a Unix millisecond `Moment` as ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+fn format_moment(ms: u64) -> String {
+    let secs = ms / 1_000;
+    let millis = ms % 1_000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+/// Howard Hinnant's `civil_from_days`: proleptic Gregorian `(year, month, day)` from Unix days.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m, d)
+}
+
+fn is_lower_hex(text: &str, width: usize) -> bool {
+    text.len() == width && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Whether `text` is a trace parent as W3C Trace Context writes one: a version, a trace id, a parent id and flags in
 /// lowercase hex, joined by hyphens (2, 32, 16 and 2 digits), neither id all zeros, the version not `ff`; version
 /// `00` ends there, a later one may go on.
 fn trace_parent(text: &str) -> bool {
-    let hex = |part: &str, width: usize| {
-        part.len() == width && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    let mut parts = text.split('-');
+    let (Some(version), Some(trace), Some(parent), Some(flags)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
     };
-    let some = |part: &str| part.bytes().any(|b| b != b'0');
-    match text.split('-').collect::<Vec<_>>().as_slice() {
-        [version, trace, parent, flags, rest @ ..] => {
-            let fields = hex(version, 2) && hex(trace, 32) && hex(parent, 16) && hex(flags, 2);
-            fields
-                && *version != "ff"
-                && some(trace)
-                && some(parent)
-                && (rest.is_empty() || *version != "00")
-        }
-        _ => false,
-    }
+    is_lower_hex(version, 2)
+        && version != "ff"
+        && is_lower_hex(trace, 32)
+        && trace.bytes().any(|b| b != b'0')
+        && is_lower_hex(parent, 16)
+        && parent.bytes().any(|b| b != b'0')
+        && is_lower_hex(flags, 2)
+        && (version != "00" || parts.next().is_none())
 }
 
 /// The answer of the group that names the request's method; a method no group names is -32601.
@@ -431,18 +470,13 @@ fn dispatched(server: &Server, replies: &Replies, request: &Request) -> Result<V
     }
 }
 
-/// The server's capabilities: what each group adds.
 fn capabilities() -> Value {
-    let mut all = Map::new();
-    for group in &GROUPS {
-        (group.capabilities)(&mut all);
-    }
-    Value::Object(all)
-}
-
-/// The tools capability shared by [`queries`] and [`invoke`]: the list does not change while the server runs.
-fn tools(capabilities: &mut Map<String, Value>) {
-    capabilities.insert("tools".into(), json!({"listChanged": false}));
+    let extensions: Map<String, Value> = GROUPS
+        .iter()
+        .filter_map(|group| group.extension)
+        .map(|name| (name.to_owned(), json!({})))
+        .collect();
+    json!({"tools": {"listChanged": false}, "extensions": extensions})
 }
 
 /// Every revision this server speaks, newest first: this one, then the legacy ones `initialize` negotiates.
