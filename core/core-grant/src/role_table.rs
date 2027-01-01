@@ -315,61 +315,49 @@ mod presets {
     use super::*;
 
     #[test]
-    fn a_preset_joins_the_row_of_its_role_and_makes_no_role() {
-        let role = Name::new("auditor");
-        let power = Name::new("mail.draft.put");
-        let presets = [(roles::MEMBER, [power.clone()].into()), (role.clone(), [power.clone()].into())].into();
-        let joined = RoleTable::read(&with_presets(default_role_table(), &presets)).unwrap();
-        let before = RoleTable::read(&default_role_table()).unwrap();
-        let mut expected = before.powers_of(&roles::MEMBER).unwrap().clone();
-        assert!(expected.insert(power));
-        assert_eq!(joined.powers_of(&roles::MEMBER), Some(&expected));
-        assert_eq!(joined.powers_of(&role), None);
-        assert_eq!(joined.powers_of(&roles::GUEST), before.powers_of(&roles::GUEST));
-        assert_eq!(with_presets(default_role_table(), &BTreeMap::new()), default_role_table());
-        assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
-    }
-
-    #[test]
     fn member_presets_climb_to_admin_and_deputy_and_admin_presets_to_deputy() {
         use roles::*;
-        let toolkit = [
+        let auditor = Name::new("auditor");
+        let member = [
             "codemode.execute", "codemode.resume", "board.frame.build", "board.pin.put",
             "notes.find", "notes.pad.open", "recall.ask", "fold.run",
         ].map(Name::new);
         let admin = Name::new("skills.admin.only");
         let claim = Name::new("room.claim");
-        let auditor = Name::new("auditor");
         let audit = Name::new("audit.look");
-        let member: BTreeSet<_> = toolkit.into();
-        let mut elevated = member.clone();
-        elevated.insert(admin.clone());
-        let presets: BTreeMap<_, BTreeSet<Name>> = [
-            (MEMBER, member.clone()), (ADMIN, [admin].into()),
-            (DELEGATE, [claim.clone()].into()), (auditor.clone(), [audit.clone()].into()),
-        ].into();
+        let presets = BTreeMap::from([
+            (MEMBER, member.clone().into()),
+            (ADMIN, [admin.clone()].into()),
+            (DELEGATE, [claim.clone()].into()),
+            (auditor.clone(), [audit.clone()].into()),
+        ]);
         let mut value = default_role_table();
+        assert_eq!(with_presets(value.clone(), &BTreeMap::new()), value);
+        assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
+        let before = RoleTable::read(&with_presets(value.clone(), &presets)).unwrap();
+        assert_eq!(before.powers_of(&auditor), None);
+
         let Value::Map(map) = &mut value else { panic!("expected role table") };
         map.insert("auditor".into(), Value::List(vec![Value::Name(powers::READ)]));
         let base = RoleTable::read(&value).unwrap();
-        let joined = RoleTable::read(&with_presets(value.clone(), &presets)).unwrap();
-        assert_eq!(joined, base.with_presets(&presets));
+        let mut joined = RoleTable::read(&with_presets(value.clone(), &presets)).unwrap();
         let ordinary = RoleTable::read(&with_presets_ordinary(value, &presets)).unwrap();
-        let mut stripped = joined.clone();
-        stripped.strip_act_powers();
-        assert_eq!(ordinary, stripped);
-
-        let added = presets.values().flatten().cloned().collect();
-        for (role, expected) in [
-            (MEMBER, member), (ADMIN, elevated.clone()), (DEPUTY, elevated),
-            (STEWARD, BTreeSet::new()), (GUEST, BTreeSet::new()),
-            (DELEGATE, [claim].into()), (auditor, [audit].into()),
+        let mut elevated = member.to_vec();
+        elevated.push(admin);
+        for (role, extra) in [
+            (MEMBER, &member[..]), (ADMIN, &elevated), (DEPUTY, &elevated),
+            (STEWARD, &[]), (GUEST, &[]), (DELEGATE, &[claim]), (auditor, &[audit]),
         ] {
-            for table in [&joined, &ordinary] {
-                let row = table.powers_of(&role).unwrap();
-                assert_eq!(row.intersection(&added).cloned().collect::<BTreeSet<_>>(), expected, "{role}");
+            let mut expected = base.powers_of(&role).unwrap().clone();
+            for power in extra {
+                assert!(expected.insert(power.clone()));
+                assert!(ordinary.powers_of(&role).unwrap().contains(power));
             }
+            assert_eq!(joined.powers_of(&role), Some(&expected), "{role}");
         }
+        assert_eq!(joined, base.with_presets(&presets));
+        joined.strip_act_powers();
+        assert_eq!(ordinary, joined);
         assert_eq!(preset_sources_of("guest"), &[GUEST]);
         assert!(preset_sources_of("auditor").is_empty());
     }
