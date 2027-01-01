@@ -407,7 +407,8 @@ fn a_journalled_create_that_no_hold_stands_for_stops_at_its_send() {
         (ask.effect, UpOutcome::DefinitelyUnsent)
     );
     assert_eq!(b.look_up(&ask), RentState::NeverCreated);
-    let none = b.v.with_gate(|gate, times| gate.read_metered(ask.effect, times));
+    let none =
+        b.v.with_gate(|gate, times| gate.read_metered(ask.effect, times));
     assert!(none.unwrap().is_none());
 }
 
