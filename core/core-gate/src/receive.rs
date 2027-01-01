@@ -20,7 +20,7 @@ mod tests_round3;
 mod tests_erased_person;
 
 use crate::fold::{self, FoldOutcome};
-use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
+use crate::types::{CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::Holder;
@@ -29,7 +29,7 @@ use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
-use core_rows::store::{Batch, BlobHash, Draft, Expected, Marker, Op, View, Want};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, Op, View, Want};
 use crate::tables::keys;
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
@@ -1584,47 +1584,45 @@ fn as_act(unit: Unit) -> Unit {
     }
 }
 
-fn header(cx: &Receiving) -> ActHeader {
-    let sender = Holder::machine(cx.from.0);
-    ActHeader {
-        call: cx.call,
-        verb: VERB_RECEIVE,
-        actor: sender,
-        for_whom: sender,
-        // TRIAL[gate-g7r-1]: an arrival has no place of its own and Scope has no place for the whole vault; the receipt sits at the log's place (vault-7).
-        place: log::log_place(),
-        under: Vec::new(),
-        // TRIAL[gate-g7r-2]: the fixed `Origin` has no variant for an arrival from a peer; `Host` stands in (it only decides `Receipt::outer`).
-        origin: Origin::Host,
-        proved: None,
+impl Receiving {
+    fn plan(&self, batch: Batch) -> CommitPlan {
+        // TRIAL[gate-g7r-2]: Origin has no peer variant. Host only decides Receipt::outer.
+        let mut plan = crate::open::plan_of(
+            self.call,
+            VERB_RECEIVE,
+            Holder::machine(self.from.0),
+            Origin::Host,
+            ReceiptEnd::Received,
+            batch,
+        );
+        // TRIAL[gate-g7r-1]: An arrival has no single place. Its receipt sits at the log (vault-7).
+        plan.header.place = log::log_place();
+        plan
     }
-}
 
-fn plan(header: ActHeader, end: ReceiptEnd, batch: Batch, arrived: Vec<Op>, clear: Vec<Marker>) -> CommitPlan {
-    CommitPlan { header, end, word: None, batch, arrived, acts: Vec::new(), clear, keep_answer: None }
-}
+    fn commit(&self, gate: &mut Gate, batch: Batch) -> Result<CommitDone, Refusal> {
+        crate::commit::commit_at(gate, self.plan(batch), self.times)
+    }
 
-// ---------------------------------------------------------------------------------------------
-// Signed acts: the fold step, in one commit per run
-// ---------------------------------------------------------------------------------------------
-
-/// Folds `acts` in the order given (each on the state the ones before it leave) with `batch`
-/// after their rows, applies the whole as ONE commit with `header` and `end` through the commit
-/// door, clears `clear`, and gives back every act's outcome. The door moves the live folded state.
-/// An act made here that does not count refuses the whole commit; one that arrived (`end` is
-/// `Received`) lands with its verdict.
-pub(crate) fn fold_and_commit(
-    gate: &mut Gate,
-    header: ActHeader,
-    end: ReceiptEnd,
-    acts: &[SignedAct],
-    batch: Batch,
-    clear: Vec<Marker>,
-    times: Times,
-) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    let mut p = plan(header, end, batch, Vec::new(), clear);
-    p.acts = acts.to_vec();
-    crate::commit::commit_acts_at(gate, p, times)
+    fn fold_and_commit<'a>(
+        &self,
+        gate: &mut Gate,
+        acts: impl IntoIterator<Item = &'a SignedAct>,
+        report: &mut ReceiveReport,
+    ) -> Result<(), Refusal> {
+        let mut plan = self.plan(Batch::new());
+        plan.acts = acts.into_iter().cloned().collect();
+        let (done, outcomes) = crate::commit::commit_acts_at(gate, plan, self.times)?;
+        report.receipts.push(done.receipt);
+        for outcome in outcomes {
+            if outcome == FoldOutcome::Known {
+                report.known += 1;
+            } else {
+                report.taken += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a copy that joins checks of the log that arrives, against the challenge-bound pin it
@@ -1666,7 +1664,7 @@ fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut R
     let snapshot = gate.store.snapshot();
     let values = HandedValues::of(gate, &snapshot, cx.from, cx.times);
     let joining = JoiningChecks::of(gate, &snapshot);
-    let mut to_fold: Vec<SignedAct> = Vec::new();
+    let mut to_fold = Vec::new();
     let mut seen: BTreeSet<core_vault::ActId> = BTreeSet::new();
     for act in acts {
         if !seen.insert(act.id()) {
@@ -1682,36 +1680,14 @@ fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut R
             Ok(t) if t.outcome == Outcome::Unchanged => report.known += 1,
             // Still waiting for what it waited for: nothing new to write (C.4 step 9).
             Ok(t) if t.outcome == Outcome::Waiting && log::held(&snapshot, &act.id()).is_some() => report.known += 1,
-            Ok(_) => to_fold.push(act.clone()),
+            Ok(_) => to_fold.push(act),
         }
     }
-    if !to_fold.is_empty() {
-        match fold_and_commit(gate, header(cx), ReceiptEnd::Received, &to_fold, Batch::new(), Vec::new(), cx.times) {
-            Ok((done, outcomes)) => {
-                report.receipts.push(done.receipt);
-                for o in outcomes {
-                    if o == FoldOutcome::Known {
-                        report.known += 1;
-                    } else {
-                        report.taken += 1;
-                    }
-                }
-            }
-            // One act's frame refuses the whole run: each is folded alone, so the others land.
-            Err(_) => {
-                for act in &to_fold {
-                    match fold_and_commit(gate, header(cx), ReceiptEnd::Received, std::slice::from_ref(act), Batch::new(), Vec::new(), cx.times) {
-                        Ok((done, outcomes)) => {
-                            report.receipts.push(done.receipt);
-                            if outcomes.contains(&FoldOutcome::Known) {
-                                report.known += 1;
-                            } else {
-                                report.taken += 1;
-                            }
-                        }
-                        Err(refusal) => report.refused.push(refusal),
-                    }
-                }
+    if !to_fold.is_empty() && cx.fold_and_commit(gate, to_fold.iter().copied(), report).is_err() {
+        // One bad frame refuses a run. Retry each act so the others can land.
+        for act in to_fold {
+            if let Err(refusal) = cx.fold_and_commit(gate, [act], report) {
+                report.refused.push(refusal);
             }
         }
     }
@@ -1738,7 +1714,9 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
         };
         let next = steps.last().map(|s| s.next.clone());
         let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
-        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), markers), cx.times) {
+        let mut plan = cx.plan(batch);
+        plan.clear = markers;
+        match crate::commit::commit_at(gate, plan, cx.times) {
             Ok(done) => {
                 if let Some(mut next) = next {
                     next.store_seq = done.committed.seq;
@@ -2351,7 +2329,9 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
         return;
     }
     let RowRun { carried, batch, thens, units, staged, .. } = r;
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
+    let mut plan = cx.plan(batch);
+    plan.arrived = carried;
+    match crate::commit::commit_at(gate, plan, cx.times) {
         Ok(done) => {
             // The commit bound the run's parts; the run's holds end with it.
             unstage_each(gate, &staged);
@@ -2432,7 +2412,7 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
         let snapshot = gate.store.snapshot();
         match crate::effect::hold_move_for_act(gate, &snapshot, &call) {
             Ok(Some(batch)) if !batch.is_empty() => {
-                match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+                match cx.commit(gate, batch) {
                     Ok(done) => report.receipts.push(done.receipt),
                     Err(refusal) => report.refused.push(refusal),
                 }
@@ -2456,7 +2436,7 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     if batch.is_empty() {
         return;
     }
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+    match cx.commit(gate, batch) {
         Ok(done) => report.receipts.push(done.receipt),
         Err(refusal) => return report.refused.push(refusal),
     }
@@ -2474,7 +2454,7 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
         gate.end_organs_of_ended_grants(&before);
         return;
     }
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
+    match cx.commit(gate, step.batch) {
         Ok(done) => {
             next.store_seq = done.committed.seq;
             let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
@@ -2494,7 +2474,7 @@ fn fold_confirmations(gate: &mut Gate, cx: &Receiving, asked: &core_rows::store:
     for _ in 0..CONFIRMATIONS_AT_ONCE {
         let snapshot = gate.store.snapshot();
         let Ok(Some(batch)) = core_replica::next_memory_confirmation(&snapshot, &wcx, asked) else { return };
-        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+        match cx.commit(gate, batch) {
             Ok(done) => report.receipts.push(done.receipt),
             Err(refusal) => {
                 report.refused.push(refusal);
