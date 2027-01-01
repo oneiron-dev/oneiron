@@ -14,7 +14,8 @@ use crate::{keys, kinds, port, purposes, receipts, tables, words};
 use super::{file_key, file_of, version_key};
 use crate::verbs;
 use core_pack_api::{Answer, Audience};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
@@ -144,17 +145,59 @@ impl Act<'_> {
     }
 
     /// `artifacts.threads`: the threads of an artifact and their comments, as stored.
+    /// Groups all comments in a single table scan instead of N+1 scans per thread.
     pub(super) fn threads(&self, asked: ArtifactAsked) -> Result<Answer, Refusal> {
         self.artifact(&asked.artifact)?;
         let prefix = under(tables::THREAD, &asked.artifact, &[b"/t/"]).key;
-        let threads = self.view.scan(&tables::THREAD, &prefix).into_iter().filter(|(_, row)| row.kind == kinds::THREAD);
-        let seen: Vec<ThreadSeen> = threads
+        let threads: Vec<(Id, ThreadRow)> = self
+            .view
+            .scan(&tables::THREAD, &prefix)
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::THREAD)
             .filter_map(|(key, row)| {
                 let thread = Id::from_stored(key.get(prefix.len()..)?)?;
                 let body: ThreadRow = row.read_in_form().ok()?;
-                let comments = self.view.scan(&tables::COMMENT, &comments_prefix(&asked.artifact, thread)).into_iter();
-                let comments = comments.filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok().filter(|comment| !comment.removed).map(|comment| CommentSeen { comment: comment.comment, text: comment.text, writer: row.stamp.who, written: row.stamp.when }));
-                Some(ThreadSeen { thread, version: body.version, anchor: body.anchor, locator: body.locator, status: body.status, task: body.task, detached_text: body.detached_text, offers: body.offers, comments: comments.collect() })
+                Some((thread, body))
+            })
+            .collect();
+        if threads.is_empty() {
+            return Ok(done(&Vec::<ThreadSeen>::new(), Batch::new()));
+        }
+        let id_len = threads[0].0.to_stored().len();
+        let mut by_thread: HashMap<Id, Vec<CommentSeen>> = HashMap::with_capacity(threads.len());
+        for (key, row) in self.view.scan(&tables::COMMENT, &prefix) {
+            let Some(rest) = key.get(prefix.len()..) else {
+                continue;
+            };
+            if rest.get(id_len..id_len + 3) != Some(b"/c/") {
+                continue;
+            }
+            let Some(thread) = Id::from_stored(&rest[..id_len]) else {
+                continue;
+            };
+            if let Ok(comment) = row.read_in_form::<CommentRow>()
+                && !comment.removed
+            {
+                by_thread.entry(thread).or_default().push(CommentSeen {
+                    comment: comment.comment,
+                    text: comment.text,
+                    writer: row.stamp.who,
+                    written: row.stamp.when,
+                });
+            }
+        }
+        let seen: Vec<ThreadSeen> = threads
+            .into_iter()
+            .map(|(thread, body)| ThreadSeen {
+                thread,
+                version: body.version,
+                anchor: body.anchor,
+                locator: body.locator,
+                status: body.status,
+                task: body.task,
+                detached_text: body.detached_text,
+                offers: body.offers,
+                comments: by_thread.remove(&thread).unwrap_or_default(),
             })
             .collect();
         Ok(done(&seen, Batch::new()))
@@ -375,7 +418,8 @@ fn visible(pick: &ReviewPick, page: &RevisionManifest, allow_typo: bool) -> bool
 impl Act<'_> {
     pub(super) fn carry_report(&self, target: &RevisionManifest) -> Result<CarryReport, Refusal> {
         let mut report = CarryReport::default();
-        let mut originals = BTreeMap::<u64, RevisionManifest>::new();
+        let mut quotes = Vec::new();
+        let mut originals = BTreeMap::<u64, Arc<RevisionManifest>>::new();
         for (_, row) in self
             .view
             .scan(&kinds::REVIEW_ANCHOR, &target.file.to_stored())
@@ -389,9 +433,29 @@ impl Act<'_> {
             {
                 e.insert(self.manifest(target.file, q.original_revision)?);
             }
-            let disposition =
-                crate::block_pairing::place_quote(&originals[&q.original_revision], target, &q)
-                    .map_err(|_| refuse(words::OVER_CEILING, "too many blocks to carry"))?;
+            quotes.push(q);
+        }
+        if quotes.is_empty() {
+            return Ok(report);
+        }
+        let placer = crate::block_pairing::QuotePlacer::new(target);
+        let sources: BTreeMap<u64, crate::block_pairing::SourceIndex<'_>> = originals
+            .iter()
+            .map(|(&rev, manifest)| {
+                (
+                    rev,
+                    crate::block_pairing::SourceIndex::new(manifest, &placer),
+                )
+            })
+            .collect();
+        for q in quotes {
+            let disposition = placer
+                .place(
+                    &originals[&q.original_revision],
+                    &sources[&q.original_revision],
+                    &q,
+                )
+                .map_err(|_| refuse(words::OVER_CEILING, "too many blocks to carry"))?;
             match disposition {
                 CarryDisposition::Placed { stage, .. } => match stage {
                     CarryStage::Kept => report.kept += 1,
@@ -407,7 +471,7 @@ impl Act<'_> {
         Ok(report)
     }
 
-    fn checked_head(&self, expected: ReviewBasis) -> Result<RevisionManifest, Refusal> {
+    fn checked_head(&self, expected: ReviewBasis) -> Result<Arc<RevisionManifest>, Refusal> {
         let page = self.page_head(expected.file)?;
         if expected != basis(&page) {
             return Err(stale());
@@ -492,6 +556,7 @@ impl Act<'_> {
         page: &RevisionManifest,
         allow_typo: bool,
         batches: &[ReviewBatch],
+        anchored: Option<&BTreeSet<Id>>,
     ) -> Result<Vec<PickSeen>, Refusal> {
         let actor = self.cx.actor.id;
         let settled: BTreeSet<_> = batches
@@ -506,7 +571,14 @@ impl Act<'_> {
         let mut picks = Vec::new();
         for (_, row) in self.view.scan(&kinds::REVIEW_PICK, &prefix.key) {
             let pick: ReviewPick = row.read_in_form().map_err(unreadable)?;
-            if visible(&pick, page, allow_typo) && self.has_anchor(page, pick.thread)? {
+            if !visible(&pick, page, allow_typo) {
+                continue;
+            }
+            let has_anchor = match anchored {
+                Some(threads) => threads.contains(&pick.thread),
+                None => self.has_anchor(page, pick.thread)?,
+            };
+            if has_anchor {
                 picks.push(PickSeen {
                     needs_reconfirmation: pick.display_hash != page.display_hash,
                     settled: settled.contains(&pick.id),
@@ -522,11 +594,18 @@ impl Act<'_> {
         let page = self.page_head(file)?;
         let defaults = self.defaults()?;
         let batches = self.batches(file)?;
-        let picks = self.picks(&page, defaults.allow_typo_reconfirm, &batches)?;
+        let carry = self.carry_report(&page)?;
+        let anchored: BTreeSet<Id> = carry.anchors.iter().map(|(q, _)| q.thread).collect();
+        let picks = self.picks(
+            &page,
+            defaults.allow_typo_reconfirm,
+            &batches,
+            Some(&anchored),
+        )?;
         let view = ReviewView {
             basis: basis(&page),
             defaults,
-            carry: self.carry_report(&page)?,
+            carry,
             picks,
             batches,
         };
@@ -663,7 +742,12 @@ impl Act<'_> {
         }
         let page = self.checked_head(asked.basis)?;
         let defaults = self.defaults()?;
-        let seen = self.picks(&page, defaults.allow_typo_reconfirm, &self.batches(file)?)?;
+        let seen = self.picks(
+            &page,
+            defaults.allow_typo_reconfirm,
+            &self.batches(file)?,
+            None,
+        )?;
         let mut picks: Vec<_> = seen
             .into_iter()
             .filter(|p| !p.needs_reconfirmation && !p.settled)

@@ -348,8 +348,19 @@ mod pages {
         };
         let draft: Revised = v.owner(verbs::REVISE, &wip, desk());
         let read = |v: &mut Vault, share| {
-            v.owner::<_, BytesRead>(verbs::PAGE_READ, &PageRead { file, share }, desk())
-                .version
+            v.owner::<_, BytesRead>(
+                verbs::PAGE_READ,
+                &PageRead {
+                    file,
+                    share,
+                    from: None,
+                    len: None,
+                    encoding: None,
+                    if_none_match: None,
+                },
+                desk(),
+            )
+            .version
         };
         assert_eq!(read(&mut v, None), 2);
         assert_eq!(read(&mut v, Some(external)), 1);
@@ -557,6 +568,8 @@ mod pages {
             link: None,
             from: 0,
             len: None,
+            encoding: None,
+            if_none_match: None,
         }
     }
 
@@ -585,7 +598,18 @@ mod pages {
         let denied = refused(v.owner_answer(verbs::UPLOAD, &upload, desk()));
         assert_eq!(denied.word, words::FORM_REFUSED);
 
-        let head: BytesRead = v.owner(verbs::PAGE_READ, &PageRead { file, share: None }, desk());
+        let head: BytesRead = v.owner(
+            verbs::PAGE_READ,
+            &PageRead {
+                file,
+                share: None,
+                from: None,
+                len: None,
+                encoding: None,
+                if_none_match: None,
+            },
+            desk(),
+        );
         assert_eq!(head.version, 1);
         assert_eq!(head.bytes, b"first");
         assert_eq!(view(&mut v, file).basis.version, 1);
@@ -629,6 +653,10 @@ mod pages {
             let link = PageRead {
                 file,
                 share: Some(shared.share),
+                from: None,
+                len: None,
+                encoding: None,
+                if_none_match: None,
             };
             let served: BytesRead = v.owner(verbs::SERVE, &preview(file), outer);
             let read: BytesRead = v.owner(verbs::PAGE_READ, &link, outer);
@@ -639,7 +667,18 @@ mod pages {
         };
         check_preview(&mut v, 1, b"first");
         for share in [Some(live.share), None] {
-            let read: BytesRead = v.owner(verbs::PAGE_READ, &PageRead { file, share }, outer);
+            let read: BytesRead = v.owner(
+                verbs::PAGE_READ,
+                &PageRead {
+                    file,
+                    share,
+                    from: None,
+                    len: None,
+                    encoding: None,
+                    if_none_match: None,
+                },
+                outer,
+            );
             assert_eq!(read.version, 2);
             assert_eq!(read.bytes, b"draft");
         }
@@ -688,6 +727,10 @@ mod pages {
         PageRead {
             file: asked.file,
             share: Some(shared.share),
+            from: None,
+            len: None,
+            encoding: None,
+            if_none_match: None,
         }
     }
 
@@ -742,7 +785,14 @@ mod pages {
         let pin = explicit_link(&mut v, file, External, &[], PointerPolicy::Pin(1));
         let live = explicit_link(&mut v, file, Circle, named, PointerPolicy::LiveDraft);
         let private = explicit_link(&mut v, file, Private, &[], PointerPolicy::LiveDraft);
-        let desk_read = PageRead { file, share: None };
+        let desk_read = PageRead {
+            file,
+            share: None,
+            from: None,
+            len: None,
+            encoding: None,
+            if_none_match: None,
+        };
         let read = |v: &mut Vault, link: &PageRead| {
             v.done_by::<_, BytesRead>(Some(editor.key), verbs::PAGE_READ, link, desk())
         };
@@ -928,5 +978,96 @@ mod pages {
         read(&mut v, Some(other.key), &preview, &clean);
         read(&mut v, Some(other.key), &drafts, &clean);
         read(&mut v, Some(other.key), &external, &first);
+    }
+
+    #[test]
+    fn matching_etags_do_not_admit_another_reader_to_private_bytes() {
+        let mut v = vault();
+        let member = v.let_in("member", Some(desk()));
+        v.never_ask_for(core_pack_api::decls::checkin::classes::OUTBOUND_SEND);
+        let file = page(&mut v).manifest.file;
+        let publish = Publish {
+            artifact: file_key(file),
+            version: 1,
+            pointer: Pointer::Preview,
+            tier: Some(Tier::Private),
+        };
+        let _: Pointed = v.owner(verbs::PUBLISH, &publish, desk());
+        let mut serve = preview(file);
+        let served: BytesRead = v.owner(verbs::SERVE, &serve, desk());
+        serve.if_none_match = Some(served.etag.expect("private pointer ETag"));
+        let denied = refused(v.call_as(&member.key, verbs::SERVE, &serve, desk()));
+        assert_eq!(denied.word, words::NOT_PUBLISHED);
+
+        let mut pin = explicit_link(&mut v, file, ShareScope::Private, &[], PointerPolicy::Pin(1));
+        let read: BytesRead = v.owner(verbs::PAGE_READ, &pin, desk());
+        pin.if_none_match = Some(read.etag.expect("private share ETag"));
+        let denied = refused(v.call_as(&member.key, verbs::PAGE_READ, &pin, desk()));
+        assert_eq!(denied.word, words::NOT_PUBLISHED);
+    }
+
+    #[test]
+    fn serve_and_page_read_etag_short_circuit_base64_and_tail_codec() {
+        let mut v = vault();
+        v.never_ask_for(core_pack_api::decls::checkin::classes::OUTBOUND_SEND);
+        let first = page(&mut v);
+        let file = first.manifest.file;
+        publish_first(&mut v, file, Pointer::Published, desk());
+
+        // 1. Serve returns strong ETag + no-cache directive and supports base64 encoding.
+        let mut req = Serve {
+            artifact: file_key(file),
+            pointer: Pointer::Published,
+            link: None,
+            path: String::new(),
+            from: 0,
+            len: None,
+            encoding: Some("base64".into()),
+            if_none_match: None,
+        };
+        let b64: BytesRead = v.owner(verbs::SERVE, &req, desk());
+        assert!(b64.bytes.is_empty());
+        assert!(b64.bytes_b64.is_some());
+        assert!(b64.not_modified.is_none());
+        let etag = b64.etag.clone().expect("serve populates strong ETag");
+        assert_eq!(b64.cache_control.as_deref(), Some("private, no-cache"));
+
+        // 2. If-None-Match hit short-circuits before blob read (even with W/ prefix in a list).
+        req.encoding = None;
+        req.if_none_match = Some(format!("\"other\", W/{etag}"));
+        let hit: BytesRead = v.owner(verbs::SERVE, &req, desk());
+        assert_eq!(hit.not_modified, Some(true));
+        assert!(hit.bytes.is_empty());
+        assert!(hit.bytes_b64.is_none());
+        assert_eq!(hit.etag.as_deref(), Some(etag.as_str()));
+
+        // 3. Tail-cascading postcard codec preserves field alignment when earlier tail fields are None.
+        let wire_bytes = postcard::to_allocvec(&req).expect("serve encodes");
+        let decoded: Serve = postcard::from_bytes(&wire_bytes).expect("serve decodes");
+        assert_eq!(decoded, req);
+
+        // 4. Pinned PageRead returns immutable Cache-Control and supports ETag 304 + range streaming.
+        let pin = explicit_link(
+            &mut v,
+            file,
+            ShareScope::Private,
+            &[],
+            PointerPolicy::Pin(1),
+        );
+        let full: BytesRead = v.owner(verbs::PAGE_READ, &pin, desk());
+        assert_eq!(
+            full.cache_control.as_deref(),
+            Some("private, max-age=31536000, immutable")
+        );
+        let hit_page: BytesRead = v.owner(
+            verbs::PAGE_READ,
+            &PageRead {
+                if_none_match: full.etag.clone(),
+                ..pin
+            },
+            desk(),
+        );
+        assert_eq!(hit_page.not_modified, Some(true));
+        assert!(hit_page.bytes.is_empty());
     }
 }

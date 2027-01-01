@@ -29,7 +29,7 @@ use core_rows::scope::Place;
 use core_rows::store::{KindDecl, Shape};
 use model_ids::ModelIds;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{Deserialize, DeserializeOwned};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +59,7 @@ pub fn form_name(text: &str) -> Option<Name> {
 /// The steps of one typed form.
 #[derive(Clone)]
 struct Typed {
-    to_bytes: fn(Value) -> Result<Vec<u8>, String>,
+    to_bytes: fn(&Value) -> Result<Vec<u8>, String>,
     to_text: fn(&[u8]) -> Result<Value, String>,
     /// Writes out the short references in a call's JSON ([`ModelIds::write_out`]).
     write_out: fn(&ModelIds, &mut Value) -> Result<Option<model_ids::Unknown>, String>,
@@ -88,13 +88,17 @@ impl Typed {
     fn take(&self, model: &ModelIds, value: &Value) -> Result<Vec<u8>, NotTaken> {
         // Only the encoder sees expanded map keys. Diagnostics must use the
         // caller's field paths, never the whole id behind a short key.
-        let mut expanded = value.clone();
-        let unknown = (self.write_out)(model, &mut expanded).map_err(|why| NotTaken {
-            why,
-            at: (String::new(), self.fields().clone()),
-            unknown: false,
-        })?;
-        (self.to_bytes)(expanded).map_err(|first| {
+        let mut expanded = Cow::Borrowed(value);
+        let unknown = if model.is_empty() {
+            None
+        } else {
+            (self.write_out)(model, expanded.to_mut()).map_err(|why| NotTaken {
+                why,
+                at: (String::new(), self.fields().clone()),
+                unknown: false,
+            })?
+        };
+        (self.to_bytes)(&expanded).map_err(|first| {
             let (why, unknown) = said(&first, value, unknown);
             let at = crate::wants::place(&first, &why, value, self.fields());
             NotTaken { why, at, unknown }
@@ -216,7 +220,10 @@ impl OpenBody {
 
 /// The body read WHOLE as a `T`: the bytes are the one form of that value, never a prefix of a longer body.
 fn read_whole<T: Serialize + DeserializeOwned>(body: &[u8]) -> Option<T> {
-    let typed: T = postcard::from_bytes(body).ok()?;
+    let (typed, rest): (T, &[u8]) = postcard::take_from_bytes(body).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
     (postcard::to_allocvec(&typed).ok()? == body).then_some(typed)
 }
 
@@ -251,8 +258,8 @@ fn canonical_setting_key(verb: &Name, args: &mut Value) {
     }
 }
 
-fn text_to_bytes<T: Serialize + DeserializeOwned>(value: Value) -> Result<Vec<u8>, String> {
-    let typed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+fn text_to_bytes<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Vec<u8>, String> {
+    let typed = T::deserialize(value).map_err(|e| e.to_string())?;
     postcard::to_allocvec(&typed).map_err(|e| e.to_string())
 }
 
@@ -499,15 +506,28 @@ impl Forms {
     /// Every row inside `value` (an object of a row's fields: its kind, place, stamp and body, and its readers where
     /// the answer writes them) with its body written in its kind's open form as `open` gives it, where it has one.
     fn open_rows(&self, value: &mut Value, open: fn(&Forms, &Name, &[u8]) -> Option<Value>) {
+        if self.kinds.is_empty() {
+            return;
+        }
         match value {
-            Value::Array(items) => items.iter_mut().for_each(|item| self.open_rows(item, open)),
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    if matches!(item, Value::Array(_) | Value::Object(_)) {
+                        self.open_rows(item, open);
+                    }
+                }
+            }
             Value::Object(fields) => match self.opened(fields, open) {
                 Some(open) => {
                     fields.insert("body".into(), open);
                 }
-                None => fields
-                    .values_mut()
-                    .for_each(|field| self.open_rows(field, open)),
+                None => {
+                    for field in fields.values_mut() {
+                        if matches!(field, Value::Array(_) | Value::Object(_)) {
+                            self.open_rows(field, open);
+                        }
+                    }
+                }
             },
             _ => {}
         }
@@ -524,12 +544,14 @@ impl Forms {
             return None;
         }
         let kind = Name::parse(fields.get("kind")?.as_str()?).ok()?;
-        let body: Vec<u8> = fields
-            .get("body")?
-            .as_array()?
-            .iter()
-            .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
-            .collect::<Option<_>>()?;
+        if !self.kinds.contains_key(&kind) {
+            return None;
+        }
+        let items = fields.get("body")?.as_array()?;
+        let mut body = Vec::with_capacity(items.len());
+        for n in items {
+            body.push(u8::try_from(n.as_u64()?).ok()?);
+        }
         open(self, &kind, &body)
     }
 
@@ -602,11 +624,16 @@ impl Forms {
         }
         let taken = typed
             .take(&self.model, &value)
-            .or_else(|first| match as_bytes_field(value.clone(), from_input) {
-                Some(value) => typed
-                    .take(&self.model, &value)
-                    .map_err(|again| if again.unknown { again } else { first }),
-                None => Err(first),
+            .or_else(|first| {
+                if from_input.is_none() {
+                    return Err(first);
+                }
+                match as_bytes_field(value.clone(), from_input) {
+                    Some(value) => typed
+                        .take(&self.model, &value)
+                        .map_err(|again| if again.unknown { again } else { first }),
+                    None => Err(first),
+                }
             })
             .map_err(|not| refused(not.why, not.at));
         // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
@@ -724,7 +751,7 @@ impl Forms {
     /// the object, or the short reference of it or of its ids.
     pub(crate) fn outer_place(&self, mut value: Value) -> Result<Place, String> {
         let unknown = self.model.write_out::<Place>(&mut value)?;
-        serde_json::from_value(value.clone()).map_err(|e| said(&e.to_string(), &value, unknown).0)
+        Place::deserialize(&value).map_err(|e| said(&e.to_string(), &value, unknown).0)
     }
 
     /// Every verb with two typed forms, walked or declared, in ascending verb name.

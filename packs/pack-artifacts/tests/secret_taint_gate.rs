@@ -124,6 +124,8 @@ fn serve_range(artifact: &RowKey, pointer: Pointer, from: u64, len: Option<u64>)
         path: String::new(),
         from,
         len,
+        encoding: None,
+        if_none_match: None,
     }
 }
 
@@ -134,6 +136,22 @@ fn keep_secret(v: &mut Vault, tag: &str, value: &str) -> Id {
         &[Name::new("artifacts.publish")],
         value.as_bytes(),
     )
+}
+
+#[test]
+fn a_matching_range_etag_does_not_bypass_new_secret_taint() {
+    let mut v = vault();
+    let secret = "custodied-after-first-read-449922";
+    let (key, up) = upload(&mut v, None, &format!("head {secret}"));
+    publish_file(&mut v, up.file, 1, Pointer::Published, Tier::Private);
+    let mut ask = serve_range(&key, Pointer::Published, 0, Some(4));
+    let before: BytesRead = v.owner(verbs::SERVE, &ask, home());
+    ask.if_none_match = Some(before.etag.expect("range ETag"));
+    keep_secret(&mut v, "after-read", secret);
+    assert_eq!(
+        word(v.owner_answer(verbs::SERVE, &ask, home())),
+        words::SECRET_TAINTED
+    );
 }
 
 #[test]
@@ -465,6 +483,8 @@ fn tree_publish_and_tree_read_enforce_taint_and_hide_taint_from_unauthorized_cal
         path: path.into(),
         from,
         len,
+        encoding: None,
+        if_none_match: None,
     };
 
     // Before custody: Ned reads both entries; Ula is unauthorized (NO_TREE_ENTRY).

@@ -72,9 +72,27 @@ pub(crate) fn cut(text: &str, bytes: usize) -> &str {
 /// The mark of an address, a script or a network call that a text holds, if it holds one, and the word that holds
 /// it, as the guard read it.
 fn address_mark(text: &str) -> Option<(&'static str, String)> {
+    // Fast path: every mark in `MARKS_ANYWHERE`, `MARKS_AT_A_WORD`, `word_mark`, and
+    // `mark_across_a_break` requires at least one of `:/\<( .` OR `xmlhttprequest` (>= 14 bytes with `x`/`X`).
+    let bytes = text.as_bytes();
+    let has_trigger = bytes
+        .iter()
+        .any(|&b| matches!(b, b':' | b'/' | b'\\' | b'<' | b'(' | b'.'));
+    if !has_trigger && (bytes.len() < 14 || !bytes.iter().any(|&b| b == b'x' || b == b'X')) {
+        return None;
+    }
     // As a host reads it: a backslash is a slash (`http:\\host\x` is `http://host/x`), and a character below
     // U+0020 that is no white space is not there (a parser of addresses drops it; white space still ends a word).
-    let lower: String = text.to_ascii_lowercase().chars().filter(|c| *c >= ' ' || c.is_whitespace()).map(|c| if c == '\\' { '/' } else { c }).collect();
+    let mut lower = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c >= ' ' || c.is_whitespace() {
+            lower.push(if c == '\\' {
+                '/'
+            } else {
+                c.to_ascii_lowercase()
+            });
+        }
+    }
     let anywhere = lower.split(char::is_whitespace).find_map(|word| MARKS_ANYWHERE.iter().find(|mark| word.contains(**mark)).map(|mark| (*mark, word)));
     let at_a_word = || lower.split(|c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(|word| word_mark(word).map(|mark| (mark, word)));
     anywhere.or_else(at_a_word).map(shown).or_else(|| mark_across_a_break(&lower))
@@ -236,6 +254,9 @@ pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
 /// wire's fix 11257: never refused for its length). The decode frames at a fixed bound, since it cannot be handed
 /// the Setting; this frames at the Setting's value first, wherever a text block sits (a tree, a render, a segment).
 pub(crate) fn reframe_literals(json: &mut Value, text_max: usize) -> Result<(), Refusal> {
+    if text_max == usize::MAX {
+        return Ok(());
+    }
     let mut stack = vec![json];
     while let Some(value) = stack.pop() {
         match value {
@@ -301,6 +322,51 @@ pub(crate) fn check(
     reframe_literals(&mut json, bounds.text_max)?;
     let lens: GeneratedLens =
         serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
+    check_decoded(file, lens, &limits)
+}
+
+/// Zero-allocation byte counter for validating serialized tree size against `lens.file_bytes_max`.
+struct CountWriter(usize);
+
+impl std::io::Write for CountWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Checks a programmatically constructed lens (such as the default view) without JSON
+/// round-tripping through `serde_json::to_string` -> `Value` -> `GeneratedLens`.
+pub(crate) fn check_built(
+    file: &LensFile,
+    lens: GeneratedLens,
+    policy: impl Into<LensLimits>,
+) -> Result<CheckedFile, Refusal> {
+    let limits = policy.into();
+    let mut counter = CountWriter(0);
+    serde_json::to_writer(&mut counter, &lens)
+        .map_err(|why| refused(format!("the tree does not encode: {why}")))?;
+    let bytes = counter.0
+        + file.intent.len()
+        + file.reads.iter().map(|read| read.args.len()).sum::<usize>()
+        + file
+            .actions
+            .iter()
+            .map(|action| action.input.len())
+            .sum::<usize>();
+    limits.file(bytes, file.reads.len() + file.actions.len())?;
+    check_decoded(file, lens, &limits)
+}
+
+fn check_decoded(
+    file: &LensFile,
+    lens: GeneratedLens,
+    limits: &LensLimits,
+) -> Result<CheckedFile, Refusal> {
+    let bounds = &limits.wire;
     limits
         .check(&lens)
         .map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;

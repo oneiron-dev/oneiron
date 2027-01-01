@@ -11,8 +11,11 @@
 //! descriptor ([`GeneratedUiCatalogDescriptor::lens_atom_kit`]), not the only
 //! legal catalog.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, LazyLock, RwLock};
 
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::genui_expr::validate_prop_expressions;
@@ -219,11 +222,45 @@ fn serialize_props<S: Serializer>(
     serializer.serialize_newtype_struct(NEWTYPE_PROPS, props)
 }
 
+const VALIDATOR_CACHE_CAP: usize = 256;
+
+static VALIDATOR_CACHE: LazyLock<RwLock<HashMap<BlobHash, Option<Arc<jsonschema::Validator>>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
 impl GeneratedUiComponentSchema {
     /// Whether `props` meets this declaration's schema. A schema that does not
     /// compile admits nothing, so its component lowers to text.
+    /// Compiled Draft 2020-12 validators are cached by schema content hash.
     pub(super) fn admits(&self, props: &serde_json::Value) -> bool {
-        jsonschema::draft202012::new(&self.schema).is_ok_and(|validator| validator.is_valid(props))
+        match &self.schema {
+            serde_json::Value::Object(map) if map.is_empty() => return true,
+            serde_json::Value::Bool(allowed) => return *allowed,
+            _ => {}
+        }
+        let Ok(bytes) = serde_json::to_vec(&self.schema) else {
+            return false;
+        };
+        let key = BlobHash::of(&bytes);
+        if let Ok(guard) = VALIDATOR_CACHE.read()
+            && let Some(cached) = guard.get(&key)
+        {
+            return cached
+                .as_ref()
+                .is_some_and(|validator| validator.is_valid(props));
+        }
+        let compiled = jsonschema::draft202012::new(&self.schema)
+            .ok()
+            .map(Arc::new);
+        let valid = compiled
+            .as_ref()
+            .is_some_and(|validator| validator.is_valid(props));
+        if let Ok(mut guard) = VALIDATOR_CACHE.write() {
+            if guard.len() >= VALIDATOR_CACHE_CAP && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(key, compiled);
+        }
+        valid
     }
 }
 
@@ -533,8 +570,26 @@ mod tests {
     }
 }
 
-pub(super) static STOCK: std::sync::LazyLock<Vec<GeneratedUiComponentSchema>> =
-    std::sync::LazyLock::new(stock_components);
+pub(super) static STOCK: LazyLock<Vec<GeneratedUiComponentSchema>> =
+    LazyLock::new(stock_components);
+
+static STOCK_VALIDATORS: LazyLock<Vec<Option<Arc<jsonschema::Validator>>>> = LazyLock::new(|| {
+    STOCK
+        .iter()
+        .map(|declared| {
+            jsonschema::draft202012::new(&declared.schema)
+                .ok()
+                .map(Arc::new)
+        })
+        .collect()
+});
+
+pub(super) fn stock_admits(index: usize, props: &serde_json::Value) -> bool {
+    STOCK_VALIDATORS
+        .get(index)
+        .and_then(Option::as_ref)
+        .is_some_and(|validator| validator.is_valid(props))
+}
 
 fn stock_components() -> Vec<GeneratedUiComponentSchema> {
     use serde_json::json;

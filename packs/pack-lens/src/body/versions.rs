@@ -13,9 +13,10 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The named facts of a version's entity: its slot and its fingerprint, so that a list reads no document.
 const FIELD_PACK: &str = "slot.pack";
@@ -92,16 +93,28 @@ impl LensBody {
         done(&self.checked(cx, &file)?.answer()?, Batch::new())
     }
 
-    /// The frozen file of a version, as this act's view shows it: none for a version that is not there, is not a
-    /// lens, is outside the place of the call, or whose document the reader is not shown.
-    pub(super) fn file_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, version: Id) -> Option<LensFile> {
+    /// The frozen file of a version and its content digest, as this act's view shows it: none for a version
+    /// that is not there, is not a lens, is outside the place of the call, or whose document the reader is not shown.
+    pub(super) fn file_of_cached(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        version: Id,
+    ) -> Option<(Arc<LensFile>, BlobHash)> {
         // Through Memory's own read: a version that is archived, deleted or being erased is not there.
         let row = core
             .memory()
             .read_row(view, &RowKey::by_id(TABLE_ENTITY, version))
             .filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
         row.read::<EntityBody>()?;
-        serde_json::from_str(&core.memory().read_document(view, EntityId(version))?).ok()
+        let doc = core.memory().read_document(view, EntityId(version))?;
+        let hash = BlobHash::of(doc.as_bytes());
+        if let Some(cached) = self.cached_file(&hash) {
+            return Some((cached, hash));
+        }
+        let parsed: LensFile = serde_json::from_str(&doc).ok()?;
+        Some((self.cache_file(hash, parsed), hash))
     }
 
     pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
@@ -219,7 +232,20 @@ impl LensBody {
         let fingerprint = row.read::<EntityBody>().as_ref().and_then(fingerprint_of).ok_or_else(|| no_such("version"))?;
         // A reader whose view is narrowed below the document gets the version's ids and no tree.
         // The prompt travels only when the caller says so; the hash is of the file as it leaves.
-        let file = self.file_of(cx, view, core, args.version).map(|file| if args.with_intent { file } else { LensFile { intent: String::new(), ..file } });
+        let file = core
+            .memory()
+            .read_document(view, EntityId(args.version))
+            .and_then(|doc| serde_json::from_str::<LensFile>(&doc).ok())
+            .map(|file| {
+                if args.with_intent {
+                    file
+                } else {
+                    LensFile {
+                        intent: String::new(),
+                        ..file
+                    }
+                }
+            });
         let file_hash = file.as_ref().map(|file| Id::of(PURPOSE_FINGERPRINT, &[b"file", &postcard::to_allocvec(file).expect("a lens file is plain data")]));
         done(&Exported { version: args.version, fingerprint, file, file_hash, proposer: Some(row.stamp.who) }, Batch::new())
     }

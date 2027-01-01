@@ -13,7 +13,8 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The kinds of row `artifacts` keeps.
 pub mod kinds {
@@ -192,24 +193,258 @@ pub enum TreeAt {
 }
 
 /// `artifacts.tree.read`: a stretch of the entry at `path` (`len` none: to the end).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeReadAsked {
     pub artifact: RowKey,
     pub at: TreeAt,
     pub path: String,
     pub from: u64,
     pub len: Option<u64>,
+    /// Optional wire encoding for `EntryRead`: `"raw"` (default) or `"base64"`.
+    pub encoding: Option<String>,
+    /// Optional HTTP-style `If-None-Match` ETag for zero-I/O 304 short-circuiting.
+    pub if_none_match: Option<String>,
+}
+
+impl Serialize for TreeReadAsked {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra =
+                usize::from(self.encoding.is_some()) + usize::from(self.if_none_match.is_some());
+            let mut s = to.serialize_struct("TreeReadAsked", 5 + extra)?;
+            s.serialize_field("artifact", &self.artifact)?;
+            s.serialize_field("at", &self.at)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("from", &self.from)?;
+            s.serialize_field("len", &self.len)?;
+            if self.encoding.is_some() {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if self.if_none_match.is_some() {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.if_none_match.is_some() {
+                2
+            } else if self.encoding.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("TreeReadAsked", 5 + tail)?;
+            s.serialize_field("artifact", &self.artifact)?;
+            s.serialize_field("at", &self.at)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("from", &self.from)?;
+            s.serialize_field("len", &self.len)?;
+            if tail >= 1 {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TreeReadAsked {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "TreeReadAsked")]
+            struct Human {
+                artifact: RowKey,
+                at: TreeAt,
+                path: String,
+                from: u64,
+                len: Option<u64>,
+                #[serde(default)]
+                encoding: Option<String>,
+                #[serde(default)]
+                if_none_match: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                artifact: h.artifact,
+                at: h.at,
+                path: h.path,
+                from: h.from,
+                len: h.len,
+                encoding: h.encoding,
+                if_none_match: h.if_none_match,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                artifact: RowKey,
+                at: TreeAt,
+                path: String,
+                from: u64,
+                len: Option<u64>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                encoding: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                if_none_match: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                artifact: w.artifact,
+                at: w.at,
+                path: w.path,
+                from: w.from,
+                len: w.len,
+                encoding: w.encoding,
+                if_none_match: w.if_none_match,
+            })
+        }
+    }
 }
 
 /// What `artifacts.tree.read` answers: the version the tree is of, the entry's path, the hash and the length of the
 /// WHOLE entry, and the stretch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryRead {
     pub version: u64,
     pub path: String,
     pub hash: BlobHash,
     pub total: u64,
     pub bytes: Vec<u8>,
+    /// Populated instead of `bytes` when `TreeReadAsked.encoding == Some("base64")`.
+    pub bytes_b64: Option<String>,
+    /// `Some(true)` when `if_none_match` matched the content ETag (no blob read performed).
+    pub not_modified: Option<bool>,
+    /// Strong content-addressed ETag (`"<blake3>"` or `"<blake3>:<from>-<end>"`).
+    pub etag: Option<String>,
+    /// HTTP-style cache directive (`immutable` for pinned versions, `private, no-cache` for mutable pointers).
+    pub cache_control: Option<String>,
+}
+
+impl Serialize for EntryRead {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra = usize::from(self.bytes_b64.is_some())
+                + usize::from(self.not_modified.is_some())
+                + usize::from(self.etag.is_some())
+                + usize::from(self.cache_control.is_some());
+            let mut s = to.serialize_struct("EntryRead", 5 + extra)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("hash", &self.hash)?;
+            s.serialize_field("total", &self.total)?;
+            s.serialize_field("bytes", &self.bytes)?;
+            if self.bytes_b64.is_some() {
+                s.serialize_field("bytes_b64", &self.bytes_b64)?;
+            }
+            if self.not_modified.is_some() {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if self.etag.is_some() {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            if self.cache_control.is_some() {
+                s.serialize_field("cache_control", &self.cache_control)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.cache_control.is_some() {
+                4
+            } else if self.etag.is_some() {
+                3
+            } else if self.not_modified.is_some() {
+                2
+            } else if self.bytes_b64.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("EntryRead", 5 + tail)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("hash", &self.hash)?;
+            s.serialize_field("total", &self.total)?;
+            s.serialize_field("bytes", &self.bytes)?;
+            if tail >= 1 {
+                s.serialize_field("bytes_b64", &self.bytes_b64)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if tail >= 3 {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            if tail >= 4 {
+                s.serialize_field("cache_control", &self.cache_control)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for EntryRead {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "EntryRead")]
+            struct Human {
+                version: u64,
+                path: String,
+                hash: BlobHash,
+                total: u64,
+                bytes: Vec<u8>,
+                #[serde(default)]
+                bytes_b64: Option<String>,
+                #[serde(default)]
+                not_modified: Option<bool>,
+                #[serde(default)]
+                etag: Option<String>,
+                #[serde(default)]
+                cache_control: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                version: h.version,
+                path: h.path,
+                hash: h.hash,
+                total: h.total,
+                bytes: h.bytes,
+                bytes_b64: h.bytes_b64,
+                not_modified: h.not_modified,
+                etag: h.etag,
+                cache_control: h.cache_control,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                version: u64,
+                path: String,
+                hash: BlobHash,
+                total: u64,
+                bytes: Vec<u8>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                bytes_b64: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                not_modified: Option<bool>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                etag: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                cache_control: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                version: w.version,
+                path: w.path,
+                hash: w.hash,
+                total: w.total,
+                bytes: w.bytes,
+                bytes_b64: w.bytes_b64,
+                not_modified: w.not_modified,
+                etag: w.etag,
+                cache_control: w.cache_control,
+            })
+        }
+    }
 }
 
 /// What `artifacts.admits` answers for a pointer (`PointerNamed`): whether its tier lets the proved actor of the

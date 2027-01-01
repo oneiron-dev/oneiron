@@ -48,7 +48,16 @@ fn rows_of_the_publish(publish: &Publish, file: Id) -> Vec<RowKey> {
 }
 
 fn serve_of(artifact: &RowKey) -> Serve {
-    Serve { artifact: artifact.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None }
+    Serve {
+        artifact: artifact.clone(),
+        pointer: Pointer::Published,
+        link: None,
+        path: String::new(),
+        from: 0,
+        len: None,
+        encoding: None,
+        if_none_match: None,
+    }
 }
 
 /// The Owner's own publish of one version at the tier of the place's members: by the shipped table it goes with no

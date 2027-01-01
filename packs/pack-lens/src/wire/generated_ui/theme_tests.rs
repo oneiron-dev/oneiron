@@ -206,6 +206,7 @@ fn about() -> RenderArgs {
             view: crate::builtin::VIEW_ABOUT.into(),
         }),
         surface: String::new(),
+        if_none_match: None,
     }
 }
 

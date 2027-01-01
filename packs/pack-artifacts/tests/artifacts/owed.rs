@@ -93,7 +93,16 @@ fn a_member_still_reads_a_comment_after_its_thread_changed_and_is_still_served_a
     let pinned = FileVersion { file: first.file, version: 1 };
     let _: FileVersion = vault.done_by(Some(ned.key), verbs::VERSION_ARCHIVE, &pinned, home());
     let _: FileVersion = vault.done_by(Some(ned.key), verbs::VERSION_RESTORE, &pinned, home());
-    let serve = Serve { artifact: file, pointer: Pointer::Published, link: None, path: "notes.txt".into(), from: 0, len: None };
+    let serve = Serve {
+        artifact: file,
+        pointer: Pointer::Published,
+        link: None,
+        path: "notes.txt".into(),
+        from: 0,
+        len: None,
+        encoding: None,
+        if_none_match: None,
+    };
     let served: BytesRead = vault.done_by(Some(ned.key), verbs::SERVE, &serve, home());
     assert_eq!(served.bytes, format!("{FILE_WORDS}\n").into_bytes(), "served under the export's own name as a path");
     let wrong_path = Serve { path: "../notes.txt".into(), ..serve };

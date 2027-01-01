@@ -10,7 +10,8 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The forms other packs write or read: the port `artifacts.kind`, and the reads of a published tree.
 pub use forms_artifacts::{
@@ -140,8 +141,8 @@ pub struct ReadAsked {
     pub encoding: Option<String>,
 }
 
-/// What `artifacts.read` and `artifacts.serve` answer: the stretch, and what names the whole.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What `artifacts.read`, `artifacts.serve`, and `artifacts.page.read` answer: the stretch, and what names the whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BytesRead {
     pub version: u64,
     /// The hash and the length of the WHOLE of the version's bytes.
@@ -150,9 +151,145 @@ pub struct BytesRead {
     pub name: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
     pub bytes_b64: Option<String>,
+    /// `Some(true)` when `if_none_match` matched the content ETag (no blob read performed).
+    pub not_modified: Option<bool>,
+    /// Strong content-addressed ETag (`"<blake3>"` or `"<blake3>:<from>-<end>"`).
+    pub etag: Option<String>,
+    /// HTTP-style cache directive (`immutable` for pinned versions, `private, no-cache` for mutable heads/pointers).
+    pub cache_control: Option<String>,
+}
+
+impl Serialize for BytesRead {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra = usize::from(self.bytes_b64.is_some())
+                + usize::from(self.not_modified.is_some())
+                + usize::from(self.etag.is_some())
+                + usize::from(self.cache_control.is_some());
+            let mut s = to.serialize_struct("BytesRead", 6 + extra)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("hash", &self.hash)?;
+            s.serialize_field("total", &self.total)?;
+            s.serialize_field("name", &self.name)?;
+            s.serialize_field("media_type", &self.media_type)?;
+            s.serialize_field("bytes", &self.bytes)?;
+            if self.bytes_b64.is_some() {
+                s.serialize_field("bytes_b64", &self.bytes_b64)?;
+            }
+            if self.not_modified.is_some() {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if self.etag.is_some() {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            if self.cache_control.is_some() {
+                s.serialize_field("cache_control", &self.cache_control)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.cache_control.is_some() {
+                4
+            } else if self.etag.is_some() {
+                3
+            } else if self.not_modified.is_some() {
+                2
+            } else if self.bytes_b64.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("BytesRead", 6 + tail)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("hash", &self.hash)?;
+            s.serialize_field("total", &self.total)?;
+            s.serialize_field("name", &self.name)?;
+            s.serialize_field("media_type", &self.media_type)?;
+            s.serialize_field("bytes", &self.bytes)?;
+            if tail >= 1 {
+                s.serialize_field("bytes_b64", &self.bytes_b64)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if tail >= 3 {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            if tail >= 4 {
+                s.serialize_field("cache_control", &self.cache_control)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BytesRead {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "BytesRead")]
+            struct Human {
+                version: u64,
+                hash: BlobHash,
+                total: u64,
+                name: String,
+                media_type: String,
+                bytes: Vec<u8>,
+                #[serde(default)]
+                bytes_b64: Option<String>,
+                #[serde(default)]
+                not_modified: Option<bool>,
+                #[serde(default)]
+                etag: Option<String>,
+                #[serde(default)]
+                cache_control: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                version: h.version,
+                hash: h.hash,
+                total: h.total,
+                name: h.name,
+                media_type: h.media_type,
+                bytes: h.bytes,
+                bytes_b64: h.bytes_b64,
+                not_modified: h.not_modified,
+                etag: h.etag,
+                cache_control: h.cache_control,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                version: u64,
+                hash: BlobHash,
+                total: u64,
+                name: String,
+                media_type: String,
+                bytes: Vec<u8>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                bytes_b64: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                not_modified: Option<bool>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                etag: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                cache_control: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                version: w.version,
+                hash: w.hash,
+                total: w.total,
+                name: w.name,
+                media_type: w.media_type,
+                bytes: w.bytes,
+                bytes_b64: w.bytes_b64,
+                not_modified: w.not_modified,
+                etag: w.etag,
+                cache_control: w.cache_control,
+            })
+        }
+    }
 }
 
 /// `artifacts.data.set`: compare with revision zero to create only, or omit for an unconditional set.
@@ -436,7 +573,7 @@ pub struct Pointed {
 
 /// `artifacts.serve`: a stretch of what a pointer pins, judged again at every call (`len` none: to the end).
 /// `path`: empty for a pinned file; a tree's relative path is not built. `link`: a link's token, for the link tier.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Serve {
     pub artifact: RowKey,
     pub pointer: Pointer,
@@ -444,6 +581,112 @@ pub struct Serve {
     pub path: String,
     pub from: u64,
     pub len: Option<u64>,
+    /// Optional wire encoding: `"raw"` (default) or `"base64"`.
+    pub encoding: Option<String>,
+    /// Optional HTTP-style `If-None-Match` ETag for zero-I/O 304 short-circuiting.
+    pub if_none_match: Option<String>,
+}
+
+impl Serialize for Serve {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra =
+                usize::from(self.encoding.is_some()) + usize::from(self.if_none_match.is_some());
+            let mut s = to.serialize_struct("Serve", 6 + extra)?;
+            s.serialize_field("artifact", &self.artifact)?;
+            s.serialize_field("pointer", &self.pointer)?;
+            s.serialize_field("link", &self.link)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("from", &self.from)?;
+            s.serialize_field("len", &self.len)?;
+            if self.encoding.is_some() {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if self.if_none_match.is_some() {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.if_none_match.is_some() {
+                2
+            } else if self.encoding.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("Serve", 6 + tail)?;
+            s.serialize_field("artifact", &self.artifact)?;
+            s.serialize_field("pointer", &self.pointer)?;
+            s.serialize_field("link", &self.link)?;
+            s.serialize_field("path", &self.path)?;
+            s.serialize_field("from", &self.from)?;
+            s.serialize_field("len", &self.len)?;
+            if tail >= 1 {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Serve {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "Serve")]
+            struct Human {
+                artifact: RowKey,
+                pointer: Pointer,
+                link: Option<String>,
+                path: String,
+                from: u64,
+                len: Option<u64>,
+                #[serde(default)]
+                encoding: Option<String>,
+                #[serde(default)]
+                if_none_match: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                artifact: h.artifact,
+                pointer: h.pointer,
+                link: h.link,
+                path: h.path,
+                from: h.from,
+                len: h.len,
+                encoding: h.encoding,
+                if_none_match: h.if_none_match,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                artifact: RowKey,
+                pointer: Pointer,
+                link: Option<String>,
+                path: String,
+                from: u64,
+                len: Option<u64>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                encoding: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                if_none_match: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                artifact: w.artifact,
+                pointer: w.pointer,
+                link: w.link,
+                path: w.path,
+                from: w.from,
+                len: w.len,
+                encoding: w.encoding,
+                if_none_match: w.if_none_match,
+            })
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -496,11 +739,127 @@ pub struct Shared {
     pub named: Vec<Id>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageRead {
     pub file: Id,
     /// None is the desk, not an external link.
     pub share: Option<Id>,
+    /// Optional byte offset for range streaming (defaults to `0`).
+    pub from: Option<u64>,
+    /// Optional byte length for range streaming (`None` reads to the end).
+    pub len: Option<u64>,
+    /// Optional wire encoding: `"raw"` (default) or `"base64"`.
+    pub encoding: Option<String>,
+    /// Optional HTTP-style `If-None-Match` ETag for zero-I/O 304 short-circuiting.
+    pub if_none_match: Option<String>,
+}
+
+impl Serialize for PageRead {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra = usize::from(self.from.is_some())
+                + usize::from(self.len.is_some())
+                + usize::from(self.encoding.is_some())
+                + usize::from(self.if_none_match.is_some());
+            let mut s = to.serialize_struct("PageRead", 2 + extra)?;
+            s.serialize_field("file", &self.file)?;
+            s.serialize_field("share", &self.share)?;
+            if self.from.is_some() {
+                s.serialize_field("from", &self.from)?;
+            }
+            if self.len.is_some() {
+                s.serialize_field("len", &self.len)?;
+            }
+            if self.encoding.is_some() {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if self.if_none_match.is_some() {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.if_none_match.is_some() {
+                4
+            } else if self.encoding.is_some() {
+                3
+            } else if self.len.is_some() {
+                2
+            } else if self.from.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("PageRead", 2 + tail)?;
+            s.serialize_field("file", &self.file)?;
+            s.serialize_field("share", &self.share)?;
+            if tail >= 1 {
+                s.serialize_field("from", &self.from)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("len", &self.len)?;
+            }
+            if tail >= 3 {
+                s.serialize_field("encoding", &self.encoding)?;
+            }
+            if tail >= 4 {
+                s.serialize_field("if_none_match", &self.if_none_match)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PageRead {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "PageRead")]
+            struct Human {
+                file: Id,
+                share: Option<Id>,
+                #[serde(default)]
+                from: Option<u64>,
+                #[serde(default)]
+                len: Option<u64>,
+                #[serde(default)]
+                encoding: Option<String>,
+                #[serde(default)]
+                if_none_match: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                file: h.file,
+                share: h.share,
+                from: h.from,
+                len: h.len,
+                encoding: h.encoding,
+                if_none_match: h.if_none_match,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                file: Id,
+                share: Option<Id>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                from: Option<u64>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                len: Option<u64>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                encoding: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                if_none_match: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                file: w.file,
+                share: w.share,
+                from: w.from,
+                len: w.len,
+                encoding: w.encoding,
+                if_none_match: w.if_none_match,
+            })
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub type ThemeDelta = serde_json::Map<String, Value>;
 
@@ -107,14 +108,14 @@ impl ThemeProvider {
 
 // Count from March 1 of year 0 in 400-year Gregorian eras. Putting February
 // last means the leap day cannot move any earlier month's start.
-fn utc_month(at: Moment) -> u8 {
+pub(super) fn utc_month(at: Moment) -> u8 {
     let day = (at.0 / 86_400_000 + 719_468) % 146_097;
     let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
     let ordinal = day - (365 * year + year / 4 - year / 100);
     (((5 * ordinal + 2) / 153 + 2) % 12 + 1) as u8
 }
 
-pub(super) fn house() -> Value {
+static HOUSE: LazyLock<ThemeDelta> = LazyLock::new(|| {
     json!({
         "look": {
             "variant":"Day", "mood":"calm", "texture":"tea-paper",
@@ -134,6 +135,13 @@ pub(super) fn house() -> Value {
             "divider":"hairline", "empty_state":"plain"
         }
     })
+    .as_object()
+    .expect("house")
+    .clone()
+});
+
+pub(super) fn house() -> &'static ThemeDelta {
+    &HOUSE
 }
 
 fn hourlight(variant: &str, surface: &str, night: bool) -> Value {
@@ -164,14 +172,13 @@ fn hourlight(variant: &str, surface: &str, night: bool) -> Value {
 
 impl Default for ThemeProvider {
     fn default() -> Self {
-        let mut overlays = BTreeMap::new();
+        let mut overlays = BTreeMap::from([("Tea Paper".to_owned(), house().clone())]);
         let mut add = |id: &str, value: Value| {
             let Value::Object(delta) = value else {
                 unreachable!()
             };
             overlays.insert(id.to_owned(), delta);
         };
-        add("Tea Paper", house());
         add(
             "Lamplight",
             json!({

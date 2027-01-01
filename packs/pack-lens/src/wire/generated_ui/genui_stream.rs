@@ -562,6 +562,17 @@ impl GeneratedUiStream {
         }
     }
 
+    /// Consumes the stream without cloning a completed render or fallback payload.
+    #[must_use]
+    pub fn into_outcome(self) -> GeneratedUiStreamOutcome {
+        match self.phase {
+            Phase::Awaiting => GeneratedUiStreamOutcome::Text(self.text),
+            Phase::Arriving(arriving) => GeneratedUiStreamOutcome::Partial(arriving.partial()),
+            Phase::Complete(render) => GeneratedUiStreamOutcome::Render(render),
+            Phase::Fallback(fallback) => GeneratedUiStreamOutcome::Fallback(fallback),
+        }
+    }
+
     /// The complete card, or the error a stream that ended short of one gets.
     pub fn into_render(self) -> Result<GeneratedUiRender> {
         match self.phase {

@@ -1435,6 +1435,7 @@ mod p25 {
             &RenderArgs {
                 what: RenderWhat::Version(proposed.version),
                 surface: String::new(),
+                if_none_match: None,
             },
             place,
         );
@@ -1561,6 +1562,116 @@ mod p25 {
         );
         check_chart_refused(&mut vault, "card-bad-url-label", evil_url, "token:accent");
         check_chart_refused(&mut vault, "card-bad-url-color", "Sales", evil_url);
+    }
+
+    #[test]
+    fn an_unmasked_render_and_its_etag_are_not_reused_for_another_caller() {
+        use crate::forms::{RenderArgs, RenderWhat, Rendered, Slot};
+        use crate::verbs;
+
+        let (mut vault, place, _) = p25_vault_and_turn();
+        let member = vault.let_in("reader", Some(place));
+        let worn = json!({"person": {
+            "style": {"medium": "private-ink"},
+            "avatars": {"a": [{"cast": "private-cast", "variant": "noon"}]}
+        }});
+        vault.put_setting(keys::THEME_WORN, Setting::Text(worn.to_string()));
+        let mut args = RenderArgs {
+            what: RenderWhat::Slot(Slot {
+                pack: crate::PACK,
+                view: crate::builtin::VIEW_ABOUT.into(),
+            }),
+            surface: String::new(),
+            if_none_match: None,
+        };
+        let owner: Rendered = vault.owner(verbs::RENDER, &args, place);
+        assert!(owner.render.contains("private-ink"));
+        assert!(owner.render.contains("private-cast"));
+        args.if_none_match = Some(owner.etag.expect("unmasked ETag"));
+        let public: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &args, place);
+        assert_eq!(public.not_modified, None);
+        assert_ne!(public.etag, args.if_none_match);
+        assert!(!public.render.is_empty());
+        assert!(!public.render.contains("privateTheme"));
+        assert!(!public.render.contains("private-ink"));
+        assert!(!public.render.contains("private-cast"));
+    }
+
+    #[test]
+    fn a_warm_render_obeys_a_new_expression_work_limit_before_matching_its_etag() {
+        use crate::forms::{LensFile, Proposed, RenderArgs, RenderWhat, Rendered, Slot};
+        use crate::{verbs, words};
+
+        let (mut vault, place, _) = p25_vault_and_turn();
+        let mut node = p25_chart_node("sales", "Sales", "token:accent");
+        let LensAtom::Component(chart) = &mut node.atom else {
+            unreachable!()
+        };
+        chart.props["width"] = json!({"$computed":"sum", "args":{"of":[40, 40]}});
+        let file = LensFile {
+            slot: Slot {
+                pack: crate::PACK,
+                view: "chart".into(),
+            },
+            tree: serde_json::to_string(&GeneratedLens::new(node).unwrap()).unwrap(),
+            reads: Vec::new(),
+            actions: Vec::new(),
+            intent: String::new(),
+        };
+        let proposed: Proposed = vault.owner_at(verbs::PROPOSE, &file, place);
+        let mut args = RenderArgs {
+            what: RenderWhat::Version(proposed.version),
+            surface: String::new(),
+            if_none_match: None,
+        };
+        let first: Rendered = vault.owner(verbs::RENDER, &args, place);
+        args.if_none_match = Some(first.etag.expect("render ETag"));
+        vault.put_setting(keys::EXPRESSION_WORK_MAX, Setting::Int(1));
+        let denied = proofs_host::refused(vault.owner_answer(verbs::RENDER, &args, place));
+        assert_eq!(denied.word, words::OVER_BOUND);
+    }
+
+    #[test]
+    fn render_etag_short_circuits_and_preserves_tail_codec_round_trip() {
+        use crate::forms::{RenderArgs, RenderWhat, Rendered, Slot};
+
+        let (mut vault, place, _) = p25_vault_and_turn();
+        let slot = Slot {
+            pack: crate::PACK,
+            view: crate::builtin::VIEW_ABOUT.into(),
+        };
+        let first: Rendered = vault.owner(
+            crate::verbs::RENDER,
+            &RenderArgs {
+                what: RenderWhat::Slot(slot.clone()),
+                surface: String::new(),
+                if_none_match: None,
+            },
+            place,
+        );
+        assert!(!first.render.is_empty());
+        assert!(first.not_modified.is_none());
+        let etag = first.etag.clone().expect("lens.render emits strong ETag");
+
+        // Warm cached render + matching If-None-Match short-circuits render payload.
+        let hit: Rendered = vault.owner(
+            crate::verbs::RENDER,
+            &RenderArgs {
+                what: RenderWhat::Slot(slot),
+                surface: String::new(),
+                if_none_match: Some(etag.clone()),
+            },
+            place,
+        );
+        assert_eq!(hit.not_modified, Some(true));
+        assert!(hit.render.is_empty());
+        assert!(hit.reads.is_empty());
+        assert_eq!(hit.etag.as_deref(), Some(etag.as_str()));
+
+        // Tail-cascading postcard codec preserves alignment when not_modified is None and etag is Some.
+        let bytes = postcard::to_allocvec(&first).expect("Rendered encodes");
+        let decoded: Rendered = postcard::from_bytes(&bytes).expect("Rendered decodes");
+        assert_eq!(decoded, first);
     }
 }
 
@@ -1734,6 +1845,7 @@ mod up3 {
             let args = RenderArgs {
                 what: RenderWhat::Slot(slot.clone()),
                 surface: String::new(),
+                if_none_match: None,
             };
             let drawn: Rendered = vault.owner(verbs::RENDER, &args, place());
             (drawn.source, drawn.version, drawn.render.contains(WORDS))

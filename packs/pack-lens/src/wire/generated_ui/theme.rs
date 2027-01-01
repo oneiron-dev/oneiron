@@ -1,11 +1,15 @@
 //! Source-side resolution of `lens.theme.worn`. The host supplies a provider,
 //! the Gate supplies Settings and the private-render Grant, never a surface.
-use super::{ThemeChoice, ThemeDelta, ThemeProvider, theme_provider::house};
+use super::{
+    ThemeChoice, ThemeDelta, ThemeProvider,
+    theme_provider::{house, utc_month},
+};
 use crate::forms::{AvatarCastRef, ThemeProjection, ThemeV1, ThemeWornLayers, ViewerOverride};
 use crate::{Error, Result, keys};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::BlobHash;
 use core_pack_api::{ActContext, CoreCalls, SettingsInForce};
 use serde::Serialize;
 use serde_json::Value;
@@ -39,7 +43,7 @@ pub struct ResolvedTheme {
     pub(crate) private: Option<PrivateTheme>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PrivateTheme {
     pub style: BTreeMap<String, String>,
     pub avatars: BTreeMap<String, Vec<AvatarCastRef>>,
@@ -76,15 +80,15 @@ impl PrivateTheme {
 
 struct Cascade {
     value: Value,
-    origins: BTreeMap<String, ThemeOrigin>,
+    origins: Option<BTreeMap<String, ThemeOrigin>>,
     private: bool,
 }
 
 impl Cascade {
-    fn new(private: bool) -> Self {
+    fn new(private: bool, track_origins: bool) -> Self {
         Self {
             value: Value::Object(ThemeDelta::new()),
-            origins: BTreeMap::new(),
+            origins: track_origins.then(BTreeMap::new),
             private,
         }
     }
@@ -99,7 +103,7 @@ impl Cascade {
                 // Painting words from a styleDelta edit the style at this
                 // layer, before any narrower layer supplies its own style.
                 let path = if slot == "styleDelta" { "style" } else { slot };
-                merge(object, path, path, fields, &layer, &mut self.origins);
+                merge(object, path, path, fields, &layer, self.origins.as_mut());
             }
         }
     }
@@ -113,38 +117,40 @@ fn merge(
     path: &str,
     field: &Value,
     layer: &ThemeLayer,
-    origins: &mut BTreeMap<String, ThemeOrigin>,
+    mut origins: Option<&mut BTreeMap<String, ThemeOrigin>>,
 ) {
     if let Some(fields) = field.as_object() {
         let entry = target.entry(key).or_insert(Value::Null);
         if !entry.is_object() {
             *entry = Value::Object(ThemeDelta::new());
-            origins.remove(path);
+            if let Some(origins) = origins.as_deref_mut() {
+                origins.remove(path);
+            }
         }
         let children = entry.as_object_mut().expect("object delta");
         for (name, value) in fields {
-            merge(
-                children,
-                name,
-                &format!("{path}.{name}"),
-                value,
-                layer,
-                origins,
-            );
+            if let Some(origins) = origins.as_deref_mut() {
+                let child_path = format!("{path}.{name}");
+                merge(children, name, &child_path, value, layer, Some(origins));
+            } else {
+                merge(children, name, "", value, layer, None);
+            }
         }
         return;
     }
-    if target.get(key).is_some_and(Value::is_object) {
-        let prefix = format!("{path}.");
-        origins.retain(|k, _| !k.starts_with(&prefix));
+    if let Some(origins) = origins {
+        if target.get(key).is_some_and(Value::is_object) {
+            let prefix = format!("{path}.");
+            origins.retain(|k, _| !k.starts_with(&prefix));
+        }
+        origins.insert(
+            path.into(),
+            ThemeOrigin {
+                layer: layer.clone(),
+                cleared: field.is_null(),
+            },
+        );
     }
-    origins.insert(
-        path.into(),
-        ThemeOrigin {
-            layer: layer.clone(),
-            cleared: field.is_null(),
-        },
-    );
     if field.is_null() {
         target.remove(key);
     } else {
@@ -186,16 +192,76 @@ fn invalid(key: &Name) -> Error {
 impl ThemeProvider {
     /// Resolve for a generic viewer, including an isolated app.
     pub fn resolve(&self, settings: &SettingsInForce, at: Moment) -> Result<ResolvedTheme> {
-        self.resolve_at(Preferences(settings), at, None)
+        self.resolve_at(Preferences(settings), at, None, true)
+    }
+
+    /// The proved native viewer id when `lens.render` holds the optional private-render Grant.
+    pub(crate) fn native_viewer(&self, cx: &ActContext, core: &dyn CoreCalls) -> Option<Id> {
+        cx.actor.person_id().filter(|_| {
+            cx.actor == cx.for_whom && !core.called_by_a_body() && core.grant_basis().is_granted()
+        })
     }
 
     /// The privileged basis is chosen by the Gate on lens.render. It does
     /// not transfer to agents acting for others, packs or nested reads.
+    #[allow(dead_code)]
     pub(crate) fn native(&self, cx: &ActContext, core: &dyn CoreCalls) -> Result<ResolvedTheme> {
-        let viewer = cx.actor.person_id().filter(|_| {
-            cx.actor == cx.for_whom && !core.called_by_a_body() && core.grant_basis().is_granted()
-        });
-        self.resolve_at(Preferences(&cx.settings), cx.at, viewer)
+        let viewer = self.native_viewer(cx, core);
+        self.resolve_at(Preferences(&cx.settings), cx.at, viewer, false)
+    }
+
+    /// Deterministic cache key covering every Setting, UTC month, and viewer identity read by theme resolution.
+    pub(crate) fn cache_key(
+        &self,
+        settings: &SettingsInForce,
+        at: Moment,
+        viewer: Option<Id>,
+    ) -> Result<BlobHash> {
+        let prefs = Preferences(settings);
+        let worn = prefs.text(keys::THEME_WORN, "")?;
+        let mode = prefs.choice(keys::THEME_SEASONAL_MODE, &["auto_calendar", "pin", "off"])?;
+        let pin = prefs.text(keys::THEME_SEASONAL_PIN, "")?;
+        let locale = prefs.text(keys::THEME_CALENDAR_LOCALE, "en-US")?;
+        let hemisphere = prefs.choice(keys::THEME_HEMISPHERE, &["north", "south"])?;
+        let contrast = prefs.choice(
+            keys::THEME_CONTRAST_PROFILE,
+            &["standard", "high", "colorblind_safe"],
+        )?;
+        let quiet_focus = prefs.flag(keys::THEME_QUIET_FOCUS, false)?;
+        let reduced_motion = prefs.flag(keys::THEME_REDUCED_MOTION, false)?;
+        let sound_haptics = prefs.text(keys::THEME_SOUND_HAPTICS, "off")?;
+        let ornaments = prefs.flag(keys::THEME_ORNAMENTS, true)?;
+        let month = utc_month(at);
+        let mut buf = Vec::with_capacity(
+            64 + worn.len() + mode.len() + pin.len() + locale.len() + sound_haptics.len(),
+        );
+        for s in [worn, mode, pin, locale, hemisphere, contrast, sound_haptics] {
+            buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+        }
+        buf.push(month);
+        buf.push(u8::from(quiet_focus));
+        buf.push(u8::from(reduced_motion));
+        buf.push(u8::from(ornaments));
+        match viewer {
+            Some(id) => {
+                buf.push(1);
+                buf.extend_from_slice(&id.to_stored());
+            }
+            None => buf.push(0),
+        }
+        Ok(BlobHash::of(&buf))
+    }
+
+    /// Resolve public & private theme parts for rendering without tracking unused `ThemeOrigin` maps.
+    pub(crate) fn resolve_parts(
+        &self,
+        settings: &SettingsInForce,
+        at: Moment,
+        viewer: Option<Id>,
+    ) -> Result<(ThemeProjection, Option<PrivateTheme>)> {
+        let resolved = self.resolve_at(Preferences(settings), at, viewer, false)?;
+        Ok((resolved.public, resolved.private))
     }
 
     fn resolve_at(
@@ -203,11 +269,22 @@ impl ThemeProvider {
         prefs: Preferences<'_>,
         at: Moment,
         viewer: Option<Id>,
+        track_origins: bool,
     ) -> Result<ResolvedTheme> {
         let text = prefs.text(keys::THEME_WORN, "")?;
-        let layers: ThemeWornLayers<ThemeDelta> =
-            serde_json::from_str(if text.is_empty() { "{}" } else { text })
-                .map_err(|_| invalid(&keys::THEME_WORN))?;
+        let layers: ThemeWornLayers<ThemeDelta> = if text.is_empty() {
+            ThemeWornLayers {
+                seed: None,
+                vault: None,
+                world: None,
+                project: None,
+                person: None,
+                variation: None,
+                device_accessibility: None,
+            }
+        } else {
+            serde_json::from_str(text).map_err(|_| invalid(&keys::THEME_WORN))?
+        };
         let choice = self.choose(
             prefs.choice(keys::THEME_SEASONAL_MODE, &["auto_calendar", "pin", "off"])?,
             prefs.text(keys::THEME_SEASONAL_PIN, "")?,
@@ -215,8 +292,8 @@ impl ThemeProvider {
             prefs.text(keys::THEME_CALENDAR_LOCALE, "en-US")?,
             prefs.choice(keys::THEME_HEMISPHERE, &["north", "south"])?,
         );
-        let mut cascade = Cascade::new(viewer.is_some());
-        cascade.apply(ThemeLayer::Seed, house().as_object().expect("house"));
+        let mut cascade = Cascade::new(viewer.is_some(), track_origins);
+        cascade.apply(ThemeLayer::Seed, house());
         if let Some(id) = layers.seed {
             let delta = self
                 .overlays
@@ -249,7 +326,7 @@ impl ThemeProvider {
         Ok(ResolvedTheme {
             public,
             private,
-            origins: cascade.origins,
+            origins: cascade.origins.unwrap_or_default(),
             choice,
         })
     }

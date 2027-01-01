@@ -12,14 +12,51 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{
+    Batch, BlobHash, ByteRange, Draft, Expected, KindDecl, Row, RowKey, View,
+};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+const TREE_CACHE_CAP: usize = 64;
+const MANIFEST_CACHE_CAP: usize = 128;
+
+pub(super) const CACHE_IMMUTABLE: &str = "private, max-age=31536000, immutable";
+pub(super) const CACHE_NO_CACHE: &str = "private, no-cache";
+
+pub(super) fn content_etag(hash: &BlobHash, total: u64, range: ByteRange) -> String {
+    let hex = hash.to_hex();
+    if range.from == 0 && range.len == total {
+        format!("\"{hex}\"")
+    } else {
+        format!("\"{hex}:{}-{}\"", range.from, range.from + range.len)
+    }
+}
+
+pub(super) fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|raw| {
+        let token = raw.trim();
+        let token = token.strip_prefix("W/").unwrap_or(token);
+        token == "*" || token == etag
+    })
+}
+
+pub(super) fn parse_encoding(encoding: Option<&str>) -> Result<bool, Refusal> {
+    match encoding {
+        None | Some("raw") => Ok(false),
+        Some("base64") => Ok(true),
+        Some(_) => Err(refuse(words::INVALID_ENCODING, "expected raw or base64")),
+    }
+}
 
 pub struct ArtifactsBody {
     declaration: Declaration,
     signals: std::sync::Mutex<live::Signals>,
+    trees: RwLock<HashMap<BlobHash, Arc<pointers::PointerTreeRow>>>,
+    manifests: RwLock<HashMap<BlobHash, Arc<crate::forms::RevisionManifest>>>,
 }
 
 impl ArtifactsBody {
@@ -27,7 +64,50 @@ impl ArtifactsBody {
         ArtifactsBody {
             declaration: crate::declaration(),
             signals: Default::default(),
+            trees: RwLock::new(HashMap::new()),
+            manifests: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub(super) fn cached_tree(&self, hash: &BlobHash) -> Option<Arc<pointers::PointerTreeRow>> {
+        self.trees.read().ok()?.get(hash).cloned()
+    }
+
+    pub(super) fn cache_tree(
+        &self,
+        hash: BlobHash,
+        tree: pointers::PointerTreeRow,
+    ) -> Arc<pointers::PointerTreeRow> {
+        let arc = Arc::new(tree);
+        if let Ok(mut guard) = self.trees.write() {
+            if guard.len() >= TREE_CACHE_CAP && !guard.contains_key(&hash) {
+                guard.clear();
+            }
+            guard.insert(hash, Arc::clone(&arc));
+        }
+        arc
+    }
+
+    pub(super) fn cached_manifest(
+        &self,
+        hash: &BlobHash,
+    ) -> Option<Arc<crate::forms::RevisionManifest>> {
+        self.manifests.read().ok()?.get(hash).cloned()
+    }
+
+    pub(super) fn cache_manifest(
+        &self,
+        hash: BlobHash,
+        manifest: crate::forms::RevisionManifest,
+    ) -> Arc<crate::forms::RevisionManifest> {
+        let arc = Arc::new(manifest);
+        if let Ok(mut guard) = self.manifests.write() {
+            if guard.len() >= MANIFEST_CACHE_CAP && !guard.contains_key(&hash) {
+                guard.clear();
+            }
+            guard.insert(hash, Arc::clone(&arc));
+        }
+        arc
     }
 }
 

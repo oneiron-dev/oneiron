@@ -7,7 +7,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 pub use core_pack_api::declaration::ExpectedPackage;
 use core_pack_api::rows::store::RowKey;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The forms other packs write or read, written once in the crate `forms-lens`: a lens as a file with its reads and its
 /// actions, what the checks say of it, its export, and the port `lens.live`.
@@ -158,6 +159,13 @@ pub struct RenderArgs {
     /// What the calling host can draw: the JSON text of the wire's `GeneratedUiSurfaceCapabilities`; empty: every
     /// atom of the kit.
     pub surface: String,
+    /// Optional HTTP-style `If-None-Match` ETag for skipping serialization and wire transfer on unchanged renders.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub if_none_match: Option<String>,
 }
 
 /// Where the drawn lens came from.
@@ -174,7 +182,7 @@ pub enum RenderSource {
 }
 
 /// What `lens.render` answers. A read: nothing of it is kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendered {
     pub source: RenderSource,
     /// The version drawn; none for a shipped file and for the default view.
@@ -192,6 +200,123 @@ pub struct Rendered {
     pub refs: Vec<AtomRef>,
     /// How many atoms were lowered to their fallback text for this surface.
     pub lowered: u32,
+    /// `Some(true)` when `RenderArgs.if_none_match` matched `etag` (`render`, `reads`, `refs` omitted empty).
+    pub not_modified: Option<bool>,
+    /// Strong BLAKE3 ETag covering lens identity, lowered render, theme, reads, and refs.
+    pub etag: Option<String>,
+}
+
+impl Serialize for Rendered {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra = usize::from(self.not_modified.is_some()) + usize::from(self.etag.is_some());
+            let mut s = to.serialize_struct("Rendered", 8 + extra)?;
+            s.serialize_field("source", &self.source)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("fingerprint", &self.fingerprint)?;
+            s.serialize_field("render", &self.render)?;
+            s.serialize_field("reads", &self.reads)?;
+            s.serialize_field("withheld", &self.withheld)?;
+            s.serialize_field("refs", &self.refs)?;
+            s.serialize_field("lowered", &self.lowered)?;
+            if self.not_modified.is_some() {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if self.etag.is_some() {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.etag.is_some() {
+                2
+            } else if self.not_modified.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("Rendered", 8 + tail)?;
+            s.serialize_field("source", &self.source)?;
+            s.serialize_field("version", &self.version)?;
+            s.serialize_field("fingerprint", &self.fingerprint)?;
+            s.serialize_field("render", &self.render)?;
+            s.serialize_field("reads", &self.reads)?;
+            s.serialize_field("withheld", &self.withheld)?;
+            s.serialize_field("refs", &self.refs)?;
+            s.serialize_field("lowered", &self.lowered)?;
+            if tail >= 1 {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Rendered {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "Rendered")]
+            struct Human {
+                source: RenderSource,
+                version: Option<Id>,
+                fingerprint: Id,
+                render: String,
+                reads: Vec<ReadAnswer>,
+                withheld: u32,
+                refs: Vec<AtomRef>,
+                lowered: u32,
+                #[serde(default)]
+                not_modified: Option<bool>,
+                #[serde(default)]
+                etag: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                source: h.source,
+                version: h.version,
+                fingerprint: h.fingerprint,
+                render: h.render,
+                reads: h.reads,
+                withheld: h.withheld,
+                refs: h.refs,
+                lowered: h.lowered,
+                not_modified: h.not_modified,
+                etag: h.etag,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                source: RenderSource,
+                version: Option<Id>,
+                fingerprint: Id,
+                render: String,
+                reads: Vec<ReadAnswer>,
+                withheld: u32,
+                refs: Vec<AtomRef>,
+                lowered: u32,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                not_modified: Option<bool>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                etag: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                source: w.source,
+                version: w.version,
+                fingerprint: w.fingerprint,
+                render: w.render,
+                reads: w.reads,
+                withheld: w.withheld,
+                refs: w.refs,
+                lowered: w.lowered,
+                not_modified: w.not_modified,
+                etag: w.etag,
+            })
+        }
+    }
 }
 
 impl Rendered {
@@ -338,6 +463,13 @@ pub struct CardReadArgs {
     pub card: String,
     /// What the calling host can draw, as for `lens.render`; empty: every atom of the kit.
     pub surface: String,
+    /// Optional HTTP-style `If-None-Match` ETag for skipping replay and wire transfer on unchanged cards.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub if_none_match: Option<String>,
 }
 
 /// `lens.card.archive`: one card of a turn.
@@ -356,7 +488,7 @@ pub struct CardState {
 }
 
 /// What `lens.card.read` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardRead {
     pub phase: CardPhase,
     /// The JSON text of the wire's `GeneratedUiRender`, lowered to the surface; a card not yet whole gives what its
@@ -366,6 +498,99 @@ pub struct CardRead {
     /// for a card that is not whole yet.
     pub fingerprint: Option<Id>,
     pub lowered: u32,
+    /// `Some(true)` when `CardReadArgs.if_none_match` matched `etag` (`render` omitted empty).
+    pub not_modified: Option<bool>,
+    /// Strong BLAKE3 ETag covering the card's changes, lowered render, and public theme.
+    pub etag: Option<String>,
+}
+
+impl Serialize for CardRead {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            let extra = usize::from(self.not_modified.is_some()) + usize::from(self.etag.is_some());
+            let mut s = to.serialize_struct("CardRead", 4 + extra)?;
+            s.serialize_field("phase", &self.phase)?;
+            s.serialize_field("render", &self.render)?;
+            s.serialize_field("fingerprint", &self.fingerprint)?;
+            s.serialize_field("lowered", &self.lowered)?;
+            if self.not_modified.is_some() {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if self.etag.is_some() {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            s.end()
+        } else {
+            let tail = if self.etag.is_some() {
+                2
+            } else if self.not_modified.is_some() {
+                1
+            } else {
+                0
+            };
+            let mut s = to.serialize_struct("CardRead", 4 + tail)?;
+            s.serialize_field("phase", &self.phase)?;
+            s.serialize_field("render", &self.render)?;
+            s.serialize_field("fingerprint", &self.fingerprint)?;
+            s.serialize_field("lowered", &self.lowered)?;
+            if tail >= 1 {
+                s.serialize_field("not_modified", &self.not_modified)?;
+            }
+            if tail >= 2 {
+                s.serialize_field("etag", &self.etag)?;
+            }
+            s.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CardRead {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "CardRead")]
+            struct Human {
+                phase: CardPhase,
+                render: String,
+                fingerprint: Option<Id>,
+                lowered: u32,
+                #[serde(default)]
+                not_modified: Option<bool>,
+                #[serde(default)]
+                etag: Option<String>,
+            }
+            let h = Human::deserialize(from)?;
+            Ok(Self {
+                phase: h.phase,
+                render: h.render,
+                fingerprint: h.fingerprint,
+                lowered: h.lowered,
+                not_modified: h.not_modified,
+                etag: h.etag,
+            })
+        } else {
+            #[derive(Deserialize)]
+            struct Wire {
+                phase: CardPhase,
+                render: String,
+                fingerprint: Option<Id>,
+                lowered: u32,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                not_modified: Option<bool>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                etag: Option<String>,
+            }
+            let w = Wire::deserialize(from)?;
+            Ok(Self {
+                phase: w.phase,
+                render: w.render,
+                fingerprint: w.fingerprint,
+                lowered: w.lowered,
+                not_modified: w.not_modified,
+                etag: w.etag,
+            })
+        }
+    }
 }
 
 /// One file of a fetched package: its path inside the tree and its bytes (canonical `hubs.taker` wire form).

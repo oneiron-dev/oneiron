@@ -138,7 +138,18 @@ fn a_drawing_whose_inner_read_is_held_waits_on_that_act_and_answers_no_rows() {
     let file = LensFile { slot: Slot { pack: PACK, view: "view".into() }, tree, reads: vec![read], actions: Vec::new(), intent: String::new() };
     let held = HeldAct(id(b"a held act"));
     let core = StandIn { version, document: Some(serde_json::to_string(&file).expect("plain data")), live: None, held };
-    let answer = LensBody::new().render(&cx(), &NoRows, &core, RenderArgs { what: RenderWhat::Version(version), surface: String::new() }).expect("a held read is no refusal");
+    let answer = LensBody::new()
+        .render(
+            &cx(),
+            &NoRows,
+            &core,
+            RenderArgs {
+                what: RenderWhat::Version(version),
+                surface: String::new(),
+                if_none_match: None,
+            },
+        )
+        .expect("a held read is no refusal");
     assert_eq!(answer.waits_on, Some(held), "the drawing waits on the act its read is held under");
     assert!(answer.output.is_empty(), "a drawing that waits answers nothing yet");
 }

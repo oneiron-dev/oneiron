@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 /// The bounds in force for one call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WireBounds {
     /// The most bytes of one text leaf (`lens.text_max`).
     pub text_max: usize,
@@ -45,7 +45,7 @@ impl WireBounds {
 
 /// One immutable snapshot of the pack's ceilings, shared by admission and replay.
 /// Older callers supplying just WireBounds inherit today's seeds for the other limits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LensLimits {
     pub wire: WireBounds,
     pub card_rows_max: usize,

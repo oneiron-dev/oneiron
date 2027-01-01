@@ -9,7 +9,10 @@ use core_pack_api::decls::setting::{
 };
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo,
+    VerbDecl, VerbMark, Version, Words,
+};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -29,6 +32,7 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![declared_port()];
     d.ports_filled = vec![port::KIND];
     d.verbs = declared_verbs();
+    d.verb_marks = declared_verb_marks();
     d.keys = declared_keys();
     d.words = Words {
         purposes: [
@@ -220,6 +224,23 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // This pack's own entries for the port: reads, each filling one operation for a plain file.
     verbs.extend(fill_entries().into_iter().map(|(entry, operation, request, answer)| VerbDecl::read(entry, request, answer).filling(port::KIND, operation)));
     verbs
+}
+
+/// Pure read verbs without inner port calls, blob reads, or non-default receipt endings:
+/// safe to execute concurrently on `Gate::recall_reads` worker threads today.
+fn declared_verb_marks() -> Vec<(core_pack_api::base::register::Name, VerbMark)> {
+    [
+        verbs::ADMITS,
+        verbs::REVIEW_VIEW,
+        verbs::DATA_GET,
+        verbs::DATA_LIST,
+        verbs::PRESENCE,
+        verbs::THREADS,
+        verbs::THREAD_BRIEF,
+    ]
+    .into_iter()
+    .map(|verb| (verb, VerbMark::ReadBeside))
+    .collect()
 }
 
 fn declared_keys() -> Vec<KeyDecl> {

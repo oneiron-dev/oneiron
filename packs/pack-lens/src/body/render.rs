@@ -4,22 +4,32 @@
 //! file names, CALLED THROUGH THE GATE AS THE VIEWER while this body runs. What the viewer may not read never reaches
 //! this body. An action answers one verb call for the host to make as the clicker; nothing is executed here.
 
-use super::{LensBody, done, encode, no_such};
+use super::{
+    CachedLens, CachedRender, LensBody, done, encode, etag_matches, limits_digest, no_such,
+};
 use crate::forms::{Action, ActionArgs, AtomRef, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered, Slot};
 use crate::wire::atom::{LensAtom, LensTextSpan, TextBlockAtom};
-use crate::wire::generated_ui::{GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier, GeneratedUiCard, GeneratedUiRender, GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities};
+use crate::wire::bounds::LensLimits;
+use crate::wire::generated_ui::{
+    GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier,
+    GeneratedUiCard, GeneratedUiCatalog, GeneratedUiPrimitive, GeneratedUiRender,
+    GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities,
+};
 use crate::wire::wire_ids::LensRenderId;
 use crate::{builtin, file, keys, port, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::rows::store::{Batch, BlobHash, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The lens a call draws: its file, where it came from and, for a stored one, its version; for the default view,
-/// the references of its atoms.
+/// the already-built lens and the references of its atoms.
 pub(super) struct Loaded {
-    pub file: LensFile,
+    pub file: Arc<LensFile>,
+    pub file_hash: Option<BlobHash>,
+    pub built_lens: Option<GeneratedLens>,
     pub source: RenderSource,
     pub version: Option<Id>,
     pub refs: Vec<AtomRef>,
@@ -53,14 +63,24 @@ use crate::wire::bounds::within;
 /// Answers how many atoms were lowered.
 pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurfaceCapabilities) -> u32 {
     let state = &render.state;
-    let lost_actions: BTreeSet<&str> = render
-        .nodes
-        .iter()
-        .filter(|node| !surface.supports_atom(&node.atom, state))
-        .filter_map(|node| node.atom.result_set_payload())
-        .flat_map(|set| set.action_bar.iter().map(|id| id.as_str()))
-        .collect();
-    let stripped: BTreeSet<String> = render.actions.iter().filter(|action| lost_actions.contains(action.action_id.as_str())).map(|action| action.element_id.as_str().to_string()).collect();
+    let stripped: BTreeSet<String> =
+        if render.actions.is_empty() || surface.supports(GeneratedUiPrimitive::ResultSet) {
+            BTreeSet::new()
+        } else {
+            let lost_actions: BTreeSet<&str> = render
+                .nodes
+                .iter()
+                .filter(|node| !surface.supports_atom(&node.atom, state))
+                .filter_map(|node| node.atom.result_set_payload())
+                .flat_map(|set| set.action_bar.iter().map(|id| id.as_str()))
+                .collect();
+            render
+                .actions
+                .iter()
+                .filter(|action| lost_actions.contains(action.action_id.as_str()))
+                .map(|action| action.element_id.as_str().to_string())
+                .collect()
+        };
     let mut lowered = 0;
     for node in &mut render.nodes {
         let strip = stripped.contains(node.id.as_str());
@@ -81,45 +101,88 @@ pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurface
     lowered
 }
 
-/// The card of a lens: its tree, and one declared action per control, so that a host can tell what is a button.
-fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<GeneratedUiCard, Refusal> {
+/// The card of a lens: its tree, one declared action per control, and whether any component requests execution.
+fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<(GeneratedUiCard, bool), Refusal> {
     let mut actions = Vec::new();
+    let mut has_execution = false;
     let mut stack = vec![lens.root()];
     while let Some(node) = stack.pop() {
+        if matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some()) {
+            has_execution = true;
+        }
         if let Some(action) = node.atom.action() {
             actions.push(GeneratedUiActionDeclaration { element_id: node.id.clone(), action_id: action.command.clone(), tier: GeneratedUiActionTier::DeterministicTool, action: action.clone() });
         }
         stack.extend(&node.children);
     }
     let card = LensRenderId::new(file.slot.view.clone()).map_err(tree_refused)?;
-    match actions.is_empty() {
+    let card = match actions.is_empty() {
         true => GeneratedUiCard::new(card, lens),
         false => GeneratedUiCard::interactive(card, lens, actions, GeneratedUiStateSnapshot::default()),
     }
-    .map_err(tree_refused)
+    .map_err(tree_refused)?;
+    Ok((card, has_execution))
+}
+
+fn lens_cache_key(file_hash: BlobHash, limits: &LensLimits, refuse_addresses: bool) -> BlobHash {
+    let lim = limits_digest(limits);
+    let mut buf = [0u8; 65];
+    buf[..32].copy_from_slice(&file_hash.0);
+    buf[32..64].copy_from_slice(&lim.0);
+    buf[64] = u8::from(refuse_addresses);
+    BlobHash::of(&buf)
+}
+
+fn render_cache_key(
+    lens_key: BlobHash,
+    surface_hash: BlobHash,
+    theme_digest: BlobHash,
+) -> BlobHash {
+    let mut buf = [0u8; 96];
+    buf[..32].copy_from_slice(&lens_key.0);
+    buf[32..64].copy_from_slice(&surface_hash.0);
+    buf[64..96].copy_from_slice(&theme_digest.0);
+    BlobHash::of(&buf)
+}
+
+fn render_etag(
+    source: RenderSource,
+    version: Option<Id>,
+    fingerprint: Id,
+    render_hash: BlobHash,
+    reads: &[ReadAnswer],
+    withheld: u32,
+    refs: &[AtomRef],
+    lowered: u32,
+) -> String {
+    let reads_bytes = encode(&reads);
+    let refs_bytes = encode(&refs);
+    let mut buf = Vec::with_capacity(96 + reads_bytes.len() + refs_bytes.len());
+    buf.push(match source {
+        RenderSource::Named => 0,
+        RenderSource::Live => 1,
+        RenderSource::Shipped => 2,
+        RenderSource::Default => 3,
+    });
+    match version {
+        Some(id) => {
+            buf.push(1);
+            buf.extend_from_slice(&id.to_stored());
+        }
+        None => buf.push(0),
+    }
+    buf.extend_from_slice(&fingerprint.to_stored());
+    buf.extend_from_slice(&render_hash.0);
+    buf.extend_from_slice(&withheld.to_le_bytes());
+    buf.extend_from_slice(&lowered.to_le_bytes());
+    buf.extend_from_slice(&(reads_bytes.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&reads_bytes);
+    buf.extend_from_slice(&(refs_bytes.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&refs_bytes);
+    format!("\"{}\"", BlobHash::of(&buf).to_hex())
 }
 
 impl LensBody {
-    /// Stored cards are shared, even when read by their writer. Add only the
-    /// public projection, after lowering and fingerprinting. Keep the original
-    /// node JSON verbatim (decoding it would discard proved execution profiles).
-    pub(super) fn theme_card(&self, cx: &ActContext, mut answer: Answer) -> Result<Answer, Refusal> {
-        use crate::forms::CardRead;
-        use serde_json::value::RawValue;
-        use std::collections::BTreeMap;
-
-        let mut card: CardRead = postcard::from_bytes(&answer.output).map_err(tree_refused)?;
-        if card.fingerprint.is_some() {
-            let theme = self.themes.resolve(&cx.settings, cx.at).map_err(tree_refused)?;
-            let projection = serde_json::value::to_raw_value(&theme.public).map_err(tree_refused)?;
-            let mut fields: BTreeMap<&str, &RawValue> =
-                serde_json::from_str(&card.render).map_err(tree_refused)?;
-            fields.insert("oneiron.theme", &projection);
-            card.render = serde_json::to_string(&fields).map_err(tree_refused)?;
-            answer.output = encode(&card);
-        }
-        Ok(answer)
-    }
 
     pub(super) fn execution_profiles(&self, cx: &ActContext, render: &mut GeneratedUiRender) {
         let authority = std::cell::LazyCell::new(|| (self.authority)(cx));
@@ -175,8 +238,17 @@ impl LensBody {
     pub(super) fn load(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, what: &RenderWhat) -> Result<Load, Refusal> {
         let slot = match what {
             RenderWhat::Version(version) => {
-                let file = self.file_of(cx, view, core, *version).ok_or_else(|| no_such("version"))?;
-                return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Named, version: Some(*version), refs: Vec::new() })));
+                let (file, file_hash) = self
+                    .file_of_cached(cx, view, core, *version)
+                    .ok_or_else(|| no_such("version"))?;
+                return Ok(Load::Found(Box::new(Loaded {
+                    file,
+                    file_hash: Some(file_hash),
+                    built_lens: None,
+                    source: RenderSource::Named,
+                    version: Some(*version),
+                    refs: Vec::new(),
+                })));
             }
             RenderWhat::Slot(slot) => slot,
         };
@@ -184,18 +256,42 @@ impl LensBody {
         // for this slot.
         match self.live_version(cx, core, slot) {
             Ok(Some(version)) => {
-                if let Some(file) = self.file_of(cx, view, core, version).filter(|file| &file.slot == slot) {
-                    return Ok(Load::Found(Box::new(Loaded { file, source: RenderSource::Live, version: Some(version), refs: Vec::new() })));
+                if let Some((file, file_hash)) = self
+                    .file_of_cached(cx, view, core, version)
+                    .filter(|(file, _)| &file.slot == slot)
+                {
+                    return Ok(Load::Found(Box::new(Loaded {
+                        file,
+                        file_hash: Some(file_hash),
+                        built_lens: None,
+                        source: RenderSource::Live,
+                        version: Some(version),
+                        refs: Vec::new(),
+                    })));
                 }
             }
             Ok(None) => {}
             Err(held) => return Ok(Load::Waits(held)),
         }
-        Ok(Load::Found(Box::new(match builtin::shipped(slot) {
-            Some(file) => Loaded { file, source: RenderSource::Shipped, version: None, refs: Vec::new() },
+        Ok(Load::Found(Box::new(match builtin::shipped_arc(slot) {
+            Some((file, file_hash)) => Loaded {
+                file,
+                file_hash: Some(file_hash),
+                built_lens: None,
+                source: RenderSource::Shipped,
+                version: None,
+                refs: Vec::new(),
+            },
             None => {
-                let (file, refs) = self.default_view(cx, view, core, slot)?;
-                Loaded { file, source: RenderSource::Default, version: None, refs }
+                let (file, lens, refs) = self.default_view(cx, view, core, slot)?;
+                Loaded {
+                    file: Arc::new(file),
+                    file_hash: None,
+                    built_lens: Some(lens),
+                    source: RenderSource::Default,
+                    version: None,
+                    refs,
+                }
             }
         })))
     }
@@ -203,34 +299,114 @@ impl LensBody {
     /// A lens is checked again at every drawing, with the bounds in force now. A STORED version is held to the guard
     /// before an address as it stands now too: a tree proposed while the Owner had the key off is not drawn after
     /// he switched it on. The default view and a shipped file draw the vault's and the pack's own words: no guard.
-    fn checked_again(&self, cx: &ActContext, loaded: &Loaded) -> Result<file::CheckedFile, Refusal> {
-        file::check(&loaded.file, &self.bounds(cx), loaded.version.is_some() && self.refuses_addresses(cx))
+    /// Content-addressed `(file_hash, limits, refuse_addresses)` hits reuse the validated card without re-parsing JSON.
+    fn checked_lens(
+        &self,
+        cx: &ActContext,
+        loaded: &mut Loaded,
+    ) -> Result<(Arc<CachedLens>, Option<BlobHash>), Refusal> {
+        let limits = self.bounds(cx);
+        let refuse_addresses = loaded.version.is_some() && self.refuses_addresses(cx);
+        if let Some(lens) = loaded.built_lens.take() {
+            let checked = file::check_built(&loaded.file, lens, limits)?;
+            let (card, has_execution) = card_of(&loaded.file, checked.lens)?;
+            return Ok((
+                Arc::new(CachedLens {
+                    card,
+                    fingerprint: checked.fingerprint,
+                    has_execution,
+                }),
+                None,
+            ));
+        }
+        let key = loaded
+            .file_hash
+            .map(|fh| lens_cache_key(fh, &limits, refuse_addresses));
+        if let Some(key) = key
+            && let Some(cached) = self.cached_lens(&key)
+        {
+            return Ok((cached, Some(key)));
+        }
+        let checked = file::check(&loaded.file, limits, refuse_addresses)?;
+        let (card, has_execution) = card_of(&loaded.file, checked.lens)?;
+        let cached_lens = CachedLens {
+            card,
+            fingerprint: checked.fingerprint,
+            has_execution,
+        };
+        let arc = match key {
+            Some(key) => self.cache_lens(key, cached_lens),
+            None => Arc::new(cached_lens),
+        };
+        Ok((arc, key))
     }
 
     pub(super) fn render(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RenderArgs) -> Result<Answer, Refusal> {
-        let loaded = match self.load(cx, view, core, &args.what)? {
+        let mut loaded = match self.load(cx, view, core, &args.what)? {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let checked = self.checked_again(cx, &loaded)?;
+        let (cached, lens_key) = self.checked_lens(cx, &mut loaded)?;
         let surface = self.surface_of(cx, &args.surface)?;
-        let fingerprint = checked.fingerprint;
-        let card = card_of(&loaded.file, checked.lens)?;
-        let (mut render, lowered) = card
-            .render_for_surface_with_lowered(&surface)
-            .map_err(tree_refused)?;
-        self.execution_profiles(cx, &mut render);
-        let isolated = render.catalog != crate::wire::generated_ui::GeneratedUiCatalog::LensAtomKit
-            || render.nodes.iter().any(|node| {
-                matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some())
-            });
-        let theme = if isolated {
-            self.themes.resolve(&cx.settings, cx.at)
+        let fingerprint = cached.fingerprint;
+        let drawn = if !cached.has_execution
+            && let Some(lens_key) = lens_key
+        {
+            let isolated = surface.catalog != GeneratedUiCatalog::LensAtomKit;
+            let viewer = (!isolated)
+                .then(|| self.themes.native_viewer(cx, core))
+                .flatten();
+            let theme = self.resolve_theme_cached(&cx.settings, cx.at, viewer)?;
+            let rkey = render_cache_key(
+                lens_key,
+                BlobHash::of(args.surface.as_bytes()),
+                theme.digest,
+            );
+            if let Some(hit) = self.cached_render(&rkey) {
+                hit
+            } else {
+                let (rendered, lowered) = cached
+                    .card
+                    .render_for_surface_with_lowered(&surface)
+                    .map_err(tree_refused)?;
+                let json = rendered
+                    .to_themed_json(&theme.public, theme.private.as_ref())
+                    .map_err(tree_refused)?;
+                let hash = BlobHash::of(json.as_bytes());
+                self.cache_render(
+                    rkey,
+                    CachedRender {
+                        lowered,
+                        render: json,
+                        render_hash: hash,
+                    },
+                )
+            }
         } else {
-            self.themes.native(cx, core)
-        }
-        .map_err(tree_refused)?;
-        let render = render.with_theme(theme);
+            let (mut rendered, lowered) = cached
+                .card
+                .render_for_surface_with_lowered(&surface)
+                .map_err(tree_refused)?;
+            self.execution_profiles(cx, &mut rendered);
+            let isolated = rendered.catalog != GeneratedUiCatalog::LensAtomKit
+                || rendered.nodes.iter().any(
+                    |node| matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some()),
+                );
+            let viewer = (!isolated)
+                .then(|| self.themes.native_viewer(cx, core))
+                .flatten();
+            let theme = self.resolve_theme_cached(&cx.settings, cx.at, viewer)?;
+            let json = rendered
+                .to_themed_json(&theme.public, theme.private.as_ref())
+                .map_err(tree_refused)?;
+            let hash = BlobHash::of(json.as_bytes());
+            Arc::new(CachedRender {
+                lowered,
+                render: json,
+                render_hash: hash,
+            })
+        };
+        let lowered = drawn.lowered;
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
         let mut reads = Vec::with_capacity(loaded.file.reads.len());
@@ -247,26 +423,72 @@ impl LensBody {
             withheld += u32::from(output.is_none());
             reads.push(ReadAnswer { handle: read.handle.clone(), verb: read.verb.clone(), output, refused });
         }
-        let render = serde_json::to_string(&render).map_err(tree_refused)?;
-        done(&Rendered { source: loaded.source, version: loaded.version, fingerprint, render, reads, withheld, refs: loaded.refs, lowered }, Batch::new()).map(|answer| ending_lowered(answer, lowered))
+        let etag = render_etag(
+            loaded.source,
+            loaded.version,
+            fingerprint,
+            drawn.render_hash,
+            &reads,
+            withheld,
+            &loaded.refs,
+            lowered,
+        );
+        if args
+            .if_none_match
+            .as_deref()
+            .is_some_and(|header| etag_matches(header, &etag))
+        {
+            return done(
+                &Rendered {
+                    source: loaded.source,
+                    version: loaded.version,
+                    fingerprint,
+                    render: String::new(),
+                    reads: Vec::new(),
+                    withheld,
+                    refs: Vec::new(),
+                    lowered,
+                    not_modified: Some(true),
+                    etag: Some(etag),
+                },
+                Batch::new(),
+            )
+            .map(|answer| ending_lowered(answer, lowered));
+        }
+        done(
+            &Rendered {
+                source: loaded.source,
+                version: loaded.version,
+                fingerprint,
+                render: Arc::unwrap_or_clone(drawn).render,
+                reads,
+                withheld,
+                refs: loaded.refs,
+                lowered,
+                not_modified: None,
+                etag: Some(etag),
+            },
+            Batch::new(),
+        )
+        .map(|answer| ending_lowered(answer, lowered))
     }
 
     pub(super) fn action_resolve(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActionArgs) -> Result<Answer, Refusal> {
-        let loaded = match self.load(cx, view, core, &args.what)? {
+        let mut loaded = match self.load(cx, view, core, &args.what)? {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let checked = self.checked_again(cx, &loaded)?;
+        let (cached, _) = self.checked_lens(cx, &mut loaded)?;
         // A click is on the drawing its clicker saw. When the lens the call names no longer gives that drawing's
         // reads and actions (the slot moved since), the click is refused: it never resolves to another version's verb.
-        if checked.fingerprint != args.saw {
+        if cached.fingerprint != args.saw {
             return Err(Refusal::new(words::STALE_REF, "the lens is not the drawing this click saw: draw it again"));
         }
         let event: GeneratedUiActionEvent = serde_json::from_str(&args.event).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the action event does not read: {why}")))?;
         crate::wire::bounds::check_wire_bounds(&event, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
         // The event names what was touched and nothing else: the element must be a control of THIS lens with that
         // command, and the command one the file names. The verb and its input come from the file, never the event.
-        let mut stack = vec![checked.lens.root()];
+        let mut stack = vec![cached.card.tree.root()];
         let mut command = None;
         while let Some(node) = stack.pop() {
             if node.id == event.element_id {
@@ -331,6 +553,7 @@ fn rendered_lowered_counts_coupled_actions_lowered_with_rejected_result_set() {
     let args = RenderArgs {
         what: RenderWhat::Version(proposed.version),
         surface: serde_json::to_string(&surface).unwrap(),
+        if_none_match: None,
     };
     let drawn: Rendered = vault.owner(verbs::RENDER, &args, place);
     assert_eq!(drawn.lowered, 2, "the result set and its button");

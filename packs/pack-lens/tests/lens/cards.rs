@@ -39,7 +39,37 @@ fn emit(vault: &mut Vault, turn: &RowKey, lines: &[String]) -> Vec<CardState> {
 }
 
 fn read(vault: &mut Vault, turn: &RowKey, surface: String) -> CardRead {
-    vault.owner(verbs::CARD_READ, &CardReadArgs { turn: turn.clone(), card: CARD.into(), surface }, home())
+    vault.owner(
+        verbs::CARD_READ,
+        &CardReadArgs {
+            turn: turn.clone(),
+            card: CARD.into(),
+            surface,
+            if_none_match: None,
+        },
+        home(),
+    )
+}
+
+#[test]
+fn card_etag_tracks_the_surface_that_drew_it() {
+    let mut v = vault();
+    let turn = note(&mut v, None, home(), "This week");
+    emit(&mut v, &turn, &card_lines("a summary"));
+    let whole = read(&mut v, &turn, String::new());
+    let mut ask = CardReadArgs {
+        turn,
+        card: CARD.into(),
+        surface: String::new(),
+        if_none_match: Some(whole.etag.expect("card ETag")),
+    };
+    let hit: CardRead = v.owner(verbs::CARD_READ, &ask, home());
+    assert_eq!(hit.not_modified, Some(true));
+    assert!(hit.render.is_empty());
+    ask.surface = serde_json::to_string(&GeneratedUiSurfaceCapabilities::text_only()).unwrap();
+    let lowered: CardRead = v.owner(verbs::CARD_READ, &ask, home());
+    assert_ne!(lowered.etag, ask.if_none_match);
+    assert!(lowered.render.contains(FALLBACK));
 }
 
 /// The kind of the atom a drawn card holds at an element, and that element's JSON.
@@ -71,7 +101,23 @@ fn a_card_emitted_in_parts_and_drawn_for_a_host_that_lacks_one_component_shows_t
     assert!(node["atom"].to_string().contains(FALLBACK), "the atom's own fallback text is what is drawn: {node}");
     assert!(lowered.lowered >= 1 && lowered.render.contains("a summary of the week"));
     // The receipt of a drawing that lowered an atom ends in the pack's word; one that lowered none has no word.
-    let receipt_word = |vault: &mut Vault, surface: String| done(vault.owner_answer(verbs::CARD_READ, &CardReadArgs { turn: turn.clone(), card: CARD.into(), surface }, home()), &verbs::CARD_READ).1.word;
+    let receipt_word = |vault: &mut Vault, surface: String| {
+        done(
+            vault.owner_answer(
+                verbs::CARD_READ,
+                &CardReadArgs {
+                    turn: turn.clone(),
+                    card: CARD.into(),
+                    surface,
+                    if_none_match: None,
+                },
+                home(),
+            ),
+            &verbs::CARD_READ,
+        )
+        .1
+        .word
+    };
     assert_eq!(receipt_word(&mut vault, serde_json::to_string(&GeneratedUiSurfaceCapabilities::text_only()).expect("a surface is plain data")), Some(pack_lens::words::LOWERED));
     assert_eq!(receipt_word(&mut vault, String::new()), None);
 

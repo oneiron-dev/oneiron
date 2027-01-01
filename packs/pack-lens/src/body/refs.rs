@@ -13,6 +13,9 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::sync::LazyLock;
+
+static WHOLE_LOCATOR_BYTES: LazyLock<Vec<u8>> = LazyLock::new(|| encode(&Locator::Whole));
 
 /// One refusal for a row that is not there and a row this reader is not shown.
 fn not_visible() -> Refusal {
@@ -64,13 +67,13 @@ pub(super) struct Read {
     body: Vec<u8>,
 }
 
-fn pin(key: &RowKey, locator: &Locator, covered: &[u8], body: &[u8]) -> Id {
+fn pin(key: &RowKey, locator: &[u8], covered: &[u8], body: &[u8]) -> Id {
     Id::of(
         PURPOSE_REF,
         &[
             key.table.as_str().as_bytes(),
             &key.key,
-            &encode(locator),
+            locator,
             covered,
             body,
         ],
@@ -85,7 +88,7 @@ impl Read {
             Content::Entry { text, .. } if key.table == TABLE_RECORD => (text.as_bytes(), &[]),
             _ => (&self.body, &[]),
         };
-        pin(key, &Locator::Whole, bytes, body)
+        pin(key, &WHOLE_LOCATOR_BYTES, bytes, body)
     }
 
     /// A span pins only the selected bytes, never text or fields outside the selection.
@@ -110,7 +113,7 @@ impl Read {
         };
         let text = words.or_else(|| std::str::from_utf8(&self.body).ok())?;
         let span = text.get(usize::try_from(from).ok()?..usize::try_from(to).ok()?)?;
-        let pinned = pin(key, locator, span.as_bytes(), &[]);
+        let pinned = pin(key, &encode(locator), span.as_bytes(), &[]);
         Some((pinned, if words.is_some() { span } else { "" }))
     }
 }

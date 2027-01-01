@@ -182,6 +182,8 @@ fn lens_kind_port_versions_file_and_pin_work_through_artifacts() {
             path: String::new(),
             from: 0,
             len: None,
+            encoding: None,
+            if_none_match: None,
         },
         home(),
     );

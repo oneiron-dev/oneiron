@@ -159,6 +159,7 @@ fn lens_ref_inform_slices_exact_subfield_and_decodes_claim_turn_message() {
             view: "overview".into(),
         }),
         surface: String::new(),
+        if_none_match: None,
     };
     let drawn: Rendered = decode(&lab.call(&verbs::RENDER, encode(&draw)).unwrap().output);
     for (row, expected) in [
@@ -262,6 +263,7 @@ fn lens_reads_enforce_viewer_visibility_for_narrower_readers() {
             view: "overview".into(),
         }),
         surface: String::new(),
+        if_none_match: None,
     };
     let drawn: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &draw, facet());
     assert!(drawn.render.contains(&read.snippet));

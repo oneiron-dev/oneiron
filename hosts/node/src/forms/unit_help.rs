@@ -318,7 +318,7 @@ mod tests {
             let form = Name::new(form);
             let typed = &forms.typed[&form];
             assert_ne!(forms.schema(&form).as_ref(), Some(typed.fields()), "{form}");
-            let bytes = (typed.to_bytes)(value.clone());
+            let bytes = (typed.to_bytes)(&value);
             let read = bytes.and_then(|bytes| (typed.to_text)(&bytes));
             assert_eq!(read, Ok(value), "{form}");
         }

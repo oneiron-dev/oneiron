@@ -25,7 +25,11 @@ fn rows_of(rendered: &Rendered, handle: &str) -> Vec<RowKey> {
 }
 
 fn render_version(version: core_pack_api::base::fingerprint::Id) -> RenderArgs {
-    RenderArgs { what: RenderWhat::Version(version), surface: String::new() }
+    RenderArgs {
+        what: RenderWhat::Version(version),
+        surface: String::new(),
+        if_none_match: None,
+    }
 }
 
 /// NOT PASSED as the gate words it (requests LENS-N1, LENS-N2): the lens here is PROPOSED, not built in, and both
@@ -142,7 +146,11 @@ fn a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_reso
     let set = vault.set(None, keys::LIVE_FILLER, Value::Text(live_filler::PACK.as_str().into()));
     vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     let _: () = vault.owner(live_filler::CHOOSE, &(slot.clone(), first.version), home());
-    let draw = RenderArgs { what: RenderWhat::Slot(slot.clone()), surface: String::new() };
+    let draw = RenderArgs {
+        what: RenderWhat::Slot(slot.clone()),
+        surface: String::new(),
+        if_none_match: None,
+    };
     let saw: Rendered = vault.owner(verbs::RENDER, &draw, home());
     assert_eq!((saw.version, saw.fingerprint), (Some(first.version), first.fingerprint));
     let click = |saw| ActionArgs { what: RenderWhat::Slot(slot.clone()), event: serde_json::json!({ "cardId": "ledger", "elementId": "archive", "actionId": "archive_note", "occurredAt": 0 }).to_string(), saw };
@@ -163,7 +171,14 @@ fn a_slot_with_no_version_and_no_shipped_file_draws_the_default_view_from_the_vi
     let seen = note(&mut vault, None, facet(), "the plan of the garden");
     let hidden = note(&mut vault, None, home(), "a letter to the bank");
     let ben = vault.let_in("Ben", Some(facet()));
-    let slot = RenderArgs { what: RenderWhat::Slot(Slot { pack: Name::new("pages"), view: "overview".into() }), surface: String::new() };
+    let slot = RenderArgs {
+        what: RenderWhat::Slot(Slot {
+            pack: Name::new("pages"),
+            view: "overview".into(),
+        }),
+        surface: String::new(),
+        if_none_match: None,
+    };
     let for_ben: Rendered = decode(&done(vault.call_as(&ben.key, verbs::RENDER, &slot, facet()), &verbs::RENDER).0);
     assert_eq!(for_ben.source, RenderSource::Default);
     assert!(for_ben.render.contains("the plan of the garden") && !for_ben.render.contains("a letter to the bank"), "{}", for_ben.render);

@@ -33,17 +33,26 @@ pub enum PairingRefused {
     BlocksCeilingPassed { ceiling: usize },
 }
 
+/// Occurrence of a producer id within one version: eliminates per-block `Vec` heap allocations.
+#[derive(Clone, Copy)]
+enum Occurrence {
+    One(usize),
+    Many,
+}
+
 /// One version's blocks by producer id.
-struct ProducerIndex<'a> {
-    ids: HashMap<&'a str, Vec<usize>>,
+pub(crate) struct ProducerIndex<'a> {
+    ids: HashMap<&'a str, Occurrence>,
 }
 
 impl<'a> ProducerIndex<'a> {
-    fn of(blocks: &'a [Block]) -> Self {
-        let mut ids: HashMap<&'a str, Vec<usize>> = HashMap::new();
+    pub(crate) fn of(blocks: &'a [Block]) -> Self {
+        let mut ids: HashMap<&'a str, Occurrence> = HashMap::new();
         for (at, block) in blocks.iter().enumerate() {
             if let Some(id) = block.producer_id.as_deref() {
-                ids.entry(id).or_default().push(at);
+                ids.entry(id)
+                    .and_modify(|occ| *occ = Occurrence::Many)
+                    .or_insert(Occurrence::One(at));
             }
         }
         Self { ids }
@@ -51,14 +60,18 @@ impl<'a> ProducerIndex<'a> {
 
     /// The block that alone carries `id`.
     fn only(&self, id: &str) -> Option<usize> {
-        match self.ids.get(id).map(Vec::as_slice) {
-            Some([at]) => Some(*at),
+        match self.ids.get(id) {
+            Some(Occurrence::One(at)) => Some(*at),
             _ => None,
         }
     }
 
     fn count(&self, id: &str) -> usize {
-        self.ids.get(id).map_or(0, Vec::len)
+        match self.ids.get(id) {
+            None => 0,
+            Some(Occurrence::One(_)) => 1,
+            Some(Occurrence::Many) => 2,
+        }
     }
 }
 
@@ -205,18 +218,41 @@ fn locate<'a>(
     let mut only = None;
     let mut contextual = None;
     let mut multiple = false;
+    let first_step = quote.quote.chars().next().map(char::len_utf8);
     for block in blocks {
-        for (start, (byte, _)) in block.text.char_indices().enumerate() {
-            let Some(rest) = block.text[byte..].strip_prefix(&quote.quote) else {
-                continue;
-            };
-            let hit = (block, start as u64);
-            multiple |= only.replace(hit).is_some();
-            if block.text[..byte].ends_with(&quote.prefix)
-                && rest.starts_with(&quote.suffix)
-                && contextual.replace(hit).is_some()
-            {
-                return CarryDisposition::Ambiguous;
+        if let Some(step) = first_step {
+            let text = block.text.as_str();
+            let mut search_from = 0usize;
+            let mut counted_byte = 0usize;
+            let mut counted_chars = 0u64;
+            while let Some(rel) = text[search_from..].find(&quote.quote) {
+                let byte = search_from + rel;
+                counted_chars += text[counted_byte..byte].chars().count() as u64;
+                counted_byte = byte;
+                let rest = &text[byte + quote.quote.len()..];
+                let hit = (block, counted_chars);
+                multiple |= only.replace(hit).is_some();
+                if text[..byte].ends_with(&quote.prefix)
+                    && rest.starts_with(&quote.suffix)
+                    && contextual.replace(hit).is_some()
+                {
+                    return CarryDisposition::Ambiguous;
+                }
+                search_from = byte + step;
+            }
+        } else {
+            for (start, (byte, _)) in block.text.char_indices().enumerate() {
+                let Some(rest) = block.text[byte..].strip_prefix(&quote.quote) else {
+                    continue;
+                };
+                let hit = (block, start as u64);
+                multiple |= only.replace(hit).is_some();
+                if block.text[..byte].ends_with(&quote.prefix)
+                    && rest.starts_with(&quote.suffix)
+                    && contextual.replace(hit).is_some()
+                {
+                    return CarryDisposition::Ambiguous;
+                }
             }
         }
     }
@@ -243,43 +279,148 @@ fn locate<'a>(
     }
 }
 
+/// Pre-indexed target revision for amortized O(1) quote placement across an entire `carry_report`.
+pub(crate) struct QuotePlacer<'a> {
+    target: &'a RevisionManifest,
+    after_by_id: HashMap<&'a str, (usize, usize)>,
+    after_producers: ProducerIndex<'a>,
+    replacements: HashMap<(u64, &'a str), &'a str>,
+}
+
+/// Pre-indexed source revision paired against one `QuotePlacer`.
+pub(crate) struct SourceIndex<'a> {
+    before_by_id: HashMap<&'a str, usize>,
+    before_producers: ProducerIndex<'a>,
+    shares_ids: bool,
+}
+
+impl<'a> SourceIndex<'a> {
+    pub(crate) fn new(original: &'a RevisionManifest, placer: &QuotePlacer<'_>) -> Self {
+        let mut before_by_id = HashMap::with_capacity(original.blocks.len());
+        for (at, block) in original.blocks.iter().enumerate() {
+            before_by_id.entry(block.id.as_str()).or_insert(at);
+        }
+        let before_producers = ProducerIndex::of(&original.blocks);
+        let shares_ids = before_producers
+            .ids
+            .keys()
+            .any(|id| placer.after_producers.ids.contains_key(id));
+        Self {
+            before_by_id,
+            before_producers,
+            shares_ids,
+        }
+    }
+}
+
+impl<'a> QuotePlacer<'a> {
+    pub(crate) fn new(target: &'a RevisionManifest) -> Self {
+        let mut after_by_id: HashMap<&'a str, (usize, usize)> =
+            HashMap::with_capacity(target.blocks.len());
+        for (at, block) in target.blocks.iter().enumerate() {
+            after_by_id
+                .entry(block.id.as_str())
+                .and_modify(|(_, count)| *count += 1)
+                .or_insert((at, 1));
+        }
+        let after_producers = ProducerIndex::of(&target.blocks);
+        let mut replacements = HashMap::with_capacity(target.replacements.len());
+        for hint in &target.replacements {
+            replacements
+                .entry((hint.original_revision, hint.original_block.as_str()))
+                .or_insert(hint.target_block.as_str());
+        }
+        Self {
+            target,
+            after_by_id,
+            after_producers,
+            replacements,
+        }
+    }
+
+    pub(crate) fn place(
+        &self,
+        original: &RevisionManifest,
+        source: &SourceIndex<'_>,
+        quote: &AnchoredQuote,
+    ) -> Result<CarryDisposition, PairingRefused> {
+        let before = &original.blocks;
+        let after = &self.target.blocks;
+        if let Some(&target_block) = self
+            .replacements
+            .get(&(quote.original_revision, quote.block_id.as_str()))
+        {
+            if let Some(&(at, count)) = self.after_by_id.get(target_block)
+                && count == 1
+            {
+                return Ok(locate(
+                    quote,
+                    std::iter::once(&after[at]),
+                    CarryStage::Replaced,
+                ));
+            }
+            let named = after.iter().filter(|b| b.id == target_block);
+            return Ok(locate(quote, named, CarryStage::Replaced));
+        }
+        if before.len() > BLOCKS_CEILING || after.len() > BLOCKS_CEILING {
+            return Err(PairingRefused::BlocksCeilingPassed {
+                ceiling: BLOCKS_CEILING,
+            });
+        }
+        // A positional pairing isn't proof when ids have been recycled. Trust a
+        // surviving address or a unique producer id, and still require exact words.
+        let trusted = if quote.producer_id.is_some() {
+            source
+                .before_by_id
+                .get(quote.block_id.as_str())
+                .and_then(|&index| {
+                    let paired = pair_at(
+                        before,
+                        after,
+                        &source.before_producers,
+                        &self.after_producers,
+                        index,
+                        source.shares_ids,
+                        true,
+                    )?;
+                    let unique = self
+                        .after_by_id
+                        .get(after[paired].id.as_str())
+                        .is_some_and(|&(_, count)| count == 1);
+                    unique.then_some(paired)
+                })
+        } else {
+            self.after_by_id
+                .get(quote.block_id.as_str())
+                .map(|&(at, _)| at)
+        };
+        if let Some(i) = trusted {
+            let stage = if before
+                .get(i)
+                .is_some_and(|b| b.id == after[i].id && b.id == quote.block_id)
+            {
+                CarryStage::Kept
+            } else {
+                CarryStage::Moved
+            };
+            let here = locate(quote, std::iter::once(&after[i]), stage);
+            if here != CarryDisposition::Detached {
+                return Ok(here);
+            }
+        }
+        Ok(locate(quote, after.iter(), CarryStage::ExactQuote))
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn place_quote(
     original: &RevisionManifest,
     target: &RevisionManifest,
     quote: &AnchoredQuote,
 ) -> Result<CarryDisposition, PairingRefused> {
-    let before = &original.blocks;
-    let after = &target.blocks;
-    let replaced = target.replacements.iter().find(|hint| {
-        hint.original_revision == quote.original_revision && hint.original_block == quote.block_id
-    });
-    if let Some(hint) = replaced {
-        let named = after.iter().filter(|b| b.id == hint.target_block);
-        return Ok(locate(quote, named, CarryStage::Replaced));
-    }
-    let paired = pair_block(before, after, &quote.block_id, ProducerIds::Strict)?;
-    // A positional pairing isn't proof when ids have been recycled. Trust a
-    // surviving address or a unique producer id, and still require exact words.
-    let trusted = if quote.producer_id.is_some() {
-        paired
-    } else {
-        after.iter().position(|b| b.id == quote.block_id)
-    };
-    if let Some(i) = trusted {
-        let stage = if before
-            .get(i)
-            .is_some_and(|b| b.id == after[i].id && b.id == quote.block_id)
-        {
-            CarryStage::Kept
-        } else {
-            CarryStage::Moved
-        };
-        let here = locate(quote, std::iter::once(&after[i]), stage);
-        if here != CarryDisposition::Detached {
-            return Ok(here);
-        }
-    }
-    Ok(locate(quote, after.iter(), CarryStage::ExactQuote))
+    let placer = QuotePlacer::new(target);
+    let source = SourceIndex::new(original, &placer);
+    placer.place(original, &source, quote)
 }
 
 #[cfg(test)]

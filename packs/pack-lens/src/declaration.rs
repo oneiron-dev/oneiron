@@ -10,7 +10,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY}
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach,
-    RolePreset, ShownTo, Undo, VerbDecl, Version, Words,
+    RolePreset, ShownTo, Undo, VerbDecl, VerbMark, Version, Words,
 };
 
 /// The version of this pack's declaration.
@@ -26,6 +26,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.verb_marks = declared_verb_marks();
     d.keys = declared_keys();
     // The optional, shut power unmasks the native viewer's private style and cast.
     // It ships in no preset. The ordinary render power gives public tokens only.
@@ -160,6 +161,22 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_input(write(verbs::CARD_ARCHIVE, form::CARD_ARGS, form::CARD_STATE, Undo::Unstated)),
         VerbDecl::read(verbs::CARD_READ, form::CARD_READ_ARGS, form::CARD_READ),
     ]
+}
+
+/// Pure read verbs without inner port calls or non-default receipt endings:
+/// safe to execute concurrently on `Gate::recall_reads` worker threads today.
+fn declared_verb_marks() -> Vec<(Name, VerbMark)> {
+    [
+        verbs::REF_MAKE,
+        verbs::REF_RESOLVE,
+        verbs::CHECK,
+        verbs::LIST,
+        verbs::SLOTS,
+        verbs::EXPORT,
+    ]
+    .into_iter()
+    .map(|verb| (verb, VerbMark::ReadBeside))
+    .collect()
 }
 
 fn declared_keys() -> Vec<KeyDecl> {

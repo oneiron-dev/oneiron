@@ -788,20 +788,20 @@ impl<'w> Serializer for Writer<'w> {
         Ok(under(Some(variant), value.serialize(self)?))
     }
 
-    fn serialize_seq(self, _: Option<usize>) -> Result<List<'w>, serde_json::Error> {
-        Ok(List::new(self, None))
+    fn serialize_seq(self, len: Option<usize>) -> Result<List<'w>, serde_json::Error> {
+        Ok(List::new(self, None, len.unwrap_or(0)))
     }
 
-    fn serialize_tuple(self, _: usize) -> Result<List<'w>, serde_json::Error> {
-        Ok(List::new(self, None))
+    fn serialize_tuple(self, len: usize) -> Result<List<'w>, serde_json::Error> {
+        Ok(List::new(self, None, len))
     }
 
     fn serialize_tuple_struct(
         self,
         _: &'static str,
-        _: usize,
+        len: usize,
     ) -> Result<List<'w>, serde_json::Error> {
-        Ok(List::new(self, None))
+        Ok(List::new(self, None, len))
     }
 
     fn serialize_tuple_variant(
@@ -809,16 +809,16 @@ impl<'w> Serializer for Writer<'w> {
         _: &'static str,
         _: u32,
         variant: &'static str,
-        _: usize,
+        len: usize,
     ) -> Result<List<'w>, serde_json::Error> {
-        Ok(List::new(self, Some(variant)))
+        Ok(List::new(self, Some(variant), len))
     }
 
-    fn serialize_map(self, _: Option<usize>) -> Result<Entries<'w>, serde_json::Error> {
+    fn serialize_map(self, len: Option<usize>) -> Result<Entries<'w>, serde_json::Error> {
         Ok(Entries {
             to: self,
             key: None,
-            entries: Vec::new(),
+            entries: Vec::with_capacity(len.unwrap_or(0)),
         })
     }
 
@@ -857,11 +857,11 @@ struct List<'w> {
 }
 
 impl<'w> List<'w> {
-    fn new(to: Writer<'w>, variant: Option<&'static str>) -> List<'w> {
+    fn new(to: Writer<'w>, variant: Option<&'static str>, capacity: usize) -> List<'w> {
         List {
             to,
             variant,
-            items: Vec::new(),
+            items: Vec::with_capacity(capacity),
         }
     }
 }

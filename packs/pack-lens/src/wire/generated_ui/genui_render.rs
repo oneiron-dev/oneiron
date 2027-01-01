@@ -108,6 +108,27 @@ impl GeneratedUiRender {
         }
     }
 
+    pub(crate) fn to_themed_json(
+        &self,
+        theme: &crate::forms::ThemeProjection,
+        private: Option<&super::PrivateTheme>,
+    ) -> serde_json::Result<String> {
+        #[derive(Serialize)]
+        struct ThemedRenderRef<'a> {
+            #[serde(flatten)]
+            render: &'a GeneratedUiRender,
+            #[serde(rename = "oneiron.theme")]
+            theme: &'a crate::forms::ThemeProjection,
+            #[serde(rename = "privateTheme", skip_serializing_if = "Option::is_none")]
+            private: Option<&'a super::PrivateTheme>,
+        }
+        serde_json::to_string(&ThemedRenderRef {
+            render: self,
+            theme,
+            private,
+        })
+    }
+
     pub fn new(
         card_id: LensRenderId,
         catalog: GeneratedUiCatalog,

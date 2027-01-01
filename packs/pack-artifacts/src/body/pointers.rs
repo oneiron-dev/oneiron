@@ -6,7 +6,10 @@
 //! tier says who of the callers there is let through now.
 
 use super::files::stretch;
-use super::{Act, done, refuse, under};
+use super::{
+    Act, CACHE_IMMUTABLE, CACHE_NO_CACHE, content_etag, done, etag_matches, parse_encoding, refuse,
+    under,
+};
 use crate::declaration::{TIER_NAMED, TIER_PLACE_MEMBERS, TIER_PRIVATE};
 use crate::forms::*;
 use crate::serve_check::{
@@ -15,6 +18,7 @@ use crate::serve_check::{
     pointer_admitted, publish_taint_stamp, serve_passes_taint, tier_admits,
 };
 use crate::{keys, kinds, port, receipts, tables, words};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -22,6 +26,7 @@ use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, Audience, BlobTaint};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The body of an `artifacts.pointer` row, at `<artifact key>/p/<pointer's name>`. The row uses the pinned bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,13 +144,24 @@ impl Act<'_> {
     /// the form as stored, hashes to the pointer's `hash`, and whose entries stand sorted by path, each once (as the
     /// pin wrote them). Any other row there (an older tree, or one a delete left on another machine and the exchange
     /// brought back) is no tree; a pointer to a file has none. One hash and one decode of the row, no more.
-    fn tree(&self, artifact: &RowKey, pointer: Pointer, pinned: &PointerRow) -> Option<PointerTreeRow> {
+    fn tree(&self, artifact: &RowKey, pointer: Pointer, pinned: &PointerRow) -> Option<Arc<PointerTreeRow>> {
         let row = self.view.get(&tree_key(artifact, pointer)).filter(|row| pinned.pins_tree() && row.kind == kinds::POINTER_TREE && row.place.is_inside(&self.cx.place))?;
-        if BlobHash::of(&row.body) != pinned.hash {
+        let hash = BlobHash::of(&row.body);
+        if hash != pinned.hash {
             return None;
         }
+        if let Some(cached) = self.body.cached_tree(&hash) {
+            return Some(cached);
+        }
         let tree: PointerTreeRow = row.read_in_form().ok()?;
-        tree.entries.windows(2).all(|pair| pair[0].path < pair[1].path).then_some(tree)
+        if !tree
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].path < pair[1].path)
+        {
+            return None;
+        }
+        Some(self.body.cache_tree(hash, tree))
     }
 
     /// The tier of a new pointer: the one asked for, or the Setting `artifacts.publish.tier`.
@@ -362,6 +378,65 @@ impl Act<'_> {
         Ok(done(&Pointed { artifact: named.artifact, pointer: named.pointer, version: None, before: Some(pointer.version) }, batch).ending_in(receipts::UNPUBLISHED))
     }
 
+    fn serve_version_blob(
+        &self,
+        blob_row: &RowKey,
+        version: u64,
+        hash: BlobHash,
+        total: u64,
+        name: String,
+        media_type: String,
+        from: u64,
+        len: Option<u64>,
+        encoding: Option<&str>,
+        if_none_match: Option<&str>,
+        cache_control: &str,
+        map_missing_blob: bool,
+    ) -> Result<Answer, Refusal> {
+        let base64 = parse_encoding(encoding)?;
+        let range = stretch(total, from, len)?;
+        let etag = content_etag(&hash, total, range);
+        if if_none_match.is_some_and(|header| etag_matches(header, &etag)) {
+            let read = BytesRead {
+                version,
+                hash,
+                total,
+                name,
+                media_type,
+                bytes: Vec::new(),
+                bytes_b64: None,
+                not_modified: Some(true),
+                etag: Some(etag),
+                cache_control: Some(cache_control.into()),
+            };
+            return Ok(done(&read, Batch::new()));
+        }
+        let raw = self.core.read_blob(self.view, blob_row, &hash, range);
+        let bytes = if map_missing_blob {
+            raw.map_err(not_here)?
+        } else {
+            raw?
+        };
+        let (bytes, bytes_b64) = if base64 {
+            (Vec::new(), Some(STANDARD.encode(&bytes)))
+        } else {
+            (bytes, None)
+        };
+        let read = BytesRead {
+            version,
+            hash,
+            total,
+            name,
+            media_type,
+            bytes,
+            bytes_b64,
+            not_modified: None,
+            etag: Some(etag),
+            cache_control: Some(cache_control.into()),
+        };
+        Ok(done(&read, Batch::new()))
+    }
+
     /// `artifacts.serve`: a stretch of what the pointer pins, for a reader its tier lets through NOW. The answer
     /// carries the hash, the export's name and the media type, and nothing of where the version came from. A
     /// pointer that is not there and a pointer this reader is not let through are one answer.
@@ -385,34 +460,40 @@ impl Act<'_> {
             && let Some(file) = super::file_of(&asked.artifact)
             && self.manifest(file, pointer.version).is_ok()
         {
-            let latest_clean = self.page_latest_clean_read(file)?;
-            let (version, _) = self.version_named(file, Some(latest_clean.version))?;
-            self.check_serve_taint(
-                &super::version_key(file, latest_clean.version),
-                &version.hash,
-                pointer.taint_stamped,
-            )?;
-            return self.read(ReadAsked {
-                artifact: asked.artifact,
-                version: Some(latest_clean.version),
-                from: asked.from,
-                len: asked.len,
-                encoding: None,
-            });
+            let latest_clean = self.page_latest_clean_version(file)?;
+            let blob_row = super::version_key(file, latest_clean.number);
+            self.check_serve_taint(&blob_row, &latest_clean.hash, pointer.taint_stamped)?;
+            return self.serve_version_blob(
+                &blob_row,
+                latest_clean.number,
+                latest_clean.hash,
+                latest_clean.bytes,
+                latest_clean.name,
+                latest_clean.media_type,
+                asked.from,
+                asked.len,
+                asked.encoding.as_deref(),
+                asked.if_none_match.as_deref(),
+                CACHE_NO_CACHE,
+                false,
+            );
         }
         let key = pointer_key(&asked.artifact, asked.pointer);
         self.check_serve_taint(&key, &pointer.hash, pointer.taint_stamped)?;
-        let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(not_here)?;
-        let read = BytesRead {
-            version: pointer.version,
-            hash: pointer.hash,
-            total: pointer.bytes,
-            name: pointer.name,
-            media_type: pointer.media_type,
-            bytes,
-            bytes_b64: None,
-        };
-        Ok(done(&read, Batch::new()))
+        self.serve_version_blob(
+            &key,
+            pointer.version,
+            pointer.hash,
+            pointer.bytes,
+            pointer.name,
+            pointer.media_type,
+            asked.from,
+            asked.len,
+            asked.encoding.as_deref(),
+            asked.if_none_match.as_deref(),
+            CACHE_NO_CACHE,
+            true,
+        )
     }
 }
 
@@ -439,7 +520,10 @@ impl Act<'_> {
             let tree = if other_version || !self.lets_through(&row) {
                 None
             } else {
-                Some((self.tree(&asked.artifact, pointer_of(name), &row)?, row.taint_stamped))
+                Some((
+                    self.tree(&asked.artifact, pointer_of(name), &row)?,
+                    row.taint_stamped,
+                ))
             };
             Some((row.version, tree))
         };
@@ -449,12 +533,56 @@ impl Act<'_> {
         let entry = &tree.entries[found];
         let tree_row = tree_key(&asked.artifact, pointer_of(name));
         self.check_serve_taint(&tree_row, &entry.hash, taint_stamped)?;
+        let base64 = parse_encoding(asked.encoding.as_deref())?;
         let range = stretch(entry.bytes, asked.from, asked.len)?;
+        let etag = content_etag(&entry.hash, entry.bytes, range);
+        let cache_control = match asked.at {
+            TreeAt::Version(_) => CACHE_IMMUTABLE,
+            TreeAt::Pointer(_) => CACHE_NO_CACHE,
+        };
+        if asked
+            .if_none_match
+            .as_deref()
+            .is_some_and(|header| etag_matches(header, &etag))
+        {
+            return Ok(done(
+                &EntryRead {
+                    version,
+                    path: entry.path.clone(),
+                    hash: entry.hash,
+                    total: entry.bytes,
+                    bytes: Vec::new(),
+                    bytes_b64: None,
+                    not_modified: Some(true),
+                    etag: Some(etag),
+                    cache_control: Some(cache_control.into()),
+                },
+                Batch::new(),
+            ));
+        }
         let bytes = self
             .core
             .read_blob(self.view, &tree_row, &entry.hash, range)
             .map_err(not_here)?;
-        Ok(done(&EntryRead { version, path: entry.path.clone(), hash: entry.hash, total: entry.bytes, bytes }, Batch::new()))
+        let (bytes, bytes_b64) = if base64 {
+            (Vec::new(), Some(STANDARD.encode(&bytes)))
+        } else {
+            (bytes, None)
+        };
+        Ok(done(
+            &EntryRead {
+                version,
+                path: entry.path.clone(),
+                hash: entry.hash,
+                total: entry.bytes,
+                bytes,
+                bytes_b64,
+                not_modified: None,
+                etag: Some(etag),
+                cache_control: Some(cache_control.into()),
+            },
+            Batch::new(),
+        ))
     }
 
     /// `artifacts.admits`: whether the pointer's tier lets the proved actor of this call through now. A pointer
@@ -535,9 +663,9 @@ impl Act<'_> {
         } else {
             PointerPolicy::LiveDraft
         };
-        let version = match policy {
-            PointerPolicy::Preview => self.page_latest_clean_read(asked.file)?.version,
-            PointerPolicy::LiveDraft => self.page_head_read(asked.file)?.version,
+        let (version, cache_control) = match policy {
+            PointerPolicy::Preview => (self.page_latest_clean_version(asked.file)?, CACHE_NO_CACHE),
+            PointerPolicy::LiveDraft => (self.page_head_version(asked.file)?, CACHE_NO_CACHE),
             PointerPolicy::Published => {
                 let (pointer, _) = self
                     .pointer(&artifact, Pointer::Published)
@@ -546,16 +674,30 @@ impl Act<'_> {
                 if !self.manifest(asked.file, pointer.version)?.clean {
                     return Err(not_published());
                 }
-                pointer.version
+                self.asked_file(&artifact)?;
+                let (version, _) = self.version_named(asked.file, Some(pointer.version))?;
+                (version, CACHE_NO_CACHE)
             }
-            PointerPolicy::Pin(version) => version,
+            PointerPolicy::Pin(version) => {
+                self.asked_file(&artifact)?;
+                let (version, _) = self.version_named(asked.file, Some(version))?;
+                (version, CACHE_IMMUTABLE)
+            }
         };
-        self.read(ReadAsked {
-            artifact,
-            version: Some(version),
-            from: 0,
-            len: None,
-            encoding: None,
-        })
+        let blob_row = super::version_key(asked.file, version.number);
+        self.serve_version_blob(
+            &blob_row,
+            version.number,
+            version.hash,
+            version.bytes,
+            version.name,
+            version.media_type,
+            asked.from.unwrap_or(0),
+            asked.len,
+            asked.encoding.as_deref(),
+            asked.if_none_match.as_deref(),
+            cache_control,
+            false,
+        )
     }
 }

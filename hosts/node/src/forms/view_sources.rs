@@ -59,7 +59,12 @@ fn verb_of(source: &Value) -> Option<Name> {
 }
 
 fn output_of(state: &Value) -> Option<Vec<u8>> {
-    serde_json::from_value(state.get("output")?.clone()).ok()
+    let items = state.get("output")?.as_array()?;
+    let mut bytes = Vec::with_capacity(items.len());
+    for item in items {
+        bytes.push(u8::try_from(item.as_u64()?).ok()?);
+    }
+    Some(bytes)
 }
 
 impl Forms {
@@ -128,8 +133,13 @@ impl Forms {
     /// Writes the `output` of `read`, the bytes that the verb it names answered, as `shown` gives that verb's answer.
     /// Bytes that `shown` gives nothing for stay the list they are, and a read with no output stays as it is.
     fn show_read(&self, read: &mut Value, shown: fn(&Forms, &Name, &[u8]) -> Option<Value>) {
-        let answered = verb_of(read).zip(output_of(read));
-        if let Some(typed) = answered.and_then(|(verb, output)| shown(self, &verb, &output)) {
+        let Some(verb) = verb_of(read) else {
+            return;
+        };
+        let Some(output) = output_of(read) else {
+            return;
+        };
+        if let Some(typed) = shown(self, &verb, &output) {
             read["output"] = typed;
         }
     }

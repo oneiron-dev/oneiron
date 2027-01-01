@@ -14,17 +14,103 @@ mod versions;
 pub(crate) use versions::page_slots;
 
 use crate::declaration::declaration;
+use crate::forms::{CardPhase, LensFile, ThemeProjection};
 use crate::wire::bounds::LensLimits;
-use crate::wire::generated_ui::ExecutionAuthority;
+use crate::wire::generated_ui::{ExecutionAuthority, GeneratedUiCard, PrivateTheme};
 use crate::{fills, keys, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, KindDecl, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, BlobHash, KindDecl, View};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    SettingsInForce, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+const CACHE_CAP: usize = 64;
+
+pub(super) struct CachedTheme {
+    pub public: ThemeProjection,
+    pub private: Option<PrivateTheme>,
+    pub digest: BlobHash,
+}
+
+pub(super) struct CachedLens {
+    pub card: GeneratedUiCard,
+    pub fingerprint: Id,
+    pub has_execution: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct CachedRender {
+    pub lowered: u32,
+    pub render: String,
+    pub render_hash: BlobHash,
+}
+
+pub(super) struct CachedCardRead {
+    pub phase: CardPhase,
+    pub render: String,
+    pub fingerprint: Option<Id>,
+    pub lowered: u32,
+    pub etag: String,
+}
+
+pub(super) fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|raw| {
+        let token = raw.trim();
+        let token = token.strip_prefix("W/").unwrap_or(token);
+        token == "*" || token == etag
+    })
+}
+
+pub(super) fn limits_digest(limits: &LensLimits) -> BlobHash {
+    let fields: [u64; 16] = [
+        limits.wire.text_max as u64,
+        limits.wire.token_max as u64,
+        limits.wire.prop_expression_depth as u64,
+        limits.card_rows_max as u64,
+        limits.card_bytes_max as u64,
+        limits.file_bytes_max as u64,
+        limits.file_reads_max as u64,
+        limits.surface_primitives_max as u64,
+        limits.surface_components_max as u64,
+        limits.stream_text_bytes_max as u64,
+        limits.patch_copied_values_max as u64,
+        limits.patch_ops_max as u64,
+        limits.drawing_nodes_max as u64,
+        limits.drawing_path_bytes_max as u64,
+        limits.drawing_filters_max as u64,
+        limits.expression_work_max as u64,
+    ];
+    let mut bytes = [0u8; 16 * 8];
+    for (slot, value) in fields.iter().enumerate() {
+        bytes[slot * 8..(slot + 1) * 8].copy_from_slice(&value.to_le_bytes());
+    }
+    BlobHash::of(&bytes)
+}
+
+fn cache_get<V>(cache: &RwLock<HashMap<BlobHash, Arc<V>>>, key: &BlobHash) -> Option<Arc<V>> {
+    cache.read().ok()?.get(key).cloned()
+}
+
+fn cache_put<V>(cache: &RwLock<HashMap<BlobHash, Arc<V>>>, key: BlobHash, value: V) -> Arc<V> {
+    let arc = Arc::new(value);
+    if let Ok(mut guard) = cache.write() {
+        if guard.len() >= CACHE_CAP && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&arc));
+    }
+    arc
+}
 
 /// The compiled body of the lens pack.
 pub struct LensBody {
@@ -32,6 +118,11 @@ pub struct LensBody {
     pin: Pin,
     authority: Box<dyn Fn(&ActContext) -> ExecutionAuthority + Send + Sync>,
     themes: crate::wire::generated_ui::ThemeProvider,
+    file_cache: RwLock<HashMap<BlobHash, Arc<LensFile>>>,
+    theme_cache: RwLock<HashMap<BlobHash, Arc<CachedTheme>>>,
+    checked_cache: RwLock<HashMap<BlobHash, Arc<CachedLens>>>,
+    render_cache: RwLock<HashMap<BlobHash, Arc<CachedRender>>>,
+    card_cache: RwLock<HashMap<BlobHash, Arc<CachedCardRead>>>,
 }
 
 impl LensBody {
@@ -42,12 +133,94 @@ impl LensBody {
             decl,
             authority: Box::new(|_| ExecutionAuthority::default()),
             themes: Default::default(),
+            file_cache: RwLock::new(HashMap::new()),
+            theme_cache: RwLock::new(HashMap::new()),
+            checked_cache: RwLock::new(HashMap::new()),
+            render_cache: RwLock::new(HashMap::new()),
+            card_cache: RwLock::new(HashMap::new()),
         }
     }
 
     pub fn with_theme_provider(mut self, provider: crate::wire::generated_ui::ThemeProvider) -> Self {
         self.themes = provider;
+        self.theme_cache = RwLock::new(HashMap::new());
+        self.render_cache = RwLock::new(HashMap::new());
+        self.card_cache = RwLock::new(HashMap::new());
         self
+    }
+
+    pub(super) fn cached_file(&self, hash: &BlobHash) -> Option<Arc<LensFile>> {
+        cache_get(&self.file_cache, hash)
+    }
+
+    pub(super) fn cache_file(&self, hash: BlobHash, file: LensFile) -> Arc<LensFile> {
+        cache_put(&self.file_cache, hash, file)
+    }
+
+    pub(super) fn cached_lens(&self, key: &BlobHash) -> Option<Arc<CachedLens>> {
+        cache_get(&self.checked_cache, key)
+    }
+
+    pub(super) fn cache_lens(&self, key: BlobHash, checked: CachedLens) -> Arc<CachedLens> {
+        cache_put(&self.checked_cache, key, checked)
+    }
+
+    pub(super) fn cached_render(&self, key: &BlobHash) -> Option<Arc<CachedRender>> {
+        cache_get(&self.render_cache, key)
+    }
+
+    pub(super) fn cache_render(&self, key: BlobHash, rendered: CachedRender) -> Arc<CachedRender> {
+        cache_put(&self.render_cache, key, rendered)
+    }
+
+    pub(super) fn cached_card_read(&self, key: &BlobHash) -> Option<Arc<CachedCardRead>> {
+        cache_get(&self.card_cache, key)
+    }
+
+    pub(super) fn cache_card_read(
+        &self,
+        key: BlobHash,
+        read: CachedCardRead,
+    ) -> Arc<CachedCardRead> {
+        cache_put(&self.card_cache, key, read)
+    }
+
+    pub(super) fn resolve_theme_cached(
+        &self,
+        settings: &SettingsInForce,
+        at: Moment,
+        viewer: Option<Id>,
+    ) -> Result<Arc<CachedTheme>, Refusal> {
+        let key = self
+            .themes
+            .cache_key(settings, at, viewer)
+            .map_err(render::tree_refused)?;
+        if let Some(cached) = cache_get(&self.theme_cache, &key) {
+            return Ok(cached);
+        }
+        let (public, private) = self
+            .themes
+            .resolve_parts(settings, at, viewer)
+            .map_err(render::tree_refused)?;
+        let pub_bytes = serde_json::to_vec(&public).map_err(render::tree_refused)?;
+        let priv_bytes = match &private {
+            Some(p) => serde_json::to_vec(p).map_err(render::tree_refused)?,
+            None => Vec::new(),
+        };
+        let mut digest_in = Vec::with_capacity(pub_bytes.len() + priv_bytes.len() + 1);
+        digest_in.extend_from_slice(&pub_bytes);
+        digest_in.push(u8::from(private.is_some()));
+        digest_in.extend_from_slice(&priv_bytes);
+        let digest = BlobHash::of(&digest_in);
+        Ok(cache_put(
+            &self.theme_cache,
+            key,
+            CachedTheme {
+                public,
+                private,
+                digest,
+            },
+        ))
     }
 
     /// The host supplies current installed Grants and byte provenance for the
@@ -201,8 +374,7 @@ impl CompiledBody for LensBody {
         } else if name == &verbs::CARD_ARCHIVE {
             self.card_archive(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::CARD_READ {
-            let answer = self.card_read(cx, view, core, self.args(name, cx, input)?)?;
-            self.theme_card(cx, answer)
+            self.card_read(cx, view, core, self.args(name, cx, input)?)
         } else if name == &fills::TAKE_FETCHED {
             self.take_fetched(cx, view, core, self.args(name, cx, input)?)
         } else {

@@ -149,7 +149,7 @@ impl GeneratedUiCard {
         let offered = nodes
             .iter()
             .filter(|node| node.atom.action().is_some())
-            .map(|node| node.id.as_str().to_owned())
+            .map(|node| node.id.as_str())
             .collect::<HashSet<_>>();
         let actions = self
             .actions
@@ -177,6 +177,9 @@ impl GeneratedUiCard {
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> HashSet<&str> {
+        if self.actions.is_empty() || surface.supports(super::GeneratedUiPrimitive::ResultSet) {
+            return HashSet::new();
+        }
         let mut lowered_actions = HashSet::new();
         let mut stack = vec![self.tree.root()];
         while let Some(node) = stack.pop() {

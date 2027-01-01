@@ -51,13 +51,14 @@ impl LensBody {
         })
     }
 
+    /// Return the built tree directly: the renderer needs no JSON round trip.
     pub(super) fn default_view(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
         slot: &Slot,
-    ) -> Result<(LensFile, Vec<AtomRef>), Refusal> {
+    ) -> Result<(LensFile, GeneratedLens, Vec<AtomRef>), Refusal> {
         let bounds = self.bounds(cx);
         let refused = |why: crate::Error| super::render::tree_refused(why);
         let text = |words: &str| LensText::new(cut(words, bounds.text_max)).map_err(refused);
@@ -161,16 +162,15 @@ impl LensBody {
                 },
             );
         }
-        let tree = serde_json::to_string(&GeneratedLens::new(root).map_err(refused)?)
-            .map_err(super::render::tree_refused)?;
+        let lens = GeneratedLens::new(root).map_err(refused)?;
         let file = LensFile {
             slot: slot.clone(),
-            tree,
+            tree: String::new(),
             reads: Vec::new(),
             actions: Vec::new(),
             intent: String::new(),
         };
-        Ok((file, refs))
+        Ok((file, lens, refs))
     }
 }
 

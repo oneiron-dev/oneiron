@@ -383,9 +383,10 @@ impl GeneratedUiSurfaceCapabilities {
             props.to_mut()[property] = state_value_json(state.get(key)?);
         }
         if self.catalog == GeneratedUiCatalog::LensAtomKit {
-            let native = super::genui_app_catalog::STOCK
+            let (idx, native) = super::genui_app_catalog::STOCK
                 .iter()
-                .find(|d| d.name == component.name)?;
+                .enumerate()
+                .find(|(_, d)| d.name == component.name)?;
             if self.max_catalog_version < GeneratedUiPrimitive::Component.minimum_catalog_version()
                 || self.catalog_version != GeneratedUiCatalogVersion::lens_atom_kit()
                 || native.schema != declared.schema
@@ -393,6 +394,7 @@ impl GeneratedUiSurfaceCapabilities {
             {
                 return None;
             }
+            return super::genui_app_catalog::stock_admits(idx, &props).then(|| props.into_owned());
         }
         declared.admits(&props).then(|| props.into_owned())
     }

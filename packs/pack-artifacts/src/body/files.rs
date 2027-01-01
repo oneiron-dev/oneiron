@@ -1,7 +1,10 @@
 //! Files and their numbered versions: the list, the reads, the upload, the export, the archive of a version; and
 //! this pack's own entries of the port `artifacts.kind`, for plain files.
 
-use super::{Act, done, encode, file_key, file_of, is_file, refuse, version_key};
+use super::{
+    Act, CACHE_IMMUTABLE, CACHE_NO_CACHE, content_etag, done, encode, file_key, file_of, is_file,
+    parse_encoding, refuse, version_key,
+};
 use crate::anchor_text::text::{carry_text_span, decoded, find_in_text, is_text_media_type, text_span, text_units};
 use crate::anchor_text::{CarryRefused, CharSpan};
 use crate::forms::*;
@@ -15,6 +18,8 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, Row, RowKey};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// The most files one `artifacts.list` answers: a ceiling in code on a count the caller chose.
 pub const LIST_COUNT_CEILING: u32 = 1024;
@@ -107,12 +112,21 @@ impl Act<'_> {
     /// `artifacts.read`: a stretch of one version. Both sources use the same wire encoding.
     pub(super) fn read(&self, asked: ReadAsked) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
-        let base64 = match asked.encoding.as_deref() {
-            None | Some("raw") => false,
-            Some("base64") => true,
-            Some(_) => return Err(refuse(words::INVALID_ENCODING, "expected raw or base64")),
-        };
+        let base64 = parse_encoding(asked.encoding.as_deref())?;
+        let pinned_version = asked.version.is_some();
+        let from = asked.from;
+        let len = asked.len;
         let mut read = self.read_range(artifact, asked)?;
+        let range = stretch(read.total, from, len)?;
+        read.etag = Some(content_etag(&read.hash, read.total, range));
+        read.cache_control = Some(
+            if pinned_version {
+                CACHE_IMMUTABLE
+            } else {
+                CACHE_NO_CACHE
+            }
+            .into(),
+        );
         if base64 {
             read.bytes_b64 = Some(STANDARD.encode(&read.bytes));
             read.bytes = Vec::new();
@@ -138,6 +152,9 @@ impl Act<'_> {
                 media_type: version.media_type,
                 bytes,
                 bytes_b64: None,
+                not_modified: None,
+                etag: None,
+                cache_control: None,
             });
         }
         let versions: Vec<VersionSeen> = self.ask(&artifact, port::VERSIONS, &ArtifactAsked { artifact: asked.artifact.clone() })?;
@@ -156,6 +173,9 @@ impl Act<'_> {
             media_type: file.media_type,
             bytes,
             bytes_b64: None,
+            not_modified: None,
+            etag: None,
+            cache_control: None,
         })
     }
 
@@ -211,6 +231,35 @@ impl Act<'_> {
         Ok(if uploaded.new_version { done(&uploaded, batch).ending_in(receipts::EXPORTED) } else { done(&uploaded, batch) })
     }
 
+    fn has_any_version(&self, file: Id) -> bool {
+        let from = [file.to_stored().as_slice(), b"/v/"].concat();
+        let to = [file.to_stored().as_slice(), b"/w"].concat();
+        !self
+            .view
+            .scan_range(&tables::VERSION, &from, Some(&to), 1)
+            .is_empty()
+    }
+
+    fn has_version_above(&self, file: Id, after: u64) -> bool {
+        let Some(next) = after.checked_add(1) else {
+            return false;
+        };
+        let from = version_key(file, next).key;
+        let to = [file.to_stored().as_slice(), b"/w"].concat();
+        !self
+            .view
+            .scan_range(&tables::VERSION, &from, Some(&to), 1)
+            .is_empty()
+    }
+
+    fn version_point(&self, file: Id, number: u64) -> Option<VersionRow> {
+        self.view
+            .get(&version_key(file, number))
+            .filter(|row| row.kind == kinds::VERSION)
+            .and_then(|row| row.read_in_form::<VersionRow>().ok())
+            .filter(|version| version.number == number)
+    }
+
     /// One more version of a file: the number is above every number ever given (the numbering row), the bytes are
     /// bound to the version's row, and both rows name the file as their source, so they are read by its readers
     /// and go with it. A version made from another artifact names that artifact too: a copy goes with its original.
@@ -236,17 +285,45 @@ impl Act<'_> {
                 (file, row.place, Batch::new())
             }
         };
-        let hash = self.core.stage_blob(bytes)?;
+        let content_hash = BlobHash::of(bytes);
         let length = bytes.len() as u64;
-        let rows = self.version_rows(file);
-        let head = rows.iter().rev().find(|(version, _)| !version.archived).map(|(version, _)| Head { number: version.number, content_hash: version.hash.0 });
         let numbering = self.view.get(&numbering_key(file));
         let high_water = numbering.as_ref().and_then(|row| row.read_in_form::<NumberingRow>().ok()).map(|row| row.high_water);
-        let placed = place_version(head.as_ref(), high_water, fork_from, &hash.0, |number| rows.iter().any(|(version, _)| version.number == number));
+        let head = match high_water {
+            Some(hw) if !self.has_version_above(file, hw) => match self.version_point(file, hw) {
+                Some(version) if !version.archived => Some(Head {
+                    number: version.number,
+                    content_hash: version.hash.0,
+                }),
+                _ => self
+                    .version_rows(file)
+                    .into_iter()
+                    .rev()
+                    .find(|(version, _)| !version.archived)
+                    .map(|(version, _)| Head {
+                        number: version.number,
+                        content_hash: version.hash.0,
+                    }),
+            },
+            None if !self.has_any_version(file) => None,
+            _ => self
+                .version_rows(file)
+                .into_iter()
+                .rev()
+                .find(|(version, _)| !version.archived)
+                .map(|(version, _)| Head {
+                    number: version.number,
+                    content_hash: version.hash.0,
+                }),
+        };
+        let placed = place_version(head.as_ref(), high_water, fork_from, &content_hash.0, |number| {
+            self.version_point(file, number).is_some()
+        });
         let (number, before) = match placed.map_err(|why| refuse(words::VERSION_REFUSED, format!("the version was not placed ({why:?})")))? {
-            Placement::SameAsHead { number } => return Ok((Uploaded { file, version: number, hash, bytes: length, new_version: false }, Batch::new())),
+            Placement::SameAsHead { number } => return Ok((Uploaded { file, version: number, hash: content_hash, bytes: length, new_version: false }, Batch::new())),
             Placement::Next { number, parent } => (number, parent),
         };
+        let hash = self.core.stage_blob(bytes)?;
         let unreadable = |_| refuse(words::UNREADABLE, "a row of this pack does not take its form");
         let key = version_key(file, number);
         let version = VersionRow { number, hash, bytes: length, before, made_from, name: name.to_owned(), media_type: media_type.to_owned(), archived: false };
@@ -288,7 +365,7 @@ impl Act<'_> {
     // The port `artifacts.kind`, filled for plain files. Every entry is a read: it may run twice.
 
     /// The plain file a request of the port names, as this entry's act is shown it.
-    fn asked_file(&self, artifact: &RowKey) -> Result<Id, Refusal> {
+    pub(super) fn asked_file(&self, artifact: &RowKey) -> Result<Id, Refusal> {
         let row = self.artifact(artifact)?;
         file_of(artifact).filter(|_| is_file(&row)).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "the artifact is no plain file of this pack"))
     }
@@ -364,12 +441,27 @@ fn manifest_key(file: Id, version: u64) -> RowKey {
 }
 
 impl Act<'_> {
-    pub(super) fn manifest(&self, file: Id, version: u64) -> Result<RevisionManifest, Refusal> {
-        self.view
+    pub(super) fn manifest(
+        &self,
+        file: Id,
+        version: u64,
+    ) -> Result<Arc<RevisionManifest>, Refusal> {
+        let row = self
+            .view
             .get(&manifest_key(file, version))
-            .and_then(|r| r.read_in_form::<RevisionManifest>().ok())
+            .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"))?;
+        let body_hash = BlobHash::of(&row.body);
+        if let Some(cached) = self.body.cached_manifest(&body_hash) {
+            return (cached.file == file && cached.version == version)
+                .then_some(cached)
+                .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"));
+        }
+        let manifest = row
+            .read_in_form::<RevisionManifest>()
+            .ok()
             .filter(|m| m.file == file && m.version == version)
-            .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"))
+            .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"))?;
+        Ok(self.body.cache_manifest(body_hash, manifest))
     }
 
     // Archiving a revision does not turn a page into an ordinary upload target.
@@ -382,37 +474,66 @@ impl Act<'_> {
     pub(super) fn revision(&self, named: FileVersion) -> Result<Answer, Refusal> {
         self.asked_file(&file_key(named.file))?;
         self.version_named(named.file, Some(named.version))?;
-        Ok(done(
-            &self.manifest(named.file, named.version)?,
-            Batch::new(),
-        ))
+        let manifest = self.manifest(named.file, named.version)?;
+        Ok(done(&*manifest, Batch::new()))
     }
 
-    fn head_manifest(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+    fn head_manifest(&self, file: Id) -> Result<Arc<RevisionManifest>, Refusal> {
         let (head, _) = self.version_named(file, None)?;
         self.manifest(file, head.number)
     }
 
     /// Desk and Live Draft reads follow the head, even during an edit.
-    pub(super) fn page_head_read(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+    pub(super) fn page_head_version(&self, file: Id) -> Result<VersionRow, Refusal> {
         self.asked_file(&file_key(file))?;
-        self.head_manifest(file)
+        let (head, _) = self.version_named(file, None)?;
+        self.manifest(file, head.number)?;
+        Ok(head)
     }
 
     /// Preview follows the newest clean revision still available to read.
-    pub(super) fn page_latest_clean_read(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+    /// Probes backward from `high_water` in O(1) point gets before falling back to a full scan.
+    pub(super) fn page_latest_clean_version(&self, file: Id) -> Result<VersionRow, Refusal> {
         self.asked_file(&file_key(file))?;
+        if let Some(hw) = self
+            .view
+            .get(&numbering_key(file))
+            .and_then(|row| row.read_in_form::<NumberingRow>().ok())
+            .map(|row| row.high_water)
+            && !self.has_version_above(file, hw)
+        {
+            let floor = hw.saturating_sub(7);
+            for number in (floor..=hw).rev() {
+                if let Some(version) = self.version_point(file, number)
+                    && !version.archived
+                    && self
+                        .manifest(file, number)
+                        .is_ok_and(|manifest| manifest.clean)
+                {
+                    return Ok(version);
+                }
+            }
+            if floor == 0 {
+                return Err(refuse(
+                    words::NOT_PUBLISHED,
+                    "no clean page revision is available",
+                ));
+            }
+        }
         self.version_rows(file)
             .into_iter()
             .rev()
             .filter(|(version, _)| !version.archived)
-            .filter_map(|(version, _)| self.manifest(file, version.number).ok())
-            .find(|manifest| manifest.clean)
+            .find(|(version, _)| {
+                self.manifest(file, version.number)
+                    .is_ok_and(|manifest| manifest.clean)
+            })
+            .map(|(version, _)| version)
             .ok_or_else(|| refuse(words::NOT_PUBLISHED, "no clean page revision is available"))
     }
 
     /// Edits, reviews and share creation stand at the file's own place.
-    pub(super) fn page_head(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+    pub(super) fn page_head(&self, file: Id) -> Result<Arc<RevisionManifest>, Refusal> {
         let row = self.artifact(&file_key(file))?;
         if !is_file(&row) || row.place != self.cx.place {
             return Err(refuse(words::NO_SUCH_ARTIFACT, "no page at this place"));
@@ -453,6 +574,7 @@ impl Act<'_> {
             ));
         }
         let mut sources = BTreeSet::new();
+        let mut prior_blocks: HashMap<u64, HashSet<String>> = HashMap::new();
         for hint in &asked.replacements {
             let Some(prev) = &asked.previous else {
                 return Err(refuse(
@@ -463,12 +585,20 @@ impl Act<'_> {
             if !ids.contains(&hint.target_block)
                 || !sources.insert((hint.original_revision, &hint.original_block))
                 || hint.original_revision > prev.version
-                || !self
-                    .manifest(prev.file, hint.original_revision)?
-                    .blocks
-                    .iter()
-                    .any(|b| b.id == hint.original_block)
             {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    "a replacement must name one real pair",
+                ));
+            }
+            let block_ids = match prior_blocks.entry(hint.original_revision) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let manifest = self.manifest(prev.file, hint.original_revision)?;
+                    e.insert(manifest.blocks.iter().map(|b| b.id.clone()).collect())
+                }
+            };
+            if !block_ids.contains(&hint.original_block) {
                 return Err(refuse(
                     words::FORM_REFUSED,
                     "a replacement must name one real pair",

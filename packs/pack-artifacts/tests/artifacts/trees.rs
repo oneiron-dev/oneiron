@@ -32,7 +32,37 @@ fn published_tree(vault: &mut Vault, label: &str, tier: Tier, audience: Vec<Audi
 }
 
 fn at_pointer(artifact: &RowKey, path: &str) -> TreeReadAsked {
-    TreeReadAsked { artifact: artifact.clone(), at: TreeAt::Pointer(Pointer::Published), path: path.into(), from: 0, len: None }
+    TreeReadAsked {
+        artifact: artifact.clone(),
+        at: TreeAt::Pointer(Pointer::Published),
+        path: path.into(),
+        from: 0,
+        len: None,
+        encoding: None,
+        if_none_match: None,
+    }
+}
+
+#[test]
+fn a_tree_entry_etag_matches_only_the_requested_range() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let mut v = vault_with_trees();
+    let tree = published_tree(&mut v, MARKER, Tier::Private, Vec::new());
+    let mut ask = at_pointer(&tree, "manifest.json");
+    let full: EntryRead = v.owner(verbs::TREE_READ, &ask, home());
+    ask.if_none_match = Some(full.etag.expect("whole entry ETag"));
+    ask.from = 1;
+    ask.len = Some(4);
+    ask.encoding = Some("base64".into());
+    let part: EntryRead = v.owner(verbs::TREE_READ, &ask, home());
+    assert_eq!(part.bytes_b64, Some(STANDARD.encode(&full.bytes[1..5])));
+    assert!(part.bytes.is_empty());
+    ask.if_none_match = Some(part.etag.expect("range ETag"));
+    ask.encoding = None;
+    let hit: EntryRead = v.owner(verbs::TREE_READ, &ask, home());
+    assert_eq!(hit.not_modified, Some(true));
+    assert!(hit.bytes.is_empty() && hit.bytes_b64.is_none());
 }
 
 fn admits(artifact: &RowKey) -> PointerNamed {
@@ -87,7 +117,16 @@ fn a_path_not_in_the_tree_a_tree_the_caller_may_not_read_and_an_artifact_that_is
     }
     assert_eq!(one(&mut vault, owner, at_pointer(&private, &"a/".repeat(40_000))), words::FORM_REFUSED, "a path past its bound");
     // A serve of the tree's pointer by a reader the tier does not let through is the serve's one answer, as before.
-    let serve = Serve { artifact: private.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
+    let serve = Serve {
+        artifact: private.clone(),
+        pointer: Pointer::Published,
+        link: None,
+        path: String::new(),
+        from: 0,
+        len: None,
+        encoding: None,
+        if_none_match: None,
+    };
     assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &serve, home())), words::NOT_PUBLISHED);
     // A filler whose entry is not the bytes its tree names: no pointer is written.
     let forged = sketches::key_of(vault.owner(sketches::DRAW, &"forged tree".to_string(), home()));
@@ -109,7 +148,16 @@ fn marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_
     let sketch = published_tree(&mut vault, &format!("{MARKER} to unpublish on one machine"), Tier::PlaceMembers, Vec::new());
     let mut second = vault.pair_a_second_machine();
     vault.give_a_full_copy(&mut second);
-    let serve = Serve { artifact: sketch.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
+    let serve = Serve {
+        artifact: sketch.clone(),
+        pointer: Pointer::Published,
+        link: None,
+        path: String::new(),
+        from: 0,
+        len: None,
+        encoding: None,
+        if_none_match: None,
+    };
     let reads = |vault: &mut Vault| {
         let admitted = vault.done_by::<_, Admission>(Some(ned.key), verbs::ADMITS, &admits(&sketch), home()).admitted;
         let read = matches!(vault.call_as(&ned.key, verbs::TREE_READ, &at_pointer(&sketch, "manifest.json"), home()), CallAnswer::Done { .. });
