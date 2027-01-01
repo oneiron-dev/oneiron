@@ -1,19 +1,13 @@
-//! The vector the vault keeps of a row, beside the row where the caller asks for it; and of no row its reader is not
-//! given.
-
 use crate::set_up::*;
 use core_pack_api::Answer;
 use core_pack_api::base::Id;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::RowKey;
 use pack_recall_ranking::forms::{AskArgs, Served, Step, StoredVector};
 use pack_recall_ranking::verbs;
+use proofs_host::Steps;
 use proofs_host::linking_pack::{KIND_NODE, node};
-use proofs_host::{Steps, decode, done};
 
-/// The very vector and the space it was made in, and nothing for a row that has none; each next step of a search goes on
-/// with it. A caller who does not ask is told of none.
 #[test]
 fn a_served_row_carries_its_stored_vector_only_where_the_caller_asks() {
     let steps = Steps::default();
@@ -44,9 +38,6 @@ fn a_served_row_carries_its_stored_vector_only_where_the_caller_asks() {
     }
 }
 
-/// Two rows the member is not given, one of a world she does not reach and one above her band, have the words and the very
-/// vector she asks with, and she names them both: her reply holds neither, nor a vector of either. Nor does the core
-/// tell a body that acts for her of their vector or of who wrote them. The Owner is told all of it.
 #[test]
 fn a_row_the_readers_view_cuts_never_shows_its_vector_or_its_writer() {
     let steps = Steps::default();
@@ -76,8 +67,8 @@ fn a_row_the_readers_view_cuts_never_shows_its_vector_or_its_writer() {
     for row in &hidden {
         assert_eq!(owners.stored_vector_of(row), Some(&near), "{owners:?}");
     }
-    let rows: Vec<&RowKey> = members.rows.iter().map(|row| &row.key).collect();
-    assert_eq!((rows, &members.cut), (vec![&shown], &Vec::new()));
+    assert_eq!(served(&members), [&shown]);
+    assert!(members.cut.is_empty());
     assert_eq!(members.vectors, Some(vec![Some(seen)]));
 
     let all_of_it = (Some((near.vector, near.space)), Some(WriterClass::Human));
@@ -92,9 +83,8 @@ fn a_row_the_readers_view_cuts_never_shows_its_vector_or_its_writer() {
                     ..Answer::default()
                 })
             });
-            let answer = ask_answer(&mut vault, who, &light(""), home());
             let read: (Option<(Vec<f32>, Id)>, Option<WriterClass>) =
-                decode(&done(answer, &verbs::ASK).0);
+                at_home(&mut vault, who, verbs::ASK, &light(""));
             assert_eq!(read, told);
         }
     }
@@ -131,13 +121,11 @@ fn a_vector_leg_shortlists_by_prefix_and_returns_only_full_scores() {
             .into(),
             ..ArmAsked::default()
         };
-        let frame = proofs_host::openings::at(home(), &asked);
-        let answer = vault.owner_frame(arms::VECTOR, frame, home());
-        decode(&done(answer, &arms::VECTOR).0)
+        vault.owner_at(arms::VECTOR, &asked, home())
     };
     let exact = read("0", "1").rows;
-    let keys: Vec<_> = exact.iter().map(|row| row.key.clone()).collect();
-    assert_eq!(keys, [best, first.clone(), other]);
+    let keys = exact.iter().map(|row| &row.key);
+    assert!(keys.eq([&best, &first, &other]));
     assert_eq!(read("2", "1").rows, exact[1..2]);
     assert_eq!(read("2", "2").rows, exact[..2]);
     assert_eq!(read("2", "0").rows, exact);
@@ -150,8 +138,7 @@ fn a_vector_leg_shortlists_by_prefix_and_returns_only_full_scores() {
         ..by_leg("", leg)
     };
     let reply = ask(&mut vault, &asked);
-    assert_eq!(reply.rows.len(), 1);
-    assert_eq!(reply.rows[0].key, first);
+    assert_eq!(served(&reply), [&first]);
 }
 
 #[test]

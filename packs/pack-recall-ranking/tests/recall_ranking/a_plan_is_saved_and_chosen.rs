@@ -1,6 +1,3 @@
-//! A search plan is saved and named for an effort at a place, in a real vault through the base host and the Gate: whoever
-//! asks there is answered by it, each reply says which version made it, and one act puts the old way back.
-
 use crate::set_up::*;
 use core_gate::core_body::part_a::setting::{CLEAR, SET, Slot, SlotValue};
 use core_gate::words::NOT_AVAILABLE_HERE;
@@ -13,44 +10,24 @@ use core_pack_api::{Declaration, Version};
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
     AskArgs, Clock, Kept, Mark, PlanGetArgs, PlanSaveArgs, PlanSaved, PlanSeen, Plans, Reply, Step,
-    StepArgs, TimeWindow, VersionNamed,
+    TimeWindow, VersionNamed,
 };
 use pack_recall_ranking::plan::{NotRun, Plan, PlanAsked, PlanRan, PlanVersion, Price, of_effort};
 use pack_recall_ranking::{EFFECT_RUN_ROWS, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
 use serde::Serialize;
-use serde_json::json;
 
-const TODAY: u64 = 1_797_984_000_000;
-const DAY: u64 = 86_400_000;
-
-/// A plan that finds rows by the question's words alone and serves so many.
-fn plan(name: &str, rows: u32) -> Plan {
-    let fixed = json!({ "operations": [{ "Cut": { "rows": rows } }], "next": "Return" });
-    let legs = json!([{ "read": "recall.arm.words" }]);
-    let round = json!({ "gather": legs, "process": { "Fixed": fixed } });
-    let plan = json!({ "name": name, "rounds": [round] });
-    serde_json::from_value(plan).expect("a plan reads")
-}
-
-/// The question of these tests, by an asker who names no plan.
-fn heron() -> AskArgs {
-    AskArgs {
-        effort: Some("medium".into()),
-        ..light("heron")
-    }
-}
-
-/// The same, by the plan or the version `id` names.
 fn heron_by(id: Id) -> AskArgs {
     let plan = Some(PlanAsked::Saved {
         plan: id,
         version: None,
     });
-    AskArgs { plan, ..heron() }
+    AskArgs {
+        plan,
+        ..medium("heron")
+    }
 }
 
-/// The bytes a call answers, by the Owner (`None`) or a person let in.
 #[track_caller]
 fn raw<T: Serialize>(
     vault: &mut Vault,
@@ -68,25 +45,6 @@ fn asked(vault: &mut Vault, who: Option<LetIn>, args: &AskArgs, at: Place) -> Re
 }
 
 #[track_caller]
-fn stepped(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
-    let args = StepArgs { handle, step };
-    decode(&raw(vault, None, verbs::STEP, &args, home()))
-}
-
-/// A plan saved at `at`, as a new one or as another version of `id`.
-#[track_caller]
-fn save(
-    vault: &mut Vault,
-    who: Option<LetIn>,
-    id: Option<Id>,
-    plan: Plan,
-    at: Place,
-) -> VersionNamed {
-    let args = PlanSaveArgs { id, plan };
-    decode::<PlanSaved>(&raw(vault, who, verbs::PLAN_SAVE, &args, at)).saved
-}
-
-#[track_caller]
 fn got(vault: &mut Vault, who: Option<LetIn>, args: PlanGetArgs, at: Place) -> Vec<PlanSeen> {
     decode::<Plans>(&raw(vault, who, verbs::PLAN_GET, &args, at)).plans
 }
@@ -97,12 +55,10 @@ fn the_one(mut plans: Vec<PlanSeen>) -> PlanSeen {
     plans.remove(0)
 }
 
-/// `recall.effort.plans` with this entry for medium.
 fn at_medium(entry: String) -> Value {
     Value::Map([("medium".to_owned(), Value::Text(entry))].into())
 }
 
-/// The reply was made by this version, and names it: the plan, the version's own id and its number, its record.
 #[track_caller]
 fn made_by(reply: &Reply, name: &str, by: &VersionNamed) {
     let version = PlanVersion {
@@ -129,11 +85,17 @@ fn a_plan_saved_and_named_at_one_project_answers_everybody_there_until_it_is_tak
     let member = vault.let_in("reader", Some(here));
     // A reply says how old its rows are in whole seconds: every ask below is made within this one.
     vault.machine.at(TODAY);
-    let today = [here, there].map(|at| raw(&mut vault, None, verbs::ASK, &heron(), at));
+    let today = [here, there].map(|at| raw(&mut vault, None, verbs::ASK, &medium("heron"), at));
 
-    let first = save(&mut vault, Some(agent), None, plan("by words", 2), here);
+    let first = save_plan(
+        &mut vault,
+        Some(agent),
+        None,
+        words_plan("by words", 2),
+        here,
+    );
     let id = Some(first.plan);
-    let second = save(&mut vault, Some(agent), id, plan("by words", 1), here);
+    let second = save_plan(&mut vault, Some(agent), id, words_plan("by words", 1), here);
     assert_eq!((first.number, second.number), (1, 2));
     let Axis::One(project) = here.project else {
         panic!("a project's place names it")
@@ -144,7 +106,7 @@ fn a_plan_saved_and_named_at_one_project_answers_everybody_there_until_it_is_tak
     done(vault.call_signed(&agent.key, SET, &named, here), &SET);
 
     for who in [None, Some(member)] {
-        let reply = asked(&mut vault, who, &heron(), here);
+        let reply = asked(&mut vault, who, &medium("heron"), here);
         made_by(&reply, "by words", &second);
         assert_eq!(reply.rows.len(), 1, "as many as version 2 says");
     }
@@ -154,32 +116,34 @@ fn a_plan_saved_and_named_at_one_project_answers_everybody_there_until_it_is_tak
     };
     let as_saved = the_one(got(&mut vault, Some(member), of_first, here));
     let kept = as_saved.kept.map(|kept| kept.version);
-    assert_eq!((as_saved.plan, kept), (plan("by words", 2), Some(first)));
-    let elsewhere = raw(&mut vault, None, verbs::ASK, &heron(), there);
+    assert_eq!(
+        (as_saved.plan, kept),
+        (words_plan("by words", 2), Some(first))
+    );
+    let elsewhere = raw(&mut vault, None, verbs::ASK, &medium("heron"), there);
     assert_eq!(elsewhere, today[1], "in another project");
 
     let SlotValue { key, place, .. } = named;
     let taken_out = vault.call_signed(&agent.key, CLEAR, &Slot { key, place }, here);
     done(taken_out, &CLEAR);
-    let after = raw(&mut vault, None, verbs::ASK, &heron(), here);
+    let after = raw(&mut vault, None, verbs::ASK, &medium("heron"), here);
     assert_eq!(after, today[0], "the old way is back");
 }
 
-/// A call and the Setting name a version by its own id. A number is what people call it by, and names none.
 #[test]
 fn the_version_a_caller_names_answers_whatever_the_setting_says() {
     let mut vault = opened();
     record(&mut vault, "r1", "a heron by the weir");
-    let first = save(&mut vault, None, None, plan("one", 1), home());
+    let first = save_plan(&mut vault, None, None, words_plan("one", 1), home());
     let id = first.plan;
-    let second = save(&mut vault, None, Some(id), plan("two", 1), home());
+    let second = save_plan(&mut vault, None, Some(id), words_plan("two", 1), home());
     vault.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
-    made_by(&ask(&mut vault, &heron()), "two", &second);
+    made_by(&ask(&mut vault, &medium("heron")), "two", &second);
     made_by(&ask(&mut vault, &heron_by(first.version)), "one", &first);
 
     let exactly = format!("{}/{}", id.to_hex(), first.version.to_hex());
     vault.put_setting(keys::EFFORT_PLANS, at_medium(exactly));
-    made_by(&ask(&mut vault, &heron()), "one", &first);
+    made_by(&ask(&mut vault, &medium("heron")), "one", &first);
     made_by(&ask(&mut vault, &heron_by(id)), "two", &second);
 
     let nobody_saved = heron_by(home().world);
@@ -188,7 +152,7 @@ fn the_version_a_caller_names_answers_whatever_the_setting_says() {
     let version = Some(1);
     let by_number = AskArgs {
         plan: Some(PlanAsked::Saved { plan: id, version }),
-        ..heron()
+        ..medium("heron")
     };
     let refusal = refused(ask_answer(&mut vault, None, &by_number, home()));
     assert_eq!(refusal.word, words::INPUT_REFUSED);
@@ -199,12 +163,12 @@ fn a_setting_that_names_a_plan_its_asker_is_not_given_stops_nobody_and_the_reply
     let mut vault = opened();
     record(&mut vault, "r1", "a heron by the weir");
     let member = vault.let_in("reader", Some(home()));
-    let mut worded = plan("zebrafinch", 1);
+    let mut worded = words_plan("zebrafinch", 1);
     worded.rounds[0].gather[0].named = "quagga".into();
     // The Owner reaches the plan's place, the member does not.
-    let kept = save(&mut vault, None, None, worded, elsewhere());
+    let kept = save_plan(&mut vault, None, None, worded, elsewhere());
     vault.machine.at(TODAY);
-    let own = asked(&mut vault, Some(member), &heron(), home());
+    let own = asked(&mut vault, Some(member), &medium("heron"), home());
     let entry = kept.plan.to_hex();
     vault.put_setting(keys::EFFORT_PLANS, at_medium(entry.clone()));
 
@@ -223,12 +187,12 @@ fn a_setting_that_names_a_plan_its_asker_is_not_given_stops_nobody_and_the_reply
         }),
         ..own
     };
-    let not_shown = asked(&mut vault, Some(member), &heron(), home());
+    let not_shown = asked(&mut vault, Some(member), &medium("heron"), home());
     assert_eq!(not_shown, instead);
-    made_by(&ask(&mut vault, &heron()), "zebrafinch", &kept);
+    made_by(&ask(&mut vault, &medium("heron")), "zebrafinch", &kept);
 
     vault.erase(&kept.row, elsewhere());
-    let erased = ask(&mut vault, &heron());
+    let erased = ask(&mut vault, &medium("heron"));
     let of = |reply: &Reply| {
         let rows: Vec<_> = reply.rows.iter().map(|row| row.key.clone()).collect();
         (reply.mark, reply.plan.clone(), reply.plan_version, rows)
@@ -240,13 +204,12 @@ fn a_setting_that_names_a_plan_its_asker_is_not_given_stops_nobody_and_the_reply
     }
 }
 
-/// Two machines apart give one number to two versions, one after the other and then in one and the same moment.
 #[test]
 fn versions_saved_apart_on_two_machines_both_stand_and_the_same_one_answers_on_both() {
     let mut here = opened();
     record(&mut here, "r1", "a heron by the weir");
     let member = Some(here.let_in("a member", Some(home())));
-    let first = save(&mut here, None, None, plan("first", 1), home());
+    let first = save_plan(&mut here, None, None, words_plan("first", 1), home());
     let id = first.plan;
     here.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
     let mut there = here.pair_a_second_machine();
@@ -255,11 +218,23 @@ fn versions_saved_apart_on_two_machines_both_stand_and_the_same_one_answers_on_b
     for in_one_moment in [false, true] {
         let names = ["ours", "theirs"].map(|name| format!("{name} {in_one_moment}"));
         let before = here.now();
-        let ours = save(&mut here, member, Some(id), plan(&names[0], 1), home());
+        let ours = save_plan(
+            &mut here,
+            member,
+            Some(id),
+            words_plan(&names[0], 1),
+            home(),
+        );
         if in_one_moment {
             there.machine.at(before);
         }
-        let theirs = save(&mut there, member, Some(id), plan(&names[1], 1), home());
+        let theirs = save_plan(
+            &mut there,
+            member,
+            Some(id),
+            words_plan(&names[1], 1),
+            home(),
+        );
         assert_eq!(ours.number, theirs.number);
         assert_ne!(ours.version, theirs.version);
 
@@ -269,7 +244,7 @@ fn versions_saved_apart_on_two_machines_both_stand_and_the_same_one_answers_on_b
                 let by_it = heron_by(version.version);
                 made_by(&asked(vault, member, &by_it, home()), name, version);
             }
-            asked(vault, member, &heron(), home()).plan_version
+            asked(vault, member, &medium("heron"), home()).plan_version
         });
         assert_eq!(answered[0], answered[1]);
         let saved = [ours.version, theirs.version].map(Some);
@@ -280,8 +255,6 @@ fn versions_saved_apart_on_two_machines_both_stand_and_the_same_one_answers_on_b
     }
 }
 
-/// Not in the room the matches leave, by a word of its own, by a window or by its kind named: on the first ask after a
-/// save, and with more versions kept than the ask has rows, all of them written after every other row.
 #[test]
 fn a_saved_plan_is_a_candidate_of_no_ask() {
     let mut vault = opened();
@@ -319,11 +292,11 @@ fn a_saved_plan_is_a_candidate_of_no_ask() {
     let of_heron: Reply = decode(&before[0]);
     assert_eq!(of_heron.rows.len(), 2, "the match, and the row nearest now");
 
-    let id = save(&mut vault, None, None, plan("zebrafinch", 1), home()).plan;
+    let id = save_plan(&mut vault, None, None, words_plan("zebrafinch", 1), home()).plan;
     assert_eq!(answers(&mut vault), before, "after one save");
     for rows in 2..5 {
-        let version = plan("zebrafinch", rows);
-        save(&mut vault, None, Some(id), version, home());
+        let version = words_plan("zebrafinch", rows);
+        save_plan(&mut vault, None, Some(id), version, home());
     }
     assert_eq!(
         answers(&mut vault),
@@ -354,11 +327,11 @@ fn effort_plans_setting_activates_shipped_block_plan_without_codemode() {
 fn effort_plans_unknown_shipped_name_degrades_cleanly_to_effort_default() {
     let mut vault = opened();
     let key = record(&mut vault, "r1", "a heron by the weir");
-    let own = ask(&mut vault, &heron());
+    let own = ask(&mut vault, &medium("heron"));
     let entry = "shipped:no_such";
     vault.put_setting(keys::EFFORT_PLANS, at_medium(entry.into()));
 
-    let reply = ask(&mut vault, &heron());
+    let reply = ask(&mut vault, &medium("heron"));
     assert_eq!(reply.mark, Mark::Degraded);
     assert_eq!(reply.rows[0].key, key);
     assert_eq!(reply.reads, own.reads);
@@ -381,15 +354,15 @@ fn recall_step_continue_and_widen_stay_on_shipped_setting_plan() {
     let args = AskArgs {
         rows: Some(1),
         inside: vec![home()],
-        ..heron()
+        ..medium("heron")
     };
     let plans = at_medium("shipped:scoped_lexical_v1".into());
     vault.put_setting(keys::EFFORT_PLANS, plans);
-    let first = stepped(&mut vault, None, Step::Search(args.clone()));
+    let first = step(&mut vault, None, Step::Search(args.clone()));
 
     vault.put_setting(keys::EFFORT_PLANS, at_medium("shipped:unicode_v3".into()));
-    let next = stepped(&mut vault, first.handle.clone(), Step::Continue);
-    let wider = stepped(&mut vault, next.handle.clone(), Step::Widen);
+    let next = step(&mut vault, first.handle.clone(), Step::Continue);
+    let wider = step(&mut vault, next.handle.clone(), Step::Widen);
     for (reply, rows) in [(&first, 1), (&next, 1), (&wider, 2)] {
         let ran = reply.plan.as_ref().expect("the search chose a plan");
         assert_eq!(ran.name, "scoped_lexical_v1");
@@ -398,7 +371,7 @@ fn recall_step_continue_and_widen_stay_on_shipped_setting_plan() {
         assert!(reply.rows.iter().all(|row| row.place == home()));
     }
     assert_ne!(first.rows[0].key, next.rows[0].key);
-    let anew = stepped(&mut vault, None, Step::Search(args));
+    let anew = step(&mut vault, None, Step::Search(args));
     assert_eq!(anew.plan.unwrap().name, "unicode_v3");
 }
 
@@ -410,28 +383,28 @@ fn the_steps_of_a_loop_stay_on_the_version_its_search_ran_by() {
     }
     let one = Step::Search(AskArgs {
         rows: Some(1),
-        ..heron()
+        ..medium("heron")
     });
-    let by_its_own = stepped(&mut vault, None, one);
-    let first = save(&mut vault, None, None, plan("first", 1), home());
+    let by_its_own = step(&mut vault, None, one);
+    let first = save_plan(&mut vault, None, None, words_plan("first", 1), home());
     let id = first.plan;
     vault.put_setting(keys::EFFORT_PLANS, at_medium(id.to_hex()));
     let searches =
-        [heron(), heron_by(id)].map(|args| stepped(&mut vault, None, Step::Search(args)));
-    let second = save(&mut vault, None, Some(id), plan("second", 3), home());
+        [medium("heron"), heron_by(id)].map(|args| step(&mut vault, None, Step::Search(args)));
+    let second = save_plan(&mut vault, None, Some(id), words_plan("second", 3), home());
 
     for search in searches {
         made_by(&search, "first", &first);
-        let next = stepped(&mut vault, search.handle, Step::Continue);
+        let next = step(&mut vault, search.handle, Step::Continue);
         made_by(&next, "first", &first);
         assert_eq!(next.rows.len(), 1);
-        let wider = stepped(&mut vault, next.handle, Step::Widen);
+        let wider = step(&mut vault, next.handle, Step::Widen);
         made_by(&wider, "first", &first);
         assert_eq!(wider.rows.len(), 2, "twice what the version it ran by says");
     }
-    let next = stepped(&mut vault, by_its_own.handle, Step::Continue);
+    let next = step(&mut vault, by_its_own.handle, Step::Continue);
     assert_eq!((next.plan, next.rows.len()), (None, 1));
-    let anew = stepped(&mut vault, None, Step::Search(heron()));
+    let anew = step(&mut vault, None, Step::Search(medium("heron")));
     made_by(&anew, "second", &second);
 }
 
@@ -455,7 +428,7 @@ fn the_plans_kept_at_a_place_and_the_one_an_effort_ships_with_are_read_with_what
         name: name.into(),
         ..high.plan.clone()
     };
-    let first = save(&mut vault, Some(agent), None, mine("first"), home());
+    let first = save_plan(&mut vault, Some(agent), None, mine("first"), home());
     let id = Some(first.plan);
     let args = PlanSaveArgs {
         id,
@@ -481,32 +454,35 @@ fn the_plans_kept_at_a_place_and_the_one_an_effort_ships_with_are_read_with_what
     assert!(not_here.is_empty(), "{not_here:?}");
 }
 
-/// The same words are the same version, wherever in the plan's life they are saved.
 #[test]
 fn a_version_saved_again_is_the_version_it_was_and_the_newest() {
     let mut vault = opened();
     record(&mut vault, "r1", "a heron by the weir");
-    let first = save(&mut vault, None, None, plan("one", 1), home());
+    let first = save_plan(&mut vault, None, None, words_plan("one", 1), home());
     let id = first.plan;
-    save(&mut vault, None, Some(id), plan("two", 1), home());
-    let again = save(&mut vault, None, Some(id), plan("one", 1), home());
+    save_plan(&mut vault, None, Some(id), words_plan("two", 1), home());
+    let again = save_plan(&mut vault, None, Some(id), words_plan("one", 1), home());
     assert_eq!(again, first);
     made_by(&ask(&mut vault, &heron_by(id)), "one", &first);
-    let third = save(&mut vault, None, Some(id), plan("three", 1), home());
+    let third = save_plan(&mut vault, None, Some(id), words_plan("three", 1), home());
     assert_eq!(third.number, 3);
 }
 
 #[test]
 fn a_plan_that_does_not_hold_together_or_is_kept_elsewhere_is_not_saved() {
     let mut vault = opened();
-    let away = save(&mut vault, None, None, plan("away", 1), elsewhere());
-    let mut twice = plan("twice", 1);
+    let away = save_plan(&mut vault, None, None, words_plan("away", 1), elsewhere());
+    let mut twice = words_plan("twice", 1);
     let leg = twice.rounds[0].gather[0].clone();
     twice.rounds[0].gather.push(leg);
     let refusals = [
         (None, twice, words::PLAN_UNFIT),
-        (Some(away.plan), plan("two", 1), words::NO_SUCH_PLAN),
-        (Some(home().world), plan("two", 1), words::NO_SUCH_PLAN),
+        (Some(away.plan), words_plan("two", 1), words::NO_SUCH_PLAN),
+        (
+            Some(home().world),
+            words_plan("two", 1),
+            words::NO_SUCH_PLAN,
+        ),
     ];
     for (id, plan, word) in refusals {
         let args = PlanSaveArgs { id, plan };
@@ -519,8 +495,6 @@ fn a_plan_that_does_not_hold_together_or_is_kept_elsewhere_is_not_saved() {
     assert_eq!(still.kept.map(|kept| kept.version), Some(away));
 }
 
-/// Until its Owner takes the upgrade a vault from before keeps no plan, and its asks go on under the version in force. With
-/// his yes nothing changes for them.
 #[test]
 fn a_vault_from_before_keeps_plans_from_its_owners_yes_on_and_answers_as_it_did() {
     let now = Build::default().with_pack(declaration(), body());
@@ -529,14 +503,14 @@ fn a_vault_from_before_keeps_plans_from_its_owners_yes_on_and_answers_as_it_did(
     vault.install(&before.compiled[0]);
     record(&mut vault, "r1", "a heron by the weir");
     vault.machine.at(TODAY);
-    let of = |vault: &mut Vault| raw(vault, None, verbs::ASK, &heron(), home());
+    let of = |vault: &mut Vault| raw(vault, None, verbs::ASK, &medium("heron"), home());
     let answered = of(&mut vault);
 
     vault.build = now.clone();
     vault.reopen();
     let args = PlanSaveArgs {
         id: None,
-        plan: plan("one", 1),
+        plan: words_plan("one", 1),
     };
     let waits = vault.call_at(None, verbs::PLAN_SAVE, &args, home());
     assert_eq!(refused(waits).word, NOT_AVAILABLE_HERE);
@@ -548,11 +522,10 @@ fn a_vault_from_before_keeps_plans_from_its_owners_yes_on_and_answers_as_it_did(
     vault.reopen();
     vault.accept_upgrade(&declaration());
     assert_eq!(of(&mut vault), answered);
-    let first = save(&mut vault, None, None, plan("one", 1), home());
+    let first = save_plan(&mut vault, None, None, words_plan("one", 1), home());
     made_by(&ask(&mut vault, &heron_by(first.plan)), "one", &first);
 }
 
-/// This pack as a program linked it before it kept plans.
 fn keeps_no_plan(d: &mut Declaration) {
     d.version = Version::new(0, 0, 1);
     let since = [

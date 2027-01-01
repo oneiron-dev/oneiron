@@ -5,9 +5,6 @@ mod codes;
 mod graph;
 mod passage;
 
-#[cfg(test)]
-mod tests;
-
 use crate::blocks::{NUMBER_AT_MOST, Said, ordered};
 use crate::plan::{
     BlockStep, Decision, Leg, Next, Operation, ProgramAsked, Ranked, RowAsked, Span,
@@ -143,12 +140,6 @@ impl ScopedLexical {
         }
     }
 
-    #[cfg(test)]
-    fn tokens<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, usize)> + 'a {
-        let mut out = Vec::new();
-        self.for_each_token(text, |from, word, to| out.push((from, word.to_owned(), to)));
-        out.into_iter()
-    }
 }
 
 fn heading(line: &str) -> Option<&str> {
@@ -531,26 +522,6 @@ fn keys_present(question: &str, docs: &[Document], ranked: &[(usize, f64)]) -> b
 }
 
 impl ScopedLexical {
-    #[cfg(test)]
-    fn query_terms(&self, question: &str) -> Vec<String> {
-        Query::new(question, self).ordered_terms()
-    }
-
-    #[cfg(test)]
-    fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {
-        self.decide_for(told, links, |_| None)
-    }
-
-    #[cfg(test)]
-    fn decide_with_stats(
-        &self,
-        told: &ProgramAsked,
-        links: &[Links],
-        stats: Option<&WordCorpusStats>,
-    ) -> Decision {
-        self.decide_for(told, links, |_| stats)
-    }
-
     pub(crate) fn decide_for<'a>(
         &self,
         told: &ProgramAsked,

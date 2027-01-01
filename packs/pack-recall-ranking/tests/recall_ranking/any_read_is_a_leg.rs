@@ -1,23 +1,11 @@
-//! A leg of a plan is any read, and a step of one is a program, in a real vault through the base host and the Gate: Code
-//! Mode with the host's own JavaScript guest, under this machine's default Settings, and `quotes`, a pack made here,
-//! whose one arm finds a phrase to the letter. The calls are those of the suite beside this one
-//! (`recall_ranking/set_up.rs`).
-
-#[path = "recall_ranking/set_up.rs"]
-#[allow(dead_code)]
-mod set_up;
-
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-use core_gate::core_body::part_a::setting::SET;
+use crate::set_up::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::Value as Set;
-use core_pack_api::rows::memory::{
-    Filter, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD,
-};
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::memory::{Filter, MemoryCalls, RecordBody, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
@@ -25,36 +13,26 @@ use core_pack_api::{
     Version, ViewRead,
 };
 use core_secret::KeyHandle;
-use host_node::forms::Forms;
-use host_node::program::fenced_runner_with_forms;
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
-    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, PlanSaveArgs, PlanSaved,
-    Reply, Signal, Step, StepArgs, TimeWindow, names,
+    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, Reply, Signal, Step,
+    StepArgs, TimeWindow, names,
 };
-use pack_recall_ranking::plan::{LegMade, NotRun, Plan, PlanRan, of_effort};
+use pack_recall_ranking::plan::{NotRun, Plan, of_effort};
 use pack_recall_ranking::{arms, body, declaration, keys, verbs, words};
 use proofs_host::calling_pack::{self, Called, args_for, calling_any};
 use proofs_host::openings::at;
 use proofs_host::{Build, LetIn, Reach, Steered, Steps, Vault, decode, done, holds, refused};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use set_up::*;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-const TODAY: u64 = 1_797_984_000_000;
-const DAY: u64 = 86_400_000;
-
 const QUOTES: Name = Name::new("quotes");
-/// The arm of `quotes`: the rows whose text holds the phrase its leg says, signs and all.
 const FIND: Name = Name::new("quotes.find");
-/// A read of its that answers something else than the rows of an arm, and a verb that writes.
 const TELL: Name = Name::new("quotes.tell");
 const KEEP: Name = Name::new("quotes.keep");
 const KEPT: Name = Name::new("quotes.kept");
-/// The phrase, in which there is no word.
 const SIGNS: &str = "<~>%";
 
 const MISSING_POWER: Name = Name::new("grant.missing_power");
@@ -80,7 +58,6 @@ fn quotes() -> Declaration {
     d
 }
 
-/// The keys `quotes` hands in beside those it finds, whoever asks.
 type Planted = Arc<Mutex<Vec<RowKey>>>;
 
 struct Quotes(Planted);
@@ -133,13 +110,10 @@ impl CompiledBody for Quotes {
     }
 }
 
-/// A vault with recall, Code Mode and its JavaScript guest, `quotes`, and a pack that asks `recall.ask` for whoever calls
-/// it: each installed by the core's verb.
 fn opened_with_programs() -> (Vault, Planted) {
     opened_with_programs_behind(&Steps::default())
 }
 
-/// [`opened_with_programs`] where a step of the test's may answer a call in place of recall's body.
 fn opened_with_programs_behind(steps: &Steps) -> (Vault, Planted) {
     let planted = Planted::default();
     let (caller, calls) = calling_any([verbs::ASK, powers::READ]);
@@ -153,53 +127,16 @@ fn opened_with_programs_behind(steps: &Steps) -> (Vault, Planted) {
         .with_pack(declaration(), Steered::new(body(), steps.clone()))
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(quotes(), Quotes(planted.clone()))
-        .with_pack(caller, calls)
-        .opening_with(|opening| {
-            let core = core_gate::tables::core_decl().expect("the core's declaration");
-            let forms = Forms::of(
-                &core,
-                &opening.compiled,
-                &[pack_recall_ranking::forms, pack_code_mode::forms],
-            );
-            opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
-        });
-    let mut vault = Vault::open(build);
-    for pack in &packs {
-        vault.install(pack);
-    }
+        .with_pack(caller, calls);
+    let vault = program_vault(build, &packs);
     vault.machine.at(TODAY);
     (vault, planted)
 }
 
-/// `question` asked at medium by the plan of these rounds.
-fn by(question: &str, rounds: Value) -> AskArgs {
-    asked_by(
-        question,
-        json!({ "Written": { "name": "mine", "rounds": rounds } }),
-    )
-}
-
-fn asked_by(question: &str, plan: Value) -> AskArgs {
-    AskArgs {
-        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
-        ..medium(question)
-    }
-}
-
-/// The same question at the same effort by no plan the caller names.
-fn medium(question: &str) -> AskArgs {
-    AskArgs {
-        effort: Some("medium".into()),
-        ..light(question)
-    }
-}
-
-/// The same question by the plan shipped under `name`.
 fn by_shipped(name: &str, question: &str) -> AskArgs {
     asked_by(question, json!({ "Shipped": { "name": name } }))
 }
 
-/// What the effort's own plan answers: the reply of `medium` asked by its name, but for the word on the plan.
 fn by_its_own_plan(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
     let plan = by_shipped("medium", "").plan;
     let args = AskArgs {
@@ -216,33 +153,12 @@ fn read_words() -> Value {
     json!({ "read": "recall.arm.words" })
 }
 
-/// A leg that reads `quotes` for the phrase, by `verb`.
 fn quoting(verb: &Name) -> Value {
     json!({ "read": verb, "with": { "phrase": SIGNS } })
 }
 
-/// One round that makes these legs, does these operations and answers.
-fn once(gather: Value, operations: Value) -> Value {
-    json!([{ "gather": gather, "process": { "Fixed": { "operations": operations, "next": "Return" } } }])
-}
-
-/// One round over what the words find, whose process is this program.
 fn thinks(code: &str) -> Value {
     json!([{ "gather": [read_words()], "process": { "Program": { "code": code } } }])
-}
-
-fn served(reply: &Reply) -> Vec<&RowKey> {
-    reply.rows.iter().map(|row| &row.key).collect()
-}
-
-fn ran(reply: &Reply) -> &PlanRan {
-    let ran = reply.plan.as_ref();
-    ran.expect("the reply names the plan it was asked by")
-}
-
-fn made(round: u32, leg: &str, hits: u32) -> LegMade {
-    let leg = leg.into();
-    LegMade { round, leg, hits }
 }
 
 fn not_run(step: &str, word: Name) -> NotRun {
@@ -253,18 +169,6 @@ fn not_run(step: &str, word: Name) -> NotRun {
     }
 }
 
-/// A read of somebody's at `home()` that is done: its output, read as its form.
-fn read_by<T: Serialize, O: DeserializeOwned>(
-    vault: &mut Vault,
-    who: KeyHandle,
-    verb: Name,
-    args: &T,
-) -> O {
-    let answer = vault.call(Some(who), verb.clone(), at(home(), args), home());
-    decode(&done(answer, &verb).0)
-}
-
-/// A member at `home()`, and the power to ask `quotes.find` there where `may_find`.
 fn member(vault: &mut Vault, label: &str, may_find: bool) -> LetIn {
     let who = vault.let_in(label, Some(home()));
     if may_find {
@@ -274,8 +178,6 @@ fn member(vault: &mut Vault, label: &str, may_find: bool) -> LetIn {
     who
 }
 
-/// The row the words did not find is found by the read of another pack; who may not ask that read has the answer of the
-/// other legs, and is told which leg was refused and why.
 #[test]
 fn a_read_of_another_pack_is_a_leg_for_whoever_may_ask_it() {
     let (mut vault, _) = opened_with_programs();
@@ -310,8 +212,6 @@ fn a_read_of_another_pack_is_a_leg_for_whoever_may_ask_it() {
     assert_eq!(ran(&without).not_run, refused);
 }
 
-/// Each key is read again as the asker: that of a row the asker may not see and that of no row leave no trace in the
-/// reply, and a withdrawn claim is named in `cut`, as every read names one.
 #[test]
 fn a_key_an_arm_hands_in_gives_nobody_its_row() {
     let (mut vault, planted) = opened_with_programs();
@@ -331,7 +231,7 @@ fn a_key_an_arm_hands_in_gives_nobody_its_row() {
         handle: None,
         step: Step::Search(args.clone()),
     };
-    let step = read_by(&mut vault, who.key, verbs::STEP, &search);
+    let step = at_home(&mut vault, Some(who.key), verbs::STEP, &search);
     for reply in [asked, step] {
         assert_eq!(served(&reply), [&sign], "{reply:?}");
         assert_eq!(ran(&reply).legs, [made(1, "quotes.find", 1)]);
@@ -349,8 +249,6 @@ fn a_key_an_arm_hands_in_gives_nobody_its_row() {
     assert!(served(&owner).contains(&&hidden), "who may see it is");
 }
 
-/// A read that answers something else than an arm does, and a verb that writes, are named with their word, and the other
-/// legs answer.
 #[test]
 fn a_verb_that_is_no_arm_is_not_run() {
     let (mut vault, _) = opened_with_programs();
@@ -363,8 +261,6 @@ fn a_verb_that_is_no_arm_is_not_run() {
     }
 }
 
-/// Each arm of the pack is a verb and a power of its own, which a member holds beside `recall.ask`; it answers the keys
-/// and scores a leg of a plan is given.
 #[test]
 fn each_arm_of_the_pack_is_asked_by_itself() {
     let mut vault = opened();
@@ -425,7 +321,7 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
         (arms::SOURCES, from(&note), vec![heron], false),
         (arms::RANKED, of_heron, served, false),
     ] {
-        let rows: ArmRows = read_by(&mut vault, ida.key, arm.clone(), &asked);
+        let rows: ArmRows = at_home(&mut vault, Some(ida.key), arm.clone(), &asked);
         let keys: Vec<RowKey> = rows.rows.into_iter().map(|row| row.key).collect();
         assert_eq!((keys, rows.stopped_at_limit), (found, stopped), "{arm}");
     }
@@ -440,25 +336,6 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
     }
 }
 
-/// The turn of a talk with this number, a record that says who spoke, put by the Owner at `place`.
-fn turn(vault: &mut Vault, number: usize, speaker: &str, text: &str, place: Place) {
-    let new = PutRecordInput {
-        kind: core_memory::shapes::KIND_RECORD,
-        text: text.into(),
-        fields: [("speaker".into(), speaker.into())].into(),
-        source: Source::UserStated,
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: encode(&(number, place)),
-        occurred: None,
-    };
-    let answer = vault.call(None, PUT_RECORD, at(place, &new), place);
-    done(answer, &PUT_RECORD);
-}
-
-/// A controller of a company of the house, kept as data, over a talk of five days a month ago: its first program says
-/// which searches to make in which places, its second fuses them. That a question asks for an order it knows by the
-/// words of its own values; of this one's they are `progress`.
 #[test]
 fn a_controller_written_as_a_plan_with_two_programs_answers_over_a_talk_of_five_days() {
     let (mut vault, _) = opened_with_programs();
@@ -494,16 +371,28 @@ fn a_controller_written_as_a_plan_with_two_programs_answers_over_a_talk_of_five_
     for (day, (said, answered)) in talk.into_iter().enumerate() {
         vault.machine.at(first_day + day as u64 * DAY);
         for there in [user, whole, session(day)] {
-            turn(&mut vault, 2 * day, "user", said, there);
+            put_turn(
+                &mut vault,
+                encode(&(2 * day, there)),
+                said,
+                &[("speaker", "user")],
+                there,
+            );
         }
         for there in [whole, session(day)] {
-            turn(&mut vault, 2 * day + 1, "assistant", answered, there);
+            put_turn(
+                &mut vault,
+                encode(&(2 * day + 1, there)),
+                answered,
+                &[("speaker", "assistant")],
+                there,
+            );
         }
     }
     vault.machine.at(TODAY);
 
     let mut plan: Value =
-        serde_json::from_str(include_str!("kept/core_v2.plan.json")).expect("the plan reads");
+        serde_json::from_str(include_str!("../kept/core_v2.plan.json")).expect("the plan reads");
     let sessions: Vec<Place> = (0..talk.len()).map(session).collect();
     for round in plan["rounds"].as_array_mut().expect("two rounds") {
         let values = &mut round["process"]["Program"]["values"];
@@ -525,8 +414,6 @@ fn a_controller_written_as_a_plan_with_two_programs_answers_over_a_talk_of_five_
     assert_eq!(texts.len(), reply.rows.len(), "a turn is served once");
 }
 
-/// A program runs as everybody on the way of its ask. Until the Owner gives Code Mode's read to the pack that asks, the
-/// effort's own plan answers and the reply says which word stood in the way; from then on the program decides.
 #[test]
 fn a_pack_that_asks_runs_a_program_once_it_holds_code_modes_read() {
     let (mut vault, _) = opened_with_programs();
@@ -563,8 +450,6 @@ fn a_pack_that_asks_runs_a_program_once_it_holds_code_modes_read() {
     );
 }
 
-/// Over sixty rows of 16,000 bytes a program that reads every text letter by letter runs out of the fuel this machine
-/// gives a step by default. Shown 800 characters of each it decides, and whoever asked is served the rows whole.
 #[test]
 fn a_program_is_shown_as_much_of_a_row_as_its_plan_says_and_the_asker_all_of_it() {
     const ROWS: u32 = 60;
@@ -574,7 +459,7 @@ fn a_program_is_shown_as_much_of_a_row_as_its_plan_says_and_the_asker_all_of_it(
     for n in 0..ROWS {
         record(&mut vault, &format!("r{n}"), page);
     }
-    done(vault.set(None, keys::PASSAGE_TOKENS, Set::Int(0)), &SET);
+    set(&mut vault, keys::PASSAGE_TOKENS, Set::Int(0));
     let code = r#"
         const { rows } = JSON.parse(input);
         const sum = (text) => {
@@ -610,8 +495,6 @@ fn a_program_is_shown_as_much_of_a_row_as_its_plan_says_and_the_asker_all_of_it(
     assert_eq!(asks(None), (Mark::Degraded, vec![out_of_fuel]));
 }
 
-/// A program is told the reader's budget its caller said, and none where the caller said none: here it gives the row what it
-/// was told for a score.
 #[test]
 fn a_program_is_told_the_readers_budget_its_caller_said() {
     let (mut vault, _) = opened_with_programs();
@@ -630,14 +513,10 @@ fn a_program_is_told_the_readers_budget_its_caller_said() {
     }
 }
 
-/// The plan shipped for a string to the letter.
 fn exactly(question: &str) -> AskArgs {
     by_shipped("exact", question)
 }
 
-/// Fifty rows hold the words of a path in other orders between the same signs, and one, the oldest, the path itself: that
-/// one is first. Where no row holds what is quoted, the effort's own plan answers as ever, and the reply says that there
-/// was no exact hit.
 #[test]
 fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     let (mut vault, _) = opened_with_programs();
@@ -687,8 +566,6 @@ fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     assert_eq!(own_plan_said, own);
 }
 
-/// Text written without spaces is matched the same way. Of the rows that hold the string the newest is first, for so says
-/// the plan's program: the same plan with another value beside it puts the oldest first.
 #[test]
 fn text_without_spaces_is_found_to_the_letter_and_the_plan_says_which_comes_first() {
     let (mut vault, _) = opened_with_programs();
@@ -710,14 +587,12 @@ fn text_without_spaces_is_found_to_the_letter_and_the_plan_says_which_comes_firs
     assert_eq!(served(&reply), [newest, oldest, other], "{reply:?}");
 
     let mut plan: Value =
-        serde_json::from_str(include_str!("../src/plans/exact.json")).expect("the plan reads");
+        serde_json::from_str(include_str!("../../src/plans/exact.json")).expect("the plan reads");
     plan["rounds"][0]["process"]["Program"]["values"]["first"] = json!("oldest");
     let reply = ask(&mut vault, &asked_by(question, json!({ "Written": plan })));
     assert_eq!(served(&reply), [oldest, newest, other], "{reply:?}");
 }
 
-/// A program that fails, and one that ends by something else than a decision that holds together, did not run: the
-/// effort's own plan answers the whole ask, and the reply says the word.
 #[test]
 fn a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan() {
     let (mut vault, _) = opened_with_programs();
@@ -746,10 +621,6 @@ fn a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan() 
     }
 }
 
-/// A program that goes on and names no legs leaves the next round to those the caller wrote, and the reply calls each by
-/// the name the caller gave it: two legs of one read stay apart, and one of a read that no pack here has is itself what
-/// was not run, not the program. The plan answers to its end: the effort's own would serve the barn too, as a row nearest
-/// now.
 #[test]
 fn a_callers_legs_keep_their_names_in_the_round_after_a_program() {
     let (mut vault, _) = opened_with_programs();
@@ -787,8 +658,6 @@ fn a_callers_legs_keep_their_names_in_the_round_after_a_program() {
     assert_eq!(found, BTreeSet::from([&weir, &road, &mill]), "{reply:?}");
 }
 
-/// A program asks by itself the reads its step names, here how many rows speak of a mill before it asks for them. Of the
-/// leg it asks for the reply says the read, and not the name it gave, which held what it had read.
 #[test]
 fn a_program_reads_by_its_calls_and_the_reply_repeats_no_word_of_its_own() {
     let (mut vault, _) = opened_with_programs();
@@ -809,7 +678,6 @@ fn a_program_reads_by_its_calls_and_the_reply_repeats_no_word_of_its_own() {
     assert_eq!((&ran(&reply).legs[..], reply.mark), (&legs[..], Mark::Full));
 }
 
-/// The vault's own core, but that an embedder is bound at home. It gives no vector.
 struct Bound<'a>(&'a dyn CoreCalls);
 
 impl CoreCalls for Bound<'_> {
@@ -845,9 +713,6 @@ impl CoreCalls for Bound<'_> {
     }
 }
 
-/// An ask at medium that names no plan and can read by no vector runs by the shipped `unicode_v3`, and the reply says so,
-/// whether the caller says medium or nobody says an effort. One that hands in a vector, one in a vault where an embedder is
-/// bound, one of somebody who may run no program and one at another effort are answered to the letter as they were.
 #[test]
 fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as_before() {
     let steps = Steps::default();
@@ -898,8 +763,6 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
     }
 }
 
-/// The steps after a search that ran by the default stay on it: they go on where it ended, and serve no row twice. The
-/// Setting that names a plan for the effort stands before the default, for a search that starts from then on.
 #[test]
 fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_before_it() {
     let (mut vault, _) = opened_with_programs();
@@ -920,10 +783,8 @@ fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_bef
         name: "mine".into(),
         ..of_effort(Effort::Medium).clone()
     };
-    let save = PlanSaveArgs { id: None, plan };
-    let saved = vault.call_at(None, verbs::PLAN_SAVE, &save, home());
-    let saved: PlanSaved = decode(&done(saved, &verbs::PLAN_SAVE).0);
-    let entry = Set::Text(saved.saved.plan.to_hex());
+    let saved = save_plan(&mut vault, None, None, plan, home());
+    let entry = Set::Text(saved.plan.to_hex());
     vault.put_setting(
         keys::EFFORT_PLANS,
         Set::Map([("medium".into(), entry)].into()),

@@ -176,7 +176,7 @@ fn weights_of(map: &Entries) -> BlendWeights {
 
 // Space IDs are case-insensitive hex. Kind names retain case. Reject all
 // collisions and malformed entries together so map order never decides.
-pub(super) fn floors_of(map: &Entries) -> Result<NoMatchFloors, String> {
+fn floors_of(map: &Entries) -> Result<NoMatchFloors, String> {
     let mut floors = NoMatchFloors::default();
     let mut unread = Vec::new();
     let is_space = |space: &str| !space.is_empty() && space.bytes().all(|b| b.is_ascii_hexdigit());

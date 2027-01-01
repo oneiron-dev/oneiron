@@ -1,6 +1,3 @@
-//! The walk of the graph index, in a real vault with no embedder: from medium effort up a reply also holds the rows
-//! linked to its seeds, over edges a pack committed (`proofs_host::linking_pack`).
-
 use crate::set_up::*;
 use core_pack_api::base::Id;
 use core_pack_api::rows::store::RowKey;
@@ -9,10 +6,8 @@ use pack_recall_ranking::forms::{AskArgs, Read, Reply, Served, Signal, Why};
 use proofs_host::linking_pack::{held_node, link, node};
 use std::collections::BTreeSet;
 
-/// A question that shares no word with any row of these vaults.
 const NO_ROW: &str = "quarterly invoices";
 
-/// `question` asked at `effort` and walked from `seeds` (none: from the word read's best rows).
 fn from(seeds: &[&RowKey], question: &str, effort: Effort) -> AskArgs {
     AskArgs {
         question: question.into(),
@@ -22,7 +17,6 @@ fn from(seeds: &[&RowKey], question: &str, effort: Effort) -> AskArgs {
     }
 }
 
-/// The served rows that name the walk among their parts.
 fn walked(reply: &Reply) -> BTreeSet<&RowKey> {
     let by_the_walk = |row: &&Served| {
         let mut parts = row.parts.iter();
@@ -32,7 +26,6 @@ fn walked(reply: &Reply) -> BTreeSet<&RowKey> {
     rows.map(|row| &row.key).collect()
 }
 
-/// How many hits the walk gave, as the reply says it; `None`: the reply names no walk.
 fn walk_hits(reply: &Reply) -> Option<u32> {
     let mut reads = reply.reads.iter();
     reads
@@ -47,9 +40,10 @@ fn id_of(entity: &RowKey) -> Id {
 #[test]
 fn a_row_one_link_from_a_seed_is_served_at_medium_from_named_seeds_and_from_the_best_rows() {
     let mut vault = opened_with_links();
-    let heron = node(&mut vault, "n1", "a heron by the weir", home());
-    let mill = node(&mut vault, "n2", "the old mill", home());
-    link(&mut vault, &heron, &mill, home());
+    let [heron, mill] = node_path(
+        &mut vault,
+        [("n1", "a heron by the weir"), ("n2", "the old mill")],
+    );
     let named = ask(&mut vault, &from(&[&heron], NO_ROW, Effort::Medium));
     let of_words = ask(&mut vault, &from(&[], "heron", Effort::Medium));
     for reply in [&named, &of_words] {
@@ -58,7 +52,7 @@ fn a_row_one_link_from_a_seed_is_served_at_medium_from_named_seeds_and_from_the_
         let lacks = |why: &Why| matches!(why, Why::ReadNotMade { read, .. } if *read == Read::Walk);
         assert!(!reply.why.iter().any(lacks), "{:?}", reply.why);
     }
-    let order: Vec<&RowKey> = of_words.rows.iter().map(|row| &row.key).collect();
+    let order = served(&of_words);
     assert_eq!(
         order,
         [&heron, &mill],
@@ -69,9 +63,10 @@ fn a_row_one_link_from_a_seed_is_served_at_medium_from_named_seeds_and_from_the_
 #[test]
 fn the_step_between_a_row_and_its_entity_costs_no_link_and_a_row_with_no_entity_seeds_nothing() {
     let mut vault = opened_with_links();
-    let heron = node(&mut vault, "n1", "a heron by the weir", home());
-    let mill = node(&mut vault, "n2", "the old mill", home());
-    link(&mut vault, &heron, &mill, home());
+    let [heron, mill] = node_path(
+        &mut vault,
+        [("n1", "a heron by the weir"), ("n2", "the old mill")],
+    );
     let seen = claim(&mut vault, id_of(&heron), "facts.seen_by", "Ada", "c1");
     let owned = claim(&mut vault, id_of(&mill), "facts.owned_by", "Bea", "c2");
     let of_a_claim = ask(&mut vault, &from(&[&seen], NO_ROW, Effort::Medium));
@@ -86,20 +81,13 @@ fn the_step_between_a_row_and_its_entity_costs_no_link_and_a_row_with_no_entity_
     );
 }
 
-/// A row two links away is served at high and not at medium; at every effort the walk is as deep as its profile says.
 #[test]
 fn the_walk_goes_as_many_links_as_the_efforts_profile_says() {
     let mut vault = opened_with_links();
     let deepest = EffortProfile::today(Effort::Max).walk_depth as usize;
-    let mut path = Vec::new();
-    for n in 0..=deepest + 1 {
-        path.push(node(
-            &mut vault,
-            &format!("n{n}"),
-            "a stone of the path",
-            home(),
-        ));
-    }
+    let path: Vec<_> = (0..=deepest + 1)
+        .map(|n| node(&mut vault, &format!("n{n}"), "a stone of the path", home()))
+        .collect();
     for ends in path.windows(2) {
         link(&mut vault, &ends[0], &ends[1], home());
     }
@@ -110,19 +98,18 @@ fn the_walk_goes_as_many_links_as_the_efforts_profile_says() {
         let within: BTreeSet<&RowKey> = path[1..=links].iter().collect();
         assert_eq!(walked(&reply), within, "at {}", effort.name());
         assert_eq!(walk_hits(&reply), (links > 0).then_some(links as u32));
-        let served = reply.rows.iter().any(|row| row.key == *two_links_away);
+        let served = served(&reply).contains(&two_links_away);
         assert_eq!(served, effort >= Effort::High, "at {}", effort.name());
     }
 }
 
-/// Thirty rows match and leave the reader's budget room, so the walk, which started from the best twenty, is made again from
-/// all of them. It goes no link further: not from the row it came to first.
 #[test]
 fn a_walk_made_again_from_more_rows_goes_no_link_further() {
     let mut vault = opened_with_links();
-    let mill = node(&mut vault, "n1", "the old mill", home());
-    let orchard = node(&mut vault, "n2", "the orchard gate", home());
-    link(&mut vault, &mill, &orchard, home());
+    let [mill, _] = node_path(
+        &mut vault,
+        [("n1", "the old mill"), ("n2", "the orchard gate")],
+    );
     for n in 0..30 {
         let heron = node(&mut vault, &format!("h{n}"), "a heron by the weir", home());
         link(&mut vault, &heron, &mill, home());
@@ -133,12 +120,10 @@ fn a_walk_made_again_from_more_rows_goes_no_link_further() {
     assert_eq!(walked(&reply), BTreeSet::from([&mill]), "{reply:?}");
 }
 
-/// Two ways lead from the heron to the orchard, each across a row the second reader is not given: one of another
-/// world, one that its holders alone read. Her replies are those of a vault that holds neither.
 #[test]
 fn a_withheld_row_is_not_served_not_counted_and_not_walked_across() {
-    let (mut between, mut told) = (Vec::new(), Vec::new());
-    for withheld in [true, false] {
+    let mut between = Vec::new();
+    let [hidden, clean] = [true, false].map(|withheld| {
         let mut vault = opened_with_links();
         let heron = node(&mut vault, "n1", "a heron by the weir", home());
         let mill = node(&mut vault, "n2", "the old mill", home());
@@ -182,13 +167,8 @@ fn a_withheld_row_is_not_served_not_counted_and_not_walked_across() {
                 .for_each(|row| row.version = id_of(&heron));
             replies.push(reply);
         }
-        assert_eq!(
-            walked(&replies[1]),
-            BTreeSet::from([&mill]),
-            "{:?}",
-            replies[1]
-        );
-        told.push(replies);
-    }
-    assert_eq!(told[0], told[1]);
+        assert_eq!(walked(&replies[1]), BTreeSet::from([&mill]));
+        replies
+    });
+    assert_eq!(hidden, clean);
 }

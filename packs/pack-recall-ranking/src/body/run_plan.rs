@@ -2,7 +2,7 @@
 //! A later round can add evidence for a row, but the reply serves it only once.
 
 mod operations;
-pub(super) mod packing;
+mod packing;
 
 use super::arms::{CorpusScope, Listed, Made, Own};
 use super::ask::{

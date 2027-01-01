@@ -462,9 +462,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// The place is told by the words the question is about: not by those any question is put in,
-    /// not by a word that merely looks like one, and by another form of one where it does not stand
-    /// itself. A text that holds none of them shows its beginning.
     #[test]
     fn a_passage_is_taken_where_the_words_that_tell_stand() {
         let far = "water stood in the lower field and nothing was sown there. ".repeat(40);
@@ -503,7 +500,6 @@ mod tests {
         }
     }
 
-    /// Any text at all, and texts of a few words, so that a word asked for often stands in one.
     fn texts() -> impl Strategy<Value = String> {
         let words = "the|frost|Forecast|forecasts|river|x{40}|人|漢字|について|\u{130}stanbul";
         let some = format!("(({words})[ ,\n、。\u{3000}]{{0,3}}){{0,120}}");
@@ -512,51 +508,33 @@ mod tests {
     }
 
     proptest! {
-        /// Of any text and any question, a passage is a piece of the text, no longer than so many
-        /// tokens and counted right; with room for a word it holds a word asked for wherever the
-        /// text does, one that tells before one that does not. And a text is found to be no longer
-        /// than so many tokens exactly where it is.
         #[test]
-        fn a_passage_is_a_bounded_piece_of_the_text_with_a_word_asked_for(
+        fn passages_fit_their_budget_and_keep_a_matching_word_when_one_fits(
             text in texts(),
             question in texts(),
-            most in 0_usize..100,
+            token_limit in 0_usize..100,
+            byte_limit in 0_usize..400,
         ) {
             let count = |text: &str| o200k_base_singleton().count_ordinary(text);
             let asked = Asked::of(&question);
-            let (passage, tokens) = asked.passage_of(&text, most);
-            prop_assert!(text.contains(passage));
-            prop_assert_eq!(tokens, count(passage));
-            prop_assert!(tokens <= most);
-            let words = [&asked.telling, &asked.small];
-            let words = words.into_iter().find(|words| !words.stands_in(&text).is_empty());
-            if let Some(words) = words && most >= 50 {
-                prop_assert!(!words.stands_in(passage).is_empty(), "{:?}", passage);
-            }
-            let within = Some(count(&text)).filter(|all| *all <= most);
-            prop_assert_eq!(tokens_within(&text, most), within);
-        }
+            let (by_token, tokens) = asked.passage_of(&text, token_limit);
+            let (by_byte, bytes) = asked.passage_in_bytes(&text, byte_limit);
+            prop_assert!(text.contains(by_token) && text.contains(by_byte));
+            prop_assert_eq!(tokens, count(by_token));
+            prop_assert_eq!(bytes, by_byte.len());
+            prop_assert!(tokens <= token_limit && bytes <= byte_limit);
+            let within = Some(count(&text)).filter(|n| *n <= token_limit);
+            prop_assert_eq!(tokens_within(&text, token_limit), within);
 
-        /// A passage by bytes is such a piece too, of no more than so many bytes: with room for a word it holds one
-        /// asked for wherever the text does, by the same choice of words.
-        #[test]
-        fn a_passage_in_bytes_is_a_bounded_piece_of_the_text_with_a_word_asked_for(
-            text in texts(),
-            question in texts(),
-            most in 0_usize..400,
-        ) {
-            let asked = Asked::of(&question);
-            let (passage, bytes) = asked.passage_in_bytes(&text, most);
-            prop_assert!(text.contains(passage));
-            prop_assert_eq!(bytes, passage.len());
-            prop_assert!(bytes <= most);
-            let words = [&asked.telling, &asked.small];
-            let words = words.into_iter().find(|words| !words.stands_in(&text).is_empty());
-            if let Some(words) = words
-                && most >= 50
-                && words.stands_in(&text).iter().all(|s| s.at.len() <= most)
-            {
-                prop_assert!(!words.stands_in(passage).is_empty(), "{:?}", passage);
+            let matches = [&asked.telling, &asked.small].into_iter()
+                .find(|words| !words.stands_in(&text).is_empty());
+            if let Some(words) = matches {
+                if token_limit >= 50 {
+                    prop_assert!(!words.stands_in(by_token).is_empty(), "{:?}", by_token);
+                }
+                if byte_limit >= 50 && words.stands_in(&text).iter().all(|s| s.at.len() <= byte_limit) {
+                    prop_assert!(!words.stands_in(by_byte).is_empty(), "{:?}", by_byte);
+                }
             }
         }
     }

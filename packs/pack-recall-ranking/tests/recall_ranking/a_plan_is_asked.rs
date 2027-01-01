@@ -1,8 +1,4 @@
-//! An ask that hands in its plan as data (`pack_recall_ranking::plan`), in a real vault through the base host and the
-//! Gate: the calls are those of the shared harness (`set_up.rs`).
-
 use crate::set_up::*;
-use core_gate::types::CallAnswer;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value as Set;
@@ -10,70 +6,24 @@ use core_pack_api::rows::memory::{
     Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
 };
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
 use pack_recall_ranking::forms::{
-    AskArgs, Cut, CutWhy, Mark, ModelStage, PlanSaveArgs, PlanSaved, Reply, ServedText, Signal,
-    Step, StepArgs, Why,
+    AskArgs, Cut, CutWhy, Mark, ModelStage, Reply, ServedText, Signal, Step, Why,
 };
-use pack_recall_ranking::plan::{LegMade, NotRun, PlanAsked, PlanRan};
+use pack_recall_ranking::plan::{NotRun, PlanAsked, PlanRan};
 use pack_recall_ranking::{
     FLOOR_STRONG, FLOOR_WEAK, body, declaration, floor_pair, keys, verbs, words,
 };
 use proofs_host::linking_pack::{link, node};
 use proofs_host::models::id;
-use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
+use proofs_host::{Build, Steered, Steps, Vault, refused};
 use serde_json::{Value, json};
 use std::cell::Cell;
-
-const TODAY: u64 = 1_797_984_000_000;
-const DAY: u64 = 86_400_000;
-
-/// `question` asked at medium by the plan of these rounds, written out in the call as an agent writes it.
-fn by(question: &str, rounds: Value) -> AskArgs {
-    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
-    AskArgs {
-        question: question.into(),
-        effort: Some("medium".into()),
-        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
-        ..AskArgs::default()
-    }
-}
-
-/// One round that makes these legs, does these operations and answers.
-fn once(gather: Value, operations: Value) -> Value {
-    json!([{ "gather": gather, "process": { "Fixed": { "operations": operations, "next": "Return" } } }])
-}
-
-/// A round that makes these legs, does these operations and goes where `next` says.
-fn round(gather: Value, operations: Value, next: Value) -> Value {
-    let fixed = json!({ "operations": operations, "next": next });
-    json!({ "gather": gather, "process": { "Fixed": fixed } })
-}
 
 fn words_alone(operations: Value) -> Value {
     once(json!([{ "read": "recall.arm.words" }]), operations)
 }
 
-fn served(reply: &Reply) -> Vec<&RowKey> {
-    reply.rows.iter().map(|row| &row.key).collect()
-}
-
-fn made(round: u32, leg: &str, hits: u32) -> LegMade {
-    LegMade {
-        round,
-        leg: leg.into(),
-        hits,
-    }
-}
-
-fn ran(reply: &Reply) -> &PlanRan {
-    reply
-        .plan
-        .as_ref()
-        .expect("the reply names the plan it was asked by")
-}
-
-/// Four rows, each linked to the next, written a month before the ask, so that none is among the rows nearest now.
 fn chain() -> (Vault, [RowKey; 4]) {
     let mut vault = opened_with_links();
     vault.machine.at(TODAY - 30 * DAY);
@@ -83,29 +33,11 @@ fn chain() -> (Vault, [RowKey; 4]) {
         ("n3", "the orchard gate"),
         ("n4", "a barn"),
     ];
-    let rows = nodes.map(|(origin, label)| node(&mut vault, origin, label, home()));
-    for ends in rows.windows(2) {
-        link(&mut vault, &ends[0], &ends[1], home());
-    }
+    let rows = node_path(&mut vault, nodes);
     vault.machine.at(TODAY);
     (vault, rows)
 }
 
-/// One step of the Owner's loop.
-fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
-    let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
-    let frame = ActInput {
-        place: Some(home()),
-        args,
-        ..ActInput::default()
-    };
-    match vault.call(None, verbs::STEP, frame, home()) {
-        CallAnswer::Done { output, .. } => decode(&output),
-        other => panic!("the step was not answered: {other:?}"),
-    }
-}
-
-/// [`opened`] with the pack's body behind `steps`.
 fn opened_behind(steps: &Steps) -> Vault {
     let body = Steered::new(body(), steps.clone());
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body));
@@ -113,7 +45,6 @@ fn opened_behind(steps: &Steps) -> Vault {
     vault
 }
 
-/// The next call of `verb` runs over a core that finds `near` by any vector, and whose embedder says `embedded`.
 fn script(steps: &Steps, verb: Name, near: &[(RowKey, f32)], embedded: Option<(Vec<f32>, Id)>) {
     let near = near.to_vec();
     steps.next(verb, move |call| {
@@ -129,8 +60,6 @@ fn script(steps: &Steps, verb: Name, near: &[(RowKey, f32)], embedded: Option<(V
     });
 }
 
-/// The vault's own core, but for what no vault of the laboratory has: what a read by a vector finds, best first, and an
-/// embedder, which is asked until every deadline is past.
 struct Scripted<'a> {
     core: &'a dyn CoreCalls,
     near: Vec<(RowKey, f32)>,
@@ -268,7 +197,8 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
 }
 
 #[test]
-fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom_rerank_reports_not_started() {
+fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom_rerank_reports_not_started()
+ {
     let mut vault = opened();
     record(&mut vault, "r1", "a heron by the weir");
     let rerank_not_started = |why: &Why| {
@@ -294,11 +224,10 @@ fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom
     let rounds = words_alone(json!([{ "Rerank": { "rows": 10 } }]));
     let custom = json!({ "name": "custom", "rounds": rounds });
     let plan = serde_json::from_value(custom).expect("a plan reads");
-    let save = PlanSaveArgs { id: None, plan };
-    let saved: PlanSaved = vault.owner_at(verbs::PLAN_SAVE, &save, home());
+    let saved = save_plan(&mut vault, None, None, plan, home());
     let args = AskArgs {
         plan: Some(PlanAsked::Saved {
-            plan: saved.saved.plan,
+            plan: saved.plan,
             version: None,
         }),
         ..light("heron")
@@ -307,7 +236,6 @@ fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom
     assert!(reply.why.iter().any(rerank_not_started), "{reply:?}");
 }
 
-/// The refusal at the door; that nothing was read is held beside the body (`run_plan_tests`).
 #[test]
 fn a_plan_that_does_not_hold_together_is_refused_at_the_door_with_its_round() {
     let mut vault = opened();
@@ -321,7 +249,6 @@ fn a_plan_that_does_not_hold_together_is_refused_at_the_door_with_its_round() {
     );
 }
 
-/// A leg says its own question, kinds, places and rows, and may only narrow what the ask looks in.
 #[test]
 fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
     let mut vault = opened();
@@ -362,7 +289,6 @@ fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
     assert!(served(&everywhere).contains(&&away), "{everywhere:?}");
 }
 
-/// The first round keeps its best row, and the second walks from that one alone.
 #[test]
 fn a_round_goes_on_from_the_set_the_round_before_it_left() {
     let mut vault = opened_with_links();
@@ -403,8 +329,6 @@ fn a_round_goes_on_from_the_set_the_round_before_it_left() {
     );
 }
 
-/// Nobody's question goes unanswered because of a plan: a leg this body does not make is left out and named; for a
-/// process it does not run, the effort's own plan answers.
 #[test]
 fn a_step_that_is_not_run_is_named_and_the_question_is_answered() {
     let (mut vault, [a, b, _, _]) = chain();
@@ -441,8 +365,6 @@ fn a_step_that_is_not_run_is_named_and_the_question_is_answered() {
     assert_eq!(ran(&answered), &said);
 }
 
-/// Of each number the caller's word stands before the plan's, and the plan's before the Setting's; no plan passes the
-/// reader's budget in force.
 #[test]
 fn a_number_is_the_callers_then_the_plans_then_the_settings() {
     let mut vault = opened();
@@ -488,10 +410,7 @@ fn a_number_is_the_callers_then_the_plans_then_the_settings() {
         3
     );
     let ten_tokens = Set::Map([("default".to_owned(), Set::Int(10))].into());
-    done(
-        vault.set(None, keys::READER_BUDGET, ten_tokens),
-        &core_gate::core_body::part_a::setting::SET,
-    );
+    set(&mut vault, keys::READER_BUDGET, ten_tokens);
     assert_eq!(
         ask(&mut vault, &plan(json!(null), json!(9_000))).rows.len(),
         1
@@ -504,15 +423,11 @@ fn a_number_is_the_callers_then_the_plans_then_the_settings() {
     );
 }
 
-/// A pack with nothing left to serve says why as the one before it did, in its round or the round before.
 #[test]
 fn what_an_earlier_pack_cut_is_still_why_nothing_is_served() {
     let mut vault = opened();
     record(&mut vault, "r1", "a heron by the weir");
-    done(
-        vault.set(None, keys::PASSAGE_TOKENS, Set::Int(0)),
-        &core_gate::core_body::part_a::setting::SET,
-    );
+    set(&mut vault, keys::PASSAGE_TOKENS, Set::Int(0));
     let words = json!([{ "read": "recall.arm.words" }]);
     let one = json!({ "Pack": { "tokens": 1 } });
     let all = json!({ "Pack": { "tokens": null } });
@@ -535,8 +450,6 @@ fn what_an_earlier_pack_cut_is_still_why_nothing_is_served() {
     }
 }
 
-/// What the caller asks of time, and what the vault says of long rows, hold whatever plan is run: the rows are spread
-/// before the last cut, and a long one is served as the piece that bears on what was asked, here by a leg alone.
 #[test]
 fn a_plans_rows_are_spread_over_time_and_a_long_one_is_served_as_its_passage() {
     let mut vault = opened();
@@ -575,8 +488,6 @@ fn a_plans_rows_are_spread_over_time_and_a_long_one_is_served_as_its_passage() {
     assert!(!text.contains("Minutes"), "not its head: {text}");
 }
 
-/// An order names rows by their number as the set stands: each once, the rest not served; `ByTime` then puts what is
-/// served in the order of its time, and `Nothing` serves none of it.
 #[test]
 fn an_order_places_rows_by_number_and_time_and_nothing_abstains() {
     let mut vault = opened();
@@ -613,7 +524,6 @@ fn an_order_places_rows_by_number_and_time_and_nothing_abstains() {
     assert_eq!((abstained.mark, abstained.rows.len()), (Mark::Abstained, 0));
 }
 
-/// The handle of a step holds the plan: each step goes by it, from the rows it says to serve.
 #[test]
 fn a_step_goes_on_by_the_plan_of_its_ask() {
     let mut vault = opened();
@@ -646,8 +556,6 @@ fn a_step_goes_on_by_the_plan_of_its_ask() {
     );
 }
 
-/// A plan that cuts its rows on the way and says no number at its end is widened as well: a number the caller says wins
-/// over every cut of a plan.
 #[test]
 fn a_widen_goes_past_the_cut_a_plan_makes_on_the_way() {
     let mut vault = opened();
@@ -664,8 +572,6 @@ fn a_widen_goes_past_the_cut_a_plan_makes_on_the_way() {
     assert_eq!(wider.rows.len(), 3, "{wider:?}");
 }
 
-/// A row under its floor is counted once, however many rounds find it so. Where a later round finds it by its words it
-/// is withheld no more: it is served, or named in `cut`. A step after the one that served it does not count it either.
 #[test]
 fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     let steps = Steps::default();
@@ -727,8 +633,6 @@ fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     );
 }
 
-/// The rows nearest now stand below the matches where they are found after the cut and the pack too: served, or named
-/// in `cut` past the reader's budget. A row cut before it is found so is named once, and not where it is served.
 #[test]
 fn rows_nearest_now_found_after_the_cut_and_the_pack_are_served_or_named_in_cut() {
     let mut vault = opened();
@@ -781,9 +685,6 @@ fn rows_nearest_now_found_after_the_cut_and_the_pack_are_served_or_named_in_cut(
     );
 }
 
-/// A deadline that passes while the question is embedded leaves that leg not made, the last of its round or not: what
-/// was gathered goes through the operations of the effort's own plan, whose blend these plans do not say, and is served
-/// whatever their own end is. The act's first read is made all the same, by a later leg or in a later round.
 #[test]
 fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
     let steps = Steps::default();
@@ -825,8 +726,6 @@ fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
     }
 }
 
-/// A row that one round cuts and the next finds again is served by the first step. The step after it goes the same way
-/// and does not name it in `cut`.
 #[test]
 fn a_row_served_by_an_earlier_step_is_not_named_in_cut() {
     let mut vault = opened();
@@ -857,10 +756,6 @@ fn a_row_served_by_an_earlier_step_is_not_named_in_cut() {
     assert_eq!((next.rows.len(), &next.cut), (1, &vec![]), "{next:?}");
 }
 
-/// A block is logic that any plan may call, in a vault without Code Mode too, and it goes by the values of that plan. One
-/// that counts a row's place in a leg of its own puts the newer row first, one that counts the terms alone the row that
-/// says the word more often; and one that says a part serves so much of a row, around the word. A value the block does not
-/// know is refused with its round, and nothing is read.
 #[test]
 fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
     let mut vault = opened();
@@ -871,8 +766,8 @@ fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
     vault.machine.at(TODAY);
     let window = json!({ "from_ms": TODAY - 40 * DAY, "until_ms": null, "clock": "Learned" });
     let newest = json!({ "read": "recall.arm.time", "named": "newest", "window": window });
-    let shipped: Value =
-        serde_json::from_str(include_str!("../../src/plans/unicode_v3.json")).expect("the plan reads");
+    let shipped: Value = serde_json::from_str(include_str!("../../src/plans/unicode_v3.json"))
+        .expect("the plan reads");
     let with = |changed: &[(&str, &str)]| {
         let mut block = shipped["rounds"][0]["process"]["Block"].clone();
         for signal in ["coverage", "names", "pairs", "ranks", "terms", "trigrams"] {
@@ -904,7 +799,6 @@ fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
     assert!(refusal.why.contains(why), "{refusal:?}");
 }
 
-/// Without Code Mode an ask at medium that names no plan is answered by the effort's own, and no word is said of a plan.
 #[test]
 fn without_code_mode_an_ask_at_medium_is_answered_by_the_efforts_own_plan() {
     let mut vault = opened();

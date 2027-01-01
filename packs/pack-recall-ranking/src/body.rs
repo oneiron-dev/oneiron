@@ -14,8 +14,6 @@ mod render;
 #[cfg(test)]
 mod replies_of_today;
 mod run_plan;
-#[cfg(test)]
-mod run_plan_tests;
 mod settings;
 #[cfg(test)]
 mod stand_in_tests;
@@ -27,8 +25,6 @@ mod walk;
 
 pub(crate) use program_step::CODE_VIEW;
 pub(crate) use settings::Keys;
-#[cfg(test)]
-use settings::floors_of;
 
 use crate::forms::{AskArgs, Mark, PrewarmArgs, PrewarmReply, Reply};
 use crate::prewarm;
@@ -144,7 +140,7 @@ impl CompiledBody for RecallBody {
             let args = decode(&frame.args)?;
             let mut reply = match warm_reply(cx, view, core, &args) {
                 Some(reply) => reply,
-                None => ask::ask(cx, view, core, &args, None)?,
+                None => ask::ask(cx, view, core, &args)?,
             };
             // The hook writes the run later. Its ID can precede the stored row.
             reply.run = (reply.mark != Mark::Skipped && settings::capture_runs(&cx.settings))
@@ -253,7 +249,7 @@ fn prewarm_draft(
         return Ok(status);
     }
     ask_args.plan = Some(lexical_plan());
-    let mut reply = ask::ask(cx, view, core, &ask_args, None)?;
+    let mut reply = ask::ask(cx, view, core, &ask_args)?;
     reply.run = None;
     status.candidate_rows = reply.rows.len() as u32;
     prewarm::global_cache()

@@ -1,9 +1,3 @@
-//! Which of two versions of a saved plan answers better: questions are kept with the rows that answer them, both
-//! versions are asked all of them, and the pack `experiment` writes one verdict. In a real vault through the base host
-//! and the Gate, by the real loop, and Code Mode with the host's own JavaScript guest: no model is asked. The read of
-//! another pack is that of the laboratory's pack of links, which here answers as an arm that finds nothing. The calls
-//! are those of the shared harness (`set_up.rs`).
-
 use crate::set_up::*;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_gate::types::CallAnswer;
@@ -15,13 +9,10 @@ use core_pack_api::decls::setting::{SettingPlace, Value as Set};
 use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
-use host_node::forms::Forms;
-use host_node::program::fenced_runner_with_forms;
 use pack_experiment_loop::forms::{self as xp, AxisKind, VerdictWord};
 use pack_experiment_loop::{keys as loop_keys, verbs as loop_verbs};
 use pack_recall_ranking::forms::{
-    ArmRows, AskArgs, Clock, PlanSaveArgs, PlanSaved, QuestionKept, QuestionPutArgs, TimeWindow,
-    VersionNamed, axes,
+    ArmRows, AskArgs, Clock, QuestionKept, QuestionPutArgs, TimeWindow, VersionNamed, axes,
 };
 use pack_recall_ranking::plan::Plan;
 use pack_recall_ranking::{PACK, body, declaration, keys, kinds, verbs, words};
@@ -30,19 +21,12 @@ use proofs_host::openings::overlaid;
 use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-const TODAY: u64 = 1_797_984_000_000;
-const DAY: u64 = 86_400_000;
-
-/// What the twelve questions ask for: each stands in one question and in one row.
 const TOPICS: [&str; 12] = [
     "heron", "otter", "badger", "marten", "plover", "curlew", "lapwing", "weasel", "siskin",
     "linnet", "dipper", "wagtail",
 ];
 
-/// A vault with recall, the experiment loop and the pack `tasks` it asks, the notes of the test client, Code Mode with
-/// its JavaScript guest, and the pack of links: each installed by the core's verb, and no power given by hand.
 fn opened_for_campaigns() -> Vault {
     let (links, their_body) = linking();
     let finds_nothing = overlaid(&links, their_body, |_, verb, _, _, _, _| {
@@ -77,20 +61,8 @@ fn opened_for_campaigns() -> Vault {
             proofs_test_client::body(),
         )
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
-        .with_pack(links, finds_nothing)
-        .opening_with(|opening| {
-            let core = core_gate::tables::core_decl().expect("the core's declaration");
-            let forms = Forms::of(
-                &core,
-                &opening.compiled,
-                &[pack_recall_ranking::forms, pack_code_mode::forms],
-            );
-            opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
-        });
-    let mut vault = Vault::open(build);
-    for pack in &packs {
-        vault.install(pack);
-    }
+        .with_pack(links, finds_nothing);
+    let mut vault = program_vault(build, &packs);
     vault.never_ask_for_reversible_work();
     vault
 }
@@ -99,27 +71,21 @@ fn by_words() -> Value {
     json!({ "read": "recall.arm.words" })
 }
 
-/// The rows as they were found, at most so many; `null`: as many as the Setting says.
 fn cut(rows: Value) -> Value {
     json!({ "Fixed": { "operations": [{ "Cut": { "rows": rows } }], "next": "Return" } })
 }
 
-/// A plan of one round that makes these legs and ends by this process.
 fn plan(name: &str, legs: Value, process: Value) -> Plan {
     let rounds = json!([{ "gather": legs, "process": process }]);
     let plan = json!({ "name": name, "rounds": rounds });
     serde_json::from_value(plan).expect("a plan reads")
 }
 
-/// The plan kept by the Owner, as the next version of `of` or as a plan of its own.
 #[track_caller]
 fn save(vault: &mut Vault, of: Option<Id>, plan: Plan) -> VersionNamed {
-    let args = PlanSaveArgs { id: of, plan };
-    let saved: PlanSaved = vault.owner_at(verbs::PLAN_SAVE, &args, home());
-    saved.saved
+    save_plan(vault, None, of, plan, home())
 }
 
-/// The question kept by the Owner with the rows that answer it: its record.
 #[track_caller]
 fn keep(vault: &mut Vault, question: &str, rows: &[RowKey], at: Place) -> RowKey {
     let args = QuestionPutArgs {
@@ -130,7 +96,6 @@ fn keep(vault: &mut Vault, question: &str, rows: &[RowKey], at: Place) -> RowKey
     kept.question
 }
 
-/// A row that holds the topic, and one its link leads to, which does not.
 fn linked(vault: &mut Vault, topic: &str) -> [RowKey; 2] {
     let holds_it = node(vault, topic, &format!("{topic} seen"), home());
     let by_it = node(vault, &format!("by the {topic}"), "mill pond", home());
@@ -138,8 +103,6 @@ fn linked(vault: &mut Vault, topic: &str) -> [RowKey; 2] {
     [holds_it, by_it]
 }
 
-/// The questions as one set of cases of the loop's for the plan whose first version `thing` is, each a family of its
-/// own. Those held out are sealed.
 fn cases(vault: &mut Vault, thing: &RowKey, purpose: xp::CasePurpose, questions: &[RowKey]) -> Id {
     let case = |question: &RowKey| xp::CaseDraft {
         source: question.clone(),
@@ -160,21 +123,14 @@ fn cases(vault: &mut Vault, thing: &RowKey, purpose: xp::CasePurpose, questions:
     cohort
 }
 
-/// A vault in which thirteen questions were kept a month ago, and a plan of two versions to ask them by.
 struct Bed {
     vault: Vault,
-    /// Version 1 reads the words alone.
     first: VersionNamed,
-    /// Version 2 also walks the links.
     second: VersionNamed,
     goal: RowKey,
-    /// Who writes the candidates: she neither serves nor judges one.
     wren: LetIn,
-    /// The twelve questions, sealed. The answers of six hang on a link.
     sealed: Id,
-    /// The thirteenth, to try a version on.
     open: Id,
-    /// The rows that answer it: one holds its topic, a link leads to the next, and nothing leads to the last.
     of_open: [RowKey; 3],
 }
 
@@ -225,7 +181,6 @@ impl Bed {
         }
     }
 
-    /// A campaign over the plan, with this version to beat, by these axes of its runs.
     fn campaign(&mut self, incumbent: &VersionNamed, axes: &[(&str, AxisKind)]) -> Id {
         let of_the_runs = |(name, kind): &(&str, AxisKind)| xp::GoalAxis {
             name: (*name).into(),
@@ -249,7 +204,6 @@ impl Bed {
         open.campaign
     }
 
-    /// The candidate of such a campaign by its one axis `found`: the version `other`, which Wren names.
     fn against(&mut self, incumbent: &VersionNamed, other: &VersionNamed) -> xp::CandidateRef {
         let campaign = self.campaign(incumbent, &[(axes::FOUND, AxisKind::Primary)]);
         self.fork(campaign, incumbent, other)
@@ -271,20 +225,17 @@ impl Bed {
         made.candidate
     }
 
-    /// The candidate and the version to beat asked the questions of an open set: the loop's answer as it is.
     fn tried(&mut self, candidate: xp::CandidateRef, cohort: Id) -> CallAnswer {
         let args = xp::ScoreArgs { candidate, cohort };
         self.vault.owner_answer(loop_verbs::MEASURE, &args, home())
     }
 
-    /// The same, done: what it measured.
     #[track_caller]
     fn measured(&mut self, candidate: xp::CandidateRef, cohort: Id) -> Vec<xp::AxisMeasured> {
         let answer = self.tried(candidate, cohort);
         decode::<xp::Measured>(&done(answer, &loop_verbs::MEASURE).0).axes
     }
 
-    /// The same of the twelve sealed questions, by a candidate that was measured: a verdict, or why there is none.
     fn judged(&mut self, candidate: xp::CandidateRef) -> CallAnswer {
         let _: xp::CandidateState = self.vault.owner(loop_verbs::READY, &candidate, home());
         let cohort = self.sealed;
@@ -300,7 +251,6 @@ impl Bed {
     }
 }
 
-/// The share of the rows that was served, in parts of a million: by the version to beat, and by the other.
 fn found([before, after]: [u32; 2]) -> xp::AxisMeasured {
     xp::AxisMeasured {
         name: axes::FOUND.into(),
@@ -310,8 +260,6 @@ fn found([before, after]: [u32; 2]) -> xp::AxisMeasured {
     }
 }
 
-/// One verdict for each campaign, by the hashes of the two versions: the one that walks the links too is better than
-/// the one that reads the words alone, and with the two changed about it is not.
 #[test]
 fn both_versions_answer_the_same_sealed_questions_and_one_verdict_says_which_is_better() {
     let mut bed = Bed::new();
@@ -374,9 +322,6 @@ fn a_verdict_puts_nothing_in_use_and_the_act_that_names_the_better_version_does(
     assert_eq!(answered(&mut bed), (Some(second.version), 2));
 }
 
-/// Eleven of the twelve questions it answers, and its verdict is not written of those. That it is measured at all takes
-/// no power given by hand; it is handed the question and what its own leg found, and no word of the rows that answer
-/// it.
 #[test]
 fn a_version_whose_program_fails_on_one_question_has_no_verdict() {
     let mut bed = Bed::new();
@@ -411,7 +356,6 @@ fn a_version_whose_program_fails_on_one_question_has_no_verdict() {
     assert_eq!(bed.verdicts(candidate), []);
 }
 
-/// The loop and this pack stand between who measures and the reads of a plan: both must hold them.
 #[test]
 fn a_leg_of_another_packs_read_is_measured_once_the_owner_gave_that_read() {
     let mut bed = Bed::new();
@@ -459,8 +403,6 @@ fn only_a_saved_version_of_the_plan_becomes_a_candidate() {
     }
 }
 
-/// The Project says one row and the vault no number: of the two rows that answer it, a plan that says none itself
-/// serves one.
 #[test]
 fn a_question_kept_in_a_project_is_asked_under_the_settings_in_force_there() {
     let mut bed = Bed::new();
@@ -489,7 +431,6 @@ fn a_question_kept_in_a_project_is_asked_under_the_settings_in_force_there() {
     assert_eq!(measured, [found([1_000_000, 500_000])]);
 }
 
-/// Not by its own words, by its kind named, by a window, nor in the room the matches leave.
 #[test]
 fn a_kept_question_and_what_was_served_for_it_are_served_by_no_ask_and_go_with_a_row_of_it() {
     let mut bed = Bed::new();

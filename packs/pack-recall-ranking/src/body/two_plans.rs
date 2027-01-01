@@ -136,7 +136,7 @@ pub(super) fn run(
         ..AskArgs::default()
     };
     let began = core.act_spent_micros();
-    let reply = ask(&at, view, core, &args, None)?;
+    let reply = ask(&at, view, core, &args)?;
     let ended = core.act_spent_micros();
     let served = Whole::of(reply, &plan)?;
     let mut measures = vec![served.found(&case.rows)];

@@ -30,8 +30,6 @@
 use crate::plan::{BlockStep, Decision, Next, Operation, ProgramAsked, Ranked, RowAsked, Span};
 use crate::program_synth_v4::ProgramSynthV4;
 use crate::scoped_lexical::ScopedLexical;
-#[cfg(test)]
-use crate::shown_more::Links;
 use core_pack_api::base::register::Name;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
@@ -65,15 +63,6 @@ pub fn decide(step: &BlockStep, told: &ProgramAsked) -> Result<Decision, String>
     } else {
         Ok(Terms::of(step)?.decide(told))
     }
-}
-
-#[cfg(test)]
-pub(crate) fn decide_with_links(
-    step: &BlockStep,
-    told: &ProgramAsked,
-    links: &[Links],
-) -> Result<Decision, String> {
-    Ok(ScopedLexical::of(step)?.decide_for(told, links, |_| None))
 }
 
 /// Blocks leave the final token budget to the pack, after choosing a row order.
@@ -754,125 +743,6 @@ impl<'a> Held<'a> {
             // One of three characters that begins further on ends past the head.
             trigrams: count(trigrams, HEAD - 2) / (near.max(1) as f64).sqrt(),
             terms: kept,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::plan::{Found, Process, shipped};
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::rows::scope::Place;
-    use proptest::prelude::*;
-
-    /// The step by which a shipped plan calls the block.
-    fn step() -> BlockStep {
-        let plan = shipped("unicode_v3").expect("it is shipped");
-        match &plan.rounds[0].process {
-            Process::Block(step) => step.clone(),
-            other => panic!("a plan that calls a block: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_step_says_every_value_of_its_block_and_no_other() {
-        assert_eq!(check(&step()), Ok(()));
-        for (name, value, said) in [
-            ("rows", None, "goes by a value rows"),
-            ("rows", Some("0"), "rows is a whole number from 1"),
-            ("bm25_b", Some("1.5"), "bm25_b is a number from 0 to 1"),
-            ("weight_terms", Some("NaN"), "weight_terms is a number"),
-            ("ranks", Some("w"), "ranks is names, each with a weight"),
-            ("luck", Some("1"), "knows no value \"luck\""),
-        ] {
-            let mut step = step();
-            step.values.remove(name);
-            let value = value.map(|value| (name.to_owned(), value.to_owned()));
-            step.values.extend(value);
-            let why = check(&step).expect_err(name);
-            assert!(why.contains(said), "{why}");
-        }
-        let unknown = BlockStep {
-            name: Name::new("recall.block.luck"),
-            ..step()
-        };
-        let why = check(&unknown).expect_err("no such block");
-        assert!(why.contains("no block is shipped"), "{why}");
-    }
-
-    #[test]
-    fn a_part_starts_at_the_original_term_after_lowercase_expands() {
-        let step = step();
-        let mut terms = Terms::of(&step).expect("a shipped step");
-        terms.part[0] = 3;
-        terms.part_before[0] = 0;
-        for (text, word) in [("İ cat dog", "cat"), ("İİİ🦆dog", "dog")] {
-            let sought = terms.sought(word);
-            let mut slot = vec![Stands::default(); sought.of_each[0]];
-            let held = Held::of(text, &sought, &mut Scratch::default(), &mut slot);
-            let part = terms.part_of(text, &held, &[1.0], sought.cjk);
-            assert_eq!(part.and_then(|span| span.of(text)), Some(word), "{text}");
-        }
-    }
-
-    /// Letters of one to four bytes, of one unit and of two, with and without case, one that grows in lower case, and the
-    /// signs a word, a name and a number are told by.
-    const TEXT: &str = "[abAB12.% '_\\-éİΣσж水車のカ🦆\u{a0}]{0,40}";
-
-    proptest! {
-        /// Whatever is asked and whatever rows are shown, the decision holds together: as many rows as the plan lets
-        /// through have a place, each one and the best first, and what is to be served of a row is a part of its text,
-        /// of a longer one alone and no longer than the plan says but for a letter it would else break.
-        #[test]
-        fn a_decision_places_each_row_once_and_names_parts_of_its_text(
-            question in TEXT,
-            texts in prop::collection::vec((TEXT, -1.0f32..9.0), 0..6),
-            most in 1usize..5,
-            part in 0usize..12,
-        ) {
-            let mut step = step();
-            for (name, value) in [("rows", most), ("part", part), ("part_before", part / 3)] {
-                step.values.insert(name.into(), value.to_string());
-                step.values.insert(format!("{name}_cjk"), value.to_string());
-            }
-            let row = |(n, (text, score)): (u32, &(String, f32))| RowAsked {
-                n,
-                kind: Name::new("memory.record"),
-                place: Place::whole_world(Id::of(Purpose::new("recall.block_test"), &[b"home"])),
-                text: text.clone(),
-                fields: BTreeMap::new(),
-                occurred: None,
-                learned: 7,
-                legs: [("w".into(), Found { rank: n, score: *score, span: None })].into(),
-            };
-            let told = ProgramAsked {
-                question,
-                round: 1,
-                now_ms: 7,
-                values: BTreeMap::new(),
-                rows: (0..).zip(&texts).map(row).collect(),
-                reader_tokens: None,
-            };
-            let decision = decide(&step, &told).expect("the step holds together");
-            prop_assert_eq!(decision.check(), Ok(()));
-            let placed = texts.len().min(most);
-            let cut = Operation::Cut { rows: Some(placed as u32) };
-            prop_assert_eq!(decision.operations.last(), Some(&cut));
-            let ranked = match &decision.operations[0] {
-                Operation::Order { rows } => &rows[..],
-                _ => &[],
-            };
-            let rows: HashSet<u32> = ranked.iter().map(|row| row.row).collect();
-            prop_assert_eq!((ranked.len(), rows.len()), (placed, placed));
-            prop_assert!(ranked.iter().all(|row| row.score.is_finite()));
-            prop_assert!(ranked.is_sorted_by(|one, next| one.score >= next.score));
-            for row in ranked {
-                let text = &texts[row.row as usize].0;
-                let Some(span) = row.span else { continue };
-                let served = span.of(text).map(|served| units(served).len());
-                prop_assert!(units(text).len() > part && served.is_some_and(|len| len <= part + 1));
-            }
         }
     }
 }

@@ -3,8 +3,6 @@
 
 use super::plan_of::{ChosenBy, plan_of};
 use super::run_plan::Ask;
-#[cfg(test)]
-pub(super) use super::run_plan::packing::{cut_to_reader_budget, serve_in_budget};
 use super::{Keys, refused, settings};
 use crate::effort_plan::NowAnchor;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_hint};
@@ -47,10 +45,6 @@ pub const PLACES_AT_MOST: usize = 1 << 10;
 pub const PER_SCAN_CAP_FACTOR: usize = 4;
 /// Per-table ceiling for time-window reads, in key order.
 pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
-
-/// Continue skips served rows and rows too long for the entire budget.
-/// A row displaced by earlier results remains eligible.
-pub struct Skip(pub BTreeSet<RowKey>);
 
 pub(super) type Hits = Vec<(RowKey, Row, f32)>;
 
@@ -152,9 +146,9 @@ impl Candidate {
     }
 }
 
-pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
-    let chosen_by = ChosenBy::Setting;
-    ask_with_rows_past_budget(cx, view, core, args, skip, &chosen_by).map(|(reply, _)| reply)
+pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs) -> Result<Reply, Refusal> {
+    ask_with_rows_past_budget(cx, view, core, args, BTreeSet::new(), &ChosenBy::Setting)
+        .map(|(reply, _)| reply)
 }
 
 /// Continue needs a separate set of rows too large to fit even on an empty page.
@@ -163,7 +157,7 @@ pub(super) fn ask_with_rows_past_budget(
     view: &dyn View,
     core: &dyn CoreCalls,
     args: &AskArgs,
-    skip: Option<Skip>,
+    passed_over: BTreeSet<RowKey>,
     chosen_by: &ChosenBy,
 ) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
@@ -228,7 +222,7 @@ pub(super) fn ask_with_rows_past_budget(
         inside,
         counts_inside: inside,
         fields: &BTreeMap::new(),
-        passed_over: skip.map(|s| s.0).unwrap_or_default(),
+        passed_over,
         embedded: &embedded,
     };
     let by_plan = match &plan {

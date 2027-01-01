@@ -3,7 +3,7 @@
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
 use super::ask::{
-    Skip, ask_with_rows_past_budget, check_places, check_required_places, cut_of_the_gate,
+    ask_with_rows_past_budget, check_places, check_required_places, cut_of_the_gate,
     document_versions_of, effective_places_asked, empty_of, is_by, passes_status_gate,
     said_of_cuts, status_gate, times_of, vectors_of, words_and_document_version_of,
 };
@@ -230,7 +230,7 @@ fn search(
 ) -> Result<Reply, Refusal> {
     let mut passed_over = skip.clone();
     let (mut reply, longer_than_budget) =
-        ask_with_rows_past_budget(cx, view, core, &asked, Some(Skip(skip)), &chosen_by)?;
+        ask_with_rows_past_budget(cx, view, core, &asked, skip, &chosen_by)?;
     passed_over.extend(reply.rows.iter().map(|row| row.key.clone()));
     passed_over.extend(longer_than_budget);
     if let (Some(PlanAsked::Saved { plan, .. }), Some(version)) =
