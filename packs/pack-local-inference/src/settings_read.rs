@@ -81,40 +81,21 @@ mod tests {
     use crate::weights_licence::{LicenceAnswer, admit_want};
     use proptest::prelude::*;
 
-    /// The values the declaration gives every key by default.
-    fn declared_defaults() -> SettingsInForce {
-        declaration().keys.into_iter().map(|key| (key.name, key.default)).collect()
-    }
-
     #[test]
-    fn a_missing_key_reads_as_its_declared_default() {
-        let defaults = declared_defaults();
-        assert_eq!(machine_settings(&defaults), machine_settings(&SettingsInForce::new()), "each key's default is the number read when it is missing");
-    }
-
-    /// A person runs any model on their own machine, a research-licensed one too: it asks a yes only where the key is
-    /// set to false.
-    #[test]
-    fn a_noncommercial_licence_asks_no_yes_until_the_key_is_set_to_false() {
+    fn setting_defaults_and_their_readers_agree() {
+        let defaults: SettingsInForce = declaration().keys.into_iter().map(|key| (key.name, key.default)).collect();
+        let settings = machine_settings(&defaults);
+        assert_eq!(settings, machine_settings(&SettingsInForce::new()));
+        let licence = Licence { id: "cc-by-nc-4.0".into(), file: "LICENSE".into() };
         let asks = |settings: &SettingsInForce| {
-            let free = machine_settings(settings).licences_noncommercial;
-            let licence = Licence {
-                id: "cc-by-nc-4.0".into(),
-                file: "LICENSE".into(),
-            };
-            let answer = admit_want("m", Some(&licence.id), &licence, free, false);
-            matches!(answer, LicenceAnswer::ShowFirst { .. })
+            let consent = machine_settings(settings).licences_noncommercial;
+            matches!(admit_want("m", Some(&licence.id), &licence, consent, false), LicenceAnswer::ShowFirst { .. })
         };
-        let mut settings = declared_defaults();
-        assert!(!asks(&settings));
-        settings.insert(keys::LICENCES_NONCOMMERCIAL, Value::Bool(false));
-        assert!(asks(&settings));
-    }
+        let mut gated = defaults.clone();
+        gated.insert(keys::LICENCES_NONCOMMERCIAL, Value::Bool(false));
+        assert!(!asks(&defaults) && asks(&gated));
 
-    #[test]
-    fn every_declared_key_is_read_by_one_reader() {
-        // A key no code reads is a promise not kept: each key's change moves one reader's value.
-        // These are stored and read by no code of the pack: a key's first reader takes it off this list.
+        // Settings consumed outside the pack have no local reader.
         let unread = [
             keys::UPDATE,
             keys::DISPATCH_LIVE_STREAK_CAP,
@@ -132,7 +113,6 @@ mod tests {
             stops.insert(keys::IDLE_STOP, Value::Bool(true));
             idle_unload_timeout(&stops)
         };
-        let defaults = declared_defaults();
         for key in declaration().keys {
             let mut changed = defaults.clone();
             let value = match &key.default {
@@ -146,25 +126,17 @@ mod tests {
                 || when_it_stops(&changed) != when_it_stops(&defaults);
             assert_ne!(moved, unread.contains(&key.name), "{}", key.name);
         }
-    }
 
-    #[test]
-    fn idle_unload_timeout_is_none_by_default_and_honors_settings_when_enabled() {
         assert_eq!(idle_unload_timeout(&SettingsInForce::new()), None);
-        assert_eq!(idle_unload_timeout(&declared_defaults()), None);
-        let mut enabled = declared_defaults();
+        assert_eq!(idle_unload_timeout(&defaults), None);
+        let mut enabled = defaults;
         enabled.insert(keys::IDLE_STOP, Value::Bool(true));
-        assert_eq!(
-            idle_unload_timeout(&enabled),
-            Some(std::time::Duration::from_secs(300))
-        );
-        enabled.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(12));
-        assert_eq!(
-            idle_unload_timeout(&enabled),
-            Some(std::time::Duration::from_secs(12))
-        );
-        enabled.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(0));
-        assert_eq!(idle_unload_timeout(&enabled), None);
+        let secs = |s: &SettingsInForce| idle_unload_timeout(s).map(|t| t.as_secs());
+        assert_eq!(secs(&enabled), Some(300));
+        for (n, expected) in [(12, Some(12)), (0, None)] {
+            enabled.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(n));
+            assert_eq!(secs(&enabled), expected);
+        }
     }
 
     proptest! {

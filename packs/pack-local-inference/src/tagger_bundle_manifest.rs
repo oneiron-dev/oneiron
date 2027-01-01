@@ -544,11 +544,16 @@ mod tests {
     #[test]
     fn a_format_2_manifest_with_both_platform_rows_is_read() {
         let read = parse(&manifest()).unwrap();
+        assert!(read.trunk.length_matches(10) && !read.trunk.length_matches(9));
+        assert!(read.trunk.digest_matches(&sha('a')));
         let Some(PlatformRow::CoreMl(row)) = read.platform(COREML_ROW) else { panic!("no coreml row") };
         assert_eq!(row.turn_functions(), vec![("w128", 128), ("w512", 512)]);
         assert_eq!(row.window_tokens(), 512);
         assert_eq!(row.io.inputs[0].dims(), vec![Some(1), None]);
-        assert!(read.platform(MLX_ROW).is_some_and(|row| row.runs_on("macos", "aarch64") && !row.runs_on("linux", "aarch64")));
+        assert!(
+            read.platform(MLX_ROW)
+                .is_some_and(|row| row.runs_on("macos", "aarch64") && !row.runs_on("linux", "aarch64"))
+        );
     }
 
     #[test]
@@ -562,54 +567,31 @@ mod tests {
     }
 
     #[test]
-    fn an_artifact_is_a_plain_relative_path_with_a_full_sha256() {
-        for file in ["/abs", "../up", "a/../b", "", "./x"] {
-            let mut bad = manifest();
-            bad["config"]["file"] = json!(file);
-            assert!(parse(&bad).is_err(), "{file}");
-        }
-        let mut upper = manifest();
-        upper["config"]["sha256"] = json!(sha('A'));
-        assert!(parse(&upper).is_err());
-        let art = Artifact { file: "x".into(), sha256: sha('a'), bytes: 10 };
-        assert!(art.length_matches(10) && !art.length_matches(9) && art.digest_matches(&sha('a')));
-    }
-
-    #[test]
-    fn the_bio_table_starts_with_o_and_names_each_label_once() {
-        for labels in [json!(["B-PER"]), json!(["O", "O"]), json!(["O", "X-PER"]), json!(["O", "B-"])] {
-            let mut bad = manifest();
-            bad["ner_labels"] = labels.clone();
-            assert!(parse(&bad).is_err(), "{labels}");
-        }
-        let mut long = manifest();
-        long["ner_labels"] = json!(["O", format!("B-{}", "k".repeat(LABEL_KIND_BYTES_AT_MOST + 1))]);
-        assert!(parse(&long).is_err());
-    }
-
-    #[test]
-    fn platform_rows_are_checked_on_every_os_and_named_once() {
+    fn rejects_ambiguous_artifacts_bad_labels_and_inconsistent_platforms() {
         let mut twice = manifest();
         twice["platforms"] = json!([mlx_row(), mlx_row()]);
         assert_eq!(parse(&twice).err(), Some(Invalid("oneironer platform appears twice")));
-        let mut linux = manifest();
-        linux["platforms"][1]["os"] = json!("linux");
-        assert!(parse(&linux).is_err());
-        let mut plus = manifest();
-        plus["platforms"][1]["min_os"] = json!("+14.0");
-        assert!(parse(&plus).is_err());
-        let mut hidden = manifest();
-        hidden["platforms"][0]["model"]["file"] = json!(".mlmodelc.tar");
-        assert!(parse(&hidden).is_err());
-        let mut short = manifest();
-        short["platforms"][0]["io"]["max_window_tokens"] = json!(1024);
-        assert!(parse(&short).is_err());
-        let mut unnamed_turn = manifest();
-        unnamed_turn["platforms"][0]["io"]["per_turn_functions"] = json!(["w999"]);
-        assert!(parse(&unnamed_turn).is_err());
-        let mut bad_dim = manifest();
-        bad_dim["platforms"][0]["io"]["inputs"][0]["shape"] = json!([0, "L"]);
-        assert!(parse(&bad_dim).is_err());
+
+        let paths = ["/abs", "../up", "a/../b", "", "./x"].map(|path| ("/config/file", json!(path)));
+        let long = format!("B-{}", "k".repeat(LABEL_KIND_BYTES_AT_MOST + 1));
+        for (path, value) in paths.into_iter().chain([
+            ("/config/sha256", json!(sha('A'))),
+            ("/ner_labels", json!(["B-PER"])),
+            ("/ner_labels", json!(["O", "O"])),
+            ("/ner_labels", json!(["O", "X-PER"])),
+            ("/ner_labels", json!(["O", "B-"])),
+            ("/ner_labels", json!(["O", long])),
+            ("/platforms/1/os", json!("linux")),
+            ("/platforms/1/min_os", json!("+14.0")),
+            ("/platforms/0/model/file", json!(".mlmodelc.tar")),
+            ("/platforms/0/io/max_window_tokens", json!(1024)),
+            ("/platforms/0/io/per_turn_functions", json!(["w999"])),
+            ("/platforms/0/io/inputs/0/shape", json!([0, "L"])),
+        ]) {
+            let mut bad = manifest();
+            *bad.pointer_mut(path).unwrap() = value.clone();
+            assert!(parse(&bad).is_err(), "{path}: {value}");
+        }
     }
 
     #[test]

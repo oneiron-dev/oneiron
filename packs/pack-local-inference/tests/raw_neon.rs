@@ -1,63 +1,35 @@
 //! In-memory codec peer for a pinned, text-only launch.
 
 use pack_local_inference::{
-    exl3_frame::{
-        CHAT_JSON, IncomingFrame, TEXT_JSON, encode_frame, read_frame, text_generate,
-    },
-    launch_identity::{neon},
+    exl3_frame::{CHAT_JSON, IncomingFrame, TEXT_JSON, encode_frame, read_frame, text_generate},
+    launch_identity::neon,
     runtime_probe::{Readiness, judge_text, qualification_frame, qualification_request},
 };
 use serde_json::{Value, json};
 
-const EPOCH: &str = "process-1";
 const PROBE: u64 = 7;
 
-fn pins() -> Value {
-    let file = format!("blake3:{}", "a".repeat(64));
-    let release = json!({
-        "executable":"neon-decode", "target":"x86_64-unknown-linux-gnu", "sha256":"b".repeat(64),
-        "bytes":1200, "package_sha256":"c".repeat(64), "version":"1.0", "features":"cpu",
-        "kernel_sha256":"d".repeat(64), "library_version":"2.0", "runtime":"build-7",
-        "backend":"cpu", "opt_level":"3", "specimen_sha256":"e".repeat(64), "official_sample":false
-    });
-    let mut pins = json!({"model":file, "tokenizer":file, "template":"none"});
-    for key in [
-        "runtime",
-        "features",
-        "backend",
-        "library_version",
-        "kernel_sha256",
-    ] {
-        pins[key] = release[key].clone();
-    }
-    pins
-}
-
-fn hello(pins: &Value) -> Value {
-    let mut identity = pins.clone();
-    identity["backend_epoch"] = json!(EPOCH);
-    json!({
-        "schema":1, "model":pins["model"], "epoch":EPOCH,
-        "versions":{"neon-decode":"1.0", "kernel":pins["library_version"]},
-        "stats":{"gpu_bytes":0, "cache_pages":0},
-        "capabilities":{"input_encodings":["text_json"]},
-        "worker":{"kind":"neon-decode", "backend":pins["backend"], "identity":identity, "build_evidence":"unknown"}
-    })
+fn specimen() -> Value {
+    serde_json::from_str(RECORDED_SPECIMEN_JSON).unwrap()
 }
 
 #[test]
 fn cuda_hello_still_requires_verified_matching_launch_pins() {
-    let cpu = pins();
+    let recorded = specimen();
+    let cpu = &recorded["pins"];
+    let hello = &recorded["hello"];
+    let epoch = hello["epoch"].as_str();
     let mut cuda = cpu.clone();
     cuda["backend"] = json!("cuda");
-    let worker = hello(&cuda);
-    assert!(neon::hello_agrees(&worker, Some(EPOCH), &cuda, true));
-    assert!(!neon::hello_agrees(&worker, Some(EPOCH), &cuda, false));
-    assert!(!neon::hello_agrees(&worker, Some(EPOCH), &cpu, true));
-    assert!(!neon::hello_agrees(&hello(&cpu), Some(EPOCH), &cuda, true));
-    let mut wrong = worker;
-    wrong["worker"]["identity"]["backend"] = json!("cpu");
-    assert!(!neon::hello_agrees(&wrong, Some(EPOCH), &cuda, true));
+    let mut worker = hello.clone();
+    worker["worker"]["backend"] = json!("cuda");
+    worker["worker"]["identity"]["backend"] = json!("cuda");
+    assert!(neon::hello_agrees(&worker, epoch, &cuda, true));
+    assert!(!neon::hello_agrees(&worker, epoch, &cuda, false));
+    assert!(!neon::hello_agrees(&worker, epoch, cpu, true));
+    assert!(!neon::hello_agrees(hello, epoch, &cuda, true));
+    worker["worker"]["identity"]["backend"] = json!("cpu");
+    assert!(!neon::hello_agrees(&worker, epoch, &cuda, true));
 }
 
 fn framed(payload: &[u8]) -> Vec<u8> {
@@ -94,24 +66,20 @@ fn only_text_rides_in_the_region_and_scheduling_stays_on_the_body() {
 }
 
 #[test]
-fn chat_uses_the_old_request_and_frame_layout_even_on_the_same_kind() {
-    let pins = pins();
-    let mut chat = hello(&pins);
+fn chat_and_text_require_distinct_encodings() {
+    let mut chat = specimen()["hello"].clone();
+    chat["epoch"] = json!("process-1");
     chat["model"] = json!("m");
     chat["capabilities"]["input_encodings"] = json!(["chat_json"]);
     let (probe, input) = qualification_frame(&chat, None, PROBE, 3).unwrap();
     let messages = qualification_request("m")["messages"].clone();
-    assert_eq!(
-        input,
-        serde_json::to_vec(&json!({"messages":messages})).unwrap()
-    );
+    assert_eq!(input, serde_json::to_vec(&json!({"messages":messages})).unwrap());
     let body = json!({
         "input":{"buffer_id":3,"fd_index":0,"offset":0,"length":input.len(),"encoding":"chat_json"},
         "params":{"model":"m","temperature":0,"max_tokens":1,"chat_template_kwargs":{"enable_thinking":false}},
         "stream":false
     });
-    let payload =
-        format!(r#"{{"v":1,"op":"generate","request_id":7,"epoch":"process-1","body":{body}}}"#);
+    let payload = format!(r#"{{"v":1,"op":"generate","request_id":7,"epoch":"process-1","body":{body}}}"#);
     assert_eq!(encode_frame(&probe).unwrap(), framed(payload.as_bytes()));
     assert!(qualification_frame(&chat, Some(CHAT_JSON), PROBE, 3).is_some());
     assert!(qualification_frame(&chat, Some(TEXT_JSON), PROBE, 3).is_none());
@@ -240,38 +208,27 @@ const RECORDED_SPECIMEN_JSON: &str = r#"{
 
 #[test]
 fn recorded_specimen_hello_and_qualify_ready() {
-    let recorded = serde_json::from_str::<Value>(RECORDED_SPECIMEN_JSON).unwrap();
+    let recorded = specimen();
     let pins = &recorded["pins"];
     let hello = &recorded["hello"];
     let qualify = &recorded["qualify"];
     let epoch = hello["epoch"].as_str().unwrap();
     assert!(neon::hello_agrees(hello, Some(epoch), pins, true));
-    let (frame, input) =
-        qualification_frame(hello, Some(TEXT_JSON), PROBE, 3).unwrap();
+    let (frame, input) = qualification_frame(hello, Some(TEXT_JSON), PROBE, 3).unwrap();
     assert_eq!(frame.v, 1);
     assert_eq!(frame.op, "generate");
     assert_eq!(frame.request_id, PROBE);
     assert_eq!(frame.epoch, Some(epoch));
     assert_eq!(input.as_slice(), br#"{"text":""}"#.as_slice());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&input).unwrap(),
-        json!({"text": ""})
-    );
     assert_eq!(frame.body["input"]["encoding"], TEXT_JSON);
     assert_eq!(frame.body["params"], json!({"temperature": 0, "max_tokens": 1}));
     assert_eq!(frame.body["stream"], false);
     let envelope = json!({"v": 1, "op": "final", "request_id": PROBE, "epoch": epoch, "body": qualify});
-    assert_eq!(
-        judge_text(hello, pins, true, PROBE, &reply(&envelope)),
-        Readiness::Ready
-    );
+    assert_eq!(judge_text(hello, pins, true, PROBE, &reply(&envelope)), Readiness::Ready);
     let mut bad_pins = pins.clone();
     bad_pins["features"] = json!(["mini", "lean", "keepsake", "room-turn"]);
     let mut bad_hello = hello.clone();
     bad_hello["worker"]["identity"]["features"] = bad_pins["features"].clone();
     assert!(!neon::hello_agrees(&bad_hello, Some(epoch), &bad_pins, true));
-    assert_ne!(
-        judge_text(&bad_hello, &bad_pins, true, PROBE, &reply(&envelope)),
-        Readiness::Ready
-    );
+    assert_ne!(judge_text(&bad_hello, &bad_pins, true, PROBE, &reply(&envelope)), Readiness::Ready);
 }

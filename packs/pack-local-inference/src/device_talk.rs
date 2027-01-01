@@ -349,22 +349,15 @@ fn refused(code: &str) -> SlotAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::slot::CallKind;
-    use crate::slot_failure::tests::request;
+    use crate::forms::slot::{CallKind, FailureClass};
+    use crate::test_slot::request;
+    use crate::tests::failed;
     use proptest::prelude::*;
     use proptest::sample::Index;
 
     /// The ops of the wire, and one that is not of it.
-    const OPS: [&str; 8] = [
-        "accepted",
-        "admitted",
-        "first_token",
-        "token",
-        "final",
-        "refused",
-        "cancel_ack",
-        "tool_call",
-    ];
+    const OPS: [&str; 8] =
+        ["accepted", "admitted", "first_token", "token", "final", "refused", "cancel_ack", "tool_call"];
 
     /// A right stream of the call 7 with these token texts; its answer is not their texts joined.
     fn stream(tokens: &[String]) -> Vec<JsonValue> {
@@ -388,11 +381,11 @@ mod tests {
     }
 
     fn heard(frames: &[JsonValue]) -> Result<Option<Ended>, Unserved> {
-        let request = request(CallKind::Generate, "a-handle", None);
+        let request = request(CallKind::Generate, "a-handle", "this-machine", "local");
         let call = DeviceCall::of(&request, InputEncoding::ChatJson).expect("a call");
         let mut talk = call.talk(7, "e");
         for frame in frames {
-            let ended = talk.hear(&plain(frame))?;
+            let ended = talk.hear(&serde_json::to_vec(frame).unwrap())?;
             if ended.is_some() {
                 return Ok(ended);
             }
@@ -404,7 +397,7 @@ mod tests {
     /// place, and its final alone is in place.
     #[test]
     fn a_call_that_does_not_stream_says_so_and_is_spoken_no_token() {
-        let mut asked = request(CallKind::Generate, "a-handle", None);
+        let mut asked = request(CallKind::Generate, "a-handle", "this-machine", "local");
         for (given, streams) in [(None, true), (Some("true"), true), (Some("false"), false)] {
             let given = given.map(|given: &str| ("stream".to_string(), given.to_string()));
             asked.params.extend(given);
@@ -413,7 +406,7 @@ mod tests {
             assert_eq!(frame["body"]["stream"], streams);
             let fault = |tokens: &[String]| {
                 let (mut talk, frames) = (call.talk(7, "e"), stream(tokens));
-                let mut heard = frames.iter().map(|frame| talk.hear(&plain(frame)));
+                let mut heard = frames.iter().map(|frame| talk.hear(&serde_json::to_vec(frame).unwrap()));
                 heard.find_map(Result::err)
             };
             assert_eq!(fault(&[]), None);
@@ -422,14 +415,14 @@ mod tests {
         }
         asked.params.insert("stream".into(), "perhaps".into());
         let refused = DeviceCall::of(&asked, InputEncoding::ChatJson).unwrap_err();
-        assert_eq!(refused, wrong_request("local.invalid_stream"));
+        assert_eq!(refused, failed(FailureClass::InvalidRequest, "local.invalid_stream"));
     }
 
     /// What a caller tells a model's chat template goes on to the worker as it stands, for a conversation alone; one
     /// that tells it nothing sends nothing, and one that is no object of JSON is refused.
     #[test]
     fn what_a_chat_template_is_told_goes_on_with_a_conversation() {
-        let mut asked = request(CallKind::Generate, "a-handle", None);
+        let mut asked = request(CallKind::Generate, "a-handle", "this-machine", "local");
         let sent = |asked: &SlotRequest, encoding| {
             let call = DeviceCall::of(asked, encoding).expect("a call");
             let frame: JsonValue = serde_json::from_slice(&call.frame(7, "e")).unwrap();
@@ -444,7 +437,7 @@ mod tests {
         for wrong in ["false", "{enable_thinking: false}"] {
             asked.params.insert(name.into(), wrong.into());
             let refused = DeviceCall::of(&asked, InputEncoding::ChatJson).unwrap_err();
-            let why = wrong_request("local.invalid_chat_template_kwargs");
+            let why = failed(FailureClass::InvalidRequest, "local.invalid_chat_template_kwargs");
             assert_eq!(refused, why);
         }
     }

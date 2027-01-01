@@ -255,55 +255,37 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Serves every waiting claim of `class` one at a time, as the room rule hands them out; the callers in order.
-    fn serve_all(claims: &mut FairClaims<char>, tickets: &[(u64, char)]) -> Vec<char> {
+    use WorkClass::{Bulk, Live};
+
+    #[test]
+    fn withdrawing_a_claim_frees_its_turn_only_once() {
+        let mut claims = FairClaims::default();
+        let first = claims.enqueue(Bulk, &'a').unwrap();
+        let second = claims.enqueue(Bulk, &'b').unwrap();
+        assert!(claims.withdraw(Bulk, first));
+        assert!(!claims.withdraw(Bulk, first));
+        assert!(claims.is_next(Bulk, second));
+    }
+
+    fn serve_all(callers: &[u8]) -> Vec<usize> {
+        let mut claims = FairClaims::default();
+        let cap = DispatchCaps::default().live_pending_cap;
+        let tickets: Vec<_> = callers.iter().map(|who| claims.enqueue(Live, who).unwrap()).collect();
         let mut order = Vec::new();
-        while order.len() < tickets.len() {
-            let (ticket, caller) = tickets.iter().find(|(t, _)| claims.is_next(WorkClass::Live, *t)).copied().unwrap();
-            assert!(claims.take_room(WorkClass::Live, ticket, 0, 1));
-            order.push(caller);
+        for _ in callers {
+            let index = tickets.iter().position(|&ticket| claims.is_next(Live, ticket)).unwrap();
+            let ticket = tickets[index];
+            assert!(!claims.take_room(Live, ticket, cap, cap));
+            assert!(claims.take_room(Live, ticket, cap - 1, cap));
+            assert!(!claims.withdraw(Live, ticket));
+            order.push(index);
         }
         order
     }
 
     #[test]
     fn fix_9519_a_long_backlog_takes_one_then_every_other_caller_takes_one() {
-        let mut claims = FairClaims::default();
-        let mut tickets = Vec::new();
-        for caller in ['a', 'a', 'a', 'b', 'c', 'b'] {
-            tickets.push((claims.enqueue(WorkClass::Live, &caller).unwrap(), caller));
-        }
-        assert_eq!(serve_all(&mut claims, &tickets), vec!['a', 'b', 'c', 'a', 'b', 'a']);
-    }
-
-    #[test]
-    fn fix_9519_a_withdrawn_claim_leaves_at_once_and_the_next_is_owed_its_room() {
-        let mut claims = FairClaims::default();
-        let first = claims.enqueue(WorkClass::Bulk, &'a').unwrap();
-        let second = claims.enqueue(WorkClass::Bulk, &'b').unwrap();
-        assert!(claims.withdraw(WorkClass::Bulk, first));
-        assert!(!claims.withdraw(WorkClass::Bulk, first));
-        assert!(claims.is_next(WorkClass::Bulk, second));
-    }
-
-    #[test]
-    fn fix_6755_past_the_pending_cap_a_claim_waits_and_is_never_refused() {
-        let mut claims = FairClaims::default();
-        let ticket = claims.enqueue(WorkClass::Live, &'a').unwrap();
-        let caps = DispatchCaps::default();
-        assert!(!claims.take_room(
-            WorkClass::Live,
-            ticket,
-            caps.live_pending_cap,
-            caps.live_pending_cap
-        ));
-        assert!(claims.is_next(WorkClass::Live, ticket));
-        assert!(claims.take_room(
-            WorkClass::Live,
-            ticket,
-            caps.live_pending_cap - 1,
-            caps.live_pending_cap
-        ));
+        assert_eq!(serve_all(b"aaabcb"), [0, 3, 4, 1, 5, 2]);
     }
 
     #[test]
@@ -330,27 +312,20 @@ mod tests {
     }
 
     proptest! {
-        /// Within one caller, claims are served oldest first; between two turns of one caller, every other caller
-        /// that was waiting before the first of them is served once.
         #[test]
-        fn every_caller_is_served_oldest_first_and_in_turn(callers in proptest::collection::vec(0u8..4, 1..40)) {
-            let mut claims = FairClaims::default();
-            let tickets: Vec<(u64, u8)> =
-                callers.iter().map(|c| (claims.enqueue(WorkClass::Live, c).unwrap(), *c)).collect();
-            let mut served: Vec<(u64, u8)> = Vec::new();
-            while served.len() < tickets.len() {
-                let next = *tickets.iter().find(|(t, _)| claims.is_next(WorkClass::Live, *t)).unwrap();
-                prop_assert!(claims.take_room(WorkClass::Live, next.0, 0, 1));
-                served.push(next);
+        fn a_turn_serves_the_oldest_claim_of_each_remaining_caller(
+            callers in proptest::collection::vec(0u8..4, 1..40)
+        ) {
+            let mut seen = BTreeSet::new();
+            let order: Vec<_> = callers.iter().copied().filter(|who| seen.insert(*who)).collect();
+            let mut expected = Vec::new();
+            for round in 0..callers.len() {
+                for who in &order {
+                    let oldest = callers.iter().enumerate().filter(|(_, c)| *c == who).nth(round);
+                    if let Some((index, _)) = oldest { expected.push(index); }
+                }
             }
-            for caller in 0u8..4 {
-                let mine: Vec<u64> = served.iter().filter(|(_, c)| *c == caller).map(|(t, _)| *t).collect();
-                prop_assert!(mine.windows(2).all(|w| w[0] < w[1]));
-            }
-            let distinct = callers.iter().collect::<BTreeSet<_>>().len();
-            // The first round serves every caller once before any second claim.
-            let first_round: BTreeSet<u8> = served.iter().take(distinct).map(|(_, c)| *c).collect();
-            prop_assert_eq!(first_round.len(), distinct);
+            prop_assert_eq!(serve_all(&callers), expected);
         }
     }
 }

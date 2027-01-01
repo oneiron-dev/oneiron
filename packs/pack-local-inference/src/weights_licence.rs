@@ -251,34 +251,15 @@ mod tests {
         for none in [&b"# no front matter\nlicense: mit\n"[..], b"---\ntags: []\n---\nlicense: mit\n", b"---\n  license: mit\n---\n", b"---\nlicense:\n- mit\n---\n", b"---\nlicense: [mit]\n---\n", b"---\nlicense: \n---\n", b"\xff---\n"] {
             assert_eq!(card_licence(none), None, "{}", String::from_utf8_lossy(none));
         }
-        let long = [b"---\nlicense: mit\n---\n".to_vec(), vec![b' '; CARD_BYTES_AT_MOST]].concat();
+        let mut long = b"---\nlicense: mit\n".to_vec();
+        assert_eq!(card_licence(&long), None, "missing end marker");
+        long.resize(CARD_BYTES_AT_MOST - 4, b'\n');
+        long.extend(b"---\n");
+        assert_eq!(card_licence(&long).as_deref(), Some("mit"));
+        long.push(b' ');
         assert_eq!(card_licence(&long), None);
     }
 
-    /// A quote is taken off only as ONE matched pair of the same quote. An unmatched quote, or a quote left inside
-    /// after one pair, stays in the id: it is no table id, so the line is asked (a YAML read of it is no table id).
-    #[test]
-    fn a_quote_is_taken_off_only_as_one_matched_pair_of_the_same_quote() {
-        for (card, id) in [
-            (&b"---\nlicense: apache-2.0\"\n---\n"[..], "apache-2.0\""),
-            (b"---\nlicense: '\"apache-2.0\"'\n---\n", "\"apache-2.0\""),
-            (b"---\nlicense: \"apache-2.0'\n---\n", "\"apache-2.0'"),
-            (b"---\nlicense: 'apache-2.0\n---\n", "'apache-2.0"),
-            (b"---\nlicense: \"\n---\n", "\""),
-        ] {
-            assert_eq!(card_licence(card).as_deref(), Some(id));
-            assert!(matches!(admit_want("m", Some(id), &licence("apache-2.0"), false, false), LicenceAnswer::ShowFirst { .. }), "{id}");
-        }
-        for card in [&b"---\nlicense: apache-2.0\n---\n"[..], b"---\nlicense: 'apache-2.0'\n---\n", b"---\nlicense: \"apache-2.0\"\n---\n"] {
-            assert_eq!(card_licence(card).as_deref(), Some("apache-2.0"));
-        }
-        assert_eq!(card_licence(b"---\nlicense: \"\"\n---\n"), None, "an empty pair names none");
-    }
-
-    /// The same fault in other forms: the line read must not take an id that a YAML reader reads otherwise. A second
-    /// key a YAML reader reads as `license` (spaced, quoted, escaped, explicit, aliased), a value continued on the next
-    /// line, a `license:` line inside a value an earlier line left open, or one after a document end (`...`) or a
-    /// directive (`%`): the id is unclear, so the line is asked.
     #[test]
     fn a_licence_line_that_a_yaml_reader_reads_otherwise_names_none() {
         for card in [

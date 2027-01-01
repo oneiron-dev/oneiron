@@ -1,4 +1,5 @@
 use pack_local_inference::weights_difference::{make, rebuild};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -137,4 +138,23 @@ fn reverse_and_identical_regions() {
     let (manifest, payload, _) = difference(a, renamed);
     assert!(payload.is_empty());
     exact(a, renamed, &manifest, &payload);
+}
+
+proptest! {
+    #[test]
+    fn changing_a_byte_keeps_the_rest_of_every_file(
+        len in 4095usize..=4097, edit in 0usize..4097,
+        copied in any::<u8>(), delta in 1u8..=255,
+    ) {
+        let before = vec![copied; len];
+        let mut after = before.clone();
+        after[edit.min(len - 1)] ^= delta;
+        let base: Files = &[("a", b""), ("b", &before)];
+        let target: Files = &[("empty", b""), ("b", &after)];
+        let (manifest, payload, _) = difference(base, target);
+        exact(base, target, &manifest, &payload);
+        prop_assert!(!payload.is_empty());
+        let truncated = &payload[..payload.len() - 1];
+        rejected("old", base, "new", &manifest, truncated);
+    }
 }

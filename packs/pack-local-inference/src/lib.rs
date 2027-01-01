@@ -44,6 +44,10 @@ pub mod session_policy;
 pub mod tagger_bundle_manifest;
 
 #[cfg(test)]
+#[path = "../../test_slot.rs"]
+pub mod test_slot;
+
+#[cfg(test)]
 mod tests;
 
 use core_pack_api::base::register::Name;
