@@ -93,7 +93,6 @@ impl Refusal {
         }
     }
 
-    /// The error object of the answer.
     fn error(self) -> Value {
         let (code, message) = match self {
             Refusal::Request(message) => (-32600, message),

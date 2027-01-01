@@ -372,7 +372,6 @@ impl<'a> Lead<'a> {
         }
     }
 
-    /// Whether `provider` has a server named on `wire`.
     fn has_server(&self, wire: Wire, provider: &str) -> Probe<bool, String> {
         let setting = wire.name("servers");
         let (told, seen) = self.seats.call_in_json(

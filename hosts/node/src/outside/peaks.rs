@@ -202,7 +202,6 @@ impl CardWatch {
     }
 }
 
-/// The slice of the attempt `key` in the cgroup tree `cgroups`.
 fn attempt_slice(cgroups: &Path, key: &Id) -> PathBuf {
     cgroups
         .join(JOBS)

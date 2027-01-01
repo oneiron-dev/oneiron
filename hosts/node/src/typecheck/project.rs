@@ -15,7 +15,6 @@ fn sdk_beside(declarations: &str) -> String {
     ONEIRON_SDK_DTS.split_inclusive('\n').filter(kept).collect()
 }
 
-/// The names that `declarations` declares for the whole project.
 fn globals(declarations: &str) -> impl Iterator<Item = &str> {
     declarations.split("declare ").skip(1).filter_map(|rest| {
         let (_kind, name) = rest.split_once(' ')?;

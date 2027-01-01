@@ -133,7 +133,6 @@ pub(super) fn peek(opened: Moment) -> (&'static str, &'static str, String) {
     (PEEK.as_str(), PEEK.as_str(), args)
 }
 
-/// This moment, as the board counts it.
 pub(super) fn now() -> Moment {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let since = since.unwrap_or_default().as_millis();
@@ -551,7 +550,6 @@ enum Answer {
 }
 
 impl Answer {
-    /// What the start was answered itself, where it put the very question of `query`.
     fn own(query: &Query, answers: &Answers<'_>) -> Option<Answer> {
         Some(match direct(query, answers)? {
             Ok(answer) => Answer::Read(answer["output"].clone()),

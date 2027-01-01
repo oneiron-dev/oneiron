@@ -59,7 +59,6 @@ impl Desk {
         self.watched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The job as this process has it in hand on this card.
     fn take(&self, order: Id, on: Id) -> Option<InHand> {
         self.watched().remove(&order).filter(|job| job.card == on)
     }

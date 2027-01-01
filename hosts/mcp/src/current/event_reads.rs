@@ -98,7 +98,6 @@ pub(super) const DESCRIPTORS: [EventDescriptor; 3] = [
     },
 ];
 
-/// Looks up one event descriptor by exact name.
 pub(super) fn descriptor(name: &str) -> Option<&'static EventDescriptor> {
     DESCRIPTORS.iter().find(|desc| desc.name == name)
 }

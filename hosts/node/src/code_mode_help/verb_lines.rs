@@ -24,7 +24,6 @@ pub(super) fn of_branch<'a>(
     }
 }
 
-/// What the verb `name` does.
 pub(super) fn of_verb(name: &str) -> Cow<'static, str> {
     let (branch, leaf) = name.split_once('.').unwrap_or((name, name));
     let verbs = BRANCHES.iter().filter(|(name, ..)| *name == branch);

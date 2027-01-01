@@ -403,7 +403,6 @@ fn types_fit(value: &Value) -> bool {
     }
 }
 
-/// Whether `value` is a list of texts, each once.
 fn unique_texts(value: &Value) -> bool {
     let Some(items) = value.as_array() else {
         return false;
@@ -414,7 +413,6 @@ fn unique_texts(value: &Value) -> bool {
         .all(|(at, item)| item.is_string() && !items[..at].contains(item))
 }
 
-/// What makes `value` (at `at`) no map of names to schemas.
 fn map_fault(value: &Value, at: &str) -> Option<String> {
     let Some(schemas) = value.as_object() else {
         return Some(format!("{at} is {}: it maps names to schemas", kind(value)));

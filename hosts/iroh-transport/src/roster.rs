@@ -252,7 +252,6 @@ impl RosterDesk {
     pub(crate) fn standing(&self, machine: MachineId) -> Option<Standing> {
         self.desk().bound.get(&machine).map(|b| b.standing.clone())
     }
-    /// Whether some bound machine waits for a judgement.
     pub(crate) fn any_waiting(&self) -> bool {
         self.desk()
             .bound
@@ -298,7 +297,6 @@ impl RosterDesk {
         self.changed.send_replace(revision);
         lost
     }
-    /// Waits until the machine is no longer waiting for a judgement, until `deadline`.
     pub(crate) async fn judged_until(
         &self,
         machine: MachineId,

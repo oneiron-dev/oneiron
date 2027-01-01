@@ -171,7 +171,6 @@ pub const RECOVERY_KIT_NOT_WRITTEN: Name = Name::new("host.recovery_kit_not_writ
 /// reads the room back once).
 pub const CAME_IN_FILE: &str = "turns-came-in";
 
-/// The text of the kit whose seed is `seed`.
 fn kit_text(seed: &[u8; 32]) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(RECOVERY_KIT_HEAD.len() + 66));
     text.push_str(RECOVERY_KIT_HEAD);
@@ -333,7 +332,6 @@ fn bulk_piece_key(ask: &[u8]) -> [u8; 32] {
     core_base::fingerprint::file_hash(ask)
 }
 
-/// The large bytes that `ask` asks for.
 fn asked_bytes(ask: &[u8]) -> u64 {
     core_replica::decode_ask(ask).map_or(0, |ask| ask.len)
 }
@@ -2358,7 +2356,6 @@ mod tests {
             }
         }
 
-        /// What `b` answers, taken off the wire.
         fn answers(&mut self) -> Frames {
             self.b.carry_out(Carry::Few, &mut Vec::new(), &|| false);
             self.wire.take(self.a.machine())

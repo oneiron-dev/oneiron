@@ -1329,7 +1329,6 @@ fn install_stock_on_made(host: &mut Host, decls: &[Declaration]) -> Result<(), E
     Ok(())
 }
 
-/// The line of the vault that this open of `host` made.
 fn made_line(host: &Host) -> String {
     let vault = host
         .gate()

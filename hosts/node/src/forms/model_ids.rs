@@ -445,13 +445,11 @@ impl<'m> Walk<'m> {
         }
     }
 
-    /// Whether `line` is the one that `which` names.
     fn is(&self, line: Line, which: fn(&Lines) -> Option<Line>) -> bool {
         self.first.set(self.first.get().or(Some(line)));
         self.lines.is_some_and(|lines| which(lines) == Some(line))
     }
 
-    /// Notes what the reference `text` of the call stands for.
     fn write_out(&self, text: &str, whole: Value) {
         self.written_out.borrow_mut().insert(spot(text), whole);
     }
@@ -561,7 +559,6 @@ impl<'w, 'de> Reader<'w, 'de> {
         }
     }
 
-    /// The entries of an object, key and value.
     fn entries(
         self,
         fields: &'de Map<String, Value>,
@@ -572,7 +569,6 @@ impl<'w, 'de> Reader<'w, 'de> {
         }))
     }
 
-    /// The value as it stands.
     fn as_it_is<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Stopped> {
         let value = match self.node {
             Node::Key(text) => return visitor.visit_borrowed_str(text),

@@ -148,7 +148,6 @@ impl ReceiptBook {
         self.rows.truncate(self.kept);
         seq
     }
-    /// Every receipt kept, newest first.
     pub(crate) fn newest_first(&self) -> Vec<PathReceipt> {
         self.rows.iter().cloned().collect()
     }

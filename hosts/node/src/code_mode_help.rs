@@ -337,7 +337,6 @@ fn overview(branches: &Branches, room: usize) -> Vec<String> {
     names
 }
 
-/// A verb's name, whether it writes, what it does, and its other marks.
 fn headed(name: &str, verb: &Value) -> String {
     let action = if verb["writes"] == true {
         "writes"

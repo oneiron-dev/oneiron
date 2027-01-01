@@ -3496,7 +3496,6 @@ fn presented_of(params: &Params) -> Result<Option<Presented>, (i64, String, Opti
     }
 }
 
-/// The row's key a line names.
 fn row_key_of(params: &Params) -> Result<core_rows::store::RowKey, (i64, String, Option<Value>)> {
     let row = params
         .row
@@ -4173,7 +4172,6 @@ impl Talk {
         }
     }
 
-    /// Whether this door ended the connection.
     fn ended(&self) -> bool {
         let open = self.talks.open();
         matches!(open.get(&self.number), Some((_, Stands::Ended)))
