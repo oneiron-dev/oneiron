@@ -4,7 +4,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::scope::{Axis, Place};
-use pack_context_board::forms::{RoomPin, RoomPinReadArgs, RoomPins};
+use core_pack_api::rows::store::RowKey;
+use pack_context_board::forms::{RoomPin, RoomPinPutArgs, RoomPinReadArgs, RoomPins};
 use pack_context_board::verbs::ROOM_PIN_READ;
 use proofs_host::{Vault, decode, done, models::id};
 use serde::{Serialize, de::DeserializeOwned};
@@ -35,6 +36,14 @@ pub fn signed<T: Serialize, O: DeserializeOwned>(
 ) -> O {
     let answer = v.signed_in(who, verb.clone(), args, at);
     decode(&done(answer, &verb).0)
+}
+
+pub fn room_pin(room: Id, row: RowKey, reason: &str) -> RoomPinPutArgs {
+    RoomPinPutArgs {
+        room,
+        row,
+        reason: reason.into(),
+    }
 }
 
 pub fn pins(v: &mut Vault, who: PersonId, at: Place, room: Id) -> Vec<RoomPin> {

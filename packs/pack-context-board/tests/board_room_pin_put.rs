@@ -13,17 +13,14 @@ use fixtures::{home, note, step};
 use pack_context_board::forms::{Frame, Part, RoomPin, RoomPinPutArgs};
 use pack_context_board::{kinds, verbs};
 use proofs_host::{Vault, done, models::id, refused};
-use room::{hosted, pins, place, signed};
+use room::{hosted, pins, place, room_pin, signed};
 
 fn setup() -> (Vault, PersonId, Place, RoomPinPutArgs) {
     let mut vault = hosted();
     let at = place("workshop");
     let room = vault.make_room(at, &[]);
-    let args = RoomPinPutArgs {
-        room,
-        row: note(&mut vault, "tool list", at),
-        reason: "needed for repairs".into(),
-    };
+    let row = note(&mut vault, "tool list", at);
+    let args = room_pin(room, row, "needed for repairs");
     let ada = vault.let_in_by_account("Ada", Some(home()));
     vault.add_to_room(at, room, ada);
     (vault, ada, at, args)
@@ -66,18 +63,10 @@ fn a_pin_of_a_row_the_reader_may_not_read_is_left_out_whole() {
     let (mut vault, ada, at, args) = setup();
     let visible: RoomPin = signed(&mut vault, ada, verbs::ROOM_PIN_PUT, &args, at);
     let east = Place::whole_world(id("east"));
-    let hidden = RoomPinPutArgs {
-        room: args.room,
-        row: note(&mut vault, "tool list", east),
-        reason: "east only".into(),
-    };
+    let hidden = room_pin(args.room, note(&mut vault, "tool list", east), "east only");
     let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &hidden, at);
     // A pin of a row in Ada's world, archived after the pin: the Gate still gives her the pin row, her view no longer gives the pinned row.
-    let kept = RoomPinPutArgs {
-        room: args.room,
-        row: note(&mut vault, "tool list", at),
-        reason: "kept only".into(),
-    };
+    let kept = room_pin(args.room, note(&mut vault, "tool list", at), "kept only");
     let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &kept, at);
     done(vault.call_at(None, ARCHIVE, &kept.row, at), &ARCHIVE);
     assert_eq!(pins(&mut vault, ada, at, args.room), [visible]);

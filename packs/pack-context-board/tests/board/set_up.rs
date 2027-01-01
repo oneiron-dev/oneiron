@@ -4,9 +4,10 @@ use crate::fixtures::{TEST, build};
 pub use crate::fixtures::{home, note, run, step};
 use crate::support::{answer, installed, probe};
 use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY};
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers;
+use core_pack_api::definition::Edit;
 use core_pack_api::rows::memory::{
     EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, Source, TABLE_ENTITY,
     TABLE_RECORD,
@@ -15,10 +16,10 @@ use core_pack_api::rows::scope::{Place, Window};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, RowKey, Shape};
 use core_pack_api::{BodyForm, CompiledBody, Declaration, VerbDecl, Version};
 use pack_context_board::forms::{
-    Cell, CellValue, Count, Frame, FrameRef, FrameSection, Part, SectionAnswer, SectionRequest,
-    TypedRow, names as form,
+    BuildArgs, BuildCall, Cell, CellValue, Count, Derivation, Frame, FrameAnswer, FrameLine,
+    FrameRef, FrameSection, LayoutCall, LayoutEdits, Part, PinArgs, Pinned, SectionAnswer,
+    SectionRequest, Select, TypedRow, ViewAsked, ViewEdits, names as form,
 };
-use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::port;
 use proofs_host::Vault;
 
@@ -40,15 +41,12 @@ fn under(pack: &Name, last: &str) -> Name {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fills {
-    /// The notes its view gives at the call's place, each with its text, as the port's rules ask.
     Notes,
-    /// The same rows, each offering a verb of ANOTHER pack: the board leaves the section out.
     VerbOfAnotherPack,
     /// One oversized cell can be previewed.
     OneLongText,
     /// Two previews overflow the row ceiling, leaving counts only.
     TwoLongTexts,
-    /// The first of the notes so many times over, each time a row and a row that needs attention.
     OneNoteTimes(usize),
     Refuses,
 }
@@ -156,9 +154,7 @@ pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
     installed(build)
 }
 
-/// A stand-in pack that has pages, each an entity with a document of text, and no body: the Owner writes them with the
-/// core's own verbs of Memory.
-fn pages() -> Declaration {
+pub fn vault_with_pages() -> Vault {
     let text = Shape::Entity {
         document: Some(DocumentForm::Text),
     };
@@ -166,20 +162,14 @@ fn pages() -> Declaration {
     page.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let mut d = Declaration::new(Name::new("pages"), Version::new(0, 1, 0));
     d.kinds = vec![page];
-    d
+    installed(build(pack_context_board::body()).with_declaration(d))
 }
 
-pub fn vault_with_pages() -> Vault {
-    installed(build(pack_context_board::body()).with_declaration(pages()))
-}
-
-/// The Owner puts a page with no words yet at home, named by the act that puts it; its row.
 pub fn page(vault: &mut Vault, label: &str) -> RowKey {
     let page = crate::memory::entity(Name::new("pages.page"), "", label);
     vault.owner_at(PUT_ENTITY, &page, home())
 }
 
-/// The Owner writes `words` into a page after its first `offset` characters, from the rows `written_from`.
 pub fn writes(
     vault: &mut Vault,
     page: &RowKey,
@@ -206,6 +196,11 @@ pub fn pin(vault: &mut Vault, row: &RowKey, reason: &str, place: Place) {
     let _: Pinned = vault.owner(pack_context_board::verbs::PIN_PUT, &pin, place);
 }
 
+pub fn handle(row: &RowKey) -> String {
+    let purpose = Purpose::new("board.row.handle");
+    Id::of(purpose, &[row.table.as_str().as_bytes(), &row.key]).short()
+}
+
 pub fn kept(frame: &Frame) -> FrameRef {
     FrameRef {
         run: run(),
@@ -220,6 +215,14 @@ pub fn section<'a>(frame: &'a Frame, key: &str) -> &'a FrameSection {
         .iter()
         .find(|s| s.key == key)
         .unwrap_or_else(|| panic!("missing {key} in {frame:?}"))
+}
+
+#[track_caller]
+pub fn only_pin<'a>(frame: &'a Frame, row: &RowKey) -> &'a FrameLine {
+    let pins = section(frame, "pins");
+    assert_eq!((pins.total, pins.lines.len()), (1, 1));
+    assert_eq!(pins.lines[0].row.as_ref(), Some(row));
+    &pins.lines[0]
 }
 
 pub fn drop_frame(vault: &mut Vault, frame: &FrameRef) {
@@ -244,9 +247,38 @@ pub fn rows_in(vault: &mut Vault, table: &Name) -> usize {
         .count()
 }
 
-/// The tables, each with its kind, whose stored rows hold `value` in a body or a key; the vault is opened again.
-pub fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
-    let tables = vault.tables_holding(value);
-    vault.reopen();
-    tables
+pub fn turn_step(name: &str, turn: &RowKey, filler: Option<Name>) -> BuildArgs {
+    BuildArgs {
+        turn: Some(turn.clone()),
+        ..step(name, Part::State, filler)
+    }
+}
+
+pub fn turn_edits(edits: Vec<Edit>) -> LayoutCall {
+    LayoutCall {
+        plain: LayoutEdits { edits: Vec::new() },
+        view: Some(ViewEdits {
+            select: Select::Turn,
+            edits,
+        }),
+    }
+}
+
+pub fn explained(plain: BuildArgs) -> BuildCall {
+    BuildCall {
+        plain,
+        view: Some(ViewAsked {
+            explain: true,
+            ..ViewAsked::default()
+        }),
+    }
+}
+
+#[track_caller]
+pub fn derivation(answer: &FrameAnswer) -> &Derivation {
+    answer
+        .view
+        .as_ref()
+        .and_then(|view| view.derivation.as_ref())
+        .expect("asked why")
 }

@@ -23,7 +23,7 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, AnswerNotAtHand, CompiledBody, Declaration, InnerCall, Narrowing};
 use core_pack_api::{BodyForm, EffectDecl, Undo, VerbDecl, Version};
 use pack_agent_definitions::forms::{
-    AdmitArgs, Bound, Definition, MadeFromArgs, MadeSeen, SaveArgs, Saved,
+    AdmitArgs, Bound, Definition, MadeFromArgs, MadeSeen, SaveArgs, Saved, VersionRef,
 };
 use pack_agent_definitions::verbs as agentdef;
 use pack_agent_dispatch::forms::{
@@ -31,7 +31,7 @@ use pack_agent_dispatch::forms::{
 };
 use pack_agent_dispatch::{forms::names as seat_form, ports as seat_port, verbs as dispatch};
 use pack_context_board::forms::{
-    BuildArgs, Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, SectionRequest, SectionView,
+    Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, SectionRequest, SectionView,
 };
 use pack_context_board::{kinds, layout::Layout, verbs as board};
 use proofs_host::{
@@ -39,7 +39,7 @@ use proofs_host::{
     openings::{overlaid, plain},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use set_up::{Fills, SHELF, home, section, shelf, step};
+use set_up::{Fills, SHELF, home, section, shelf, step, turn_step};
 use std::sync::{Arc, Mutex};
 use support::{answer, probe};
 
@@ -189,20 +189,11 @@ fn watched(
     (declaration, body)
 }
 
-fn view_of(frame: &Frame, section: &str) -> Option<SectionView> {
-    frame
-        .sections
-        .iter()
-        .find(|shown| shown.key == section)
-        .map(|shown| shown.view)
-}
-
-/// A vault with the board, one filler, the packs that open a child, and one agent that is a definition's resident.
 struct World {
     vault: Vault,
     script: Arc<Mutex<Script>>,
     target: Watch,
-    saved: Saved,
+    agent: VersionRef,
     prompt: RowKey,
 }
 
@@ -214,19 +205,12 @@ fn act<T: Serialize>(verb: Name, args: &T) -> Act {
     }
 }
 
-fn of_turn(name: &str, turn: &RowKey) -> BuildArgs {
-    BuildArgs {
-        turn: Some(turn.clone()),
-        ..step(name, Part::State, Some(SHELF))
-    }
-}
-
 fn peek() -> Act {
     act(board::FRAME_PEEK, &step("a look", Part::State, Some(SHELF)))
 }
 
 impl World {
-    fn open() -> World {
+    fn open() -> (World, RowKey) {
         let script = Arc::new(Mutex::new(Script::default()));
         let watch = script.clone();
         // The test Notes pack owns the notes prefix but lacks Dispatch's notes.create and notes.list.
@@ -296,10 +280,10 @@ impl World {
             fields,
         };
         let saved: Saved = vault.owner(agentdef::SAVE, &save, home());
-        let (definition, version) = (saved.made.definition, saved.made.version);
+        let definition = saved.made.definition;
         let admit = AdmitArgs {
             definition,
-            version,
+            version: saved.made.version,
         };
         let answer = vault.owner_answer(agentdef::ADMIT, &admit, home());
         vault.done_or_confirmed(answer, &agentdef::ADMIT);
@@ -307,19 +291,26 @@ impl World {
         let made: Vec<MadeSeen> = vault.owner(agentdef::MADE_FROM, &made_from, home());
         assert_eq!(made.len(), 1);
         vault.name_agent(PersonId(made[0].made));
-        World {
+        let first = vault.keep_record("the first turn", home());
+        let world = World {
             vault,
             script,
             target,
-            saved,
+            agent: saved.made,
             prompt,
-        }
+        };
+        (world, first)
+    }
+
+    fn anchor(&self) -> (Id, Option<u32>) {
+        (self.agent.definition, Some(self.agent.version))
     }
 
     fn spawn_args(&self, key: &str) -> SpawnArgs {
+        let (definition, version) = self.anchor();
         SpawnArgs {
-            definition: self.saved.made.definition,
-            version: Some(self.saved.made.version),
+            definition,
+            version,
             need: Name::new("board.fork_layout_test"),
             prompt: self.prompt.clone(),
             narrowing: None,
@@ -327,9 +318,7 @@ impl World {
         }
     }
 
-    /// The Owner opens a child of the one agent at `home`; the same `key` again names the same child.
-    fn child(&mut self, key: &str) -> Id {
-        let args = self.spawn_args(key);
+    fn spawn(&mut self, args: impl Serialize) -> Id {
         let spawned: Spawned = self.vault.owner(dispatch::SPAWN, &args, home());
         spawned.child
     }
@@ -385,8 +374,7 @@ impl World {
 /// The seat that reads the board for the child acts as a pack, not as the agent: it is shown the child's layout.
 #[test]
 fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
-    let mut w = World::open();
-    let first = w.vault.keep_record("the first turn", home());
+    let (mut w, first) = World::open();
     let layout = LayoutEdits {
         edits: vec![
             LayoutEdit::Fold {
@@ -401,9 +389,8 @@ fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
         ],
     };
     let _: LayoutStaged = w.vault.owner(board::LAYOUT_SET, &layout, home());
-    let parent: Frame = w
-        .vault
-        .owner(board::FRAME_BUILD, &of_turn("parent one", &first), home());
+    let parent_step = turn_step("parent one", &first, Some(SHELF));
+    let parent: Frame = w.vault.owner(board::FRAME_BUILD, &parent_step, home());
     let shelf = section(&parent, "shelf");
     assert!(
         shelf
@@ -411,17 +398,13 @@ fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
             .iter()
             .any(|line| line.row.as_ref() == Some(&first))
     );
-    let child = w.child("one");
+    let child = w.spawn(w.spawn_args("one"));
     let check = |w: &mut World, expected| {
-        let frame: Frame = w.read(
-            child,
-            [Act {
-                by_the_seat: true,
-                ..peek()
-            }],
-        );
-        assert_eq!(view_of(&frame, "worlds"), Some(expected));
-        assert_eq!(view_of(&frame, "shelf"), Some(SectionView::Full));
+        let mut look = peek();
+        look.by_the_seat = true;
+        let frame: Frame = w.read(child, [look]);
+        assert_eq!(section(&frame, "worlds").view, expected);
+        assert_eq!(section(&frame, "shelf").view, SectionView::Full);
         let asked = w
             .script
             .lock()
@@ -439,11 +422,12 @@ fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
             section: "worlds".into(),
         }],
     };
+    let build = turn_step("child one", &first, Some(SHELF));
     let _: Frame = w.read(
         child,
         [
             act(board::LAYOUT_SET, &edit),
-            act(board::FRAME_BUILD, &of_turn("child one", &first)),
+            act(board::FRAME_BUILD, &build),
         ],
     );
     assert!(w.script.lock().unwrap().section.is_some());

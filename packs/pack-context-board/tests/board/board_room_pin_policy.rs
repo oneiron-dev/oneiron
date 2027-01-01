@@ -1,7 +1,7 @@
 //! A room's pin policy follows the member the call is for, including calls made by an agent.
 
 use crate::fixtures::{home, note};
-use crate::room::{hosted, place, signed};
+use crate::room::{hosted, place, room_pin, signed};
 use core_gate::call::HandedValue;
 use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, RoomAdd};
 use core_gate::core_body::part_b::people;
@@ -42,11 +42,7 @@ fn room(
     for who in [member, scout] {
         vault.add_to_room(place, room, who);
     }
-    let pin = RoomPinPutArgs {
-        room,
-        row: note(vault, label, place),
-        reason: "room agenda".into(),
-    };
+    let pin = room_pin(room, note(vault, label, place), "room agenda");
     (place, pin)
 }
 
@@ -109,13 +105,11 @@ fn acting_for(
 fn check_policy(vault: &mut Vault, who: PersonId, at: Place, room: Id, managers_only: bool) {
     let args = RoomPinPolicyReadArgs { room };
     let policy: RoomPinPolicy = signed(vault, who, ROOM_PIN_POLICY_READ, &args, at);
-    assert_eq!(
-        policy,
-        RoomPinPolicy {
-            room,
-            managers_only
-        }
-    );
+    let expected = RoomPinPolicy {
+        room,
+        managers_only,
+    };
+    assert_eq!(policy, expected);
 }
 
 #[test]
@@ -137,13 +131,11 @@ fn managers_restrict_only_their_room_and_only_shared_pins() {
         managers_only: true,
     };
     let policy: RoomPinPolicy = signed(&mut vault, admin, ROOM_PIN_POLICY_SET, &restrict, at_a);
-    assert_eq!(
-        policy,
-        RoomPinPolicy {
-            room: a.room,
-            managers_only: true
-        }
-    );
+    let expected = RoomPinPolicy {
+        room: a.room,
+        managers_only: true,
+    };
+    assert_eq!(policy, expected);
     vault.reopen();
     check_policy(&mut vault, member, at_a, a.room, true);
     check_policy(&mut vault, member, at_b, b.room, false);

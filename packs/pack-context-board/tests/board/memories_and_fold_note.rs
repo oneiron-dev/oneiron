@@ -1,6 +1,10 @@
 //! The query and the layout through the Gate, and an agent building for a project room.
 
-use crate::set_up::{Fills, SHELF, drop_frame, home, kept, note, rows_in, section, step, vault};
+use crate::room::room_pin;
+use crate::set_up::{
+    Fills, SHELF, derivation, drop_frame, explained, home, kept, note, only_pin, rows_in, section,
+    step, vault,
+};
 use core_grant::Reach;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -8,8 +12,8 @@ use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use forms_recall_ranking::{AskArgs, Reply};
 use pack_context_board::forms::{
-    BlockState, BuildCall, Frame, FrameAnswer, LayoutEdit, LayoutEdits, LayoutStaged, Part,
-    RoomPin, RoomPinPutArgs, SectionView, ViewAsked, WhyOmitted,
+    BlockState, Frame, FrameAnswer, LayoutEdit, LayoutEdits, LayoutStaged, Part, RoomPin,
+    SectionView, WhyOmitted,
 };
 use pack_context_board::layout::FOLD_NOTE_MAX_BYTES;
 use pack_context_board::{kinds, verbs, words};
@@ -98,17 +102,11 @@ fn board_frame_query_populates_memories_section_from_recall_ask() {
     // A reader of the board without recall's power gets an explanation, not the words.
     let reader = home.seat("reader");
     home.give(reader.holder(), &["memory.read", "board.frame.peek"]);
-    let call = BuildCall {
-        plain: args,
-        view: Some(ViewAsked {
-            explain: true,
-            ..Default::default()
-        }),
-    };
+    let call = explained(args);
     let denied: FrameAnswer = read(&home.by(&reader, "board.frame.peek", json!(call)));
     assert!(denied.plain.query_text.is_none());
     assert_eq!(denied.plain.cut.sections_left_out, ["memories"]);
-    let why = denied.view.unwrap().derivation.unwrap();
+    let why = derivation(&denied);
     assert!(why.blocks.iter().any(|block| {
         block.planned.path == ["memories".into()]
             && matches!(block.state, BlockState::Omitted(WhyOmitted::Refused(_)))
@@ -117,15 +115,11 @@ fn board_frame_query_populates_memories_section_from_recall_ask() {
     home.stop();
     let stored = home.machine.stored_rows();
     for frame in [built, peek] {
-        let section = frame
-            .sections
-            .iter()
-            .find(|s| s.key == "memories")
-            .expect("ranked memories");
+        let section = section(&frame, "memories");
         assert_eq!(section.part, Part::Query);
         assert_eq!(section.heading, "MEMORIES");
         assert!(!frame.state_text.contains("saffron"));
-        let text = frame.query_text.expect("query text");
+        let text = frame.query_text.as_deref().expect("query text");
         assert_eq!(section.lines.len(), ranked.rows.len());
         for (line, row) in section.lines.iter().zip(&ranked.rows) {
             let (_, core) = stored.iter().find(|(key, _)| key == &row.key).unwrap();
@@ -215,21 +209,14 @@ fn board_frame_build_multi_project_agent_mixed_scope_regression() {
         (&private, "bronze"),
         (&diary, "private"),
     ] {
-        let pin = RoomPinPutArgs {
-            room,
-            row: row.clone(),
-            reason: reason.into(),
-        };
+        let pin = room_pin(room, row.clone(), reason);
         let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &pin, a);
     }
     let args = step("resident builds in Orchard", Part::State, None);
     let frame: Frame = vault.done_by(Some(agent.key), verbs::FRAME_BUILD, &args, a);
     assert!(!frame.none && frame.frame.is_some());
     assert!(frame.cut.sections_left_out.is_empty());
-    let pins = frame.sections.iter().find(|s| s.key == "pins").unwrap();
-    assert_eq!((pins.total, pins.lines.len()), (1, 1));
-    assert_eq!(pins.lines[0].row.as_ref(), Some(&shared));
-    assert!(pins.lines[0].version.is_some());
+    assert!(only_pin(&frame, &shared).version.is_some());
     assert!(frame.state_text.contains("prune the orchard"));
     for secret in ["foundry inventory", "personal diary", "bronze", "private"] {
         assert!(!frame.state_text.contains(secret), "leaked {secret}");

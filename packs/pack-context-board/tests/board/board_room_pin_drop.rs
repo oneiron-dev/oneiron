@@ -1,9 +1,9 @@
 //! Dropping a shared pin through the Gate changes only that room's entry.
 
 use crate::fixtures::{home, note};
-use crate::room::{hosted, pins, place, signed};
+use crate::room::{hosted, pins, place, room_pin, signed};
 use core_gate::core_body::part_a::scope::{REMOVE_FROM_ROOM, RoomMember};
-use pack_context_board::forms::{RoomPin, RoomPinDropArgs, RoomPinPutArgs};
+use pack_context_board::forms::{RoomPin, RoomPinDropArgs};
 use pack_context_board::verbs::{ROOM_PIN_DROP, ROOM_PIN_PUT};
 use pack_context_board::words;
 use proofs_host::refused;
@@ -19,11 +19,7 @@ fn a_member_at_the_wrong_place_or_no_longer_in_the_room_cannot_drop_a_pin() {
         room,
         row: note(&mut vault, "tool list", home()),
     };
-    let put = RoomPinPutArgs {
-        room,
-        row: target.row.clone(),
-        reason: "for repairs".into(),
-    };
+    let put = room_pin(room, target.row.clone(), "for repairs");
     let shared: RoomPin = signed(&mut vault, ada, ROOM_PIN_PUT, &put, at);
     for wrong in [home(), place("lab")] {
         let answer = vault.signed_in(bea, ROOM_PIN_DROP, &target, wrong);
