@@ -1,6 +1,3 @@
-//! The pure parts: the declaration, the check of a tagger's answer and the window, with properties for the rules
-//! ported from the old code. Every numbered fix of the old files named here is a case a property can produce.
-
 use crate::check::{Fault, Unread, check, check_moved, check_span_order, kept, onto_shown};
 use crate::forms::Vad;
 use crate::input::{Shown, WINDOW_CHARS_PER_TOKEN, WindowBounds, live_window};
@@ -38,11 +35,10 @@ fn answer(spans: Vec<Span>) -> TagAnswer {
 }
 
 #[test]
-fn the_declaration_validates_its_pin_is_stable_and_every_key_is_normal() {
+fn the_pack_requests_no_risky_setting() {
     let decl = declaration();
     core_pack::validate(&decl).expect("the tag pack's declaration validates");
     assert_eq!(body().pin(), decl.pin());
-    assert_eq!(declaration().pin(), decl.pin(), "the same declaration, the same pin");
     assert!(decl.keys.iter().all(|key| key.clone().risky() != *key), "no key of this pack stands before one of the four losses");
 }
 
@@ -65,28 +61,19 @@ fn tag_body_unknown_hook_returns_no_such_entry() {
     assert_eq!(refusal.why, "the tagging pack declares no hook tag.unknown");
 }
 
-/// One word of 1 to 12 letters, some of them of two bytes, so a byte offset can fall inside a character.
-fn word() -> impl Strategy<Value = String> {
-    proptest::collection::vec(prop_oneof![Just('a'), Just('z'), Just('é'), Just('ß')], 1..12).prop_map(|chars| chars.into_iter().collect())
-}
-
-/// A message of words joined by spaces, and one span over each word: an answer that holds every rule.
-fn tagged() -> impl Strategy<Value = (String, Vec<Span>)> {
-    proptest::collection::vec(word(), 1..40).prop_map(|words| {
-        let (mut text, mut spans) = (String::new(), Vec::new());
-        for word in words {
-            let start = text.len() + usize::from(!text.is_empty());
-            text = if text.is_empty() { word } else { format!("{text} {word}") };
-            spans.push(span(0, start, text.len()));
-        }
-        (text, spans)
-    })
-}
+const WORD: &str = "[azéß]{1,11}";
 
 proptest! {
-    /// Old `tagging/output.rs`, FIX 9944 and 10166: the check is of structure, never of size.
     #[test]
-    fn an_answer_with_any_number_of_spans_that_holds_every_rule_is_kept_span_for_span((text, spans) in tagged()) {
+    fn valid_spans_survive_verbatim(words in proptest::collection::vec(WORD, 1..40)) {
+        let text = words.join(" ");
+        let mut start = 0;
+        let spans: Vec<_> = words.iter().map(|word| {
+            let end = start + word.len();
+            let word = span(0, start, end);
+            start = end + 1;
+            word
+        }).collect();
         let shown = shown(&[&text]);
         let answer = answer(spans.clone());
         prop_assert_eq!(check(&shown, &answer, LABEL_MAX), Ok(()));
@@ -95,7 +82,6 @@ proptest! {
         prop_assert!(relations.is_none() && mood.whole.is_none() && mood.parts.is_empty(), "a model with no relation head and no mood head gives none");
     }
 
-    /// An offset inside a character of two bytes is no offset of the text.
     #[test]
     fn a_span_that_ends_inside_a_character_is_refused(before in 0usize..6) {
         let text = format!("{}é after", "a".repeat(before));
@@ -104,12 +90,9 @@ proptest! {
         prop_assert_eq!(check(&shown, &answer(vec![span(0, 0, before + 2)]), LABEL_MAX), Ok(()));
     }
 
-    /// Old `tagging/input.rs`: the live window holds at most its tokens in turns and sixteen characters for each
-    /// token, oldest first, whole but for the oldest, which is cut from the left; a turn with no text is passed
-    /// over, and a turn that names more messages than the bound ends the window before it.
     #[test]
     fn the_window_is_bounded_in_turns_and_characters_and_only_its_oldest_turn_is_cut(
-        texts in proptest::collection::vec(proptest::collection::vec(word(), 0..4), 0..10),
+        texts in proptest::collection::vec(proptest::collection::vec(WORD, 0..4), 0..10),
         tokens in 0usize..6,
         large in proptest::option::of(0usize..10),
     ) {
@@ -120,27 +103,27 @@ proptest! {
             turn
         }).collect();
         let window = live_window(earlier.clone(), WindowBounds { tokens, messages_per_turn: 8 });
-        let chars = |turn: &TurnSeen| turn.messages.iter().map(|m| m.text.chars().count()).sum::<usize>();
-        prop_assert!(window.len() <= tokens);
-        prop_assert!(window.iter().map(chars).sum::<usize>() <= tokens * WINDOW_CHARS_PER_TOKEN);
-        // Oldest first: the kept turns are the nearest ones with text, in the reverse of the order handed in.
-        let reach = large.map_or(earlier.len(), |n| n.min(earlier.len()));
-        let with_text: Vec<&TurnSeen> = earlier[..reach].iter().filter(|turn| !turn.messages.is_empty()).collect();
-        let expected: Vec<&RowKey> = with_text.iter().take(window.len()).rev().map(|turn| &turn.key).collect();
-        prop_assert_eq!(window.iter().map(|turn| &turn.key).collect::<Vec<_>>(), expected);
-        for (n, kept) in window.iter().enumerate() {
-            let whole = with_text.iter().find(|turn| turn.key == kept.key).expect("a turn that was handed in");
-            if n > 0 {
-                prop_assert_eq!(&kept.messages, &whole.messages, "every turn but the oldest is whole");
+        let eligible: Vec<_> = earlier.iter().take_while(|t| t.named <= 8)
+            .filter(|t| !t.messages.is_empty()).take(tokens).collect();
+        let text = |t: &TurnSeen| t.messages.iter().map(|m| m.text.as_str()).collect::<String>();
+        let available: String = eligible.iter().rev().map(|t| text(t)).collect();
+        let kept: String = window.iter().map(text).collect();
+        let limit = tokens * WINDOW_CHARS_PER_TOKEN;
+        prop_assert_eq!(kept.chars().count(), available.chars().count().min(limit));
+        prop_assert!(available.ends_with(&kept));
+        prop_assert!(window.len() <= eligible.len());
+        for (index, actual) in window.iter().rev().enumerate() {
+            let expected = eligible[index];
+            prop_assert_eq!(&actual.key, &expected.key);
+            if index + 1 < window.len() {
+                prop_assert_eq!(&actual.messages, &expected.messages);
+            } else {
+                prop_assert!(text(expected).ends_with(&text(actual)));
             }
-            let (kept_text, whole_text): (String, String) = (kept.messages.iter().map(|m| m.text.as_str()).collect(), whole.messages.iter().map(|m| m.text.as_str()).collect());
-            prop_assert!(whole_text.ends_with(&kept_text), "what is cut is cut from the left");
         }
     }
 }
 
-/// Old `tagging/output.rs` and `tagging/save.rs`, FIX 9518: a turn read in several windows carries the windows'
-/// moods and no mood of the whole; the mood its earlier observation held stays, marked carried.
 #[test]
 fn the_moods_of_a_turn_read_in_windows_are_checked_and_the_earlier_mood_stays_marked_carried() {
     let shown = shown(&["first message", "second"]);
@@ -155,7 +138,6 @@ fn the_moods_of_a_turn_read_in_windows_are_checked_and_the_earlier_mood_stays_ma
     assert_eq!((first.whole, first.carried), (None, false), "a turn's first observation carries nothing");
     let measured = kept(&shown, &TagAnswer { vad: Some(mood), ..windows.clone() }, Some(held)).2;
     assert_eq!((measured.whole.map(|vad| vad.valence), measured.carried), (Some(-0.5), false), "a measured mood replaces the one held");
-    // A window that ends before it starts, or past its message, and a mood out of its range.
     for bad in [part(1, 0, 0, 5), part(0, 0, 1, 7), part(0, 0, 2, 0)] {
         assert_eq!(check(&shown, &TagAnswer { mood_parts: vec![bad], ..answer(Vec::new()) }, LABEL_MAX), Err(Fault::BadOffsets));
     }
@@ -165,9 +147,6 @@ fn the_moods_of_a_turn_read_in_windows_are_checked_and_the_earlier_mood_stays_ma
     }
 }
 
-/// Old `tagging/output.rs`, FIX 10167: a link names a span of the answer and is the only link its span carries;
-/// a link in the turn points back; a link out of the turn names a turn and a message the input sent, an earlier
-/// one or a later one of a second reading.
 #[test]
 fn a_span_carries_one_link_and_a_link_out_of_the_turn_names_talk_the_input_sent() {
     let shown = shown(&["she met him there"]);
@@ -204,8 +183,6 @@ fn a_span_carries_one_link_and_a_link_out_of_the_turn_names_talk_the_input_sent(
     assert_eq!(check(&shown, &past, LABEL_MAX), Err(Fault::BadOffsets));
 }
 
-/// Old `tagging/output.rs`: a relation joins two different spans of the answer under a label within the bound;
-/// any number of relations holds, and two may join the same spans.
 #[test]
 fn a_relation_joins_two_different_spans_of_the_answer() {
     let shown = shown(&["she met him there"]);
@@ -218,8 +195,6 @@ fn a_relation_joins_two_different_spans_of_the_answer() {
     }
 }
 
-/// Old `tagging/input.rs`: the earlier talk and the later turns enter the input's hash; the hash of the turn's
-/// own text does not move with them; a turn with no text owes nothing.
 #[test]
 fn the_inputs_hash_follows_what_the_tagger_is_shown_and_the_text_hash_only_the_turn() {
     let alone = Shown::of(seen("turn", &["the words"]), Vec::new(), Vec::new()).expect("text");
@@ -231,15 +206,13 @@ fn the_inputs_hash_follows_what_the_tagger_is_shown_and_the_text_hash_only_the_t
     let edited = Shown::of(seen("turn", &["the word"]), Vec::new(), Vec::new()).expect("text");
     assert_ne!(edited.text_hash, alone.text_hash);
     assert!(Shown::of(seen("turn", &[]), vec![seen("before", &["earlier talk"])], Vec::new()).is_none(), "a turn with no text owes nothing");
-    // The request as a tagger is sent it (the file TAG-SLOT.md): later turns are left out when there are none.
+    // TAG-SLOT.md omits empty following turns on the wire.
     let id = |name: &str| to_hex(&key(name).key);
     let sent = format!(r#"{{"turn":"{}","messages":[{{"id":"{}","text":"the words"}}],"context":[{{"turn":"{}","messages":[{{"id":"{}","text":"earlier talk"}}],"speaker":"A"}}],"speaker":"A"}}"#, id("turn"), id("turn/0"), id("before"), id("before/0"));
     assert_eq!(serde_json::to_string(&with_before.request).expect("plain data"), sent);
     assert_eq!(with_both.sources().len(), 6, "the turn, the talk it was shown, and every message of them");
 }
 
-/// Old `tagging/held.rs`: tags an import sent in its own order of messages land only when they read all of the
-/// turn's text; the order rule is asked where the spans were made, the other rules where they now stand.
 #[test]
 fn held_tags_sent_in_another_order_are_moved_onto_the_turns_messages_or_refused_as_unread() {
     let shown = shown(&["first words", "second"]);
@@ -252,18 +225,13 @@ fn held_tags_sent_in_another_order_are_moved_onto_the_turns_messages_or_refused_
     assert_eq!(moved.spans.iter().map(|s| (s.message, s.start, s.end)).collect::<Vec<_>>(), vec![(1, 0, 6), (0, 0, 5), (0, 6, 11)]);
     assert_eq!(check_moved(&shown, &moved, LABEL_MAX), Ok(()), "moved spans are not asked the order rule again");
     assert_eq!(check(&shown, &moved, LABEL_MAX), Err(Fault::SpanOrder), "which they would break where they now stand");
-    // The turn shows a message that was not sent with the tags.
     assert_eq!(onto_shown(&shown, &sent[..1], &tags), Err(Unread::UnsentMessage));
-    // A span names a sent message the turn does not show as it was sent.
     let other_text = vec![(id(1), "second, before an edit"), (id(0), "first words")];
     assert_eq!(onto_shown(&shown, &other_text, &tags), Err(Unread::UnshownMessage));
-    // A span past the list sent stays past the turn's text: an unknown message at the check.
     let past = onto_shown(&shown, &sent, &answer(vec![span(2, 0, 3)])).expect("moved");
     assert_eq!(check_moved(&shown, &past, LABEL_MAX), Err(Fault::UnknownMessage));
 }
 
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
-/// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(&[crate::declaration()], "0.5.0 6aa376580e84a602076f664b2e4465a182ffd84e393d442e88fd65fc83f6469d");
