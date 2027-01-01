@@ -21,24 +21,24 @@ macro_rules! every_case {
 #[test]
 fn kept_bytes_read_and_write_the_same() {
     let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
-    matching_forms! { kept, forms, forms_compute;
+    matching_forms! { kept, forms, pack_compute_scheduler::forms;
         AttemptKey, BillUnit, Capacity, ComputeSpec, DenialAt, DeviceSlot, MeterLink, OwnerAttests,
         PayerBinding, Revision, SpecExt, VolumeMount, WorkRequest,
     }
-    every_case! { kept, forms, forms_compute;
+    every_case! { kept, forms, pack_compute_scheduler::forms;
         Arch, AttemptPhase, BillUnitClass, CashRisk, CodeTrust, DomainStatus, FillerTrust,
         FundingTier, IsolationTier, MeterSource, MountMode, NetworkEgress, Os, Preemptible,
         SettleBasis, Switch, TerminationMode, WorkloadKind,
     }
-    matching_forms! { kept, rent, forms_compute::rent;
+    matching_forms! { kept, rent, pack_compute_scheduler::forms::rent;
         Ack, BoxObs, Caps, ComputeOffer, Down, ExecAsk, ExecRead, ExecSeen, ExecTold, FundReading,
         LookUp, LookupReply, MeterAsk, MeterPage, OfferFacts, PostingObs, QuotaReading, QuoteAsk,
         QuoteReply, RequestCtx, ResourceRef, SnapshotAsk, Up, UpTold, VolumeObs, WarmClaim,
     }
-    every_case! { kept, rent, forms_compute::rent;
+    every_case! { kept, rent, pack_compute_scheduler::forms::rent;
         BoxPhase, DownAction, ExecState, RentState, ResourceKind, UpOutcome,
     }
-    matching_forms! { kept, seen, forms_compute::seen;
+    matching_forms! { kept, seen, pack_compute_scheduler::forms::seen;
         AccountBindArgs, AccountLine, AskExplained, Blocked, BucketEnrollArgs, BucketLine,
         Candidate, CashExplainArgs, CashOption, CashRequest, ComputeAsk, CreditsAsk, CreditsSeen,
         DrawRulePutArgs, ExecReadArgs, LeaseDoneArgs, LeaseExecArgs, LeaseRefArgs, LeaseReleaseArgs,
@@ -48,7 +48,7 @@ fn kept_bytes_read_and_write_the_same() {
         SetupStep, UnknownLetGoArgs, VolumeDestroyArgs, VolumeLine, VolumesAsk, VolumesSeen, Why,
         Written,
     }
-    every_case! { kept, seen, forms_compute::seen;
+    every_case! { kept, seen, pack_compute_scheduler::forms::seen;
         FundingView, Take, WhyKind,
     }
     kept.all_were_read();

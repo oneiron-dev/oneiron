@@ -1,0 +1,33 @@
+[package]
+name = "pack-compute-scheduler"
+description = "The compute pack: one order for a place to run becomes an owned machine or one exact offer of one provider, drawn from credit first and from cash only on the Owner's own yes."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this): no line, no Gate and
+# no provider's pack is known here.
+[package.metadata.order]
+layer = "pack"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-compute = { path = "../forms-compute" }
+forms-gpu = { path = "../forms-gpu" }
+postcard = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-line = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+# The pack whose orders this one places on owned machines, and a filler of the port that reaches nothing real.
+pack-gpu-jobs = { path = "../pack-gpu-jobs" }
+pack-provider-standin = { path = "../pack-provider-standin" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

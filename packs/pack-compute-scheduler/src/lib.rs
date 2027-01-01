@@ -1,0 +1,73 @@
+//! The compute pack (`compute`): where a piece of work runs, and what it is paid from.
+//!
+//! The one decision it hides: how one order becomes one owned machine or one exact offer of one provider. An owned
+//! machine is an order of the pack `gpu`; a rented one is a fill of the port `compute.rent`, which this pack offers
+//! and a provider's pack fills. The money is the core's: a bucket here names a line, and no row here holds a balance.
+//!
+//! Where to look: [`declaration`] is everything the core carries the pack by; [`forms`] the forms of its verbs;
+//! [`spec`], [`ledger`], [`rank`], [`plan`], [`permit`] and [`leak`] the pure rules; [`body`] the entries.
+//! The names are the crate `forms-compute`'s ([`names`]).
+
+pub mod body;
+pub mod declaration;
+pub mod forms;
+pub mod leak;
+pub mod ledger;
+pub mod permit;
+pub mod plan;
+pub mod rank;
+pub mod spec;
+
+#[cfg(test)]
+mod tests;
+
+use core_pack_api::base::register::Name;
+use core_pack_api::{FormWalker, Version};
+
+pub use declaration::declaration;
+pub use forms_compute::names;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = names::PACK_COMPUTE;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> body::ComputeBody {
+    body::ComputeBody::new()
+}
+
+/// Walks every form the declaration names, once each.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
+/// The verbs of the pack `gpu` by which work reaches an owned machine: spelled from that pack's published names.
+pub mod gpu {
+    use core_pack_api::base::register::Name;
+    /// Which machine an order would take now.
+    pub const MACHINE_PICK: Name = Name::new("gpu.machine.pick");
+    pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
+    /// For a workload that opens a network: it asks the Owner first.
+    pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
+    pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
+    pub const ORDER_READ: Name = Name::new("gpu.order.read");
+    pub const ALL: [Name; 5] = [
+        MACHINE_PICK,
+        ORDER_PLACE,
+        ORDER_PLACE_OPEN,
+        ORDER_CANCEL,
+        ORDER_READ,
+    ];
+}
+
+/// The fingerprint purposes of this pack's own ids. Those of an offer, an effect, a create and a call are the
+/// helpers' of `forms-compute`.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// An order: its place, who placed it and the caller's key.
+    pub const ORDER: Purpose = Purpose::new("compute.order.v1");
+    /// A lease: its create's key.
+    pub const LEASE: Purpose = Purpose::new("compute.lease.v1");
+    pub const ALL: [Purpose; 2] = [ORDER, LEASE];
+}

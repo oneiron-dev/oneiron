@@ -2194,6 +2194,7 @@ dependencies = [
  "chrono",
  "core-pack-api",
  "forms-gpu",
+ "pack-compute-scheduler",
  "postcard",
  "serde",
  "serde_json",
@@ -2805,6 +2806,38 @@ name = "host-built-from"
 version = "0.0.1"
 dependencies = [
  "ring",
+]
+
+[[package]]
+name = "host-compute-admission"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-checkin",
+ "core-gate",
+ "core-gate-read",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-rows",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "forms-compute",
+ "host-node",
+ "pack-budget-presets",
+ "pack-compute-scheduler",
+ "pack-gpu-jobs",
+ "pack-provider-agent37",
+ "pack-provider-aws",
+ "pack-provider-daytona",
+ "pack-provider-gcp",
+ "pack-provider-modal",
+ "pack-provider-standin",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
 ]
 
 [[package]]
@@ -5517,6 +5550,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-compute-scheduler"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-gpu-jobs",
+ "pack-provider-standin",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-context-board"
 version = "0.0.1"
 dependencies = [
@@ -5901,6 +5954,133 @@ dependencies = [
  "pack-tasks",
  "postcard",
  "proofs-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-agent37"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-aws"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "quick-xml",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-daytona"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-gcp"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-modal"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-provider-standin"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-compute",
+ "forms-gpu",
+ "pack-compute-scheduler",
+ "postcard",
+ "proofs-host",
+ "proofs-outside-service",
+ "proptest",
  "serde",
  "serde_json",
 ]

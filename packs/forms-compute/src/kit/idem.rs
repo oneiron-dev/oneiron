@@ -3,13 +3,20 @@
 
 use crate::rent::ComputeOffer;
 use crate::{AttemptKey, encode};
+use core_pack_api::Pin;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 
+const PIN: Purpose = Purpose::new("compute.provider_pin.v1");
 const OFFER: Purpose = Purpose::new("compute.offer.v1");
 const RENT: Purpose = Purpose::new("compute.rent.v1");
 const UP: Purpose = Purpose::new("compute.up.v1");
 const CALL: Purpose = Purpose::new("compute.call.v1");
+
+/// What stands for a provider's exact declaration in an offer and in an account's row.
+pub fn provider_pin(pin: &Pin) -> Id {
+    Id::of(PIN, &[&encode(pin)])
+}
 
 /// The name of one exact offer: any other field is another name.
 pub fn offer_digest(offer: &ComputeOffer) -> Id {

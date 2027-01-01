@@ -1,0 +1,44 @@
+[package]
+name = "host-compute-admission"
+description = "The issuer's side of a rented box: it proves the line, the cap and the Owner's limits that a pack cannot read, reserves what a box may cost, runs the pack's paid act under that hold, and closes the hold on evidence."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A host, and no part of `host-node`: a program hands it its Gate.
+[package.metadata.order]
+layer = "host"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-base = { workspace = true }
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-gate-read = { workspace = true }
+core-line = { workspace = true }
+core-pack-api = { workspace = true }
+# The challenge a call is proved against, and its proof (`Prove`).
+core-people = { workspace = true }
+core-rows = { workspace = true }
+core-setting = { workspace = true }
+forms-compute = { path = "../../packs/forms-compute" }
+pack-budget-presets = { path = "../../packs/pack-budget-presets" }
+pack-compute-scheduler = { path = "../../packs/pack-compute-scheduler" }
+
+[dev-dependencies]
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+host-node = { workspace = true }
+pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
+pack-provider-agent37 = { path = "../../packs/pack-provider-agent37" }
+pack-provider-aws = { path = "../../packs/pack-provider-aws" }
+pack-provider-daytona = { path = "../../packs/pack-provider-daytona" }
+pack-provider-gcp = { path = "../../packs/pack-provider-gcp" }
+pack-provider-modal = { path = "../../packs/pack-provider-modal" }
+pack-provider-standin = { path = "../../packs/pack-provider-standin" }
+proofs-host = { workspace = true }
+proofs-outside-service = { workspace = true }
+proptest = { workspace = true }

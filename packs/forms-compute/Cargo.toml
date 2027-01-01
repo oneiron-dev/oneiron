@@ -22,6 +22,7 @@ serde = { workspace = true }
 # RFC 3339 moments of the providers, read and written; no feature that reads a clock.
 chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
 
-# The kept bytes are read as this crate's form and, from the text beside them, written again.
+# The kept bytes are read as this crate's form and as the publisher's type, and, from the text beside them, written again.
 [dev-dependencies]
+pack-compute-scheduler = { path = "../pack-compute-scheduler" }
 serde_json = { workspace = true }
