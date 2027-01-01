@@ -179,47 +179,18 @@ pub fn add_assign(dst: &mut [f32], src: &[f32]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matvec_4row_is_bit_identical_to_scalar_dot() {
-        for &(rows, cols) in &[(1, 1), (3, 7), (4, 16), (5, 17), (13, 128), (64, 512)] {
-            let mut s = 0x1234_5678_9abc_def0u64 ^ ((rows as u64) << 16) ^ (cols as u64);
-            let mut next = || {
-                s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                let mut z = s;
-                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                (((z ^ (z >> 31)) >> 11) as f64 / 9007199254740992.0 * 2.0 - 1.0) as f32
-            };
-            let w: Vec<f32> = (0..rows * cols).map(|_| next()).collect();
-            let x: Vec<f32> = (0..cols).map(|_| next()).collect();
-            let mut out = vec![0.0f32; rows];
-            matvec(&w, &x, &mut out).unwrap();
-            for r in 0..rows {
-                let expected = dot(&w[r * cols..(r + 1) * cols], &x);
-                assert_eq!(out[r].to_bits(), expected.to_bits(), "row {r} ({rows}x{cols})");
-            }
-        }
-    }
-
-    #[test]
-    fn norm_rope_swiglu_and_add_work() {
-        let mut out = [0.0f32; 4];
-        rms_norm(&mut out, &[1.0, -1.0, 1.0, -1.0], &[2.0; 4], 0.0).unwrap();
-        for (a, b) in out.iter().zip([2.0, -2.0, 2.0, -2.0]) {
-            assert!((a - b).abs() < 1e-6);
-        }
-        let mut v = [1.0f32, 0.0, 0.0, 1.0];
-        apply_rope(&mut v, 1, 4, 4, &[0.0, 1.0], &[1.0, 0.0]);
-        assert!((v[0] - 0.0).abs() < 1e-6 && (v[1] - 1.0).abs() < 1e-6);
-        assert!((v[2] - 0.0).abs() < 1e-6 && (v[3] - 1.0).abs() < 1e-6);
-        let mut g = [0.0f32, 2.0];
-        swiglu_mul(&mut g, &[3.0, 1.0]);
-        assert!((g[0] - 0.0).abs() < 1e-6);
-        assert!((g[1] - (2.0 / (1.0 + (-2.0f32).exp()))).abs() < 1e-6);
-        add_assign(&mut g, &[1.0, -1.0]);
-        assert!((g[0] - 1.0).abs() < 1e-6);
-    }
+#[test]
+fn norm_rope_swiglu_and_add_work() {
+    let mut out = [0.; 4];
+    rms_norm(&mut out, &[1., -1., 1., -1.], &[2.; 4], 0.).unwrap();
+    assert_eq!(out, [2., -2., 2., -2.]);
+    let mut v = [1., 0., 0., 1.];
+    apply_rope(&mut v, 1, 4, 4, &[0., 1.], &[1., 0.]);
+    assert_eq!(v, [0., 1., 0., 1.]);
+    let mut g = [0., 2.];
+    swiglu_mul(&mut g, &[3., 1.]);
+    let activated = 2. / (1. + (-2.0f32).exp());
+    assert_eq!(g, [0., activated]);
+    add_assign(&mut g, &[1., -1.]);
+    assert_eq!(g, [1., activated - 1.]);
 }

@@ -461,64 +461,76 @@ mod tests {
     use super::*;
     use crate::{attention_step, dot, matvec, swiglu_mul as scalar_swiglu_mul};
 
+    fn draws(mut seed: u64) -> impl Iterator<Item = (u64, f64)> {
+        std::iter::from_fn(move || {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            Some((z, (z >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0))
+        })
+    }
+
     fn numbers(n: usize, seed: u64) -> Vec<f32> {
-        let mut s = seed;
-        (0..n)
-            .map(|_| {
-                s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                let mut z = s;
-                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                z ^= z >> 31;
-                // Signs, zeros and nine decades, so that rounding happens everywhere.
-                let unit = (z >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0;
-                if z % 61 == 0 { -0.0 } else { (unit * 10f64.powi((z % 9) as i32 - 6)) as f32 }
-            })
-            .collect()
+        draws(seed).take(n).map(|(z, unit)| {
+            if z % 61 == 0 { -0.0 } else { (unit * 10f64.powi((z % 9) as i32 - 6)) as f32 }
+        }).collect()
     }
 
     fn bits(x: &[f32]) -> Vec<u32> {
         x.iter().map(|v| v.to_bits()).collect()
     }
 
-    #[test]
-    fn packed_product_has_the_bits_of_scalar_dot() {
-        for &(rows, cols) in &[(1, 1), (3, 7), (31, 5), (32, 16), (33, 17), (64, 128), (97, 48), (360, 128)] {
-            let w = numbers(rows * cols, 7 + rows as u64);
-            let packed = PackedRows::from_rows(&w, cols).unwrap();
-            for tokens in [1, 2, 3, 6] {
-                let x = numbers(tokens * cols, 99 + tokens as u64);
-                for used in [rows, rows.div_ceil(2)] {
-                    let mut out = vec![0.0; tokens * used];
-                    packed.mul(used, &x, &mut out).unwrap();
-                    for t in 0..tokens {
-                        for r in 0..used {
-                            let want = dot(&w[r * cols..(r + 1) * cols], &x[t * cols..(t + 1) * cols]);
-                            assert_eq!(out[t * used + r].to_bits(), want.to_bits(), "{rows}x{cols} t{t} r{r}");
-                        }
-                    }
-                    // The portable loops too, wherever this test runs.
-                    let mut sums = [Column([0.0; PANEL]); 2];
-                    panels_times_one(false, &packed.columns[..cols], &x[..cols], &mut sums);
-                    assert_eq!(bits(&sums[0].0[..used.min(PANEL)]), bits(&out[..used.min(PANEL)]));
-                    if tokens > 1 {
-                        let mut sums = [Column([0.0; PANEL]); 2];
-                        panel_times_two(false, &packed.columns[..cols], &x[..2 * cols], &mut sums);
-                        assert_eq!(bits(&sums[1].0[..used.min(PANEL)]), bits(&out[used..][..used.min(PANEL)]));
-                    }
+    fn compare(w: &[f32], cols: usize, x: &[f32]) {
+        let rows = w.len() / cols;
+        let packed = PackedRows::from_rows(w, cols).unwrap();
+        for used in [rows, rows.div_ceil(2)] {
+            let mut out = vec![0.; x.len() / cols * used];
+            packed.mul(used, x, &mut out).unwrap();
+            for (input, got) in x.chunks_exact(cols).zip(out.chunks_exact(used)) {
+                let mut scalar = vec![0.; used];
+                matvec(&w[..used * cols], input, &mut scalar).unwrap();
+                assert_eq!(bits(got), bits(&scalar));
+                for (&v, row) in got.iter().zip(w.chunks_exact(cols)) {
+                    assert_eq!(v.to_bits(), dot(row, input).to_bits(), "{rows}x{cols}");
                 }
             }
-            let mut out = vec![0.0; rows];
-            let x = numbers(cols, 5);
-            matvec(&w, &x, &mut out).unwrap();
-            let mut ours = vec![0.0; rows];
-            packed.mul(rows, &x, &mut ours).unwrap();
-            assert_eq!(bits(&ours), bits(&out));
+            // Exercise portable arithmetic even on AVX2 hosts.
+            let n = used.min(PANEL);
+            let mut sums = [Column([0.; PANEL]); 2];
+            panels_times_one(false, &packed.columns[..cols], &x[..cols], &mut sums);
+            assert_eq!(bits(&sums[0].0[..n]), bits(&out[..n]));
+            if x.len() > cols {
+                let mut sums = [Column([0.; PANEL]); 2];
+                panel_times_two(false, &packed.columns[..cols], &x[..2 * cols], &mut sums);
+                assert_eq!(bits(&sums[1].0[..n]), bits(&out[used..used+n]));
+            }
+        }
+    }
+
+    #[test]
+    fn packed_product_has_the_bits_of_scalar_dot() {
+        for (rows, cols) in [(1, 1), (3, 7), (4, 16), (5, 17), (13, 128), (64, 512)] {
+            let seed = 0x1234_5678_9abc_def0 ^ ((rows as u64) << 16) ^ cols as u64;
+            let mut values = draws(seed).map(|(_, unit)| unit as f32);
+            let w = values.by_ref().take(rows * cols).collect::<Vec<_>>();
+            compare(&w, cols, &values.take(cols).collect::<Vec<_>>());
+        }
+        for (rows, cols) in [(1, 1), (3, 7), (31, 5), (32, 16), (33, 17), (64, 128), (97, 48), (360, 128)] {
+            let w = numbers(rows * cols, 7 + rows as u64);
+            compare(&w, cols, &numbers(cols, 5));
+            for tokens in [1, 2, 3, 6] {
+                compare(&w, cols, &numbers(tokens * cols, 99 + tokens as u64));
+            }
         }
         let packed = PackedRows::from_rows(&[1.0; 6], 3).unwrap();
         assert!(packed.mul(3, &[1.0; 3], &mut [0.0; 3]).is_err());
         assert!(packed.mul(2, &[1.0; 4], &mut [0.0; 2]).is_err());
         assert!(PackedRows::from_rows(&[1.0; 5], 3).is_err());
+        assert!(matvec(&[1.; 5], &[1.; 3], &mut [0.; 2]).is_err());
+        assert!(matvec(&[], &[], &mut []).is_err());
+        assert!(PackedRows::from_rows(&[], 0).is_err());
     }
 
     #[test]
