@@ -10,26 +10,6 @@ fn keys(key: &RowKey) -> [RowKey; 3] {
     [key.clone(), lineage_key(key), holders_key(key)]
 }
 
-fn payload(stamp: Stamp, text: &str) -> Row {
-    Row::new(RETAINED, world("w1"), stamp, text.as_bytes().to_vec())
-}
-
-fn version(copy: &mut Copy, key: RowKey, row: Row, holder: &str, sealed: Option<SealCause>) {
-    let lineage = Lineage {
-        sealed,
-        ..Default::default()
-    };
-    let named = vec![Holder::Person(id(holder))];
-    copy.seed([
-        (
-            lineage_key(&key),
-            lineage_row(row.place, row.stamp, &lineage, None),
-        ),
-        (holders_key(&key), holders_row(row.place, row.stamp, named)),
-        (key, row),
-    ]);
-}
-
 // HOLD-6. The stale delete predates both surviving versions. It still excludes
 // Carol's older write. The erase on the other key must outlive the import.
 #[test]
@@ -49,8 +29,6 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
             ("finance", vec![retained]),
         ],
     );
-    let kinds: Vec<_> = kinds_reg.iter().map(|d| d.what.clone()).collect();
-    let w = world("w1");
     let kept = RowKey::new(RETAINED, b"kept".to_vec());
     let erased = RowKey::new(RETAINED, b"erased".to_vec());
     let c = stamp_of("c", "carol", 10, "excluded");
@@ -60,43 +38,44 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
     let e = stamp_of("e", "eve", 25, "kept");
     let f = stamp_of("f", "frank", 30, "concurrent");
     let mut src = Copy::with_kinds("arch-src", kinds_reg.clone());
+    let kinds = src.declared_kinds();
     let owner = Owner::root(&mut src);
-
-    for key in [&kept, &erased] {
-        let (k, row) = version_beside_row(key, &payload(c, "too old"));
-        version(&mut src, k, row, "carol", None);
-    }
-    version(
-        &mut src,
-        erased.clone(),
-        payload(a, "erased-a15"),
-        "carol",
-        None,
-    );
     let mark = deletion(&kept, d);
-    let erase = Mark::Erased {
-        at: d.when,
-        case: erased.clone(),
-        stage: PresenceState::ErasedCompleteOnMachine,
-        detail: None,
-        kind: Some(RETAINED),
-    };
-    let erase_key = mark_key_of(&erased);
-    let (beside, bob) = version_beside_row(&kept, &payload(b, "kept-beside-b22"));
-    version(&mut src, beside.clone(), bob, "bob", None);
-    let eve = payload(e, "kept-live-e25");
-    version(
-        &mut src,
-        kept.clone(),
-        eve.clone(),
-        "eve",
-        Some(SealCause::SourceRedacted),
-    );
+    let erase = super::erased(&erased, world("w1"), d);
+    let (beside, bob) = version_beside_row(&kept, &version(&kept, b, "kept-beside-b22"));
+    let eve = version(&kept, e, "kept-live-e25");
+    let (old, stale) = version_beside_row(&kept, &version(&kept, c, "too old"));
+    let other = version_beside_row(&erased, &version(&erased, c, "too old"));
+    for ((key, row), holder, sealed) in [
+        ((old, stale), "carol", None),
+        (other, "carol", None),
+        (
+            (erased.clone(), version(&erased, a, "erased-a15")),
+            "carol",
+            None,
+        ),
+        ((beside.clone(), bob), "bob", None),
+        (
+            (kept.clone(), eve.clone()),
+            "eve",
+            Some(SealCause::SourceRedacted),
+        ),
+    ] {
+        let lin = Lineage {
+            sealed,
+            ..Default::default()
+        };
+        src.seed([
+            lineage(&key, row.stamp, &lin),
+            held_by(&key, row.stamp, holder),
+            (key, row),
+        ]);
+    }
     src.seed([
-        seen_draft(&erased, w, &history(&[a, c])).stamped(&a),
-        seen_draft(&kept, w, &history(&[e, b, c])).stamped(&e),
+        clock(&erased, a, &[a, c]),
+        clock(&kept, e, &[e, b, c]),
         (mark.key.clone(), mark.mark),
-        Draft::of(erase_key.clone(), KIND_ERASE_MARK, w, &erase).stamped(&d),
+        (erase.key.clone(), erase.mark),
     ]);
 
     let (archive, signer) = owner.export(&src, &kinds, 40);
@@ -107,15 +86,14 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
         now: Moment(45),
         by: id("owner"),
     };
-    let stale = |target: &RowKey| version_beside_key(target, VersionId::of_stamp(&c));
     let check_filtered = |view: &dyn View| {
-        assert_absent(view, &stale(&kept));
-        assert_absent(view, &stale(&erased));
+        assert_absent(view, &side(&kept, c));
+        assert_absent(view, &side(&erased, c));
         assert_absent(view, &erased);
         assert!(view.get(&seen_key(&erased)).is_none());
         assert!(view.get(&mark.key).is_none());
         assert!(matches!(
-            view.get(&erase_key).and_then(|row| row.read::<Mark>()),
+            view.get(&erase.key).and_then(|row| row.read::<Mark>()),
             Some(Mark::Erased { .. })
         ));
     };
@@ -125,14 +103,6 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
         assert_absent(view, &beside);
         assert!(view.get(&seen_key(&kept)).is_none());
         assert!(read_beside(view, &kept).is_empty());
-    };
-    let check_history = |got: VersionsSeen, concurrent: bool| {
-        let expected = if concurrent {
-            history(&[e, b, f])
-        } else {
-            history(&[e, b])
-        };
-        assert_eq!(got, expected);
     };
     enum Decision {
         Drop,
@@ -170,13 +140,16 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
             assert_eq!(r.why, WhyRetained::KindRetainedNotLive);
             if r.key == seen_key(&kept) {
                 let stored = Row::new(r.kind, r.place, r.stamp, r.body);
-                check_history(stored.read_in_form::<VersionsSeen>().unwrap(), false);
+                assert_eq!(
+                    stored.read_in_form::<VersionsSeen>().unwrap(),
+                    history(&[e, b])
+                );
             }
         }
 
         let stamp = stamp_of(name, "owner", 46, "decide");
         let concurrent = matches!(decision, Decision::Merge);
-        let frank = payload(f, "concurrent-live-f30");
+        let frank = version(&kept, f, "concurrent-live-f30");
         if concurrent {
             dst.seed([(kept.clone(), frank.clone())]);
         }
@@ -202,7 +175,7 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
         let siblings = read_beside(&after, &kept);
         assert_eq!(siblings.len(), 1 + usize::from(concurrent));
         let eve_key = if concurrent {
-            version_beside_key(&kept, VersionId::of_stamp(&e))
+            side(&kept, e)
         } else {
             kept.clone()
         };
@@ -225,6 +198,11 @@ fn owner_bring_in_sanitizes_and_retains_both_stand_retained_not_live_rows() {
             assert_eq!(owners.named, [Holder::Person(stamp.who)]);
             assert_eq!(lineage_of(&after, key).unwrap().sealed, sealed);
         }
-        check_history(read_seen(&after, &kept).unwrap(), concurrent);
+        let expected = if concurrent {
+            history(&[e, b, f])
+        } else {
+            history(&[e, b])
+        };
+        assert_eq!(read_seen(&after, &kept), Some(expected));
     }
 }

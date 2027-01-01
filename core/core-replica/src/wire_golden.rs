@@ -59,6 +59,13 @@ fn frame(unit: Unit, parts: &[&[u8]]) {
     let bytes = parts.concat();
     assert_eq!(encode(&unit), bytes);
     assert_eq!(decode(&bytes).unwrap(), unit);
+    if bytes[0] == 5 {
+        for extra in [0, 1] {
+            let mut extended = bytes.clone();
+            extended.push(extra);
+            assert_eq!(decode(&extended).unwrap_err().word, words::UNIT_FORMAT);
+        }
+    }
 }
 
 #[test]
@@ -125,6 +132,10 @@ fn act_frame_omits_the_actor_slot_until_format_two() {
     let body = [&b"\x00\x04edit\x01\xff\x21"[..], &[1; 33], &[1, 0, 0x80, 1]].concat();
     let signature = [3, 1, 0xab, 0xcd];
     frame(Unit::Act(act.clone()), &[&[1, 1], &body, &signature]);
+    let mut unnamed = vec![2];
+    unnamed.extend(postcard::to_allocvec(&Unit::Act(act.clone())).unwrap());
+    assert_eq!(decode(&unnamed).unwrap_err().word, words::UNIT_FORMAT);
+    assert_eq!(decode(&[3, 1]).unwrap_err().word, words::UNIT_FORMAT);
     act.body.actor = Some(id(2));
     frame(Unit::Act(act), &[&[2, 1], &body, &[1, 33, 1], &[2; 32], &signature]);
 }

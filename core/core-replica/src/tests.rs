@@ -1165,6 +1165,41 @@ mod replay_properties {
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
+    fn replay_notes(writes: &[(&str, u64)], order: &[usize]) {
+        let v = Vault::of(&["here", "a", "b", "c", "d"]);
+        let mut c = Copy::new("here", true, false);
+        let mut winner = None;
+        let mut sent = Vec::new();
+        for &i in order {
+            let (m, at) = writes[i];
+            let unit = note_unit(m, at, "n1", &format!("{m}-{at}"));
+            let candidate = (at, id(m), m);
+            let newer = Some(candidate) > winner;
+            winner = winner.max(Some(candidate));
+            let outcome = c.take(&v, mid(m), &unit).unwrap().0;
+            assert_eq!(outcome, if newer { Outcome::Applied } else { Outcome::Unchanged });
+            assert_eq!(c.take(&v, mid(m), &unit).unwrap(), (Outcome::Unchanged, vec![]));
+            let (time, _, source) = winner.unwrap();
+            let expected = row_by(source, time, NOTE, world("w1"), &format!("{source}-{time}"));
+            assert_eq!(c.view().get(&note_key("n1")), Some(expected));
+            sent.push((mid(m), unit));
+        }
+        let before = c.travelling();
+        for (from, unit) in sent.into_iter().rev() {
+            assert_eq!(c.take(&v, from, &unit).unwrap(), (Outcome::Unchanged, vec![]));
+        }
+        assert_eq!(c.travelling(), before);
+    }
+
+    #[test]
+    fn latest_write_survives_replay_in_reverse_including_ties() {
+        for writes in [vec![("a", 10), ("a", 30), ("a", 20)], vec![("a", 10), ("b", 10)]] {
+            for order in permutations(writes.len()) {
+                replay_notes(&writes, &order);
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig {
             rng_seed: RngSeed::Fixed(0x5250_2301),
@@ -1255,22 +1290,10 @@ mod replay_properties {
             times in prop::array::uniform4(1u64..6),
             order in prop::collection::vec(0usize..4, 1..10),
         ) {
-            let v = Vault::of(&["here", "a", "b", "c", "d"]);
-            let mut c = Copy::new("here", true, false);
-            let machines = ["a", "b", "c", "d"];
-            let mut winner = None;
-            for i in order.into_iter().chain(0..4) {
-                let m = machines[i];
-                let unit = note_unit(m, times[i], "n1", m);
-                let candidate = (times[i], id(m), m);
-                let newer = Some(candidate) > winner;
-                winner = winner.max(Some(candidate));
-                let outcome = c.take(&v, mid(m), &unit).unwrap().0;
-                prop_assert_eq!(outcome, if newer { Outcome::Applied } else { Outcome::Unchanged });
-                prop_assert_eq!(c.take(&v, mid(m), &unit).unwrap().0, Outcome::Unchanged);
-                let (at, _, source) = winner.unwrap();
-                prop_assert_eq!(c.view().get(&note_key("n1")), Some(row_by(source, at, NOTE, world("w1"), source)));
-            }
+            let writes: Vec<_> = ["a", "b", "c", "d"].into_iter().zip(times).collect();
+            let mut order = order;
+            order.extend(0..4);
+            replay_notes(&writes, &order);
         }
 
         #[test]

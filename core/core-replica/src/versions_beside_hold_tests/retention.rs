@@ -2,6 +2,10 @@
 // supersede those rows in the same commit that applies the seal.
 use super::*;
 
+fn replace_all(live: &mut Copy, fresh: &[Unit]) -> Snapshot {
+    replace(live, &Carriage::whole_vault(), fresh, &BTreeSet::new())
+}
+
 fn with_source(src: &RowKey) -> (Copy, Unit) {
     let mut live = copy_with_both_stand("b");
     live.seed([(src.clone(), version(src, written("a", 2), "source"))]);
@@ -26,106 +30,105 @@ fn assert_sealed(view: &dyn View, key: &RowKey) {
 
 #[test]
 fn retained_version_keeps_its_seal_only_while_it_stands() {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Peer {
-        WithSeal,
-        WithoutSeal,
-        SourceOnly,
-        ReplacedWithDelete,
-        OldDelete,
-        ReplacedMain,
-    }
-    use Peer::*;
     let src = entity_key(EntityId::of(&[b"source"]));
-    let key = RowKey::new(BS_TASK, b"derived".to_vec());
-    let a15 = version(&key, written("a", 15), "target");
-    let c10 = version(&key, written("c", 10), "derived");
-    let e25 = version(&key, written("e", 25), "settled");
-    let d20 = written("d", 20);
-    let sibling = side(&key, c10.stamp);
-    let copies = [
-        version_beside_row(&key, &c10),
-        held_by(&sibling, c10.stamp, "carol"),
+    let key = RowKey::new(BS_TASK, b"derived");
+    let main = version(&key, written("a", 15), "target");
+    let other = version(&key, written("c", 10), "derived");
+    let sibling = side(&key, other.stamp);
+    let history_before = [main.stamp, other.stamp];
+    let seen = clock(&key, main.stamp, &history_before);
+    let companions = [
+        version_beside_row(&key, &other),
+        held_by(&sibling, other.stamp, "carol"),
+        seen.clone(),
     ];
-    let seen = clock(&key, a15.stamp, &[a15.stamp, c10.stamp]);
-    for peer in [
-        WithSeal,
-        WithoutSeal,
-        SourceOnly,
-        ReplacedWithDelete,
-        OldDelete,
-        ReplacedMain,
+
+    let source = derived_from(&src);
+    let child = lineage(&sibling, other.stamp, &source);
+    let parent = lineage(&key, main.stamp, &source);
+    let independent = lineage(&sibling, other.stamp, &Lineage::default());
+    let sealed_child = lineage(&sibling, written("a", 22), &sealed(&src));
+    let held = (key.clone(), main.clone());
+
+    let send = |extra: Vec<(RowKey, Row)>| {
+        let mut with = companions.to_vec();
+        with.extend(extra);
+        carried(&key, &main, with)
+    };
+    // The source delete can arrive alone or alongside either version's lineage.
+    for (derived, peer) in [
+        (&sibling, None),
+        (&sibling, Some(send(vec![]))),
+        (&sibling, Some(send(vec![sealed_child]))),
+        (&key, Some(send(vec![parent.clone(), independent.clone()]))),
     ] {
         let (mut live, retention) = with_source(&src);
-        if peer == OldDelete {
-            let mut deleted = history(&[d20, c10.stamp]);
-            deleted.deletes.insert(VersionId::of_stamp(&d20));
-            let mark = deletion(&key, d20);
-            live.seed([
-                (mark.key, mark.mark),
-                seen_draft(&key, world("w1"), &deleted).stamped(&d20),
-            ]);
+        live.seed([held.clone()]);
+        live.seed(companions.clone());
+        if derived == &key {
+            live.seed([parent.clone(), independent.clone()]);
         } else {
-            live.seed([(key.clone(), a15.clone()), seen.clone()]);
+            live.seed([child.clone()]);
         }
-        if peer == ReplacedMain {
-            live.seed([lineage(&key, a15.stamp, &derived_from(&src))]);
-        } else {
-            live.seed(copies.clone());
-            live.seed([lineage(&sibling, c10.stamp, &derived_from(&src))]);
-        }
-        let mut fresh = vec![retention];
-        match peer {
-            WithSeal | WithoutSeal => {
-                let mut with = copies.to_vec();
-                with.push(seen.clone());
-                if peer == WithSeal {
-                    with.push(lineage(&sibling, written("a", 22), &sealed(&src)));
-                }
-                fresh.push(carried(&key, &a15, with));
-            }
-            SourceOnly => {}
-            ReplacedWithDelete => {
-                let x8 = version(&key, written("x", 8), "stale");
-                fresh.push(carried(
-                    &key,
-                    &e25,
-                    vec![
-                        version_beside_row(&key, &x8),
-                        clock(&key, e25.stamp, &[x8.stamp, e25.stamp]),
-                    ],
-                ));
-                fresh.push(Unit::DeleteMark(deletion(&key, d20)));
-            }
-            OldDelete | ReplacedMain => fresh.push(carried(&key, &e25, vec![])),
-        }
-
-        let after = replace(
-            &mut live,
-            &Carriage::whole_vault(),
-            &fresh,
-            &BTreeSet::new(),
-        );
+        let fresh: Vec<_> = std::iter::once(retention).chain(peer).collect();
+        let after = replace_all(&mut live, &fresh);
         assert!(after.get(&src).is_none());
-        match peer {
-            WithSeal | WithoutSeal | SourceOnly => {
-                assert_eq!(after.get(&key).as_ref(), Some(&a15));
-                assert_beside(&after, &key, &[&c10]);
-                assert_sealed(&after, &sibling);
-                assert_holder(&after, &sibling, "carol");
-                assert_eq!(
-                    read_seen(&after, &key),
-                    Some(history(&[a15.stamp, c10.stamp]))
-                );
-            }
-            ReplacedWithDelete | OldDelete | ReplacedMain => {
-                assert_solo(&after, &key, Some(&e25));
-                assert_absent(&after, &sibling);
-                assert!(after.get(&lineage_key(&key)).is_none());
-                assert!(after.get(&mark_key_in(TABLE_DELETE_MARK, &key)).is_none());
-            }
+        assert!(matches!(
+            after.get(&mark_key_of(&src)).and_then(|r| r.read::<Mark>()),
+            Some(Mark::Deleted {
+                by_retention: true,
+                ..
+            })
+        ));
+        assert_eq!(after.get(&key).as_ref(), Some(&main));
+        assert_beside(&after, &key, &[&other]);
+        assert_sealed(&after, derived);
+        if derived == &key {
+            assert_eq!(lineage_of(&after, &sibling), Some(Lineage::default()));
         }
+        assert_holder(&after, &sibling, "carol");
+        assert_eq!(read_seen(&after, &key), Some(history(&history_before)));
     }
+
+    let next = version(&key, written("e", 25), "settled");
+    let d20 = written("d", 20);
+    let mark = deletion(&key, d20);
+    let delete_seen = deletion_history(d20, &[other.stamp]);
+    let stale = version(&key, written("x", 8), "stale");
+    let with = vec![
+        version_beside_row(&key, &stale),
+        clock(&key, next.stamp, &[stale.stamp, next.stamp]),
+    ];
+    let [slot, holder, _] = companions;
+    let prior_mark = (mark.key.clone(), mark.mark.clone());
+    let prior_seen = seen_draft(&key, world("w1"), &delete_seen).stamped(&d20);
+    let settle = |live: &mut Copy, fresh: &[Unit]| {
+        let after = replace_all(live, fresh);
+        assert!(after.get(&src).is_none());
+        assert_solo(&after, &key, Some(&next));
+        assert_absent(&after, &sibling);
+        assert!(after.get(&lineage_key(&key)).is_none());
+        assert!(after.get(&mark_key_in(TABLE_DELETE_MARK, &key)).is_none());
+    };
+
+    let (mut live, retention) = with_source(&src);
+    live.seed([
+        held.clone(),
+        seen.clone(),
+        slot.clone(),
+        holder.clone(),
+        child.clone(),
+    ]);
+    let incoming = carried(&key, &next, with);
+    settle(&mut live, &[retention, incoming, Unit::DeleteMark(mark)]);
+
+    let (mut live, retention) = with_source(&src);
+    live.seed([prior_mark, prior_seen, slot, holder, child]);
+    settle(&mut live, &[retention, carried(&key, &next, vec![])]);
+
+    let (mut live, retention) = with_source(&src);
+    live.seed([held, seen, parent]);
+    settle(&mut live, &[retention, carried(&key, &next, vec![])]);
 }
 
 #[test]
@@ -295,56 +298,4 @@ fn erased_sibling_never_returns_or_advances_the_clock_outside_carriage() {
         assert_absent(&after, &sibling);
         assert_solo(&after, &key, expected);
     }
-}
-
-#[test]
-fn retention_seals_the_derived_main_and_keeps_its_independent_sibling() {
-    let src = entity_key(EntityId::of(&[b"source"]));
-    let key = RowKey::new(BS_TASK, b"derived".to_vec());
-    let a15 = version(&key, written("a", 15), "derived");
-    let c10 = version(&key, written("c", 10), "independent");
-    let sibling = side(&key, c10.stamp);
-    let with = vec![
-        lineage(&key, a15.stamp, &derived_from(&src)),
-        version_beside_row(&key, &c10),
-        lineage(&sibling, c10.stamp, &Lineage::default()),
-        held_by(&sibling, c10.stamp, "carol"),
-        clock(&key, a15.stamp, &[a15.stamp, c10.stamp]),
-    ];
-    let mut live = copy_with_both_stand("b");
-    live.seed([
-        (src.clone(), version(&src, written("a", 5), "source")),
-        (key.clone(), a15.clone()),
-    ]);
-    live.seed(with.clone());
-    let fresh = [
-        Unit::DeleteMark(memory_delete(&src, world("w1"), written("a", 20), true)),
-        carried(&key, &a15, with),
-    ];
-    let after = replace(
-        &mut live,
-        &Carriage::whole_vault(),
-        &fresh,
-        &BTreeSet::new(),
-    );
-    assert!(after.get(&src).is_none());
-    assert!(matches!(
-        after.get(&mark_key_of(&src)).and_then(|r| r.read::<Mark>()),
-        Some(Mark::Deleted {
-            by_retention: true,
-            ..
-        })
-    ));
-    assert_eq!(after.get(&key).as_ref(), Some(&a15));
-    assert_eq!(
-        lineage_of(&after, &key).unwrap().sealed,
-        Some(SealCause::SourceDropped)
-    );
-    assert_beside(&after, &key, &[&c10]);
-    assert_eq!(lineage_of(&after, &sibling), Some(Lineage::default()));
-    assert_holder(&after, &sibling, "carol");
-    assert_eq!(
-        read_seen(&after, &key),
-        Some(history(&[a15.stamp, c10.stamp]))
-    );
 }

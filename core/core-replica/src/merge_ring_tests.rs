@@ -82,7 +82,7 @@ mod crash_recovery {
     use super::*;
     use crate::delete_order_tests::{mark, mark_unit, text};
     use crate::receive::Outcome;
-    use crate::tests::{note_key, note_unit, register};
+    use crate::tests::{note_unit, register};
     use core_secret::FileKey;
     use core_store::Store;
     use std::sync::Arc;
@@ -131,42 +131,6 @@ mod crash_recovery {
         let x = disk.open();
         assert_eq!(x.travelling(), reference.travelling());
         assert!(set_aside_rows(&x.view()).is_empty());
-    }
-
-    #[test]
-    fn latest_write_survives_replay_in_reverse_including_ties() {
-        let v = Vault::of(&["a", "b", "x"]);
-        for writes in [
-            vec![("a", 10, "old"), ("a", 30, "newest"), ("a", 20, "middle")],
-            vec![("a", 10, "alpha"), ("b", 10, "beta")],
-        ] {
-            let units: Vec<_> = writes
-                .iter()
-                .map(|&(m, t, body)| (mid(m), note_unit(m, t, "n1", body)))
-                .collect();
-            let &(writer, at, body) = writes.iter().max_by_key(|&&(m, t, _)| (t, mid(m))).unwrap();
-            let winner = row_by(writer, at, crate::tests::NOTE, world("w1"), body);
-            for order in permutations(units.len()) {
-                let mut x = Copy::new("x", true, false);
-                for &i in &order {
-                    x.take(&v, units[i].0, &units[i].1).unwrap();
-                }
-                assert_eq!(
-                    x.view().get(&note_key("n1")).as_ref(),
-                    Some(&winner),
-                    "{order:?}"
-                );
-                let before = x.travelling();
-                for &i in order.iter().rev() {
-                    let (from, unit) = &units[i];
-                    assert_eq!(
-                        x.take(&v, *from, unit).unwrap(),
-                        (Outcome::Unchanged, vec![])
-                    );
-                }
-                assert_eq!(x.travelling(), before);
-            }
-        }
     }
 
     #[test]

@@ -50,6 +50,9 @@ fn a_delete_of_an_erased_entity_or_its_claim_cannot_reintroduce_metadata_or_requ
                 len: 17,
             };
             let unit = Unit::DeleteMark(mark.using_beside(vec![(slot, vec![bytes])]));
+            let encoded = crate::encode(&unit);
+            assert_eq!(encoded[0], crate::unit::UNIT_FORMAT_VERSIONS_BESIDE);
+            assert_eq!(crate::decode(&encoded).unwrap(), unit);
             let received = receive_with_all_bytes(
                 &view,
                 &unit,
@@ -271,6 +274,22 @@ fn same_write_seals_follow_promotion_demotion_and_delete() {
             clock(&key, new.stamp, &[old.stamp, new.stamp]),
         ],
     );
+    let Unit::Row(write) = &demote else {
+        unreachable!()
+    };
+    let bytes = CarriedUse {
+        hash: BlobHash::of(b"payload"),
+        len: 7,
+    };
+    let unit = Unit::Row(
+        write
+            .clone()
+            .using_beside(vec![(slot.clone(), vec![bytes])]),
+    );
+    let encoded = crate::encode(&unit);
+    assert_eq!(encoded[0], crate::unit::UNIT_FORMAT_VERSIONS_BESIDE);
+    assert_eq!(crate::decode(&encoded).unwrap(), unit);
+
     let a35 = written("a", 35);
     let mark = deletion(&key, a35);
     let seen = seen_draft(&key, world("w1"), &deletion_history(a35, &[old.stamp])).stamped(&a35);

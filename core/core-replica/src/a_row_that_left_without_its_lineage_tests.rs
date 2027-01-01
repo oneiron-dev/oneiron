@@ -135,6 +135,11 @@ impl Writes<'_> {
         record_key(rid)
     }
 
+    fn source(&mut self, at: u64, name: &str) -> RowKey {
+        let text = format!("restricted source {name}");
+        self.record(at, KIND_RECORD, &text, level::RESTRICTED, None)
+    }
+
     fn task(&mut self, at: u64, tag: &str, body: &str, source: &RowKey) -> [RowKey; 2] {
         let new = NewEntity {
             origin: format!("task/{tag}").into_bytes(),
@@ -198,13 +203,7 @@ struct Sample {
 
 fn sample(copy: &mut Copy, place: Place, tag: &str, at: u64) -> Sample {
     let mut w = Writes { copy, place };
-    let source = w.record(
-        at,
-        KIND_RECORD,
-        &format!("restricted source {tag}"),
-        level::RESTRICTED,
-        None,
-    );
+    let source = w.source(at, tag);
     let from = Some(&source);
     let plan = w.record(at + 1, PLAN, &format!("plan {tag}"), level::PRIVATE, from);
     let mark = w.table(at + 2, MARK, tag, &format!("applied {tag}"), from);
@@ -391,28 +390,11 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
 
 fn competing(copy: &mut Copy, place: Place, at: u64, side: &str) -> (RowKey, [RowKey; 4]) {
     let mut w = Writes { copy, place };
-    let source = w.record(
-        at,
-        KIND_RECORD,
-        &format!("source {side}"),
-        level::RESTRICTED,
-        None,
-    );
+    let source = w.source(at, side);
     let [task, edit] = w.task(at + 1, "shared", side, &source);
-    let mark = w.table(
-        at + 2,
-        MARK,
-        "shared",
-        &format!("mark {side}"),
-        Some(&source),
-    );
-    let form = w.table(
-        at + 3,
-        FORM,
-        "shared",
-        &format!("form {side}"),
-        Some(&source),
-    );
+    let from = Some(&source);
+    let mark = w.table(at + 2, MARK, "shared", &format!("mark {side}"), from);
+    let form = w.table(at + 3, FORM, "shared", &format!("form {side}"), from);
     (source, [task, edit, mark, form])
 }
 
@@ -540,27 +522,8 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
     let mut a = machine("a");
     v.machines.set_home(a.me);
     let log = sample(&mut a, log_place(), "house-log", 10);
-    let mut forms = Vec::new();
-    for (at, name) in [(32, "w1"), (34, "w2"), (36, "w3")] {
-        let mut w = Writes {
-            copy: &mut a,
-            place: world(name),
-        };
-        let src = w.record(
-            at,
-            KIND_RECORD,
-            &format!("world source {name}"),
-            level::RESTRICTED,
-            None,
-        );
-        let form = w.table(at + 1, FORM, name, &format!("form {name}"), Some(&src));
-        forms.push((form, src));
-    }
-    let mut w = Writes {
-        copy: &mut a,
-        place: world("w1"),
-    };
-    let call = w.table(45, CALL, "world-w1", "call at w1", Some(&forms[0].1));
+    let worlds = [(30, "w1"), (40, "w2"), (50, "w3")]
+        .map(|(at, name)| sample(&mut a, world(name), name, at));
     log.check_scope(&a);
 
     let mut initial = machine("b");
@@ -574,10 +537,9 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
     for b in [&initial, &updated, &replaced] {
         log.check(b);
         log.check_scope(b);
-        for (key, src) in &forms {
-            assert_source(&b.view(), key, src);
+        for rows in &worlds {
+            rows.check(b);
         }
-        assert_source(&b.view(), &call, &forms[0].1);
         assert_eq!(holding_digest(&all), holding_digest(&full(b, &v, &a)));
     }
 }
@@ -677,15 +639,11 @@ fn a_mark_at_the_logs_place_reaches_every_machine_its_row_reaches() {
         Some(&src),
     );
     let held = record(place, 12, "held at log", level::PRIVATE, None);
-    let decl = a.kinds.get(&HELD).unwrap();
-    let (rid, batch) = put_record(&a.view(), decl, &a.cx(12), held).unwrap();
+    let decl = w.copy.kinds.get(&HELD).unwrap();
+    let (rid, batch) = put_record(&w.copy.view(), decl, &w.copy.cx(12), held).unwrap();
     let held = record_key(rid);
-    a.write(12, batch);
+    w.copy.write(12, batch);
 
-    let mut w = Writes {
-        copy: &mut a,
-        place,
-    };
     let memory = w.record(
         13,
         KIND_RECORD,
@@ -700,11 +658,7 @@ fn a_mark_at_the_logs_place_reaches_every_machine_its_row_reaches() {
         place,
         &"to delete via replica".to_owned(),
     );
-    a.write(14, Batch::new().put(note));
-    let mut w = Writes {
-        copy: &mut a,
-        place,
-    };
+    w.copy.write(14, Batch::new().put(note));
     let erased = w.record(15, KIND_RECORD, "to erase at log", level::PRIVATE, None);
 
     let mut admitted = Vec::new();
