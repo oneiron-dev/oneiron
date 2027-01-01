@@ -1,8 +1,8 @@
 //! Exercise opt-in fusion through the same Gate and reader grants as a normal ask.
 
 use crate::set_up::{
-    ask, ask_answer, ask_by, by_leg, effort_plan, elsewhere, home, indexed_records, installed,
-    light, medium, opened, ran, recall_build, record, record_at,
+    Changed, ask, ask_answer, ask_by, by_leg, effort_plan, elsewhere, home, indexed_records,
+    installed, light, medium, opened, ran, recall_build, record, record_at,
 };
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::CompiledBody;
@@ -31,10 +31,7 @@ fn with_physics(physics_body: impl CompiledBody + Send + Sync + 'static) -> Vaul
 }
 
 fn query(question: &str) -> AskArgs {
-    AskArgs {
-        plan: Some(PlanAsked::Shipped { name: PLAN.into() }),
-        ..light(question)
-    }
+    light(question).with(|q| q.plan = Some(PlanAsked::Shipped { name: PLAN.into() }))
 }
 
 fn complete(reply: &Reply) -> &PlanRan {

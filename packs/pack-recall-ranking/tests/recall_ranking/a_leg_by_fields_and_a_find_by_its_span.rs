@@ -13,7 +13,6 @@ use core_pack_api::{Answer, Declaration, Version};
 use host_node::shape::schema;
 use pack_recall_ranking::forms::{
     ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Reply, ServedText,
-    TimeWindow,
 };
 use pack_recall_ranking::plan::{NotRun, Span};
 use pack_recall_ranking::turn_fold::{MESSAGE, TURN};
@@ -166,10 +165,7 @@ fn a_ranked_leg_by_a_field_answers_as_a_place_that_holds_only_those_turns() {
     });
     let of_the_place = json!({ "read": read, "rows": 25, "inside": [elsewhere()] });
     let of_all = ranked(json!({ "read": read, "rows": 25 }));
-    let own = AskArgs {
-        plan: None,
-        ..of_all.clone()
-    };
+    let own = of_all.clone().with(|q| q.plan = None);
     let asked = [ranked(of_the_user), ranked(of_the_place), of_all, own];
     let [of_the_user, of_the_place, of_all, own] = asked.map(|asked| ask(&mut vault, &asked));
 
@@ -395,10 +391,7 @@ fn recall_ask_renders_all_five_formats_and_preserves_critical_rows() {
 
 fn ordered_walk(order: &Value, reader_tokens: u64) -> AskArgs {
     let process = json!([{ "Order": { "rows": order } }]);
-    AskArgs {
-        reader_tokens: Some(reader_tokens),
-        ..by("", once(json!([{ "read": WALK }]), process))
-    }
+    by("", once(json!([{ "read": WALK }]), process)).with(|q| q.reader_tokens = Some(reader_tokens))
 }
 
 #[test]
@@ -449,10 +442,7 @@ fn a_part_that_finds_no_room_does_not_end_a_list_that_fills_the_budget() {
     let by_the_arm: Vec<_> = found.iter().map(|(key, span)| (key, *span)).collect();
     hands_in(&steps, &by_the_arm);
     let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(&long) as u64;
-    let asked = AskArgs {
-        reader_tokens: Some(2 * tokens - 1),
-        ..gather(&json!({ "read": WALK }))
-    };
+    let asked = gather(&json!({ "read": WALK })).with(|q| q.reader_tokens = Some(2 * tokens - 1));
     let reply = ask(&mut vault, &asked);
     let mut fit = found.iter().map(|(key, _)| key).collect::<Vec<_>>();
     let key = fit.remove(1).clone();
@@ -567,11 +557,7 @@ fn rows_of_one_moment_stand_as_the_vault_learned_them_and_the_seed_is_none_of_th
     assert!(!learned.is_sorted(), "their keys are in another order");
     for with in [&[("take", "first")][..], &[]] {
         let asked = ArmAsked {
-            window: Some(TimeWindow {
-                from_ms: Some(spring - DAY),
-                until_ms: Some(spring + DAY),
-                clock: Clock::Occurred,
-            }),
+            window: Some(between(Some(spring - DAY), Some(spring + DAY), Clock::Occurred)),
             with: owned(with),
             ..ArmAsked::default()
         };
@@ -585,20 +571,13 @@ fn rows_of_one_moment_stand_as_the_vault_learned_them_and_the_seed_is_none_of_th
 fn no_arm_answers_a_turn_it_is_asked_from_through_a_message_of_it() {
     let (mut vault, steps) = opened_with_talk();
     let [seed, first, second, next, _] = conversation(&mut vault, home());
-    let window = TimeWindow {
-        from_ms: Some(SAID),
-        until_ms: None,
-        clock: Clock::Learned,
-    };
+    let window = between(Some(SAID), None, Clock::Learned);
     for kinds in [vec![], vec![Name::new(TURN)]] {
         let leg = json!({
             "read": arms::TIME, "rows": 1, "with": { "take": "first" }, "seeds": [seed],
             "window": window
         });
-        let asked = AskArgs {
-            kinds: kinds.clone(),
-            ..gather(&leg)
-        };
+        let asked = gather(&leg).with(|q| q.kinds = kinds.clone());
         let reply = ask(&mut vault, &asked);
         assert_eq!(served(&reply), [&next], "{kinds:?}: {reply:?}");
         assert_eq!(ran(&reply).legs, [made(1, arms::TIME.as_str(), 1)]);
@@ -656,10 +635,7 @@ fn a_message_that_comes_back_as_itself_is_answered_by_a_leg_asked_from_its_turn(
             "read": arms::WORDS, "question": "heron", "rows": 1, "seeds": [seed],
             "kinds": of_the_leg
         });
-        let asked = AskArgs {
-            kinds: of_the_ask,
-            ..gather(&leg)
-        };
+        let asked = gather(&leg).with(|q| q.kinds = of_the_ask);
         let reply = ask_by(&mut vault, who, &asked);
         assert_eq!(served(&reply), [answered], "{asked:?}: {reply:?}");
     }

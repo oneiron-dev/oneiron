@@ -1,5 +1,5 @@
 use super::replies_of_today::{EMBEDDER, NOW, Vault};
-use super::stand_in_tests::{ask, cx, id, light, place, step, try_ask};
+use super::stand_in_tests::{Changed, ask, cx, id, light, place, step, try_ask};
 use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
 use crate::forms::{AskArgs, Mark, Read, Reply, Step, Why};
 use crate::{FLOOR_STRONG, FLOOR_WEAK, declaration, floor_pair, keys, words};
@@ -262,10 +262,7 @@ fn abstaining_counts_only_rows_actually_withheld() {
         assert_eq!(reply.withheld_by_floor, withheld);
     }
     vault.near = vault.hits(low);
-    let one = AskArgs {
-        rows: Some(1),
-        ..args("a walrus")
-    };
+    let one = args("a walrus").with(|q| q.rows = Some(1));
     let first = step(&under(10, 90), &vault, None, Step::Search(one));
     let next = step(&under(60, 70), &vault, first.handle, Step::Continue);
     assert_eq!(

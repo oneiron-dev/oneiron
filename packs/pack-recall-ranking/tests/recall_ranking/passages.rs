@@ -7,8 +7,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::RowKey;
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Cut, CutWhy, Mark, Read, ReadMade, Reply, ServedText, Step, StepArgs,
-    TimeWindow,
+    AskArgs, Clock, CutWhy, Mark, Read, ReadMade, Reply, ServedText, Step, StepArgs, TimeWindow,
 };
 use pack_recall_ranking::{keys, verbs};
 use proofs_host::{LetIn, Vault, decode, done};
@@ -84,10 +83,7 @@ fn recall_step_expand_returns_document_ladder_sections_and_text() {
         assert_eq!(reply.reads, ladder(1));
     }
 
-    let restricted = AskArgs {
-        inside: vec![elsewhere()],
-        ..light("survey")
-    };
+    let restricted = light("survey").with(|q| q.inside = vec![elsewhere()]);
     let other = step(&mut vault, None, Step::Search(restricted));
     let outside = step(&mut vault, other.handle, open(whole));
     assert!(outside.rows.is_empty() && outside.empty.is_some());
@@ -148,10 +144,7 @@ fn long_row_serves_matching_middle_passage_and_steps_to_whole() {
     let other = (&texts[1 - at], reply.rows[1 - at].text.as_str());
     assert_eq!(other, (&ServedText::Whole, "a heron by the river"));
     let mut written = |form: &str| {
-        let asked = AskArgs {
-            form: Some(form.into()),
-            ..asked.clone()
-        };
+        let asked = asked.clone().with(|q| q.form = Some(form.into()));
         ask(&mut vault, &asked).text.expect("the rows as text")
     };
     let text = written("txt");
@@ -198,10 +191,7 @@ fn long_row_serves_matching_middle_passage_and_steps_to_whole() {
     let key = claim(&mut vault, subject, "preference.bird", "herons", "c1");
     withdraw(&mut vault, &key);
     let withdrawn = step(&mut vault, None, expand(&key));
-    let cut = Cut {
-        key,
-        why: CutWhy::Withdrawn,
-    };
+    let cut = cut_of(key, CutWhy::Withdrawn);
     assert_eq!((withdrawn.rows, withdrawn.cut), (Vec::new(), vec![cut]));
 }
 
@@ -223,11 +213,7 @@ fn spent(reply: &Reply) -> usize {
 fn twenty_long_turns_all_fit_reader_budget_as_passages() {
     let mut v = opened();
     let mut expected = long_turns(&mut v, 20);
-    let asked = AskArgs {
-        rows: Some(20),
-        reader_tokens: Some(8192),
-        ..light("heron")
-    };
+    let asked = light("heron").with(|q| q.rows = Some(20)).with(|q| q.reader_tokens = Some(8192));
     for (limit, rows) in [(None, 20), (Some(0), 4)] {
         if let Some(n) = limit {
             v.put_setting(keys::PASSAGE_TOKENS, Value::Int(n));
@@ -260,10 +246,7 @@ fn twenty_long_turns_all_fit_reader_budget_as_passages() {
         "brief",
         &talk("Later.", "the heron again", 150),
     ));
-    let few = AskArgs {
-        reader_tokens: Some(100),
-        ..asked
-    };
+    let few = asked.with(|q| q.reader_tokens = Some(100));
     let mut reply = step(&mut v, None, Step::Search(few));
     while !reply.rows.is_empty() {
         assert!(spent(&reply) <= 100);
@@ -318,10 +301,7 @@ fn an_ask_that_says_no_rows_fills_the_readers_budget_and_a_widen_serves_more() {
 fn an_ask_that_says_0_rows_is_cut_by_the_vaults_budget_as_one_that_says_none() {
     let mut vault = yesterday(20);
     let [none, zero] = [None, Some(0)].map(|rows| {
-        let asked = AskArgs {
-            rows,
-            ..light("heron")
-        };
+        let asked = light("heron").with(|q| q.rows = rows);
         output(&mut vault, &asked)
     });
     assert_eq!(none, zero);
@@ -367,11 +347,7 @@ fn passage_setting_whole_rows_matches_today_byte_for_byte() {
     let short = record(&mut vault, "short", "a heron by the river");
     vault.machine.at(TODAY);
     let form = Some("txt".to_string());
-    let asked = AskArgs {
-        form,
-        reader_tokens: Some(3_000),
-        ..light("heron")
-    };
+    let asked = light("heron").with(|q| q.form = form).with(|q| q.reader_tokens = Some(3_000));
     let by_default = output(&mut vault, &asked);
     assert_eq!(exactly::<LegacyReply>(&by_default).3.len(), 1);
     vault.put_setting(keys::PASSAGE_TOKENS, Value::Int(0));
@@ -484,11 +460,7 @@ fn a_spread_goes_by_the_time_a_claim_holds_and_cuts_a_window_into_equal_parts() 
         }
     }
     let (from_ms, until_ms) = (Some(from), Some(from + 5 * DAY));
-    let window = Some(TimeWindow {
-        from_ms,
-        until_ms,
-        clock: Clock::Occurred,
-    });
+    let window = Some(between(from_ms, until_ms, Clock::Occurred));
     for (window, stretches) in [(None, 5), (window, 5), (window, 15)] {
         let asked = AskArgs {
             kinds: vec![KIND_CLAIM],

@@ -79,10 +79,7 @@ fn recall_floor_calibrate_persists_probed_and_fallback_and_setting_override_wins
             .unwrap();
         leg.with
             .insert("binding".into(), key.fingerprint().to_hex());
-        AskArgs {
-            plan: Some(PlanAsked::Written(plan)),
-            ..asked.clone()
-        }
+        asked.clone().with(|q| q.plan = Some(PlanAsked::Written(plan)))
     };
     assert_eq!(ask(&mut vault, &bound(&binding)).withheld_by_floor, 1);
     let changes: &[fn(&mut ProbeBindingKey)] = &[

@@ -121,14 +121,8 @@ fn a_row_outside_the_places_named_is_not_served_and_moves_no_count_score_or_walk
             let asks = [
                 asked("heron", Effort::Light, places),
                 asked("heron", Effort::High, places),
-                AskArgs {
-                    seeds: seeds.clone(),
-                    ..asked("quarterly invoices", Effort::Max, places)
-                },
-                AskArgs {
-                    window: Some(TimeWindow::default()),
-                    ..asked("", Effort::Light, places)
-                },
+                asked("quarterly invoices", Effort::Max, places).with(|q| q.seeds = seeds.clone()),
+                asked("", Effort::Light, places).with(|q| q.window = Some(TimeWindow::default())),
                 by_legs_that_name_places("heron", places),
             ];
             let replies = asks.map(|args| {
@@ -240,10 +234,7 @@ fn a_loop_of_steps_stays_inside_the_places_its_search_named() {
         let keys: Vec<RowKey> = reply.rows.into_iter().map(|row| row.key).collect();
         (keys, reply.handle)
     };
-    let search = AskArgs {
-        rows: Some(1),
-        ..asked("heron", Effort::Light, &[alpha()])
-    };
+    let search = asked("heron", Effort::Light, &[alpha()]).with(|q| q.rows = Some(1));
     let (first, handle) = step(None, Step::Search(search));
     let (second, handle) = step(handle, Step::Continue);
     let (third, handle) = step(handle, Step::Continue);
@@ -261,10 +252,7 @@ const NO_FRAME: &str = "the readers of this act lack read sight at its place";
 const NO_TARGET: &str = "this reader may not read a required target place";
 
 fn required(places: &[Place]) -> AskArgs {
-    AskArgs {
-        required_places: places.to_vec(),
-        ..light("heron")
-    }
+    light("heron").with(|q| q.required_places = places.to_vec())
 }
 
 #[track_caller]
@@ -409,10 +397,7 @@ fn recall_ask_required_places_enforces_all_semantics_and_audience_meet() {
     assert_eq!(served(&narrow), [&a]);
     let disjoint = ask(
         &mut v,
-        &AskArgs {
-            inside: vec![beta()],
-            ..args.clone()
-        },
+        &args.clone().with(|q| q.inside = vec![beta()]),
     );
     assert_eq!(disjoint.mark, Mark::Full);
     assert!(disjoint.rows.is_empty());
@@ -474,10 +459,7 @@ fn widen_with_saved_plan_refuses_unauthorized_required_places_before_reading_sto
             plan: saved.plan,
             version: None,
         };
-        let args = AskArgs {
-            plan: Some(plan),
-            ..required(&[target])
-        };
+        let args = required(&[target]).with(|q| q.plan = Some(plan));
         let search = StepArgs {
             handle: None,
             step: Step::Search(args),

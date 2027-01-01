@@ -2,7 +2,7 @@ use crate::set_up::*;
 use core_memory::shapes::KIND_CLAIM;
 use core_pack_api::rows::store::RowKey;
 use pack_recall_ranking::arms;
-use pack_recall_ranking::forms::{AskArgs, Clock, CutWhy, Reply, TimeWindow};
+use pack_recall_ranking::forms::{AskArgs, Clock, CutWhy, Reply};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -38,19 +38,9 @@ fn a_replaced_claim_is_cut_with_the_key_of_the_claim_that_replaced_it() {
         (&old, (CutWhy::Replaced, Some(&newer))),
         (&gone, (CutWhy::Withdrawn, None)),
     ]);
-    let window = TimeWindow {
-        from_ms: None,
-        until_ms: None,
-        clock: Clock::Learned,
-    };
-    let by_time = AskArgs {
-        window: Some(window),
-        ..light("")
-    };
-    let claims = |args| AskArgs {
-        kinds: vec![KIND_CLAIM],
-        ..args
-    };
+    let window = between(None, None, Clock::Learned);
+    let by_time = light("").with(|q| q.window = Some(window));
+    let claims = |args: AskArgs| args.with(|q| q.kinds = vec![KIND_CLAIM]);
     for asked in [light("tea"), by_time] {
         let reply = ask(&mut vault, &claims(asked));
         assert_eq!(served(&reply), [&newer]);

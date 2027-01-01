@@ -22,10 +22,7 @@ fn heron_by(id: Id) -> AskArgs {
         plan: id,
         version: None,
     });
-    AskArgs {
-        plan,
-        ..medium("heron")
-    }
+    medium("heron").with(|q| q.plan = plan)
 }
 
 #[track_caller]
@@ -160,10 +157,7 @@ fn the_version_a_caller_names_answers_whatever_the_setting_says() {
     let refusal = refused(ask_answer(&mut vault, None, &nobody_saved, home()));
     assert_eq!(refusal.word, words::NO_SUCH_PLAN);
     let version = Some(1);
-    let by_number = AskArgs {
-        plan: Some(PlanAsked::Saved { plan: id, version }),
-        ..medium("heron")
-    };
+    let by_number = medium("heron").with(|q| q.plan = Some(PlanAsked::Saved { plan: id, version }));
     let refusal = refused(ask_answer(&mut vault, None, &by_number, home()));
     assert_eq!(refusal.word, words::INPUT_REFUSED);
 
@@ -259,10 +253,7 @@ fn a_saved_plan_is_a_candidate_of_no_ask() {
     record(&mut vault, "r2", "the old mill");
     vault.machine.at(TODAY);
     let [plain, window, kinds] = candidate_probes("heron", 3, TODAY - 2 * DAY, vec![kinds::PLAN]);
-    let other = AskArgs {
-        question: "zebrafinch".into(),
-        ..plain.clone()
-    };
+    let other = plain.clone().with(|q| q.question = "zebrafinch".into());
     let asks = [plain, other, window, kinds];
     let answers = |vault: &mut Vault| {
         let all = asks.each_ref();
@@ -328,11 +319,7 @@ fn recall_step_continue_and_widen_stay_on_shipped_setting_plan() {
     record(&mut vault, "r1", "heron at the mill");
     record(&mut vault, "r2", "heron by the weir");
     record_at(&mut vault, "r3", "heron", elsewhere());
-    let args = AskArgs {
-        rows: Some(1),
-        inside: vec![home()],
-        ..medium("heron")
-    };
+    let args = medium("heron").with(|q| q.rows = Some(1)).with(|q| q.inside = vec![home()]);
     let plans = effort_plan("medium", "shipped:scoped_lexical_v1");
     vault.put_setting(keys::EFFORT_PLANS, plans);
     let first = step(&mut vault, None, Step::Search(args.clone()));
@@ -361,10 +348,7 @@ fn the_steps_of_a_loop_stay_on_the_version_its_search_ran_by() {
     for n in ["r1", "r2", "r3"] {
         record(&mut vault, n, &format!("heron {n}"));
     }
-    let one = Step::Search(AskArgs {
-        rows: Some(1),
-        ..medium("heron")
-    });
+    let one = Step::Search(medium("heron").with(|q| q.rows = Some(1)));
     let by_its_own = step(&mut vault, None, one);
     let first = save_plan(&mut vault, None, None, words_plan("first", 1), home());
     let id = first.plan;

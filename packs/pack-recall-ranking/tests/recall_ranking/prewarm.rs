@@ -1,4 +1,4 @@
-use crate::set_up::{capture_runs, home, light, opened, record, record_at, served};
+use crate::set_up::{Changed, capture_runs, home, light, opened, record, record_at, served};
 use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::decls::grant::{Holder, roles};
@@ -306,10 +306,7 @@ fn b17_fix_hold_scope_key_ignores_scope_at_but_binds_sights_and_reader() {
         assert_ne!(scope_key(&cx, &args, other, thread), base);
         assert_ne!(scope_key(&cx, &args, room, other), base);
     }
-    let five = AskArgs {
-        rows: Some(5),
-        ..args
-    };
+    let five = args.with(|q| q.rows = Some(5));
     assert_ne!(scope_key(&cx, &five, room, thread), base);
 }
 

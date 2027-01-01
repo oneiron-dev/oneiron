@@ -15,8 +15,8 @@ use core_pack_api::{
 use core_secret::KeyHandle;
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
-    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, Reply, Signal, Step,
-    StepArgs, TimeWindow, Why, names,
+    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, CutWhy, Mark, Part, Reply, Signal, Step, StepArgs,
+    Why, names,
 };
 use pack_recall_ranking::plan::{NotRun, Plan, of_effort};
 use pack_recall_ranking::{arms, body, declaration, keys, verbs, words};
@@ -134,10 +134,7 @@ fn by_shipped(name: &str, question: &str) -> AskArgs {
 
 fn by_its_own_plan(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
     let plan = by_shipped("medium", "").plan;
-    let args = AskArgs {
-        plan,
-        ..args.clone()
-    };
+    let args = args.clone().with(|q| q.plan = plan);
     Reply {
         plan: None,
         ..ask_by(vault, who, &args)
@@ -223,10 +220,7 @@ fn a_key_an_arm_hands_in_gives_nobody_its_row() {
     for reply in [asked, step] {
         assert_eq!(served(&reply), [&sign], "{reply:?}");
         assert_eq!(ran(&reply).legs, [made(1, "quotes.find", 1)]);
-        let cut = Cut {
-            key: withdrawn.clone(),
-            why: CutWhy::Withdrawn,
-        };
+        let cut = cut_of(withdrawn.clone(), CutWhy::Withdrawn);
         assert_eq!(reply.cut, [cut]);
         let bytes = encode(&reply);
         for key in [&hidden, &of_nothing] {
@@ -265,28 +259,15 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
     let ida = vault.let_in("ida", Some(home()));
     let ranked = ask_by(&mut vault, Some(ida.key), &medium("heron"));
 
-    let of_heron = ArmAsked {
-        question: "heron".into(),
-        ..ArmAsked::default()
-    };
-    let window = TimeWindow {
-        from_ms: Some(TODAY - 40 * DAY),
-        until_ms: Some(TODAY - DAY),
-        clock: Clock::Learned,
-    };
-    let in_window = ArmAsked {
-        window: Some(window),
-        ..ArmAsked::default()
-    };
+    let of_heron = ArmAsked::default().with(|q| q.question = "heron".into());
+    let window = between(Some(TODAY - 40 * DAY), Some(TODAY - DAY), Clock::Learned);
+    let in_window = ArmAsked::default().with(|q| q.window = Some(window));
     let first = ArmAsked {
         rows: Some(2),
         with: [("take".into(), "first".into())].into(),
         ..in_window.clone()
     };
-    let from = |seed: &RowKey| ArmAsked {
-        seeds: vec![seed.clone()],
-        ..ArmAsked::default()
-    };
+    let from = |seed: &RowKey| ArmAsked::default().with(|q| q.seeds = vec![seed.clone()]);
     let miller = RowKey::by_id(TABLE_ENTITY, somebody);
     for (arm, asked, found, stopped) in [
         (arms::WORDS, of_heron.clone(), vec![&heron, &note], false),
@@ -304,10 +285,7 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
     }
 
     let [a, b] = ["r4", "r5"].map(|id| derived(&mut vault, id, "a note", &barn));
-    let repeated = ArmAsked {
-        seeds: vec![note.clone(), a, note, b],
-        ..ArmAsked::default()
-    };
+    let repeated = ArmAsked::default().with(|q| q.seeds = vec![note.clone(), a, note, b]);
     let found: ArmRows = at_home(&mut vault, Some(ida.key), arms::SOURCES, &repeated);
     let scores = found.rows.into_iter().map(|r| (r.key, r.score));
     assert!(scores.eq([(barn, 2.0), (heron, 1.0)]));
@@ -490,10 +468,7 @@ fn a_program_is_told_the_readers_budget_its_caller_said() {
         const rows = [{ row: 0, score: "reader_tokens" in asked ? asked.reader_tokens : -1 }];
         finish(JSON.stringify({ operations: [{ Order: { rows } }], next: "Return" }));"#;
     for (said, told) in [(None, -1.0), (Some(0), 0.0), (Some(8_192), 8_192.0)] {
-        let args = AskArgs {
-            reader_tokens: said,
-            ..by("heron", thinks(code))
-        };
+        let args = by("heron", thinks(code)).with(|q| q.reader_tokens = said);
         let reply = ask(&mut vault, &args);
         assert_eq!(reply.rows[0].score, told, "{said:?}: {reply:?}");
     }
@@ -619,10 +594,7 @@ fn a_callers_legs_keep_their_names_in_the_round_after_a_program() {
         { "process": { "Program": { "code": goes_on } } },
         { "gather": legs, "process": { "Fixed": { "operations": [], "next": "Return" } } }
     ]);
-    let args = AskArgs {
-        rows: Some(10),
-        ..by("heron", rounds)
-    };
+    let args = by("heron", rounds).with(|q| q.rows = Some(10));
     let reply = ask(&mut vault, &args);
     let legs = [made(2, "first_words", 2), made(2, "second_words", 1)];
     assert_eq!(ran(&reply).legs, legs);
@@ -738,10 +710,7 @@ fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
     ] {
         bind_embedder(&steps, embedded, u64::MAX);
         let said = rounds.to_string();
-        let asked = AskArgs {
-            deadline_ms: Some(1_000),
-            ..by("heron", rounds)
-        };
+        let asked = by("heron", rounds).with(|q| q.deadline_ms = Some(1_000));
         let reply = ask(&mut vault, &asked);
         assert_eq!(
             (served(&reply), reply.mark),
@@ -771,18 +740,12 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
     let plain = medium("heron 3");
     let named = ask(&mut vault, &by_shipped("unicode_v3", "heron 3"));
     assert_eq!((&*ran(&named).name, named.mark), ("unicode_v3", Mark::Full));
-    let unsaid = AskArgs {
-        effort: None,
-        ..plain.clone()
-    };
+    let unsaid = plain.clone().with(|q| q.effort = None);
     for args in [&plain, &unsaid] {
         assert_eq!(ask(&mut vault, args), named);
     }
 
-    let with_a_vector = AskArgs {
-        vector: Some(vec![1.0, 0.0]),
-        ..plain.clone()
-    };
+    let with_a_vector = plain.clone().with(|q| q.vector = Some(vec![1.0, 0.0]));
     let own = by_its_own_plan(&mut vault, None, &with_a_vector);
     assert_eq!(ask(&mut vault, &with_a_vector), own);
     let own = by_its_own_plan(&mut vault, None, &plain);
@@ -794,10 +757,7 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
     let own = by_its_own_plan(&mut vault, Some(ida.key), &plain);
     assert_eq!(ask_by(&mut vault, Some(ida.key), &plain), own);
     for effort in ["light", "high", "xhigh", "max", "call"] {
-        let other = AskArgs {
-            effort: Some(effort.into()),
-            ..plain.clone()
-        };
+        let other = plain.clone().with(|q| q.effort = Some(effort.into()));
         assert_eq!(ask(&mut vault, &other).plan, None, "{effort}");
     }
 }
@@ -806,10 +766,7 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
 fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_before_it() {
     let (mut vault, _) = opened_with_programs();
     herons(&mut vault, 6);
-    let args = AskArgs {
-        rows: Some(2),
-        ..medium("heron")
-    };
+    let args = medium("heron").with(|q| q.rows = Some(2));
     let first = step(&mut vault, None, Step::Search(args.clone()));
 
     let plan = Plan {

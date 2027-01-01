@@ -10,8 +10,8 @@ use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, PlanSaveArgs, PlanSaved, Reply, Step, StepArgs, StoredVector, TimeWindow,
-    VersionNamed,
+    ArmAsked, AskArgs, Clock, Cut, CutWhy, OutcomePutArgs, PlanSaveArgs, PlanSaved, Reply,
+    StatsArgs, Step, StepArgs, StoredVector, TimeWindow, VersionNamed,
 };
 use pack_recall_ranking::plan::{LegMade, Plan, PlanRan};
 use pack_recall_ranking::{body, declaration, verbs};
@@ -204,12 +204,21 @@ pub fn light(question: &str) -> AskArgs {
     }
 }
 
+/// An ask with some field changed, the rest as the ask it starts from says.
+pub trait Changed: Sized {
+    fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+}
+impl Changed for AskArgs {}
+impl Changed for ArmAsked {}
+impl Changed for OutcomePutArgs {}
+impl Changed for StatsArgs {}
+
 pub fn by_leg(question: &str, leg: serde_json::Value) -> AskArgs {
     let rounds = once(json!([leg]), json!([]));
-    AskArgs {
-        effort: Some("light".into()),
-        ..by(question, rounds)
-    }
+    by(question, rounds).with(|q| q.effort = Some("light".into()))
 }
 
 pub fn expand(key: &RowKey) -> Step {
@@ -356,6 +365,18 @@ pub fn capture_runs(vault: &mut Vault) {
     );
 }
 
+pub fn between(from_ms: Option<u64>, until_ms: Option<u64>, clock: Clock) -> TimeWindow {
+    TimeWindow {
+        from_ms,
+        until_ms,
+        clock,
+    }
+}
+
+pub fn cut_of(key: RowKey, why: CutWhy) -> Cut {
+    Cut { key, why }
+}
+
 pub fn served(reply: &Reply) -> Vec<&RowKey> {
     reply.rows.iter().map(|r| &r.key).collect()
 }
@@ -381,15 +402,8 @@ pub fn candidate_probes(question: &str, rows: u32, since: u64, kinds: Vec<Name>)
     let mut plain = light(question);
     plain.rows = Some(rows);
     let mut by_time = plain.clone();
-    by_time.window = Some(TimeWindow {
-        from_ms: Some(since),
-        until_ms: Some(TODAY + DAY),
-        clock: Clock::Learned,
-    });
-    let by_kind = AskArgs {
-        kinds,
-        ..plain.clone()
-    };
+    by_time.window = Some(between(Some(since), Some(TODAY + DAY), Clock::Learned));
+    let by_kind = plain.clone().with(|q| q.kinds = kinds);
     [plain, by_time, by_kind]
 }
 
@@ -441,17 +455,11 @@ pub fn put_turn(
 }
 
 pub fn medium(question: &str) -> AskArgs {
-    AskArgs {
-        effort: Some("medium".into()),
-        ..light(question)
-    }
+    light(question).with(|q| q.effort = Some("medium".into()))
 }
 
 pub fn asked_by(question: &str, plan: Value) -> AskArgs {
-    AskArgs {
-        plan: Some(serde_json::from_value(plan).unwrap()),
-        ..medium(question)
-    }
+    medium(question).with(|q| q.plan = Some(serde_json::from_value(plan).unwrap()))
 }
 
 pub fn by(question: &str, rounds: Value) -> AskArgs {

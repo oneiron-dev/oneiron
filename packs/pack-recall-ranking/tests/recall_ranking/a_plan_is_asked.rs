@@ -3,7 +3,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as Set;
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
-use pack_recall_ranking::forms::{AskArgs, Cut, CutWhy, Mark, ModelStage, ServedText, Step, Why};
+use pack_recall_ranking::forms::{AskArgs, CutWhy, Mark, ModelStage, ServedText, Step, Why};
 use pack_recall_ranking::plan::{NotRun, PlanAsked, PlanRan};
 use pack_recall_ranking::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys, words};
 use proofs_host::{Steps, Vault, refused};
@@ -41,10 +41,7 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
     let mut plan = pack_recall_ranking::plan::shipped("medium")
         .unwrap()
         .clone();
-    let using = |plan| AskArgs {
-        plan: Some(plan),
-        ..own.clone()
-    };
+    let using = |plan| own.clone().with(|q| q.plan = Some(plan));
     for choice in [
         PlanAsked::Shipped {
             name: "medium".into(),
@@ -103,10 +100,7 @@ fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom
         )
     };
     for effort in ["high", "xhigh", "max"] {
-        let args = AskArgs {
-            effort: Some(effort.into()),
-            ..light("heron")
-        };
+        let args = light("heron").with(|q| q.effort = Some(effort.into()));
         let reply = ask(&mut vault, &args);
         assert_eq!(reply.mark, Mark::Full, "{effort}: {reply:?}");
         assert!(!reply.why.iter().any(rerank_not_started));
@@ -166,10 +160,7 @@ fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
     // The ask looks for claims alone: a leg that names records finds none.
     let records = json!([{ "read": words, "named": "records", "kinds": ["memory.record"] }]);
     let kinds = vec![Name::new("memory.claim")];
-    let narrow = AskArgs {
-        kinds,
-        ..by("heron", once(records, json!([])))
-    };
+    let narrow = by("heron", once(records, json!([]))).with(|q| q.kinds = kinds);
     assert_eq!(ran(&ask(&mut vault, &narrow)).legs, [made(1, "records", 0)]);
     let everywhere = ask(&mut vault, &by("heron", words_alone(json!([]))));
     assert!(served(&everywhere).contains(&&away), "{everywhere:?}");
@@ -197,13 +188,7 @@ fn a_round_goes_on_from_the_set_the_round_before_it_left() {
         made(2, "recall.arm.walk", 1),
     ];
     assert_eq!(ran(&reply).legs, legs);
-    assert_eq!(
-        reply.cut,
-        [Cut {
-            key: far,
-            why: CutWhy::Rows
-        }]
-    );
+    assert_eq!(reply.cut, [cut_of(far, CutWhy::Rows)]);
 }
 
 #[test]
@@ -327,10 +312,7 @@ fn a_plans_rows_are_spread_over_time_and_a_long_one_is_served_as_its_passage() {
         "the rows of one day fill it: {plain:?}"
     );
 
-    let spread = AskArgs {
-        spread_stretches: Some(2),
-        ..best_first
-    };
+    let spread = best_first.with(|q| q.spread_stretches = Some(2));
     let reply = ask(&mut vault, &spread);
     let at = served(&reply).iter().position(|key| **key == long);
     let at = at.expect("the row of a month before has its turn");
@@ -446,10 +428,7 @@ fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
 
     let one_row = json!(["Floors", { "Cut": { "rows": 1 } }]);
     let past_the_rows = step(&mut vault, None, search(&mills, one_row));
-    let named = Cut {
-        key: mill.clone(),
-        why: CutWhy::Rows,
-    };
+    let named = cut_of(mill.clone(), CutWhy::Rows);
     assert_eq!(
         (served(&past_the_rows), &past_the_rows.cut),
         (vec![&heron], &vec![named])
@@ -501,10 +480,7 @@ fn rows_nearest_now_found_after_the_cut_and_the_pack_are_served_or_named_in_cut(
         "{reply:?}"
     );
 
-    let few_tokens = AskArgs {
-        reader_tokens: Some(5),
-        ..after_both
-    };
+    let few_tokens = after_both.with(|q| q.reader_tokens = Some(5));
     let reply = ask(&mut vault, &few_tokens);
     let mut named: Vec<(&RowKey, CutWhy)> =
         reply.cut.iter().map(|cut| (&cut.key, cut.why)).collect();
@@ -540,10 +516,7 @@ fn a_row_served_by_an_earlier_step_is_not_named_in_cut() {
     ]);
     let first = step(&mut vault, None, Step::Search(by("heron", rounds)));
     let next = step(&mut vault, first.handle.clone(), Step::Continue);
-    let left = Cut {
-        key: next.rows[0].key.clone(),
-        why: CutWhy::Rows,
-    };
+    let left = cut_of(next.rows[0].key.clone(), CutWhy::Rows);
     assert_eq!(
         (first.rows.len(), &first.cut),
         (2, &vec![left]),

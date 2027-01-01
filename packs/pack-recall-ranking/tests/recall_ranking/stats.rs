@@ -16,10 +16,7 @@ use proofs_host::linking_pack::{held_node, link, node};
 use proofs_host::{LetIn, Reach, Vault, decode, done, openings::at, refused};
 
 fn terms(words: &[&str]) -> StatsArgs {
-    StatsArgs {
-        terms: words.iter().map(|s| (*s).into()).collect(),
-        ..StatsArgs::default()
-    }
+    StatsArgs::default().with(|q| q.terms = words.iter().map(|s| (*s).into()).collect())
 }
 
 fn stats(vault: &mut Vault, args: &StatsArgs) -> StatsReply {
@@ -77,10 +74,7 @@ fn tables_select_documents_without_changing_visibility_counts() {
     ] {
         let reply = stats(
             &mut v,
-            &StatsArgs {
-                tables,
-                ..terms(&["elm", "oak", "red"])
-            },
+            &terms(&["elm", "oak", "red"]).with(|q| q.tables = tables),
         );
         assert_eq!(reply.visible_counts.entities, 1);
         assert_eq!(reply.word_documents, docs);
@@ -181,10 +175,7 @@ fn hidden_rows_change_neither_counts_nor_df_nor_any_reply_byte() {
     let owner = stats(&mut vault, &args);
     assert!(owner.term_df["nightjar"] > 0);
     assert_eq!(as_reader(&mut vault, reader, &args), before);
-    let outside = StatsArgs {
-        places: vec![elsewhere()],
-        ..args
-    };
+    let outside = args.with(|q| q.places = vec![elsewhere()]);
     let empty: StatsReply = decode(&as_reader(&mut vault, reader, &outside));
     assert_eq!(empty.word_documents, 0);
     assert_eq!(empty.mean_length_milli, 0);
@@ -240,10 +231,7 @@ fn the_owners_answer_is_narrowed_to_the_audience_too() {
     let reader = v.let_in("guest", Some(home()));
     record(&mut v, "one", "oak");
     record_at(&mut v, "two", "oak elm", elsewhere());
-    let args = StatsArgs {
-        places: vec![home(), elsewhere()],
-        ..terms(&["oak", "elm"])
-    };
+    let args = terms(&["oak", "elm"]).with(|q| q.places = vec![home(), elsewhere()]);
     let mut frame = at(home(), &args);
     frame.audience.push(Audience::Person(reader.person.0));
     assert_eq!(stats(&mut v, &args).word_documents, 2);
@@ -274,10 +262,7 @@ fn a_temporary_read_grant_contributes_only_while_it_stands() {
     let mut v = opened();
     let reader = v.let_in("reader", Some(home()));
     record_at(&mut v, "temporary", "oak", elsewhere());
-    let args = StatsArgs {
-        places: vec![elsewhere()],
-        ..terms(&["oak"])
-    };
+    let args = terms(&["oak"]).with(|q| q.places = vec![elsewhere()]);
     let before = as_reader(&mut v, reader, &args);
     let end = v.now() + 60_000;
     v.give_of_kind(
@@ -300,10 +285,7 @@ fn zero_exact_and_overflow_caps_apply_per_table_without_truncating_df() {
     let mut v = opened_with_links();
     record(&mut v, "a", "elm");
     let capped = |v: &mut Vault, cap, records, entities, docs| {
-        let args = StatsArgs {
-            count_cap: Some(cap),
-            ..terms(&["elm"])
-        };
+        let args = terms(&["elm"]).with(|q| q.count_cap = Some(cap));
         let r = stats(v, &args);
         assert_eq!(
             (r.visible_counts.records, r.visible_counts.entities),
@@ -329,10 +311,7 @@ fn a_holders_only_row_cannot_tip_the_readers_capped_bit() {
     let reader = v.let_in("member", Some(home()));
     node(&mut v, "a", "elm", home());
     held_node(&mut v, "b", "oak", home());
-    let args = StatsArgs {
-        count_cap: Some(2),
-        ..StatsArgs::default()
-    };
+    let args = StatsArgs::default().with(|q| q.count_cap = Some(2));
     assert!(stats(&mut v, &args).visible_counts.capped);
     let reply: StatsReply = decode(&as_reader(&mut v, reader, &args));
     assert_eq!(reply.visible_counts.entities, 1);

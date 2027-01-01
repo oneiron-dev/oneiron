@@ -2,9 +2,7 @@
 
 use crate::set_up::*;
 use core_pack_api::decls::setting::Value;
-use pack_recall_ranking::forms::{
-    AskArgs, Clock, Mark, Read, Reply, RunRow, Step, StepArgs, TimeWindow, Why,
-};
+use pack_recall_ranking::forms::{AskArgs, Clock, Mark, Read, Reply, RunRow, Step, StepArgs, Why};
 use pack_recall_ranking::{floor_pair, keys, kinds, verbs, words};
 use proofs_host::{Vault, decode, done, refused};
 
@@ -13,11 +11,7 @@ fn s4_a_deadline_of_1_ms_returns_partial_and_a_reader_budget_of_none_returns_ski
     let mut vault = timed_vault();
     let heron = record(&mut vault, "r10", "a heron by the river");
     capture_runs(&mut vault);
-    let window = TimeWindow {
-        from_ms: None,
-        until_ms: None,
-        clock: Clock::Learned,
-    };
+    let window = between(None, None, Clock::Learned);
     let asked = |deadline_ms| AskArgs {
         vector: Some(vec![1.0, 0.0]),
         window: Some(window),

@@ -140,11 +140,7 @@ fn every_read_serves_the_rows_of_the_writers_asked_for_and_no_other() {
         clock: Clock::Learned,
         ..TimeWindow::default()
     };
-    let occurred = TimeWindow {
-        from_ms: Some(OCCURRED.0),
-        until_ms: Some(OCCURRED.0 + 1),
-        clock: Clock::Occurred,
-    };
+    let occurred = between(Some(OCCURRED.0), Some(OCCURRED.0 + 1), Clock::Occurred);
     let about = [&owner.contact];
     let records = [one(&owner.record), one(&agent.record)];
     let claims = [one(&owner.claim), one(&agent.claim)];

@@ -132,11 +132,7 @@ fn a_vector_leg_shortlists_by_prefix_and_returns_only_full_scores() {
     assert_eq!(read("3", "1").rows, exact);
 
     let leg = json!({"read": "recall.arm.vector", "with": {"fast_dims":"2", "shortlist_k":"1"}});
-    let asked = AskArgs {
-        vector,
-        vector_space: Some(space),
-        ..by_leg("", leg)
-    };
+    let asked = by_leg("", leg).with(|q| q.vector = vector).with(|q| q.vector_space = Some(space));
     let reply = ask(&mut vault, &asked);
     assert_eq!(served(&reply), [&first]);
 }

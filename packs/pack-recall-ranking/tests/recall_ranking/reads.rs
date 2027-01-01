@@ -10,7 +10,7 @@ use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Mark, Read, Reply, Served, ServedText, Signal, Step, TimeWindow,
+    AskArgs, Clock, Mark, Read, Reply, Served, ServedText, Signal, Step,
 };
 use pack_recall_ranking::keys;
 use proofs_host::{Vault, decode, done};
@@ -27,17 +27,10 @@ fn check_clocks(
     check: impl Fn(&Served),
 ) -> Reply {
     let mut read = |until_ms, clock| {
-        let window = TimeWindow {
-            from_ms: Some(Y2019),
-            until_ms: Some(until_ms),
-            clock,
-        };
+        let window = between(Some(Y2019), Some(until_ms), clock);
         ask(
             v,
-            &AskArgs {
-                window: Some(window),
-                ..args.clone()
-            },
+            &args.clone().with(|q| q.window = Some(window)),
         )
     };
     for clock in [Clock::Occurred, Clock::Either] {
@@ -82,10 +75,7 @@ fn a_claim_written_today_that_holds_for_2019_is_found_by_the_time_it_holds_and_c
         "c5",
     );
 
-    let args = AskArgs {
-        kinds: vec![KIND_CLAIM],
-        ..light("")
-    };
+    let args = light("").with(|q| q.kinds = vec![KIND_CLAIM]);
     let by_write = check_clocks(&mut vault, args, &held, Moment(Y2019), |row| {
         assert!(row.score > 0.0)
     });
@@ -112,11 +102,7 @@ fn a_turn_put_today_that_occurred_in_2019_is_found_by_when_it_occurred_and_carri
     vault.reopen();
     let written = |key: &RowKey| stored[key].stamp.when;
 
-    let args = AskArgs {
-        kinds: vec![KIND_RECORD],
-        rows: Some(10),
-        ..light("")
-    };
+    let args = light("").with(|q| q.kinds = vec![KIND_RECORD]).with(|q| q.rows = Some(10));
     let by_write = check_clocks(&mut vault, args, &dated, at, |row| {
         assert_eq!(row.learned, written(&dated))
     });
@@ -147,16 +133,8 @@ fn a_conversation_replayed_out_of_order_is_served_in_the_order_it_occurred() {
             turns.push((at, put, turn));
         }
         turns.sort();
-        let window = TimeWindow {
-            from_ms: Some(Y2019),
-            until_ms: Some(Y2020),
-            clock: Clock::Occurred,
-        };
-        let asked = AskArgs {
-            window: Some(window),
-            rows: Some(4),
-            ..light("")
-        };
+        let window = between(Some(Y2019), Some(Y2020), Clock::Occurred);
+        let asked = light("").with(|q| q.window = Some(window)).with(|q| q.rows = Some(4));
         let mut reply = step(&mut vault, None, Step::Search(asked));
         for four in turns.chunks(4) {
             let in_order: Vec<&RowKey> = four.iter().map(|(.., turn)| turn).collect();
@@ -222,10 +200,7 @@ fn a_light_ask_with_every_read_made_is_full_and_the_rows_nearest_now_follow_its_
         .filter(|part| part.signal == Signal::Matched)
         .map(|p| p.value);
     assert!(scores.eq([1.0, 0.0, 0.0, 0.0]));
-    let two = AskArgs {
-        rows: Some(2),
-        ..light("heron")
-    };
+    let two = light("heron").with(|q| q.rows = Some(2));
     assert_eq!(served(&ask(&mut vault, &two)), [&matched, &ferry]);
 
     let away: Reply = vault.owner_at(
@@ -321,10 +296,7 @@ fn doc_heads_search_sequential_edits_advance_head_and_preserve_historical_pin() 
     let middle = middle.pin.unwrap();
 
     let record = derived(&mut vault, "digest", "willow digest", &key);
-    let page = AskArgs {
-        rows: Some(1),
-        ..light("willow digest")
-    };
+    let page = light("willow digest").with(|q| q.rows = Some(1));
     let first = step(&mut vault, None, Step::Search(page));
     assert_eq!(served(&first), [&record]);
     assert_eq!(first.document_versions, None);
@@ -443,10 +415,7 @@ fn doc_heads_search_reply_tail_wire_compat() {
     );
     let (mut vault, key, _, pin) = brief("willow");
     let record = derived(&mut vault, "digest", "willow digest", &key);
-    let query = AskArgs {
-        include_vectors: Some(true),
-        ..light("willow digest")
-    };
+    let query = light("willow digest").with(|q| q.include_vectors = Some(true));
     let answer = ask_answer(&mut vault, None, &query, home());
     let (bytes, _) = done(answer, &pack_recall_ranking::verbs::ASK);
     let (((_, _, _, rows, ..), .., vectors), tail) =

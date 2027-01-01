@@ -324,6 +324,15 @@ pub(super) fn cx() -> ActContext {
     }
 }
 
+/// An ask with some field changed, the rest as the ask it starts from says.
+pub(super) trait Changed: Sized {
+    fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+}
+impl Changed for AskArgs {}
+
 pub(super) fn light(question: &str) -> AskArgs {
     AskArgs {
         question: question.into(),
@@ -394,10 +403,7 @@ fn lexical(question: &str, controls: &[(&str, &str)]) -> AskArgs {
     block
         .values
         .extend(controls.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-    AskArgs {
-        plan: Some(PlanAsked::Written(plan)),
-        ..light(question)
-    }
+    light(question).with(|q| q.plan = Some(PlanAsked::Written(plan)))
 }
 
 #[test]
@@ -489,10 +495,7 @@ fn the_rows_asked_have_a_ceiling_and_a_reply_that_meets_it_says_so() {
             assert_eq!(reply.why, [ceiling.clone()]);
         }
     }
-    let reply = Records::of(1_500).ask(&AskArgs {
-        rows: Some(30),
-        ..light("heron")
-    });
+    let reply = Records::of(1_500).ask(&light("heron").with(|q| q.rows = Some(30)));
     assert_eq!(reply.rows.len(), 30);
     assert!(
         !reply
@@ -509,10 +512,7 @@ fn only_a_served_ceiling_is_reported() {
         (learned_window(), vec![], vec![8192]),
     ] {
         let core = Records::new(rows_of("hit", 1500, "a heron"));
-        let reply = core.ask(&AskArgs {
-            reader_tokens: Some(1500 * tokens("a heron")),
-            ..args
-        });
+        let reply = core.ask(&args.with(|q| q.reader_tokens = Some(1500 * tokens("a heron"))));
         assert_eq!(core.searches.into_inner(), searches);
         assert_eq!(core.reads.into_inner(), scans);
         assert_eq!(reply.rows.len(), 1000);
@@ -649,10 +649,7 @@ fn a_message_folds_only_when_its_turn_is_eligible() {
             }
         };
         check(&args, Some(expected));
-        let turns = AskArgs {
-            kinds: vec![Name::new(TURN)],
-            ..args.clone()
-        };
+        let turns = args.clone().with(|q| q.kinds = vec![Name::new(TURN)]);
         check(&turns, (expected == &turn).then_some(&turn));
         if given {
             let seeded = core.ask(&AskArgs {
@@ -742,10 +739,7 @@ fn the_reader_budget_keeps_the_critical_row_first() {
     rows[1].1 = entity("memory.entity", text, &[("critical", "true".into())]);
     rows[2].1 = entity("memory.entity", "", &[]);
     let core = Records::new(rows);
-    let first = core.search(AskArgs {
-        reader_tokens: Some(tokens(text)),
-        ..light("heron")
-    });
+    let first = core.search(light("heron").with(|q| q.reader_tokens = Some(tokens(text))));
     let keys_of = |n: usize| &core.hits[n].0;
     assert_eq!(keys(&first), [keys_of(1), keys_of(2)]);
     assert_eq!(first.cut.len(), 1);
@@ -814,10 +808,7 @@ fn a_reply_whose_every_row_the_budget_cut_is_degraded_in_the_frozen_form() {
         1,
         "the heron stood in the shallows of the river",
     ));
-    let reply = core.ask(&AskArgs {
-        reader_tokens: Some(1),
-        ..light("heron")
-    });
+    let reply = core.ask(&light("heron").with(|q| q.reader_tokens = Some(1)));
     assert!(crate::tests::reads_exactly(&reply));
     assert!(reply.rows.is_empty());
     assert_eq!(reply.mark, Mark::Degraded);
@@ -979,11 +970,7 @@ fn another_packs_read_is_handed_what_is_left_of_a_named_deadline() {
     for (deadline_ms, left) in [(Some(10), Some(7)), (None, None)] {
         let core = Records::of(0).timed(3_000, 0);
         let plan = Some(once(json!({"read":"quotes.find"})));
-        core.ask(&AskArgs {
-            deadline_ms,
-            plan,
-            ..light("heron")
-        });
+        core.ask(&light("heron").with(|q| q.deadline_ms = deadline_ms).with(|q| q.plan = plan));
         assert_eq!(core.handed_on.into_inner(), [left]);
     }
 }
@@ -996,10 +983,7 @@ fn late_and_unanswered_are_distinct_even_when_the_query_is_malformed() {
         (0, Mark::Abstained, Why::NoEvidence),
         (5_000, Mark::Partial, deadline),
     ] {
-        let args = AskArgs {
-            deadline_ms: Some(1),
-            ..light(&bad)
-        };
+        let args = light(&bad).with(|q| q.deadline_ms = Some(1));
         let reply = Records::of(3).timed(spent, 0).ask(&args);
         assert_eq!((reply.mark, reply.why), (mark, vec![why]));
     }
@@ -1073,11 +1057,7 @@ fn run_plan(rounds: Json, args: AskArgs) -> (Result<Reply, Refusal>, Records) {
     let mut core = Records::of(3);
     core.embedded = Some(RefCell::default());
     core.clock = Some(Box::new(|v| v.memory_calls.get() * 1_000));
-    let args = AskArgs {
-        question: "heron".into(),
-        plan: Some(plan(rounds)),
-        ..args
-    };
+    let args = args.with(|q| q.question = "heron".into()).with(|q| q.plan = Some(plan(rounds)));
     (try_ask(&cx(), &core, &args), core)
 }
 
@@ -1120,10 +1100,7 @@ fn past_the_deadline_no_leg_and_no_program_starts_and_the_efforts_own_operations
     );
     let program = json!({ "process": { "Program": { "code": "finish(null)" } } });
     for second in [leg, program] {
-        let past = AskArgs {
-            deadline_ms: Some(1),
-            ..AskArgs::default()
-        };
+        let past = AskArgs::default().with(|q| q.deadline_ms = Some(1));
         let reply = run_plan(json!([first, second]), past).0.expect("a reply");
         assert_eq!(
             (reply.mark, reply.rows.len()),
@@ -1156,10 +1133,7 @@ fn a_leg_reads_by_the_vector_the_vaults_embedder_makes_of_its_words() {
         { "read": read, "named": "own", "question": "otter" },
         { "read": read, "named": "again", "question": "otter" }
     ]);
-    let given = AskArgs {
-        vector: Some(vec![0.5]),
-        ..AskArgs::default()
-    };
+    let given = AskArgs::default().with(|q| q.vector = Some(vec![0.5]));
     for (args, embedded, made) in [
         (
             AskArgs::default(),

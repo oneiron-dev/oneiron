@@ -1,7 +1,7 @@
 //! The local run lifecycle through real Gate calls. Only the future erase hook's
 //! seal and a missing parent are seeded in the closed store.
 
-use crate::set_up::{ask, capture_runs, elsewhere, home, light, opened, record, set};
+use crate::set_up::{Changed, ask, capture_runs, elsewhere, home, light, opened, record, set};
 use core_gate::kinds as gate;
 use core_pack_api::base::Id;
 use core_pack_api::decls::schedule::DAY_MS;
@@ -71,17 +71,11 @@ fn b11_s5_capture_runs_opt_in_and_prune_drops_only_old_runs_and_their_outcomes()
     let t0 = vault.now();
     let question = "kingfisher damselfly";
     let old = captured(&mut vault, question);
-    let used = OutcomePutArgs {
-        used: vec![key.clone()],
-        ..report(old, OutcomeKind::Used)
-    };
+    let used = report(old, OutcomeKind::Used).with(|q| q.used = vec![key.clone()]);
     put(&mut vault, &used);
     vault.machine.at(t0 + 25 * DAY_MS);
     let new = captured(&mut vault, question);
-    let ignored = OutcomePutArgs {
-        ignored: vec![key],
-        ..report(new, OutcomeKind::Ignored)
-    };
+    let ignored = report(new, OutcomeKind::Ignored).with(|q| q.ignored = vec![key]);
     let id = put(&mut vault, &ignored);
     let kept = explain(&mut vault, new, home()).unwrap();
     assert_eq!((kept.run, run_of(kept.act)), (new, new));
@@ -147,15 +141,9 @@ fn b11_s9_run_drop_retract_and_prune_change_only_run_and_outcome_tables() {
     let run = captured(&mut vault, "kingfisher");
     let other = captured(&mut vault, "weir");
     let before = other_rows(&mut vault);
-    let used = OutcomePutArgs {
-        used: vec![key],
-        ..report(run, OutcomeKind::Used)
-    };
+    let used = report(run, OutcomeKind::Used).with(|q| q.used = vec![key]);
     let first = put(&mut vault, &used);
-    let retract = OutcomePutArgs {
-        target_outcome: Some(first),
-        ..report(run, OutcomeKind::Retracted)
-    };
+    let retract = report(run, OutcomeKind::Retracted).with(|q| q.target_outcome = Some(first));
     let second = put(&mut vault, &retract);
     let history = explain(&mut vault, run, home()).unwrap().outcomes;
     assert_eq!(history.len(), 2);
@@ -268,25 +256,12 @@ fn b11_outcome_put_rejects_oversized_or_duplicate_or_overlapping_keys() {
         assert_eq!(refusal.word, words::INPUT_REFUSED);
     };
     for invalid in [keys.clone(), duplicate] {
-        reject(OutcomePutArgs {
-            used: invalid.clone(),
-            ..args.clone()
-        });
-        reject(OutcomePutArgs {
-            ignored: invalid,
-            ..args.clone()
-        });
+        reject(args.clone().with(|q| q.used = invalid.clone()));
+        reject(args.clone().with(|q| q.ignored = invalid));
     }
-    reject(OutcomePutArgs {
-        used: single.clone(),
-        ignored: single,
-        ..args.clone()
-    });
+    reject(args.clone().with(|q| q.used = single.clone()).with(|q| q.ignored = single));
     for target in [wrong_run, run] {
-        reject(OutcomePutArgs {
-            target_outcome: Some(target),
-            ..report(run, OutcomeKind::Retracted)
-        });
+        reject(report(run, OutcomeKind::Retracted).with(|q| q.target_outcome = Some(target)));
     }
     assert_eq!(telemetry(&mut vault), before);
     let valid = OutcomePutArgs {
