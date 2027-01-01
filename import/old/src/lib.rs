@@ -1,30 +1,19 @@
-//! `import-old`: the reader of the bytes today's engine wrote (brief 25, the import edge).
-//!
-//! A person's old vault comes over through this crate and through nothing else. It takes the pinned whole-vault
-//! archive of the old engine (ARCH-0027: one ZIP, `manifest.json` first, one JSONL file per record kind, each
-//! attached file once under `files/<blake3>`) and reads it into a NEW folder: every length and count it takes from
-//! the archive is held under a ceiling fixed in code ([`CEILINGS`]) before it is used; the whole archive is checked
-//! (order, names, lengths, digests, row counts) before one byte is written; the source is opened read-only and never
-//! changed; the new folder holds the old bytes as they were (no format is upgraded, in place or on the way).
-//!
-//! What it can NOT reach: no row of a vault, no Gate, no host, no network, no clock. Nothing it reads is acted on
-//! here: an intent or a job inside an old archive stays bytes in the new folder. The join (the Gate's `receive`,
-//! the archive piece of `core-replica`) is a later piece and calls this crate's forms like any host would.
-//!
-//! The old digest recipes (`legacy`, copied as they were) are here so that old bytes stay readable; they are not
-//! exported, and nothing new ever uses them.
+//! Read a whole-vault archive (ARCH-0027) into a new folder. The ZIP starts with
+//! `manifest.json`, followed by JSONL records and attachments under `files/<blake3>`.
+//! The source stays read-only, and [`CEILINGS`] apply before any bytes are written.
+//! Intents and jobs remain inert bytes. This crate has no access to a vault or the Gate.
 
 mod archive;
 mod claim_body;
 mod grant_body;
 mod identity;
-// The recipes are called by the readers of each old kind as they come (brief 25, pieces 4 and 5) and by their tests.
-#[allow(dead_code)]
+#[cfg(test)]
 mod legacy;
 mod refusal;
 mod signed_log;
 
 /// The length of an old digest (`DIGEST_LEN` of crates/oneiron-fingerprint/src/lib.rs).
+#[cfg(test)]
 const DIGEST_LEN: usize = 32;
 
 /// `N` bytes written as exactly `2N` hex digits: lowercase only, or with `either_case` uppercase too. The crate's one
@@ -44,6 +33,21 @@ pub(crate) fn parse_hex<const N: usize>(text: &str, either_case: bool) -> Option
         out[at] = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(out)
+}
+
+fn decode_body(
+    data: &[u8],
+    what: &'static str,
+    refuse: fn(&'static str) -> ImportRefusal,
+) -> Result<rmpv::Value, ImportRefusal> {
+    refusal::over(what, data.len() as u64, CEILINGS.body_bytes)?;
+    let mut remaining = data;
+    let value = rmpv::decode::read_value(&mut remaining)
+        .map_err(|_| refuse("body is not valid MessagePack"))?;
+    if !remaining.is_empty() {
+        return Err(refuse("trailing bytes after body map"));
+    }
+    Ok(value)
 }
 
 pub use archive::{

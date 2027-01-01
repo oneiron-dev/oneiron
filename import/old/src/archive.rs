@@ -308,15 +308,6 @@ struct AttachedFile {
     bytes: u64,
 }
 
-/// What the manifest says one member must be.
-struct Listed {
-    name: String,
-    kind: MemberKind,
-    bytes: u64,
-    blake3: Option<[u8; 32]>,
-    rows: Option<u64>,
-}
-
 /// The archive once every member is checked against its manifest; nothing written yet.
 struct Checked {
     manifest_version: u16,
@@ -333,11 +324,9 @@ fn layout_path(name: &str) -> bool {
         return true;
     }
     if let Some(rest) = name.strip_prefix(RECORDS_DIR) {
-        return match rest.strip_suffix(".jsonl").map(|stem| stem.split_once('/')) {
-            Some(None) => word(&rest[..rest.len() - ".jsonl".len()]),
-            Some(Some(("entity", kind))) => word(kind),
-            _ => false,
-        };
+        return rest.strip_suffix(".jsonl").is_some_and(|stem| {
+            word(stem.strip_prefix("entity/").unwrap_or(stem))
+        });
     }
     name.strip_prefix(FILES_DIR).is_some_and(|hex| digest(hex).is_some())
 }
@@ -438,6 +427,60 @@ fn open_member<'a, R: Read + Seek>(
 /// Writes nothing. The directory's end records were held by [`check_directory_end`] before `source` came here.
 fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipArchive<R>, Checked), ImportRefusal> {
     let mut zip = ZipArchive::new(source).map_err(|error| ImportRefusal::NotAWholeZip(error.to_string()))?;
+    let found = directory(&mut zip, ceilings)?;
+    let manifest_size = match found.first() {
+        Some((name, size)) if name == MANIFEST_PATH => *size,
+        other => {
+            return Err(ImportRefusal::OutOfOrder {
+                position: 0,
+                expected: MANIFEST_PATH.to_owned(),
+                found: other.map_or_else(|| "no member".to_owned(), |(name, _)| name.clone()),
+            });
+        }
+    };
+    over("the manifest's bytes", manifest_size, ceilings.manifest_bytes)?;
+    let mut bytes = Vec::new();
+    open_member(&mut zip, 0, MANIFEST_PATH)?
+        .take(manifest_size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| broken(MANIFEST_PATH, error))?;
+    if bytes.len() as u64 != manifest_size {
+        return Err(ImportRefusal::Disagrees { name: MANIFEST_PATH.to_owned(), what: "length" });
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|error| ImportRefusal::ManifestRefused(error.to_string()))?;
+    let members = manifest.members(&bytes, ceilings)?;
+    check_order(&found, &members, ceilings)?;
+
+    // The manifest was measured above. Each other member must match both
+    // its directory size and its actual decompressed bytes.
+    for (index, entry) in members.iter().enumerate().skip(1) {
+        let disagrees = |what| ImportRefusal::Disagrees { name: entry.name.clone(), what };
+        if found[index].1 != entry.bytes {
+            return Err(disagrees("length"));
+        }
+        let rows = entry.rows.map(|_| ceilings.row_bytes);
+        let measured = measure(&mut zip, index, &entry.name, entry.bytes, rows, &mut |_| Ok(()))?;
+        if measured.bytes != entry.bytes {
+            return Err(disagrees("length"));
+        }
+        if measured.blake3 != entry.blake3 {
+            return Err(disagrees("digest"));
+        }
+        if entry.rows.is_some_and(|rows| rows != measured.rows) {
+            return Err(disagrees("row count"));
+        }
+    }
+    Ok((
+        zip,
+        Checked { manifest_version: manifest.manifest_version, source_vault: manifest.source_vault.vault_id, members },
+    ))
+}
+
+fn directory<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    ceilings: &Ceilings,
+) -> Result<Vec<(String, u64)>, ImportRefusal> {
     if zip.offset() != 0 {
         return Err(ImportRefusal::NotAWholeZip(format!("{} bytes stand before the first member", zip.offset())));
     }
@@ -468,7 +511,6 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
         }
         next_header = member.data_start().checked_add(member.compressed_size()).ok_or_else(|| broken(&name, "its end"))?;
         let size = member.size();
-        drop(member);
         if !seen.insert(name.clone()) {
             return Err(ImportRefusal::MemberTwice(name));
         }
@@ -480,99 +522,90 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
             return Err(ImportRefusal::NotAWholeZip("bytes stand between the last member and the directory".into()));
         }
     }
+    Ok(found)
+}
 
-    // The manifest, first, read whole under its ceiling.
-    let manifest_size = match found.first() {
-        Some((name, size)) if name == MANIFEST_PATH => *size,
-        other => {
-            return Err(ImportRefusal::OutOfOrder {
-                position: 0,
-                expected: MANIFEST_PATH.to_owned(),
-                found: other.map_or_else(|| "no member".to_owned(), |(name, _)| name.clone()),
-            });
+impl Manifest {
+    fn members(&self, bytes: &[u8], ceilings: &Ceilings) -> Result<Vec<VerifiedMember>, ImportRefusal> {
+        if self.format != ARCHIVE_FORMAT || !ARCHIVE_VERSIONS.contains(&self.manifest_version) {
+            return Err(ImportRefusal::FormatUnknown { format: self.format.clone(), version: self.manifest_version });
         }
-    };
-    over("the manifest's bytes", manifest_size, ceilings.manifest_bytes)?;
-    let mut manifest_bytes = Vec::new();
-    open_member(&mut zip, 0, MANIFEST_PATH)?
-        .take(manifest_size + 1)
-        .read_to_end(&mut manifest_bytes)
-        .map_err(|error| broken(MANIFEST_PATH, error))?;
-    if manifest_bytes.len() as u64 != manifest_size {
-        return Err(ImportRefusal::Disagrees { name: MANIFEST_PATH.to_owned(), what: "length" });
-    }
-    let manifest: Manifest =
-        serde_json::from_slice(&manifest_bytes).map_err(|error| ImportRefusal::ManifestRefused(error.to_string()))?;
-    if manifest.format != ARCHIVE_FORMAT || !ARCHIVE_VERSIONS.contains(&manifest.manifest_version) {
-        return Err(ImportRefusal::FormatUnknown { format: manifest.format, version: manifest.manifest_version });
-    }
-    over("the manifest's members", 1 + manifest.records.len() as u64 + manifest.files.len() as u64, ceilings.members)?;
+        over("the manifest's members", 1 + self.records.len() as u64 + self.files.len() as u64, ceilings.members)?;
 
-    // What each member must be, in the pinned order.
-    let mut listed = Vec::with_capacity(1 + manifest.records.len() + manifest.files.len());
-    listed.push(Listed {
-        name: MANIFEST_PATH.to_owned(),
-        kind: MemberKind::Manifest,
-        bytes: manifest_size,
-        blake3: None,
-        rows: None,
-    });
-    for record in &manifest.records {
-        let at_its_path = match record.kind.fixed_path() {
-            Some(path) => record.path == path,
-            None => {
-                record.path.starts_with("records/entity/")
-                    && layout_path(&record.path)
-                    && RecordKind::Claim.fixed_path() != Some(record.path.as_str())
-                    && RecordKind::Skill.fixed_path() != Some(record.path.as_str())
-            }
-        };
-        if !at_its_path {
-            return Err(ImportRefusal::ManifestRefused(format!(
-                "the record file {:?} is not at the path of its kind {:?}",
-                record.path, record.kind
-            )));
-        }
-        over("a record file's bytes", record.bytes, ceilings.member_bytes)?;
-        over("a record file's rows", record.rows, ceilings.rows)?;
-        let blake3 = digest(&record.blake3)
-            .ok_or_else(|| ImportRefusal::ManifestRefused(format!("the digest of {:?} is not 64 hex digits", record.path)))?;
-        listed.push(Listed {
-            name: record.path.clone(),
-            kind: MemberKind::Records(record.kind),
-            bytes: record.bytes,
-            blake3: Some(blake3),
-            rows: Some(record.rows),
-        });
-    }
-    for file in &manifest.files {
-        let blake3 = digest(&file.blake3)
-            .ok_or_else(|| ImportRefusal::ManifestRefused("an attached file's digest is not 64 hex digits".into()))?;
-        over("an attached file's bytes", file.bytes, ceilings.member_bytes)?;
-        listed.push(Listed {
-            name: format!("{FILES_DIR}{}", file.blake3),
-            kind: MemberKind::File,
-            bytes: file.bytes,
-            blake3: Some(blake3),
+        let mut listed = Vec::with_capacity(1 + self.records.len() + self.files.len());
+        listed.push(VerifiedMember {
+            name: MANIFEST_PATH.to_owned(),
+            kind: MemberKind::Manifest,
+            bytes: bytes.len() as u64,
+            blake3: *blake3::hash(bytes).as_bytes(),
             rows: None,
         });
+        for record in &self.records {
+            let at_its_path = match record.kind.fixed_path() {
+                Some(path) => record.path == path,
+                None => {
+                    record.path.starts_with("records/entity/")
+                        && layout_path(&record.path)
+                        && RecordKind::Claim.fixed_path() != Some(record.path.as_str())
+                        && RecordKind::Skill.fixed_path() != Some(record.path.as_str())
+                }
+            };
+            if !at_its_path {
+                return Err(ImportRefusal::ManifestRefused(format!(
+                    "the record file {:?} is not at the path of its kind {:?}",
+                    record.path, record.kind
+                )));
+            }
+            over("a record file's bytes", record.bytes, ceilings.member_bytes)?;
+            over("a record file's rows", record.rows, ceilings.rows)?;
+            let blake3 = digest(&record.blake3)
+                .ok_or_else(|| ImportRefusal::ManifestRefused(format!("the digest of {:?} is not 64 hex digits", record.path)))?;
+            listed.push(VerifiedMember {
+                name: record.path.clone(),
+                kind: MemberKind::Records(record.kind),
+                bytes: record.bytes,
+                blake3,
+                rows: Some(record.rows),
+            });
+        }
+        for file in &self.files {
+            let blake3 = digest(&file.blake3)
+                .ok_or_else(|| ImportRefusal::ManifestRefused("an attached file's digest is not 64 hex digits".into()))?;
+            over("an attached file's bytes", file.bytes, ceilings.member_bytes)?;
+            listed.push(VerifiedMember {
+                name: format!("{FILES_DIR}{}", file.blake3),
+                kind: MemberKind::File,
+                bytes: file.bytes,
+                blake3,
+                rows: None,
+            });
+        }
+        Ok(listed)
     }
+}
+
+fn check_order(
+    found: &[(String, u64)],
+    listed: &[VerifiedMember],
+    ceilings: &Ceilings,
+) -> Result<(), ImportRefusal> {
     let mut names = BTreeSet::new();
-    for entry in &listed {
+    for entry in listed {
         if !names.insert(entry.name.as_str()) {
             return Err(ImportRefusal::ManifestRefused(format!("{:?} is listed twice", entry.name)));
         }
     }
-    let listed_total = listed.iter().try_fold(0_u64, |sum, entry| sum.checked_add(entry.bytes)).unwrap_or(u64::MAX);
+    let listed_total = listed.iter().fold(0_u64, |sum, entry| sum.saturating_add(entry.bytes));
     over("the manifest's bytes together", listed_total, ceilings.total_bytes)?;
 
-    // The archive holds exactly the listed members, in the listed order.
     for position in 0..found.len().max(listed.len()) {
         let (here, want) = (found.get(position).map(|(name, _)| name), listed.get(position).map(|entry| &entry.name));
         match (here, want) {
             (Some(here), Some(want)) if here == want => {}
             (Some(here), _) if !names.contains(here.as_str()) => return Err(ImportRefusal::NotListed(here.clone())),
-            (_, Some(want)) if !seen.contains(want) => return Err(ImportRefusal::ListedButAbsent(want.clone())),
+            (_, Some(want)) if !found.iter().any(|(name, _)| name == want) => {
+                return Err(ImportRefusal::ListedButAbsent(want.clone()));
+            }
             (here, want) => {
                 return Err(ImportRefusal::OutOfOrder {
                     position: position as u64,
@@ -582,40 +615,7 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
             }
         }
     }
-
-    // Every member's bytes, read once in a stream: length, digest, rows.
-    let mut members = Vec::with_capacity(listed.len());
-    for (index, entry) in listed.into_iter().enumerate() {
-        if found[index].1 != entry.bytes {
-            return Err(ImportRefusal::Disagrees { name: entry.name, what: "length" });
-        }
-        let measured = if index == 0 {
-            Measured { bytes: manifest_size, blake3: *blake3::hash(&manifest_bytes).as_bytes(), rows: 0 }
-        } else {
-            let rows = matches!(entry.kind, MemberKind::Records(_)).then_some(ceilings.row_bytes);
-            measure(&mut zip, index, &entry.name, entry.bytes, rows, &mut |_| Ok(()))?
-        };
-        if measured.bytes != entry.bytes {
-            return Err(ImportRefusal::Disagrees { name: entry.name, what: "length" });
-        }
-        if entry.blake3.is_some_and(|blake3| blake3 != measured.blake3) {
-            return Err(ImportRefusal::Disagrees { name: entry.name, what: "digest" });
-        }
-        if entry.rows.is_some_and(|rows| rows != measured.rows) {
-            return Err(ImportRefusal::Disagrees { name: entry.name, what: "row count" });
-        }
-        members.push(VerifiedMember {
-            name: entry.name,
-            kind: entry.kind,
-            bytes: measured.bytes,
-            blake3: measured.blake3,
-            rows: entry.rows,
-        });
-    }
-    Ok((
-        zip,
-        Checked { manifest_version: manifest.manifest_version, source_vault: manifest.source_vault.vault_id, members },
-    ))
+    Ok(())
 }
 
 /// One member's bytes as read: their length, BLAKE3 and (for a record file) rows.
@@ -706,15 +706,13 @@ fn copy_into_new_folder<R: Read + Seek>(
         }
         file.flush().map_err(write_failed)
     });
-    let renamed = written.and_then(|()| {
+    written.and_then(|()| {
         std::fs::rename(&partial, destination).map_err(|error| ImportRefusal::WriteFailed(error.to_string()))
-    });
-    if let Err(refusal) = renamed {
+    }).inspect_err(|_| {
+        // Keep the original refusal even when the filesystem also refuses cleanup.
         let _ = std::fs::remove_dir_all(&partial);
         let _ = std::fs::remove_dir(destination);
-        return Err(refusal);
-    }
-    Ok(())
+    })
 }
 
 /// Makes the new sibling folder `<destination>.partial-<n>` at the first `n` whose name is free, as the

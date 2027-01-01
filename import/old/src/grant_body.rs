@@ -10,12 +10,9 @@
 //! (crates/oneiron-store/src/receipt_identity.rs). A body whose principal was erased is inert history: it reads,
 //! with no principal, and grants nothing.
 
-use std::io::Cursor;
-
 use rmpv::Value;
 
-use crate::refusal::over;
-use crate::{CEILINGS, ImportRefusal, OldEntityId};
+use crate::{ImportRefusal, OldEntityId};
 
 /// The pinned key set of the old Grant body (`ACCESS_GRANT_BODY_KEYS`), in the old encoder's order.
 pub const OLD_GRANT_BODY_KEYS: [&str; 11] = [
@@ -115,12 +112,7 @@ fn refuse(reason: &'static str) -> ImportRefusal {
 /// other, schema 5, every term of its pinned shape; a live body also passes `AccessGrant::validate`, an erased one
 /// only the pairing of its scope and capability (as `decode_erased_grant_body` held).
 pub fn decode_old_grant_body(data: &[u8]) -> Result<OldGrantBody, ImportRefusal> {
-    over("an old Grant body's bytes", data.len() as u64, CEILINGS.body_bytes)?;
-    let mut cursor = Cursor::new(data);
-    let value = rmpv::decode::read_value(&mut cursor).map_err(|_| refuse("body is not valid MessagePack"))?;
-    if cursor.position() != data.len() as u64 {
-        return Err(refuse("trailing bytes after body map"));
-    }
+    let value = crate::decode_body(data, "an old Grant body's bytes", refuse)?;
     let [version, principal, scope, capability, status, created_at, revoked_at, expires_at, authority_scope, bounds, _] =
         exact_keys(&value, &OLD_GRANT_BODY_KEYS, "the body's keys are not the eleven pinned keys")?;
     if version.as_u64() != Some(OLD_GRANT_SCHEMA_VERSION) {
@@ -316,9 +308,9 @@ fn decode_six_axis_scope(value: &Value) -> Result<OldSixAxisScope, ImportRefusal
         }
     }
     let id = |value: &Value| {
-        // `ScopeId`: canonical lower hex only.
-        let text = value.as_str().filter(|text| !text.bytes().any(|b| b.is_ascii_uppercase()));
-        text.and_then(OldEntityId::from_hex_any_case).ok_or_else(|| refuse("a scope id is not 32 lower hex digits"))
+        value.as_str()
+            .and_then(OldEntityId::from_lower_hex)
+            .ok_or_else(|| refuse("a scope id is not 32 lower hex digits"))
     };
     let band = |value: &Value| {
         value.as_u64().and_then(|band| u8::try_from(band).ok()).ok_or_else(|| refuse("a band is not a byte"))

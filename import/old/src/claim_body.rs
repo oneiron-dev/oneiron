@@ -12,12 +12,9 @@
 //! `scopeRelationshipId` (`all`, or an array of 16-byte ids, `[]` the explicit empty set) and `scopeProjectId`
 //! (16 bytes), with `scopeVersion` = 2. A missing stamp, a stamp twice, or a stamp of another shape is refused.
 
-use std::io::Cursor;
-
 use rmpv::Value;
 
-use crate::refusal::over;
-use crate::{CEILINGS, ImportRefusal};
+use crate::ImportRefusal;
 
 /// The pinned key set of the old CLAIM body (`CLAIM_BODY_KEYS`), in the old encoder's order.
 pub const OLD_CLAIM_BODY_KEYS: [&str; 21] = [
@@ -59,6 +56,10 @@ impl OldEntityId {
     /// 32 hex digits of either case (`EntityId::from_hex`).
     pub(crate) fn from_hex_any_case(text: &str) -> Option<Self> {
         Self::from_bytes(crate::parse_hex(text, true)?)
+    }
+
+    pub(crate) fn from_lower_hex(text: &str) -> Option<Self> {
+        Self::from_bytes(crate::parse_hex(text, false)?)
     }
 }
 
@@ -149,12 +150,7 @@ fn refuse(reason: &'static str) -> ImportRefusal {
 /// Reads one old CLAIM body: exactly one MessagePack map, no byte after it, every key from
 /// [`OLD_CLAIM_BODY_KEYS`] at most once, every required key present, each value of its pinned shape.
 pub fn decode_old_claim_body(data: &[u8]) -> Result<OldClaimBody, ImportRefusal> {
-    over("an old claim body's bytes", data.len() as u64, CEILINGS.body_bytes)?;
-    let mut cursor = Cursor::new(data);
-    let value = rmpv::decode::read_value(&mut cursor).map_err(|_| refuse("body is not valid MessagePack"))?;
-    if cursor.position() != data.len() as u64 {
-        return Err(refuse("trailing bytes after body map"));
-    }
+    let value = crate::decode_body(data, "an old claim body's bytes", refuse)?;
     let Value::Map(entries) = value else {
         return Err(refuse("body must be a MessagePack map"));
     };
@@ -234,7 +230,7 @@ pub fn decode_old_claim_body(data: &[u8]) -> Result<OldClaimBody, ImportRefusal>
             "scopeFacetId" => scope_facet = Some(scope_id(&value)?),
             "scopeProjectId" => scope_project = Some(scope_id(&value)?),
             "scopeVersion" => scope_version = value.as_u64(),
-            "scopeRelationshipId" => relationships = decode_relationship_scope(&value)?,
+            "scopeRelationshipId" => relationships = Some(decode_relationship_scope(&value)?),
             "subj" => {
                 let Value::Binary(bytes) = &value else {
                     return Err(refuse("subj must be MessagePack binary"));
@@ -265,21 +261,20 @@ pub fn decode_old_claim_body(data: &[u8]) -> Result<OldClaimBody, ImportRefusal>
                 };
                 stale = Some(flag);
             }
-            // "sess", the last key of the set.
-            _ => {
+            "sess" => {
                 let tag = value.as_str().ok_or_else(|| refuse("sess must be a string"))?;
                 if tag.trim().is_empty() {
                     return Err(refuse("sess must be a non-empty, non-whitespace string"));
                 }
                 session_tag = Some(tag.to_owned());
             }
+            _ => return Err(refuse("body key is not in the pinned CLAIM_BODY_KEYS set")),
         }
     }
 
-    let relationships_stamped = seen[9];
-    if scope_version != Some(2) || !relationships_stamped {
+    let (Some(2), Some(relationships)) = (scope_version, relationships) else {
         return Err(refuse("missing required scope stamp/version"));
-    }
+    };
     let stamped_world = world.ok_or_else(|| refuse("missing worldId"))?;
     let predicate = predicate.ok_or_else(|| refuse("missing required field pred"))?;
     validate_predicate(&predicate)?;
