@@ -1,10 +1,7 @@
-//! The arm: its admit, its one forecast for each rung, the lead's verdict in one write, the independent review, the
-//! job that says a review is overdue, and the two reads over arms. The rules are `crate::arm`'s; this module reads
-//! the rows they need and writes what they answer.
+//! Lane storage and permissions for the arm transitions in [`crate::arm`].
 
 use super::{
-    LaneBody, answer, arm_key, arm_sources, lane_source, lane_sources, live, read_row, rows,
-    unreadable,
+    Lane, LaneBody, answer, arm_key, forms, lane_source, live, read_row, rows, seat_key, unreadable,
 };
 use crate::arm::{
     self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk,
@@ -21,7 +18,7 @@ use crate::{PACK, jobs, keys, kinds, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
 
 /// A review and a notice are keyed under their arm (`<arm>/<part>`): an erase of the arm takes them. One review
@@ -105,18 +102,24 @@ fn outcome(arm: Id, row: &ArmRow) -> ArmOutcome {
     }
 }
 
+fn read_arm(cx: &ActContext, view: &dyn View, id: Id) -> Result<ArmRow, Refusal> {
+    read_row(view, cx, &arm_key(id))?
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_ARM, "no arm with that id on this lane"))
+}
+
 impl LaneBody {
-    /// An arm of this lane by its id, as the act read it.
-    fn arm(
+    // Rewriting an arm replaces its lineage. Both the lane and the seat must still erase it.
+    fn put_arm(
         &self,
-        cx: &ActContext,
+        core: &dyn CoreCalls,
         view: &dyn View,
-        arm: Id,
-    ) -> Result<(RowKey, Row, ArmRow), Refusal> {
-        let key = arm_key(arm);
-        let (row, form) = read_row::<ArmRow>(view, cx, &key)?
-            .ok_or_else(|| Refusal::new(words::NO_SUCH_ARM, "no arm with that id on this lane"))?;
-        Ok((key, row, form))
+        cx: &ActContext,
+        lane: &Lane,
+        id: Id,
+        row: &ArmRow,
+    ) -> Result<Batch, Refusal> {
+        let sources = [lane.source.clone(), seat_key(lane.id, row.family)];
+        self.put(core, view, cx, arm_key(id), row, &sources)
     }
 
     /// `lane.arm.admit`: the contract is fixed here, and the arm holds its first allowance from now (a re-run of
@@ -146,7 +149,7 @@ impl LaneBody {
         let id_of = |key: &RowKey| Id::from_stored(&key.key);
         let known: Vec<FamilyArm<'_>> = arms
             .iter()
-            .filter_map(|(key, _, row)| {
+            .filter_map(|(key, row)| {
                 Some(FamilyArm {
                     id: id_of(key)?,
                     lane: lane.id,
@@ -170,20 +173,20 @@ impl LaneBody {
         // took no late floor has no room this period, which the draw plan below refuses.
         let (period, seats) = (
             &now.row.division,
-            rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?,
+            forms::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?,
         );
         // Seat keys start with the family id, so the rows are already in family order.
         let seat_of = |family: Id| {
             seats
-                .binary_search_by_key(&family, |(_, _, row)| row.terms.family)
+                .binary_search_by_key(&family, |row| row.terms.family)
                 .ok()
-                .map(|i| &seats[i].2.terms)
+                .map(|i| &seats[i].terms)
         };
         let seat = seat_of(args.family)
             .filter(|terms| live(terms, period.policy.new_idea_periods, now.index));
         // The same ask: every field of it as the open arm keeps it. It answers that arm under any act.
         let same_ask = |id: &Id| {
-            arms.iter().any(|(key, _, row)| {
+            arms.iter().any(|(key, row)| {
                 id_of(key) == Some(*id)
                     && (
                         &row.title,
@@ -208,7 +211,7 @@ impl LaneBody {
                 .map_err(refused)?
             {
                 AdmitPlan::Answer(id) => {
-                    let (_, _, row) = self.arm(cx, view, id)?;
+                    let row = read_arm(cx, view, id)?;
                     return Ok(answer(&outcome(id, &row), now.mint));
                 }
                 AdmitPlan::Admit {
@@ -235,21 +238,23 @@ impl LaneBody {
         // CHOICE[LANE-Q1]: the room is counted from this pack's rows of this period; the one count across machines is the Line's hold (need G57).
         let first_allowance = match (holds_first, seat) {
             (true, Some(seat)) => {
-                let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?;
+                let claimed: std::collections::BTreeSet<_> =
+                    forms::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?
+                        .into_iter()
+                        .filter(|claim| claim.rung == 1)
+                        .map(|claim| claim.arm)
+                        .collect();
                 let holds: Vec<SpendRow> = arms
                     .iter()
-                    .filter_map(|(key, _, row)| {
+                    .filter_map(|(key, row)| {
                         let (arm, hold) = (id_of(key)?, row.first_allowance.clone()?);
-                        let claimed = claims
-                            .iter()
-                            .any(|(_, _, claim)| claim.arm == arm && claim.rung == 1);
                         let ended = arm::hold_ended_at(
                             true,
                             row.first_allowance_ended,
                             row.admitted_at,
                             now.row.end,
                             period.policy.hold_ttl_secs,
-                            claimed,
+                            claimed.contains(&arm),
                             cx.at,
                         );
                         Some(SpendRow::Hold {
@@ -260,10 +265,7 @@ impl LaneBody {
                         })
                     })
                     .collect();
-                let terms: Vec<SeatTerms> = seats
-                    .iter()
-                    .flat_map(|(_, _, seat)| seat.in_room())
-                    .collect();
+                let terms: Vec<SeatTerms> = seats.iter().flat_map(SeatRow::in_room).collect();
                 let room = PeriodRoom::fold(period, &terms, &holds);
                 let secs = period.policy.first_rung_secs();
                 let draws = plan_draws(&room, &DrawAsk { arm: id, family: args.family, track: seat.track, purpose: DrawPurpose::FirstAllowanceHold, secs }).map_err(|no_room| {
@@ -283,8 +285,8 @@ impl LaneBody {
             (true, Some(seat), Some(seed)) => {
                 let prior = arms
                     .iter()
-                    .filter(|(_, _, arm)| arm.period == now.index && arm.first_allowance.is_some())
-                    .filter(|(_, _, arm)| {
+                    .filter(|(_, arm)| arm.period == now.index && arm.first_allowance.is_some())
+                    .filter(|(_, arm)| {
                         arm.admitted_track
                             .or_else(|| seat_of(arm.family).map(|terms| terms.track))
                             == Some(seat.track)
@@ -320,23 +322,11 @@ impl LaneBody {
             state: ArmState::Open,
             rungs: vec![open_rung()],
         };
-        let key = arm_key(id);
-        let batch = now.mint.and(self.put(
-            core,
-            view,
-            cx,
-            key,
-            &kinds::ARM,
-            &row,
-            &arm_sources(&lane, row.family),
-        )?);
+        let batch = now.mint.and(self.put_arm(core, view, cx, &lane, id, &row)?);
         Ok(answer(&outcome(id, &row), batch))
     }
 
-    /// `lane.arm.forecast`: the chance that the rung passes, declared once by the arm's own runner (#10437: the runner
-    /// declares the chance), read from proof: the act's proved actor must be the runner fixed at the admit, and a
-    /// caller who holds the power but is not the runner is refused. Before the rung's first claim (late when a claim
-    /// was EVER made at that arm and rung). It moves no allowance.
+    // Only the runner fixed at admission may forecast, before any claim at this rung.
     pub(super) fn forecast(
         &self,
         cx: &ActContext,
@@ -346,7 +336,7 @@ impl LaneBody {
     ) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
-        let (key, _, mut row) = self.arm(cx, view, args.arm)?;
+        let mut row = read_arm(cx, view, args.arm)?;
         if cx.actor.id != row.runner {
             return Err(Refusal::new(
                 words::FORECAST_REFUSED,
@@ -356,9 +346,9 @@ impl LaneBody {
         let rung = usize::from(args.rung)
             .checked_sub(1)
             .and_then(|at| row.rungs.get(at));
-        let claimed_at_rung = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?
+        let claimed_at_rung = forms::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?
             .iter()
-            .any(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung);
+            .any(|claim| claim.arm == args.arm && claim.rung == args.rung);
         let facts = ForecastFacts {
             arm_open: row.state == ArmState::Open,
             current_rung: u8::try_from(row.rungs.len()).unwrap_or(u8::MAX),
@@ -381,17 +371,12 @@ impl LaneBody {
         if !write {
             return Ok(answer(&outcome(args.arm, &row), now.mint));
         }
-        row.rungs[usize::from(args.rung) - 1].forecast = Some((args.pass_per_mille, cx.at));
-        row.rungs[usize::from(args.rung) - 1].forecast_written_by = Some(cx.actor.id);
-        let batch = now.mint.and(self.put(
-            core,
-            view,
-            cx,
-            key,
-            &kinds::ARM,
-            &row,
-            &arm_sources(&lane, row.family),
-        )?);
+        let rung = &mut row.rungs[usize::from(args.rung) - 1];
+        rung.forecast = Some((args.pass_per_mille, cx.at));
+        rung.forecast_written_by = Some(cx.actor.id);
+        let batch = now
+            .mint
+            .and(self.put_arm(core, view, cx, &lane, args.arm, &row)?);
         Ok(answer(&outcome(args.arm, &row), batch))
     }
 
@@ -430,13 +415,13 @@ impl LaneBody {
     ) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
-        let (key, _, mut row) = self.arm(cx, view, args.arm)?;
+        let mut row = read_arm(cx, view, args.arm)?;
         // The units a verdict cites are the claims of this arm and rung, each named by the stored id its key ends in
         // (`<arm>/<claim>`; none is written until G57).
         let claims_at_rung: Vec<Id> = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?
             .into_iter()
-            .filter(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung)
-            .filter_map(|(key, _, _)| {
+            .filter(|(_, claim)| claim.arm == args.arm && claim.rung == args.rung)
+            .filter_map(|(key, _)| {
                 key.key
                     .last_chunk::<33>()
                     .and_then(|stored| Id::from_stored(stored))
@@ -463,13 +448,13 @@ impl LaneBody {
         let last_rung =
             u8::try_from(now.row.division.policy.rung_caps_secs.len()).unwrap_or(u8::MAX);
         Self::moved(cx, last_rung, &mut row, args.rung, &mv);
-        let at = usize::from(args.rung) - 1;
-        row.rungs[at].verdict_by = Some(cx.actor.id);
-        row.rungs[at].verdict_at = Some(cx.at);
-        row.rungs[at].verdict_revision = row.rungs[at].verdict_revision.saturating_add(1);
-        // The verdict's units, result, numbers, text and evidence are kept on the rung it closed or moved.
-        row.rungs[at].verdict = Some(args.clone());
-        // A promote waits for its review: the moment it counts as overdue is written on the rung and the job is armed for it.
+        let id = args.arm;
+        let rung = &mut row.rungs[usize::from(args.rung) - 1];
+        rung.verdict_by = Some(cx.actor.id);
+        rung.verdict_at = Some(cx.at);
+        rung.verdict_revision = rung.verdict_revision.saturating_add(1);
+        rung.verdict = Some(args);
+        // Store the deadline and arm its job together.
         let due = if mv.rung_state == RungState::AwaitingReview {
             Some(Moment(
                 cx.at.0.saturating_add(
@@ -480,19 +465,11 @@ impl LaneBody {
         } else {
             None
         };
-        row.rungs[at].review_due = due;
-        let batch = now.mint.and(self.put(
-            core,
-            view,
-            cx,
-            key.clone(),
-            &kinds::ARM,
-            &row,
-            &arm_sources(&lane, row.family),
-        )?);
-        let answered = answer(&outcome(args.arm, &row), batch);
+        rung.review_due = due;
+        let batch = now.mint.and(self.put_arm(core, view, cx, &lane, id, &row)?);
+        let answered = answer(&outcome(id, &row), batch);
         Ok(match due {
-            Some(due) => answered.arming(jobs::REVIEW_OVERDUE, key, due),
+            Some(due) => answered.arming(jobs::REVIEW_OVERDUE, arm_key(id), due),
             None => answered,
         })
     }
@@ -515,7 +492,7 @@ impl LaneBody {
         if !arm::is_sha256_hex(&args.evidence_sha256) {
             return Err(refused(ArmRefused::VerdictShape));
         }
-        let (key, _, mut row) = self.arm(cx, view, args.arm)?;
+        let mut row = read_arm(cx, view, args.arm)?;
         let Some(rung) = usize::from(args.rung)
             .checked_sub(1)
             .and_then(|at| row.rungs.get(at))
@@ -558,7 +535,7 @@ impl LaneBody {
         let review = ReviewRow {
             arm: args.arm,
             rung: args.rung,
-            verdict: args.verdict.clone(),
+            verdict: args.verdict,
             verdict_revision: args.verdict_revision,
             evidence_sha256: args.evidence_sha256,
             by: cx.actor.id,
@@ -566,30 +543,21 @@ impl LaneBody {
         };
         let batch = now
             .mint
-            .and(self.put(
-                core,
-                view,
-                cx,
-                key.clone(),
-                &kinds::ARM,
-                &row,
-                &arm_sources(&lane, row.family),
-            )?)
+            .and(self.put_arm(core, view, cx, &lane, args.arm, &row)?)
             .and(self.put(
                 core,
                 view,
                 cx,
                 review_key(args.arm, args.rung, cx.actor.id),
-                &kinds::REVIEW,
                 &review,
-                &lane_sources(&lane),
+                std::slice::from_ref(&lane.source),
             )?);
         let answered = answer(&outcome(args.arm, &row), batch);
         // An unresolved review leaves the rung waiting, and the overdue job armed.
-        Ok(if args.verdict == ReviewVerdict::Unresolved {
+        Ok(if review.verdict == ReviewVerdict::Unresolved {
             answered
         } else {
-            answered.disarming(jobs::REVIEW_OVERDUE, key)
+            answered.disarming(jobs::REVIEW_OVERDUE, arm_key(args.arm))
         })
     }
 
@@ -604,8 +572,7 @@ impl LaneBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
-        let Some((_, row)) =
-            read_row::<ArmRow>(view, cx, &key)?.filter(|_| key.table == kinds::ARM)
+        let Some(row) = read_row::<ArmRow>(view, cx, &key)?.filter(|_| key.table == kinds::ARM)
         else {
             // The pack's own firing for an arm that is gone ends quietly; a caller is told the arm is not there.
             return if cx.is_own_act_of(&PACK) {
@@ -644,7 +611,6 @@ impl LaneBody {
             view,
             cx,
             notice_key(NoticeAbout::ReviewOverdue, arm, rung),
-            &kinds::NOTICE,
             &notice,
             &[lane],
         )?;
@@ -662,16 +628,16 @@ impl LaneBody {
         let lane = self.lane(cx)?;
         let mut reviews: std::collections::BTreeMap<Id, Vec<ReviewRow>> =
             std::collections::BTreeMap::new();
-        for (_, _, review) in rows::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id)? {
+        for review in forms::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id)? {
             reviews.entry(review.arm).or_default().push(review);
         }
         let mut seen: Vec<ArmSeen> = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)?
             .into_iter()
-            .filter(|(_, _, row)| {
+            .filter(|(_, row)| {
                 args.family.is_none_or(|family| family == row.family)
                     && (!args.open_only || row.state == ArmState::Open)
             })
-            .filter_map(|(key, _, row)| {
+            .filter_map(|(key, row)| {
                 let arm = key
                     .key
                     .last_chunk::<33>()
@@ -683,12 +649,7 @@ impl LaneBody {
                 })
             })
             .collect();
-        seen.sort_by(|a, b| {
-            b.row
-                .admitted_at
-                .cmp(&a.row.admitted_at)
-                .then(b.arm.cmp(&a.arm))
-        });
+        seen.sort_by_key(|a| std::cmp::Reverse((a.row.admitted_at, a.arm)));
         Ok(answer(&seen, Batch::new()))
     }
 
@@ -700,8 +661,8 @@ impl LaneBody {
         view: &dyn View,
     ) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)?;
-        let forecasts = arms.iter().flat_map(|(_, _, arm)| {
+        let arms = forms::<ArmRow>(view, cx, &kinds::ARM, lane.id)?;
+        let forecasts = arms.iter().flat_map(|arm| {
             arm.rungs.iter().filter_map(move |rung| {
                 let (pass_per_mille, _) = rung.forecast?;
                 let invalid = matches!(rung.state, RungState::Closed(RungEnd::Invalid(_)));
