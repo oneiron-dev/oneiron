@@ -1901,7 +1901,7 @@ fn kept_answer_now(
     use core_scope::reader::{Asked, Sources, kept_result};
     let withheld = AnswerNotAtHand::Withheld;
     let answer = kept.answer.clone().ok_or(AnswerNotAtHand::NotKept)?;
-    let target_judged = owner_access::kept_opening_stands(gate, read, kept, f)?;
+    let target_judged = required_power::kept_basis_stands(gate, read, kept, f)?;
     let active_cut = run_cut::cut_for(read, f).map_err(|_| withheld)?;
     let recorded = read_measurement(&read.snapshot, &kept.call)
         .map(|m| m.served)

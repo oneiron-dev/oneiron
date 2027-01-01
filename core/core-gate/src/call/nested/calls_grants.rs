@@ -64,7 +64,7 @@ macro_rules! overrides {
             else {
                 return false;
             };
-            crate::call::owner_access::receipt_head_made_by_owner_access(
+            crate::call::required_power::receipt_head_made_by_act_power_parts(
                 &snap,
                 &gate.tables,
                 &gate.folded,
