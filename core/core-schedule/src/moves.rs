@@ -4,11 +4,8 @@
 //! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.
 
 use crate::trigger::TriggerRules;
-use crate::declaration::BackoffRules;
-use crate::declaration::JobDeclArming;
-use crate::declaration::JobDeclRules;
+use crate::declaration::{BackoffRules, JobDeclArming, JobDeclRules, armable, window_from_value};
 use core_decls::schedule::{JobDecl, LapseAfter, Late, RunsOn, When};
-use crate::declaration::{armable, window_from_value};
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
 use crate::civil::KnownZones;
 use crate::trigger::{NO_ZONE, Trigger, zone_of};
@@ -75,7 +72,6 @@ pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
     rebase_with_zones(view, now, &NO_ZONE)
 }
 
-/// The trigger and the lapse window an arming of `job` copies into its row, once the declaration keeps its rules.
 fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<(Trigger, Option<u64>), Refusal> {
     job.check()?;
     if !switched_on(job, in_force) {
@@ -153,9 +149,7 @@ fn arm_new(
     retry: Option<Retry>,
     zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
-    crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
-    let mut row = DueRow::armed(key, job, trigger, lapse, arming, zones)
-        .ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
+    let mut row = DueRow::armed(key, job, trigger, lapse, arming, zones)?;
     row.retry = retry;
     Ok(write(None, key, Some(&row), arming.place))
 }
@@ -174,15 +168,11 @@ fn arm_again(
     };
     let to = if found.due.started_at.is_some() { State::Started } else { State::Armed };
     found.go(now, Move::Arm, to)?;
-    Ok(write(Some(found), key, Some(&row), found.stored.place))
+    Ok(write(Some(found.prior()), key, Some(&row), found.stored.place))
 }
 
-/// Arms every job of `jobs` that the core arms by itself (an interval or a cadence key, about
-/// nothing), when its declaration comes into force: the first commit for the core's own jobs, an
-/// install for a pack's, and `open` for both (step 2, 4.5; ARCH-0086 1.3: "armed by the engine
-/// from the key's value in force, at open and from the key's `on_change` hook"). A job wanted once
-/// in the vault is armed only when `home_machine` says this is the home machine. A job armed
-/// already with the same trigger is left as it is, so `open` may call this every time.
+/// Arm repeating jobs without a subject at install and open (ARCH-0086 1.3).
+/// Home-only jobs stay on the home machine. Unchanged rows keep their due time.
 pub fn arm_jobs_in_force_with_zones(
     view: &dyn View,
     jobs: &Register<JobDecl>,
@@ -191,14 +181,22 @@ pub fn arm_jobs_in_force_with_zones(
     home_machine: bool,
     zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
-    let mut batch = Batch::new();
-    for declared in jobs.iter() {
-        let job = &declared.what;
-        if armed_when_in_force(job, home_machine, in_force) {
-            batch = batch.and(arm_with_zones(view, job, None, None, in_force, arming, zones)?);
-        }
-    }
-    Ok(batch)
+    armings_in_force(view, jobs, in_force, arming, home_machine, zones)
+        .try_fold(Batch::new(), |batch, part| Ok(batch.and(part?)))
+}
+
+fn armings_in_force(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    in_force: &InForce,
+    arming: &Arming,
+    home_machine: bool,
+    zones: &KnownZones,
+) -> impl Iterator<Item = Result<Batch, Refusal>> {
+    jobs.iter()
+        .map(|declared| &declared.what)
+        .filter(move |job| armed_when_in_force(job, home_machine, in_force))
+        .map(move |job| arm_with_zones(view, job, None, None, in_force, arming, zones))
 }
 
 /// Best-effort variant of [`arm_jobs_in_force_with_zones`]: arms every job in force that can be
@@ -214,26 +212,17 @@ pub fn arm_jobs_in_force_best_effort_with_zones(
 ) -> (Batch, Vec<Refusal>) {
     let mut batch = Batch::new();
     let mut refused = Vec::new();
-    for declared in jobs.iter() {
-        let job = &declared.what;
-        if armed_when_in_force(job, home_machine, in_force) {
-            match arm_with_zones(view, job, None, None, in_force, arming, zones) {
-                Ok(part) => batch = batch.and(part),
-                Err(r) => refused.push(r),
-            }
+    for result in armings_in_force(view, jobs, in_force, arming, home_machine, zones) {
+        match result {
+            Ok(part) => batch = batch.and(part),
+            Err(r) => refused.push(r),
         }
     }
     (batch, refused)
 }
 
-/// The first due rows of the jobs a pack declares, as a part of its install's one batch (card T17): values in,
-/// a batch part out, no view. Every job the core arms by itself (an interval or a cadence key, about nothing; a
-/// job wanted once in the vault only when `home_machine`) gets its due row and its index entry, due at its first
-/// occurrence: at `arming.now` for an interval with no first moment, so the first tick at or after the install
-/// runs it, with no Grant given by hand and no reopen. The core arms them: the row names no armer, and a run is
-/// judged under the power the job declares from its pack's own Grant, at the job's `Location`. A deadline or a
-/// job armed per arming waits for the verb that arms it. Each row is expected absent: an install over rows that
-/// exist is refused as stale, and [`arm_jobs_in_force`] (with a view) is the door at `open`.
+/// Install arms repeating jobs under the pack's Grant with no named armer (T17).
+/// Each row must be absent. Reopening a vault uses [`arm_jobs_in_force`] instead.
 pub fn first_due_rows_with_zones(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool, zones: &KnownZones) -> Result<Batch, Refusal> {
     let by_the_core = Arming { armed_by: None, ..*arming };
     let mut batch = Batch::new();
@@ -274,7 +263,7 @@ pub fn arm_again_from_changed_key_with_zones(
             let trigger = new_trigger.clone().unwrap_or_else(|| found.due.trigger.clone());
             let lapse = match trigger.period_ms() {
                 Some(period) if window_is_the_cadence => Some(period),
-                _ => new_window.map_or(found.due.lapse_after_ms, Some),
+                _ => new_window.or(found.due.lapse_after_ms),
             };
             batch = batch.and(arm_again(&found, &row_key, job, trigger, lapse, now, zones)?);
         }
@@ -317,15 +306,14 @@ pub fn arm_retry(
     if found.due.armed_by != arming.armed_by {
         return Err(Refusal::new(words::ARMED_BY_ANOTHER, "the retry's due row carries another armer's authority"));
     }
-    found.go(arming.now, Move::Arm, State::Armed)?;
-    let mut row = found.due.clone();
-    row.trigger = Trigger::At(at);
-    row.next_due = at;
-    row.resume_at = None;
-    row.requested_at = None;
-    row.lapse_after_ms = lapse;
-    row.retry = Some(retry);
-    Ok(write(Some(&found), &key, Some(&row), found.stored.place))
+    found.update(&key, arming.now, Move::Arm, State::Armed, |row| {
+        row.trigger = Trigger::At(at);
+        row.next_due = at;
+        row.resume_at = None;
+        row.requested_at = None;
+        row.lapse_after_ms = lapse;
+        row.retry = Some(retry);
+    })
 }
 
 /// The purpose of the id a due row about a row is keyed under ([`arm_about`]).
@@ -336,13 +324,9 @@ pub fn due_key_about(job: &Name, about: &RowKey) -> DueKey {
     DueKey::new(job.clone(), Some(Id::of(PURPOSE_ABOUT, &[about.table.as_str().as_bytes(), &about.key])))
 }
 
-/// Need G81: arms `job` for the row at `about`, due once at `due_at`, as the core arms a job for its pack: the
-/// due row names no armer, so each firing is judged under the power the job declares from its pack's own Grant.
-/// Armed again for the same job and row, it stays ONE due row with the new due time. A due time in the past is
-/// kept as it is: the row is due at once and fires late (SC-3). `arming.place` is the place of the row at `about`.
-/// The job must take a trigger from its arming (`When::PerArming` or `When::Deadline`); whose job it is and
-/// whether the row may be named are the Gate's to judge. An arming for the very moment whose firing is in flight
-/// is that occurrence: nothing more fires (need CHID-N3; the firing's own arming is [`arm_about_by_its_own_firing`]).
+/// Arm a job once for a row, under the pack's Grant (G81). A past deadline fires late.
+/// An arm for the instant already in flight belongs to that occurrence. Only
+/// [`arm_about_by_its_own_firing`] can add another occurrence at the same instant.
 pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
     arm_about_as(view, job, about, None, due_at, arming, false)
 }
@@ -420,9 +404,6 @@ fn arm_about_as(
             if found.due.started_at.is_none() {
                 return arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE);
             }
-            // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
-            // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):
-            // for the very moment in flight only the firing's own arming is a new occurrence; anyone else's is that occurrence.
             let in_flight = due_at == found.due.next_due;
             let unmoved = found.due.trigger == trigger;
             let (mut row, again) = match found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) {
@@ -437,11 +418,10 @@ fn arm_about_as(
             };
             found.go(arming.now, Move::Arm, State::Started)?;
             row.armed_again_in_flight = again;
-            Ok(write(Some(&found), &key, Some(&row), found.stored.place))
+            Ok(write(Some(found.prior()), &key, Some(&row), found.stored.place))
         }
         None => {
-            crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
-            let mut row = DueRow::armed(&key, job, trigger, lapse, arming, &NO_ZONE).ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
+            let mut row = DueRow::armed(&key, job, trigger, lapse, arming, &NO_ZONE)?;
             row.about = Some(about.clone());
             row.program = program.cloned();
             Ok(write(None, &key, Some(&row), arming.place))
@@ -449,18 +429,15 @@ fn arm_about_as(
     }
 }
 
-/// Need G81: a disarm that meets a run in flight. The row is not taken away under its run (the run's end takes a
-/// one-time row), but an arming made again while that run was in flight is forgotten, so the run's end leaves
-/// nothing armed. Nothing to write for a row that is not there, is not started, or was not armed again.
+/// G81 disarms only the next occurrence, leaving the in-flight run's row in place.
 pub fn forget_arming_in_flight(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
     let Some(found) = find(view, key)? else { return Ok(Batch::new()) };
     if found.due.started_at.is_none() || !found.due.armed_again_in_flight {
         return Ok(Batch::new());
     }
-    found.go(now, Move::Arm, State::Started)?;
-    let mut row = found.due.clone();
-    row.armed_again_in_flight = false;
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::Arm, State::Started, |row| {
+        row.armed_again_in_flight = false;
+    })
 }
 
 /// "Ask for a run now" (an Owner, or a holder of the power over the class of job; the Gate judges).
@@ -470,18 +447,16 @@ pub fn ask_for_run_now(view: &dyn View, key: &DueKey, now: Moment) -> Result<Bat
     if crate::state_of(Some(&found.due), now) == State::Due {
         return Ok(Batch::new());
     }
-    found.go(now, Move::AskForRunNow, State::Due)?;
-    let mut row = found.due.clone();
-    row.requested_at = Some(now);
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::AskForRunNow, State::Due, |row| {
+        row.requested_at = Some(now);
+    })
 }
 
 /// Disarm: the row and its index entry go. A narrowing, so it never asks (the Gate's part). A row
 /// whose run is in flight is not disarmed: its run is cancelled through Run first.
 pub fn disarm(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
-    found.go(now, Move::Disarm, State::Absent)?;
-    Ok(write(Some(&found), key, None, found.stored.place))
+    found.remove(key, now, Move::Disarm)
 }
 
 /// Start: the start marker, in a batch of its own, before the work (the row "start"). The Gate's
@@ -503,11 +478,10 @@ pub fn start(view: &dyn View, key: &DueKey, now: Moment, copy: &crate::ThisCopy)
     if found.due.past_its_window(now) {
         return Err(Refusal::new(words::PAST_ITS_WINDOW, format!("{} is later than its job allows", key.job)));
     }
-    found.go(now, Move::Start, State::Started)?;
-    let mut row = found.due.clone();
-    row.started_at = Some(now);
-    row.requested_at = None;
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::Start, State::Started, |row| {
+        row.started_at = Some(now);
+        row.requested_at = None;
+    })
 }
 
 /// Refuse: the armer no longer holds the power, as the Gate found when it looked it up again
@@ -516,12 +490,11 @@ pub fn start(view: &dyn View, key: &DueKey, now: Moment, copy: &crate::ThisCopy)
 /// CHOICE[C35]: refuse with a receipt, count a failure, tell the armer and the lead once, keep the row.
 pub fn refuse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
-    found.go(now, Move::Refuse, State::Armed)?;
-    let mut row = found.due.clone();
-    row.failed_once(found.due.floor(now));
-    let notice = !row.refusal_noticed;
-    row.refusal_noticed = true;
-    let batch = write(Some(&found), key, Some(&row), found.stored.place);
+    let notice = !found.due.refusal_noticed;
+    let batch = found.update(key, now, Move::Refuse, State::Armed, |row| {
+        row.failed_once(row.floor(now));
+        row.refusal_noticed = true;
+    })?;
     Ok(if notice { batch.owe(WORK_NOTICE_FIRING_REFUSED, key.bytes()) } else { batch })
 }
 
@@ -531,10 +504,8 @@ pub fn refuse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refus
 pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &KnownZones) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
     let floor = found.due.floor(now);
-    // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish"),
-    // unless it was armed again for another moment while this run was in flight: then it stays, due at that moment,
-    // which its trigger kept while `next_due` stayed the occurrence in flight (need TAG-N7). An arming at or before the
-    // occurrence in flight is a new occurrence after it, due at once: its own piece of work, fired once (need CHID-N3).
+    // During a run the trigger can move, but next_due identifies the work in flight.
+    // A rearming at that instant needs a distinct work key (CHID-N3).
     let next = if found.due.armed_again_in_flight {
         let after = Moment(floor.0.max(found.due.next_due.0.saturating_add(1)));
         found.due.trigger.first_due(floor, zone_of(&found.due.trigger, zones)?).map(|at| if at <= found.due.next_due { after } else { at })
@@ -544,32 +515,26 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
         found.due.next_occurrence(floor, zones)?
     };
     let Some(next_due) = next else {
-        found.go(now, Move::Finish, State::Absent)?;
-        return Ok(write(Some(&found), key, None, found.stored.place));
+        return found.remove(key, now, Move::Finish);
     };
-    found.go(now, Move::Finish, State::Armed)?;
-    let mut row = found.due.clone();
-    row.next_due = next_due;
-    row.started_at = None;
-    row.resume_at = None;
-    row.requested_at = None;
-    row.cursor = None;
-    row.failures = 0;
-    row.finished_at = Some(floor);
-    row.refusal_noticed = false;
-    row.armed_again_in_flight = false;
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::Finish, State::Armed, |row| {
+        row.next_due = next_due;
+        row.started_at = None;
+        row.resume_at = None;
+        row.requested_at = None;
+        row.finished_at = Some(floor);
+        row.clear_occurrence();
+    })
 }
 
 /// Stop at its budget: "due again at once and keeps its cursor" (ARCH-0086 1.3).
 pub fn stop_at_budget(view: &dyn View, key: &DueKey, now: Moment, cursor: Vec<u8>) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
-    found.go(now, Move::StopAtBudget, State::Due)?;
-    let mut row = found.due.clone();
-    row.started_at = None;
-    row.cursor = Some(cursor);
-    row.resume_at = Some(found.due.floor(now));
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::StopAtBudget, State::Due, |row| {
+        row.resume_at = Some(row.floor(now));
+        row.started_at = None;
+        row.cursor = Some(cursor);
+    })
 }
 
 /// Fail: the run failed, or its start marker was found with no end. One failure, and a later next
@@ -577,12 +542,11 @@ pub fn stop_at_budget(view: &dyn View, key: &DueKey, now: Moment, cursor: Vec<u8
 /// TRIAL[schedule-4]: a marker found at the next pass is a failure only once Run says the try closed without a result.
 pub fn fail(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
-    found.go(now, Move::Fail, State::Armed)?;
     let floor = found.due.floor(now);
-    let mut row = found.due.clone();
-    row.failed_once(floor);
-    row.finished_at = Some(floor);
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::Fail, State::Armed, |row| {
+        row.failed_once(floor);
+        row.finished_at = Some(floor);
+    })
 }
 
 /// Lapse: the occurrence came later than its job allows; it does not run (SC-3). A repeating job
@@ -602,19 +566,16 @@ pub fn lapse_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Know
         found.due.trigger.next_after(found.due.next_due, now, zone)
     };
     let Some(next_due) = next else {
-        found.go(now, Move::Lapse, State::Absent)?;
-        return Ok(write(Some(&found), key, None, found.stored.place));
+        return found.remove(key, now, Move::Lapse);
     };
-    found.go(now, Move::Lapse, State::Armed)?;
-    let mut row = found.due.clone();
-    row.next_due = next_due;
-    row.resume_at = None;
-    row.requested_at = None;
-    if row.armed_again_in_flight {
-        // The arming made again is another occurrence: nothing of the lapsed one goes with it, as after `finish`.
-        (row.cursor, row.failures, row.refusal_noticed, row.armed_again_in_flight) = (None, 0, false, false);
-    }
-    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+    found.update(key, now, Move::Lapse, State::Armed, |row| {
+        row.next_due = next_due;
+        row.resume_at = None;
+        row.requested_at = None;
+        if row.armed_again_in_flight {
+            row.clear_occurrence();
+        }
+    })
 }
 
 /// Rebase, when an owner's restore lands, before the vault opens (SC-4; ARCH-0086 1.3, "After an
@@ -636,7 +597,7 @@ pub fn rebase_with_zones(view: &dyn View, now: Moment, zones: &KnownZones) -> Re
                     .put(row.draft(&key, found.stored.place));
                 row
             }
-            None => found.due.clone(),
+            None => found.due,
         };
         wanted.insert(key.index_key(after.due_at()).key, found.stored.place);
     }
