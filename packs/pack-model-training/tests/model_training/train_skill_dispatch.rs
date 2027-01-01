@@ -6,14 +6,13 @@ mod seats;
 
 use crate::base::{pin_of, weights as kept_base};
 use crate::connector;
-use crate::harness::{cut_of, done, home, notes, prepare, record, refused};
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use crate::harness::{cut_of, done, home, notes, prepare, refused};
+use core_gate::core_body::part_a::memory::PUT_RECORD;
 use core_gate::core_body::part_b::line::{self, LineArgs, LineSeen};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
-use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use core_pack_api::{ActInput, FileDecl, MoneyOut, PayerLine, Quote};
 use core_vault::log::log_place;
@@ -397,11 +396,7 @@ impl Scene {
 }
 
 fn kept_row(s: &mut Seats, n: usize) -> RowKey {
-    let record = PutRecordInput {
-        source: Source::UserStated,
-        origin: format!("row {n}").into_bytes(),
-        ..record(&format!("a row of the lead's {n}"))
-    };
+    let record = crate::memory::record_input(format!("row {n}"), &format!("a row of the lead's {n}"));
     decode(&done(s.v.call_at(Some(s.lead), PUT_RECORD, &record, place()), &PUT_RECORD).0)
 }
 

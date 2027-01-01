@@ -4,12 +4,13 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use pack_model_training::forms::{PrepareArgs, Prepared, Seat};
 use pack_model_training::verbs;
-pub use proofs_host::{Build, Vault, done, refused};
+use crate::memory;
+pub use crate::support::installed;
+pub use proofs_host::{Build, Vault, done, models::encode as bytes, refused};
 
 const TEST: Purpose = Purpose::new("train.gate_test");
 
@@ -31,20 +32,8 @@ pub fn training() -> Build {
     with_jobs().with_pack(pack_model_training::declaration(), pack_model_training::body())
 }
 
-pub fn installed(build: Build) -> Vault {
-    let mut vault = Vault::open(build);
-    for pack in vault.build.compiled.clone() {
-        vault.install(&pack);
-    }
-    vault
-}
-
 pub fn open() -> Vault {
     installed(training())
-}
-
-pub fn bytes(value: &impl serde::Serialize) -> Vec<u8> {
-    postcard::to_allocvec(value).unwrap()
 }
 
 pub fn confirm_rights(vault: &mut Vault) {
@@ -64,25 +53,15 @@ pub fn note(vault: &mut Vault, who: Option<KeyHandle>, text: &str) -> RowKey {
 
 pub fn record(text: &str) -> PutRecordInput {
     PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: text.into(),
-        fields: Default::default(),
         source: Source::Generated,
-        level: level::PRIVATE,
-        written_from: vec![],
-        origin: vec![],
-        occurred: None,
+        ..memory::record_input([], text)
     }
 }
 
 pub fn contact(origin: &[u8], label: &str, level: u8) -> PutEntityInput {
     PutEntityInput {
-        kind: Name::new("memory.contact"),
-        origin: origin.to_vec(),
-        label: label.into(),
-        fields: Default::default(),
         level,
-        written_from: vec![],
+        ..memory::entity(Name::new("memory.contact"), origin, label)
     }
 }
 

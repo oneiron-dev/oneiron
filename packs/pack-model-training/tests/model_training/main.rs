@@ -1,3 +1,8 @@
+#[path = "../../../test_memory.rs"]
+pub mod memory;
+#[path = "../../../test_agent_pack.rs"]
+pub mod support;
+
 mod base;
 mod connector;
 mod dispatch;
