@@ -4,8 +4,8 @@
 //! against the current Gate and vault state.
 
 use super::{
-    FirstProof, Turned, admit_with, as_its_caller_sees, resume_held_step, through_the_door,
-    yes_holds_for,
+    FirstProof, FromOuter, Turned, admit_with_outer, as_its_caller_sees, resume_held_step,
+    through_the_door, yes_holds_for,
 };
 use crate::Gate;
 use crate::commit;
@@ -62,31 +62,8 @@ impl BoundKey {
         &self.handshake
     }
 
-    /// Re-resolves this bound key live against `gate` and `read`, rejecting vault/instance
-    /// mismatches, revoked/unbound keys, departed persons/machines, and remapped actors.
-    pub(super) fn resolve_for(
-        &self,
-        gate: &dyn super::Authority,
-        read: &ReadState,
-    ) -> Result<ProvedActor, Refusal> {
-        if self.vault != read.folded.vault.vault()
-            || self.machine != read.machine
-            || self.boot != gate.boot()
-        {
-            return Err(Refusal::new(
-                core_people::words::BAD_PROOF,
-                "the bound key does not belong to this vault",
-            ));
-        }
-        self.resolve_actor(read)
-    }
-
-    /// Check the same vault, machine, and open instance when no Gate is lent to the reader.
-    pub(super) fn resolve_for_read(
-        &self,
-        read: &ReadState,
-        boot: Id,
-    ) -> Result<ProvedActor, Refusal> {
+    /// Validate the open instance and resolve the original holder against live standing.
+    pub(super) fn resolve_for(&self, read: &ReadState, boot: Id) -> Result<ProvedActor, Refusal> {
         if self.vault != read.folded.vault.vault()
             || self.machine != read.machine
             || self.boot != boot
@@ -96,10 +73,6 @@ impl BoundKey {
                 "the bound key does not belong to this vault",
             ));
         }
-        self.resolve_actor(read)
-    }
-
-    fn resolve_actor(&self, read: &ReadState) -> Result<ProvedActor, Refusal> {
         let actor = resolve_key_actor(&read.folded, &self.key)?;
         if actor.holder() != self.bound_holder {
             return Err(Refusal::new(
@@ -272,12 +245,13 @@ fn has_receipt_for_call(view: &dyn View, machine: &Id, call: &CallId) -> bool {
 
 fn run_bound(gate: &mut Gate, bound: &BoundKey, req: CallReq, times: Times) -> CallAnswer {
     let mut asked = Vec::new();
-    match admit_with(
+    match admit_with_outer(
         gate,
         req,
         Origin::Host,
         FirstProof::default(),
         Some(bound),
+        FromOuter::default(),
         times,
     ) {
         Ok(flight) => through_the_door(gate, flight, times, &mut asked),
@@ -378,7 +352,9 @@ impl Gate {
     /// connection. A call's own refusal does not say so: a held act told again, or an earlier
     /// refusal kept for the call, can carry the same word while the caller still stands.
     pub fn check_bound(&self, bound: &BoundKey, times: Times) -> Result<(), Refusal> {
-        bound.resolve_for(self, &self.read_state(times)).map(drop)
+        bound
+            .resolve_for(&self.read_state(times), self.boot)
+            .map(drop)
     }
 }
 

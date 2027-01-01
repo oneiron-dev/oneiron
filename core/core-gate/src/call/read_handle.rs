@@ -403,6 +403,10 @@ impl Worker<'_> {
         let read = self.read;
         self.state.serves_ok.clone()?;
         crate::meter::at_entry(None, &read.snapshot, req.call)?;
+        let refusal_or_defer = |turned: Turned| match turned.answer {
+            CallAnswer::Refused { refusal, .. } => refusal,
+            _ => self.defer(),
+        };
         let flight = flight_of_with_outer(
             self,
             read,
@@ -413,10 +417,7 @@ impl Worker<'_> {
             outer,
             read.times,
         )
-        .map_err(|turned| match turned.answer {
-            CallAnswer::Refused { refusal, .. } => refusal,
-            _ => self.defer(),
-        })?;
+        .map_err(refusal_or_defer)?;
         // A host caller proof signs the same challenge `Gate::bind_key` verifies: record it
         // immediately upon proof acceptance so neither a concurrent handshake nor a replay after
         // Done or post-proof Refused can bind a connection from this call's proof.
@@ -425,10 +426,7 @@ impl Worker<'_> {
                 .reads_answered
                 .keep(flight.call, read.times.authority);
         }
-        let flight = admit_fresh(read, flight).map_err(|turned| match turned.answer {
-            CallAnswer::Refused { refusal, .. } => refusal,
-            _ => self.defer(),
-        })?;
+        let flight = admit_fresh(read, flight).map_err(refusal_or_defer)?;
         self.run(Box::new(flight), inside)
     }
 
@@ -605,7 +603,7 @@ impl Worker<'_> {
         prepared: Box<nested::PreparedNested>,
     ) -> Box<NestedOutcome> {
         if self.depth >= nested::MAX_NESTED {
-            return nested_too_deep(&prepared.req.verb);
+            return box_nested_outcome(nested_too_deep(&prepared.req.verb));
         }
         let nested::PreparedNested {
             req,

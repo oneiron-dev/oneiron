@@ -170,7 +170,7 @@ impl GateReadView {
     /// [`Gate::check_bound`], without borrowing `&Gate`).
     pub fn check_bound(&self, bound: &BoundKey, times: Times) -> Result<(), Refusal> {
         let read = self.build_read_state(times);
-        bound.resolve_for_read(&read, self.boot).map(drop)
+        bound.resolve_for(&read, self.boot).map(drop)
     }
 
     /// Evaluates a caller-proved host read call (`req` proved over a challenge made at `asked`)
@@ -305,72 +305,38 @@ impl GateReadView {
             return PureReadOutcome::Fallback;
         }
 
-        // 1. Pre-proof vault & verb admission (refusals here write nothing in Gate::call).
+        let refused = |refusal, disconnect| PureReadOutcome::Refused {
+            answer: super::unstored(refusal),
+            disconnect,
+        };
         if let Err(refusal) = vault_serves_verb(read, false) {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal,
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            return refused(refusal, false);
         }
         let Some(row) = read.verbs.get(&req.verb).cloned() else {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal: Refusal::new(
-                        crate::words::NO_SUCH_VERB,
-                        format!("no verb {} is in the table of verbs", req.verb),
-                    ),
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            let why = format!("no verb {} is in the table of verbs", req.verb);
+            return refused(Refusal::new(crate::words::NO_SUCH_VERB, why), false);
         };
         if let Err(refusal) =
             callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)
         {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal,
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            return refused(refusal, false);
         }
         if !self.is_offloadable_row(&row) {
             return PureReadOutcome::Fallback;
         }
 
-        // 2. Caller authentication (pre-proof refusals write nothing in Gate::call).
         let actor = match bound {
-            Some(bound) => match bound.resolve_for_read(read, self.boot) {
-                Ok(actor) => actor,
-                Err(refusal) => {
-                    return PureReadOutcome::Refused {
-                        answer: CallAnswer::Refused {
-                            refusal,
-                            receipt: None,
-                        },
-                        disconnect: true,
-                    };
-                }
-            },
-            None => {
-                let challenge = self.challenge_for(req.call, asked);
-                match judge::prove_actor(read, &req, &Origin::Host, &challenge) {
-                    Ok(actor) => actor,
-                    Err(refusal) => {
-                        return PureReadOutcome::Refused {
-                            answer: CallAnswer::Refused {
-                                refusal,
-                                receipt: None,
-                            },
-                            disconnect: false,
-                        };
-                    }
-                }
-            }
+            Some(bound) => bound.resolve_for(read, self.boot),
+            None => judge::prove_actor(
+                read,
+                &req,
+                &Origin::Host,
+                &self.challenge_for(req.call, asked),
+            ),
+        };
+        let actor = match actor {
+            Ok(actor) => actor,
+            Err(refusal) => return refused(refusal, bound.is_some()),
         };
 
         // As on the pinned Gate read path, close the handshake replay window as soon as the
@@ -394,8 +360,7 @@ impl GateReadView {
             return PureReadOutcome::Fallback;
         }
 
-        // 4. Full Gate judgement: any post-proof refusal must commit a GA-1 refusal receipt
-        //    on the main writer loop, so fall back cleanly on any Err.
+        // Post-proof refusals need a GA-1 receipt from the writer.
         let decl = row.entry.decl.clone();
         if judge::copy_may_act(read, &decl).is_err() {
             return PureReadOutcome::Fallback;

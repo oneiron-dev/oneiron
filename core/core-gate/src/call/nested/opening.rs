@@ -8,7 +8,7 @@
 
 use super::GateCalls;
 use crate::Gate;
-use crate::call::opening::{self, OpeningHold, ProgramHoldMeta};
+use crate::call::opening::{self, ProgramHoldMeta};
 use crate::call::{
     Flight, FromOuter, Stage, Waits, closed_write, hands, hooks, refuse, run_cut, waiting,
 };
@@ -454,26 +454,18 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     // 4. Advance the inner call counter and park ONE frozen proposed direct act for fresh K confirm.
     let committed_call = calls.inner_call(verb, &direct_req.input);
     debug_assert_eq!(committed_call, call);
-    let hold = OpeningHold {
-        requester: outer_owner.owner,
-        key,
-        reach: normalize_reach(direct_judged.power.reach),
-        reason: None,
-        source: OpeningSource::Program { outer: calls.outer },
-        program: true,
-        attached: true,
-        independent_wait: matches!(target_wait, Waits::Ask { .. }),
-        program_meta: Some(ProgramHoldMeta {
-            owner_key: outer_owner.owner_key,
-            direct_only: true,
-        }),
+    let program = ProgramOpeningOrigin {
+        outer: calls.outer,
+        owner: outer_owner.owner,
+        owner_key: outer_owner.owner_key,
     };
-    match opening::hold_opening(
+    match opening::hold_program_opening(
         &mut gate,
         &read,
         &direct_flight,
         &direct_judged,
-        &hold,
+        program,
+        matches!(target_wait, Waits::Ask { .. }),
         calls.times,
     ) {
         CallAnswer::Held { held, .. } => {

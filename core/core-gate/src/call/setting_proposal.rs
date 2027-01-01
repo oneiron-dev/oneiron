@@ -766,28 +766,14 @@ fn resume_setting_proposal(
         return unstored(r);
     }
 
-    let refusal_flight = Flight {
-        call: row.call,
-        row: verb.clone(),
-        origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: Some((row.clone(), version)),
-        hold: None,
-        clear: clear.clone(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer: FromOuter::default(),
-        heard: None,
-        hooks_floor: None,
-    };
-
     let holder_actor = match revalidate_at_resume(gate, read, &row, &record, &verb) {
         Ok(actor) => actor,
-        Err(r) => return refuse(gate, &refusal_flight, None, r, Stage::Write, times),
+        Err(r) => {
+            let mut flight = Flight::from_held(&row, verb, FromOuter::default());
+            flight.resumed = Some((row, version));
+            flight.clear = clear;
+            return refuse(gate, &flight, None, r, Stage::Write, times);
+        }
     };
 
     let flight = Flight {

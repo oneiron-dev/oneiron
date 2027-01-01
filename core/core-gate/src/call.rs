@@ -80,50 +80,10 @@ mod recall;
 mod receipt_words_tests;
 pub(crate) mod run_cut;
 pub(crate) mod run_proposal;
+pub(crate) mod session;
 pub(crate) mod session_evidence;
-mod shallow_read;
-// Both the reusable connections and the named reply streams belong to this open
-// Gate. A new book on reopen has neither the old readers nor permission to resend.
-#[path = "call"]
-pub(crate) mod session {
-    use super::{Flight, FrozenOrigin, read_held, read_waiting};
-    mod session;
-    pub use session::RunScope;
-    pub(crate) use session::*;
-
-    #[derive(Default)]
-    pub(crate) struct SessionBook {
-        lanes: session::SessionBook,
-        pub(crate) named:
-            std::collections::BTreeMap<crate::effect::IntentKey, crate::effect::rows::Pending>,
-        pub(crate) duplex: std::collections::BTreeMap<
-            crate::effect::IntentKey,
-            crate::effect::duplex::PendingDuplex,
-        >,
-        // The meter calls back into proved_unsent synchronously. Keep the
-        // issuer's word for that exact return, not a transport failure.
-        pub(crate) denied: Option<(crate::effect::IntentKey, core_base::register::Name)>,
-        // Persisted atomically in handover when meter::named::finish calls proved_unsent.
-        pub(crate) duplex_end: Option<(
-            crate::effect::IntentKey,
-            crate::effect::duplex::DuplexEndRecord,
-        )>,
-        pub(crate) recovered: bool,
-    }
-
-    impl std::ops::Deref for SessionBook {
-        type Target = session::SessionBook;
-        fn deref(&self) -> &Self::Target {
-            &self.lanes
-        }
-    }
-    impl std::ops::DerefMut for SessionBook {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.lanes
-        }
-    }
-}
 mod setting_proposal;
+mod shallow_read;
 pub(crate) mod sign;
 pub mod subscription;
 #[cfg(test)]
@@ -426,16 +386,7 @@ impl Gate {
         call: CallId,
         times: Times,
     ) -> Option<core_people::Presented> {
-        let key = self.signing_key?;
-        let public = self.keystore.public(&key)?;
-        let message = self.challenge_for(call, times).message();
-        let signature =
-            self.keystore
-                .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message)?;
-        Some(core_people::Presented::Key {
-            key: public,
-            signature,
-        })
+        self.present_key(self.signing_key?, call, times)
     }
 
     /// The proof this machine's own key (the key its MachineId is made from) gives for `call` at
@@ -446,7 +397,15 @@ impl Gate {
         call: CallId,
         times: Times,
     ) -> Option<core_people::Presented> {
-        let key = self.own_machine_key()?;
+        self.present_key(self.own_machine_key()?, call, times)
+    }
+
+    fn present_key(
+        &self,
+        key: core_secret::KeyHandle,
+        call: CallId,
+        times: Times,
+    ) -> Option<core_people::Presented> {
         let public = self.keystore.public(&key)?;
         let message = self.challenge_for(call, times).message();
         let signature =
@@ -543,15 +502,15 @@ impl Gate {
     /// People's caller-proof purpose, and sends the call.
     // TRIAL[gate-g6-1]: the fixed `CallReq` carries no challenge and the Gate keeps no state between a host's two steps, so the challenge is made from what both know: the vault, this machine, the call's id (the nonce) and the authority moment; a replayed proof is stopped by GA-3 (the same id gives the first answer), not by a fresh nonce.
     pub fn challenge_for(&self, call: CallId, times: Times) -> Challenge {
-        challenge(&self.folded, self.machine, call, times)
+        challenge_for_parts(
+            self.folded.vault.vault(),
+            self.machine,
+            call,
+            times.authority,
+        )
     }
 }
 
-fn challenge(folded: &crate::folded::Folded, machine: Id, call: CallId, times: Times) -> Challenge {
-    challenge_for_parts(folded.vault.vault(), machine, call, times.authority)
-}
-
-/// Builds the caller challenge from the vault id, machine id, call id, and authority moment.
 pub(super) fn challenge_for_parts(
     vault: Option<core_vault::VaultId>,
     machine: Id,
@@ -641,6 +600,61 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    fn from_held(row: &HeldAct, verb: VerbRow, from_outer: FromOuter) -> Self {
+        Self {
+            call: row.call,
+            row: verb,
+            origin: row.origin.thaw(),
+            actor: row.actor.thaw(),
+            request: row.request,
+            input: row.input.clone(),
+            place: row.place,
+            for_whom: row.for_whom,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer,
+            heard: None,
+            hooks_floor: None,
+        }
+    }
+
+    fn outer_reads(&self, view: &dyn View, place: Place) -> Vec<(RowKey, Id, Place)> {
+        let Origin::Nested { read, .. } = &self.origin else {
+            return Vec::new();
+        };
+        read.iter()
+            .map(|(key, version)| {
+                (
+                    key.clone(),
+                    *version,
+                    view.get(key).map_or(place, |row| row.place),
+                )
+            })
+            .collect()
+    }
+
+    // All dispositions of a call retain the same work and agent attribution.
+    fn measurement(
+        &self,
+        read: &ReadState,
+        active: Option<&run_cut::ActiveCut>,
+    ) -> commit::run_measure::CallContext {
+        commit::run_measure::CallContext {
+            agent_id: active
+                .map(|a| a.record.agent)
+                .or_else(|| run_cut::agent_run_of(read, self, active).map(|run| run.agent)),
+            work_of_try: self
+                .work_of_try()
+                .or_else(|| active.map(|a| core_run::WorkId(a.record.work))),
+            held_id: self.resumed.as_ref().map(|(held, _)| held.id),
+            ask_id: self.resumed.as_ref().map(|(held, _)| held.ask),
+            ..commit::run_measure::CallContext::for_request(self.request)
+        }
+    }
+
     /// Need CRIT-RUN-ACTOR: the run of this act: for a try of a pack's own work, that work's kind, key and the actor
     /// who started it, read from its queued row; for an act a body called, the calling act's run, but only when this
     /// act's verb is of the calling body's pack: a calling act is told a run only as an act of the run's pack, so the
@@ -650,8 +664,9 @@ impl Flight {
             return self
                 .from_outer
                 .run
-                .clone()
-                .filter(|_| self.from_outer.by_pack.as_ref() == Some(&self.row.owner));
+                .as_ref()
+                .filter(|_| self.from_outer.by_pack.as_ref() == Some(&self.row.owner))
+                .cloned();
         };
         let row = core_run::read_pack_work(&gate.store.snapshot(), core_run::WorkId(*work))?;
         Some(core_pack_api::ActRun {
@@ -885,6 +900,39 @@ impl Clone for DoorDeposit {
 }
 
 impl FromOuter {
+    fn scope_without_cut(&self) -> Option<session::RunScope> {
+        self.scope.filter(|_| self.run_cut.is_none())
+    }
+
+    // A work that previously ran under a cut cannot silently resume without it.
+    fn restore_launch(
+        &mut self,
+        read: &ReadState,
+        scope: Option<session::RunScope>,
+        call: CallId,
+        request: Id,
+        verb: &Name,
+        actor: Holder,
+    ) -> Result<(), Refusal> {
+        let pending = run_cut::read_pending_launch(&read.snapshot, call, request, verb, actor);
+        let lost = matches!(
+            scope,
+            Some(session::RunScope::Work { work, .. })
+                if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
+                    .map_or(true, |p| p.is_some())
+        );
+        match pending? {
+            Some(pending) => {
+                self.launch_cut = Some(pending.cut);
+                self.launch_hold_ceiling = Some(pending.hold_ceiling);
+                self.original_launch_place = Some(pending.launch_place);
+            }
+            None if lost => return Err(run_cut::run_narrowed()),
+            None => {}
+        }
+        Ok(())
+    }
+
     /// What a held or waiting act carries as it goes on, read from its frozen origin: the pack whose
     /// body called it, and the run the origin keeps (none for a row written before).
     fn of_row(origin: &FrozenOrigin) -> FromOuter {
@@ -938,6 +986,19 @@ pub(crate) struct InnerRead {
 }
 
 impl InnerRead {
+    // A replay combines the keys measured on the first run with the evidence proved today.
+    fn replay(view: &dyn View, call: &CallId, sources: core_scope::reader::Sources) -> Self {
+        Self {
+            served: read_measurement(view, call)
+                .map(|m| m.served)
+                .unwrap_or_default(),
+            sources,
+            read_bytes: false,
+            floor: None,
+            held_from_helper: false,
+        }
+    }
+
     /// The sources of an act's own view with those of its inner acts: unproved when any of them is.
     fn joined(
         own: core_scope::reader::Sources,
@@ -1037,45 +1098,14 @@ pub(crate) fn run_nested(
     times: Times,
 ) -> (CallAnswer, Option<AnswerNotAtHand>, Option<InnerRead>) {
     if gate.nested >= nested::MAX_NESTED {
-        return (
-            unstored(Refusal::new(
-                words::NESTED_TOO_DEEP,
-                format!(
-                    "a call of {} would be more than {} calls inside calls",
-                    req.verb,
-                    nested::MAX_NESTED
-                ),
-            )),
-            None,
-            None,
-        );
+        return (nested_too_deep(&req.verb), None, None);
     }
     gate.nested += 1;
     gate.read_inside = None;
     let call = req.call;
     let answer = match admit_with_outer(gate, req, origin, of_first, None, from_outer, times) {
         Ok(flight) => (through_the_door(gate, flight, times, &mut Vec::new()), None),
-        Err(turned) => {
-            // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
-            // recorded, each judged served and proved again just now (`kept_answer_now`).
-            // The sources are those today's view proved of the recorded rows it gives: the outer act binds its audience
-            // over them as when the inner act ran inside it (a row an act further out was served is bound by that act).
-            if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
-                let served = read_measurement(&gate.store.snapshot(), &call)
-                    .map(|m| m.served)
-                    .unwrap_or_default();
-                gate.read_inside = Some(InnerRead {
-                    served,
-                    sources: turned
-                        .sources
-                        .unwrap_or(core_scope::reader::Sources::Proved(Vec::new())),
-                    read_bytes: false,
-                    floor: None,
-                    held_from_helper: false,
-                });
-            }
-            (turned.answer, turned.not_at_hand)
-        }
+        Err(turned) => turned.nested(gate, call),
     };
     gate.nested -= 1;
     (answer.0, answer.1, gate.read_inside.take())
@@ -1088,19 +1118,15 @@ struct NestedOutcome {
 }
 
 #[inline(never)]
-fn nested_too_deep(verb: &Name) -> Box<NestedOutcome> {
-    Box::new(NestedOutcome {
-        answer: unstored(Refusal::new(
-            words::NESTED_TOO_DEEP,
-            format!(
-                "a call of {} would be more than {} calls inside calls",
-                verb,
-                nested::MAX_NESTED
-            ),
-        )),
-        not_at_hand: None,
-        read_inside: None,
-    })
+fn nested_too_deep(verb: &Name) -> CallAnswer {
+    unstored(Refusal::new(
+        words::NESTED_TOO_DEEP,
+        format!(
+            "a call of {} would be more than {} calls inside calls",
+            verb,
+            nested::MAX_NESTED
+        ),
+    ))
 }
 
 #[inline(never)]
@@ -1128,23 +1154,10 @@ fn admit_nested(
     match admit_with_outer(gate, req, origin, of_first, None, from_outer, times) {
         Ok(flight) => Ok(Box::new(flight)),
         Err(turned) => {
-            if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
-                let served = read_measurement(&gate.store.snapshot(), &call)
-                    .map(|m| m.served)
-                    .unwrap_or_default();
-                gate.read_inside = Some(InnerRead {
-                    served,
-                    sources: turned
-                        .sources
-                        .unwrap_or(core_scope::reader::Sources::Proved(Vec::new())),
-                    read_bytes: false,
-                    floor: None,
-                    held_from_helper: false,
-                });
-            }
+            let (answer, not_at_hand) = turned.nested(gate, call);
             Err(Box::new(NestedOutcome {
-                answer: turned.answer,
-                not_at_hand: turned.not_at_hand,
+                answer,
+                not_at_hand,
                 read_inside: None,
             }))
         }
@@ -1159,7 +1172,7 @@ fn run_nested_boxed(
     times: Times,
 ) -> Box<NestedOutcome> {
     if gate.nested >= nested::MAX_NESTED {
-        return nested_too_deep(&prepared.req.verb);
+        return box_nested_outcome(nested_too_deep(&prepared.req.verb));
     }
     prepared
         .from_outer
@@ -1316,6 +1329,18 @@ pub(crate) struct Turned {
     pub(crate) sources: Option<core_scope::reader::Sources>,
 }
 
+impl Turned {
+    fn nested(self, gate: &mut Gate, call: CallId) -> (CallAnswer, Option<AnswerNotAtHand>) {
+        if matches!(self.answer, CallAnswer::Done { .. }) && self.not_at_hand.is_none() {
+            let sources = self
+                .sources
+                .unwrap_or_else(|| core_scope::reader::Sources::Proved(Vec::new()));
+            gate.read_inside = Some(InnerRead::replay(&gate.store.snapshot(), &call, sources));
+        }
+        (self.answer, self.not_at_hand)
+    }
+}
+
 impl From<CallAnswer> for Turned {
     fn from(answer: CallAnswer) -> Turned {
         Turned {
@@ -1335,23 +1360,12 @@ fn admit(
     of_first: FirstProof,
     times: Times,
 ) -> Result<Flight, Turned> {
-    admit_with(gate, req, origin, of_first, None, times)
-}
-
-fn admit_with(
-    gate: &Gate,
-    req: CallReq,
-    origin: Origin,
-    of_first: FirstProof,
-    bound: Option<&BoundKey>,
-    times: Times,
-) -> Result<Flight, Turned> {
     admit_with_outer(
         gate,
         req,
         origin,
         of_first,
-        bound,
+        None,
         FromOuter::default(),
         times,
     )
@@ -1433,19 +1447,7 @@ pub(crate) fn kept_fill_now_with(
         })
         .ok_or(AnswerNotAtHand::Withheld)?;
     let (answer, sources) = kept_answer_now(gate, &read, &kept, &flight)?;
-    let served = read_measurement(&read.snapshot, &call)
-        .map(|m| m.served)
-        .unwrap_or_default();
-    Ok((
-        answer,
-        InnerRead {
-            served,
-            sources,
-            read_bytes: false,
-            floor: None,
-            held_from_helper: false,
-        },
-    ))
+    Ok((answer, InnerRead::replay(&read.snapshot, &call, sources)))
 }
 
 /// Judge the original host request without running a body, spending a proof, or opening an ask.
@@ -1495,25 +1497,13 @@ fn flight_of(
     of_first: FirstProof,
     times: Times,
 ) -> Result<Flight, Turned> {
-    flight_of_with(gate, read, req, origin, of_first, None, times)
-}
-
-fn flight_of_with(
-    gate: &Gate,
-    read: &ReadState,
-    req: CallReq,
-    origin: Origin,
-    of_first: FirstProof,
-    bound: Option<&BoundKey>,
-    times: Times,
-) -> Result<Flight, Turned> {
     flight_of_with_outer(
         gate,
         read,
         req,
         origin,
         of_first,
-        bound,
+        None,
         FromOuter::default(),
         times,
     )
@@ -1579,26 +1569,10 @@ fn flight_of_with_outer(
         &origin,
         of_first,
         bound,
-        from_outer.frozen_run_bound.as_ref(),
+        &mut from_outer,
         times,
     )
     .map_err(unstored)?;
-    if matches!(origin, Origin::Host) && from_outer.peer_auth.is_none() {
-        from_outer.peer_auth = Some(match bound {
-            Some(bound) => bound.handshake().clone(),
-            None => {
-                let asked = gate.asked_at().filter(|(call, _)| *call == req.call);
-                let at = asked.map_or(times, |(_, at)| Times {
-                    authority: at,
-                    ..times
-                });
-                (
-                    challenge(&read.folded, read.machine, req.call, at),
-                    req.presented.clone(),
-                )
-            }
-        });
-    }
     let request = commit::request_digest(&req, &actor.holder());
     match run_cut::consume_launch_cut(read, &mut req, &origin, &actor, &row) {
         Ok(Some(cut)) => {
@@ -1637,7 +1611,7 @@ fn prove_flight_actor(
     origin: &Origin,
     of_first: FirstProof,
     bound: Option<&BoundKey>,
-    frozen_run_bound: Option<&run_proposal::RunBoundMeta>,
+    from_outer: &mut FromOuter,
     times: Times,
 ) -> Result<ProvedActor, Refusal> {
     if let Some(bound) = bound {
@@ -1647,41 +1621,45 @@ fn prove_flight_actor(
                 "a bound connection key may only be used for host calls",
             ));
         }
-        return bound.resolve_for(gate, read);
+        let actor = bound.resolve_for(read, gate.boot())?;
+        from_outer
+            .peer_auth
+            .get_or_insert_with(|| bound.handshake().clone());
+        return Ok(actor);
     }
-    // The proof of a host's call is over the challenge handed out for it, which may be older
-    // than the dispatch (`Gate::call_asked_at`); nothing but the proof reads that moment.
-    let asked = gate
+
+    // Only the proof uses the host's original challenge time. Admission still uses dispatch time.
+    let at = gate
         .asked_at()
-        .filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host));
-    let at = asked.map_or(times, |(_, at)| Times {
-        authority: at,
-        ..times
-    });
-    let challenge = challenge(&read.folded, read.machine, req.call, at);
+        .filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host))
+        .map_or(times.authority, |(_, at)| at);
+    let challenge = challenge_for_parts(read.folded.vault.vault(), read.machine, req.call, at);
     match origin {
-        // The core's own job acts as this machine (tick-2); the core declares no job that is a
-        // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => {
             Ok(ProvedActor::Machine(MachineId(read.machine)))
         }
-        // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
-        // Need G34: a forward, and every act under it, keeps what the session proved: `of_first`
-        // never puts owner grade back or clears the sign-in mark on it (DESIGN-READING line 5).
+        // A forwarded call must retain the session's proof grade, even on resume.
         Origin::Nested {
             outer,
             chain,
             carried: Some(carried),
             ..
-        } if *outer != carried.step && frozen_run_bound.is_some() => {
-            let bound = frozen_run_bound.expect("checked is_some");
-            run_proposal::prove_nested_under_resumed(read, bound, carried, *outer, chain, &req.verb)
+        } => {
+            if *outer != carried.step
+                && let Some(bound) = &from_outer.frozen_run_bound
+            {
+                return run_proposal::prove_nested_under_resumed(
+                    read, bound, carried, *outer, chain, &req.verb,
+                );
+            }
+            judge::prove_actor(read, req, origin, &challenge)
         }
-        Origin::Nested {
-            carried: Some(_), ..
-        } => judge::prove_actor(read, req, origin, &challenge),
         _ => {
-            judge::prove_actor(read, req, origin, &challenge).map(|actor| actor.carrying(of_first))
+            let actor = judge::prove_actor(read, req, origin, &challenge)?;
+            if matches!(origin, Origin::Host) && from_outer.peer_auth.is_none() {
+                from_outer.peer_auth = Some((challenge, req.presented.clone()));
+            }
+            Ok(actor.carrying(of_first))
         }
     }
 }
@@ -3462,22 +3440,8 @@ fn finish_to_the_end(
     {
         cover.sent(judged.call);
     }
-    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
-        served: out
-            .served
-            .iter()
-            .map(|s| s.key.clone())
-            .chain(out.read_inside.iter().cloned())
-            .collect(),
-        sources: out.sources.clone(),
-        read_bytes: out.read_bytes,
-        floor: out.floor.clone(),
-        held_from_helper: out.held_from_helper,
-    });
+    let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| out.inner_read());
     if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
-        if let Some(read) = read_inside {
-            record_view_read_inside(gate, f, read);
-        }
         let r = Refusal::new(
             words::WORK_ENTRY_GUARDED,
             format!(
@@ -3501,9 +3465,6 @@ fn finish_to_the_end(
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if matches!(f.origin, Origin::Asked { .. }) && !out.outside.is_empty() {
-        if let Some(read) = read_inside {
-            record_view_read_inside(gate, f, read);
-        }
         let r = Refusal::new(
             words::PORT_FILL_GUARDED,
             format!(
@@ -3997,6 +3958,63 @@ pub(crate) struct BodyOut {
     partial: bool,
 }
 
+impl BodyOut {
+    fn inner_read(&self) -> InnerRead {
+        InnerRead {
+            served: self
+                .served
+                .iter()
+                .map(|s| s.key.clone())
+                .chain(self.read_inside.iter().cloned())
+                .collect(),
+            sources: self.sources.clone(),
+            read_bytes: self.read_bytes,
+            floor: self.floor.clone(),
+            held_from_helper: self.held_from_helper,
+        }
+    }
+
+    // An answer made from a view must carry its evidence, even when the body wrote nothing.
+    fn new(output: Vec<u8>, sources: core_scope::reader::Sources) -> Self {
+        Self {
+            output,
+            exact_grants: None,
+            batch: Batch::new(),
+            acts: Vec::new(),
+            outside: Vec::new(),
+            bound: Batch::new(),
+            gate_ops: Vec::new(),
+            shown: Vec::new(),
+            sources,
+            served: Vec::new(),
+            weighed: BTreeSet::new(),
+            read_inside: Vec::new(),
+            asked: Vec::new(),
+            after: hands::After::Nothing,
+            staged: Default::default(),
+            read_bytes: false,
+            arms: Vec::new(),
+            work: Vec::new(),
+            work_about: Vec::new(),
+            logged_from: Vec::new(),
+            next: Default::default(),
+            made: Default::default(),
+            ends_in: None,
+            named: Default::default(),
+            paid: Default::default(),
+            floor: None,
+            held_from_helper: false,
+            run_facts: Vec::new(),
+            searched: false,
+            partial: false,
+        }
+    }
+
+    fn without_reads(output: Vec<u8>) -> Self {
+        Self::new(output, core_scope::reader::Sources::Proved(Vec::new()))
+    }
+}
+
 /// How a body's run ended, when it did not refuse.
 enum Ran {
     Answered(BodyOut),
@@ -4224,36 +4242,9 @@ fn open_held_step(
     }
     let output = plan.output();
     Ok(BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
         bound: plan.bound,
         gate_ops: plan.gate_ops,
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        weighed: BTreeSet::new(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: None,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::without_reads(output)
     })
 }
 
@@ -4289,38 +4280,7 @@ fn versions_beside_step(read: &ReadState, judged: &Judged, f: &Flight) -> Result
         },
     );
     let output = postcard::to_allocvec(&seen).expect("VersionsBesideSeen encodes");
-    Ok(BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: Batch::new(),
-        gate_ops: Vec::new(),
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        weighed: BTreeSet::new(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: None,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
-    })
+    Ok(BodyOut::without_reads(output))
 }
 
 fn settle_versions_step(
@@ -4395,36 +4355,9 @@ fn settle_versions_step(
     }
     let output = plan.output();
     Ok(BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
         bound: plan.bound,
         gate_ops: plan.gate_ops,
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        weighed: BTreeSet::new(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: None,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::without_reads(output)
     })
 }
 
@@ -4977,36 +4910,12 @@ fn run_body_with_input(
                     answer.output
                 };
                 Ok(Ran::Answered(BodyOut {
-                    output,
-                    exact_grants: None,
-                    batch,
                     acts,
-                    outside: Vec::new(),
-                    bound: Batch::new(),
-                    gate_ops: Vec::new(),
-                    shown: view.shown(),
-                    sources: view.sources(),
                     served: view.served(),
                     weighed: view.weighed(),
-                    read_inside: Vec::new(),
-                    asked: Vec::new(),
-                    after: hands::After::Nothing,
-                    staged: Default::default(),
-                    read_bytes: false,
-                    arms: Vec::new(),
-                    work: Vec::new(),
-                    work_about: Vec::new(),
-                    logged_from: Vec::new(),
-                    next: Default::default(),
-                    made: Default::default(),
-                    ends_in: None,
-                    named: Default::default(),
-                    paid: Default::default(),
-                    floor: view.served_floor(),
-                    held_from_helper: false,
-                    run_facts: Vec::new(),
                     searched: *verb == crate::core_body::part_a::memory::SEARCH,
                     partial: view.reads_were_cut(),
+                    ..hands::plain(output, batch, &view)
                 }))
             })();
             if ran.is_err() {
@@ -6895,19 +6804,7 @@ fn write(
         cost: out.paid.cost,
         partial: out.partial,
     };
-    let outer_read = match &f.origin {
-        Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    *v,
-                    read.snapshot.get(k).map_or(place, |r| r.place),
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let outer_read = f.outer_reads(&read.snapshot, place);
     let inner_read = out
         .read_inside
         .iter()
@@ -6924,25 +6821,15 @@ fn write(
         .chain(out.read_inside.iter().cloned())
         .collect();
     let measure_ctx = commit::run_measure::CallContext {
-        request_digest: f.request,
         output_digest: Some(commit::run_measure::output_digest(&output)),
         is_read: read_only,
         is_plain_read: plain,
-        is_money_hold: false,
-        is_wait_call: false,
         has_prior_stage: f.hold.is_some() || f.resumed.is_some() || f.waited.is_some(),
         producer: commit::run_measure::compiled_producer_witness(
             gate,
             &judged.owner,
             &judged.verb.name,
         ),
-        agent_id: active_pre
-            .as_ref()
-            .map(|a| a.record.agent)
-            .or_else(|| run_cut::agent_run_of(&read, f, active_pre.as_ref()).map(|r| r.agent)),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_pre.as_ref().map(|a| core_run::WorkId(a.record.work))),
         served: out
             .served
             .into_iter()
@@ -6952,9 +6839,8 @@ fn write(
         inner_read,
         outer_read,
         run_facts: out.run_facts,
-        held_id: f.resumed.as_ref().map(|(h, _)| h.id),
-        ask_id: f.resumed.as_ref().map(|(h, _)| h.ask),
         outcome_of_call: outcome_of_call_arg(&f.origin, &judged.input.args),
+        ..f.measurement(&read, active_pre.as_ref())
     };
     let committed: Result<_, Refusal> = gate.publish_after(|gate| {
         let done = plain_read::commit_act(
@@ -7430,39 +7316,14 @@ fn refusal_measure_ctx(
     place: Place,
     times: Times,
 ) -> commit::run_measure::CallContext {
-    let snap = gate.store.snapshot();
-    let outer_read = match &f.origin {
-        Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| (k.clone(), *v, snap.get(k).map_or(place, |r| r.place)))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let outer_read = f.outer_reads(&gate.store.snapshot(), place);
     let read = gate.read_state(times);
     let active_cut = run_cut::cut_for(&read, f).ok().flatten();
     commit::run_measure::CallContext {
-        request_digest: f.request,
-        output_digest: None,
         is_read: !f.row.entry.decl.is_write(),
-        is_plain_read: false,
-        is_money_hold: false,
-        is_wait_call: false,
-        has_prior_stage: true,
-        producer: None,
-        agent_id: active_cut
-            .as_ref()
-            .map(|a| a.record.agent)
-            .or_else(|| run_cut::agent_run_of(&read, f, active_cut.as_ref()).map(|r| r.agent)),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
-        served: Vec::new(),
-        inner_read: Vec::new(),
         outer_read,
-        run_facts: Vec::new(),
-        held_id: f.resumed.as_ref().map(|(h, _)| h.id),
-        ask_id: f.resumed.as_ref().map(|(h, _)| h.ask),
         outcome_of_call: judged.and_then(|j| outcome_of_call_arg(&f.origin, &j.input.args)),
+        ..f.measurement(&read, active_cut.as_ref())
     }
 }
 
@@ -7723,24 +7584,8 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
     } else {
         None
     };
-    let flight = Flight {
-        call: row.call,
-        row: verb.clone(),
-        origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed,
-        hold: None,
-        clear: Vec::new(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer: FromOuter::of_row_in(&row.origin, read),
-        heard: None,
-        hooks_floor: None,
-    };
+    let mut flight = Flight::from_held(row, verb.clone(), FromOuter::of_row_in(&row.origin, read));
+    flight.resumed = resumed;
     let active_cut = run_cut::cut_for(read, &flight).ok().flatten();
     judge_flight(gate, read, &flight, false).map_or(true, |judged| {
         let caller_view = run_cut::apply_sight(
@@ -7750,6 +7595,17 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         let callee_view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
         row.origin.named_rows_stand(&caller_view, &callee_view)
     })
+}
+
+fn drop_changed_bound_rows(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
+    let refusal = nested::bound_row_changed();
+    match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
+        Ok(receipt) => CallAnswer::Refused {
+            refusal,
+            receipt: Some(receipt),
+        },
+        Err(r) => unstored(r),
+    }
 }
 
 fn resume_held_asked(
@@ -7794,21 +7650,9 @@ fn resume_held_asked(
     ) {
         return unstored(r);
     }
-    // Need MQ-N9 on every resume path (the tick's, the fixed seam's, `run_step` under `Origin::HeldResume`): a row the
-    // call is bound to or was made from that no longer stands as the ask froze it, on the snapshot this resume reads,
-    // or a row it named that no longer stands so in the CALLER'S view (the resumed act judged again; a row the caller
-    // cannot read counts as not there at both ends), ends the act with the word of a changed envelope; the yes runs
-    // nothing. Dropped as the tick drops it (no marker cleared here: the withdrawn go owes the settled marker again,
-    // and the next tick clears it alone). A judgement that refuses is the door's below, with its own word.
+    // No marker is cleared on a stale envelope. The next tick still owes the settled marker.
     if !held_rows_stand(gate, &read, &row) {
-        let refusal = nested::bound_row_changed();
-        return match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
-            Ok(receipt) => CallAnswer::Refused {
-                refusal,
-                receipt: Some(receipt),
-            },
-            Err(r) => unstored(r),
-        };
+        return drop_changed_bound_rows(gate, held, times);
     }
     if !row.origin.opening_meta().is_some_and(|m| m.reheld_ordinary)
         && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, row.ask)
@@ -7826,53 +7670,18 @@ fn resume_held_asked(
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
-    // The pack whose body called the held act is still its caller at the resume.
-    let mut from_outer = FromOuter::of_row_in(&row.origin, &read);
-    let actor = row.actor.thaw();
-    let pending_cut = run_cut::read_pending_launch(
-        &read.snapshot,
+    let mut flight = Flight::from_held(&row, verb, FromOuter::of_row_in(&row.origin, &read));
+    let restored = flight.from_outer.restore_launch(
+        &read,
+        flight.from_outer.scope_without_cut(),
         row.call,
         row.request,
         &row.verb,
-        actor.holder(),
+        flight.actor.holder(),
     );
-    let scoped_cut_lost = from_outer.run_cut.is_none()
-        && matches!(
-            from_outer.scope,
-            Some(session::RunScope::Work { work, .. })
-                if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
-                    .map_or(true, |p| p.is_some())
-        );
-    let resume_cut_err = match pending_cut {
-        Ok(Some(pending)) => {
-            from_outer.launch_cut = Some(pending.cut);
-            from_outer.launch_hold_ceiling = Some(pending.hold_ceiling);
-            from_outer.original_launch_place = Some(pending.launch_place);
-            None
-        }
-        Ok(None) if scoped_cut_lost => Some(run_cut::run_narrowed()),
-        Ok(None) => None,
-        Err(r) => Some(r),
-    };
-    let flight = Flight {
-        call: row.call,
-        row: verb,
-        origin: row.origin.thaw(),
-        actor,
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: Some((row, version)),
-        hold: None,
-        clear,
-        waited: None,
-        notes: Vec::new(),
-        from_outer,
-        heard: None,
-        hooks_floor: None,
-    };
-    if let Some(r) = resume_cut_err {
+    flight.resumed = Some((row, version));
+    flight.clear = clear;
+    if let Err(r) = restored {
         return refuse(gate, &flight, None, r, Stage::Judging, times);
     }
     // Need G1: a held fill passes the door of a fresh port call again. Refused, it ends with the word (an outer act
@@ -7941,24 +7750,7 @@ pub(crate) fn resume_quote_by_standing(
     if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() {
         return None;
     }
-    let probe_flight = Flight {
-        call: row.call,
-        row: verb.clone(),
-        origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: None,
-        hold: None,
-        clear: Vec::new(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer: FromOuter::of_row(&row.origin),
-        heard: None,
-        hooks_floor: None,
-    };
+    let probe_flight = Flight::from_held(&row, verb.clone(), FromOuter::of_row(&row.origin));
     let judged = judge_flight(gate, &read, &probe_flight, true).ok()?;
     if !crate::meter::is_standing_go(
         &judged.wait,
@@ -7982,15 +7774,7 @@ pub(crate) fn resume_quote_by_standing(
     }
     let mut asked = Vec::new();
     if !held_rows_stand(gate, &read, &row) {
-        let refusal = nested::bound_row_changed();
-        let ans = match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
-            Ok(receipt) => CallAnswer::Refused {
-                refusal,
-                receipt: Some(receipt),
-            },
-            Err(r) => unstored(r),
-        };
-        return Some((ans, asked));
+        return Some((drop_changed_bound_rows(gate, held, times), asked));
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return Some((unstored(r), asked));
@@ -8004,25 +7788,9 @@ pub(crate) fn resume_quote_by_standing(
                 .filter(|m| m.key == key),
         );
     }
-    let from_outer = FromOuter::of_row_in(&row.origin, &read);
-    let flight = Flight {
-        call: row.call,
-        row: verb,
-        origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: Some((row, version)),
-        hold: None,
-        clear,
-        waited: None,
-        notes: Vec::new(),
-        from_outer,
-        heard: None,
-        hooks_floor: None,
-    };
+    let mut flight = Flight::from_held(&row, verb, FromOuter::of_row_in(&row.origin, &read));
+    flight.resumed = Some((row, version));
+    flight.clear = clear;
     if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
         return Some((refuse(gate, &flight, None, r, Stage::Judging, times), asked));
     }
@@ -8083,34 +7851,12 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     }
     let mut from_outer = FromOuter::of_row_in(&row.origin, &read);
     let actor = row.actor.thaw();
-    let pending_cut = run_cut::read_pending_launch(
-        &read.snapshot,
-        row.call,
-        row.request,
-        &row.verb,
-        actor.holder(),
-    );
-    let scoped_cut_lost = from_outer.run_cut.is_none()
-        && matches!(
-            from_outer.scope,
-            Some(session::RunScope::Work { work, .. })
-                if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
-                    .map_or(true, |p| p.is_some())
-        );
-    match pending_cut {
-        Ok(Some(pending)) => {
-            from_outer.launch_cut = Some(pending.cut);
-            from_outer.launch_hold_ceiling = Some(pending.hold_ceiling);
-            from_outer.original_launch_place = Some(pending.launch_place);
-        }
-        Ok(None) if scoped_cut_lost => {
-            let why = Some(run_cut::run_narrowed());
-            return (drop_waiting(gate, inner, row, version, clear, why, times), asked);
-        }
-        Ok(None) => {}
-        Err(r) => {
-            return (drop_waiting(gate, inner, row, version, clear, Some(r), times), asked);
-        }
+    if let Err(r) = from_outer.restore_launch(
+        &read,
+        from_outer.scope_without_cut(),
+        row.call, row.request, &row.verb, actor.holder(),
+    ) {
+        return (drop_waiting(gate, inner, row, version, clear, Some(r), times), asked);
     }
     let flight = Flight {
         call: row.call,

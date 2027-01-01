@@ -1,5 +1,4 @@
-//! Old-facing explicit request entry (`checkin.request_opening`) and transition wrapper
-//! forwarding directly into [`crate::call::held::hold_for_power`].
+//! Explicit `checkin.request_opening` and sole-Owner program holds.
 //!
 //! Decodes legacy `owner_open` key names at the boundary and consumes the power named by the
 //! registered target through the single target-to-power adapter (`held::target_power`), never
@@ -36,22 +35,6 @@ use std::collections::BTreeSet;
 pub(crate) struct ProgramHoldMeta {
     pub(crate) owner_key: core_secret::PublicKey,
     pub(crate) direct_only: bool,
-}
-
-/// Trusted Gate-level parameters for the transition wrapper [`hold_opening`].
-///
-/// `program` MUST ONLY be `true` when constructed by a verified sole-Owner caller-program path;
-/// never infer it from a generic carried actor.
-pub(crate) struct OpeningHold {
-    pub(crate) requester: PersonId,
-    pub(crate) key: Name,
-    pub(crate) reach: Reach,
-    pub(crate) reason: Option<String>,
-    pub(crate) source: OpeningSource,
-    pub(crate) program: bool,
-    pub(crate) attached: bool,
-    pub(crate) independent_wait: bool,
-    pub(crate) program_meta: Option<ProgramHoldMeta>,
 }
 
 /// Computes a deterministic declaration identity digest for `row` (combining owner, verb
@@ -596,14 +579,14 @@ fn request_attached(
     held::hold_for_power(gate, read, &target_flight, &hold, times)
 }
 
-/// Transition wrapper forwarding sole-Owner caller-program holds directly into
-/// [`held::hold_for_power`].
-pub(crate) fn hold_opening(
+/// The direct-only branch is reached only with Gate-verified sole-Owner program provenance.
+pub(crate) fn hold_program_opening(
     gate: &mut Gate,
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
-    hold: &OpeningHold,
+    program: super::nested::opening::ProgramOpeningOrigin,
+    independent_wait: bool,
     times: Times,
 ) -> CallAnswer {
     let facts = match super::act_facts(gate, read, f, judged) {
@@ -616,23 +599,24 @@ pub(crate) fn hold_opening(
     };
     let by_pack = f.from_outer.by_pack.as_ref();
     let power_hold = PowerHold {
-        requester: hold.requester,
+        requester: program.owner,
         power,
-        cause: if hold.program {
-            RiskCause::ProgramOwnProof
-        } else {
-            RiskCause::RiskyPower
-        },
+        cause: RiskCause::ProgramOwnProof,
         legacy_key: None,
         effective_place: judged.input.place,
-        reach: normalize_reach(hold.reach),
+        reach: normalize_reach(judged.power.reach),
         reaches: facts.act.reaches,
-        reason: hold.reason.clone(),
-        source: hold.source.clone(),
-        program_meta: hold.program_meta,
-        attached: hold.attached,
-        independent_wait: hold.independent_wait,
-        wrap_opening_outcome: !hold.program,
+        reason: None,
+        source: OpeningSource::Program {
+            outer: program.outer,
+        },
+        program_meta: Some(ProgramHoldMeta {
+            owner_key: program.owner_key,
+            direct_only: true,
+        }),
+        attached: true,
+        independent_wait,
+        wrap_opening_outcome: false,
         under: judged.under(),
         seq: judged.seq,
         plan_and_ladder: None,

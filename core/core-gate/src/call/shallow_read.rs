@@ -16,7 +16,7 @@
 //!   forwarded to the home/peer when reachable (`partial: false`), and answered locally with
 //!   `partial: true` when the link is cut.
 
-use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, room_seat, run_cut};
+use super::{BodyOut, Flight, FromOuter, Judged, Ran, judge_flight, room_seat, run_cut};
 use crate::Gate;
 use crate::host::{
     PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ServedWire, ShownWire,
@@ -187,36 +187,13 @@ fn remote_body_out(
         .map(|row| row.key.clone())
         .collect();
     BodyOut {
-        output,
-        exact_grants: None,
-        batch: core_rows::store::Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: core_rows::store::Batch::new(),
-        gate_ops: Vec::new(),
         shown,
-        sources,
         served: served.into_iter().map(Into::into).collect(),
         weighed,
         read_inside,
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
         floor,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
         partial,
+        ..BodyOut::new(output, sources)
     }
 }
 

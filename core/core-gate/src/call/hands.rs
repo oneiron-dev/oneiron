@@ -932,36 +932,10 @@ fn commit_offer_left(
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut {
-        output,
-        exact_grants: None,
         batch,
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: Batch::new(),
-        gate_ops: Vec::new(),
         shown: view.shown(),
-        sources: view.sources(),
-        served: Vec::new(),
-        weighed: Default::default(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
         floor: view.served_floor(),
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::new(output, view.sources())
     }
 }
 
@@ -1106,7 +1080,7 @@ fn draft_refs(
     if let crate::types::Origin::Nested { read, .. } = origin.thaw() {
         keys.extend(read.into_iter().map(|(key, _)| key));
     }
-    keys.extend(origin.named_rows().into_iter().map(|(key, _)| key));
+    keys.extend(origin.named_rows().iter().map(|(key, _)| key.clone()));
     if let Some((_, rows)) = origin.callee_rows() {
         keys.extend(rows.iter().map(|(key, _)| key.clone()));
     }
@@ -1208,141 +1182,8 @@ pub(super) fn run(
             let batch = d.batch_unsigned(cx.place)?.and(ends);
             Ok(plain(part_b::output(&invited), batch, &view))
         }
-        Step::Accept => {
-            // TRIAL[gate-j1-15]: step 3, 1.6 row "accept" names "the invited person" as the one who accepts, and People's `prove` proves only a person who is in (`Presented` has no form for an invitee, the invitation names no key and holds no secret); built: the accept is the act of whoever holds `people.accept` (an Owner), for the person the invitation names.
-            let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitation::accept(
-                &view,
-                &a.invitation,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let admission = match accepted.admission {
-                // A row written before the mend of gate-j1-4: the inviter signed it at the invite (people-7); appended as it is.
-                Some(signed) => vec![signed],
-                // Signed now, so it takes its signer's next number at the accept, whatever the inviter signed since the
-                // invite: the inviter's own key when this machine keeps it (the admission stays the inviter's act,
-                // judged by the inviter's power to add people), else the key of the one who accepts.
-                None if read.folded.rooted => {
-                    let (inv, _) = core_people::invitation::read_invitation(&view, &a.invitation)
-                        .ok_or_else(|| {
-                        Refusal::new(
-                            core_people::words::INVITATION_UNKNOWN,
-                            "no such invitation on this machine",
-                        )
-                    })?;
-                    let draft = part_b::act(core_people::invitation::admission_draft(&inv));
-                    match super::sign::key_of_person(gate, &read.folded, inv.inviter) {
-                        Some(key) => super::sign::sign_drafts_with(
-                            gate,
-                            read,
-                            &judged.actor,
-                            key,
-                            &[draft],
-                            times,
-                        )?,
-                        None => sign_drafts(gate, read, &judged.actor, &[draft], times)?,
-                    }
-                }
-                None => Vec::new(),
-            };
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            out.acts = admission;
-            Ok(out)
-        }
-        // Card T23: an invitee proved by their account holds no key. This machine's key signs the accept
-        // and names the invitee as its actor; People's fold counts it only from the machine the
-        // invitation names, while Grant says that machine signs people in.
-        Step::AcceptInvite if matches!(&judged.actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn) =>
-        {
-            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let people::AcceptWith::Account { subject } = a.with else {
-                return Err(accept_proof_differs());
-            };
-            let proved = crate::judge::account_invitee_of(&judged.actor, subject)
-                .expect("the guard of this arm");
-            let draft = part_b::act(core_people::invitee::account_accept_draft(
-                &view, &proved, a.secret,
-            )?);
-            let signed = sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop();
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitee::accept_by_account(
-                &view,
-                &proved,
-                signed,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            out.acts = accepted.admission.into_iter().collect();
-            Ok(out)
-        }
-        Step::AcceptInvite => {
-            let proved = crate::judge::invitee_of(&judged.actor).ok_or_else(|| {
-                Refusal::new(
-                    core_people::words::KEY_NOT_BOUND,
-                    "only the invitee, proved by the invitation, accepts it on their own proof",
-                )
-            })?;
-            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let people::AcceptWith::Key { signed, .. } = a.with else {
-                return Err(accept_proof_differs());
-            };
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitee::accept_by_invitee(
-                &view,
-                &proved,
-                signed,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            // Appended as it is: the invitee's own device signed it.
-            out.acts = accepted.admission.into_iter().collect();
-            Ok(out)
+        Step::Accept | Step::AcceptInvite => {
+            accept_invitation(gate, read, judged, &view, &facts, route.step, input)
         }
         // The input carries the handle of the deposit made at the door; the keystore is read.
         Step::Put => {
@@ -1728,6 +1569,104 @@ pub(super) fn run(
         sources: view.sources(),
         floor,
         ..out
+    })
+}
+
+fn accept_invitation(
+    gate: &mut Gate,
+    read: &ReadState,
+    judged: &Judged,
+    view: &crate::view::NarrowedView,
+    facts: &CoreFacts<'_>,
+    step: Step,
+    input: &[u8],
+) -> Result<BodyOut, Refusal> {
+    use core_people::{PersonKind, invitation, invitee};
+    let actor = &judged.actor;
+    let place = judged.input.place;
+    let at = judged.times.recording;
+    let times = facts.times;
+    let kind = |id: &invitation::InvitationId| {
+        invitation::read_invitation(view, id).map(|(inv, _)| inv.kind)
+    };
+    let (id, kind, accepted) = if step == Step::Accept {
+        let args: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitation::accept(view, &id, facts.machine, at, place)?,
+        )
+    } else if matches!(actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn)
+    {
+        // An account invitee has no key. The machine named by the invitation signs for them.
+        let args: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+        let people::AcceptWith::Account { subject } = args.with else {
+            return Err(accept_proof_differs());
+        };
+        let proved =
+            crate::judge::account_invitee_of(actor, subject).expect("the invitee proved a sign-in");
+        let draft = part_b::act(invitee::account_accept_draft(view, &proved, args.secret)?);
+        let signed = sign_drafts(gate, read, actor, &[draft], times)?.pop();
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitee::accept_by_account(view, &proved, signed, facts.machine, at, place)?,
+        )
+    } else {
+        let proved = crate::judge::invitee_of(actor).ok_or_else(|| {
+            Refusal::new(
+                core_people::words::KEY_NOT_BOUND,
+                "only the invitee, proved by the invitation, accepts it on their own proof",
+            )
+        })?;
+        let args: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+        let people::AcceptWith::Key { signed, .. } = args.with else {
+            return Err(accept_proof_differs());
+        };
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitee::accept_by_invitee(view, &proved, signed, facts.machine, at, place)?,
+        )
+    };
+    let ends = people::disarm_invitation_end(view, facts, &id)?;
+    let acts = match accepted.admission {
+        // Includes legacy invitations signed at issue and the device-signed invitee proof.
+        Some(signed) => vec![signed],
+        None if step == Step::Accept && read.folded.rooted => {
+            // Take a sequence number only on acceptance, preferring the inviter's own key.
+            let (inv, _) = invitation::read_invitation(view, &id).ok_or_else(|| {
+                Refusal::new(
+                    core_people::words::INVITATION_UNKNOWN,
+                    "no such invitation on this machine",
+                )
+            })?;
+            let draft = part_b::act(invitation::admission_draft(&inv));
+            match super::sign::key_of_person(gate, &read.folded, inv.inviter) {
+                Some(key) => {
+                    super::sign::sign_drafts_with(gate, read, actor, key, &[draft], times)?
+                }
+                None => sign_drafts(gate, read, actor, &[draft], times)?,
+            }
+        }
+        None => Vec::new(),
+    };
+    let mut batch = accepted.batch.and(ends);
+    if !read.folded.rooted && kind == Some(PersonKind::Agent) {
+        let mut people = read.folded.people.clone();
+        people.admit(accepted.person, PersonKind::Agent);
+        batch = batch.and(core_gate_read::fold::house_agents_rows_for(
+            view,
+            &read.folded.scope,
+            &people,
+        ));
+    }
+    Ok(BodyOut {
+        acts,
+        ..plain(part_b::output(&accepted.person), batch, view)
     })
 }
 

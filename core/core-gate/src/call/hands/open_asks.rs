@@ -90,10 +90,10 @@ pub(super) fn show_held(
     ask.named.extend(
         origin
             .named_rows()
-            .into_iter()
+            .iter()
             .map(|(key, shown)| NamedRowShown {
-                key,
-                shown,
+                key: key.clone(),
+                shown: *shown,
                 through: None,
             }),
     );
