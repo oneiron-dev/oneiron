@@ -6652,7 +6652,6 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-rows",
- "core-scope",
  "core-secret",
  "core-store",
  "proptest",
