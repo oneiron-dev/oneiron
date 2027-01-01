@@ -62,6 +62,15 @@ impl Settings<'_> {
         trust == FillerTrust::Linked || self.lists(&key::RENT_FILLED_BY_TRUSTED, &exact)
     }
 
+    /// The names in the Setting, as far as each is one.
+    pub fn providers_allowed(&self) -> Vec<Name> {
+        let Some(Value::List(items)) = self.0.settings.get(&key::PROVIDERS_ALLOWED) else {
+            return Vec::new();
+        };
+        let names = items.iter().filter_map(Value::as_text);
+        names.filter_map(|name| Name::parse(name).ok()).collect()
+    }
+
     pub fn burn_window_ms(&self) -> u64 {
         self.number(&key::BURN_WINDOW_MS)
     }

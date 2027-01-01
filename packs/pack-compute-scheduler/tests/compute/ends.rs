@@ -392,8 +392,12 @@ fn an_unknown_box_is_told_and_never_ended_by_itself() {
         },
     };
     assert_eq!(b.owner(verb::UNKNOWN_LET_GO, &args), words::STALE_ROW);
+    let [line] = &b.audit().volumes[..] else {
+        panic!("one thing is unknown")
+    };
+    assert_eq!(line.word, Some(words::UNKNOWN_RESOURCE));
     let args = UnknownLetGoArgs {
-        unknown_rev: b.revision(args.unknown_rev.row.clone()),
+        unknown_rev: line.volume_rev.clone(),
         ..args
     };
     assert_eq!(b.owner(verb::UNKNOWN_LET_GO, &args), words::ASKED);

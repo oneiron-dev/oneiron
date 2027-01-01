@@ -21,6 +21,7 @@ use crate::spec::{blocked, short};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Expected};
 
 fn no_yes(why: &str) -> Refusal {
@@ -221,7 +222,7 @@ impl Entry<'_> {
             filler: account.trust,
             cap_left: self
                 .is_owner()
-                .then(|| self.cap_left(&offer, &permit, &book))
+                .then(|| self.cap_left(&offer, &permit.key.place, &book))
                 .flatten(),
             offer,
             why_not_free: plan.candidates,
@@ -232,13 +233,8 @@ impl Entry<'_> {
     }
 
     /// What the caps leave on the bucket this offer draws on.
-    pub(super) fn cap_left(
-        &self,
-        offer: &ComputeOffer,
-        permit: &PermitRow,
-        book: &Book,
-    ) -> Option<u64> {
-        let chains = book.chains(&permit.key.place, self.cx.at);
+    pub(super) fn cap_left(&self, offer: &ComputeOffer, place: &Place, book: &Book) -> Option<u64> {
+        let chains = book.chains(place, self.cx.at);
         let mut all = chains.iter().flat_map(|chain| &chain.tranches);
         let drawn = all.find(|(one, _)| Some((one.bucket, one.period)) == offer.bucket);
         drawn.map(|(bucket, policy)| self.cash_left(book, bucket, policy))

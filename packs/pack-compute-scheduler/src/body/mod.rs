@@ -1,7 +1,7 @@
 //! The body of the compute pack: who may call each entry, what each reads, and the rows it answers with. The rules
 //! themselves are the pure modules beside this one.
 //!
-//! An entry whose body is not written yet refuses with `compute.not_built`. While `compute.enabled` is off the loops
+//! While `compute.enabled` is off the loops
 //! find nothing to do, and say nothing.
 
 mod book;
@@ -16,7 +16,9 @@ mod meter;
 mod offers;
 mod orders;
 mod place;
+mod reads;
 mod settings;
+mod setup;
 mod sweep;
 mod told;
 
@@ -106,6 +108,13 @@ impl CompiledBody for ComputeBody {
             raw,
         };
         match name {
+            n if n == &verbs::PLAN => entry.plan(),
+            n if n == &verbs::CREDITS_STATUS => entry.credits_status(),
+            n if n == &verbs::LEASES_LIST => entry.list_leases(),
+            n if n == &verbs::LEASE_READ => entry.read_lease(),
+            n if n == &verbs::VOLUMES_AUDIT => entry.audit_volumes(),
+            n if n == &verbs::PROVIDERS_LIST => entry.list_providers(),
+            n if n == &verbs::SETUP_DRAFT => entry.draft_setup(),
             n if n == &verbs::ACCOUNT_BIND => entry.bind_account(),
             n if n == &verbs::BUCKET_ENROLL => entry.enroll_bucket(),
             n if n == &verbs::POLICY_PUT => entry.put_policy(),

@@ -105,16 +105,17 @@ fn the_verbs_of_gpu_it_names_are_there() {
 mod installed {
     use super::*;
     use crate::names::{key, words};
+    use core_gate::types::CallAnswer;
     use core_pack_api::ActInput;
     use core_pack_api::decls::setting::Value;
     use core_pack_api::rows::scope::Place;
     use proofs_host::models::id;
-    use proofs_host::{Build, Vault, refused};
+    use proofs_host::{Build, Vault};
 
-    /// Installed beside the pack `gpu` and a filler of its port, it answers each call with what it is: not built, or
-    /// not for the caller.
+    /// Installed beside the pack `gpu` and a filler of its port, every verb it declares has a body, and a job is not
+    /// for a caller.
     #[test]
-    fn a_pack_that_is_not_built_says_so_and_a_job_is_nobodys_to_call() {
+    fn every_verb_has_a_body_and_a_job_is_nobodys_to_call() {
         let build = Build::default()
             .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
             .with_pack(declaration(), body())
@@ -136,10 +137,21 @@ mod installed {
                 args,
                 ..ActInput::default()
             };
-            refused(v.owner_frame(verb, frame, home)).word
+            match v.owner_frame(verb, frame, home) {
+                CallAnswer::Refused { refusal, .. } => Some(refusal.word),
+                _ => None,
+            }
         };
-        assert_eq!(word(verb::PROVIDERS_LIST, Vec::new()), words::NOT_BUILT);
-        assert_eq!(word(verb::LOOP_PLACE, Vec::new()), words::NOT_OWN_ACT);
+        for verb in declaration().verbs {
+            // No form but the empty one reads from no bytes.
+            assert_ne!(
+                word(verb.name.clone(), Vec::new()),
+                Some(words::NOT_BUILT),
+                "{}",
+                verb.name
+            );
+        }
+        assert_eq!(word(verb::LOOP_PLACE, Vec::new()), Some(words::NOT_OWN_ACT));
 
         // Its loops have nothing to do, off and let in by the Owner, and refuse nothing.
         v.tick_after(300_000);

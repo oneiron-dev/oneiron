@@ -142,13 +142,16 @@ impl Entry<'_> {
         if let Err(why) = ruled {
             return nowhere(why);
         }
+        let Some(workload) = work.workload else {
+            return nowhere(blocked(words::UNSUPPORTED));
+        };
         let denied = work.permit.map_or(&[][..], |permit| &permit.rejected);
         let rests = denied.iter().filter(|one| {
             one.provider == gpu::PACK && one.clears_at.is_some_and(|at| at > self.cx.at)
         });
         let rented = book.boxes().filter_map(|one| one.machine);
         let ask = PickAsk {
-            workload: *work.workload,
+            workload: *workload,
             request: Some(work.spec.resources.clone()),
             wishes: Wishes::default(),
             capabilities: Capabilities::All(Vec::new()),

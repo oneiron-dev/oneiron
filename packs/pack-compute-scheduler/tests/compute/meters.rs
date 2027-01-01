@@ -220,26 +220,33 @@ fn a_volume_goes_by_itself_only_as_stale_scratch_and_by_the_owner_when_free() {
     let held = ("v-held".to_owned(), VolumePhase::Mounted);
     let scratch = ("v-scratch".to_owned(), VolumePhase::Detached);
     assert_eq!(phases(&mut b), [held.clone(), kept.clone(), scratch]);
+    let audit = b.audit();
+    let reaped = audit.volumes.iter().filter(|one| one.reaped_at.is_some());
+    let reaped: Vec<_> = reaped.map(|one| &*one.resource.id).collect();
+    assert_eq!(reaped, ["v-scratch"]);
     b.later(HOUR);
     b.later(5 * MINUTE);
     b.later(5 * MINUTE);
     assert_eq!(phases(&mut b), [held, kept]);
 
-    let destroy = |b: &mut Bench, name: &str| {
-        let rows = b.rows::<VolumeUsageRow>();
-        let (row, one) = rows
+    // What the audit says of each is all the Owner needs to end it.
+    let seen = b.audit();
+    assert!(seen.whole);
+    assert_eq!(seen.counted_bytes, 2 << 30);
+    assert_eq!(seen.cap_bytes, 2 << 40, "two accounts store apart");
+    assert!(
+        seen.volumes
             .iter()
-            .find(|(_, one)| one.resource.id == name)
-            .unwrap();
-        let at = stored::volume_usage(&one.storage_domain, name, &one.resource.incarnation);
+            .all(|one| one.word.is_none() && one.reaped_at.is_none())
+    );
+    let destroy = |b: &mut Bench, name: &str| {
+        let all = b.audit().volumes.into_iter();
+        let one = all.into_iter().find(|one| one.resource.id == name).unwrap();
         let args = VolumeDestroyArgs {
             v: V1,
             storage_domain: one.storage_domain,
-            resource: one.resource.clone(),
-            volume_rev: pack_compute_scheduler::forms::Revision {
-                row: at,
-                version: row.version(),
-            },
+            resource: one.resource,
+            volume_rev: one.volume_rev,
         };
         b.owner(verb::VOLUME_DESTROY, &args)
     };

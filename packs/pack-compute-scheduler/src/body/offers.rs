@@ -34,7 +34,8 @@ pub(super) const QUOTES_MAX: usize = 32;
 #[derive(Clone, Copy)]
 pub(super) struct Work<'a> {
     pub place: &'a Place,
-    pub workload: &'a Id,
+    /// The pinned workload, where one is named.
+    pub workload: Option<&'a Id>,
     pub spec: &'a ComputeSpec,
     pub trust: CodeTrust,
     pub class: OrderClass,
@@ -317,9 +318,11 @@ pub(super) fn without_figures(plan: &mut Plan) {
         one.cap_left = None;
         &mut one.blocked
     });
-    for why in candidates.chain(cash).flatten() {
-        (why.needs, why.has) = (None, None);
-    }
+    candidates.chain(cash).flatten().for_each(without_needs);
+}
+
+pub(super) fn without_needs(why: &mut Blocked) {
+    (why.needs, why.has) = (None, None);
 }
 
 /// Until when a denial of this account holds for the attempt.

@@ -368,6 +368,15 @@ impl Bench {
         b
     }
 
+    /// Everything that is stored, as the Owner reads it.
+    pub fn audit(&mut self) -> VolumesSeen {
+        let args = VolumesAsk {
+            v: V1,
+            storage_domain: None,
+        };
+        self.v.owner(verb::VOLUMES_AUDIT, &args, home())
+    }
+
     // ---- Orders ----
 
     pub fn order_args(&mut self, name: &str) -> OrderSubmitArgs {

@@ -274,7 +274,7 @@ impl<'a> Work<'a> {
     pub fn of(permit: &'a PermitRow) -> Work<'a> {
         Work {
             place: &permit.key.place,
-            workload: &permit.work.workload_pin,
+            workload: Some(&permit.work.workload_pin),
             spec: &permit.work.spec,
             trust: permit.trust,
             class: permit.work.class,

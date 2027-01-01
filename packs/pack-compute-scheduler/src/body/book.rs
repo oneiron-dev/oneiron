@@ -99,6 +99,12 @@ impl Book {
         all
     }
 
+    /// Every chain enrolled around the place or inside it.
+    pub fn chains_in_reach(&self, place: &Place, now: Moment) -> Vec<Chain<'_>> {
+        let near = |row: &Row| place.is_inside(&row.place) || row.place.is_inside(place);
+        self.chains_where(near, now)
+    }
+
     fn chains_where(&self, enrolled: impl Fn(&Row) -> bool, now: Moment) -> Vec<Chain<'_>> {
         let mut found: BTreeMap<(Name, Id, Id), Chain<'_>> = BTreeMap::new();
         let here = self
@@ -249,21 +255,30 @@ impl Book {
         let peaks = volumes
             .map(|one| one.peak_bytes)
             .chain(strange.map(|one| one.bytes));
-        let others = self.permits.iter().map(|(_, one)| one).filter(|one| {
-            let asks = but.is_some_and(|but| but.key == one.key);
-            let under_way = one.phase == AttemptPhase::Issuing || permit::may_stand(one.phase);
-            let offer = one.plan.as_ref().filter(|_| !asks && under_way);
-            let drawn = offer.and_then(|offer| self.account(&offer.provider, &offer.account));
-            drawn.is_some_and(|drawn| drawn.storage_domain == domain)
-        });
-        let pending = others.map(|one| leak::growth(&one.work.spec));
-        let pending = pending.fold(0u64, u64::saturating_add);
+        let pending = self.pending_but(&domain, but);
         leak::storage_fits(
             peaks,
             pending,
             leak::growth(spec),
             self.storage_cap(account),
         )
+    }
+
+    /// What everything under way may still write to what is stored there.
+    pub fn pending_in(&self, domain: &Id) -> u64 {
+        self.pending_but(domain, None)
+    }
+
+    fn pending_but(&self, domain: &Id, but: Option<&PermitRow>) -> u64 {
+        let others = self.permits.iter().map(|(_, one)| one).filter(|one| {
+            let asks = but.is_some_and(|but| but.key == one.key);
+            let under_way = one.phase == AttemptPhase::Issuing || permit::may_stand(one.phase);
+            let offer = one.plan.as_ref().filter(|_| !asks && under_way);
+            let drawn = offer.and_then(|offer| self.account(&offer.provider, &offer.account));
+            drawn.is_some_and(|drawn| drawn.storage_domain == *domain)
+        });
+        let pending = others.map(|one| leak::growth(&one.work.spec));
+        pending.fold(0u64, u64::saturating_add)
     }
 
     /// The strictest cap on storage among the policies of the account.

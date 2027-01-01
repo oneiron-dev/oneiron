@@ -20,7 +20,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Row};
 
 /// The longest label an account is shown by.
-const LABEL_MAX: usize = 64;
+pub(super) const LABEL_MAX: usize = 64;
 /// How many ends of a lease there are: an opt-in names one of them by its place.
 const TERMINATIONS: u8 = 3;
 
@@ -40,7 +40,7 @@ fn as_seen(row: Option<&Row>, expected: Option<Id>, what: &str) -> Result<(), Re
 }
 
 /// Whether the unit is one that credit of this sort, or cash, is counted in. A name alone proves no class.
-fn unit_fits(tier: &FundingTier, of: &BillUnit) -> bool {
+pub(super) fn unit_fits(tier: &FundingTier, of: &BillUnit) -> bool {
     let cash = matches!(tier, FundingTier::OnDemandCash { .. });
     match of.class {
         BillUnitClass::Cash => cash && of.name == unit::USD_CENT,

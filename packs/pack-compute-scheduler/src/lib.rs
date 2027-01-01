@@ -34,6 +34,15 @@ pub const PACK: Name = names::PACK_COMPUTE;
 
 pub const VERSION: Version = Version::new(0, 2, 0);
 
+/// What the Owner does himself before the scheduler can use an account, beside its own verbs: a draft names them, and
+/// this pack asks for none of them.
+pub mod owner_acts {
+    use core_pack_api::base::register::Name;
+    pub const SECRET_PUT: Name = Name::new("secret.put");
+    pub const LINE_OPEN: Name = Name::new("line.open");
+    pub const SETTING_SET: Name = Name::new("setting.set");
+}
+
 /// The job that attends to one attempt an owned machine may take, at the attempt's own place.
 pub const ORDER_HOME: Name = Name::new("compute.order.home");
 
