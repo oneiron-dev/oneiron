@@ -35,6 +35,7 @@ use std::sync::Arc;
 mod line_of_calls;
 mod plain_reads_leave_nothing;
 mod read_group;
+pub(crate) mod rooted;
 mod step_profile;
 
 const P: Purpose = Purpose::new("test.gate.call");
@@ -56,7 +57,7 @@ pub(super) fn id(s: &str) -> Id {
 pub(super) fn world() -> Place {
     Place::whole_world(id("world"))
 }
-pub(super) fn at(ms: u64) -> Times {
+pub(crate) fn at(ms: u64) -> Times {
     Times {
         recording: Moment(ms),
         authority: Moment(ms),
@@ -68,7 +69,7 @@ pub(super) fn ann() -> PersonId {
 pub(super) fn bob() -> PersonId {
     PersonId::of(&[b"bob"])
 }
-pub(super) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
+pub(crate) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("a test value encodes")
 }
 
@@ -448,7 +449,7 @@ pub(super) fn req(call: &str, verb: Name, input: Vec<u8>, for_whom: Option<Holde
     }
 }
 
-pub(super) fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
+pub(crate) fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput {
         args: encode(args),
         ..ActInput::default()
@@ -460,21 +461,21 @@ pub(super) fn text_frame(text: &str) -> Vec<u8> {
     args_frame(&text.to_string())
 }
 
-pub(super) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+pub(crate) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
     match answer {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("the act was not applied: {other:?}"),
     }
 }
 
-pub(super) fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
+pub(crate) fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
         CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
         other => panic!("the act was not refused: {other:?}"),
     }
 }
 
-pub(super) fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
+pub(crate) fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
     match answer {
         CallAnswer::Held { held, receipt } => (held, receipt),
         other => panic!("the act was not held: {other:?}"),

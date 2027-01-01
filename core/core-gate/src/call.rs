@@ -87,7 +87,7 @@ mod shallow_read;
 pub(crate) mod sign;
 pub mod subscription;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod tests_joins;
 #[cfg(test)]
