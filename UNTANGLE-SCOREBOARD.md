@@ -17,6 +17,12 @@ Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +179 other
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
 | **All Rust** | 921,521 | 894,311 | 848,121 | 596,045 | 252,076 | 10,209 → 9,336 |
 
+## Next pass for Nixi
+
+Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `8fab312c3b72` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
+
+Start with `host-node` (1,716), `core-gate` (1,365), `core-pack-api` (1,202), `pack-gpu-jobs` (1,108), `core-memory` (1,064) and `proofs-host` (978). Group aliases by definition. Check downstream, feature-specific, generated and platform callers. Separate test-only exposure from supported public contracts. Prefer private or `pub(crate)` for proven internal details. Review breaking changes separately. Preserve CLI, wire, declaration, authority and refusal contracts.
+
 ## Verification in progress
 
 The tables count committed Rust only. Each run below covers the indicated selection at that point in development. Results overlap and cannot be summed. Full tests on the final Mac and Linux trees remain open.
