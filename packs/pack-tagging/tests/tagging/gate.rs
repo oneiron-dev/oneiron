@@ -414,21 +414,7 @@ fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
 fn another_pack_that_hears_tag_observation_is_told_of_it_and_reads_it_through_tag_read_with_the_heard_key()
  {
     let (d, listener) = listener();
-    let mut v = open(build().with_pack(d, listener), &places());
-    let first = turn(&mut v, "t1", WORDS);
-    v.ticks(8);
-    let told: Vec<_> = v
-        .stored_rows()
-        .into_iter()
-        .filter(|(k, _)| k.table == TOLD)
-        .map(|(k, r)| (k.key, r.read::<u32>().unwrap()))
-        .collect();
-    assert_eq!(told, [(first.key, 3)]);
-}
-
-#[test]
-fn manual_remark_rearms_an_unrouted_turn_after_binding() {
-    let mut v = open(build(), &[]);
+    let mut v = open(build().with_pack(d, listener), &[]);
     let first = turn(&mut v, "t1", WORDS);
     assert!(v.ticks(8).iter().all(|r| r.verb != verbs::PAY));
     assert_eq!(armed(&mut v, home()), [(first.clone(), Reading::First)]);
@@ -441,6 +427,13 @@ fn manual_remark_rearms_an_unrouted_turn_after_binding() {
     v.ticks(8);
     assert_eq!(stored_in(&mut v, CALLS), 1);
     assert_eq!(read(&mut v, &first).turns.len(), 1);
+    let told: Vec<_> = v
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == TOLD)
+        .map(|(k, r)| (k.key, r.read::<u32>().unwrap()))
+        .collect();
+    assert_eq!(told, [(first.key, 3)]);
 }
 
 fn sweep(v: &mut Vault) -> Vec<Receipt> {
