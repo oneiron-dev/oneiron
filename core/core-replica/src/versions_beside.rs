@@ -26,7 +26,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{
-    Body, Lineage, Mark, SourceMark, entities_of_part, entity_key, holders_key, lineage_key,
+    Body, Lineage, Mark, entities_of_part, entity_key, holders_key, lineage_key,
     lineage_of, mark_key_of, seal_arrival,
 };
 use core_rows::scope::{Moment, Place};
@@ -75,16 +75,19 @@ pub struct VersionsSeen {
     pub deletes: BTreeSet<VersionId>,
 }
 
+fn record_latest(seen: &mut BTreeMap<Id, Moment>, machine: Id, moment: Moment) {
+    seen.entry(machine)
+        .and_modify(|latest| *latest = (*latest).max(moment))
+        .or_insert(moment);
+}
+
 impl VersionsSeen {
     pub fn covers(&self, id: VersionId) -> bool {
         self.seen.get(&id.machine).is_some_and(|m| *m >= id.moment)
     }
 
     pub fn record(&mut self, machine: Id, moment: Moment) {
-        let entry = self.seen.entry(machine).or_insert(moment);
-        if *entry < moment {
-            *entry = moment;
-        }
+        record_latest(&mut self.seen, machine, moment);
     }
 
     pub fn join_seen(&mut self, other: &BTreeMap<Id, Moment>) {
@@ -139,9 +142,26 @@ impl KeyState {
     }
 
     pub fn record(&mut self, machine: Id, moment: Moment) {
-        let entry = self.seen.entry(machine).or_insert(moment);
-        if *entry < moment {
-            *entry = moment;
+        record_latest(&mut self.seen, machine, moment);
+    }
+
+    pub(crate) fn add_version(&mut self, row: Row) {
+        let id = VersionId::of_row(&row);
+        self.record(id.machine, id.moment);
+        self.versions.insert(id, row);
+    }
+
+    pub(crate) fn add_delete(&mut self, id: VersionId) {
+        self.record(id.machine, id.moment);
+        self.deletes.insert(id);
+    }
+
+    pub(crate) fn observe(&mut self, vector: VersionsSeen) {
+        for (machine, at) in vector.seen {
+            self.record(machine, at);
+        }
+        for id in vector.deletes {
+            self.add_delete(id);
         }
     }
 
@@ -156,10 +176,6 @@ impl KeyState {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Keys and drafts
-// ---------------------------------------------------------------------------------------------
 
 pub fn is_versions_beside_table(table: &Name) -> bool {
     *table == TABLE_VERSIONS_SEEN || *table == TABLE_VERSION_BESIDE
@@ -219,20 +235,10 @@ pub fn seen_draft(row: &RowKey, place: Place, vs: &VersionsSeen) -> Draft {
 /// Exact stored `(key, Row)` of a [`TABLE_VERSION_BESIDE`] entry, keeping `version.stamp`,
 /// `version.place`, and `version.readers` so every machine builds the exact same bytes.
 pub fn version_beside_row(target: &RowKey, version: &Row) -> (RowKey, Row) {
-    let key = version_beside_key(target, VersionId::of_row(version));
-    let draft = draft_in_form(
-        key.clone(),
-        KIND_VERSION_BESIDE,
-        version.place,
-        &VersionBeside {
-            key: target.clone(),
-            row: version.clone(),
-        },
-    )
-    .with_readers(version.readers.clone());
+    let draft = version_beside_draft(target, version);
     let row =
         Row::new(draft.kind, draft.place, version.stamp, draft.body).with_readers(draft.readers);
-    (key, row)
+    (draft.key, row)
 }
 
 /// Draft of a [`TABLE_VERSION_BESIDE`] row (when written in a batch).
@@ -248,10 +254,6 @@ pub fn version_beside_draft(target: &RowKey, version: &Row) -> Draft {
     )
     .with_readers(version.readers.clone())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Reading local state and pure CRDT join
-// ---------------------------------------------------------------------------------------------
 
 pub fn read_seen(view: &dyn View, row: &RowKey) -> Option<VersionsSeen> {
     view.get(&seen_key(row))?
@@ -296,31 +298,26 @@ pub fn delete_mark_row_here(view: &dyn View, key: &RowKey) -> Option<(RowKey, Ro
 
 /// Reads the full causal state of `key` from `view`.
 pub fn read_local_state(view: &dyn View, key: &RowKey) -> KeyState {
+    let beside = read_beside(view, key).into_iter().map(|(_, _, row)| row);
+    state_from_rows(view, key, view.get(key), beside)
+}
+
+/// Reuse the snapshot of the versions whose companion rows may have to move at receive.
+pub(crate) fn state_from_rows(
+    view: &dyn View,
+    key: &RowKey,
+    live: Option<Row>,
+    beside: impl IntoIterator<Item = Row>,
+) -> KeyState {
     let mut state = KeyState::default();
-    let live = view.get(key);
-    if let Some(ref row) = live {
-        let vid = VersionId::of_row(row);
-        state.record(vid.machine, vid.moment);
-        state.versions.insert(vid, row.clone());
+    let absent = live.is_none();
+    for row in live.into_iter().chain(beside) {
+        state.add_version(row);
     }
-    for (_, vid, inner) in read_beside(view, key) {
-        state.record(vid.machine, vid.moment);
-        state.versions.insert(vid, inner);
-    }
-    if let Some(vs) = read_seen(view, key) {
-        for (m, t) in vs.seen {
-            state.record(m, t);
-        }
-        for d in vs.deletes {
-            state.record(d.machine, d.moment);
-            state.deletes.insert(d);
-        }
-    } else if live.is_none()
-        && let Some((_, mark_row)) = delete_mark_row_here(view, key)
-    {
-        let did = VersionId::of_stamp(&mark_row.stamp);
-        state.record(did.machine, did.moment);
-        state.deletes.insert(did);
+    if let Some(vector) = read_seen(view, key) {
+        state.observe(vector);
+    } else if absent && let Some((_, mark)) = delete_mark_row_here(view, key) {
+        state.add_delete(VersionId::of_row(&mark));
     }
     state
 }
@@ -373,17 +370,11 @@ pub fn join_states(
     }
 
     let mut seen = local.seen.clone();
-    for (m, t) in &arriving.seen {
-        let entry = seen.entry(*m).or_insert(*t);
-        if *entry < *t {
-            *entry = *t;
-        }
+    for (machine, moment) in &arriving.seen {
+        record_latest(&mut seen, *machine, *moment);
     }
-    for id in versions.keys().chain(deletes.iter()) {
-        let entry = seen.entry(id.machine).or_insert(id.moment);
-        if *entry < id.moment {
-            *entry = id.moment;
-        }
+    for id in versions.keys().chain(&deletes) {
+        record_latest(&mut seen, id.machine, id.moment);
     }
 
     // Two standing versions with the same kind, place, readers and body are one: the later.
@@ -416,15 +407,8 @@ pub fn winner_and_beside(state: &KeyState) -> (Option<(VersionId, &Row)>, Vec<(V
     let mut ordered: Vec<(VersionId, &Row)> =
         state.versions.iter().map(|(id, r)| (*id, r)).collect();
     ordered.sort_by(|(_, a), (_, b)| later(b, a));
-    if !state.deletes.is_empty() {
-        return (None, ordered);
-    }
-    if ordered.is_empty() {
-        (None, Vec::new())
-    } else {
-        let winner = ordered.remove(0);
-        (Some(winner), ordered)
-    }
+    let winner = (!state.is_deleted() && !ordered.is_empty()).then(|| ordered.remove(0));
+    (winner, ordered)
 }
 
 /// Filters `state` for a peer whose carriage satisfies `peer_admits`: every version at an
@@ -443,33 +427,14 @@ pub fn filter_for_peer(state: &KeyState, peer_admits: impl Fn(&Place) -> bool) -
                 .or_insert(id.moment);
         }
     }
+    // Rebuild each excluded machine's clock only from admitted writes and deletes strictly
+    // before its first excluded write. Retaining its old clock could let the peer delete that write.
     let mut seen = state.seen.clone();
-    for (machine, min_ex) in &min_excluded {
-        let below = admitted
-            .keys()
-            .chain(state.deletes.iter())
-            .filter(|id| id.machine == *machine && id.moment < *min_ex)
-            .map(|id| id.moment)
-            .max();
-        match below {
-            Some(m) => {
-                seen.insert(*machine, m);
-            }
-            None => {
-                seen.remove(machine);
-            }
+    seen.retain(|machine, _| !min_excluded.contains_key(machine));
+    for id in admitted.keys().chain(&state.deletes) {
+        if min_excluded.get(&id.machine).is_none_or(|cut| id.moment < *cut) {
+            record_latest(&mut seen, id.machine, id.moment);
         }
-    }
-    // Ensure `seen` still covers every admitted version and active delete without raising
-    // `seen[machine]` to or past `min_excluded[machine]`.
-    for id in admitted.keys().chain(state.deletes.iter()).filter(|id| {
-        min_excluded
-            .get(&id.machine)
-            .is_none_or(|min_ex| id.moment < *min_ex)
-    }) {
-        seen.entry(id.machine)
-            .and_modify(|m| *m = (*m).max(id.moment))
-            .or_insert(id.moment);
     }
     KeyState {
         versions: admitted,
@@ -477,10 +442,6 @@ pub fn filter_for_peer(state: &KeyState, peer_admits: impl Fn(&Place) -> bool) -
         seen,
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Moment monotonicity and local commit / erase upkeep
-// ---------------------------------------------------------------------------------------------
 
 fn past(m: Moment) -> Moment {
     Moment(m.0.saturating_add(1))
@@ -772,191 +733,123 @@ pub fn settle_table_allowed(table: &Name) -> bool {
             || *table == core_memory::shapes::TABLE_DOCUMENT)
 }
 
-/// True when `kind` is declared in `kinds` for `table` with `WrittenApart::BothStand` and
-/// `Shape != Shape::Record` (i.e. a valid travelling Table, Entity, or Claim `BothStand` kind).
+fn settleable(decl: &KindDecl, table: &Name) -> bool {
+    decl.table == *table
+        && decl.written_apart == core_rows::store::WrittenApart::BothStand
+        && decl.shape != core_rows::store::Shape::Record
+        && decl.written_apart_fits()
+}
+
+/// Only a valid BothStand declaration for this table can be settled.
 pub fn settle_kind_allowed(kinds: &Register<KindDecl>, table: &Name, kind: &Name) -> bool {
-    kinds.get(kind).is_some_and(|decl| {
-        decl.table == *table
-            && decl.written_apart == core_rows::store::WrittenApart::BothStand
-            && decl.shape != core_rows::store::Shape::Record
-            && decl.written_apart_fits()
-    })
+    kinds.get(kind).is_some_and(|decl| settleable(decl, table))
 }
 
 /// True when at least one declared kind in `kinds` for `table` satisfies [`settle_kind_allowed`].
 pub fn table_has_settleable_kind(kinds: &Register<KindDecl>, table: &Name) -> bool {
-    kinds.iter().any(|d| {
-        d.what.table == *table
-            && d.what.written_apart == core_rows::store::WrittenApart::BothStand
-            && d.what.shape != core_rows::store::Shape::Record
-            && d.what.written_apart_fits()
-    })
+    kinds.iter().any(|d| settleable(&d.what, table))
 }
 
+/// An image or a replacement also carries the levels retained for the sources of this write.
 fn grow_lineage(mut held: Lineage, arriving: Lineage) -> Lineage {
-    held.written_from.extend(arriving.written_from);
-    for (key, read) in arriving.sources {
-        let arr_kept = arriving.kept_levels.get(&key).copied();
-        let now = held.sources.entry(key.clone()).or_insert(read);
-        *now = match (*now, read) {
-            (
-                SourceMark::Seen {
-                    place,
-                    written,
-                    level,
-                },
-                SourceMark::Seen {
-                    place: there,
-                    level: other,
-                    ..
-                },
-            ) if place == there => SourceMark::Seen {
-                place,
-                written,
-                level: level.max(other),
-            },
-            _ => SourceMark::Unknown,
-        };
-        if let Some(level) = arr_kept {
+    for (key, level) in &arriving.kept_levels {
+        if arriving.sources.contains_key(key) {
             held.kept_levels
-                .entry(key)
-                .and_modify(|cur| *cur = (*cur).max(level))
-                .or_insert(level);
+                .entry(key.clone())
+                .and_modify(|cur| *cur = (*cur).max(*level))
+                .or_insert(*level);
         }
     }
-    held.sealed = held.sealed.max(arriving.sealed);
-    held
+    crate::receive::grown(held, arriving)
 }
 
-/// Resolves the isolated `memory.lineage` companion row for ONE surviving `BothStand` version
-/// from that version's own local and remote lineage rows (never another version's).
-/// Applies `seal_arrival` against `view`, monotonically preserves seals and sources, and takes
-/// the meet of `readers` floors when both sides carry lineage for the same version.
+/// Resolve the lineage of one surviving write. Moving to the main slot must never inherit
+/// another write's seals, sources or readers.
 pub(crate) fn resolve_version_lineage(
     view: &dyn View,
-    local_lin: Option<&Row>,
-    remote_lin: Option<&Row>,
+    local: Option<&Row>,
+    remote: Option<&Row>,
 ) -> Option<Row> {
-    match (local_lin, remote_lin) {
-        (None, None) => None,
-        (Some(local), None) => Some(local.clone()),
-        (None, Some(remote)) => {
-            if let Some(carried) = remote.read::<Lineage>() {
-                let sealed = seal_arrival(view, &carried);
-                if sealed == carried {
-                    Some(remote.clone())
-                } else {
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&sealed),
-                        )
-                        .with_readers(remote.readers.clone()),
-                    )
-                }
-            } else {
-                Some(remote.clone())
+    let Some(remote) = remote else {
+        return local.cloned();
+    };
+    let Some(carried) = remote.read::<Lineage>() else {
+        return Some(local.unwrap_or(remote).clone());
+    };
+    let sealed = seal_arrival(view, &carried);
+    let readers = core_rows::readers::Readers::meet_fields(
+        local.and_then(|row| row.readers.as_ref()),
+        remote.readers.as_ref(),
+    );
+    let merged = match local {
+        None => sealed,
+        Some(row) => {
+            let Some(held) = row.read::<Lineage>() else {
+                return Some(row.clone());
+            };
+            let merged = grow_lineage(held.clone(), sealed);
+            if merged == held && readers == row.readers {
+                return Some(row.clone());
             }
+            merged
         }
-        (Some(local), Some(remote)) => {
-            if let (Some(own_held), Some(carried)) =
-                (local.read::<Lineage>(), remote.read::<Lineage>())
-            {
-                let arr_sealed = seal_arrival(view, &carried);
-                let merged = grow_lineage(own_held.clone(), arr_sealed);
-                let readers = core_rows::readers::Readers::meet_fields(
-                    local.readers.as_ref(),
-                    remote.readers.as_ref(),
-                );
-                if merged == own_held && readers == local.readers {
-                    Some(local.clone())
-                } else if merged == carried && readers == remote.readers {
-                    Some(remote.clone())
-                } else {
-                    let stamp = if later(local, remote) == Ordering::Less {
-                        remote.stamp
-                    } else {
-                        local.stamp
-                    };
-                    Some(
-                        Row::new(
-                            local.kind.clone(),
-                            local.place,
-                            stamp,
-                            core_memory::stored::bytes(&merged),
-                        )
-                        .with_readers(readers),
-                    )
-                }
-            } else {
-                Some(local.clone())
-            }
-        }
+    };
+    if merged == carried && readers == remote.readers {
+        return Some(remote.clone());
     }
+    let base = local.unwrap_or(remote);
+    let stamp = if later(base, remote) == Ordering::Less {
+        remote.stamp
+    } else {
+        base.stamp
+    };
+    Some(
+        Row::new(
+            base.kind.clone(),
+            base.place,
+            stamp,
+            core_memory::stored::bytes(&merged),
+        )
+        .with_readers(readers),
+    )
 }
 
-/// Resolves the isolated `memory.holders` companion row for ONE surviving `BothStand` version
-/// from that version's own local and remote holders rows (never another version's), stripping
-/// any person whose erase stands in `view`.
+/// Only holders of the same write compete by stamp. A newer copy cannot restore an erased person.
 pub(crate) fn resolve_version_holders(
     view: &dyn View,
-    local_holders: Option<&Row>,
-    remote_holders: Option<&Row>,
+    local: Option<&Row>,
+    remote: Option<&Row>,
 ) -> Option<Row> {
-    match (local_holders, remote_holders) {
-        (None, None) => None,
-        (Some(local), None) => Some(local.clone()),
-        (None, Some(remote)) => {
-            if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
-                let filtered = crate::receive::without_the_erased(view, &arrived);
-                if filtered == arrived {
-                    Some(remote.clone())
-                } else {
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&filtered),
-                        )
-                        .with_readers(remote.readers.clone()),
-                    )
-                }
-            } else {
-                Some(remote.clone())
-            }
-        }
-        (Some(local), Some(remote)) => {
-            if later(local, remote) != Ordering::Less {
-                Some(local.clone())
-            } else if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
-                let filtered = crate::receive::without_the_erased(view, &arrived);
-                if local.body::<core_rows::memory::Holders>().as_ref() == Some(&filtered) {
-                    Some(local.clone())
-                } else if filtered == arrived {
-                    Some(remote.clone())
-                } else {
-                    let readers = core_rows::readers::Readers::meet_fields(
-                        local.readers.as_ref(),
-                        remote.readers.as_ref(),
-                    );
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&filtered),
-                        )
-                        .with_readers(readers),
-                    )
-                }
-            } else {
-                Some(local.clone())
-            }
-        }
+    use core_rows::memory::Holders;
+    let Some(remote) = remote else {
+        return local.cloned();
+    };
+    if local.is_some_and(|row| later(row, remote) != Ordering::Less) {
+        return local.cloned();
     }
+    let Some(arrived) = remote.body::<Holders>() else {
+        return Some(local.unwrap_or(remote).clone());
+    };
+    let filtered = crate::receive::without_the_erased(view, &arrived);
+    if local.and_then(|row| row.body::<Holders>()).as_ref() == Some(&filtered) {
+        return local.cloned();
+    }
+    if filtered == arrived {
+        return Some(remote.clone());
+    }
+    let readers = core_rows::readers::Readers::meet_fields(
+        local.and_then(|row| row.readers.as_ref()),
+        remote.readers.as_ref(),
+    );
+    Some(
+        Row::new(
+            remote.kind.clone(),
+            remote.place,
+            remote.stamp,
+            core_memory::stored::bytes(&filtered),
+        )
+        .with_readers(readers),
+    )
 }
 
 #[cfg(test)]

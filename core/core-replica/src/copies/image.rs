@@ -18,9 +18,10 @@ use super::rows::{
     BroughtBack, CopyStateRow, RetainedState, brought_back_draft, copy_state_draft,
     copy_state_expectation,
 };
+use super::versions::{CopyJoin, Live, delete_in, handle_group, mark_handled};
 use super::{
-    COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, WholeView, declaration,
-    is_empty_place, is_made_again, words,
+    COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, WholeView, count, declaration,
+    is_empty_place, is_made_again, refuse, words,
 };
 use crate::reach::{
     DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, MarkChain, is_mark_table, kept_out_by,
@@ -126,10 +127,6 @@ struct ImageRowsIn<R> {
 pub const IMAGE_FORMAT_NAMES_READERS: u8 = 2;
 /// The first byte of the plaintext when the image carries large bytes.
 pub const IMAGE_FORMAT_WITH_BLOBS: u8 = 3;
-
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
-}
 
 /// Seals a full image of a view: every row of every kind, kinds this machine does not know
 /// included, except the kinds that declare `not_imaged` (made again on each machine). With a
@@ -554,10 +551,6 @@ impl Restored {
     }
 }
 
-fn count(map: &mut BTreeMap<Name, u64>, kind: &Name) {
-    *map.entry(kind.clone()).or_default() += 1;
-}
-
 /// Whether a custody row of the image may come back: `Ok(true)` it may, `Ok(false)` its key was
 /// retired (an erase since), `Err` the key store has no word of its key: fail closed.
 fn custody_allows(row: &Row, custody: &KeyCustody) -> Result<bool, Refusal> {
@@ -718,60 +711,39 @@ pub(super) fn resolve_both_stand_decl<'a>(
             }
         }
     }
-    let imaged_mark_kind = imaged
-        .get(mem_mk)
-        .and_then(|r| r.read::<core_memory::Mark>())
-        .and_then(|m| m.kept_kind().cloned());
-    let live_mark_kind = live
-        .get(mem_mk)
-        .and_then(|r| r.read::<core_memory::Mark>())
-        .and_then(|m| m.kept_kind().cloned());
-    if let Some(kind) = imaged_mark_kind {
-        explicit_kinds.insert(kind);
-    }
-    if let Some(kind) = live_mark_kind {
-        explicit_kinds.insert(kind);
-    }
-    if !explicit_kinds.is_empty() {
-        if explicit_kinds.len() > 1 {
-            return (None, None);
-        }
-        let kind = explicit_kinds.into_iter().next().expect("non-empty");
-        let Some(decl) = declaration(kinds, &[], &kind) else {
-            return (None, None);
-        };
-        if decl.written_apart != core_rows::store::WrittenApart::BothStand
-            || decl.over_live == OverLive::Refuse
+    for rows in [imaged, live] {
+        if let Some(kind) = rows
+            .get(mem_mk)
+            .and_then(|r| r.read::<core_memory::Mark>())
+            .and_then(|m| m.kept_kind().cloned())
         {
-            return (None, None);
+            explicit_kinds.insert(kind);
         }
-        return (Some(kind), Some(decl));
     }
-    let bs_decls: Vec<&KindDecl> = kinds
-        .iter()
-        .filter(|d| {
-            d.table == target.table && d.written_apart == core_rows::store::WrittenApart::BothStand
-        })
-        .collect();
-    if bs_decls.len() == 1 {
-        let decl = bs_decls[0];
-        if decl.over_live == OverLive::Refuse {
-            return (None, None);
-        }
-        return (Some(decl.name.clone()), Some(decl));
-    }
-    if bs_decls.len() > 1 {
-        let first = bs_decls[0];
-        if first.over_live != OverLive::Refuse
-            && bs_decls
-                .iter()
-                .all(|d| d.over_live == first.over_live && d.travels() == first.travels())
-        {
-            return (None, Some(first));
-        }
+    if explicit_kinds.len() > 1 {
         return (None, None);
     }
-    (None, None)
+    if let Some(kind) = explicit_kinds.pop_first() {
+        let decl = declaration(kinds, &[], &kind).filter(|d| {
+            d.written_apart == core_rows::store::WrittenApart::BothStand
+                && d.over_live != OverLive::Refuse
+        });
+        return (decl.map(|_| kind), decl);
+    }
+    let mut candidates = kinds.iter().filter(|d| {
+        d.table == target.table && d.written_apart == core_rows::store::WrittenApart::BothStand
+    });
+    let Some(first) = candidates
+        .next()
+        .filter(|d| d.over_live != OverLive::Refuse)
+    else {
+        return (None, None);
+    };
+    let unique = candidates.clone().next().is_none();
+    if candidates.any(|d| d.over_live != first.over_live || d.travels() != first.travels()) {
+        return (None, None);
+    }
+    (unique.then(|| first.name.clone()), Some(first))
 }
 
 /// The restore over a live vault of an image already opened.
@@ -805,21 +777,21 @@ pub(crate) fn restore_opened(
     let mut puts = Vec::new();
     let mut marks = Vec::new();
     let mut acts = Vec::new();
-    // Collect BothStand target keys that exist in BOTH live and imaged (or carry versions_seen /
-    // version_beside in either, or an imaged delete mark against a live BothStand row) so they
-    // respect OverLive and join cleanly by the BothStand rule.
-    let mut both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
+    let mut both_stand_targets = BTreeMap::<RowKey, BTreeSet<RowKey>>::new();
     for (k, r) in live.iter().chain(imaged.iter()) {
         if let Some(target) = crate::versions_beside::row_of_seen_key(k) {
-            both_stand_targets.insert(target);
+            both_stand_targets.entry(target).or_default();
         } else if let Some((target, _)) = crate::versions_beside::parse_version_beside_key(k) {
-            both_stand_targets.insert(target);
+            both_stand_targets
+                .entry(target)
+                .or_default()
+                .insert(k.clone());
         } else if declaration(facts.kinds, &[], &r.kind)
             .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
             && live.contains_key(k)
             && imaged.contains_key(k)
         {
-            both_stand_targets.insert(k.clone());
+            both_stand_targets.entry(k.clone()).or_default();
         } else if is_mark_table(k)
             && let Some(target) = crate::unit::marked_by(k)
             && (k.table == crate::TABLE_DELETE_MARK
@@ -833,57 +805,20 @@ pub(crate) fn restore_opened(
                 .and_then(|tr| declaration(facts.kinds, &[], &tr.kind))
                 .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
         {
-            both_stand_targets.insert(target);
+            both_stand_targets.entry(target).or_default();
         }
     }
 
     let mut handled_both_stand: BTreeSet<RowKey> = BTreeSet::new();
     let mut removed_both_stand: Vec<RowKey> = Vec::new();
     let mut removed_companions: Vec<RowKey> = Vec::new();
-    for target in &both_stand_targets {
+    for (target, all_vb_keys) in &both_stand_targets {
         let sk = crate::versions_beside::seen_key(target);
-        let prefix = crate::versions_beside::version_beside_prefix(target);
-        let all_vb_keys: BTreeSet<RowKey> = live
-            .keys()
-            .chain(imaged.keys())
-            .filter(|k| {
-                k.table == crate::versions_beside::TABLE_VERSION_BESIDE
-                    && k.key.starts_with(&prefix)
-                    && crate::versions_beside::parse_version_beside_key(k)
-                        .is_some_and(|(t, _)| t == *target)
-            })
-            .cloned()
-            .collect();
         let mem_mk = core_memory::mark_key_of(target);
         let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, target);
-        let imaged_delete_mark = imaged
-            .get(&mem_mk)
-            .filter(|r| {
-                matches!(
-                    r.read::<core_memory::Mark>(),
-                    Some(core_memory::Mark::Deleted { .. })
-                )
-            })
-            .or_else(|| imaged.get(&rep_mk));
+        let imaged_delete_mark = delete_in(&imaged, target);
         let (target_kind, decl) =
-            resolve_both_stand_decl(facts.kinds, target, &live, &imaged, &all_vb_keys, &mem_mk);
-        let mark_all_handled = |handled: &mut BTreeSet<RowKey>, include_companions: bool| {
-            handled.insert(target.clone());
-            handled.insert(sk.clone());
-            if include_companions {
-                handled.insert(core_memory::lineage_key(target));
-                handled.insert(core_memory::holders_key(target));
-            }
-            for vk in &all_vb_keys {
-                handled.insert(vk.clone());
-                if include_companions {
-                    handled.insert(core_memory::lineage_key(vk));
-                    handled.insert(core_memory::holders_key(vk));
-                }
-            }
-        };
-
-        // Respect OverLive before running the BothStand join.
+            resolve_both_stand_decl(facts.kinds, target, &live, &imaged, all_vb_keys, &mem_mk);
         match decl.map(|d| d.over_live).unwrap_or(OverLive::Refuse) {
             OverLive::Refuse => {
                 if core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_ok() {
@@ -903,14 +838,14 @@ pub(crate) fn restore_opened(
                         ));
                     }
                 }
-                mark_all_handled(&mut handled_both_stand, true);
+                handle_group(&mut handled_both_stand, target, all_vb_keys);
                 continue;
             }
             OverLive::NotImaged => {
                 if let Some(ref k) = target_kind {
                     count(&mut report.made_again, k);
                 }
-                mark_all_handled(&mut handled_both_stand, true);
+                handle_group(&mut handled_both_stand, target, all_vb_keys);
                 continue;
             }
             OverLive::Live => {
@@ -921,7 +856,7 @@ pub(crate) fn restore_opened(
                         count(&mut report.image_only_left_out, k);
                     }
                 }
-                mark_all_handled(&mut handled_both_stand, true);
+                handle_group(&mut handled_both_stand, target, all_vb_keys);
                 continue;
             }
             OverLive::Content => {}
@@ -933,7 +868,7 @@ pub(crate) fn restore_opened(
             {
                 count(&mut report.install_choices_left_out, k);
             }
-            mark_all_handled(&mut handled_both_stand, true);
+            handle_group(&mut handled_both_stand, target, all_vb_keys);
             continue;
         }
         let imaged_erased = imaged.get(&mem_mk).is_some_and(|r| {
@@ -951,131 +886,38 @@ pub(crate) fn restore_opened(
             {
                 count(&mut report.erased_since, &ir.kind);
             }
-            mark_all_handled(&mut handled_both_stand, true);
+            handle_group(&mut handled_both_stand, target, all_vb_keys);
             continue;
         }
 
-        let live_state = crate::versions_beside::read_local_state(view, target);
-        let local_live_id = live
-            .get(target)
-            .map(crate::versions_beside::VersionId::of_row);
-        let local_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
-            crate::versions_beside::read_beside(view, target)
-                .into_iter()
-                .map(|(vk, vid, _)| (vid, vk))
-                .collect();
-        let mut img_state = crate::versions_beside::KeyState::default();
-        let mut imaged_live_id: Option<crate::versions_beside::VersionId> = None;
-        let mut any_kept_out = false;
-        if let Some(ir) = imaged.get(target) {
-            if !kept_by_image.keeps_out(target, &ir.stamp) {
-                let vid = crate::versions_beside::VersionId::of_row(ir);
-                imaged_live_id = Some(vid);
-                img_state.record(vid.machine, vid.moment);
-                img_state.versions.insert(vid, ir.clone());
-            } else {
-                any_kept_out = true;
-            }
-        }
-        let mut imaged_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
-            BTreeMap::new();
-        for ik in &all_vb_keys {
-            if let Some(ir) = imaged.get(ik)
-                && let Ok(vb) = ir.read_in_form::<crate::versions_beside::VersionBeside>()
-                && vb.key == *target
-            {
-                if kept_by_image.keeps_out(target, &vb.row.stamp) {
-                    any_kept_out = true;
-                } else {
-                    let vid = crate::versions_beside::VersionId::of_row(&vb.row);
-                    imaged_beside_map.insert(vid, ik.clone());
-                    img_state.record(vid.machine, vid.moment);
-                    img_state.versions.insert(vid, vb.row);
-                }
-            }
-        }
-        if let Some(sr) = imaged.get(&sk)
-            && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
-        {
-            if !any_kept_out {
-                for (m, t) in vs.seen {
-                    img_state.record(m, t);
-                }
-            }
-            for d in vs.deletes {
-                img_state.record(d.machine, d.moment);
-                img_state.deletes.insert(d);
-            }
-        }
-        if imaged_live_id.is_none()
-            && img_state.deletes.is_empty()
-            && let Some(mrow) = imaged_delete_mark
-        {
-            let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
-            img_state.record(did.machine, did.moment);
-            img_state.deletes.insert(did);
-        }
-        if img_state.versions.is_empty()
-            && img_state.deletes.is_empty()
-            && img_state.seen.is_empty()
-        {
+        let Some(join) = CopyJoin::read(
+            view,
+            target,
+            Live::Image(&live),
+            &imaged,
+            &kept_by_image,
+            all_vb_keys,
+        ) else {
             if imaged.contains_key(target) {
                 handled_both_stand.insert(core_memory::lineage_key(target));
                 handled_both_stand.insert(core_memory::holders_key(target));
             }
             continue;
-        }
-        let joined = crate::versions_beside::join_states(&live_state, &img_state, |_| true);
-        let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
-        mark_all_handled(&mut handled_both_stand, true);
-
-        let place_companions = |vid: crate::versions_beside::VersionId,
-                                dest_key: &RowKey,
+        };
+        let joined = &join.state;
+        let (winner, beside) = crate::versions_beside::winner_and_beside(joined);
+        handle_group(&mut handled_both_stand, target, all_vb_keys);
+        let place_companions = |id,
+                                dest: &RowKey,
                                 puts: &mut Vec<(RowKey, Row, Option<Id>)>,
-                                removed_companions: &mut Vec<RowKey>,
+                                removed: &mut Vec<RowKey>,
                                 report: &mut RestoreReport| {
-            let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
-                Some(target)
-            } else {
-                local_beside_map.get(&vid)
-            };
-            let imaged_src: Option<&RowKey> = if imaged_live_id == Some(vid) {
-                Some(target)
-            } else {
-                imaged_beside_map.get(&vid)
-            };
-            let local_lin = local_src.and_then(|src| live.get(&core_memory::lineage_key(src)));
-            let imaged_lin = imaged_src.and_then(|src| imaged.get(&core_memory::lineage_key(src)));
-            let dest_lk = core_memory::lineage_key(dest_key);
-            match crate::versions_beside::resolve_version_lineage(view, local_lin, imaged_lin) {
-                Some(resolved) => {
-                    if live.get(&dest_lk) != Some(&resolved) {
-                        count(&mut report.taken, &resolved.kind);
-                        let prev = live.get(&dest_lk).map(Row::version);
-                        puts.push((dest_lk, resolved, prev));
-                    }
-                }
-                None => {
-                    if live.contains_key(&dest_lk) {
-                        removed_companions.push(dest_lk);
-                    }
-                }
-            }
-            let local_h = local_src.and_then(|src| live.get(&core_memory::holders_key(src)));
-            let imaged_h = imaged_src.and_then(|src| imaged.get(&core_memory::holders_key(src)));
-            let dest_hk = core_memory::holders_key(dest_key);
-            match crate::versions_beside::resolve_version_holders(view, local_h, imaged_h) {
-                Some(resolved) => {
-                    if live.get(&dest_hk) != Some(&resolved) {
-                        count(&mut report.taken, &resolved.kind);
-                        let prev = live.get(&dest_hk).map(Row::version);
-                        puts.push((dest_hk, resolved, prev));
-                    }
-                }
-                None => {
-                    if live.contains_key(&dest_hk) {
-                        removed_companions.push(dest_hk);
-                    }
+            for (key, previous, row) in join.companions(view, id, dest) {
+                if let Some(row) = row {
+                    count(&mut report.taken, &row.kind);
+                    puts.push((key, row, previous));
+                } else {
+                    removed.push(key);
                 }
             }
         };
@@ -1106,8 +948,7 @@ pub(crate) fn restore_opened(
         }
 
         if joined.deletes.is_empty() {
-            // Stale delete mark already observed & lifted by the BothStand join: skip in mark loop.
-            // Genuine Erase and Redacted marks are never suppressed.
+            // A settled delete cannot return. Erases and redactions must still land.
             handled_both_stand.insert(rep_mk.clone());
             let imaged_non_deleted_mark = imaged.get(&mem_mk).is_some_and(|r| {
                 !matches!(
@@ -1140,9 +981,7 @@ pub(crate) fn restore_opened(
         for (vid, brow) in &beside {
             let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(target, brow);
             kept_vb_keys.insert(vb_key.clone());
-            handled_both_stand.insert(vb_key.clone());
-            handled_both_stand.insert(core_memory::lineage_key(&vb_key));
-            handled_both_stand.insert(core_memory::holders_key(&vb_key));
+            mark_handled(&mut handled_both_stand, &vb_key);
             if live.get(&vb_key) != Some(&vb_outer) {
                 count(&mut report.taken, &vb_outer.kind);
                 let prev_ver = live.get(&vb_key).map(Row::version);
@@ -1156,14 +995,10 @@ pub(crate) fn restore_opened(
                 &mut report,
             );
         }
-        // Delete superseded live version_beside rows (and their companion lineage/holders), and
-        // suppress restoring companions of superseded imaged version_beside rows.
-        for vk in &all_vb_keys {
+        for vk in all_vb_keys {
             if !kept_vb_keys.contains(vk) {
                 let lk = core_memory::lineage_key(vk);
                 let hk = core_memory::holders_key(vk);
-                handled_both_stand.insert(lk.clone());
-                handled_both_stand.insert(hk.clone());
                 if live.contains_key(vk) || live.contains_key(&lk) || live.contains_key(&hk) {
                     removed_both_stand.push(vk.clone());
                 }
@@ -1177,26 +1012,22 @@ pub(crate) fn restore_opened(
             }
         } else {
             let live_delete_mark = crate::versions_beside::delete_mark_row_here(view, target);
-            let place = winner
-                .map(|(_, r)| r.place)
-                .or_else(|| live.get(&sk).map(|r| r.place))
-                .or_else(|| imaged.get(&sk).map(|r| r.place))
-                .or_else(|| beside.first().map(|(_, r)| r.place))
-                .or_else(|| live.get(target).map(|r| r.place))
-                .or_else(|| imaged.get(target).map(|r| r.place))
-                .or_else(|| live_delete_mark.as_ref().map(|(_, r)| r.place))
-                .or_else(|| imaged_delete_mark.map(|r| r.place));
-            let stamp = winner
-                .map(|(_, r)| r.stamp)
-                .or_else(|| imaged.get(&sk).map(|r| r.stamp))
-                .or_else(|| live.get(&sk).map(|r| r.stamp))
-                .or_else(|| beside.first().map(|(_, r)| r.stamp))
-                .or_else(|| live.get(target).map(|r| r.stamp))
-                .or_else(|| imaged.get(target).map(|r| r.stamp))
-                .or_else(|| live_delete_mark.as_ref().map(|(_, r)| r.stamp))
-                .or_else(|| imaged_delete_mark.map(|r| r.stamp));
-            if let (Some(place), Some(stamp)) = (place, stamp) {
-                let d = crate::versions_beside::seen_draft(target, place, &vs);
+            // Keep the local vector's place and the image's original stamp when they differ.
+            let preferred = winner.map(|(_, row)| row);
+            let other = beside
+                .first()
+                .map(|(_, row)| *row)
+                .or_else(|| live.get(target))
+                .or_else(|| imaged.get(target))
+                .or_else(|| live_delete_mark.as_ref().map(|(_, row)| row))
+                .or(imaged_delete_mark);
+            let local = live.get(&sk);
+            let copied = imaged.get(&sk);
+            let place = preferred.or(local).or(copied).or(other);
+            let stamp = preferred.or(copied).or(local).or(other);
+            if let (Some(at), Some(original)) = (place, stamp) {
+                let d = crate::versions_beside::seen_draft(target, at.place, &vs);
+                let stamp = original.stamp;
                 let srow = Row::new(d.kind, d.place, stamp, d.body);
                 if live
                     .get(&sk)
@@ -1403,7 +1234,7 @@ pub fn land_into_empty(
     // Into an empty place no mark of this machine stands; a mark of the image itself keeps its
     // row out (RP-3), so a row and its delete never land side by side.
     let kept_by_image = kept_out_by(img.rows.iter().map(|(k, r)| (k, r)));
-    let sanitized_rows = super::sanitize_empty_copy_both_stand(&img.rows, &kept_by_image);
+    let sanitized_rows = super::versions::sanitize_empty(&img.rows, &kept_by_image);
     let rows_in_force: &[(RowKey, Row)] = match &sanitized_rows {
         Some((rows, dropped)) => {
             for kind in dropped {

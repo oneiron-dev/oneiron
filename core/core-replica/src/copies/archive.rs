@@ -12,10 +12,11 @@ use super::rows::{
     WhyRetained, archive_taken_draft, brought_back, brought_back_draft, brought_back_key,
     copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
 };
+use super::versions::{CopyJoin, Live, delete_in, handle_group, mark_handled};
 use super::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState,
-    KindOfCopy, Missing, OpenForms, WORK_INDEX_OWED, WholeView, declaration, is_empty_place,
-    is_made_again, words,
+    KindOfCopy, Missing, OpenForms, WORK_INDEX_OWED, WholeView, count, declaration, is_empty_place,
+    is_made_again, refuse, words,
 };
 use crate::behind::Level;
 use crate::holding::Carriage;
@@ -380,10 +381,6 @@ fn judge_personal(
         }
     }
     j
-}
-
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
 }
 
 fn act_line(act: &SignedAct) -> ActLine {
@@ -1080,10 +1077,6 @@ fn bucket(key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Bucket {
     Bucket::Row
 }
 
-fn count(map: &mut BTreeMap<Name, u64>, kind: &Name) {
-    *map.entry(kind.clone()).or_default() += 1;
-}
-
 /// The rows of one step as they are written: landed, or retained under the record.
 struct Landing<'a> {
     base: &'a dyn View,
@@ -1315,7 +1308,7 @@ pub fn bring_in_with_zones(
         CopyBackState::RestoredNotJoined,
     )?;
 
-    let sanitized_rows = super::sanitize_empty_copy_both_stand(&v.rows, &l.kept_out);
+    let sanitized_rows = super::versions::sanitize_empty(&v.rows, &l.kept_out);
     let rows_in_force: &[(RowKey, Row)] = match &sanitized_rows {
         Some((rows, dropped)) => {
             for kind in dropped {
@@ -1594,22 +1587,23 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
     let mut removed_both_stand: Vec<RowKey> = Vec::new();
     let mut removed_companions: Vec<RowKey> = Vec::new();
 
-    // Pre-pass: join live BothStand rows atomically with the archive's `versions_seen`,
-    // `version_beside`, delete marks, and isolated lineage/holders companions so the main loop
-    // never emits raw unmerged puts, re-applies stale delete marks, or cross-wires companions.
+    // These rows must land atomically with their own version's lineage and holders.
     let retained_by_key: BTreeMap<RowKey, Row> = as_rows.iter().cloned().collect();
-    let mut both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
+    let mut both_stand_targets = BTreeMap::<RowKey, BTreeSet<RowKey>>::new();
     for (rk, rr) in &retained_by_key {
         if let Some(target) = crate::versions_beside::row_of_seen_key(rk) {
-            both_stand_targets.insert(target);
+            both_stand_targets.entry(target).or_default();
         } else if let Some((target, _)) = crate::versions_beside::parse_version_beside_key(rk) {
-            both_stand_targets.insert(target);
+            both_stand_targets
+                .entry(target)
+                .or_default()
+                .insert(rk.clone());
         } else if kinds
             .iter()
             .find(|d| d.name == rr.kind)
             .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
         {
-            both_stand_targets.insert(rk.clone());
+            both_stand_targets.entry(rk.clone()).or_default();
         } else if is_mark_table(rk)
             && let Some(target) = crate::unit::marked_by(rk)
             && (rk.table == crate::TABLE_DELETE_MARK
@@ -1626,26 +1620,15 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                     .is_some()
                 || !crate::versions_beside::read_beside(view, &target).is_empty())
         {
-            both_stand_targets.insert(target);
+            both_stand_targets.entry(target).or_default();
         }
     }
 
-    for target in &both_stand_targets {
+    for (target, arch_vb_keys) in &both_stand_targets {
+        handle_group(&mut handled_both_stand, target, arch_vb_keys);
         let sk = crate::versions_beside::seen_key(target);
-        let prefix = crate::versions_beside::version_beside_prefix(target);
-        let arch_vb_keys: Vec<RowKey> = retained_by_key
-            .keys()
-            .filter(|k| {
-                k.table == crate::versions_beside::TABLE_VERSION_BESIDE
-                    && k.key.starts_with(&prefix)
-                    && crate::versions_beside::parse_version_beside_key(k)
-                        .is_some_and(|(t, _)| t == *target)
-            })
-            .cloned()
-            .collect();
         let live_row = view.get(target);
         let live_seen = view.get(&sk);
-        let live_beside = crate::versions_beside::read_beside(view, target);
 
         let mem_mk = core_memory::mark_key_of(target);
         let arch_erased = retained_by_key.get(&mem_mk).is_some_and(|r| {
@@ -1656,180 +1639,39 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         });
         if arch_erased || core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_err()
         {
-            handled_both_stand.insert(target.clone());
-            handled_both_stand.insert(core_memory::lineage_key(target));
-            handled_both_stand.insert(core_memory::holders_key(target));
-            handled_both_stand.insert(sk);
-            for vk in &arch_vb_keys {
-                handled_both_stand.insert(vk.clone());
-                handled_both_stand.insert(core_memory::lineage_key(vk));
-                handled_both_stand.insert(core_memory::holders_key(vk));
-            }
             continue;
         }
-
-        let local_state = crate::versions_beside::read_local_state(view, target);
-        let local_live_id = live_row
-            .as_ref()
-            .map(crate::versions_beside::VersionId::of_row);
-        let local_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> = live_beside
-            .iter()
-            .map(|(vk, vid, _)| (*vid, vk.clone()))
-            .collect();
-        let mut arr_state = crate::versions_beside::KeyState::default();
-        let mut arch_live_id: Option<crate::versions_beside::VersionId> = None;
-        let mut any_kept_out = false;
-        if let Some(ar) = retained_by_key.get(target) {
-            if !kept_by_copy.keeps_out(target, &ar.stamp) {
-                let vid = crate::versions_beside::VersionId::of_row(ar);
-                arch_live_id = Some(vid);
-                arr_state.record(vid.machine, vid.moment);
-                arr_state.versions.insert(vid, ar.clone());
-            } else {
-                any_kept_out = true;
-            }
-        }
-        let mut arch_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
-            BTreeMap::new();
-        for vk in &arch_vb_keys {
-            if let Some(vr) = retained_by_key.get(vk)
-                && let Ok(vb) = vr.read_in_form::<crate::versions_beside::VersionBeside>()
-                && vb.key == *target
-            {
-                if kept_by_copy.keeps_out(target, &vb.row.stamp) {
-                    any_kept_out = true;
-                } else {
-                    let vid = crate::versions_beside::VersionId::of_row(&vb.row);
-                    arch_beside_map.insert(vid, vk.clone());
-                    arr_state.record(vid.machine, vid.moment);
-                    arr_state.versions.insert(vid, vb.row);
-                }
-            }
-        }
+        let Some(join) = CopyJoin::read(
+            view,
+            target,
+            Live::Approval(view),
+            &retained_by_key,
+            &kept_by_copy,
+            arch_vb_keys,
+        ) else {
+            continue;
+        };
+        let joined = &join.state;
+        let (winner, beside) = crate::versions_beside::winner_and_beside(joined);
         let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, target);
-        let arch_delete_mark = retained_by_key
-            .get(&mem_mk)
-            .filter(|r| {
-                matches!(
-                    r.read::<core_memory::Mark>(),
-                    Some(core_memory::Mark::Deleted { .. })
-                )
-            })
-            .or_else(|| retained_by_key.get(&rep_mk));
-        if let Some(sr) = retained_by_key.get(&sk)
-            && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
-        {
-            if !any_kept_out {
-                for (m, t) in vs.seen {
-                    arr_state.record(m, t);
+        let arch_delete_mark = delete_in(&retained_by_key, target);
+        let place_companions = |id,
+                                dest: &RowKey,
+                                batch: &mut Batch,
+                                stamps: &mut BTreeMap<RowKey, Stamp>,
+                                removed: &mut Vec<RowKey>| {
+            for (key, previous, row) in join.companions(view, id, dest) {
+                if let Some(row) = row {
+                    stamps.insert(key.clone(), row.stamp);
+                    let expected = previous.map_or(Expected::Absent, Expected::Version);
+                    *batch = std::mem::take(batch).expect(key.clone(), expected).put(
+                        Draft::new(key, row.kind, row.place, row.body).with_readers(row.readers),
+                    );
+                } else {
+                    removed.push(key);
                 }
             }
-            for d in vs.deletes {
-                arr_state.record(d.machine, d.moment);
-                arr_state.deletes.insert(d);
-            }
-        }
-        if arch_live_id.is_none()
-            && arr_state.deletes.is_empty()
-            && let Some(mrow) = arch_delete_mark
-        {
-            let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
-            arr_state.record(did.machine, did.moment);
-            arr_state.deletes.insert(did);
-        }
-
-        handled_both_stand.insert(target.clone());
-        handled_both_stand.insert(core_memory::lineage_key(target));
-        handled_both_stand.insert(core_memory::holders_key(target));
-        handled_both_stand.insert(sk.clone());
-        for vk in &arch_vb_keys {
-            handled_both_stand.insert(vk.clone());
-            handled_both_stand.insert(core_memory::lineage_key(vk));
-            handled_both_stand.insert(core_memory::holders_key(vk));
-        }
-        if arr_state.versions.is_empty()
-            && arr_state.deletes.is_empty()
-            && arr_state.seen.is_empty()
-        {
-            continue;
-        }
-
-        let joined = crate::versions_beside::join_states(&local_state, &arr_state, |_| true);
-        let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
-
-        let place_companions =
-            |vid: crate::versions_beside::VersionId,
-             dest_key: &RowKey,
-             b: &mut Batch,
-             first_stamps: &mut BTreeMap<RowKey, Stamp>,
-             removed_companions: &mut Vec<RowKey>| {
-                let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
-                    Some(target)
-                } else {
-                    local_beside_map.get(&vid)
-                };
-                let arch_src: Option<&RowKey> = if arch_live_id == Some(vid) {
-                    Some(target)
-                } else {
-                    arch_beside_map.get(&vid)
-                };
-                let local_lin = local_src.and_then(|src| view.get(&core_memory::lineage_key(src)));
-                let arch_lin =
-                    arch_src.and_then(|src| retained_by_key.get(&core_memory::lineage_key(src)));
-                let dest_lk = core_memory::lineage_key(dest_key);
-                let live_dest_lin = view.get(&dest_lk);
-                match crate::versions_beside::resolve_version_lineage(
-                    view,
-                    local_lin.as_ref(),
-                    arch_lin,
-                ) {
-                    Some(resolved) => {
-                        if live_dest_lin.as_ref() != Some(&resolved) {
-                            first_stamps.insert(dest_lk.clone(), resolved.stamp);
-                            let exp = live_dest_lin
-                                .as_ref()
-                                .map_or(Expected::Absent, |old| Expected::Version(old.version()));
-                            *b = std::mem::take(b).expect(dest_lk.clone(), exp).put(
-                                Draft::new(dest_lk, resolved.kind, resolved.place, resolved.body)
-                                    .with_readers(resolved.readers),
-                            );
-                        }
-                    }
-                    None => {
-                        if live_dest_lin.is_some() {
-                            removed_companions.push(dest_lk);
-                        }
-                    }
-                }
-                let local_h = local_src.and_then(|src| view.get(&core_memory::holders_key(src)));
-                let arch_h =
-                    arch_src.and_then(|src| retained_by_key.get(&core_memory::holders_key(src)));
-                let dest_hk = core_memory::holders_key(dest_key);
-                let live_dest_h = view.get(&dest_hk);
-                match crate::versions_beside::resolve_version_holders(
-                    view,
-                    local_h.as_ref(),
-                    arch_h,
-                ) {
-                    Some(resolved) => {
-                        if live_dest_h.as_ref() != Some(&resolved) {
-                            first_stamps.insert(dest_hk.clone(), resolved.stamp);
-                            let exp = live_dest_h
-                                .as_ref()
-                                .map_or(Expected::Absent, |old| Expected::Version(old.version()));
-                            *b = std::mem::take(b).expect(dest_hk.clone(), exp).put(
-                                Draft::new(dest_hk, resolved.kind, resolved.place, resolved.body)
-                                    .with_readers(resolved.readers),
-                            );
-                        }
-                    }
-                    None => {
-                        if live_dest_h.is_some() {
-                            removed_companions.push(dest_hk);
-                        }
-                    }
-                }
-            };
+        };
 
         if let Some((win_id, win_row)) = winner {
             if live_row.as_ref() != Some(win_row) {
@@ -1864,8 +1706,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         }
 
         if joined.deletes.is_empty() {
-            // Stale delete mark already observed & lifted by the BothStand join: skip in mark loop.
-            // Genuine Erase and Redacted marks are never suppressed.
+            // A settled delete cannot return. Erases and redactions must still land.
             handled_both_stand.insert(rep_mk.clone());
             let arch_non_deleted_mark = retained_by_key.get(&mem_mk).is_some_and(|r| {
                 !matches!(
@@ -1897,9 +1738,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         for (vid, brow) in &beside {
             let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(target, brow);
             kept_vb_keys.insert(vb_key.clone());
-            handled_both_stand.insert(vb_key.clone());
-            handled_both_stand.insert(core_memory::lineage_key(&vb_key));
-            handled_both_stand.insert(core_memory::holders_key(&vb_key));
+            mark_handled(&mut handled_both_stand, &vb_key);
             if view.get(&vb_key).as_ref() != Some(&vb_outer) {
                 first_stamps.insert(vb_key.clone(), vb_outer.stamp);
                 let exp = view
@@ -1918,10 +1757,8 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 &mut removed_companions,
             );
         }
-        for (old_vb_key, _, _) in &live_beside {
-            handled_both_stand.insert(old_vb_key.clone());
-            handled_both_stand.insert(core_memory::lineage_key(old_vb_key));
-            handled_both_stand.insert(core_memory::holders_key(old_vb_key));
+        for old_vb_key in join.local_beside() {
+            mark_handled(&mut handled_both_stand, old_vb_key);
             if !kept_vb_keys.contains(old_vb_key) {
                 removed_both_stand.push(old_vb_key.clone());
             }
