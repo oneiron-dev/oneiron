@@ -1,7 +1,7 @@
 //! Who is answered, and for which account.
 
 use crate::bench::{Bench, home};
-use crate::google::{PROJECTS, path_of};
+use crate::google::{ACCOUNTS, PROJECTS, path_of};
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
 use forms_compute::names::op;
@@ -24,7 +24,7 @@ fn another_pack_is_answered_nothing() {
         b.down_ask(&resource, DownAction::DeleteBox, "an end"),
     );
     let meter = b.meter_ask("");
-    let asked = asked + b.far.service.seen().len() - asked;
+    let asked = asked.max(b.far.service.seen().len());
     let refusals = [
         b.ask_as::<QuoteReply>(&another, op::QUOTE, &quote).err(),
         b.ask_as::<RentState>(&another, op::UP, &up).err(),
@@ -83,7 +83,7 @@ fn a_request_names_the_account_exactly_as_it_is_enrolled() {
     ] {
         assert_eq!(b.ask::<QuoteReply>(op::QUOTE, &wrong), Err(word));
     }
-    assert_eq!(b.far.service.seen().len(), 0);
+    assert_eq!(b.far.since().len(), 0);
 }
 
 /// Each account asks about its own project under its own login, and what one made is not the other's to end.
@@ -111,4 +111,15 @@ fn two_accounts_do_not_meet() {
     }
     let listed: Vec<AccountSeen> = b.v.owner(verbs::ACCOUNT_LIST, &(), home());
     assert_eq!(listed.len(), 2);
+}
+
+/// A project is enrolled with the billing account Google says it is on, and with no other.
+#[test]
+fn a_project_is_connected_with_its_own_billing_account_alone() {
+    let mut b = Bench::new();
+    assert_eq!(b.connect(0, 1), Err(words::WRONG_ACCOUNT));
+    b.far.far().first().billing_account = ACCOUNTS[1].into();
+    let moved = b.connect(0, 1).expect("the project as it is now");
+    assert_ne!(moved.account, b.ctx.account);
+    assert_eq!(b.connect(0, 0), Err(words::WRONG_ACCOUNT));
 }

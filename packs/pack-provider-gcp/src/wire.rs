@@ -12,7 +12,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, LookUpFrame, RequestFrame};
 use forms_compute::kit::{label, moment, money};
 use forms_compute::names::unit;
-use forms_compute::rent::{BoxObs, BoxPhase, VolumeObs};
+use forms_compute::rent::{BoxObs, BoxPhase, ResourceRef, VolumeObs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -35,10 +35,8 @@ pub fn requests() -> RequestTable {
         (COMPUTE, "DELETE", "/compute/v1/projects/*/zones/*/instances/*", Destructive),
         (COMPUTE, "DELETE", "/compute/v1/projects/*/zones/*/disks/*", Destructive),
         (BILLING, "GET", "/v1/projects/*/billingInfo", Read),
-        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-readout:pull", Write),
-        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-readout:acknowledge", Write),
-        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-stop:pull", Write),
-        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-stop:acknowledge", Write),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-budgets:pull", Write),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-budgets:acknowledge", Write),
     ];
     let shape = |(host, method, path, class): (&str, &str, &str, RequestClass)| {
         RequestShape { host: host.into(), method: method.into(), path: path.into(), class }
@@ -46,10 +44,10 @@ pub fn requests() -> RequestTable {
     RequestTable { shapes: shapes.map(shape).into() }
 }
 
-/// The metadata key the pairing link rides under.
-pub const PAIRING_LINK: &str = "oneiron-pairing-link";
+/// The label of a disk that was made with one machine, to be thrown away with it. A lease's label alone says no such thing.
+pub const SCRATCH: &str = "oneiron-scratch";
 
-/// The two budgets of a billing account, by their names, and the subscription each tells its cost through.
+/// The two budgets of a billing account, by their names. Both tell their cost through the one subscription of the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Budget {
     /// The cost before any credit.
@@ -148,14 +146,15 @@ pub struct Create<'a> {
     pub image: &'a str,
     /// Whole seconds, from its start to the moment Google deletes it.
     pub run_seconds: u64,
-    pub link: &'a str,
     pub create_key: &'a Id,
 }
 
 pub fn create(ask: &Create) -> RequestFrame {
     let (one, zone, project) = (ask.listed, &ask.listed.zone, ask.project);
     let labels = json!({ label::VAULT: ask.vault_tag, label::LEASE: ask.name });
-    let mut body = json!({
+    let mut disk_labels = labels.clone();
+    disk_labels[SCRATCH] = json!("true");
+    let body = json!({
         "name": ask.name,
         "machineType": format!("zones/{zone}/machineTypes/{}", one.machine_type()),
         "labels": labels,
@@ -163,7 +162,7 @@ pub fn create(ask: &Create) -> RequestFrame {
             "boot": true,
             "autoDelete": true,
             "initializeParams": {
-                "sourceImage": ask.image, "diskSizeGb": one.disk_gb.to_string(), "labels": labels,
+                "sourceImage": ask.image, "diskSizeGb": one.disk_gb.to_string(), "labels": disk_labels,
             },
         }],
         "networkInterfaces": [{
@@ -178,23 +177,21 @@ pub fn create(ask: &Create) -> RequestFrame {
             "automaticRestart": false,
         },
     });
-    if !ask.link.is_empty() {
-        body["metadata"] = json!({ "items": [{ "key": PAIRING_LINK, "value": ask.link }] });
-    }
     let path = format!("/compute/v1/projects/{project}/zones/{zone}/instances");
     let id = request_id(ask.create_key);
     let mut frame = with_body(request(COMPUTE, "POST", path, &[("requestId", &id)]), &body);
-    frame.look_up = Some(seen_at(item(project, zone, "instances", ask.name)));
+    // Google itself compares the key and the vault's tag, in the account's own project: the reader of the answer knows neither.
+    let (vault, lease, tag, name) = (label::VAULT, label::LEASE, ask.vault_tag, ask.name);
+    let ours =
+        format!("(name = \"{name}\") (labels.{vault} = \"{tag}\") (labels.{lease} = \"{name}\")");
+    frame.look_up = question(all(project, "instances", &ours, ""));
     frame
 }
 
-/// The question that tells what became of a change: the thing itself.
-fn seen_at(path: String) -> LookUpFrame {
-    LookUpFrame {
-        method: "GET".into(),
-        path,
-        ..LookUpFrame::default()
-    }
+/// The question that tells what became of a change.
+#[rustfmt::skip]
+fn question(RequestFrame { method, path, query, .. }: RequestFrame) -> Option<LookUpFrame> {
+    Some(LookUpFrame { method, path, query, ..LookUpFrame::default() })
 }
 
 /// The stop of a machine, or the delete of a machine or a disk.
@@ -202,26 +199,25 @@ pub fn end(project: &str, zone: &str, what: &str, name: &str, stop: bool, op: &I
     let path = item(project, zone, what, name);
     let (method, asked) = match stop {
         true => ("POST", format!("{path}/stop")),
-        false => ("DELETE", path.clone()),
+        false => ("DELETE", path),
     };
     RequestFrame {
-        look_up: Some(seen_at(path)),
+        look_up: question(one(project, zone, what, name)),
         ..request(COMPUTE, method, asked, &[("requestId", &request_id(op))])
     }
 }
 
-fn subscription(project: &str, budget: Budget, act: &str, body: &Value) -> RequestFrame {
-    let name = budget.name();
-    let path = format!("/v1/projects/{project}/subscriptions/{name}:{act}");
+fn subscription(project: &str, act: &str, body: &Value) -> RequestFrame {
+    let path = format!("/v1/projects/{project}/subscriptions/oneiron-budgets:{act}");
     with_body(request(PUBSUB, "POST", path, &[]), body)
 }
 
-pub fn pull(project: &str, budget: Budget) -> RequestFrame {
-    subscription(project, budget, "pull", &json!({ "maxMessages": 20 }))
+pub fn pull(project: &str) -> RequestFrame {
+    subscription(project, "pull", &json!({ "maxMessages": 100 }))
 }
 
-pub fn acknowledge(project: &str, budget: Budget, ids: &[String]) -> RequestFrame {
-    subscription(project, budget, "acknowledge", &json!({ "ackIds": ids }))
+pub fn acknowledge(project: &str, ids: &[String]) -> RequestFrame {
+    subscription(project, "acknowledge", &json!({ "ackIds": ids }))
 }
 
 // ---- The answers. What does not read whole says nothing. ----
@@ -317,13 +313,11 @@ pub struct Machine {
 pub fn machine(value: &Value) -> Option<Machine> {
     let address = value.pointer("/networkInterfaces/0/accessConfigs/0/natIP");
     let zone = last(value, "zone")?;
+    #[rustfmt::skip]
     let seen = BoxObs {
-        id: place_id(zone, text(value, "name")?),
-        incarnation: digits(value, "id")?,
-        vault_tag: label_of(value, label::VAULT),
-        lease_tag: label_of(value, label::LEASE),
-        class: last(value, "machineType").unwrap_or_default().to_owned(),
-        region: region_of(zone).to_owned(),
+        id: place_id(zone, text(value, "name")?), incarnation: digits(value, "id")?,
+        vault_tag: label_of(value, label::VAULT), lease_tag: label_of(value, label::LEASE),
+        class: last(value, "machineType").unwrap_or_default().to_owned(), region: region_of(zone).to_owned(),
         phase: match text(value, "status")? {
             "PROVISIONING" | "STAGING" | "REPAIRING" => BoxPhase::Starting,
             "RUNNING" => BoxPhase::Running,
@@ -331,8 +325,7 @@ pub fn machine(value: &Value) -> Option<Machine> {
             "STOPPING" | "SUSPENDING" | "PENDING_STOP" => BoxPhase::Deleting,
             _ => BoxPhase::Unknown,
         },
-        created_at: at(value, "creationTimestamp"),
-        last_activity: None,
+        created_at: at(value, "creationTimestamp"), last_activity: None,
     };
     Some(Machine {
         address: address.and_then(Value::as_str).unwrap_or("").to_owned(),
@@ -352,19 +345,29 @@ pub fn disk(value: &Value) -> Option<VolumeObs> {
     let size: u64 = text(value, "sizeGb")?.parse().ok()?;
     let users = value.get("users").and_then(Value::as_array);
     let bytes = size.checked_mul(GIB)?;
-    Some(VolumeObs {
-        id: place_id(last(value, "zone")?, text(value, "name")?),
-        incarnation: digits(value, "id")?,
-        vault_tag: label_of(value, label::VAULT),
-        lease_tag: label_of(value, label::LEASE),
-        bytes,
-        bytes_max: Some(bytes),
-        mounted: Some(users.is_some_and(|users| !users.is_empty())),
-        // Each disk of ours was made with one machine, for that machine alone.
-        scratch: !label_of(value, label::LEASE).is_empty(),
-        created_at: at(value, "creationTimestamp"),
+    #[rustfmt::skip]
+    let seen = VolumeObs {
+        id: place_id(last(value, "zone")?, text(value, "name")?), incarnation: digits(value, "id")?,
+        vault_tag: label_of(value, label::VAULT), lease_tag: label_of(value, label::LEASE), bytes,
+        bytes_max: Some(bytes), mounted: Some(users.is_some_and(|users| !users.is_empty())),
+        scratch: label_of(value, SCRATCH) == "true", created_at: at(value, "creationTimestamp"),
         last_used_at: at(value, "lastDetachTimestamp").or_else(|| at(value, "lastAttachTimestamp")),
-    })
+    };
+    Some(seen)
+}
+
+/// Whether the machine or the disk an answer shows is the very one that is held: its place, its number and both its tags.
+pub fn is_it(far: &FarAnswer, held: &ResourceRef) -> bool {
+    let shown = |one: &Value| {
+        let tags = [label::VAULT, label::LEASE].map(|tag| label_of(one, tag));
+        Some((
+            place_id(last(one, "zone")?, text(one, "name")?),
+            digits(one, "id")?,
+            tags,
+        ))
+    };
+    let tags = [held.owner_tag.clone(), label::key_label(&held.create_key)];
+    seen(far, shown) == Some((held.id.clone(), held.incarnation.clone(), tags))
 }
 
 /// Something Google did or does, for us or by itself.
@@ -393,36 +396,39 @@ pub fn operation(value: &Value) -> Option<Operation> {
         let (name, _, zone) = (parts.next()?, parts.next()?, parts.next()?);
         (plain(name) && plain(zone)).then(|| place_id(zone, name))
     };
-    Some(Operation {
-        kind: text(value, "operationType").unwrap_or_default().to_owned(),
-        done: text(value, "status")? == "DONE",
-        failed,
-        target: digits(value, "targetId"),
-        about: about(),
-        began: at(value, "insertTime"),
+    #[rustfmt::skip]
+    let operation = Operation {
+        kind: text(value, "operationType").unwrap_or_default().to_owned(), done: text(value, "status")? == "DONE",
+        failed, target: digits(value, "targetId"), about: about(), began: at(value, "insertTime"),
         ended: at(value, "endTime"),
-    })
+    };
+    Some(operation)
 }
 
 /// What a create that Google took answers: why it failed, or the id and the number of the machine of this name and tag.
-/// It is the operation that makes the machine, or the machine itself, as a question about the create finds it.
+/// It is the operation that makes the machine, or the listing in which a question about the create finds it.
 pub fn made(far: &FarAnswer, name: &str, tag: &str) -> (Option<Name>, Option<(String, String)>) {
     let value = body(far).unwrap_or_default();
     let called = |id: &String| read_place_id(id).is_some_and(|(_, called)| called == name);
-    if let Some(one) = machine(&value).map(|one| one.seen) {
-        let ours = one.vault_tag == tag && one.lease_tag == name;
-        return (None, ours.then_some((one.id, one.incarnation)));
+    if let Some(op) = operation(&value) {
+        return (op.failed, op.about.filter(called).zip(op.target));
     }
-    let Some(op) = operation(&value) else {
-        return (None, None);
-    };
-    (op.failed, op.about.filter(called).zip(op.target))
+    let one = the_one(far).filter(|one| one.vault_tag == tag && one.lease_tag == name);
+    (None, one.map(|one| (one.id, one.incarnation)))
 }
 
-/// The billing account a project is on, and whether billing is on.
-pub fn billing_seen(far: &FarAnswer) -> Option<(String, bool)> {
+/// The one machine a whole listing shows, under the name its own label says.
+pub fn the_one(far: &FarAnswer) -> Option<BoxObs> {
+    let listed = listing(far, "instances", machine).filter(Listing::complete)?;
+    let [one] = <[Machine; 1]>::try_from(listed.items).ok()?;
+    let named = read_place_id(&one.seen.id).is_some_and(|(_, name)| name == one.seen.lease_tag);
+    (named && !one.seen.vault_tag.is_empty()).then_some(one.seen)
+}
+
+/// The billing account this project is on, and whether billing is on.
+pub fn billing_seen(far: &FarAnswer, project: &str) -> Option<(String, bool)> {
     let value = body(far)?;
-    text(&value, "name")?;
+    (text(&value, "name")? == format!("projects/{project}/billingInfo")).then_some(())?;
     let account = text(&value, "billingAccountName").unwrap_or_default();
     // Google leaves a field out that is empty or false.
     let on = value.get("billingEnabled").is_some_and(|on| on == true);
@@ -433,44 +439,44 @@ pub fn billing_seen(far: &FarAnswer) -> Option<(String, bool)> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cost {
     pub budget: Budget,
-    /// The billing account it is about, when it says one.
-    pub billing_account: Option<String>,
     /// The unit of credit its currency is counted in.
     pub unit: Name,
     pub cost: u64,
-    /// The amount the Owner gave the budget.
+    /// The amount the Owner gave the budget, rounded down. It is a bound for a month, and no credit anybody granted.
     pub amount: u64,
     pub published: Moment,
 }
 
-/// What a pull brought.
-#[derive(Default)]
-pub struct Pulled {
-    /// What each message acknowledges by, the ones that do not read too.
-    pub ack_ids: Vec<String>,
-    pub costs: Vec<Cost>,
-    /// A message was there that does not read: a cost may stand in it.
-    pub unread: bool,
+/// A message that was pulled.
+pub struct Message {
+    pub ack_id: String,
+    /// The billing account it is about, when it says one.
+    pub billing_account: Option<String>,
+    pub published: Option<Moment>,
+    /// `None`: it does not read, and a cost may stand in it. `Some(None)`: it is another budget's.
+    pub cost: Option<Option<Cost>>,
 }
 
-pub fn pulled(far: &FarAnswer) -> Option<Pulled> {
+pub fn pulled(far: &FarAnswer) -> Option<Vec<Message>> {
     let value = body(far)?;
     let messages = match value.get("receivedMessages") {
         Some(messages) => messages.as_array()?.as_slice(),
         None => &[],
     };
-    let mut out = Pulled::default();
-    for one in messages {
-        out.ack_ids.push(text(one, "ackId")?.to_owned());
-        match one.get("message").and_then(cost) {
-            Some(cost) => out.costs.extend(cost),
-            None => out.unread = true,
-        }
-    }
-    Some(out)
+    let read = |one: &Value| {
+        let message = one.get("message").unwrap_or(&Value::Null);
+        let account = message.pointer("/attributes/billingAccountId");
+        let account = account.and_then(Value::as_str);
+        Some(Message {
+            ack_id: text(one, "ackId")?.to_owned(),
+            billing_account: account.map(|number| format!("billingAccounts/{number}")),
+            published: at(message, "publishTime"),
+            cost: cost(message),
+        })
+    };
+    messages.iter().map(read).collect()
 }
 
-/// `None`: it does not read. `Some(None)`: it is another budget's.
 fn cost(message: &Value) -> Option<Option<Cost>> {
     let said: Value = serde_json::from_slice(&base64(text(message, "data")?)?).ok()?;
     let name = text(&said, "budgetDisplayName")?;
@@ -478,20 +484,30 @@ fn cost(message: &Value) -> Option<Option<Cost>> {
         return Some(None);
     };
     // The shortest text that is this number, read by its digits: nothing is worked out in floating point.
-    let amount = |field: &str| money::decimal_up(&said.get(field)?.as_number()?.to_string(), 6);
-    let account = message.pointer("/attributes/billingAccountId");
+    let amount = |field: &str| plain_decimal(&said.get(field)?.as_number()?.to_string());
     Some(Some(Cost {
         budget,
-        billing_account: account.and_then(Value::as_str).map(str::to_owned),
         unit: match text(&said, "currencyCode")? {
             "USD" => unit::USD_MICRO,
             "JPY" => unit::JPY_MICRO,
             _ => return None,
         },
-        cost: amount("costAmount")?,
-        amount: amount("budgetAmount")?,
+        cost: money::decimal_up(&amount("costAmount")?, 6)?,
+        amount: money::decimal_down(&amount("budgetAmount")?, 6)?,
         published: at(message, "publishTime")?,
     }))
+}
+
+/// A decimal written with an exponent (`1.5e-7`), without it: the point moves, and no digit is lost.
+fn plain_decimal(text: &str) -> Option<String> {
+    let (digits, by) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, "0"));
+    let by: i32 = by.parse().ok().filter(|by| (-400..=400).contains(by))?;
+    let zeros = "0".repeat(by.unsigned_abs() as usize);
+    let (whole, part) = (format!("{zeros}{whole}"), format!("{part}{zeros}"));
+    let all = format!("{whole}{part}");
+    let point = whole.len().checked_add_signed(by as isize)?;
+    Some(format!("{}.{}", all.get(..point)?, all.get(point..)?))
 }
 
 /// Standard base 64, padded or not.

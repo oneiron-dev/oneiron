@@ -1,10 +1,10 @@
 //! Whether the account may be used at all: its billing as Google states it now, and the last cost messages.
 
 use super::account::Kept;
-use super::{Entry, unreadable};
+use super::{Entry, evidence, unreadable};
 use crate::forms::ReadoutRow;
 use crate::wire::{self, Budget};
-use crate::{guard, kinds, words};
+use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Row, RowKey};
@@ -17,18 +17,28 @@ pub(super) struct Standing {
     pub flags: Vec<Name>,
     pub cash: CashRisk,
     pub costs: ReadoutRow,
+    /// The digest of Google's word on the billing.
+    pub proof: Id,
 }
 
 impl Entry<'_> {
+    /// The billing account the project is on now, whether billing is on, and the digest of that answer.
+    pub(super) fn billing(&self, bound: &Kept) -> Result<(String, bool, Id), Refusal> {
+        let project = &bound.row.project;
+        let far = self.get(bound.with_login(wire::billing_info(project)))?;
+        let (account, on) =
+            wire::billing_seen(&far, project).ok_or_else(|| unreadable("the project's billing"))?;
+        Ok((account, on, evidence(&far.body)))
+    }
+
     /// Asks Google for the project's billing, and reads the last figures the job kept.
     pub(super) fn standing(&self, bound: &Kept) -> Result<Standing, Refusal> {
-        let far = self.get(bound.with_login(wire::billing_info(&bound.row.project)))?;
-        let (on_account, on) =
-            wire::billing_seen(&far).ok_or_else(|| unreadable("the project's billing"))?;
+        let (on_account, on, proof) = self.billing(bound)?;
         let (_, costs) = self.readout(&bound.account);
         let last = costs.costs.get(&Budget::Stop);
         let uncovered = last.is_some_and(|last| last.cost > 0);
-        let in_doubt = costs.in_doubt.contains(&Budget::Stop);
+        // Whatever did not read is settled by a figure published after it, and by no other.
+        let in_doubt = costs.unread.is_some() && costs.unread >= last.map(|last| last.published);
         let changed = on && on_account != bound.row.billing_account;
         // The gravest first, each with what follows from it.
         let flags = [
@@ -39,15 +49,11 @@ impl Entry<'_> {
         ];
         let flags = flags.into_iter().filter(|(holds, ..)| *holds);
         let flags: Vec<Name> = flags.flat_map(|(_, why, then)| [why, then]).collect();
-        let trial = bound.row.sku_policy == guard::policy::FREE_TRIAL;
-        let cash = match flags.is_empty() {
-            // Google charges a trial nothing until its owner upgrades it.
-            true if trial => CashRisk::Impossible,
-            _ if uncovered => CashRisk::Possible,
-            // What an upgraded account is charged once its credit ends, no answer of Google's says.
-            _ => CashRisk::Unknown,
-        };
-        Ok(Standing { flags, cash, costs })
+        // A trial may have been upgraded under the same id, and no answer of Google's says what follows a credit.
+        let cash = [CashRisk::Unknown, CashRisk::Possible][usize::from(uncovered)];
+        #[rustfmt::skip]
+        let standing = Standing { flags, cash, costs, proof };
+        Ok(standing)
     }
 
     /// The last figures of the account, and the row they stand in.

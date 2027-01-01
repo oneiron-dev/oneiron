@@ -26,6 +26,11 @@ pub fn from_the_scheduler(core: &dyn CoreCalls) -> Result<(), Refusal> {
 /// Google takes a `maxRunDuration` from 30 seconds to 120 days.
 pub const RUN_MS: std::ops::RangeInclusive<u64> = 30_000..=120 * 24 * 3_600_000;
 
+/// A run as Google can end it: in whole seconds, for a part of one would be cut off what was quoted.
+pub fn runs(ms: u64) -> bool {
+    RUN_MS.contains(&ms) && ms.is_multiple_of(1_000)
+}
+
 /// What a credit pays for.
 pub mod policy {
     use core_pack_api::base::register::Name;

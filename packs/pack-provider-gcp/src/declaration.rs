@@ -23,15 +23,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
-    d.kinds = vec![
-        table(kinds::ACCOUNT).both_stand(),
-        table(kinds::REQUEST),
-        table(kinds::READOUT),
-    ];
-    let effect = |name| EffectDecl {
-        name,
-        guarded: false,
-    };
+    let [account, request, readout] = [kinds::ACCOUNT, kinds::REQUEST, kinds::READOUT].map(table);
+    d.kinds = vec![account.both_stand(), request, readout];
+    #[rustfmt::skip]
+    let effect = |name| EffectDecl { name, guarded: false };
     d.effects = effects::ALL.into_iter().map(effect).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -62,8 +57,7 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The port to Google Cloud. A request that changes something there is asked about again by its key when nobody can tell
-/// what became of it.
+/// The port to Google Cloud. A change whose outcome nobody can tell is asked about again by its key.
 fn api_port() -> PortDecl {
     let request =
         |name: Name, reach| PortOperation::new(name, reach, own::REQUEST_FRAME, own::FAR_ANSWER);
@@ -109,10 +103,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     };
     // It costs money from its create on. NOT PASSED G103/MW-1: a filler's frame carries no amount, so the loss and the
     // amount stand on the scheduler's verb that calls it, whose hold this request leaves under.
-    let up = write(verbs::UP, form::UP, OUTBOUND_SEND);
-    let mut up = filling(up, op::UP, &[ports::GET, ports::CREATE]);
-    // The pairing link goes with it, and nothing takes it back.
-    up.losses = vec![Loss::SecretLeaving];
+    let up = filling(
+        write(verbs::UP, form::UP, OUTBOUND_SEND),
+        op::UP,
+        &[ports::GET, ports::CREATE],
+    );
     // What stood on the box or the volume and nowhere else is gone.
     let down = write(verbs::DOWN, form::DOWN, DELETE_ITEMS);
     let mut down = filling(down, op::DOWN, &[ports::GET, ports::END]);
@@ -130,6 +125,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut collect = asking(collect, &[ports::PULL]);
     collect.on_outcome = Some(verbs::OUTCOME);
     let (connect, seen) = (own::CONNECT_ARGS, own::ACCOUNT_SEEN);
+    let connects = own(verbs::ACCOUNT_CONNECT, connect, seen, effects::ACCOUNT_ROWS);
     let (looked, found) = (form::LOOK_UP, form::LOOKUP_REPLY);
     vec![
         read(verbs::QUOTE, form::QUOTE_ASK, form::QUOTE_REPLY, op::QUOTE),
@@ -140,7 +136,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         outcome,
         collect,
         // A connect again replaces the login's handle; no verb takes the first connect back.
-        own(verbs::ACCOUNT_CONNECT, connect, seen, effects::ACCOUNT_ROWS),
+        asking(connects, &[ports::GET]),
         VerbDecl::read(verbs::ACCOUNT_LIST, own::NOTHING, own::ACCOUNTS),
     ]
 }
@@ -158,7 +154,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         waits_cleared: Vec::new(),
     };
     vec![
-        key(keys::CLASSES, Value::Map(BTreeMap::new())),
+        // RISKY: it sets what a machine is said to cost, and which the trial is said to pay for.
+        key(keys::CLASSES, Value::Map(BTreeMap::new())).risky(),
         key(keys::BOOT_IMAGE, Value::Text(String::new())).risky(),
         key(keys::COLLECT_EVERY, every.to_value()).on_change(armed),
     ]

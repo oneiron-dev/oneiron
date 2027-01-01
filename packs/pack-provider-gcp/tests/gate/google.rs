@@ -50,8 +50,8 @@ pub struct Project {
     pub machines: BTreeMap<String, Value>,
     pub disks: BTreeMap<String, Value>,
     pub operations: Vec<Value>,
-    /// The messages of each subscription that nobody acknowledged.
-    pub messages: BTreeMap<String, Vec<Value>>,
+    /// The messages of the one subscription that nobody acknowledged.
+    pub messages: Vec<Value>,
     pub acknowledged: Vec<String>,
 }
 
@@ -63,6 +63,8 @@ pub struct Far {
     /// How many things one page of a listing holds.
     pub page: usize,
     pub renewed: usize,
+    /// What was made is not shown yet: every listing and every read leaves it out.
+    pub hidden: bool,
     faults: VecDeque<(On, Fault)>,
     numbers: u64,
 }
@@ -86,22 +88,25 @@ impl Far {
     }
 
     /// A budget tells its month so far.
-    pub fn publish(&mut self, project: &str, budget: Budget, said: &Value, billing_account: &str) {
+    pub fn publish(&mut self, project: &str, said: &Value, billing_account: &str) {
         let data = base64(said.to_string().as_bytes());
-        self.publish_raw(project, budget, &data, billing_account);
+        self.publish_raw(project, &data, billing_account);
     }
 
-    pub fn publish_raw(&mut self, project: &str, budget: Budget, data: &str, account: &str) {
+    /// A message of any words; one of no account says none.
+    pub fn publish_raw(&mut self, project: &str, data: &str, account: &str) {
         self.numbers += 1;
         let ack = format!("ack-{}", self.numbers);
         let number = account.trim_start_matches("billingAccounts/");
-        let message = json!({ "ackId": ack, "message": {
+        let mut message = json!({ "ackId": ack, "message": {
             "data": data, "messageId": self.numbers.to_string(), "publishTime": written(self.now),
             "attributes": { "billingAccountId": number, "schemaVersion": "1.0" },
         }});
+        if number.is_empty() {
+            message["message"]["attributes"] = json!({});
+        }
         let project = self.projects.get_mut(project).unwrap();
-        let queue = project.messages.entry(budget.name().into()).or_default();
-        queue.push(message);
+        project.messages.push(message);
     }
 
     /// Google ends a machine by itself.
@@ -194,7 +199,7 @@ impl Far {
         let params = &asked["disks"][0]["initializeParams"];
         let disk = json!({
             "kind": "compute#disk", "id": format!("80{}", self.numbers), "name": name, "zone": link,
-            "sizeGb": params["diskSizeGb"], "labels": params["labels"],
+            "status": "READY", "sizeGb": params["diskSizeGb"], "labels": params["labels"],
             "creationTimestamp": now, "users": [machine["selfLink"]],
         });
         let kind = "compute.instances.insert";
@@ -255,10 +260,16 @@ impl Far {
             _ => held.operations.iter().collect(),
         };
         let filter = query(seen, "filter");
-        let fits = |one: &&Value| match filter.split_once(" = ") {
-            Some((field, wanted)) => one[field] == *wanted.trim_matches('"'),
-            None => true,
+        // One comparison, or several that must all hold, each in its own brackets. A field may be a label's.
+        let clauses: Vec<&str> = (filter.trim_matches(['(', ')']).split(") ("))
+            .filter(|clause| !clause.is_empty())
+            .collect();
+        let holds = |one: &Value, clause: &str| {
+            let (field, wanted) = clause.split_once(" = ").unwrap();
+            let pointer = format!("/{}", field.replace('.', "/"));
+            one.pointer(&pointer) == Some(&json!(wanted.trim_matches('"')))
         };
+        let fits = |one: &&Value| !self.hidden && clauses.iter().all(|clause| holds(one, clause));
         let found: Vec<&Value> = all.into_iter().filter(fits).collect();
         let from: usize = query(seen, "pageToken").parse().unwrap_or(0);
         let to = (from + self.page).min(found.len());
@@ -307,7 +318,7 @@ impl Far {
                 } else {
                     &held.machines
                 };
-                match what.get(*name) {
+                match what.get(*name).filter(|_| !self.hidden) {
                     Some(one) => Answer::new(200, one.to_string()),
                     None => error(404, "notFound"),
                 }
@@ -339,7 +350,8 @@ impl Far {
             }
             ("POST", ["subscriptions", asked]) => {
                 let (subscription, act) = asked.split_once(':').unwrap();
-                let queue = held.messages.entry(subscription.into()).or_default();
+                assert_eq!(subscription, "oneiron-budgets");
+                let queue = &mut held.messages;
                 let asked: Value = serde_json::from_slice(&seen.body).unwrap();
                 if act == "pull" {
                     let said = match queue.is_empty() {
@@ -454,6 +466,8 @@ pub struct Google {
     pub issuer: Service,
     pub authority: Authority,
     far: Arc<Mutex<Far>>,
+    /// How many requests the vault's own making sent.
+    pub before: usize,
 }
 
 impl Google {
@@ -485,7 +499,13 @@ impl Google {
             issuer,
             authority,
             far,
+            before: 0,
         }
+    }
+
+    /// The requests since the vault was made.
+    pub fn since(&self) -> Vec<Seen> {
+        self.service.seen().split_off(self.before)
     }
 
     pub fn far(&self) -> MutexGuard<'_, Far> {
@@ -495,7 +515,7 @@ impl Google {
     /// The requests so far that hold this text in their method and path.
     pub fn asked(&self, what: &str) -> usize {
         let line = |seen: &Seen| format!("{} {}", seen.method, seen.path);
-        let seen = self.service.seen();
+        let seen = self.since();
         seen.iter().filter(|seen| line(seen).contains(what)).count()
     }
 

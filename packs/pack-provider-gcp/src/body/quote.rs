@@ -20,14 +20,10 @@ use std::collections::BTreeSet;
 /// An offer stands for this long: the price list does not move in it, and what the account owes may.
 const STANDS_MS: u64 = 600_000;
 
+#[rustfmt::skip]
 fn no(word: Name) -> Blocked {
-    Blocked {
-        word,
-        key: None,
-        needs: None,
-        has: None,
-        clears_at: None,
-    }
+    let (key, needs, has, clears_at) = (None, None, None, None);
+    Blocked { word, key, needs, has, clears_at }
 }
 
 /// What this pack makes no machine for, whatever is listed.
@@ -42,7 +38,7 @@ fn never(ask: &QuoteAsk) -> Vec<Blocked> {
         (other_system, said::ARCH),
         (!ext.image.is_empty(), said::IMAGE),
         (!ext.volume_mounts.is_empty(), said::MOUNT),
-        (!guard::RUN_MS.contains(&ext.run_ms), said::DEADLINE),
+        (!guard::runs(ext.run_ms), said::DEADLINE),
     ];
     let has_not = has_not.into_iter().filter(|(has_not, _)| *has_not);
     has_not.map(|(_, word)| no(word)).collect()
@@ -68,13 +64,14 @@ impl Entry<'_> {
         if trial && guard::trial_never_pays(&ask) {
             denials.push(no(words::SKU_NOT_COVERED));
         }
-        if self.boot_image().is_none() {
+        let image = self.boot_image();
+        if image.is_none() {
             denials.push(Blocked {
                 key: Some(keys::BOOT_IMAGE),
                 ..no(words::NO_BOOT_IMAGE)
             });
         }
-        let listed = self.listed();
+        let (image, listed) = (image.unwrap_or_default(), self.listed());
         let mut offers: Vec<ComputeOffer> = Vec::new();
         // What is denied whatever Google says asks Google nothing.
         if denials.is_empty() {
@@ -87,7 +84,7 @@ impl Entry<'_> {
                 denials.push(no(word.clone()));
             } else {
                 for one in listed.iter().filter(asked_for) {
-                    match offer(&ask, one, trial, standing.cash, self.cx.at) {
+                    match offer(&ask, one, trial, &image, self.cx.at) {
                         Ok(offer) => offers.push(offer),
                         Err(why) => denials.push(why),
                     }
@@ -115,18 +112,15 @@ fn offer(
     ask: &QuoteAsk,
     one: &Listed,
     trial: bool,
-    cash: CashRisk,
+    image: &str,
     now: Moment,
 ) -> Result<ComputeOffer, Blocked> {
     let (ext, res) = (&ask.spec.ext, &ask.spec.resources);
     if trial && !guard::trial_pays(one) {
         return Err(no(words::SKU_NOT_COVERED));
     }
-    let unwanted = match one.spot() {
-        true => Preemptible::Forbidden,
-        false => Preemptible::Required,
-    };
-    if ext.preemptible == unwanted {
+    let unwanted = [Preemptible::Required, Preemptible::Forbidden];
+    if ext.preemptible == unwanted[usize::from(one.spot())] {
         return Err(no(said::INTERRUPTIBLE));
     }
     let claims = &res.devices;
@@ -163,80 +157,49 @@ fn offer(
         (now < latest).then_some((expires, latest, ends_at))
     };
     let (expires, latest_accept, ends_at) = in_time().ok_or_else(|| no(said::DEADLINE))?;
-    Ok(ComputeOffer {
-        v: V1,
-        provider: PACK,
-        provider_pin: idem::provider_pin(&declaration().pin()),
-        account: ask.ctx.account,
-        workspace: ask.ctx.workspace,
-        project: ask.ctx.project,
-        class: one.class.clone(),
-        region: one.region.clone(),
-        isolation: guard::ISOLATION,
-        preemptible: one.spot(),
-        egress: NetworkEgress::Direct,
-        image: String::new(),
-        capacity: capacity(one),
-        unit: ask.unit.clone(),
-        maximum,
-        facts,
-        funding: ask.funding.clone(),
-        cash,
-        termination: TerminationMode::ProviderHardEnd { run_ms: ext.run_ms },
-        settle: price::SETTLE,
-        start_bound_ms: Some(one.startup_ms),
-        quoted_at: now,
-        expires,
-        latest_accept,
-        ends_at,
-        bucket: None,
-        pay: None,
-    })
+    #[rustfmt::skip]
+    let offer = ComputeOffer {
+        v: V1, provider: PACK, provider_pin: idem::provider_pin(&declaration().pin()),
+        account: ask.ctx.account, workspace: ask.ctx.workspace, project: ask.ctx.project,
+        class: one.class.clone(), region: one.region.clone(), isolation: guard::ISOLATION,
+        preemptible: one.spot(), egress: NetworkEgress::Direct, image: image.to_owned(),
+        capacity: capacity(one), unit: ask.unit.clone(), maximum, facts, funding: ask.funding.clone(),
+        // No answer of Google's says what is charged once the credit ends, nor that it has not ended.
+        cash: CashRisk::Unknown,
+        termination: TerminationMode::ProviderHardEnd { run_ms: ext.run_ms }, settle: price::SETTLE,
+        start_bound_ms: Some(one.startup_ms), quoted_at: now, expires, latest_accept, ends_at,
+        bucket: None, pay: None,
+    };
+    Ok(offer)
 }
 
+#[rustfmt::skip]
 fn capacity(one: &Listed) -> Capacity {
     let slot = |kind: &Name, at: u32| DeviceSlot {
-        id: format!("{kind}-{at}"),
-        kind: kind.clone(),
-        memory_mib: one.device_memory_mib,
-        free_mib: one.device_memory_mib,
-        features: Vec::new(),
-        shareable: false,
-        held_alone: false,
-        sharers: 0,
+        id: format!("{kind}-{at}"), kind: kind.clone(), features: Vec::new(),
+        memory_mib: one.device_memory_mib, free_mib: one.device_memory_mib,
+        shareable: false, held_alone: false, sharers: 0,
     };
     let slots = |kind| (0..one.devices).map(move |at| slot(kind, at));
     Capacity {
-        threads: one.threads,
-        memory_mib: one.memory_mib,
-        disk_mib: one.disk_mib(),
+        threads: one.threads, memory_mib: one.memory_mib, disk_mib: one.disk_mib(),
         devices: one.device_kind.iter().flat_map(slots).collect(),
-        tools: Vec::new(),
-        arch: Arch::X86_64,
-        os: Os::Linux,
-        empty: true,
+        tools: Vec::new(), arch: Arch::X86_64, os: Os::Linux, empty: true,
     }
 }
 
+#[rustfmt::skip]
 fn caps(listed: &[Listed]) -> Caps {
-    let devices: BTreeSet<Name> = (listed.iter().flat_map(|one| one.device_kind.clone())).collect();
+    let devices: BTreeSet<Name> = listed.iter().flat_map(|one| one.device_kind.clone()).collect();
     let regions: BTreeSet<String> = listed.iter().map(|one| one.region.clone()).collect();
-    let run_ms = *guard::RUN_MS.end();
+    let run_ms_max = *guard::RUN_MS.end();
     Caps {
-        isolation: vec![guard::ISOLATION],
-        egress: vec![NetworkEgress::Direct],
+        isolation: vec![guard::ISOLATION], egress: vec![NetworkEgress::Direct],
         workloads: vec![WorkloadKind::BatchJob, WorkloadKind::InteractiveSandbox],
-        arch: vec![Arch::X86_64],
-        os: vec![Os::Linux],
-        devices: devices.into_iter().collect(),
-        regions: regions.into_iter().collect(),
-        termination: vec![TerminationMode::ProviderHardEnd { run_ms }],
-        settle: price::SETTLE,
-        run_ms_max: run_ms,
-        storage_cap_bytes: None,
-        volumes: false,
-        exec: false,
-        warm_claim: false,
-        snapshot: false,
+        arch: vec![Arch::X86_64], os: vec![Os::Linux],
+        devices: devices.into_iter().collect(), regions: regions.into_iter().collect(),
+        termination: vec![TerminationMode::ProviderHardEnd { run_ms: run_ms_max }],
+        settle: price::SETTLE, run_ms_max, storage_cap_bytes: None,
+        volumes: false, exec: false, warm_claim: false, snapshot: false,
     }
 }

@@ -27,8 +27,14 @@ a cost that no credit covers (`compute.uncovered_cost`), starts nothing new. Not
 billing.
 
 The costs come from two budgets the Owner makes at Google, `oneiron-readout` (before credits) and `oneiron-stop` (after
-them), each telling a Pub/Sub subscription of its own name. The job `provider.gcp.collect` takes their messages, keeps
-the last figure of each, and then acknowledges them.
+them). Both tell one Pub/Sub topic, and the project has one subscription of it, `oneiron-budgets`. The job
+`provider.gcp.collect` takes the messages, keeps the last figure of each budget for the billing account the message names,
+and acknowledges only what it kept. A budget's amount is a bound and no credit: what was granted and what is left is not
+known here, and no offer is said to be free of cash.
 
-One key makes one machine: a create leaves once and never again. That a machine is gone, was taken back by Google, or was
-never made is said only on Google's own record of what was done to it.
+One key makes one machine: a create leaves once and never again. That a machine or a disk is gone, or was taken back by
+Google, is said only on Google's own word about that very thing. A create that Google does not show stays in doubt.
+
+A disk is deleted only when nothing holds it and it carries `oneiron-scratch`, which each create puts on its own disk, or
+when the ask names the row that lets its data go. No pairing link is taken yet: an ask with one is refused
+(`compute.unsupported`).

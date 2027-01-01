@@ -1,11 +1,11 @@
-use crate::{PACK, body, declaration, verbs, wire, words};
+use crate::{PACK, body, declaration, ports, verbs, wire, words};
 use crate::{guard, price};
 use core_pack::validate;
 use core_pack_api::FarAnswer;
 use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::{Callers, CompiledBody, Declaration, FormNames};
+use core_pack_api::{Callers, CompiledBody, Declaration, FormNames, LookUpVerdict};
 use core_secret::broker::{Classified, OutsideRequest, classify};
 use forms_compute::names::{RENT, op, unit};
 use serde_json::json;
@@ -18,7 +18,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.1.0 48793f6b79da5c033d5cdc3f7423b718abba443a3591e1909c5905b743310754",
+        "0.2.0 8daecae36d1e6513e92d550d550de25cdcf3c5a2d57432f5cdcb5189688f1dd2",
     );
 }
 
@@ -137,25 +137,13 @@ fn every_request_has_its_class_and_no_other_leaves() {
         (
             wire::PUBSUB,
             "POST",
-            "/v1/projects/one/subscriptions/oneiron-readout:pull",
+            "/v1/projects/one/subscriptions/oneiron-budgets:pull",
             RequestClass::Write,
         ),
         (
             wire::PUBSUB,
             "POST",
-            "/v1/projects/one/subscriptions/oneiron-readout:acknowledge",
-            RequestClass::Write,
-        ),
-        (
-            wire::PUBSUB,
-            "POST",
-            "/v1/projects/one/subscriptions/oneiron-stop:pull",
-            RequestClass::Write,
-        ),
-        (
-            wire::PUBSUB,
-            "POST",
-            "/v1/projects/one/subscriptions/oneiron-stop:acknowledge",
+            "/v1/projects/one/subscriptions/oneiron-budgets:acknowledge",
             RequestClass::Write,
         ),
     ] {
@@ -206,15 +194,30 @@ fn a_cost_message_is_read_by_its_digits() {
     };
     // {"budgetDisplayName":"oneiron-stop","costAmount":0.0000001,"budgetAmount":1e2,"currencyCode":"USD"}
     let tiny = "eyJidWRnZXREaXNwbGF5TmFtZSI6Im9uZWlyb24tc3RvcCIsImNvc3RBbW91bnQiOjAuMDAwMDAwMSwiYnVkZ2V0QW1vdW50IjoxZTIsImN1cnJlbmN5Q29kZSI6IlVTRCJ9";
-    let read = wire::pulled(&pull(tiny)).expect("a pull");
-    // Written with an exponent, a cost is no amount this pack reads: it is a doubt, and never a zero.
-    assert!(read.unread && read.costs.is_empty());
+    let only = |data: &str| wire::pulled(&pull(data)).expect("a pull").remove(0);
+    let figure = |said: &serde_json::Value| only(&base64(said.to_string().as_bytes())).cost;
+    // Written with an exponent, a cost is the same amount: one ten-millionth is no zero.
+    let cost = only(tiny).cost.flatten().expect("a cost");
+    assert_eq!((cost.cost, cost.amount), (1, 100_000_000));
     // What is finer than a millionth is rounded up.
     let fine = json!({ "budgetDisplayName": "oneiron-stop", "costAmount": 0.0101234,
         "budgetAmount": 1.0, "currencyCode": "USD" });
-    let read = wire::pulled(&pull(&base64(fine.to_string().as_bytes()))).expect("a pull");
-    let cost = &read.costs[0];
+    let cost = figure(&fine).flatten().expect("a cost");
     assert_eq!((cost.cost, cost.amount), (10_124, 1_000_000));
+    // A charge is rounded up and a bound down; no amount is less than nothing, or more than can be counted.
+    for (cost, amount, read) in [
+        ("1.5e-7", "1.9999999", Some((1, 1_999_999))),
+        ("1.2345678E+2", "2.5e0", Some((123_456_780, 2_500_000))),
+        ("0e0", "1", Some((0, 1_000_000))),
+        ("-1", "1", None),
+        ("1e300", "1", None),
+    ] {
+        let said = format!(
+            r#"{{"budgetDisplayName":"oneiron-stop","costAmount":{cost},"budgetAmount":{amount},"currencyCode":"USD"}}"#
+        );
+        let seen = only(&base64(said.as_bytes())).cost.flatten();
+        assert_eq!(seen.map(|one| (one.cost, one.amount)), read, "{cost}");
+    }
     assert_eq!(
         (cost.unit.clone(), cost.budget),
         (unit::USD_MICRO, wire::Budget::Stop)
@@ -222,16 +225,14 @@ fn a_cost_message_is_read_by_its_digits() {
     assert_eq!(cost.published, Moment(1_798_859_045_678));
     // Another budget's message is none of ours, and another currency is no cost in one of the two.
     let other = json!({ "budgetDisplayName": "another", "costAmount": 5 });
-    let read = wire::pulled(&pull(&base64(other.to_string().as_bytes()))).expect("a pull");
-    assert!(!read.unread && read.costs.is_empty() && read.ack_ids == ["a"]);
+    assert_eq!(figure(&other), Some(None));
     let euro = json!({ "budgetDisplayName": "oneiron-stop", "costAmount": 5, "budgetAmount": 1,
         "currencyCode": "EUR" });
-    assert!(
-        wire::pulled(&pull(&base64(euro.to_string().as_bytes())))
-            .expect("a pull")
-            .unread
-    );
-    assert!(wire::pulled(&pull("***")).expect("a pull").unread);
+    assert_eq!(figure(&euro), None);
+    let broken = only("***");
+    assert_eq!((broken.cost, broken.ack_id.as_str()), (None, "a"));
+    let named = broken.billing_account.as_deref();
+    assert_eq!(named, Some("billingAccounts/acct-0001"));
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -245,16 +246,69 @@ fn base64(bytes: &[u8]) -> String {
     bits.as_bytes().chunks(6).map(six).collect()
 }
 
+/// A create is proved by a whole listing of exactly one machine under its key's name and both its tags, and by no other
+/// answer; an end by the thing's own word.
+#[test]
+fn nothing_but_the_one_machine_proves_its_create() {
+    let pack = body();
+    let verdict = |operation, far: FarAnswer| match pack.read_look_up(&operation, &far) {
+        LookUpVerdict::Taken(_) => "taken",
+        LookUpVerdict::NotThere => "not there",
+        LookUpVerdict::CannotTell => "cannot tell",
+    };
+    let one = |name: &str, lease: &str, vault: &str, status: &str| {
+        json!({ "id": "901", "name": name, "zone": "zones/us-central1-a", "status": status,
+            "labels": { "oneiron-lease": lease, "oneiron-vault": vault } })
+    };
+    let good = one("lone", "lone", "vone", "RUNNING");
+    let page = |all: &[&serde_json::Value]| {
+        json!({ "kind": "compute#instanceAggregatedList",
+            "items": { "zones/us-central1-a": { "instances": all } } })
+    };
+    assert_eq!(verdict(ports::CREATE, far(200, page(&[&good]))), "taken");
+    let (mut more, mut missed) = (page(&[&good]), page(&[&good]));
+    more["nextPageToken"] = json!("2");
+    missed["unreachables"] = json!(["zones/one"]);
+    for doubtful in [
+        far(200, page(&[])),
+        far(200, json!({ "kind": "compute#instanceAggregatedList" })),
+        far(200, json!({})),
+        far(200, "no JSON"),
+        far(200, &good),
+        far(200, page(&[&good, &one("ltwo", "ltwo", "vone", "RUNNING")])),
+        far(200, page(&[&one("lone", "ltwo", "vone", "RUNNING")])),
+        far(200, page(&[&one("lone", "lone", "", "RUNNING")])),
+        far(200, more),
+        far(200, missed),
+        far(404, page(&[&good])),
+        far(500, page(&[&good])),
+    ] {
+        let said = String::from_utf8_lossy(&doubtful.body).into_owned();
+        assert_eq!(verdict(ports::CREATE, doubtful), "cannot tell", "{said}");
+    }
+    let going = one("lone", "lone", "vone", "STOPPING");
+    for (answer, expected) in [
+        (far(404, "{}"), "taken"),
+        (far(200, going), "taken"),
+        (far(200, good), "not there"),
+        (far(200, "{}"), "cannot tell"),
+        (far(500, "{}"), "cannot tell"),
+    ] {
+        assert_eq!(verdict(ports::END, answer), expected);
+    }
+}
+
 /// Billing that Google does not name is off, and a listing is whole only when every zone answered.
 #[test]
 fn what_google_leaves_out_is_read_as_it_means_it() {
     let info = json!({ "name": "projects/one/billingInfo", "projectId": "one" });
     assert_eq!(
-        wire::billing_seen(&far(200, &info)),
+        wire::billing_seen(&far(200, &info), "one"),
         Some((String::new(), false))
     );
-    assert_eq!(wire::billing_seen(&far(200, json!({}))), None);
-    assert_eq!(wire::billing_seen(&far(500, &info)), None);
+    assert_eq!(wire::billing_seen(&far(200, &info), "another"), None);
+    assert_eq!(wire::billing_seen(&far(200, json!({})), "one"), None);
+    assert_eq!(wire::billing_seen(&far(500, &info), "one"), None);
 
     let empty = json!({ "kind": "compute#instanceAggregatedList" });
     let seen = wire::listing(&far(200, empty), "instances", wire::machine).expect("an empty list");

@@ -16,7 +16,7 @@ impl Entry<'_> {
         let (bound, tag) = self.bound(&ask.ctx)?;
         let resource = ask.resource.clone();
         let (zone, name) = wire::read_place_id(&resource.id).ok_or_else(|| unreadable("the id"))?;
-        if resource.owner_tag != tag {
+        if resource.owner_tag != tag || !self.made_here(&resource) {
             return refused(words::NOT_ITS_OWN);
         }
         let (what, stop) = match (ask.action, resource.kind) {
@@ -34,34 +34,48 @@ impl Entry<'_> {
                 _ => RentState::Gone { at, billed_ms },
             });
         }
-        let machine = wire::seen(&far, wire::machine);
-        let (number, carried) = match (&machine, wire::seen(&far, wire::disk)) {
-            (Some(one), _) => (one.seen.incarnation.clone(), one.seen.vault_tag.clone()),
-            (None, Some(disk)) => (disk.incarnation, disk.vault_tag),
-            (None, None) => return Err(unreadable("the machine or the disk")),
-        };
-        // An id may be given out again: the same thing is the same number, under our tag.
-        if number != resource.incarnation || carried != tag {
-            return refused(words::NOT_ITS_OWN);
-        }
-        match machine.as_ref().map(|one| one.seen.phase) {
-            Some(BoxPhase::Deleting) => return say(&RentState::Stopping { resource }),
-            Some(BoxPhase::Stopped) if stop => {
-                let since = machine.and_then(|one| one.stopped).unwrap_or(self.cx.at);
-                return say(&RentState::Stopped { resource, since });
+        // An id may be given out again: the same thing is the same number, under both our tags.
+        let ours = wire::is_it(&far, &resource);
+        if what == "disks" {
+            let disk = wire::seen(&far, wire::disk).ok_or_else(|| unreadable("the disk"))?;
+            let held = [
+                (!ours, words::NOT_ITS_OWN),
+                (disk.mounted != Some(false), said::BUSY),
+                // A lease's label does not say that its data may go: the disk's own mark does, or a row that lets it go.
+                (
+                    !disk.scratch && ask.disposal_rev.is_none(),
+                    said::VOLUME_HELD,
+                ),
+            ];
+            if let Some((_, word)) = held.into_iter().find(|(holds, _)| *holds) {
+                return refused(word);
             }
-            _ => {}
+        } else {
+            let machine = wire::seen(&far, wire::machine);
+            let machine = machine.ok_or_else(|| unreadable("the machine"))?;
+            match machine.seen.phase {
+                _ if !ours => return refused(words::NOT_ITS_OWN),
+                BoxPhase::Deleting => return say(&RentState::Stopping { resource }),
+                BoxPhase::Stopped if stop => {
+                    let since = machine.stopped.unwrap_or(self.cx.at);
+                    return say(&RentState::Stopped { resource, since });
+                }
+                _ => {}
+            }
         }
         let request = wire::end(project, zone, what, name, stop, &ask.op_id);
-        // This end is on its way: a repeat of the ask is the same end.
-        let sent = self.request(&ask.op_id);
-        if sent.is_some_and(|(_, row)| row.told.is_none()) {
-            return say(&RentState::Stopping { resource });
+        // This end is on its way, and a repeat of the ask is the same end. Past its time nobody can say whether it left.
+        let sent = self.request(&ask.op_id).map(|(_, row)| row);
+        if let Some(row) = sent.filter(|row| row.told.is_none()) {
+            return say(&match self.cx.at < row.not_after {
+                true => RentState::Stopping { resource },
+                false => cannot(said::IN_DOUBT),
+            });
         }
-        if self.cx.at > ask.not_after {
+        if self.cx.at >= ask.not_after {
             return refused(words::TOO_LATE);
         }
-        let about = About::End(ask.op_id);
+        let about = (About::End(ask.op_id), ask.not_after);
         let batch = self.send(ports::END, bound.with_login(request), ask.op_id, about)?;
         answer(&RentState::Stopping { resource }, batch)
     }
@@ -76,11 +90,12 @@ impl Entry<'_> {
         let of = format!("targetId = {}", resource.incarnation);
         let (done, proof) = self.listing(bound, ("operations", wire::operation), &of, "")?;
         let of_it = |kind: &'static str| {
-            let of_it = done.items.iter().filter(move |one| {
-                one.target.as_deref() == Some(&resource.incarnation)
-                    && one.kind.to_ascii_lowercase().contains(kind)
-            });
-            of_it.filter(|one| one.failed.is_none())
+            let same = Some(&resource.incarnation);
+            let of_it = done
+                .items
+                .iter()
+                .filter(move |one| one.target.as_ref() == same);
+            of_it.filter(move |one| one.failed.is_none() && one.kind.to_lowercase().contains(kind))
         };
         let made = of_it("insert").find_map(|one| one.began);
         let taken = of_it("preempted").next();

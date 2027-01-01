@@ -8,7 +8,7 @@ use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
 use forms_compute::Versioned;
 use forms_compute::rent::{self, RequestCtx, UpOutcome};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The names of the forms that are not the port's.
 pub mod names {
@@ -60,8 +60,8 @@ pub struct RequestRow {
     /// The act it left under and its number in it.
     pub request: Id,
     pub about: About,
-    /// When it was asked for; it leaves after that act.
-    pub asked_at: Moment,
+    /// It may leave for the first time before this moment alone: the core cannot be told so yet (COMPUTE-N4).
+    pub not_after: Moment,
     /// What the core said of it; `None`: nothing yet.
     pub told: Option<UpOutcome>,
 }
@@ -72,8 +72,8 @@ pub enum About {
     Create(Box<Create>),
     /// The end of this id.
     End(Id),
-    /// The cost messages of a budget of an account.
-    Pull(Id, Budget),
+    /// Cost messages, under the login of this account.
+    Pull(Id),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,8 +88,8 @@ pub struct Create {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadoutRow {
     pub costs: BTreeMap<Budget, Cost>,
-    /// The budgets a message came from that did not read: their figures may be less than what stands.
-    pub in_doubt: BTreeSet<Budget>,
+    /// When the last message came that does not read: until a later figure, more may stand than is known.
+    pub unread: Option<Moment>,
 }
 
 /// An input of the pack's own says its version, as one of the port does.

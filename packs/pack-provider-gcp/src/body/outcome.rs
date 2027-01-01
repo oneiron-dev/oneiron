@@ -44,8 +44,8 @@ impl Entry<'_> {
                 self.tell_create(create, id, far.as_ref(), (outcome, why), proof)?
             }
             About::End(_) => outcome,
-            About::Pull(account, budget) => {
-                kept = self.pulled(account, *budget, far.as_ref())?;
+            About::Pull(account) => {
+                kept = self.pulled(account, far.as_ref())?;
                 outcome
             }
         });
@@ -75,18 +75,10 @@ impl Entry<'_> {
             (UpOutcome::Sent, ..) => (UpOutcome::NotConfirmed, Some(said::NOT_CONFIRMED), None),
             (other, ..) => (other, Some(why), None),
         };
+        #[rustfmt::skip]
         let told = UpTold {
-            v: V1,
-            ctx: ctx.clone(),
-            create_key: *key,
-            effect: create.effect,
-            offer_digest: create.offer_digest,
-            intent_id,
-            outcome,
-            word,
-            resource,
-            as_of: self.cx.at,
-            evidence,
+            v: V1, ctx: ctx.clone(), create_key: *key, effect: create.effect, offer_digest: create.offer_digest,
+            intent_id, outcome, word, resource, as_of: self.cx.at, evidence,
         };
         // While the scheduler does not take it, the row stays untold and the core tells it again.
         let call = PortCall::new(RENT, op::UP_TOLD).filled_by(PACK_COMPUTE);

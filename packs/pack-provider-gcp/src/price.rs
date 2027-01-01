@@ -118,26 +118,20 @@ fn row(class: &str, region: &str, fields: &BTreeMap<String, Value>) -> Option<Li
         // A disk that bills nothing is a rate somebody forgot.
         Some((machine > 0 && disk > 0).then_some(Rate { machine, disk }))
     };
+    #[rustfmt::skip]
     let one = Listed {
-        class: class.to_owned(),
-        region: region.to_owned(),
-        zone: text("zone")?,
-        threads: u32::try_from(number("threads")?).ok()?,
-        memory_mib: number("memory_mib")?,
-        disk_gb: number("disk_gb")?,
-        usd: rate("usd_micro_per_hour", "usd_micro_disk_per_hour")?,
+        class: class.to_owned(), region: region.to_owned(), zone: text("zone")?,
+        threads: u32::try_from(number("threads")?).ok()?, memory_mib: number("memory_mib")?,
+        disk_gb: number("disk_gb")?, usd: rate("usd_micro_per_hour", "usd_micro_disk_per_hour")?,
         jpy: rate("jpy_micro_per_hour", "jpy_micro_disk_per_hour")?,
         device_kind: match text("device_kind")?.as_str() {
             "" => None,
             kind => Some(Name::parse(kind).ok()?),
         },
-        devices: u32::try_from(number("devices")?).ok()?,
-        device_memory_mib: number("device_memory_mib")?,
-        startup_ms: number("startup_ms")?,
-        teardown_ms: number("teardown_ms")?,
+        devices: u32::try_from(number("devices")?).ok()?, device_memory_mib: number("device_memory_mib")?,
+        startup_ms: number("startup_ms")?, teardown_ms: number("teardown_ms")?,
         trial_covers: matches!(fields.get("trial_covers"), Some(Value::Bool(true))),
-        as_of: moment::read(&text("as_of")?)?,
-        source: text("source")?,
+        as_of: moment::read(&text("as_of")?)?, source: text("source")?,
     };
     let sizes = [one.memory_mib, one.disk_gb, one.startup_ms, one.teardown_ms];
     let good = wire::plain(one.machine_type())
@@ -165,18 +159,11 @@ pub fn facts(one: &Listed, asked: &BillUnit, run_ms: u64) -> Option<(OfferFacts,
     let storage_max = cost(rate.disk, span_ms(one, run_ms)?, LEAST_BILLED_MS)?;
     let teardown_max = cost(rate.machine, one.teardown_ms, 0)?;
     let maximum = money::sum([run_max, startup_max, storage_max, teardown_max])?;
+    #[rustfmt::skip]
     let facts = OfferFacts {
-        run_max,
-        startup_max,
-        storage_max,
-        teardown_max,
-        peak_per_hour: money::sum([rate.machine, rate.disk])?,
-        rounding_ms: ROUNDING_MS,
-        least_billed_ms: LEAST_BILLED_MS,
-        vcpus: one.threads,
-        slots: 1,
-        tariff: one.tariff(),
-        tariff_as_of: one.as_of,
+        run_max, startup_max, storage_max, teardown_max, peak_per_hour: money::sum([rate.machine, rate.disk])?,
+        rounding_ms: ROUNDING_MS, least_billed_ms: LEAST_BILLED_MS, vcpus: one.threads, slots: 1,
+        tariff: one.tariff(), tariff_as_of: one.as_of,
     };
     Some((facts, maximum))
 }

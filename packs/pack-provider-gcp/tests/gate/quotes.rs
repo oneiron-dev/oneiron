@@ -45,7 +45,8 @@ fn a_quote_is_exact_in_dollars_and_in_yen() {
         TerminationMode::ProviderHardEnd { run_ms: RUN_MS }
     );
     assert_eq!(one.isolation, IsolationTier::DedicatedVm);
-    assert_eq!(one.cash, CashRisk::Impossible);
+    // The name of a trial proves no trial: nothing here says that no cash can be charged.
+    assert_eq!(one.cash, CashRisk::Unknown);
     assert_eq!(one.ends_at, Moment(one.latest_accept.0 + RUN_MS + 150_000));
 
     ask.unit.name = unit::JPY_MICRO;
@@ -80,7 +81,7 @@ fn the_free_trial_is_refused_devices_and_spot_before_anything_is_asked() {
         assert!(reply.offers.is_empty());
         assert_eq!(reply.denials[0].word, words::SKU_NOT_COVERED);
     }
-    assert_eq!(b.far.service.seen().len(), 0);
+    assert_eq!(b.far.since().len(), 0);
 
     // A family it does not pay for, and a region nobody checked.
     for (class, region) in [
@@ -126,6 +127,11 @@ fn what_it_has_not_is_said() {
     ask.spec.ext.run_ms = 1_000;
     let expected = [said::ISOLATION, said::EGRESS, said::DEADLINE];
     assert_eq!(words_of(&mut b, &ask), expected);
+
+    // Google ends a machine at a whole second: a run that is none is not cut to fit.
+    let mut ask = b.quote_ask();
+    ask.spec.ext.run_ms = RUN_MS + 500;
+    assert_eq!(words_of(&mut b, &ask), [said::DEADLINE]);
 
     let mut ask = b.quote_ask();
     ask.region = "us-central1".into();

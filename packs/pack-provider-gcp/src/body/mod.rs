@@ -20,6 +20,7 @@ use crate::{PACK, guard, kinds, ports, purposes, verbs, wire, words};
 use account::Kept;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint,
@@ -75,27 +76,27 @@ impl CompiledBody for ProviderBody {
         }
     }
 
-    /// The question after a change shows the thing itself. A machine that stands proves its create, and one that is
-    /// going or gone proves its end; a create that shows nothing yet may still be on its way.
+    /// The question after a create names its key and the vault's tag: a whole listing of exactly one proves it, and nothing
+    /// else does. The question after an end shows the thing itself, which is going or gone.
     fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        let seen = wire::seen(answer, wire::machine).map(|one| one.seen.phase);
-        match (answer.status, operation) {
-            (200, op) if op == &ports::CREATE => LookUpVerdict::Taken(answer.clone()),
-            (404, op) if op == &ports::END => LookUpVerdict::Taken(answer.clone()),
-            _ if seen == Some(BoxPhase::Deleting) => LookUpVerdict::Taken(answer.clone()),
+        let taken = || LookUpVerdict::Taken(answer.clone());
+        if operation != &ports::END {
+            let one = wire::the_one(answer).filter(|_| operation == &ports::CREATE);
+            return one.map_or(LookUpVerdict::CannotTell, |_| taken());
+        }
+        let machine = wire::seen(answer, wire::machine).map(|one| one.seen.phase);
+        match machine {
+            _ if answer.status == 404 => taken(),
+            Some(BoxPhase::Deleting) => taken(),
             // The same `requestId` a second time is the same request.
-            (200, _) => LookUpVerdict::NotThere,
-            _ => LookUpVerdict::CannotTell,
+            Some(_) => LookUpVerdict::NotThere,
+            None if wire::seen(answer, wire::disk).is_some() => LookUpVerdict::NotThere,
+            None => LookUpVerdict::CannotTell,
         }
     }
 
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
+    #[rustfmt::skip]
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
 }
@@ -177,13 +178,19 @@ impl Entry<'_> {
         ours.then_some((row, form))
     }
 
-    /// Journals one request and writes the row by which its outcome is told, in the same commit.
+    /// Whether the create of this key was paid under the effect the thing is said to come from.
+    fn made_here(&self, held: &ResourceRef) -> bool {
+        let row = self.request(&held.create_key);
+        row.is_some_and(|(_, row)| look_up::effect_of(&row) == Some(&held.original_effect))
+    }
+
+    /// Journals one request and writes, in the same commit, the row that holds its last moment and by which it is told.
     fn send(
         &self,
         operation: Name,
         request: RequestFrame,
         subject: Id,
-        about: About,
+        (about, not_after): (About, Moment),
     ) -> Result<Batch, Refusal> {
         let call = PortCall::new(ports::API, operation);
         let request = request.encode();
@@ -191,7 +198,7 @@ impl Entry<'_> {
         let row = RequestRow {
             request: request_id(&sent.act, sent.number),
             about,
-            asked_at: self.cx.at,
+            not_after,
             told: None,
         };
         let before = self.request(&subject).map(|(row, _)| row);

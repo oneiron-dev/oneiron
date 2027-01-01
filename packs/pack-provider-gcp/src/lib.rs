@@ -24,7 +24,7 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::GCP;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
@@ -159,20 +159,9 @@ pub mod words {
     pub const TOO_LATE: Name = Name::new("provider.gcp.too_late");
     /// The create's key does not follow from the offer and the effect.
     pub const WRONG_KEYS: Name = Name::new("provider.gcp.wrong_keys");
+    #[rustfmt::skip]
     pub const ALL: [Name; 14] = [
-        UNREADABLE,
-        NO_SUCH_ENTRY,
-        NO_SUCH_ACCOUNT,
-        NOT_THE_SCHEDULER,
-        LOGIN_REFUSED,
-        QUOTA,
-        BILLING_ACCOUNT_CHANGED,
-        SKU_NOT_COVERED,
-        NO_BOOT_IMAGE,
-        WRONG_ACCOUNT,
-        PROVIDER_REFUSED,
-        NOT_ITS_OWN,
-        TOO_LATE,
-        WRONG_KEYS,
+        UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, NOT_THE_SCHEDULER, LOGIN_REFUSED, QUOTA, BILLING_ACCOUNT_CHANGED,
+        SKU_NOT_COVERED, NO_BOOT_IMAGE, WRONG_ACCOUNT, PROVIDER_REFUSED, NOT_ITS_OWN, TOO_LATE, WRONG_KEYS,
     ];
 }

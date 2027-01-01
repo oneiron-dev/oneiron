@@ -80,15 +80,16 @@ impl Entry<'_> {
             return Err(unreadable("what the credit pays for"));
         }
         let account = account_id(&row.project, &row.billing_account);
+        let place = self.cx.place;
+        #[rustfmt::skip]
+        let kept = Kept { account, place, row };
+        if self.billing(&kept)?.0 != kept.row.billing_account {
+            let why = "Google names another billing account for the project";
+            return Err(Refusal::new(words::WRONG_ACCOUNT, why));
+        }
         let key = RowKey::by_id(kinds::ACCOUNT, account);
         let before = self.view.get(&key);
-        let batch = self.write(key, before.as_ref(), &row)?;
-        let place = self.cx.place;
-        let kept = Kept {
-            account,
-            place,
-            row,
-        };
+        let batch = self.write(key, before.as_ref(), &kept.row)?;
         answer(&seen(kept), batch)
     }
 
