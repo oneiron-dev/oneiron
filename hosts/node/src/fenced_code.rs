@@ -41,6 +41,20 @@ pub(crate) const GUEST_STEP: Duration = Duration::MAX;
 /// The interpreter of the guests.
 pub const PYTHON: &str = "/usr/bin/python3";
 
+/// The pinned interpreter runs the supplied driver in isolation, without site
+/// packages or bytecode writes. Each caller chooses its own fence and budget.
+pub(crate) fn python_driver(driver: &str) -> std::io::Result<PinnedBuild> {
+    pinned_driver(PYTHON.into(), driver)
+}
+
+fn pinned_driver(program: PathBuf, driver: &str) -> std::io::Result<PinnedBuild> {
+    Ok(PinnedBuild {
+        hash: ContentHash::of(&std::fs::read(&program)?),
+        program,
+        args: ["-I", "-S", "-B", "-c", driver].map(String::from).into(),
+    })
+}
+
 /// The driver reads and writes the supervisor's frames (a length, a flag, then the data).
 /// Each message starts with a 16-byte tag, echoed in the answer. The first message carries the
 /// program and input. Unknown names become imports, so a call of a dotted name answers its step and
@@ -215,28 +229,15 @@ impl FencedPython {
     /// The interpreter, admitted only where this machine has the interpreter and the fence is proved here with a
     /// folder beneath `runs`; else `None`, and the host hands no runner (every start is refused by the Gate).
     pub fn admitted(runs: PathBuf, readable: Vec<PathBuf>) -> Option<FencedPython> {
-        let bytes = std::fs::read(PYTHON).ok()?;
-        let python = PinnedBuild { hash: ContentHash::of(&bytes), program: PYTHON.into(), args: vec!["-I".into(), "-S".into(), "-B".into(), "-c".into(), DRIVER.into()] };
         let fenced = FencedPython {
             runs,
             readable,
-            python,
+            python: python_driver(DRIVER).ok()?,
             next: AtomicU64::new(0),
             speakers: crate::outside::Speakers::default(),
         };
         let probe = fenced.folder().ok()?;
-        #[cfg(target_os = "macos")]
-        let proved = {
-            let _ = Fence::seatbelt_run_or_unproven(
-                &fenced.python,
-                fenced.readable.clone(),
-                probe.clone(),
-            );
-            true
-        };
-        #[cfg(not(target_os = "macos"))]
-        let proved =
-            Fence::landlock_run(&fenced.python, fenced.readable.clone(), probe.clone()).is_some();
+        let proved = fenced.fence(probe.clone()).is_some();
         let _ = std::fs::remove_dir(&probe);
         proved.then_some(fenced)
     }
@@ -255,21 +256,24 @@ impl FencedPython {
         std::fs::canonicalize(folder)
     }
 
-    fn load_guest(&self, code: &[u8], input: &[u8]) -> Result<FencedGuest, Name> {
-        let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
-        let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
-        // Proved with this run's folder in place on Linux; Seatbelt (or visible unproven badge) on macOS.
+    fn fence(&self, run: PathBuf) -> Option<(Fence, Name)> {
         #[cfg(target_os = "macos")]
-        let (fence, fence_name) = (
-            Fence::seatbelt_run_or_unproven(&self.python, self.readable.clone(), run.clone()),
+        let result = (
+            Fence::seatbelt_run_or_unproven(&self.python, self.readable.clone(), run),
             SEATBELT_RUN_FENCE,
         );
         #[cfg(not(target_os = "macos"))]
-        let (fence, fence_name) = (
-            Fence::landlock_run(&self.python, self.readable.clone(), run.clone())
-                .ok_or(FENCE_NOT_PROVED)?,
+        let result = (
+            Fence::landlock_run(&self.python, self.readable.clone(), run)?,
             LANDLOCK_RUN_FENCE,
         );
+        Some(result)
+    }
+
+    fn load_guest(&self, code: &[u8], input: &[u8]) -> Result<FencedGuest, Name> {
+        let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
+        let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
+        let (fence, fence_name) = self.fence(run.clone()).ok_or(FENCE_NOT_PROVED)?;
         let supervisor = Supervisor::new(vec![self.python.clone()], vec![fence]);
         let grant = Id::of(
             Purpose::new("host.code_guest"),
@@ -285,7 +289,7 @@ impl FencedPython {
         let lease = supervisor.start(&spec).map_err(|refusal| refusal.word)?;
         let first = Some(json!({
             "code": code,
-            "input": hex(input),
+            "input": core_base::hex::encode(input),
             "frame_bytes": spec.budget.frame_bytes,
         }));
         Ok(FencedGuest {
@@ -357,13 +361,19 @@ impl InProgramGuest for FencedGuest {
         }
         let mut message = match (self.first.take(), answer) {
             (Some(first), _) => first,
-            (None, Some(ImportAnswer::Answered { output })) => json!({"answered": hex(&output)}),
+            (None, Some(ImportAnswer::Answered { output })) => {
+                json!({"answered": core_base::hex::encode(&output)})
+            }
             (None, Some(answer)) if answer == ImportAnswer::held() => json!({"held": true}),
             (None, Some(ImportAnswer::DoneNotAtHand { word })) => {
                 json!({"not_at_hand": word.as_str()})
             }
             (None, Some(ImportAnswer::Refused { word })) => json!({"refused": word.as_str()}),
-            (None, None) => return GuestStep::Trapped { word: GUEST_TRAPPED },
+            (None, None) => {
+                return GuestStep::Trapped {
+                    word: GUEST_TRAPPED,
+                };
+            }
         };
         message["fuel"] = json!(*fuel);
         let step = self.ask(&message).unwrap_or_default();
@@ -382,7 +392,10 @@ impl InProgramGuest for FencedGuest {
         if let Some(output) = bytes_of("done") {
             return GuestStep::Done { output };
         }
-        match (step["import"].as_str().and_then(|n| Name::parse(n).ok()), bytes_of("args")) {
+        match (
+            step["import"].as_str().and_then(|n| Name::parse(n).ok()),
+            bytes_of("args"),
+        ) {
             (Some(import), Some(args)) => GuestStep::Import { import, args },
             _ => {
                 self.said = self.told(&step);
@@ -398,15 +411,44 @@ impl InProgramGuest for FencedGuest {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 {
         return None;
     }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../test_python.rs"]
+mod test_python;
+
+#[cfg(test)]
+pub(crate) fn fixture_driver(driver: &str) -> (PinnedBuild, Vec<PathBuf>) {
+    // A sealed copy of Apple's developer-tools stub cannot run. Pin Homebrew's
+    // interpreter itself so its launcher need not start another executable.
+    #[cfg(target_os = "macos")]
+    let (program, libraries) = ["/opt/homebrew", "/usr/local"]
+        .into_iter()
+        .find_map(|prefix| {
+            let root = std::path::Path::new(prefix);
+            let exe = root.join("bin/python3").canonicalize().ok()?;
+            let runtime = exe.parent()?.parent()?;
+            if !runtime.starts_with(root.join("Cellar"))
+                || !runtime.parent()?.parent()?.ends_with("Python.framework")
+            {
+                return None;
+            }
+            let binary = runtime.join("Resources/Python.app/Contents/MacOS/Python");
+            (binary.canonicalize().ok()? == binary)
+                .then(|| (binary, vec![runtime.join("Python"), runtime.join("lib")]))
+        })
+        .expect("Homebrew Python 3 is required for the sealed-child tests");
+    #[cfg(not(target_os = "macos"))]
+    let (program, libraries) = (PYTHON.into(), Vec::new());
+    (pinned_driver(program, driver).unwrap(), libraries)
 }
 
 #[cfg(test)]
@@ -415,12 +457,62 @@ mod tests {
     use core_pack_api::runner::with_run_deadline;
     use proofs_host::Machine;
 
-    #[test]
-    fn fenced_python_delivers_input_bytes_to_guest() {
+    fn native_python() -> (Machine, FencedPython) {
         let machine = Machine::new();
-        let python =
+        let fence =
             FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
                 .unwrap();
+        (machine, fence)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_interpreter_runs_only_if_sealing_keeps_its_entry_point() {
+        let (_machine, system) = native_python();
+        let mut fuel = 50;
+        let mut guest = system.load(b"print('ok', end='')", b"", &mut fuel).unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        if test_python::apple_launcher(PYTHON) {
+            assert_eq!(
+                step,
+                GuestStep::Trapped {
+                    word: GUEST_TRAPPED
+                }
+            );
+        } else {
+            assert_eq!(
+                step,
+                GuestStep::Done {
+                    output: b"ok".to_vec()
+                }
+            );
+        }
+        assert_eq!(guest.trap_text(), None);
+    }
+
+    fn python() -> (Machine, FencedPython) {
+        let (machine, fence) = native_python();
+        #[cfg(target_os = "macos")]
+        let fence = {
+            // Python 3.15 imports its traceback formatter lazily. Load that
+            // library before the guest's first trace event, with unchanged fuel.
+            let init =
+                "import traceback; traceback.format_exception_only(ValueError, ValueError())";
+            let (python, libraries) = fixture_driver(&format!("{init}\n{DRIVER}"));
+            let mut readable = fence.readable;
+            readable.extend(libraries);
+            FencedPython {
+                python,
+                readable,
+                ..fence
+            }
+        };
+        (machine, fence)
+    }
+
+    #[test]
+    fn fenced_python_delivers_input_bytes_to_guest() {
+        let (_machine, python) = python();
         // Hex plus the message header crosses a frame boundary in both directions.
         let repeats = budget().frame_bytes as usize / 8;
         let input = b"\x00\xce\xbb\xff".repeat(repeats);
@@ -438,10 +530,7 @@ mod tests {
 
     #[test]
     fn fenced_python_enforces_fuel_budget_and_traps_out_of_fuel() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let code = b"notes.find('x')\nwhile True:\n    pass";
         let mut fuel = 50;
         let mut guest = python.load(code, b"", &mut fuel).unwrap();
@@ -465,10 +554,7 @@ mod tests {
 
     #[test]
     fn fenced_python_fuel_cannot_be_caught_by_except_or_finally() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let attempts: [&[u8]; 3] = [
             concat!(
                 "try:\n    while True:\n        pass\n",
@@ -489,10 +575,7 @@ mod tests {
 
     #[test]
     fn fenced_python_meters_guest_exception_str_formatting() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let code = concat!(
             "class E(Exception):\n    def __str__(self):\n",
             "        while True:\n            pass\nraise E()",
@@ -521,10 +604,7 @@ mod tests {
 
     #[test]
     fn fenced_python_fuel_at_recursion_limit_cannot_escape() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let attempts: [&[u8]; 2] = [
             concat!(
                 "import sys\n",
@@ -574,10 +654,7 @@ mod tests {
 
     #[test]
     fn fenced_python_meters_metaclass_name_encode_fallback() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
 
         let code_a = concat!(
             "class S(str):\n",
@@ -632,10 +709,7 @@ mod tests {
 
     #[test]
     fn fenced_python_benign_exceptions_trap_without_false_out_of_fuel() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let cases: [(&[u8], u64, &str); 4] = [
             (b"x = \"a\"\nx.uppr()", 50, "AttributeError"),
             (
@@ -665,10 +739,7 @@ mod tests {
 
     #[test]
     fn fenced_python_meters_traceback_dict_execution() {
-        let machine = Machine::new();
-        let python =
-            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
-                .unwrap();
+        let (_machine, python) = python();
         let attempts: [&[u8]; 2] = [
             concat!(
                 "import traceback\n",

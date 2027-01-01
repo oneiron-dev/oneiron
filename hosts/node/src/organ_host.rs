@@ -141,7 +141,7 @@ impl OrganHost for NodeOrganHost {
 mod tests {
     use super::*;
     use crate::child::{Fence, PROCESS_FENCE, PinnedBuild};
-    use crate::fenced_code::PYTHON;
+    use crate::fenced_code::fixture_driver;
     use core_gate::words::NOT_AVAILABLE_HERE;
     use core_grant::{Holder, Reach};
     use core_pack_api::decls::grant::powers;
@@ -150,7 +150,6 @@ mod tests {
     use core_vault::log::log_place;
     use proofs_host::large_files::filing;
     use proofs_host::{Build, Vault, done, refused};
-    use std::path::Path;
     use std::time::Duration;
 
     const PACK: Name = Name::new("example");
@@ -234,14 +233,8 @@ while True:
         say(b'\2' + blob(b'example.no_such_verb') + blob(b'the organ has no such verb'))
 "#;
 
-    /// This machine's python3 as the pinned build of the organ of the tests.
     fn organ() -> PinnedBuild {
-        let bytes = std::fs::read(PYTHON).expect("this machine has python3");
-        PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: PYTHON.into(),
-            args: ["-I", "-S", "-B", "-c", ORGAN].map(String::from).to_vec(),
-        }
+        fixture_driver(ORGAN).0
     }
 
     /// An organ host of `builds` behind the process fence.
@@ -313,9 +306,19 @@ while True:
         String::from_utf8(output).expect("the organ answers text")
     }
 
-    /// Neither ended nor waiting to be reaped.
+    /// A child still exists until reaped, including while it waits as a zombie.
     fn alive(pid: u32) -> bool {
-        Path::new(&format!("/proc/{pid}")).exists()
+        let pid = libc::pid_t::try_from(pid).unwrap();
+        assert!(pid > 0);
+        // SAFETY: signal zero probes this one PID without delivering a signal.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => false,
+            Some(libc::EPERM) => true,
+            error => panic!("cannot check PID {pid}: {error:?}"),
+        }
     }
 
     /// PK6 and PK22: with no organ host, or with one that did not declare the pinned build, the installed verb is
