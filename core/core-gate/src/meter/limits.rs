@@ -956,50 +956,62 @@ mod tests {
         write.apply(Change::from_batch(batch, &stamp)).unwrap();
     }
 
-    // A window whose mark stands at normal is not the owner's signed window.
+    const WINDOW: Name = Name::new("test.window");
+    const SECOND: Name = Name::new("test.window_two");
+
+    fn window(cap: i64) -> Value {
+        Value::Map(
+            [
+                ("from".into(), Value::Int(100)),
+                ("until".into(), Value::Int(200)),
+                ("cap".into(), Value::Int(cap)),
+                ("provider".into(), Value::Text("recording".into())),
+            ]
+            .into(),
+        )
+    }
+
+    fn keys() -> KeyTable {
+        KeyTable::build([WINDOW, SECOND].map(|name| {
+            let decl = KeyDecl::new(
+                name.clone(),
+                Value::Map(Default::default()),
+                Value::Map(Default::default()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Item])
+            .risky();
+            (name, decl)
+        }))
+        .unwrap()
+    }
+
+    fn setup(keys: &KeyTable) -> (Store, core_store::WriteHandle) {
+        let (store, mut write) = Store::open_in_memory();
+        land(&mut write, core_setting::first_commit(keys), 1);
+        (store, write)
+    }
+
     #[test]
     fn a_window_whose_mark_was_moved_to_normal_never_parses_as_signed() {
-        let key = Name::new("test.window");
-        let decl = KeyDecl::new(
-            key.clone(),
-            Value::Map(Default::default()),
-            Value::Map(Default::default()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Item])
-        .risky();
-        let keys = KeyTable::build([(key.clone(), decl)]).unwrap();
+        let keys = keys();
         let line = LineId(Id::of(core_base::Purpose::new("test.line"), &[b"line"]));
         let place = core_setting::SettingPlace::Item(line.0);
-        let (store, mut write) = Store::open_in_memory();
-        land(&mut write, core_setting::first_commit(&keys), 1);
-        let mut map = std::collections::BTreeMap::new();
-        map.insert("from".to_string(), Value::Int(100));
-        map.insert("until".to_string(), Value::Int(200));
-        map.insert("cap".to_string(), Value::Int(5));
-        map.insert("provider".to_string(), Value::Text("recording".into()));
-        land(
-            &mut write,
-            core_setting::set(&store.snapshot(), &keys, &key, place, Value::Map(map)).unwrap(),
-            2,
-        );
-        let row_key = core_setting::value_row_key(&key, &place);
-        let signed = parse_window_in_keys(&keys, &store.snapshot(), line, &row_key).unwrap();
-        assert_eq!(signed.cap, 5, "under the risky mark the window parses");
+        let (store, mut write) = setup(&keys);
+        let set = core_setting::set(&store.snapshot(), &keys, &WINDOW, place, window(5)).unwrap();
+        land(&mut write, set, 2);
+        let row = core_setting::value_row_key(&WINDOW, &place);
+        let read = || parse_window_in_keys(&keys, &store.snapshot(), line, &row);
+        assert_eq!(read().unwrap().cap, 5);
         let caller = core_setting::Caller {
             is_owner: true,
             owner_grants: &[],
         };
-        land(
-            &mut write,
-            core_setting::move_mark(&store.snapshot(), &keys, &key, SetBy::Normal, &caller)
-                .unwrap(),
-            3,
-        );
-        assert!(
-            parse_window_in_keys(&keys, &store.snapshot(), line, &row_key).is_err(),
-            "moved to normal, the same row never parses as signed"
-        );
+        let normal =
+            core_setting::move_mark(&store.snapshot(), &keys, &WINDOW, SetBy::Normal, &caller)
+                .unwrap();
+        land(&mut write, normal, 3);
+        assert_eq!(read().unwrap_err().word, unavailable().word);
     }
 
     #[test]
@@ -1007,196 +1019,96 @@ mod tests {
         use core_decls::setting::ChangeSigner;
         use core_setting::{RowValue, SettingPlace, SlotStanding, ValueRow};
 
-        let key1 = Name::new("test.window");
-        let key2 = Name::new("test.window_two");
-        let decl = |name: &Name| {
-            KeyDecl::new(
-                name.clone(),
-                Value::Map(Default::default()),
-                Value::Map(Default::default()),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Item])
-            .risky()
-        };
-        let keys =
-            KeyTable::build([(key1.clone(), decl(&key1)), (key2.clone(), decl(&key2))]).unwrap();
+        let keys = keys();
         let line = LineId(Id::of(core_base::Purpose::new("test.line"), &[b"pin-line"]));
         let place = SettingPlace::Item(line.0);
-        let window_map = |cap: i64| {
-            let mut map = std::collections::BTreeMap::new();
-            map.insert("from".to_string(), Value::Int(100));
-            map.insert("until".to_string(), Value::Int(200));
-            map.insert("cap".to_string(), Value::Int(cap));
-            map.insert("provider".to_string(), Value::Text("recording".into()));
-            Value::Map(map)
+        let pin = core_setting::pin_value_row_key(&WINDOW, &place);
+        let value = core_setting::value_row_key(&WINDOW, &place);
+        let (store, mut write) = setup(&keys);
+        let set_pin = |value| {
+            core_setting::pin_as(
+                &store.snapshot(),
+                &keys,
+                &WINDOW,
+                place,
+                value,
+                ChangeSigner::Owner,
+                None,
+            )
+            .unwrap()
         };
+        let set = |key: &Name, cap| {
+            core_setting::set(&store.snapshot(), &keys, key, place, window(cap)).unwrap()
+        };
+        let bound = || bound_window_in_keys(&keys, &store.snapshot(), line);
+        let is_pinned = || {
+            let view = store.snapshot();
+            assert_eq!(bound().unwrap().as_ref(), Some(&pin));
+            require_window_in_keys(&keys, &view, line, Some(&pin)).unwrap();
+            assert_eq!(
+                require_window_in_keys(&keys, &view, line, None)
+                    .unwrap_err()
+                    .word,
+                unavailable().word
+            );
+            assert_eq!(
+                parse_window_in_keys(&keys, &view, line, &pin).unwrap().cap,
+                7
+            );
+        };
+        land(&mut write, set_pin(window(7)), 2);
+        assert!(store.snapshot().get(&value).is_none());
+        is_pinned();
+        land(&mut write, set(&WINDOW, 3), 3);
+        is_pinned();
+        land(&mut write, set_pin(Value::Map(Default::default())), 4);
+        assert_eq!(bound().unwrap(), None);
+        land(&mut write, set_pin(window(7)), 5);
+        land(&mut write, set(&SECOND, 9), 6);
+        assert_eq!(bound().unwrap_err().word, unavailable().word);
 
-        // 1. Pin-only window row is discovered, accepted when cited, refused when omitted.
-        let (store, mut write) = Store::open_in_memory();
-        land(&mut write, core_setting::first_commit(&keys), 1);
-        land(
-            &mut write,
-            core_setting::pin_as(
-                &store.snapshot(),
-                &keys,
-                &key1,
-                place,
-                window_map(7),
-                ChangeSigner::Owner,
-                None,
-            )
-            .unwrap(),
-            2,
-        );
-        let pin_rk = core_setting::pin_value_row_key(&key1, &place);
-        let val_rk = core_setting::value_row_key(&key1, &place);
-        let snap = store.snapshot();
-        assert!(snap.get(&val_rk).is_none());
-        assert_eq!(
-            bound_window_in_keys(&keys, &snap, line).unwrap(),
-            Some(pin_rk.clone())
-        );
-        require_window_in_keys(&keys, &snap, line, Some(&pin_rk)).unwrap();
-        assert_eq!(
-            require_window_in_keys(&keys, &snap, line, None)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-        assert_eq!(
-            parse_window_in_keys(&keys, &snap, line, &pin_rk)
-                .unwrap()
-                .cap,
-            7
-        );
-
-        // 2. Pin overrides Value on the same key without false duplicate-window refusal.
-        land(
-            &mut write,
-            core_setting::set(&store.snapshot(), &keys, &key1, place, window_map(3)).unwrap(),
-            3,
-        );
-        let snap = store.snapshot();
-        assert_eq!(
-            bound_window_in_keys(&keys, &snap, line).unwrap(),
-            Some(pin_rk.clone())
-        );
-        assert_eq!(
-            parse_window_in_keys(&keys, &snap, line, &pin_rk)
-                .unwrap()
-                .cap,
-            7
-        );
-
-        // Settled non-window Pin map overrides Value so key1 has no active window.
-        land(
-            &mut write,
-            core_setting::pin_as(
-                &store.snapshot(),
-                &keys,
-                &key1,
-                place,
-                Value::Map(Default::default()),
-                ChangeSigner::Owner,
-                None,
-            )
-            .unwrap(),
-            4,
-        );
-        assert_eq!(
-            bound_window_in_keys(&keys, &store.snapshot(), line).unwrap(),
-            None
-        );
-
-        // Restore valid Pin on key1 and add a second distinct risky window key -> refused.
-        land(
-            &mut write,
-            core_setting::pin_as(
-                &store.snapshot(),
-                &keys,
-                &key1,
-                place,
-                window_map(7),
-                ChangeSigner::Owner,
-                None,
-            )
-            .unwrap(),
-            5,
-        );
-        land(
-            &mut write,
-            core_setting::set(&store.snapshot(), &keys, &key2, place, window_map(9)).unwrap(),
-            6,
-        );
-        assert_eq!(
-            bound_window_in_keys(&keys, &store.snapshot(), line)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-
-        // 3a. Corrupt raw-bytes Pin-only window row fails closed.
-        let (corrupt_store, mut corrupt_write) = Store::open_in_memory();
-        land(&mut corrupt_write, core_setting::first_commit(&keys), 1);
-        land(
-            &mut corrupt_write,
-            Batch::new().put(Draft::new(
-                pin_rk.clone(),
-                core_setting::KIND_VALUE,
-                core_setting::store_place(&place),
-                b"corrupt-window-pin".to_vec(),
-            )),
-            2,
-        );
-        assert_eq!(
-            bound_window_in_keys(&keys, &corrupt_store.snapshot(), line)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-        assert_eq!(
-            require_window_in_keys(&keys, &corrupt_store.snapshot(), line, None)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-
-        // 3b. Unreadable ValueRow Pin-only window row binds and fails closed on omission or parse.
-        let (unreadable_store, mut unreadable_write) = Store::open_in_memory();
-        land(&mut unreadable_write, core_setting::first_commit(&keys), 1);
         let unreadable = ValueRow {
-            key: key1.clone(),
+            key: WINDOW,
             place,
             value: RowValue::Unreadable,
             standing: SlotStanding::Unreadable,
         };
-        land(
-            &mut unreadable_write,
-            Batch::new().put(Draft::of(
-                pin_rk.clone(),
-                core_setting::KIND_VALUE,
-                core_setting::store_place(&place),
-                &unreadable,
-            )),
-            2,
+        let stored_at = core_setting::store_place(&place);
+        let corrupt = Draft::new(
+            pin.clone(),
+            core_setting::KIND_VALUE,
+            stored_at,
+            b"corrupt-window-pin".to_vec(),
         );
-        let snap = unreadable_store.snapshot();
-        assert_eq!(
-            bound_window_in_keys(&keys, &snap, line).unwrap(),
-            Some(pin_rk.clone())
+        let marked = Draft::of(
+            pin.clone(),
+            core_setting::KIND_VALUE,
+            stored_at,
+            &unreadable,
         );
-        assert_eq!(
-            require_window_in_keys(&keys, &snap, line, None)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-        assert_eq!(
-            parse_window_in_keys(&keys, &snap, line, &pin_rk)
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
+        for (draft, expected) in [
+            (corrupt, Err(unavailable().word)),
+            (marked, Ok(Some(pin.clone()))),
+        ] {
+            let (store, mut write) = setup(&keys);
+            land(&mut write, Batch::new().put(draft), 2);
+            let view = store.snapshot();
+            assert_eq!(
+                bound_window_in_keys(&keys, &view, line).map_err(|r| r.word),
+                expected
+            );
+            assert_eq!(
+                require_window_in_keys(&keys, &view, line, None)
+                    .unwrap_err()
+                    .word,
+                unavailable().word
+            );
+            assert_eq!(
+                parse_window_in_keys(&keys, &view, line, &pin)
+                    .unwrap_err()
+                    .word,
+                unavailable().word
+            );
+        }
     }
 }

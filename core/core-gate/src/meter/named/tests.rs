@@ -1,32 +1,22 @@
 use super::*;
+use crate::call::tests::{at, done, rooted::Caller};
+use crate::core_body::part_b::line::OPEN;
 use crate::{
     host::named::Line,
     open::{OpenArgs, Start, StoreAt},
-    tick::{self, CoreCommit},
 };
-use core_line::{HoldRequest, LineSpec, Unit};
+use core_line::{LineSpec, Unit};
 use core_pack_api::outside::named::{Price, Usage};
+use proofs_host::openings::plain;
 use std::path::Path;
 
-fn at(n: u64) -> Times {
-    Times {
-        authority: Moment(n),
-        recording: Moment(n),
-    }
-}
-
 fn open(dir: &Path) -> Gate {
-    Gate::open(OpenArgs {
-        store: StoreAt::Folder(dir.join("rows")),
-        keystore: core_secret::Keystore::open(&dir.join("keys")).unwrap(),
-        compiled: vec![],
-        bodies: vec![],
-        ports: Default::default(),
-        start: Start::OwnersKey,
-        first_person: "0".into(),
-        times: at(1000),
-    })
-    .unwrap()
+    let keys = core_secret::Keystore::open(&dir.join("keys")).unwrap();
+    OpenArgs::new(StoreAt::Folder(dir.join("rows")), keys, at(1000))
+        .start(Start::OwnersKey)
+        .first_person("0")
+        .open()
+        .unwrap()
 }
 
 fn spec(gate: &Gate) -> LineSpec {
@@ -40,13 +30,9 @@ fn spec(gate: &Gate) -> LineSpec {
 
 fn setup(dir: &Path) -> (Gate, LineId) {
     let mut gate = open(dir);
-    let view = gate.store.snapshot();
-    let spec = spec(&gate);
-    let (line, batch) =
-        core_line::open_line(&view, &effect::this_machine(&gate), &spec, spec.payer).unwrap();
-    let plan = CoreCommit::new(&gate, crate::core_body::part_b::line::OPEN, b"open").batch(batch);
-    tick::land(&mut gate, plan, at(1001)).unwrap();
-    (gate, line)
+    let input = plain(&spec(&gate)).encode();
+    let out = done(Caller::Owner.call(&mut gate, "open", OPEN, input, at(1001))).0;
+    (gate, postcard::from_bytes(&out).unwrap())
 }
 
 struct Flight {
@@ -63,18 +49,7 @@ fn flight(gate: &Gate, line: LineId, n: u8) -> Flight {
     let spec = spec(gate);
     let times = at(1100 + u64::from(n));
     let call = CallId::of(&[&[n]]);
-    let req = CallReq {
-        call,
-        verb: crate::core_body::part_b::line::OPEN,
-        input: core_pack_api::ActInput {
-            args: postcard::to_allocvec(&spec).unwrap(),
-            ..Default::default()
-        }
-        .encode(),
-        presented: gate.present_signing_key(call, times).unwrap(),
-        place: spec.place,
-        for_whom: None,
-    };
+    let req = Caller::Owner.request(gate, call, OPEN, plain(&spec).encode(), times);
     let (mut header, _, judged) =
         call::for_meter(gate, &gate.read_state(times), &req, times).unwrap();
     header.origin = Origin::Nested {
@@ -95,27 +70,12 @@ fn flight(gate: &Gate, line: LineId, n: u8) -> Flight {
         unit: spec.unit,
         evidence: vec![n],
     };
+    let row = core_line::read_line(&gate.store.snapshot(), &line).unwrap();
+    assert_eq!((row.issuer, row.generation), (MachineId(gate.machine), 1));
     let quote = Quote {
-        request: IssuerRequest {
-            issuer: MachineId(gate.machine),
-            generation: 1,
-            hold: HoldRequest {
-                line,
-                amount: issued.amount,
-                unit: issued.unit.clone(),
-                held_for: HeldFor::Act(call.0),
-            },
-        },
-        effect: intent.sent_under(),
-        client: MachineId(gate.machine),
-        person: spec.payer,
         provider: "0".into(),
         account: "1".into(),
-        parents: vec![],
-        mode: Mode::Measured,
-        quantum_ms: 1000,
-        units: 1,
-        restrictions: vec![],
+        ..Quote::for_call(row, call, spec.payer, intent.sent_under(), issued.amount)
     };
     let issuer = IssuerFacts {
         line: Line {

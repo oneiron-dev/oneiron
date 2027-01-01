@@ -403,11 +403,17 @@ mod tests {
     use core_people::PersonId;
     use proofs_harness::{claim, hold};
 
+    const UNIT: Name = Name::new("test.unit");
+
+    fn place() -> Place {
+        Place::whole_world(test_id("world"))
+    }
+
     fn test_id(tag: &str) -> Id {
         Id::of(Purpose::new("test.meter.period"), &[tag.as_bytes()])
     }
 
-    fn test_quote(class: UnitClass, unit_name: Name, amount: u64) -> Quote {
+    fn test_quote(class: UnitClass, amount: u64) -> Quote {
         Quote {
             request: IssuerRequest {
                 issuer: MachineId(test_id("machine")),
@@ -415,7 +421,7 @@ mod tests {
                 hold: HoldRequest {
                     line: LineId(test_id("line")),
                     amount,
-                    unit: Unit::new(class, unit_name),
+                    unit: Unit::new(class, UNIT),
                     held_for: HeldFor::Act(test_id("act")),
                 },
             },
@@ -434,8 +440,6 @@ mod tests {
 
     fn test_limit(
         class: UnitClass,
-        unit_name: Name,
-        place: Place,
         kind: Kind,
         cap: u64,
         project: Option<&str>,
@@ -447,9 +451,9 @@ mod tests {
                     provider: "prov-a".into(),
                     payer: test_id("payer"),
                     class,
-                    unit: unit_name,
+                    unit: UNIT,
                 },
-                place,
+                place: place(),
                 account: None,
                 person: None,
                 tree: None,
@@ -470,7 +474,7 @@ mod tests {
         }
     }
 
-    fn encode_snapshot(place: Place, limits: Vec<Limit>) -> Vec<u8> {
+    fn encode_snapshot(limits: Vec<Limit>) -> Vec<u8> {
         let entry = Entry {
             signed: SigningAct {
                 act: test_id("sign-act"),
@@ -479,7 +483,7 @@ mod tests {
             },
             change: Change {
                 source: "policy-1".into(),
-                place,
+                place: place(),
                 revision: 1,
                 replaces: None,
                 words: "test policy".into(),
@@ -496,8 +500,6 @@ mod tests {
     fn active_use(
         tag: &str,
         class: UnitClass,
-        unit_name: Name,
-        place: Place,
         held: u64,
         project: Option<&str>,
         purpose: Option<&str>,
@@ -508,10 +510,10 @@ mod tests {
                 provider: "prov-a".into(),
                 payer: test_id("payer"),
                 class,
-                unit: unit_name,
+                unit: UNIT,
                 cap: None,
             },
-            place,
+            place: place(),
             account: Some("acct-a".into()),
             person: Some(test_id("person")),
             tree: Some(test_id("person")),
@@ -525,297 +527,89 @@ mod tests {
         }
     }
 
+    fn evaluate(
+        q: &Quote,
+        limits: &[u8],
+        cap: Option<u64>,
+        uses: &[ActiveUse],
+        project: Option<&str>,
+        purpose: Option<&str>,
+    ) -> (Option<u64>, Option<u64>) {
+        policy_room_and_shortfall(
+            limits,
+            q,
+            place(),
+            test_id("payer"),
+            Moment(100),
+            cap,
+            uses,
+            project,
+            purpose,
+        )
+    }
+
     #[test]
     fn policy_room_and_shortfall_handles_pause_cash_authority_and_project_purpose() {
-        let place = Place::whole_world(test_id("world"));
-        let payer = test_id("payer");
-        let unit = Name::new("test.unit");
-        let at = Moment(100);
+        use Kind::{Authority, Ceiling, Pause};
+        use UnitClass::{Cash, Credit};
 
-        // (a) Active matching Kind::Pause yields room=Some(0), shortfall=Some(amount)
-        // even alongside a generous Authority and line_cap.
-        let cash_q = test_quote(UnitClass::Cash, unit.clone(), 12);
-        let pause_bytes = encode_snapshot(
-            place,
-            vec![
-                test_limit(
-                    UnitClass::Cash,
-                    unit.clone(),
-                    place,
-                    Kind::Authority,
-                    500,
-                    None,
-                    None,
-                ),
-                test_limit(
-                    UnitClass::Cash,
-                    unit.clone(),
-                    place,
-                    Kind::Pause,
-                    500,
-                    None,
-                    None,
-                ),
-            ],
-        );
-        assert_eq!(
-            policy_room_and_shortfall(
-                &pause_bytes,
-                &cash_q,
-                place,
-                payer,
-                at,
+        let cash = test_quote(Cash, 12);
+        let rule = |kind, cap| test_limit(Cash, kind, cap, None, None);
+        for (rules, cap, expected) in [
+            (
+                vec![rule(Authority, 500), rule(Pause, 500)],
                 Some(500),
-                &[],
-                None,
-                None
+                (0, 12),
             ),
-            (Some(0), Some(12))
-        );
+            (vec![rule(Ceiling, 100)], Some(500), (0, 12)),
+            (vec![rule(Authority, 100), rule(Ceiling, 25)], None, (25, 0)),
+        ] {
+            let bytes = encode_snapshot(rules);
+            assert_eq!(
+                evaluate(&cash, &bytes, cap, &[], None, None),
+                (Some(expected.0), Some(expected.1))
+            );
+        }
 
-        // (b) UnitClass::Cash with Kind::Ceiling only (no Kind::Authority) yields room=Some(0),
-        // shortfall=Some(amount); adding Kind::Authority authorizes it under the tighter cap.
-        let ceil_only = encode_snapshot(
-            place,
-            vec![test_limit(
-                UnitClass::Cash,
-                unit.clone(),
-                place,
-                Kind::Ceiling,
-                100,
-                None,
-                None,
-            )],
-        );
-        assert_eq!(
-            policy_room_and_shortfall(
-                &ceil_only,
-                &cash_q,
-                place,
-                payer,
-                at,
-                Some(500),
-                &[],
-                None,
-                None
-            ),
-            (Some(0), Some(12))
-        );
-        let auth_and_ceil = encode_snapshot(
-            place,
-            vec![
-                test_limit(
-                    UnitClass::Cash,
-                    unit.clone(),
-                    place,
-                    Kind::Authority,
-                    100,
-                    None,
-                    None,
-                ),
-                test_limit(
-                    UnitClass::Cash,
-                    unit.clone(),
-                    place,
-                    Kind::Ceiling,
-                    25,
-                    None,
-                    None,
-                ),
-            ],
-        );
-        assert_eq!(
-            policy_room_and_shortfall(
-                &auth_and_ceil,
-                &cash_q,
-                place,
-                payer,
-                at,
-                None,
-                &[],
-                None,
-                None
-            ),
-            (Some(25), Some(0))
-        );
-
-        // (c) project- and purpose-scoped limits/pauses do not apply to None or mismatched tags,
-        // and apply with scoped usage counting when matched.
-        let credit_q = test_quote(UnitClass::Credit, unit.clone(), 7);
-        let scoped_bytes = encode_snapshot(
-            place,
-            vec![
-                test_limit(
-                    UnitClass::Credit,
-                    unit.clone(),
-                    place,
-                    Kind::Ceiling,
-                    40,
-                    None,
-                    None,
-                ),
-                test_limit(
-                    UnitClass::Credit,
-                    unit.clone(),
-                    place,
-                    Kind::Ceiling,
-                    10,
-                    Some("alpha"),
-                    None,
-                ),
-                test_limit(
-                    UnitClass::Credit,
-                    unit.clone(),
-                    place,
-                    Kind::Ceiling,
-                    8,
-                    None,
-                    Some("review"),
-                ),
-                test_limit(
-                    UnitClass::Credit,
-                    unit.clone(),
-                    place,
-                    Kind::Pause,
-                    0,
-                    Some("paused-proj"),
-                    None,
-                ),
-                test_limit(
-                    UnitClass::Credit,
-                    unit.clone(),
-                    place,
-                    Kind::Pause,
-                    0,
-                    None,
-                    Some("paused-purpose"),
-                ),
-            ],
-        );
-        let uses = vec![
-            active_use(
-                "u-alpha",
-                UnitClass::Credit,
-                unit.clone(),
-                place,
-                6,
-                Some("alpha"),
-                Some("other"),
-            ),
-            active_use(
-                "u-beta",
-                UnitClass::Credit,
-                unit.clone(),
-                place,
-                5,
-                Some("beta"),
-                Some("review"),
-            ),
+        let q = test_quote(Credit, 7);
+        let policy = encode_snapshot(vec![
+            test_limit(Credit, Ceiling, 40, None, None),
+            test_limit(Credit, Ceiling, 10, Some("alpha"), None),
+            test_limit(Credit, Ceiling, 8, None, Some("review")),
+            test_limit(Credit, Pause, 0, Some("paused-proj"), None),
+            test_limit(Credit, Pause, 0, None, Some("paused-purpose")),
+        ]);
+        let uses = [
+            active_use("u-alpha", Credit, 6, Some("alpha"), Some("other")),
+            active_use("u-beta", Credit, 5, Some("beta"), Some("review")),
         ];
-        // Unscoped request sees only the unscoped cap (40 - 11 = 29).
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                None,
-                None
-            ),
-            (Some(29), Some(0))
-        );
-        // Mismatched project/purpose also sees only unscoped cap (29).
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                Some("gamma"),
-                Some("draft"),
-            ),
-            (Some(29), Some(0))
-        );
-        // Matched project="alpha" applies cap 10 counting ONLY u-alpha (6), leaving room=4, shortfall=3.
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                Some("alpha"),
-                None,
-            ),
-            (Some(4), Some(3))
-        );
-        // Matched purpose="review" applies cap 8 counting ONLY u-beta (5), leaving room=3, shortfall=4.
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                None,
-                Some("review"),
-            ),
-            (Some(3), Some(4))
-        );
-        // Matched project="paused-proj" or purpose="paused-purpose" pauses -> room=0, shortfall=7.
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                Some("paused-proj"),
-                None,
-            ),
-            (Some(0), Some(7))
-        );
-        assert_eq!(
-            policy_room_and_shortfall(
-                &scoped_bytes,
-                &credit_q,
-                place,
-                payer,
-                at,
-                None,
-                &uses,
-                None,
-                Some("paused-purpose"),
-            ),
-            (Some(0), Some(7))
-        );
+        for (project, purpose, room, short) in [
+            (None, None, 29, 0),
+            (Some("gamma"), Some("draft"), 29, 0),
+            (Some("alpha"), None, 4, 3),
+            (None, Some("review"), 3, 4),
+            (Some("alpha"), Some("review"), 3, 4),
+            (Some("paused-proj"), None, 0, 7),
+            (None, Some("paused-purpose"), 0, 7),
+        ] {
+            assert_eq!(
+                evaluate(&q, &policy, None, &uses, project, purpose),
+                (Some(room), Some(short)),
+                "{project:?} / {purpose:?}"
+            );
+        }
     }
 
     #[test]
     fn policy_room_and_shortfall_proptest_laws() {
-        use proofs_harness::proptest::prelude::any;
-        let place = Place::whole_world(test_id("prop-world"));
-        let payer = test_id("payer");
-        let unit = Name::new("test.prop");
-        let at = Moment(100);
+        use proofs_harness::proptest::prelude::*;
+        let amount = prop_oneof![0u64..1_000, any::<u64>(), Just(u64::MAX)];
         let cases = (
-            0u64..1_000,
-            0u64..1_000,
-            0u64..1_000,
-            0u64..500,
-            0u64..500,
+            amount.clone(),
+            amount.clone(),
+            amount.clone(),
+            amount.clone(),
+            amount,
             any::<bool>(),
             any::<bool>(),
             any::<bool>(),
@@ -824,98 +618,51 @@ mod tests {
         let result = hold(
             "policy_room_and_shortfall laws",
             cases,
-            |(
-                amount,
-                base_cap,
-                proj_cap,
-                used_proj,
-                used_other,
-                paused,
-                has_auth,
-                is_cash,
-                req_proj,
-            )| {
-                let class = if is_cash {
+            |(requested, cap, project_cap, here, other, paused, authorized, cash, scoped)| {
+                let class = if cash {
                     UnitClass::Cash
                 } else {
                     UnitClass::Credit
                 };
-                let quote = test_quote(class, unit.clone(), amount);
-                let mut limits = vec![test_limit(
-                    class,
-                    unit.clone(),
-                    place,
-                    if has_auth {
-                        Kind::Authority
-                    } else {
-                        Kind::Ceiling
-                    },
-                    base_cap,
-                    None,
-                    None,
-                )];
-                limits.push(test_limit(
-                    class,
-                    unit.clone(),
-                    place,
-                    Kind::Ceiling,
-                    proj_cap,
-                    Some("proj-a"),
-                    None,
-                ));
-                if paused {
-                    limits.push(test_limit(
-                        class,
-                        unit.clone(),
-                        place,
-                        Kind::Pause,
-                        999,
-                        None,
-                        None,
-                    ));
-                }
-                let bytes = encode_snapshot(place, limits);
-                let uses = vec![
-                    active_use(
-                        "p",
-                        class,
-                        unit.clone(),
-                        place,
-                        used_proj,
-                        Some("proj-a"),
-                        None,
-                    ),
-                    active_use(
-                        "o",
-                        class,
-                        unit.clone(),
-                        place,
-                        used_other,
-                        Some("proj-b"),
-                        None,
-                    ),
-                ];
-                let proj = req_proj.then_some("proj-a");
-                let (room, shortfall) = policy_room_and_shortfall(
-                    &bytes, &quote, place, payer, at, None, &uses, proj, None,
-                );
-                let expected_room = if paused || (is_cash && !has_auth) {
-                    0
+                let quote = test_quote(class, requested);
+                let project = Some("a");
+                let kind = if authorized {
+                    Kind::Authority
                 } else {
-                    let base_left = base_cap.saturating_sub(used_proj.saturating_add(used_other));
-                    if req_proj {
-                        base_left.min(proj_cap.saturating_sub(used_proj))
-                    } else {
-                        base_left
-                    }
+                    Kind::Ceiling
                 };
+                let mut limits = vec![
+                    test_limit(class, kind, cap, None, None),
+                    test_limit(class, Kind::Ceiling, project_cap, project, None),
+                ];
+                if paused {
+                    limits.push(test_limit(class, Kind::Pause, 999, None, None));
+                }
+                let policy = encode_snapshot(limits);
+                let uses = [
+                    active_use("p", class, here, project, None),
+                    active_use("o", class, other, Some("b"), None),
+                    active_use("p", class, here, project, None),
+                ];
+                let target = scoped.then_some("a");
+                let actual = evaluate(&quote, &policy, None, &uses, target, None);
+                // Independent signed arithmetic counts each use once, even when
+                // adding both would overflow the meter's unsigned counter.
+                let mut remaining = i128::from(cap) - i128::from(here) - i128::from(other);
+                if scoped {
+                    remaining = remaining.min(i128::from(project_cap) - i128::from(here));
+                }
+                if paused || (cash && !authorized) {
+                    remaining = 0;
+                }
+                let room = remaining.max(0) as u64;
                 claim(
-                    room == Some(expected_room),
-                    "exact room under pause/authority/project scope",
+                    actual == (Some(room), Some(requested.saturating_sub(room))),
+                    "policy room and shortfall",
                 )?;
                 claim(
-                    shortfall == Some(amount.saturating_sub(expected_room)),
-                    "exact shortfall",
+                    actual == evaluate(&quote, &policy, None, &uses[..2], target, None),
+                    "duplicate active use has no effect",
                 )?;
                 Ok(())
             },

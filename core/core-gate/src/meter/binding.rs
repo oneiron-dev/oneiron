@@ -109,16 +109,6 @@ pub(crate) fn is_egress_guarded(gate: &Gate, view: &dyn View, row: &IntentRow) -
         || effect::broker::is_paid_intent(gate, view, row)
 }
 
-#[cfg(test)]
-pub(crate) fn before_send(
-    gate: &Gate,
-    view: &dyn View,
-    row: &IntentRow,
-    times: Times,
-) -> Result<(), Refusal> {
-    before_send_checked(gate, view, row, times).map_err(|(r, _)| r)
-}
-
 #[allow(clippy::result_large_err)]
 pub(crate) fn before_send_checked(
     gate: &Gate,
@@ -418,15 +408,18 @@ pub(crate) fn transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::tests::{
+        at,
+        rooted::{Vault, open_args},
+    };
     use crate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome};
-    use crate::open::{OpenArgs, Start, StoreAt};
     use crate::tick::{self, CoreCommit};
+    use crate::walk::verbs::verbs;
     use core_decls::secret::{RequestClass, RequestShape};
     use core_decls::setting::Loss;
     use core_line::{HoldRequest, LineSpec, Unit};
     use core_pack_api::{
-        ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-        HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortDecl, PortOperation,
+        Answer, BodyForm, Declaration, EffectDecl, MoneyOut, PayerLine, PortDecl, PortOperation,
         Quote as PackQuote, Reach, Undo, VerbDecl, Version,
     };
     use proofs_harness::{claim, hold};
@@ -449,87 +442,44 @@ mod tests {
             name: EFF,
             guarded: false,
         }];
+        let operation = |op| PortOperation::new(op, Reach::EffectOutside, FORM, FORM);
         d.ports_offered = vec![
             PortDecl::new(PORT, FORM, FORM)
-                .with(PortOperation::new(
-                    OP_METERED,
-                    Reach::EffectOutside,
-                    FORM,
-                    FORM,
-                ))
-                .with(PortOperation::new(
-                    OP_SEND,
-                    Reach::EffectOutside,
-                    FORM,
-                    FORM,
-                )),
+                .with(operation(OP_METERED))
+                .with(operation(OP_SEND)),
         ];
-        d.requests.shapes = vec![
-            RequestShape {
-                host: "pay.example".into(),
-                method: "POST".into(),
-                path: "/charge".into(),
-                class: RequestClass::Pay,
-            },
-            RequestShape {
-                host: "pay.example".into(),
-                method: "POST".into(),
-                path: "/ping".into(),
-                class: RequestClass::Send,
-            },
-        ];
-        let mut priced = VerbDecl::write(
-            VERB_PRICED,
-            FORM,
-            FORM,
-            core_checkin::classes::OUTBOUND_SEND,
-            Undo::OneWay,
-            &[EFF],
-        )
-        .calling(PORT, OP_SEND);
+        d.requests.shapes = [
+            ("/charge", RequestClass::Pay),
+            ("/ping", RequestClass::Send),
+        ]
+        .into_iter()
+        .map(|(path, class)| RequestShape {
+            host: "pay.example".into(),
+            method: "POST".into(),
+            path: path.into(),
+            class,
+        })
+        .collect();
+        let send = |name| {
+            VerbDecl::write(
+                name,
+                FORM,
+                FORM,
+                core_checkin::classes::OUTBOUND_SEND,
+                Undo::OneWay,
+                &[EFF],
+            )
+            .calling(PORT, OP_SEND)
+        };
+        let mut priced = send(VERB_PRICED);
         priced.losses = vec![Loss::MoneyLeaving];
         priced.money = Some(MoneyOut {
             quote: PackQuote::Input { unit: UNIT },
             payer: PayerLine::Input,
         });
-        let plain = VerbDecl::write(
-            VERB_PLAIN,
-            FORM,
-            FORM,
-            core_checkin::classes::OUTBOUND_SEND,
-            Undo::OneWay,
-            &[EFF],
-        )
-        .calling(PORT, OP_SEND)
-        .calling(PORT, OP_METERED);
+        let plain = send(VERB_PLAIN).calling(PORT, OP_METERED);
         d.verbs = vec![priced, plain];
         d
-    }
-
-    struct StubBody;
-    impl CompiledBody for StubBody {
-        fn pin(&self) -> Pin {
-            decl().pin()
-        }
-        fn call(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &[u8],
-            _: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            Ok(Answer::default())
-        }
-        fn hook(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(vec![])
-        }
     }
 
     struct MeteredPort;
@@ -547,341 +497,176 @@ mod tests {
         }
     }
 
-    fn at(ms: u64) -> Times {
-        Times {
-            authority: Moment(ms),
-            recording: Moment(ms),
-        }
-    }
-
     fn open_gate() -> Gate {
-        let mut ports = crate::Ports::default();
-        ports.outside.insert(PORT, Arc::new(MeteredPort));
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![decl()],
-            bodies: vec![Arc::new(StubBody)],
-            ports,
-            start: Start::OwnersKey,
-            first_person: "Anne".into(),
-            times: at(1000),
-        })
-        .unwrap();
-        let install_call = CallId::of(&[b"install-egressfix"]);
-        let req = CallReq {
-            call: install_call,
-            verb: Name::new("pack.install"),
-            input: core_pack_api::ActInput {
-                args: decl().encode(),
-                ..Default::default()
-            }
-            .encode(),
-            presented: gate.present_signing_key(install_call, at(1010)).unwrap(),
-            place: core_vault::log::log_place(),
-            for_whom: None,
-        };
-        assert!(matches!(gate.call(req, at(1010)), CallAnswer::Done { .. }));
-        gate.tick(at(1020), crate::tick::TickBudget::default());
-        gate
+        let declaration = decl();
+        let body = verbs(declaration.pin(), |_| Ok(Answer::default()));
+        let mut args = open_args(vec![declaration], vec![Arc::new(body)]);
+        args.first_person = "Anne".into();
+        args.ports.outside.insert(PORT, Arc::new(MeteredPort));
+        Vault::installed(args).gate
     }
 
-    fn intent_row(
+    // A mismatched hold can only occur across the journal/dispatch boundary.
+    fn dispatch(
         gate: &Gate,
         tag: &str,
         verb: Name,
-        op: Option<Name>,
+        operation: Name,
         path: &str,
         hold: Option<HoldId>,
-    ) -> IntentRow {
+        ms: u64,
+    ) -> Result<(), Name> {
         let call = CallId::of(&[tag.as_bytes()]);
-        let key = IntentKey { call, number: 0 };
-        let frame = RequestFrame {
-            host: "pay.example".into(),
-            method: "POST".into(),
-            path: path.into(),
-            ..Default::default()
-        }
-        .encode();
         let owner = core_decls::grant::Holder::person(gate.first_person().unwrap());
-        IntentRow {
-            key,
+        let header = ActHeader {
+            call,
             verb,
             actor: owner,
             for_whom: owner,
             place: core_vault::log::log_place(),
             under: vec![],
-            outer: None,
-            port: PORT,
-            request: frame.clone(),
-            request_digest: effect::rows::request_digest(&PORT, &frame),
-            hold,
-            idempotent_outside: Some(false),
-            answer_bound: None,
-            carried: None,
-            state: IntentState::IntentWritten,
-            work: key.work(),
-            tries: 1,
-            ask: None,
-            again_by: None,
-            used: None,
-            outcome: None,
-            not_here_reported: false,
-            written: Moment(1100),
-            told: None,
-            operation: op,
-            bound: None,
-            look_up: Some(false),
-            sent_by: None,
-            never_sent_again: true,
-            called_by: None,
-            read: vec![],
-            until: None,
-            paid_charge: None,
-            reservation: None,
-            not_here_since: None,
-            reissued: None,
-            bound_call: None,
-            ask_round: 0,
-            last_try_verified_not_there: false,
-        }
+            origin: Origin::Host,
+            proved: None,
+        };
+        let frame = RequestFrame {
+            host: "pay.example".into(),
+            method: "POST".into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        let mut send = effect::OutsideRequest::new(PORT, frame.encode());
+        send.operation = Some(operation);
+        send.look_up = Some(false);
+        send.never_sent_again = true;
+        let view = gate.store.snapshot();
+        let batch = effect::journal(&view, &header, &[send], hold, at(1100)).unwrap();
+        let key = IntentKey { call, number: 0 }.row_key();
+        let draft = drafts(&batch).find(|d| d.key == key).unwrap();
+        let mut intent: IntentRow = core_rows::form::decode(&draft.body).unwrap();
+        intent.tries = 1;
+        before_send_checked(gate, &view, &intent, at(ms)).map_err(|(r, _)| r.word)
     }
 
-    #[test]
-    fn before_send_refuses_missing_dead_wrong_unit_and_over_tightened_holds() {
-        let mut gate = open_gate();
-        let place = core_vault::log::log_place();
-        let owner = gate.first_person().unwrap().0;
+    fn land(gate: &mut Gate, batch: Batch, ms: u64) {
+        let commit = CoreCommit::new(gate, Name::new("test.meter"), &ms.to_le_bytes()).batch(batch);
+        tick::land(gate, commit, at(ms)).unwrap();
+    }
 
-        // 1. Missing hold on RequestClass::Pay (no login) -> PAID_WITHOUT_HOLD.
-        let pay_no_hold = intent_row(
-            &gate,
-            "pay-no-hold",
-            VERB_PLAIN,
-            Some(OP_SEND),
-            "/charge",
-            None,
-        );
-        let err = before_send(&gate, &gate.store.snapshot(), &pay_no_hold, at(1200)).unwrap_err();
-        assert_eq!(err.word, core_secret::words::PAID_WITHOUT_HOLD);
-
-        // 2. Missing hold on priced verb (even on Send path) -> meter_unavailable.
-        let priced_no_hold = intent_row(
-            &gate,
-            "priced-no-hold",
-            VERB_PRICED,
-            Some(OP_SEND),
-            "/ping",
-            None,
-        );
-        let err =
-            before_send(&gate, &gate.store.snapshot(), &priced_no_hold, at(1200)).unwrap_err();
-        assert_eq!(err.word, unavailable().word);
-
-        // 3. Missing hold on metered port operation -> meter_unavailable.
-        let metered_no_hold = intent_row(
-            &gate,
-            "metered-no-hold",
-            VERB_PLAIN,
-            Some(OP_METERED),
-            "/ping",
-            None,
-        );
-        let err =
-            before_send(&gate, &gate.store.snapshot(), &metered_no_hold, at(1200)).unwrap_err();
-        assert_eq!(err.word, unavailable().word);
-
-        // 4. Plain unpriced, non-Pay, non-metered send passes without hold.
-        let plain = intent_row(&gate, "plain-ok", VERB_PLAIN, Some(OP_SEND), "/ping", None);
-        before_send(&gate, &gate.store.snapshot(), &plain, at(1200)).unwrap();
-
-        // Open a Cash line and take a live hold of 10.
+    fn take(gate: &mut Gate, tag: &str, unit: Unit, ms: u64) -> (LineId, HoldId) {
+        let call = CallId::of(&[tag.as_bytes()]);
         let spec = LineSpec {
-            payer: owner,
+            payer: gate.first_person().unwrap().0,
             issuer: Some(MachineId(gate.machine)),
-            unit: Unit::new(UnitClass::Cash, UNIT),
-            place,
+            unit,
+            place: core_vault::log::log_place(),
         };
-        let (line, open_batch) = core_line::open_line(
-            &gate.store.snapshot(),
-            &effect::this_machine(&gate),
-            &spec,
-            owner,
-        )
-        .unwrap();
-        let open_commit = CoreCommit::new(&gate, Name::new("test.line"), b"open").batch(open_batch);
-        tick::land(&mut gate, open_commit, at(1210)).unwrap();
-        let good_call = CallId::of(&[b"good-priced"]);
+        let here = effect::this_machine(gate);
+        let (line, open) =
+            core_line::open_line(&gate.store.snapshot(), &here, &spec, call.0).unwrap();
+        land(gate, open, ms);
         let req = HoldRequest {
             line,
             amount: 10,
-            unit: spec.unit.clone(),
-            held_for: HeldFor::Act(good_call.0),
+            unit: spec.unit,
+            held_for: HeldFor::Act(call.0),
         };
         let core_line::HoldAnswer::Held { batch, hold } = core_line::hold(
             &gate.store.snapshot(),
-            &effect::this_machine(&gate),
+            &effect::this_machine(gate),
             &req,
             core_line::Cap::Uncapped,
             None,
         )
         .unwrap() else {
-            panic!("expected Held");
+            panic!("expected held")
         };
-        let hold_commit = CoreCommit::new(&gate, Name::new("test.hold"), b"hold").batch(batch);
-        tick::land(&mut gate, hold_commit, at(1220)).unwrap();
+        land(gate, batch, ms + 1);
+        (line, hold.hold)
+    }
 
-        // 5. Bare hold on metered port is refused (metered port requires meter admission).
-        let bare_on_metered = intent_row(
+    #[test]
+    fn before_send_refuses_missing_dead_wrong_unit_and_over_tightened_holds() {
+        let mut gate = open_gate();
+        for (verb, op, path, expected) in [
+            (
+                VERB_PLAIN,
+                OP_SEND,
+                "/charge",
+                Err(core_secret::words::PAID_WITHOUT_HOLD),
+            ),
+            (VERB_PRICED, OP_SEND, "/ping", Err(unavailable().word)),
+            (VERB_PLAIN, OP_METERED, "/ping", Err(unavailable().word)),
+            (VERB_PLAIN, OP_SEND, "/ping", Ok(())),
+        ] {
+            assert_eq!(
+                dispatch(&gate, "without", verb, op, path, None, 1200),
+                expected
+            );
+        }
+        let (line, hold) = take(&mut gate, "priced", Unit::new(UnitClass::Cash, UNIT), 1210);
+        let ping = dispatch(
             &gate,
-            "good-priced",
+            "priced",
             VERB_PLAIN,
-            Some(OP_METERED),
+            OP_METERED,
             "/ping",
-            Some(hold.hold),
+            Some(hold),
+            1230,
         );
-        assert_eq!(
-            before_send(&gate, &gate.store.snapshot(), &bare_on_metered, at(1230))
-                .unwrap_err()
-                .word,
-            unavailable().word
-        );
-
-        // 6. Wrong act reusing another act's hold is refused.
-        let wrong_act = intent_row(
-            &gate,
-            "different-act",
-            VERB_PRICED,
-            Some(OP_SEND),
-            "/charge",
-            Some(hold.hold),
-        );
-        assert_eq!(
-            before_send(&gate, &gate.store.snapshot(), &wrong_act, at(1230))
-                .unwrap_err()
-                .word,
-            conflict().word
-        );
-
-        // 7. Live hold on matching act passes.
-        let good = intent_row(
-            &gate,
-            "good-priced",
-            VERB_PRICED,
-            Some(OP_SEND),
-            "/charge",
-            Some(hold.hold),
-        );
-        before_send(&gate, &gate.store.snapshot(), &good, at(1230)).unwrap();
-
-        // 8. Tightening line.cap below the live hold blocks before_send with no_room.
-        let cap_batch = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            core_setting::Value::Int(5),
-        )
-        .unwrap();
-        let cap_commit = CoreCommit::new(&gate, Name::new("test.tight"), b"cap").batch(cap_batch);
-        tick::land(&mut gate, cap_commit, at(1240)).unwrap();
-        assert_eq!(
-            before_send(&gate, &gate.store.snapshot(), &good, at(1250))
-                .unwrap_err()
-                .word,
-            no_room().word
-        );
-
-        // 9. Raise cap back to 20, give back the hold -> dead hold is refused.
-        let raise = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            core_setting::Value::Int(20),
-        )
-        .unwrap();
-        let gb = core_line::give_back(
+        assert_eq!(ping, Err(unavailable().word));
+        let charge = |gate: &Gate, tag, ms| {
+            dispatch(gate, tag, VERB_PRICED, OP_SEND, "/charge", Some(hold), ms)
+        };
+        assert_eq!(charge(&gate, "different", 1230), Err(conflict().word));
+        charge(&gate, "priced", 1230).unwrap();
+        let cap = |gate: &Gate, amount| {
+            core_setting::set(
+                &gate.store.snapshot(),
+                &gate.tables.keys,
+                &core_line::KEY_CAP,
+                core_line::cap_place(&line),
+                core_setting::Value::Int(amount),
+            )
+            .unwrap()
+        };
+        let tight = cap(&gate, 5);
+        land(&mut gate, tight, 1240);
+        assert_eq!(charge(&gate, "priced", 1250), Err(no_room().word));
+        let returned = core_line::give_back(
             &gate.store.snapshot(),
             &effect::this_machine(&gate),
-            &hold.hold,
+            &hold,
             NotHappened::SurelyNotSent,
         )
         .unwrap();
-        let gb_commit = CoreCommit::new(&gate, Name::new("test.gb"), b"gb").batch(raise.and(gb));
-        tick::land(&mut gate, gb_commit, at(1260)).unwrap();
-        assert_eq!(
-            before_send(&gate, &gate.store.snapshot(), &good, at(1270))
-                .unwrap_err()
-                .word,
-            conflict().word
-        );
+        let raised = cap(&gate, 20);
+        land(&mut gate, raised.and(returned), 1260);
+        assert_eq!(charge(&gate, "priced", 1270), Err(conflict().word));
     }
 
-    // A send priced in one unit must not leave on a hold taken in another unit.
     #[test]
     fn a_send_priced_in_one_unit_is_refused_on_a_hold_of_another_unit() {
         let mut gate = open_gate();
-        let place = core_vault::log::log_place();
-        let owner = gate.first_person().unwrap().0;
-        let cases = [
-            ("priced-right-unit", Unit::new(UnitClass::Cash, UNIT), true),
+        for (ms, tag, unit, expected) in [
+            (1200, "right", Unit::new(UnitClass::Cash, UNIT), Ok(())),
             (
-                "priced-wrong-unit",
+                1210,
+                "wrong",
                 Unit::new(UnitClass::Credit, Name::new("egressfix.seconds")),
-                false,
+                Err(conflict().word),
             ),
-        ];
-        for (index, (tag, unit, passes)) in cases.into_iter().enumerate() {
-            let ms = 1200 + 10 * index as u64;
-            let call = CallId::of(&[tag.as_bytes()]);
-            let spec = LineSpec {
-                payer: owner,
-                issuer: Some(MachineId(gate.machine)),
-                unit,
-                place,
-            };
-            let (line, open_batch) = core_line::open_line(
-                &gate.store.snapshot(),
-                &effect::this_machine(&gate),
-                &spec,
-                call.0,
-            )
-            .unwrap();
-            let open_commit =
-                CoreCommit::new(&gate, Name::new("test.line"), tag.as_bytes()).batch(open_batch);
-            tick::land(&mut gate, open_commit, at(ms)).unwrap();
-            let Ok(core_line::HoldAnswer::Held { batch, hold }) = core_line::hold(
-                &gate.store.snapshot(),
-                &effect::this_machine(&gate),
-                &HoldRequest {
-                    line,
-                    amount: 10,
-                    unit: spec.unit.clone(),
-                    held_for: HeldFor::Act(call.0),
-                },
-                core_line::Cap::Uncapped,
-                None,
-            ) else {
-                panic!("held");
-            };
-            let hold_commit =
-                CoreCommit::new(&gate, Name::new("test.hold"), tag.as_bytes()).batch(batch);
-            tick::land(&mut gate, hold_commit, at(ms + 1)).unwrap();
-            let intent = intent_row(
+        ] {
+            let (_, hold) = take(&mut gate, tag, unit, ms);
+            let result = dispatch(
                 &gate,
                 tag,
                 VERB_PRICED,
-                Some(OP_SEND),
+                OP_SEND,
                 "/charge",
-                Some(hold.hold),
+                Some(hold),
+                ms + 2,
             );
-            let got = before_send(&gate, &gate.store.snapshot(), &intent, at(ms + 2));
-            if passes {
-                got.unwrap();
-            } else {
-                assert_eq!(got.unwrap_err().word, conflict().word);
-            }
+            assert_eq!(result, expected, "{tag}");
         }
     }
 
