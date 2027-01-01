@@ -478,15 +478,13 @@ pub(super) fn row_writer_class(
     }
 }
 
-/// Reads the active `scope.disclosure_profile` at the vault for viewer reads and stream
-/// revalidation, failing closed to [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
-pub(super) fn disclosure_profile_for_calls(
-    calls: &GateCalls<'_, impl CallSource>,
-) -> core_scope::disclosure::DisclosureProfile {
-    let Ok(gate) = calls.gate.try_borrow() else {
-        return core_scope::disclosure::DisclosureProfile::MeetAllReaders;
-    };
-    crate::tables::disclosure_profile_in_force(&gate.snapshot(), &gate.tables().keys)
+impl<G: CallSource> GateCalls<'_, G> {
+    pub(crate) fn disclosure_profile_in_force(&self) -> core_scope::disclosure::DisclosureProfile {
+        let Ok(gate) = self.gate.try_borrow() else {
+            return core_scope::disclosure::DisclosureProfile::MeetAllReaders;
+        };
+        crate::tables::disclosure_profile_in_force(&gate.snapshot(), &gate.tables().keys)
+    }
 }
 
 /// Central viewer-read disclosure clamp enforcement (`DisclosureSurface::ViewerRead`), matching
@@ -507,6 +505,7 @@ pub(crate) fn enforce_viewer_read_disclosure(
     )
 }
 
+#[cfg(test)]
 /// Central stream revalidation: validates projected audience revocation epoch (`scope.audience_revoked`
 /// on stale membership/Grant revocation without leaking private labels) AND applies the central
 /// disclosure clamp (`DisclosureSurface::StreamRevalidation`) identically to row and viewer reads.

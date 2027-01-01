@@ -411,35 +411,21 @@ fn project_run_item(measure: &RunMeasure, bindable_sources: &[RowKey]) -> RunIte
     }
 }
 
-pub(super) fn run_evidence<G: CallSource>(
+fn with_evidence_sight<G: CallSource, T>(
     calls: &GateCalls<'_, G>,
-    ask: &RunWindow,
-) -> Result<RunPage, Refusal> {
-    if let Some(refusal) = calls.stopped.borrow().clone() {
-        return Err(refusal);
-    }
-    let read = {
-        let gate = calls.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
-        gate.state(calls.times)
-    };
-    let Some(verb_decl) = read
+    use_sight: impl FnOnce(&SightCtx<'_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    calls.ensure_running()?;
+    let read = calls.try_gate()?.state(calls.times);
+    let verb_decl = &read
         .verbs
         .get(&calls.header.act.verb)
-        .map(|v| &v.entry.decl)
-    else {
-        return Err(no_receipt_read());
-    };
+        .ok_or_else(no_receipt_read)?
+        .entry
+        .decl;
     let actor = carried_actor(calls);
     if !may_read_run_evidence_at(calls, &read, verb_decl, &actor, &calls.place) {
         return Err(no_receipt_read());
-    }
-    if ask.from > ask.to {
-        return Ok(RunPage::default());
     }
     let sight = SightCtx {
         read: &read,
@@ -450,36 +436,49 @@ pub(super) fn run_evidence<G: CallSource>(
         },
         pack: &calls.pack,
     };
-    let mut candidates: Vec<StoredRunMeasure> = read
-        .snapshot
-        .scan(&crate::kinds::TABLE_RUN_MEASURE, b"")
-        .into_iter()
-        .filter_map(|(_, row)| decode_stored_measure(&row))
-        .filter(|stored| {
-            let m = &stored.measure;
-            m.at >= ask.from
-                && m.at <= ask.to
-                && ask.after.is_none_or(|after| (m.at, m.receipt.0) > after)
-                && (sight.readers_cover_place)(&m.place)
-                && (sight.may_read_evidence)(&m.place)
-        })
-        .collect();
-    candidates.sort_by_key(|s| (s.measure.at, s.measure.receipt.0));
+    use_sight(&sight)
+}
 
-    let mut items = Vec::new();
-    let mut next = None;
-    for stored in &candidates {
-        let Some(probed) = probe_measure_sources(&sight, stored) else {
-            continue;
-        };
-        if items.len() == RUN_EVIDENCE_PAGE {
-            next = items.last().map(|last: &RunItem| (last.at, last.receipt));
-            break;
+pub(super) fn run_evidence<G: CallSource>(
+    calls: &GateCalls<'_, G>,
+    ask: &RunWindow,
+) -> Result<RunPage, Refusal> {
+    with_evidence_sight(calls, |sight| {
+        if ask.from > ask.to {
+            return Ok(RunPage::default());
         }
-        record_probed_sources(&sight, &probed.records);
-        items.push(project_run_item(&stored.measure, &probed.bindable));
-    }
-    Ok(RunPage { items, next })
+        let mut candidates: Vec<StoredRunMeasure> = sight
+            .read
+            .snapshot
+            .scan(&crate::kinds::TABLE_RUN_MEASURE, b"")
+            .into_iter()
+            .filter_map(|(_, row)| decode_stored_measure(&row))
+            .filter(|stored| {
+                let m = &stored.measure;
+                m.at >= ask.from
+                    && m.at <= ask.to
+                    && ask.after.is_none_or(|after| (m.at, m.receipt.0) > after)
+                    && (sight.readers_cover_place)(&m.place)
+                    && (sight.may_read_evidence)(&m.place)
+            })
+            .collect();
+        candidates.sort_by_key(|s| (s.measure.at, s.measure.receipt.0));
+
+        let mut items = Vec::new();
+        let mut next = None;
+        for stored in &candidates {
+            let Some(probed) = probe_measure_sources(sight, stored) else {
+                continue;
+            };
+            if items.len() == RUN_EVIDENCE_PAGE {
+                next = items.last().map(|last: &RunItem| (last.at, last.receipt));
+                break;
+            }
+            record_probed_sources(sight, &probed.records);
+            items.push(project_run_item(&stored.measure, &probed.bindable));
+        }
+        Ok(RunPage { items, next })
+    })
 }
 
 pub(super) fn bind_run_source<G: CallSource>(
@@ -487,100 +486,68 @@ pub(super) fn bind_run_source<G: CallSource>(
     anchor: &RowKey,
     refs: &[EvidenceRef],
 ) -> Result<Batch, Refusal> {
-    if let Some(refusal) = calls.stopped.borrow().clone() {
-        return Err(refusal);
-    }
-    let read = {
-        let gate = calls.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
-        gate.state(calls.times)
-    };
-    let Some(verb_decl) = read
-        .verbs
-        .get(&calls.header.act.verb)
-        .map(|v| &v.entry.decl)
-    else {
-        return Err(no_receipt_read());
-    };
-    let actor = carried_actor(calls);
-    if !may_read_run_evidence_at(calls, &read, verb_decl, &actor, &calls.place) {
-        return Err(no_receipt_read());
-    }
-    if refs.is_empty() {
-        return calls.header.memory.bind_goes_with(anchor, &[]);
-    }
-
-    let wanted: BTreeSet<Id> = refs.iter().map(|r| r.id()).collect();
-    let sight = SightCtx {
-        read: &read,
-        act_view: calls.header.memory.act_view(),
-        readers_cover_place: &*calls.header.readers_cover_place,
-        may_read_evidence: &|place| {
-            may_read_run_evidence_at(calls, &read, verb_decl, &actor, place)
-        },
-        pack: &calls.pack,
-    };
-    let mut resolved: BTreeMap<Id, RowKey> = BTreeMap::new();
-    let mut accepted_records: Vec<RecordOp> = Vec::new();
-    for (_, row) in read.snapshot.scan(&crate::kinds::TABLE_RUN_MEASURE, b"") {
-        let Some(stored) = decode_stored_measure(&row) else {
-            continue;
-        };
-        let measure = &stored.measure;
-        if !(sight.readers_cover_place)(&measure.place)
-            || !(sight.may_read_evidence)(&measure.place)
-        {
-            continue;
+    with_evidence_sight(calls, |sight| {
+        if refs.is_empty() {
+            return calls.header.memory.bind_goes_with(anchor, &[]);
         }
-        let mut matched_any = false;
-        for dep in &measure.dependencies {
-            let id = evidence_ref_id(&dep.key);
-            if wanted.contains(&id) && !resolved.contains_key(&id) {
-                matched_any = true;
+
+        let wanted: BTreeSet<Id> = refs.iter().map(|r| r.id()).collect();
+        let mut resolved: BTreeMap<Id, RowKey> = BTreeMap::new();
+        let mut accepted_records: Vec<RecordOp> = Vec::new();
+        for (_, row) in sight
+            .read
+            .snapshot
+            .scan(&crate::kinds::TABLE_RUN_MEASURE, b"")
+        {
+            let Some(stored) = decode_stored_measure(&row) else {
+                continue;
+            };
+            let measure = &stored.measure;
+            if !(sight.readers_cover_place)(&measure.place)
+                || !(sight.may_read_evidence)(&measure.place)
+            {
+                continue;
+            }
+            if !measure.dependencies.iter().any(|dep| {
+                let id = evidence_ref_id(&dep.key);
+                wanted.contains(&id) && !resolved.contains_key(&id)
+            }) {
+                continue;
+            }
+            let Some(probed) = probe_measure_sources(sight, &stored) else {
+                continue;
+            };
+            let before = resolved.len();
+            for src in probed.bindable {
+                let id = evidence_ref_id(&src);
+                if wanted.contains(&id) {
+                    resolved.entry(id).or_insert(src);
+                }
+            }
+            if resolved.len() != before {
+                accepted_records.extend(probed.records);
+            }
+            if resolved.len() == wanted.len() {
                 break;
             }
         }
-        if !matched_any {
-            continue;
-        }
-        let Some(probed) = probe_measure_sources(&sight, &stored) else {
-            continue;
-        };
-        let mut contributed = false;
-        for src in probed.bindable {
-            let id = evidence_ref_id(&src);
-            if wanted.contains(&id) && !resolved.contains_key(&id) {
-                resolved.insert(id, src);
-                contributed = true;
+
+        let mut rows = Vec::with_capacity(refs.len());
+        let mut seen = BTreeSet::new();
+        for r in refs {
+            let Some(key) = resolved.get(&r.id()) else {
+                return Err(Refusal::new(
+                    core_memory::words::NOT_SHOWN,
+                    "no backing evidence source stands for this reference",
+                ));
+            };
+            if seen.insert(key.clone()) {
+                rows.push(key.clone());
             }
         }
-        if contributed {
-            accepted_records.extend(probed.records);
-        }
-        if resolved.len() == wanted.len() {
-            break;
-        }
-    }
-
-    let mut rows = Vec::with_capacity(refs.len());
-    let mut seen = BTreeSet::new();
-    for r in refs {
-        let Some(key) = resolved.get(&r.id()) else {
-            return Err(Refusal::new(
-                core_memory::words::NOT_SHOWN,
-                "no backing evidence source stands for this reference",
-            ));
-        };
-        if seen.insert(key.clone()) {
-            rows.push(key.clone());
-        }
-    }
-    record_probed_sources(&sight, &accepted_records);
-    calls.header.memory.bind_goes_with(anchor, &rows)
+        record_probed_sources(sight, &accepted_records);
+        calls.header.memory.bind_goes_with(anchor, &rows)
+    })
 }
 
 macro_rules! overrides {

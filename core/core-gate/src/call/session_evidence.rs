@@ -13,7 +13,8 @@
 //!   fields at the reply boundary ONLY for each span's authenticated ingester or an Owner; other
 //!   place readers and nested consumers/search/models receive the usable `*`-masked view.
 
-use super::{BodyOut, Flight, Judged, Ran, ReadState, hands, run_body_with_input, shallow_read};
+pub(super) mod json;
+use super::{BodyOut, Flight, Judged, Ran, ReadState, run_body_with_input, shallow_read};
 use crate::Gate;
 use crate::kinds::{
     KIND_SESSION_BINDING, KIND_SESSION_KEPT, KIND_SESSION_SPAN, KIND_SESSION_UPLOAD,
@@ -37,6 +38,7 @@ use core_secret::session_evidence::{
     open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
     try_kept_snapshot_tag, try_upload_prefix_id, upload_prefix_id,
 };
+use json::{Json, json_escape_inner, locate_in_serialized_json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1568,10 +1570,7 @@ fn kept_ack_out(session: Id) -> BodyOut {
         next: None,
     })
     .expect("kept ack encodes");
-    BodyOut {
-        output,
-        ..piece_ack_out(0, Batch::new())
-    }
+    BodyOut::without_reads(output)
 }
 
 fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
@@ -1582,36 +1581,8 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
     })
     .expect("piece ack encodes");
     BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
         bound,
-        gate_ops: Vec::new(),
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        weighed: Default::default(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: None,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::without_reads(output)
     }
 }
 
@@ -2071,8 +2042,10 @@ fn run_talk_session_ingest(
                             kind,
                         });
                 }
-                Some(obj @ Json::Obj(_)) if binding_descriptor_id(obj).is_some() => {
-                    let field_binding = binding_descriptor_id(obj).expect("checked");
+                Some(obj @ Json::Obj(_)) => {
+                    let Some(field_binding) = binding_descriptor_id(obj) else {
+                        continue;
+                    };
                     blob_bindings
                         .entry(field_binding)
                         .or_default()
@@ -2192,11 +2165,7 @@ fn binding_descriptor_id(val: &Json) -> Option<Id> {
         match k.as_str() {
             "binding" => binding = json_as_id(v),
             "length" => has_len = matches!(v, Json::Num(_)),
-            "kind" => {
-                if !matches!(v, Json::Str(_)) {
-                    return None;
-                }
-            }
+            "kind" if matches!(v, Json::Str(_)) => {}
             _ => return None,
         }
     }
@@ -2204,53 +2173,16 @@ fn binding_descriptor_id(val: &Json) -> Option<Id> {
 }
 
 fn find_bound_ancestor<'a>(msg: &Json, sub_ptr: &'a str) -> Option<(&'a str, Id, &'a str)> {
-    let mut cut = sub_ptr.len();
-    while let Some(slash) = sub_ptr[..cut].rfind('/') {
-        if slash == 0 {
-            break;
+    for (slash, _) in sub_ptr
+        .rmatch_indices('/')
+        .take_while(|(slash, _)| *slash != 0)
+    {
+        let (ancestor, relative) = sub_ptr.split_at(slash);
+        if let Some(binding) = msg.pointer(ancestor).and_then(binding_descriptor_id) {
+            return Some((ancestor, binding, relative));
         }
-        let anc = &sub_ptr[..slash];
-        if let Some(val) = msg.pointer(anc)
-            && let Some(binding) = binding_descriptor_id(val)
-        {
-            return Some((anc, binding, &sub_ptr[slash..]));
-        }
-        cut = slash;
     }
     None
-}
-
-fn locate_in_serialized_json(
-    orig_anc: &Json,
-    rel_ptr: &str,
-    offset: u64,
-    length: u64,
-) -> Option<u64> {
-    let mut cloned = orig_anc.clone();
-    let start = usize::try_from(offset).ok()?;
-    let len = usize::try_from(length).ok()?;
-    let end = start.checked_add(len)?;
-    let orig_serialized = cloned.to_canonical_json_string();
-    let mut sentinel = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A__".to_owned();
-    let mut attempt = 0u32;
-    while orig_serialized.contains(&sentinel) {
-        attempt += 1;
-        sentinel = format!("__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A_{attempt}__");
-    }
-    let Some(Json::Str(s)) = cloned.pointer_mut(rel_ptr) else {
-        return None;
-    };
-    if end > s.len() || !s.is_char_boundary(start) || !s.is_char_boundary(end) {
-        return None;
-    }
-    s.replace_range(start..end, &sentinel);
-    let serialized = cloned.to_canonical_json_string();
-    let pos = serialized.find(&sentinel)?;
-    let masked = orig_serialized.as_bytes().get(pos..pos + len)?;
-    if !masked.iter().all(|&b| b == b'*') {
-        return None;
-    }
-    Some(pos as u64)
 }
 
 fn encode_session_read(doc: &Json) -> Option<Vec<u8>> {
@@ -2281,423 +2213,6 @@ fn json_to_bytes(val: &Json) -> Option<Vec<u8>> {
 
 fn bytes_to_json(bytes: &[u8]) -> Json {
     Json::Arr(bytes.iter().map(|b| Json::Num(b.to_string())).collect())
-}
-
-// ---- Minimal lossless RFC 8259 JSON value + RFC 6901 pointer (zero external crates) -----------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Num(String),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn parse(bytes: &[u8]) -> Result<Self, ()> {
-        let text = std::str::from_utf8(bytes).map_err(|_| ())?;
-        let mut p = JsonParser {
-            bytes: text.as_bytes(),
-            pos: 0,
-        };
-        p.skip_ws();
-        let val = p.parse_value()?;
-        p.skip_ws();
-        if p.pos == p.bytes.len() {
-            Ok(val)
-        } else {
-            Err(())
-        }
-    }
-
-    fn get(&self, key: &str) -> Option<&Json> {
-        let Json::Obj(entries) = self else {
-            return None;
-        };
-        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
-        let Json::Obj(entries) = self else {
-            return None;
-        };
-        entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    fn pointer(&self, ptr: &str) -> Option<&Json> {
-        if ptr.is_empty() {
-            return Some(self);
-        }
-        let rest = ptr.strip_prefix('/')?;
-        let mut cur = self;
-        for token in rest.split('/') {
-            let key = unescape_pointer_token(token);
-            cur = match cur {
-                Json::Obj(entries) => entries.iter().find(|(k, _)| k == &key).map(|(_, v)| v)?,
-                Json::Arr(items) => {
-                    let idx = key.parse::<usize>().ok()?;
-                    items.get(idx)?
-                }
-                _ => return None,
-            };
-        }
-        Some(cur)
-    }
-
-    fn pointer_mut(&mut self, ptr: &str) -> Option<&mut Json> {
-        if ptr.is_empty() {
-            return Some(self);
-        }
-        let rest = ptr.strip_prefix('/')?;
-        let mut cur = self;
-        for token in rest.split('/') {
-            let key = unescape_pointer_token(token);
-            cur = match cur {
-                Json::Obj(entries) => entries
-                    .iter_mut()
-                    .find(|(k, _)| k == &key)
-                    .map(|(_, v)| v)?,
-                Json::Arr(items) => {
-                    let idx = key.parse::<usize>().ok()?;
-                    items.get_mut(idx)?
-                }
-                _ => return None,
-            };
-        }
-        Some(cur)
-    }
-
-    fn to_json_string(&self) -> String {
-        let mut out = String::new();
-        self.write_json(&mut out);
-        out
-    }
-
-    /// Serializes with object keys sorted lexicographically, matching `serde_json::Value::to_string()`.
-    fn to_canonical_json_string(&self) -> String {
-        let mut out = String::new();
-        self.write_canonical_json(&mut out);
-        out
-    }
-
-    fn write_canonical_json(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(true) => out.push_str("true"),
-            Json::Bool(false) => out.push_str("false"),
-            Json::Num(n) => out.push_str(n),
-            Json::Str(s) => write_json_str(s, out),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_canonical_json(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(entries) => {
-                out.push('{');
-                let mut sorted: Vec<(&str, &Json)> =
-                    entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                sorted.sort_by(|a, b| a.0.cmp(b.0));
-                for (i, (k, v)) in sorted.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_str(k, out);
-                    out.push(':');
-                    v.write_canonical_json(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    fn write_json(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(true) => out.push_str("true"),
-            Json::Bool(false) => out.push_str("false"),
-            Json::Num(n) => out.push_str(n),
-            Json::Str(s) => write_json_str(s, out),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_json(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(entries) => {
-                out.push('{');
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_str(k, out);
-                    out.push(':');
-                    v.write_json(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-}
-
-fn unescape_pointer_token(token: &str) -> String {
-    if !token.contains('~') {
-        return token.to_owned();
-    }
-    token.replace("~1", "/").replace("~0", "~")
-}
-
-fn write_json_str_inner(s: &str, out: &mut String) {
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let b = c as u8;
-                out.push_str(&format!("\\u00{b:02x}"));
-            }
-            c => out.push(c),
-        }
-    }
-}
-
-fn json_escape_inner(bytes: &[u8]) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut out = String::with_capacity(text.len() + 8);
-    write_json_str_inner(text, &mut out);
-    Some(out.into_bytes())
-}
-
-fn write_json_str(s: &str, out: &mut String) {
-    out.push('"');
-    write_json_str_inner(s, out);
-    out.push('"');
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<Json, ()> {
-        self.skip_ws();
-        match self.peek().ok_or(())? {
-            b'n' => self.eat_lit(b"null").map(|()| Json::Null),
-            b't' => self.eat_lit(b"true").map(|()| Json::Bool(true)),
-            b'f' => self.eat_lit(b"false").map(|()| Json::Bool(false)),
-            b'"' => self.parse_string().map(Json::Str),
-            b'[' => self.parse_array(),
-            b'{' => self.parse_object(),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            _ => Err(()),
-        }
-    }
-
-    fn eat_lit(&mut self, lit: &[u8]) -> Result<(), ()> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<Json, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        Ok(Json::Num(s.to_owned()))
-    }
-
-    fn parse_string(&mut self) -> Result<String, ()> {
-        if self.peek() != Some(b'"') {
-            return Err(());
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b < 0x20 {
-                return Err(());
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = self.peek().ok_or(())?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let u1 = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&u1) {
-                            self.eat_lit(b"\\u")?;
-                            let u2 = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&u2) {
-                                return Err(());
-                            }
-                            let cp =
-                                0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
-                            out.push(char::from_u32(cp).ok_or(())?);
-                        } else {
-                            out.push(char::from_u32(u1 as u32).ok_or(())?);
-                        }
-                    }
-                    _ => return Err(()),
-                }
-                continue;
-            }
-            let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|_| ())?;
-            let ch = rest.chars().next().ok_or(())?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
-        }
-        Err(())
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, ()> {
-        let slice = self.bytes.get(self.pos..self.pos + 4).ok_or(())?;
-        let mut val = 0u16;
-        for &b in slice {
-            let d = match b {
-                b'0'..=b'9' => (b - b'0') as u16,
-                b'a'..=b'f' => (b - b'a' + 10) as u16,
-                b'A'..=b'F' => (b - b'A' + 10) as u16,
-                _ => return Err(()),
-            };
-            val = (val << 4) | d;
-        }
-        self.pos += 4;
-        Ok(val)
-    }
-
-    fn parse_array(&mut self) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Json::Arr(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(Json::Arr(items));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Json::Obj(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(());
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            entries.push((key, val));
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(Json::Obj(entries));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
 }
 
 #[cfg(test)]

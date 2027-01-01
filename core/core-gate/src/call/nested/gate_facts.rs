@@ -55,12 +55,7 @@ impl GateCalls<'_> {
                 ),
             ));
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         self.route_through(&gate, &call.port, None)?;
 
         let op = &call.operation;

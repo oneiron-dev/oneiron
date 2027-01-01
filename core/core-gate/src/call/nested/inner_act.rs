@@ -18,17 +18,13 @@ pub(super) struct InnerActPrep {
 
 impl<'g, G: CallSource> GateCalls<'g, G> {
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_inner_act(
         &self,
         verb: &Name,
         input: Vec<u8>,
         caller: InnerCaller,
-        fills: Option<(PortCall, CallId, u32)>,
-        bound: Option<(RowKey, core_base::fingerprint::Id)>,
         at: Option<Place>,
-        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
-        defer_stopped: bool,
+        route: InnerRoute,
     ) -> Result<InnerActPrep, InnerCall> {
         if let Some(refusal) = view_read::refuses(self, verb) {
             return Err(InnerCall::Refused(refusal));
@@ -41,19 +37,13 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             _ => None,
         };
         let (chain, of_first) = caller.with_proof(self.of_first);
-        let (fills, slot, fill_ordinal) = match fills {
-            Some((line, slot, ord)) => (Some(line), Some(slot), Some(ord)),
-            None => (None, None, None),
-        };
-        let (forward, forward_call, forward_ordinal) = match forward {
-            Some((carried, call, ord)) => (Some(carried), Some(call), Some(ord)),
-            None => (None, None, None),
-        };
-        let forwarded = forward.is_some();
-        let (call_id, ordinal) = match (slot, forward_call) {
-            (Some(slot), _) => (slot, fill_ordinal.unwrap_or(0)),
-            (None, Some(forward_call)) => (forward_call, forward_ordinal.unwrap_or(0)),
-            (None, None) => {
+        // Viewer reads disclose a refusal only after the served rows pass their disclosure checks.
+        let defer_stopped = matches!(route, InnerRoute::Viewer);
+        let forwarded = matches!(route, InnerRoute::Forward { .. });
+        let has_slot = matches!(route, InnerRoute::Fill { .. });
+        let (call_id, ordinal) = match &route {
+            InnerRoute::Fill { slot, .. } | InnerRoute::Forward { slot, .. } => *slot,
+            InnerRoute::Verb | InnerRoute::Viewer => {
                 let call = if let Some(key) = key {
                     CallId::of(&[
                         b"gate.nested.keyed",
@@ -100,12 +90,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
                 self.inner_refused(refusal.clone())
             });
         }
-        let Ok(gate) = self.gate.try_borrow_mut() else {
-            return Err(InnerCall::Refused(Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )));
-        };
+        let gate = self.try_gate_mut().map_err(InnerCall::Refused)?;
         let body_began = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let program_opening = if is_program && !forwarded {
             self.outer_program_owner
@@ -135,42 +120,12 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             proved_destination_places: self.header.proved_destination_places.clone(),
             ..Default::default()
         };
-        // The logical depth of a fill travels in the origin, also of a held fill, so a chain of
-        // fills held at each hop ends at the same bound as one stack of calls.
         let capture_dispatch = (self.pack == super::run_cut::spawn::DISPATCH_PACK
             && self.header.act.verb == super::run_cut::spawn::DISPATCH_SPAWN)
             .then(|| Box::new((req.input.clone(), req.place, chain.clone())));
-        let origin = match (
-            self.nested_origin(&gate, verb, chain, fills, bound, ordinal),
-            forward,
-        ) {
-            (
-                Ok(Origin::Nested {
-                    outer,
-                    chain,
-                    fills,
-                    in_fill,
-                    audience,
-                    bound,
-                    read,
-                    ordinal,
-                    ..
-                }),
-                Some(carried),
-            ) => Origin::Nested {
-                outer,
-                chain,
-                fills,
-                in_fill,
-                audience,
-                bound,
-                read,
-                carried: Some(carried),
-                ordinal,
-            },
-            (Ok(origin), _) => origin,
-            (Err(refusal), _) => return Err(InnerCall::Refused(refusal)),
-        };
+        let origin = self
+            .nested_origin(&gate, verb, chain, route, ordinal)
+            .map_err(InnerCall::Refused)?;
         drop(gate);
         Ok(InnerActPrep {
             prepared: Box::new(PreparedNested {
@@ -182,7 +137,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             post: InnerActPost {
                 call,
                 inner_held,
-                has_slot: slot.is_some(),
+                has_slot,
                 forwarded,
                 is_armers_program,
                 defer_stopped,
@@ -347,75 +302,21 @@ impl<'g> GateCalls<'g> {
         }
     }
 
-    /// One inner act of this body: a verb it called (`fills` is `None`), or the entry of the filler
-    /// of a port operation it called, with the slot that call took. `caller` sets the holders and
-    /// proof. `bound`: the row a fill is bound to, at the version this act's own view gave
-    /// ([`Self::bound_row`]). `at`: the place the body named for it ([`Self::place_named`]).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn inner_act(
         &self,
         verb: &Name,
         input: Vec<u8>,
         caller: impl Into<InnerCaller>,
-        fills: Option<(PortCall, CallId, u32)>,
-        bound: Option<(RowKey, core_base::fingerprint::Id)>,
         at: Option<Place>,
-        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
+        route: InnerRoute,
     ) -> InnerCall {
-        self.inner_act_with_stop_policy(
-            verb,
-            input,
-            caller.into(),
-            fills,
-            bound,
-            at,
-            forward,
-            false,
-        )
-    }
-
-    /// Runs an inner act for [`super::view_read::read`], deferring `calls.stopped` caching until
-    /// `enforce_served_viewer_read` approves the refusal.
-    pub(super) fn inner_act_for_view_read(
-        &self,
-        verb: &Name,
-        input: Vec<u8>,
-        caller: impl Into<InnerCaller>,
-        at: Option<Place>,
-    ) -> InnerCall {
-        self.inner_act_with_stop_policy(verb, input, caller.into(), None, None, at, None, true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn inner_act_with_stop_policy(
-        &self,
-        verb: &Name,
-        input: Vec<u8>,
-        caller: InnerCaller,
-        fills: Option<(PortCall, CallId, u32)>,
-        bound: Option<(RowKey, core_base::fingerprint::Id)>,
-        at: Option<Place>,
-        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
-        defer_stopped: bool,
-    ) -> InnerCall {
-        let prep = match self.prepare_inner_act(
-            verb,
-            input,
-            caller,
-            fills,
-            bound,
-            at,
-            forward,
-            defer_stopped,
-        ) {
+        let prep = match self.prepare_inner_act(verb, input, caller.into(), at, route) {
             Ok(prep) => prep,
             Err(call) => return call,
         };
-        let Ok(mut gate) = self.gate.try_borrow_mut() else {
-            return InnerCall::Refused(Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            ));
+        let mut gate = match self.try_gate_mut() {
+            Ok(gate) => gate,
+            Err(refusal) => return InnerCall::Refused(refusal),
         };
         let seq_before = gate.seq();
         let cut_scope =

@@ -1,6 +1,42 @@
-macro_rules! slot_wake_pause_current {
+use super::{CallSource, GateCalls, Id, Place, View};
+
+impl<'g, G: CallSource> GateCalls<'g, G> {
+    pub(super) fn conversation_keeper(&self) -> Option<std::cell::Ref<'_, &'g mut G>> {
+        if self.stopped.borrow().is_some() {
+            return None;
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let keeper = gate
+            .tables()
+            .keeper_of(&core_rows::conversation::PORT_CONVERSATION_KEEPER)?;
+        (keeper.name == self.pack).then_some(gate)
+    }
+
+    pub(super) fn check_member(
+        &self,
+        room: Id,
+        person: Id,
+        lookup: fn(&dyn View, &core_people::PeoplePart, Place, Id, Id) -> Option<bool>,
+    ) -> bool {
+        let Some(gate) = self.conversation_keeper() else {
+            return false;
+        };
+        let people = &gate.folded().people;
+        people.is_in(&core_people::PersonId(person))
+            && lookup(
+                &self.header.memory.act_view().whole(),
+                people,
+                self.place,
+                room,
+                person,
+            )
+            .unwrap_or(false)
+    }
+}
+
+macro_rules! overrides {
     () => {
-        fn wake_pause_current(&self, note: core_base::fingerprint::Id) -> bool {
+        fn wake_pause_current(&self, note: Id) -> bool {
             if !matches!(self.pack.as_str(), "talk" | "tools") {
                 return false;
             }
@@ -15,26 +51,13 @@ macro_rules! slot_wake_pause_current {
                     &(self.header.owners)(),
                 )
         }
-    };
-}
-pub(super) use slot_wake_pause_current;
 
-macro_rules! slot_turn_making_model {
-    () => {
         fn turn_making_model(&self, row: &RowKey) -> Option<String> {
-            use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
-
-            if row.table != TABLE_TURN || self.stopped.borrow().is_some() {
+            use core_rows::conversation::TABLE_TURN;
+            if row.table != TABLE_TURN {
                 return None;
             }
-            let gate = self.gate.try_borrow().ok()?;
-            if !gate
-                .tables
-                .keeper_of(&PORT_CONVERSATION_KEEPER)
-                .is_some_and(|pin| pin.name == self.pack)
-            {
-                return None;
-            }
+            let _keeper = self.conversation_keeper()?;
             let view = self.header.memory.act_view();
             let stored = view.get(row)?;
             if stored.kind != TABLE_TURN {
@@ -43,33 +66,18 @@ macro_rules! slot_turn_making_model {
             model_reads::made_with_of_receipt(&view.whole(), stored.stamp.basis)
                 .map(|m| m.answered.unwrap_or(m.model))
         }
-    };
-}
-pub(super) use slot_turn_making_model;
 
-macro_rules! slot_room_has_member {
-    () => {
-        fn room_has_member(
-            &self,
-            room: core_base::fingerprint::Id,
-            person: core_base::fingerprint::Id,
-        ) -> bool {
-            self.check_room_member(room, person).unwrap_or(false)
+        fn room_has_member(&self, room: Id, person: Id) -> bool {
+            self.check_member(room, person, crate::call::room_at_place_has_member)
+        }
+
+        fn private_thread_has_member(&self, room: Id, person: Id) -> bool {
+            self.check_member(
+                room,
+                person,
+                crate::call::private_thread_at_place_has_member,
+            )
         }
     };
 }
-pub(super) use slot_room_has_member;
-
-macro_rules! slot_private_thread_has_member {
-    () => {
-        fn private_thread_has_member(
-            &self,
-            room: core_base::fingerprint::Id,
-            person: core_base::fingerprint::Id,
-        ) -> bool {
-            self.check_private_thread_member(room, person)
-                .unwrap_or(false)
-        }
-    };
-}
-pub(super) use slot_private_thread_has_member;
+pub(super) use overrides;

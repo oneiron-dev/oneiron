@@ -1,7 +1,7 @@
 //! Dispatch seat fill isolation (`dispatch.seat.run`), blind submission over `CoreCalls::forward`,
 //! logical-step slot binding, and authenticated `agentdef` read capture for `dispatch.spawn`.
 
-use super::{GateCalls, InnerCaller};
+use super::{GateCalls, InnerCaller, InnerRoute};
 use crate::Gate;
 use crate::call::run_cut::spawn::{
     AGENTDEF_GET, AGENTDEF_MADE_FROM, AGENTDEF_PACK, AGENTDEF_SEAT_OF, CapturedRead, DISPATCH_PACK,
@@ -64,12 +64,7 @@ impl GateCalls<'_> {
         if cut_ref.work != work.0 {
             return Err(not_entry());
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         let read = gate.read_state(self.times);
         let active = run_cut::verify_ref(&read, &cut_ref).map_err(|_| {
             Refusal::new(
@@ -154,7 +149,7 @@ impl GateCalls<'_> {
         input: &[u8],
         narrowing: &core_pack_api::Narrowing,
     ) -> InnerCall {
-        if let Some(refusal) = self.stopped.borrow().clone() {
+        if let Err(refusal) = self.ensure_running() {
             return InnerCall::Refused(refusal);
         }
         if self.blind_submitted.get() {
@@ -305,30 +300,12 @@ impl GateCalls<'_> {
             launch_cut_err: step_narrow_err,
             ..Default::default()
         };
-        let Ok(Origin::Nested {
-            outer,
-            chain,
-            fills,
-            in_fill,
-            audience,
-            bound,
-            read,
-            ordinal,
-            ..
-        }) = self.nested_origin(&gate, verb, chain, None, None, ordinal)
-        else {
-            return;
+        let route = InnerRoute::Forward {
+            carried,
+            slot: (call, ordinal),
         };
-        let origin = Origin::Nested {
-            outer,
-            chain,
-            fills,
-            in_fill,
-            audience,
-            bound,
-            read,
-            carried: Some(carried),
-            ordinal,
+        let Ok(origin) = self.nested_origin(&gate, verb, chain, route, ordinal) else {
+            return;
         };
         // Blind submission: target keeps its real Gate disposition and receipt; neither its
         // output, errors, view commits, nor read-inside metadata reach the seat filler.
