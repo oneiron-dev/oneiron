@@ -53,25 +53,32 @@ pub fn place_narrowness(place: &Place) -> u8 {
     1 + one(place.facet) + one(place.relationship) + one(place.project)
 }
 
-/// The pins the pack ships, all hot: grants, people, Settings, the dictionary of words (the word index's lists).
-/// NAMES[first-keys]: ROW.md names "first keys" among them, and no kind of the tree is one (see NOTES.md): no pin
-/// stands for it until it is named.
-pub fn shipped() -> Vec<Pin> {
-    let hot = |kind: &'static str| Pin {
+// NAMES[first-keys]: no kind names the first keys yet (see NOTES.md).
+const HOT_KINDS: [&str; 4] = ["grant", "people", "setting", "memory.index.words"];
+
+fn shipped_pins() -> impl Iterator<Item = Pin> {
+    HOT_KINDS.into_iter().map(|kind| Pin {
         on: PinOn::Kind(Name::new(kind)),
         rule: Rule::At(HOT.to_owned()),
-    };
-    vec![
-        hot("grant"),
-        hot("people"),
-        hot("setting"),
-        hot("memory.index.words"),
-    ]
+    })
 }
 
-/// True when `on` is a subject the pack ships a pin on.
+pub fn shipped() -> Vec<Pin> {
+    shipped_pins().collect()
+}
+
 pub fn is_shipped(on: &PinOn) -> bool {
-    shipped().iter().any(|pin| &pin.on == on)
+    matches!(on, PinOn::Kind(kind) if HOT_KINDS.contains(&kind.as_str()))
+}
+
+pub(crate) fn shipped_rule(on: &PinOn) -> Option<Rule> {
+    shipped_pins().find(|pin| &pin.on == on).map(|pin| pin.rule)
+}
+
+impl PlacedPin {
+    pub(crate) fn place_rank(&self) -> (u8, Place) {
+        (place_narrowness(&self.place), self.place)
+    }
 }
 
 /// True when the pin's keeping place holds `thing`'s place and its subject holds `thing`.
@@ -119,13 +126,9 @@ pub fn holding<'a>(pins: &'a [PlacedPin], thing: &Thing, small: bool) -> Option<
     let matches = |placed: &&PlacedPin| {
         covers(placed, thing) && (!small || matches!(placed.pin.on, PinOn::Thing(_)))
     };
-    pins.iter().filter(matches).max_by_key(|placed| {
-        (
-            narrowness(&placed.pin.on),
-            place_narrowness(&placed.place),
-            placed.place,
-        )
-    })
+    pins.iter()
+        .filter(matches)
+        .max_by_key(|placed| (narrowness(&placed.pin.on), placed.place_rank()))
 }
 
 /// The tier `rule` says for a thing the policy (or where it is) puts at `base`. "At least" a tier: the readier of
