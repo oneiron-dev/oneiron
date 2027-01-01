@@ -1114,6 +1114,14 @@ pub trait MemoryCalls {
     fn head_edited(&self, view: &dyn View, entity: EntityId) -> (Option<Version>, Option<(Moment, Id)>) {
         (self.read_at(view, DocumentId::head(entity), None).map(|read| read.version), self.document_edited(view, entity))
     }
+    /// ONE read of the head of `entity`'s document for a hit whose words are shown: the version and the text
+    /// [`MemoryCalls::read_at`] gives at `DocumentId::head(entity)`, and the newest row as
+    /// [`MemoryCalls::document_edited`] gives it. It can NOT reach more than those two reads, and each half is `None`
+    /// where its read is. The body given here asks the two; a Memory that reads a document's rows reads them once.
+    fn head_text_edited(&self, view: &dyn View, entity: EntityId) -> (Option<(Version, String)>, Option<(Moment, Id)>) {
+        let edited = self.document_edited(view, entity);
+        (self.read_at(view, DocumentId::head(entity), None).map(|read| (read.version, read.text)), edited)
+    }
     /// Need G37 (DOCED-CURSOR): the offset in the text of `document` at `at` (`None`: as it stands) where `cursor`
     /// stands: just after its character, or, where that character was deleted, where it stood among those that remain
     /// ([`DocumentRead::offset`] answers `None` for such a cursor). `None` where [`MemoryCalls::read_at`] gives no read,

@@ -657,6 +657,12 @@ impl Reader<'_> {
         Some((body, raw))
     }
 
+    /// Whether [`Self::document`] gives a live document, for a caller that wants none of its words.
+    fn gives_document(&self, entity: EntityId) -> bool {
+        self.document_rows(entity, false)
+            .is_some_and(|(body, raw)| crate::text_ops::head_reads(self.view, entity, &body, raw))
+    }
+
     fn document(&self, entity: EntityId, ignoring_archive: bool) -> Option<String> {
         let (body, raw) = self.document_rows(entity, ignoring_archive)?;
         crate::text_ops::read_text_at_with_entity(
@@ -742,6 +748,30 @@ pub fn read_document_acting_for_its_holder(
     entity: EntityId,
 ) -> Option<String> {
     Reader::new(view, own, Audience::OwnJob).document(entity, false)
+}
+
+/// Whether [`read_document_by_one_reader`] gives the document: the same judgement, with no text made.
+pub fn document_reads_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> bool {
+    Reader::new(view, own, Audience::Individual).gives_document(entity)
+}
+
+/// Whether [`read_document_for_its_caller`] gives the document.
+pub fn document_reads_for_its_caller(
+    view: &dyn View,
+    own: &ScopeValue,
+    caller: &ScopeValue,
+    entity: EntityId,
+) -> bool {
+    Reader::new(view, own, Audience::Caller(caller)).gives_document(entity)
+}
+
+/// Whether [`read_document_acting_for_its_holder`] gives the document.
+pub fn document_reads_acting_for_its_holder(
+    view: &dyn View,
+    own: &ScopeValue,
+    entity: EntityId,
+) -> bool {
+    Reader::new(view, own, Audience::OwnJob).gives_document(entity)
 }
 
 /// Read the version pinned by this entity row, even if the head has moved.

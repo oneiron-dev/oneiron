@@ -38,6 +38,7 @@ use core_rows::readers::Readers;
 use core_rows::scope::Place;
 use core_secret::{FileKey, SealPurpose};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 
@@ -440,6 +441,10 @@ struct Filter {
     hashes: u8,
 }
 
+/// The marks of one slot in every filter, hashed at the first file whose ends hold the slot and no more than once
+/// for the files one read asks.
+pub(crate) type Marks = OnceCell<(u64, u64)>;
+
 fn marks_of(slot: &Slot) -> (u64, u64) {
     let table = slot.table.as_str().as_bytes();
     let mut text = Vec::with_capacity(2 + table.len() + slot.key.len());
@@ -478,11 +483,11 @@ impl Filter {
         (first.wrapping_add(u64::from(n).wrapping_mul(step)) % bits) as usize
     }
 
-    fn may_hold(&self, slot: &Slot) -> bool {
+    fn may_hold(&self, slot: &Slot, marks: &Marks) -> bool {
         if self.bits.is_empty() {
             return false;
         }
-        let marks = marks_of(slot);
+        let marks = *marks.get_or_init(|| marks_of(slot));
         (0..self.hashes).all(|n| {
             let bit = self.bit(marks, n);
             self.bits[bit / 8] & (1 << (bit % 8)) != 0
@@ -1347,11 +1352,16 @@ impl PageFile {
     /// The page that holds `slot` if the file holds it. `None` is "not here", answered from the
     /// first keys and the filter with no read of the disk.
     pub fn page_of(&self, slot: &Slot) -> Option<u32> {
+        self.page_of_marked(slot, &Marks::new())
+    }
+
+    /// [`PageFile::page_of`] for a read that asks more than one file for `slot`: `marks` are that slot's alone.
+    pub fn page_of_marked(&self, slot: &Slot, marks: &Marks) -> Option<u32> {
         // Both ends first, the filter after them: it hashes the slot, and a pass asks every file of
         // bodies for each body that left its page.
         let begun = self.pages.first().is_some_and(|page| page.first <= *slot);
         let within = begun && self.last.as_ref().is_some_and(|last| slot <= last);
-        if !within || !self.filter.may_hold(slot) {
+        if !within || !self.filter.may_hold(slot, marks) {
             return None;
         }
         self.pages

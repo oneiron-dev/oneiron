@@ -1035,6 +1035,19 @@ impl NarrowedView {
         self.gives_as(&self.body, key, &row, heard)
     }
 
+    /// The row at `key` where this view gives it ([`View::get`]), not yet recorded as served: what an index judges an
+    /// entry by before it takes the row. [`Self::hand_judged`] hands it.
+    pub(crate) fn judged(&self, key: &RowKey) -> Option<Row> {
+        let row = self.base.borrow().get(key)?;
+        self.gives(key, &row).then_some(row)
+    }
+
+    /// The row [`Self::judged`] gave at `key`, recorded and handed as [`View::get`] hands it.
+    pub(crate) fn hand_judged(&self, key: &RowKey, row: Row) -> Row {
+        self.record_given(key, &row);
+        self.handed(key, row)
+    }
+
     /// The step profile's handle of the call this view was made for, when its snapshot carries one.
     pub(crate) fn steps(&self) -> Option<core_rows::time::StepHandle> {
         self.base.borrow().steps()
@@ -1791,18 +1804,17 @@ impl NarrowedView {
         let scope = reader.value_for_document_in(view, entity);
         match held {
             HeldFor::Itself => {
-                core_memory::read_document_by_one_reader(view, &scope, entity).is_some()
+                core_memory::document_reads_by_one_reader(view, &scope, entity)
             }
             HeldFor::Caller => self
                 .readers
                 .first()
                 .map(|caller| caller.value_for_document_in(view, entity))
                 .is_some_and(|caller| {
-                    core_memory::read_document_for_its_caller(view, &scope, &caller, entity)
-                        .is_some()
+                    core_memory::document_reads_for_its_caller(view, &scope, &caller, entity)
                 }),
             HeldFor::OwnJob => {
-                core_memory::read_document_acting_for_its_holder(view, &scope, entity).is_some()
+                core_memory::document_reads_acting_for_its_holder(view, &scope, entity)
             }
         }
     }

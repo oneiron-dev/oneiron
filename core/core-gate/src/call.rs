@@ -6449,7 +6449,8 @@ fn write(
     // The packs' needs SUM-HELD-UNKEPT, MR-6 and H2D: an answer its verb says is not kept is handed ONCE to the act
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
-    let handed = hands_answer.then(|| {
+    // Made only where a row waits for it (`Flight::answer_waited_on`): it reads again every row the act was made from.
+    let handed = (hands_answer && f.answer_waited_on(&read.snapshot)).then(|| {
         waiting::Handed::of(
             output.clone(),
             &f.origin,

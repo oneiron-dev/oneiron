@@ -148,8 +148,9 @@ pub use moves::{
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, WordCorpusStats, believed_about, claims_about,
-    count_rows, document_given_to_one_reader, erase_target, narrow_hits, plain_search,
-    read_by_kind, read_by_place, read_by_time, read_claim, read_document,
+    count_rows, document_given_to_one_reader, document_reads_acting_for_its_holder,
+    document_reads_by_one_reader, document_reads_for_its_caller, erase_target, narrow_hits,
+    plain_search, read_by_kind, read_by_place, read_by_time, read_claim, read_document,
     read_document_acting_for_its_holder, read_document_at, read_document_by_one_reader,
     read_document_for_its_caller, read_entity_seen, read_named_text_by_each_reader, read_page,
     read_record, read_row, read_row_acting_for_its_holder, read_row_by_one_reader,

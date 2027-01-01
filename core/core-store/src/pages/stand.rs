@@ -9,7 +9,9 @@
 //! and the erase waits for nobody.
 
 use super::cache::Cache;
-use super::file::{BodyAt, Entry, FileName, Held, Page, PageFile, Passed, Slot, TOGETHER, Unread};
+use super::file::{
+    BodyAt, Entry, FileName, Held, Marks, Page, PageFile, Passed, Slot, TOGETHER, Unread,
+};
 use super::merge::Run;
 use super::{Listed, PART_BODY, PART_INDEX};
 use crate::BlobHash;
@@ -473,10 +475,11 @@ impl Stand {
         mut page_of: impl FnMut(&Open, &PageFile, u32) -> Result<Option<Arc<Page>>, Unread>,
     ) -> Result<Vec<u8>, Unread> {
         let slot = body_slot(row);
+        let marks = Marks::new();
         let mut unread = None;
         for open in bodies {
             for copy in open.readers(&self.cache) {
-                let Some(number) = copy.page_of(&slot) else {
+                let Some(number) = copy.page_of_marked(&slot, &marks) else {
                     continue;
                 };
                 let asleep =
@@ -521,10 +524,11 @@ impl Stand {
     /// the filters alone: of the newest file of bodies that may hold it, in the copy read first.
     pub fn body_page_of(&self, row: &Slot) -> Option<(&PageFile, u32)> {
         let slot = body_slot(row);
+        let marks = Marks::new();
         self.bodies
             .iter()
             .flat_map(|open| open.readers(&self.cache))
-            .find_map(|copy| Some((copy, copy.page_of(&slot)?)))
+            .find_map(|copy| Some((copy, copy.page_of_marked(&slot, &marks)?)))
     }
 
     /// A pass is about to take the bodies of the rows at `slots`: the pages that hold them, but for
@@ -700,13 +704,15 @@ impl Stand {
     /// What the files hold under `slot`: the entry of the newest file that has one, which may
     /// say the slot is gone. `None` is "not here".
     pub fn get(&self, slot: &Slot) -> Result<Option<Entry>, Unread> {
+        let marks = Marks::new();
         for open in self.of(slot.part) {
-            let held = super::entry_at(
+            let held = super::entry_at_marked(
                 self.files.as_ref(),
                 &self.key,
                 &self.cache,
                 &open.file,
                 slot,
+                &marks,
             )?;
             if held.is_some() {
                 return Ok(held);
@@ -717,9 +723,10 @@ impl Stand {
 
     /// False when no file can hold `slot`: answered by the first keys and the filters, with no read.
     pub fn may_hold(&self, slot: &Slot) -> bool {
+        let marks = Marks::new();
         self.of(slot.part)
             .iter()
-            .any(|open| open.file.page_of(slot).is_some())
+            .any(|open| open.file.page_of_marked(slot, &marks).is_some())
     }
 
     /// Whether any file could hold a slot of the table, without reading a page.

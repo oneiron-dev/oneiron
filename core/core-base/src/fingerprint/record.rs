@@ -17,7 +17,7 @@
 //! arbitrary order (a `HashSet`, or a `Vec` built from a `HashMap`): a hashed type uses
 //! `BTreeSet` or sorts first, as with every serde format.
 
-use rmpv::Value;
+use rmpv::{Value, ValueRef};
 use std::fmt;
 
 /// The bits every NaN is written with.
@@ -66,7 +66,8 @@ pub fn canonical_bytes<T: serde::Serialize + ?Sized>(
     let named = rmp_serde::to_vec_named(record)
         .map_err(|error| CanonicalBytesError::Encode(error.to_string()))?;
     let mut reader = named.as_slice();
-    let value = rmpv::decode::read_value(&mut reader)
+    // Borrowed: the strings and binaries are written from `named` itself.
+    let value = rmpv::decode::read_value_ref(&mut reader)
         .map_err(|error| CanonicalBytesError::Encode(error.to_string()))?;
     let mut canonical = Vec::with_capacity(named.len());
     write_canonical(&value, &mut canonical)?;
@@ -82,15 +83,15 @@ pub fn canonical_bytes<T: serde::Serialize + ?Sized>(
 /// [`CanonicalBytesError::DuplicateKey`] when a map holds two equal keys.
 pub fn canonical_value_bytes(value: &Value) -> Result<Vec<u8>, CanonicalBytesError> {
     let mut canonical = Vec::new();
-    write_canonical(value, &mut canonical)?;
+    write_canonical(&value.as_ref(), &mut canonical)?;
     Ok(canonical)
 }
 
-fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<(), CanonicalBytesError> {
+fn write_canonical(value: &ValueRef<'_>, out: &mut Vec<u8>) -> Result<(), CanonicalBytesError> {
     match value {
-        Value::Nil => rmp::encode::write_nil(out).map_err(write_failed)?,
-        Value::Boolean(flag) => rmp::encode::write_bool(out, *flag).map_err(write_failed)?,
-        Value::Integer(integer) => match integer.as_u64() {
+        ValueRef::Nil => rmp::encode::write_nil(out).map_err(write_failed)?,
+        ValueRef::Boolean(flag) => rmp::encode::write_bool(out, *flag).map_err(write_failed)?,
+        ValueRef::Integer(integer) => match integer.as_u64() {
             Some(unsigned) => {
                 rmp::encode::write_uint(out, unsigned).map_err(write_failed)?;
             }
@@ -101,27 +102,27 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<(), CanonicalByte
                 rmp::encode::write_sint(out, signed).map_err(write_failed)?;
             }
         },
-        Value::F32(float) => write_float(f64::from(*float), out),
-        Value::F64(float) => write_float(*float, out),
-        Value::String(text) => {
+        ValueRef::F32(float) => write_float(f64::from(*float), out),
+        ValueRef::F64(float) => write_float(*float, out),
+        ValueRef::String(text) => {
             // The raw bytes under the string marker, valid UTF-8 or not: a string
             // never becomes a binary, as `rmpv::encode::write_value` would make it.
             let bytes = text.as_bytes();
             rmp::encode::write_str_len(out, header_len(bytes.len())?).map_err(write_failed)?;
             out.extend_from_slice(bytes);
         }
-        Value::Binary(bytes) => {
+        ValueRef::Binary(bytes) => {
             rmp::encode::write_bin_len(out, header_len(bytes.len())?).map_err(write_failed)?;
             out.extend_from_slice(bytes);
         }
-        Value::Array(items) => {
+        ValueRef::Array(items) => {
             rmp::encode::write_array_len(out, header_len(items.len())?).map_err(write_failed)?;
             for item in items {
                 write_canonical(item, out)?;
             }
         }
-        Value::Map(entries) => write_map(entries, out)?,
-        Value::Ext(kind, data) => {
+        ValueRef::Map(entries) => write_map(entries, out)?,
+        ValueRef::Ext(kind, data) => {
             rmp::encode::write_ext_meta(out, header_len(data.len())?, *kind)
                 .map_err(write_failed)?;
             out.extend_from_slice(data);
@@ -134,18 +135,28 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<(), CanonicalByte
 ///
 /// Only the keys are encoded apart; each value is written straight into `out`, so a
 /// value nested in many maps is written once, not copied at every level.
-fn write_map(entries: &[(Value, Value)], out: &mut Vec<u8>) -> Result<(), CanonicalBytesError> {
+fn write_map(
+    entries: &[(ValueRef<'_>, ValueRef<'_>)],
+    out: &mut Vec<u8>,
+) -> Result<(), CanonicalBytesError> {
+    let mut keys = Vec::new();
     let mut keyed = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        keyed.push((canonical_value_bytes(key)?, value));
+        let from = keys.len();
+        write_canonical(key, &mut keys)?;
+        keyed.push((from..keys.len(), value));
     }
-    keyed.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-    if keyed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+    let key = |at: &std::ops::Range<usize>| &keys[at.clone()];
+    keyed.sort_unstable_by(|(left, _), (right, _)| key(left).cmp(key(right)));
+    if keyed
+        .windows(2)
+        .any(|pair| key(&pair[0].0) == key(&pair[1].0))
+    {
         return Err(CanonicalBytesError::DuplicateKey);
     }
     rmp::encode::write_map_len(out, header_len(keyed.len())?).map_err(write_failed)?;
-    for (key_bytes, value) in keyed {
-        out.extend_from_slice(&key_bytes);
+    for (at, value) in &keyed {
+        out.extend_from_slice(key(at));
         write_canonical(value, out)?;
     }
     Ok(())

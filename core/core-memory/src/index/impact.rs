@@ -153,8 +153,9 @@ enum Count {
 /// hundred where the view is asked for the row of each.
 const POSTINGS_A_LOOK: usize = 128;
 
-/// No posting of the row scored yet.
-const NONE_SCORED: u32 = u32::MAX;
+/// No posting of the row scored yet. A document is kept as its number and one, so that none is zero and the
+/// allocator clears the whole at no cost of its own.
+const NONE_SCORED: u32 = 0;
 
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
@@ -193,7 +194,8 @@ impl<'a> Search<'a> {
     fn gives(&self, document: u32) -> bool {
         let mut judged = self.judged.borrow_mut();
         if judged.is_empty() {
-            judged.resize(self.pages.len() * PAGE, UNASKED);
+            // Zeroed by the allocator, which for a large vault hands pages nobody has touched yet.
+            *judged = vec![UNASKED; self.pages.len() * PAGE];
         }
         let said = &mut judged[document as usize];
         if *said == UNASKED {
@@ -362,49 +364,50 @@ impl<'a> Search<'a> {
         let mut scores = vec![0f64; self.pages.len() * PAGE];
         let mut last = vec![NONE_SCORED; self.pages.len() * PAGE];
         let mut found = Vec::new();
+        // The postings of one term that count, read once for its frequency and its scores.
+        let mut counted = Vec::new();
         for term in terms {
             let lots = self.index.lots(&term);
             // Old segments can still name deleted documents (NO_FACET). Even if all live
             // facets are visible, count only their postings, not the raw length of a lot.
-            let df: usize = self
-                .parts(&lots)
-                .map(|part| self.kept(part, &counts, any_each).count())
-                .sum();
-            let weight = idf(corpus.documents, df as u64);
+            counted.clear();
             for part in self.parts(&lots) {
-                for (document, frequency, page, at) in self.kept(part, &counts, any_each) {
-                    let frequency = match frequency {
-                        LARGE => self.index.frequency_in(document, &term),
-                        packed => unpacked(packed),
-                    };
-                    let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);
-                    if score <= 0.0 || !score.is_finite() {
+                counted.extend(self.kept(part, &counts, any_each));
+            }
+            let weight = idf(corpus.documents, counted.len() as u64);
+            let in_time = counted.chunks(POSTINGS_A_LOOK).take_while(|_| !self.view.past_deadline());
+            for &(document, frequency, page, at) in in_time.flatten() {
+                let frequency = match frequency {
+                    LARGE => self.index.frequency_in(document, &term),
+                    packed => unpacked(packed),
+                };
+                let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);
+                if score <= 0.0 || !score.is_finite() {
+                    continue;
+                }
+                // Postings of one row in more than one document score as one; each is asked of the view first. A
+                // document alone in its row is asked once, when its hit is given.
+                let first = page.scored_as[at];
+                let (sum, last) = (&mut scores[first as usize], &mut last[first as usize]);
+                if *last == NONE_SCORED {
+                    if first != document && !self.gives(document) {
                         continue;
                     }
-                    // Postings of one row in more than one document score as one; each is asked of the view first. A
-                    // document alone in its row is asked once, when its hit is given.
-                    let first = page.scored_as[at];
-                    let (sum, last) = (&mut scores[first as usize], &mut last[first as usize]);
-                    if *last == NONE_SCORED {
-                        if first != document && !self.gives(document) {
-                            continue;
-                        }
-                        found.push(first);
-                    } else if first != document || *last != document {
-                        if !self.gives(document) {
-                            continue;
-                        }
-                        // Until now the first scored alone and was not asked.
-                        if *last == first && !self.gives(first) {
-                            *sum = 0.0;
-                        }
+                    found.push(first);
+                } else if first != document || *last != document + 1 {
+                    if !self.gives(document) {
+                        continue;
                     }
-                    *sum += score;
-                    *last = document;
+                    // Until now the first scored alone and was not asked.
+                    if *last == first + 1 && !self.gives(first) {
+                        *sum = 0.0;
+                    }
                 }
+                *sum += score;
+                *last = document + 1;
             }
         }
-        let found = found.into_iter().map(|first| (scores[first as usize], last[first as usize])).collect();
+        let found = found.into_iter().map(|first| (scores[first as usize], last[first as usize] - 1)).collect();
         self.give(found, query.limit, each);
     }
 

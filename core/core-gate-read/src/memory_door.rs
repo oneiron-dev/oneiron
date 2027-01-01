@@ -446,10 +446,8 @@ impl ActMemory<'_> {
     fn plain_head(&self, entity: EntityId) -> Option<core_memory::index::DocumentHeadSummary> {
         use core_memory::index::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
         let key = core_memory::entity_key(entity);
-        if !self.shown(&key) {
-            return None;
-        }
-        let stored = self.0.whole().get(&doc_head_key(entity))?;
+        let row = self.0.get(&key)?;
+        let stored = self.0.base_ref().get(&doc_head_key(entity))?;
         let head = stored.read::<DocumentHeadSummary>()?;
         if stored.kind != TABLE_DOC_HEAD
             || !head.uniform_plain
@@ -458,7 +456,7 @@ impl ActMemory<'_> {
         {
             return None;
         }
-        let (row, body) = narrowed::read_entity_seen(self.0, entity)?;
+        let (row, body) = narrowed::entity_seen(self.0, &key, row)?;
         (head.of.place == row.place
             && stored.place == row.place
             && head.of.level == body.level
@@ -1062,6 +1060,21 @@ impl MemoryCalls for ActMemory<'_> {
             version.filter(|_| core_memory::narrowed::read_entity_seen(self.0, entity).is_some()),
             edited,
         )
+    }
+    /// [`Self::read_at`]'s head and [`Self::document_edited`], judged as they are and over one scan of the document's
+    /// rows. A document that is not given whole has no text here, and its newest edit as that read says.
+    fn head_text_edited(
+        &self,
+        handed: &dyn View,
+        entity: EntityId,
+    ) -> (
+        Option<(Version, String)>,
+        Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>,
+    ) {
+        match self.document_given_rows(entity) {
+            Some(scanned) => core_memory::text_ops::head_text_edited_scanned(self.0, entity, scanned),
+            None => (None, self.document_edited(handed, entity)),
+        }
     }
     /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.
     fn version_written(
@@ -1695,6 +1708,8 @@ impl MemoryCalls for ActMemory<'_> {
         let steps = self.0.steps();
         let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Time));
         core_memory::index::order_kept().then(|| {
+            // The row an entry was judged by is the row its read hands: one read of it, not two.
+            let judged = std::cell::RefCell::new(None);
             let (entries, next) = core_memory::index::newest_entries(
                 self.0,
                 &at.place,
@@ -1703,8 +1718,18 @@ impl MemoryCalls for ActMemory<'_> {
                 None,
                 after,
                 limit,
-                &|of| self.0.gives_heard(&of.row, None) && place_admits(&of.place),
-                &|key| narrowed::read_row(self.0, key),
+                &|of| {
+                    let row = self.0.judged(&of.row).filter(|_| place_admits(&of.place));
+                    let given = row.is_some();
+                    *judged.borrow_mut() = row.map(|row| (of.row.clone(), row));
+                    given
+                },
+                &|key| match judged.take() {
+                    Some((of, row)) if of == *key => {
+                        narrowed::row_seen(self.0, key, self.0.hand_judged(key, row))
+                    }
+                    _ => narrowed::read_row(self.0, key),
+                },
             );
             let entries = entries
                 .into_iter()

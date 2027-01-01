@@ -22,6 +22,7 @@ use core_rows::store::{
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use std::cell::{Cell, LazyCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The kind of an operation's row, in `memory.document` beside the edits of the old door.
@@ -992,7 +993,8 @@ fn fold_places(
         chosen.insert(*id, ops.get(id)?);
     }
     let depth = depths(chosen.iter())?;
-    let base_places: HashSet<CharId> = base.iter().map(|(place, _)| *place).collect();
+    // Made when an operation first hangs on a character of no operation placed before it: most texts have none.
+    let base_places = LazyCell::new(|| base.iter().map(|(place, _)| *place).collect::<HashSet<CharId>>());
     // In causal order, so an anchor is placed before every run that hangs on it.
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort_unstable();
@@ -1008,8 +1010,8 @@ fn fold_places(
             continue;
         };
         if op.after.is_some_and(|after| {
-            !base_places.contains(&after)
-                && lens.get(&after.op).is_none_or(|l| after.index >= *l)
+            lens.get(&after.op).is_none_or(|l| after.index >= *l)
+                && !base_places.contains(&after)
         }) {
             skipped.push(id);
             continue;
@@ -1093,9 +1095,19 @@ fn fold_places(
         });
     }
 
+    // The characters of one edit of the base stand together: what was deleted of it is looked up once.
+    let last = Cell::new(None::<(OpId, &[CharSpan])>);
+    let deleted_of = |id: &OpId| match last.get() {
+        Some((of, spans)) if of == *id => spans,
+        _ => {
+            let spans = deleted(id);
+            last.set(Some((*id, spans)));
+            spans
+        }
+    };
     let base_shown = |place: &CharId, c: Option<char>| {
         c.filter(|_| {
-            !deleted(&place.op)
+            !deleted_of(&place.op)
                 .iter()
                 .any(|span| span.from <= place.index && place.index < span.to)
         })
@@ -1290,6 +1302,44 @@ pub fn read_text_at_with_entity(
     Loaded::from_scanned(view, document.entity, doc, Some(named)).read_text(view, document, at)
 }
 
+/// Whether [`read_text_at_with_entity`] gives the text of the head: the line and its version are whole. No text is made.
+pub(crate) fn head_reads(
+    view: &dyn View,
+    entity: EntityId,
+    entity_body: &EntityBody,
+    scanned: Vec<(Vec<u8>, Row)>,
+) -> bool {
+    let doc = scan_document(view, entity, Some(scanned));
+    let named = entity_body.text_version.as_ref().and_then(Version::pin);
+    let loaded = Loaded::from_scanned(view, entity, doc, Some(named));
+    loaded.line_now(view, DocumentId::head(entity)).is_some_and(|version| {
+        // The fold gives a text of every set that is closed and in causal order ([`fold_places`]).
+        closure(&loaded.ops, &version)
+            .is_some_and(|set| depths(set.iter().map(|id| (id, &loaded.ops[id]))).is_some())
+    })
+}
+
+/// The head of a document read once, for a caller that established that the view gives the document whole: its version
+/// and text as [`read_at`] gives them (no place of a character), and its newest row as [`document_edited_scanned`] does.
+pub fn head_text_edited_scanned(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> (Option<(Version, String)>, Option<(Moment, Id)>) {
+    let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
+    let edited = newest_of(&rows);
+    let read = || {
+        let (_, body) = crate::narrowed::read_entity_seen(view, entity)?;
+        let named = body.text_version.as_ref().and_then(Version::pin);
+        let doc = scan_document(view, entity, Some(rows));
+        let loaded = Loaded::from_scanned(view, entity, doc, Some(named));
+        let version = loaded.line_now(view, DocumentId::head(entity))?;
+        let text = loaded.read_version(&version, FoldNeed::TEXT)?.text;
+        Some((version, text))
+    };
+    (read(), edited)
+}
+
 /// Text-only variant of [`read_at`]: skips building `places` and `order`.
 pub fn read_text_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<String> {
     let (_, body) = entity_of(view, document)?;
@@ -1303,10 +1353,13 @@ pub fn document_edited_scanned(
     entity: EntityId,
     scanned: Option<Vec<(Vec<u8>, Row)>>,
 ) -> Option<(Moment, Id)> {
-    let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
-    rows.into_iter()
+    newest_of(&scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())))
+}
+
+fn newest_of(rows: &[(Vec<u8>, Row)]) -> Option<(Moment, Id)> {
+    rows.iter()
         .filter_map(|(k, row)| {
-            crate::keys::in_document(&RowKey::new(TABLE_DOCUMENT, k), &row)
+            crate::keys::in_document(&RowKey::new(TABLE_DOCUMENT, k.clone()), row)
                 .then_some((row.stamp.when, row.stamp.who))
         })
         .max_by_key(|(when, _)| *when)

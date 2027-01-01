@@ -28,7 +28,7 @@ mod tests;
 use crate::files::StoreFiles;
 use cache::Cache;
 use core_secret::FileKey;
-use file::{Entry, FileName, Page, PageFile, Slot, TOGETHER, Unread, Written};
+use file::{Entry, FileName, Marks, Page, PageFile, Slot, TOGETHER, Unread, Written};
 use packing::{CopyPacking, CopyPlace};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -269,7 +269,19 @@ pub(crate) fn entry_at(
     file: &PageFile,
     slot: &Slot,
 ) -> Result<Option<Entry>, Unread> {
-    let Some(number) = file.page_of(slot) else {
+    entry_at_marked(files, key, cache, file, slot, &Marks::new())
+}
+
+/// [`entry_at`] for a read that asks more than one file for `slot` ([`PageFile::page_of_marked`]).
+pub(crate) fn entry_at_marked(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    cache: &Cache,
+    file: &PageFile,
+    slot: &Slot,
+    marks: &Marks,
+) -> Result<Option<Entry>, Unread> {
+    let Some(number) = file.page_of_marked(slot, marks) else {
         return Ok(None);
     };
     let page = cache.page(file.name(), number, || file.read_page(files, key, number))?;
