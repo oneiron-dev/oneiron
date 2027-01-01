@@ -14,6 +14,7 @@ pub mod ingest_error;
 pub mod normalized;
 pub mod note_markdown;
 pub mod okf_form;
+pub mod route;
 pub mod session;
 pub mod speech_steps;
 
@@ -61,6 +62,12 @@ pub mod kinds {
     pub const DOCUMENT: Name = Name::new("import.document");
     /// Native session ledger: content-free ids, hashes and room links for `import.session`, staying after an erase.
     pub const SESSION_LEDGER: Name = Name::new("import.session_ledger");
+    /// One chunk of a document: an Entity with the chunk's text, found by its words AND by its vector. Written from
+    /// its document and its source, and erased with either.
+    pub const CHUNK: Name = Name::new("import.chunk");
+    /// A project's repository, by the name the Git organ serves it under: ids, a name and a flag. No path of any
+    /// machine: where the repository's files are is each machine's own to know.
+    pub const REPO_BINDING: Name = Name::new("import.repo_binding");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -81,6 +88,13 @@ pub mod verbs {
     pub const ARCHIVE_CHECK: Name = Name::new("import.archive.check");
     /// Import or resume one whole coding-agent session through Talk's keeper.
     pub const SESSION: Name = Name::new("import.session");
+    /// What a host's scan of a watched folder found changed: new lands, changed supersedes, gone retracts.
+    pub const FOLDER_DELTA: Name = Name::new("import.folder.delta");
+    /// The chunks and documents at the call's place that a query finds, by the core's word and vector index.
+    pub const SEARCH: Name = Name::new("import.search");
+    /// Binds a project to its repository by name; lists the bindings.
+    pub const REPO_BIND: Name = Name::new("import.repo.bind");
+    pub const REPO_LIST: Name = Name::new("import.repo.list");
 }
 
 /// Its Setting keys.
@@ -100,6 +114,9 @@ pub mod keys {
     /// How far what one attached source brings is trusted, `standard` until it is set: one value at the row of each
     /// source ([`super::kinds::SOURCE`]), and none that covers two.
     pub const SOURCE_LEVEL: Name = Name::new("import.source.level");
+    /// The vault's own routing rules, read after a source's: a list of maps, each `field` (`name`, `text`, `type` or
+    /// `tag`), `contains` and `project`. Empty by default.
+    pub const ROUTE_RULES: Name = Name::new("import.route.rules");
 }
 
 /// The job that rescans every standing source another pack fills: new lands, changed supersedes, gone retracts.
@@ -183,6 +200,15 @@ pub mod words {
     pub const KEEPER_UNAVAILABLE: Name = Name::new("import.keeper_unavailable");
     /// A supplied room/turn or trusted work id does not match the caller or visible work.
     pub const ATTACH_REFUSED: Name = Name::new("import.attach_refused");
+    /// An id of a folder delta is no path inside its folder (it starts at a machine's root, climbs out or names a
+    /// drive): nothing of the delta is taken, and no path of a machine is kept.
+    pub const HOST_PATH: Name = Name::new("import.host_path_refused");
+    /// A folder delta for a source that is not a watched folder's (`Format::FolderDelta`), or a run of one that is.
+    pub const NOT_A_FOLDER_SOURCE: Name = Name::new("import.not_a_folder_source");
+    /// A repository's name that is no name (it holds a slash, a backslash or two dots, or is a path of a machine).
+    pub const REPO_NAME_REFUSED: Name = Name::new("import.repo_name_refused");
+    /// A repository is bound at its project's own place: the call's place is not that project's.
+    pub const NOT_THE_PROJECTS_PLACE: Name = Name::new("import.not_the_projects_place");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -205,6 +231,10 @@ pub mod words {
         UPLOAD_CANNOT_BE_KEPT,
         KEEPER_UNAVAILABLE,
         ATTACH_REFUSED,
+        HOST_PATH,
+        NOT_A_FOLDER_SOURCE,
+        REPO_NAME_REFUSED,
+        NOT_THE_PROJECTS_PLACE,
     ];
 }
 
