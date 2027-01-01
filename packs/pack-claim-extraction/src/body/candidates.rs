@@ -6,25 +6,48 @@
 //! read, by the model also where saved tags stand (`imported`).
 
 use super::imported::EVERY_SPEAKER;
-use super::model_reading::{Reading, read_by_model, served_at_home};
+use super::model_reading::{Reading, read_by_model};
 use super::{ExtractBody, done};
 use crate::forms::{ByteSpan, Candidate, Cited, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
 use crate::quote_binding::{QuoteBinding, bind_quote};
 use super::reads::per_mille;
 use crate::resolve_forms::{Binding, Link, LinkState, ReadArgs as ResolveArgs, ReadOutput as ResolveOutput};
-use crate::tag_forms::{Freshness, MadeBy, Mention, ReadArgs, ReadOutput, TurnObserved};
+use crate::tag_forms::{Freshness, MadeBy, Mention, Observation, ReadArgs, ReadOutput, Relation, TurnObserved};
 use std::collections::BTreeSet;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
 use crate::talk::{NoText, TextSeen, texts_of};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
 /// The most rows one call names (a ceiling in code: the caller chose the list).
 pub const SOURCES_AT_MOST: usize = 4096;
+
+impl CandidatesFound {
+    pub(super) fn record(&mut self, source: &SourceAt, candidate: Result<Candidate, LeftOutWhy>) {
+        match candidate {
+            Ok(candidate) => self.candidates.push(candidate),
+            Err(why) => self.left_out.push(LeftOut { source: source.clone(), why }),
+        }
+    }
+}
+
+impl TextSeen {
+    pub(super) fn pin(&self) -> SourceAt {
+        SourceAt { key: self.text_row.clone(), version: self.version }
+    }
+}
+
+// The Gate can resume one held call. Once a reading has completed, a later
+// hold returns the completed sources instead of replaying their model calls.
+enum ModelWalk {
+    First,
+    Completed,
+    Stopped,
+}
 
 impl ExtractBody {
     pub(super) fn candidates(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: CandidatesAsked) -> Result<Answer, Refusal> {
@@ -35,8 +58,7 @@ impl ExtractBody {
         let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
         // A source named twice is read once: one serving attempt per (key, version).
         let mut named = BTreeSet::new();
-        let mut model_read_completed = false;
-        let mut stop_model_reads = false;
+        let mut walk = ModelWalk::First;
         for source in asked.sources {
             if !named.insert(source.clone()) {
                 continue;
@@ -49,7 +71,7 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
                 continue;
             }
-            let texts = match texts_of(view, core, &source.key, &row, &BTreeSet::new()) {
+            let mut texts = match texts_of(view, core, &source.key, &row, &BTreeSet::new()) {
                 Ok(texts) => texts,
                 Err(no_text) => {
                     let why = if no_text == NoText::NotOfTheTurn { UnreadWhy::NotOfTheTurn } else { UnreadWhy::NotEligible };
@@ -59,8 +81,7 @@ impl ExtractBody {
             };
             let imported = texts.iter().any(|t| t.imported.is_some());
             let admitted: &[Speaker] = if imported { &EVERY_SPEAKER } else { &admitted };
-            let readable = |t: &TextSeen| admitted.contains(&t.speaker) && !t.text.is_empty();
-            let texts: Vec<TextSeen> = texts.into_iter().filter(readable).collect();
+            texts.retain(|t| admitted.contains(&t.speaker) && !t.text.is_empty());
             if texts.is_empty() {
                 // An imported turn without a word (images alone) has nothing to quote.
                 let why = if imported {
@@ -71,60 +92,34 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why });
                 continue;
             }
-            let tags = (row.kind == theirs::TURN).then(|| saved_tags(core, &source, row.place)).flatten();
-            if let Some(tags) = tags {
-                map_tags(&source, &texts, &tags, &links_of(core, &source), &mut found);
-                // The tags of an imported turn stand for none of its parts: the model reads them all the same.
+            if row.kind == theirs::TURN && let Some(tags) = saved_tags(core, &source, row.place) {
+                let links = links_of(core, &source);
+                for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
+                    for relation in turn.observation.relations.iter().flatten() {
+                        let candidate = from_relation(&source, &texts, &tags, &links, &turn.observation, relation);
+                        found.record(&source, candidate);
+                    }
+                }
+                // Saved tags do not cover the parts of an imported message.
                 if !imported {
                     continue;
                 }
             }
-            if stop_model_reads {
-                found.unread.push(Unread {
-                    source,
-                    why: UnreadWhy::NotRead,
-                });
-                continue;
-            }
-            // FAIL CLOSED (G109), opened at home only (good defaults B11, 28 Dec 2026): words public to every route
-            // are handed to any model; private and unstamped words only where every offer the purpose `extraction`
-            // can be served by runs on this machine (`model.offers` read in this act); restricted and sealed words,
-            // and any other row's, are not read, with their reason, and nothing leaves.
-            let band = texts.iter().map(|t| t.level).max().unwrap_or(level::PUBLIC);
-            let home_only = band > level::PUBLIC;
-            let home = home_only && served_at_home(core);
-            if !forms_model_call::may_hand_to_model(band, home) {
-                found.unread.push(Unread { source, why: UnreadWhy::RouteNotProved });
+            if matches!(walk, ModelWalk::Stopped) {
+                found.unread.push(Unread { source, why: UnreadWhy::NotRead });
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, view, cx.place, &source, &texts, hints, admitted, home_only) {
-                Reading::Read {
-                    candidates,
-                    left,
-                    resumed,
-                } => {
-                    found.candidates.extend(candidates);
-                    found.left_out.extend(left);
-                    model_read_completed = true;
-                    if resumed {
-                        stop_model_reads = true;
-                    }
+            match read_by_model(core, view, cx.place, &source, &texts, hints, admitted, &mut found) {
+                Reading::Read { resumed } => {
+                    walk = if resumed { ModelWalk::Stopped } else { ModelWalk::Completed };
                 }
-                Reading::Held(held) => {
-                    if !model_read_completed {
-                        return Ok(Answer::waiting_on(held));
-                    }
-                    stop_model_reads = true;
-                    found.unread.push(Unread {
-                        source,
-                        why: UnreadWhy::NotRead,
-                    });
+                Reading::Held(held) if matches!(walk, ModelWalk::First) => return Ok(Answer::waiting_on(held)),
+                Reading::Held(_) => {
+                    walk = ModelWalk::Stopped;
+                    found.unread.push(Unread { source, why: UnreadWhy::NotRead });
                 }
-                Reading::NotRead => found.unread.push(Unread {
-                    source,
-                    why: UnreadWhy::NotRead,
-                }),
+                Reading::Unread(why) => found.unread.push(Unread { source, why }),
             }
         }
         let answer = done(&found);
@@ -132,12 +127,8 @@ impl ExtractBody {
     }
 }
 
-/// The turn's current saved observation, through `tag.read` at the turn's own place, when it COVERS the turn as the
-/// old `relation_extraction.rs` required (`covered_set_in_txn`): fresh (`Current`: neither the turn nor the talk
-/// shown with it changed since, no retag owed), made by the tagger the vault arms (`MadeBy::Tagger`; held tags carry
-/// the import's word for their model, no proof), holding the relations its model returned, with a relation map in
-/// force. `None` otherwise, and when the caller is shown none (a refused read holds nothing of the turn's for this
-/// caller): no candidate comes from offsets that may no longer fit the words, and the row is read by a model.
+/// Only current observations produced by the armed tagger have trustworthy offsets.
+/// Held tags carry the import's unverified model name.
 fn saved_tags(core: &dyn CoreCalls, source: &SourceAt, place: Place) -> Option<ReadOutput> {
     let args = postcard::to_allocvec(&ReadArgs { turns: vec![source.key.clone()] }).ok()?;
     let input = ActInput { place: Some(place), args, ..ActInput::default() }.encode();
@@ -159,84 +150,70 @@ fn links_of(core: &dyn CoreCalls, source: &SourceAt) -> Vec<Link> {
     }
 }
 
-/// One candidate for each saved relation that maps: its predicate from the relation map in force, its subject the
-/// head mention's words of the kind the label map gives (a label the map does not hold names nothing: no guess
-/// from its spelling), its value the tail's words. The passage is the message's text; the quote runs from the
-/// first mention's start to the last one's end, and must be found exactly once in the passage.
-fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[Link], found: &mut CandidatesFound) {
-    let left = |why| LeftOut { source: source.clone(), why };
-    for turn in tags.turns.iter().filter(|t| t.turn == source.key) {
-        let observation = &turn.observation;
-        for relation in observation.relations.iter().flatten() {
-            let Some(predicate) = tags.relations.get(&relation.label) else {
-                found.left_out.push(left(LeftOutWhy::Unmapped));
-                continue;
-            };
-            if predicate.trim().is_empty() {
-                found.left_out.push(left(LeftOutWhy::Unstated));
-                continue;
-            }
-            let mention = |i: u32| observation.mentions.get(i as usize);
-            let (Some(head), Some(tail)) = (mention(relation.head), mention(relation.tail)) else {
-                found.left_out.push(left(LeftOutWhy::Unplaced));
-                continue;
-            };
-            // The head's subject: the entity its link knows (old `relation_extraction.rs`: a listed entity), else the
-            // head's words of the kind the label map gives; a label the map does not hold names nothing.
-            let known = links.iter().find(|l| (l.mention.message, l.mention.start, l.mention.end) == (head.message, head.start, head.end) && l.state != LinkState::Unsure);
-            let known = known.and_then(|l| if let Binding::Known(EntityId(e)) = l.binding { Some(RowKey::by_id(TABLE_ENTITY, e)) } else { None });
-            // A mapped kind is needed only to NAME a subject by its words (old `relation_extraction.rs` 424 to 433
-            // took a listed linked entity first).
-            let kind = tags.labels.get(&head.label);
-            if known.is_none() && kind.is_none() {
-                found.left_out.push(left(LeftOutWhy::NoSubject));
-                continue;
-            }
-            let message = |m: &Mention| observation.messages.get(m.message as usize);
-            let shown = message(head).filter(|key| Some(*key) == message(tail)).and_then(|key| texts.iter().find(|t| &t.text_row == key));
-            let Some(text) = shown else {
-                found.left_out.push(left(LeftOutWhy::Unplaced));
-                continue;
-            };
-            let words = |m: &Mention| text.text.get(m.start as usize..m.end as usize);
-            let (from, to) = (head.start.min(tail.start) as usize, head.end.max(tail.end) as usize);
-            let (Some(name), Some(value), Some(quote)) = (words(head), words(tail), text.text.get(from..to)) else {
-                found.left_out.push(left(LeftOutWhy::Unplaced));
-                continue;
-            };
-            let (span, folded) = match bind_quote(Some(&text.text), quote) {
-                QuoteBinding::Bound { start, end, whitespace_folded } => (ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded),
-                QuoteBinding::QuoteAmbiguous => {
-                    found.left_out.push(left(LeftOutWhy::QuoteTwice));
-                    continue;
-                }
-                _ => {
-                    found.left_out.push(left(LeftOutWhy::QuoteNotFound));
-                    continue;
-                }
-            };
-            found.candidates.push(Candidate {
-                source: source.clone(),
-                place: text.place,
-                text_row: text.text_row.clone(),
-                passage: ByteSpan { start: 0, end: text.text.len() as u32 },
-                quote: span,
-                whitespace_folded: folded,
-                subject: match (known, kind) {
-                    (Some(entity), _) => Subject::Entity { entity },
-                    (None, Some(kind)) => Subject::Named { kind: kind.clone(), name: name.to_string() },
-                    (None, None) => continue,
-                },
-                predicate: predicate.clone(),
-                value: value.to_string(),
-                confidence: per_mille(relation.confidence),
-                speaker: text.speaker,
-                imported: text.imported.is_some() || text.speaker == Speaker::Counterparty,
-                made_from: MadeFrom::SavedTags,
-                hints: Vec::new(),
-                evidence: vec![Cited { text: SourceAt { key: text.text_row.clone(), version: text.version }, quote: span, whitespace_folded: folded }],
-                witnesses: vec![SourceAt { key: text.text_row.clone(), version: text.version }],
-            });
-        }
+/// The quote spans both mentions in a single message and must be unique there.
+fn from_relation(
+    source: &SourceAt,
+    texts: &[TextSeen],
+    tags: &ReadOutput,
+    links: &[Link],
+    observation: &Observation,
+    relation: &Relation,
+) -> Result<Candidate, LeftOutWhy> {
+    use LeftOutWhy::*;
+
+    let predicate = tags.relations.get(&relation.label).ok_or(Unmapped)?;
+    if predicate.trim().is_empty() {
+        return Err(Unstated);
     }
+    let head = observation.mentions.get(relation.head as usize).ok_or(Unplaced)?;
+    let tail = observation.mentions.get(relation.tail as usize).ok_or(Unplaced)?;
+    let link = links.iter().find(|link| {
+        let at = &link.mention;
+        (at.message, at.start, at.end) == (head.message, head.start, head.end) && link.state != LinkState::Unsure
+    });
+    let known = match link.map(|link| &link.binding) {
+        Some(Binding::Known(EntityId(id))) => Some(RowKey::by_id(TABLE_ENTITY, *id)),
+        _ => None,
+    };
+    let kind = tags.labels.get(&head.label);
+    if known.is_none() && kind.is_none() {
+        return Err(NoSubject);
+    }
+    let message = |m: &Mention| observation.messages.get(m.message as usize);
+    let key = message(head).filter(|key| Some(*key) == message(tail)).ok_or(Unplaced)?;
+    let text = texts.iter().find(|t| &t.text_row == key).ok_or(Unplaced)?;
+    let words = |m: &Mention| text.text.get(m.start as usize..m.end as usize).ok_or(Unplaced);
+    let name = words(head)?;
+    let value = words(tail)?;
+    let span = head.start.min(tail.start) as usize..head.end.max(tail.end) as usize;
+    let quote = text.text.get(span).ok_or(Unplaced)?;
+    let (quote, whitespace_folded) = match bind_quote(Some(&text.text), quote) {
+        QuoteBinding::Bound { start, end, whitespace_folded } => {
+            (ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded)
+        }
+        QuoteBinding::QuoteAmbiguous => return Err(QuoteTwice),
+        _ => return Err(QuoteNotFound),
+    };
+    let subject = match known {
+        Some(entity) => Subject::Entity { entity },
+        None => Subject::Named { kind: kind.ok_or(NoSubject)?.clone(), name: name.to_string() },
+    };
+    Ok(Candidate {
+        source: source.clone(),
+        place: text.place,
+        text_row: text.text_row.clone(),
+        passage: ByteSpan { start: 0, end: text.text.len() as u32 },
+        quote,
+        whitespace_folded,
+        subject,
+        predicate: predicate.clone(),
+        value: value.to_string(),
+        confidence: per_mille(relation.confidence),
+        speaker: text.speaker,
+        imported: text.imported.is_some() || text.speaker == Speaker::Counterparty,
+        made_from: MadeFrom::SavedTags,
+        hints: Vec::new(),
+        evidence: vec![Cited { text: text.pin(), quote, whitespace_folded }],
+        witnesses: vec![text.pin()],
+    })
 }

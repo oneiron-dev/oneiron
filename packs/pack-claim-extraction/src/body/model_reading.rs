@@ -14,7 +14,7 @@ use super::imported;
 use super::reads::{per_mille, role_of};
 use crate::call_labels::{CallLabelMap, LabelKind};
 use crate::declared_people::{ServedTurn, bind_people, person_is_evidenced};
-use crate::forms::{ByteSpan, Candidate, Cited, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject};
+use crate::forms::{ByteSpan, Candidate, CandidatesFound, Cited, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, UnreadWhy};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
 use crate::quote_binding::QuoteBinding;
 use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
@@ -29,7 +29,7 @@ use core_pack_api::rows::memory::{
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActInput, CoreCalls, HeldAct, InnerCall};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The extractor's instruction as the pack ships it: the system part of every reading, whose words are those in force
@@ -38,18 +38,10 @@ pub const EXTRACTOR_TEXT: &str = include_str!("../../EXTRACTOR.md");
 /// The path it is declared under.
 pub const EXTRACTOR_FILE: &str = "EXTRACTOR.md";
 
-/// What one reading gave.
 pub(super) enum Reading {
-    Read {
-        candidates: Vec<Candidate>,
-        left: Vec<LeftOut>,
-        resumed: bool,
-    },
-    /// The model's call is held: wait on that inner act so the Gate resumes this act when it settles.
+    Read { resumed: bool },
     Held(HeldAct),
-    /// No reading was served (no offer, a refusal, an instruction that is not to be had, a reply that breaks its
-    /// contract).
-    NotRead,
+    Unread(UnreadWhy),
 }
 
 fn finish(finish: &Finish) -> ReplyFinish {
@@ -67,7 +59,7 @@ fn finish(finish: &Finish) -> ReplyFinish {
 /// Whether the purpose `extraction` is served on this machine only, as the serving pack's `model.offers` answers in
 /// this act (G109, good defaults B11): every offer that can serve a reading runs here. A refused or unreadable answer
 /// proves nothing.
-pub(super) fn served_at_home(core: &dyn CoreCalls) -> bool {
+fn served_at_home(core: &dyn CoreCalls) -> bool {
     let asked = forms_model_call::OffersAsked { bind: Bind::Purpose("extraction".into()), kind: forms_model_call::CallKind::Generate };
     let Ok(args) = postcard::to_allocvec(&asked) else { return false };
     match core.call_verb(&theirs::MODEL_OFFERS, &ActInput { args, ..ActInput::default() }.encode()) {
@@ -165,25 +157,31 @@ pub(super) fn read_by_model(
     texts: &[TextSeen],
     hints: i64,
     admitted: &[Speaker],
-    home_only: bool,
+    found: &mut CandidatesFound,
 ) -> Reading {
+    // Private words require proof that every offer runs here, including when resuming a hold.
+    let band = texts.iter().map(|t| t.level).max().unwrap_or(level::PUBLIC);
+    let home_only = band > level::PUBLIC;
+    if !forms_model_call::may_hand_to_model(band, home_only && served_at_home(core)) {
+        return Reading::Unread(UnreadWhy::RouteNotProved);
+    }
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
-    let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
-    let listed: Vec<serde_json::Value> = texts
+    let listed: Vec<Value> = texts
         .iter()
         .zip(imported::labels(texts))
         .map(|(t, label)| {
             let source = labels.assign(LabelKind::Source, t.text_row.clone()).to_string();
             let speaker = t.speaker.word();
-            let mut shown =
-                serde_json::json!({ "ref": source, "speaker": speaker, "text": t.text });
-            for (field, value) in label.iter().flat_map(|label| label.as_object()).flatten() {
-                shown[field] = value.clone();
+            let mut shown = json!({ "ref": source, "speaker": speaker, "text": t.text });
+            if let Some(Value::Object(fields)) = label {
+                for (field, value) in fields {
+                    shown[field] = value;
+                }
             }
             shown
         })
         .collect();
-    let mut request = serde_json::json!({ "sources": listed, "questions_at_most": hints.max(0) });
+    let mut request = json!({ "sources": listed, "questions_at_most": hints.max(0) });
     if texts.iter().any(|t| t.imported.is_some()) {
         request["about"] = imported::ABOUT.into();
     }
@@ -200,17 +198,13 @@ pub(super) fn read_by_model(
         }
         None => BTreeMap::new(),
     };
-    let home_only = at_home == Some(true);
     let request = request.to_string();
     let Ok(instruction) = core.text_in_force(EXTRACTOR_FILE, EXTRACTOR_TEXT) else {
-        return Reading::NotRead;
+        return Reading::Unread(UnreadWhy::NotRead);
     };
+    let bind = Bind::Purpose("extraction".into());
     let call = CallAsked {
-        bind: if home_only {
-            Bind::Purpose("extraction".into()).on_device()
-        } else {
-            Bind::Purpose("extraction".into())
-        },
+        bind: if at_home == Some(true) { bind.on_device() } else { bind },
         messages: vec![
             Message { role: Role::System, parts: vec![Part::Text { text: instruction.text, signature: None }] },
             Message { role: Role::User, parts: vec![Part::Text { text: request, signature: None }] },
@@ -222,7 +216,7 @@ pub(super) fn read_by_model(
         nobody_waits: false,
         voice: None,
     };
-    let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
+    let Ok(args) = postcard::to_allocvec(&call) else { return Reading::Unread(UnreadWhy::NotRead) };
     // NAMES[model-routing] section 0a: the fill turn of the place the hub's walk runs at.
     let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&place).expect("a place encodes"));
     let binds = [source.key.clone(), fill_turn].into_iter().chain(labels.rows().cloned());
@@ -242,9 +236,10 @@ pub(super) fn read_by_model(
         _ => None,
     };
     // An answer that carries a failure (`partial`) is not conclusive, whatever its finish says: not read.
-    let Some(answered) = answered.filter(|a| a.partial.is_none()) else { return Reading::NotRead };
+    let Some(answered) = answered.filter(|a| a.partial.is_none()) else { return Reading::Unread(UnreadWhy::NotRead) };
     let text: String = answered.parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
-    let Ok(reply) = check_extraction_reply(&text, finish(&answered.finish)) else { return Reading::NotRead };
+    let Ok(reply) = check_extraction_reply(&text, finish(&answered.finish)) else { return Reading::Unread(UnreadWhy::NotRead) };
+    let shown = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let people = bind_people(&reply.persons, &labels, &shown);
     // A declared person stands only on words the reading was served, of a speaker the key admits (#8770).
     let served: BTreeMap<RowKey, ServedTurn<'_>> =
@@ -253,9 +248,9 @@ pub(super) fn read_by_model(
             .map(|t| (t.text_row.clone(), ServedTurn { served_live_turn: true, role: role_of(t.speaker), text: Some(t.text.as_str()) }))
             .collect();
     let roles: Vec<_> = admitted.iter().map(|s| role_of(*s)).collect();
-    let (mut candidates, mut left) = (Vec::new(), Vec::new());
-    let leave = |why| LeftOut { source: source.clone(), why };
-    for item in &reply.candidates {
+    let piece = |key: &RowKey| texts.iter().find(|t| &t.text_row == key).ok_or(LeftOutWhy::Unplaced);
+    let bind_candidate = |item: &Map<String, Value>| -> Result<Candidate, LeftOutWhy> {
+        use LeftOutWhy::*;
         let (subject, sources) = match resolve_subject(item, &labels, &people) {
             Ok(CandidateSubject::Declared(person))
                 if person_is_evidenced(person, &served, &roles) =>
@@ -266,44 +261,30 @@ pub(super) fn read_by_model(
             Ok(CandidateSubject::Listed(entity)) => {
                 (Subject::Entity { entity: entity.clone() }, &[][..])
             }
-            _ => {
-                left.push(leave(LeftOutWhy::NoSubject));
-                continue;
-            }
+            _ => return Err(NoSubject),
         };
-        // Every citation must bind: one that names no source the call showed, or a quote not found exactly once in
-        // its source, leaves the candidate out (old `quote_binding.rs` 74 to 94 and 121 to 126). EVERY one is
-        // carried with its row's version, and so is every row that witnesses the person (old
-        // `extraction_step/reply.rs` 391 to 416 and 431); all lie at one place, else the candidate is left out.
-        let refs = item.get("evidence_refs").and_then(|refs| refs.as_array()).cloned().unwrap_or_default();
-        let bound: Vec<Result<Evidence<RowKey>, QuoteBinding>> = refs.iter().map(|r| decode_ref(r, &labels, &shown).map_or(Err(QuoteBinding::QuoteNotFound), |b| b.evidence)).collect();
-        if let Some(fault) = bound.iter().find_map(|b| b.as_ref().err()) {
-            left.push(leave(if *fault == QuoteBinding::QuoteAmbiguous { LeftOutWhy::QuoteTwice } else { LeftOutWhy::QuoteNotFound }));
-            continue;
-        }
-        let piece = |key: &RowKey| texts.iter().find(|t| &t.text_row == key);
-        let cited: Option<Vec<(&TextSeen, Cited)>> = bound
-            .into_iter()
-            .map(|b| match b {
-                Ok(Evidence::Range { source, start, end, whitespace_folded }) => {
-                    let p = piece(&source)?;
-                    Some((p, Cited { text: SourceAt { key: source, version: p.version }, quote: ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded }))
-                }
-                _ => None,
+        // Quote faults precede placement faults, even if a claim ref comes first.
+        let refs = item.get("evidence_refs").and_then(Value::as_array).ok_or(QuoteNotFound)?;
+        let bound: Result<Vec<_>, _> = refs.iter().map(|r| {
+            let cited = decode_ref(r, &labels, &shown).map_err(|_| QuoteNotFound)?;
+            cited.evidence.map_err(|why| match why {
+                QuoteBinding::QuoteAmbiguous => QuoteTwice,
+                _ => QuoteNotFound,
             })
-            .collect();
-        let witnesses: Option<Vec<&TextSeen>> = sources.iter().map(piece).collect();
-        let (Some(cited), Some(witnesses)) = (cited, witnesses) else {
-            left.push(leave(LeftOutWhy::Unplaced));
-            continue;
-        };
-        let Some((first, quoted)) = cited.first().cloned() else {
-            left.push(leave(LeftOutWhy::QuoteNotFound));
-            continue;
-        };
+        }).collect();
+        let mut cited = Vec::with_capacity(refs.len());
+        for evidence in bound? {
+            let Evidence::Range { source, start, end, whitespace_folded } = evidence else {
+                return Err(Unplaced);
+            };
+            let text = piece(&source)?;
+            let quote = ByteSpan { start: start as u32, end: end as u32 };
+            cited.push((text, Cited { text: text.pin(), quote, whitespace_folded }));
+        }
+        let witnesses: Vec<_> = sources.iter().map(piece).collect::<Result<_, _>>()?;
+        let &(first, ref quoted) = cited.first().ok_or(QuoteNotFound)?;
         if cited.iter().map(|(p, _)| p).chain(witnesses.iter()).any(|p| p.place != first.place) {
-            left.push(leave(LeftOutWhy::MixedPlaces));
-            continue;
+            return Err(MixedPlaces);
         }
         let witnesses = match &subject {
             Subject::Entity { entity } => {
@@ -313,29 +294,18 @@ pub(super) fn read_by_model(
                     .filter(|row| known_place == Some(first.place) && row.place == first.place)
                     .map(|row| row.version())
                     .filter(|version| versions.get(entity) == Some(version));
-                let Some(version) = current else {
-                    left.push(leave(LeftOutWhy::NoSubject));
-                    continue;
-                };
-                vec![SourceAt { key: entity.clone(), version }]
+                vec![SourceAt { key: entity.clone(), version: current.ok_or(NoSubject)? }]
             }
-            Subject::Named { .. } => witnesses
-                .into_iter()
-                .map(|w| SourceAt { key: w.text_row.clone(), version: w.version })
-                .collect(),
+            Subject::Named { .. } => witnesses.into_iter().map(TextSeen::pin).collect(),
         };
-        // A predicate is a string that is not empty, and a value is there: else the candidate is left out, said.
-        let predicate = item.get("predicate").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty());
+        let predicate = item.get("predicate").and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty()).ok_or(Unstated)?;
         let value = match item.get("value") {
-            Some(serde_json::Value::String(s)) => Some(s.clone()),
-            Some(serde_json::Value::Null) | None => None,
-            Some(other) => Some(other.to_string()),
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Null) | None => return Err(Unstated),
+            Some(other) => other.to_string(),
         };
-        let (Some(predicate), Some(value)) = (predicate, value) else {
-            left.push(leave(LeftOutWhy::Unstated));
-            continue;
-        };
-        candidates.push(Candidate {
+        Ok(Candidate {
             source: source.clone(),
             place: first.place,
             text_row: first.text_row.clone(),
@@ -352,11 +322,10 @@ pub(super) fn read_by_model(
             hints: prospective_queries(item).unwrap_or_default(),
             evidence: cited.into_iter().map(|(_, c)| c).collect(),
             witnesses,
-        });
+        })
+    };
+    for item in &reply.candidates {
+        found.record(source, bind_candidate(item));
     }
-    Reading::Read {
-        candidates,
-        left,
-        resumed,
-    }
+    Reading::Read { resumed }
 }
