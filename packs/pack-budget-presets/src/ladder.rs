@@ -1,14 +1,6 @@
 // PORTED FROM crates/oneiron-model/src/llm/budget/ladders.rs @ fc850abbb26
-//! Which level of a line is newly passed. Pure: values in, a step out.
-//!
-//! Kept from the old file: the share is used plus reserved (here spent plus held, saturating) over the limit, in
-//! whole percent rounded down, at most 100, a limit of zero is 100 (`ledger.rs::percent_used`); a level fires when the
-//! share is at or above it; a level fires ONCE (the fired set; here the rows of `budget.told`, keyed by line and
-//! period, so each line owns its set, as each old row owned its own); levels fire lowest first; a level with no words
-//! (the old `Silent50`) fires all the same and gives no words. Changed by the brief: when one step passes two levels
-//! the higher one's words are given (the old ladder queued both); the fired set is kept for each cap of the line
-//! (a mark names the cap it was told under), so a changed cap starts with none, as the trial's `climb` reset its
-//! rungs at a new cap, and no mark is ever removed.
+//! Thresholds fire once per line, period and cap. Every newly crossed threshold gets
+//! a mark, including silent ones. Only the highest with words speaks to the agent.
 
 use crate::forms::{Passed, Said};
 use core_pack_api::decls::setting::Value;
@@ -25,15 +17,11 @@ pub enum Tells {
 }
 
 impl Tells {
-    const NOBODY: &'static str = "nobody";
-    const AGENT: &'static str = "agent";
-    const AGENT_AND_PAYER: &'static str = "agent_and_payer";
-
     fn word(self) -> &'static str {
         match self {
-            Tells::Nobody => Self::NOBODY,
-            Tells::Agent => Self::AGENT,
-            Tells::AgentAndPayer => Self::AGENT_AND_PAYER,
+            Tells::Nobody => "nobody",
+            Tells::Agent => "agent",
+            Tells::AgentAndPayer => "agent_and_payer",
         }
     }
 
@@ -77,9 +65,13 @@ impl Level {
     }
 }
 
-/// The default of `budget.levels`: the old ladder's three thresholds (`BudgetThreshold::{Silent50, Plan80, Land95}`).
+fn payer_level() -> Level {
+    Level::new(95, "land", Tells::AgentAndPayer)
+}
+
+/// The default thresholds for `budget.levels`.
 pub fn default_levels() -> Vec<Level> {
-    vec![Level::new(50, "quiet", Tells::Nobody), Level::new(80, "plan", Tells::Agent), Level::new(95, "land", Tells::AgentAndPayer)]
+    vec![Level::new(50, "quiet", Tells::Nobody), Level::new(80, "plan", Tells::Agent), payer_level()]
 }
 
 pub fn levels_value(levels: &[Level]) -> Value {
@@ -93,33 +85,27 @@ pub fn read_levels(value: &Value) -> Result<Vec<Level>, String> {
     let mut by_share = BTreeMap::new();
     for entry in entries {
         let Value::Map(map) = entry else { return Err("a level is not a map".into()) };
-        let share = match map.get("share") {
-            Some(Value::Int(n)) => u8::try_from(*n).ok().filter(|s| *s <= 100),
-            _ => None,
-        };
-        let Some(share) = share else { return Err("a level's share is not a whole percent from 0 to 100".into()) };
-        let Some(Value::Text(word)) = map.get("word") else { return Err(format!("the level at {share} has no word")) };
-        let tells = match map.get("tells") {
-            Some(Value::Text(t)) => Tells::of(t),
-            _ => None,
-        };
-        let Some(tells) = tells else { return Err(format!("the level at {share} names nobody, agent or agent_and_payer")) };
-        if by_share.insert(share, Level { share, word: word.clone(), tells }).is_some() {
+        let share = map.get("share").and_then(Value::as_int)
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|s| *s <= 100)
+            .ok_or("a level's share is not a whole percent from 0 to 100")?;
+        let word = map.get("word").and_then(Value::as_text)
+            .ok_or_else(|| format!("the level at {share} has no word"))?;
+        let tells = map.get("tells").and_then(Value::as_text).and_then(Tells::of)
+            .ok_or_else(|| format!("the level at {share} names nobody, agent or agent_and_payer"))?;
+        if by_share.insert(share, Level::new(share, word, tells)).is_some() {
             return Err(format!("two levels at {share}"));
         }
     }
     Ok(by_share.into_values().collect())
 }
 
-/// The levels in force for one moment. A value that cannot be read, an empty list and no value at all still tell
-/// the payer: they read as the default's last level alone, so that a slip in the list at any place, a person's too,
-/// does not end the payer's telling.
-// NEED[BUDGET-N5]: the payer's level is the LINE's; a hook reads its Settings at the act's place only, so a list
-// that reads well at a person's place still moves it.
+/// An absent, malformed or empty list cannot silence the payer.
+// NEED[BUDGET-N5]: a valid list at a person's place can still move the payer's level.
 pub fn levels_in_force(value: Option<&Value>) -> Vec<Level> {
     match value.map(read_levels) {
         Some(Ok(levels)) if !levels.is_empty() => levels,
-        _ => default_levels().into_iter().filter(|l| l.tells == Tells::AgentAndPayer).collect(),
+        _ => vec![payer_level()],
     }
 }
 
@@ -148,8 +134,10 @@ pub fn step(levels: &[Level], held: u64, spent: u64, cap: u64, told: &[u8]) -> S
     let mut out = Step::default();
     let mut spoke = None;
     for level in levels.iter().filter(|l| share >= l.share && !told.contains(&l.share)) {
-        if level.says() != Said::Nothing {
-            (out.said, spoke) = (level.says(), Some(out.passed.len()));
+        let said = level.says();
+        if said != Said::Nothing {
+            out.said = said;
+            spoke = Some(out.passed.len());
         }
         out.passed.push(Passed { share: level.share, agent_told: false, payer_owed: level.tells == Tells::AgentAndPayer });
     }

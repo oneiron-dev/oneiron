@@ -1,6 +1,4 @@
-//! The compiled body: the hook at `BudgetHit` compares and enqueues; the entry `budget.tell` writes the marks in one
-//! batch; `budget.limits.change` and `budget.limits.read` are the signed limits' (`crate::limits`). A body does not
-//! write: it answers a batch.
+//! The BudgetHit hook enqueues work. The tell verb records the passed thresholds.
 
 use crate::declaration::declaration;
 use crate::forms::{BudgetHit, TellArgs, TellRow, Told, cap_prefix, told_key};
@@ -13,8 +11,7 @@ use core_pack_api::{
     WorkTry,
 };
 
-/// The ceiling on the levels one telling names: a share is a whole percent from 0 to 100. It keeps the entry's loop
-/// short; it is no policy.
+/// One mark per whole percentage from 0 to 100.
 pub const MOST_LEVELS: usize = 101;
 /// The ceiling on the bytes of a line's key in a mark's key.
 pub const MOST_LINE_KEY_BYTES: usize = 256;
@@ -43,20 +40,18 @@ impl BudgetBody {
         BudgetBody { pin, limits_read }
     }
 
-    /// The shares told for one line in one period under one cap, as this act's view gives them.
     fn told(view: &dyn View, line: &[u8], period: u64, cap: u64) -> Vec<u8> {
         let prefix = cap_prefix(line, period, cap);
-        let share = |key: Vec<u8>| match key.strip_prefix(prefix.as_slice()) {
-            Some([share]) => Some(*share),
-            _ => None,
-        };
-        view.scan(&kinds::TABLE_TOLD, &prefix).into_iter().filter_map(|(key, _)| share(key)).collect()
+        view.scan(&kinds::TABLE_TOLD, &prefix)
+            .into_iter()
+            .filter_map(|(key, _)| match key.strip_prefix(prefix.as_slice()) {
+                Some([share]) => Some(*share),
+                _ => None,
+            })
+            .collect()
     }
 
-    /// `budget.tell`, the entry of the pack's one kind of work: only the core calls it, with the bytes the hook
-    /// gave, as the pack's own act at the place of the act the hook ran after. In one batch: a mark for each level
-    /// newly passed that has none yet under this cap. It deletes nothing. A second piece for the same levels (two
-    /// moments before the first piece ran) writes nothing again.
+    // Two hits can enqueue the same threshold before either tell runs. Recheck its mark here.
     fn tell(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let unreadable = |why: String| Refusal::new(words::INPUT_UNREADABLE, format!("budget.tell: {why}"));
         let args: TellArgs = postcard::from_bytes(&WorkTry::read(input)?.bytes).map_err(|e| unreadable(e.to_string()))?;
@@ -73,15 +68,13 @@ impl BudgetBody {
             // NEED[G84]: a notice to the payer that is no ask has no form; the mark says the payer is owed it.
             let row = TellRow { at: cx.at, agent_told: passed.agent_told, payer_owed: passed.payer_owed };
             let key = told_key(&args.line, args.period, args.cap, passed.share);
-            batch = batch.put(Draft::in_form(key, kinds::TOLD, cx.place.clone(), &row).map_err(|e| unreadable(format!("a mark does not encode: {e:?}")))?);
+            batch = batch.put(Draft::in_form(key, kinds::TOLD, cx.place, &row).map_err(|e| unreadable(format!("a mark does not encode: {e:?}")))?);
             told.marks_written += 1;
         }
         let answer = Answer { output: postcard::to_allocvec(&told).expect("a count encodes"), batch, ..Answer::default() };
         Ok(if told.marks_written == 0 { answer } else { answer.ending_in(args.said.receipt()) })
     }
 
-    /// The hook after `BudgetHit`: compare held plus spent with the levels in force and the marks of the present
-    /// cap and period; for a level newly passed, its words as a note and one piece of the work `budget.tell`.
     fn level(&self, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         let unreadable = || Refusal::new(words::HOOK_POINT_UNREADABLE, "budget.level reads the moment BudgetHit after a hold or a settle");
         if point.phase != Phase::After {

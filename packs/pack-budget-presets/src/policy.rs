@@ -273,8 +273,7 @@ fn same_unit(a: &Limit, b: &Limit) -> bool {
 
 // Cancel equal units within a group, without regard to document order. A remainder
 // on just one side is a deletion or an addition; on both sides it is a substitution.
-fn substituted(old: &[&Limit], new: &[&Limit]) -> bool {
-    let mut remaining = new.to_vec();
+fn substituted(old: &[&Limit], mut remaining: Vec<&Limit>) -> bool {
     let mut missing = false;
     for before in old {
         if let Some(i) = remaining.iter().position(|after| same_unit(before, after)) {
@@ -299,7 +298,7 @@ fn swapped_within<'a, K: Eq + std::hash::Hash>(
     for rule in new {
         groups.entry(key(rule)).or_default().1.push(rule);
     }
-    groups.values().any(|(a, b)| substituted(a, b))
+    groups.into_values().any(|(a, b)| substituted(&a, b))
 }
 
 fn check_units(old: &[Limit], new: &[Limit]) -> Result<(), Error> {
@@ -491,6 +490,25 @@ pub fn import(
     act: Id,
     payload: &[u8],
 ) -> Result<Entry, Error> {
+    let Validated { entry, append_at } = validate(snapshot, acts, act, payload)?;
+    if append_at.is_some() {
+        snapshot.history.push(entry.clone());
+    }
+    Ok(entry)
+}
+
+/// A replay returns its original entry without scheduling a second append.
+pub(super) struct Validated {
+    pub entry: Entry,
+    pub append_at: Option<usize>,
+}
+
+pub(super) fn validate(
+    snapshot: &Snapshot,
+    acts: &dyn Acts,
+    act: Id,
+    payload: &[u8],
+) -> Result<Validated, Error> {
     let signed = acts
         .authenticate(act, payload)
         .filter(|s| s.act == act)
@@ -505,22 +523,23 @@ pub fn import(
         if prior != &entry {
             return Err(Error::Unauthenticated);
         }
-        return Ok(prior.clone());
+        return Ok(Validated { entry, append_at: None });
     }
     check_replacement(
         &current(snapshot),
         &entry.change,
         acts.owners_at(act).contains(&person),
     )?;
-    snapshot.history.push(entry.clone());
-    Ok(entry)
+    Ok(Validated { entry, append_at: Some(snapshot.history.len()) })
 }
 
 fn canonical(mut scope: Scope, names: &Providers) -> Result<Scope, Error> {
     if !scope.valid() {
         return Err(Error::Invalid);
     }
-    if let Some(&provider) = names.get(scope.line.provider.as_str()) {
+    if let Some(&provider) = names.get(scope.line.provider.as_str())
+        && provider != scope.line.provider
+    {
         scope.line.provider = provider.to_owned();
     }
     Ok(scope)
@@ -546,17 +565,18 @@ fn facts(usage: &[Use], names: &Providers, line: &LineKey) -> Result<Vec<Use>, E
 }
 
 fn effective(heads: &[&Entry], scope: &Scope, query: &QueryContext<'_>) -> Vec<Entry> {
-    let mut result = Vec::new();
-    for head in heads {
-        let mut entry = (*head).clone();
-        entry.change.limits.retain(|l| {
-            (l.from..l.until).contains(&query.at) && l.scope.covers(scope, query.ancestors)
-        });
-        if !entry.change.limits.is_empty() {
-            result.push(entry);
-        }
-    }
-    result
+    let applies = |rule: &Limit| {
+        (rule.from..rule.until).contains(&query.at) && rule.scope.covers(scope, query.ancestors)
+    };
+    heads.iter()
+        .copied()
+        .filter(|entry| entry.change.limits.iter().any(applies))
+        .cloned()
+        .map(|mut entry| {
+            entry.change.limits.retain(applies);
+            entry
+        })
+        .collect()
 }
 
 fn remaining<'a>(cap: u64, mut usage: impl Iterator<Item = &'a Use>) -> Result<u64, Error> {
