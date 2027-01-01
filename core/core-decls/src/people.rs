@@ -103,13 +103,13 @@ struct FaceFileIn {
 }
 
 // The public text form is a number or a strict map. Binary formats keep their enum tags.
-struct FaceVisitor<T, File> {
+struct FaceVisitor<T, FaceMap> {
     description: &'static str,
     number: fn(u32) -> T,
-    file: fn(File) -> T,
+    file: fn(FaceMap) -> T,
 }
 
-impl<'de, T, File: Deserialize<'de>> serde::de::Visitor<'de> for FaceVisitor<T, File> {
+impl<'de, T, FaceMap: Deserialize<'de>> serde::de::Visitor<'de> for FaceVisitor<T, FaceMap> {
     type Value = T;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,7 +129,7 @@ impl<'de, T, File: Deserialize<'de>> serde::de::Visitor<'de> for FaceVisitor<T, 
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
-        File::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(self.file)
+        FaceMap::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(self.file)
     }
 }
 
