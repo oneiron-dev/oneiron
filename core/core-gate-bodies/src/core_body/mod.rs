@@ -1,25 +1,22 @@
-//! The core's own verbs, declared like a pack's (step 2, 4.1 rule 1). One file per notion; each
-//! gives `pub(crate) fn verbs() -> Vec<crate::types::CoreVerb>`. Part A: Memory, Scope, Setting,
-//! Pack, Project, Schedule. Part B: People, Grant, Machine, Secret, Line, Check-in, Replica, Vault.
+//! Core verbs return proposed batches and unsigned drafts. The Gate decides whether
+//! to sign and commit them. Some effects depend on the arguments (see [`reaches`]).
 
 pub mod opening;
 pub mod part_a;
 pub mod part_b;
 
 use crate::types::CoreVerb;
+use core_rows::store::{ROWS_A_LOOK, Row, RowKey};
 
-/// Every verb of the core with its body, part A then part B.
 pub fn all() -> Vec<CoreVerb> {
     let mut v = part_a::verbs();
     v.extend(part_b::verbs());
     v
 }
 
-/// The ruling ERASE-WAIT: the entry of an erase in the vault's activity, for the batch of the act that erases, so
-/// both land in one commit or neither does. Every verb of the class `checkin.class.erase` joins it (memory.erase,
-/// secret.erase, vault.erase). It sits at the vault's log place, where the vault's Owners read it, whatever place
-/// the erased row had; it is keyed by the act. `erased` is the person the act erases, if any: their id is written
-/// nowhere in it. It reaches Check-in's table of entries and nothing else.
+/// ERASE-WAIT records the erase in the same commit at the vault log place.
+/// Owners can read it regardless of the original row's place. The erased
+/// person's id must stay out of the entry.
 pub(crate) fn erase_entry(
     cx: &core_pack_api::ActContext,
     verb: core_base::register::Name,
@@ -30,12 +27,8 @@ pub(crate) fn erase_entry(
     core_checkin::record_erase(&entry, cx.act, erased, core_vault::log::log_place())
 }
 
-/// What THIS call of a core verb reaches beyond the effects its verb declares for every call (card
-/// T15): a guarded effect bound to the change and not to the verb. The Gate's door asks it once per
-/// act, with the view its judgement read, and hands the answer to `core_checkin::undeclared_guarded`
-/// beside the verb's declared effects. A verb with no such effect reaches nothing more. The effect that says a verb
-/// is an export (`checkin.effect.export`, card T10: the Owner's own export) is no such effect: it is not guarded
-/// and both exports declare it for every call, so the door reads it from the declaration and nothing is answered here.
+/// Guarded effects that depend on the arguments and the current view.
+/// The Gate combines these with the verb's unconditional declared effects.
 pub fn reaches(
     verb: &core_base::register::Name,
     cx: &core_pack_api::ActContext,
@@ -58,15 +51,10 @@ pub fn reaches(
     }
 }
 
-/// Grant's answer for a body that gates one of its moves on a Grant power: the call is made directly (no other body
-/// made it inside an act) and every holder of it (its actor, and the one it acts for) holds `power` at `reach` now, by
-/// a Grant that is no proposal. An Owner holds every power through the Owner Grant, and that counts only where the
-/// Gate proved this call an Owner's own at owner grade (`GrantBasis::Owner`): an Owner's key of a lesser grade acts as
-/// anyone else. Anyone else holds it through a Grant an Owner gave (to a person or an agent alike). A registered act
-/// power (`x.power.y`) is judged as the Gate judges it before a body runs (`judge_act_power_with_max_hops_folded`: a
-/// named Grant, a role's power cell, a translated opening, honoring `grant.delegation.max_hops`); any other power by
-/// Grant's `max_hops`-aware plain judgement (`judge_with_table_max_hops_folded`). ONE rule for every move of
-/// the core that an Owner may hand on, so none of them asks "is the caller an Owner" where a Grant suffices.
+/// A direct call needs standing authority for the actor and the beneficiary.
+/// Only a proved Owner-grade call may rely on structural ownership. Other
+/// callers need a non-proposal Grant. Both act powers and ordinary powers
+/// respect the vault's delegation depth and access pauses.
 pub(crate) fn caller_holds_power(
     cx: &core_pack_api::ActContext,
     view: &dyn core_rows::store::View,
@@ -380,42 +368,23 @@ impl core_rows::store::View for WithinReach<'_> {
         from: &[u8],
         to: Option<&[u8]>,
         limit: usize,
-    ) -> Vec<(Vec<u8>, core_rows::store::Row)> {
-        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        let mut cursor = from.to_vec();
-        let mut window = limit;
-        while out.len() < limit {
-            let take = window.min(core_rows::store::ROWS_A_LOOK);
-            let rows = self
-                .view
-                .probe_search_index_scan_range(table, &cursor, to, take);
-            let Some((last, _)) = rows.last() else {
-                break;
-            };
-            if last < &cursor {
-                break;
-            }
-            cursor.clone_from(last);
-            cursor.push(0);
-            let ended = rows.len() < take;
-            for (k, row) in rows {
-                if self.covers(&row.place) {
-                    out.push((k, row));
-                    if out.len() == limit {
-                        return out;
-                    }
-                }
-            }
-            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
-                break;
-            }
-            window = window.saturating_mul(2);
-        }
-        out
+        visible_range(
+            table,
+            from,
+            to,
+            limit,
+            |cursor, take| {
+                self.view
+                    .probe_search_index_scan_range(table, cursor, to, take)
+            },
+            |_, row| self.covers(&row.place),
+        )
     }
+
     fn probe_search_index_scan_range_over(
         &self,
         staged: &dyn core_rows::store::StagedView,
@@ -423,45 +392,96 @@ impl core_rows::store::View for WithinReach<'_> {
         from: &[u8],
         to: Option<&[u8]>,
         limit: usize,
-    ) -> Option<Vec<(Vec<u8>, core_rows::store::Row)>> {
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
         if !core_rows::store::is_search_index_table(table) {
             return Some(Vec::new());
         }
-        if limit == 0 {
-            return Some(Vec::new());
+        try_visible_range(
+            table,
+            from,
+            to,
+            limit,
+            |cursor, take| {
+                self.view
+                    .probe_search_index_scan_range_over(staged, table, cursor, to, take)
+                    .ok_or(())
+            },
+            |_, row| self.covers(&row.place),
+        )
+        .ok()
+    }
+}
+
+/// The first key past every key that begins with `prefix` (`None`: there is none).
+fn past_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if let Some(next) = last.checked_add(1) {
+            end.push(next);
+            return Some(end);
         }
-        let mut out = Vec::new();
-        let mut cursor = from.to_vec();
-        let mut window = limit;
-        while out.len() < limit {
-            let take = window.min(core_rows::store::ROWS_A_LOOK);
-            let rows = self
-                .view
-                .probe_search_index_scan_range_over(staged, table, &cursor, to, take)?;
-            let Some((last, _)) = rows.last() else {
-                break;
-            };
-            if last < &cursor {
-                break;
-            }
-            cursor.clone_from(last);
-            cursor.push(0);
-            let ended = rows.len() < take;
-            for (k, row) in rows {
-                if self.covers(&row.place) {
-                    out.push((k, row));
-                    if out.len() == limit {
-                        return Some(out);
-                    }
+    }
+    None
+}
+
+type Rows = Vec<(Vec<u8>, Row)>;
+
+fn visible_range(
+    table: &core_base::register::Name,
+    from: &[u8],
+    to: Option<&[u8]>,
+    limit: usize,
+    mut page: impl FnMut(&[u8], usize) -> Rows,
+    allows: impl Fn(&RowKey, &Row) -> bool,
+) -> Rows {
+    let Ok(rows) = try_visible_range(
+        table,
+        from,
+        to,
+        limit,
+        |cursor, take| Ok::<_, std::convert::Infallible>(page(cursor, take)),
+        allows,
+    );
+    rows
+}
+
+// A hidden row still advances the cursor but never spends the caller's limit. A staged
+// probe can be unsupported (None), which must remain distinct from a complete empty page.
+fn try_visible_range<E>(
+    table: &core_base::register::Name,
+    from: &[u8],
+    to: Option<&[u8]>,
+    limit: usize,
+    mut page: impl FnMut(&[u8], usize) -> Result<Rows, E>,
+    allows: impl Fn(&RowKey, &Row) -> bool,
+) -> Result<Rows, E> {
+    let mut out = Vec::new();
+    let mut cursor = from.to_vec();
+    let mut take = limit.min(ROWS_A_LOOK);
+    while out.len() < limit {
+        let rows = page(&cursor, take)?;
+        let Some((last, _)) = rows.last() else { break };
+        if last < &cursor {
+            break;
+        }
+        cursor.clone_from(last);
+        cursor.push(0);
+        let ended = rows.len() < take;
+        for (k, row) in rows {
+            let key = RowKey::new(table.clone(), k);
+            if allows(&key, &row) {
+                out.push((key.key, row));
+                if out.len() == limit {
+                    return Ok(out);
                 }
             }
-            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
-                break;
-            }
-            window = window.saturating_mul(2);
         }
-        Some(out)
+        if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
+            break;
+        }
+        take = take.saturating_mul(2).min(ROWS_A_LOOK);
     }
+    Ok(out)
 }
 
 #[cfg(test)]

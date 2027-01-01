@@ -1,7 +1,6 @@
-//! Line's verbs (step 2, seam 1; step 3, 1.11; "What a bare node can do" item 7, "reserve money
-//! that may leave against a line before the effect"): open a line; read a line and its count; give
-//! a hold back; write off a hold (an Owner's act); move the issuer. Holding and settling are steps
-//! of the Gate's `call` (LN-3, LN-4), not verbs.
+//! The Gate reserves funds against a line before an effect can spend them,
+//! then settles the hold in `call` (LN-3, LN-4). Returning or writing off an
+//! existing hold is a separate act.
 
 #[path = "spend.rs"]
 mod spend;

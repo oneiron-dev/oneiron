@@ -1,14 +1,8 @@
-//! People's verbs (DESIGN.md 3.2; step 3, 1.6 and the way back in of 1.4; "What a bare node can
-//! do" items 1 and 2): invite a person, human or agent, with ONE verb; accept; decline; withdraw;
-//! put a person out (never the last Owner); enrol and remove a key; set the recovery root; start
-//! the way back in by sign-in and cancel it; bind an agent as the companion of one person, and
-//! unbind it; read who is in.
+//! In a rooted vault, [`invite_draft`] prepares the admission for signing.
+//! The invitation row carries that signed admission until acceptance.
 //!
-//! For the Gate: `invite_draft` is the invite's first step in a rooted vault (the inviter's
-//! admission is signed, NOT appended, and carried in the invitation's row: `InviteDraft::batch`).
-//! [`arm_deadline`] arms the due row of a deadline People names (an invitation's end, a way back's
-//! landing) in the commit of the act that starts it: People sits below Schedule and declares no
-//! job, the core's declaration holds both (`tables::jobs`).
+//! The Gate arms expiry and recovery jobs in the same commit that starts the
+//! deadline. People sits below Schedule, so the core declares both jobs.
 
 use super::{act, args, draft, effects, needs_root, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
@@ -797,19 +791,16 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
             "a person is let back in only by an Owner",
         ));
     }
-    super::grant::not_the_owner_role(&Some(a.role.clone()))?;
+    super::grant::not_the_owner_role(Some(&a.role))?;
     let moved = core_people::person::let_back_in(view, &f.people, a.person, cx.place, f.rooted)?;
-    let give = core_grant::fold::Give {
-        holder: core_decls::grant::Holder::person(a.person),
-        role: Some(a.role),
-        powers: Default::default(),
-        reach: core_grant::Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    };
-    // The vault's end for a person, as any give to a person gets it.
-    let give = core_grant::fold::Give { kind: super::grant::kind_at_give(cx, view, facts, &give)?, ..give };
+    let give = core_grant::fold::Give::new(
+        Holder::person(a.person),
+        Some(a.role),
+        Default::default(),
+        core_grant::Reach::Vault,
+        core_grant::GrantKind::Ordinary,
+    );
+    let give = super::grant::prepare_give(cx, view, facts, give)?;
     if f.rooted {
         let acts = moved.act.map(act).into_iter().chain([super::draft(core_grant::act_kinds::GIVE, &give)]).collect();
         return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });

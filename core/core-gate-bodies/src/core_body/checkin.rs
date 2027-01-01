@@ -1,11 +1,8 @@
-//! Check-in's verbs (DESIGN.md 3.7; step 3, 1.15; "What a bare node can do" item 6: "hold the ask
-//! across restarts; settle once"): answer an ask with its proof (nobody settles their own ask);
-//! let it go; withdraw it; list the open asks for a person (what a host shows when no notifier is
-//! installed); write a mode row (an Owner loosening a guarded act for one project or thread, never
-//! the vault).
+//! A pending ask survives restart and can settle only once. Its asker cannot
+//! settle it. Guarded acts can be loosened for a project or thread only.
 //!
-//! Opening an ask, climbing the ladder, and spending a settled go are steps of the Gate's `call`
-//! and `tick` (step 2, seam 5), not verbs.
+//! Opening an ask, climbing the ladder and spending the approval belong to
+//! the Gate's `call` and `tick` (DESIGN.md 3.7).
 
 use super::{args, effects, output, person_of, read, words, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};

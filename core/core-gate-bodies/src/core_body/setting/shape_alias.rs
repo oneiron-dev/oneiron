@@ -1,18 +1,5 @@
-//! The old names of what a pack's preset holds now (`core_pack_api::Declaration::retired_keys`): `setting.read`,
-//! `setting.set` and `setting.clear` of such a name go on as they did, by one route and under one authority.
-//!
-//! The name stays in the one table of keys, so each verb finds it, judges who may change it, signs the change in a
-//! rooted vault and lists it as it does any key. What differs is where the value stands and what it is: an edit of the
-//! preset's field at that place, in `setting.shape`. It meets no other value, it is written by nobody but a caller who
-//! says it, and a vault where nobody said it holds no row of it: the read answers the preset's own value.
-
-use core_decls::setting::{KeyDecl, SettingPlace};
-use core_rows::store::RowKey;
-
-/// The row a slot's own value stands in: the edit of the preset for an old name, the Setting's value for any other.
-pub(super) fn row_of(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
-    core_setting::slot_row_key(decl, place)
-}
+//! Retired setting names still read and write the matching field of the preset.
+use core_setting::slot_row_key as row_of;
 
 #[cfg(test)]
 mod tests {

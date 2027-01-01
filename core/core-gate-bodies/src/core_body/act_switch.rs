@@ -11,6 +11,7 @@
 //! (`RolePowerChange`, `Give`, `TakeBack`, `Narrow`) without writing any Setting row or sweeping up
 //! waiting work, returning resulting source(s) or any still-effective reasons for the target.
 
+use super::super::pause_after_in_force;
 use super::{args, effects, grant, output, person_of, read, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb, ReadState, Times};
 use core_base::fingerprint::Id;
@@ -26,7 +27,7 @@ use core_grant::fold::{Give, Narrow, TakeBack, act_kinds, payload};
 use core_grant::judge::{is_owner, is_owner_grant, setting_key_power};
 use core_grant::{
     ActPowerContext, ActPowerDescriptor, ActPowerJudgement, ActPowerQuery, ActPowerRoute,
-    ActPowerSource, AgentReach, Giver, Grant, GrantPart, GrantState, HolderPerson, ReachRule,
+    ActPowerSource, AgentReach, Giver, GrantPart, GrantState, HolderPerson, ReachRule,
     RoleCellEffective, RolePowerCell, RolePowerChange, RoleTable, Verdict,
 };
 use core_machine::MachineId;
@@ -247,10 +248,6 @@ pub fn parent_chain_at(view: &dyn View, place: &Place) -> Result<ParentChain, Re
     crate::core_body::chain_at(view, place)
 }
 
-// ---------------------------------------------------------------------------------------------
-// `grant.who_may`
-// ---------------------------------------------------------------------------------------------
-
 fn who_may(
     cx: &ActContext,
     view: &dyn View,
@@ -268,18 +265,21 @@ fn who_may(
     })
 }
 
+fn descriptor(facts: &CoreFacts<'_>, verb: &Name) -> Result<ActPowerDescriptor, Refusal> {
+    facts.act_power_descriptor(verb).ok_or_else(|| {
+        Refusal::new(
+            core_grant::words::MISSING_POWER,
+            format!("{verb} is not an active registered act power"),
+        )
+    })
+}
+
 fn selected_descriptors(
     facts: &CoreFacts<'_>,
     verb: Option<&Name>,
 ) -> Result<Vec<ActPowerDescriptor>, Refusal> {
     if let Some(verb) = verb {
-        let desc = facts.act_power_descriptor(verb).ok_or_else(|| {
-            Refusal::new(
-                core_grant::words::MISSING_POWER,
-                format!("{verb} is not an active registered act power"),
-            )
-        })?;
-        return Ok(vec![desc]);
+        return Ok(vec![descriptor(facts, verb)?]);
     }
     let mut all: Vec<ActPowerDescriptor> = facts
         .active_act_power_descriptors()
@@ -484,10 +484,6 @@ fn active_role_presets(folded: &Folded, tables: &Tables) -> BTreeMap<Name, BTree
         })
         .filter(|(_, ps)| !ps.is_empty())
         .collect()
-}
-
-fn pause_after_in_force(view: &dyn View, tables: &Tables, chain: &ParentChain) -> Value {
-    super::super::pause_after_in_force(view, tables, chain)
 }
 
 fn effect_checks_of(tables: &Tables, verb: &Name) -> EffectChecks {
@@ -945,10 +941,6 @@ fn effective_ordinary_table(
     Some(table)
 }
 
-// ---------------------------------------------------------------------------------------------
-// `grant.set_power`
-// ---------------------------------------------------------------------------------------------
-
 enum PlannedMove {
     NoOp,
     Acts(Vec<(Name, Vec<u8>, Reach)>),
@@ -962,12 +954,7 @@ fn set_power(
 ) -> Result<CoreAnswer, Refusal> {
     let a: SetPowerArgs = args(&SET_POWER, input)?;
     let by = person_of(cx)?;
-    let desc = facts.act_power_descriptor(&a.verb).ok_or_else(|| {
-        Refusal::new(
-            core_grant::words::MISSING_POWER,
-            format!("{} is not an active registered act power", a.verb),
-        )
-    })?;
+    let desc = descriptor(facts, &a.verb)?;
     set_power_for_descriptor(cx, view, facts, by, &desc, &a)
 }
 
@@ -981,72 +968,40 @@ fn set_power_for_descriptor(
 ) -> Result<CoreAnswer, Refusal> {
     let chain = validate_switch_reach(view, &a.target, &a.reach)?;
     let planned = plan_set_power(cx, view, facts, by, desc, a, &chain)?;
-    match planned {
-        PlannedMove::NoOp => {
-            let answer = build_set_power_answer(
-                facts.folded,
-                view,
-                facts,
-                desc,
-                a,
-                &chain,
-                false,
-                &BTreeSet::new(),
-            );
-            Ok(CoreAnswer {
-                output: output(&answer),
-                batch: Batch::new(),
-                acts: Vec::new(),
-            })
-        }
-        PlannedMove::Acts(acts_to_do) => {
-            let (sim_grant, newly_given_sim, one_machine_batch) =
-                simulate_and_apply_acts(cx, view, facts, by, &acts_to_do)?;
-            if facts.folded.rooted {
-                let mut drafts = Vec::with_capacity(acts_to_do.len());
-                for (kind, bytes, reach) in &acts_to_do {
-                    let part =
-                        grant::grant_act(cx, view, facts, kind.clone(), bytes.clone(), reach)?;
+    let (next, newly_given, batch, acts) = match planned {
+        PlannedMove::NoOp => (None, BTreeSet::new(), Batch::new(), Vec::new()),
+        PlannedMove::Acts(steps) => {
+            let (grant, newly_given, rows) = simulate_and_apply_acts(cx, view, facts, by, &steps)?;
+            let (batch, acts) = if facts.folded.rooted {
+                let mut drafts = Vec::with_capacity(steps.len());
+                for (kind, bytes, reach) in steps {
+                    let part = grant::grant_act(cx, view, facts, kind, bytes, &reach)?;
                     drafts.extend(part.acts);
                 }
-                let mut sim_folded = facts.folded.clone();
-                sim_folded.grant = sim_grant.into();
-                let answer = build_set_power_answer(
-                    &sim_folded,
-                    view,
-                    facts,
-                    desc,
-                    a,
-                    &chain,
-                    true,
-                    &newly_given_sim,
-                );
-                Ok(CoreAnswer {
-                    output: output(&answer),
-                    batch: Batch::new(),
-                    acts: drafts,
-                })
+                (Batch::new(), drafts)
             } else {
-                let mut next_folded = facts.folded.clone();
-                next_folded.grant = sim_grant.into();
-                let answer = build_set_power_answer(
-                    &next_folded,
-                    view,
-                    facts,
-                    desc,
-                    a,
-                    &chain,
-                    true,
-                    &newly_given_sim,
-                );
-                Ok(CoreAnswer {
-                    output: output(&answer),
-                    batch: one_machine_batch,
-                    acts: Vec::new(),
-                })
-            }
+                (rows, Vec::new())
+            };
+            let mut next = facts.folded.clone();
+            next.grant = grant.into();
+            (Some(next), newly_given, batch, acts)
         }
-    }
+    };
+    let answer = build_set_power_answer(
+        next.as_ref().unwrap_or(facts.folded),
+        view,
+        facts,
+        desc,
+        a,
+        &chain,
+        next.is_some(),
+        &newly_given,
+    );
+    Ok(CoreAnswer {
+        output: output(&answer),
+        batch,
+        acts,
+    })
 }
 
 /// Computes the exact post-signing `SetPowerAnswer` on a rooted vault after the Gate signs
@@ -1065,17 +1020,15 @@ pub fn answer_after_signing(
         return Ok(fallback_output);
     }
     let steps = fold_run(read, signed)?;
-    if steps.is_empty() || steps.iter().any(|s| s.outcome != FoldOutcome::Counted) {
+    let Some(last) = steps.last() else {
+        return Ok(fallback_output);
+    };
+    if steps.iter().any(|s| s.outcome != FoldOutcome::Counted) {
         return Ok(fallback_output);
     }
-    let next_folded = &steps[steps.len() - 1].next;
+    let next_folded = &last.next;
     let a: SetPowerArgs = args(&SET_POWER, input)?;
-    let desc = facts.act_power_descriptor(&a.verb).ok_or_else(|| {
-        Refusal::new(
-            core_grant::words::MISSING_POWER,
-            format!("{} is not an active registered act power", a.verb),
-        )
-    })?;
+    let desc = descriptor(facts, &a.verb)?;
     let chain = validate_switch_reach(view, &a.target, &a.reach)?;
     let newly_given: BTreeSet<GrantId> = signed
         .iter()
@@ -1351,6 +1304,33 @@ fn plan_holder_switch(
     a: &SetPowerArgs,
     chain: &ParentChain,
 ) -> Result<PlannedMove, Refusal> {
+    let named_reaches = || {
+        let pause_after = pause_after_in_force(view, facts.tables, chain);
+        let last_use = |id: &GrantId| core_grant::access::last_use_of(view, id);
+        let presets = active_role_presets(facts.folded, facts.tables);
+        holder_reasons_with_machine_reach(
+            facts.folded,
+            &facts.tables.keys,
+            desc,
+            holder,
+            &a.reach,
+            chain,
+            AgentReach::Acts,
+            facts.times,
+            &pause_after,
+            &last_use,
+            (!presets.is_empty()).then_some(&presets),
+        )
+        .into_iter()
+        .filter_map(|reason| match reason {
+            PowerReason::Named {
+                reach,
+                vault_wide_migrated: false,
+                ..
+            } => Some(reach),
+            _ => None,
+        })
+    };
     match a.desired {
         DesiredPower::On => {
             if !a.observed.is_empty() {
@@ -1366,19 +1346,14 @@ fn plan_holder_switch(
                     "nobody gives to themselves: nobody widens their own Grant",
                 ));
             }
-            let give = Give {
+            let give = Give::new(
                 holder,
-                role: None,
-                powers: BTreeSet::from([desc.branch_power().clone()]),
-                reach: a.reach,
-                kind: GrantKind::Ordinary,
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            let give = Give {
-                kind: grant::kind_at_give(cx, view, facts, &give)?,
-                ..give
-            };
+                None,
+                BTreeSet::from([desc.branch_power().clone()]),
+                a.reach,
+                GrantKind::Ordinary,
+            );
+            let give = payload(&grant::prepare_give(cx, view, facts, give)?);
             // Always verify caller authority before any idempotent no-op.
             dry_run_one(
                 cx,
@@ -1386,7 +1361,7 @@ fn plan_holder_switch(
                 facts,
                 by,
                 &act_kinds::GIVE,
-                &payload(&give),
+                &give,
                 chain,
             )?;
 
@@ -1397,74 +1372,19 @@ fn plan_holder_switch(
                 return Ok(PlannedMove::NoOp);
             }
 
-            let pause_after = pause_after_in_force(view, facts.tables, chain);
-            let last_use = |id: &GrantId| core_grant::access::last_use_of(view, id);
-            let presets = active_role_presets(facts.folded, facts.tables);
-            let presets_ref = (!presets.is_empty()).then_some(&presets);
-            let already_named_at_exact_reach = holder_reasons_with_machine_reach(
-                facts.folded,
-                &facts.tables.keys,
-                desc,
-                holder,
-                &a.reach,
-                chain,
-                AgentReach::Acts,
-                facts.times,
-                &pause_after,
-                &last_use,
-                presets_ref,
-            )
-            .iter()
-            .any(|r| {
-                matches!(
-                    r,
-                    PowerReason::Named {
-                        reach,
-                        vault_wide_migrated: false,
-                        ..
-                    } if *reach == a.reach
-                )
-            });
-            if already_named_at_exact_reach {
+            if named_reaches().any(|reach| reach == a.reach) {
                 return Ok(PlannedMove::NoOp);
             }
 
             Ok(PlannedMove::Acts(vec![(
                 act_kinds::GIVE,
-                payload(&give),
+                give,
                 a.reach,
             )]))
         }
         DesiredPower::Off => {
             if a.observed.is_empty() {
-                let pause_after = pause_after_in_force(view, facts.tables, chain);
-                let last_use = |id: &GrantId| core_grant::access::last_use_of(view, id);
-                let presets = active_role_presets(facts.folded, facts.tables);
-                let presets_ref = (!presets.is_empty()).then_some(&presets);
-                let has_named = holder_reasons_with_machine_reach(
-                    facts.folded,
-                    &facts.tables.keys,
-                    desc,
-                    holder,
-                    &a.reach,
-                    chain,
-                    AgentReach::Acts,
-                    facts.times,
-                    &pause_after,
-                    &last_use,
-                    presets_ref,
-                )
-                .iter()
-                .any(|r| {
-                    matches!(
-                        r,
-                        PowerReason::Named {
-                            vault_wide_migrated: false,
-                            ..
-                        }
-                    )
-                });
-                if has_named {
+                if named_reaches().next().is_some() {
                     return Err(Refusal::new(
                         core_grant::words::PAYLOAD_UNREADABLE,
                         "removing a holder's Grant source requires observed Grant id(s)",
@@ -1479,15 +1399,12 @@ fn plan_holder_switch(
                         "Owner holds every power by structure and cannot be switched off",
                     ));
                 }
-                verify_holder_off_authority(
-                    facts.folded,
-                    &facts.tables.keys,
-                    by,
-                    holder,
-                    &a.reach,
-                    chain,
-                    facts.times.authority,
-                )?;
+                if holder != Holder::person(by) && !can_take_back(facts, by, &a.reach, chain) {
+                    return Err(Refusal::new(
+                        core_grant::words::NOT_YOURS_TO_TAKE_BACK,
+                        "only the giver, the holder or a holder of grant.take_back may remove this power",
+                    ));
+                }
                 return Ok(PlannedMove::NoOp);
             }
 
@@ -1553,14 +1470,15 @@ fn plan_holder_switch(
                         "observed Grant does not cover this reach",
                     ));
                 }
-                verify_grant_restrict_authority(
-                    facts.folded,
-                    &facts.tables.keys,
-                    by,
-                    g,
-                    &grant_chain,
-                    facts.times.authority,
-                )?;
+                if g.holder != Holder::person(by)
+                    && g.giver != Giver::Person(by)
+                    && !can_take_back(facts, by, &g.reach, &grant_chain)
+                {
+                    return Err(Refusal::new(
+                        core_grant::words::NOT_YOURS_TO_TAKE_BACK,
+                        "only the giver, the holder or a holder of the power over it takes this Grant back",
+                    ));
+                }
                 if state == GrantState::Ended {
                     continue;
                 }
@@ -1647,23 +1565,14 @@ fn plan_migrated_vault_switch(
             "observed migrated vault source belongs to a different verb",
         ));
     }
-    let table = base_role_table(facts.folded);
-    let may = is_owner(by, &facts.folded.grant, &facts.folded.people)
-        || legacy.giver == Giver::Person(by)
-        || matches!(
-            core_gate_read::judge::judge_with_table_max_hops_folded(
-                facts.folded,
-                &facts.tables.keys,
-                &Holder::person(by),
-                &powers::TAKE_BACK,
-                &Reach::Vault,
-                table.as_ref().copied(),
-                &ParentChain::alone(super::vault_place()),
-                facts.times.authority,
-            ),
-            Verdict::Yes(_)
-        );
-    if !may {
+    if legacy.giver != Giver::Person(by)
+        && !can_take_back(
+            facts,
+            by,
+            &Reach::Vault,
+            &ParentChain::alone(super::vault_place()),
+        )
+    {
         return Err(Refusal::new(
             core_grant::words::NOT_YOURS_TO_TAKE_BACK,
             "only the giver, an Owner, or a holder of grant.take_back takes this Grant back",
@@ -1697,78 +1606,25 @@ fn ensure_holder_in_vault(folded: &Folded, holder: Holder) -> Result<(), Refusal
     Ok(())
 }
 
-fn verify_holder_off_authority(
-    folded: &Folded,
-    keys: &core_setting::KeyTable,
-    by: PersonId,
-    holder: Holder,
-    reach: &Reach,
-    chain: &ParentChain,
-    at: Moment,
-) -> Result<(), Refusal> {
-    let who = Holder::person(by);
-    if holder == who || is_owner(by, &folded.grant, &folded.people) {
-        return Ok(());
+// Givers and holders are checked at the call site because those exceptions differ
+// between named grants, migrated vault openings and no-op switches.
+fn can_take_back(facts: &CoreFacts<'_>, by: PersonId, reach: &Reach, chain: &ParentChain) -> bool {
+    let folded = facts.folded;
+    if is_owner(by, &folded.grant, &folded.people) {
+        return true;
     }
     let table = base_role_table(folded);
-    if matches!(
-        core_gate_read::judge::judge_with_table_max_hops_folded(
-            folded,
-            keys,
-            &who,
-            &powers::TAKE_BACK,
-            reach,
-            table.as_ref().copied(),
-            chain,
-            at,
-        ),
-        Verdict::Yes(_)
-    ) {
-        Ok(())
-    } else {
-        Err(Refusal::new(
-            core_grant::words::NOT_YOURS_TO_TAKE_BACK,
-            "only the giver, the holder or a holder of grant.take_back may remove this power",
-        ))
-    }
-}
-
-fn verify_grant_restrict_authority(
-    folded: &Folded,
-    keys: &core_setting::KeyTable,
-    by: PersonId,
-    grant: &Grant,
-    grant_chain: &ParentChain,
-    at: Moment,
-) -> Result<(), Refusal> {
-    let who = Holder::person(by);
-    if grant.holder == who
-        || grant.giver == Giver::Person(by)
-        || is_owner(by, &folded.grant, &folded.people)
-    {
-        return Ok(());
-    }
-    let table = base_role_table(folded);
-    if matches!(
-        core_gate_read::judge::judge_with_table_max_hops_folded(
-            folded,
-            keys,
-            &who,
-            &powers::TAKE_BACK,
-            &grant.reach,
-            table.as_ref().copied(),
-            grant_chain,
-            at,
-        ),
-        Verdict::Yes(_)
-    ) {
-        Ok(())
-    } else {
-        Err(Refusal::new(
-            core_grant::words::NOT_YOURS_TO_TAKE_BACK,
-            "only the giver, the holder or a holder of the power over it takes this Grant back",
-        ))
-    }
+    core_gate_read::judge::judge_with_table_max_hops_folded(
+        folded,
+        &facts.tables.keys,
+        &Holder::person(by),
+        &powers::TAKE_BACK,
+        reach,
+        table.as_ref().copied(),
+        chain,
+        facts.times.authority,
+    )
+    .is_yes()
 }
 
 fn chain_for_reach(view: &dyn View, reach: &Reach) -> ParentChain {
@@ -1890,24 +1746,14 @@ fn build_set_power_answer(
     let presets = active_role_presets(folded, facts.tables);
     let presets_ref = (!presets.is_empty()).then_some(&presets);
 
-    match &a.target {
-        SwitchTarget::Role(role) => {
-            let role_membership = role_membership_at(folded, desc, role, &a.reach, chain);
-            let effective = role_membership.is_some();
-            SetPowerAnswer {
-                verb: a.verb.clone(),
-                power: desc.branch_power().clone(),
-                target: a.target.clone(),
-                reach: a.reach,
-                desired: a.desired,
-                changed,
-                role_membership,
-                resulting_reasons: Vec::new(),
-                effective,
-            }
-        }
-        SwitchTarget::Holder(holder) => {
-            let resulting_reasons = holder_reasons_at(
+    let (role_membership, resulting_reasons) = match &a.target {
+        SwitchTarget::Role(role) => (
+            role_membership_at(folded, desc, role, &a.reach, chain),
+            Vec::new(),
+        ),
+        SwitchTarget::Holder(holder) => (
+            None,
+            holder_reasons_at(
                 folded,
                 &facts.tables.keys,
                 desc,
@@ -1919,20 +1765,8 @@ fn build_set_power_answer(
                 &pause_after,
                 &last_use,
                 presets_ref,
-            );
-            let effective = !resulting_reasons.is_empty();
-            SetPowerAnswer {
-                verb: a.verb.clone(),
-                power: desc.branch_power().clone(),
-                target: a.target.clone(),
-                reach: a.reach,
-                desired: a.desired,
-                changed,
-                role_membership: None,
-                resulting_reasons,
-                effective,
-            }
-        }
+            ),
+        ),
         SwitchTarget::MigratedVault(gid) => {
             let resulting_reasons = match folded.grant.legacy_opening(gid) {
                 Some((legacy, GrantState::Standing)) => vec![PowerReason::Named {
@@ -1949,19 +1783,19 @@ fn build_set_power_answer(
                 }],
                 _ => Vec::new(),
             };
-            let effective = !resulting_reasons.is_empty();
-            SetPowerAnswer {
-                verb: a.verb.clone(),
-                power: desc.branch_power().clone(),
-                target: a.target.clone(),
-                reach: a.reach,
-                desired: a.desired,
-                changed,
-                role_membership: None,
-                resulting_reasons,
-                effective,
-            }
+            (None, resulting_reasons)
         }
+    };
+    SetPowerAnswer {
+        verb: a.verb.clone(),
+        power: desc.branch_power().clone(),
+        target: a.target.clone(),
+        reach: a.reach,
+        desired: a.desired,
+        changed,
+        effective: role_membership.is_some() || !resulting_reasons.is_empty(),
+        role_membership,
+        resulting_reasons,
     }
 }
 

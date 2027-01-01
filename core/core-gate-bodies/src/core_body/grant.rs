@@ -1,9 +1,6 @@
-//! Grant's verbs (DESIGN.md 3.6; step 3, 1.8; "What a bare node can do" item 2): give a role, or a
-//! Grant written by hand; take a Grant back; show who holds what; make a one-time pass; the say
-//! over a person's own data.
-//!
-//! In a rooted vault each change is a signed act of Grant's kind (`ActDraft`), folded by the Gate;
-//! on one machine with no root it is rows, by the same rule (`core_grant::rows::apply_on_one_machine`).
+//! The Gate signs and folds Grant drafts in a rooted vault. Without a root,
+//! `core_grant::rows::apply_on_one_machine_with_authority` applies the same
+//! rules locally and returns rows for the commit.
 
 use super::{args, draft, effects, output, person_of, read, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
@@ -202,8 +199,22 @@ pub(crate) fn role_table(cx: &ActContext) -> Value {
     cx.settings.get(&core_grant::KEY_ROLE_TABLE).cloned().unwrap_or(Value::Map(BTreeMap::new()))
 }
 
-/// Optional extension of the existing argument form. Acknowledgement is part of the
-/// signed payload; old callers still submit only the ordinary action.
+fn unsuppressed_owner(person: PersonId, kind: &Name, facts: &CoreFacts<'_>) -> bool {
+    let f = facts.folded;
+    core_grant::is_owner(person, &f.grant, &f.people)
+        && !core_grant::judge::suppressed_at(
+            &f.grant,
+            Holder::person(person),
+            kind,
+            &Reach::Vault,
+            &core_scope::ParentChain::default(),
+            facts.times.authority,
+            None,
+        )
+}
+
+/// The optional loss acknowledgement travels in the signed payload. Older callers
+/// submit only the action, without an exception to the last-Owner rule.
 pub(super) fn reviewed<T: serde::de::DeserializeOwned>(
     verb: &Name,
     kind: &Name,
@@ -215,19 +226,9 @@ pub(super) fn reviewed<T: serde::de::DeserializeOwned>(
     let Ok((_, review)) = args::<(T, LockoutReview)>(verb, input) else {
         return Ok(None);
     };
-    let f = facts.folded;
     let person = person_of(cx)?;
     if review != LockoutReview::for_action(kind.clone())
-        || !core_grant::is_owner(person, &f.grant, &f.people)
-        || core_grant::judge::suppressed_at(
-            &f.grant,
-            Holder::person(person),
-            kind,
-            &Reach::Vault,
-            &core_scope::ParentChain::default(),
-            facts.times.authority,
-            None,
-        )
+        || !unsuppressed_owner(person, kind, facts)
         || facts.called_by.is_some()
     {
         return Err(Refusal::new(
@@ -245,36 +246,28 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     if f.rooted {
         return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
     }
+    let person = person_of(cx)?;
     let mut grant = f.grant.clone();
     let limit = kind == act_kinds::LIMIT;
     if limit || kind == act_kinds::TAKE_BACK {
         use core_checkin::act::LockoutReview;
-        let person = person_of(cx)?;
         let acknowledged = if limit {
             LockoutReview::signed_with::<ChangeSet>(&kind, &payload)
         } else {
             LockoutReview::signed_with::<TakeBack>(&kind, &payload)
-        } && core_grant::is_owner(person, &grant, &f.people)
-            && !core_grant::judge::suppressed_at(
-                &grant,
-                Holder::person(person),
-                &kind,
-                &Reach::Vault,
-                &core_scope::ParentChain::default(),
-                facts.times.authority,
-                None,
-            );
+        } && unsuppressed_owner(person, &kind, facts);
         let mut policy = grant.policy().clone();
         policy.last_owner_lockout = f.lockout_guard(&facts.tables.keys, limit) && !acknowledged;
         grant.resolve_policy(policy);
     }
+    let act = super::act_id(cx);
     let (next, batch) = core_grant::rows::apply_on_one_machine_with_authority(
         view,
         &grant,
-        Some(person_of(cx)?),
+        Some(person),
         &kind,
         &payload,
-        super::act_id(cx),
+        act,
         cx.at,
         facts.times.authority,
         &f.people,
@@ -282,8 +275,8 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
         &super::chain_of(reach),
         &super::vault_place(),
     )?;
-    // S19: the give is the first use of the Grant of an app or agent it makes, as the Gate writes it at a signed give.
-    let id = core_grant::GrantId::of(&[&super::act_id(cx).to_stored()]);
+    // A give counts as the first use by an app or agent, including in an unrooted vault.
+    let id = core_grant::GrantId::of(&[&act.to_stored()]);
     let batch = match next.grant(&id) {
         Some((g, _))
             if (kind == act_kinds::GIVE || kind == act_kinds::GIVE_V2)
@@ -301,25 +294,32 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
 }
 
 /// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
-pub(super) fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
-    if role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
+pub(super) fn not_the_owner_role(role: Option<&Name>) -> Result<(), Refusal> {
+    if role == Some(&core_decls::grant::roles::OWNER) {
         return Err(Refusal::new(super::words::OWNER_ROLE_OWN_VERB, "the Owner role is given by grant.make_owner, which asks as a hand-over of ownership"));
     }
     Ok(())
 }
 
 fn give(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let g: Give = args(&GIVE, input)?;
-    not_the_owner_role(&g.role)?;
-    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
-    let reach = g.reach;
+    give_direct(cx, view, facts, args(&GIVE, input)?)
+}
+
+fn give_direct(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    give: Give,
+) -> Result<CoreAnswer, Refusal> {
+    not_the_owner_role(give.role.as_ref())?;
+    let give = prepare_give(cx, view, facts, give)?;
     grant_act(
         cx,
         view,
         facts,
         act_kinds::GIVE,
-        core_grant::fold::payload(&g),
-        &reach,
+        core_grant::fold::payload(&give),
+        &give.reach,
     )
 }
 
@@ -430,34 +430,18 @@ fn give_role(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: RoleArgs = args(&GIVE_ROLE, input)?;
-    not_the_owner_role(&Some(a.role.clone()))?;
-    let g = Give {
-        holder: a.holder,
-        role: Some(a.role),
-        powers: BTreeSet::new(),
-        reach: a.reach,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
-    grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &a.reach)
+    let give = Give::new(
+        a.holder,
+        Some(a.role),
+        BTreeSet::new(),
+        a.reach,
+        GrantKind::Ordinary,
+    );
+    give_direct(cx, view, facts, give)
 }
 
-/// S19, the end chosen at the give (Grant's `access::end_at_give`): a NEW Grant's end left to the vault is written
-/// here from the values in force of `grant.person_access_ends_after_ms` and `grant.delegate_ends_after_ms`, into the
-/// act's payload, so every machine folds the same end. A WIDENING keeps the end of the Grant it widens unless its giver
-/// wrote one: a Grant given before the key was set keeps no end. A giver who is no Owner gives no end left to the
-/// vault later than the earliest end of the Grants they stand under, nor one with no end where the vault sets none: it
-/// is capped there, as Grant's fold bounds a give, and never refused for it (`grant.give` and `grant.give_role`). Not for `grant.make_owner`: an Owner holds the vault with no end.
 fn is_left_to_vault(kind: GrantKind) -> bool {
-    matches!(
-        kind,
-        GrantKind::Ordinary
-            | GrantKind::OrdinaryEnding { end: EndChoice::Default }
-            | GrantKind::DelegateEnding { end: EndChoice::Default }
-            | GrantKind::Proposal { end: EndChoice::Default }
-    )
+    matches!(kind, GrantKind::Ordinary) || is_unresolved_default(kind)
 }
 
 fn is_unresolved_default(kind: GrantKind) -> bool {
@@ -473,14 +457,13 @@ fn widened_kind(
     facts: &CoreFacts<'_>,
     old: core_grant::GrantId,
     g: &Give,
-    left_to_the_vault: bool,
 ) -> Option<GrantKind> {
     let kept = facts
         .folded
         .grant
         .grant(&old)
         .map(|(grant, _)| grant.kind)
-        .filter(|old_kind| left_to_the_vault && old_kind.is_proposal() == g.kind.is_proposal());
+        .filter(|old_kind| is_left_to_vault(g.kind) && old_kind.is_proposal() == g.kind.is_proposal());
     kept.or_else(|| (!is_unresolved_default(g.kind)).then_some(g.kind))
 }
 
@@ -529,27 +512,31 @@ fn resolve_direct_kind(
     Ok(cap_default_kind(kind, cap, left_to_the_vault))
 }
 
-pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
-    let left_to_the_vault = is_left_to_vault(g.kind);
-    if let Some(kind) = g.widens.and_then(|old| widened_kind(facts, old, g, left_to_the_vault)) {
-        return Ok(kind);
-    }
-    resolve_direct_kind(cx, view, facts, g.kind, &g.holder)
+/// Resolve defaults before signing so every replica folds the same end. A widening
+/// inherits the original end unless the giver chose one. A new default cannot
+/// outlast the standing Grant of a non-Owner giver.
+pub(super) fn prepare_give(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    mut give: Give,
+) -> Result<Give, Refusal> {
+    give.kind = match give.widens.and_then(|old| widened_kind(facts, old, &give)) {
+        Some(kind) => kind,
+        None => resolve_direct_kind(cx, view, facts, give.kind, &give.holder)?,
+    };
+    Ok(give)
 }
 
-/// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
-/// rule, grant-7).
+/// Ownership has its own hand-over verb and never takes the vault's access deadline.
 fn make_owner(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let holder: Holder = args(&MAKE_OWNER, input)?;
-    let g = Give {
-        holder,
-        role: Some(core_decls::grant::roles::OWNER),
-        powers: BTreeSet::new(),
-        reach: Reach::Vault,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
+    let g = Give::new(
+        args(&MAKE_OWNER, input)?,
+        Some(core_decls::grant::roles::OWNER),
+        BTreeSet::new(),
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
     grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &Reach::Vault)
 }
 

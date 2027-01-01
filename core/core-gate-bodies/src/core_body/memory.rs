@@ -1,15 +1,11 @@
-//! Memory's verbs (DESIGN.md 3.5; "What a bare node can do", item 5): keep a record, an entity and
-//! a claim with their sources; read them back by id, kind, place and time and by the one plain
-//! search, seeing only what the reader may see; change a belief by a newer claim; archive and
-//! delete; erase after the ask (the first of Memory's two commits); redact.
-//!
-//! The writer's class is People's answer for the proved actor, never the input's (memory-1). A
-//! new row lands at the act's place, which its verb reads from the frame; a move on a row that is
-//! there names a row inside that place.
+//! Memory writes inherit the proved writer's class from People. A new row
+//! lands at the place in the act's frame. An existing row must be inside that
+//! place before a move can use it.
 
 pub use super::memory_edit::{DocumentEditForm, EditChange};
 pub use super::memory_read::{DocumentReadForm, Slice};
 use super::{answer, args, encode, inside_act_place, kind_decl, read_answer, write_context};
+use crate::core_body::visible_range;
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -901,6 +897,18 @@ fn not_a_packs_own(
     }
 }
 
+// Claims and edges can be changed through a nested call from the owning pack.
+// Other pack tables use the stricter direct-act rule in `not_a_packs_own`.
+fn foreign_kind_owner<'a>(
+    cx: &ActContext,
+    facts: &'a CoreFacts<'_>,
+    kind: &Name,
+) -> Option<&'a Name> {
+    let owner = facts.tables.kinds.owner_of(kind)?;
+    (*owner != core_pack::CORE && !cx.is_own_act_of(owner) && facts.called_by != Some(owner))
+        .then_some(owner)
+}
+
 /// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
 /// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
 /// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`); archived and deleted the
@@ -914,21 +922,15 @@ fn not_a_packs_claim_kind(
     kind: &Name,
     verb: &Name,
 ) -> Result<(), Refusal> {
-    match facts.tables.kinds.owner_of(kind) {
-        Some(pack)
-            if *pack != core_pack::CORE
-                && !cx.is_own_act_of(pack)
-                && facts.called_by != Some(pack) =>
-        {
-            Err(Refusal::new(
-                super::words::ROW_OF_A_PACKS_KIND,
-                format!(
-                    "the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"
-                ),
-            ))
-        }
-        _ => Ok(()),
+    if let Some(pack) = foreign_kind_owner(cx, facts, kind) {
+        return Err(Refusal::new(
+            super::words::ROW_OF_A_PACKS_KIND,
+            format!(
+                "the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"
+            ),
+        ));
     }
+    Ok(())
 }
 
 /// An edge of a kind a pack declares belongs to that pack: the core's `memory.set_edge_weight`
@@ -939,21 +941,15 @@ fn not_a_packs_edge_kind(
     kind: &Name,
     verb: &Name,
 ) -> Result<(), Refusal> {
-    match facts.tables.kinds.owner_of(kind) {
-        Some(pack)
-            if *pack != core_pack::CORE
-                && !cx.is_own_act_of(pack)
-                && facts.called_by != Some(pack) =>
-        {
-            Err(Refusal::new(
-                super::words::ROW_OF_A_PACKS_KIND,
-                format!(
-                    "the edge kind {kind} is declared by the pack {pack}: its edges are changed by that pack's own verbs, not by {verb}"
-                ),
-            ))
-        }
-        _ => Ok(()),
+    if let Some(pack) = foreign_kind_owner(cx, facts, kind) {
+        return Err(Refusal::new(
+            super::words::ROW_OF_A_PACKS_KIND,
+            format!(
+                "the edge kind {kind} is declared by the pack {pack}: its edges are changed by that pack's own verbs, not by {verb}"
+            ),
+        ));
     }
+    Ok(())
 }
 
 /// The row a write of Memory's names: read through the act's own reader by the judge of every read
@@ -2380,30 +2376,6 @@ impl View for AllHoldersSearchView<'_> {
             })
     }
 
-    fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-
-    fn keep(&self, _what: &[u8], _sum: &[u8]) {}
-
-    fn indexed(
-        &self,
-        _index: &core_rows::store::RowIndex,
-        _key: &[u8],
-    ) -> Option<Vec<(Vec<u8>, Row)>> {
-        None
-    }
-
-    fn indexed_entries(
-        &self,
-        _index: &core_rows::store::RowIndex,
-        _from: (&[u8], &[u8]),
-        _to: Option<&[u8]>,
-        _limit: usize,
-    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
-        None
-    }
-
     fn scan_range(
         &self,
         table: &Name,
@@ -2420,72 +2392,29 @@ impl View for AllHoldersSearchView<'_> {
                     .inner
                     .probe_search_index_scan_range(table, from, to, limit);
             }
-            let mut out = Vec::new();
-            let mut cursor = from.to_vec();
-            let mut window = limit;
-            while out.len() < limit {
-                let take = window.min(core_rows::store::ROWS_A_LOOK);
-                let rows = self
-                    .inner
-                    .probe_search_index_scan_range(table, &cursor, to, take);
-                let Some((last, _)) = rows.last() else {
-                    break;
-                };
-                if last < &cursor {
-                    break;
-                }
-                cursor.clone_from(last);
-                cursor.push(0);
-                let ended = rows.len() < take;
-                for (k, row) in rows {
-                    let key = RowKey::new(table.clone(), k);
-                    if self.admits_probed_row(&key, &row) {
-                        out.push((key.key, row));
-                        if out.len() == limit {
-                            break;
-                        }
-                    }
-                }
-                if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
-                    break;
-                }
-                window = window.saturating_mul(2);
-            }
-            return out;
+            return visible_range(
+                table,
+                from,
+                to,
+                limit,
+                |cursor, take| {
+                    self.inner
+                        .probe_search_index_scan_range(table, cursor, to, take)
+                },
+                |key, row| self.admits_probed_row(key, row),
+            );
         }
         if !Self::filters_table(table) {
             return self.inner.scan_range(table, from, to, limit);
         }
-        let mut out = Vec::new();
-        let mut cursor = from.to_vec();
-        let mut window = limit;
-        while out.len() < limit {
-            let take = window.min(core_rows::store::ROWS_A_LOOK);
-            let rows = self.inner.scan_range(table, &cursor, to, take);
-            let Some((last, _)) = rows.last() else {
-                break;
-            };
-            if last < &cursor {
-                break;
-            }
-            cursor.clone_from(last);
-            cursor.push(0);
-            let ended = rows.len() < take;
-            for (k, row) in rows {
-                let key = RowKey::new(table.clone(), k);
-                if self.admits(&key, &row) {
-                    out.push((key.key, row));
-                    if out.len() == limit {
-                        break;
-                    }
-                }
-            }
-            if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
-                break;
-            }
-            window = window.saturating_mul(2);
-        }
-        out
+        visible_range(
+            table,
+            from,
+            to,
+            limit,
+            |cursor, take| self.inner.scan_range(table, cursor, to, take),
+            |key, row| self.admits(key, row),
+        )
     }
 }
 
@@ -2563,51 +2492,24 @@ impl View for SearchIndexProbeView<'_> {
         to: Option<&[u8]>,
         limit: usize,
     ) -> Vec<(Vec<u8>, Row)> {
-        if core_rows::store::is_search_index_table(table) {
-            if limit == 0 || self.inner.inner.fault().is_some() {
-                return Vec::new();
-            }
-            if *table == core_memory::index::TABLE_VECTOR_NODE {
-                return self
-                    .inner
-                    .inner
-                    .probe_search_index_scan_range(table, from, to, limit);
-            }
-            let mut out = Vec::new();
-            let mut cursor = from.to_vec();
-            let mut window = limit;
-            while out.len() < limit {
-                let take = window.min(core_rows::store::ROWS_A_LOOK);
-                let rows = self
-                    .inner
-                    .inner
-                    .probe_search_index_scan_range(table, &cursor, to, take);
-                let Some((last, _)) = rows.last() else {
-                    break;
-                };
-                if last < &cursor {
-                    break;
-                }
-                cursor.clone_from(last);
-                cursor.push(0);
-                let ended = rows.len() < take;
-                for (k, row) in rows {
-                    let key = RowKey::new(table.clone(), k);
-                    if self.inner.admits_probed_row_for(self.scope, &key, &row) {
-                        out.push((key.key, row));
-                        if out.len() == limit {
-                            break;
-                        }
-                    }
-                }
-                if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
-                    break;
-                }
-                window = window.saturating_mul(2);
-            }
-            return out;
+        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+            return Vec::new();
         }
-        Vec::new()
+        let view = self.inner.inner;
+        if view.fault().is_some() {
+            return Vec::new();
+        }
+        if *table == core_memory::index::TABLE_VECTOR_NODE {
+            return view.probe_search_index_scan_range(table, from, to, limit);
+        }
+        visible_range(
+            table,
+            from,
+            to,
+            limit,
+            |cursor, take| view.probe_search_index_scan_range(table, cursor, to, take),
+            |key, row| self.inner.admits_probed_row_for(self.scope, key, row),
+        )
     }
 
     fn seq(&self) -> u64 {
@@ -2643,37 +2545,24 @@ impl View for SearchIndexProbeView<'_> {
     }
 }
 
-fn vector_space_prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
-    let mut end = prefix.to_vec();
-    while let Some(last) = end.pop() {
-        if last < u8::MAX {
-            end.push(last + 1);
-            return Some(end);
-        }
-    }
-    None
-}
-
 fn search_hits_over_probe(
     filtered: &AllHoldersSearchView<'_>,
     scope: &core_rows::scope::ScopeValue,
     cut: &Query,
 ) -> Vec<core_rows::memory::Hit> {
-    let effective_cut = if cut.limit == 0 {
-        Query {
-            limit: usize::MAX,
-            ..cut.clone()
-        }
-    } else {
-        cut.clone()
-    };
+    // Zero means all results at the door. A bounded graph walk cannot satisfy that request.
+    let unbounded = (cut.limit == 0).then(|| Query {
+        limit: usize::MAX,
+        ..cut.clone()
+    });
+    let effective_cut = unbounded.as_ref().unwrap_or(cut);
     let probe_view = SearchIndexProbeView {
         inner: filtered,
         scope,
     };
     let may_use_hnsw = effective_cut.vector.is_some()
         && effective_cut.inside.is_empty()
-        && effective_cut.limit <= 128
+        && effective_cut.limit <= core_memory::index::vector_graph::BEAM_SEARCH
         && !effective_cut.tables.is_empty()
         && !effective_cut
             .tables
@@ -2684,7 +2573,7 @@ fn search_hits_over_probe(
             .vector_space
             .unwrap_or_else(core_memory::index::unnamed_space);
         let prefix = space.to_stored();
-        let end = vector_space_prefix_end(&prefix);
+        let end = crate::core_body::past_prefix(&prefix);
         if !probe_view
             .scan_range(
                 &core_memory::index::TABLE_VECTOR_NODE,
@@ -2694,10 +2583,10 @@ fn search_hits_over_probe(
             )
             .is_empty()
         {
-            return core_memory::index::search(&probe_view, scope, &effective_cut);
+            return core_memory::index::search(&probe_view, scope, effective_cut);
         }
     }
-    core_memory::index::search_narrowed(&probe_view, &effective_cut)
+    core_memory::index::search_narrowed(&probe_view, effective_cut)
 }
 
 /// `memory.search`, given what embeds a question in the space of the bound embedder: words that come with no vector of
@@ -2801,21 +2690,27 @@ fn restore(
     Ok(answer(&key, batch))
 }
 
-/// The delete of one row with what the kinds in force declare as going with it (`KindDecl::erased_with`; need
-/// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
-/// A claim of a pack's kind that goes with the row is that pack's to take out: the
-/// whole delete is refused ([`not_a_packs_claim_kind`]); an erase is not judged so.
-/// With `children` (need TASK-DEL: the kind's parent field and the person's pick), the delete takes the pick
-/// (`core_memory::delete_with_children`) over the rows the act's view gives.
+/// All delete verbs enforce the same pack ownership, visibility, and subtree checks.
+/// Only `delete_own` additionally requires the actor to have written every statement.
 fn delete_row(
     cx: &ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
     key: RowKey,
-    power: Name,
-    verb: &Name,
-    children: Children<'_>,
+    verb: &VerbDecl,
+    pick: Option<core_memory::ChildPick>,
 ) -> Result<CoreAnswer, Refusal> {
+    not_another_notions(&key)?;
+    let row = target_inside(view, cx, &key, true)?;
+    not_a_packs_own(cx, facts, &key, &row, &verb.name)?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
+    if verb.name == DELETE_OWN && row.stamp.who != cx.actor.id {
+        return Err(Refusal::new(
+            super::words::NOT_OWN_ROW,
+            "the row was written by someone else",
+        ));
+    }
+    let children = parent_field(facts, &row).map(|field| (field, pick));
     let shown = |row: &RowKey| shown_for_write(view, cx, row, true);
     judge_children(view, &shown, facts, &key, children)?;
     let wcx = write_context(cx, facts)?;
@@ -2838,17 +2733,15 @@ fn delete_row(
             pick,
         )?,
     };
-    judge_reach(cx, view, &shown, facts, power.clone(), &statement)?;
-    judge_promoted(cx, view, facts, power, &key, children)?;
-    for reached in &statement.reach {
-        super::pack::text_update::owners_text_row(
-            cx,
-            view,
-            facts,
-            &reached.key,
-            view.get(&reached.key).as_ref(),
-        )?;
-    }
+    judge_reach(
+        cx,
+        view,
+        &shown,
+        facts,
+        verb.power.clone(),
+        &statement,
+        children,
+    )?;
     for claim in statement
         .reach
         .iter()
@@ -2857,7 +2750,7 @@ fn delete_row(
         })
         .filter_map(|reached| view.get(&reached.key))
     {
-        not_a_packs_claim_kind(cx, facts, &claim.kind, verb)?;
+        not_a_packs_claim_kind(cx, facts, &claim.kind, &verb.name)?;
     }
     Ok(answer(&key, batch))
 }
@@ -2874,6 +2767,7 @@ fn judge_reach(
     facts: &CoreFacts<'_>,
     power: Name,
     statement: &core_memory::EraseStatement,
+    children: Children<'_>,
 ) -> Result<(), Refusal> {
     let own = power == powers::DELETE_OWN;
     let reach = crate::core_body::within_reach(cx, view, facts, power);
@@ -2912,6 +2806,16 @@ fn judge_reach(
                 "no row this caller is shown stands at every key that goes with the row named",
             ));
         }
+    }
+    judge_promoted(view, &reach, &statement.asked, children)?;
+    for reached in &statement.reach {
+        super::pack::text_update::owners_text_row(
+            cx,
+            view,
+            facts,
+            &reached.key,
+            view.get(&reached.key).as_ref(),
+        )?;
     }
     Ok(())
 }
@@ -2972,17 +2876,14 @@ fn judge_children(
 /// Need TASK-DEL: a promote writes each child again with its new parent, so each child is judged as a row a delete
 /// reaches is: its place within the caller's reach for the verb's power.
 fn judge_promoted(
-    cx: &ActContext,
     view: &dyn View,
-    facts: &CoreFacts<'_>,
-    power: Name,
+    reach: &crate::core_body::WithinReach<'_>,
     key: &RowKey,
     children: Children<'_>,
 ) -> Result<(), Refusal> {
     let Some((field, Some(core_memory::ChildPick::Promote))) = children else {
         return Ok(());
     };
-    let reach = crate::core_body::within_reach(cx, view, facts, power);
     if core_memory::children_of(view, key, field)
         .iter()
         .filter_map(|child| view.get(child))
@@ -3002,20 +2903,9 @@ fn delete(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let key: RowKey = args(&delete_decl(), cx, input)?;
-    not_another_notions(&key)?;
-    let row = target_inside(view, cx, &key, true)?;
-    not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
-    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
-    delete_row(
-        cx,
-        view,
-        facts,
-        key,
-        powers::DELETE,
-        &DELETE,
-        parent_field(facts, &row).map(|field| (field, None)),
-    )
+    let decl = delete_decl();
+    let key = args(&decl, cx, input)?;
+    delete_row(cx, view, facts, key, &decl, None)
 }
 
 /// Need TASK-DEL: `memory.delete` with the person's pick ([`PickedRow`]), under the same power and the same checks;
@@ -3027,20 +2917,9 @@ fn delete_picked(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let PickedRow { key, pick } = args(&delete_picked_decl(), cx, input)?;
-    not_another_notions(&key)?;
-    let row = target_inside(view, cx, &key, true)?;
-    not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
-    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
-    delete_row(
-        cx,
-        view,
-        facts,
-        key,
-        powers::DELETE,
-        &DELETE_PICKED,
-        parent_field(facts, &row).map(|field| (field, pick)),
-    )
+    let decl = delete_picked_decl();
+    let PickedRow { key, pick } = args(&decl, cx, input)?;
+    delete_row(cx, view, facts, key, &decl, pick)
 }
 
 /// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
@@ -3051,26 +2930,9 @@ fn delete_own(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let key: RowKey = args(&delete_own_decl(), cx, input)?;
-    not_another_notions(&key)?;
-    let row = target_inside(view, cx, &key, true)?;
-    not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
-    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
-    if row.stamp.who != cx.actor.id {
-        return Err(Refusal::new(
-            super::words::NOT_OWN_ROW,
-            "the row was written by someone else",
-        ));
-    }
-    delete_row(
-        cx,
-        view,
-        facts,
-        key,
-        powers::DELETE_OWN,
-        &DELETE_OWN,
-        parent_field(facts, &row).map(|field| (field, None)),
-    )
+    let decl = delete_own_decl();
+    let key = args(&decl, cx, input)?;
+    delete_row(cx, view, facts, key, &decl, None)
 }
 
 /// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
@@ -3085,15 +2947,7 @@ fn erase(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
-    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
-    erase_row(
-        cx,
-        view,
-        facts,
-        key,
-        &ERASE,
-        field.map(|field| (field, None)),
-    )
+    erase_row(cx, view, facts, key, &ERASE, None)
 }
 
 /// Need TASK-DEL: `memory.erase` with the person's pick ([`PickedRow`]): a cascade takes the rows below into the one
@@ -3106,15 +2960,7 @@ fn erase_picked(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let PickedRow { key, pick } = args(&erase_picked_decl(), cx, input)?;
-    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
-    erase_row(
-        cx,
-        view,
-        facts,
-        key,
-        &ERASE_PICKED,
-        field.map(|field| (field, pick)),
-    )
+    erase_row(cx, view, facts, key, &ERASE_PICKED, pick)
 }
 
 /// The erase of the verb `verb`, whose name its entry of the vault's activity carries.
@@ -3124,8 +2970,12 @@ fn erase_row(
     facts: &CoreFacts<'_>,
     key: RowKey,
     verb: &Name,
-    children: Children<'_>,
+    pick: Option<core_memory::ChildPick>,
 ) -> Result<CoreAnswer, Refusal> {
+    let children = view
+        .get(&key)
+        .and_then(|row| parent_field(facts, &row))
+        .map(|field| (field, pick));
     not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     // A row the caller is not shown is not the caller's to erase, and is answered before its place says it exists;
@@ -3154,18 +3004,7 @@ fn erase_row(
             pick,
         )?,
     };
-    judge_reach(cx, view, &shown, facts, powers::ERASE, &statement)?;
-    judge_promoted(cx, view, facts, powers::ERASE, &key, children)?;
-    for reached in &statement.reach {
-        super::pack::text_update::owners_text_row(
-            cx,
-            view,
-            facts,
-            &reached.key,
-            view.get(&reached.key).as_ref(),
-        )?;
-    }
-    // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
+    judge_reach(cx, view, &shown, facts, powers::ERASE, &statement, children)?;
     let large_bytes = core_memory::erased_with(
         view,
         &facts.tables.kinds,
@@ -3203,7 +3042,6 @@ fn erase_row(
     {
         erased.batch = erased.batch.and(core_memory::holders_without(view, id));
     }
-    // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
     let what = if person.is_some() {
         core_checkin::Erased::Person
     } else {

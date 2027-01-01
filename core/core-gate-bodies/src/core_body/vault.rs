@@ -1,7 +1,5 @@
-//! Vault's verbs (DESIGN.md 3.1; step 3, 1.4; "What a bare node can do" item 1): delete the vault
-//! and erase it (guarded effects: with two or more Owners they wait out the veto window; the
-//! declaration names the effect and Check-in does the rest); hand the root on; read the vault's
-//! identity and how it is rooted.
+//! Vault deletion and erasure declare guarded effects. With multiple Owners,
+//! Check-in enforces the veto window before either operation can proceed.
 
 use super::{draft, effects, needs_root, output, read, write};
 use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
@@ -298,7 +296,7 @@ pub fn fold_receipt_walk<T>(
     let mut hi = match to.0.checked_add(1) {
         Some(t) => Some([prefix.as_slice(), &t.to_be_bytes()].concat()),
         // The end of the time index, or of this actor's keys.
-        None => (!prefix.is_empty()).then(|| record_filter::past_prefix(&prefix)).flatten(),
+        None => crate::core_body::past_prefix(&prefix),
     };
     if let Some(cursor) = after {
         advance(&mut lo, &mut hi, [prefix.as_slice(), &cursor.index_key()].concat(), newest);

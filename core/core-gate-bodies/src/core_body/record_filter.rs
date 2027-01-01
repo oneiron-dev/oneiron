@@ -392,28 +392,12 @@ fn is_upkeep(r: &Receipt) -> bool {
     matches!(r.verb.as_str(), VERB_TICK | VERB_HEAR)
 }
 
-/// The first key past every key that begins with `prefix` (`None`: there is none).
-pub(super) fn past_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
-    next_prefix(prefix)
-}
-
-fn next_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
-    let mut end = prefix.to_vec();
-    while let Some(last) = end.pop() {
-        if let Some(next) = last.checked_add(1) {
-            end.push(next);
-            return Some(end);
-        }
-    }
-    None
-}
-
 fn wrote(view: &dyn View, r: &Receipt) -> bool {
     if !r.acts.is_empty() {
         return true;
     }
     let prefix = r.id.0.to_stored();
-    let end = next_prefix(&prefix);
+    let end = crate::core_body::past_prefix(&prefix);
     [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE]
         .iter()
         .any(|table| {

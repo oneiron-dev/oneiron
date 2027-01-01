@@ -1,12 +1,7 @@
-//! Machine's verbs (DESIGN.md 3.4; step 3, 1.9; "What a bare node can do" item 4): show a pairing
-//! link; redeem it (the machine's Grant is given in the same act); say whose a paired machine is
-//! and what it is for (the owner's answer given later, a change of its role, the settling of two
-//! answers); remove a machine (with the take-backs of its Grants in the same act); pick the home
-//! machine; set a machine's residence level (in a rooted vault a signed Setting act, so that it
-//! travels); set its display name; name a machine for an agent; read the machines.
-//!
-//! A machine joins only on the owner's yes, and pairing alone never makes it run work (DESIGN.md
-//! part 5): `redeem` gives `machine.hold` and nothing else (MA-4, Machine's `PAIRING_GIVES`).
+//! A machine joins with the Owner's consent. Pairing grants only
+//! `machine.hold` (MA-4), so the new machine still needs authority to run work.
+//! Removing it revokes its grants in the same act. A rooted vault signs
+//! residence changes as Setting acts so they replicate.
 
 use super::{act, args, draft, effects, needs_root, output, read, this_machine, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};

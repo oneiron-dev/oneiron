@@ -1,12 +1,6 @@
-//! Scope's verbs (DESIGN.md 3.11; step 3, 1.1): make a room; add to it, set a role in it, remove
-//! from it, leave it, archive it, restore it; start a private thread in a room, add to it, remove
-//! from it, leave it; give a contact its scope.
-//!
-//! Scope sits below the Store and cannot name it: it gives row bodies and pure moves, and its rows
-//! are written HERE (Scope's notes, "For the lead"): one row per room in `scope.room`, one per
-//! thread in `scope.thread`, one per contact in `scope.contact`, each the roster after the move.
-//! Who may move inside a room is the room's own roles (Scope's), read from the roster; the actor's
-//! kind (human or agent) is People's answer, handed to Scope as a value. An agent never adds itself.
+//! Scope supplies pure roster moves. The Gate stores one resulting roster
+//! per room, thread or contact. The room's roles govern membership changes.
+//! People supplies the actor's kind, so an agent cannot add itself.
 // OPEN[S1-Q1]: under A how talk behaves is the talk pack's and it calls these verbs; under B they stay as they are.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
@@ -28,8 +22,8 @@ use core_scope::description::{self, Description, Kind};
 pub use core_scope::log::History;
 use core_scope::log::RoomStatus;
 use core_scope::roles::RoomRoles;
-use core_scope::room::{Changed, RoomRoster, RoomState};
-use core_scope::thread::{PrivateThread, ThreadState};
+use core_scope::room::{Changed, RoomMoveRefusal, RoomRoster, RoomState};
+use core_scope::thread::{PrivateThread, ThreadMoveRefusal, ThreadState};
 use core_scope::{
     Actor, ActorKind, Roster, ScopeValueRules, Sight, TABLE_CONTACT, TABLE_RELEASE, TABLE_ROOM,
     TABLE_THREAD, VaultStanding,
@@ -37,9 +31,7 @@ use core_scope::{
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The effect of a move on a room's or a thread's roster.
 pub const EFFECT_ROSTER: Name = Name::new("scope.roster");
-/// The effect of giving an outside reader its scope.
 pub const EFFECT_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 
 /// The purposes of the ids of a room and a thread: made from the act that makes them, so a repeat
@@ -183,10 +175,6 @@ fn kind_of(table: &Name) -> Name {
         .map(|k| k.kind)
         .expect("Scope names one kind for each table")
 }
-
-// ---------------------------------------------------------------------------------------------
-// The declarations
-// ---------------------------------------------------------------------------------------------
 
 /// A move on a roster, at the place its frame names (the roster's own place), under the power to
 /// do reversible work: who may move inside a room is the room's roles, Scope's.
@@ -362,10 +350,6 @@ fn release_decl() -> VerbDecl {
         )
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The forms
-// ---------------------------------------------------------------------------------------------
 
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,10 +660,6 @@ pub struct ReleaseOutput {
     pub presence_notice: bool,
 }
 
-// ---------------------------------------------------------------------------------------------
-// The rows, written here from Scope's pure moves
-// ---------------------------------------------------------------------------------------------
-
 /// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
 fn put_row(
     found: Option<&Row>,
@@ -705,7 +685,6 @@ fn no_roster(what: &str) -> Refusal {
     Refusal::new(words::NO_SUCH_ROSTER, format!("no such {what}"))
 }
 
-/// A room's roster, inside the act's place.
 fn read_room(view: &dyn View, cx: &ActContext, room: Id) -> Result<(Row, RoomRoster), Refusal> {
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
     let roster = RoomRoster::from_bytes(&row.body)?;
@@ -869,13 +848,6 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     })
 }
 
-/// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
-/// Scope's signed acts judges it (`core-gate-read`, `fold_scope` with `owner_grade_at`): an Owner by Grant's answer AND
-/// proved at owner grade by the key that signs the act (`CoreFacts::signer`: this machine's key when it speaks for the
-/// mover, else the key on the mover's own device; People's `whom_signer_proves`: an owner key or the first Owner's
-/// sign-in, never a device key or a limited key). With no root nothing is signed and no fold judges the move: Grant's
-/// answer stands alone. A line written on a standing the fold rebuilds otherwise (Outside against Roster) would count
-/// for nothing; an Owner whom no key here signs for stands as anyone else, and the Gate refuses the act's drafts.
 fn proved_signer(
     facts: &CoreFacts<'_>,
     person: core_people::PersonId,
@@ -889,59 +861,6 @@ fn proved_signer(
     .filter(|s| s.person == person)
 }
 
-/// The mover's vault standing together with whether an Owner opening would actually open this call.
-/// An `Owner` standing can never be `eligible_closed`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckedStanding {
-    Owner,
-    Admin { eligible_closed: bool },
-    Other { eligible_closed: bool },
-}
-
-impl CheckedStanding {
-    fn standing(self) -> VaultStanding {
-        match self {
-            Self::Owner => VaultStanding::Owner,
-            Self::Admin { .. } => VaultStanding::Admin,
-            Self::Other { .. } => VaultStanding::Other,
-        }
-    }
-
-    fn eligible_closed(self) -> bool {
-        match self {
-            Self::Owner => false,
-            Self::Admin { eligible_closed } | Self::Other { eligible_closed } => eligible_closed,
-        }
-    }
-
-    fn deny_if_eligible(self, _facts: &CoreFacts<'_>, refusal: Refusal) -> Refusal {
-        let _ = self.eligible_closed();
-        refusal
-    }
-}
-
-fn map_room_move(
-    _checked: CheckedStanding,
-    _facts: &CoreFacts<'_>,
-    err: core_scope::room::RoomMoveRefusal,
-) -> Refusal {
-    match err {
-        core_scope::room::RoomMoveRefusal::Authority(r)
-        | core_scope::room::RoomMoveRefusal::Other(r) => r,
-    }
-}
-
-fn map_thread_move(
-    _checked: CheckedStanding,
-    _facts: &CoreFacts<'_>,
-    err: core_scope::thread::ThreadMoveRefusal,
-) -> Refusal {
-    match err {
-        core_scope::thread::ThreadMoveRefusal::Authority(r)
-        | core_scope::thread::ThreadMoveRefusal::Other(r) => r,
-    }
-}
-
 fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
     if facts.grant_basis().is_granted() {
         VaultStanding::Owner
@@ -950,71 +869,35 @@ fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
     }
 }
 
-fn standing_for_proved(
-    proved: core_people::SignerProves,
-    facts: &CoreFacts<'_>,
-) -> CheckedStanding {
-    let (can_direct, can_open) = (proved.owner_grade(), proved.how().more_than_a_sign_in());
-    if !can_direct && !can_open {
-        return CheckedStanding::Other {
-            eligible_closed: false,
-        };
-    }
-    match facts.grant_basis() {
-        core_decls::grant::GrantBasis::Owner { .. } => {
-            if can_direct {
-                CheckedStanding::Owner
-            } else {
-                CheckedStanding::Other {
-                    eligible_closed: false,
-                }
-            }
-        }
-        core_decls::grant::GrantBasis::Role { .. }
-        | core_decls::grant::GrantBasis::Explicit { .. }
-        | core_decls::grant::GrantBasis::LegacyOpening { .. }
-        | core_decls::grant::GrantBasis::Once { .. } => {
-            if can_open {
-                CheckedStanding::Owner
-            } else {
-                CheckedStanding::Other {
-                    eligible_closed: false,
-                }
-            }
-        }
-        core_decls::grant::GrantBasis::None => CheckedStanding::Other {
-            eligible_closed: can_open,
-        },
-    }
-}
-
-fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
+// Match the fold's signer checks. A direct owner needs an owner-grade key, a delegated
+// power needs more than sign-in. An unrooted move has no signature to check.
+fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
+    use core_decls::grant::GrantBasis;
     let Some(person) = cx.actor.as_person() else {
-        return CheckedStanding::Other {
-            eligible_closed: false,
-        };
+        return VaultStanding::Other;
     };
     if !facts.folded.rooted {
-        return if facts.grant_basis().is_granted() {
-            CheckedStanding::Owner
-        } else {
-            CheckedStanding::Other {
-                eligible_closed: true,
-            }
-        };
+        return read_standing(facts);
     }
-    proved_signer(facts, person).map_or(
-        CheckedStanding::Other {
-            eligible_closed: false,
-        },
-        |proved| standing_for_proved(proved, facts),
-    )
+    let Some(proved) = proved_signer(facts, person) else {
+        return VaultStanding::Other;
+    };
+    let authorized = match facts.grant_basis() {
+        GrantBasis::Owner { .. } => proved.owner_grade(),
+        GrantBasis::Role { .. }
+        | GrantBasis::Explicit { .. }
+        | GrantBasis::LegacyOpening { .. }
+        | GrantBasis::Once { .. } => proved.how().more_than_a_sign_in(),
+        GrantBasis::None => false,
+    };
+    if authorized {
+        VaultStanding::Owner
+    } else {
+        VaultStanding::Other
+    }
 }
 
-/// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
-/// the Owner or an Admin may add or remove people"): an Owner by Grant's answer; an Admin when Grant's judgement on use
-/// says a Grant of the Admin role over the whole vault gives the mover one of that role's powers now. So a Grant that ran
-/// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
+// An expired, narrowed or revoked grant (including its delegates) must confer no standing.
 // TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
 fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     let (f, table) = (facts.folded, facts.folded.role_table());
@@ -1047,30 +930,19 @@ fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
         .is_some_and(|powers| powers.iter().any(given_now))
 }
 
-fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
-    owner_standing(cx, facts)
-}
-
-fn vault_standing_for_add(
+fn standing_for_add(
     cx: &ActContext,
     facts: &CoreFacts<'_>,
     history: History,
-) -> CheckedStanding {
-    let owner = owner_standing(cx, facts);
-    if owner == CheckedStanding::Owner {
-        return owner;
+    standing: VaultStanding,
+) -> VaultStanding {
+    if standing != VaultStanding::Owner && history == History::FromNow && is_vault_admin(cx, facts)
+    {
+        VaultStanding::Admin
+    } else {
+        standing
     }
-    if history == History::FromNow && is_vault_admin(cx, facts) {
-        return CheckedStanding::Admin {
-            eligible_closed: owner.eligible_closed(),
-        };
-    }
-    owner
 }
-
-// ---------------------------------------------------------------------------------------------
-// The bodies
-// ---------------------------------------------------------------------------------------------
 
 /// A room at the act's place, with the shipped room roles; its maker is its first member. The
 /// room's id is the fingerprint of its making (`RoomRoster::make_at`), which the fold of
@@ -1124,25 +996,34 @@ fn make_room(
     })
 }
 
+fn link_refusal() -> Refusal {
+    Refusal::new(
+        core_scope::words::NOT_THE_OWNER,
+        "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
+    )
+}
+
+fn link_request(
+    cx: &ActContext,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<LinkRoomProject, Refusal> {
+    let pair = args(&link_room_project_decl(), cx, input)?;
+    if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
+        return Err(link_refusal());
+    }
+    Ok(pair)
+}
+
 fn link_room_project(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
-    let not_the_owner = || {
-        Refusal::new(
-            core_scope::words::NOT_THE_OWNER,
-            "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
-        )
-    };
-    if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
-        return Err(not_the_owner());
-    }
-    let checked = owner_standing(cx, facts);
-    if checked.standing() != VaultStanding::Owner {
-        return Err(checked.deny_if_eligible(facts, not_the_owner()));
+    let pair = link_request(cx, input, facts)?;
+    if owner_standing(cx, facts) != VaultStanding::Owner {
+        return Err(link_refusal());
     }
     read_room(view, cx, pair.room)?;
     if core_project::read_in_force(view, core_project::ProjectId(pair.project))
@@ -1218,6 +1099,32 @@ pub(crate) fn add_reaches(
     }))
 }
 
+impl RoomAdd {
+    fn apply(
+        self,
+        roster: &RoomRoster,
+        mover: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+        facts: &CoreFacts<'_>,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
+        let add = if let_back_in(facts, self.who) {
+            RoomRoster::add_let_back_in_checked
+        } else {
+            RoomRoster::add_by_checked
+        };
+        add(
+            roster,
+            mover,
+            standing,
+            self.who,
+            self.history,
+            self.role,
+            at,
+        )
+    }
+}
+
 fn add_to_room(
     cx: &ActContext,
     view: &dyn View,
@@ -1227,13 +1134,10 @@ fn add_to_room(
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
-    let standing = checked.standing();
-    let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, a.role, cx.at),
-        false => roster.add_by_checked(&mover, standing, a.who, a.history, a.role, cx.at),
-    }
-    .map_err(|err| map_room_move(checked, facts, err))?;
+    let standing = owner_standing(cx, facts);
+    let changed = a
+        .apply(&roster, &mover, standing, cx.at, facts)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1246,10 +1150,10 @@ fn set_room_role(
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
+    let standing = owner_standing(cx, facts);
     let changed = roster
-        .set_role_by_checked(&mover, checked.standing(), a.who, a.role, cx.at)
-        .map_err(|err| map_room_move(checked, facts, err))?;
+        .set_role_by_checked(&mover, standing, a.who, a.role, cx.at)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1262,12 +1166,12 @@ fn remove_from_room(
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
+    let standing = owner_standing(cx, facts);
     let implicit =
         core_gate_read::folded::is_house_room_agent(roster.place(), a.who, &facts.folded.people);
     let changed = roster
-        .remove_by_checked_with_implicit(&mover, checked.standing(), a.who, implicit, cx.at)
-        .map_err(|err| map_room_move(checked, facts, err))?;
+        .remove_by_checked_with_implicit(&mover, standing, a.who, implicit, cx.at)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1303,7 +1207,7 @@ fn set_room_status(
     let room: Id = args(decl, cx, input)?;
     let (row, roster) = read_room(view, cx, room)?;
     let mover = actor(cx, facts)?;
-    let standing = owner_standing(cx, facts).standing();
+    let standing = owner_standing(cx, facts);
     let changed = roster.set_status_by(&mover, standing, status)?;
     Ok(changed.map_or_else(
         || answer(&roster.roster(), Batch::new()),
@@ -1340,11 +1244,9 @@ fn start_thread_standing(
     implicit_member: bool,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
-) -> CheckedStanding {
+) -> VaultStanding {
     if room.state_of_with_implicit(&starter.who, implicit_member) == RoomState::In {
-        CheckedStanding::Other {
-            eligible_closed: false,
-        }
+        VaultStanding::Other
     } else {
         owner_standing(cx, facts)
     }
@@ -1365,16 +1267,16 @@ fn start_thread(
         starter.who,
         &facts.folded.people,
     );
-    let checked = start_thread_standing(&room_roster, &starter, implicit, cx, facts);
+    let standing = start_thread_standing(&room_roster, &starter, implicit, cx, facts);
     let started = PrivateThread::start_in_checked_with_implicit(
         &room_roster,
         cx.place,
         &starter,
-        checked.standing(),
+        standing,
         implicit,
         cx.at,
     )
-    .map_err(|err| map_thread_move(checked, facts, err))?;
+    .map_err(ThreadMoveRefusal::into_refusal)?;
     let thread = started.roster.thread();
     if view.get(&thread_key(thread)).is_some() {
         return Ok(answer(&thread, Batch::new()));
@@ -1386,6 +1288,24 @@ fn start_thread(
     })
 }
 
+impl ThreadAdd {
+    fn apply(
+        self,
+        roster: &PrivateThread,
+        mover: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+        facts: &CoreFacts<'_>,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        let add = if let_back_in(facts, self.who) {
+            PrivateThread::add_let_back_in_checked
+        } else {
+            PrivateThread::add_by_checked
+        };
+        add(roster, mover, standing, self.who, self.history, at)
+    }
+}
+
 fn add_to_thread(
     cx: &ActContext,
     view: &dyn View,
@@ -1395,15 +1315,10 @@ fn add_to_thread(
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
-    // on another standing (Outside against Roster) would count for nothing.
-    let checked = vault_standing_for_add(cx, facts, a.history);
-    let standing = checked.standing();
-    let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, cx.at),
-        false => roster.add_by_checked(&mover, standing, a.who, a.history, cx.at),
-    }
-    .map_err(|err| map_thread_move(checked, facts, err))?;
+    let standing = standing_for_add(cx, facts, a.history, owner_standing(cx, facts));
+    let changed = a
+        .apply(&roster, &mover, standing, cx.at, facts)
+        .map_err(ThreadMoveRefusal::into_refusal)?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -1416,13 +1331,10 @@ fn remove_from_thread(
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
-    // on another standing (Outside against Roster) would count for nothing.
-    let checked = vault_standing(cx, facts);
-    let standing = checked.standing();
+    let standing = owner_standing(cx, facts);
     let changed = roster
         .remove_by_checked(&mover, standing, a.who, cx.at)
-        .map_err(|err| map_thread_move(checked, facts, err))?;
+        .map_err(ThreadMoveRefusal::into_refusal)?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -1493,8 +1405,7 @@ fn give_contact_scope(
             "giving contact sights outside the judged act place requires vault-wide authority",
         ));
     }
-    let checked = owner_standing(cx, facts);
-    let is_owner = checked.standing() == VaultStanding::Owner;
+    let is_owner = owner_standing(cx, facts) == VaultStanding::Owner;
     let given = ContactScope::give(
         a.contact,
         a.sights,
@@ -1503,8 +1414,7 @@ fn give_contact_scope(
             is_owner,
         },
         cx.at,
-    )
-    .map_err(|r| checked.deny_if_eligible(facts, r))?;
+    )?;
     let batch = put_row(
         found.as_ref(),
         key,
@@ -2052,30 +1962,15 @@ fn sink_present_readers(
         .collect()
 }
 
-fn release(
+// The caller binds a derivative to the declared placement and time. Check both against
+// the stored source and its lineage before passing those same dependencies to Scope.
+fn check_release_sources(
     cx: &ActContext,
     view: &dyn View,
-    input: &[u8],
-    facts: &CoreFacts<'_>,
-) -> Result<CoreAnswer, Refusal> {
-    use core_scope::placement::{Placement, ReleaseAuthority, ReleaseRecord, SourceDependency};
-
-    let req: ReleaseInput = args(&release_decl(), cx, input)?;
-    let (person, _kind) = person_of(cx, facts)?;
-    if !req.sink.is_inside(&cx.place) {
-        return Err(Refusal::new(
-            core_scope::words::RELEASE_UNAUTHORIZED,
-            "release target sink sits outside the judged act place",
-        ));
-    }
-
-    let is_owner = matches!(
-        facts.grant_basis,
-        core_decls::grant::GrantBasis::Owner { .. }
-    );
-    let profile = active_disclosure_profile(view, facts);
-
-    // Verify EVERY declared source against the store: never trust caller-fabricated place/written/band.
+    person: Id,
+    authority: core_scope::placement::ReleaseAuthority,
+    sources: &[core_scope::placement::SourceDependency],
+) -> Result<(), Refusal> {
     let on_roster = |of: Id, who: Id, written: Moment| {
         let room_bytes = view.get(&room_key(of)).map(|r| r.body);
         let thread_bytes = view.get(&thread_key(of)).map(|r| r.body);
@@ -2093,8 +1988,7 @@ fn release(
             "declared source is not authorized for release",
         )
     };
-    let mut verified_sources = Vec::with_capacity(req.sources.len());
-    for src in &req.sources {
+    for src in sources {
         let Some(row) = view.get(&src.source_key) else {
             return Err(source_denied());
         };
@@ -2139,17 +2033,17 @@ fn release(
             }
         }
         let row_written = row.stamp.when;
-        let store_placement = Placement {
+        let store_placement = core_scope::placement::Placement {
             place: row.place,
             band: effective_level,
         };
         if !cx.scope.admits(&row.place, row_written, effective_level) {
             return Err(source_denied());
         }
-        if !is_owner {
+        if authority != core_scope::placement::ReleaseAuthority::Owner {
             if !core_scope::row_readers::field_admits(
                 &cx.scope,
-                Some(person.0),
+                Some(person),
                 row.readers.as_ref(),
                 core_scope::row_readers::HeldAt {
                     place: row.place,
@@ -2160,7 +2054,7 @@ fn release(
                 return Err(source_denied());
             }
             if let Some(holders) = core_memory::holders_of(view, &src.source_key)
-                && !holders.names_person(person.0)
+                && !holders.names_person(person)
             {
                 return Err(source_denied());
             }
@@ -2173,18 +2067,26 @@ fn release(
         if src.placement != store_placement || src.written != row_written {
             return Err(source_denied());
         }
-        verified_sources.push(SourceDependency {
-            source_key: src.source_key.clone(),
-            source_id: src.source_id,
-            content_hash: src.content_hash,
-            placement: store_placement,
-            written: row_written,
-        });
     }
+    Ok(())
+}
 
-    let present_readers = sink_present_readers(
-        view, &req.sink, &cx.place, person.0, &cx.scope, cx.at, facts,
-    );
+fn release(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    use core_scope::placement::{ReleaseAuthority, ReleaseRecord};
+
+    let req: ReleaseInput = args(&release_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    if !req.sink.is_inside(&cx.place) {
+        return Err(Refusal::new(
+            core_scope::words::RELEASE_UNAUTHORIZED,
+            "release target sink sits outside the judged act place",
+        ));
+    }
 
     let authority = match facts.grant_basis {
         core_decls::grant::GrantBasis::Owner { .. } => ReleaseAuthority::Owner,
@@ -2195,8 +2097,14 @@ fn release(
         | core_decls::grant::GrantBasis::None => ReleaseAuthority::None,
     };
 
+    let profile = active_disclosure_profile(view, facts);
+    check_release_sources(cx, view, person.0, authority, &req.sources)?;
+    let present_readers = sink_present_readers(
+        view, &req.sink, &cx.place, person.0, &cx.scope, cx.at, facts,
+    );
+
     let decision = core_scope::placement::judge_release(
-        &verified_sources,
+        &req.sources,
         &req.derivative,
         req.sink,
         req.preview,
@@ -2217,7 +2125,7 @@ fn release(
             bound_digest: decision.bound_digest,
             sink: decision.sink,
             target_band: decision.target_band,
-            sources: verified_sources,
+            sources: req.sources,
             disclosure_profile: decision.disclosure_profile,
             presence_notice: decision.presence_notice,
         };
@@ -2304,13 +2212,7 @@ pub fn select_scope_power(
         return Ok(PowerRequirement::optional_act_power());
     }
     if *verb == LINK_ROOM_PROJECT {
-        let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
-        if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
-            return Err(Refusal::new(
-                core_scope::words::NOT_THE_OWNER,
-                "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
-            ));
-        }
+        let pair = link_request(cx, input, facts)?;
         let mut bound = Vec::new();
         if let Some(row) = view.get(&room_key(pair.room)) {
             bound.push((room_key(pair.room), row.version()));
@@ -2334,74 +2236,46 @@ pub fn select_scope_power(
         }
         return Ok(PowerRequirement::act_power_bound(bound));
     }
+    let room_power = |id, row: &Row, moved| {
+        let bound = vec![(room_key(id), row.version())];
+        match moved {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(RoomMoveRefusal::Other(r)) => Err(r),
+        }
+    };
     if *verb == ADD_TO_ROOM {
         let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
-        let res = match let_back_in(facts, a.who) {
-            true => roster.add_let_back_in_checked(
-                &mover,
-                VaultStanding::Other,
-                a.who,
-                a.history,
-                a.role,
-                cx.at,
-            ),
-            false => roster.add_by_checked(
-                &mover,
-                VaultStanding::Other,
-                a.who,
-                a.history,
-                a.role,
-                cx.at,
-            ),
-        };
-        return match res {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        let room = a.room;
+        let moved = a.apply(&roster, &mover, VaultStanding::Other, cx.at, facts);
+        return room_power(room, &row, moved);
     }
     if *verb == SET_ROOM_ROLE {
         let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
-        return match roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at)
-        {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        let moved = roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at);
+        return room_power(a.room, &row, moved);
     }
     if *verb == REMOVE_FROM_ROOM {
         let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
         let implicit = core_gate_read::folded::is_house_room_agent(
             roster.place(),
             a.who,
             &facts.folded.people,
         );
-        return match roster.remove_by_checked_with_implicit(
+        let moved = roster.remove_by_checked_with_implicit(
             &mover,
             VaultStanding::Other,
             a.who,
             implicit,
             cx.at,
-        ) {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        );
+        return room_power(a.room, &row, moved);
     }
     if *verb == START_THREAD {
         let room: Id = args(&start_thread_decl(), cx, input)?;
@@ -2423,40 +2297,28 @@ pub fn select_scope_power(
             bound,
         ));
     }
+    let thread_power = |id, row: &Row, moved| {
+        let bound = vec![(thread_key(id), row.version())];
+        match moved {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(ThreadMoveRefusal::Other(r)) => Err(r),
+        }
+    };
     if *verb == ADD_TO_THREAD {
         let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
         let (row, roster) = read_thread(view, cx, a.thread)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(thread_key(a.thread), row.version())];
-        let base_standing = if a.history == History::FromNow && is_vault_admin(cx, facts) {
-            VaultStanding::Admin
-        } else {
-            VaultStanding::Other
-        };
-        let res = match let_back_in(facts, a.who) {
-            true => roster.add_let_back_in_checked(&mover, base_standing, a.who, a.history, cx.at),
-            false => roster.add_by_checked(&mover, base_standing, a.who, a.history, cx.at),
-        };
-        return match res {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
-        };
+        let standing = standing_for_add(cx, facts, a.history, VaultStanding::Other);
+        let moved = a.apply(&roster, &mover, standing, cx.at, facts);
+        return thread_power(a.thread, &row, moved);
     }
     if *verb == REMOVE_FROM_THREAD {
         let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
         let (row, roster) = read_thread(view, cx, a.thread)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(thread_key(a.thread), row.version())];
-        return match roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at) {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
-        };
+        let moved = roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at);
+        return thread_power(a.thread, &row, moved);
     }
     Ok(PowerRequirement::act_power())
 }

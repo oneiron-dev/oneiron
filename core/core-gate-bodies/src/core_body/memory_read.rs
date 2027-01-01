@@ -1,18 +1,10 @@
-//! The input form of `memory.read_document_at` (row hole-doc-read-inline; ja-ocr's lead, its line of 12:45: its plan
-//! grew from 8,251 to 9,296 characters, the read back no longer came inline, and with no slice to ask for the read after
-//! an edit was lost). A read takes the whole text, as always, or a SLICE of it, at a pin (`at`) or at the head:
+//! Reads select the head or a pinned version. Offsets and counts measure
+//! characters. A tail replaces the starting offset and still honors the count.
+//! The reply reports the whole version's character and byte lengths, the
+//! slice's start and, while text remains, the next character offset.
 //!
-//! - `offset` and `count`, in characters: the text from the character `offset` (0 when not given), `count` characters of
-//!   it (to the end when not given);
-//! - `tail`: the last `tail` characters (it takes the place of `offset`; `count` still cuts from where it starts).
-//!
-//! With none of the three the whole text comes, as before. A slice never splits a character: it counts characters, not
-//! bytes. The answer (`DocumentSeen`) says `chars` and `bytes` of the WHOLE text at that version, `offset`, the character
-//! the text given starts at, and `next_offset`, the character after it, while text is left after it (none at the end).
-//!
-//! The bytes keep the old form whole: the fields of [`super::memory::DocumentAt`] in their order (`document`, `at`), then
-//! one more, the slice, only when one is asked. Bytes of the old form alone (a pack's call, an older caller) read as the
-//! whole text.
+//! Whole reads keep the original two fields of [`super::memory::DocumentAt`].
+//! The optional slice follows those fields only on a partial read.
 
 use core_rows::document::{DocumentId, Version};
 use serde::de::{self, Deserializer, Visitor};

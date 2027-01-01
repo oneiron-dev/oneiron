@@ -1,27 +1,8 @@
-//! Setting's verbs (DESIGN.md 3.8; "What a bare node can do", item 8: "Read, list and change every
-//! Setting"): read one value in force; list every key with its value in force at a place; set; clear.
-//!
-//! A set or a clear of a `sync: vault` key in a rooted vault is a signed act: the body answers with
-//! an `ActDraft` of Setting's kind (`setting.set`) naming the heads of the slot it saw, and the Gate
-//! signs it, folds it (`core_setting::SettingFold`) and writes the rows of the fold (`projection`) in
-//! the act's commit. With no root, and for a `sync: install` key, it is a row. Either way the output
-//! carries Setting's classification of the change (tightens or loosens, and whose row it is), so the
-//! Gate can ask before an agent's loosening (ARCH-0086 1.5).
-//!
-//! A value at a row of a pack's own kind (need G80): `setting.read_at_row`, `setting.set_at_row` and
-//! `setting.clear_at_row` name the key, the kind and the row. The row is fetched within the caller's reach, Setting
-//! makes the place and the slot (`core_setting::slot_at_row`), and the write is a stored row of this machine in every
-//! vault, rooted or not: a pack's row has no making, so nothing at it is signed, and its values leave in the commit
-//! by which the row leaves (the commit door's `values_leaving`).
-//!
-//! The mark of a Setting (design chapter 2, "Unsafe switches and the list of changes", where a switch reads "a risky
-//! Setting"): before a set or a clear, on the row's path and on the signed act's, Setting judges who may change the key
-//! (`core_setting::may_change`) from what is proved here: the mark in force, whether the actor is an Owner, and the Grant
-//! of an Owner's the actor holds that stands now and names the key. `setting.move_mark` is the Owner's move of a mark:
-//! a row with no root, and in a rooted vault a signed act of Setting's kind (`core_setting::ACT_MOVE_MARK`), so that a
-//! mark is believed only from the Owner's signed move. A change that counts adds its entry to the vault's list of changes
-//! (`core_setting::record_change`) in its own commit.
+//! The Gate signs vault-wide settings in a rooted vault. Install-local values and
+//! settings attached to a pack row stay on this machine. A risky change records
+//! the Owner Grant it relied on in the same commit.
 
+#[cfg(test)]
 #[path = "setting/shape_alias.rs"]
 mod shape_alias;
 
@@ -507,16 +488,17 @@ fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
     batch.expect(key, is)
 }
 
-/// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
-/// verdict stands on the mark's row and on the Grant it names, so the batch it answers with expects both as this view saw
-/// them: a mark moved or a Grant taken back before the commit lands refuses it.
-///
-/// The body judges the ACTOR ALONE (`cx.actor`: is it an Owner, and which Grants of an Owner's that name the key does it
-/// hold here). The Gate's door judges EVERY holder on the way before the body runs (the actor, the holder it acts for,
-/// each pack a nested call was carried through: `may_change_key` of the Gate's judgement), and one holder with no such
-/// Grant refuses the act there. So this judgement is the second one, at the write, of the first holder only: it can
-/// refuse what the door let through (the mark moved, the Grant ended), and it is never the proof that the other holders
-/// may change the key. A caller that runs this body without the door has judged the actor and nobody else.
+fn authority<'a>(view: &'a dyn View, facts: &'a CoreFacts<'_>) -> SettingAuthority<'a> {
+    SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    )
+}
+
+// The Gate has already judged every holder. Recheck the actor at the write and
+// bind the commit to the observed mark and Grant so a concurrent revocation wins.
 #[allow(clippy::too_many_arguments)]
 fn may_change(
     cx: &ActContext,
@@ -531,12 +513,7 @@ fn may_change(
     let is_pin = mode == WriteMode::Pin;
     let mark = mark_now(view, facts, key)?;
     let decl = facts.tables.keys.require(key)?;
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
+    let auth = authority(view, facts);
     let is_owner = auth.holder_is_owner_for_write(
         cx.actor,
         act_kind,
@@ -637,11 +614,7 @@ fn change(
     let kin = setting_kin(&actor, facts);
     let context = slot_fits(cx, facts, &place, row, Some(&kin))?;
     let keys = &facts.tables.keys;
-    // An import admission counts only as its setter's own act (need CAL-N1): the row's stamp names the FIRST caller of
-    // a body's call, so a body's call is refused here and every value at such a key was written by its stamp's actor.
-    if let (Some(pack), true) = (facts.called_by, keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key)) {
-        return Err(Refusal::new(super::words::ADMISSION_NOT_OWN_ACT, format!("the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}")));
-    }
+    require_own_admission(facts, &key)?;
     let is_pin = mode == WriteMode::Pin;
     let class = context.classify_change_with_mode(
         view, keys, &actor, &kin, &key, place, value.as_ref(), mode,
@@ -661,12 +634,7 @@ fn change(
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
+    let auth = authority(view, facts);
     let owner = auth.holder_is_owner_for_write(
         cx.actor,
         &core_setting::ACT_SET,
@@ -767,7 +735,6 @@ fn change(
     if value.is_some() {
         item_exists(view, &key, &place)?;
     }
-    // The entry of the vault's list of changes, in the change's own commit; it names the Owner's Grant a risky change stood on.
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
@@ -818,6 +785,25 @@ fn change(
     })
 }
 
+fn require_own_admission(facts: &CoreFacts<'_>, key: &Name) -> Result<(), Refusal> {
+    // The row stamp names the outer caller. A nested act must never admit an import for them.
+    if let Some(pack) = facts.called_by
+        && facts
+            .tables
+            .keys
+            .require(key)
+            .is_ok_and(core_decls::setting::is_import_settles_key)
+    {
+        return Err(Refusal::new(
+            super::words::ADMISSION_NOT_OWN_ACT,
+            format!(
+                "the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The slot state on the permissions screen. Rollback reads the vault's own change list,
 /// never a prior value supplied by a manifest or by the client.
 pub(crate) fn install_diff(
@@ -857,12 +843,7 @@ pub(crate) fn install_diff(
     }
     // The install power cannot stand in for the vault-wide power needed by Setting's fold.
     // A proposal is not a standing power to write, even on a normal key.
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
+    let auth = authority(view, facts);
     let setting_grant = if auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_BATCH)
         && auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_SET)
         && decl.overrides().all(|(k, _)| {
@@ -1115,12 +1096,7 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
     } else if *verb == CLEAR_AT_ROW {
         args::<RowSlot>(&clear_at_row_decl(), cx, input).and_then(|a| at_row(a, None))?
     } else if *verb == SEAT_SLOT {
-        if cx.for_whom != cx.actor {
-            return Err(Refusal::new(
-                words::OUTSIDE_THE_PLACE,
-                "setting.seat_slot must act for the signer themself",
-            ));
-        }
+        require_seat_signer(cx)?;
         let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
         check_seat_place(&a.place)?;
         slot_fits(cx, facts, &a.place, None, None)?;
@@ -1134,18 +1110,7 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
             false,
             WriteMode::Value,
         )?;
-        let slot = SlotId { key: KEY_MODEL_ROLES, place: a.place };
-        let part = live_setting(view, facts);
-        let planned = part.plan_seat_slot(
-            &slot,
-            &facts.tables.keys,
-            &a.seen,
-            &a.role,
-            &a.change,
-        )?;
-        let Some((_, next_value, _)) = planned else {
-            return Err(stale_seat_slot());
-        };
+        let (_, next_value, _) = seat_plan(view, facts, &a)?;
         (KEY_MODEL_ROLES, a.place, next_value, WriteMode::Value)
     } else {
         value_args::<Slot>(&clear_decl(), cx, input)
@@ -1264,44 +1229,44 @@ pub fn preflight_proposal(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<ProposalPreflight, Refusal> {
-    let (key, slot, value, row_place, bound_row) = if *verb == SET {
-        let (a, proof, mode) = value_args::<SlotValue>(&set_decl(), cx, input)?;
+    let (key, slot, value, row_place, bound_row) = if *verb == SET || *verb == CLEAR {
+        let (slot, value, proof, mode) = if *verb == SET {
+            let (a, proof, mode) = value_args::<SlotValue>(&set_decl(), cx, input)?;
+            (
+                Slot {
+                    key: a.key,
+                    place: a.place,
+                },
+                Some(a.value),
+                proof,
+                mode,
+            )
+        } else {
+            let (a, proof, mode) = value_args::<Slot>(&clear_decl(), cx, input)?;
+            (a, None, proof, mode)
+        };
         if mode == WriteMode::Pin || proof.is_some() {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
                 "Setting Pin overrides and governed edits cannot be proposed",
             ));
         }
-        (a.key, a.place, Some(a.value), None, None)
-    } else if *verb == CLEAR {
-        let (a, proof, mode) = value_args::<Slot>(&clear_decl(), cx, input)?;
-        if mode == WriteMode::Pin || proof.is_some() {
-            return Err(Refusal::new(
-                core_grant::words::MISSING_POWER,
-                "Setting Pin overrides and governed edits cannot be proposed",
-            ));
-        }
-        (a.key, a.place, None, None, None)
-    } else if *verb == SET_AT_ROW {
-        let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
-        let (rp, slot, row) = row_slot_with_row(cx, view, facts, powers::READ, &a.at)?;
+        (slot.key, slot.place, value, None, None)
+    } else if *verb == SET_AT_ROW || *verb == CLEAR_AT_ROW {
+        let (at, value) = if *verb == SET_AT_ROW {
+            let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
+            (a.at, Some(a.value))
+        } else {
+            (args::<RowSlot>(&clear_at_row_decl(), cx, input)?, None)
+        };
+        let (rp, slot, row) = row_slot_with_row(cx, view, facts, powers::READ, &at)?;
         let bound = ProposalBoundRow {
-            kind: a.at.kind,
-            row_key: a.at.row,
+            kind: at.kind,
+            row_key: at.row,
             row_version: row.version(),
             row_place: row.place,
         };
-        (a.at.key, slot, Some(a.value), Some(rp), Some(bound))
-    } else if *verb == CLEAR_AT_ROW {
-        let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
-        let (rp, slot, row) = row_slot_with_row(cx, view, facts, powers::READ, &a)?;
-        let bound = ProposalBoundRow {
-            kind: a.kind,
-            row_key: a.row,
-            row_version: row.version(),
-            row_place: row.place,
-        };
-        (a.key, slot, None, Some(rp), Some(bound))
+        (at.key, slot, value, Some(rp), Some(bound))
     } else {
         return Err(Refusal::new(
             words::OUTSIDE_THE_PLACE,
@@ -1312,27 +1277,8 @@ pub fn preflight_proposal(
     let kin = setting_kin(&actor, facts);
     let context = slot_fits(cx, facts, &slot, row_place.as_ref(), Some(&kin))?;
     let keys = &facts.tables.keys;
-    if let (Some(pack), true) = (
-        facts.called_by,
-        keys.require(&key)
-            .is_ok_and(core_decls::setting::is_import_settles_key),
-    ) {
-        return Err(Refusal::new(
-            super::words::ADMISSION_NOT_OWN_ACT,
-            format!(
-                "the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}"
-            ),
-        ));
-    }
-    let _ = context.classify_change(
-        view,
-        keys,
-        &actor,
-        &kin,
-        &key,
-        slot,
-        value.as_ref(),
-    )?;
+    require_own_admission(facts, &key)?;
+    context.classify_change(view, keys, &actor, &kin, &key, slot, value.as_ref())?;
     if let (true, SettingPlace::Machine(machine)) = (key == core_machine::KEY_RESIDENCE, slot) {
         let level = core_machine::ResidenceLevel::of_value(
             value.as_ref().unwrap_or(&keys.require(&key)?.default),
@@ -1440,7 +1386,7 @@ fn read_slot(
             heads: Vec::new(),
         }));
     }
-    let rk = shape_alias::row_of(decl, &a.place);
+    let rk = core_setting::slot_row_key(decl, &a.place);
     let row = view.get(&rk);
     let slot = SlotId { key: a.key.clone(), place: a.place };
     if facts.folded.rooted && decl.sync == Sync::Vault {
@@ -1480,15 +1426,116 @@ pub struct PreparedSeatSlot {
     pub draft: ActDraft,
 }
 
-/// Validates and plans a signed `setting.seat_slot` act against the observed heads of `model.roles`
-/// Decodes the target [`SettingPlace`] of a `setting.seat_slot` call input without running the
-/// full `prepare_seat_slot` stale-heads check.
+/// Decodes the target before the Gate checks the observed heads.
 pub fn seat_slot_place(cx: &ActContext, input: &[u8]) -> Result<SettingPlace, Refusal> {
     let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
     Ok(a.place)
 }
 
-/// at `place`, merging only `role`. Called by `core-gate`'s `call::hands::seat` step.
+fn require_seat_signer(cx: &ActContext) -> Result<(), Refusal> {
+    if cx.for_whom != cx.actor {
+        return Err(Refusal::new(
+            words::OUTSIDE_THE_PLACE,
+            "setting.seat_slot must act for the signer themself",
+        ));
+    }
+    Ok(())
+}
+
+fn seat_plan(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    a: &SeatSlotWrite,
+) -> Result<(SeatSlotPrevious, Option<Value>, SlotWrite), Refusal> {
+    let slot = SlotId {
+        key: KEY_MODEL_ROLES,
+        place: a.place,
+    };
+    live_setting(view, facts)
+        .plan_seat_slot(&slot, &facts.tables.keys, &a.seen, &a.role, &a.change)?
+        .ok_or_else(stale_seat_slot)
+}
+
+struct SeatChange<'a> {
+    context: core_setting::ReadContext<'a>,
+    previous: SeatSlotPrevious,
+    write: SlotWrite,
+    batch: Batch,
+}
+
+fn seat_change<'a>(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'a>,
+    a: &SeatSlotWrite,
+) -> Result<SeatChange<'a>, Refusal> {
+    check_seat_place(&a.place)?;
+    let context = slot_fits(cx, facts, &a.place, None, None)?;
+    let key = KEY_MODEL_ROLES;
+    let keys = &facts.tables.keys;
+    let signed = facts.folded.rooted;
+    if signed && keys.require(&key)?.sync == Sync::Install {
+        return Err(Refusal::new(
+            core_setting::words::INSTALL_KEY_DOES_NOT_TRAVEL,
+            format!("the setting key {key} is install-local and cannot be signed"),
+        ));
+    }
+    let (previous, next, write) = seat_plan(view, facts, a)?;
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
+    context.classify_change(view, keys, &actor, &kin, &key, a.place, next.as_ref())?;
+    let signer = if authority(view, facts).holder_is_owner_for_slot(
+        cx.actor,
+        &core_setting::ACT_SET,
+        &key,
+        &a.place,
+        Some(cx.place),
+        true,
+    ) {
+        ChangeSigner::Owner
+    } else {
+        ChangeSigner::UnderGrant
+    };
+
+    // Run the key's value rules on both paths. For a signed change the fold writes
+    // the row, so the batch only binds it to the observed revision.
+    let folded = signed.then_some(&*facts.folded.setting);
+    let row = match &next {
+        Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
+        None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
+    };
+    let (verdict, relies) = may_change(
+        cx,
+        view,
+        facts,
+        &core_setting::ACT_SET,
+        &key,
+        &a.place,
+        false,
+        WriteMode::Value,
+    )?;
+    let mut batch = if signed {
+        expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relies)
+    } else {
+        relies.and(row)
+    };
+    if !signed || cx.actor.as_person().is_some() {
+        let under = match verdict {
+            MayChange::UnderOwnerGrant(id) => Some(id),
+            MayChange::Ordinary | MayChange::Owner => None,
+        };
+        let change = core_setting::value_change(view, keys, &key, a.place, next.as_ref())?;
+        batch = core_setting::record_change(view, keys, batch, &key, change, under)?;
+    }
+    Ok(SeatChange {
+        context,
+        previous,
+        write,
+        batch,
+    })
+}
+
+/// Plans a signed change to one role at the observed revision of `model.roles`.
 pub fn prepare_seat_slot(
     cx: &ActContext,
     view: &dyn View,
@@ -1502,90 +1549,13 @@ pub fn prepare_seat_slot(
             "a signed seat slot change needs a rooted vault",
         ));
     }
-    if cx.for_whom != cx.actor {
-        return Err(Refusal::new(
-            words::OUTSIDE_THE_PLACE,
-            "setting.seat_slot must act for the signer themself",
-        ));
-    }
-    check_seat_place(&a.place)?;
-    let context = slot_fits(cx, facts, &a.place, None, None)?;
-    let key = KEY_MODEL_ROLES;
-    let keys = &facts.tables.keys;
-    let decl = keys.require(&key)?;
-    if decl.sync == Sync::Install {
-        return Err(Refusal::new(
-            core_setting::words::INSTALL_KEY_DOES_NOT_TRAVEL,
-            format!("the setting key {key} is install-local and cannot be signed"),
-        ));
-    }
-    let slot = SlotId { key: key.clone(), place: a.place };
-    let planned = facts.folded.setting.plan_seat_slot(
-        &slot,
-        keys,
-        &a.seen,
-        &a.role,
-        &a.change,
-    )?;
-    let Some((previous, next_value, write)) = planned else {
-        return Err(stale_seat_slot());
-    };
-    let actor = setting_actor(cx, facts)?;
-    let kin = setting_kin(&actor, facts);
-    let _class = context.classify_change(
-        view,
-        keys,
-        &actor,
-        &kin,
-        &key,
-        a.place,
-        next_value.as_ref(),
-    )?;
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
-    let signer = if auth.holder_is_owner_for_slot(
-        cx.actor,
-        &core_setting::ACT_SET,
-        &key,
-        &a.place,
-        Some(cx.place),
-        true,
-    ) {
-        ChangeSigner::Owner
-    } else {
-        ChangeSigner::UnderGrant
-    };
-    let folded = Some(&*facts.folded.setting);
-    let _row_write = match &next_value {
-        Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
-        None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
-    };
-    let (verdict, relied_on) =
-        may_change(
-            cx,
-            view,
-            facts,
-            &core_setting::ACT_SET,
-            &key,
-            &a.place,
-            false,
-            WriteMode::Value,
-        )?;
-    let relied_on = expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relied_on);
-    let under = match verdict {
-        MayChange::UnderOwnerGrant(id) => Some(id),
-        MayChange::Ordinary | MayChange::Owner => None,
-    };
-    let batch = if cx.actor.as_person().is_some() {
-        let change = core_setting::value_change(view, keys, &key, a.place, next_value.as_ref())?;
-        core_setting::record_change(view, keys, relied_on, &key, change, under)?
-    } else {
-        relied_on
-    };
+    require_seat_signer(cx)?;
+    let SeatChange {
+        context,
+        previous,
+        write,
+        batch,
+    } = seat_change(cx, view, facts, &a)?;
     let seen = write.seen.clone();
     let payload = SettingActPayload { writes: vec![write] };
     Ok(PreparedSeatSlot {
@@ -1598,9 +1568,6 @@ pub fn prepare_seat_slot(
     })
 }
 
-/// Core verb body for `setting.seat_slot`. In a rooted vault the Gate's `call::hands::seat` step
-/// runs instead (so this fails closed if ever called directly); with no root it updates the slot
-/// row.
 fn seat_slot(
     cx: &ActContext,
     view: &dyn View,
@@ -1613,74 +1580,11 @@ fn seat_slot(
             "setting.seat_slot in a rooted vault is signed by the Gate's seat step",
         ));
     }
-    if cx.for_whom != cx.actor {
-        return Err(Refusal::new(
-            words::OUTSIDE_THE_PLACE,
-            "setting.seat_slot must act for the signer themself",
-        ));
-    }
+    require_seat_signer(cx)?;
     let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
-    check_seat_place(&a.place)?;
-    let context = slot_fits(cx, facts, &a.place, None, None)?;
-    let key = KEY_MODEL_ROLES;
-    let keys = &facts.tables.keys;
-    let slot = SlotId { key: key.clone(), place: a.place };
-    let part = core_setting::SettingPart::from_rows(view);
-    let planned = part.plan_seat_slot(&slot, keys, &a.seen, &a.role, &a.change)?;
-    let Some((previous, next_value, _)) = planned else {
-        return Err(stale_seat_slot());
-    };
-    let actor = setting_actor(cx, facts)?;
-    let kin = setting_kin(&actor, facts);
-    let _class = context.classify_change(
-        view,
-        keys,
-        &actor,
-        &kin,
-        &key,
-        a.place,
-        next_value.as_ref(),
-    )?;
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
-    let signer = if auth.holder_is_owner_for_slot(
-        cx.actor,
-        &core_setting::ACT_SET,
-        &key,
-        &a.place,
-        Some(cx.place),
-        true,
-    ) {
-        ChangeSigner::Owner
-    } else {
-        ChangeSigner::UnderGrant
-    };
-    let row_write = match &next_value {
-        Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, None)?,
-        None => core_setting::clear_as(view, keys, &key, a.place, signer, None)?,
-    };
-    let (verdict, relied_on) =
-        may_change(
-            cx,
-            view,
-            facts,
-            &core_setting::ACT_SET,
-            &key,
-            &a.place,
-            false,
-            WriteMode::Value,
-        )?;
-    let under = match verdict {
-        MayChange::UnderOwnerGrant(id) => Some(id),
-        MayChange::Ordinary | MayChange::Owner => None,
-    };
-    let change = core_setting::value_change(view, keys, &key, a.place, next_value.as_ref())?;
-    let batch =
-        core_setting::record_change(view, keys, relied_on.and(row_write), &key, change, under)?;
+    let SeatChange {
+        previous, batch, ..
+    } = seat_change(cx, view, facts, &a)?;
     let out = SeatSlotDone {
         place: a.place,
         role: a.role,
@@ -1696,12 +1600,7 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None, None)?;
     let keys = &facts.tables.keys;
-    let auth = SettingAuthority::live(
-        facts.folded,
-        &facts.tables.keys,
-        view,
-        facts.times.authority,
-    );
+    let auth = authority(view, facts);
     let caller = Caller {
         is_owner: auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_MOVE_MARK),
         owner_grants: &[],

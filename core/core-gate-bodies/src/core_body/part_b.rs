@@ -1,32 +1,12 @@
-//! The core's own verbs, part B: People, Grant, Machine, Secret, Line, Check-in, Replica, Vault
-//! (step 2, 4.1 rule 1: "The core's own verbs are declared like a pack's"; DESIGN.md "What a bare
-//! node can do", items 1, 2, 4, 6, 7 and 9).
+//! People, Grant, Machine, Secret, Line, Check-in, Replica and Vault.
 //!
-//! Each notion's file gives `pub(crate) fn verbs() -> Vec<CoreVerb>`: a declaration of the same
-//! form a pack's verb has, and a body of the form `CoreVerbFn`. A body decodes its arguments from
-//! the frame (`core_pack_api::ActInput::args`, postcard), calls the lower notion's move with the view
-//! and the values of `ActContext` and `CoreFacts`, and answers rows wanted (a `Batch`) and the
-//! signed acts it wants appended (`ActDraft`s, in the order the Gate must sign, append and fold
-//! them). It never writes, never signs, never judges a power.
+//! The Gate signs, appends and folds drafts in the order a body returns them.
+//! Operations needing a keystore, a whole snapshot or a signature before they
+//! can prepare rows use a separate entry point. Their registered bodies return
+//! [`words::BODY_NEEDS_HANDLE`] or [`words::BODY_NEEDS_SIGNED_ACT`].
 //!
-//! For the next wave (G6 `call`, G7 `tick`/`effect`), the functions a body cannot be, because the
-//! lower move needs a handle the fixed `CoreVerbFn` does not hand (the keystore, a key, a file key,
-//! a whole view), or a signed act before its rows:
-//! - `people::invite_draft` (sign the admission WITHOUT appending, then `InviteDraft::batch`);
-//! - `secret::put_deposited`, `secret::rotate_deposited`, `secret::erase_rows` with `finish_erase_witnessed`;
-//! - `secret::use_outside_body`, `secret::lend_outside_body`, `secret::reveal_outside_body` (the answer AND
-//!   Secret's ticket, consumed after the commit: `broker::place`, `custody::hand_over` against `ProofOfCommit`);
-//! - `replica::export_outside_body`, `replica::import_outside_body`, `replica::seal_image_outside_body`,
-//!   `replica::hand_over_outside_body`, `replica::joined_after_signing`.
-//!
-//! Each such verb is still declared here. Where the move needs a handle or a signed act first, its
-//! `CoreVerbFn` refuses with [`words::BODY_NEEDS_HANDLE`] or [`words::BODY_NEEDS_SIGNED_ACT`] and
-//! names the function above; where the move gives a ticket, its `CoreVerbFn` gives the same rows
-//! and drops the ticket, so no byte can leave through it.
-#![allow(
-    dead_code,
-    reason = "reached only through `verbs()`, `words()` and `effect_decls()`, which G2's tables call at the merge, and the functions for G6 and G7 above"
-)]
+//! For use, lend and reveal the registered body discards the ticket. Only the
+//! Gate can retain that ticket across the commit and deliver the bytes.
 
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
@@ -129,7 +109,7 @@ pub mod words {
     /// The act is a signed act of the authority log, and the vault has no root.
     pub const NEEDS_ROOT: Name = Name::new("gate.needs_root");
     /// The verb acts for a person, and the actor is a machine or a pack.
-    pub const ACTOR_NOT_A_PERSON: Name = Name::new("gate.actor_not_a_person");
+    pub use crate::core_body::part_a::words::ACTOR_NOT_A_PERSON;
     /// The row the input names is not on this machine, or does not read.
     pub const ROW_MISSING: Name = Name::new("gate.row_missing");
     /// Only the person themself leaves.
@@ -163,9 +143,8 @@ pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 
-/// The effects part B's verbs reach that are no guarded act. Each write names at least one (a
-/// write that names none would meet no guarded row: `pack.write_without_effect`). The nine guarded
-/// effects are Check-in's names (`core_checkin::effects`), declared once for the core by G2.
+/// Every write must name an effect (`pack.write_without_effect`). Check-in
+/// supplies guarded effects separately.
 pub mod effects {
     use core_base::register::Name;
     pub const ROSTER: Name = Name::new("people.roster");
@@ -335,18 +314,6 @@ pub(crate) fn chain_of(reach: &core_grant::Reach) -> ParentChain {
     match reach {
         core_grant::Reach::Vault => ParentChain::alone(vault_place()),
         core_grant::Reach::At(place) => ParentChain::alone(*place),
-    }
-}
-
-/// How the vault is rooted, as People and Machine take it, from Vault's part.
-pub(crate) fn rooting(facts: &CoreFacts<'_>) -> core_people::Rooting {
-    use core_vault::RootedBy;
-    match (facts.folded.vault.rooted_by(), facts.folded.vault.root()) {
-        (Some(RootedBy::OwnerKey), Some(root)) => {
-            core_people::Rooting::SelfHosted { root: root.key }
-        }
-        (Some(RootedBy::OurHost), Some(root)) => core_people::Rooting::Hosted { host: root.key },
-        _ => core_people::Rooting::None,
     }
 }
 

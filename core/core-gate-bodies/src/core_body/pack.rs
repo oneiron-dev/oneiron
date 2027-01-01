@@ -1,24 +1,6 @@
-//! Pack's verbs (DESIGN.md 4.5; step 3, 1.16; "What a bare node can do", item 10): install a pack,
-//! replace a candidate, upgrade, lift a hold, switch off, switch on, remove while keeping the
-//! declaration that explains the rows it leaves behind; and tell an agent what this vault knows and
-//! what it can call (the catalogue with each pack's state, and every verb in force with its owner).
-//!
-//! Pack declares its seven install verbs itself (`core_pack::declaration_part()`); here they get
-//! bodies under that same declaration and are not declared again. The two reads are part A's.
-//! A body checks an install against the tables in force (`core_pack::check_install`) and calls the
-//! catalogue's move; the Gate joins the pack's jobs, and builds the table of verbs again from the
-//! marker the move owes (`pack.rebuild_verb_table`).
-//!
-//! Two verbs of this file are the core's own beside Pack's seven: [`RECORD_VERDICT`], the verdict
-//! of the core's test run on a candidate, on an upgrade beside the pin, or on code that came into force with
-//! Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`] off (its default), recorded by a holder of its power (PK-2); and [`GIVE_GRANT`], the
-//! pack's own Grant for its jobs and hooks, exactly the powers its declaration asks
-//! (`grant_asked`), given at install or later, shown by `grant.show` and taken back by
-//! `grant.take_back` like any other (DESIGN.md 4.3 item 13).
-//!
-//! The two listings, called through `call`, are handed the table of verbs and the bodies this
-//! machine has by the Gate's step (`call/hands.rs`, `Hands::VerbTable`): [`verbs_here`] and
-//! [`listing_here`].
+//! Bodies for the verbs declared by `core_pack::declaration_part()`. Installs are
+//! checked against the current tables. The Gate rebuilds them after a catalogue
+//! move, schedules jobs and supplies the local body inventory for the listings.
 
 use super::super::part_b::pack_tap::{install_screen, stale_install};
 use super::{answer, args, frame_args, read_answer};
@@ -27,6 +9,7 @@ use core_base::register::{Name, Refusal};
 use core_decls::grant::{owner_open_key, powers};
 use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 use core_decls::setting::{CompareRule, PlaceKind, SetBy, Value, ValueType};
+use core_gate_read::overlay::Overlay;
 use core_grant::HolderPerson;
 #[cfg(test)]
 use core_grant::Reach;
@@ -208,15 +191,13 @@ fn give_grant(
             format!("{} asks for no power", a.pack),
         ));
     }
-    let give = core_grant::fold::Give {
-        holder: crate::judge::pack_holder(&a.pack),
-        role: None,
-        powers: decl.grant_asked.powers.clone(),
-        reach: a.reach.clone(),
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    };
+    let give = core_grant::fold::Give::new(
+        crate::judge::pack_holder(&a.pack),
+        None,
+        decl.grant_asked.powers.clone(),
+        a.reach,
+        core_grant::GrantKind::Ordinary,
+    );
     let payload = core_grant::fold::payload(&give);
     crate::core_body::part_b::grant::grant_act(
         cx,
@@ -1021,7 +1002,7 @@ fn code_warnings(
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
 /// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
 /// The answer: the names of the declaration that wait for a pack that is not installed (Pack's own answer).
-fn check_install_with_tables(
+fn check_install(
     view: &dyn View,
     tables: &core_pack::Tables,
     decl: &core_pack_api::Declaration,
@@ -1046,14 +1027,6 @@ fn check_install_with_tables(
     };
     core_pack::hooks_that_waited_ask_the_power(tables, decl, &asked_by)?;
     Ok(waits)
-}
-
-fn check_install(
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    decl: &core_pack_api::Declaration,
-) -> Result<Vec<NameThatWaits>, Refusal> {
-    check_install_with_tables(view, facts.tables, decl)
 }
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
@@ -1162,7 +1135,7 @@ fn moved(
             (decl.name.clone(), Some(row), None, Batch::new())
         } else {
             installs = Some(decl.clone());
-            waits = check_install(view, facts, &decl)?;
+            waits = check_install(view, facts.tables, &decl)?;
             let (row, batch) =
                 core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
             warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
@@ -1176,7 +1149,7 @@ fn moved(
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.clone());
-        waits = check_install(view, facts, &decl)?;
+        waits = check_install(view, facts.tables, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (row, batch) = core_pack::replace_judged(view, &decl, facts.live_held_of, cx.place)?;
         (
@@ -1188,7 +1161,7 @@ fn moved(
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.clone());
-        waits = check_install(view, facts, &decl)?;
+        waits = check_install(view, facts.tables, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (widening, batch) =
             core_pack::upgrade_judged(view, &decl, facts.live_held_of, cx.place)?;
@@ -1248,7 +1221,7 @@ fn moved(
         // Need G50: a held candidate comes into force by a verdict or a lifted hold, checked against the tables in force
         // THEN (one filler of a keeper port among them), not only at its install; install, replace and upgrade ran it.
         if ![pv::INSTALL, pv::REPLACE, pv::UPGRADE].contains(verb) {
-            check_install(view, facts, decl)?;
+            check_install(view, facts.tables, decl)?;
         }
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
         out.batch = out.batch.and(text_update::staged(cx, view, facts, decl));
@@ -1482,7 +1455,7 @@ fn accepted(
             upgrade_waits_why(&decl.name),
         ));
     }
-    let waits = check_install(view, facts, &decl)?;
+    let waits = check_install(view, facts.tables, &decl)?;
     // No `text_update::owners_bring` here: the Gate judged this call under pack.accept_upgrade's act power
     // (`ACCEPT_UPGRADE_POWER`), which is the power that decides the texts a pack keeps for the Owners too. A holder of it
     // by any Grant basis (an Owner's own, one an Owner gave, or the Owner's yes once) takes their changes with the rest.
@@ -1743,7 +1716,7 @@ fn classify_named_upgrade<'a>(
             ),
         ));
     }
-    if linked.body.carries_code() && !bodies.iter().any(|b| *b == linked_pin) {
+    if linked.body.carries_code() && !bodies.contains(&linked_pin) {
         return Err(skipped_upgrade(
             named.clone(),
             UpgradeSkipReason::BodyNotHere,
@@ -1776,23 +1749,60 @@ fn classify_named_upgrade<'a>(
     Ok(linked)
 }
 
-fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -> CoreFacts<'a> {
-    CoreFacts {
-        folded: facts.folded,
-        tables,
-        machine: facts.machine,
-        copy: facts.copy,
-        times: facts.times,
-        signer: facts.signer,
-        large_bytes_of: facts.large_bytes_of,
-        called_by: facts.called_by,
-        parent_fields: facts.parent_fields,
-        children_in_vault: facts.children_in_vault,
-        live_held_of: facts.live_held_of,
-        grant_basis: facts.grant_basis.clone(),
-        heard_rows: facts.heard_rows,
-        person_labels_of: facts.person_labels_of,
+struct Upgrades<T> {
+    landed: Vec<T>,
+    skipped: Vec<SkippedUpgrade>,
+    tables: Option<core_pack::Tables>,
+}
+
+// Planning and execution must accept the same dependency order. A failed candidate cannot
+// change the tables or the overlay. Retry it only after another pin has changed the catalogue.
+fn resolve_upgrades<'d, T>(
+    mut over: Overlay<'_>,
+    tables: &core_pack::Tables,
+    mut pending: Vec<(Pin, &'d Declaration)>,
+    stage: impl Fn(&mut Overlay<'_>, &core_pack::Tables, &'d Declaration) -> Result<T, Refusal>,
+    rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+) -> Upgrades<T> {
+    let mut out = Upgrades {
+        landed: Vec::new(),
+        skipped: Vec::new(),
+        tables: None,
+    };
+    while !pending.is_empty() {
+        let count = pending.len();
+        out.skipped.clear();
+        pending.retain(|(named, linked)| {
+            let linked = *linked;
+            let current = out.tables.as_ref().unwrap_or(tables);
+            let attempt = check_install(&over, current, linked).and_then(|_| {
+                let mut next = over.clone();
+                let entry = stage(&mut next, current, linked)?;
+                let tables = rebuild_tables(&next)?;
+                Ok((next, tables, entry))
+            });
+            match attempt {
+                Ok((next, tables, entry)) => {
+                    over = next;
+                    out.tables = Some(tables);
+                    out.landed.push(entry);
+                    false
+                }
+                Err(r) => {
+                    out.skipped.push(skipped_upgrade(
+                        named.clone(),
+                        UpgradeSkipReason::CheckFailed,
+                        r.why,
+                    ));
+                    true
+                }
+            }
+        });
+        if pending.len() == count {
+            break;
+        }
     }
+    out
 }
 
 /// Verified canonical non-empty set of non-widening waiting pack upgrade pins.
@@ -1824,8 +1834,8 @@ impl VerifiedBatchUpgradePins {
         saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
         rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
     ) -> Option<Self> {
-        let mut over = core_gate_read::overlay::Overlay::new(view);
-        let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+        let over = Overlay::new(view);
+        let mut seen_packs = BTreeSet::new();
         let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
         for named in upgrades {
             if let Ok(linked) = classify_named_upgrade(
@@ -1840,59 +1850,27 @@ impl VerifiedBatchUpgradePins {
                 pending.push((named.clone(), linked));
             }
         }
-        let mut eligible = Vec::new();
-        let mut owned_tables: Option<core_pack::Tables> = None;
-        let max_passes = pending.len().max(1);
-        for _pass in 0..max_passes {
-            if pending.is_empty() {
-                break;
-            }
-            let mut next_pending = Vec::new();
-            let mut landed_in_pass = false;
-            for (named, linked) in pending {
-                let pass_tables = owned_tables.as_ref().unwrap_or(tables);
-                if check_install_with_tables(&over, pass_tables, linked).is_err() {
-                    next_pending.push((named, linked));
-                    continue;
-                }
-                let mut tentative_over = over.clone();
-                let Ok((_, pack_batch)) =
-                    core_pack::accept_non_widening(&tentative_over, linked, place)
-                else {
-                    next_pending.push((named, linked));
-                    continue;
-                };
-                let Ok(due) = first_due_rows_with(
-                    &tentative_over,
-                    pass_tables,
+        let eligible = resolve_upgrades(
+            over,
+            tables,
+            pending,
+            |over, tables, linked| {
+                let (_, pack_batch) = core_pack::accept_non_widening(over, linked, place)?;
+                let due = first_due_rows_with(
+                    over,
+                    tables,
                     folded,
                     machine,
                     copy_storage,
                     recording,
                     linked,
-                ) else {
-                    next_pending.push((named, linked));
-                    continue;
-                };
-                let _ = tentative_over.take_in(pack_batch.and(due));
-                match rebuild_tables(&tentative_over) {
-                    Ok(rebuilt) => {
-                        over = tentative_over;
-                        owned_tables = Some(rebuilt);
-                        eligible.push(linked.pin());
-                        landed_in_pass = true;
-                    }
-                    Err(_) => {
-                        next_pending.push((named, linked));
-                    }
-                }
-            }
-            pending = next_pending;
-            if !landed_in_pass || pending.is_empty() {
-                break;
-            }
-        }
-        let canon = core_gate_read::opening::canonical_batch_upgrade_pins(&eligible);
+                )?;
+                over.take_in(pack_batch.and(due));
+                Ok(linked.pin())
+            },
+            rebuild_tables,
+        );
+        let canon = core_gate_read::opening::canonical_batch_upgrade_pins(&eligible.landed);
         Self::from_approved(canon)
     }
 
@@ -1935,7 +1913,7 @@ pub struct BatchOnceContext<'a> {
 
 fn land_one_in_batch(
     cx: &ActContext,
-    over: &mut core_gate_read::overlay::Overlay<'_>,
+    over: &mut Overlay<'_>,
     pass_facts: &CoreFacts<'_>,
     linked: &Declaration,
 ) -> Result<(LandedUpgrade, Batch), Refusal> {
@@ -2004,8 +1982,8 @@ pub fn accept_non_widening_upgrades_with_once(
         ));
     }
 
-    let mut over = core_gate_read::overlay::Overlay::new(view);
-    let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+    let over = Overlay::new(view);
+    let mut seen_packs = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
     for named in args.upgrades {
@@ -2035,117 +2013,91 @@ pub fn accept_non_widening_upgrades_with_once(
         }
     }
 
-    let mut total_batch = Batch::new();
-    let mut landed = Vec::new();
-    let mut landed_decls: Vec<&Declaration> = Vec::new();
-    let mut owned_tables: Option<core_pack::Tables> = None;
-    let mut last_errors: Vec<(Pin, String)> = Vec::new();
-    let max_passes = pending.len().max(1);
-    for _pass in 0..max_passes {
-        if pending.is_empty() {
-            break;
-        }
-        let mut next_pending = Vec::new();
-        let mut next_errors = Vec::new();
-        let mut landed_in_pass = false;
-        for (named, linked) in pending {
-            let pass_facts =
-                facts_with_tables(facts, owned_tables.as_ref().unwrap_or(facts.tables));
-            if let Err(r) = check_install(&over, &pass_facts, linked) {
-                next_errors.push((named.clone(), r.why));
-                next_pending.push((named, linked));
-                continue;
-            }
-            let mut tentative_over = over.clone();
-            match land_one_in_batch(cx, &mut tentative_over, &pass_facts, linked) {
-                Ok((entry, taken)) => match rebuild_tables(&tentative_over) {
-                    Ok(rebuilt) => {
-                        over = tentative_over;
-                        owned_tables = Some(rebuilt);
-                        total_batch = total_batch.and(taken);
-                        landed.push(entry);
-                        landed_decls.push(linked);
-                        landed_in_pass = true;
-                    }
-                    Err(r) => {
-                        next_errors.push((named.clone(), r.why));
-                        next_pending.push((named, linked));
-                    }
-                },
-                Err(r) => {
-                    next_errors.push((named.clone(), r.why));
-                    next_pending.push((named, linked));
-                }
-            }
-        }
-        pending = next_pending;
-        last_errors = next_errors;
-        if !landed_in_pass || pending.is_empty() {
-            break;
-        }
+    let resolved = resolve_upgrades(
+        over,
+        facts.tables,
+        pending,
+        |over, tables, linked| {
+            let current = CoreFacts {
+                tables,
+                grant_basis: facts.grant_basis.clone(),
+                ..*facts
+            };
+            let (entry, taken) = land_one_in_batch(cx, over, &current, linked)?;
+            Ok((entry, taken, linked))
+        },
+        rebuild_tables,
+    );
+    skipped.extend(resolved.skipped);
+    let acts = if facts.folded.rooted {
+        batch_install_acts(
+            &resolved.landed,
+            resolved.tables.as_ref().unwrap_or(facts.tables),
+            facts.folded,
+            batch_once,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut batch = Batch::new();
+    let mut landed = Vec::with_capacity(resolved.landed.len());
+    for (entry, taken, _) in resolved.landed {
+        batch = batch.and(taken);
+        landed.push(entry);
     }
-    for (named, why) in last_errors {
-        skipped.push(skipped_upgrade(named, UpgradeSkipReason::CheckFailed, why));
-    }
-
-    let mut total_acts = Vec::new();
-    if facts.folded.rooted {
-        let final_tables = owned_tables.as_ref().unwrap_or(facts.tables);
-        if let Some(ctx) = batch_once
-            && let Some(once_id) = ctx.once_id
-        {
-            if landed.is_empty() {
-                let close = core_gate_read::opening::PackBatchOnceClose {
-                    once_id,
-                    pins: ctx.approved_pins.pins().to_vec(),
-                };
-                total_acts.push(crate::types::ActDraft {
-                    kind: core_pack::ACT_BATCH_ONCE_CLOSE,
-                    payload: core_gate_read::opening::encode_pack_batch_once_close_payload(&close),
-                });
-            } else {
-                let last = landed.len() - 1;
-                for (idx, (entry, linked)) in landed.iter().zip(landed_decls.iter()).enumerate() {
-                    let witness = core_gate_read::opening::PackBatchOnceWitness {
-                        once_id,
-                        pins: ctx.approved_pins.pins().to_vec(),
-                        close: idx == last,
-                    };
-                    let presets =
-                        core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
-                    let carried =
-                        intersect_presets(&presets, facts.folded.install_presets_of(&entry.pack));
-                    total_acts.push(crate::types::ActDraft {
-                        kind: core_pack::ACT_INSTALL,
-                        payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
-                            entry.pin.clone(),
-                            Some(&witness),
-                            &carried,
-                        ),
-                    });
-                }
-            }
-        } else {
-            for (entry, linked) in landed.iter().zip(landed_decls.iter()) {
-                let presets =
-                    core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
-                total_acts.push(crate::types::ActDraft {
-                    kind: core_pack::ACT_INSTALL,
-                    payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
-                        entry.pin.clone(),
-                        None,
-                        &presets,
-                    ),
-                });
-            }
-        }
-    }
-
     let seen = AcceptNonWideningUpgradesAnswer { landed, skipped };
     Ok(CoreAnswer {
-        acts: total_acts,
-        ..answer(&seen, total_batch)
+        acts,
+        ..answer(&seen, batch)
     })
+}
+
+// A single-use grant closes on the final signed install or on a separate close when
+// no pin landed. Derive every role preset from the final tables, even for the first pin.
+fn batch_install_acts(
+    landed: &[(LandedUpgrade, Batch, &Declaration)],
+    tables: &core_pack::Tables,
+    folded: &core_gate_read::folded::Folded,
+    batch_once: Option<&BatchOnceContext<'_>>,
+) -> Vec<crate::types::ActDraft> {
+    use core_gate_read::opening::{
+        PackBatchOnceClose, PackBatchOnceWitness, encode_pack_batch_once_close_payload,
+        encode_pack_install_payload_with_presets, ordinary_role_presets_of,
+    };
+    let once = batch_once.and_then(|ctx| ctx.once_id.map(|id| (id, ctx.approved_pins.pins())));
+    if landed.is_empty()
+        && let Some((once_id, pins)) = once
+    {
+        let close = PackBatchOnceClose {
+            once_id,
+            pins: pins.to_vec(),
+        };
+        return vec![crate::types::ActDraft {
+            kind: core_pack::ACT_BATCH_ONCE_CLOSE,
+            payload: encode_pack_batch_once_close_payload(&close),
+        }];
+    }
+    let mut acts = Vec::with_capacity(landed.len());
+    for (i, (entry, _, linked)) in landed.iter().enumerate() {
+        let mut presets = ordinary_role_presets_of(linked, tables);
+        let witness = once.map(|(once_id, pins)| PackBatchOnceWitness {
+            once_id,
+            pins: pins.to_vec(),
+            close: i + 1 == landed.len(),
+        });
+        if witness.is_some() {
+            presets = intersect_presets(&presets, folded.install_presets_of(&entry.pack));
+        }
+        acts.push(crate::types::ActDraft {
+            kind: core_pack::ACT_INSTALL,
+            payload: encode_pack_install_payload_with_presets(
+                entry.pin.clone(),
+                witness.as_ref(),
+                &presets,
+            ),
+        });
+    }
+    acts
 }
 
 fn lift_hold(

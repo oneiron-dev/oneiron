@@ -1,25 +1,15 @@
-//! The input form of `memory.edit_document` (row hole-doc-replace; ja-ocr's lead, its line of 10:05: a plan rewritten
-//! with a `remove` it had to count kept 860 characters of the old revision, in silence). Two forms of one edit:
+//! A splice names an offset, removal count and insertion. A replacement
+//! names the whole new text. An explicit pin selects the base version. An
+//! unknown pin falls back to the current head for compatibility.
 //!
-//! - THE SPLICE, as it always was: `offset`, `remove` and `insert`, made on the text as it stands (the old door).
-//! - THE REPLACE: `replace`, the whole new text, made on the text read at the pin `at` (null: as it stands). Applied on
-//!   the pin the head stands at, the document then reads exactly the new text; where the head moved since that pin,
-//!   what was written after it is merged by the document's own rule, as for any edit at a version.
+//! An unpinned splice uses the caller's last read of this document on this
+//! machine since startup, or the head when there was no read. At a stale pin,
+//! the edit removes only characters seen at that version and inserts before
+//! the first surviving character after the range. Later writing survives.
 //!
-//! A splice given `at` is made on the text at that pin the same way. A pin that is no version of this document as the
-//! caller is given it is made on the text as it stands: nothing is refused that an edit of the old door takes.
-//!
-//! THE READ IS THE BASE (row hole-plan-pin-base; M2-13 of the batch read of M2: a replacement computed from an older
-//! reading changed the wrong text). A splice with no `at` is made on the text its caller last read of that document
-//! (`memory.read_document_at`, on this machine, since the host started), or on the text as it stands when it read
-//! none. A splice made on a pin the head has moved past is carried to the head by the identity of its characters:
-//! it takes out the characters it saw in its range and no other, and its text goes just before the first character
-//! after its range that still stands, so what was written after the reading stays where it was written.
-//!
-//! The bytes keep the old form whole: the fields of [`super::memory::EditDocumentInput`] in their order, then one
-//! more, the replace and the pin (`None` for a splice as it always was). Bytes of the old form alone (a pack's call)
-//! read as that splice. The JSON leaves out what a form does not take; `tools/list` shows every field, and
-//! `entity`, `source` and `written_from` as required.
+//! On the wire, the original `EditDocumentInput` fields precede the optional
+//! replacement and pin. JSON omits unused fields. The schema still requires
+//! `entity`, `source` and `written_from`.
 
 use super::{kind_decl, write_context};
 use crate::types::CoreFacts;

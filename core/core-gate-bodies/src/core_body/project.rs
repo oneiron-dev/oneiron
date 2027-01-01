@@ -1,15 +1,7 @@
-//! Project's verbs (DESIGN.md 3.3; step 3, 1.10; "What a bare node can do", item 3: "Start a
-//! project in a project, name its lead and its board, put people in it, write a goal or leave it
-//! empty"): propose a card, dismiss it, start the project from it, draft and make a revision of
-//! its seats, read the seats, read the chain of its parents, read its direct children, read the
-//! lead of the root project.
-//!
-//! "A project's seats are signed revisions of the project's own row, not acts of the vault's log"
-//! (step 2, 4.2): Project signs them with Secret's one format under its own purpose, so they are
-//! no `ActDraft`, and a body cannot sign. What a body can do without a key: in a vault with no root
-//! it makes the revision unsigned (Project counts an unsigned revision only there); in a rooted
-//! vault it takes a revision the signer's own device signed and handed in with the input, and
-//! Project checks the signature and the seat. A revision names its signer, who must be the proved actor.
+//! Project signs seat revisions under its own purpose on the project row.
+//! In a rooted vault the caller supplies the revision signed on their device.
+//! Project checks the signature and seat, and the signer must match the proved
+//! actor. Only a vault without a root accepts an unsigned revision.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::core_body::part_b::people;

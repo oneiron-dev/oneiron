@@ -1,28 +1,10 @@
-//! The core's own verbs, part A: Memory, Scope, Setting, Pack, Project and Schedule (step 2, 4.1
-//! rule 1: "A verb's body does not write ... The core's own verbs are declared like a pack's";
-//! DESIGN.md "What a bare node can do", items 3, 5, 8 and 10; DESIGN.md 4.2 item 2).
+//! Memory, Scope, Setting, Pack, Project and Schedule.
 //!
-//! One file per notion. Each verb is a `core_pack_api::VerbDecl`, the form a pack's verb has, and a
-//! body of the form [`CoreVerbFn`]: it reads the frame of its input as its declaration says
-//! (`core_pack_api::read_input`), decodes its own form from the frame's arguments with postcard, calls
-//! the lower notion's move with the view and the values of `ActContext` and `CoreFacts`, and answers
-//! with a [`CoreAnswer`]. It never writes, never signs (a signed act is an `ActDraft`), never judges
-//! a power: the Gate judged the declared power at the act's place before the body ran.
-//!
-//! Every row a body writes lands at the act's place; a move on a row that is already there names a
-//! row inside the act's place, so the Gate's judgement at that place covers the row
-//! ([`inside_act_place`]).
-//!
-//! For the builders of `tables.rs`, `verbs.rs` and `call.rs` (G2, G6), the functions of part A:
-//! - [`verbs`]: every verb of part A with its body, for the table of verbs;
-//! - [`declarations`]: the declarations to put into the core's own declaration `core`. Pack's seven
-//!   install verbs are left out: `core_pack::declaration_part()` declares them, and [`verbs`] gives
-//!   them bodies under that same declaration;
-//! - [`effects`]: the effects part A's verbs reach that a notion of part A names. The guarded
-//!   effects they reach are Check-in's names (`core_checkin::effects`); nobody below the Gate gives
-//!   them as `EffectDecl`s, so G2 declares those (see `NOTES-VERBS-A.md`);
-//! - [`kinds`]: Scope's three kinds as the Store's `KindDecl` (Scope cannot name the Store);
-//! - [`words`] and [`purposes`]: the words a body of part A ends in, and the purposes of the ids it makes.
+//! The Gate judges the declared power at the act's place. Moves on existing
+//! rows must check that this judgement covers the row (`inside_act_place`).
+//! Pack declares its own install verbs in `core_pack::declaration_part`, so
+//! `verbs` supplies their bodies and `declarations` omits the duplicate names.
+//! Check-in owns the guarded effects.
 
 use core_grant::HolderPerson;
 #[path = "memory.rs"]
@@ -54,8 +36,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Every verb of part A, with its body.
-// Called by `tables.rs` and `verbs.rs` (G2) at the merge; until then only the tests call it.
-#[allow(dead_code)]
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     [
         memory::verbs(),
@@ -68,9 +48,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     .concat()
 }
 
-/// The declarations part A adds to the core's own declaration: every verb of [`verbs`] but the
-/// seven that `core_pack::declaration_part()` declares already.
-#[allow(dead_code)]
+/// Extend the test catalogue without declaring Pack's built-in verbs twice.
+#[cfg(test)]
 pub(crate) fn declarations() -> Vec<VerbDecl> {
     let packs: Vec<Name> = core_pack::declaration_part()
         .verbs
@@ -86,7 +65,6 @@ pub(crate) fn declarations() -> Vec<VerbDecl> {
 
 /// The effects part A's verbs reach that are named by a notion of part A. None of them is guarded;
 /// the guarded ones are Check-in's.
-#[allow(dead_code)]
 pub fn effects() -> Vec<EffectDecl> {
     let plain = |name| EffectDecl {
         name,
@@ -103,13 +81,11 @@ pub fn effects() -> Vec<EffectDecl> {
 }
 
 /// The kinds of row part A writes that no notion gives as a `KindDecl`: Scope's.
-#[allow(dead_code)]
 pub fn kinds() -> Vec<KindDecl> {
     scope::kinds()
 }
 
 /// The purposes of the ids part A's bodies make.
-#[allow(dead_code)]
 pub fn purposes() -> Vec<Name> {
     vec![
         Name::new(scope::PURPOSE_ROOM.as_str()),
@@ -121,7 +97,7 @@ pub fn purposes() -> Vec<Name> {
 pub mod words {
     use core_base::register::Name;
     /// The verb's own form inside the frame does not decode.
-    pub const INPUT_UNREADABLE: Name = Name::new("gate.input_unreadable");
+    pub use core_gate_read::words::INPUT_UNREADABLE;
     /// The verb is made only by a person, and the proved actor is a machine or a pack.
     pub const ACTOR_NOT_A_PERSON: Name = Name::new("gate.actor_not_a_person");
     /// The proved person is not in the vault by People's part.
@@ -160,15 +136,9 @@ pub mod words {
     ];
 }
 
-/// Every word of [`words`], for the merge into the Gate's `words()`.
-#[allow(dead_code)]
 pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
-
-// ---------------------------------------------------------------------------------------------
-// What every body of part A does the same way
-// ---------------------------------------------------------------------------------------------
 
 /// The arguments inside the frame of an input, read as the verb's declaration says: a frame that
 /// lacks what the declaration reads, or carries what it does not, is refused (`pack.input_frame`).

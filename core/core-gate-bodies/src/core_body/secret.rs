@@ -1,29 +1,14 @@
-//! Secret's verbs (DESIGN.md 3.16; step 3, 1.2; "What a bare node can do" item 7): put a secret
-//! (its value into custody, a handle back); use it for a caller without showing it; lend it into a
-//! sandbox; reveal it; rotate it; take it back; erase it.
+//! Custody orders side effects around the commit (T27). A put or rotation
+//! deposits the value first. Its act carries only the handle. Erasure prepares
+//! rows with [`erase_rows`] and retires keys with [`finish_erase_witnessed`]
+//! only after the Store witnesses the commit.
 //!
-//! Secret sits below the Store, so its custody rows (`secret.custody`, `secret.lend`, keyed by the
-//! value's and the lend's id) are written HERE from the records Secret's moves give.
-//!
-//! Card T27, the order of every move of custody. What adds a key is saved first, as a pending
-//! deposit, and the act names it: [`put_deposited`] and [`rotate_deposited`] take the deposit's
-//! handle in their args (never the bytes) and only READ the keystore. What destroys a key runs
-//! after the commit that owes it: an erase is [`erase_rows`] (pure), the commit, then
-//! [`finish_erase_witnessed`] against the Store's witness. The declared verbs' `CoreVerbFn` of
-//! put, rotate and erase refuses with `gate.body_needs_handle`. Three moves give a ticket that is not `Clone` and not serde
-//! (`AdmittedUse`, `PendingLend`, `PendingReveal`), consumed after the commit: they are built as
-//! `*_outside_body` functions that give the answer AND the ticket; their `CoreVerbFn` gives the
-//! same rows and drops the ticket, so a Gate that ran only the body could never hand bytes out.
-//!
-//! What the Gate must do with `ProofOfCommit` for a lend (SE-7) and a reveal (SE-1):
-//! 1. call `lend_outside_body` (or `reveal_outside_body`) and keep the ticket; no lock is held;
-//! 2. commit the answer's batch with the receipt through `WriteHandle::apply_proved`, which gives a
-//!    `core_store::ProofOfCommit` listing `committed_body_digest` of every row body it put;
-//! 3. call `core_secret::custody::hand_over_to(sandbox, &keystore, &record, &lend, pending, &proof)`
-//!    (a reveal: `hand_reveal_to`) with the rows the move gave, which the commit holds;
-//! 4. the bytes go to the sandbox port only (never the caller, a row, a log or a receipt).
-//!    If the commit is refused, the ticket is dropped and no byte leaves; an open lend whose bytes
-//!    never left ends at its cutoff (`tick`).
+//! For a lend or reveal (SE-7, SE-1), the Gate keeps the single-use ticket
+//! from the outside body and commits its batch with the receipt through
+//! `WriteHandle::apply_proved`. The commit proof binds each written body's
+//! digest. Only then can `hand_over_to` or `hand_reveal_to` deliver bytes to
+//! the destination port. No bytes enter a row, log or receipt. On failure
+//! the ticket is dropped and an unused open lend expires at its cutoff.
 
 use super::{args, effects, needs_handle, output, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};

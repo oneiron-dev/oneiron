@@ -1,16 +1,10 @@
-//! The pack tap: one act per pack names its agents, on a permissions screen that lists each agent with its
-//! definition to open. A declaration names the agents its pack brings
-//! (`core_pack_api::AgentBrought`); the act that installs or upgrades it names its hash, so the installer's one act
-//! names every agent by its digest and with its Grant. Two verbs:
+//! The permissions screen shows each agent's definition, digest and Grant
+//! before install or upgrade. The installer signs the declaration hash.
 //!
-//! - [`AGENTS_BROUGHT`], a read: the permissions screen of a declaration, before its install or upgrade is signed;
-//! - [`ADMIT_AGENT`], the pack's body's nested admission of one agent the declaration IN FORCE brings, with the same
-//!   digest and exactly its declared Grant, once. The Gate signs the admission and the give with the key of the person
-//!   whose install act named it (`call::hands`, `Step::AdmitAgent`), never with a key of the pack's.
-//!
-//! It can NOT: admit an agent another pack brings, one the declaration in force does not name, one whose definition
-//! changed, give it a power its declaration does not declare, or sign any other act for a body: a body's nested
-//! `people.invite`, `people.accept` or `grant.give` still ends in `gate.no_key_here`.
+//! A nested admission must match the calling pack's active declaration,
+//! including the agent digest and exact powers. The Gate signs it once with
+//! the installer's key. Other nested invitations, acceptances or gives still
+//! fail with `gate.no_key_here`.
 
 use super::super::part_a::{args, frame_args, read_answer};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
