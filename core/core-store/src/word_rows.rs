@@ -975,17 +975,28 @@ impl Words {
         }
     }
 
-    /// The count of a word document kept as a row goes, or the mark that it read as none. One that reads was counted:
-    /// where its document is not found the file could not give it or does not say it, and no count is changed for that.
+    /// The count of a word document kept as a row goes, or the mark that it read as none. Whether a document names the
+    /// row is asked first: a row that is counted and is not the one its count makes is damage, and never the mark of
+    /// another row that reads as none. One that reads was counted: where its document is not found the file could not
+    /// give it or does not say it, and no count is changed for that.
     fn forget_document(&mut self, rows: &KeptRows, key: &RowKey) {
         let Some(kept) = rows.get(key) else { return };
-        let Some((of, _)) = document_read(key, &kept.row) else { return self.misread(false) };
-        let docs = self.docs_of(&encoded(&of.0)).into_owned();
-        let counted = docs.into_iter().find(|n| self.said(*n).is_some_and(|said| said.doc.is_count_of(key, &kept)));
-        match counted {
-            Some(number) => self.kill(number),
-            None if self.fault.seen().is_some() => {}
-            None => self.fault.note(below::damaged("no document of a word document kept as a row")),
+        // The key of every counted word document is the one its header makes, and that ends with the row it is found by.
+        let docs = row_of_document_key(&key.key).map_or_else(Vec::new, |row| self.docs_of(row).into_owned());
+        let named = docs.into_iter().find_map(|n| {
+            let said = self.said(n).filter(|said| said.doc.document.as_deref() == Some(key))?;
+            Some((n, said.doc.is_count_of(key, &kept)))
+        });
+        if self.fault.seen().is_some() {
+            return;
+        }
+        match named {
+            Some((number, true)) => self.kill(number),
+            Some((_, false)) => self.fault.note(below::damaged("a word document that is not the row kept of it")),
+            None if document_read(key, &kept.row).is_some() => {
+                self.fault.note(below::damaged("no document of a word document kept as a row"));
+            }
+            None => self.misread(false),
         }
     }
 

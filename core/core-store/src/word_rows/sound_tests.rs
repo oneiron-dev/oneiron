@@ -926,6 +926,49 @@ fn a_write_never_drops_a_kept_row_that_its_document_does_not_count() {
         assert_eq!(bench.store().snapshot().get(&of_5.0), Some(stands), "it stands");
     }
 
+    // The same with an unrelated row that reads as none beside it: a write of row 5 never takes that row's mark away.
+    let unread = (document_of(7, [4, 0, 0, 0]).0, Row::new(TABLE_DOCUMENT, place(), stamp(), vec![]));
+    let edits: [fn(&mut Row); 5] = [
+        |row| row.place = other_place(),
+        |row| row.body.clear(),
+        |row| row.body = document_of(6, [4, 0, 0, 0]).1.body,
+        |row| row.kind = TABLE_RECORD,
+        |row| row.stamp.when = Moment(77),
+    ];
+    for (n, edit) in edits.into_iter().enumerate() {
+        for step in [lists(5, 1), vec![put(&of_5)], vec![Op::Delete { key: of_5.0.clone() }]] {
+            let mut bench = Bench::compacted(vec![put(&of_5), put(&other), put(&unread)]);
+            let edited = Cell::new(0);
+            let rows = bench.store().now().stand().unwrap().rows[0].file.name();
+            bench.rewrite_file(rows, |slot, entry| {
+                if let (true, Held::Row(row)) = (*slot == kept, &mut entry.held) {
+                    edit(row);
+                    edited.set(edited.get() + 1);
+                }
+                true
+            });
+            assert_eq!(edited.get(), 1);
+            let marks = |bench: &Bench| bench.store().now().rows.words.unusable;
+            assert_eq!(marks(&bench), 1);
+            let refused = bench.write(step).map(|_| ()).expect_err("not the row its count makes");
+            assert_eq!(refused.word, words::DAMAGED, "edit {n}");
+            assert_eq!(marks(&bench), 1, "edit {n}");
+            let view = bench.store().snapshot();
+            assert!(view.word_index().is_none(), "row 7 still reads as none");
+            let mut stands = of_5.1.clone();
+            edit(&mut stands);
+            assert_eq!(view.get(&of_5.0), Some(stands), "it stands");
+            assert_eq!(view.get(&unread.0).as_ref(), Some(&unread.1));
+        }
+    }
+
+    // A row that reads as none and that no document counts goes, and its mark with it.
+    let mut bench = Bench::compacted(vec![put(&of_5), put(&unread)]);
+    assert!(bench.store().snapshot().word_index().is_none());
+    bench.write(vec![Op::Delete { key: unread.0.clone() }]).unwrap();
+    assert!(bench.store().snapshot().word_index().is_some());
+    assert_eq!(bench.store().snapshot().get(&of_5.0).as_ref(), Some(&of_5.1));
+
     // Whole, the list takes its own word document out and no other.
     let mut bench = Bench::compacted(vec![put(&of_5), put(&other)]);
     bench.write(lists(5, 1)).unwrap();
