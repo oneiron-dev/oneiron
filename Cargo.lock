@@ -5537,6 +5537,7 @@ dependencies = [
  "host-node",
  "pack-agent-definitions",
  "pack-agent-dispatch",
+ "pack-recall-ranking",
  "postcard",
  "proofs-host",
  "proofs-test-client",
