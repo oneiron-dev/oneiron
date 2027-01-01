@@ -4,4 +4,7 @@
 //! makes the list from the folder at each build: no line here names a file. The files `tests/own_process.txt`
 //! names keep a process of their own and are no module of this program.
 
+#[cfg(target_os = "macos")]
+mod mac_session;
+
 proofs_home_all::modules!();
