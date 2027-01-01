@@ -3,7 +3,7 @@ use crate::laboratory::*;
 use core_gate::core_body::part_a::scope::History;
 use core_pack_api::FormWalker;
 use pack_talk::forms::*;
-use pack_talk::{declaration, verbs};
+use pack_talk::{declaration, keys, verbs};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -12,36 +12,26 @@ use std::collections::BTreeMap;
 type ToBytes = fn(Value) -> Vec<u8>;
 type ToText = fn(&[u8]) -> String;
 
-/// Exercise the codecs registered for the door's form names.
-#[derive(Default)]
-struct Door(BTreeMap<Name, (ToBytes, ToText)>);
-
-impl FormWalker for Door {
-    fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-        self.0.insert(name, (to_bytes::<T>, to_text::<T>));
-    }
-    fn bytes(&mut self, _: Name) {}
-}
-
-fn to_bytes<T: Serialize + DeserializeOwned>(args: Value) -> Vec<u8> {
-    raw(&serde_json::from_value::<T>(args).expect("the call's JSON"))
-}
-
-fn to_text<T: Serialize + DeserializeOwned>(answer: &[u8]) -> String {
-    serde_json::to_string(&decode::<T>(answer)).expect("the answer in JSON")
-}
-
 struct ExchangeRoom {
     lab: Lab,
-    door: Door,
+    codecs: BTreeMap<Name, (ToBytes, ToText)>,
+}
+
+impl FormWalker for ExchangeRoom {
+    fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
+        let encode = |args| raw(&serde_json::from_value::<T>(args).expect("the call's JSON"));
+        let show = |bytes: &[u8]| serde_json::to_string(&decode::<T>(bytes)).unwrap();
+        self.codecs.insert(name, (encode, show));
+    }
+    fn bytes(&mut self, _: Name) {}
 }
 
 impl ExchangeRoom {
     fn read(&mut self, who: Who, verb: &Name, args: Value) -> (Vec<u8>, String) {
         let declared = declaration();
         let declared = declared.verbs.iter().find(|v| v.name == *verb).unwrap();
-        let (encode, _) = self.door.0[&declared.input];
-        let (_, to_text) = self.door.0[&declared.output];
+        let (encode, _) = self.codecs[&declared.input];
+        let (_, to_text) = self.codecs[&declared.output];
         let answer = self
             .lab
             .call_raw(self.lab.room.place, who, verb.clone(), encode(args));
@@ -134,15 +124,8 @@ fn scenario(indexed: bool) {
             continues,
             ..lab.to(&[])
         };
-        let parts = framed(external, call)
-            .map(|text| PartArgs { text, quote: None })
-            .into();
-        let post = PostArgs {
-            placing,
-            parts,
-            end: End::Complete,
-            level: None,
-        };
+        let parts = framed(external, call);
+        let post = multipart(placing, &parts.each_ref().map(String::as_str));
         lab.post_with(lead, verbs::TURN_POST, &post).turn
     };
     let text = |asked: &str| format!("text {}", field(asked));
@@ -164,9 +147,11 @@ fn scenario(indexed: bool) {
     let plain = lab.say(None, "Thank you.").turn;
     let third = post(&mut lab, &text("And in c.md?"), "call-3", None);
     pack_talk::writes_room_index(true);
-    let mut door = Door::default();
-    pack_talk::forms(&mut door);
-    let mut room = ExchangeRoom { lab, door };
+    let mut room = ExchangeRoom {
+        lab,
+        codecs: BTreeMap::new(),
+    };
+    pack_talk::forms(&mut room);
     let turns = [
         (first, Some("call-1")),
         (second, Some("call-2")),
@@ -187,4 +172,67 @@ fn scenario(indexed: bool) {
 fn a_room_read_gives_each_framed_turn_the_exchange_its_own_read_gives() {
     scenario(true);
     scenario(false);
+}
+
+fn recorded(lab: &mut Lab, prompt: &str, work: &str) -> RelayTurnRead {
+    let external = format!("[oneiron.exchange/1]\nexternal text {}", field(prompt));
+    let post = multipart(lab.to(&[]), &[&external, work]);
+    let posted = lab.post_with(None, verbs::TURN_POST, &post);
+    lab.read_turn(None, posted.turn)
+}
+
+#[test]
+fn read_turn_keeps_literal_text_and_distinguishes_unpaired_tool_results() {
+    let mut lab = Lab::open();
+    let answer = "🌊\nend 0:\nlead text 9:the answer";
+    let work = format!("\nlead text {}\nend 0:", field(answer));
+    for split in [1, 7, 1000] {
+        lab.set(keys::MESSAGE_SPLIT_AT, json!(split));
+        let read = recorded(&mut lab, "the prompt", &work);
+        let messages = &read.turn.as_ref().unwrap().messages;
+        assert_eq!(messages.len() > 2, split < work.len());
+        let runs = &json!(read)["exchange"];
+        for (run, expected) in [(0usize, "the prompt"), (1, answer)] {
+            assert_eq!(
+                runs[run]["parts"],
+                json!([{"kind": "text", "payload": expected}])
+            );
+        }
+    }
+
+    let calls = [
+        "\nlead tool_call 2:c14:read2:{}",
+        "\nlead tool_result 2:c12:ok",
+        "\nlead tool_result 0:4:late\nend 0:",
+    ];
+    let read = recorded(&mut lab, "q", &calls.concat());
+    let parts = &json!(read)["exchange"][1]["parts"];
+    let results = &parts.as_array().expect("the lead's parts")[1..];
+    assert_eq!(
+        results,
+        [
+            json!({"kind": "tool_result", "call_id": "c1", "payload": "ok"}),
+            json!({"kind": "tool_result", "payload": "late"}),
+        ]
+    );
+}
+
+#[test]
+fn no_exchange_from_one_message_or_a_cut_or_unfinished_record() {
+    let mut lab = Lab::open();
+    lab.set(keys::MESSAGE_SPLIT_AT, json!(1000));
+    let mut read = recorded(&mut lab, "q", "\nlead text 1:a\nend 0:");
+    assert!(json!(read)["exchange"].is_array());
+    read.turn.as_mut().unwrap().end = End::Incomplete;
+    assert!(json!(read)["exchange"].is_null());
+    let turn = read.turn.as_mut().unwrap();
+    turn.end = End::Complete;
+    let work = turn.messages[1].text.take().unwrap();
+    turn.messages[1].text = Some(work.trim_end_matches(':').to_owned());
+    assert!(json!(read)["exchange"].is_null());
+    let turn = read.turn.as_mut().unwrap();
+    turn.messages.pop();
+    turn.messages[0].text.as_mut().unwrap().push_str(&work);
+    turn.messages[0].row.end = Some(End::Complete);
+    assert!(json!(read)["exchange"].is_null());
 }

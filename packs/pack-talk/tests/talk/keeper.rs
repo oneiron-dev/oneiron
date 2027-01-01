@@ -4,7 +4,6 @@ use crate::history::{child_room, replies_args, reply_to, said_at, texts, thread_
 use crate::laboratory::*;
 use core_gate::core_body::part_a::memory::{READ_ROW, SeenRow};
 use core_gate::core_body::part_a::scope::{History, REMOVE_FROM_THREAD, ThreadMember};
-use core_pack_api::ActInput;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody};
 use pack_talk::forms::*;
@@ -44,7 +43,7 @@ fn two(lab: &mut Lab, at: Place, who: Who, order: RoomOrder, after: Option<RoomF
     lab.done_at(at, who, verbs::READ_ROOM, &args)
 }
 
-fn keys(lab: &mut Lab) -> Vec<RowKey> {
+fn keys(lab: &mut Lab) -> std::collections::BTreeSet<RowKey> {
     lab.vault
         .rows_and_reopen()
         .into_iter()
@@ -363,30 +362,41 @@ fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_n
         of.map(|(order, after)| texts(&two(lab, at, None, order, after)).join(", "))
             .collect()
     };
-    let old = [
+    let mut expected = [
         "turn 0, turn 1",
         "turn 3, turn 4",
         "turn 4, turn 3",
         "turn 1, turn 0",
     ];
-    assert_eq!(pages(&mut lab), old);
+    assert_eq!(pages(&mut lab), expected);
     let before = keys(&mut lab);
     lab.say(None, "turn 5");
     // Three markers, three entries per turn, one per message and one per parent link.
     let index = (1 + 6 * 3 + 6) + (1 + 5) + 1;
     assert_eq!(lab.rows(&kinds::ROOM_INDEX).len(), index);
-    let after = keys(&mut lab);
-    assert!(
-        before.iter().all(|key| after.contains(key)),
-        "no row is deleted"
-    );
-    let new = [
-        "turn 0, turn 1",
-        "turn 3, turn 4",
-        "turn 5, turn 4",
-        "turn 1, turn 0",
-    ];
-    assert_eq!(pages(&mut lab), new);
+    assert!(before.is_subset(&keys(&mut lab)), "no row is deleted");
+    expected[2] = "turn 5, turn 4";
+    assert_eq!(pages(&mut lab), expected);
+}
+
+fn private_exchange(
+    lab: &mut Lab,
+    at: Place,
+    [a, b]: [LetIn; 2],
+    anchor: Id,
+    [first, next]: [&str; 2],
+    post: impl Fn(TurnPlacing, &str) -> PostArgs,
+) -> (Id, [Posted; 2]) {
+    let thread = lab.private_thread(at, [a, b]);
+    let room = lab.room.id;
+    let reply = |lab: &mut Lab, who: LetIn, parent, text| {
+        let args = post(reply_to(room, anchor, parent), text);
+        lab.done_at::<Posted>(at, Some(who.key), verbs::TURN_POST, &args)
+    };
+    let first = reply(lab, b, anchor, first);
+    lab.vault.machine.later(1_000);
+    let next = reply(lab, a, first.turn, next);
+    (thread, [first, next])
 }
 
 #[test]
@@ -395,27 +405,13 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
     let (mut lab, [a, b, c]) = child_room("the room", ["member-a", "member-b", "member-c"]);
     let mut turns = five_unindexed(&mut lab, Some(a.key));
     let (room, at) = (lab.room, inside(world("home"), "between a and b"));
-    lab.private_thread(at, [a, b]);
-    let reply = |parent, text| turn(reply_to(room.id, turns[0], parent), text);
-    let first: Posted = lab.done_at(
-        at,
-        Some(b.key),
-        verbs::TURN_POST,
-        &reply(turns[0], "for a and b"),
-    );
-    lab.vault.machine.later(1_000);
-    let second: Posted = lab.done_at(
-        at,
-        Some(a.key),
-        verbs::TURN_POST,
-        &reply(first.turn, "second in thread"),
-    );
+    let texts_in_order = ["for a and b", "second in thread"];
+    let (_, [first, second]) =
+        private_exchange(&mut lab, at, [a, b], turns[0], texts_in_order, turn);
     let thread_turns_read = |lab: &mut Lab| {
         for who in [a, b] {
-            for (order, expected) in BOTH.into_iter().zip([
-                ["for a and b", "second in thread"],
-                ["second in thread", "for a and b"],
-            ]) {
+            let [first, second] = texts_in_order;
+            for (order, expected) in BOTH.into_iter().zip([texts_in_order, [second, first]]) {
                 let page = two(lab, at, Some(who.key), order, None);
                 assert!(page.head.is_none(), "{page:?}");
                 assert_eq!(texts(&page), expected);
@@ -438,27 +434,15 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
     let before = keys(&mut lab);
     turns.push(lab.say(Some(c.key), "turn 5").turn);
     let by_place = lab.rows(&kinds::ROOM_BY_PLACE);
-    let at_room = by_place
-        .values()
-        .filter(|row| row.place == room.place)
-        .count();
-    let at_thread = by_place.values().filter(|row| row.place == at).count();
+    let count = |place| by_place.values().filter(|row| row.place == place).count();
     assert_eq!(
-        at_room,
+        count(room.place),
         1 + 1 + 6 * 2,
-        "its marker, the room's place, two rows a turn"
+        "marker, place and two rows per turn"
     );
-    assert_eq!(
-        at_thread,
-        1 + 2 * 2,
-        "the thread's place and two thread turns"
-    );
-    assert_eq!(by_place.len(), at_room + at_thread);
-    let after = keys(&mut lab);
-    assert!(
-        before.iter().all(|key| after.contains(key)),
-        "no row is deleted"
-    );
+    assert_eq!(count(at), 1 + 2 * 2, "thread place and two rows per turn");
+    assert_eq!(by_place.len(), count(room.place) + count(at));
+    assert!(before.is_subset(&keys(&mut lab)), "no row is deleted");
     thread_turns_read(&mut lab);
     for (order, texts_of) in BOTH
         .into_iter()
@@ -485,54 +469,31 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     let (mut lab, [a, b, c]) = child_room("the room", ["member-a", "member-b", "member-c"]);
     let auditor = vault_reader(&mut lab);
     let room = lab.room.id;
-    let public = |at, text| PostArgs {
+    let public = |at, text: &str| PostArgs {
         level: Some(level::PUBLIC),
         ..turn(at, text)
     };
-    let anchor = lab
-        .post_with(
-            Some(a.key),
-            verbs::TURN_POST,
-            &public(lab.to(&[]), "public anchor"),
-        )
-        .turn;
+    let writer = Some(a.key);
+    let root = public(lab.to(&[]), "public anchor");
+    let anchor = lab.post_with(writer, verbs::TURN_POST, &root).turn;
     lab.vault.machine.later(1_000);
-    let restricted_trunk = lab.post_with(
-        Some(a.key),
-        verbs::TURN_POST,
-        &restricted(lab.to(&[]), "restricted trunk secret"),
-    );
-    let restricted_msg = restricted_trunk.messages[0];
-    let trunk = lab
-        .read_turn(Some(a.key), restricted_trunk.turn)
-        .turn
-        .unwrap();
-    assert_eq!(trunk.messages[0].message, restricted_msg);
+    let secret = restricted(lab.to(&[]), "restricted trunk secret");
+    let trunk = lab.post_with(writer, verbs::TURN_POST, &secret);
+    let restricted_msg = trunk.messages[0];
+    let seen = lab.read_turn(writer, trunk.turn).turn.unwrap();
+    assert_eq!(seen.messages[0].message, restricted_msg);
     lab.vault.machine.later(1_000);
     let late = lab.vault.let_in("late-member", Some(world("home")));
     lab.join_with(late.person.0, History::FromNow);
     lab.vault.machine.later(1_000);
     let newer = lab
-        .post(Some(a.key), placing(room, None), "visible to late")
+        .post(writer, placing(room, None), "visible to late")
         .turn;
     lab.vault.machine.later(1_000);
 
     let at = inside(world("home"), "private-ab");
-    lab.private_thread(at, [a, b]);
-    let post = |parent, text| public(reply_to(room, anchor, parent), text);
-    let first: Posted = lab.done_at(
-        at,
-        Some(b.key),
-        verbs::TURN_POST,
-        &post(anchor, "private first"),
-    );
-    lab.vault.machine.later(1_000);
-    let second: Posted = lab.done_at(
-        at,
-        Some(a.key),
-        verbs::TURN_POST,
-        &post(first.turn, "private second"),
-    );
+    let messages = ["private first", "private second"];
+    let (_, [first, second]) = private_exchange(&mut lab, at, [a, b], anchor, messages, public);
     let body: TurnBody = lab.rows(&TABLE_TURN)[&turn_row_key(room, first.turn)]
         .read_in_form()
         .unwrap();
@@ -544,7 +505,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     for who in [a, b] {
         let key = Some(who.key);
         let page = two(&mut lab, at, key, RoomOrder::OldestFirst, None);
-        assert_eq!(texts(&page), ["private first", "private second"]);
+        assert_eq!(texts(&page), messages);
         assert!(page.head.is_none());
         let args = ReadThreadArgs {
             rows: Some(10),
@@ -673,12 +634,8 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
     second.reopen();
     lab.vault.machine.later(1_000);
     let at = inside(world("home"), "private-two-machines");
-    let thread = lab.private_thread(at, [a, b]);
     let text = ["arrives before roster", "second before roster"];
-    let post = |parent, n: usize| turn(reply_to(room, anchor, parent), text[n]);
-    let first: Posted = lab.done_at(at, Some(b.key), verbs::TURN_POST, &post(anchor, 0));
-    lab.vault.machine.later(1_000);
-    let next: Posted = lab.done_at(at, Some(a.key), verbs::TURN_POST, &post(first.turn, 1));
+    let (thread, [first, next]) = private_exchange(&mut lab, at, [a, b], anchor, text, turn);
     lab.vault.deliver_rows_before_acts(&mut second);
 
     let roster = Name::new("scope.thread");
@@ -687,19 +644,10 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
     assert!(before.scan(&roster, b"").is_empty());
     assert!(turns.iter().all(|key| before.get(key).is_some()));
 
-    let call = |v: &mut Vault, who: LetIn, verb: Name, args| {
-        let frame = ActInput {
-            args,
-            ..ActInput::default()
-        };
-        done(v.call(Some(who.key), verb.clone(), frame, at), &verb).0
+    let read = |v: &mut Vault, who: LetIn, key: &RowKey| {
+        done(v.call_as(&who.key, READ_ROW, key, at), &READ_ROW).0
     };
-    let absent = call(
-        &mut second,
-        auditor,
-        READ_ROW,
-        raw(&turn_row_key(room, id("absent"))),
-    );
+    let absent = read(&mut second, auditor, &turn_row_key(room, id("absent")));
     assert_eq!(decode::<Option<SeenRow>>(&absent), None);
     let args = ReadRoomArgs {
         rows: Some(10),
@@ -724,14 +672,14 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
             (auditor, false),
         ] {
             for key in &turns {
-                let row = call(&mut second, who, READ_ROW, raw(key));
+                let row = read(&mut second, who, key);
                 if visible {
                     assert!(decode::<Option<SeenRow>>(&row).is_some());
                 } else {
                     assert_eq!(row, absent, "reader {:?}, folded={folded}", who.person);
                 }
             }
-            let page: RoomPage = decode(&call(&mut second, who, verbs::READ_ROOM, raw(&args)));
+            let page: RoomPage = second.done_by(Some(who.key), verbs::READ_ROOM, &args, at);
             if visible {
                 assert_eq!(texts(&page), text);
             } else {
