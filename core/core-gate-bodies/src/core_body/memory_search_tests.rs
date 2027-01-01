@@ -148,6 +148,16 @@ impl Corpus {
     fn multi(&self) -> NarrowedView {
         self.judged(&self.bench.read_state())
     }
+
+    fn check_only_hit(&self, query: SearchQuery, expected: &RowKey) {
+        let call = self.search(&query);
+        for staged in [false, true] {
+            let base = self.multi();
+            let overlay = Overlay::new(&base);
+            let view: &dyn View = if staged { &overlay } else { &base };
+            check_hits(&call, view, &base, std::slice::from_ref(expected));
+        }
+    }
 }
 
 fn vector(text: Option<&str>, limit: u32) -> SearchQuery {
@@ -765,17 +775,7 @@ fn graph_and_scan_exclude_private_and_reader_restricted_vectors() {
     ]);
     c.restrict(&restricted);
     let query = vector(None, 5);
-    for staged in [false, true] {
-        let base = c.multi();
-        let overlay = Overlay::new(&base);
-        let view: &dyn View = if staged { &overlay } else { &base };
-        check_hits(
-            &c.search(&text_query("feldspar", 10)),
-            view,
-            &base,
-            std::slice::from_ref(&public),
-        );
-    }
+    c.check_only_hit(text_query("feldspar", 10), &public);
     // A scan sees the better, unlinked hit. Its disappearance proves the walk ran.
     let base = c.multi();
     check_hits(&c.search(&query), &base, &base, &[unlinked, public.clone()]);
@@ -785,17 +785,7 @@ fn graph_and_scan_exclude_private_and_reader_restricted_vectors() {
         &[&private, &restricted],
         GRAPH_FROM,
     ));
-    for staged in [false, true] {
-        let base = c.multi();
-        let overlay = Overlay::new(&base);
-        let view: &dyn View = if staged { &overlay } else { &base };
-        check_hits(
-            &c.search(&query),
-            view,
-            &base,
-            std::slice::from_ref(&public),
-        );
-    }
+    c.check_only_hit(query, &public);
 }
 
 #[test]
@@ -826,29 +816,20 @@ fn only_the_returned_hit_is_served_and_admitted_to_the_viewer() {
         (a, "unlinked graph control", level::PUBLIC, [1.0, 0.0]),
     ]);
 
-    let check = |c: &Corpus, query| {
-        let call = c.search(&query);
-        for staged in [false, true] {
-            let base = c.multi();
-            let overlay = Overlay::new(&base);
-            let view: &dyn View = if staged { &overlay } else { &base };
-            check_hits(&call, view, &base, std::slice::from_ref(&hit));
-        }
-    };
-    check(
-        &c,
+    c.check_only_hit(
         SearchQuery {
             inside: vec![a],
             ..text_query("granite", 1)
         },
+        &hit,
     );
-    check(
-        &c,
+    c.check_only_hit(
         SearchQuery {
             inside: vec![a],
             vector: Some(vec![0.99, 0.01]),
             ..vector(None, 1)
         },
+        &hit,
     );
     c.apply(graph(
         world(),
@@ -856,7 +837,7 @@ fn only_the_returned_hit_is_served_and_admitted_to_the_viewer() {
         &[&outside, &below, &unrelated],
         GRAPH_FROM,
     ));
-    check(&c, vector(None, 1));
+    c.check_only_hit(vector(None, 1), &hit);
 
     let base = c.multi();
     let overlay = Overlay::new(&base);
@@ -957,32 +938,24 @@ fn unlimited_search_returns_every_visible_hit_beyond_the_graph_beam() {
     let mut c = Corpus::new();
     let mut vectors = Batch::new();
     let mut visible = Vec::new();
-    for i in 0..130 {
-        let text = format!("amber probe item {i:03}");
-        let key = c.put(world(), &text, level::PUBLIC);
-        vectors = vectors.put(embedding(
-            &key,
-            world(),
-            c.bench.now(),
-            level::PUBLIC,
-            &text,
-            [1.0, 0.0],
-        ));
-        visible.push(key);
-    }
-    for (text, level) in [
-        ("amber private", level::PRIVATE),
-        ("amber sealed", level::SEALED),
-    ] {
-        let key = c.put(world(), text, level);
+    let public = (0..130).map(|i| (format!("amber probe item {i:03}"), level::PUBLIC));
+    let hidden = [
+        ("amber private".to_owned(), level::PRIVATE),
+        ("amber sealed".to_owned(), level::SEALED),
+    ];
+    for (text, level) in public.chain(hidden) {
+        let key = c.put(world(), &text, level);
         vectors = vectors.put(embedding(
             &key,
             world(),
             c.bench.now(),
             level,
-            text,
+            &text,
             [1.0, 0.0],
         ));
+        if level == level::PUBLIC {
+            visible.push(key);
+        }
     }
     c.apply(vectors.and(graph(world(), &visible[0], &[&visible[1]], 2)));
     let expected = BTreeSet::from_iter(visible);

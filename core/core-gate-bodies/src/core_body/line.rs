@@ -280,23 +280,14 @@ mod tests {
         let seen: LineSeen = postcard::from_bytes(&r.output).unwrap();
         assert_eq!((seen.held, seen.spent), (0, 0));
         assert_eq!(seen.line.issuer, MachineId(bed.machine));
-    }
 
-    #[test]
-    fn a_line_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
-        let mut bed = bed_with_this_machine();
-        let spec = LineSpec { payer: person("ann").0, unit: Unit::new(UnitClass::Cash, Name::new("line.usd")), place: place(), issuer: Some(MachineId(bed.machine)) };
-        let a = bed.run(&verb("line.open"), person("ann"), "open", &spec).expect("the line opens");
-        let line: LineId = postcard::from_bytes(&a.output).unwrap();
-        bed.apply(a.batch);
-        bed.run(&verb("line.read"), person("ann"), "read", &LineArgs { line }).expect("within reach it is read");
         bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
         let from_elsewhere = |who: &str, line: LineId| {
             let mut cx = bed.cx(person(who), "read from elsewhere");
             cx.place = core_rows::scope::Place::whole_world(id("another world"));
             (verb("line.read").run)(&cx, &bed.store.snapshot(), &frame(&LineArgs { line }), &bed.facts()).map(|a| a.output)
         };
-        assert!(from_elsewhere("ann", line).is_ok(), "the Owner's Grant reaches the line's place");
+        assert_eq!(from_elsewhere("ann", line).unwrap(), r.output);
         let (out_of_reach, not_there) = (from_elsewhere("bob", line), from_elsewhere("bob", LineId(id("no such line"))));
         assert_eq!(out_of_reach, not_there);
         assert_eq!(word(out_of_reach), super::super::words::ROW_MISSING);

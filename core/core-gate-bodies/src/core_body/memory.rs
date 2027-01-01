@@ -3724,7 +3724,7 @@ mod tests {
 
     use core_decls::grant::{Holder, Reach};
     use core_rows::memory::{WriteContext, Writer, WriterClass};
-    use core_rows::store::{KindDecl, Shape, Want};
+    use core_rows::store::{KindDecl, Shape};
 
     fn editor(b: &mut Bench, owner: Holder, place: Place) -> Holder {
         let who = b.person("editor", PersonKind::Human);
@@ -3763,12 +3763,8 @@ mod tests {
         let [a, beta, gamma] = ["alpha", "beta", "gamma"].map(|s| contact(&mut b, owner, place, s));
         let mut put = |target, weight| {
             let edge = link(a, target, weight);
-            let answer = b.call(&PUT_EDGE, owner, place, &edge).unwrap();
-            let key: RowKey = output(&answer);
+            let key: RowKey = b.ask(&PUT_EDGE, owner, place, &edge);
             assert_eq!(key, edge_key(a, target, &edge.relation));
-            assert!(answer.batch.wants.iter().any(
-                |w| matches!(w, Want::Put(d) if d.key.table == core_memory::index::TABLE_EDGE)
-            ));
             key
         };
         let ab = put(beta, None);
@@ -3783,9 +3779,9 @@ mod tests {
             core_memory::index::graph_walk(&b.view(), &scope, &[a.0], 1)
                 .into_iter()
                 .find(|(id, _)| *id == target.0)
-                .map_or(0.0, |(_, w)| w)
+                .map(|(_, w)| w)
         };
-        assert!(score(&b, gamma) > score(&b, beta));
+        assert!(score(&b, gamma).unwrap() > score(&b, beta).unwrap());
 
         let edit = |weight| SetEdgeWeightInput {
             key: ab.clone(),
@@ -3801,16 +3797,14 @@ mod tests {
                 );
             }
         }
-        let updated = b
-            .call(&SET_EDGE_WEIGHT, editor, place, &edit(16.0))
-            .unwrap();
-        assert_eq!(output::<RowKey>(&updated), ab);
+        let updated: RowKey = b.ask(&SET_EDGE_WEIGHT, editor, place, &edit(16.0));
+        assert_eq!(updated, ab);
         assert_eq!(stored(&b).weight, 16.0);
         assert_eq!(stored(&b).writer.id, owner.id);
-        assert!(score(&b, beta) > score(&b, gamma));
+        assert!(score(&b, beta).unwrap() > score(&b, gamma).unwrap());
         b.call(&DELETE, owner, place, &ab).unwrap();
         assert!(b.view().get(&ab).is_none());
-        assert_eq!(score(&b, beta), 0.0);
+        assert!(score(&b, beta).is_none());
     }
 
     #[test]
