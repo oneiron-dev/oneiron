@@ -457,6 +457,16 @@ fn authorize_seat_for_blob(
     selector: Option<&ArtifactSelector>,
     version: Option<u64>,
 ) -> Result<AuthorizedArtifact, Denied> {
+    authorize_seat_for_blob_paged(seat, requested_hash, selector, version, LIST_SCAN_LIMIT)
+}
+
+fn authorize_seat_for_blob_paged(
+    seat: &AdmittedSeat<'_>,
+    requested_hash: [u8; 32],
+    selector: Option<&ArtifactSelector>,
+    version: Option<u64>,
+    page_size: u32,
+) -> Result<AuthorizedArtifact, Denied> {
     if let Some(artifact_sel) = selector {
         let artifact_json = json!({
             "table": artifact_sel.table.as_str(),
@@ -465,64 +475,79 @@ fn authorize_seat_for_blob(
         return verify_artifact_via_gate(seat, artifact_json, version, requested_hash);
     }
 
-    // Fallback when `?artifact=` is omitted: enumerate visible files at this seat's bound place,
-    // locate a non-archived version matching `requested_hash`, then verify `artifacts.read` Grant!
-    let list_raw = seat
-        .call_verb(
-            "artifacts.list",
-            json!({ "after": Value::Null, "count": LIST_SCAN_LIMIT }),
-        )
-        .map_err(|_| Denied::InternalError)?;
-    let list_out = classify_door_answer(list_raw)?;
-    let files = list_out.as_array().ok_or(Denied::NotFound)?;
-
-    for entry in files {
-        let Some(file_hex) = entry.get("file").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(file_bytes) = decode_lower_hex_vec(file_hex) else {
-            continue;
-        };
-        let artifact_json = json!({
-            "table": "memory.entity",
-            "key": file_bytes,
-        });
-        let versions_raw = seat
-            .call_verb("artifacts.versions", json!({ "artifact": &artifact_json }))
+    let mut after = Value::Null;
+    loop {
+        let list_raw = seat
+            .call_verb(
+                "artifacts.list",
+                json!({ "after": after, "count": page_size }),
+            )
             .map_err(|_| Denied::InternalError)?;
-        let Ok(versions_out) = classify_door_answer(versions_raw) else {
-            continue;
-        };
-        let Some(versions) = versions_out.as_array() else {
-            continue;
-        };
-        for ver in versions.iter().rev() {
-            if ver.get("archived").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            let Some(ver_num) = ver.get("number").and_then(Value::as_u64) else {
+        let list_out = classify_door_answer(list_raw)?;
+        let files = list_out.as_array().ok_or(Denied::NotFound)?;
+        let mut last_file = None;
+        for entry in files {
+            let Some(file) = entry.get("file").and_then(Value::as_str) else {
                 continue;
             };
-            if let Some(want_v) = version
-                && want_v != ver_num
+            let Some(key) = decode_lower_hex_vec(file) else {
+                continue;
+            };
+            // Even a page of entirely archived files moves the list cursor forward.
+            last_file = Some(file);
+            if entry.get("head") == Some(&Value::Null) {
+                continue;
+            }
+            let artifact = json!({ "table": "memory.entity", "key": key });
+            if let Some(verified) =
+                authorize_matching_version(seat, artifact, version, requested_hash)?
             {
-                continue;
+                return Ok(verified);
             }
-            let Some(ver_hash) = ver.get("hash").and_then(parse_blob_hash_value) else {
-                continue;
-            };
-            if ct_eq_32(&ver_hash, &requested_hash) {
-                // Always verify live `artifacts.read` Grant & visibility for the matched version.
-                return verify_artifact_via_gate(
-                    seat,
-                    artifact_json,
-                    Some(ver_num),
-                    requested_hash,
-                );
+        }
+        let Some(next_after) = last_file else { break };
+        if files.len() < page_size as usize || after == next_after {
+            break;
+        }
+        after = Value::String(next_after.to_owned());
+    }
+    Err(Denied::NotFound)
+}
+
+fn authorize_matching_version(
+    seat: &AdmittedSeat<'_>,
+    artifact: Value,
+    version: Option<u64>,
+    requested_hash: [u8; 32],
+) -> Result<Option<AuthorizedArtifact>, Denied> {
+    let raw = seat
+        .call_verb("artifacts.versions", json!({ "artifact": &artifact }))
+        .map_err(|_| Denied::InternalError)?;
+    let Ok(Value::Array(versions)) = classify_door_answer(raw) else {
+        return Ok(None);
+    };
+    for ver in versions.iter().rev() {
+        let Some(number) = ver.get("number").and_then(Value::as_u64) else {
+            continue;
+        };
+        if ver.get("archived").and_then(Value::as_bool) == Some(true)
+            || version.is_some_and(|want| want != number)
+        {
+            continue;
+        }
+        let Some(hash) = ver.get("hash").and_then(parse_blob_hash_value) else {
+            continue;
+        };
+        if ct_eq_32(&hash, &requested_hash) {
+            // A matching list entry is not a read grant. Recheck this exact version live.
+            match verify_artifact_via_gate(seat, artifact.clone(), Some(number), requested_hash) {
+                Ok(verified) => return Ok(Some(verified)),
+                Err(Denied::NotFound | Denied::AccessDenied) => continue,
+                Err(err) => return Err(err),
             }
         }
     }
-    Err(Denied::NotFound)
+    Ok(None)
 }
 
 fn verify_artifact_via_gate(
@@ -1142,6 +1167,40 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_only_walks_three_pages_including_an_archived_page() {
+        use super::super::tests::{media_reader, upload_media};
+
+        let home = proofs_host::program::Home::with(&["artifacts"]);
+        let (host, _, mut access) = media_reader(&home);
+        let mut files = Vec::new();
+        for byte in 1..=5u8 {
+            let uploaded = upload_media(&home, &format!("{byte}.bin"), &[byte]);
+            files.push((uploaded["file"].clone(), *blake3::hash(&[byte]).as_bytes()));
+        }
+        files.sort_by(|a, b| a.0.as_str().cmp(&b.0.as_str()));
+        // The entire second page has no live head, including its final cursor.
+        for (file, _) in &files[2..4] {
+            home.owner(
+                "artifacts.version.archive",
+                json!({"file": file, "version": 1}),
+            );
+        }
+
+        let configured = Configured::parse(&host).unwrap();
+        let token = verify_token(&configured, "reader", 0, &mut access).unwrap();
+        assert!(access.select_place(None));
+        let seat = bind_seat(&configured, &token, &mut access).unwrap();
+        let (last, hash) = &files[4];
+        let verified = authorize_seat_for_blob_paged(&seat, *hash, None, None, 2).unwrap();
+        assert_eq!(verified.artifact_json, proofs_host::kit::artifact(last));
+        assert_eq!(verified.blob_hash, *hash);
+        assert!(matches!(
+            authorize_seat_for_blob_paged(&seat, [0; 32], None, None, 2),
+            Err(Denied::NotFound)
+        ));
+    }
 
     #[test]
     fn strip_media_path_requires_single_segment() {

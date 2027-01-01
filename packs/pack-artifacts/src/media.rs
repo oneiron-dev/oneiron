@@ -15,6 +15,11 @@ use forms_artifacts::{
 /// Upper bound of leading blob bytes read to probe container dimensions and alpha/animation flags.
 pub const MEDIA_PROBE_MAX_BYTES: u64 = 65_536;
 
+// Eligibility limits of the built-in host PNG decoder.
+const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_DECODE_DIM: u32 = 8_192;
+const MAX_DECODE_PIXELS: u64 = 33_554_432;
+
 /// Metadata probed from the leading bytes of a binary artifact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaProbe {
@@ -23,6 +28,7 @@ pub struct MediaProbe {
     pub height: Option<u32>,
     pub has_alpha: Option<bool>,
     pub animated: bool,
+    pub interlaced: bool,
 }
 
 /// Probe container magic, pixel dimensions, alpha presence, and animation flag from leading bytes.
@@ -46,9 +52,13 @@ pub fn probe_image_header(bytes: &[u8]) -> MediaProbe {
     MediaProbe::default()
 }
 
-/// Whether `mime` names a raster image format eligible for WebP/AVIF derivative variants.
+fn base_mime(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
+/// Whether `mime` names a raster image format.
 pub fn is_raster_image_mime(mime: &str) -> bool {
-    let base = mime.split(';').next().unwrap_or(mime).trim();
+    let base = base_mime(mime);
     base.eq_ignore_ascii_case("image/png")
         || base.eq_ignore_ascii_case("image/jpeg")
         || base.eq_ignore_ascii_case("image/jpg")
@@ -64,44 +74,34 @@ pub fn default_derivatives(
     width: Option<u32>,
     height: Option<u32>,
 ) -> Vec<MediaDerivativeSpec> {
-    if !is_raster_image_mime(mime) {
-        return vec![MediaDerivativeSpec::original()];
-    }
-    let max_dim = match (width, height) {
-        (Some(w), Some(h)) => Some(w.max(h)),
-        (Some(w), None) => Some(w),
-        (None, Some(h)) => Some(h),
-        (None, None) => None,
-    };
-    let mut specs = Vec::with_capacity(7);
-    if max_dim.is_none_or(|d| d > MediaVariant::Thumb.default_max_width().unwrap_or(320)) {
-        specs.push(MediaDerivativeSpec::for_variant(
+    let mime = base_mime(mime);
+    let mut specs = Vec::new();
+    if mime.eq_ignore_ascii_case("image/png") {
+        let max_dim = width.max(height);
+        let pixels = u64::from(width.unwrap_or(0)) * u64::from(height.unwrap_or(0));
+        if max_dim.is_some_and(|d| d > MAX_DECODE_DIM) || pixels > MAX_DECODE_PIXELS {
+            return vec![MediaDerivativeSpec::original()];
+        }
+        for variant in [
             MediaVariant::Thumb,
+            MediaVariant::Preview,
+            MediaVariant::Full,
+        ] {
+            if max_dim.is_none() || max_dim > variant.default_max_width() {
+                specs.push(MediaDerivativeSpec::for_variant(variant, MediaFormat::Webp));
+            }
+        }
+    } else if mime.eq_ignore_ascii_case("image/webp") {
+        specs.push(MediaDerivativeSpec::for_variant(
+            MediaVariant::Full,
             MediaFormat::Webp,
         ));
+    } else if mime.eq_ignore_ascii_case("image/avif") {
         specs.push(MediaDerivativeSpec::for_variant(
-            MediaVariant::Thumb,
+            MediaVariant::Full,
             MediaFormat::Avif,
         ));
     }
-    if max_dim.is_none_or(|d| d > MediaVariant::Preview.default_max_width().unwrap_or(1280)) {
-        specs.push(MediaDerivativeSpec::for_variant(
-            MediaVariant::Preview,
-            MediaFormat::Webp,
-        ));
-        specs.push(MediaDerivativeSpec::for_variant(
-            MediaVariant::Preview,
-            MediaFormat::Avif,
-        ));
-    }
-    specs.push(MediaDerivativeSpec::for_variant(
-        MediaVariant::Full,
-        MediaFormat::Webp,
-    ));
-    specs.push(MediaDerivativeSpec::for_variant(
-        MediaVariant::Full,
-        MediaFormat::Avif,
-    ));
     specs.push(MediaDerivativeSpec::original());
     specs
 }
@@ -124,7 +124,16 @@ pub fn build_media_ref(
     };
     let etag = artifact_media_etag(&blob_hash, None);
     let media_path = artifact_media_path(&artifact, version, &blob_hash);
-    let derivatives = default_derivatives(&mime, probe.width, probe.height);
+    let derivatives = if base_mime(&mime).eq_ignore_ascii_case("image/png")
+        && (probe.mime != Some("image/png")
+            || probe.animated
+            || probe.interlaced
+            || byte_len > MAX_SOURCE_BYTES)
+    {
+        vec![MediaDerivativeSpec::original()]
+    } else {
+        default_derivatives(&mime, probe.width, probe.height)
+    };
     ArtifactMediaRef {
         artifact,
         version,
@@ -162,23 +171,52 @@ fn read_le_u32(bytes: &[u8], at: usize) -> Option<u32> {
 
 fn probe_png(bytes: &[u8]) -> Option<MediaProbe> {
     const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-    if bytes.len() < 26 || &bytes[..8] != SIG || bytes.get(12..16) != Some(b"IHDR".as_slice()) {
+    if bytes.len() < 29
+        || &bytes[..8] != SIG
+        || read_be_u32(bytes, 8)? != 13
+        || &bytes[12..16] != b"IHDR"
+    {
         return None;
     }
     let width = read_be_u32(bytes, 16)?;
     let height = read_be_u32(bytes, 20)?;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || bytes[26] != 0 || bytes[27] != 0 {
         return None;
     }
-    let color_type = *bytes.get(25)?;
-    let has_alpha = Some(matches!(color_type, 4 | 6));
+    let color_type = bytes[25];
+    if !matches!(
+        (color_type, bytes[24]),
+        (0, 1 | 2 | 4 | 8 | 16) | (2 | 4 | 6, 8 | 16) | (3, 1 | 2 | 4 | 8)
+    ) {
+        return None;
+    }
     Some(MediaProbe {
         mime: Some("image/png"),
         width: Some(width),
         height: Some(height),
-        has_alpha,
-        animated: false,
+        has_alpha: Some(matches!(color_type, 4 | 6)),
+        animated: png_is_animated(bytes.get(33..).unwrap_or_default()),
+        interlaced: bytes[28] != 0,
     })
+}
+
+/// Walk chunk headers after IHDR. A probe can end anywhere, even inside a chunk.
+fn png_is_animated(mut chunks: &[u8]) -> bool {
+    while chunks.len() >= 8 {
+        match &chunks[4..8] {
+            b"acTL" | b"fcTL" | b"fdAT" => return true,
+            b"IEND" => break,
+            _ => {}
+        }
+        let Some(len) = read_be_u32(chunks, 0) else {
+            break;
+        };
+        let Some(rest) = chunks.get((len as usize).saturating_add(12)..) else {
+            break;
+        };
+        chunks = rest;
+    }
+    false
 }
 
 fn probe_webp(bytes: &[u8]) -> Option<MediaProbe> {
@@ -203,6 +241,7 @@ fn probe_webp(bytes: &[u8]) -> Option<MediaProbe> {
             height: Some(height),
             has_alpha: Some(has_alpha),
             animated: false,
+            interlaced: false,
         });
     }
     if chunk == b"VP8 " {
@@ -220,6 +259,7 @@ fn probe_webp(bytes: &[u8]) -> Option<MediaProbe> {
             height: (raw_h > 0).then_some(u32::from(raw_h)),
             has_alpha: Some(false),
             animated: false,
+            interlaced: false,
         });
     }
     if chunk == b"VP8X" {
@@ -242,6 +282,7 @@ fn probe_webp(bytes: &[u8]) -> Option<MediaProbe> {
             height: Some(h),
             has_alpha: Some(has_alpha),
             animated,
+            interlaced: false,
         });
     }
     Some(MediaProbe {
@@ -262,6 +303,7 @@ fn probe_gif(bytes: &[u8]) -> Option<MediaProbe> {
         height: (height > 0).then_some(height),
         has_alpha: Some(true),
         animated: false,
+        interlaced: false,
     })
 }
 
@@ -318,6 +360,7 @@ fn probe_jpeg(bytes: &[u8]) -> Option<MediaProbe> {
                 height: (height > 0).then_some(height),
                 has_alpha: Some(false),
                 animated: false,
+                interlaced: false,
             });
         }
         pos += seg_len;
@@ -328,6 +371,7 @@ fn probe_jpeg(bytes: &[u8]) -> Option<MediaProbe> {
         height: None,
         has_alpha: Some(false),
         animated: false,
+        interlaced: false,
     })
 }
 
@@ -363,6 +407,7 @@ fn probe_avif(bytes: &[u8]) -> Option<MediaProbe> {
         height,
         has_alpha: None,
         animated,
+        interlaced: false,
     })
 }
 
@@ -427,6 +472,118 @@ mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::memory::TABLE_ENTITY;
+
+    fn png_ref(header: &[u8], len: u64) -> ArtifactMediaRef {
+        build_media_ref(
+            RowKey::by_id(TABLE_ENTITY, Id::default()),
+            1,
+            BlobHash::of(header),
+            "photo.png".into(),
+            "image/png".into(),
+            len,
+            header,
+        )
+    }
+
+    const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\
+          \0\0\x05\0\0\0\0\x01\x08\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn apng_probe_walks_chunks_and_preserves_ihdr_on_a_short_prefix() {
+        let mut prefix = PNG_HEADER.to_vec();
+        prefix.extend_from_slice(b"\0\0\0\x04tEXTacTL\0\0\0\0");
+        let truncated = b"\xff\xff\xff\xffIDAT";
+        for tag in [b"acTL", b"fcTL", b"fdAT"] {
+            let mut bytes = prefix.clone();
+            bytes.extend_from_slice(&8u32.to_be_bytes());
+            bytes.extend_from_slice(tag);
+            bytes.extend_from_slice(&[0; 12]);
+            bytes.extend_from_slice(truncated);
+            let probe = probe_image_header(&bytes);
+            assert_eq!(probe.mime, Some("image/png"));
+            assert!(probe.animated);
+            assert_eq!(
+                png_ref(&bytes, 100_000).derivatives,
+                [MediaDerivativeSpec::original()]
+            );
+        }
+        let mut still = prefix.clone();
+        still.extend_from_slice(truncated);
+        let probe = probe_image_header(&still);
+        assert_eq!(probe.width, Some(1280));
+        assert!(!probe.animated);
+        prefix.extend_from_slice(b"\0\0\0\0IEND\0\0\0\0\0\0\0\x08acTL");
+        assert!(!probe_image_header(&prefix).animated);
+    }
+
+    #[test]
+    fn png_derivatives_exclude_interlace_bad_labels_and_decode_limits() {
+        let original = [MediaDerivativeSpec::original()];
+        let mut interlaced = PNG_HEADER.to_vec();
+        interlaced[28] = 1;
+        let mut tall = PNG_HEADER.to_vec();
+        tall[20..24].copy_from_slice(&9000u32.to_be_bytes());
+        let mut bad_depth = PNG_HEADER.to_vec();
+        bad_depth[24] = 1; // RGBA requires 8 or 16 bits per channel.
+        for header in [
+            bad_depth.as_slice(),
+            interlaced.as_slice(),
+            tall.as_slice(),
+            b"\xff\xd8\xff\xd9",
+            b"corrupt",
+        ] {
+            assert_eq!(png_ref(header, 1000).derivatives, original);
+        }
+        assert_eq!(
+            png_ref(PNG_HEADER, 32 * 1024 * 1024 + 1).derivatives,
+            original
+        );
+        assert_eq!(
+            default_derivatives("image/png", Some(8192), Some(4097)),
+            original
+        );
+        let full = MediaDerivativeSpec::for_variant(MediaVariant::Full, MediaFormat::Webp);
+        assert_eq!(
+            png_ref(PNG_HEADER, 32 * 1024 * 1024).derivatives,
+            [
+                MediaDerivativeSpec::for_variant(MediaVariant::Thumb, MediaFormat::Webp),
+                full.clone(),
+                MediaDerivativeSpec::original(),
+            ]
+        );
+        assert_eq!(
+            default_derivatives("image/png", Some(320), Some(240)),
+            [full, MediaDerivativeSpec::original()]
+        );
+    }
+
+    #[test]
+    fn non_png_derivatives_offer_only_native_passthrough_and_original() {
+        for (mime, format) in [
+            ("image/webp", MediaFormat::Webp),
+            ("image/avif", MediaFormat::Avif),
+        ] {
+            assert_eq!(
+                default_derivatives(mime, Some(1920), Some(1080)),
+                [
+                    MediaDerivativeSpec::for_variant(MediaVariant::Full, format),
+                    MediaDerivativeSpec::original(),
+                ]
+            );
+        }
+        for mime in [
+            "image/jpeg",
+            "image/jpg",
+            "image/gif",
+            "image/bmp",
+            "text/plain",
+        ] {
+            assert_eq!(
+                default_derivatives(mime, None, None),
+                [MediaDerivativeSpec::original()]
+            );
+        }
+    }
 
     #[test]
     fn probes_png_webp_gif_jpeg_and_avif_headers() {
@@ -530,15 +687,14 @@ mod tests {
             mref.etag,
             format!("\"blake3:{}:full:original\"", hash.to_hex())
         );
-        assert!(
-            mref.derivatives
-                .iter()
-                .any(|d| d.variant == MediaVariant::Thumb && d.format == MediaFormat::Webp)
-        );
-        assert!(
-            mref.derivatives
-                .iter()
-                .any(|d| d.variant == MediaVariant::Preview && d.format == MediaFormat::Avif)
+        assert_eq!(
+            mref.derivatives,
+            [
+                MediaDerivativeSpec::for_variant(MediaVariant::Thumb, MediaFormat::Webp),
+                MediaDerivativeSpec::for_variant(MediaVariant::Preview, MediaFormat::Webp),
+                MediaDerivativeSpec::for_variant(MediaVariant::Full, MediaFormat::Webp),
+                MediaDerivativeSpec::original(),
+            ]
         );
     }
 }

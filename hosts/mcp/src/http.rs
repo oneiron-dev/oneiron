@@ -2426,6 +2426,77 @@ mod tests {
         assert_eq!(request(&mut access, "GET", target, etag).status, 403);
     }
 
+    pub(super) fn media_reader(
+        home: &proofs_host::program::Home,
+    ) -> (Resource, proofs_host::program::Seat, impl Access) {
+        let reader = home.person("viewer");
+        home.member(&reader);
+        let host = resource();
+        let token = valid_token(&host);
+        let mut seat = seat_with(
+            &token.issuer,
+            &token.subject,
+            &host.scope,
+            Some(reader.key()),
+            Some(&home.place.to_string()),
+        );
+        seat.server.door = home.seats.clone();
+        (
+            host,
+            reader,
+            SpyAccess::with_token_and_seat(Some(token), Some(seat)),
+        )
+    }
+
+    pub(super) fn upload_media(
+        home: &proofs_host::program::Home,
+        name: &str,
+        bytes: &[u8],
+    ) -> Value {
+        home.owner(
+            "artifacts.upload",
+            json!({"file": null, "name": name, "media_type": "application/octet-stream",
+                   "bytes": bytes, "fork_from": null, "made_from": null}),
+        )
+    }
+
+    #[test]
+    fn media_hash_only_rechecks_visibility_before_not_modified() {
+        let home = proofs_host::program::Home::with(&["artifacts"]);
+        let (host, reader, mut access) = media_reader(&home);
+        let bytes = [0, 0xff, 0x80, 1];
+        upload_media(&home, "visible.bin", &bytes);
+        let target = format!("/media/v1/artifacts/{}", blake3::hash(&bytes).to_hex());
+        let mut get = |target: &str, validator: &str| {
+            handle_wire(
+                &host,
+                Request {
+                    method: "GET",
+                    target,
+                    headers: &[
+                        ("Host", "mcp.example.test"),
+                        ("Authorization", "Bearer reader"),
+                        ("If-None-Match", validator),
+                    ],
+                    body: "",
+                },
+                NOW,
+                &mut access,
+            )
+        };
+        let response = get(&target, "\"other\"");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, ResponseBody::Bytes(bytes.to_vec()));
+        let (_, etag) = response.headers.iter().find(|(k, _)| k == "ETag").unwrap();
+        let cached = get(&target, etag);
+        assert_eq!(cached.status, 304);
+        assert!(cached.body.is_empty());
+        let absent = format!("/media/v1/artifacts/{}", "0".repeat(64));
+        assert_eq!(get(&absent, "*").status, 404);
+        home.revoke(&reader);
+        assert!(matches!(get(&target, etag).status, 403 | 404));
+    }
+
     #[test]
     fn media_route_enforces_auth_method_hash_and_image_accept_without_json_406() {
         let host = resource();

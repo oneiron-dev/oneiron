@@ -201,34 +201,17 @@ impl MediaTranscoder for BuiltInPureRustTranscoder {
         match target {
             MediaFormat::Webp => {
                 if source_is_png {
-                    match decode_png(source, max_decode_dim)? {
-                        Some(decoded) => {
-                            let scaled = downscale_rgba(&decoded, req.max_width, req.max_height);
-                            let webp = encode_webp_vp8l(&scaled)?;
-                            return Ok(TranscodedImage {
-                                bytes: webp,
-                                content_type: "image/webp".to_string(),
-                                format: MediaFormat::Webp,
-                                width: Some(scaled.width),
-                                height: Some(scaled.height),
-                                transcoded: true,
-                            });
-                        }
-                        None if req.explicit_format => {
-                            return Err(MediaError::UnsupportedFormat);
-                        }
-                        None => {
-                            // Interlaced PNG fallback in `format=auto`: serve original intact.
-                            return Ok(TranscodedImage {
-                                bytes: source.to_vec(),
-                                content_type: req.source_mime.clone(),
-                                format: MediaFormat::Original,
-                                width: meta.width,
-                                height: meta.height,
-                                transcoded: false,
-                            });
-                        }
-                    }
+                    let decoded =
+                        decode_png(source, max_decode_dim)?.ok_or(MediaError::UnsupportedFormat)?;
+                    let scaled = downscale_rgba(&decoded, req.max_width, req.max_height);
+                    return Ok(TranscodedImage {
+                        bytes: encode_webp_vp8l(&scaled)?,
+                        content_type: "image/webp".to_string(),
+                        format: MediaFormat::Webp,
+                        width: Some(scaled.width),
+                        height: Some(scaled.height),
+                        transcoded: true,
+                    });
                 }
                 if source_is_webp {
                     return Ok(TranscodedImage {
@@ -494,8 +477,19 @@ impl DiskIndex {
     }
 }
 
+/// A PNG conversion refusal and its verified source travel together. Only the
+/// caller can decide whether the original is an acceptable representation.
+#[derive(Clone)]
+enum FlightOutcome {
+    Ready(Arc<CachedDerivative>),
+    FallbackOriginal {
+        original: Arc<CachedDerivative>,
+        reason: MediaError,
+    },
+}
+
 struct FlightSlot {
-    result: Mutex<Option<Result<Arc<CachedDerivative>, MediaError>>>,
+    result: Mutex<Option<Result<FlightOutcome, MediaError>>>,
     cvar: Condvar,
 }
 
@@ -507,7 +501,7 @@ impl FlightSlot {
         }
     }
 
-    fn wait(&self) -> Result<Arc<CachedDerivative>, MediaError> {
+    fn wait(&self) -> Result<FlightOutcome, MediaError> {
         let mut guard = self.result.lock().unwrap_or_else(PoisonError::into_inner);
         while guard.is_none() {
             guard = self
@@ -521,7 +515,7 @@ impl FlightSlot {
             .unwrap_or_else(|| Err(MediaError::Io("single-flight leader dropped".into())))
     }
 
-    fn complete(&self, outcome: Result<Arc<CachedDerivative>, MediaError>) {
+    fn complete(&self, outcome: Result<FlightOutcome, MediaError>) {
         let mut guard = self.result.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(outcome);
         self.cvar.notify_all();
@@ -536,7 +530,7 @@ struct FlightGuard<'a> {
 }
 
 impl<'a> FlightGuard<'a> {
-    fn finish(mut self, outcome: Result<Arc<CachedDerivative>, MediaError>) {
+    fn finish(mut self, outcome: Result<FlightOutcome, MediaError>) {
         if let Some(key) = self.key.take() {
             let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
             map.remove(&key);
@@ -731,6 +725,93 @@ impl MediaCache {
         Some(hit)
     }
 
+    fn store(&self, req: &MediaRequest, image: TranscodedImage) -> Arc<CachedDerivative> {
+        let counter = match (image.transcoded, image.format) {
+            (true, MediaFormat::Webp) => &self.stats.transcodes_webp,
+            (true, MediaFormat::Avif) => &self.stats.transcodes_avif,
+            _ => &self.stats.passthroughs,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+
+        // Key both tiers by the bytes actually produced, never the requested fallback target.
+        let key = self.cache_key_for(req, image.format);
+        self.write_disk_atomic(&key, &image.bytes);
+        let entry = Arc::new(CachedDerivative {
+            bytes: image.bytes,
+            content_type: image.content_type,
+            etag: key.etag(),
+            format: image.format,
+            width: image.width,
+            height: image.height,
+        });
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed);
+        let mut mem = self.mem.lock().unwrap_or_else(PoisonError::into_inner);
+        mem.insert(key, Arc::clone(&entry), tick, &self.stats.evictions_mem);
+        entry
+    }
+
+    fn fill_flight(
+        &self,
+        req: &MediaRequest,
+        target: MediaFormat,
+        fetch_source: &mut dyn FnMut() -> Result<Vec<u8>, MediaError>,
+    ) -> Result<FlightOutcome, MediaError> {
+        let source = fetch_source()?;
+        if source.len() > self.config.max_source_bytes {
+            return Err(MediaError::SourceTooLarge(source.len() as u64));
+        }
+        if !ct_eq_32(blake3::hash(&source).as_bytes(), &req.blob_hash) {
+            return Err(MediaError::NotFound);
+        }
+
+        match self
+            .transcoder
+            .transcode(&source, req, target, self.config.max_decode_dim)
+        {
+            Ok(image) => Ok(FlightOutcome::Ready(self.store(req, image))),
+            Err(
+                reason @ (MediaError::UnsupportedFormat
+                | MediaError::InvalidMedia(_)
+                | MediaError::SourceTooLarge(_)),
+            ) if target == MediaFormat::Webp
+                && req.source_mime.eq_ignore_ascii_case("image/png") =>
+            {
+                let meta = sniff_image_meta(&source);
+                let image = TranscodedImage {
+                    bytes: source,
+                    content_type: req.source_mime.clone(),
+                    format: MediaFormat::Original,
+                    width: meta.width,
+                    height: meta.height,
+                    transcoded: false,
+                };
+                Ok(FlightOutcome::FallbackOriginal {
+                    original: self.store(req, image),
+                    reason,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn resolve_flight(
+        &self,
+        req: &MediaRequest,
+        outcome: FlightOutcome,
+        cache_hit: bool,
+    ) -> Result<ResolvedMedia, MediaError> {
+        let entry = match outcome {
+            FlightOutcome::Ready(entry) => entry,
+            FlightOutcome::FallbackOriginal { original, reason } => {
+                if req.explicit_format || !req.accept_original {
+                    return Err(reason);
+                }
+                original
+            }
+        };
+        self.to_resolved(req, &entry, cache_hit)
+    }
+
     fn to_resolved(
         &self,
         req: &MediaRequest,
@@ -799,8 +880,7 @@ impl MediaResolver for MediaCache {
             self.stats
                 .singleflight_waits
                 .fetch_add(1, Ordering::Relaxed);
-            let shared = slot.wait()?;
-            return self.to_resolved(req, &shared, true);
+            return self.resolve_flight(req, slot.wait()?, true);
         }
 
         let guard = FlightGuard {
@@ -810,82 +890,20 @@ impl MediaResolver for MediaCache {
         };
         // Only the leader reads disk. The preceding flight may have filled either tier
         // between this caller's memory miss and taking the in-flight lock.
-        if let Some(hit) = self.mem_hit(&key) {
-            guard.finish(Ok(Arc::clone(&hit)));
-            return self.to_resolved(req, &hit, true);
-        }
-        if let Some(hit) = self.read_disk_hit(&key, req) {
+        let hit = self.mem_hit(&key).or_else(|| {
+            let hit = self.read_disk_hit(&key, req)?;
             self.stats.disk_hits.fetch_add(1, Ordering::Relaxed);
-            guard.finish(Ok(Arc::clone(&hit)));
-            return self.to_resolved(req, &hit, true);
-        }
-        self.stats.misses.fetch_add(1, Ordering::Relaxed);
-
-        let outcome: Result<Arc<CachedDerivative>, MediaError> = (|| {
-            let source = fetch_source()?;
-            if source.len() > self.config.max_source_bytes {
-                return Err(MediaError::SourceTooLarge(source.len() as u64));
-            }
-            let actual_hash = blake3::hash(&source);
-            if !ct_eq_32(actual_hash.as_bytes(), &req.blob_hash) {
-                return Err(MediaError::NotFound);
-            }
-            let produced =
-                self.transcoder
-                    .transcode(&source, req, eff_format, self.config.max_decode_dim)?;
-            if produced.transcoded {
-                match produced.format {
-                    MediaFormat::Webp => {
-                        self.stats.transcodes_webp.fetch_add(1, Ordering::Relaxed);
-                    }
-                    MediaFormat::Avif => {
-                        self.stats.transcodes_avif.fetch_add(1, Ordering::Relaxed);
-                    }
-                    MediaFormat::Original => {
-                        self.stats.passthroughs.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            } else {
-                self.stats.passthroughs.fetch_add(1, Ordering::Relaxed);
-            }
-
-            let actual_key = if produced.format == key.format {
-                key.clone()
-            } else {
-                CacheKey {
-                    blob_hash: req.blob_hash,
-                    variant: MediaVariant::Full,
-                    format: produced.format,
-                    max_width: 0,
-                    max_height: 0,
-                    quality: req.quality,
-                }
-            };
-            self.write_disk_atomic(&actual_key, &produced.bytes);
-            let entry = Arc::new(CachedDerivative {
-                bytes: produced.bytes,
-                content_type: produced.content_type,
-                etag: actual_key.etag(),
-                format: produced.format,
-                width: produced.width,
-                height: produced.height,
-            });
-            let mem_tick = self.clock.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut mem = self.mem.lock().unwrap_or_else(PoisonError::into_inner);
-                mem.insert(
-                    actual_key,
-                    Arc::clone(&entry),
-                    mem_tick,
-                    &self.stats.evictions_mem,
-                );
-            }
-            Ok(entry)
-        })();
-
+            Some(hit)
+        });
+        let cache_hit = hit.is_some();
+        let outcome = if let Some(hit) = hit {
+            Ok(FlightOutcome::Ready(hit))
+        } else {
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            self.fill_flight(req, eff_format, fetch_source)
+        };
         guard.finish(outcome.clone());
-        let entry = outcome?;
-        self.to_resolved(req, &entry, false)
+        self.resolve_flight(req, outcome?, cache_hit)
     }
 }
 
@@ -1131,8 +1149,8 @@ fn find_ispe(
 // Pure-Rust PNG decoder (non-interlaced, color types 0/2/3/4/6, 1/2/4/8/16-bit, PLTE + tRNS)
 // ------------------------------------------------------------------------------------------------
 
-/// Decode a non-interlaced PNG into RGBA8 pixels. Returns `Ok(None)` for Adam7-interlaced PNGs so
-/// callers in `format=auto` can fall back cleanly; returns `Err` for malformed or bomb PNGs.
+/// Decode a static, non-interlaced PNG into RGBA8 pixels. Returns `Ok(None)` for APNG and
+/// Adam7-interlaced PNGs; returns `Err` for malformed or bomb PNGs.
 pub fn decode_png(data: &[u8], max_dim: u32) -> Result<Option<RgbaImage>, MediaError> {
     if data.len() < 33 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err(MediaError::InvalidMedia("invalid PNG signature".into()));
@@ -1190,6 +1208,8 @@ pub fn decode_png(data: &[u8], max_dim: u32) -> Result<Option<RgbaImage>, MediaE
                 return Ok(None);
             }
             saw_ihdr = true;
+        } else if matches!(ty, b"acTL" | b"fcTL" | b"fdAT") {
+            return Ok(None);
         } else if ty == b"PLTE" {
             if !len.is_multiple_of(3) || len > 256 * 3 {
                 return Err(MediaError::InvalidMedia("invalid PNG PLTE".into()));
@@ -2369,6 +2389,244 @@ mod tests {
             accept_webp: true,
             accept_avif: true,
             accept_original: true,
+        }
+    }
+
+    fn png_header(width: u32, height: u32, interlace: u8) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = width.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, interlace]);
+        push_png_chunk(&mut png, b"IHDR", &ihdr);
+        png
+    }
+
+    fn interlaced_png() -> Vec<u8> {
+        // One pixel occupies just the first Adam7 pass.
+        let mut png = png_header(1, 1, 1);
+        png.extend_from_slice(&make_png(1, 1, &[255; 4])[33..]);
+        png
+    }
+
+    fn animated_png() -> Vec<u8> {
+        let mut png = png_header(1, 1, 0);
+        push_png_chunk(&mut png, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]);
+        for seq in [0u32, 1] {
+            let mut frame = [0; 26];
+            frame[..4].copy_from_slice(&seq.to_be_bytes());
+            frame[7] = 1;
+            frame[11] = 1;
+            frame[21] = 10;
+            push_png_chunk(&mut png, b"fcTL", &frame);
+            let still = make_png(1, 1, &[seq as u8 * 255, 0, 0, 255]);
+            let compressed = &still[41..still.len() - 16];
+            if seq == 0 {
+                push_png_chunk(&mut png, b"IDAT", compressed);
+            } else {
+                let mut data = 2u32.to_be_bytes().to_vec();
+                data.extend_from_slice(compressed);
+                push_png_chunk(&mut png, b"fdAT", &data);
+            }
+        }
+        push_png_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn grayscale_jpeg() -> Vec<u8> {
+        // Baseline 1x1 JPEG: unit quantizers and one zero block (DC zero, AC end-of-block).
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        jpeg.extend_from_slice(&[1; 64]);
+        jpeg.extend_from_slice(&[0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
+        jpeg.extend_from_slice(&[0xff, 0xc4, 0, 38]);
+        for table in [0, 0x10] {
+            jpeg.extend_from_slice(&[table, 1]);
+            jpeg.extend_from_slice(&[0; 16]);
+        }
+        jpeg.extend_from_slice(&[0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9]);
+        jpeg
+    }
+
+    fn check_png_fallback(bytes: &[u8]) -> MediaError {
+        let machine = proofs_host::Machine::new();
+        let cache = MediaCache::in_keys_dir(&machine.keys());
+        let mut req = media_request_for(bytes, "image/png", MediaVariant::Full, MediaFormat::Webp);
+        let mut fetch = || Ok(bytes.to_vec());
+        let result = cache.resolve(&req, &mut fetch).unwrap();
+        assert_eq!(result.format, MediaFormat::Original);
+        assert_eq!(result.bytes, bytes);
+        assert_eq!(result.content_type, req.source_mime);
+        assert_eq!(
+            result.etag,
+            format!("\"blake3:{}:full:original\"", req.blob_hash_hex)
+        );
+
+        req.explicit_format = true;
+        let reason = cache.resolve(&req, &mut fetch).unwrap_err();
+        req.explicit_format = false;
+        req.accept_original = false;
+        assert_eq!(cache.resolve(&req, &mut fetch).unwrap_err(), reason);
+
+        let restarted = MediaCache::in_keys_dir(&machine.keys());
+        req.format = MediaFormat::Original;
+        req.explicit_format = true;
+        req.accept_original = true;
+        let disk = restarted
+            .resolve(&req, &mut || panic!("original not cached"))
+            .unwrap();
+        assert_eq!(disk.bytes, bytes);
+        assert!(disk.cache_hit);
+        reason
+    }
+
+    #[test]
+    fn oversized_png_falls_back_only_in_auto_for_both_decode_limits() {
+        for (width, height) in [(1280, 9000), (8192, 4097)] {
+            // The IHDR alone must stop decoding, before any IDAT is needed.
+            let png = png_header(width, height, 0);
+            assert!(matches!(
+                check_png_fallback(&png),
+                MediaError::SourceTooLarge(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn mislabeled_png_preserves_jpeg_bytes_or_reports_invalid_media() {
+        assert!(matches!(
+            check_png_fallback(&grayscale_jpeg()),
+            MediaError::InvalidMedia(_)
+        ));
+    }
+
+    #[test]
+    fn apng_is_never_flattened_to_the_default_frame() {
+        let apng = animated_png();
+        assert_eq!(decode_png(&apng, DEFAULT_MAX_DECODE_DIM), Ok(None));
+        assert_eq!(check_png_fallback(&apng), MediaError::UnsupportedFormat);
+    }
+
+    #[test]
+    fn png_fallback_requires_a_verified_in_budget_source() {
+        let machine = proofs_host::Machine::new();
+        let mut config = MediaCacheConfig::in_dir(machine.keys().join("media-cache"));
+        config.max_source_bytes = 1;
+        let cache = MediaCache::new(config);
+        let req = media_request_for(b"xx", "image/png", MediaVariant::Full, MediaFormat::Webp);
+        for error in [
+            MediaError::AccessDenied,
+            MediaError::NotFound,
+            MediaError::Io("read failed".into()),
+            MediaError::SourceTooLarge(2),
+        ] {
+            assert_eq!(cache.resolve(&req, &mut || Err(error.clone())), Err(error));
+        }
+        assert_eq!(
+            cache.resolve(&req, &mut || Ok(b"xx".to_vec())),
+            Err(MediaError::SourceTooLarge(2))
+        );
+        assert_eq!(
+            cache.resolve(&req, &mut || Ok(vec![0])),
+            Err(MediaError::NotFound)
+        );
+    }
+
+    #[test]
+    fn interlaced_png_singleflight_keeps_each_callers_format_policy() {
+        let png = interlaced_png();
+        for explicit_leads in [true, false] {
+            let machine = proofs_host::Machine::new();
+            let cache = MediaCache::in_keys_dir(&machine.keys());
+            let mut lead =
+                media_request_for(&png, "image/png", MediaVariant::Full, MediaFormat::Webp);
+            let mut wait = lead.clone();
+            lead.explicit_format = explicit_leads;
+            wait.explicit_format = !explicit_leads;
+
+            let (started, fetching) = std::sync::mpsc::channel();
+            let (leader, waiter) = thread::scope(|scope| {
+                let leader = scope.spawn(|| {
+                    cache.resolve(&lead, &mut || {
+                        started.send(()).unwrap();
+                        while cache.stats().singleflight_waits == 0 {
+                            thread::yield_now();
+                        }
+                        Ok(png.clone())
+                    })
+                });
+                fetching.recv().unwrap();
+                let waiter = cache.resolve(&wait, &mut || panic!("waiter fetched source"));
+                (leader.join().unwrap(), waiter)
+            });
+            let (explicit, auto) = if explicit_leads {
+                (leader, waiter)
+            } else {
+                (waiter, leader)
+            };
+            assert_eq!(explicit, Err(MediaError::UnsupportedFormat));
+            let original = auto.unwrap();
+            assert_eq!(original.format, MediaFormat::Original);
+            assert_eq!(original.bytes, png);
+            assert_eq!(original.cache_hit, explicit_leads);
+            assert_eq!(cache.stats().singleflight_waits, 1);
+        }
+    }
+
+    #[test]
+    fn every_advertised_derivative_resolves_with_its_explicit_parameters() {
+        use core_pack_api::base::fingerprint::Id;
+        use core_pack_api::rows::store::BlobHash;
+        use pack_artifacts::forms::MediaFormat as SpecFormat;
+        use pack_artifacts::media::build_media_ref;
+
+        let machine = proofs_host::Machine::new();
+        let cache = MediaCache::in_keys_dir(&machine.keys());
+        let image = RgbaImage {
+            width: 1281,
+            height: 1,
+            pixels: vec![255; 1281 * 4],
+        };
+        let cases = [
+            (
+                "image/png",
+                make_png(image.width, image.height, &image.pixels),
+            ),
+            ("image/png", animated_png()),
+            ("image/png", interlaced_png()),
+            ("image/png", png_header(1280, 9000, 0)),
+            ("image/png", grayscale_jpeg()),
+            ("image/webp", encode_webp_vp8l(&image).unwrap()),
+            ("image/avif", b"\0\0\0\x14ftypavif\0\0\0\0mif1".to_vec()),
+            ("image/jpeg", grayscale_jpeg()),
+        ];
+        for (mime, bytes) in cases {
+            let mref = build_media_ref(
+                pack_artifacts::file_key(Id::default()),
+                1,
+                BlobHash::of(&bytes),
+                "photo".into(),
+                mime.into(),
+                bytes.len() as u64,
+                &bytes,
+            );
+            assert!(!mref.derivatives.is_empty());
+            for spec in &mref.derivatives {
+                let format = match spec.format {
+                    SpecFormat::Webp => MediaFormat::Webp,
+                    SpecFormat::Avif => MediaFormat::Avif,
+                    SpecFormat::Original => MediaFormat::Original,
+                };
+                let variant = MediaVariant::parse(spec.variant.as_str()).unwrap();
+                let mut req = media_request_for(&bytes, &mref.mime, variant, format);
+                req.explicit_format = true;
+                req.max_width = spec.max_width;
+                req.max_height = spec.max_height;
+                req.quality = spec.effective_quality();
+                let resolved = cache
+                    .resolve(&req, &mut || Ok(bytes.clone()))
+                    .unwrap_or_else(|e| panic!("{mime} {}: {e:?}", spec.query_params()));
+                assert_eq!(resolved.format, format);
+                assert_eq!(resolved.etag, spec.etag(&mref.blob_hash));
+            }
         }
     }
 
