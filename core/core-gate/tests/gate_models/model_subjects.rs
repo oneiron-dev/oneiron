@@ -24,7 +24,7 @@ use core_scope::{KIND_ROOM_ROSTER, KIND_THREAD_AUDIENCE, TABLE_ROOM, TABLE_THREA
 use core_store::Store;
 use proofs_harness::proptest::array::uniform3;
 use proofs_harness::proptest::option;
-use proofs_harness::{claim, hold};
+use proofs_harness::{Held, claim, hold};
 use std::collections::BTreeSet;
 
 const NOTE: Name = Name::new("notes.note");
@@ -147,88 +147,67 @@ fn known_memory_kinds_in_wrong_table_name_nothing() {
 
 #[test]
 fn a_place_gives_each_part_it_holds_and_a_whole_axis_gives_nothing() {
-    let [world, facet, relationship, project] =
-        ["world", "facet", "relationship", "project"].map(id);
-    let (tables, note) = (tables(), id("note"));
+    let tables = tables();
+    let [note, world, facet, project, room] = ["note", "world", "facet", "project", "room"].map(id);
     let whole = Place::whole_world(world);
     let named = |place| Gate::model_subjects(&tables, &NOTE, &entity(note), place);
-    assert_eq!(named(whole), [("no", note), ("wd", world)]);
+    let base = [("no", note), ("wd", world)];
+    assert_eq!(named(whole), base);
     let at_facet = Place {
         facet: Axis::One(facet),
+        ..whole
+    };
+    let at_project = Place {
+        project: Axis::One(project),
         ..whole
     };
     assert_eq!(
         named(at_facet),
         [("no", note), ("wd", world), ("fc", facet)]
     );
-    let at_project = Place {
-        project: Axis::One(project),
-        ..whole
-    };
     assert_eq!(
         named(at_project),
         [("no", note), ("wd", world), ("pj", project)]
     );
-    let at_relationship = Place {
+
+    // Only a roster or a matching project identifies a relationship as a room.
+    let holding = |relationship| Place {
         relationship: Axis::One(relationship),
         ..whole
     };
-    // Nothing here says what the id on this axis is, so it is left out: no `rl` by a guess.
-    assert_eq!(named(at_relationship), [("no", note), ("wd", world)]);
+    let home = home_room_of(ProjectId(project));
+    let relationship = id("relationship");
+    for unresolved in [room, relationship, home] {
+        assert_eq!(named(holding(unresolved)), base);
+    }
+    let roster = RowKey::by_id(TABLE_ROOM, room);
+    assert_eq!(
+        Gate::model_subjects(&tables, &KIND_ROOM_ROSTER, &roster, holding(room)),
+        [("rm", room), ("wd", world)]
+    );
+    let in_project = Place {
+        relationship: Axis::One(home),
+        ..at_project
+    };
+    assert_eq!(
+        named(in_project),
+        [("no", note), ("wd", world), ("pj", project), ("rm", home)]
+    );
 
-    // A row that is no object of its own still sits in a place that a model can cite.
-    let grant = RowKey::by_id(Name::new("grant.grant"), id("grant"));
-    let on_two = Place {
-        project: Axis::One(project),
-        ..at_facet
+    let kind = Name::new("grant.grant");
+    let grant = RowKey::by_id(kind.clone(), id("grant"));
+    let all = Place {
+        facet: at_facet.facet,
+        project: at_project.project,
+        ..holding(relationship)
     };
-    let on_all = Place {
-        relationship: Axis::One(relationship),
-        ..on_two
-    };
-    let parts = Gate::model_subjects(&tables, &Name::new("grant.grant"), &grant, on_all);
+    let parts = Gate::model_subjects(&tables, &kind, &grant, all);
     assert_eq!(parts, [("wd", world), ("fc", facet), ("pj", project)]);
 }
 
-/// A room on the relationship axis that nothing in the call says is a room: a row that only refers
-/// to it leaves it out, so it never stands as `rl` against the `rm` of the room's own row,
-/// whichever of the two is read first. A project's home room is one too where the place does not
-/// hold the project.
+// The small pool deliberately aliases row ids, place axes and home rooms.
 #[test]
-fn unresolved_room_on_relationship_axis_is_deferred() {
-    let tables = tables();
-    let (note, room, world) = (id("note"), id("room"), id("world"));
-    let project = ProjectId(id("project"));
-    let home = home_room_of(project);
-    let holding = |relationship| Place {
-        relationship: Axis::One(relationship),
-        ..Place::whole_world(world)
-    };
-
-    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), holding(room));
-    assert_eq!(named, [("no", note), ("wd", world)]);
-    let row = RowKey::by_id(TABLE_ROOM, room);
-    let named = Gate::model_subjects(&tables, &KIND_ROOM_ROSTER, &row, holding(room));
-    assert_eq!(named, [("rm", room), ("wd", world)]);
-
-    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), holding(home));
-    assert_eq!(named, [("no", note), ("wd", world)]);
-    let in_project = Place {
-        project: Axis::One(project.0),
-        ..holding(home)
-    };
-    let named = Gate::model_subjects(&tables, &NOTE, &entity(note), in_project);
-    assert_eq!(
-        named,
-        [("no", note), ("wd", world), ("pj", project.0), ("rm", home)]
-    );
-}
-
-/// The law of the plural form, over any row and any place, with few enough ids that they meet: the
-/// row's own answer first, each id once and under a prefix that is true of it, nothing added, and
-/// nothing left out but an id on the relationship axis that nothing else explains: it is no `rl`.
-#[test]
-fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
+fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() -> Held {
     let tables = tables();
     let homes = ["a", "b"].map(|name| home_room_of(ProjectId(id(name))));
     let pool = [id("a"), id("b"), id("c"), id("d"), homes[0], homes[1]];
@@ -240,18 +219,17 @@ fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
         any.clone(),
         uniform3(option::of(any)),
     );
-    let held = hold("model_subjects", cases, |(kind, own, world, axes)| {
+    hold("model_subjects", cases, |(kind, own, world, axes)| {
         let (kind, key, prefix) = &kinds[own][kind];
         let (own, world) = (pool[own], pool[world]);
-        let axis = |at: Option<usize>| at.map_or(Axis::Whole, |at| Axis::One(pool[at]));
-        let [facet, relationship, project] = axes.map(axis);
+        let [facet, relationship, project] = axes.map(|index| index.map(|i| pool[i]));
+        let axis = |id: Option<Id>| id.map_or(Axis::Whole, Axis::One);
         let place = Place {
             world,
-            facet,
-            relationship,
-            project,
+            facet: axis(facet),
+            relationship: axis(relationship),
+            project: axis(project),
         };
-
         let named = Gate::model_subjects(&tables, kind, key, place);
         claim(
             named.first() == Some(&(*prefix, own)),
@@ -260,44 +238,29 @@ fn each_id_is_named_once_and_a_reference_never_hides_what_is_known() {
         let ids: BTreeSet<Id> = named.iter().map(|(_, id)| *id).collect();
         claim(ids.len() == named.len(), "an id has two prefixes")?;
 
-        let one = |axis| match axis {
-            Axis::One(id) => Some(id),
-            Axis::Whole => None,
-        };
         let own_home = (*prefix == "pj").then(|| home_room_of(ProjectId(own)));
-        let place_home = one(project)
-            .map(|project| home_room_of(ProjectId(project)))
-            .filter(|home| relationship == Axis::One(*home));
-        let known: BTreeSet<Id> = [own, world]
-            .into_iter()
-            .chain(own_home)
-            .chain(one(facet))
-            .chain(one(project))
-            .chain(place_home)
-            .collect();
-        let deferred = one(relationship).filter(|id| !known.contains(id));
-        claim(
-            deferred.is_none_or(|id| !ids.contains(&id)),
-            "an id on the relationship axis that nothing explains is not deferred",
-        )?;
+        let place_home = project
+            .map(|id| home_room_of(ProjectId(id)))
+            .filter(|home| relationship == Some(*home));
+        let parts = [
+            ("wd", Some(world)),
+            ("fc", facet),
+            ("pj", project),
+            ("rm", own_home),
+            ("rm", place_home),
+        ];
+        let mut known = BTreeSet::from([own]);
+        known.extend(parts.iter().filter_map(|(_, id)| *id));
         claim(
             ids == known,
-            "the ids are not those the row and its place explain",
+            "expected exactly the row and its resolved place ids",
         )?;
-
-        for (prefix, id) in &named[1..] {
-            let holds = match *prefix {
-                "wd" => *id == world,
-                "fc" => facet == Axis::One(*id),
-                "pj" => project == Axis::One(*id),
-                "rm" => own_home == Some(*id) || place_home == Some(*id),
-                _ => false,
-            };
-            claim(holds, "a prefix is not true of its id")?;
+        for &(prefix, id) in &named[1..] {
+            claim(
+                parts.contains(&(prefix, Some(id))),
+                "a prefix is not true of its id",
+            )?;
         }
         Ok(())
-    });
-    if let Err(fault) = held {
-        panic!("{fault}");
-    }
+    })
 }

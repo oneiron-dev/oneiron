@@ -8424,26 +8424,30 @@ mod security_wave2_tests {
         RowKey::by_id(PLAIN_SUMMARY, test_id("plain-summary-1"))
     }
 
-    fn plainpack(
-        Call {
-            verb: name,
-            context: cx,
-            view,
-            ..
-        }: Call<'_>,
-    ) -> Result<Answer, Refusal> {
+    fn stamped_answer(call: &Call<'_>, kind: Name, tag: &[u8], output: Vec<u8>) -> Answer {
+        let key = RowKey::by_id(kind.clone(), call.context.act);
+        let stamp = Draft::new(key, kind, call.context.place, tag.to_vec());
+        Answer {
+            output,
+            batch: Batch::new().put(stamp),
+            ..Answer::default()
+        }
+    }
+
+    fn plainpack(call: Call<'_>) -> Result<Answer, Refusal> {
+        let name = call.verb;
         if *name == PLAIN_SEED {
             let batch = Batch::new()
                 .put(Draft::new(
                     note_key(),
                     PLAIN_NOTE,
-                    cx.place,
+                    call.context.place,
                     b"plain-note-secret-payload".to_vec(),
                 ))
                 .put(Draft::new(
                     summary_key(),
                     PLAIN_SUMMARY,
-                    cx.place,
+                    call.context.place,
                     b"summary-body-for-readers".to_vec(),
                 ));
             return Ok(Answer {
@@ -8459,15 +8463,11 @@ mod security_wave2_tests {
         } else {
             return Err(Refusal::new(Name::new("plainpack.unknown"), "unknown verb"));
         };
-        let row = view
+        let row = call
+            .view
             .get(&target)
             .ok_or_else(|| Refusal::new(Name::new("plainpack.missing"), "row not visible"))?;
-        let stamp_key = RowKey::by_id(PLAIN_STAMP, cx.act);
-        Ok(Answer {
-            output: row.body,
-            batch: Batch::new().put(Draft::new(stamp_key, PLAIN_STAMP, cx.place, b"ok".to_vec())),
-            ..Answer::default()
-        })
+        Ok(stamped_answer(&call, PLAIN_STAMP, b"ok", row.body))
     }
 
     #[test]
@@ -8525,22 +8525,15 @@ mod security_wave2_tests {
         d
     }
 
-    fn outerpack(
-        Call {
-            verb: name,
-            context: cx,
-            core,
-            ..
-        }: Call<'_>,
-    ) -> Result<Answer, Refusal> {
-        let inner_verb = if *name == OUTER_CALL_SUMMARY {
+    fn outerpack(call: Call<'_>) -> Result<Answer, Refusal> {
+        let inner_verb = if *call.verb == OUTER_CALL_SUMMARY {
             PLAIN_READ_SUMMARY
-        } else if *name == OUTER_CALL_NOTE {
+        } else if *call.verb == OUTER_CALL_NOTE {
             PLAIN_READ_NOTE
         } else {
             return Err(Refusal::new(Name::new("outerpack.unknown"), "unknown verb"));
         };
-        let output = match core.call_verb(&inner_verb, &frame(&())) {
+        let output = match call.core.call_verb(&inner_verb, &frame(&())) {
             core_pack_api::InnerCall::Done(bytes) => bytes,
             other => {
                 return Err(Refusal::new(
@@ -8549,17 +8542,7 @@ mod security_wave2_tests {
                 ));
             }
         };
-        let stamp_key = RowKey::by_id(OUTER_STAMP, cx.act);
-        Ok(Answer {
-            output,
-            batch: Batch::new().put(Draft::new(
-                stamp_key,
-                OUTER_STAMP,
-                cx.place,
-                b"outer-ok".to_vec(),
-            )),
-            ..Answer::default()
-        })
+        Ok(stamped_answer(&call, OUTER_STAMP, b"outer-ok", output))
     }
 
     #[test]
@@ -8632,19 +8615,15 @@ mod security_wave2_tests {
         d
     }
 
-    fn roompack(
-        Call {
-            verb: name,
-            context: cx,
-            core,
-            ..
-        }: Call<'_>,
-    ) -> Result<Answer, Refusal> {
+    fn roompack(call: Call<'_>) -> Result<Answer, Refusal> {
         use crate::core_body::part_a::scope as scope_verbs;
-        if *name != ROOMPACK_LIST_ROOMS {
+        if *call.verb != ROOMPACK_LIST_ROOMS {
             return Err(Refusal::new(Name::new("roompack.unknown"), "unknown verb"));
         }
-        let output = match core.call_verb(&scope_verbs::READ_ROOMS, &frame(&scope_verbs::Nothing)) {
+        let output = match call
+            .core
+            .call_verb(&scope_verbs::READ_ROOMS, &frame(&scope_verbs::Nothing))
+        {
             core_pack_api::InnerCall::Done(bytes) => bytes,
             other => {
                 return Err(Refusal::new(
@@ -8653,17 +8632,7 @@ mod security_wave2_tests {
                 ));
             }
         };
-        let stamp_key = RowKey::by_id(ROOMPACK_STAMP, cx.act);
-        Ok(Answer {
-            output,
-            batch: Batch::new().put(Draft::new(
-                stamp_key,
-                ROOMPACK_STAMP,
-                cx.place,
-                b"rooms-ok".to_vec(),
-            )),
-            ..Answer::default()
-        })
+        Ok(stamped_answer(&call, ROOMPACK_STAMP, b"rooms-ok", output))
     }
 
     fn roomcaller_decl() -> Declaration {
@@ -8862,21 +8831,28 @@ mod security_wave2_tests {
 
         // A stored core read is bound to the room’s place, independent of the new request.
         let core_call = CallId::of(&[b"core-read-rooms-bob"]);
-        let core_measurement = Measurement {
-            call: core_call,
-            verb: scope_verbs::READ_ROOMS,
-            hooks: Vec::new(),
-            served: vec![room_key.clone()],
+        let measurement = |call, verb, served| {
+            let row = Measurement {
+                call,
+                verb,
+                hooks: Vec::new(),
+                served,
+            };
+            Draft::of(
+                measurement_key(&call),
+                crate::kinds::KIND_MEASUREMENT,
+                vault_place(),
+                &row,
+            )
         };
         let seeded_core = seed(
             &mut vault,
             CallId::of(&[b"seed-core-measurement"]),
             scope_verbs::READ_ROOMS,
-            Batch::new().put(Draft::of(
-                measurement_key(&core_call),
-                crate::kinds::KIND_MEASUREMENT,
-                vault_place(),
-                &core_measurement,
+            Batch::new().put(measurement(
+                core_call,
+                scope_verbs::READ_ROOMS,
+                vec![room_key.clone()],
             )),
         );
 
@@ -8933,12 +8909,6 @@ mod security_wave2_tests {
             .expect("room row exists")
             .body;
         let owner_call_id = CallId::of(&[owner.tag.as_bytes()]);
-        let mismatched_measurement = Measurement {
-            call: owner_call_id,
-            verb: ROOMPACK_LIST_ROOMS,
-            hooks: Vec::new(),
-            served: vec![room_key.clone(), spoofed_key.clone()],
-        };
         seed(
             &mut vault,
             CallId::of(&[b"seed-mismatched-core-table"]),
@@ -8950,11 +8920,10 @@ mod security_wave2_tests {
                     vault_place(),
                     room_body,
                 ))
-                .put(Draft::of(
-                    measurement_key(&owner_call_id),
-                    crate::kinds::KIND_MEASUREMENT,
-                    vault_place(),
-                    &mismatched_measurement,
+                .put(measurement(
+                    owner_call_id,
+                    ROOMPACK_LIST_ROOMS,
+                    vec![room_key.clone(), spoofed_key.clone()],
                 )),
         );
 

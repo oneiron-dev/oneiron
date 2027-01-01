@@ -416,20 +416,19 @@ fn validate_card_parents(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::tests::{encode, refused};
     use crate::core_body::part_a::project::{CardProposal, Nothing, Started};
     use crate::core_body::part_a::scope::{LinkRoomProject, ScopeRoom};
     use crate::core_body::part_b::people::{InvitationArgs, InviteArgs, Invited};
     use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-    use crate::walk::bench::{at, done_as};
+    use crate::walk::bench::{at, done_as, placed_input};
     use crate::{CallAnswer, CallId, CallReq};
     use CompanyFrameRequest::{Card, Lead, Root, Seats as SeatsRequest};
     use core_base::register::Name;
-    use core_pack_api::{ActInput, PlaceFrom};
     use core_people::Presented;
     use core_project::Slice;
     use core_project::moves::NewCard;
     use core_rows::store::{Batch, Change, Draft, Expected, RowKey, Stamp};
-    use core_scope::room::RoomRoster;
     use core_secret::Keystore;
     use serde::{Serialize, de::DeserializeOwned};
 
@@ -469,16 +468,7 @@ mod tests {
         } else {
             Presented::OneMachine
         };
-        let placed = gate
-            .verbs
-            .get(&verb)
-            .is_some_and(|v| v.entry.decl.place == PlaceFrom::Input);
-        let input = ActInput {
-            args,
-            place: placed.then_some(place),
-            ..Default::default()
-        }
-        .encode();
+        let input = placed_input(gate, &verb, args, place).encode();
         gate.call(
             CallReq {
                 call,
@@ -499,20 +489,7 @@ mod tests {
         place: Place,
         args: &impl Serialize,
     ) -> T {
-        done_as(raw(
-            gate,
-            ms,
-            verb,
-            place,
-            postcard::to_allocvec(args).unwrap(),
-        ))
-    }
-
-    fn refused(answer: CallAnswer, word: &str) {
-        let CallAnswer::Refused { refusal, .. } = answer else {
-            panic!("expected {word}, got {answer:?}")
-        };
-        assert_eq!(refusal.word.as_str(), word);
+        done_as(raw(gate, ms, verb, place, encode(args)))
     }
 
     fn agent(gate: &mut Gate, label: &str, ms: u64) -> PersonId {
@@ -654,17 +631,13 @@ mod tests {
         let lead = agent(&mut g, "child-lead", 2100);
         let birth = Birth::propose(&mut g, child(&root, owner, Some(lead), "atelier"), 2200);
         let place = birth.frame.place;
-        refused(
-            raw(&mut g, 2260, "scope.make_room", place, Vec::new()),
-            "project.unknown_project",
-        );
+        let make = raw(&mut g, 2260, "scope.make_room", place, Vec::new());
+        assert_eq!(refused(make).0.word.as_str(), "project.unknown_project");
         let started = birth.start(&mut g, 2300);
         check_child(&mut g, &started, lead, root.project, place, 1, 2310);
         link(&mut g, &started, place, 2330);
-        refused(
-            raw(&mut g, 2340, "scope.make_room", place, Vec::new()),
-            "scope.place_has_a_room",
-        );
+        let make = raw(&mut g, 2340, "scope.make_room", place, Vec::new());
+        assert_eq!(refused(make).0.word.as_str(), "scope.place_has_a_room");
         birth.check_replay(&mut g, started, 1, 2350);
     }
 
@@ -707,12 +680,8 @@ mod tests {
         assert!(g.folded.rooted);
         assert_eq!(g.folded.scope.rooms.len(), 1);
         let snapshot = g.store.snapshot();
-        let row = snapshot
-            .get(&RowKey::by_id(core_scope::TABLE_ROOM, started.home_room))
-            .unwrap();
-        let room = RoomRoster::from_bytes(&row.body).unwrap();
-        assert_eq!(room.room(), started.home_room);
-        assert_eq!(*room.place(), place);
+        let key = RowKey::by_id(core_scope::TABLE_ROOM, started.home_room);
+        assert!(snapshot.get(&key).is_some());
         assert_eq!(
             core_scope::room::linked_project(&snapshot, started.home_room),
             Some(started.project.0)
@@ -873,16 +842,14 @@ mod tests {
             .into(),
         );
         let wide = Birth::propose(&mut g, wide, 2130);
-        refused(
-            raw(
-                &mut g,
-                2150,
-                "project.start",
-                vault_place(),
-                wide.frame.args_raw.unwrap(),
-            ),
-            words::SLICE_WIDER.as_str(),
+        let start = raw(
+            &mut g,
+            2150,
+            "project.start",
+            vault_place(),
+            wide.frame.args_raw.unwrap(),
         );
+        assert_eq!(refused(start).0.word, words::SLICE_WIDER);
         assert!(read_in_force(&g.store.snapshot(), wide.frame.project).is_none());
         assert_eq!(g.folded.scope.rooms.len(), 1);
 

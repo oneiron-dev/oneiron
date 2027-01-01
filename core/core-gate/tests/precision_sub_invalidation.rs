@@ -24,14 +24,14 @@ fn deps(answer: SubscriptionEval) -> ReadDeps {
 }
 
 #[test]
-fn note_write_does_not_invalidate_project_or_person_read_by_kind_subscription() {
+fn a_project_subscription_ignores_notes_and_matches_new_projects() {
     let build = Build::default()
         .with_pack(pack_notes::declaration(), pack_notes::body())
         .with_pack(pack_tasks::declaration(), pack_tasks::body());
     let mut vault = Vault::open(build);
     vault.install(&pack_notes::declaration());
     vault.install(&pack_tasks::declaration());
-    let reads = vault.with_subscriber(None, |gate, key, times| {
+    let [projects, people, tasks] = vault.with_subscriber(None, |gate, key, times| {
         [
             deps(by_kind(gate, key, times, KIND_PROJECT)),
             deps(by_kind(gate, key, times, KIND_PERSON)),
@@ -52,17 +52,10 @@ fn note_write_does_not_invalidate_project_or_person_read_by_kind_subscription() 
         .find(|item| item.entry.key == RowKey::by_id(TABLE_ENTITY, note.note))
         .expect("note entity committed");
     assert_eq!(write.entry.kind, pack_notes::kinds::NOTE);
-    for read in reads {
+    for read in [&projects, &people, &tasks] {
         assert!(!read.matches_item(write), "{read:?}");
     }
-}
 
-#[test]
-fn project_write_does_invalidate_project_read_by_kind_subscription() {
-    let mut vault = Vault::open(Build::default());
-    let projects = vault.with_subscriber(None, |gate, key, times| {
-        deps(by_kind(gate, key, times, KIND_PROJECT))
-    });
     let before = vault.host().gate().seq();
     vault.start_project("Garden", proofs_host::seats::id("garden"));
     // Check the new entity itself, not a structural row written by project.start.
