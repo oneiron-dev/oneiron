@@ -15,19 +15,16 @@ fn a_catalogue_row_reads_whole_or_not_at_all() {
         .wants
         .iter()
         .find_map(|w| match w {
-            Want::Put(d) if d.key == row_key(&decl.name) => Some(d.body.clone()),
+            Want::Put(d) if d.key == row_key(&decl.name) => Some(&d.body[..]),
             _ => None,
         })
         .expect("the install writes the row");
-    assert_eq!(read_body(&body), Some(row));
-    for cut in [1, 2, 3] {
-        assert_eq!(read_body(&body[..body.len() - cut]), None, "a body cut by {cut}");
-    }
+    assert_eq!(read_body(body), Some(row));
     for end in 0..body.len() {
         assert_eq!(read_body(&body[..end]), None, "a body cut at {end} of {}", body.len());
     }
-    assert_eq!(read_body(&[body.as_slice(), &[7]].concat()), None, "a byte appended");
-    assert_eq!(read_body(&[body.as_slice(), &[0, 0]].concat()), None, "two zero bytes appended");
+    assert_eq!(read_body(&[body, &[7]].concat()), None, "a byte appended");
+    assert_eq!(read_body(&[body, &[0, 0]].concat()), None, "two zero bytes appended");
 }
 
 /// F18: a catalogue row is the row of the pack its slot names. The body of the row of "notes", put at the slot of

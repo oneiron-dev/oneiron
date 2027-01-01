@@ -236,98 +236,86 @@ fn check_bound_powers(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::build::put_together;
-    use crate::declaration::{BodyForm, EffectDecl, Undo, VerbDecl, Version};
-    use crate::tests::core;
-    use crate::validate::validate;
-    use core_pack_api::room_binding::{BoundVerbDecl, RoomBindingDecl};
-    use core_rows::store::{DocumentForm, KindDecl};
+    use crate::tests::{core, n, refused_with, rejects};
+    use crate::{
+        BodyForm, Declaration, EffectDecl, RoomSeatVerb, Undo, VerbDecl, Version, put_together,
+        validate, words,
+    };
+    use core_decls::checkin::classes::REVERSIBLE_WORK;
+    use core_decls::setting::{CompareRule, KeyDecl, Value};
+    use core_pack_api::room_binding::{
+        BoundVerbDecl, EventShape, RoomBindingDecl, words as relay_words,
+    };
+    use core_rows::store::{DocumentForm, KindDecl, Shape};
 
-    fn n(s: &'static str) -> Name {
-        Name::new(s)
-    }
-
-    fn write(name: &'static str, effect: &'static str) -> VerbDecl {
+    fn write(verb: &'static str, effect: &'static str) -> VerbDecl {
         VerbDecl::write(
-            n(name),
-            n(name),
-            n(name),
-            core_decls::checkin::classes::REVERSIBLE_WORK,
+            n(verb),
+            n(verb),
+            n(verb),
+            REVERSIBLE_WORK,
             Undo::Unstated,
             &[n(effect)],
         )
     }
 
-    fn read(name: &'static str) -> VerbDecl {
-        VerbDecl::read(n(name), n(name), n(name))
+    fn read(verb: &'static str) -> VerbDecl {
+        VerbDecl::read(n(verb), n(verb), n(verb))
+    }
+
+    fn bound(verb: &'static str, kind: &'static str, event: Option<EventShape>) -> BoundVerbDecl {
+        BoundVerbDecl {
+            verb: n(verb),
+            binding_kind: n(kind),
+            event,
+        }
     }
 
     fn porch() -> Declaration {
         let mut d = Declaration::new(n("porch"), Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
-        d.kinds = vec![
-            KindDecl::new(n("porch.binding"), n("porch.binding"), Shape::Table),
-            KindDecl::new(n("porch.side"), n("porch.side"), Shape::Table),
-            KindDecl::new(n("porch.plain"), n("porch.plain"), Shape::Table),
-        ];
-        d.effects = vec![EffectDecl {
+        for kind in ["porch.binding", "porch.side", "porch.plain"] {
+            d.kinds.push(KindDecl::new(n(kind), n(kind), Shape::Table));
+        }
+        d.effects.push(EffectDecl {
             name: n("porch.rows"),
             guarded: false,
-        }];
-        d.verbs = vec![
-            write("porch.bind", "porch.rows"),
-            write("porch.side_bind", "porch.rows"),
+        });
+        for (kind, bind) in [
+            ("porch.binding", "porch.bind"),
+            ("porch.side", "porch.side_bind"),
+        ] {
+            d.room_bindings.push(RoomBindingDecl {
+                kind: n(kind),
+                bind_verb: n(bind),
+                conversation_purpose: n("porch.conversation"),
+            });
+            d.verbs.push(write(bind, "porch.rows"));
+        }
+        d.verbs.extend([
             read("porch.read"),
             write("porch.say", "porch.rows"),
             write("porch.press", "porch.rows"),
-        ];
-        d.room_bindings = vec![
-            RoomBindingDecl {
-                kind: n("porch.binding"),
-                bind_verb: n("porch.bind"),
-                conversation_purpose: n("porch.conversation"),
-            },
-            RoomBindingDecl {
-                kind: n("porch.side"),
-                bind_verb: n("porch.side_bind"),
-                conversation_purpose: n("porch.conversation"),
-            },
-        ];
+        ]);
         d.bound_verbs = vec![
-            BoundVerbDecl {
-                verb: n("porch.read"),
-                binding_kind: n("porch.binding"),
-                event: None,
-            },
-            BoundVerbDecl {
-                verb: n("porch.say"),
-                binding_kind: n("porch.binding"),
-                event: Some(EventShape::Text),
-            },
-            BoundVerbDecl {
-                verb: n("porch.press"),
-                binding_kind: n("porch.side"),
-                event: Some(EventShape::RowAndText),
-            },
+            bound("porch.read", "porch.binding", None),
+            bound("porch.say", "porch.binding", Some(EventShape::Text)),
+            bound("porch.press", "porch.side", Some(EventShape::RowAndText)),
         ];
         d.words.error_words = relay_words::ALL.to_vec();
         d
     }
 
-    fn bell() -> Declaration {
+    fn bell(binding: &'static str) -> Declaration {
         let mut d = Declaration::new(n("bell"), Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
+        d.effects.push(EffectDecl {
             name: n("bell.rows"),
             guarded: false,
-        }];
-        d.verbs = vec![write("bell.stop", "bell.rows")];
-        d.bound_verbs = vec![BoundVerbDecl {
-            verb: n("bell.stop"),
-            binding_kind: n("porch.binding"),
-            event: Some(EventShape::Bare),
-        }];
+        });
+        d.verbs.push(write("bell.stop", "bell.rows"));
+        d.bound_verbs
+            .push(bound("bell.stop", binding, Some(EventShape::Bare)));
         d.words.error_words = vec![
             relay_words::RELAY_DENIED,
             relay_words::RELAY_BAD_SOURCE,
@@ -338,7 +326,8 @@ mod tests {
 
     #[test]
     fn valid_room_bindings_and_cross_pack_bound_verbs_build_and_share_relay_words() {
-        let tables = put_together(&core(), &[porch(), bell()]).expect("puts together");
+        let tables = put_together(&core(), &[porch(), bell("porch.binding")]).unwrap();
+        assert!(tables.waiting.is_empty());
         assert_eq!(tables.room_bindings.len(), 2);
         let entry = &tables.room_bindings[&n("porch.binding")];
         assert_eq!(entry.owner, n("porch"));
@@ -352,227 +341,131 @@ mod tests {
                 conversation_purpose: n("porch.conversation"),
             })
         );
-        assert_eq!(
-            tables.verbs.get(&n("porch.read")).unwrap().room_seat,
-            Some(RoomSeatVerb::Bound {
-                binding_kind: n("porch.binding"),
-                event: None,
-            })
-        );
-        assert_eq!(
-            tables.verbs.get(&n("bell.stop")).unwrap().room_seat,
-            Some(RoomSeatVerb::Bound {
-                binding_kind: n("porch.binding"),
-                event: Some(EventShape::Bare),
-            })
-        );
-        assert!(tables.waiting.is_empty());
+        for (verb, event) in [
+            ("porch.read", None),
+            ("porch.say", Some(EventShape::Text)),
+            ("bell.stop", Some(EventShape::Bare)),
+        ] {
+            assert_eq!(
+                tables.verbs.get(&n(verb)).unwrap().room_seat,
+                Some(RoomSeatVerb::Bound {
+                    binding_kind: n("porch.binding"),
+                    event
+                }),
+                "{verb}"
+            );
+        }
+    }
 
-        // Cross-pack bound verb waits cleanly when the binding owner is not in the build.
-        let alone = put_together(&core(), &[bell()]).expect("bell alone builds");
-        assert!(
-            alone
-                .waiting
-                .iter()
-                .any(|u| u.name == n("porch.binding") && u.by == n("bell.stop"))
-        );
+    #[test]
+    fn bell_waits_for_a_missing_pack_or_binding_but_cannot_bind_a_core_kind() {
+        for (kind, packs) in [
+            ("porch.binding", vec![bell("porch.binding")]),
+            ("porch.plain", vec![porch(), bell("porch.plain")]),
+        ] {
+            let tables = put_together(&core(), &packs).unwrap();
+            assert!(
+                tables
+                    .waiting
+                    .iter()
+                    .any(|u| u.name == n(kind) && u.by == n("bell.stop"))
+            );
+        }
+        refused_with(validate(&bell("memory.entity")), words::UNKNOWN_REFERENCE);
     }
 
     #[test]
     fn room_binding_validation_refuses_undeclared_wrong_shape_and_mismatched_verbs() {
-        // Undeclared kind in room_bindings.
-        let mut missing_kind = porch();
-        missing_kind.room_bindings[0].kind = n("porch.ghost");
-        missing_kind.bound_verbs[0].binding_kind = n("porch.ghost");
-        missing_kind.bound_verbs[1].binding_kind = n("porch.ghost");
-        assert_eq!(
-            validate(&missing_kind).unwrap_err().word,
-            words::UNKNOWN_REFERENCE
-        );
-
-        // Foreign kind in room_bindings.
-        let mut foreign_kind = porch();
-        foreign_kind.room_bindings[0].kind = n("talk.relay.binding");
-        assert_eq!(
-            validate(&foreign_kind).unwrap_err().word,
-            words::NOT_UNDER_OWN_NAME
-        );
-
-        // Non-table kind in room_bindings.
-        let mut entity_kind = porch();
-        entity_kind.kinds[0] = KindDecl::new(
-            n("porch.binding"),
-            core_rows::memory::TABLE_ENTITY,
-            Shape::Entity {
-                document: Some(DocumentForm::Text),
-            },
-        );
-        assert_eq!(
-            validate(&entity_kind).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        // Read verb as bind_verb.
-        let mut read_bind = porch();
-        read_bind.room_bindings[0].bind_verb = n("porch.read");
-        read_bind.bound_verbs.remove(0);
-        assert_eq!(validate(&read_bind).unwrap_err().word, words::ROOM_BINDING);
-
-        // Read bound verb carrying an event, and write bound verb carrying none.
-        let mut read_with_event = porch();
-        read_with_event.bound_verbs[0].event = Some(EventShape::Bare);
-        assert_eq!(
-            validate(&read_with_event).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        let mut write_without_event = porch();
-        write_without_event.bound_verbs[1].event = None;
-        assert_eq!(
-            validate(&write_without_event).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        // Bind verb also listed in bound_verbs.
-        let mut dual = porch();
-        dual.bound_verbs.push(BoundVerbDecl {
-            verb: n("porch.bind"),
-            binding_kind: n("porch.side"),
-            event: Some(EventShape::Bare),
+        use words::{NOT_UNDER_OWN_NAME, ROOM_BINDING, UNKNOWN_REFERENCE};
+        rejects(porch(), UNKNOWN_REFERENCE, |d| {
+            d.room_bindings[0].kind = n("porch.ghost");
+            for v in &mut d.bound_verbs[..2] {
+                v.binding_kind = n("porch.ghost");
+            }
         });
-        assert_eq!(validate(&dual).unwrap_err().word, words::ROOM_BINDING);
-
-        // Bound verb naming a kind of another pack not yet in room_bindings waits (e.g. an older
-        // version of the other pack before it declared room bindings); a core kind is refused.
-        let mut waiting_foreign = bell();
-        waiting_foreign.bound_verbs[0].binding_kind = n("porch.plain");
-        let built = put_together(&core(), &[porch(), waiting_foreign]).expect("waits for upgrade");
-        assert!(
-            built
-                .waiting
-                .iter()
-                .any(|u| u.name == n("porch.plain") && u.by == n("bell.stop"))
-        );
-
-        let mut core_kind = bell();
-        core_kind.bound_verbs[0].binding_kind = n("memory.entity");
-        assert_eq!(
-            validate(&core_kind).unwrap_err().word,
-            words::UNKNOWN_REFERENCE
-        );
-
-        // Pack declaring neither list cannot claim relay refusal words.
+        rejects(porch(), NOT_UNDER_OWN_NAME, |d| {
+            d.room_bindings[0].kind = n("talk.relay.binding")
+        });
+        rejects(porch(), ROOM_BINDING, |d| {
+            d.kinds[0] = KindDecl::new(
+                n("porch.binding"),
+                core_rows::memory::TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            );
+        });
+        rejects(porch(), ROOM_BINDING, |d| {
+            d.room_bindings[0].bind_verb = n("porch.read");
+            d.bound_verbs.remove(0);
+        });
+        rejects(porch(), ROOM_BINDING, |d| {
+            d.bound_verbs[0].event = Some(EventShape::Bare)
+        });
+        rejects(porch(), ROOM_BINDING, |d| d.bound_verbs[1].event = None);
+        rejects(porch(), ROOM_BINDING, |d| {
+            d.bound_verbs
+                .push(bound("porch.bind", "porch.side", Some(EventShape::Bare)));
+        });
+        rejects(porch(), NOT_UNDER_OWN_NAME, |d| {
+            d.words.error_words.clear();
+            d.words.receipt_words.push(relay_words::RELAY_DENIED);
+        });
         let mut plain = Declaration::new(n("plain"), Version::new(0, 1, 0));
-        plain.words.error_words = vec![relay_words::RELAY_DENIED];
-        assert_eq!(
-            validate(&plain).unwrap_err().word,
-            words::NOT_UNDER_OWN_NAME
-        );
+        plain.words.error_words.push(relay_words::RELAY_DENIED);
+        refused_with(validate(&plain), NOT_UNDER_OWN_NAME);
+    }
 
-        // Nor can a room-binding pack put a relay refusal word in receipt_words.
-        let mut receipt = porch();
-        receipt.words.error_words.clear();
-        receipt.words.receipt_words = vec![relay_words::RELAY_DENIED];
-        assert_eq!(
-            validate(&receipt).unwrap_err().word,
-            words::NOT_UNDER_OWN_NAME
+    fn set_power(d: &mut Declaration, verb: &'static str, power: &'static str) {
+        d.verbs
+            .iter_mut()
+            .find(|v| v.name == n(verb))
+            .unwrap()
+            .power = n(power);
+    }
+
+    #[test]
+    fn a_risky_setting_power_is_refused_for_bound_but_allowed_for_unbound_verbs() {
+        let mut d = porch();
+        d.keys.push(
+            KeyDecl::new(
+                n("porch.risky"),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::NotComparable,
+            )
+            .risky(),
         );
+        let power = "setting.key.porch.risky";
+        d.verbs.push(write("porch.tweak", "porch.rows"));
+        set_power(&mut d, "porch.tweak", power);
+        validate(&d).expect("unbound verb");
+        d.verbs.pop();
+        set_power(&mut d, "porch.say", power);
+        refused_with(validate(&d), words::ROOM_BINDING);
     }
 
     #[test]
     fn bound_verb_powers_refuse_reserved_and_cross_boundary_sharing_and_allow_same_binding_sharing()
     {
-        use core_decls::setting::{CompareRule, KeyDecl, Value};
-
-        // 1. A bound verb declaring `power = setting.key.<own_risky_key>` is refused by `validate`
-        //    (even though an unbound verb declaring the same own risky setting key is valid).
-        let risky_key = KeyDecl::new(
-            n("porch.risky"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::NotComparable,
-        )
-        .risky();
-        let risky_power = n("setting.key.porch.risky");
-
-        let mut unbound_risky = porch();
-        unbound_risky.keys.push(risky_key.clone());
-        let mut plain_risky = write("porch.tweak", "porch.rows");
-        plain_risky.power = risky_power.clone();
-        unbound_risky.verbs.push(plain_risky);
-        assert!(
-            validate(&unbound_risky).is_ok(),
-            "control: unbound verb with own risky setting key power still validates"
-        );
-
-        let mut bound_risky = porch();
-        bound_risky.keys.push(risky_key);
-        bound_risky
-            .verbs
-            .iter_mut()
-            .find(|v| v.name == n("porch.say"))
-            .unwrap()
-            .power = risky_power;
-        assert_eq!(
-            validate(&bound_risky).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        // 2. Sharing one power between a bound verb and an unbound verb (or a bind verb) is refused.
-        let mut shared_unbound = porch();
-        let mut extra = read("porch.other");
-        extra.power = n("porch.read");
-        shared_unbound.verbs.push(extra);
-        assert_eq!(
-            validate(&shared_unbound).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        let mut shared_with_bind = porch();
-        shared_with_bind
-            .verbs
-            .iter_mut()
-            .find(|v| v.name == n("porch.bind"))
-            .unwrap()
-            .power = n("porch.say");
-        assert_eq!(
-            validate(&shared_with_bind).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        // 3. Sharing one power between verbs bound to two different `binding_kind`s is refused.
-        let mut shared_cross_binding = porch();
-        shared_cross_binding
-            .verbs
-            .iter_mut()
-            .find(|v| v.name == n("porch.press"))
-            .unwrap()
-            .power = n("porch.say");
-        assert_eq!(
-            validate(&shared_cross_binding).unwrap_err().word,
-            words::ROOM_BINDING
-        );
-
-        // 4. Two verbs bound to the SAME `binding_kind` sharing one non-reserved pack power still
-        //    validate and build cleanly.
-        let mut shared_same_binding = porch();
-        let shared = n("porch.read");
-        shared_same_binding
-            .verbs
-            .iter_mut()
-            .find(|v| v.name == n("porch.say"))
-            .unwrap()
-            .power = shared.clone();
-        assert!(validate(&shared_same_binding).is_ok());
-        let tables =
-            put_together(&core(), &[shared_same_binding]).expect("same-binding sharing builds");
-        assert_eq!(
-            tables.verbs.get(&n("porch.read")).unwrap().decl.power,
-            shared
-        );
-        assert_eq!(
-            tables.verbs.get(&n("porch.say")).unwrap().decl.power,
-            shared
-        );
+        rejects(porch(), words::ROOM_BINDING, |d| {
+            d.verbs.push(read("porch.other"));
+            set_power(d, "porch.other", "porch.read");
+        });
+        for verb in ["porch.bind", "porch.press"] {
+            rejects(porch(), words::ROOM_BINDING, |d| {
+                set_power(d, verb, "porch.say")
+            });
+        }
+        let mut same = porch();
+        set_power(&mut same, "porch.say", "porch.read");
+        validate(&same).unwrap();
+        let tables = put_together(&core(), &[same]).unwrap();
+        for verb in ["porch.read", "porch.say"] {
+            assert_eq!(
+                tables.verbs.get(&n(verb)).unwrap().decl.power,
+                n("porch.read")
+            );
+        }
     }
 }

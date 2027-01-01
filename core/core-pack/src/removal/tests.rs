@@ -2,13 +2,8 @@
 use super::{removal, route_open};
 use crate::catalogue::{PackState, install, live_held, read_row};
 use crate::declaration::{PortDecl, Version};
-use crate::tests::{apply, notes, place, refused_with, store_with_core};
+use crate::tests::{apply, n, notes, place, refused_with, store_with_core};
 use crate::words::ROUTE_HALTED;
-use core_base::register::Name;
-
-fn n(s: &'static str) -> Name {
-    Name::new(s)
-}
 
 #[test]
 fn pk7_a_removal_halts_the_packs_routes_in_the_write_that_takes_it_out() {

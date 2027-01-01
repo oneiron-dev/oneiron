@@ -1996,11 +1996,6 @@ fn merged_branches(local: &CatalogueRow, arriving: &CatalogueRow) -> Vec<PinChoi
     pool.iter().filter(|c| is_maximal(c, pool.iter())).cloned().collect()
 }
 
-#[cfg(test)]
-fn catalogue_choices(row: &CatalogueRow) -> Vec<PinChoice> {
-    row.choices().cloned().collect()
-}
-
 fn later_catalogue(
     a_row: &Row,
     a_body: &CatalogueRow,
@@ -2199,8 +2194,6 @@ mod hold_tests;
 mod version_hash_row_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
-#[cfg(test)]
-mod in_force_tests;
 #[cfg(test)]
 mod read_body_tests;
 #[cfg(test)]

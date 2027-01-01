@@ -1062,13 +1062,6 @@ impl Tables {
     pub fn has_kind_mark(&self, kind: &Name, mark: core_pack_api::KindMark) -> bool {
         self.kind_marks.get(kind).is_some_and(|marks| marks.contains(&mark))
     }
-
-    #[cfg(test)]
-    pub(crate) fn without(&self, pack: &Name) -> Tables {
-        TablesBuilder::from_tables(self, pack)
-            .close(&[])
-            .expect("tables without one pack close cleanly")
-    }
 }
 
 

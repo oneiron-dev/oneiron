@@ -1,14 +1,10 @@
 //! PK17, PK20, PK21, PK22 for the hooks at one point.
 use super::{AtPoint, Notice, Owed, Stop, Taken};
-use crate::build::{HookEntry};
+use crate::tests::n;
+use crate::HookEntry;
 use crate::declaration::{ContentHash, HookAt, HookDecl, OutcomeKind, Phase, VerbPattern, VerbSelector};
-use core_base::register::Name;
 use core_pack_api::{HookEnd, HookOutcome};
 use proptest::prelude::*;
-
-fn n(s: &'static str) -> Name {
-    Name::new(s)
-}
 
 fn hook(name: &'static str, phase: Phase, outcomes: &[OutcomeKind]) -> HookEntry {
     let on = VerbSelector { verbs: vec![VerbPattern::Under(n("mail"))], keys: vec![] };
@@ -34,10 +30,6 @@ fn pk20_a_before_hooks_rewrite_or_skip_takes_effect_before_the_body_and_nothing_
     assert_eq!(point.stop, Some(Stop::Skip { hook: n("guard.skip"), reason: "kept out".into() }));
     assert!(point.notices.is_empty(), "a hook after the stop is not heard");
 
-    // A decision at a step its hook is not declared for, or an outcome its declaration does not name: the hook failed
-    // and nothing it returned applies. A BLOCKING hook (it declares `Skip` or `Ask`) that fails stops the act: a
-    // before-point does not go on unguarded. Any other fails open: a notice by its name, and the act goes on. It is
-    // the rule the Gate's own loop before a verb runs by (`blocks`).
     let after = hook("guard.after", Phase::After, &[AddNote]);
     let mut point = AtPoint::before(b"as sent".to_vec());
     assert_eq!(point.take(&after, HookEnd::Returned(vec![HookOutcome::AddNote("wrong step".into())])), Taken::Same);
@@ -49,8 +41,7 @@ fn pk20_a_before_hooks_rewrite_or_skip_takes_effect_before_the_body_and_nothing_
         assert_eq!(point.take(&skip, end), Taken::Stopped);
         assert_eq!((point.stop, point.bytes.as_slice()), (Some(Stop::Failed { hook: n("guard.skip") }), &b"as sent"[..]));
     }
-    assert!((super::blocks(&skip.decl), super::blocks(&note.decl), super::blocks(&rewrite.decl)) == (true, false, false));
-    // A hook that could not start did not fail: the act goes on.
+    assert_eq!([&skip, &note, &rewrite].map(|h| super::blocks(&h.decl)), [true, false, false]);
     let mut point = AtPoint::before(b"as sent".to_vec());
     assert_eq!(point.take(&skip, HookEnd::CouldNotStart { why: "no body here".into() }), Taken::Same);
     assert_eq!((point.stop, point.notices), (None, vec![Notice::CouldNotStart { hook: n("guard.skip") }]));

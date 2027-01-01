@@ -1,13 +1,8 @@
 //! Card T15 and PK10 at the build and at install: each sort of reference, with the right prefix, that its table lacks.
 use super::{check_install, put_together};
 use crate::declaration::{Access, Declaration, EffectDecl, Undo, VerbDecl, Version};
-use crate::tests::{core, mail, notes, refused_with};
+use crate::tests::{core, mail, n, notes, refused_with};
 use crate::words::UNKNOWN_REFERENCE;
-use core_base::register::Name;
-
-fn n(s: &'static str) -> Name {
-    Name::new(s)
-}
 
 fn with_class(class: &'static str) -> Declaration {
     let mut d = mail(Version::new(1, 0, 0));
