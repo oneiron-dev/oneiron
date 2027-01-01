@@ -831,6 +831,18 @@ pub struct Folded {
 }
 
 impl Folded {
+    fn push_char(&mut self, place: CharId, shown: Option<char>, need: FoldNeed) {
+        if need.order {
+            self.order.push((place, shown.is_some()));
+        }
+        if let Some(c) = shown {
+            self.text.push(c);
+            if need.places {
+                self.places.push(place);
+            }
+        }
+    }
+
     /// This fold as a read of the version `at` gives it.
     pub(crate) fn into_read(self, at: Version) -> DocumentRead {
         DocumentRead {
@@ -937,6 +949,25 @@ fn run_char_index(gens: Option<&[(u32, u32)]>, pos: u32) -> u32 {
     pos
 }
 
+/// Merge adjacent as well as overlapping deletes. A generation is fully deleted
+/// exactly when one merged span covers it, even if several edits removed it.
+fn merged_deletes<'a>(ops: impl Iterator<Item = &'a DocumentOp>) -> Vec<CharSpan> {
+    let mut spans: Vec<_> = ops
+        .flat_map(|op| &op.delete)
+        .filter(|span| span.from < span.to)
+        .copied()
+        .collect();
+    spans.sort_unstable();
+    spans.dedup_by(|next, previous| {
+        if next.op != previous.op || next.from > previous.to {
+            return false;
+        }
+        previous.to = previous.to.max(next.to);
+        true
+    });
+    spans
+}
+
 /// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
 /// closed under cause (see [`closure`]). A run of inserted characters goes just after its anchor, before every run
 /// anchored there by a shallower operation, and two runs of one depth go in the order of their ids, highest first:
@@ -961,17 +992,14 @@ fn fold_places(
         chosen.insert(*id, ops.get(id)?);
     }
     let depth = depths(chosen.iter())?;
-    // Index runs instead of individual characters in long documents.
     let base_places: HashSet<CharId> = base.iter().map(|(place, _)| *place).collect();
     // In causal order, so an anchor is placed before every run that hangs on it.
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort_unstable();
-    // Which operations are placed: an anchor is a character of the base or of an operation placed before.
-    let mut op_gens: HashMap<OpId, Vec<(u32, u32)>> = HashMap::new();
     let mut lens: HashMap<OpId, u32> = HashMap::with_capacity(in_order.len());
-    let mut placed: Vec<(u64, OpId, &DocumentOp, u32)> = Vec::with_capacity(in_order.len());
-    let mut skipped: Vec<OpId> = Vec::new();
-    for (d, id) in in_order {
+    let mut placed = Vec::with_capacity(in_order.len());
+    let mut skipped = Vec::new();
+    for (_, id) in in_order {
         let op = chosen[&id];
         let insert_len = u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX);
         let op_splits = redaction_splits.get(&id).map_or(&[][..], Vec::as_slice);
@@ -987,157 +1015,98 @@ fn fold_places(
             continue;
         }
         lens.insert(id, len);
-        if let Some(gens) = gens {
-            op_gens.insert(id, gens);
-        }
-        placed.push((d, id, op, len));
+        placed.push((id, op, len, gens));
     }
-    // Every span of every placed operation, merged: the characters of each operation it hides.
-    let mut spans: Vec<(OpId, u32, u32)> = placed
-        .iter()
-        .flat_map(|(_, _, op, _)| &op.delete)
-        .map(|s| (s.op, s.from, s.to))
+
+    let spans = merged_deletes(placed.iter().map(|(_, op, _, _)| *op));
+    let deletes: HashMap<_, _> = spans
+        .chunk_by(|a, b| a.op == b.op)
+        .map(|group| (group[0].op, group))
         .collect();
-    spans.sort_unstable();
-    let mut merged: Vec<(OpId, u32, u32)> = Vec::with_capacity(spans.len());
-    let mut hidden: HashMap<OpId, u32> = HashMap::new();
-    let mut prior_hidden: HashMap<OpId, Vec<u32>> = HashMap::new();
-    let mut walked: Option<(OpId, u32)> = None;
-    for (op, from, to) in spans {
-        let from = match walked {
-            Some((of, until)) if of == op => from.max(until),
-            _ => from,
-        };
-        if from < to {
-            let len = lens.get(&op).copied().unwrap_or(0);
-            *hidden.entry(op).or_default() += to.min(len).saturating_sub(from);
-            if !op_gens.is_empty()
-                && let Some(gens) = op_gens.get(&op)
-            {
-                let emptied = chosen[&op].emptied;
-                if from < emptied {
-                    let prior_count = gens.iter().take_while(|&&(_, hi)| hi <= emptied).count();
-                    let counts = prior_hidden
-                        .entry(op)
-                        .or_insert_with(|| vec![0u32; prior_count]);
-                    for (slot, &(lo, hi)) in counts.iter_mut().zip(&gens[..prior_count]) {
-                        let overlap_lo = from.max(lo);
-                        let overlap_hi = to.min(hi);
-                        if overlap_lo < overlap_hi {
-                            *slot += overlap_hi - overlap_lo;
-                        }
-                    }
-                }
-            }
-            merged.push((op, from, to));
-            walked = Some((op, to));
-        }
-    }
+    let deleted = |id: &OpId| deletes.get(id).copied().unwrap_or_default();
     let hangs: HashSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
-    // Keep undeleted runs borrowed directly from `DocumentOp::insert` and only materialize
-    // `Vec<Option<char>>` when a delete span hits a run or a redaction needs hidden slots.
+
+    struct Run<'a> {
+        id: OpId,
+        len: u32,
+        gens: Option<RedactionRanges>,
+        data: RunData<'a>,
+    }
     enum RunData<'a> {
-        Live(&'a str, u32),
-        Emptied(u32),
+        Live(&'a str),
+        // Only the newest generation can show. Older slots remain addressable
+        // up to Run::len without allocating one empty slot per hidden character.
         Sparse(Vec<Option<char>>),
     }
-    impl RunData<'_> {
-        fn len(&self) -> usize {
-            match self {
-                RunData::Live(_, len) | RunData::Emptied(len) => *len as usize,
-                RunData::Sparse(chars) => chars.len(),
-            }
-        }
-    }
-    let mut runs: Vec<(OpId, RunData<'_>, Option<RedactionRanges>)> =
-        Vec::with_capacity(placed.len());
+
+    let mut runs = Vec::with_capacity(placed.len());
     let mut run_of: HashMap<OpId, usize> = HashMap::with_capacity(placed.len());
-    let mut kids: HashMap<Option<CharId>, Vec<(u64, OpId, usize)>> = HashMap::new();
+    // Run indices retain (depth, id) order. The stack visits the last sibling first.
+    let mut kids: HashMap<Option<CharId>, Vec<usize>> = HashMap::new();
     let mut est_bytes = base.len();
     let mut est_live = base.len();
     let mut est_all = base.len();
-    for (d, id, op, len) in placed {
-        let hid = hidden.get(&id).copied().unwrap_or(0);
-        let gens = if op_gens.is_empty() {
-            None
-        } else {
-            op_gens.remove(&id)
-        };
+    for (id, op, len, gens) in placed {
+        let spans = deleted(&id);
+        let hidden: u32 = spans
+            .iter()
+            .map(|s| s.to.min(len).saturating_sub(s.from))
+            .sum();
         let prior_any_deleted = gens.as_ref().is_some_and(|gens| {
-            prior_hidden.get(&id).is_some_and(|counts| {
-                gens.iter()
-                    .zip(counts.iter())
-                    .any(|(&(lo, hi), &del)| hi <= op.emptied && del >= hi - lo)
+            gens.iter().any(|&(lo, hi)| {
+                hi <= op.emptied && spans.iter().any(|s| s.from <= lo && hi <= s.to)
             })
         });
-        let emptied_blank = (op.emptied > 0 && op.insert.is_empty()) || prior_any_deleted;
-        let gone = emptied_blank || hid >= len;
-        if len == 0 || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id))) {
+        let gone = op.insert.is_empty() || prior_any_deleted || hidden >= len;
+        if len == 0
+            || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id)))
+        {
             continue;
         }
-        let data = if emptied_blank {
-            RunData::Emptied(len)
-        } else if op.emptied > 0 {
-            // Walk the newest replacement before all hidden prior generations. Anchors in any
-            // prior generation keep their indexes and stay in newest-first generation order.
-            let mut chars: Vec<Option<char>> = op.insert.chars().map(Some).collect();
-            chars.resize(len as usize, None);
-            RunData::Sparse(chars)
-        } else {
+        if op.emptied == 0 {
             est_bytes = est_bytes.saturating_add(op.insert.len());
-            est_live = est_live.saturating_add(len.saturating_sub(hid) as usize);
-            RunData::Live(&op.insert, len)
+            est_live = est_live.saturating_add(len.saturating_sub(hidden) as usize);
+        }
+        let data = if gone {
+            RunData::Sparse(Vec::new())
+        } else if op.emptied == 0 && spans.is_empty() {
+            RunData::Live(&op.insert)
+        } else {
+            let mut chars: Vec<_> = op.insert.chars().map(Some).collect();
+            for span in spans {
+                for index in span.from.max(op.emptied)..span.to.min(len) {
+                    chars[(index - op.emptied) as usize] = None;
+                }
+            }
+            RunData::Sparse(chars)
         };
         if need.order {
             est_all = est_all.saturating_add(len as usize);
         }
-        kids.entry(op.after).or_default().push((d, id, runs.len()));
+        kids.entry(op.after).or_default().push(runs.len());
         run_of.insert(id, runs.len());
-        runs.push((id, data, gens));
+        runs.push(Run {
+            id,
+            len,
+            gens,
+            data,
+        });
     }
-    for k in kids.values_mut() {
-        k.sort_unstable();
-    }
-    // The merged spans, walked over the characters that exist: of a run, or of the base.
-    let mut base_hidden: HashMap<OpId, Vec<(u32, u32)>> = HashMap::new();
-    for (op, from, to) in merged {
-        if let Some(&r) = run_of.get(&op) {
-            let (_, data, gens) = &mut runs[r];
-            if let RunData::Live(text, _) = data {
-                *data = RunData::Sparse(text.chars().map(Some).collect());
-            }
-            if let RunData::Sparse(chars) = data {
-                let len = chars.len() as u32;
-                let gens = gens.as_deref();
-                for idx in from..to.min(len) {
-                    chars[run_pos_of(gens, idx) as usize] = None;
-                }
-            }
-        }
-        if !base.is_empty() {
-            base_hidden.entry(op).or_default().push((from, to));
-        }
-    }
+
     let base_shown = |place: &CharId, c: Option<char>| {
-        if base_hidden.is_empty() {
-            c
-        } else {
-            c.filter(|_| {
-                base_hidden.get(&place.op).is_none_or(|spans| {
-                    !spans
-                        .iter()
-                        .any(|(from, to)| *from <= place.index && place.index < *to)
-                })
-            })
-        }
+        c.filter(|_| {
+            !deleted(&place.op)
+                .iter()
+                .any(|span| span.from <= place.index && place.index < span.to)
+        })
     };
     // Where a run stops to give way to the runs that hang on one of its characters: walk positions, in order.
     let mut stops: Vec<Vec<u32>> = vec![Vec::new(); runs.len()];
     let mut base_stops: HashSet<CharId> = HashSet::new();
     for at in kids.keys().flatten() {
         match run_of.get(&at.op) {
-            Some(&r) if (at.index as usize) < runs[r].1.len() => {
-                stops[r].push(run_pos_of(runs[r].2.as_deref(), at.index));
+            Some(&r) if at.index < runs[r].len => {
+                stops[r].push(run_pos_of(runs[r].gens.as_deref(), at.index));
             }
             _ if !base.is_empty() => {
                 base_stops.insert(*at);
@@ -1148,8 +1117,7 @@ fn fold_places(
     for s in &mut stops {
         s.sort_unstable();
     }
-    // The walk: a run goes just after its anchor, before every run anchored there by a shallower operation, and two
-    // runs of one depth in the order of their ids, highest first; the anchor's own next character comes after them.
+
     enum Frame {
         Base(usize),
         Run(usize, u32),
@@ -1163,7 +1131,7 @@ fn fold_places(
     let mut stack: Vec<Frame> = Vec::new();
     let push = |stack: &mut Vec<Frame>, at: Option<CharId>| {
         if let Some(k) = kids.get(&at) {
-            stack.extend(k.iter().map(|(_, _, r)| Frame::Run(*r, 0)));
+            stack.extend(k.iter().map(|&r| Frame::Run(r, 0)));
         }
     };
     if !base.is_empty() {
@@ -1174,16 +1142,7 @@ fn fold_places(
         match frame {
             Frame::Base(mut i) => loop {
                 let (place, c) = base[i];
-                let shown = base_shown(&place, c);
-                if need.order {
-                    folded.order.push((place, shown.is_some()));
-                }
-                if let Some(c) = shown {
-                    folded.text.push(c);
-                    if need.places {
-                        folded.places.push(place);
-                    }
-                }
+                folded.push_char(place, base_shown(&place, c), need);
                 i += 1;
                 if !base_stops.is_empty() && base_stops.contains(&place) {
                     if i < base.len() {
@@ -1197,92 +1156,53 @@ fn fold_places(
                 }
             },
             Frame::Run(r, from) => {
-                let (id, data, gens) = (&runs[r].0, &runs[r].1, runs[r].2.as_deref());
-                let run_len = data.len();
-                let stop = stops[r].get(stops[r].partition_point(|s| *s < from)).copied();
-                let to = stop.map_or(run_len, |s| s as usize + 1);
-                let from_u = from as usize;
-                match data {
-                    RunData::Live(text, len) => {
-                        let ascii = text.len() == *len as usize;
-                        if !need.places && !need.order {
-                            if from_u == 0 && to == run_len {
-                                folded.text.push_str(text);
-                            } else if ascii {
-                                folded.text.push_str(&text[from_u..to]);
-                            } else {
-                                for c in text.chars().skip(from_u).take(to - from_u) {
-                                    folded.text.push(c);
-                                }
-                            }
-                        } else if ascii {
-                            folded.text.push_str(&text[from_u..to]);
-                            if need.places {
-                                for index in from_u..to {
-                                    folded.places.push(CharId { op: *id, index: index as u32 });
-                                }
-                            }
-                            if need.order {
-                                for index in from_u..to {
-                                    let place = CharId { op: *id, index: index as u32 };
-                                    folded.order.push((place, true));
-                                }
-                            }
+                let run = &runs[r];
+                let place = |pos| CharId {
+                    op: run.id,
+                    index: run_char_index(run.gens.as_deref(), pos),
+                };
+                let stop = stops[r]
+                    .get(stops[r].partition_point(|s| *s < from))
+                    .copied();
+                let to = stop.map_or(run.len, |s| s + 1);
+                let start = from as usize;
+                let end = to as usize;
+                match &run.data {
+                    RunData::Live(text) => {
+                        if from == 0 && to == run.len {
+                            folded.text.push_str(text);
+                        } else if text.len() == run.len as usize {
+                            folded.text.push_str(&text[start..end]);
                         } else {
-                            for (offset, c) in text.chars().skip(from_u).take(to - from_u).enumerate() {
-                                let place = CharId { op: *id, index: (from_u + offset) as u32 };
-                                folded.text.push(c);
-                                if need.places {
-                                    folded.places.push(place);
-                                }
-                                if need.order {
-                                    folded.order.push((place, true));
-                                }
-                            }
+                            folded
+                                .text
+                                .extend(text.chars().skip(start).take(end - start));
                         }
-                    }
-                    RunData::Emptied(_) => {
+                        let places = (from..to).map(|index| CharId { op: run.id, index });
+                        if need.places {
+                            folded.places.extend(places.clone());
+                        }
                         if need.order {
-                            for pos in from_u..to {
-                                folded.order.push((
-                                    CharId {
-                                        op: *id,
-                                        index: run_char_index(gens, pos as u32),
-                                    },
-                                    false,
-                                ));
-                            }
+                            folded.order.extend(places.map(|place| (place, true)));
                         }
                     }
                     RunData::Sparse(chars) => {
-                        for (pos, c) in chars.iter().enumerate().take(to).skip(from_u) {
-                            let place = CharId {
-                                op: *id,
-                                index: run_char_index(gens, pos as u32),
-                            };
-                            if need.order {
-                                folded.order.push((place, c.is_some()));
-                            }
-                            if let Some(c) = c {
-                                folded.text.push(*c);
-                                if need.places {
-                                    folded.places.push(place);
-                                }
-                            }
+                        let end = if need.order {
+                            end
+                        } else {
+                            end.min(chars.len())
+                        };
+                        for pos in start..end {
+                            let shown = chars.get(pos).copied().flatten();
+                            folded.push_char(place(pos as u32), shown, need);
                         }
                     }
                 }
                 if let Some(s) = stop {
-                    if (s as usize) + 1 < run_len {
-                        stack.push(Frame::Run(r, s + 1));
+                    if to < run.len {
+                        stack.push(Frame::Run(r, to));
                     }
-                    push(
-                        &mut stack,
-                        Some(CharId {
-                            op: *id,
-                            index: run_char_index(gens, s),
-                        }),
-                    );
+                    push(&mut stack, Some(place(s)));
                 }
             }
         }
