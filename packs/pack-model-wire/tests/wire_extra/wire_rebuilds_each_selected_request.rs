@@ -366,74 +366,38 @@ fn a_cloned_voice_is_made_looked_for_page_by_page_and_deleted_as_planned() {
         route,
         provider_voice_id: "b".into(),
     };
+    let plan = |entry: &str, part: Name, args: Vec<u8>| {
+        let recipe = wire.clone_entry(entry);
+        let (plan, values) = window(recipe.clone(), part.clone(), std::slice::from_ref(&args));
+        let (duplicate, twice) = window(recipe, part, &[args.clone(), args]);
+        let duplicates = without(&duplicate, &[]);
+        assert_eq!(body(wire).window_request(&cx(100), &duplicates, &twice, &[]), None);
+        (plan, values)
+    };
+    let (make, values) = plan("clone_make", names::CLONE_MAKE, encode(&make));
+    sent(wire, &without(&make, &[]), &values, &[far(200, &json!({ "id": "b" }))]);
+
+    let (look, values) = plan("clone_look", names::CLONE_LOOK, encode(&look));
+    let kept = without(&look, &[]);
     let page = |id: &str, marker: &str, more: bool| {
-        far(
-            200,
-            &json!({ "data": [{ "id": id, "description": marker }], "has_more": more }),
-        )
+        let voice = json!({ "id": id, "description": marker });
+        far(200, &json!({ "data": [voice], "has_more": more }))
     };
     let marker = speech_hosted::act_marker(&act);
-    let (first, found) = (page("a", "other", true), page("b", &marker, false));
-    let still_more = page("b", "other", true);
-    let made = far(200, &json!({ "id": "b" }));
-    let gone = far(200, &json!({}));
-    let look = encode(&look);
-    for (entry, part, args, fars) in [
-        ("clone_make", names::CLONE_MAKE, encode(&make), vec![made]),
-        (
-            "clone_look",
-            names::CLONE_LOOK,
-            look.clone(),
-            vec![first.clone(), found],
-        ),
-        // no page past the setting's count
-        (
-            "clone_look",
-            names::CLONE_LOOK,
-            look,
-            vec![first, still_more],
-        ),
-        (
-            "clone_delete",
-            names::CLONE_DELETE,
-            encode(&delete),
-            vec![gone],
-        ),
-    ] {
-        let (plan, values) = window(wire.clone_entry(entry), part.clone(), &[args.clone()]);
-        sent(wire, &without(&plan, &[]), &values, &fars);
-        let (plan, values) = window(wire.clone_entry(entry), part, &[args.clone(), args]);
-        assert_eq!(
-            body(wire).window_request(&cx(100), &without(&plan, &[]), &values, &[]),
-            None
-        );
+    for last in [page("b", &marker, false), page("b", "other", true)] {
+        sent(wire, &kept, &values, &[page("a", "other", true), last]);
     }
-}
 
-/// With no bound of pages set a look is planned page after page; a cursor the list already gave ends the plan, as it
-/// ends the body's own look.
-#[test]
-fn a_look_with_no_bound_set_is_planned_page_after_page_until_the_list_goes_round() {
-    let wire = Wire::SpeechHosted;
-    let look = CloneLook {
-        act: id("the make"),
-        provider: Name::new("provider"),
-        route: route("cartesia.speech", "api.cartesia.ai"),
-    };
-    let entry = wire.clone_entry("clone_look");
-    let (plan, values) = window(entry, names::CLONE_LOOK, &[encode(&look)]);
     let nothing_set = call_of_a_person(Place::whole_world(id("world")), 100, Default::default());
-    let next = |read: &[FarAnswer]| {
-        body(wire).window_request(&nothing_set, &without(&plan, &[]), &values, read)
-    };
-    let page = |voice: usize| {
-        let voice = json!({ "id": format!("voice-{voice}"), "description": "other" });
-        far(200, &json!({ "data": [voice], "has_more": true }))
-    };
-    let mut read: Vec<FarAnswer> = (0..12).map(page).collect();
+    let next = |read: &[FarAnswer]| body(wire).window_request(&nothing_set, &kept, &values, read);
+    let unseen = |n| page(&format!("voice-{n}"), "other", true);
+    let mut read: Vec<_> = (0..12).map(unseen).collect();
     assert!(next(&read).is_some(), "a page after the twelfth");
-    read.push(page(3));
-    assert_eq!(next(&read), None);
+    read.push(unseen(3));
+    assert_eq!(next(&read), None, "the cursor repeated");
+
+    let (delete, values) = plan("clone_delete", names::CLONE_DELETE, encode(&delete));
+    sent(wire, &without(&delete, &[]), &values, &[far(200, &json!({}))]);
 }
 
 /// A request that differs in one field is not the planned one; and what the body would refuse is not planned.

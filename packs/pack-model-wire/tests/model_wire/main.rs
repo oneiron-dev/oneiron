@@ -3,6 +3,8 @@
 
 #[path = "../wire_extra/terminal.rs"]
 mod terminal;
+#[path = "../../../test_agent_pack.rs"]
+pub mod harness;
 #[path = "../../../test_slot.rs"]
 pub mod test_slot;
 

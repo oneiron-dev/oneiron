@@ -1,13 +1,14 @@
-//! A stand-in of the pack that offers `model.slot` (the model pack has not landed): it offers the port with the
-//! names file's forms and has one verb per operation that calls the filler its input names. The walk, the catalogue
-//! and the payer are the model pack's and are not here.
+//! A caller of the real wire fillers on the model slot.
 
+use crate::harness::{Call, installed, probe};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, read_input};
+use core_pack_api::{
+    Answer, BodyForm, Declaration, EffectDecl, PortAnswer, PortCall, PortDecl,
+    PortOperation, Reach, Undo, VerbDecl, Version, read_input,
+};
 use pack_model_wire::forms::names as form;
 use pack_model_wire::{Wire, body, declaration};
 use proofs_host::{Build, Service, Vault};
@@ -47,53 +48,37 @@ pub fn declaration_of_the_caller() -> Declaration {
     d
 }
 
-pub struct Caller(Declaration);
+pub fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("model-wire.tests"), &[b"home"]))
+}
 
-impl CompiledBody for Caller {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(UNREADABLE, "no such verb"))?;
+pub fn vault_reaching(service: &Service, hosts: &[&str]) -> Vault {
+    let caller = declaration_of_the_caller();
+    let verbs = caller.verbs.clone();
+    let handler = probe(&caller, move |Call { name, cx, input, core, .. }| {
+        let verb = verbs.iter().find(|verb| &verb.name == name)
+            .ok_or_else(|| Refusal::new(UNREADABLE, "no such verb"))?;
         let args = read_input(verb, &cx.place, input)?.args;
         let answer = if name == &ATTEMPT {
-            let attempt: Attempt = postcard::from_bytes(&args).map_err(|_| Refusal::new(UNREADABLE, "the attempt"))?;
+            let attempt: Attempt = postcard::from_bytes(&args)
+                .map_err(|_| Refusal::new(UNREADABLE, "the attempt"))?;
             core.call_port(&PortCall::new(SLOT, SERVE).filled_by(attempt.filler), &attempt.request, None)
         } else {
-            let filler: Name = postcard::from_bytes(&args).map_err(|_| Refusal::new(UNREADABLE, "the filler"))?;
+            let filler: Name = postcard::from_bytes(&args)
+                .map_err(|_| Refusal::new(UNREADABLE, "the filler"))?;
             core.call_port(&PortCall::new(SLOT, DESCRIBE).filled_by(filler), &[], None)
         };
         match answer {
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             other => Ok(Answer { output: other.answered()?, ..Answer::default() }),
         }
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-/// The place the tests call at: one whole world.
-pub fn home() -> Place {
-    Place::whole_world(Id::of(Purpose::new("model-wire.tests"), &[b"home"]))
-}
-
-/// A rooted vault with the stand-in caller and every wire, each installed with the core's verb and one tick, whose
-/// provider hosts lead to `service`.
-pub fn vault_reaching(service: &Service, hosts: &[&str]) -> Vault {
-    let mut build = Build::default().with_pack(declaration_of_the_caller(), Caller(declaration_of_the_caller()));
+    });
+    let mut build = Build::default().with_pack(caller, handler);
     for wire in Wire::ALL {
         build = build.with_pack(declaration(wire), body(wire));
     }
     for host in hosts {
         build = build.reaching(host, service);
     }
-    let mut vault = Vault::open(build);
-    vault.install(&declaration_of_the_caller());
-    for wire in Wire::ALL {
-        vault.install(&declaration(wire));
-    }
-    vault
+    installed(build)
 }
