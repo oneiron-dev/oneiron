@@ -353,25 +353,18 @@ fn image_with_blobs_roundtrip_and_zero_blob_format_parity() {
     let note = row(NOTE, "a", &"words");
     let a = note.key.clone();
     put(&mut wh, note);
-    // FileKey seals with fresh randomness: compare the exact plaintext on both legacy paths.
-    for readers in [false, true] {
-        if readers {
-            put(
-                &mut wh,
-                row(NOTE, "b", &"held").with_readers(Some(Readers::named([id("ann")]))),
-            );
-        }
-        let old = key.open(0, &image_of(&store, &key).sealed).unwrap();
-        assert_eq!(
-            old[0],
-            if readers {
-                image::IMAGE_FORMAT_NAMES_READERS
-            } else {
-                33
-            }
-        );
-        assert_eq!(key.open(0, &seal(&[], &[]).unwrap().sealed).unwrap(), old);
-    }
+    // FileKey seals with fresh randomness, so compare the exact plaintext.
+    let legacy = |tag| {
+        let image = image_of(&store, &key);
+        let plain = key.open(0, &image.sealed).unwrap();
+        assert_eq!(plain[0], tag);
+        assert_eq!(key.open(0, &seal(&[], &[]).unwrap().sealed).unwrap(), plain);
+        (image, plain)
+    };
+    legacy(33);
+    let named = Readers::named([id("ann")]);
+    put(&mut wh, row(NOTE, "b", &"held").with_readers(Some(named)));
+    legacy(image::IMAGE_FORMAT_NAMES_READERS);
     let bound = BlobHash::of(b"bound");
     let free = BlobHash::of(b"free");
     let files = [(bound, b"bound".to_vec()), (free, b"free".to_vec())];
@@ -436,6 +429,20 @@ fn image_with_blobs_roundtrip_and_zero_blob_format_parity() {
     unreadable(&files[1..], &bindings);
     unreadable(&[files[0].clone(), files[0].clone()], &bindings);
     unreadable(&[], &[]);
+
+    let held = row(NOTE, "held", &"held words").with_readers(Some(readers::three_terms()));
+    put(&mut wh, held);
+    let (image, plain) = legacy(image::IMAGE_FORMAT_NAMES_READERS);
+    type Before = (Id, u64, Vec<(RowKey, crate::unit::RowBefore)>);
+    assert!(postcard::from_bytes::<Before>(&plain).is_err());
+    let (landed, _) = landed_copy("landed", &image, &key);
+    let back = landed.snapshot();
+    let held_key = RowKey::new(NOTE, b"held".to_vec());
+    assert_eq!(
+        back.get(&held_key).unwrap().readers,
+        Some(readers::three_terms())
+    );
+    assert_eq!(back.get(&a).unwrap().readers, None);
 }
 
 #[test]

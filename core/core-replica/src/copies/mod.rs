@@ -30,8 +30,6 @@ mod compare_tests;
 #[cfg(test)]
 mod legal_tests;
 #[cfg(test)]
-mod legal_readers_tests;
-#[cfg(test)]
 pub(crate) mod handover_arrival_tests;
 
 pub use archive::{

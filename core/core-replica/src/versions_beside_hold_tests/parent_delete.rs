@@ -36,28 +36,13 @@ fn delete(key: &RowKey, kind: Name, stamp: Stamp, parts: Vec<RowKey>) -> Unit {
     Unit::DeleteMark(MarkUnit::new(key, row))
 }
 
-fn restricted(key: &RowKey, stamp: Stamp, lin: &Lineage) -> (RowKey, Row) {
-    let readers = Some(Readers::named([id("alice")]));
-    (
-        lineage_key(key),
-        lineage_row(world("w1"), stamp, lin, readers),
-    )
-}
-
-fn secret() -> Lineage {
-    let source = RowKey::by_id(TABLE_RECORD, id("private"));
-    Lineage {
-        sealed: Some(SealCause::SourceRedacted),
-        ..derived_from(&source)
-    }
-}
-
 fn local(at: u64) -> Stamp {
     stamp_of("b", "alice", at, "unsent")
 }
 
 #[test]
 fn unsent_children_follow_only_the_parent_delete_that_stands() {
+    let secret = restricted_lineage("private");
     let mut live = family(&[DEPENDENT]);
     let w = world("w1");
     let a20 = stamp_of("a", "bob", 20, "delete");
@@ -76,24 +61,18 @@ fn unsent_children_follow_only_the_parent_delete_that_stands() {
         let key = entity_key(eid);
         if eid != sent_id {
             let row = version(&key, local(at), "unsent");
-            expected.push((key.clone(), row, secret(), lifted));
+            expected.push((key.clone(), row, secret.clone(), lifted));
             if lifted {
                 live.seed([clock(&key, local(at), &[a20, local(at)])]);
             }
-            let mark = deletion(&key, a20);
-            let seen = seen_draft(&key, w, &deletion_history(a20, &[])).stamped(&a20);
-            fresh.push(Unit::DeleteMark(MarkUnit::with_beside(
-                mark.key,
-                mark.mark,
-                vec![seen],
-            )));
+            fresh.push(deleted_unit(&key, a20));
         }
         let claim = claim_key(eid, ClaimId::of(&[b"child"]));
         let child = Row::new(BS_CLAIM, w, local(at + 1), b"claim".to_vec());
-        expected.push((claim, child, secret(), lifted));
+        expected.push((claim, child, secret.clone(), lifted));
         let dependent = RowKey::new(DEPENDENT, key.key.clone());
         let row = version(&dependent, local(at + 2), "dependent");
-        let mut lin = secret();
+        let mut lin = secret.clone();
         lin.written_from.insert(key.clone());
         lin.sources.insert(key, SourceMark::Unknown);
         expected.push((dependent, row, lin, lifted));
@@ -105,7 +84,7 @@ fn unsent_children_follow_only_the_parent_delete_that_stands() {
     expected.push((
         rich.clone(),
         Row::new(BS_CLAIM, w, b32, b"main".to_vec()),
-        secret(),
+        secret.clone(),
         false,
     ));
     let c10 = stamp_of("c", "carol", 10, "beside");
@@ -130,11 +109,8 @@ fn unsent_children_follow_only_the_parent_delete_that_stands() {
     ));
     let mut unsent = BTreeSet::new();
     for (key, row, lin, _) in &expected {
-        live.seed([
-            (key.clone(), row.clone()),
-            restricted(key, row.stamp, lin),
-            held_by(key, row.stamp, "alice"),
-        ]);
+        let [lineage, holders] = restricted(key, row.stamp, lin);
+        live.seed([(key.clone(), row.clone()), lineage, holders]);
         unsent.insert(key.clone());
     }
     let view = replace(&mut live, &Carriage::whole_vault(), &fresh, &unsent);
@@ -162,15 +138,13 @@ fn unsent_children_follow_only_the_parent_delete_that_stands() {
             assert_eq!(read_seen(&view, &key), Some(history));
             side(&key, row.stamp)
         };
-        let companion = view.get(&lineage_key(&slot)).unwrap();
-        assert_eq!(companion.read::<Lineage>(), Some(lin));
-        assert_eq!(companion.readers, Some(Readers::named([id("alice")])));
-        assert_holder(&view, &slot, "alice");
+        assert_restricted(&view, &slot, &lin);
     }
 }
 
 #[test]
 fn a_stale_child_mark_sorted_before_the_parent_cannot_override_the_cascade() {
+    let secret = restricted_lineage("private");
     let mut live = family(&[DEPENDENT, BS_ENTITY]);
     let eid = EntityId::of(&[b"plain"]);
     let plain = entity_key(eid);
@@ -194,14 +168,15 @@ fn a_stale_child_mark_sorted_before_the_parent_cannot_override_the_cascade() {
     let dependent_row = version(&dependent, local(32), "dependent");
     let child_row = version(&child, local(33), "child");
     let grandchild_row = Row::new(BS_CLAIM, w, local(34), b"grandchild".to_vec());
+    let [private, holders] = restricted(&claim, claim_row.stamp, &secret);
     live.seed([
         parent(&plain, written("a", 5)),
         parent(&root, written("a", 5)),
         (independent.clone(), task.clone()),
         lineage(&independent, task.stamp, &derived_from(&claim)),
         (grandchild.clone(), grandchild_row.clone()),
-        restricted(&claim, claim_row.stamp, &secret()),
-        held_by(&claim, claim_row.stamp, "alice"),
+        private,
+        holders,
         lineage(&dependent, dependent_row.stamp, &derived_from(&plain)),
         lineage(&child, child_row.stamp, &derived_from(&root)),
     ]);
@@ -250,11 +225,7 @@ fn a_stale_child_mark_sorted_before_the_parent_cannot_override_the_cascade() {
         assert_beside(&view, key, &[row]);
     }
     let moved = side(&claim, claim_row.stamp);
-    assert_eq!(
-        view.get(&lineage_key(&moved)).unwrap().read::<Lineage>(),
-        Some(secret())
-    );
-    assert_holder(&view, &moved, "alice");
+    assert_restricted(&view, &moved, &secret);
     assert_eq!(view.get(&independent), Some(task));
     assert!(view.get(&mark_key_of(&independent)).is_none());
     assert_beside(&view, &independent, &[]);

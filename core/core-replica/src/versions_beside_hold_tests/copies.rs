@@ -22,10 +22,10 @@ enum Local {
     Sent,
 }
 
-fn companions(key: &RowKey, stamp: Stamp) -> [(RowKey, Row); 2] {
+fn companions(key: &RowKey, stamp: Stamp, holder: &str) -> [(RowKey, Row); 2] {
     [
         lineage(key, stamp, &Lineage::default()),
-        held_by(key, stamp, "carol"),
+        held_by(key, stamp, holder),
     ]
 }
 
@@ -169,17 +169,17 @@ fn exercise(route: Route, local: Local, explicit_delete: bool) {
                 let old = stamp_of("a", "alice", 3, "old");
                 let mut seen = history(&[old]);
                 seen.seen.insert(id("x"), Moment(2));
-                let mut rows = companions(key, old).to_vec();
+                let mut rows = companions(key, old, "carol").to_vec();
                 rows.push((key.clone(), version(key, old, "sent")));
                 rows.push(seen_draft(key, w, &seen).stamped(&old));
                 live.seed(rows);
             }
-            with.extend(companions(key, a15));
+            with.extend(companions(key, a15, "carol"));
         }
         let sibling = beside.0.clone();
         with.push(beside);
         if local != Local::Settled {
-            with.extend(companions(&sibling, c10));
+            with.extend(companions(&sibling, c10, "carol"));
         }
         with.push(seen_draft(key, w, &incoming).stamped(&d20));
         fresh.push(carried(key, &row, with));
@@ -335,58 +335,14 @@ fn open_entity_copy() -> Copy {
     Copy::with_kinds("b", both_stand_kinds(notes))
 }
 
-fn restricted_lineage() -> Lineage {
-    let source = RowKey::by_id(TABLE_RECORD, id("private-source"));
-    Lineage {
-        sealed: Some(SealCause::SourceRedacted),
-        ..derived_from(&source)
-    }
-}
-
-fn restricted(key: &RowKey, stamp: Stamp) -> [(RowKey, Row); 2] {
-    let readers = Some(Readers::named([id("alice")]));
-    let lin = lineage_row(world("w1"), stamp, &restricted_lineage(), readers);
-    [(lineage_key(key), lin), held_by(key, stamp, "alice")]
-}
-
-#[track_caller]
-fn assert_lineage(
-    view: &dyn View,
-    key: &RowKey,
-    expected: &Lineage,
-    readers: Option<Readers>,
-    holder: &str,
-) {
-    let row = view.get(&lineage_key(key)).unwrap();
-    assert_eq!(row.read::<Lineage>().as_ref(), Some(expected));
-    assert_eq!(row.readers, readers);
-    assert_holder(view, key, holder);
-}
-
-#[track_caller]
-fn assert_restricted(view: &dyn View, key: &RowKey) {
-    assert_lineage(
-        view,
-        key,
-        &restricted_lineage(),
-        Some(Readers::named([id("alice")])),
-        "alice",
-    );
-}
-
-fn deleted_unit(key: &RowKey, stamp: Stamp) -> Unit {
-    let d = deletion(key, stamp);
-    let clock = seen_draft(key, world("w1"), &deletion_history(stamp, &[])).stamped(&stamp);
-    Unit::DeleteMark(MarkUnit::with_beside(d.key, d.mark, vec![clock]))
-}
-
 #[test]
 fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
+    let private = restricted_lineage("private-source");
     for route in [Route::Restore, Route::Approve, Route::Replace] {
         let mut live = copy_with_both_stand("b");
-        let mut cases = Vec::new();
         let mut incoming = Vec::new();
         let mut unsent = BTreeSet::new();
+        let mut cases = Vec::new();
         for (name, local, other, bare) in [
             ("local", 30, 20, false),
             ("remote", 10, 25, false),
@@ -396,7 +352,7 @@ fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
             let own = version(&key, stamp_of("b", "alice", local, "local"), "private");
             let peer = version(&key, stamp_of("a", "bob", other, "remote"), "remote");
             live.seed([(key.clone(), own.clone())]);
-            live.seed(restricted(&key, own.stamp));
+            live.seed(restricted(&key, own.stamp, &private));
             unsent.insert(key.clone());
             let with = if bare {
                 vec![]
@@ -407,10 +363,7 @@ fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
                 } else {
                     peer.stamp
                 };
-                vec![
-                    lineage(&key, stamp, &Lineage::default()),
-                    held_by(&key, stamp, "bob"),
-                ]
+                companions(&key, stamp, "bob").to_vec()
             };
             incoming.push(carried(&key, &peer, with));
             cases.push((key, own, peer, bare));
@@ -424,7 +377,7 @@ fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
             };
             assert_eq!(view.get(&key).as_ref(), Some(winner), "{route:?}");
             assert_beside(&view, &key, &[other]);
-            assert_restricted(&view, &local_slot);
+            assert_restricted(&view, &local_slot, &private);
             if bare {
                 assert!(view.get(&lineage_key(&remote_slot)).is_none());
                 assert!(view.get(&holders_key(&remote_slot)).is_none());
@@ -437,6 +390,7 @@ fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
 
 #[test]
 fn a_concurrent_delete_keeps_unsent_versions_and_a_settled_one_cannot_delete_again() {
+    let private = restricted_lineage("private-source");
     for route in [Route::Restore, Route::Approve, Route::Replace] {
         let mut live = copy_with_both_stand("b");
         let a20 = stamp_of("a", "bob", 20, "delete");
@@ -451,7 +405,7 @@ fn a_concurrent_delete_keeps_unsent_versions_and_a_settled_one_cannot_delete_aga
         ] {
             let row = version(&key, stamp_of("b", "alice", when, "unsent"), "private");
             live.seed([(key.clone(), row.clone())]);
-            live.seed(restricted(&key, row.stamp));
+            live.seed(restricted(&key, row.stamp, &private));
             if settled {
                 live.seed([clock(&key, row.stamp, &[a20, row.stamp])]);
             }
@@ -467,13 +421,13 @@ fn a_concurrent_delete_keeps_unsent_versions_and_a_settled_one_cannot_delete_aga
                 assert_eq!(view.get(&key).as_ref(), Some(&row), "{route:?}");
                 assert_beside(&view, &key, &[]);
                 assert!(view.get(&mark).is_none());
-                assert_restricted(&view, &key);
+                assert_restricted(&view, &key, &private);
                 history(&[a20, row.stamp])
             } else {
                 assert_absent(&view, &key);
                 assert!(view.get(&mark).is_some());
                 assert_beside(&view, &key, &[&row]);
-                assert_restricted(&view, &side(&key, row.stamp));
+                assert_restricted(&view, &side(&key, row.stamp), &private);
                 deletion_history(a20, &[row.stamp])
             };
             assert_eq!(read_seen(&view, &key), Some(seen), "{route:?}");
@@ -483,6 +437,7 @@ fn a_concurrent_delete_keeps_unsent_versions_and_a_settled_one_cannot_delete_aga
 
 #[test]
 fn a_copy_can_lift_deletes_it_saw_and_keep_both_writes_beside_an_unseen_delete() {
+    let private = restricted_lineage("private-source");
     for route in [Route::Restore, Route::Approve] {
         let mut live = open_entity_copy();
         let mut incoming = vec![];
@@ -504,7 +459,7 @@ fn a_copy_can_lift_deletes_it_saw_and_keep_both_writes_beside_an_unseen_delete()
                 seen_draft(&key, world("w1"), &deletion_history(d, &[])).stamped(&d),
             ]);
             let main = version(&key, stamp_of("a", "alice", at, "winner"), "main");
-            let mut with = restricted(&key, main.stamp).to_vec();
+            let mut with = restricted(&key, main.stamp, &private).to_vec();
             let mut seen = vec![main.stamp];
             if key.table == TABLE_ENTITY {
                 seen.push(d);
@@ -513,11 +468,8 @@ fn a_copy_can_lift_deletes_it_saw_and_keep_both_writes_beside_an_unseen_delete()
                 beside.map(|time| version(&key, stamp_of("c", "carol", time, "beside"), "sibling"));
             if let Some(row) = &extra {
                 let slot = side(&key, row.stamp);
-                with.extend([
-                    version_beside_row(&key, row),
-                    lineage(&slot, row.stamp, &Lineage::default()),
-                    held_by(&slot, row.stamp, "carol"),
-                ]);
+                with.push(version_beside_row(&key, row));
+                with.extend(companions(&slot, row.stamp, "carol"));
                 seen.push(row.stamp);
             }
             with.push(clock(&key, main.stamp, &seen));
@@ -530,13 +482,13 @@ fn a_copy_can_lift_deletes_it_saw_and_keep_both_writes_beside_an_unseen_delete()
             let expected = if key.table == TABLE_ENTITY {
                 assert_eq!(view.get(&key).as_ref(), Some(&main), "{route:?}");
                 assert!(view.get(&mark_key_of(&key)).is_none());
-                assert_restricted(&view, &key);
+                assert_restricted(&view, &key, &private);
                 history(&seen)
             } else {
                 assert_absent(&view, &key);
                 assert!(view.get(&mark_key_in(TABLE_DELETE_MARK, &key)).is_some());
                 siblings.push(&main);
-                assert_restricted(&view, &side(&key, main.stamp));
+                assert_restricted(&view, &side(&key, main.stamp), &private);
                 deletion_history(d, &seen)
             };
             assert_beside(&view, &key, &siblings);
@@ -605,6 +557,7 @@ fn identical_bodies_deduplicate_only_when_their_readers_also_agree() {
     let b20 = stamp_of("b", "bob", 20, "newer");
     let alice = Some(Readers::named([id("alice")]));
     let bob = Some(Readers::named([id("bob")]));
+    let private = restricted_lineage("private-source");
     for route in [Route::Restore, Route::Approve] {
         let mut live = copy_with_both_stand("b");
         let mut cases = vec![];
@@ -616,12 +569,9 @@ fn identical_bodies_deduplicate_only_when_their_readers_also_agree() {
             let key = RowKey::new(BS_TASK, name.as_bytes());
             let old = version(&key, a10, "same").with_readers(old_readers);
             let new = version(&key, b20, "same").with_readers(new_readers.clone());
-            live.seed([
-                (key.clone(), old.clone()),
-                lineage(&key, a10, &Lineage::default()),
-                held_by(&key, a10, "alice"),
-            ]);
-            let lin = lineage_row(world("w1"), b20, &restricted_lineage(), new_readers);
+            let [lineage, held] = companions(&key, a10, "alice");
+            live.seed([(key.clone(), old.clone()), lineage, held]);
+            let lin = lineage_row(world("w1"), b20, &private, new_readers);
             fresh.push(carried(
                 &key,
                 &new,
@@ -632,13 +582,7 @@ fn identical_bodies_deduplicate_only_when_their_readers_also_agree() {
         let after = transfer(route, &mut live, fresh, &BTreeSet::new());
         for (key, old, new) in cases {
             assert_eq!(after.get(&key).as_ref(), Some(&new));
-            assert_lineage(
-                &after,
-                &key,
-                &restricted_lineage(),
-                new.readers.clone(),
-                "bob",
-            );
+            assert_lineage(&after, &key, &private, new.readers.clone(), "bob");
             assert_eq!(read_seen(&after, &key), Some(history(&[a10, b20])));
             if old.readers == new.readers {
                 assert_beside(&after, &key, &[]);

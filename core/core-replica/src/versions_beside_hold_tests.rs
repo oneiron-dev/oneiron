@@ -137,6 +137,51 @@ fn held_by(key: &RowKey, stamp: Stamp, person: &str) -> (RowKey, Row) {
     )
 }
 
+fn restricted_lineage(source: &str) -> Lineage {
+    let source = RowKey::by_id(TABLE_RECORD, id(source));
+    Lineage {
+        sealed: Some(SealCause::SourceRedacted),
+        ..derived_from(&source)
+    }
+}
+
+fn restricted(key: &RowKey, stamp: Stamp, lineage: &Lineage) -> [(RowKey, Row); 2] {
+    let readers = Some(Readers::named([id("alice")]));
+    let lin = lineage_row(world("w1"), stamp, lineage, readers);
+    [(lineage_key(key), lin), held_by(key, stamp, "alice")]
+}
+
+#[track_caller]
+fn assert_lineage(
+    view: &dyn View,
+    key: &RowKey,
+    expected: &Lineage,
+    readers: Option<Readers>,
+    holder: &str,
+) {
+    let row = view.get(&lineage_key(key)).unwrap();
+    assert_eq!(row.read::<Lineage>().as_ref(), Some(expected));
+    assert_eq!(row.readers, readers);
+    assert_holder(view, key, holder);
+}
+
+#[track_caller]
+fn assert_restricted(view: &dyn View, key: &RowKey, lineage: &Lineage) {
+    assert_lineage(
+        view,
+        key,
+        lineage,
+        Some(Readers::named([id("alice")])),
+        "alice",
+    );
+}
+
+fn deleted_unit(key: &RowKey, stamp: Stamp) -> Unit {
+    let d = deletion(key, stamp);
+    let clock = seen_draft(key, world("w1"), &deletion_history(stamp, &[])).stamped(&stamp);
+    Unit::DeleteMark(MarkUnit::with_beside(d.key, d.mark, vec![clock]))
+}
+
 fn carried(key: &RowKey, row: &Row, with: Vec<(RowKey, Row)>) -> Unit {
     Unit::Row(CarriedRow::new(
         key.clone(),
