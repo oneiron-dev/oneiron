@@ -13,6 +13,8 @@ pub mod secret_scan;
 pub mod server;
 
 #[cfg(test)]
+mod conformance_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 pub use admission::{
