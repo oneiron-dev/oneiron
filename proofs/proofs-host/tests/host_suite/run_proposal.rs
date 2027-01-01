@@ -107,11 +107,7 @@ fn bridge_decl() -> Declaration {
         BRIDGE_PACK,
         BRIDGE_NOTE_KIND,
         BRIDGE_STEP,
-        vec![
-            v.entry(BRIDGE_START),
-            v.entry(BRIDGE_WAIT_START),
-            v.worker(BRIDGE_STEP),
-        ],
+        vec![v.entry(BRIDGE_START), v.entry(BRIDGE_WAIT_START)],
     );
     d.carries = carries(
         [BRIDGE_START, BRIDGE_WAIT_START],
@@ -194,7 +190,6 @@ fn target_decl() -> Declaration {
                 ..guarded.send(TARGET_WRITE_ONE_WAY)
             },
             v.read(TARGET_READ_NOTE),
-            v.worker(TARGET_CHILD_WORK),
         ],
     );
     d.kinds.push(KindDecl::new(

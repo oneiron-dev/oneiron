@@ -128,7 +128,6 @@ fn bridge_decl() -> Declaration {
             v.entry(BRIDGE_START),
             v.send(BRIDGE_HELD_START),
             v.entry(BRIDGE_LOOKALIKE),
-            v.worker(BRIDGE_STEP),
         ],
     );
     d.carries = carries(
@@ -204,10 +203,9 @@ fn target_decl() -> Declaration {
             v.read(TARGET_READ_ITEMS),
             v.write(TARGET_NESTED_OK),
             v.write(TARGET_NESTED_BLOCKED),
-            v.worker(TARGET_CHILD_WORK),
-            v.entry(TARGET_ARM_JOB),
         ],
     );
+    d.verbs.push(v.entry(TARGET_ARM_JOB));
     let operation = PortOperation::new(
         TARGET_PORT_OP,
         core_pack_api::Reach::Inside,
@@ -218,7 +216,9 @@ fn target_decl() -> Declaration {
         .push(PortDecl::new(TARGET_PORT, v.form.clone(), v.form).with(operation));
     d.jobs
         .push(JobDecl::new(TARGET_ARM_JOB, When::PerArming).at_its_subject());
-    d.grant_asked.powers.extend([powers::READ, powers::WORK]);
+    d.grant_asked
+        .powers
+        .extend([TARGET_ARM_JOB, powers::READ, powers::WORK]);
     d
 }
 

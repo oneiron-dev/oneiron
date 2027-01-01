@@ -61,18 +61,13 @@ impl Verbs {
         }
     }
 
-    pub fn worker(&self, name: Name) -> VerbDecl {
-        VerbDecl {
-            callers: Callers::CoreOnly,
-            ..self.verb(
-                name,
-                core_checkin::classes::STANDING_GRANT_WORK,
-                Undo::Unstated,
-            )
-        }
-    }
-
-    pub fn pack(&self, pack: Name, table: Name, work: Name, verbs: Vec<VerbDecl>) -> Declaration {
+    pub fn pack(
+        &self,
+        pack: Name,
+        table: Name,
+        work: Name,
+        mut verbs: Vec<VerbDecl>,
+    ) -> Declaration {
         let mut d = Declaration::new(pack, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
         d.kinds.push(
@@ -81,6 +76,14 @@ impl Verbs {
         d.effects.push(EffectDecl {
             name: self.effect.clone(),
             guarded: false,
+        });
+        verbs.push(VerbDecl {
+            callers: Callers::CoreOnly,
+            ..self.verb(
+                work.clone(),
+                core_checkin::classes::STANDING_GRANT_WORK,
+                Undo::Unstated,
+            )
         });
         d.work.push(WorkDecl::new(work).may_be_taken_again(&[]));
         d.grant_asked.powers = verbs.iter().map(|v| v.name.clone()).collect();
@@ -109,10 +112,11 @@ pub(super) fn read<T: serde::de::DeserializeOwned>(bytes: &[u8], why: &str) -> R
 pub(super) struct StepPlan {
     pub tag: String,
     pub verb: Name,
-    pub frame: ActInput,
     pub try_again_first: bool,
     pub repeat_and_write: Option<String>,
     pub wait_inner_key: Option<String>,
+    // ActInput omits an absent deadline. Its postcard reader needs the end of the frame.
+    pub frame: ActInput,
 }
 
 impl StepPlan {
@@ -120,10 +124,10 @@ impl StepPlan {
         Self {
             tag: tag.into(),
             verb,
-            frame: at(place, args),
             try_again_first: false,
             repeat_and_write: None,
             wait_inner_key: None,
+            frame: at(place, args),
         }
     }
 
