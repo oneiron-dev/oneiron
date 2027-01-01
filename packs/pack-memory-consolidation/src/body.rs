@@ -148,31 +148,163 @@ fn cached_row<'c>(
         .as_ref()
 }
 
-fn cached_text<'c>(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    row_cache: &mut HashMap<RowKey, Option<Row>>,
-    text_cache: &'c mut HashMap<RowKey, Option<String>>,
-    key: &RowKey,
-) -> Option<&'c str> {
-    let shown_row =
-        cached_row(view, core, row_cache, key).filter(|row| row.place.is_inside(&cx.place))?;
-    if !text_cache.contains_key(key) {
-        let text = if key.table == TABLE_RECORD {
-            shown_row.read::<RecordBody>().map(|body| body.text)
-        } else if key.table == TABLE_TURN {
-            shown_row.read_in_form::<TurnBody>().ok().map(|body| body.text)
-        } else if key.table == TABLE_MESSAGE {
-            shown_row.read_in_form::<MessageBody>().ok().map(|body| body.text)
-        } else if key.table == TABLE_ENTITY {
-            Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id)))
-        } else {
-            None
-        };
-        text_cache.insert(key.clone(), text);
+/// Caches are confined to one settlement view. A witness (e.g. the subject)
+/// may live at a wider place, so only text and evidence request a scoped row.
+struct RoundReads<'a> {
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+    rows: HashMap<RowKey, Option<Row>>,
+    texts: HashMap<RowKey, Option<String>>,
+    entities: Option<HashMap<String, Vec<(Name, EntityId)>>>,
+}
+
+impl RoundReads<'_> {
+    fn at_place(&mut self, key: &RowKey) -> Option<&Row> {
+        cached_row(self.view, self.core, &mut self.rows, key)
+            .filter(|row| row.place.is_inside(&self.cx.place))
     }
-    text_cache.get(key).and_then(|t| t.as_deref())
+
+    fn text(&mut self, key: &RowKey) -> Option<&str> {
+        self.texts.entry(key.clone()).or_insert_with(|| {
+            let row = cached_row(self.view, self.core, &mut self.rows, key)
+                .filter(|row| row.place.is_inside(&self.cx.place))?;
+            if key.table == TABLE_RECORD {
+                row.read::<RecordBody>().map(|body| body.text)
+            } else if key.table == TABLE_TURN {
+                row.read_in_form::<TurnBody>().ok().map(|body| body.text)
+            } else if key.table == TABLE_MESSAGE {
+                row.read_in_form::<MessageBody>().ok().map(|body| body.text)
+            } else if key.table == TABLE_ENTITY {
+                let id = Id::from_stored(&key.key)?;
+                self.core.memory().read_document(self.view, EntityId(id))
+            } else {
+                None
+            }
+        }).as_deref()
+    }
+
+    fn plan(&mut self, candidate: &Candidate) -> PlanCandidate {
+        let same_place = candidate.place == self.cx.place;
+        let (read, age_ms) = if same_place {
+            self.source_read(candidate)
+        } else {
+            (SourceRead::NotOnePlace, 0)
+        };
+        let subject = match &candidate.subject {
+            Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
+            Subject::Named { kind, name } if same_place => self.named(kind, name, &candidate.source.key),
+            _ => None,
+        };
+        let labels: Vec<_> = [&candidate.source.key, &candidate.text_row]
+            .into_iter()
+            .chain(candidate.evidence.iter().map(|cited| &cited.text.key))
+            .filter_map(|key| self.at_place(key)?.read::<RecordBody>().map(|body| body.source))
+            .collect();
+        PlanCandidate {
+            subject,
+            predicate: candidate.predicate.clone(),
+            value: candidate.value.clone(),
+            place: candidate.place,
+            source: candidate.source.key.clone(),
+            evidence: candidate_evidence(candidate.speaker, candidate.imported, &labels),
+            read,
+            age_ms,
+        }
+    }
+
+    fn source_read(&mut self, candidate: &Candidate) -> (SourceRead, u64) {
+        let now = self.cx.at.0;
+        let Some(source) = self.at_place(&candidate.source.key) else {
+            return (SourceRead::NotShown, 0);
+        };
+        let age_ms = now.saturating_sub(source.stamp.when.0);
+        if source.place != candidate.place {
+            return (SourceRead::NotOnePlace, age_ms);
+        }
+        if source.version() != candidate.source.version {
+            return (SourceRead::Moved, age_ms);
+        }
+        for cited in &candidate.evidence {
+            match self.at_place(&cited.text.key) {
+                None => return (SourceRead::NotShown, age_ms),
+                Some(row) if row.version() != cited.text.version => return (SourceRead::Moved, age_ms),
+                Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
+                Some(_) => {}
+            }
+        }
+        for witness in &candidate.witnesses {
+            match cached_row(self.view, self.core, &mut self.rows, &witness.key) {
+                None => return (SourceRead::NotShown, age_ms),
+                Some(row) if row.version() != witness.version => return (SourceRead::Moved, age_ms),
+                Some(_) => {}
+            }
+        }
+        // The text must be one of the rows just checked for visibility, version and place.
+        if candidate.text_row != candidate.source.key && !candidate.evidence.iter().any(|c| c.text.key == candidate.text_row) {
+            return (SourceRead::Moved, age_ms);
+        }
+        for cited in &candidate.evidence {
+            let span = cited.quote.start as usize..cited.quote.end as usize;
+            if self.text(&cited.text.key).and_then(|text| text.get(span)).is_none_or(str::is_empty) {
+                return (SourceRead::QuoteMissing, age_ms);
+            }
+        }
+        let read = match self.text(&candidate.text_row) {
+            None => SourceRead::NotShown,
+            Some(text) if quote_at_span(text, candidate.passage, candidate.quote) => SourceRead::QuoteAtSpan,
+            Some(_) => SourceRead::QuoteMissing,
+        };
+        (read, age_ms)
+    }
+
+    fn named(&mut self, kind: &str, name: &str, source_key: &RowKey) -> Option<EntityId> {
+        let folded = name.trim().to_lowercase();
+        if !folded.is_empty() {
+            let by_name = self.entities.get_or_insert_with(|| {
+                let filter = Filter {
+                    inside: Some(self.cx.place),
+                    ..Filter::default()
+                };
+                let mut map: HashMap<String, Vec<(Name, EntityId)>> = HashMap::new();
+                for seen in self.core.memory().read_rows(self.view, &TABLE_ENTITY, &filter, 0) {
+                    if seen.row.place != self.cx.place {
+                        continue;
+                    }
+                    let Some(id) = Id::from_stored(&seen.key.key).map(EntityId) else {
+                        continue;
+                    };
+                    let Some(body) = seen.row.read::<EntityBody>() else {
+                        continue;
+                    };
+                    let label = body.label.trim().to_lowercase();
+                    if !label.is_empty() {
+                        map.entry(label).or_default().push((body.kind, id));
+                    }
+                }
+                map
+            });
+            if let Some(candidates) = by_name.get(&folded) {
+                let mut matched = candidates
+                    .iter()
+                    .filter(|(entity_kind, _)| entity_kind_matches(entity_kind.as_str(), kind))
+                    .map(|(_, id)| *id);
+                if let Some(first) = matched.next()
+                    && matched.next().is_none()
+                {
+                    return Some(first);
+                }
+            }
+        }
+        let place = self.cx.place;
+        if source_key.table == TABLE_ENTITY
+            && self.at_place(source_key)
+                .is_some_and(|row| row.place == place && row.read::<EntityBody>().is_some())
+        {
+            return Id::from_stored(&source_key.key).map(EntityId);
+        }
+        None
+    }
 }
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source.
@@ -298,57 +430,18 @@ impl ConsolidateBody {
         if let Some(apart) = asked.candidates.iter().position(|c| !c.place.is_inside(&cx.place)) {
             return Err(Refusal::new(words::NOT_ONE_PLACE, format!("candidate {apart} lies outside the place of the call: one place for the whole round")));
         }
-        let mut planned = Vec::with_capacity(asked.candidates.len());
-        let mut subjects = BTreeSet::new();
-        // Round-local caches over the immutable view: avoids N+1 `read_row` and CRDT `read_document`
-        // folds when multiple citations or candidates in the same round reference the same row/note.
-        let mut row_cache: HashMap<RowKey, Option<Row>> = HashMap::new();
-        let mut text_cache: HashMap<RowKey, Option<String>> = HashMap::new();
-        let mut entities_at_place: Option<HashMap<String, Vec<(Name, EntityId)>>> = None;
-        for candidate in &asked.candidates {
-            // A round is at ONE place, the call's: a candidate that names another is refused by name, alone.
-            let (read, age_ms) = if candidate.place == cx.place {
-                self.source_read(cx, view, core, candidate, &mut row_cache, &mut text_cache)
-            } else {
-                (SourceRead::NotOnePlace, 0)
+        let planned: Vec<_> = {
+            let mut reads = RoundReads {
+                cx,
+                view,
+                core,
+                rows: HashMap::new(),
+                texts: HashMap::new(),
+                entities: None,
             };
-            let subject = match &candidate.subject {
-                Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
-                Subject::Named { kind, name } if candidate.place == cx.place => {
-                    resolve_named_subject(
-                        cx,
-                        view,
-                        core,
-                        kind,
-                        name,
-                        &candidate.source.key,
-                        &mut row_cache,
-                        &mut entities_at_place,
-                    )
-                }
-                _ => None,
-            };
-            subjects.extend(subject);
-            // The speaker is the caller's word; the label of EVERY record the candidate cites bounds it: the pinned
-            // source, the text row and each cited row (a document carries no label until the core's read of a
-            // row's trust, need G131).
-            let labels: Vec<Source> = [&candidate.source.key, &candidate.text_row]
-                .into_iter()
-                .chain(candidate.evidence.iter().map(|cited| &cited.text.key))
-                .filter_map(|key| {
-                    let row = row_cache
-                        .entry(key.clone())
-                        .or_insert_with(|| core.memory().read_row(view, key))
-                        .as_ref()?;
-                    row.place
-                        .is_inside(&cx.place)
-                        .then(|| row.read::<RecordBody>().map(|body| body.source))
-                        .flatten()
-                })
-                .collect();
-            let evidence = candidate_evidence(candidate.speaker, candidate.imported, &labels);
-            planned.push(PlanCandidate { subject, predicate: candidate.predicate.clone(), value: candidate.value.clone(), place: candidate.place, source: candidate.source.key.clone(), evidence, read, age_ms });
-        }
+            asked.candidates.iter().map(|c| reads.plan(c)).collect()
+        };
+        let subjects: BTreeSet<_> = planned.iter().filter_map(|c| c.subject).collect();
         let mut heads = Vec::new();
         let mut pins = BTreeMap::new();
         let restricted = self.predicates(cx, &keys::ACCESS_RESTRICTING_PREDICATES)?;
@@ -394,76 +487,6 @@ impl ConsolidateBody {
         let resolved_subjects: Vec<Option<EntityId>> = planned.iter().map(|c| c.subject).collect();
         let plan = plan_round(&planned, &heads, &rules).map_err(|e| Refusal::new(words::OVER_CEILING, format!("the round was not planned: {e:?}")))?;
         self.execute(cx, view, core, asked, &resolved_subjects, plan, pins)
-    }
-
-    /// What reading a candidate's pinned source and text row through the caller's view gives, and the source's age.
-    fn source_read(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        candidate: &Candidate,
-        row_cache: &mut HashMap<RowKey, Option<Row>>,
-        text_cache: &mut HashMap<RowKey, Option<String>>,
-    ) -> (SourceRead, u64) {
-        let Some(source) = cached_row(view, core, row_cache, &candidate.source.key)
-            .filter(|row| row.place.is_inside(&cx.place))
-        else {
-            return (SourceRead::NotShown, 0);
-        };
-        let age_ms = cx.at.0.saturating_sub(source.stamp.when.0);
-        if source.place != candidate.place {
-            return (SourceRead::NotOnePlace, age_ms);
-        }
-        if source.version() != candidate.source.version {
-            return (SourceRead::Moved, age_ms);
-        }
-        // Every cited row stands at the version named and at the candidate's one place; the first citation is the
-        // text row and its quote.
-        for cited in &candidate.evidence {
-            match cached_row(view, core, row_cache, &cited.text.key)
-                .filter(|row| row.place.is_inside(&cx.place))
-            {
-                None => return (SourceRead::NotShown, age_ms),
-                Some(row) if row.version() != cited.text.version => return (SourceRead::Moved, age_ms),
-                Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
-                Some(_) => {}
-            }
-        }
-        // Every witness is shown to the caller at the version named (a witness of the subject, such as its entity,
-        // may stand at a wider place than the round's: the caller's view alone decides it).
-        for witness in &candidate.witnesses {
-            match cached_row(view, core, row_cache, &witness.key) {
-                None => return (SourceRead::NotShown, age_ms),
-                Some(row) if row.version() != witness.version => return (SourceRead::Moved, age_ms),
-                Some(_) => {}
-            }
-        }
-        // The text row is a row the candidate pins (the source, or a cited row), so its version is one checked above.
-        if candidate.text_row != candidate.source.key && !candidate.evidence.iter().any(|cited| cited.text.key == candidate.text_row) {
-            return (SourceRead::Moved, age_ms);
-        }
-        // Every cited quote is a non-empty stretch of its row's text, on character boundaries. Each row's text is read
-        // once across the whole round, however many quotes or candidates cite it.
-        for cited in &candidate.evidence {
-            let (start, end) = (cited.quote.start as usize, cited.quote.end as usize);
-            let text = cached_text(cx, view, core, row_cache, text_cache, &cited.text.key);
-            if !text.is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
-                return (SourceRead::QuoteMissing, age_ms);
-            }
-        }
-        match cached_row(view, core, row_cache, &candidate.text_row)
-            .filter(|row| row.place.is_inside(&cx.place))
-        {
-            Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
-            Some(_) => {}
-            None => return (SourceRead::NotShown, age_ms),
-        }
-        match cached_text(cx, view, core, row_cache, text_cache, &candidate.text_row) {
-            None => (SourceRead::NotShown, age_ms),
-            Some(text) if quote_at_span(text, candidate.passage, candidate.quote) => (SourceRead::QuoteAtSpan, age_ms),
-            Some(_) => (SourceRead::QuoteMissing, age_ms),
-        }
     }
 
     fn write_context(&self, cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
@@ -524,18 +547,13 @@ impl ConsolidateBody {
         core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), wcx, draft, &from).map(Some)
     }
 
-    /// `consolidate.upkeep`: counts the claims written since the job's cursor and the sources they name, keeps a
-    /// strength row for each believed one, folds in the restores since the last run, and finds where one claim has
-    /// two live replacements at one place. No model. With no cursor row it is a full pass. The job's cursor is the
-    /// job's alone: a manual act (narrowed to its caller) reads no cursor and moves none, a full pass of what its
-    /// caller is shown. A write Memory refuses is never swallowed: the cursor stops before the subject of the first
-    /// such claim, and the run's answer, the cursor row and `consolidate.health` tell it.
+    /// Only the scheduled job owns a cursor. A refused strength write or incomplete
+    /// subject read stops it before that subject, so the next pass retries the whole group.
     fn upkeep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let job = cx.is_own_act_of(&PACK);
         let cursor: CursorRow = if job { view.get(&job_cursor_key()).and_then(|row| row.read_in_form().ok()).unwrap_or_default() } else { CursorRow::default() };
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
         let wcx = self.write_context(cx, core);
-        // A manual act's pass has no cutoff: it counts every claim its caller is shown, up to its own moment.
         let window = if job { pass_window(&cursor, cx.at.0) } else { Window::ALWAYS };
         let filter = Filter { inside: self.cut(cx), written: window, ..Filter::default() };
         let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], cursor.after.as_deref(), CLAIMS_PER_RUN_AT_MOST);
@@ -555,52 +573,47 @@ impl ConsolidateBody {
         }
         let mut run = UpkeepRun::default();
         let mut batch = Batch::new();
-        let mut replaced: BTreeSet<(EntityId, Id)> = BTreeSet::new();
-        // The claims whose strength row this batch writes with the fresh quiet window of their restore's mark.
-        let mut folded: HashSet<RowKey> = HashSet::new();
+        let mut replaced: BTreeMap<EntityId, BTreeSet<Id>> = BTreeMap::new();
+        let mut folded = HashSet::new();
         let mut source_meta: HashMap<RowKey, Option<(Id, u64)>> = HashMap::new();
         let refused = |run: &mut UpkeepRun, refusal: Refusal| {
             run.refused += 1;
             run.refused_word.get_or_insert_with(|| refusal.word.as_str().to_string());
         };
-        // The index in `seen` of the first claim of the subject at which a refused write stopped the run, and that subject.
-        let mut stopped_at: Option<usize> = None;
-        let mut stopped_subject: Option<EntityId> = None;
+        let mut stopped_at = None;
         for (i, s) in seen.iter().enumerate() {
             let Some(claim) = s.row.read::<ClaimBody>().filter(|_| !s.row.kind.is_under(&PACK)) else { continue };
             run.claims += 1;
             let sources = core.memory().sources_of(view, &s.key).unwrap_or_default();
             run.edges += sources.shown.len() as u32;
-            replaced.extend(claim.supersedes.map(|old| (claim.subject, old.0)));
-            // A strength row is written only for a head: Memory builds nothing on a proposed claim, so a write for one
-            // is always refused and would stop the pass before its subject until someone answers it (the twin of
-            // line 2 of the third reading).
+            if let Some(old) = claim.supersedes {
+                replaced.entry(claim.subject).or_default().insert(old.0);
+            }
+            // Memory refuses writes based on proposed claims, which would stall the cursor.
             if !is_head(&s.row, &claim) {
                 continue;
             }
-            // A claim restored since the last run and counted in this one starts its fresh quiet window here; the
-            // mark goes only in the batch that writes it into the row.
             let fresh = restored_at.get(&s.key).map(|ts| ts.saturating_add(quiet_ms));
             match self.strength_put(view, core, &wcx, &s.key, &s.row, &claim, sources, fresh, &mut source_meta) {
                 Ok(Some(put)) => {
                     batch = batch.and(put);
                     run.strength_rows += 1;
                     if fresh.is_some() {
-                        folded.insert(s.key.clone());
+                        folded.insert(&s.key);
                     }
                 }
                 Ok(None) => {}
                 Err(refusal) => {
                     refused(&mut run, refusal);
-                    stopped_subject = claim_of_key(&s.key).map(|(subject, _)| subject);
-                    stopped_at = stopped_subject.and_then(|subject| stop_before_subject(seen[..=i].iter().map(|s| &s.key), subject));
+                    if let Some((subject, _)) = claim_of_key(&s.key) {
+                        replaced.remove(&subject);
+                        stopped_at = stop_before_subject(seen[..=i].iter().map(|s| &s.key), subject);
+                    }
                     break;
                 }
             }
         }
-        // A claim restored since the last run starts a fresh quiet window. A mark is deleted ONLY in the batch that
-        // writes it into a strength row: the mark of a claim this act is not shown, or whose row is not written,
-        // stays for the job.
+        // Consume a restore mark only in the batch that writes its fresh quiet window.
         let seen_keys: HashSet<&RowKey> = seen.iter().map(|s| &s.key).collect();
         for (mark_key, claim_key, mark_place, restored) in restored_marks {
             if folded.contains(&claim_key) {
@@ -618,49 +631,55 @@ impl ConsolidateBody {
                 Err(refusal) => refused(&mut run, refusal),
             }
         }
-        // The markers: one for each place at which one claim has two live replacements or more. Each subject is read
-        // ONCE, its live replacements grouped by the claim they replace and its open markers' members indexed in one
-        // pass (line 14 of the second reading: no read or scan of a subject per replaced claim).
-        let mut olds_by_subject: BTreeMap<EntityId, BTreeSet<Id>> = BTreeMap::new();
-        for (subject, old) in replaced.into_iter().filter(|(subject, _)| Some(*subject) != stopped_subject) {
-            olds_by_subject.entry(subject).or_default().insert(old);
-        }
-        for (subject, olds) in olds_by_subject {
+        for (subject, olds) in replaced {
             let about = match self.claims_about(cx, view, core, subject) {
                 Ok(about) => about,
-                // A subject whose claims Memory will not read whole (over the ceiling) stops the cursor before its
-                // first claim, as a refused strength write does: its marker stays owed to a later run, never passed
-                // over (line 5 of the third reading).
                 Err(refusal) => {
                     refused(&mut run, refusal);
-                    let first = stop_before_subject(seen.iter().map(|s| &s.key), subject);
-                    stopped_at = stopped_at.map_or(first, |at| first.map(|first| first.min(at)).or(Some(at)));
+                    if let Some(first) = stop_before_subject(seen.iter().map(|s| &s.key), subject) {
+                        stopped_at = Some(stopped_at.map_or(first, |at| at.min(first)));
+                    }
                     continue;
                 }
             };
-            let by_old = live_replacements_by_old(about.iter().map(|(key, row, claim)| (key, row.place, claim.supersedes.map(|c| c.0).filter(|_| is_head(row, claim)))));
-            // Every marker that is still open, or whose members this act is not shown whole (it cannot tell that one
-            // closed), with its members and whether it shows them all. ONE open marker per replaced claim and place
-            // (line 4 of the third reading): a group that shares a member with one (a replacement replaces one claim,
-            // so the same claim and place) opens none beside it; a group with a member the open marker lacks JOINS it,
-            // the open marker replaced by the wider one in the same batch, when this act is shown all its members.
-            let opened: Vec<(&RowKey, Vec<RowKey>, bool)> = about
-                .iter()
-                .filter(|(_, row, _)| row.kind == kinds::CONFLICT_OPEN)
-                .filter_map(|(key, row, claim)| core.memory().sources_of(view, key).filter(|s| s.not_shown > 0 || self.open_marker_members(cx, view, core, key, row, claim).is_some()).map(|s| (key, s.shown, s.not_shown == 0)))
+            let by_old = live_replacements_by_old(about.iter().map(|(key, row, claim)| {
+                let old = claim.supersedes.filter(|_| is_head(row, claim)).map(|c| c.0);
+                (key, row.place, old)
+            }));
+            let metadata: HashMap<_, _> = about.iter()
+                .map(|(key, row, claim)| (key, (row.place, claim.level)))
                 .collect();
-            let rows: BTreeMap<&RowKey, &Row> = about.iter().map(|(key, row, _)| (key, row)).collect();
+            // A partial marker may still be open. It blocks a duplicate, but only a
+            // reader who sees every member may replace it with a wider group.
+            let opened: Vec<_> = about.iter()
+                .filter(|(_, row, _)| row.kind == kinds::CONFLICT_OPEN)
+                .filter_map(|(key, _, claim)| {
+                    let sources = core.memory().sources_of(view, key)?;
+                    if sources.not_shown > 0 {
+                        return Some((key, sources.shown, false));
+                    }
+                    if claim.belief != BeliefState::Believed {
+                        return None;
+                    }
+                    let members = self.live_members(cx, view, core, sources)?;
+                    Some((key, members, true))
+                })
+                .collect();
             for old in olds {
-                let live: Vec<(RowKey, Row)> = by_old.get(&old).into_iter().flatten().map(|(key, _)| ((*key).clone(), rows[*key].clone())).collect();
-                for members in two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place))) {
-                    let joined = match opened.iter().find(|(_, open, _)| open.iter().any(|member| members.contains(member))) {
-                        Some((_, open, whole)) if !whole || members.iter().all(|member| open.contains(member)) => continue,
+                let Some(live) = by_old.get(&old) else { continue };
+                let keys = live.iter().map(|(key, place)| ((*key).clone(), *place));
+                for members in two_live_replacements(keys) {
+                    // Both the group and the visible lineage are in key order.
+                    let existing = opened.iter().find(|(_, open, _)| {
+                        members.iter().any(|key| open.binary_search(key).is_ok())
+                    });
+                    let joined = match existing {
+                        Some((_, _, false)) => continue,
+                        Some((_, open, _)) if members.iter().all(|key| open.binary_search(key).is_ok()) => continue,
                         Some((marker, _, _)) => Some(*marker),
                         None => None,
                     };
-                    let in_group: BTreeSet<&RowKey> = members.iter().collect();
-                    let group: Vec<&(RowKey, Row)> = live.iter().filter(|(key, _)| in_group.contains(key)).collect();
-                    match self.marker(cx, view, core, subject, old, &members, &group, joined) {
+                    match self.marker(cx, view, core, subject, old, members, &metadata, joined) {
                         Ok(put) => {
                             batch = batch.and(put);
                             run.markers_opened += 1;
@@ -670,22 +689,18 @@ impl ConsolidateBody {
                 }
             }
         }
-        // A pass goes on at the next run after the last key it took in when it read a full run's claims, and from
-        // before the subject a refused write stopped at; it ends at its fixed cutoff.
         let cutoff = window.until.map_or(cx.at.0, |until| until.0);
-        // What the run took in: the claims before the subject it stopped at, or every claim it read.
-        let taken = &seen[..stopped_at.unwrap_or(seen.len())];
         let unfinished = stopped_at.is_some() || seen.len() == CLAIMS_PER_RUN_AT_MOST;
-        let after = match stopped_at {
-            Some(0) => cursor.after.clone(),
-            Some(_) => taken.last().map(|last| last.key.key.clone()),
-            None => seen.last().filter(|_| unfinished).map(|last| last.key.key.clone()),
-        };
         run.cursor = Moment(if unfinished { cursor.counted_until } else { cutoff });
         if !job {
             return Ok(Answer { output: encode(&run), batch, ..Answer::default() });
         }
-        let next = CursorRow {
+        let after = match stopped_at {
+            Some(0) => cursor.after,
+            Some(index) => Some(seen[index - 1].key.key.clone()),
+            None => seen.last().filter(|_| unfinished).map(|last| last.key.key.clone()),
+        };
+        let mut next = CursorRow {
             counted_until: run.cursor.0,
             claims: run.claims,
             edges: run.edges,
@@ -693,41 +708,69 @@ impl ConsolidateBody {
             pass_began: unfinished.then_some(cutoff),
             refused: run.refused,
             refused_word: run.refused_word.clone(),
-            // The job opens its markers since the third mend run: nothing stays owed (an older cursor's count ends here).
             markers_owed: 0,
         };
-        let draft = Draft::in_form(job_cursor_key(), kinds::CURSOR, cx.place, &next).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?;
-        // A cursor that holds a claim's key is written FROM that claim: an erase of the claim takes the cursor (the
-        // next run is a full pass), so no key of an erased claim stays in it (line 29 of the second reading). The
-        // cursor rows of the first build (one per place) are no longer read: the job deletes them.
-        let stale = view.scan(&kinds::TABLE_CURSOR, &[]).into_iter().map(|(stored, _)| RowKey::new(kinds::TABLE_CURSOR, stored)).filter(|key| *key != job_cursor_key());
-        let batch = stale.fold(batch, |batch, key| batch.delete(key));
-        // A claim Memory will not name as the source leaves no job stuck on it (line 2 of the third reading): a claim
-        // that still stands (proposed, which Memory builds nothing on) keeps the cursor's place, written plain; only a
-        // claim that is gone (erased since a cursor took its key) clears it, and the pass starts again from its
-        // window. Either way the refusal is counted and told.
-        let cursor = match cursor_written_from(&next).map(|claim| (core.memory().put_table_row(view, self.kind(&kinds::CURSOR), &self.write_context(cx, core), draft.clone(), std::slice::from_ref(&claim)), claim)) {
-            Some((Ok(put), _)) => put,
-            Some((Err(refusal), claim)) => {
-                refused(&mut run, refusal);
-                let kept = CursorRow { after: next.after.clone().filter(|_| view.get(&claim).is_some()), refused: run.refused, refused_word: run.refused_word.clone(), ..next };
-                Batch::new().put(Draft::in_form(job_cursor_key(), kinds::CURSOR, cx.place, &kept).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?)
+        let cursor_key = job_cursor_key();
+        let draft = |row: &CursorRow| {
+            Draft::in_form(cursor_key.clone(), kinds::CURSOR, cx.place, row)
+                .map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))
+        };
+        // Retire the legacy per-place cursors.
+        for (stored, _) in view.scan(&kinds::TABLE_CURSOR, &[]) {
+            if stored != cursor_key.key {
+                batch = batch.delete(RowKey::new(kinds::TABLE_CURSOR, stored));
             }
-            None => Batch::new().put(draft),
+        }
+        // An erase must take any cursor naming the erased claim. A proposed claim
+        // can refuse lineage while still existing, so keep that position and report the refusal.
+        let cursor = if let Some(claim) = cursor_written_from(&next) {
+            let kind = self.kind(&kinds::CURSOR);
+            match core.memory().put_table_row(view, kind, &wcx, draft(&next)?, std::slice::from_ref(&claim)) {
+                Ok(put) => put,
+                Err(refusal) => {
+                    refused(&mut run, refusal);
+                    if view.get(&claim).is_none() {
+                        next.after = None;
+                    }
+                    next.refused = run.refused;
+                    next.refused_word.clone_from(&run.refused_word);
+                    Batch::new().put(draft(&next)?)
+                }
+            }
+        } else {
+            Batch::new().put(draft(&next)?)
         };
         Ok(Answer { output: encode(&run), batch: batch.and(cursor), ..Answer::default() })
     }
 
-    /// The marker over the live replacements `members` of one claim, at their one place. The pack's own job writes it
-    /// as an agent's inference under the id the Gate proves for it (the door keeps a body's class unless it claims a
-    /// person; line 1 of the third reading); a person's act writes it under that person's proved class. With `joined`,
-    /// the open marker it widens is replaced by it in the same batch (Memory's replace of the pack's own claim).
     #[allow(clippy::too_many_arguments)]
-    fn marker(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, members: &[RowKey], live: &[&(RowKey, Row)], joined: Option<&RowKey>) -> Result<Batch, Refusal> {
+    fn marker(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        subject: EntityId,
+        old: Id,
+        members: Vec<RowKey>,
+        metadata: &HashMap<&RowKey, (Place, u8)>,
+        joined: Option<&RowKey>,
+    ) -> Result<Batch, Refusal> {
         let stored: Vec<&[u8]> = members.iter().map(|m| m.key.as_slice()).collect();
         let origin = Id::of(MARKER_ORIGIN, &[&[old.to_stored().as_slice()], stored.as_slice()].concat()).to_stored().to_vec();
-        let level = live.iter().filter_map(|(_, row)| row.read::<ClaimBody>()).map(|c| c.level).max().unwrap_or(0);
-        let new = NewClaim { subject, predicate: TWO_LIVE_REPLACEMENTS, value: String::new(), holds: Window::ALWAYS, place: live[0].1.place, source: Source::Inferred, stake: Stake::Ordinary, level, written_from: members.to_vec(), origin };
+        let place = metadata[&members[0]].0;
+        let level = members.iter().map(|key| metadata[key].1).max().expect("at least two replacements");
+        let new = NewClaim {
+            subject,
+            predicate: TWO_LIVE_REPLACEMENTS,
+            value: String::new(),
+            holds: Window::ALWAYS,
+            place,
+            source: Source::Inferred,
+            stake: Stake::Ordinary,
+            level,
+            written_from: members,
+            origin,
+        };
         let mut wcx = self.write_context(cx, core);
         if cx.is_own_act_of(&PACK) {
             wcx.writer.class = WriterClass::Agent;
@@ -839,7 +882,17 @@ impl ConsolidateBody {
         if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed {
             return None;
         }
-        let (members, windows) = self.marker_windows(view, core, key, &HashMap::new())?;
+        self.live_members(cx, view, core, core.memory().sources_of(view, key)?)
+    }
+
+    fn live_members(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        sources: SourcesOf,
+    ) -> Option<Vec<RowKey>> {
+        let (members, windows) = self.marker_windows(view, core, sources, &HashMap::new())?;
         Self::open_at(&windows, cx.at).then_some(members)
     }
 
@@ -856,14 +909,13 @@ impl ConsolidateBody {
         &self,
         view: &dyn View,
         core: &dyn CoreCalls,
-        key: &RowKey,
+        sources: SourcesOf,
         known: &HashMap<RowKey, Option<Window>>,
     ) -> Option<(Vec<RowKey>, Vec<Window>)> {
-        let members = core
-            .memory()
-            .sources_of(view, key)
-            .filter(|s| s.not_shown == 0)?
-            .shown;
+        if sources.not_shown > 0 {
+            return None;
+        }
+        let members = sources.shown;
         let windows = members
             .iter()
             .filter_map(|member| {
@@ -969,7 +1021,8 @@ impl ConsolidateBody {
         }
         let markers: Vec<_> = open_candidates
             .into_iter()
-            .filter_map(|key| self.marker_windows(view, core, &key, &windows).map(|(_, w)| w))
+            .filter_map(|key| core.memory().sources_of(view, &key))
+            .filter_map(|sources| self.marker_windows(view, core, sources, &windows).map(|(_, w)| w))
             .collect();
         // The claim scan already read its lineage. Bring in each strength with
         // the lineage needed to judge it. These are hints only: Memory still
@@ -1108,63 +1161,6 @@ fn entity_kind_matches(entity_kind: &str, named_kind: &str) -> bool {
         }
     }
     false
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_named_subject(
-    cx: &ActContext,
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    kind: &str,
-    name: &str,
-    source_key: &RowKey,
-    row_cache: &mut HashMap<RowKey, Option<Row>>,
-    entities_at_place: &mut Option<HashMap<String, Vec<(Name, EntityId)>>>,
-) -> Option<EntityId> {
-    let folded = name.trim().to_lowercase();
-    if !folded.is_empty() {
-        let by_name = entities_at_place.get_or_insert_with(|| {
-            let filter = Filter {
-                inside: Some(cx.place),
-                ..Filter::default()
-            };
-            let mut map: HashMap<String, Vec<(Name, EntityId)>> = HashMap::new();
-            for seen in core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0) {
-                if seen.row.place != cx.place {
-                    continue;
-                }
-                let Some(id) = Id::from_stored(&seen.key.key).map(EntityId) else {
-                    continue;
-                };
-                let Some(body) = seen.row.read::<EntityBody>() else {
-                    continue;
-                };
-                let label = body.label.trim().to_lowercase();
-                if !label.is_empty() {
-                    map.entry(label).or_default().push((body.kind, id));
-                }
-            }
-            map
-        });
-        if let Some(candidates) = by_name.get(&folded) {
-            let mut matched = candidates
-                .iter()
-                .filter(|(entity_kind, _)| entity_kind_matches(entity_kind.as_str(), kind))
-                .map(|(_, id)| *id);
-            if let Some(first) = matched.next()
-                && matched.next().is_none()
-            {
-                return Some(first);
-            }
-        }
-    }
-    if source_key.table == TABLE_ENTITY
-        && cached_row(view, core, row_cache, source_key)
-            .is_some_and(|row| row.place == cx.place && row.read::<EntityBody>().is_some())
-    {
-        return Id::from_stored(&source_key.key).map(EntityId);
-    }
-    None
 }
 
 /// The frame of a call of one of Memory's verbs on the row at `key`, at the act's own place.
