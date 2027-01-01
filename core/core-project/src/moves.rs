@@ -35,10 +35,6 @@ use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-// ---------------------------------------------------------------------------------------------
-// The card: proposed, confirmed or dismissed
-// ---------------------------------------------------------------------------------------------
-
 /// Where a card stands. Open is the table's "proposed"; a dismissed card is closed and kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CardState {
@@ -237,45 +233,39 @@ pub struct Confirmed {
 pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &StartValues, handed: &Handed) -> Result<Confirmed, Refusal> {
     let (card_row, mut body) = read_card(view, card)?;
     match body.state {
-        CardState::Confirmed(project) => {
-            birth.check_form()?;
-            let confirmer = signer_of(birth, handed)?;
-            shown_to_a_human(&body, confirmer, handed.people)?;
-            let home_room = confirmed_home_room(view, project);
-            let expected = birth_of_with_home_room(&body, home_room);
-            if birth.body != expected {
-                if birth.body.home_room != home_room {
-                    return Err(Refusal::new(
-                        words::HOME_ROOM_FIXED,
-                        "a project's home room is set at its birth",
-                    ));
-                }
-                return Err(Refusal::new(
-                    words::BIRTH_NOT_CARD,
-                    "the signed birth is not the card's",
-                ));
-            }
-            return Ok(Confirmed { project, home_room, batch: Batch::new() });
-        }
         CardState::Dismissed => return Err(Refusal::new(words::CARD_CLOSED, "the card was dismissed")),
-        CardState::Open => {}
+        CardState::Open => {
+            PROJECT_LIFE.go(ProjectState::Proposed, ProjectMove::Confirm, ProjectState::Started)?;
+        }
+        CardState::Confirmed(_) => {}
     }
-    PROJECT_LIFE.go(ProjectState::Proposed, ProjectMove::Confirm, ProjectState::Started)?;
+    // A replay must still authenticate the card holder and the exact signed birth.
     birth.check_form()?;
     let confirmer = signer_of(birth, handed)?;
     shown_to_a_human(&body, confirmer, handed.people)?;
-    let legacy = birth_of(&body);
-    let scoped = birth_of_with_home_room(&body, scope_home_room_of(&body, confirmer));
-    let draft = if birth.body == legacy {
-        legacy
-    } else if birth.body == scoped {
-        scoped
-    } else {
-        return Err(Refusal::new(words::BIRTH_NOT_CARD, "the signed birth is not the card's"));
-    };
+    let draft = &birth.body;
     let project = draft.project;
+    let wrong_birth = || Refusal::new(words::BIRTH_NOT_CARD, "the signed birth is not the card's");
+    let mut expected = birth_of(&body);
+    if let CardState::Confirmed(project) = body.state {
+        let home_room = confirmed_home_room(view, project);
+        if draft.home_room != home_room {
+            return Err(Refusal::new(words::HOME_ROOM_FIXED, "a project's home room is set at its birth"));
+        }
+        expected.home_room = home_room;
+        if *draft != expected {
+            return Err(wrong_birth());
+        }
+        return Ok(Confirmed { project, home_room, batch: Batch::new() });
+    }
+    if draft.home_room != expected.home_room {
+        expected.home_room = scope_home_room_of(&body, confirmer);
+    }
+    if *draft != expected {
+        return Err(wrong_birth());
+    }
     check_seated(handed.people, &draft.seats)?;
-    check_links_and_slice(view, project, &draft)?;
+    check_links_and_slice(view, project, draft)?;
     let root = root_project(view);
     let all = links(view);
     for parent in &draft.seats.parents {
@@ -298,13 +288,9 @@ pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &St
         .and(put_revision(birth))
         .expect(key.clone(), Expected::Version(card_row.version()))
         .put(Draft::of(key, KIND_CARD, card_row.place, &body))
-        .and(refresh_with(view, project, std::slice::from_ref(birth), handed)?.1);
+        .and(refresh_as(view, project, Some(birth), handed, &Fresh::new()).1);
     Ok(Confirmed { project, home_room: draft.home_room, batch })
 }
-
-// ---------------------------------------------------------------------------------------------
-// Revisions of a started project
-// ---------------------------------------------------------------------------------------------
 
 fn put_revision(signed: &SignedRevision) -> Batch {
     let key = revision_key(signed.body.project, signed.id());
@@ -313,8 +299,8 @@ fn put_revision(signed: &SignedRevision) -> Batch {
 
 /// The links and the slice of a revision checked against the graph as it stands: the vault names
 /// no parent, every other project at least one it knows; no cycle; and PJ-3, the slice no wider
-/// than each parent's slice in force. Gives the chain of the project with the new links.
-fn check_links_and_slice(view: &dyn View, project: ProjectId, next: &Revision) -> Result<core_scope::ParentChain, Refusal> {
+/// than each parent's slice in force.
+fn check_links_and_slice(view: &dyn View, project: ProjectId, next: &Revision) -> Result<(), Refusal> {
     let parents = &next.seats.parents;
     let is_root = root_project(view) == Some(project);
     if is_root && !parents.is_empty() {
@@ -339,7 +325,7 @@ fn check_links_and_slice(view: &dyn View, project: ProjectId, next: &Revision) -
             return Err(Refusal::new(words::SLICE_WIDER, "a sub-project's slice of authority is no wider than each parent's"));
         }
     }
-    Ok(chain)
+    Ok(())
 }
 
 fn started_head(f: &InForce) -> Result<RevisionId, Refusal> {
@@ -390,19 +376,40 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     if signed.body.seats.parents != followed.body.seats.parents || signed.body.slice != followed.body.slice {
         check_links_and_slice(view, project, &signed.body)?;
     }
-    Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
+    Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed).1))
 }
 
-/// Checks that `project` is started (not forked) and `by` is in the vault with the rank
-/// required for this change. Returns the project's entity row, body and writer context.
-fn project_entity_for_edit(
-    view: &dyn View,
+struct ProjectEdit<'a> {
+    view: &'a dyn View,
+    id: EntityId,
+    place: Place,
+    writer: WriteContext,
+    body: EntityBody,
+}
+
+impl ProjectEdit<'_> {
+    fn put(self) -> Result<Batch, Refusal> {
+        core_memory::put_entity(
+            self.view,
+            &project_kind(),
+            &self.writer,
+            self.id,
+            self.place,
+            &self.body,
+            &[],
+        )
+    }
+}
+
+/// Authorize at the current head before testing for a no-op, reading limits or probing files.
+fn project_entity_for_edit<'a>(
+    view: &'a dyn View,
     project: ProjectId,
     change: ProjectMove,
     by: PersonId,
     handed: &Handed,
     at: Moment,
-) -> Result<(core_rows::store::Row, EntityBody, WriteContext), Refusal> {
+) -> Result<ProjectEdit<'a>, Refusal> {
     let f = read_in_force(view, project).ok_or_else(unknown_project)?;
     let head = started_head(&f)?;
     PROJECT_LIFE.go(f.state, change, ProjectState::Started)?;
@@ -435,17 +442,16 @@ fn project_entity_for_edit(
         PersonKind::Human => WriterClass::Human,
         PersonKind::Agent => WriterClass::Agent,
     };
-    let cx = WriteContext {
-        writer: Writer { id: by.0, class },
-        at,
-    };
-    Ok((row, entity, cx))
+    Ok(ProjectEdit {
+        view,
+        id: EntityId(project.0),
+        place: row.place,
+        writer: WriteContext { writer: Writer { id: by.0, class }, at },
+        body: entity,
+    })
 }
 
-/// Rename: changes the label of `project`'s entity (`memory.entity`, under `EntityId(project.0)`)
-/// and nothing else: its id, place, fields, level, home room, seats, goal, slice and signed
-/// revisions stay as they were. Who may: the actor who stands in the revision in force as the
-/// lead or at board rank (the board, the Owners, or anyone seated through a parent).
+/// A lead or board member can change the label without revising the seats.
 pub fn rename(
     view: &dyn View,
     project: ProjectId,
@@ -454,35 +460,9 @@ pub fn rename(
     handed: &Handed,
     at: Moment,
 ) -> Result<Batch, Refusal> {
-    edit_shown(view, project, ProjectMove::Rename, by, handed, at, |entity| {
-        entity.label = name.into();
-        Ok(Batch::new())
-    })
-}
-
-/// Check standing and the existing row before consulting the bound or probing a file. A
-/// picture check adds only version expectations, never a link that could prevent an erase.
-fn edit_shown(
-    view: &dyn View,
-    project: ProjectId,
-    change: ProjectMove,
-    by: PersonId,
-    handed: &Handed,
-    at: Moment,
-    edit: impl FnOnce(&mut EntityBody) -> Result<Batch, Refusal>,
-) -> Result<Batch, Refusal> {
-    let (row, mut entity, cx) = project_entity_for_edit(view, project, change, by, handed, at)?;
-    let pins = edit(&mut entity)?;
-    let updated = core_memory::put_entity(
-        view,
-        &project_kind(),
-        &cx,
-        EntityId(project.0),
-        row.place,
-        &entity,
-        &[],
-    )?;
-    Ok(updated.and(pins))
+    let mut edit = project_entity_for_edit(view, project, ProjectMove::Rename, by, handed, at)?;
+    edit.body.label = name.into();
+    edit.put()
 }
 
 /// Set the symbol verbatim, or remove the field. No symbol is needed to clear one.
@@ -495,21 +475,20 @@ pub fn set_symbol(
     at: Moment,
     max_bytes: impl FnOnce() -> Result<usize, Refusal>,
 ) -> Result<Batch, Refusal> {
-    edit_shown(view, project, ProjectMove::SetSymbol, by, handed, at, |entity| {
-        if let Some(text) = symbol {
-            let limit = max_bytes()?;
-            if text.len() > limit {
-                return Err(Refusal::new(
-                    words::SYMBOL_TOO_LONG,
-                    format!("a project symbol may contain at most {limit} bytes"),
-                ));
-            }
-            entity.fields.insert(FIELD_SYMBOL.into(), text);
-        } else {
-            entity.fields.remove(FIELD_SYMBOL);
+    let mut edit = project_entity_for_edit(view, project, ProjectMove::SetSymbol, by, handed, at)?;
+    if let Some(text) = symbol {
+        let limit = max_bytes()?;
+        if text.len() > limit {
+            return Err(Refusal::new(
+                words::SYMBOL_TOO_LONG,
+                format!("a project symbol may contain at most {limit} bytes"),
+            ));
         }
-        Ok(Batch::new())
-    })
+        edit.body.fields.insert(FIELD_SYMBOL.into(), text);
+    } else {
+        edit.body.fields.remove(FIELD_SYMBOL);
+    }
+    edit.put()
 }
 
 /// Set or clear the face. The Gate supplies the same file check as for a person's face.
@@ -522,18 +501,18 @@ pub fn set_face(
     at: Moment,
     check_file: impl FnOnce(Id, u64) -> Result<Batch, Refusal>,
 ) -> Result<Batch, Refusal> {
-    edit_shown(view, project, ProjectMove::SetFace, by, handed, at, |entity| {
-        let pins = match face {
-            Some(Face::File { file, version }) => check_file(file, version)?,
-            _ => Batch::new(),
-        };
-        if let Some(face) = face {
-            entity.fields.insert(FIELD_FACE.into(), face.to_field());
-        } else {
-            entity.fields.remove(FIELD_FACE);
-        }
-        Ok(pins)
-    })
+    let mut edit = project_entity_for_edit(view, project, ProjectMove::SetFace, by, handed, at)?;
+    // Only version expectations, never a link that could prevent an erase.
+    let pins = match face {
+        Some(Face::File { file, version }) => check_file(file, version)?,
+        _ => Batch::new(),
+    };
+    if let Some(face) = face {
+        edit.body.fields.insert(FIELD_FACE.into(), face.to_field());
+    } else {
+        edit.body.fields.remove(FIELD_FACE);
+    }
+    Ok(edit.put()?.and(pins))
 }
 
 /// Every board edit advances the goal revision and the entity's version, even if the
@@ -547,10 +526,9 @@ pub fn set_goal_spec(
     handed: &Handed,
     at: Moment,
 ) -> Result<(GoalSpecSeen, Batch), Refusal> {
-    let (row, mut entity, cx) =
-        project_entity_for_edit(view, project, ProjectMove::SetGoalSpec, by, handed, at)?;
+    let mut edit = project_entity_for_edit(view, project, ProjectMove::SetGoalSpec, by, handed, at)?;
     let spec = spec.normalize_and_validate()?;
-    let previous = if let Some(raw) = entity.fields.get(FIELD_GOAL_SPEC) {
+    let previous = if let Some(raw) = edit.body.fields.get(FIELD_GOAL_SPEC) {
         let prev = GoalSpecSeen::from_field(raw)?;
         if prev.project != project {
             return Err(Refusal::new(
@@ -581,17 +559,8 @@ pub fn set_goal_spec(
         updated_by: by,
         updated_at: at,
     };
-    entity.fields.insert(FIELD_GOAL_SPEC.into(), seen.to_field()?);
-    let batch = core_memory::put_entity(
-        view,
-        &project_kind(),
-        &cx,
-        EntityId(project.0),
-        row.place,
-        &entity,
-        &[],
-    )?;
-    Ok((seen, batch))
+    edit.body.fields.insert(FIELD_GOAL_SPEC.into(), seen.to_field()?);
+    Ok((seen, edit.put()?))
 }
 
 /// The board sets the role on the existing entity, without revising the seats or goal.
@@ -604,27 +573,15 @@ pub fn set_project_role(
     handed: &Handed,
     at: Moment,
 ) -> Result<Batch, Refusal> {
-    let (row, mut entity, cx) =
-        project_entity_for_edit(view, project, ProjectMove::SetProjectRole, by, handed, at)?;
-    if ProjectRole::from_fields(&entity.fields) == role {
+    let mut edit = project_entity_for_edit(view, project, ProjectMove::SetProjectRole, by, handed, at)?;
+    if ProjectRole::from_fields(&edit.body.fields) == role {
         return Ok(Batch::new());
     }
-    entity.fields.insert(FIELD_ROLE.into(), role.as_str().into());
-    core_memory::put_entity(
-        view,
-        &project_kind(),
-        &cx,
-        EntityId(project.0),
-        row.place,
-        &entity,
-        &[],
-    )
+    edit.body.fields.insert(FIELD_ROLE.into(), role.as_str().into());
+    edit.put()
 }
 
-/// Sets the status of `project` on its entity (`memory.entity`, under `EntityId(project.0)`),
-/// changing nothing else: its id, label, other fields, level, place, home room, seats, goal,
-/// slice and signed revisions stay as they were. Who may: exactly who may rename `project`. When
-/// `project` already has `status`, writes nothing and refuses nothing.
+/// Archive or restore with rename authority. Signed revisions and seat assignments stay intact.
 pub fn set_status(
     view: &dyn View,
     project: ProjectId,
@@ -637,31 +594,22 @@ pub fn set_status(
         ProjectStatus::Archived => ProjectMove::Archive,
         ProjectStatus::Active => ProjectMove::Restore,
     };
-    let (row, mut entity, cx) =
-        project_entity_for_edit(view, project, move_kind, by, handed, at)?;
-    if ProjectStatus::from_fields(&entity.fields) == status {
+    let mut edit = project_entity_for_edit(view, project, move_kind, by, handed, at)?;
+    if ProjectStatus::from_fields(&edit.body.fields) == status {
         return Ok(Batch::new());
     }
     match status {
         ProjectStatus::Archived => {
-            entity.fields.insert(
+            edit.body.fields.insert(
                 FIELD_STATUS.to_string(),
                 ProjectStatus::ARCHIVED_VALUE.to_string(),
             );
         }
         ProjectStatus::Active => {
-            entity.fields.remove(FIELD_STATUS);
+            edit.body.fields.remove(FIELD_STATUS);
         }
     }
-    core_memory::put_entity(
-        view,
-        &project_kind(),
-        &cx,
-        EntityId(project.0),
-        row.place,
-        &entity,
-        &[],
-    )
+    edit.put()
 }
 
 /// Archives a started project (status only; no signed revision, not Memory's local archive mark).
@@ -713,7 +661,14 @@ pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Res
     counts_after(&followed.body, signed, signer, &at_anchor)?;
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refreshed_with_children(view, signed, handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed))
+}
+
+fn seal_ids(held: &[SignedRevision]) -> BTreeSet<RevisionId> {
+    held.iter()
+        .filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. }))
+        .map(SignedRevision::id)
+        .collect()
 }
 
 /// The body of an Owner's seal over the state in force, naming every seal held. At the rooting, a
@@ -730,7 +685,7 @@ pub fn draft_seal(view: &dyn View, project: ProjectId, at: Moment, handed: &Hand
             in_force(project, &held, &unrooted).ok_or_else(unknown_project)?
         }
     };
-    let seen = held.iter().filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. })).map(|r| r.id()).collect();
+    let seen = seal_ids(&held);
     Ok(Revision {
         project,
         kind: RevisionKind::Seal { seen },
@@ -762,8 +717,7 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     signed.check_form()?;
     let signer = signer_of(signed, handed)?;
     may(ProjectMove::Seal, None, handed.owners.contains(&signer))?;
-    let seals: BTreeSet<RevisionId> = held.iter().filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. })).map(|r| r.id()).collect();
-    if !seals.is_subset(seen) {
+    if !seal_ids(&held).is_subset(seen) {
         return Err(Refusal::new(words::SEAL_MUST_SEE_EVERY_SEAL, "a seal names every seal it supersedes"));
     }
     let fixed = match &f {
@@ -777,7 +731,7 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     }
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refreshed_with_children(view, signed, handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed))
 }
 
 /// The revision's batch, once its fold makes it the revision in force ("The live write then refuses
@@ -792,12 +746,12 @@ fn installed(signed: &SignedRevision, (after, refresh): (Option<InForce>, Batch)
 /// The project's state in force with `signed` folded in, and in the same batch every project below
 /// it folded again on the state it leaves: a parent's change reaches its children on the machine
 /// where it is made as on the one that takes it in (need LANE-N4).
-fn refreshed_with_children(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+fn refreshed_with_children(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> (Option<InForce>, Batch) {
     let project = signed.body.project;
-    let (after, refresh) = refresh_with(view, project, std::slice::from_ref(signed), handed)?;
+    let (after, refresh) = refresh_as(view, project, Some(signed), handed, &Fresh::new());
     let fresh = Fresh::from([(project, after.clone())]);
     let below = crate::read::descendants_as(view, project, &fresh).into_iter().collect();
-    Ok((after, refresh.and(fold_again(view, below, fresh, handed))))
+    (after, refresh.and(fold_again(view, below, fresh, handed)))
 }
 
 /// Receive: a revision from another machine. Its form and signature are checked; whether it counts
@@ -808,14 +762,14 @@ pub fn receive(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Res
     if view.get(&revision_key(project, signed.id())).is_some() {
         return Ok(Batch::new());
     }
-    Ok(put_revision(signed).and(refresh_with(view, project, std::slice::from_ref(signed), handed)?.1))
+    Ok(put_revision(signed).and(refresh_as(view, project, Some(signed), handed, &Fresh::new()).1))
 }
 
 /// Folds `project` again from the revisions the view holds, and rewrites this machine's state in
 /// force. The Gate runs it when a value the fold is handed changed (an Owner, the rooting, a parent's
 /// state in force: [`crate::read::descendants`]).
 pub fn refresh(view: &dyn View, project: ProjectId, handed: &Handed) -> Result<Batch, Refusal> {
-    Ok(refresh_with(view, project, &[], handed)?.1)
+    Ok(refresh_as(view, project, None, handed, &Fresh::new()).1)
 }
 
 /// The state in force of every project this machine holds whose row is not what a fold here gives
@@ -838,31 +792,41 @@ pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
 /// close a cycle over what this batch leaves is not written: the project stays as it was.
 fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
     let mut batch = Batch::new();
-    loop {
-        let waits = |p: &ProjectId| refresh_as(view, *p, &[], handed, &fresh).0.is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)));
-        let ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
-        if pending.is_empty() {
-            return batch;
-        }
-        let (ready, rest) = match ready.is_empty() {
-            false => (ready, Fresh::new()),
-            true => match ring_at_rest(view, &pending, &fresh, handed) {
-                Some(rest) => (pending.iter().copied().collect(), rest),
-                None => return batch,
-            },
+    while !pending.is_empty() {
+        let waits = |p: &ProjectId| {
+            refresh_as(view, *p, None, handed, &fresh)
+                .0
+                .is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)))
         };
+        let mut ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
+        let mut ring = None;
+        if ready.is_empty() {
+            let Some(mut rest) = ring_at_rest(view, &pending, &fresh, handed) else {
+                break;
+            };
+            rest.extend(fresh.clone());
+            ring = Some(rest);
+            ready.extend(pending.iter().copied());
+        }
         for p in ready {
             pending.remove(&p);
+            if fresh.contains_key(&p) {
+                continue;
+            }
             let row: Option<InForce> = view.get(&in_force_key(p)).and_then(|r| r.read());
-            let seen: Fresh = rest.clone().into_iter().chain(fresh.clone()).collect();
-            let (after, write) = refresh_as(view, p, &[], handed, &seen);
-            if after != row && !fresh.contains_key(&p) && closes_no_cycle(view, &seen, p, &after) {
+            let seen = ring.as_ref().unwrap_or(&fresh);
+            let (after, write) = refresh_as(view, p, None, handed, seen);
+            if after != row && closes_no_cycle(view, seen, p, &after) {
                 batch = batch.and(write);
                 pending.extend(crate::read::descendants_as(view, p, &fresh).into_iter().filter(|d| !fresh.contains_key(d)));
+                if let Some(rest) = &mut ring {
+                    rest.insert(p, after.clone());
+                }
                 fresh.insert(p, after);
             }
         }
     }
+    batch
 }
 
 /// The rest of a ring: every project of `ring` waits on another, so each is folded on the others'
@@ -873,7 +837,7 @@ fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fres
 fn ring_at_rest(view: &dyn View, ring: &BTreeSet<ProjectId>, fresh: &Fresh, handed: &Handed) -> Option<Fresh> {
     let mut seen = fresh.clone();
     for _ in 0..=ring.len() {
-        let next: Fresh = ring.iter().map(|p| (*p, refresh_as(view, *p, &[], handed, &seen).0)).collect();
+        let next: Fresh = ring.iter().map(|p| (*p, refresh_as(view, *p, None, handed, &seen).0)).collect();
         if ring.iter().all(|p| seen.get(p) == next.get(p)) {
             return ring.iter().all(|p| closes_no_cycle(view, &seen, *p, &next[p])).then_some(next);
         }
@@ -888,15 +852,13 @@ fn closes_no_cycle(view: &dyn View, fresh: &Fresh, project: ProjectId, after: &O
     after.as_ref().is_none_or(|f| check_no_cycle(&crate::read::links_as(view, fresh), project, &f.seats.parents).is_ok())
 }
 
-fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
-    Ok(refresh_as(view, project, extra, handed, &Fresh::new()))
-}
-
-fn refresh_as(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed, fresh: &Fresh) -> (Option<InForce>, Batch) {
+fn refresh_as(view: &dyn View, project: ProjectId, extra: Option<&SignedRevision>, handed: &Handed, fresh: &Fresh) -> (Option<InForce>, Batch) {
     let mut held = history(view, project);
-    held.extend(extra.iter().cloned());
     let mut ids = held_ids(view, project);
-    ids.extend(extra.iter().map(SignedRevision::id));
+    if let Some(revision) = extra {
+        held.push(revision.clone());
+        ids.insert(revision.id());
+    }
     let mut values = handed.clone();
     values.through_parent = through_parent_as(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>(), fresh);
     let key = in_force_key(project);
@@ -913,10 +875,6 @@ fn refresh_as(view: &dyn View, project: ProjectId, extra: &[SignedRevision], han
         None => (None, Batch::new()),
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The root project: Project's share of the first commit
-// ---------------------------------------------------------------------------------------------
 
 /// The id of the root project of a vault whose first person is `first`.
 pub fn root_id(first: PersonId) -> ProjectId {
@@ -952,7 +910,7 @@ pub fn first_commit(view: &dyn View, first: PersonId, first_kind: PersonKind, va
     };
     let cx = WriteContext { writer: Writer { id: first.0, class }, at };
     let entity = core_memory::put_entity(view, &project_kind(), &cx, EntityId(root.0), vault_place, &EntityBody::new(KIND_PROJECT, "vault"), &[])?;
-    let (_, state) = refresh_with(view, root, std::slice::from_ref(&birth), &handed)?;
+    let (_, state) = refresh_as(view, root, Some(&birth), &handed, &Fresh::new());
     let marker = root_key();
     let batch = entity
         .and(put_revision(&birth))
