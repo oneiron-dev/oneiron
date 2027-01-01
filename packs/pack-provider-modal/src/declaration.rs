@@ -1,7 +1,7 @@
 //! The declaration of the pack: everything the core carries it by. Data only.
 
 use crate::forms::names as own;
-use crate::{PACK, VERSION, effects, kinds, ports, purposes, verbs, wire, words};
+use crate::{PACK, VERSION, effects, kinds, ports, purposes, verbs as v, wire, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::Loss;
@@ -10,7 +10,7 @@ use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
     Reach, Undo, VerbDecl, Words,
 };
-use forms_compute::names::{RENT, form, op};
+use forms_compute::names::{RENT, form as f, op};
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -24,31 +24,20 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
     d.kinds = vec![table(kinds::ACCOUNT).both_stand(), table(kinds::REQUEST)];
-    d.effects = effects::ALL
-        .into_iter()
-        .map(|name| EffectDecl {
-            name,
-            guarded: false,
-        })
-        .collect();
+    let effect = |name| EffectDecl {
+        name,
+        guarded: false,
+    };
+    d.effects = effects::ALL.into_iter().map(effect).collect();
     d.verbs = declared_verbs();
     d.ports_offered = vec![api_port()];
     d.ports_filled = vec![RENT];
     // What nobody can tell the end of is not sent a second time.
     d.never_sent_again = vec![(ports::API, ports::CREATE), (ports::API, ports::EXEC)];
+    let filled = d.verbs.iter().filter(|verb| verb.fills.is_some());
+    let filled = filled.map(|verb| verb.name.clone());
     d.grant_asked = GrantAsked {
-        powers: [
-            verbs::QUOTE,
-            verbs::UP,
-            verbs::DOWN,
-            verbs::LOOK_UP,
-            verbs::METER,
-            verbs::EXEC,
-            verbs::EXEC_READ,
-            verbs::OUTCOME,
-        ]
-        .into_iter()
-        .collect(),
+        powers: filled.chain([v::OUTCOME]).collect(),
     };
     d.words = Words {
         purposes: purposes::ALL
@@ -83,106 +72,53 @@ fn api_port() -> PortDecl {
         .with(effect(ports::EXEC))
 }
 
-/// The verb, allowed to call these operations of the port to Modal.
-fn asking(verb: VerbDecl, operations: &[Name]) -> VerbDecl {
-    let call = |verb: VerbDecl, operation: &Name| verb.calling(ports::API, operation.clone());
-    operations.iter().fold(verb, call)
-}
-
 fn declared_verbs() -> Vec<VerbDecl> {
     let read = |name: Name, input: Name, output: Name, operation: Name| {
-        asking(VerbDecl::read(name, input, output), &[ports::GET]).filling(RENT, operation)
+        let verb = VerbDecl::read(name, input, output);
+        verb.calling(ports::API, ports::GET)
+            .filling(RENT, operation)
     };
     // Each of these sends, so the core tells it what became of the request.
-    let write =
-        |name: Name, input: Name, output: Name, class: Name, operation: Name, asks: &[Name]| {
-            let verb = VerbDecl::write(
-                name,
-                input,
-                output,
-                class,
-                Undo::OneWay,
-                &[effects::BOX, effects::ROWS],
-            );
-            let mut verb = asking(verb, asks).filling(RENT, operation);
-            verb.on_outcome = Some(verbs::OUTCOME);
-            verb
-        };
+    let write = |name: Name, forms: [Name; 2], class: Name, operation: Name, sends: Name| {
+        let ([input, output], does) = (forms, [effects::BOX, effects::ROWS]);
+        let mut verb = VerbDecl::write(name, input, output, class, Undo::OneWay, &does);
+        verb.on_outcome = Some(v::OUTCOME);
+        verb.calling(ports::API, ports::GET)
+            .calling(ports::API, sends)
+            .filling(RENT, operation)
+    };
+    let own = |name: Name, input: Name, output: Name, effect: Name| {
+        let undo = Undo::Unstated;
+        VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effect])
+    };
     // It costs money from its create on. NOT PASSED G103/MW-1: a filler's frame carries no amount, so the loss and the
     // amount stand on the scheduler's verb that calls it, whose hold this request leaves under.
-    let up = write(
-        verbs::UP,
-        form::UP,
-        form::RENT_STATE,
-        OUTBOUND_SEND,
-        op::UP,
-        &[ports::GET, ports::CREATE],
-    );
+    let up = [f::UP, f::RENT_STATE];
+    let up = write(v::UP, up, OUTBOUND_SEND, op::UP, ports::CREATE);
     // What stood on the box or the volume and nowhere else is gone.
-    let mut down = write(
-        verbs::DOWN,
-        form::DOWN,
-        form::RENT_STATE,
-        DELETE_ITEMS,
-        op::DOWN,
-        &[ports::GET, ports::END],
-    );
+    let down = [f::DOWN, f::RENT_STATE];
+    let mut down = write(v::DOWN, down, DELETE_ITEMS, op::DOWN, ports::END);
     down.losses = vec![Loss::DataWithNoCopy];
-    let exec = write(
-        verbs::EXEC,
-        form::EXEC_ASK,
-        form::EXEC_SEEN,
-        OUTBOUND_SEND,
-        op::EXEC,
-        &[ports::GET, ports::EXEC],
-    );
-    let own = |name: Name, input: Name, output: Name, effect: Name| {
-        VerbDecl::write(
-            name,
-            input,
-            output,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[effect],
-        )
-    };
-    let outcome = VerbDecl {
-        callers: Callers::CoreOnly,
-        ..own(
-            verbs::OUTCOME,
-            own::OUTCOME_TOLD,
-            own::NOTHING,
-            effects::ROWS,
-        )
-    }
-    .calling(RENT, op::UP_TOLD)
-    .calling(RENT, op::EXEC_TOLD);
+    let exec = [f::EXEC_ASK, f::EXEC_SEEN];
+    let exec = write(v::EXEC, exec, OUTBOUND_SEND, op::EXEC, ports::EXEC);
+    let (told, rows) = (own::OUTCOME_TOLD, effects::ROWS);
+    let mut outcome = own(v::OUTCOME, told, own::NOTHING, rows)
+        .calling(RENT, op::UP_TOLD)
+        .calling(RENT, op::EXEC_TOLD);
+    outcome.callers = Callers::CoreOnly;
+    let (seen, rows) = (own::ACCOUNT_SEEN, effects::ACCOUNT_ROWS);
     vec![
-        read(verbs::QUOTE, form::QUOTE_ASK, form::QUOTE_REPLY, op::QUOTE),
+        read(v::QUOTE, f::QUOTE_ASK, f::QUOTE_REPLY, op::QUOTE),
         up,
         down,
-        read(
-            verbs::LOOK_UP,
-            form::LOOK_UP,
-            form::LOOKUP_REPLY,
-            op::LOOK_UP,
-        ),
-        read(verbs::METER, form::METER_ASK, form::METER_PAGE, op::METER),
+        read(v::LOOK_UP, f::LOOK_UP, f::LOOKUP_REPLY, op::LOOK_UP),
+        read(v::METER, f::METER_ASK, f::METER_PAGE, op::METER),
         exec,
-        read(
-            verbs::EXEC_READ,
-            form::EXEC_READ,
-            form::EXEC_SEEN,
-            op::EXEC_READ,
-        ),
+        read(v::EXEC_READ, f::EXEC_READ, f::EXEC_SEEN, op::EXEC_READ),
         outcome,
-        // A connect again replaces the login's handle; no verb takes the first connect back.
-        own(
-            verbs::ACCOUNT_CONNECT,
-            own::CONNECT_ARGS,
-            own::ACCOUNT_SEEN,
-            effects::ACCOUNT_ROWS,
-        ),
-        VerbDecl::read(verbs::ACCOUNT_LIST, own::NOTHING, own::ACCOUNTS),
+        // A bind again replaces the login's handle, and an unbind takes the first bind back.
+        own(v::ACCOUNT_BIND, own::BIND_ARGS, seen, rows.clone()),
+        own(v::ACCOUNT_UNBIND, own::UNBIND_ARGS, own::NOTHING, rows),
+        VerbDecl::read(v::ACCOUNT_LIST, own::NOTHING, own::ACCOUNTS),
     ]
 }
