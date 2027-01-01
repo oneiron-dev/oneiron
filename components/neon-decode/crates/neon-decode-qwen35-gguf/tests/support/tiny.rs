@@ -1,36 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Deterministic synthetic tiny `qwen35` GGUF fixture (std only).
-//!
-//! [`tiny`] is a complete GGUF v3 file for a miniature Qwen3.5 model:
-//!
-//! * 4 layers with `full_attention_interval = 4`: layers 0..=2 are
-//!   recurrent gated-delta-net (GDN) layers, layer 3 is full GQA
-//!   attention (so one file exercises both layer kinds);
-//! * `embd = ff = 256`, `heads = 4`, `kv_heads = 2`, `head_dim =
-//!   value_dim = 64`, partial MRoPE `rope_dim = 16` with sections
-//!   `[3, 3, 2, 0]`, GDN `conv = 4`, `state = 32`, `rank = 8`
-//!   (value heads), `groups = 4` (key/query heads), `inner = 256`,
-//!   vocab 260, context 512;
-//! * split tensor forms exactly as in the pinned real file
-//!   (`attn_qkv.weight` + `attn_gate.weight`,
-//!   `ssm_beta.weight` + `ssm_alpha.weight`, split
-//!   `attn_q/k/v.weight` with query+gate fused per head inside
-//!   `attn_q.weight`, plus a separate `output.weight`); the variants
-//!   from [`tiny_with`] emit the fused forms with identical logical
-//!   weights (see [`Opts`]);
-//! * a 256-entry GPT-2 byte-BPE alphabet: token id `BYTE_OFFSET + b`
-//!   is the single GPT-2 byte-encoder character for byte `b`
-//!   ([`byte_char`]), preceded by four control tokens
-//!   (`<|endoftext|>` = EOS id 0, `<|im_start|>` id 1, `<|im_end|>`
-//!   id 2, `<|fim_pad|>` id 3). `tokenizer.ggml.merges` is present
-//!   but empty, so encoding is one byte token per byte;
-//! * [`TEMPLATE`], a minimal Jinja chat template;
-//! * weights drawn once from a fixed-seed splitmix64 stream, encoded
-//!   F32 except `token_embd.weight` in F16 (and optionally the
-//!   beta/alpha projections in Q8_0, see [`Opts::q8_beta_alpha`]).
-//!   Norm weights vary around 1, `ssm_a` values are negative
-//!   (decay gates), so forward passes give finite, input-dependent,
-//!   non-constant logits.
+//! Deterministic GGUF v3 fixture shared by tests and the startup parity check.
+//! The four-layer model has three GDN blocks, one full GQA block, and a
+//! merge-free GPT-2 byte alphabet following four control tokens. Split and
+//! fused models encode identical logical weights from a fixed SplitMix64 stream.
+
+use neon_decode_qwen35_gguf::f32_to_f16;
 
 pub const LAYERS: usize = 4;
 pub const EMBD: usize = 256;
@@ -52,13 +26,9 @@ pub const CONTEXT: usize = 512;
 pub const EPS: f32 = 1e-6;
 pub const FREQ_BASE: f32 = 10_000_000.0;
 
-/// GDN key/query projection width (`GROUPS * STATE`).
 pub const GDN_KEY_DIM: usize = GROUPS * STATE;
-/// Width entering the GDN causal conv (`2 * GDN_KEY_DIM + INNER`).
 pub const CONV_DIM: usize = 2 * GDN_KEY_DIM + INNER;
-/// Full-attention query width (`HEADS * HEAD_DIM`).
 pub const Q_DIM: usize = HEADS * HEAD_DIM;
-/// Full-attention KV width (`KV_HEADS * HEAD_DIM`).
 pub const KV_DIM: usize = KV_HEADS * HEAD_DIM;
 
 /// First token id of the 256 byte tokens; byte `b` has id `BYTE_OFFSET + b`.
@@ -70,98 +40,58 @@ pub const PAD_ID: u32 = 3;
 
 const SPECIAL_TOKENS: [&str; 4] = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|fim_pad|>"];
 
-/// Minimal Jinja chat template: render each message as
-/// `<|im_start|>{role}\n{content}<|im_end|>\n`, then an assistant
-/// generation prompt when `add_generation_prompt` is true.
 pub const TEMPLATE: &str = "{% for message in messages %}<|im_start|>{{ message.role }}\n{{ message.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
 
 /// GPT-2 byte-encoder character for `byte`: printable bytes map to
 /// themselves (33..=126, 161..=172, 174..=255 as code points); every
 /// other byte maps to code point 256 + (its rank among excluded bytes).
 pub fn byte_char(byte: u8) -> char {
-    let b = u32::from(byte);
-    let printable = (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b);
-    if printable {
-        char::from_u32(b).expect("byte value is a valid char")
+    let printable = |b| matches!(b, 33..=126 | 161..=172 | 174..=255);
+    if printable(byte) {
+        char::from(byte)
     } else {
-        // Rank among excluded bytes, in increasing byte order.
-        let mut rank = 0u32;
-        for x in 0..b {
-            let p = (33..=126).contains(&x) || (161..=172).contains(&x) || (174..=255).contains(&x);
-            if !p {
-                rank += 1;
-            }
-        }
-        char::from_u32(256 + rank).expect("byte-encoder char is valid")
+        let rank = (0..byte).filter(|&b| !printable(b)).count() as u32;
+        char::from_u32(256 + rank).unwrap()
     }
 }
 
-/// The token string for byte `byte` (its GPT-2 byte-encoder character).
 pub fn byte_token(byte: u8) -> String {
     byte_char(byte).to_string()
 }
 
-/// Token id of the byte token for `byte`.
 pub fn byte_id(byte: u8) -> u32 {
     BYTE_OFFSET as u32 + u32::from(byte)
 }
 
-/// One byte-token id per input byte (the encoding is merge-free).
 pub fn byte_ids(bytes: &[u8]) -> Vec<u32> {
     bytes.iter().map(|&b| byte_id(b)).collect()
 }
 
-/// Full 260-entry vocabulary: control tokens, then byte tokens in
-/// byte order 0..=255.
 pub fn tokens() -> Vec<String> {
-    let mut out: Vec<String> = SPECIAL_TOKENS.iter().map(|s| s.to_string()).collect();
-    for b in 0..=255u8 {
-        out.push(byte_token(b));
-    }
-    assert_eq!(out.len(), VOCAB);
-    out
+    SPECIAL_TOKENS
+        .iter()
+        .map(|s| s.to_string())
+        .chain((0..=255).map(byte_token))
+        .collect()
 }
 
-/// Form/quantisation switches for [`tiny_with`]. The logical weights
-/// are identical for every setting; only tensor names, grouping and
-/// (for `q8_beta_alpha`) beta/alpha encoding change, so outputs of
-/// two variants that differ only in form must match exactly.
+/// Fusion preserves logical weights. Q8 changes the precision of beta/alpha.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Opts {
-    /// Recurrent layers: fused `attn_qkv_gate.weight` (rows
-    /// `[qkv rows; z rows]`) instead of split `attn_qkv.weight` +
-    /// `attn_gate.weight`.
     pub fused_gdn_qkvz: bool,
-    /// Recurrent layers: fused beta/alpha rows `[beta; alpha]` in one
-    /// tensor instead of split `ssm_beta.weight`/`ssm_alpha.weight`.
     pub fused_beta_alpha: bool,
-    /// Name the fused beta/alpha tensor `ssm_beta_alpha_cat.weight`
-    /// (reference name) instead of `ssm_beta_alpha.weight`.
     pub beta_alpha_cat: bool,
-    /// Full-attention layer: single `attn_qkv.weight` with rows
-    /// `[query+gate interleaved per head; K rows; V rows]` instead of
-    /// split `attn_q/attn_k/attn_v.weight`.
     pub fused_attn_qkv: bool,
-    /// Full-attention layer (ignored when `fused_attn_qkv`): supply
-    /// query-only `attn_q.weight` plus a separate
-    /// `attn_gate.weight`, instead of query+gate fused per head
-    /// inside `attn_q.weight`.
+    /// Only applies to split Q/K/V; fused QKV interleaves query and gate by head.
     pub attn_gate_split: bool,
-    /// Omit `output.weight` so the LM head is tied to
-    /// `token_embd.weight`.
     pub tied_output: bool,
-    /// Encode beta/alpha projections (3 recurrent layers) as Q8_0
-    /// like the pinned real file; everything else stays F32/F16.
     pub q8_beta_alpha: bool,
 }
 
-/// The default tiny model: split forms everywhere, separate output.
 pub fn tiny() -> Vec<u8> {
     tiny_with(Opts::default())
 }
 
-/// All fused forms: `attn_qkv_gate.weight`, `ssm_beta_alpha_cat.weight`,
-/// fused full-attention `attn_qkv.weight`; same logical weights as [`tiny`].
 pub fn tiny_fused() -> Vec<u8> {
     tiny_with(Opts {
         fused_gdn_qkvz: true,
@@ -172,248 +102,207 @@ pub fn tiny_fused() -> Vec<u8> {
     })
 }
 
-/// Build a tiny model with the given form switches.
 pub fn tiny_with(opts: Opts) -> Vec<u8> {
-    let logical = Logical::generate();
-    let mut tensors: Vec<TensorSpec> = Vec::new();
-    tensors.push(matrix(
-        "token_embd.weight",
-        &logical.token_embd,
-        VOCAB,
-        EMBD,
-        GGML_F16,
-    ));
-    tensors.push(vector("output_norm.weight", &logical.output_norm));
+    assemble(metadata(), &weights(opts))
+}
+
+fn weights(opts: Opts) -> Vec<TensorSpec> {
+    let mut rng = Rng(0x51AB_C0DE_5EED_0001);
+    let mut tensors = Vec::new();
+    let mut put = |name: &str, dims: &[usize], kind, values: Vec<f32>| {
+        assert_eq!(values.len(), dims.iter().product::<usize>(), "{name}");
+        let data = match kind {
+            GGML_F32 => encode_f32(&values),
+            GGML_F16 => encode_f16(&values),
+            GGML_Q8_0 => encode_q8_0(&values, dims[0]),
+            _ => unreachable!("fixture kinds"),
+        };
+        tensors.push(TensorSpec {
+            name: name.into(),
+            dims: dims.into(),
+            kind,
+            data,
+        });
+    };
+    let embedding = rng.matrix(VOCAB * EMBD, 0.4);
+    put("token_embd.weight", &[EMBD, VOCAB], GGML_F16, embedding());
+    let norm = rng.norm_weights(EMBD);
+    put("output_norm.weight", &[EMBD], GGML_F32, norm);
+    let output = rng.matrix(VOCAB * EMBD, 0.06);
     if !opts.tied_output {
-        tensors.push(matrix(
-            "output.weight",
-            &logical.output,
-            VOCAB,
-            EMBD,
-            GGML_F32,
-        ));
+        put("output.weight", &[EMBD, VOCAB], GGML_F32, output());
     }
-    for (i, layer) in logical.layers.iter().enumerate() {
-        let p = format!("blk.{i}");
-        tensors.push(vector(&format!("{p}.attn_norm.weight"), &layer.attn_norm));
-        tensors.push(vector(
-            &format!("{p}.post_attention_norm.weight"),
-            &layer.post_norm,
-        ));
-        if recurrent(i) {
+
+    for i in 0..LAYERS {
+        let mut tensor = |leaf: &str, dims: &[usize], kind, values| {
+            put(&format!("blk.{i}.{leaf}"), dims, kind, values)
+        };
+        for leaf in ["attn_norm.weight", "post_attention_norm.weight"] {
+            tensor(leaf, &[EMBD], GGML_F32, rng.norm_weights(EMBD));
+        }
+
+        // SplitMix reserves both blocks for every layer in the recorded order.
+        // Materialize only the matrices the selected graph will use.
+        let qkv = rng.projection(CONV_DIM, EMBD);
+        let z = rng.projection(INNER, EMBD);
+        let conv = rng.matrix(CONV_DIM * CONV, 0.35);
+        let dt = (0..RANK).map(|_| rng.uniform(-1.5, 0.5)).collect();
+        let decay = (0..RANK).map(|_| rng.uniform(-1.0, -0.2)).collect();
+        let beta = rng.projection(RANK, EMBD);
+        let alpha = rng.projection(RANK, EMBD);
+        let norm = rng.norm_weights(STATE);
+        let out = rng.projection(EMBD, INNER);
+        let q = rng.projection(Q_DIM, EMBD);
+        let gate = rng.projection(Q_DIM, EMBD);
+        let k = rng.projection(KV_DIM, EMBD);
+        let v = rng.projection(KV_DIM, EMBD);
+        let attn_out = rng.projection(EMBD, Q_DIM);
+        let q_norm = rng.norm_weights(HEAD_DIM);
+        let k_norm = rng.norm_weights(HEAD_DIM);
+
+        if (i + 1) % INTERVAL != 0 {
             if opts.fused_gdn_qkvz {
-                let mut rows = layer.gdn_qkv.clone();
-                rows.extend_from_slice(&layer.gdn_z);
-                tensors.push(matrix(
-                    &format!("{p}.attn_qkv_gate.weight"),
-                    &rows,
-                    CONV_DIM + INNER,
-                    EMBD,
-                    GGML_F32,
-                ));
+                let mut rows = qkv();
+                rows.extend(z());
+                let dims = [EMBD, CONV_DIM + INNER];
+                tensor("attn_qkv_gate.weight", &dims, GGML_F32, rows);
             } else {
-                tensors.push(matrix(
-                    &format!("{p}.attn_qkv.weight"),
-                    &layer.gdn_qkv,
-                    CONV_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
-                tensors.push(matrix(
-                    &format!("{p}.attn_gate.weight"),
-                    &layer.gdn_z,
-                    INNER,
-                    EMBD,
-                    GGML_F32,
-                ));
+                tensor("attn_qkv.weight", &[EMBD, CONV_DIM], GGML_F32, qkv());
+                tensor("attn_gate.weight", &[EMBD, INNER], GGML_F32, z());
             }
-            // ssm_conv1d rows are channels, GGML dims [CONV, CONV_DIM].
-            tensors.push(matrix(
-                &format!("{p}.ssm_conv1d.weight"),
-                &layer.conv1d,
-                CONV_DIM,
-                CONV,
-                GGML_F32,
-            ));
-            tensors.push(vector(&format!("{p}.ssm_dt.bias"), &layer.dt));
-            tensors.push(vector(&format!("{p}.ssm_a"), &layer.a));
-            let ba_kind = if opts.q8_beta_alpha { GGML_Q8_0 } else { GGML_F32 };
+            tensor("ssm_conv1d.weight", &[CONV, CONV_DIM], GGML_F32, conv());
+            tensor("ssm_dt.bias", &[RANK], GGML_F32, dt);
+            tensor("ssm_a", &[RANK], GGML_F32, decay);
+            let kind = if opts.q8_beta_alpha {
+                GGML_Q8_0
+            } else {
+                GGML_F32
+            };
             if opts.fused_beta_alpha {
                 let name = if opts.beta_alpha_cat {
-                    format!("{p}.ssm_beta_alpha_cat.weight")
+                    "ssm_beta_alpha_cat.weight"
                 } else {
-                    format!("{p}.ssm_beta_alpha.weight")
+                    "ssm_beta_alpha.weight"
                 };
-                let mut rows = layer.beta.clone();
-                rows.extend_from_slice(&layer.alpha);
-                tensors.push(matrix(&name, &rows, 2 * RANK, EMBD, ba_kind));
+                let mut rows = beta();
+                rows.extend(alpha());
+                tensor(name, &[EMBD, 2 * RANK], kind, rows);
             } else {
-                tensors.push(matrix(
-                    &format!("{p}.ssm_beta.weight"),
-                    &layer.beta,
-                    RANK,
-                    EMBD,
-                    ba_kind,
-                ));
-                tensors.push(matrix(
-                    &format!("{p}.ssm_alpha.weight"),
-                    &layer.alpha,
-                    RANK,
-                    EMBD,
-                    ba_kind,
-                ));
+                tensor("ssm_beta.weight", &[EMBD, RANK], kind, beta());
+                tensor("ssm_alpha.weight", &[EMBD, RANK], kind, alpha());
             }
-            tensors.push(vector(&format!("{p}.ssm_norm.weight"), &layer.ssm_norm));
-            tensors.push(matrix(
-                &format!("{p}.ssm_out.weight"),
-                &layer.ssm_out,
-                EMBD,
-                INNER,
-                GGML_F32,
-            ));
+            tensor("ssm_norm.weight", &[STATE], GGML_F32, norm);
+            tensor("ssm_out.weight", &[INNER, EMBD], GGML_F32, out());
         } else {
+            let (q, gate) = (q(), gate());
             if opts.fused_attn_qkv {
-                let mut rows = interleave_qgate(&layer.attn_q, &layer.attn_gate);
-                rows.extend_from_slice(&layer.attn_k);
-                rows.extend_from_slice(&layer.attn_v);
-                tensors.push(matrix(
-                    &format!("{p}.attn_qkv.weight"),
-                    &rows,
-                    2 * Q_DIM + 2 * KV_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
-            } else if opts.attn_gate_split {
-                tensors.push(matrix(
-                    &format!("{p}.attn_q.weight"),
-                    &layer.attn_q,
-                    Q_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
-                tensors.push(matrix(
-                    &format!("{p}.attn_gate.weight"),
-                    &layer.attn_gate,
-                    Q_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
+                let mut rows = interleave_qgate(&q, &gate);
+                rows.extend(k());
+                rows.extend(v());
+                let dims = [EMBD, 2 * Q_DIM + 2 * KV_DIM];
+                tensor("attn_qkv.weight", &dims, GGML_F32, rows);
             } else {
-                tensors.push(matrix(
-                    &format!("{p}.attn_q.weight"),
-                    &interleave_qgate(&layer.attn_q, &layer.attn_gate),
-                    2 * Q_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
+                if opts.attn_gate_split {
+                    tensor("attn_q.weight", &[EMBD, Q_DIM], GGML_F32, q);
+                    tensor("attn_gate.weight", &[EMBD, Q_DIM], GGML_F32, gate);
+                } else {
+                    let rows = interleave_qgate(&q, &gate);
+                    tensor("attn_q.weight", &[EMBD, 2 * Q_DIM], GGML_F32, rows);
+                }
+                tensor("attn_k.weight", &[EMBD, KV_DIM], GGML_F32, k());
+                tensor("attn_v.weight", &[EMBD, KV_DIM], GGML_F32, v());
             }
-            if !opts.fused_attn_qkv {
-                tensors.push(matrix(
-                    &format!("{p}.attn_k.weight"),
-                    &layer.attn_k,
-                    KV_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
-                tensors.push(matrix(
-                    &format!("{p}.attn_v.weight"),
-                    &layer.attn_v,
-                    KV_DIM,
-                    EMBD,
-                    GGML_F32,
-                ));
-            }
-            tensors.push(matrix(
-                &format!("{p}.attn_output.weight"),
-                &layer.attn_output,
-                EMBD,
-                Q_DIM,
-                GGML_F32,
-            ));
-            tensors.push(vector(&format!("{p}.attn_q_norm.weight"), &layer.q_norm));
-            tensors.push(vector(&format!("{p}.attn_k_norm.weight"), &layer.k_norm));
+            tensor("attn_output.weight", &[Q_DIM, EMBD], GGML_F32, attn_out());
+            tensor("attn_q_norm.weight", &[HEAD_DIM], GGML_F32, q_norm);
+            tensor("attn_k_norm.weight", &[HEAD_DIM], GGML_F32, k_norm);
         }
-        tensors.push(matrix(
-            &format!("{p}.ffn_gate.weight"),
-            &layer.ffn_gate,
-            FF,
-            EMBD,
-            GGML_F32,
-        ));
-        tensors.push(matrix(
-            &format!("{p}.ffn_up.weight"),
-            &layer.ffn_up,
-            FF,
-            EMBD,
-            GGML_F32,
-        ));
-        tensors.push(matrix(
-            &format!("{p}.ffn_down.weight"),
-            &layer.ffn_down,
-            EMBD,
-            FF,
-            GGML_F32,
-        ));
+        for (name, cols, rows) in [
+            ("ffn_gate.weight", EMBD, FF),
+            ("ffn_up.weight", EMBD, FF),
+            ("ffn_down.weight", FF, EMBD),
+        ] {
+            let values = rng.projection(rows, cols);
+            tensor(name, &[cols, rows], GGML_F32, values());
+        }
     }
-    assemble(&tensors)
+    tensors
 }
 
-/// Two logically identical models: a packed mixture like Recipe G and
-/// the same data expanded to F32 for comparison. K-block codes come from
-/// a deterministic byte stream; the scales keep projections near unit RMS.
+/// Recipe G-like packed tensors and their identical F32 expansion.
 pub fn mixed() -> (Vec<u8>, Vec<u8>) {
-    use neon_decode_qwen35_gguf::{dequant, row_bytes, Model};
-    let source = tiny_with(Opts { q8_beta_alpha: true, ..Opts::default() });
-    let model = Model::parse(&source).unwrap();
+    let mut raw = weights(Opts {
+        q8_beta_alpha: true,
+        ..Opts::default()
+    });
+    // The reference assigns the random codes in GGUF tensor-name order.
+    raw.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let mut rng = Rng(0xa102_b047);
-    let mut raw = Vec::new();
-    let mut plain = Vec::new();
-    for (name, t) in model.tensors {
-        let mut kind = t.kind;
-        let mut bytes = source[t.offset..t.offset + t.len].to_vec();
-        if t.dims.len() == 2 && t.dims[0] == 256 && kind != GGML_Q8_0 {
-            kind = if name.ends_with("ffn_down.weight") || name.ends_with("attn_v.weight")
-                || name == "output.weight" { 14 }
-                else if name.ends_with("attn_qkv.weight") || name.ends_with("ssm_out.weight") { 13 }
-                else if name == "blk.0.ffn_up.weight" { 30 }
-                else if name == "blk.0.ffn_gate.weight" { 1 }
-                else { 12 };
-            if kind == 1 || kind == 30 {
-                let mut values = vec![0.; t.dims.iter().product()];
-                dequant(t.kind, &bytes, &mut values).unwrap();
-                bytes = if kind == 1 { encode_f16(&values) } else {
-                    values.iter().flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes()).collect()
-                };
-            } else {
-                let rb = row_bytes(kind, 256).unwrap();
-                bytes.resize(rb*t.dims[1], 0);
-                for b in bytes.chunks_exact_mut(rb) {
-                    for code in b.iter_mut() { *code = (rng.next_u64() >> 56) as u8; }
+    for t in &mut raw {
+        if let [256, rows] = t.dims[..] {
+            if t.kind != GGML_Q8_0 {
+                t.mix(&mut rng, rows);
+            }
+        }
+    }
+    let packed = assemble(metadata(), &raw);
+    for t in &mut raw {
+        if t.kind != GGML_F32 {
+            t.data = encode_f32(&t.values());
+            t.kind = GGML_F32;
+        }
+    }
+    (packed, assemble(metadata(), &raw))
+}
+
+impl TensorSpec {
+    fn values(&self) -> Vec<f32> {
+        let mut values = vec![0.; self.dims.iter().product()];
+        neon_decode_qwen35_gguf::dequant(self.kind, &self.data, &mut values).unwrap();
+        values
+    }
+
+    fn mix(&mut self, rng: &mut Rng, rows: usize) {
+        let name = self.name.as_str();
+        let kind = match name {
+            "blk.0.ffn_gate.weight" => GGML_F16,
+            "blk.0.ffn_up.weight" => 30,
+            "output.weight" => 14,
+            _ if name.ends_with("ffn_down.weight") || name.ends_with("attn_v.weight") => 14,
+            _ if name.ends_with("attn_qkv.weight") || name.ends_with("ssm_out.weight") => 13,
+            _ => 12,
+        };
+        self.data = match kind {
+            GGML_F16 => encode_f16(&self.values()),
+            30 => self
+                .values()
+                .iter()
+                .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+                .collect(),
+            _ => {
+                let stride = neon_decode_qwen35_gguf::row_bytes(kind, 256).unwrap();
+                let mut bytes = vec![0; stride * rows];
+                for row in bytes.chunks_exact_mut(stride) {
+                    for byte in row.iter_mut() {
+                        *byte = (rng.next_u64() >> 56) as u8;
+                    }
                     if kind == 14 {
-                        b[192..208].fill(1);
-                        b[208..210].copy_from_slice(&f32_to_f16(1./256.).to_le_bytes());
+                        row[192..208].fill(1);
+                        row[208..210].copy_from_slice(&f32_to_f16(1. / 256.).to_le_bytes());
                     } else {
-                        let bits = f32_to_f16(if kind == 12 { 1./64. } else { 1./128. }).to_le_bytes();
-                        b[..2].copy_from_slice(&bits);
-                        b[2..4].copy_from_slice(&bits);
-                        b[4..8].fill(1);
-                        // scale=1, min=8 (Q4) or 16 (Q5) on all eight subblocks.
-                        b[8..12].fill(if kind == 12 { 8 } else { 16 | 64 });
-                        b[12..16].fill(if kind == 12 { 1 | 128 } else { 1 });
+                        // Scale 1, minimum 8 (Q4) or 16 (Q5) on every subblock.
+                        let bits = f32_to_f16(if kind == 12 { 1. / 64. } else { 1. / 128. });
+                        row[..2].copy_from_slice(&bits.to_le_bytes());
+                        row[2..4].copy_from_slice(&bits.to_le_bytes());
+                        row[4..8].fill(1);
+                        row[8..12].fill(if kind == 12 { 8 } else { 16 | 64 });
+                        row[12..16].fill(if kind == 12 { 1 | 128 } else { 1 });
                     }
                 }
+                bytes
             }
-        }
-        let mut values = vec![0.; t.dims.iter().product()];
-        dequant(kind, &bytes, &mut values).unwrap();
-        plain.push(TensorSpec { name: name.clone(), dims: t.dims.clone(), kind: GGML_F32, data: encode_f32(&values) });
-        raw.push(TensorSpec { name, dims: t.dims, kind, data: bytes });
+        };
+        self.kind = kind;
     }
-    (assemble(&raw), assemble(&plain))
-}
-
-fn recurrent(i: usize) -> bool {
-    (i + 1) % INTERVAL != 0
 }
 
 /// Rows of query+gate fused per head: for each head, its HEAD_DIM
@@ -429,116 +318,13 @@ fn interleave_qgate(q: &[f32], gate: &[f32]) -> Vec<f32> {
     out
 }
 
-struct LogicalLayer {
-    attn_norm: Vec<f32>,
-    post_norm: Vec<f32>,
-    // Recurrent (GDN) logical weights.
-    gdn_qkv: Vec<f32>,
-    gdn_z: Vec<f32>,
-    conv1d: Vec<f32>,
-    dt: Vec<f32>,
-    a: Vec<f32>,
-    beta: Vec<f32>,
-    alpha: Vec<f32>,
-    ssm_norm: Vec<f32>,
-    ssm_out: Vec<f32>,
-    // Full-attention logical weights.
-    attn_q: Vec<f32>,
-    attn_gate: Vec<f32>,
-    attn_k: Vec<f32>,
-    attn_v: Vec<f32>,
-    attn_output: Vec<f32>,
-    q_norm: Vec<f32>,
-    k_norm: Vec<f32>,
-    // FFN.
-    ffn_gate: Vec<f32>,
-    ffn_up: Vec<f32>,
-    ffn_down: Vec<f32>,
-}
-
-struct Logical {
-    token_embd: Vec<f32>,
-    output_norm: Vec<f32>,
-    output: Vec<f32>,
-    layers: Vec<LogicalLayer>,
-}
-
-impl Logical {
-    fn generate() -> Logical {
-        let mut rng = Rng(0x51AB_C0DE_5EED_0001);
-        let token_embd = rng.matrix(VOCAB * EMBD, 0.4);
-        let output_norm = rng.norm_weights(EMBD);
-        let output = rng.matrix(VOCAB * EMBD, 0.06);
-        let mut layers = Vec::with_capacity(LAYERS);
-        for _ in 0..LAYERS {
-            // Fixed draw order for every layer, independent of Opts:
-            // norms, recurrent block, full-attention block, FFN.
-            let attn_norm = rng.norm_weights(EMBD);
-            let post_norm = rng.norm_weights(EMBD);
-            let gdn_qkv = rng.matrix(CONV_DIM * EMBD, bound(EMBD));
-            let gdn_z = rng.matrix(INNER * EMBD, bound(EMBD));
-            let conv1d = rng.matrix(CONV_DIM * CONV, 0.35);
-            let dt: Vec<f32> = (0..RANK).map(|_| rng.uniform(-1.5, 0.5)).collect();
-            // ssm_a stores negative decay magnitudes (the reference
-            // graph multiplies softplus(alpha+dt) by ssm_a directly).
-            let a: Vec<f32> = (0..RANK).map(|_| rng.uniform(-1.0, -0.2)).collect();
-            let beta = rng.matrix(RANK * EMBD, bound(EMBD));
-            let alpha = rng.matrix(RANK * EMBD, bound(EMBD));
-            let ssm_norm = rng.norm_weights(STATE);
-            let ssm_out = rng.matrix(EMBD * INNER, bound(INNER));
-            let attn_q = rng.matrix(Q_DIM * EMBD, bound(EMBD));
-            let attn_gate = rng.matrix(Q_DIM * EMBD, bound(EMBD));
-            let attn_k = rng.matrix(KV_DIM * EMBD, bound(EMBD));
-            let attn_v = rng.matrix(KV_DIM * EMBD, bound(EMBD));
-            let attn_output = rng.matrix(EMBD * Q_DIM, bound(Q_DIM));
-            let q_norm = rng.norm_weights(HEAD_DIM);
-            let k_norm = rng.norm_weights(HEAD_DIM);
-            let ffn_gate = rng.matrix(FF * EMBD, bound(EMBD));
-            let ffn_up = rng.matrix(FF * EMBD, bound(EMBD));
-            let ffn_down = rng.matrix(EMBD * FF, bound(FF));
-            layers.push(LogicalLayer {
-                attn_norm,
-                post_norm,
-                gdn_qkv,
-                gdn_z,
-                conv1d,
-                dt,
-                a,
-                beta,
-                alpha,
-                ssm_norm,
-                ssm_out,
-                attn_q,
-                attn_gate,
-                attn_k,
-                attn_v,
-                attn_output,
-                q_norm,
-                k_norm,
-                ffn_gate,
-                ffn_up,
-                ffn_down,
-            });
-        }
-        Logical {
-            token_embd,
-            output_norm,
-            output,
-            layers,
-        }
-    }
-}
-
-/// Uniform bound giving projection outputs of order unit magnitude.
-fn bound(fan_in: usize) -> f32 {
-    (2.0 / (fan_in as f32).sqrt()) as f32
-}
-
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    pub(super) fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(Self::STEP);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -554,8 +340,14 @@ impl Rng {
         lo + (self.uniform_pm1() * 0.5 + 0.5) * (hi - lo)
     }
 
-    fn matrix(&mut self, n: usize, b: f32) -> Vec<f32> {
-        (0..n).map(|_| self.uniform_pm1() * b).collect()
+    fn matrix(&mut self, n: usize, b: f32) -> impl FnOnce() -> Vec<f32> {
+        let mut start = Self(self.0);
+        self.0 = self.0.wrapping_add(Self::STEP.wrapping_mul(n as u64));
+        move || (0..n).map(|_| start.uniform_pm1() * b).collect()
+    }
+
+    fn projection(&mut self, rows: usize, cols: usize) -> impl FnOnce() -> Vec<f32> {
+        self.matrix(rows * cols, 2.0 / (cols as f32).sqrt())
     }
 
     fn norm_weights(&mut self, n: usize) -> Vec<f32> {
@@ -569,126 +361,39 @@ const GGML_F16: u32 = 1;
 const GGML_Q8_0: u32 = 8;
 const ALIGNMENT: usize = 32;
 
-struct TensorSpec {
-    name: String,
-    dims: Vec<usize>,
-    kind: u32,
-    data: Vec<u8>,
-}
-
-fn vector(name: &str, values: &[f32]) -> TensorSpec {
-    TensorSpec {
-        name: name.to_string(),
-        dims: vec![values.len()],
-        kind: GGML_F32,
-        data: encode_f32(values),
-    }
-}
-
-/// Matrix stored row-major `[rows][cols]`; GGML dims are `[cols, rows]`.
-fn matrix(name: &str, values: &[f32], rows: usize, cols: usize, kind: u32) -> TensorSpec {
-    assert_eq!(values.len(), rows * cols, "{name} logical size");
-    let data = match kind {
-        GGML_F32 => encode_f32(values),
-        GGML_F16 => encode_f16(values),
-        GGML_Q8_0 => encode_q8_0(values, cols),
-        _ => unreachable!("fixture kinds"),
-    };
-    TensorSpec {
-        name: name.to_string(),
-        dims: vec![cols, rows],
-        kind,
-        data,
-    }
+pub(super) struct TensorSpec {
+    pub(super) name: String,
+    pub(super) dims: Vec<usize>,
+    pub(super) kind: u32,
+    pub(super) data: Vec<u8>,
 }
 
 fn encode_f32(values: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(values.len() * 4);
-    for v in values {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 fn encode_f16(values: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(values.len() * 2);
-    for &v in values {
-        out.extend_from_slice(&f32_to_f16(v).to_le_bytes());
-    }
-    out
+    values
+        .iter()
+        .flat_map(|&v| f32_to_f16(v).to_le_bytes())
+        .collect()
 }
 
-/// Q8_0: one f16 scale plus 32 i8 codes per block of 32, per row.
 fn encode_q8_0(values: &[f32], cols: usize) -> Vec<u8> {
     assert!(cols % 32 == 0);
-    let mut out = Vec::new();
-    for row in values.chunks_exact(cols) {
-        for block in row.chunks_exact(32) {
-            let max = block.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-            let scale = max / 127.0;
-            out.extend_from_slice(&f32_to_f16(scale).to_le_bytes());
-            for &v in block {
-                let q = if scale == 0.0 {
-                    0.0
-                } else {
-                    (v / scale).round().clamp(-127.0, 127.0)
-                };
-                out.push(q as i8 as u8);
+    let mut out = Vec::with_capacity(values.len() / 32 * 34);
+    for block in values.chunks_exact(32) {
+        let scale = block.iter().fold(0f32, |m, &v| m.max(v.abs())) / 127.;
+        out.extend(f32_to_f16(scale).to_le_bytes());
+        out.extend(block.iter().map(|&v| {
+            if scale == 0. {
+                0
+            } else {
+                (v / scale).round().clamp(-127., 127.) as i8 as u8
             }
-        }
+        }));
     }
     out
-}
-
-/// Round-to-nearest-even f32 -> f16 (fixture-local; std-only builder).
-fn f32_to_f16(v: f32) -> u16 {
-    let bits = v.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xFF) as i32;
-    let frac = bits & 0x007F_FFFF;
-    if exp == 0xFF {
-        return if frac == 0 {
-            sign | 0x7C00
-        } else {
-            sign | 0x7C00 | 0x0200 | ((frac >> 13) as u16 & 0x01FF)
-        };
-    }
-    if exp == 0 {
-        return sign;
-    }
-    let e = exp - 127;
-    if e > 15 {
-        return sign | 0x7C00;
-    }
-    if e >= -14 {
-        let lsb = (frac >> 13) & 1;
-        let mut man = frac + 0x0FFF + lsb;
-        let mut ee = e;
-        if man & 0x0080_0000 != 0 {
-            man &= 0x007F_FFFF;
-            ee += 1;
-        }
-        if ee > 15 {
-            return sign | 0x7C00;
-        }
-        return sign | (((ee + 15) as u16) << 10) | ((man >> 13) as u16);
-    }
-    if e < -25 {
-        return sign;
-    }
-    let shift = (-(e + 1)) as u32;
-    let sig = frac | 0x0080_0000;
-    let mut q = sig >> shift;
-    let rem = sig & ((1u32 << shift) - 1);
-    let half = 1u32 << (shift - 1);
-    if rem > half || (rem == half && q & 1 != 0) {
-        q += 1;
-    }
-    sign | q as u16
-}
-
-fn align_up(v: usize, alignment: usize) -> usize {
-    (v + alignment - 1) / alignment * alignment
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -696,70 +401,65 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
-struct Kv {
+#[derive(Default)]
+pub(super) struct Kv {
     buf: Vec<u8>,
     count: u64,
 }
 
 impl Kv {
-    fn new() -> Kv {
-        Kv { buf: Vec::new(), count: 0 }
-    }
-    fn key(&mut self, name: &str) {
+    fn key(&mut self, name: &str, kind: u32) {
         put_str(&mut self.buf, name);
+        self.buf.extend_from_slice(&kind.to_le_bytes());
         self.count += 1;
     }
-    fn u32(&mut self, name: &str, v: u32) {
-        self.key(name);
-        self.buf.extend_from_slice(&4u32.to_le_bytes()); // META_UINT32
+
+    fn array(&mut self, name: &str, element: u32, len: usize) {
+        self.key(name, 9);
+        self.buf.extend_from_slice(&element.to_le_bytes());
+        self.buf.extend_from_slice(&(len as u64).to_le_bytes());
+    }
+
+    pub(super) fn u32(&mut self, name: &str, v: u32) {
+        self.key(name, 4);
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
-    fn f32(&mut self, name: &str, v: f32) {
-        self.key(name);
-        self.buf.extend_from_slice(&6u32.to_le_bytes()); // META_FLOAT32
+
+    pub(super) fn f32(&mut self, name: &str, v: f32) {
+        self.key(name, 6);
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
+
     fn boolean(&mut self, name: &str, v: bool) {
-        self.key(name);
-        self.buf.extend_from_slice(&7u32.to_le_bytes()); // META_BOOL
+        self.key(name, 7);
         self.buf.push(u8::from(v));
     }
-    fn string(&mut self, name: &str, v: &str) {
-        self.key(name);
-        self.buf.extend_from_slice(&8u32.to_le_bytes()); // META_STRING
+
+    pub(super) fn string(&mut self, name: &str, v: &str) {
+        self.key(name, 8);
         put_str(&mut self.buf, v);
     }
-    fn str_array(&mut self, name: &str, values: &[String]) {
-        self.key(name);
-        self.buf.extend_from_slice(&9u32.to_le_bytes()); // META_ARRAY
-        self.buf.extend_from_slice(&8u32.to_le_bytes()); // elem STRING
-        self.buf.extend_from_slice(&(values.len() as u64).to_le_bytes());
+
+    pub(super) fn str_array(&mut self, name: &str, values: &[impl AsRef<str>]) {
+        self.array(name, 8, values.len());
         for v in values {
-            put_str(&mut self.buf, v);
+            put_str(&mut self.buf, v.as_ref());
         }
     }
-    fn u32_array(&mut self, name: &str, values: &[u32]) {
-        self.key(name);
-        self.buf.extend_from_slice(&9u32.to_le_bytes());
-        self.buf.extend_from_slice(&4u32.to_le_bytes()); // elem UINT32
-        self.buf.extend_from_slice(&(values.len() as u64).to_le_bytes());
-        for &v in values {
-            self.buf.extend_from_slice(&v.to_le_bytes());
-        }
+
+    pub(super) fn u32_array(&mut self, name: &str, values: &[u32]) {
+        self.array(name, 4, values.len());
+        self.buf.extend(values.iter().flat_map(|v| v.to_le_bytes()));
     }
-    fn i32_array(&mut self, name: &str, values: &[i32]) {
-        self.key(name);
-        self.buf.extend_from_slice(&9u32.to_le_bytes());
-        self.buf.extend_from_slice(&5u32.to_le_bytes()); // elem INT32
-        self.buf.extend_from_slice(&(values.len() as u64).to_le_bytes());
-        for &v in values {
-            self.buf.extend_from_slice(&v.to_le_bytes());
-        }
+
+    pub(super) fn i32_array(&mut self, name: &str, values: &[i32]) {
+        self.array(name, 5, values.len());
+        self.buf.extend(values.iter().flat_map(|v| v.to_le_bytes()));
     }
 }
 
 fn metadata() -> Kv {
-    let mut kv = Kv::new();
+    let mut kv = Kv::default();
     kv.string("general.architecture", "qwen35");
     kv.string("general.name", "tiny-qwen35");
     kv.u32("general.alignment", ALIGNMENT as u32);
@@ -773,7 +473,10 @@ fn metadata() -> Kv {
     kv.u32("qwen35.attention.value_length", VALUE_DIM as u32);
     kv.f32("qwen35.attention.layer_norm_rms_epsilon", EPS);
     kv.u32("qwen35.rope.dimension_count", ROPE_DIM as u32);
-    kv.u32_array("qwen35.rope.dimension_sections", &SECTIONS.map(|s| s as u32));
+    kv.u32_array(
+        "qwen35.rope.dimension_sections",
+        &SECTIONS.map(|s| s as u32),
+    );
     kv.f32("qwen35.rope.freq_base", FREQ_BASE);
     kv.u32("qwen35.ssm.conv_kernel", CONV as u32);
     kv.u32("qwen35.ssm.state_size", STATE as u32);
@@ -786,9 +489,9 @@ fn metadata() -> Kv {
     kv.str_array("tokenizer.ggml.tokens", &tokens());
     // Token types: CONTROL=3 for specials, BYTE=6 for byte tokens.
     let mut types = vec![3i32; BYTE_OFFSET];
-    types.extend(vec![6i32; 256]);
+    types.resize(VOCAB, 6);
     kv.i32_array("tokenizer.ggml.token_type", &types);
-    kv.str_array("tokenizer.ggml.merges", &[]);
+    kv.str_array("tokenizer.ggml.merges", &[] as &[&str]);
     kv.u32("tokenizer.ggml.eos_token_id", EOS_ID);
     kv.u32("tokenizer.ggml.bos_token_id", EOS_ID);
     kv.u32("tokenizer.ggml.padding_token_id", PAD_ID);
@@ -798,43 +501,40 @@ fn metadata() -> Kv {
     kv
 }
 
-fn assemble(tensors: &[TensorSpec]) -> Vec<u8> {
-    let kv = metadata();
-    // Tensor-info block first (offsets are relative to data start).
-    let mut infos_len = 0usize;
-    for t in tensors {
-        infos_len += 8 + t.name.len() + 4 + 8 * t.dims.len() + 4 + 8;
-    }
-    let header_len = 4 + 4 + 8 + 8;
-    let data_start = align_up(header_len + kv.buf.len() + infos_len, ALIGNMENT);
-    let mut offsets = Vec::with_capacity(tensors.len());
-    let mut rel = 0usize;
-    for t in tensors {
-        rel = align_up(rel, ALIGNMENT);
-        offsets.push(rel as u64);
-        rel += t.data.len();
-    }
-    let mut out = Vec::with_capacity(data_start + rel + ALIGNMENT);
+pub(super) fn assemble(kv: Kv, tensors: &[TensorSpec]) -> Vec<u8> {
+    let mut out = Vec::new();
     out.extend_from_slice(b"GGUF");
     out.extend_from_slice(&3u32.to_le_bytes());
     out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
     out.extend_from_slice(&kv.count.to_le_bytes());
     out.extend_from_slice(&kv.buf);
-    for (t, &off) in tensors.iter().zip(&offsets) {
+    let mut offset = 0usize;
+    for t in tensors {
         put_str(&mut out, &t.name);
         out.extend_from_slice(&(t.dims.len() as u32).to_le_bytes());
         for &d in &t.dims {
             out.extend_from_slice(&(d as u64).to_le_bytes());
         }
         out.extend_from_slice(&t.kind.to_le_bytes());
-        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&(offset as u64).to_le_bytes());
+        offset += t.data.len().next_multiple_of(ALIGNMENT);
     }
-    assert_eq!(out.len(), header_len + kv.buf.len() + infos_len);
-    out.resize(data_start, 0);
+    out.reserve(offset + ALIGNMENT);
+    out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
     for t in tensors {
-        out.resize(data_start + align_up(out.len() - data_start, ALIGNMENT), 0);
         out.extend_from_slice(&t.data);
+        out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
     }
-    out.resize(align_up(out.len(), ALIGNMENT), 0);
     out
+}
+
+#[cfg(test)]
+pub(super) fn record_sequences() -> Vec<Vec<u32>> {
+    vec![
+        vec![byte_id(b'A')],
+        byte_ids(b"hello"),
+        byte_ids(b"hello world"),
+        [vec![IM_START_ID], byte_ids(b"user"), vec![IM_END_ID]].concat(),
+        (0..17u32).map(|i| (i * 37 + 11) % VOCAB as u32).collect(),
+    ]
 }
