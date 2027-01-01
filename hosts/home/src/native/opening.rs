@@ -13,7 +13,8 @@ use std::process::Command;
 
 /// Additional forms of the existing two-string edit call in a program opening.
 pub(super) const PROGRAM_EDITS: &str = r#"
-For a batch or delete call `await program.builder.edit({before:"", after:JSON.stringify(change)})`.
+For a batch or deletion, find the builder's edit call with `await help("program.builder")`.
+Await that call with `{before:"", after:JSON.stringify(change)}`.
 Use {op:"delete_file",path:"..."} for an assigned tracked file or {op:"edit_batch",changes:[...]}
 for 1 to 32 changes in one commit. Entries are {op:"edit",before:"...",after:"..."} (optional path),
 {op:"create_file",path:"...",content:"..."} or {op:"delete_file",path:"..."}.
@@ -461,6 +462,15 @@ mod tests {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn program_edits_show_the_payload_without_naming_a_verb() {
+        assert!(!PROGRAM_EDITS.contains("program.builder."));
+        assert!(PROGRAM_EDITS.contains(r#"{before:"", after:JSON.stringify(change)}"#));
+        assert!(PROGRAM_EDITS.contains("delete_file"));
+        assert!(PROGRAM_EDITS.contains("edit_batch"));
+        assert!(PROGRAM_EDITS.contains("create_file"));
+    }
 
     const START: &str = "the whole start the Board framed\n";
 
