@@ -73,6 +73,8 @@ pub mod verbs {
     pub const LIST: Name = Name::new("fold.list");
     pub const DESCRIBE: Name = Name::new("fold.describe");
     pub const OUTPUT_READ: Name = Name::new("fold.output.read");
+    /// A run's steps and folds page by page, backward or forward, past every fold.
+    pub const SURF: Name = Name::new("fold.surf");
     /// The entry that fills the board's section FOLDS (port `board.section`, operation `board.section.fill`).
     pub const SECTION_FILL: Name = Name::new("fold.section.fill");
     /// The act of the work `fold.write` that makes the writer's call, waits on it and lands the epoch.
@@ -84,6 +86,12 @@ pub mod verbs {
 /// (under `loop.step`'s existing `ReaderRule::ReadersOfSources`).
 pub mod loop_step {
     pub use forms_agent_loop::kinds::STEP;
+}
+
+/// The read that says who drives a lane, as `agent-dispatch` publishes it.
+pub mod dispatch {
+    use core_pack_api::base::register::Name;
+    pub const FORKS_LIST: Name = Name::new("dispatch.forks.list");
 }
 
 /// The port it fills and the verb it calls, as the board publishes them.

@@ -5,7 +5,8 @@ A person who holds an agent attaches a harness (their own coding tool, another a
 
 - `seatattach.wakes.take { agent, cursor }`: the ids of the wakes of the try the dispatcher handed this seat, oldest
   first, at most `seatattach.wakes.page` at a time; read on with the cursor it answers. Before a try is handed:
-  nothing. A plain read: it keeps no lease and leaves no row, so a harness may poll it while idle.
+  nothing. A plain read: it keeps no lease and leaves no row, so a harness may poll it while idle. Where the try is a
+  fork whose start said what kind it is, `fork_spec` says it, with the model and the effort it would like.
 - `seatattach.alive { agent, run }`: the keep-alive WHILE THE HARNESS WORKS ON A TRY. The vault records each one; it
   is answered while that try is carried here (refused `seatattach.not_this_try` otherwise, and a refused call leaves
   no row). Its answer says whether the try's result has landed, and shows the run's deadline (`wrap_at`) when the run
@@ -15,6 +16,10 @@ A person who holds an agent attaches a harness (their own coding tool, another a
   every ack renews the lease; after it an ack changes nothing.
 - `seatattach.result { agent, run, end, streams }`: how the try ended and what it left (each stream's mark is kept,
   no byte). A repeat changes nothing.
+- `seatattach.cancel { agent, run, reason }`: the try is stopped. It ends at once with `seatattach.cancelled`, which the
+  dispatcher hears at its next try, and its `stop_rev` goes to 1. The harness's next `alive` says so, and then it stops
+  the program that works on the try. A try that ended already keeps its end; a repeat changes nothing. The agent, its
+  attacher and an Owner may cancel.
 - `seatattach.detach { agent }`: the attachment ends; a carried try ends at once as "seat gone" (or with the end the
   harness handed), and an attach may follow at once. The ended try does not come back; the task stays.
 

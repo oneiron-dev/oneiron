@@ -1,8 +1,8 @@
 //! The single walked spawn form. Postcard's first byte distinguishes the fork
-//! codecs, each with a change of the view and without, from the length of the
+//! codecs, each with a change of the view and without, and with a spec of the fork, from the length of the
 //! stored id of an old named start. Its bytes are held by the publisher's
 //! `tests/fork_spawn/wire.rs`.
-use crate::{Narrowing, SpawnArgs};
+use crate::{ForkSpec, Narrowing, SpawnArgs};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::definition::ContextPatch;
@@ -35,6 +35,13 @@ pub enum SpawnInput {
         args: ForkArgs,
         context: Box<ContextPatch>,
     },
+    /// A fork whose call says what kind of fork it is, with a change of the view or without.
+    WithSpec {
+        anchor: Option<(Id, Option<u32>)>,
+        args: ForkArgs,
+        context: Option<Box<ContextPatch>>,
+        spec: Box<ForkSpec>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,20 +60,34 @@ struct Object {
     id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<Box<ContextPatch>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork_spec: Option<Box<ForkSpec>>,
 }
 
 impl Serialize for SpawnInput {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let (anchor, args, context) = match self {
+        let (anchor, args, context, spec) = match self {
             Self::Legacy(old) => return old.serialize(s),
-            Self::Fork { anchor, args } => (anchor, args, None),
+            Self::Fork { anchor, args } => (anchor, args, None, None),
             Self::InContext {
                 anchor,
                 args,
                 context,
-            } => (anchor, args, Some(context)),
+            } => (anchor, args, Some(context), None),
+            Self::WithSpec {
+                anchor,
+                args,
+                context,
+                spec,
+            } => (anchor, args, context.as_ref(), Some(spec)),
         };
         if !s.is_human_readable() {
+            if let Some(spec) = spec {
+                return match anchor {
+                    None => (6u8, args, context, spec).serialize(s),
+                    Some(named) => (7u8, named, args, context, spec).serialize(s),
+                };
+            }
             return match (anchor, context) {
                 (None, None) => (2u8, args).serialize(s),
                 (Some(named), None) => (3u8, named, args).serialize(s),
@@ -85,6 +106,7 @@ impl Serialize for SpawnInput {
             narrowing: args.narrowing.clone(),
             id: args.id,
             context: context.cloned(),
+            fork_spec: spec.cloned(),
         }
         .serialize(s)
     }
@@ -106,10 +128,11 @@ impl<'de> Deserialize<'de> for SpawnInput {
             narrowing,
             id,
             context,
+            fork_spec,
         } = Object::deserialize(d)?;
         if let Some(definition) = definition {
             let plain = kind.is_none() && template.is_none() && one_shot.is_none();
-            if plain && context.is_none() {
+            if plain && context.is_none() && fork_spec.is_none() {
                 return Ok(Self::Legacy(SpawnArgs {
                     definition,
                     version,
@@ -132,9 +155,15 @@ impl<'de> Deserialize<'de> for SpawnInput {
             narrowing,
             id,
         };
-        Ok(match context {
-            None => Self::Fork { anchor, args },
-            Some(context) => Self::InContext {
+        Ok(match (context, fork_spec) {
+            (context, Some(spec)) => Self::WithSpec {
+                anchor,
+                args,
+                context,
+                spec,
+            },
+            (None, None) => Self::Fork { anchor, args },
+            (Some(context), None) => Self::InContext {
                 anchor,
                 args,
                 context,
@@ -174,6 +203,16 @@ impl<'de> de::Visitor<'de> for Binary {
                 },
                 args: take(&mut seq)?,
                 context: take(&mut seq)?,
+            }),
+            6 | 7 => Ok(SpawnInput::WithSpec {
+                anchor: if tag == 7 {
+                    Some(take(&mut seq)?)
+                } else {
+                    None
+                },
+                args: take(&mut seq)?,
+                context: take(&mut seq)?,
+                spec: take(&mut seq)?,
             }),
             33 => {
                 let (rule, hash): (u8, [u8; 32]) = take(&mut seq)?;

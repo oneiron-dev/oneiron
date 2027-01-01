@@ -2,7 +2,8 @@
 //! of an attachment row (attach, hand-over, ack, result, detach), so one property drives them in any order.
 
 use crate::forms::{
-    Acked, AttachmentRow, CarriedTry, EndedTry, HarnessEnd, MarkedEnd, SeatEnd, SeatRun, StreamMark,
+    Acked, AttachmentRow, Cancelled, CarriedTry, EndedTry, HarnessEnd, MarkedEnd, RunRef, SeatEnd,
+    SeatRun, StreamMark,
 };
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
@@ -212,6 +213,31 @@ pub fn result(
     Ok(true)
 }
 
+/// A cancel of the carried try, and whether the row changed: it ends with [`words::CANCELLED`], with no stream, and
+/// counts its stop. A try that ended by itself keeps its own end, and a repeat changes nothing.
+pub fn cancel(
+    a: &mut AttachmentRow,
+    run: &Id,
+    reason: String,
+    at: Moment,
+) -> Result<(Cancelled, bool), Refusal> {
+    let said = |first, stop_rev| Cancelled { run: *run, first, stop_rev };
+    let Some(c) = a.carried.as_mut().filter(|c| &c.id == run) else {
+        let ends = a.ended.iter().chain(&a.unanswered);
+        let cancelled = SeatEnd::Failed { word: words::CANCELLED };
+        let end = ends.into_iter().find(|e| &e.id == run).ok_or_else(not_this_try)?;
+        return Ok((said(false, u64::from(end.answer.end == cancelled)), false));
+    };
+    if c.end.is_some() {
+        return Ok((said(false, c.stop_rev), false));
+    }
+    c.end = Some(HarnessEnd::Failed { word: words::CANCELLED });
+    c.stop_rev += 1;
+    c.stop_reason = Some(reason).filter(|reason| !reason.trim().is_empty());
+    c.last_call = at;
+    Ok((said(true, c.stop_rev), true))
+}
+
 /// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_alive` is
 /// the carried run's newest heartbeat. A new try is carried and parked for the lease; a later try
 /// of the same run answers the harness's end, "seat gone" once the lease lapsed or the run's
@@ -296,6 +322,13 @@ pub fn hand_over(
                 close_unanswered(a, c);
             }
             let wakes = request.wakes.iter().map(|w| w.wake).collect();
+            let fork_spec = request.child.and_then(|child| child.fork_spec);
+            let lane_key = match (&fork_spec, &request.run) {
+                (Some(spec), RunRef::Child { asker, child }) => {
+                    Some(spec.lane(forms_dispatch::this_vault(), *asker, *child))
+                }
+                _ => None,
+            };
             a.carried = Some(CarriedTry {
                 run: Some(request.run),
                 id: request.id,
@@ -305,6 +338,10 @@ pub fn hand_over(
                 end: None,
                 streams: Vec::new(),
                 wrap_at: request.wrap_at,
+                fork_spec,
+                lane_key,
+                stop_rev: 0,
+                stop_reason: None,
             });
             Ok((parked, true))
         }

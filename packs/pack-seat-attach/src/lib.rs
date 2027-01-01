@@ -43,6 +43,9 @@ pub mod verbs {
     pub const ACK: Name = Name::new("seatattach.wakes.ack");
     /// How the harness's try ended and the streams it left; a repeat changes nothing.
     pub const RESULT: Name = Name::new("seatattach.result");
+    /// The carried try is stopped: it ends with [`crate::words::CANCELLED`], and its harness, which hears of it from
+    /// its next `alive`, stops the program that works on it. A repeat changes nothing.
+    pub const CANCEL: Name = Name::new("seatattach.cancel");
     /// The entry of `dispatch.seat.describe`.
     pub const SEAT_DESCRIBE: Name = Name::new("seatattach.seat.describe");
     /// The entry of `dispatch.seat.run`: the try is handed to the attachment, and answered at a later try.
@@ -97,6 +100,10 @@ pub mod words {
     /// The try ended because its harness made no recorded `alive`, ack or result within `seatattach.lease_ms`, its run
     /// passed its `wrap_at` with no result, or it was detached.
     pub const SEAT_GONE: Name = Name::new("seatattach.seat_gone");
+    /// The try ended because it was cancelled.
+    pub const CANCELLED: Name = Name::new("seatattach.cancelled");
+    /// A cancel's reason is longer than `forms::REASON_MAX_BYTES`.
+    pub const REASON_TOO_LONG: Name = Name::new("seatattach.reason_too_long");
     pub const UNREADABLE: Name = Name::new("seatattach.unreadable");
 }
 
@@ -108,6 +115,7 @@ pub mod outside {
     pub const DISPATCH_SEAT_DESCRIBE: Name = Name::new("dispatch.seat.describe");
     pub const DISPATCH_SEAT_RUN: Name = Name::new("dispatch.seat.run");
     pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
+    pub const DISPATCH_FORKS_LIST: Name = Name::new("dispatch.forks.list");
 }
 
 /// The one effect of the pack's writes: its own attachment rows, unguarded.

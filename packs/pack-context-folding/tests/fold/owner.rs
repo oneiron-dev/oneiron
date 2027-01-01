@@ -28,6 +28,7 @@ fn mark(v: &mut Vault, n: u32) -> MarkArgs {
         kind: Some(FoldKind::ReplOutput),
         note: Some("a note".into()),
         step: 2,
+        fence_generation: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn owner_key_fold() {
             plain(&FoldRef {
                 run: args.run,
                 fold: marked.fold,
+                fence_generation: None,
             })
         })
         .verb(verbs::STUB_PUT, closed.clone(), |v, n| plain(&stub(v, n)))
@@ -75,6 +77,7 @@ fn owner_key_fold() {
                 run: args.run,
                 fold: args.fold,
                 step: 2,
+                fence_generation: None,
             })
         })
         .verb(verbs::COMPACT, closed.clone(), |v, n| {
@@ -82,6 +85,7 @@ fn owner_key_fold() {
                 run: run(n),
                 turns: turns(v),
                 note: None,
+                fence_generation: None,
             })
         })
         .verb(verbs::IDLE_NOTE, closed.clone(), |v, n| {
@@ -92,6 +96,7 @@ fn owner_key_fold() {
                 class: "user".into(),
                 session: "connected".into(),
                 cache_expires_ms,
+                fence_generation: None,
             })
         })
         .verb(verbs::PACKET_PUT, closed, |v, n| {
@@ -99,6 +104,7 @@ fn owner_key_fold() {
                 run: run(n),
                 text: "a packet".into(),
                 read: turns(v),
+                fence_generation: None,
             })
         })
         .hold();

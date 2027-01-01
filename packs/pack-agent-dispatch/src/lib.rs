@@ -36,6 +36,8 @@ pub mod kinds {
     pub const NOTICE: Name = Name::new("dispatch.notice");
     /// Private per-try stream references and unacknowledged wake ids.
     pub const EXHAUST: Name = Name::new("dispatch.exhaust");
+    /// One row a lane: the fork that stands on it, who drives it now, and what it left when it settled.
+    pub const FORK: Name = Name::new("dispatch.fork");
     pub const TEAM_RUN: Name = Name::new("dispatch.team_run");
     pub const TEAM_OUTCOME: Name = Name::new("dispatch.team_outcome");
 }
@@ -54,6 +56,11 @@ pub mod verbs {
     pub(crate) const CURSOR_MOVE: Name = Name::new("dispatch.cursor.move");
     pub const INBOX: Name = Name::new("dispatch.inbox");
     pub const EXHAUST: Name = Name::new("dispatch.exhaust");
+    pub const FORKS_LIST: Name = Name::new("dispatch.forks.list");
+    pub const LANE_CLAIM: Name = Name::new("dispatch.lane.claim");
+    pub const LANE_RENEW: Name = Name::new("dispatch.lane.renew");
+    pub const LANE_SETTLE: Name = Name::new("dispatch.lane.settle");
+    pub const FORK_TRANSITION: Name = Name::new("dispatch.fork.transition");
     pub const SEAT_INFO: Name = Name::new("dispatch.seat_info");
     pub const SEAT_NOTE: Name = Name::new("dispatch.seat_note");
     /// Core-only entry filling `checkin.notifier checkin.notifier.send`.
@@ -84,12 +91,14 @@ pub mod purposes {
     pub const HOLDER_RUN_ID: Purpose = Purpose::new("dispatch.holder_run.id");
     pub const TEAM_RUN_ID: Purpose = Purpose::new("dispatch.team_run.id");
     pub const TEAM_OUTCOME_ID: Purpose = Purpose::new("dispatch.team_outcome.id");
-    pub const ALL: [Name; 5] = [
+    pub const ALL: [Name; 6] = [
         Name::new("dispatch.run.id"),
         Name::new("dispatch.wake.id"),
         Name::new("dispatch.holder_run.id"),
         Name::new("dispatch.team_run.id"),
         Name::new("dispatch.team_outcome.id"),
+        // `forms_dispatch::FORK_KEY`.
+        Name::new("dispatch.fork.key"),
     ];
 }
 
@@ -120,7 +129,20 @@ pub mod words {
     pub const APPROVAL_REQUIRED: Name = Name::new("dispatch.approval_required");
     pub const NO_SUCH_TEAM_RUN: Name = Name::new("dispatch.no_such_team_run");
     pub const SELF_AGREEMENT_REFUSED: Name = Name::new("dispatch.self_agreement_refused");
-    pub const ERRORS: [Name; 24] = [
+    /// No fork of that lane is shown here.
+    pub const NO_SUCH_FORK: Name = Name::new("dispatch.no_such_fork");
+    /// The spec, the lane or a native reference is not one a fork can have.
+    pub const FORK_INVALID: Name = Name::new("dispatch.fork_invalid");
+    /// The fork does not move so from the state it is in.
+    pub const FORK_STATE: Name = Name::new("dispatch.fork_state");
+    pub const FORK_ENDED: Name = Name::new("dispatch.fork_ended");
+    /// The child's fork was stopped for good before this try.
+    pub const FORK_STOPPED: Name = Name::new("dispatch.fork_stopped");
+    /// The claim is not the one that drives the lane: it was taken over, stopped, or lapsed.
+    pub const LANE_STALE: Name = Name::new("dispatch.lane_stale");
+    /// A live claim drives the fork, and the move came without its fence.
+    pub const LANE_BUSY: Name = Name::new("dispatch.lane_busy");
+    pub const ERRORS: [Name; 31] = [
         UNREADABLE,
         NO_SUCH_AGENT,
         SPAWN_CONFLICT,
@@ -145,6 +167,13 @@ pub mod words {
         APPROVAL_REQUIRED,
         NO_SUCH_TEAM_RUN,
         SELF_AGREEMENT_REFUSED,
+        NO_SUCH_FORK,
+        FORK_INVALID,
+        FORK_STATE,
+        FORK_ENDED,
+        FORK_STOPPED,
+        LANE_STALE,
+        LANE_BUSY,
     ];
 }
 

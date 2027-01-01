@@ -2,11 +2,11 @@
 //! a child's state but cannot write the attachment.
 
 use crate::forms::{
-    AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CarriedTry,
-    Detached, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted,
+    AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CancelArgs,
+    CarriedTry, Detached, ForkSpec, LaneKey, REASON_MAX_BYTES, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted,
     SeatRun, StreamLeft, StreamMark, TakeArgs, WakesTaken,
 };
-use crate::{declaration, keys, kinds, lease, verbs, words};
+use crate::{declaration, keys, kinds, lease, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -16,7 +16,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, ReadLogged, read_input,
 };
-use forms_dispatch::{InboxArgs, InboxShown};
+use forms_dispatch::{ForksListArgs, ForksListed, InboxArgs, InboxShown};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -258,6 +258,8 @@ fn prune_and_find_child(
         a.carried = None;
         pruned = true;
     }
+    let fork = first.and_then(|(id, ..)| own_fork(core, a.agent, id));
+    let (fork_spec, lane_key) = fork.unzip();
     let next = first.map(|(id, wake, at)| CarriedTry {
         run: None,
         id,
@@ -267,8 +269,35 @@ fn prune_and_find_child(
         end: None,
         streams: Vec::new(),
         wrap_at: None,
+        fork_spec,
+        lane_key,
+        stop_rev: 0,
+        stop_reason: None,
     });
     Ok((next, pruned))
+}
+
+/// What the dispatcher says of `child` as a fork of `agent` itself. An inbox wake names no asker, so the child of
+/// another being, and one whose start said no spec, has none; neither does a caller who may not list the forks. The
+/// try is carried all the same.
+fn own_fork(core: &dyn CoreCalls, agent: Id, child: Id) -> Option<(ForkSpec, LaneKey)> {
+    let args = ForksListArgs {
+        principal: agent,
+        include_ended: false,
+        archetype: None,
+        anchor: None,
+        size: None,
+        brief: false,
+        driven_by: None,
+    };
+    let frame = ActInput {
+        args: encode(&args),
+        ..ActInput::default()
+    };
+    let read = core.read_as_viewer(&outside::DISPATCH_FORKS_LIST, &frame.encode());
+    let listed: ForksListed = decode(&read.ok()?.output).ok()?;
+    let fork = listed.forks.into_iter().find(|f| f.child == Some(child))?;
+    Some((fork.spec, fork.lane))
 }
 
 enum Access {
@@ -421,6 +450,7 @@ impl SeatAttach {
             .filter(|c| c.end.is_none() && !lease::past_wrap(c, cx.at))
         {
             Some(c) => {
+                let fork_spec = c.fork_spec.clone();
                 let (wakes, cursor) = lease::page_from(
                     a.handed,
                     &c.wakes,
@@ -431,12 +461,14 @@ impl SeatAttach {
                     run: Some(c.id),
                     wakes,
                     cursor,
+                    fork_spec,
                 }
             }
             None => WakesTaken {
                 run: None,
                 wakes: Vec::new(),
                 cursor: args.cursor,
+                fork_spec: None,
             },
         };
         Ok(Answer {
@@ -464,6 +496,7 @@ impl SeatAttach {
                 run: c.id,
                 result: c.end.is_some(),
                 wrap_at: c.wrap_at,
+                stop_rev: c.stop_rev,
             }),
             ..Answer::default()
         })
@@ -527,6 +560,45 @@ impl SeatAttach {
                 run: args.run,
                 first,
             }),
+            batch,
+            ..Answer::default()
+        }
+        .ending_in(words::ENDED))
+    }
+
+    /// The try ends here at once, as a result would end it, and the dispatcher hears the end at its next try. The
+    /// calls of its harness are refused nothing: an `alive` says that it was stopped.
+    fn cancel(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: CancelArgs,
+    ) -> Result<Answer, Refusal> {
+        if args.reason.len() > REASON_MAX_BYTES {
+            return Err(Refusal::new(
+                words::REASON_TOO_LONG,
+                "a cancel's reason holds at most 200 bytes",
+            ));
+        }
+        let (read, mut a, pruned) = Access::Detach.bound(cx, view, core, &args.agent)?;
+        // Every member's role has the power of the verb, and another agent is no more than a member here.
+        let own = [a.agent, a.by].map(Some).contains(&cx.actor.person_id());
+        if !own && !core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) {
+            return Err(not_attached());
+        }
+        let (out, changed) = lease::cancel(&mut a, &args.run, args.reason, cx.at)?;
+        let batch = if changed {
+            let (calls, _) = recorded_alive(view, &a, Some(args.run));
+            let written = put(view, core, Some(&read), &a, &[])?;
+            calls.into_iter().fold(written, Batch::delete)
+        } else if pruned {
+            put(view, core, Some(&read), &a, &[])?
+        } else {
+            Batch::new()
+        };
+        Ok(Answer {
+            output: encode(&out),
             batch,
             ..Answer::default()
         }
@@ -656,10 +728,12 @@ impl CompiledBody for SeatAttach {
             decode::<ResultArgs>(&frame.args)?.agent
         } else if name == &verbs::DETACH {
             decode::<AgentArgs>(&frame.args)?.agent
+        } else if name == &verbs::CANCEL {
+            decode::<CancelArgs>(&frame.args)?.agent
         } else {
             return Ok(PowerRequirement::ordinary());
         };
-        let access = if name == &verbs::DETACH {
+        let access = if [verbs::DETACH, verbs::CANCEL].contains(name) {
             Access::Detach
         } else {
             Access::Harness
@@ -697,6 +771,7 @@ impl CompiledBody for SeatAttach {
             n if n == &verbs::ALIVE => self.alive(cx, view, core, decode(&args)?),
             n if n == &verbs::ACK => self.ack(cx, view, core, decode(&args)?),
             n if n == &verbs::RESULT => self.result(cx, view, core, decode(&args)?),
+            n if n == &verbs::CANCEL => self.cancel(cx, view, core, decode(&args)?),
             n if n == &verbs::SEAT_DESCRIBE => Ok(Answer {
                 output: encode(&SeatDescribed { outside: true }),
                 ..Answer::default()
