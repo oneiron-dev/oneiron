@@ -209,6 +209,11 @@ fn rest_of_the_tree() -> Linked {
             pack_app_runtime::forms,
         )
         .pack(
+            pack_compute_scheduler::declaration(),
+            pack_compute_scheduler::body(),
+            pack_compute_scheduler::forms,
+        )
+        .pack(
             pack_entity_resolution::declaration(),
             pack_entity_resolution::body(),
             pack_entity_resolution::forms,
@@ -247,6 +252,31 @@ fn rest_of_the_tree() -> Linked {
             pack_personal_asr::declaration(),
             pack_personal_asr::body(),
             pack_personal_asr::forms,
+        )
+        .pack(
+            pack_provider_agent37::declaration(),
+            pack_provider_agent37::body(),
+            pack_provider_agent37::forms,
+        )
+        .pack(
+            pack_provider_aws::declaration(),
+            pack_provider_aws::body(),
+            pack_provider_aws::forms,
+        )
+        .pack(
+            pack_provider_daytona::declaration(),
+            pack_provider_daytona::body(),
+            pack_provider_daytona::forms,
+        )
+        .pack(
+            pack_provider_gcp::declaration(),
+            pack_provider_gcp::body(),
+            pack_provider_gcp::forms,
+        )
+        .pack(
+            pack_provider_modal::declaration(),
+            pack_provider_modal::body(),
+            pack_provider_modal::forms,
         )
         .pack(
             pack_recall_graph::declaration(),
@@ -332,4 +362,58 @@ fn with_wire(linked: Linked, wire: Wire) -> Linked {
         pack_model_wire::body(wire),
         pack_model_wire::forms,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STOCK_PACKS, linked};
+    use core_pack_api::Declaration;
+    use core_pack_api::base::register::Name;
+    use pack_compute_scheduler::names::{PACK_COMPUTE, RENT, op, provider};
+    use proofs_host::{Build, Vault};
+
+    /// Each provider linked fills the scheduler's port and goes in beside it and the pack `gpu`; the filler of the
+    /// tests is not among them, and none of them is a stock pack.
+    #[test]
+    fn linked_providers_fill_the_schedulers_port_and_go_in_beside_it_and_gpu() {
+        let linked = linked().compiled;
+        let is_provider = |d: &Declaration| d.name.is_under(&Name::new("provider"));
+        let providers: Vec<&Declaration> = linked.iter().filter(|d| is_provider(d)).collect();
+        let names: Vec<&Name> = providers.iter().map(|d| &d.name).collect();
+        let wave = [
+            &provider::AGENT37,
+            &provider::AWS,
+            &provider::DAYTONA,
+            &provider::GCP,
+            &provider::MODAL,
+        ];
+        assert_eq!(names, wave);
+        for pack in &providers {
+            core_pack::validate(pack).expect("it validates");
+            assert_eq!(pack.ports_filled, [RENT]);
+            for operation in [op::QUOTE, op::UP, op::DOWN, op::LOOK_UP, op::METER] {
+                let fill = core_pack_api::PortCall::new(RENT, operation.clone());
+                let filled = pack
+                    .verbs
+                    .iter()
+                    .filter(|v| v.fills.as_ref() == Some(&fill));
+                assert_eq!(filled.count(), 1, "{} {operation}", pack.name);
+            }
+        }
+        let stock = |name: &Name| STOCK_PACKS.contains(&name.as_str());
+        assert!(!names.into_iter().chain([&PACK_COMPUTE]).any(stock));
+        let beside = [PACK_COMPUTE, Name::new("gpu")];
+        let together: Vec<Declaration> = linked
+            .iter()
+            .filter(|d| is_provider(d) || beside.contains(&d.name))
+            .cloned()
+            .collect();
+        assert_eq!(together.len(), wave.len() + beside.len());
+        let build = Build::default();
+        let build = (together.iter().cloned()).fold(build, Build::with_declaration);
+        let mut vault = Vault::open(build);
+        for pack in &together {
+            vault.install(pack);
+        }
+    }
 }

@@ -328,6 +328,12 @@ impl Vault {
         self.host.as_mut().expect("the vault is open")
     }
 
+    /// Ten milliseconds on, the vault's own Gate at that moment (`Host::with_gate`).
+    pub fn with_gate<T>(&mut self, work: impl FnOnce(&mut core_gate::Gate, core_gate::types::Times) -> T) -> T {
+        self.machine.later(10);
+        self.host().with_gate(work)
+    }
+
     pub fn now(&self) -> u64 {
         self.machine.now()
     }

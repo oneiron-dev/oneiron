@@ -1124,6 +1124,40 @@ impl Host {
         self.gate.read_metered(effect, times)
     }
 
+    /// Run a call under the hold [`Host::reserve_metered`] took for it.
+    pub fn call_metered(
+        &mut self,
+        req: CallReq,
+        quote: &core_gate::meter::Quote,
+        admission: &core_gate::meter::Admission,
+    ) -> CallAnswer {
+        let times = self.clock.now();
+        self.asked.remove(&req.call);
+        self.speakers_now();
+        self.gate.call_metered(req, quote, admission, times)
+    }
+
+    /// Write down what differs from a metered hold that was closed, or that cannot be.
+    pub fn reconcile_metered(
+        &mut self,
+        lease: &core_gate::meter::Lease,
+        report: &core_gate::meter::Reconciliation,
+    ) -> Result<core_gate::types::Receipt, Refusal> {
+        let times = self.clock.now();
+        self.gate.reconcile_metered(lease, report, times)
+    }
+
+    /// Lends the Gate, at this moment of the clock, to a part of the program that issues holds itself (the crate
+    /// `host-compute-admission`).
+    pub fn with_gate<T>(
+        &mut self,
+        work: impl FnOnce(&mut Gate, core_gate::types::Times) -> T,
+    ) -> T {
+        let times = self.clock.now();
+        self.speakers_now();
+        work(&mut self.gate, times)
+    }
+
     /// The door's adjacent, separately proved reads. No read can change the
     /// speaking keys or redeem a pairing. Only the answered prefix consumes
     /// challenges; the door dispatches the rest after any nested call.

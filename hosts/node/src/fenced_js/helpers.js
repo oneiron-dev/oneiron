@@ -33,6 +33,12 @@ const __PAGED_VERBS = Object.freeze({
     "codemode.result.read": {
         inKey: "from", outKey: "total", listKey: "bytes", kind: "count", first: { from: 0, len: 65536 }
     },
+    "compute.exec.read": {
+        inKey: "from", outKey: "out_len", listKey: "out", kind: "count", first: { v: 1, from: 0, len: 65536 }
+    },
+    "compute.leases.list": {
+        inKey: "after", outKey: "lease", listKey: "leases", kind: "last", first: { v: 1, open_only: false }
+    },
     "consolidate.conflict.page": {
         inKey: "after", outKey: "next", listKey: "markers", kind: "token", first: { limit: 100 }
     },
@@ -84,6 +90,11 @@ const __PAGED_VERBS = Object.freeze({
         inKey: "output.from", outKey: "job.output.next", listKey: "job.output.text", kind: "token",
         first: { output: { from: 0, len: 65536 } }
     },
+    "provider.agent37.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.aws.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.daytona.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.gcp.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
+    "provider.modal.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "recall.step": { inKey: "handle", outKey: "handle", listKey: "rows", kind: "step" },
     "rented.gce.account.list": { inKey: null, outKey: null, listKey: null, kind: "once", first: null },
     "room.threads": { inKey: "after", outKey: "next", listKey: "threads", kind: "token" },
