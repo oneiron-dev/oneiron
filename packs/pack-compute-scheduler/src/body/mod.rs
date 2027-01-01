@@ -5,6 +5,7 @@
 //! find nothing to do, and say nothing.
 
 mod book;
+mod cash;
 mod catalog;
 mod end;
 mod exec;
@@ -117,6 +118,9 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::LEASE_RENT_CREDIT_USD => entry.rent_credit(USD_MICRO),
             n if n == &verbs::LEASE_RENT_CREDIT_JPY => entry.rent_credit(JPY_MICRO),
             n if n == &verbs::LEASE_RENT_SECONDS => entry.rent_credit(SECOND),
+            n if n == &verbs::CASH_REQUEST => entry.request_cash(),
+            n if n == &verbs::CASH_EXPLAIN => entry.explain_cash(),
+            n if n == &verbs::LEASE_RENT_CASH_USD => entry.rent_cash(),
             n if n == &verbs::RENT_TOLD => entry.rent_told(told_by),
             n if n == &verbs::EXEC_TOLD => entry.exec_told(told_by),
             n if n == &verbs::LEASE_EXPIRE => entry.expire(),
@@ -252,6 +256,12 @@ impl Entry<'_> {
         rows.filter(|(_, row)| self.reaches(cut, row))
             .filter_map(|(_, row)| T::of(&row).map(|form| (row, form)))
             .collect()
+    }
+
+    /// An Owner asks. Who decided it is [`Entry::by_the_owner`]'s to say.
+    fn is_owner(&self) -> bool {
+        let owners = self.core.owners();
+        owners.is_ok_and(|owners| self.cx.actor_is_owner(&owners))
     }
 
     /// The Owner decided this call himself: in person, for himself, and through no program.

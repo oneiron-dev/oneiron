@@ -200,56 +200,60 @@ fn a_command_that_does_not_fit_its_lease_does_not_leave() {
 /// What ends a box that its own holder did not end.
 #[test]
 fn a_box_is_ended_when_its_time_its_order_or_its_provider_is_over() {
-    // The guard goes before the provider's own end.
-    let mut b = Bench::attested();
-    standing_for(&mut b, "one", 10 * MINUTE);
-    b.later(10 * MINUTE);
-    b.pass();
-    b.later(MINUTE);
-    assert_eq!(standing_far(&mut b), 0);
-    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::AwaitInvoice);
-
-    // A guard that did not fire in time: the provider ended it, and that is found out.
-    let mut b = Bench::attested();
-    standing_for(&mut b, "one", 10 * MINUTE);
-    b.later(HOUR);
-    b.later(MINUTE);
-    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::AwaitInvoice);
-    assert!(lease_of(&mut b).2.gone_at.is_some());
-
-    // Taken back after it was paid, and before anybody said what became of it.
-    let mut b = Bench::attested();
-    paid(&mut b, "one");
-    let cancel = OrderCancelArgs {
-        v: V1,
-        order: b.order_of("one"),
-        why: words::CANCELLED,
-    };
-    assert_eq!(b.owner(verb::ORDER_CANCEL, &cancel), words::CANCELLED);
-    for _ in 0..4 {
-        b.later(MINUTE);
-    }
-    assert_eq!(standing_far(&mut b), 0);
-    let permit = attempt(&mut b, "one");
-    assert_eq!(
-        (permit.phase, permit.cancel),
-        (AttemptPhase::AwaitInvoice, Some(words::CANCELLED))
-    );
-
-    // A box that stopped still bills for its disk.
-    let mut b = Bench::attested();
-    standing_for(&mut b, "one", 5 * HOUR);
-    for book in b.far.far().books.values_mut() {
-        for one in &mut book.boxes {
-            one.phase = "stopped";
-        }
-    }
-    b.later(MINUTE);
-    b.pass();
-    assert_eq!(
-        (standing_far(&mut b), ending(&mut b)),
-        (0, Some(words::IDLE))
-    );
+    let cases: [fn(Bench); 4] = [
+        // The guard goes before the provider's own end.
+        |mut b| {
+            standing_for(&mut b, "one", 10 * MINUTE);
+            b.later(10 * MINUTE);
+            b.pass();
+            b.later(MINUTE);
+            assert_eq!(standing_far(&mut b), 0);
+            assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::AwaitInvoice);
+        },
+        // A guard that did not fire in time: the provider ended it, and that is found out.
+        |mut b| {
+            standing_for(&mut b, "one", 10 * MINUTE);
+            b.later(HOUR);
+            b.later(MINUTE);
+            assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::AwaitInvoice);
+            assert!(lease_of(&mut b).2.gone_at.is_some());
+        },
+        // Taken back after it was paid, and before anybody said what became of it.
+        |mut b| {
+            paid(&mut b, "one");
+            let cancel = OrderCancelArgs {
+                v: V1,
+                order: b.order_of("one"),
+                why: words::CANCELLED,
+            };
+            assert_eq!(b.owner(verb::ORDER_CANCEL, &cancel), words::CANCELLED);
+            for _ in 0..4 {
+                b.later(MINUTE);
+            }
+            assert_eq!(standing_far(&mut b), 0);
+            let permit = attempt(&mut b, "one");
+            assert_eq!(
+                (permit.phase, permit.cancel),
+                (AttemptPhase::AwaitInvoice, Some(words::CANCELLED))
+            );
+        },
+        // A box that stopped still bills for its disk.
+        |mut b| {
+            standing_for(&mut b, "one", 5 * HOUR);
+            for book in b.far.far().books.values_mut() {
+                for one in &mut book.boxes {
+                    one.phase = "stopped";
+                }
+            }
+            b.later(MINUTE);
+            b.pass();
+            assert_eq!(
+                (standing_far(&mut b), ending(&mut b)),
+                (0, Some(words::IDLE))
+            );
+        },
+    ];
+    side_by_side(cases, |case| case(Bench::attested()));
 }
 
 /// The Owner ends a lease of anybody at once; nobody else does.

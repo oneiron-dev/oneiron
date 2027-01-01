@@ -9,8 +9,8 @@ use core_line::{HeldFor, HoldRequest, IssuerRequest};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use pack_compute_scheduler::forms::seen::RentCreditArgs;
-use pack_compute_scheduler::forms::{PermitRow, V1, encode, kit::idem, stored};
+use pack_compute_scheduler::forms::seen::{RentCashArgs, RentCreditArgs};
+use pack_compute_scheduler::forms::{PermitRow, Revision, V1, encode, kit::idem, stored};
 use pack_compute_scheduler::ledger::account_name;
 use pack_compute_scheduler::names::verb;
 use proofs_host::LineId;
@@ -25,6 +25,8 @@ pub struct Paying {
     pub account: String,
     pub provider: Name,
     pub line: LineId,
+    /// The Owner's yes it uses up, where it pays in cash.
+    pub yes: Option<Revision>,
 }
 
 impl Paying {
@@ -46,13 +48,30 @@ impl Paying {
             account: account_name(&offer.account),
             provider: STANDIN,
             line: LineId(offer.pay.as_ref().expect("its line").line),
+            yes: None,
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let a = self.args.clone();
+        match self.yes.clone() {
+            None => encode(&a),
+            Some(yes_rev) => encode(&RentCashArgs {
+                v: a.v,
+                key: a.key,
+                round: a.round,
+                effect: a.effect,
+                offer_digest: a.offer_digest,
+                permit_rev: a.permit_rev,
+                yes_rev,
+            }),
         }
     }
 
     /// The request and its quote, proved for this moment.
     fn parts(&self, gate: &Gate, times: Times) -> (CallReq, Quote) {
         let line = core_line::read_line(&gate.store_snapshot(), &self.line).unwrap();
-        let args = encode(&self.args);
+        let args = self.bytes();
         let of = idem::call_id(&self.verb, &self.args.effect, &args);
         let call = CallId::of(&[&of.to_stored()]);
         let input = ActInput {

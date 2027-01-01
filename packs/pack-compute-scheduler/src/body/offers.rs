@@ -131,7 +131,7 @@ impl Entry<'_> {
             .standing(now)
             .ok()
             .and_then(|standing| standing.marginal());
-        let (bucket, _) = chain.tranches[marginal.unwrap_or(0)];
+        let (bucket, policy) = chain.tranches[marginal.unwrap_or(0)];
         let none = |blocked: Vec<Blocked>| Bid {
             provider: account.provider.clone(),
             account: account.account,
@@ -185,6 +185,13 @@ impl Entry<'_> {
                 ruled
                     .and_then(|()| purse.admit(&one, now))
                     .map_err(|why| vec![why])
+            });
+            let fit = fit.and_then(|fit| match purse.is_cash() {
+                true => self
+                    .cash_fits(&one, book, bucket, policy)
+                    .map(|()| fit)
+                    .map_err(|why| vec![why]),
+                false => Ok(fit),
             });
             one.bucket = Some((bucket.bucket, bucket.period));
             one.pay = Some(pay.clone());
@@ -295,6 +302,18 @@ impl Entry<'_> {
             (DomainStatus::Open, _) => Ok(()),
             (_, why) => Err(why.unwrap_or_else(|| blocked(words::STOP_NEW))),
         }
+    }
+}
+
+/// Leaves the reasons and takes the figures: how much is left on a balance is the Owner's to know.
+pub(super) fn without_figures(plan: &mut Plan) {
+    let candidates = plan.candidates.iter_mut().map(|one| &mut one.blocked);
+    let cash = plan.cash.iter_mut().map(|one| {
+        one.cap_left = None;
+        &mut one.blocked
+    });
+    for why in candidates.chain(cash).flatten() {
+        (why.needs, why.has) = (None, None);
     }
 }
 

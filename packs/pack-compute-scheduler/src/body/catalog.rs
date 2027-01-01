@@ -285,7 +285,8 @@ impl Entry<'_> {
             .filter_map(|(at, row)| (at != key.key).then(|| CreditBucketRow::of(&row)).flatten());
         for other in others {
             let Some(theirs) = &other.pay else { continue };
-            let one_balance = other.billing_domain == new.billing_domain && theirs.unit == pay.unit;
+            // Amounts of two units have no sum: a balance that credit and cash are both drawn on counts neither.
+            let one_balance = other.billing_domain == new.billing_domain;
             if one_balance != (theirs.line == pay.line) || (one_balance && theirs != pay) {
                 return Err(refuse(
                     words::LINE_MISMATCH,

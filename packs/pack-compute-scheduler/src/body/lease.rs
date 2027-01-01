@@ -181,6 +181,9 @@ impl Entry<'_> {
             offer::ruled(&offer, rule).map_err(no)?;
         }
         purse.admit(&offer, now).map_err(no)?;
+        if purse.is_cash() {
+            self.cash_fits(&offer, &book, bucket, policy).map_err(no)?;
+        }
         Ok(Due {
             account: account.clone(),
             bucket: bucket.clone(),
@@ -348,7 +351,7 @@ impl Entry<'_> {
             .and(made.over(place, None));
         // The guard is about what may stand there, which no erase of the lease takes away.
         let made_key = made.row_key();
-        let ends = leak::ends_at(offer.ends_at, now, &due.policy);
+        let ends = leak::ends_at(stop_by, now, &due.policy);
         Ok(written(lease.lease, words::ASKED, batch).arming(verb::LEASE_EXPIRE, made_key, ends))
     }
 }

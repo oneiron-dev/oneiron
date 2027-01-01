@@ -134,3 +134,54 @@ fn a_rule_bounds_the_amount_the_class_and_the_region() {
             && !may(rule(100, &[], &["there"]))
     );
 }
+
+/// The digest names every part of an offer: what differs in one of them, a cheaper one too, is another offer.
+#[test]
+fn each_part_of_an_offer_is_in_its_digest() {
+    let changes: [fn(&mut ComputeOffer); 31] = [
+        |o| o.v += 1,
+        |o| o.provider = Name::new("provider.other"),
+        |o| o.provider_pin = ids("x", 1),
+        |o| o.account = ids("x", 1),
+        |o| o.workspace = ids("x", 1),
+        |o| o.project = ids("x", 1),
+        |o| o.class.push('x'),
+        |o| o.region.push('x'),
+        |o| o.image.push('x'),
+        |o| o.capacity.threads += 1,
+        |o| o.capacity.memory_mib += 1,
+        |o| o.unit.name = Name::new("other.unit"),
+        |o| o.maximum -= 1,
+        |o| o.maximum += 1,
+        |o| o.facts.run_max += 1,
+        |o| o.facts.startup_max += 1,
+        |o| o.facts.storage_max += 1,
+        |o| o.facts.teardown_max += 1,
+        |o| o.facts.peak_per_hour += 1,
+        |o| o.facts.rounding_ms += 1,
+        |o| o.facts.least_billed_ms += 1,
+        |o| o.facts.tariff = ids("x", 1),
+        |o| o.start_bound_ms = Some(7),
+        |o| o.quoted_at.0 += 1,
+        |o| o.expires.0 += 1,
+        |o| o.latest_accept.0 += 1,
+        |o| o.ends_at.0 += 1,
+        |o| o.bucket = Some((ids("x", 1), ids("x", 2))),
+        |o| o.pay = None,
+        |o| o.cash = CashRisk::Unknown,
+        |o| o.termination = TerminationMode::ProviderHardEnd { run_ms: 7 },
+    ];
+    let digest = crate::forms::kit::idem::offer_digest;
+    let pay = bucket("one", 1, Moment(NOW.0 + HOUR)).pay;
+    assert!(pay.is_some());
+    let was = ComputeOffer {
+        pay,
+        ..offer(1_000)
+    };
+    for (n, change) in changes.iter().enumerate() {
+        let mut other = was.clone();
+        change(&mut other);
+        assert_ne!(other, was, "{n}");
+        assert_ne!(digest(&other), digest(&was), "{n}");
+    }
+}

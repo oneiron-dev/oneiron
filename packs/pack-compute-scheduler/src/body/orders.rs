@@ -35,11 +35,7 @@ impl Entry<'_> {
     /// The row is the caller's to follow and to end: he placed it, it is for him, or he is an Owner.
     pub(super) fn holds(&self, actor: &Id, beneficiary: &Id) -> bool {
         let his = [self.cx.actor.id, self.cx.for_whom.id];
-        let owner = || {
-            let owners = self.core.owners();
-            owners.is_ok_and(|owners| self.cx.actor_is_owner(&owners))
-        };
-        his.contains(actor) || his.contains(beneficiary) || owner()
+        his.contains(actor) || his.contains(beneficiary) || self.is_owner()
     }
 
     /// The rule of this id that lets one of these persons draw at the place now.
@@ -206,7 +202,11 @@ impl Entry<'_> {
             rule: rule.as_ref(),
             ..Work::of(permit)
         };
-        self.plan_for(work, book, FundingView::NonCash, None)
+        let mut plan = self.plan_for(work, book, FundingView::NonCash, None);
+        if !self.is_owner() {
+            super::offers::without_figures(&mut plan);
+        }
+        plan
     }
 
     /// The rule the attempt draws under, as it stands now: one that was revoked since lets nothing through.
