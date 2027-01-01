@@ -330,7 +330,7 @@ impl CompiledBody for LensBody {
             n if n == &verbs::CARD_PATCH => self.card_patch(cx, view, core, self.args(name, cx, input)?),
             n if n == &verbs::CARD_RESPOND => self.card_respond(cx, view, core, self.args(name, cx, input)?),
             n if n == &verbs::CARD_ARCHIVE => self.card_archive(cx, view, core, self.args(name, cx, input)?),
-            n if n == &verbs::CARD_READ => self.card_read(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_READ => self.card_read(cx, view, self.args(name, cx, input)?),
             n if n == &fills::TAKE_FETCHED => self.take_fetched(cx, view, core, self.args(name, cx, input)?),
             _ => self.fill_artifact(name, cx, view, input, core),
         }

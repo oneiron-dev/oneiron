@@ -485,7 +485,7 @@ impl LensBody {
         self.card_change(cx, view, core, &args.turn, &args.card, changes, false, CardChange::Archive)
     }
 
-    pub(super) fn card_read(&self, cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, args: CardReadArgs) -> Result<Answer, Refusal> {
+    pub(super) fn card_read(&self, cx: &ActContext, view: &dyn View, args: CardReadArgs) -> Result<Answer, Refusal> {
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
         if changes.is_empty() {
             return Err(no_such("card"));
