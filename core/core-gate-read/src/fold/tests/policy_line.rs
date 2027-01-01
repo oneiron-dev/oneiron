@@ -21,13 +21,7 @@ pub(super) fn policy_act(
     seen: &[ActId],
     parents: Vec<ActId>,
 ) -> SignedAct {
-    a.s.sign(
-        owner,
-        a.vault,
-        core_setting::ACT_SET,
-        policy_payload(value, seen),
-        parents,
-    )
+    a.by_on(owner, core_setting::ACT_SET, policy_payload(value, seen), parents)
 }
 
 pub(super) fn defaults() -> Tables {

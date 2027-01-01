@@ -308,8 +308,7 @@ fn an_offer_vouched_by_another_act() -> World {
         pinned: core_vault::signer_pinned(&a.s.ks, &k, a.vault).expect("K's keys"),
         key: k_pub,
     };
-    let offer =
-        a.s.next(&m, &root, a.vault, KIND_SIGNER_PINNED, bytes(&offer));
+    let offer = a.by(&m, &root, KIND_SIGNER_PINNED, bytes(&offer));
     let at = Moment(10 + a.s.seq.get(&root_pub).copied().unwrap_or(0) + 1);
     let possession = a.s.possession(&k, a.vault, x, KeyClass::Device);
     let settles = m
@@ -327,13 +326,7 @@ fn an_offer_vouched_by_another_act() -> World {
         ends_at: at,
         settles,
     };
-    let hold = a.s.sign(
-        &root,
-        a.vault,
-        people_acts::KIND_WAY_BACK_HELD,
-        bytes(&hold),
-        vec![offer.id()],
-    );
+    let hold = a.by_on(&root, people_acts::KIND_WAY_BACK_HELD, bytes(&hold), vec![offer.id()]);
     let enrol = a.s.device(a.vault, first_person(), &k);
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, vec![hold.id()]);
     World {
@@ -379,8 +372,7 @@ fn an_owners_grant_given_again_under_line_2() -> World {
     );
 
     let role = owner_role(q);
-    let again =
-        a.s.next(&m, &root, a.vault, grant_kinds::GIVE, grant_payload(&role));
+    let again = a.by(&m, &root, grant_kinds::GIVE, grant_payload(&role));
     World {
         name: "an Owner's Grant given again",
         tables,

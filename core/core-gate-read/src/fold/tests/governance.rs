@@ -316,13 +316,7 @@ fn p09_last_owner_lockout_all_three_paths_and_replay_convergence() {
         let (key, more) = an_owner_key_from_their_kit(&mut v.a, &mut v.m, v.p2, &v.k2);
         let first =
             v.a.by_owner(&v.m, grant_kinds::TAKE_BACK, revoke_grant(give.id()));
-        let second = v.a.s.next(
-            &v.m,
-            &key,
-            v.a.vault,
-            grant_kinds::TAKE_BACK,
-            bytes(&TakeBack { grant: root }),
-        );
+        let second = v.a.by(&v.m, &key, grant_kinds::TAKE_BACK, bytes(&TakeBack { grant: root }));
         v.acts.push(give);
         v.acts.extend(more);
         let merged = every_arrival_order_on(&v.m.tables, &v.acts, &[first, second]);

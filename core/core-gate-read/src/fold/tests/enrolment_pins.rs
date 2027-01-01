@@ -6,13 +6,7 @@ use core_secret::policy::Policy;
 pub(super) fn own_pins(a: &mut StartA, m: &TestMachine, key: &KeyHandle) -> SignedAct {
     let pins =
         core_vault::signer_pinned(&a.s.ks, key, a.vault).expect("the key's post-quantum keys");
-    a.s.next(
-        m,
-        key,
-        a.vault,
-        core_vault::part::KIND_SIGNER_PINNED,
-        bytes(&pins),
-    )
+    a.by(m, key, core_vault::part::KIND_SIGNER_PINNED, bytes(&pins))
 }
 
 pub(super) fn offered(a: &StartA, key: &KeyHandle) -> Vec<u8> {
@@ -135,13 +129,7 @@ fn a_pin_proved_by_another_key_counts_for_nothing() {
     let host = a.owner;
     let others =
         core_vault::signer_pinned(&a.s.ks, &host, a.vault).expect("the host's keys and its proof");
-    let forged = a.s.next(
-        &m,
-        &device,
-        a.vault,
-        core_vault::part::KIND_SIGNER_PINNED,
-        bytes(&others),
-    );
+    let forged = a.by(&m, &device, core_vault::part::KIND_SIGNER_PINNED, bytes(&others));
     m.take(&forged);
     assert_eq!(
         verdict_of(&m, &forged),

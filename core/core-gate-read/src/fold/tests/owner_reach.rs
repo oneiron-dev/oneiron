@@ -86,13 +86,7 @@ fn an_owners_put_out_of_an_owner_lands_beside_the_removal_of_its_signers_key_in_
         let (key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
         acts.extend(by_kit);
         let out = a.by_owner(&m, KIND_PERSON_PUT_OUT, put_out(p2));
-        let gone = a.s.next(
-            &m,
-            &key,
-            a.vault,
-            KIND_KEY_REMOVED,
-            removal(first, a.owner_pub),
-        );
+        let gone = a.by(&m, &key, KIND_KEY_REMOVED, removal(first, a.owner_pub));
         let m = every_arrival_order(&acts, &[out.clone(), gone.clone()]);
         proved(&m, &out);
         proved(&m, &gone);
@@ -119,15 +113,8 @@ fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_
             ..
         } = case;
         let revoke = a.by_owner(&m, grant_kinds::TAKE_BACK, revoke_grant(give));
-        let out =
-            a.s.next(&m, &old, a.vault, KIND_PERSON_PUT_OUT, put_out(owner));
-        let gone = a.s.sign(
-            &old,
-            a.vault,
-            KIND_KEY_REMOVED,
-            removal(owner, owner_key),
-            vec![out.id()],
-        );
+        let out = a.by(&m, &old, KIND_PERSON_PUT_OUT, put_out(owner));
+        let gone = a.by_on(&old, KIND_KEY_REMOVED, removal(owner, owner_key), vec![out.id()]);
         let m = every_arrival_order(&acts, &[revoke.clone(), out.clone(), gone.clone()]);
         proved(&m, &revoke);
         refused(&m, &out);
@@ -154,8 +141,7 @@ fn a_put_out_owner_signing_at_parents_from_before_their_own_put_out_reaches_no_o
             ..
         } = case;
         let signer_out = a.by_owner(&m, KIND_PERSON_PUT_OUT, put_out(p2));
-        let dated =
-            a.s.next(&m, &old, a.vault, KIND_PERSON_PUT_OUT, put_out(owner));
+        let dated = a.by(&m, &old, KIND_PERSON_PUT_OUT, put_out(owner));
         let m = every_arrival_order(&acts, &[signer_out.clone(), dated.clone()]);
         proved(&m, &signer_out);
         assert_ne!(log::verdict(&m.view(), &dated.id()), Some(Verdict::Proved));
@@ -189,7 +175,7 @@ fn before_the_grant(remove_key: bool) {
                 0,
             )
         };
-        let dated = a.s.sign(&k2, a.vault, kind, payload, parents);
+        let dated = a.by_on(&k2, kind, payload, parents);
         for at in [pos, made.len()] {
             let mut m = TestMachine::new(&tables(), false);
             m.take_all(base);
@@ -234,13 +220,7 @@ fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_the
         ..
     } = case;
     let revoke = a.by_owner(&m, grant_kinds::TAKE_BACK, revoke_grant(give));
-    let dated = a.s.next(
-        &m,
-        &old,
-        a.vault,
-        grant_kinds::TAKE_BACK,
-        revoke_grant(owner_grant),
-    );
+    let dated = a.by(&m, &old, grant_kinds::TAKE_BACK, revoke_grant(owner_grant));
     let m = every_arrival_order(&acts, &[revoke.clone(), dated.clone()]);
     proved(&m, &revoke);
     assert_ne!(log::verdict(&m.view(), &dated.id()), Some(Verdict::Proved));
@@ -265,16 +245,9 @@ fn a_former_owner_made_an_admin_reaches_no_owner_with_the_old_owner_key() {
     proved(&m, &revoke);
     assert_eq!(m.folded.owners().len(), 2);
     assert!(!m.folded.owners().contains(&p2));
-    let out =
-        a.s.next(&m, &old, a.vault, KIND_PERSON_PUT_OUT, put_out(owner));
+    let out = a.by(&m, &old, KIND_PERSON_PUT_OUT, put_out(owner));
     m.take(&out);
-    let gone = a.s.next(
-        &m,
-        &old,
-        a.vault,
-        KIND_KEY_REMOVED,
-        removal(owner, owner_key),
-    );
+    let gone = a.by(&m, &old, KIND_KEY_REMOVED, removal(owner, owner_key));
     m.take(&gone);
     refused(&m, &out);
     refused(&m, &gone);
