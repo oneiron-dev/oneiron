@@ -4,7 +4,7 @@ mod laboratory;
 
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_gate::core_body::part_a::scope::{MAKE_ROOM, Nothing, READ_ROOMS, ScopeRoom};
-use core_pack_api::decls::grant::{Holder, Reach, roles};
+use core_pack_api::decls::grant::Reach;
 use core_pack_api::rows::conversation::*;
 use core_pack_api::rows::memory::{RecordBody, Source};
 use laboratory::*;
@@ -354,26 +354,14 @@ fn cross_place_room_link_never_sets_conversations_roster() {
 
     for (name, with_room) in [("other", true), ("roomless", false)] {
         let place = world(name);
-        let member = |lab: &mut Lab, who: LetIn| {
-            lab.vault.give(
-                Holder::person(who.person),
-                Some(roles::MEMBER),
-                &[],
-                Reach::At(place),
-            );
-        };
-        member(&mut k.lab, k.seat);
-        k.lab.vault.give(
-            Holder::person(k.seat.person),
-            None,
-            &[powers::SESSION_INGEST],
-            Reach::At(place),
-        );
+        k.lab.grant_membership(k.seat, place);
+        k.lab
+            .grant(k.seat, &[powers::SESSION_INGEST], Reach::At(place));
         let (room, reader) = if with_room {
             let room = k.lab.make_room(place);
             k.lab.enter(room);
             k.lab.join(k.seat);
-            member(&mut k.lab, k.reader);
+            k.lab.grant_membership(k.reader, place);
             (Some(Within::Room(room.id)), k.lab.person("reader-b"))
         } else {
             (None, k.lab.vault.let_in("reader-c", Some(place)))
@@ -401,9 +389,8 @@ fn cross_place_room_link_never_sets_conversations_roster() {
 #[test]
 fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     let mut k = Kept::open();
-    k.lab.vault.give(
-        Holder::person(k.seat.person),
-        None,
+    k.lab.grant(
+        k.seat,
         &[core_pack_api::act_power_name("scope.read_rooms").unwrap()],
         Reach::Vault,
     );

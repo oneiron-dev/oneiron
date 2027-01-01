@@ -14,6 +14,7 @@ use core_pack_api::{
 };
 use pack_talk::forms::*;
 use pack_talk::{verbs, words};
+use proofs_host::openings;
 
 const PACK: Name = Name::new("model");
 const ORDER: Name = Name::new("model.order");
@@ -71,17 +72,6 @@ fn post_from_model(act: Act<'_>) -> Result<Answer, Refusal> {
     Ok(answer.served_by(&asked, answered.as_deref()))
 }
 
-/// One frame of the writer's work, carried as its own bytes: a frame that names no deadline leaves that last field out
-/// (`ActInput::deadline_ms`), so it ends only where its bytes end and nothing can follow it in one value.
-fn frame(place: Option<Place>, args: Vec<u8>) -> Vec<u8> {
-    let input = ActInput {
-        place,
-        args,
-        ..ActInput::default()
-    };
-    input.encode()
-}
-
 fn writers() -> Lab {
     let build = Publisher::new(writer(), post_from_model).install(Build::default());
     let mut lab = Lab::with(pack_talk::declaration(), build);
@@ -103,7 +93,11 @@ fn write_line(lab: &mut Lab, at: Place, who: Who, thread: Option<Id>) -> Vec<Id>
         };
         let post = turn(to, "words");
         if let Some(names) = made {
-            let frames = (frame(None, raw(&names)), frame(Some(at), raw(&post)));
+            // Each frame needs a separate byte string because ActInput can omit its trailing deadline.
+            let frames = (
+                openings::plain(&names).encode(),
+                openings::at(at, &post).encode(),
+            );
             done(lab.call(None, ORDER, &frames), &ORDER);
             lab.vault.ticks(3);
         } else {
@@ -136,8 +130,7 @@ fn models(lab: &mut Lab, at: Place, who: Who, thread: Option<Id>, ids: &[Id]) {
 
 #[test]
 fn private_thread_turn_models_returns_making_models_at_thread_place() {
-    use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, ThreadAdd};
-    use core_pack_api::decls::grant::{Holder, Reach};
+    use core_pack_api::decls::grant::Reach;
     use pack_talk::powers::{POST, READ};
 
     let mut lab = writers();
@@ -147,18 +140,8 @@ fn private_thread_turn_models_returns_making_models_at_thread_place() {
     lab.vault.machine.later(1_000);
     let at = world("private-thread-models");
     let thread = lab.private_thread(at, [alice]);
-    let add = ThreadAdd {
-        thread,
-        who: pack_holder(&PACK).id,
-        history: History::Full,
-    };
-    lab.owner_placed(ADD_TO_THREAD, at, &add);
-    lab.vault.give(
-        Holder::person(alice.person),
-        None,
-        &[READ, POST],
-        Reach::At(at),
-    );
+    lab.join_thread(at, thread, pack_holder(&PACK).id);
+    lab.grant(alice, &[READ, POST], Reach::At(at));
     let line = write_line(&mut lab, at, Some(alice.key), anchor);
     for who in [None, Some(alice.key)] {
         models(&mut lab, at, who, anchor, &line);
@@ -167,9 +150,8 @@ fn private_thread_turn_models_returns_making_models_at_thread_place() {
     // Full thread history cannot expose a room anchor that predates membership.
     let late = lab.vault.let_in("late", Some(place));
     lab.join_with(late.person.0, History::FromNow);
-    lab.join_thread(at, thread, late);
-    lab.vault
-        .give(Holder::person(late.person), None, &[READ], Reach::At(at));
+    lab.join_thread(at, thread, late.person.0);
+    lab.grant(late, &[READ], Reach::At(at));
     let ask = models_args(lab.room.id, anchor, None);
     let page: TurnModels = lab.done_at(at, Some(late.key), verbs::READ_TURN_MODELS, &ask);
     assert!(page.turns.is_empty());
@@ -216,10 +198,7 @@ fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
         }
     }
 
-    lab.vault.machine.later(1_000);
-    let late = lab.vault.let_in("late", Some(room.place));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1_000);
+    let late = lab.late_member("late", room.place);
     let told_to_late = |lab: &mut Lab| -> Vec<Id> {
         let told: TurnModels = lab.done(
             Some(late.key),

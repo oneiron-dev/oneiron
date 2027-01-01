@@ -135,11 +135,8 @@ fn relay_bind_and_read_avoid_full_room_scans_and_keep_ask_again_and_orphan_rules
     let [_, closed, again] =
         ["open?", "answered?", "once more?"].map(|text| lab.post(by, lab.to(&[owner]), text));
     let answer = lab.post(None, lab.answering(&closed, &[lead.person.0]), "yes");
-    let ask = AskAgain {
-        turn: again.turn,
-        how: AskHow::MakeAgain,
-    };
-    let _: Posted = lab.done(None, verbs::TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
+    let ask = make_again(room, again.turn);
+    let _: Posted = lab.done(None, verbs::TURN_ASK_AGAIN, &ask);
     // The clock of this reply ran ahead of the binds below, which leave it behind by its moment and its id.
     let now = lab.vault.now();
     lab.vault.machine.at(now + 60_000);

@@ -2,7 +2,7 @@
 use super::roots_only_room_read::thread_pages;
 use crate::history::{thread_args, turn_ids};
 use crate::laboratory::*;
-use crate::scoped_reads::room_with_two_members;
+use crate::scoped_reads::{room_with_two_members, thread_tip};
 use crate::watch::{Access, watched};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use pack_talk::forms::*;
@@ -69,8 +69,7 @@ fn a_writer_follows_up_under_its_own_root_after_the_trunk_went_on() {
     let key = Some(writer.key);
     let stream = lab.begin(key, reply(room, &root, None, "").placing);
     lab.append(key, stream, "the saved text");
-    let finished: StreamEnded = lab.done(key, STREAM_FINISH, &StreamEndArgs { stream });
-    let streamed = finished.posted.unwrap();
+    let streamed = lab.finish(key, stream);
     assert_eq!(follows(&mut lab, streamed.turn), Some(quoted.turn));
     assert_eq!(
         (streamed.head, streamed.head_moved),
@@ -122,10 +121,7 @@ fn a_private_threads_reply_with_no_head_follows_its_last_turn() {
     let mut tip = None;
     for (who, text) in [(a, "one"), (b, "two"), (a, "three")] {
         lab.vault.machine.later(1_000);
-        let reply = TurnPlacing {
-            thread: Some(root.turn),
-            ..placing(room, None)
-        };
+        let reply = thread_tip(room, root.turn);
         let key = Some(who.key);
         let posted: Posted = lab.done_at(at, key, TURN_POST, &turn(reply, text));
         let named = ReadTurnArgs {
@@ -188,7 +184,7 @@ fn thread_catchup_unified_read_merges_in_thread_and_trunk_answers_with_cursor_an
             lab.output(None, READ_THREAD, &ask)
         });
         args.after = Some(indirect.turn);
-        assert_eq!(lab.refused(None, READ_THREAD, &args), words::PAGE_REFUSED);
+        lab.assert_refused(None, READ_THREAD, &args, words::PAGE_REFUSED);
         bytes
     };
     let pages = |lab: &mut Lab| {
@@ -228,8 +224,7 @@ fn thread_catchup_unified_read_merges_in_thread_and_trunk_answers_with_cursor_an
 
     // Once the second in-thread reply is erased, five turns remain including the root.
     // Read them through the index, then without its answer marker on the same rows.
-    lab.vault
-        .erase(&turn_row_key(room, next.turn), lab.room.place);
+    lab.erase_turn(next.turn);
     let remaining = [tied[1], tied[0], trunk.turn, first.turn, root.turn];
     let marker = under(kinds::ROOM_INDEX, room, "/index/asks");
     assert!(lab.rows(&kinds::ROOM_INDEX).contains_key(&marker));
@@ -255,21 +250,14 @@ fn thread_catchup_unified_read_respects_visibility_and_private_thread_isolation_
     for _ in 0..50 {
         lab.say(Some(a.key), "not part of this thread");
     }
-    lab.vault
-        .erase(&turn_row_key(room, erased.turn), lab.room.place);
+    lab.erase_turn(erased.turn);
     let args = ReadThreadInput {
         include_answers: true,
         ..thread_args(room, root.turn).into()
     };
     let at = inside(world("home"), "only a");
     lab.private_thread(at, [a]);
-    let mut private = turn(
-        TurnPlacing {
-            thread: Some(root.turn),
-            ..placing(room, None)
-        },
-        "private",
-    );
+    let mut private = turn(thread_tip(room, root.turn), "private");
     let key = Some(a.key);
     let first: Posted = lab.done_at(at, key, TURN_POST, &private);
     private.placing.answers = Some(first.messages[0]);

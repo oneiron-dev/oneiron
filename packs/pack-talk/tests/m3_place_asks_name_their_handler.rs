@@ -5,7 +5,7 @@ mod laboratory;
 mod watch;
 
 use core_gate::core_body::part_a::setting::SET;
-use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::grant::Reach;
 use core_pack_api::decls::setting::place_key;
 use laboratory::*;
 use pack_talk::forms::*;
@@ -264,9 +264,7 @@ fn place_asks_shows_only_matched_route_and_revision() {
     let setter = o.lab.vault.let_in("setter", None);
     let power = setting_key_power(&keys::CARRY).unwrap();
     for (who, powers) in [(delegate, vec![SET, power]), (setter, vec![SET])] {
-        o.lab
-            .vault
-            .give(Holder::person(who.person), None, &powers, Reach::Vault);
+        o.lab.grant(who, &powers, Reach::Vault);
     }
     let set = |o: &mut Office, who: LetIn| {
         o.lab
@@ -461,11 +459,7 @@ fn asks_by_index_deletes_answered_ask_and_decodes_only_open_asks() {
             .collect::<Vec<_>>()
     };
     let to = [o.lead.person.0];
-    let mut parts = turn(o.lab.to(&[o.lab.owner]), "First part. ");
-    parts.parts.push(PartArgs {
-        text: "Second part?".into(),
-        quote: None,
-    });
+    let parts = multipart(o.lab.to(&[o.lab.owner]), &["First part. ", "Second part?"]);
     let first = o.lab.post_with(Some(o.lead.key), verbs::TURN_POST, &parts);
     let (key, row) = candidates(&mut o).pop().unwrap();
     let legacy = Draft::new(key, kinds::ROOM_INDEX, row.place, row.body);
@@ -520,14 +514,9 @@ fn erasing_the_last_shown_answer_reopens_an_indexed_ask() {
     let answer = o.lab.post(None, o.lab.answering(&ask, &to), "yes");
     let other = o.lab.post(None, o.lab.answering(&ask, &to), "also yes");
     assert!(o.open().is_empty());
-    let room = o.lab.room;
-    o.lab
-        .vault
-        .erase(&turn_row_key(room.id, answer.turn), room.place);
+    o.lab.erase_turn(answer.turn);
     assert!(o.open().is_empty());
-    o.lab
-        .vault
-        .erase(&turn_row_key(room.id, other.turn), room.place);
+    o.lab.erase_turn(other.turn);
     assert_eq!(o.open(), [ask.turn]);
 }
 
@@ -612,18 +601,15 @@ fn place_asks_closes_non_return_room_ask_by_direct_answer_only() {
         ask,
         text: "yes".into(),
     };
-    let word = o
-        .lab
-        .refused(by, verbs::TURN_CARRY_ANSWER, &carry(id("no ask")));
-    assert_eq!(word, words::NOT_AN_ASK);
+    let missing = carry(id("no ask"));
+    o.lab
+        .assert_refused(by, verbs::TURN_CARRY_ANSWER, &missing, words::NOT_AN_ASK);
     let elsewhere = o.lab.make_room(world("elsewhere"));
     let home = o.lab.enter(elsewhere);
     o.lab.join(o.lead);
     let across = turn(o.lab.answering(&ask, &[o.lead.person.0]), "yes");
-    assert_eq!(
-        o.lab.refused(None, verbs::TURN_POST, &across),
-        words::LINK_REFUSED
-    );
+    o.lab
+        .assert_refused(None, verbs::TURN_POST, &across, words::LINK_REFUSED);
     o.lab.enter(home);
     let _: Posted = o.lab.done(by, verbs::TURN_CARRY_ANSWER, &carry(request));
     assert_eq!(o.open(), [ask.turn]);

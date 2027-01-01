@@ -8,9 +8,33 @@ use pack_talk::turn_files::{FilePartSeen, TurnFiles};
 use pack_talk::{kinds, verbs};
 use serde::Serialize;
 
+pub const STREAM_IDLE_SECS: u64 = 30;
+
 pub fn texts(page: &RoomPage) -> Vec<&str> {
     let messages = page.turns.iter().flat_map(|turn| &turn.messages);
     messages.filter_map(|m| m.text.as_deref()).collect()
+}
+
+pub fn message_texts(turn: &TurnSeen) -> impl Iterator<Item = &str> {
+    turn.messages.iter().map(|m| m.text.as_deref().unwrap())
+}
+
+pub fn frame(
+    stream: Id,
+    sequence: u32,
+    text: &str,
+    fragment: &str,
+    end: bool,
+) -> StreamAppendInput {
+    StreamAppendInput {
+        stream,
+        text: text.into(),
+        frame: Some(StreamFrame {
+            sequence,
+            view_fragment: fragment.into(),
+            end,
+        }),
+    }
 }
 
 pub fn turn_ids(turns: &[TurnSeen]) -> Vec<Id> {
@@ -118,21 +142,29 @@ pub fn child_room<const N: usize>(label: &str, names: [&str; N]) -> (Lab, [LetIn
 }
 
 impl Lab {
+    pub fn late_member(&mut self, label: &str, at: Place) -> LetIn {
+        self.vault.machine.later(1_000);
+        let member = self.vault.let_in(label, Some(at));
+        self.join_with(member.person.0, History::FromNow);
+        self.vault.machine.later(1_000);
+        member
+    }
+
     pub fn private_thread(&mut self, place: Place, members: impl IntoIterator<Item = LetIn>) -> Id {
         use core_gate::core_body::part_a::scope::START_THREAD;
         let room = self.room.id;
         let thread = decode(&self.owner_placed(START_THREAD, place, &room));
         for member in members {
-            self.join_thread(place, thread, member);
+            self.join_thread(place, thread, member.person.0);
         }
         thread
     }
 
-    pub fn join_thread(&mut self, place: Place, thread: Id, member: LetIn) {
+    pub fn join_thread(&mut self, place: Place, thread: Id, who: Id) {
         use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, ThreadAdd};
         let add = ThreadAdd {
             thread,
-            who: member.person.0,
+            who,
             history: History::Full,
         };
         self.owner_placed(ADD_TO_THREAD, place, &add);
@@ -158,6 +190,30 @@ impl Lab {
             text: text.into(),
         };
         self.done(who, verbs::STREAM_APPEND, &args)
+    }
+
+    pub fn append_frame(&mut self, input: &StreamAppendInput) -> StreamProgress {
+        self.done(None, verbs::STREAM_APPEND, input)
+    }
+
+    pub fn finish(&mut self, who: Who, stream: Id) -> Posted {
+        let ended: StreamEnded = self.done(who, verbs::STREAM_FINISH, &StreamEndArgs { stream });
+        ended.posted.expect("the finish posts the turn")
+    }
+
+    pub fn assert_no_streams(&mut self) {
+        for table in [kinds::STREAM, kinds::STREAM_PART] {
+            assert!(self.rows(&table).is_empty(), "{table}");
+        }
+    }
+
+    pub fn tick_idle(&mut self) {
+        let tick = self.vault.tick_after((STREAM_IDLE_SECS + 1) * 1_000);
+        assert!(
+            tick.receipts
+                .iter()
+                .any(|r| r.verb == verbs::STREAM_END_IDLE)
+        );
     }
 
     pub fn output(&mut self, who: Who, verb: Name, args: &impl Serialize) -> Vec<u8> {

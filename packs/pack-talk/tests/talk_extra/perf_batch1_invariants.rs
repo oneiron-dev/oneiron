@@ -1,6 +1,6 @@
 //! Page-size and visibility bounds observed at the Gate.
 
-use crate::history::{mark_key, replies_args, span_args, thread_args, turn_ids};
+use crate::history::{frame, mark_key, replies_args, span_args, thread_args, turn_ids};
 use crate::laboratory::*;
 use crate::placement::claim_for;
 use crate::scoped_reads::{models_args, sub_reads};
@@ -88,17 +88,7 @@ fn stream_finish_uses_indexed_fast_path_and_batch_part_scan() {
         if framed {
             for sequence in 0..4 {
                 let text = format!("segment-{sequence}");
-                let frame = StreamFrame {
-                    sequence,
-                    view_fragment: String::new(),
-                    end: true,
-                };
-                let input = StreamAppendInput {
-                    stream,
-                    text: text.clone(),
-                    frame: Some(frame),
-                };
-                let _: StreamProgress = lab.done(None, verbs::STREAM_APPEND, &input);
+                lab.append_frame(&frame(stream, sequence, &text, "", true));
                 expected.push(text);
             }
         } else {
@@ -301,12 +291,8 @@ fn replies_turn_models_and_thread_tip_paginate_without_full_thread_decode() {
     }
     assert!(request.next_page(&page).is_none());
 
-    let ask = AskAgain {
-        turn: reply_ids[0],
-        how: AskHow::MakeAgain,
-    };
-    let (post, reads) =
-        read::<Posted>(&mut lab, verbs::TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
+    let ask = make_again(room, reply_ids[0]);
+    let (post, reads) = read::<Posted>(&mut lab, verbs::TURN_ASK_AGAIN, &ask);
     let row = lab.read_turn(None, post.turn).turn.unwrap().row;
     assert_eq!(row.thread, Some(anchor));
     assert_eq!(row.follows, Some(newer));
@@ -391,23 +377,17 @@ fn served_band_floor_tracks_all_write_verbs_and_house_access_keeps_empty_check()
     );
     assert_eq!(stored_turn_level(&mut lab, secret.turn), level::RESTRICTED);
 
-    // 1. Plain TURN_POST stating PUBLIC still stamps RESTRICTED via Served::strictest().
     let mut public_post = turn(lab.to(&[]), "plain follow-up");
     public_post.level = Some(level::PUBLIC);
     let plain = lab.post_with(None, verbs::TURN_POST, &public_post);
     assert_eq!(stored_turn_level(&mut lab, plain.turn), level::RESTRICTED);
 
-    // 2. STREAM_FINISH stamps RESTRICTED via tracks_strictest(STREAM_FINISH).
     let stream = lab.begin(None, placing(room, None));
     lab.append(None, stream, "streamed follow-up");
-    let finished: StreamEnded = lab.done(None, verbs::STREAM_FINISH, &StreamEndArgs { stream });
-    let posted = finished.posted.unwrap();
+    let posted = lab.finish(None, stream);
     assert_eq!(stored_turn_level(&mut lab, posted.turn), level::RESTRICTED);
-    let ask = AskAgain {
-        turn: secret.turn,
-        how: AskHow::MakeAgain,
-    };
-    let asked: Posted = lab.done(None, verbs::TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
+    let ask = make_again(room, secret.turn);
+    let asked: Posted = lab.done(None, verbs::TURN_ASK_AGAIN, &ask);
     assert_eq!(stored_turn_level(&mut lab, asked.turn), level::RESTRICTED);
 
     let card = lab.card(lead, lab.owner, "Choose path?");
@@ -416,7 +396,6 @@ fn served_band_floor_tracks_all_write_verbs_and_house_access_keeps_empty_check()
     let job = lab.job_end(None, "job completed");
     assert_eq!(stored_turn_level(&mut lab, job.turn), level::RESTRICTED);
 
-    // 4. Read-only verbs run with track_strictest=false (never panic on debug_assert!).
     let page = lab.page(None);
     assert!(page.turns.len() >= 6);
     let got_turn = lab.read_turn(None, plain.turn);
@@ -453,10 +432,7 @@ fn served_band_floor_tracks_all_write_verbs_and_house_access_keeps_empty_check()
         room: child.id,
         turn: child_turn,
     };
-    assert_eq!(
-        lab.refused(outsider, verbs::READ_TURN, &turn),
-        words::NOT_IN_ROOM
-    );
+    lab.assert_refused(outsider, verbs::READ_TURN, &turn, words::NOT_IN_ROOM);
     for (verb, args) in sub_reads(child.id, child_turn, child_turn) {
         assert_eq!(
             word(lab.call_raw(child.place, outsider, verb, args)),

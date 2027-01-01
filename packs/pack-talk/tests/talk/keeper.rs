@@ -1,10 +1,12 @@
 //! The keeper's write and the reads, in a room that Scope's verb made, through the base host and the real Gate.
 
-use crate::history::{child_room, replies_args, reply_to, said_at, texts, thread_args, turn_ids};
+use crate::history::{
+    child_room, frame, message_texts, replies_args, reply_to, said_at, texts, thread_args, turn_ids,
+};
 use crate::laboratory::*;
 use core_gate::core_body::part_a::memory::{READ_ROW, SeenRow};
 use core_gate::core_body::part_a::scope::{History, REMOVE_FROM_THREAD, ThreadMember};
-use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::grant::Reach;
 use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody};
 use pack_talk::forms::*;
 use pack_talk::kept_forms::{message_row_key, turn_row_key};
@@ -15,9 +17,8 @@ const BOTH: [RoomOrder; 2] = [RoomOrder::OldestFirst, RoomOrder::NewestFirst];
 
 fn vault_reader(lab: &mut Lab) -> LetIn {
     let auditor = lab.vault.let_in("vault-wide-reader", None);
-    lab.vault.give(
-        Holder::person(auditor.person),
-        None,
+    lab.grant(
+        auditor,
         &[Name::new("memory.read"), verbs::READ_ROOM, verbs::READ_TURN],
         Reach::Vault,
     );
@@ -51,11 +52,6 @@ fn keys(lab: &mut Lab) -> std::collections::BTreeSet<RowKey> {
         .collect()
 }
 
-fn finish(lab: &mut Lab, stream: Id) -> Posted {
-    let ended: StreamEnded = lab.done(None, verbs::STREAM_FINISH, &StreamEndArgs { stream });
-    ended.posted.expect("the finish posts the turn")
-}
-
 #[test]
 fn a_person_with_read_across_the_world_who_is_not_on_the_rooms_roster_reads_no_turn_of_it() {
     let (mut lab, [member]) = child_room("the room", ["member"]);
@@ -75,19 +71,14 @@ fn after_a_close_and_a_reopen_a_streams_finish_writes_its_turn_drops_its_rows_an
         lab.append(None, stream, part);
     }
     lab.vault.reopen();
-    let posted = finish(&mut lab, stream);
+    let posted = lab.finish(None, stream);
     let page = lab.page(None);
     assert_eq!((page.turns.len(), page.turns[0].turn), (1, posted.turn));
     assert_eq!(texts(&page), ["the first part, the middle, the last words"]);
-    for table in [kinds::STREAM, kinds::STREAM_PART] {
-        assert!(lab.rows(&table).is_empty(), "{table}");
-    }
+    lab.assert_no_streams();
     let first = half(placing(lab.room.id, Some(posted.turn)), "an answer so far");
     let first = lab.post_with(None, verbs::TURN_POST, &first);
-    let more = TurnPlacing {
-        continues: Some(first.turn),
-        ..placing(lab.room.id, None)
-    };
+    let more = continuing(placing(lab.room.id, None), first.turn);
     assert_eq!(lab.post(None, more, " and the rest").turn, first.turn);
     let whole = lab.read_turn(None, first.turn).turn.unwrap();
     assert_eq!(whole.messages.len(), 2);
@@ -95,70 +86,42 @@ fn after_a_close_and_a_reopen_a_streams_finish_writes_its_turn_drops_its_rows_an
 
 #[test]
 fn framed_turn_limit_keeps_cancel_available_after_reconnect() {
-    let frame = |stream, sequence, text: &str, end| StreamAppendInput {
-        stream,
-        text: text.into(),
-        frame: Some(StreamFrame {
-            sequence,
-            view_fragment: String::new(),
-            end,
-        }),
-    };
-    let append = |lab: &mut Lab, input: &StreamAppendInput| -> StreamProgress {
-        lab.done(None, verbs::STREAM_APPEND, input)
-    };
     let cancel = |lab: &mut Lab, stream, expected: &[&str]| {
         let ended: StreamEnded = lab.done(None, verbs::STREAM_CANCEL, &StreamEndArgs { stream });
         let posted = ended.posted.expect("cancel posts the saved prose");
         assert_eq!(posted.messages.len(), expected.len());
         let turn = lab.read_turn(None, posted.turn).turn.unwrap();
-        let texts: Vec<_> = turn
-            .messages
-            .iter()
-            .map(|m| m.text.as_deref().unwrap())
-            .collect();
-        assert_eq!(texts, expected);
-        for table in [kinds::STREAM, kinds::STREAM_PART] {
-            assert!(lab.rows(&table).is_empty(), "{table}");
-        }
+        assert_eq!(message_texts(&turn).collect::<Vec<_>>(), expected);
+        lab.assert_no_streams();
     };
 
     let (mut lab, []) = child_room("the room", []);
     lab.set(pack_talk::keys::TURN_PARTS_MAX, 1.into());
     let stream = lab.begin(None, placing(lab.room.id, None));
-    append(&mut lab, &frame(stream, 0, "ke", false));
-    let last = frame(stream, 1, "pt", true);
-    append(&mut lab, &last);
-    let extra = frame(stream, 2, "extra", false);
-    assert_eq!(
-        lab.refused(None, verbs::STREAM_APPEND, &extra),
-        words::TOO_MANY
-    );
+    lab.append_frame(&frame(stream, 0, "ke", "", false));
+    let last = frame(stream, 1, "pt", "", true);
+    lab.append_frame(&last);
+    let extra = frame(stream, 2, "extra", "", false);
+    lab.assert_refused(None, verbs::STREAM_APPEND, &extra, words::TOO_MANY);
     lab.vault.reopen();
-    let replay = append(&mut lab, &last);
+    let replay = lab.append_frame(&last);
     assert_eq!((replay.parts, replay.segments.len()), (2, 1));
     cancel(&mut lab, stream, &["kept"]);
-    assert_eq!(
-        lab.refused(None, verbs::STREAM_APPEND, &extra),
-        words::NO_SUCH_STREAM
-    );
+    lab.assert_refused(None, verbs::STREAM_APPEND, &extra, words::NO_SUCH_STREAM);
 
     lab.set(pack_talk::keys::TURN_PARTS_MAX, 2.into());
     let pending = |lab: &mut Lab| {
         let stream = lab.begin(None, placing(lab.room.id, None));
-        append(lab, &frame(stream, 0, "kept", true));
-        append(lab, &frame(stream, 1, "pend", false));
+        lab.append_frame(&frame(stream, 0, "kept", "", true));
+        lab.append_frame(&frame(stream, 1, "pend", "", false));
         stream
     };
     let stream = pending(&mut lab);
-    let closed = append(&mut lab, &frame(stream, 2, "ing", true));
+    let closed = lab.append_frame(&frame(stream, 2, "ing", "", true));
     assert_eq!(closed.segments.len(), 2);
-    let over = frame(stream, 3, "over", false);
-    assert_eq!(
-        lab.refused(None, verbs::STREAM_APPEND, &over),
-        words::TOO_MANY
-    );
-    assert_eq!(finish(&mut lab, stream).messages.len(), 2);
+    let over = frame(stream, 3, "over", "", false);
+    lab.assert_refused(None, verbs::STREAM_APPEND, &over, words::TOO_MANY);
+    assert_eq!(lab.finish(None, stream).messages.len(), 2);
 
     let stream = pending(&mut lab);
     lab.vault.reopen();
@@ -194,8 +157,7 @@ fn while_a_once_for_answer_this_act_is_not_shown_stands_a_second_is_refused_nami
     let refusal = refused(lab.call(Some(b.key), verbs::TURN_POST, &second));
     assert_eq!(refusal.word, words::LINK_REFUSED);
     assert!(!refusal.why.contains(&hidden.to_hex()), "{refusal:?}");
-    lab.vault
-        .erase(&turn_row_key(lab.room.id, hidden), lab.room.place);
+    lab.erase_turn(hidden);
     lab.post_with(Some(b.key), verbs::TURN_POST, &second);
 }
 
@@ -272,10 +234,7 @@ fn a_head_move_pays_the_mark_an_earlier_move_left_owed_under_a_turn_its_mover_is
     let x = lab
         .post(None, placing(lab.room.id, Some(held)), "held too")
         .turn;
-    lab.vault.machine.later(1_000);
-    let late = lab.vault.let_in("late", Some(world("home")));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1_000);
+    let late = lab.late_member("late", world("home"));
     moved(&mut lab, None, Some(x), held, []);
     let shown = lab.post(None, placing(lab.room.id, None), "shown").turn;
     let next = lab
@@ -295,7 +254,7 @@ fn a_stream_begun_with_no_head_in_a_room_with_a_shown_head_is_posted_on_that_hea
     let head = lab.say(None, "a").turn;
     let stream = lab.begin(None, placing(lab.room.id, None));
     lab.append(None, stream, "words with no head named");
-    let posted = finish(&mut lab, stream);
+    let posted = lab.finish(None, stream);
     assert!(
         posted.head_moved && posted.head == Some(posted.turn),
         "{posted:?}"
@@ -339,10 +298,7 @@ fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_th
     let part = lab.post_with(member, verbs::TURN_POST, &part).turn;
     let go_on = request(&mut lab, part, AskHow::GoOn);
     assert_eq!(open(&mut lab, member), [go_on]);
-    let more = TurnPlacing {
-        continues: Some(part),
-        ..placing(lab.room.id, Some(part))
-    };
+    let more = continuing(placing(lab.room.id, Some(part)), part);
     assert_eq!(lab.post(member, more, " and the rest").turn, part);
     assert!(open(&mut lab, member).is_empty());
 }
@@ -482,10 +438,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     let restricted_msg = trunk.messages[0];
     let seen = lab.read_turn(writer, trunk.turn).turn.unwrap();
     assert_eq!(seen.messages[0].message, restricted_msg);
-    lab.vault.machine.later(1_000);
-    let late = lab.vault.let_in("late-member", Some(world("home")));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1_000);
+    let late = lab.late_member("late-member", world("home"));
     let newer = lab
         .post(writer, placing(room, None), "visible to late")
         .turn;

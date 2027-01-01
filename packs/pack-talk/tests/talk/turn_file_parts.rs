@@ -1,17 +1,18 @@
 //! File pins and framed content through the same Gate projections as ordinary text.
 
-use crate::history::{replies_args, span_args, thread_args};
+use crate::history::{
+    STREAM_IDLE_SECS, frame, message_texts, replies_args, span_args, thread_args,
+};
 use crate::laboratory::*;
 use core_gate::core_body::part_a::memory::DELETE;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_pack_api::carry::RunCut;
-use core_pack_api::decls::grant::{Holder, Reach, roles};
+use core_pack_api::decls::grant::Reach;
 use core_pack_api::decls::setting::{SettingPlace, Value as Setting};
 use core_pack_api::rows::store::BlobHash;
 use pack_artifacts::forms::{BytesRead, FileVersion, ReadAsked, Upload, Uploaded, VersionAsked};
 use pack_artifacts::{file_key, version_key};
 use pack_talk::forms::*;
-use pack_talk::kept_forms::turn_row_key;
 use pack_talk::turn_files::*;
 use pack_talk::{keys, kinds, powers, verbs::*, words};
 use proofs_host::running_pack::{Runs, START};
@@ -104,13 +105,13 @@ fn shown(lab: &mut Lab, who: Who, turn: Id, expected: &[&str]) -> Vec<FilePartSe
     parts
 }
 
-fn request(room: Id, turn: Id, part: Id) -> ReadFileArgs {
+fn request(room: Id, turn: Id, part: Id, from: u64, len: Option<u64>) -> ReadFileArgs {
     ReadFileArgs {
         room,
         turn,
         part,
-        from: 0,
-        len: None,
+        from,
+        len,
     }
 }
 
@@ -119,7 +120,7 @@ fn readable(lab: &mut Lab, who: Who, turn: Id, expected: &[&str]) -> FileFacts {
     let FileState::Shown(facts) = part.file else {
         panic!("missing file facts")
     };
-    let ask = request(lab.room.id, turn, part.part);
+    let ask = request(lab.room.id, turn, part.part, 0, None);
     let read: FileRead = lab.done(who, READ_TURN_FILE, &ask);
     assert_eq!(read.bytes, PICTURE);
     assert_eq!((read.total, read.hash), (facts.bytes, facts.hash));
@@ -129,13 +130,8 @@ fn readable(lab: &mut Lab, who: Who, turn: Id, expected: &[&str]) -> FileFacts {
 
 fn unavailable(lab: &mut Lab, who: Who, turn: Id, expected: &[&str]) {
     let [part]: [FilePartSeen; 1] = shown(lab, who, turn, expected).try_into().unwrap();
-    let request = request(lab.room.id, turn, part.part);
     for (from, len) in [(0, None), (0, Some(1)), (4, Some(4))] {
-        let ask = ReadFileArgs {
-            from,
-            len,
-            ..request
-        };
+        let ask = request(lab.room.id, turn, part.part, from, len);
         let why = lab.refused(who, READ_TURN_FILE, &ask);
         assert_eq!(why, words::FILE_REFUSED, "{ask:?}");
     }
@@ -157,18 +153,9 @@ fn a_turn_of_text_picture_text_is_read_in_order_and_the_pictures_bytes_in_two_ra
     post.post.placing.thread = Some(root);
     let Posted { turn, .. } = lab.post_with(None, TURN_POST, &post);
     let parts = shown(&mut lab, None, turn, &["Before.", NAME, "After."]);
-    let request = request(lab.room.id, turn, parts[0].part);
-    let mut read = |from, len| -> FileRead {
-        lab.done(
-            None,
-            READ_TURN_FILE,
-            &ReadFileArgs {
-                from,
-                len,
-                ..request
-            },
-        )
-    };
+    let room = lab.room.id;
+    let range = |from, len| request(room, turn, parts[0].part, from, len);
+    let mut read = |from, len| lab.done::<FileRead>(None, READ_TURN_FILE, &range(from, len));
     let (first, rest) = (read(0, Some(9)), read(9, None));
     assert_eq!((first.bytes.len(), first.total), (9, picture.bytes));
     let whole = [first.bytes, rest.bytes].concat();
@@ -177,12 +164,7 @@ fn a_turn_of_text_picture_text_is_read_in_order_and_the_pictures_bytes_in_two_ra
     // A stretch is cut at the end of the file, and none starts past it.
     assert_eq!(read(20, Some(9)).bytes, PICTURE[20..]);
     assert_eq!(read(21, None).bytes, b"");
-    let past = ReadFileArgs {
-        from: 22,
-        ..request
-    };
-    let refused = lab.refused(None, READ_TURN_FILE, &past);
-    assert_eq!(refused, words::FILE_REFUSED);
+    lab.assert_refused(None, READ_TURN_FILE, &range(22, None), words::FILE_REFUSED);
     lab.owner_placed(DELETE, lab.room.place, &file_key(picture.file));
     unavailable(&mut lab, None, turn, &["Before.", "(withheld)", "After."]);
 }
@@ -210,9 +192,7 @@ fn a_part_of_a_file_at_another_place_is_withheld_from_a_reader_of_the_room_who_m
     let mut lab = lab();
     let (here, studio) = (lab.room.place, world("studio"));
     let (bo, cy) = (lab.person("Bo"), lab.person("Cy"));
-    let holder = Holder::person(cy.person);
-    let reach = Reach::At(studio);
-    lab.vault.give(holder, Some(roles::MEMBER), &[], reach);
+    lab.grant_membership(cy, studio);
 
     let picture = keep(&mut lab, studio, None, None, PICTURE);
     let by_pin = look(&mut lab, None, picture);
@@ -245,7 +225,7 @@ fn a_part_of_a_file_at_another_place_is_withheld_from_a_reader_of_the_room_who_m
     ];
     for pin in wrong {
         let post = post(&lab, json!([{"text": "Look."}, {"file": pin}]));
-        assert_eq!(lab.refused(None, TURN_POST, &post), words::FILE_REFUSED);
+        lab.assert_refused(None, TURN_POST, &post, words::FILE_REFUSED);
     }
     let turn = look(&mut lab, None, elsewhere);
     unavailable(&mut lab, None, turn, &["Look.", "(withheld)"]);
@@ -410,8 +390,7 @@ fn a_turn_of_text_parts_only_is_byte_for_byte_as_before() {
     assert_eq!(lab.output(None, READ_TURN, &read), own);
     assert_eq!(lab.rows(&kinds::TURN_FILE).len(), 2);
 
-    lab.vault
-        .erase(&turn_row_key(lab.room.id, turn), lab.room.place);
+    lab.erase_turn(turn);
     assert!(lab.rows(&kinds::TURN_FILE).is_empty());
     let files = lab.rows(&core_pack_api::rows::memory::TABLE_ENTITY);
     assert!(files.contains_key(&file_key(picture.file)));
@@ -428,21 +407,20 @@ fn taking_the_part_out_ends_the_showing_and_leaves_the_file() {
         shown(&mut lab, None, turn, &["One.", NAME, "Two.", NAME])
             .try_into()
             .unwrap();
-    let read = request(lab.room.id, turn, first.part);
+    let read = request(lab.room.id, turn, first.part, 0, None);
     let named = FileNamed {
         room: read.room,
         turn,
         part: read.part,
     };
 
-    let refused = lab.refused(Some(cy.key), TURN_FILE_TAKE_OUT, &named);
-    assert_eq!(refused, words::FILE_REFUSED);
+    let reader = Some(cy.key);
+    lab.assert_refused(reader, TURN_FILE_TAKE_OUT, &named, words::FILE_REFUSED);
     let taken: FileNamed = lab.done(Some(bo.key), TURN_FILE_TAKE_OUT, &named);
     assert_eq!(taken, named);
-    for who in [None, Some(bo.key), Some(cy.key)] {
+    for who in [None, Some(bo.key), reader] {
         shown(&mut lab, who, turn, &["One.", "Two.", NAME]);
-        let refused = lab.refused(who, READ_TURN_FILE, &read);
-        assert_eq!(refused, words::FILE_REFUSED);
+        lab.assert_refused(who, READ_TURN_FILE, &read, words::FILE_REFUSED);
     }
     let named = FileNamed {
         part: second.part,
@@ -457,7 +435,7 @@ fn taking_the_part_out_ends_the_showing_and_leaves_the_file() {
         len: None,
         encoding: None,
     };
-    let kept: BytesRead = lab.done(Some(cy.key), pack_artifacts::verbs::READ, &kept);
+    let kept: BytesRead = lab.done(reader, pack_artifacts::verbs::READ, &kept);
     assert_eq!((kept.version, &kept.bytes[..]), (1, PICTURE));
 }
 
@@ -496,33 +474,25 @@ fn a_place_setting_may_bound_file_parts_and_by_default_none() {
     let posted = said(&mut lab, None, json!(many));
     assert_eq!(lab.projected(None, posted.turn).1.len(), 100);
 
-    // Bounded in the garden alone, and each refusal names the key that would let the post through.
-    let bound = |lab: &mut Lab, key, most| {
-        let (place, value) = (SettingPlace::Project(project), Setting::Int(most));
-        let slot = SlotValue { key, place, value };
+    let over_limit = |lab: &mut Lab, key: Name, most, parts| {
+        let slot = SlotValue {
+            key: key.clone(),
+            place: SettingPlace::Project(project),
+            value: Setting::Int(most),
+        };
         let set = lab.vault.owner_answer(SET, &slot, garden.place);
         lab.vault.done_or_confirmed(set, &SET);
-    };
-    let refused = |lab: &mut Lab, parts: Value, key: Name| {
         let post = post(lab, parts);
         let refused = proofs_host::refused(lab.call(None, TURN_POST, &post));
         assert_eq!(refused.word, words::TOO_MANY);
         assert!(refused.why.contains(key.as_str()), "{}", refused.why);
     };
     let three = json!([{"text": "Look."}, one, one]);
-    bound(&mut lab, keys::TURN_PARTS_MAX, 2);
-    refused(&mut lab, three, keys::TURN_PARTS_MAX);
-    said(&mut lab, None, json!([{"text": "Look."}, one]));
-    bound(
-        &mut lab,
-        keys::TURN_FILE_BYTES_MAX,
-        PICTURE.len() as i64 - 1,
-    );
-    refused(
-        &mut lab,
-        json!([{"text": "Look."}, one]),
-        keys::TURN_FILE_BYTES_MAX,
-    );
+    let two = json!([{"text": "Look."}, one]);
+    over_limit(&mut lab, keys::TURN_PARTS_MAX, 2, three);
+    said(&mut lab, None, two.clone());
+    let short = PICTURE.len() as i64 - 1;
+    over_limit(&mut lab, keys::TURN_FILE_BYTES_MAX, short, two);
 
     lab.enter(yard);
     let one = json!({ "file": keep(&mut lab, yard.place, None, None, PICTURE) });
@@ -536,8 +506,7 @@ fn a_post_of_one_picture_and_no_text_is_a_turn_and_a_reader_of_the_room_reads_it
     let bo = lab.person("Bo");
     for parts in [json!([]), json!([{"text": ""}])] {
         let post = post(&lab, parts);
-        let refused = lab.refused(None, TURN_POST, &post);
-        assert_eq!(refused, words::NOTHING_TO_POST);
+        lab.assert_refused(None, TURN_POST, &post, words::NOTHING_TO_POST);
     }
     assert!(lab.page(None).turns.is_empty());
     let posted = said(&mut lab, None, json!([{"text": ""}, {"text": "Look."}]));
@@ -566,12 +535,7 @@ fn a_narrowed_run_reads_a_kept_file_out_of_its_sight_as_withheld() {
     let (here, studio) = (lab.room.place, world("studio"));
     let di = lab.lead("Di");
     lab.allow(di, &[START]);
-    lab.vault.give(
-        Holder::person(di.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(studio),
-    );
+    lab.grant_membership(di, studio);
     let picture = keep(&mut lab, studio, None, None, PICTURE);
     let turn = look(&mut lab, None, picture);
     shown(&mut lab, Some(di.key), turn, &["Look.", NAME]);
@@ -642,40 +606,33 @@ fn framed_segments_reconnect_and_fall_back_in_message_order() {
     let stream = lab.begin(None, lab.to(&[]));
     let frame =
         |sequence, text: &str, fragment: &str, end| frame(stream, sequence, text, fragment, end);
-    let append = |lab: &mut Lab, input: &StreamAppendInput| -> StreamProgress {
-        lab.done(None, STREAM_APPEND, input)
-    };
     let score = plan("score", "staff");
     let drawing = plan("animated drawing", "<action>press</action>");
     let start = frame(0, "Before", "", true);
-    let first = append(&mut lab, &start);
-    assert_eq!(append(&mut lab, &start).parts, 1);
+    let first = lab.append_frame(&start);
+    assert_eq!(lab.append_frame(&start).parts, 1);
     let half = frame(1, "Sc", &score[..8], false);
-    assert_eq!(append(&mut lab, &half).segments, first.segments);
+    assert_eq!(lab.append_frame(&half).segments, first.segments);
     lab.vault.reopen();
-    let replay = append(&mut lab, &half);
+    let replay = lab.append_frame(&half);
     assert_eq!(replay.parts, 2);
     assert_eq!(replay.segments, first.segments);
     let finish = StreamEndArgs { stream };
-    assert_eq!(
-        lab.refused(None, STREAM_FINISH, &finish),
-        words::LINK_REFUSED
-    );
+    lab.assert_refused(None, STREAM_FINISH, &finish, words::LINK_REFUSED);
     for bad in [
         frame(1, "other", "", false),
         frame(2, "ore", "broken", true),
     ] {
-        assert_eq!(lab.refused(None, STREAM_APPEND, &bad), words::LINK_REFUSED);
+        lab.assert_refused(None, STREAM_APPEND, &bad, words::LINK_REFUSED);
     }
     let score_end = frame(2, "ore", &score[8..], true);
-    let complete = append(&mut lab, &score_end);
+    let complete = lab.append_frame(&score_end);
     assert_eq!(complete.segments[1].text, "Score");
-    assert_eq!(append(&mut lab, &score_end).segments, complete.segments);
-    append(&mut lab, &frame(3, "Cloud moves", &drawing, true));
-    let last = append(&mut lab, &frame(4, "After", "", true));
+    assert_eq!(lab.append_frame(&score_end).segments, complete.segments);
+    lab.append_frame(&frame(3, "Cloud moves", &drawing, true));
+    let last = lab.append_frame(&frame(4, "After", "", true));
     assert_eq!(last.segments.len(), 4);
-    let ended: StreamEnded = lab.done(None, STREAM_FINISH, &finish);
-    let posted = ended.posted.unwrap();
+    let posted = lab.finish(None, stream);
     assert_eq!(posted.messages.len(), 4);
     assert!(lab.rows(&kinds::STREAM_PART).is_empty());
     let read = lab.read_turn(None, posted.turn);
@@ -696,30 +653,14 @@ fn framed_segments_reconnect_and_fall_back_in_message_order() {
     assert_eq!(lab.rows(&kinds::MESSAGE).len(), 4);
     let old: forms_talk::TurnRead = decode(&raw(&read));
     let old = old.turn.unwrap();
-    let texts: Vec<_> = old
-        .messages
-        .iter()
-        .map(|m| m.text.as_deref().unwrap())
-        .collect();
-    assert_eq!(texts, words);
+    let texts = old.messages.iter().map(|m| m.text.as_deref().unwrap());
+    assert_eq!(texts.collect::<Vec<_>>(), words);
 }
 
 fn plan(component: &str, data: &str) -> String {
     json!({"pack":"studio","component":component,"version":1,
         "blocks":[{"start":0,"end":5,"data":data}]})
     .to_string()
-}
-
-fn frame(stream: Id, sequence: u32, text: &str, fragment: &str, end: bool) -> StreamAppendInput {
-    StreamAppendInput {
-        stream,
-        text: text.into(),
-        frame: Some(StreamFrame {
-            sequence,
-            view_fragment: fragment.into(),
-            end,
-        }),
-    }
 }
 
 #[test]
@@ -730,7 +671,7 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
     for idle in [false, true] {
         let mut lab = Lab::open();
         if idle {
-            lab.set(keys::STREAM_IDLE_AFTER, 30.into());
+            lab.set(keys::STREAM_IDLE_AFTER, STREAM_IDLE_SECS.into());
         }
         let quote = (!idle).then(|| {
             let anchor = lab.say(None, "anchor");
@@ -746,20 +687,19 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
             let StreamSeen { stream, .. } = lab.done(None, STREAM_BEGIN, &begin);
             for (i, &(text, fragment, end)) in frames.iter().enumerate() {
                 let input = frame(stream, i as u32, text, fragment, end);
-                let _: StreamProgress = lab.done(None, STREAM_APPEND, &input);
+                lab.append_frame(&input);
             }
             let end = StreamEndArgs { stream };
             let turns = lab.rows(&kinds::TURN).len();
             if !expected.is_empty() {
-                assert_eq!(lab.refused(None, STREAM_FINISH, &end), words::LINK_REFUSED);
+                lab.assert_refused(None, STREAM_FINISH, &end, words::LINK_REFUSED);
             }
             if idle {
                 let streams = lab.rows(&kinds::STREAM);
                 let parts = lab.rows(&kinds::STREAM_PART);
                 assert_eq!((streams.len(), parts.len()), (1, frames.len()));
                 for _ in 0..2 {
-                    let tick = lab.vault.tick_after(31_000);
-                    assert!(tick.receipts.iter().any(|r| r.verb == STREAM_END_IDLE));
+                    lab.tick_idle();
                     assert_eq!(lab.rows(&kinds::TURN).len(), turns);
                     if expected.is_empty() {
                         break;
@@ -774,8 +714,7 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
                 let ended: StreamEnded = lab.done(None, STREAM_CANCEL, &end);
                 ended.posted
             };
-            assert!(lab.rows(&kinds::STREAM).is_empty());
-            assert!(lab.rows(&kinds::STREAM_PART).is_empty());
+            lab.assert_no_streams();
             if expected.is_empty() {
                 assert!(posted.is_none());
                 assert_eq!(lab.rows(&kinds::TURN).len(), turns);
@@ -788,12 +727,7 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
             let seen = read.turn.as_ref().unwrap();
             assert_eq!(seen.end, End::Incomplete);
             assert_eq!(seen.messages[0].row.quote, quote);
-            let texts: Vec<_> = seen
-                .messages
-                .iter()
-                .map(|m| m.text.as_deref().unwrap())
-                .collect();
-            assert_eq!(texts, expected);
+            assert_eq!(message_texts(seen).collect::<Vec<_>>(), expected);
             let fallback = read.transcript(|_| false);
             assert_eq!(
                 fallback.iter().map(|p| p.text).collect::<Vec<_>>(),
@@ -858,7 +792,6 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
 
 #[test]
 fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
-    use core_gate::core_body::part_a::scope::History;
     let mut lab = Lab::open();
     let bo = lab.person("Bo");
     let Room { id: room, place } = lab.room;
@@ -912,10 +845,7 @@ fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
         block: score.blocks[0],
         ..anchor
     });
-    assert_eq!(
-        lab.refused(Some(bo.key), TURN_POST, &reply),
-        words::LINK_REFUSED
-    );
+    lab.assert_refused(Some(bo.key), TURN_POST, &reply, words::LINK_REFUSED);
     reply.comment = Some(anchor);
     let comment: Posted = lab.post_with(Some(bo.key), TURN_POST, &reply);
     let read = lab.read_turn(None, comment.turn);
@@ -925,22 +855,16 @@ fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
     let replies: RepliesPage = lab.done(None, READ_REPLIES, &replies_args(room, posted.turn));
     assert_eq!(replies.replies.len(), 1);
     assert_eq!(replies.strips[0].text.as_deref(), Some("alpha"));
-    lab.vault.machine.later(1000);
-    let late = lab.vault.let_in("late", Some(place));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1000);
+    let late = lab.late_member("late", place);
     // A new reply would show this quote to a reader outside its history window.
-    assert_eq!(
-        lab.refused(Some(bo.key), TURN_POST, &reply),
-        words::LINK_REFUSED
-    );
+    lab.assert_refused(Some(bo.key), TURN_POST, &reply, words::LINK_REFUSED);
     for turn in [posted.turn, comment.turn] {
         let hidden = lab.read_turn(Some(late.key), turn);
         assert!(hidden.turn.is_none() && hidden.turn_files.is_empty());
         assert!(hidden.transcript(|_| true).is_empty());
     }
 
-    lab.vault.erase(&turn_row_key(room, posted.turn), place);
+    lab.erase_turn(posted.turn);
     assert!(lab.rows(&kinds::TURN_VIEW).is_empty());
     let erased = lab.read_turn(None, posted.turn);
     assert!(erased.transcript(|_| true).is_empty());
@@ -955,8 +879,7 @@ fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
     let lead = lab.lead("lead");
     let setter = lab.vault.let_in("setter", None);
     let outside = lab.vault.let_in("without the grant", None);
-    lab.vault
-        .give(Holder::person(setter.person), None, &[SET], Reach::Vault);
+    lab.grant(setter, &[SET], Reach::Vault);
     let room = lab.room.id;
     let mut card = card_args(room, lab.owner, "Which?");
     card.rec = None;
@@ -981,8 +904,7 @@ fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
             .vault
             .set_signed(Some(outside.key), key.clone(), raise.clone());
         assert_eq!(word(denied).as_str(), "grant.missing_power");
-        let denied = lab.refused(Some(lead.key), TURN_CHOICE, &card);
-        assert_eq!(denied, words::RELAY_BAD_OPTION);
+        lab.assert_refused(Some(lead.key), TURN_CHOICE, &card, words::RELAY_BAD_OPTION);
         let granted = lab.vault.set_signed(Some(setter.key), key, raise);
         lab.vault.done_or_confirmed(granted, &SET);
     }
@@ -1029,10 +951,7 @@ fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
             revision,
             ..pick.clone()
         });
-        assert_eq!(
-            lab.refused(None, TURN_POST, &press),
-            words::RELAY_BAD_OPTION
-        );
+        lab.assert_refused(None, TURN_POST, &press, words::RELAY_BAD_OPTION);
     }
     assert!(lab.rows(&kinds::CHOICE_WINNER).is_empty());
     press.choice = Some(pick);
@@ -1043,6 +962,6 @@ fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
         answer.messages[0].text.as_deref(),
         Some("pick-16: Option 16")
     );
-    assert_eq!(lab.refused(None, TURN_POST, &press), words::RELAY_CLOSED);
+    lab.assert_refused(None, TURN_POST, &press, words::RELAY_CLOSED);
     assert_eq!(lab.rows(&kinds::CHOICE_WINNER).len(), 1);
 }

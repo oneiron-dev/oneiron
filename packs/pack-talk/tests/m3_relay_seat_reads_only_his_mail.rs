@@ -141,13 +141,7 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
         text: "carried".into(),
     };
     let _: Posted = lab.done(by, verbs::TURN_CARRY_ANSWER, &carried);
-    let again = AskAgainArgs {
-        room,
-        ask: AskAgain {
-            turn: root.turn,
-            how: AskHow::MakeAgain,
-        },
-    };
+    let again = make_again(room, root.turn);
     let _: Posted = lab.done(by, verbs::TURN_ASK_AGAIN, &again);
     // The last: every turn after a restricted one is stored as restricted.
     let above = restricted(lab.to(&[owner]), "above the phone's band");

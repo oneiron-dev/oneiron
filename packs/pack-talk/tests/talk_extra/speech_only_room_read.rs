@@ -1,5 +1,6 @@
 //! Room projections are opt-in. The same recorded turn remains available in full by id.
 
+use crate::history::message_texts;
 use crate::laboratory::*;
 use crate::scoped_reads::room_projection;
 use pack_artifacts::forms::{Upload, Uploaded};
@@ -231,8 +232,8 @@ fn speech_only_room_read_omits_tool_traces_keeps_speech_and_metadata_and_leaves_
     };
     let own: TurnRead = lab.done(who, verbs::READ_TURN, &args);
     assert_eq!(own.turn.as_ref(), Some(original));
-    let texts = original.messages.iter().map(|m| m.text.as_ref().unwrap());
-    assert!(texts.eq(post.parts.iter().map(|part| &part.text)));
+    let texts = post.parts.iter().map(|part| part.text.as_str());
+    assert!(message_texts(original).eq(texts));
     let [_, work] = own.exchange.unwrap();
     assert_eq!(work.parts.len(), 2 * PAIRS + 2);
     for pair in work.parts[1..=2 * PAIRS].chunks_exact(2) {

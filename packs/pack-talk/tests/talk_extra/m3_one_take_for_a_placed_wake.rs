@@ -6,7 +6,6 @@ use super::lane_stored_read_makes_wake_due::Lane;
 use crate::history::mark_key;
 use crate::placement::{claim_for, ended};
 use core_gate::types::CallAnswer;
-use pack_talk::forms::*;
 use pack_talk::placed::*;
 use pack_talk::{kinds, verbs, words};
 use proofs_host::KEPT_ASIDE;
@@ -219,10 +218,7 @@ fn guarded_wake_finish_accepts_lead_turn_completed_by_continuation() {
     let outcome = ended(p.lab.vault.now(), Some(turn), None);
     assert_eq!(word(p.finish("one", outcome.clone())), words::SHAPE_REFUSED);
 
-    let more = TurnPlacing {
-        continues: Some(turn),
-        ..placing(p.lab.room.id, None)
-    };
+    let more = continuing(placing(p.lab.room.id, None), turn);
     assert_eq!(p.lab.post(lead, more, "finished").turn, turn);
     let answer = p.finish("one", outcome.clone());
     let finished: GuardedWake = decode(&done(answer, &verbs::WAKE_TAKE).0);

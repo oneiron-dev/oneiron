@@ -8,7 +8,7 @@ use core_gate::core_body::part_a::scope::{
 use core_gate::types::CallAnswer;
 pub use core_pack_api::base::fingerprint::{Id, Purpose};
 pub use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::Source;
 pub use core_pack_api::rows::scope::{Axis, Moment, Place, level};
@@ -85,6 +85,23 @@ pub fn placing(room: Id, head: Option<Id>) -> TurnPlacing {
         continues: None,
         regenerates: None,
         started_session: None,
+    }
+}
+
+pub fn continuing(placing: TurnPlacing, turn: Id) -> TurnPlacing {
+    TurnPlacing {
+        continues: Some(turn),
+        ..placing
+    }
+}
+
+pub fn make_again(room: Id, turn: Id) -> AskAgainArgs {
+    AskAgainArgs {
+        room,
+        ask: AskAgain {
+            turn,
+            how: AskHow::MakeAgain,
+        },
     }
 }
 
@@ -266,6 +283,12 @@ impl Lab {
         word(self.call(who, verb, args))
     }
 
+    #[track_caller]
+    pub fn assert_refused(&mut self, who: Who, verb: Name, args: &impl Serialize, expected: Name) {
+        let refusal = proofs_host::refused(self.call(who, verb.clone(), args));
+        assert_eq!(refusal.word, expected, "{verb}: {refusal}");
+    }
+
     /// Settle any confirmation prompted by a place-bound core verb.
     pub fn owner_placed(&mut self, verb: Name, at: Place, args: &impl Serialize) -> Vec<u8> {
         let answer = self.vault.call_at(None, verb, args, at);
@@ -336,11 +359,23 @@ impl Lab {
         person
     }
 
+    pub fn grant_membership(&mut self, who: LetIn, at: Place) {
+        self.vault.give(
+            Holder::person(who.person),
+            Some(roles::MEMBER),
+            &[],
+            Reach::At(at),
+        );
+    }
+
+    pub fn grant(&mut self, who: LetIn, powers: &[Name], reach: Reach) {
+        self.vault
+            .give(Holder::person(who.person), None, powers, reach);
+    }
+
     pub fn allow(&mut self, who: LetIn, powers: &[Name]) {
         if !powers.is_empty() {
-            let reach = Reach::At(self.room.place);
-            self.vault
-                .give(Holder::person(who.person), None, powers, reach);
+            self.grant(who, powers, Reach::At(self.room.place));
         }
     }
 
@@ -389,6 +424,11 @@ impl Lab {
 
     pub fn page(&mut self, who: Who) -> RoomPage {
         self.done(who, verbs::READ_ROOM, &room_args(self.room.id))
+    }
+
+    pub fn erase_turn(&mut self, turn: Id) {
+        let key = pack_talk::kept_forms::turn_row_key(self.room.id, turn);
+        self.vault.erase(&key, self.room.place);
     }
 
     pub fn read_turn(&mut self, who: Who, turn: Id) -> RelayTurnRead {

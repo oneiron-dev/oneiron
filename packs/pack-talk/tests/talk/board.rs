@@ -21,7 +21,7 @@ use forms_board::{
     BuildArgs, CellValue, Frame, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter,
 };
 use pack_context_board::verbs::FRAME_PEEK;
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, Posted, StreamEndArgs, StreamEnded};
+use pack_talk::forms::{Posted, StreamEndArgs, StreamEnded};
 use pack_talk::kept_forms::{message_row_key, turn_row_key};
 use pack_talk::kinds::ROOM_INDEX;
 use pack_talk::verbs::{BOARD_SECTION, READ_ROOM, READ_THREAD, TURN_POST};
@@ -355,8 +355,8 @@ fn private_replies_continuations_streams_and_retries_never_publish_participants(
     assert_no_participant_index(&mut lab, room.id);
     let mut next = placing(room.id, Some(first.turn));
     next.continues = Some(first.turn);
-    let denied = lab.refused(who, TURN_POST, &turn(next.clone(), "without thread"));
-    assert_eq!(denied, words::NOT_IN_ROOM);
+    let outside = turn(next.clone(), "without thread");
+    lab.assert_refused(who, TURN_POST, &outside, words::NOT_IN_ROOM);
     assert_no_participant_index(&mut lab, room.id);
     next.thread = Some(root);
     lab.post(who, next, "with thread");
@@ -381,15 +381,11 @@ fn private_replies_continuations_streams_and_retries_never_publish_participants(
     let stream = lab.begin(who, reply_to(room.id, root, second));
     lab.append(who, stream, "private stream");
     let end = StreamEndArgs { stream };
-    assert_eq!(lab.refused(who, STREAM_FINISH, &end), words::NOT_IN_ROOM);
+    lab.assert_refused(who, STREAM_FINISH, &end, words::NOT_IN_ROOM);
     let cancel: StreamEnded = lab.done(who, STREAM_CANCEL, &end);
     assert!(cancel.posted.is_none());
-    let ask = AskAgain {
-        turn: second,
-        how: AskHow::MakeAgain,
-    };
-    let args = AskAgainArgs { room: room.id, ask };
-    assert_eq!(lab.refused(None, TURN_ASK_AGAIN, &args), words::NOT_IN_ROOM);
+    let args = make_again(room.id, second);
+    lab.assert_refused(None, TURN_ASK_AGAIN, &args, words::NOT_IN_ROOM);
     assert_no_participant_index(&mut lab, room.id);
 
     lab.enter(room);
@@ -463,7 +459,7 @@ fn foreign_place_participant_index_rows_and_marker_are_ignored_on_public_thread_
         Err(Refusal::new(KEPT_ASIDE, "proposal observed"))
     });
     let own = turn(reply_to(room_row.id, root2, posted2.turn), "B replies");
-    assert_eq!(lab.refused(Some(agent_b.key), TURN_POST, &own), KEPT_ASIDE);
+    lab.assert_refused(Some(agent_b.key), TURN_POST, &own, KEPT_ASIDE);
 
     let room_backfill = lab.make_room(inside(home, "room-backfill"));
     lab.enter(room_backfill);

@@ -14,13 +14,6 @@ fn by_the_host(post: &PostArgs) -> PostInput {
     of_json(post)
 }
 
-fn onto(lab: &Lab, open: Id) -> TurnPlacing {
-    TurnPlacing {
-        continues: Some(open),
-        ..lab.to(&[])
-    }
-}
-
 fn marked(lab: &mut Lab, turn: Id, expected: Value) -> TurnSeen {
     let (shown, files) = lab.projected(None, turn);
     assert!(shown.row.thread.is_some() && shown.row.follows.is_some());
@@ -43,14 +36,14 @@ fn every_read_says_that_the_host_wrote_the_words_of_a_turns_end() {
         let open = lab.post_with(None, verbs::TURN_POST, &open).turn;
         marked(&mut lab, open, Value::Null);
 
-        let cut = by_the_host(&half(onto(&lab, open), ENDED));
+        let cut = by_the_host(&half(continuing(lab.to(&[]), open), ENDED));
         assert_eq!(of_json::<PostInput>(json!(cut)), cut);
         let _: Posted = lab.done(None, verbs::TURN_POST, &cut);
         let said = marked(&mut lab, open, json!("HostEnded")).messages;
         let said: Vec<_> = said.iter().filter_map(|m| m.text.as_deref()).collect();
         assert_eq!(said, ["I look.", ENDED]);
 
-        lab.post(None, onto(&lab, open), "It is mended.");
+        lab.post(None, continuing(lab.to(&[]), open), "It is mended.");
         marked(&mut lab, open, Value::Null);
         pack_talk::writes_room_index(true);
     }
@@ -62,9 +55,8 @@ fn the_mark_of_a_host_ended_turn_gives_nothing_and_takes_nothing() {
     let [lead, peer] = ["lead", "peer"].map(|label| lab.lead(label));
     let open = half(lab.to(&[]), "Mend the gate.");
     let open = lab.post_with(None, verbs::TURN_POST, &open).turn;
-    let end = by_the_host(&turn(onto(&lab, open), ENDED));
-    let refused = lab.refused(Some(peer.key), verbs::TURN_POST, &end);
-    assert_eq!(refused, words::LINK_REFUSED);
+    let end = by_the_host(&turn(continuing(lab.to(&[]), open), ENDED));
+    lab.assert_refused(Some(peer.key), verbs::TURN_POST, &end, words::LINK_REFUSED);
     let _: Posted = lab.done(None, verbs::TURN_POST, &end);
 
     let page = room_args(lab.room.id);

@@ -113,8 +113,7 @@ fn talk_edit_b15_author_and_owner_edit_with_versioned_history_and_read_overlay()
     assert!(versions.windows(2).all(in_order));
 
     let anothers = new_words(of, "not b's to change");
-    let word = lab.refused(by_b, verbs::EDIT, &anothers);
-    assert_eq!(word, words::EDIT_REFUSED);
+    lab.assert_refused(by_b, verbs::EDIT, &anothers, words::EDIT_REFUSED);
     for who in [None, by_a, by_b] {
         assert_eq!(read(&mut lab, who, of), ["the owner's words"]);
         assert_eq!(history(&mut lab, who, of), told(of, false, &versions));
@@ -138,12 +137,9 @@ fn talk_edit_b15_only_a_complete_turn_can_be_edited_even_if_completed_later() {
     let of = lab.post_with(a, verbs::TURN_POST, &first).turn;
     let edit = new_words(of, "changed");
     for who in [a, None] {
-        assert_eq!(lab.refused(who, verbs::EDIT, &edit), words::EDIT_REFUSED);
+        lab.assert_refused(who, verbs::EDIT, &edit, words::EDIT_REFUSED);
     }
-    let more = TurnPlacing {
-        continues: Some(of),
-        ..lab.to(&[])
-    };
+    let more = continuing(lab.to(&[]), of);
     lab.post(a, more, "last");
     assert_eq!(edited(&mut lab, a, of, "changed").version, 1);
     assert_eq!(read(&mut lab, a, of), ["changed", "last"]);
@@ -155,8 +151,7 @@ fn talk_edit_b15_new_words_must_be_nonblank_and_fit_one_message() {
     lab.set(pack_talk::keys::MESSAGE_SPLIT_AT, json!(4));
     let of = lab.say(None, "old").turn;
     for text in ["", " \t\n", "éé!"] {
-        let refused = lab.refused(None, verbs::EDIT, &new_words(of, text));
-        assert_eq!(refused, words::EDIT_REFUSED);
+        lab.assert_refused(None, verbs::EDIT, &new_words(of, text), words::EDIT_REFUSED);
     }
     assert_eq!(edited(&mut lab, None, of, "éé").version, 1);
     assert_eq!(read(&mut lab, None, of), ["éé"]);
@@ -173,8 +168,7 @@ fn talk_edit_b15_owner_purge_drops_prior_history_keeps_current_and_blocks_non_ow
     let messages = lab.rows(&kinds::MESSAGE);
     let purge = purge(of);
 
-    let word = lab.refused(a, verbs::EDIT_PURGE, &purge);
-    assert_eq!(word, words::EDIT_REFUSED);
+    lab.assert_refused(a, verbs::EDIT_PURGE, &purge, words::EDIT_REFUSED);
     let whole = history(&mut lab, a, of);
     assert_eq!((whole.versions.len(), whole.history_purged), (4, false));
 
@@ -200,8 +194,7 @@ fn talk_edit_b15_owner_purge_drops_prior_history_keeps_current_and_blocks_non_ow
     assert_eq!(read(&mut lab, a, of), ["words after the purge"]);
     assert_eq!(history(&mut lab, a, of), told(of, true, &[&v3, &v4]));
 
-    let (turn, place) = (turn_row_key(lab.room.id, of), lab.room.place);
-    lab.vault.erase(&turn, place);
+    lab.erase_turn(of);
     for table in [kinds::TURN_EDIT, kinds::TURN_EDIT_PURGE] {
         assert!(lab.rows(&table).is_empty(), "{table}");
     }
@@ -248,8 +241,7 @@ fn talk_edit_b15_private_thread_edit_history_never_leaks_outside_thread() {
         room: trunk.id,
         turn: of,
     };
-    let word = lab.refused(outsider, verbs::READ_TURN, &read);
-    assert_eq!(word, words::NOT_IN_ROOM);
+    lab.assert_refused(outsider, verbs::READ_TURN, &read, words::NOT_IN_ROOM);
     assert_eq!(history(&mut lab, member_key, of), inside_it);
 }
 
@@ -261,18 +253,17 @@ fn talk_edit_b15_two_edits_of_one_reading_never_overwrite_each_other() {
     let v0 = posted(&mut lab, a, of, "first words");
     let late = new_words(of, "words of a late edit");
     let kept = lab.steps.keep_aside(verbs::EDIT);
-    assert_eq!(lab.refused(a, verbs::EDIT, &late), KEPT_ASIDE);
+    lab.assert_refused(a, verbs::EDIT, &late, KEPT_ASIDE);
     let v1 = edited(&mut lab, None, of, "the owner's words");
     kept.commit();
-    assert_eq!(lab.refused(a, verbs::EDIT, &late), STALE);
+    lab.assert_refused(a, verbs::EDIT, &late, STALE);
 
     let purge = purge(of);
     let kept = lab.steps.keep_aside(verbs::EDIT_PURGE);
-    let word = lab.refused(None, verbs::EDIT_PURGE, &purge);
-    assert_eq!(word, KEPT_ASIDE);
+    lab.assert_refused(None, verbs::EDIT_PURGE, &purge, KEPT_ASIDE);
     let v2 = edited(&mut lab, a, of, "the author's words");
     kept.commit();
-    assert_eq!(lab.refused(None, verbs::EDIT_PURGE, &purge), STALE);
+    lab.assert_refused(None, verbs::EDIT_PURGE, &purge, STALE);
     let every_version = told(of, false, &[&v0, &v1, &v2]);
     assert_eq!(history(&mut lab, a, of), every_version);
 }
@@ -355,8 +346,8 @@ fn talk_edit_b15_every_read_gives_the_newest_words_of_the_message_edited() {
             seen.versions.iter().map(|one| one.version).collect()
         };
         assert_eq!((versions(0), versions(1)), (vec![0], vec![0, 1]));
-        let word = lab.refused(None, verbs::EDIT, &of_two(2, "no such part"));
-        assert_eq!(word, words::EDIT_REFUSED);
+        let missing = of_two(2, "no such part");
+        lab.assert_refused(None, verbs::EDIT, &missing, words::EDIT_REFUSED);
     }
 }
 
@@ -391,8 +382,7 @@ fn talk_edit_b15_one_who_left_keeps_the_words_they_were_shown_and_edits_no_more(
     assert_eq!(read(&mut lab, by, of), ["second words"]);
     assert_eq!(history(&mut lab, by, of), told(of, false, &[&v0, &v1]));
     let from_outside = new_words(of, "words of one who left");
-    let word = lab.refused(by, verbs::EDIT, &from_outside);
-    assert_eq!(word, words::EDIT_REFUSED);
+    lab.assert_refused(by, verbs::EDIT, &from_outside, words::EDIT_REFUSED);
 
     // Back from now on, its author goes past the version it is not shown.
     lab.vault.machine.later(1_000);
@@ -410,8 +400,8 @@ fn talk_edit_b15_one_who_left_keeps_the_words_they_were_shown_and_edits_no_more(
     let purge = purge(of);
     let _: EditPurged = lab.done(None, verbs::EDIT_PURGE, &purge);
     assert!(read(&mut lab, by, of).is_empty());
-    let word = lab.refused(by, verbs::EDIT_HISTORY, &message_history(of));
-    assert_eq!(word, words::EDIT_REFUSED);
+    let purged = message_history(of);
+    lab.assert_refused(by, verbs::EDIT_HISTORY, &purged, words::EDIT_REFUSED);
 }
 
 #[test]
@@ -429,7 +419,6 @@ fn talk_edit_b15_carried_words_are_not_their_relays_to_edit() {
     assert_eq!(edited(&mut lab, by, own, "changed by it").version, 1);
 
     let theirs = new_words(carried.turn, "stop");
-    let word = lab.refused(by, verbs::EDIT, &theirs);
-    assert_eq!(word, words::EDIT_REFUSED);
+    lab.assert_refused(by, verbs::EDIT, &theirs, words::EDIT_REFUSED);
     assert_eq!(edited(&mut lab, None, carried.turn, "wait").version, 1);
 }

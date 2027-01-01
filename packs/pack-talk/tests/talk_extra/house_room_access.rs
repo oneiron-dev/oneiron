@@ -116,8 +116,7 @@ fn former_member_empty_subreads_stay_ok() {
             session: None,
             include_forks,
         };
-        let word = lab.refused(Some(former.key), READ_SPAN, &span);
-        assert_eq!(word, SHAPE_REFUSED);
+        lab.assert_refused(Some(former.key), READ_SPAN, &span, SHAPE_REFUSED);
     }
     hidden_at(&mut lab, at, outsider, seen);
 }
@@ -129,8 +128,7 @@ fn wrong_place_subreads_refuse_not_in_room_for_child_room_member() {
     let child = lab.make_room(inside(root, "child"));
     lab.enter(child);
     let member = lab.agent("member", &[]);
-    lab.vault
-        .give(Holder::person(member.person), None, TALKS, Reach::At(root));
+    lab.grant(member, TALKS, Reach::At(root));
     let turn = lab.say(None, "in the child's room").turn;
     shown_at(&mut lab, child.place, member, turn);
     for at in [root, inside(root, "sibling")] {
@@ -145,8 +143,7 @@ fn private_thread_non_member_cross_place_subreads_refuse_not_in_room() {
     let turn = lab.say(None, "on the trunk").turn;
     let at = world("the thread");
     lab.private_thread(at, [within]);
-    lab.vault
-        .give(Holder::person(without.person), None, TALKS, Reach::At(at));
+    lab.grant(without, TALKS, Reach::At(at));
     let home = lab.room.place;
     shown_at(&mut lab, home, without, turn);
     hidden_at(&mut lab, at, without, turn);
@@ -277,10 +274,7 @@ fn automatic_house_membership_preserves_project_and_child_isolation_in_either_cr
             let page = lab.page(key);
             assert!(page.turns.is_empty() && page.head.is_none());
             hidden_at(&mut lab, target.place, agent, secret);
-            assert_eq!(
-                lab.refused(key, TURN_POST, &turn_in(target.id)),
-                NOT_IN_ROOM
-            );
+            lab.assert_refused(key, TURN_POST, &turn_in(target.id), NOT_IN_ROOM);
         }
         lab.enter(house);
         lab.vault.reopen();
@@ -399,17 +393,14 @@ fn trunk_post_and_room_wide_writes_at_private_thread_place_refuse_not_in_room() 
     );
     let posted: Posted = lab.done_at(at, author, TURN_POST, &post);
 
-    let ask = AskAgain {
-        turn: posted.turn,
-        how: AskHow::MakeAgain,
-    };
+    let ask = make_again(room, posted.turn);
     let react = |turn| ReactionArgs {
         room,
         turn,
         message: None,
         mark: "+1".into(),
     };
-    let answer = lab.call_at(at, Some(b.key), TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
+    let answer = lab.call_at(at, Some(b.key), TURN_ASK_AGAIN, &ask);
     assert_eq!(word(answer), NOT_IN_ROOM);
     for (to, reason) in [(anchor, LINK_REFUSED), (posted.turn, SHAPE_REFUSED)] {
         let args = HeadMoveArgs {

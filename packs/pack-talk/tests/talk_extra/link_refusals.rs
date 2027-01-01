@@ -1,9 +1,8 @@
 //! Wrong-kind links must work even when the named turn is neither the head nor the newest.
 
 use crate::laboratory::*;
-use core_gate::core_body::part_a::scope::History;
 use core_pack_api::base::register::Refusal;
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, HeadMoveArgs, QuoteArgs};
+use pack_talk::forms::{HeadMoveArgs, QuoteArgs};
 use pack_talk::{kinds, verbs, words};
 use proofs_host::refused;
 
@@ -53,13 +52,7 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
         &format!("The messages of that turn: {a}, {b}. Its last: {b}."),
     );
     let reply = lab.post(None, lab.answering(&said, &[]), "reply");
-    let ask = |turn| AskAgainArgs {
-        room,
-        ask: AskAgain {
-            turn,
-            how: AskHow::MakeAgain,
-        },
-    };
+    let ask = |turn| make_again(room, turn);
     let wrong_kind = |field: &str, why: Refusal| {
         assert_eq!(why.word, words::LINK_REFUSED);
         assert_eq!(
@@ -138,10 +131,7 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
     hint(&mut lab, empty.turn, "That turn holds no message.");
 
     // FromNow hides the old turn and both its messages, but not the current head.
-    lab.vault.machine.later(1_000);
-    let late = lab.vault.let_in("late", Some(lab.room.place));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1_000);
+    let late = lab.late_member("late", lab.room.place);
     // The shared post cannot name the old head, even though the Owner can read it.
     let shown = lab.post(None, placing(room, None), "after joining");
     let viewer = Some(late.key);

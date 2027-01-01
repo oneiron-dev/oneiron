@@ -129,10 +129,7 @@ fn a_torn_mark_is_refused() {
     assert_eq!(lab.wake(by, full).takes, u64::MAX);
     for lead in [torn, full] {
         let args = lab.wake_args(lead);
-        assert_eq!(
-            lab.refused(by, verbs::WAKE_TAKE, &args),
-            words::INPUT_UNREADABLE
-        );
+        lab.assert_refused(by, verbs::WAKE_TAKE, &args, words::INPUT_UNREADABLE);
     }
     assert_eq!(lab.rows(&kinds::WAKE_MARK), before);
 }

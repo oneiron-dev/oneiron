@@ -1,7 +1,7 @@
 //! Read fixtures that vary the place, participant list and turn's stored band.
 use crate::history::{child_room, replies_args, span_args, thread_args};
 use crate::laboratory::*;
-use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::grant::Reach;
 use pack_talk::forms::*;
 use pack_talk::kept_forms::{turn_body, turn_row_key};
 use pack_talk::{kinds, powers, verbs};
@@ -16,6 +16,13 @@ pub fn room_projection(room: Id) -> ReadRoomInput {
         exchange: false,
         speech_only: false,
         roots_only: false,
+    }
+}
+
+pub fn thread_tip(room: Id, root: Id) -> TurnPlacing {
+    TurnPlacing {
+        thread: Some(root),
+        ..placing(room, None)
     }
 }
 
@@ -43,12 +50,7 @@ pub fn room_with_two_members() -> (Lab, LetIn, LetIn) {
     let (mut lab, [a, b]) = child_room("the room", ["member-a", "member-b"]);
     let talks = &[powers::POST, powers::READ];
     for who in [a, b] {
-        lab.vault.give(
-            Holder::person(who.person),
-            None,
-            talks,
-            Reach::At(world("home")),
-        );
+        lab.grant(who, talks, Reach::At(world("home")));
     }
     (lab, a, b)
 }

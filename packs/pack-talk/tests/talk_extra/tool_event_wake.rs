@@ -4,7 +4,6 @@ use crate::entity_writer::{Entity, entities};
 use crate::history::{mark_key, reply_to};
 use crate::laboratory::*;
 use core_pack_api::rows::memory::entity_id;
-use pack_talk::kept_forms::turn_row_key;
 use pack_talk::{kinds, verbs};
 use proofs_host::KEPT_ASIDE;
 
@@ -64,13 +63,10 @@ fn only_the_addressed_lead_spends_a_pack_event_once_after_room_turns() {
     let (before, _) = lab.mark(a);
     let kept = lab.steps.keep_aside(verbs::WAKE_TAKE);
     let args = lab.wake_args(a);
-    assert_eq!(lab.refused(carrier, verbs::WAKE_TAKE, &args), KEPT_ASIDE);
+    lab.assert_refused(carrier, verbs::WAKE_TAKE, &args, KEPT_ASIDE);
     assert_eq!(lab.take(carrier, a).line, format!("taken: {line}"));
     kept.commit();
-    assert_eq!(
-        lab.refused(carrier, verbs::WAKE_TAKE, &args),
-        core_gate::words::STALE
-    );
+    lab.assert_refused(carrier, verbs::WAKE_TAKE, &args, core_gate::words::STALE);
     let (after, _) = lab.mark(a);
     assert_eq!((after.read_on, after.wake), (before.read_on, before.wake));
     assert_eq!((after.took, after.takes), (vec![told], before.takes + 1));
@@ -155,8 +151,7 @@ fn a_tool_event_preserves_a_pinned_tail_until_a_stop_moves_the_cursor() {
     lab.assert_cursor(lead, Some(b), &[taken]);
 
     // Erasing the earlier turn must not cause the already taken one to replay.
-    lab.vault
-        .erase(&turn_row_key(room, pending), lab.room.place);
+    lab.erase_turn(pending);
     take_event(&mut lab, carrier, lead, "pinned-window-event", None);
     lab.assert_cursor(lead, Some(b), &[taken]);
     assert!(!lab.take(carrier, lead).taken);
