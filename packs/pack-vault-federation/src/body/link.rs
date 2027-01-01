@@ -54,7 +54,7 @@ fn unchanged(state: LinkStateSeen) -> Answer {
     )
 }
 
-/// A confirmation proves only this side's consent. Removal keeps a tombstone
+/// A confirmation proves only this side's approval. Removal keeps a tombstone
 /// until erasure so another replica cannot bring the link back.
 pub(super) fn change(act: &Act, args: LinkArgs, state: LinkStateSeen) -> Result<Answer, Refusal> {
     let key = key(act, &args);
