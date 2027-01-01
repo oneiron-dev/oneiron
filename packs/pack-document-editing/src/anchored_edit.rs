@@ -237,18 +237,6 @@ mod tests {
         CharIndex::at(text, 0..=text.chars().count())
     }
 
-    #[test]
-    fn quote_of_span_counts_unicode_scalars_and_refuses_out_of_bounds() {
-        let text = "héllo wörld";
-        assert_eq!(quote_of_span(text, 1, 4).unwrap(), "éll");
-        assert_eq!(quote_of_span(text, 6, 11).unwrap(), "wörld");
-        assert_eq!(quote_of_span(text, 11, 11).unwrap(), "");
-        assert_eq!(quote_of_span("", 0, 0).unwrap(), "");
-        assert_eq!(quote_of_span(text, 3, 2), Err(AnchorRefusal::SpanOutOfBounds));
-        assert_eq!(quote_of_span(text, 0, 12), Err(AnchorRefusal::SpanOutOfBounds));
-        assert_eq!(quote_of_span(text, 12, 12), Err(AnchorRefusal::SpanOutOfBounds));
-    }
-
     /// The edits of one call as the old verb met them one after another, asked on one read.
     #[test]
     fn fix_9848_a_later_edit_whose_anchor_an_earlier_edit_of_the_call_changed_is_found() {

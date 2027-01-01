@@ -148,32 +148,21 @@ fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
 }
 
 #[test]
-fn bundle_ignores_settled_siblings_and_other_proposals() {
-    let mut v = vault();
-    let page = entry(&mut v, "a", "middle");
-    let entity = page.entity;
-    let left = rewrite(&mut v, entity, "left middle", None);
-    let right = rewrite(&mut v, entity, "middle right", Some(left.proposal));
-    let _other = rewrite(&mut v, entity, "unrelated", None);
-    let _: Settled = v.owner(verbs::REJECT, &ForkRef { fork: left.fork }, home());
-    let mut args = request(vec![page]);
-    args.fork_accepts.push(accept(right.fork));
-    let answer = stage(&mut v, &args);
-    assert_eq!(answer.settled_forks.len(), 1);
-    assert_eq!(head(&mut v, entity).text, "middle right");
-}
-
-#[test]
 fn bundle_imports_chain_across_documents_and_one_undo_survives_reopen_and_replay() {
     let mut v = vault();
     let a = entry(&mut v, "a", "middle");
     let b = entry(&mut v, "b", "second");
     let (first, second) = (a.entity, b.entity);
+    let sibling = rewrite(&mut v, second, "discarded", None);
+    let chosen = rewrite(&mut v, second, "second!", Some(sibling.proposal));
+    let other = rewrite(&mut v, second, "unrelated", None);
+    let rejected = ForkRef { fork: sibling.fork };
+    let _: Settled = v.owner(verbs::REJECT, &rejected, home());
     let mut args = request(vec![a, b]);
     args.fork_accepts = vec![
         fork(&mut v, first, "left middle"),
         fork(&mut v, first, "middle right"),
-        fork(&mut v, second, "second!"),
+        accept(chosen.fork),
     ];
     let answer = committed(&mut v, &args);
     assert_eq!(answer.pin.initial_revisions.len(), 5);
@@ -183,6 +172,11 @@ fn bundle_imports_chain_across_documents_and_one_undo_survives_reopen_and_replay
     assert_eq!(merged.version.heads.len(), 1);
     assert_eq!(answer.settled_forks[1].head.as_ref(), Some(&merged.version));
     assert_eq!(head(&mut v, second).text, "second!");
+    let (_, open, _) = tree(&mut v, second, false);
+    assert!(
+        open.iter()
+            .any(|row| row.fork == other.fork && row.state == ForkState::Open)
+    );
     v.reopen();
     let undo = UndoAcceptArgs {
         entity: second,
@@ -311,23 +305,6 @@ fn native_bytes_rename_mode_and_proofs_survive_projection_but_not_lineage_erasur
 }
 
 #[test]
-fn erasing_a_document_leaves_its_bundle_path_free_for_a_new_document() {
-    let mut v = vault();
-    let a = entry(&mut v, "x", "first");
-    let source = entity_key(a.entity);
-    let first = stage(&mut v, &request(vec![a]));
-    assert!(first.receipt_covered);
-    erase(&mut v, &source);
-
-    let mut c = entry(&mut v, "c", "new");
-    c.path_bytes = b"x".to_vec();
-    let mut reuse = request(vec![c]);
-    reuse.request_id = id(b"reuse");
-    let answer = stage(&mut v, &reuse);
-    assert!(answer.receipt_covered && answer.conflicts.is_none());
-}
-
-#[test]
 fn a_released_path_survives_erasure_of_another_bundle_member_and_undo_respects_reuse() {
     let mut v = vault();
     let a = entry(&mut v, "a", "one");
@@ -352,10 +329,12 @@ fn a_released_path_survives_erasure_of_another_bundle_member_and_undo_respects_r
     assert!(back.receipt_covered && back.conflicts.is_none());
 
     // Only the released path changes; the head of the file we try to undo stays put.
-    let mut other = request(vec![entry(&mut v, "c", "another file")]);
+    let mut reuse = entry(&mut v, "replacement", "new");
+    reuse.path_bytes = b"a".to_vec();
+    let mut other = request(vec![entry(&mut v, "c", "another file"), reuse]);
     other.request_id = id(b"occupy");
     let occupied = stage(&mut v, &other);
-    assert!(occupied.receipt_covered);
+    assert!(occupied.receipt_covered && occupied.conflicts.is_none());
     let undo = UndoAcceptArgs {
         entity: args.entries[0].entity,
         head_move: back.pin.head_move,

@@ -91,11 +91,16 @@ proptest! {
     }
 
     #[test]
-    fn a_span_read_through_the_index_of_the_named_offsets_is_the_span_of_the_characters(text in "[a-zé😀 ]{0,24}", a in 0usize..30, b in 0usize..30) {
+    fn quoted_spans_count_unicode_scalars_and_refuse_invalid_bounds(text in "[a-zé😀 ]{0,24}", a in 0usize..30, b in 0usize..30) {
         let chars: Vec<char> = text.chars().collect();
-        let index = crate::anchored_edit::CharIndex::at(&text, [a, b]);
-        let expected = (a <= b && b <= chars.len()).then(|| chars[a..b].iter().collect::<String>());
-        prop_assert_eq!(index.span(a, b).ok().map(str::to_owned), expected);
+        use crate::anchored_edit::{quote_of_span, AnchorRefusal};
+        let end = chars.len();
+        for (start, stop) in [(a, b), (end, end), (0, end + 1), (end + 1, end + 1), (1, 0), (0, end)] {
+            let expected = chars.get(start..stop)
+                .map(|span| span.iter().collect::<String>())
+                .ok_or(AnchorRefusal::SpanOutOfBounds);
+            prop_assert_eq!(quote_of_span(&text, start, stop), expected);
+        }
     }
 }
 

@@ -19,8 +19,3 @@ pub enum ProcessClass {
 pub fn class_of_writer(writer_is_a_person: bool) -> ProcessClass {
     if writer_is_a_person { ProcessClass::Stated } else { ProcessClass::Concluded }
 }
-
-#[cfg(test)]
-mod tests {
-
-}

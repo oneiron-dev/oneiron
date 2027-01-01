@@ -28,15 +28,6 @@ fn page(v: &mut Vault, kind: Name) -> DocumentId {
     pages::write(v, kind, "heron", TEXT, vec![])
 }
 
-fn by<T: Serialize, O: DeserializeOwned>(
-    v: &mut Vault,
-    who: Option<&LetIn>,
-    verb: Name,
-    args: &T,
-) -> O {
-    v.done_by(who.map(|p| p.key), verb, args, home())
-}
-
 fn read(
     vault: &mut Vault,
     who: Option<&LetIn>,
@@ -48,7 +39,7 @@ fn read(
         at: at.and_then(|at| at.layout.clone()),
         text_at: at.map(|at| at.text.clone()),
     };
-    match by(vault, who, verbs::READ, &args) {
+    match vault.done_by(who.map(|p| p.key), verbs::READ, &args, home()) {
         DocumentSeen::Layout(seen) => seen,
         other => panic!("a layout read answers a layout: {other:?}"),
     }
@@ -83,7 +74,12 @@ fn save(
     doc: DocumentId,
     edits: impl Into<Vec<LayoutEdit>>,
 ) -> EditAnswer {
-    by(v, who, verbs::EDIT, &changes(doc, edits.into()))
+    v.done_by(
+        who.map(|p| p.key),
+        verbs::EDIT,
+        &changes(doc, edits.into()),
+        home(),
+    )
 }
 
 fn add(n: u32, after: Option<Block>, text: &str) -> [LayoutEdit; 2] {
@@ -153,7 +149,8 @@ fn fork_at(head: DocumentId, at: Option<&DocumentCut>) -> ForkCall {
 }
 
 fn fork(v: &mut Vault, who: Option<&LetIn>, head: DocumentId) -> (DocumentId, DocumentCut) {
-    let opened: ForkAnswer = by(v, who, verbs::FORK, &fork_at(head, None));
+    let open = fork_at(head, None);
+    let opened: ForkAnswer = v.done_by(who.map(|p| p.key), verbs::FORK, &open, home());
     let base = DocumentCut {
         text: opened.plain.base,
         layout: opened.layout.map(|l| l.base),
@@ -179,8 +176,7 @@ fn confirmed_cut_merges_only_the_reviewed_fork_and_preserves_prior_pins() {
 
     let (first, base) = fork(&mut v, Some(&member), head);
     assert_eq!(base, empty.at, "the empty tree is a base like any other");
-    let two = two_blocks();
-    let saved = save(&mut v, Some(&member), first, two);
+    let saved = save(&mut v, Some(&member), first, two_blocks());
     let on_fork = read(&mut v, Some(&member), first, None);
     assert_eq!(words(&on_fork), ["one", "two"]);
     assert_eq!(on_fork.base, Some(base));
@@ -259,8 +255,8 @@ fn two_machines_splice_one_long_block_and_both_read_both_words() {
     let head = page(&mut first, TREE);
     let member = first.let_in("a member", Some(home()));
     let long = LONG.repeat(200);
-    save(&mut first, None, head, add(0, None, &long));
-    let block = read(&mut first, None, head, None).blocks[0].children[0];
+    let saved = save(&mut first, None, head, add(0, None, &long));
+    let block = saved.layout.unwrap().made[0].unwrap();
     let mut second = first.pair_a_second_machine();
     first.give_a_full_copy(&mut second);
     let near = long.replacen("heron", "grey heron", 1);
@@ -283,9 +279,7 @@ fn two_machines_splice_one_long_block_and_both_read_both_words() {
 #[test]
 fn switch_requires_the_layout_base_and_frozen_cuts_survive_edits() {
     let mut v = vault();
-    let head = page(&mut v, TREE);
-    save(&mut v, None, head, add(0, None, "one"));
-    let block = read(&mut v, None, head, None).blocks[0].children[0];
+    let (head, block) = page_with_a_block(&mut v, TREE);
     let (stale, _) = fork(&mut v, None, head);
     save(&mut v, None, head, vec![write(Of(block), "one more")]);
     let how = AcceptHow::Switch;
@@ -317,8 +311,7 @@ fn switch_requires_the_layout_base_and_frozen_cuts_survive_edits() {
 fn undo_restores_both_text_and_layout_for_accept_and_edit() {
     let mut v = vault();
     let head = page(&mut v, TREE);
-    let two = two_blocks();
-    save(&mut v, None, head, two);
+    save(&mut v, None, head, two_blocks());
     let before = read(&mut v, None, head, None);
     let [one, two] = before.blocks[0].children[..] else {
         panic!("two blocks: {before:?}")
@@ -334,16 +327,8 @@ fn undo_restores_both_text_and_layout_for_accept_and_edit() {
         set(two, "state", Some(CellValue::Value("read".into()))),
     ];
     let mut call = changes(fork, edits);
-    call.plain.edits = super::edit(
-        &mut v,
-        None,
-        fork,
-        Placement::ReplaceQuotedSpan,
-        "dawn",
-        "dusk",
-    )
-    .edits;
-    let saved: EditAnswer = by(&mut v, None, verbs::EDIT, &call);
+    call.plain.edits = super::dusk_edit(&mut v, fork).edits;
+    let saved: EditAnswer = v.owner(verbs::EDIT, &call, home());
     assert_eq!(
         (saved.plain.said_new, super::read(&mut v, fork).text),
         (vec![true], TEXT.replace("dawn", "dusk"))
@@ -371,7 +356,7 @@ fn undo_restores_both_text_and_layout_for_accept_and_edit() {
     let entity = head.entity;
     let head_move = settled.forks[0].head_move.expect("a merge names its move");
     let undo = UndoAcceptArgs { entity, head_move };
-    let undone: Settled = by(&mut v, None, verbs::UNDO_ACCEPT, &undo);
+    let undone: Settled = v.owner(verbs::UNDO_ACCEPT, &undo, home());
     as_before(&mut v, head);
     assert_eq!(undone.head, Some(read(&mut v, None, head, None).at.text));
     assert_eq!(
@@ -388,46 +373,8 @@ fn undo_restores_both_text_and_layout_for_accept_and_edit() {
         before: cut(saved.plain.before, layout.before),
         after: cut(saved.plain.after, layout.after),
     });
-    let _: EditAnswer = by(&mut v, None, verbs::EDIT, &back);
+    let _: EditAnswer = v.owner(verbs::EDIT, &back, home());
     as_before(&mut v, line);
-}
-
-#[test]
-fn recreating_a_map_drops_the_old_text_including_nested_cells() {
-    let mut v = vault();
-    for kind in [SHEET, DECK, TREE] {
-        let (doc, block) = page_with_a_block(&mut v, kind);
-        for (name, old, new) in [
-            ("same", "two", "two"),
-            ("longer", "two", "one two"),
-            ("different", "old", "new"),
-        ] {
-            let outer = ContainerId::named(block, name);
-            let inner = ContainerId::named(outer, "note");
-            let create = || [set_map(block, name), set_map(outer, "note")];
-            for gone in [None, Some(CellValue::Value("plain".into()))] {
-                let [map, nested] = create();
-                save(
-                    &mut v,
-                    None,
-                    doc,
-                    [map, nested, write(Of(outer), old), write(Of(inner), old)],
-                );
-                let [map, nested] = create();
-                let target = if gone.is_none() { New(1) } else { Of(outer) };
-                let drop = set(block, name, gone);
-                save(
-                    &mut v,
-                    None,
-                    doc,
-                    [drop, map, nested, write(target, new), write(New(2), new)],
-                );
-                for cell in [outer, inner] {
-                    assert_eq!(text_of(&mut v, doc, cell), new, "{name}");
-                }
-            }
-        }
-    }
 }
 
 proptest::proptest! {
@@ -438,14 +385,26 @@ proptest::proptest! {
         by_id in proptest::bool::ANY, replaced in proptest::bool::ANY,
     ) {
         let mut v = vault();
-        let (doc, block) = page_with_a_block(&mut v, TREE);
-        let cell = ContainerId::named(block, "cell");
         let (old, new) = (before + &tail, after + &tail);
-        save(&mut v, None, doc, [set_map(block, "cell"), write(Of(cell), &old)]);
-        let clear = set(block, "cell", replaced.then(|| CellValue::Value("plain".into())));
-        let target = if by_id { Of(cell) } else { New(1) };
-        save(&mut v, None, doc, [clear, set_map(block, "cell"), write(target, &new)]);
-        proptest::prop_assert_eq!(text_of(&mut v, doc, cell), new);
+        for (kind, old_inner, new_inner) in [
+            (SHEET, "two", "two"),
+            (DECK, "two", "one two"),
+            (TREE, "old", "new"),
+        ] {
+            let (doc, block) = page_with_a_block(&mut v, kind);
+            let outer = ContainerId::named(block, "cell");
+            let inner = ContainerId::named(outer, "note");
+            let map = || set_map(block, "cell");
+            let nested = || set_map(outer, "note");
+            let original = [map(), nested(), write(Of(outer), &old), write(Of(inner), old_inner)];
+            save(&mut v, None, doc, original);
+            let clear = set(block, "cell", replaced.then(|| CellValue::Value("plain".into())));
+            let target = if by_id { Of(outer) } else { New(1) };
+            let edits = [clear, map(), nested(), write(target, &new), write(New(2), new_inner)];
+            save(&mut v, None, doc, edits);
+            proptest::prop_assert_eq!(text_of(&mut v, doc, outer), new.as_str());
+            proptest::prop_assert_eq!(text_of(&mut v, doc, inner), new_inner);
+        }
     }
 }
 
@@ -453,7 +412,8 @@ proptest::proptest! {
 fn last_write_wins_even_across_aliases_and_map_recreation() {
     let mut v = vault();
     let (doc, block) = page_with_a_block(&mut v, TREE);
-    let cell = Of(ContainerId::named(block, "note"));
+    let note = ContainerId::named(block, "note");
+    let cell = Of(note);
     let clear = || set(block, "note", None);
     let map = || set_map(block, "note");
     save(&mut v, None, doc, [map(), write(cell, "two")]);
@@ -479,10 +439,7 @@ fn last_write_wins_even_across_aliases_and_map_recreation() {
         ),
     ] {
         save(&mut v, None, doc, edits);
-        assert_eq!(
-            text_of(&mut v, doc, ContainerId::named(block, "note")),
-            left
-        );
+        assert_eq!(text_of(&mut v, doc, note), left);
     }
 }
 
@@ -605,31 +562,33 @@ fn bytes(form: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(form).expect("plain data")
 }
 
-/// A form beside a layout part: alone it is the plain form to the byte and to the JSON field, each alternative reads
-/// back as it was written, and a byte past the plain form that names no layout part is refused. The bytes of both.
+// The walker below checks both forms through the declared types and both encodings.
 fn beside<P, F>(plain: P, with_layout: F) -> Vec<Vec<u8>>
 where
     P: Serialize + Clone,
     F: From<P> + Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
 {
-    let json = |form: &F| serde_json::to_value(form).expect("plain data");
     let alone = F::from(plain.clone());
-    assert_eq!(bytes(&alone), bytes(&plain));
-    let both = vec![bytes(&alone), bytes(&with_layout)];
+    let legacy = bytes(&plain);
+    assert_eq!(bytes(&alone), legacy);
     assert_eq!(
-        json(&alone),
-        serde_json::to_value(&plain).expect("plain data")
+        serde_json::to_value(&alone).unwrap(),
+        serde_json::to_value(plain).unwrap()
     );
-    for form in [alone, with_layout] {
-        let written = bytes(&form);
-        let (read, past) = postcard::take_from_bytes::<F>(&written).expect("it reads");
-        assert_eq!((&read, past.len()), (&form, 0));
-        let named: F = serde_json::from_value(json(&form)).expect("it reads by name");
-        assert_eq!(named, form);
-    }
-    let past = [bytes(&plain), vec![7]].concat();
+    let mut past = legacy.clone();
+    past.push(7);
     assert!(postcard::from_bytes::<F>(&past).is_err());
-    both
+    [alone, with_layout]
+        .map(|form| {
+            let encoded = bytes(&form);
+            let (decoded, rest) = postcard::take_from_bytes::<F>(&encoded).unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(decoded, form);
+            let named = serde_json::to_value(&form).unwrap();
+            assert_eq!(serde_json::from_value::<F>(named).unwrap(), form);
+            encoded
+        })
+        .into()
 }
 
 #[test]
@@ -641,15 +600,7 @@ fn plain_bytes_and_json_remain_compatible_with_the_walked_layout_forms() {
     let opened: ForkAnswer = v.owner(verbs::FORK, &ask, home());
     let fork = opened.plain.fork;
     let mut edit = changes(fork, add(0, None, "one").into());
-    edit.plain.edits = super::edit(
-        &mut v,
-        None,
-        fork,
-        Placement::ReplaceQuotedSpan,
-        "dawn",
-        "dusk",
-    )
-    .edits;
+    edit.plain.edits = super::dusk_edit(&mut v, fork).edits;
     let edited: EditAnswer = v.owner(verbs::EDIT, &edit, home());
     let how = AcceptHow::Merge;
     let at = read(&mut v, None, fork, None).at;
@@ -682,16 +633,12 @@ fn plain_bytes_and_json_remain_compatible_with_the_walked_layout_forms() {
         proposal: None,
         reason: Some("mine".into()),
     });
-    walked
-        .0
-        .get_mut(&names::EDIT_ARGS)
-        .unwrap()
-        .push(bytes(&edit));
-    walked
-        .0
-        .get_mut(&names::FORK_ARGS)
-        .unwrap()
-        .push(bytes(&open));
+    for (name, extra) in [
+        (names::EDIT_ARGS, bytes(&edit)),
+        (names::FORK_ARGS, bytes(&open)),
+    ] {
+        walked.0.get_mut(&name).unwrap().push(extra);
+    }
     let mut both = serde_json::to_value(&edit).unwrap();
     both["document"] = serde_json::to_value(document).unwrap();
     assert!(serde_json::from_value::<EditOf>(both).is_err());

@@ -112,6 +112,17 @@ fn edit(
     }
 }
 
+fn dusk_edit(v: &mut Vault, document: DocumentId) -> EditArgs {
+    edit(
+        v,
+        None,
+        document,
+        Placement::ReplaceQuotedSpan,
+        "dawn",
+        "dusk",
+    )
+}
+
 fn entity_key(entity: EntityId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, entity.id())
 }

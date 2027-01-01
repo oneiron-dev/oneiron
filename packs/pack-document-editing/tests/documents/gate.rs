@@ -9,14 +9,7 @@ fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork
         home(),
     );
     let fork = branch.fork;
-    let change = edit(
-        &mut v,
-        None,
-        fork,
-        Placement::ReplaceQuotedSpan,
-        "dawn",
-        "dusk",
-    );
+    let change = dusk_edit(&mut v, fork);
     let _: Edited = v.owner(verbs::EDIT, &change, home());
 
     v.agents_act_only_where_named();
@@ -85,15 +78,15 @@ fn settle_pair(
     let head = DocumentId::head(entity);
     let answer = v.owner_answer(verbs::ACCEPT, &proposal(&first), home());
     let (now, forks, moves) = tree(v, entity, true);
+    let lines = [first.fork, second.fork];
+    let state = if expected.is_some() {
+        ForkState::Merged
+    } else {
+        ForkState::Open
+    };
     assert_eq!(forks.len(), 2);
-    for line in [first.fork, second.fork] {
-        let row = forks.iter().find(|f| f.fork == line).unwrap();
-        let state = if expected.is_some() {
-            ForkState::Merged
-        } else {
-            ForkState::Open
-        };
-        assert_eq!(row.state, state);
+    for line in lines {
+        assert!(forks.iter().any(|f| f.fork == line && f.state == state));
     }
     assert_eq!(read(v, head).text, expected.unwrap_or(original));
     if expected.is_none() {
@@ -113,12 +106,12 @@ fn settle_pair(
     };
     assert_eq!((&movement.before, &movement.after), (&first.base, &now));
     assert_eq!(settled.forks.len(), 2);
-    for line in [first.fork, second.fork] {
-        let row = settled.forks.iter().find(|f| f.fork == line).unwrap();
-        assert_eq!(
-            (row.state, row.head_move),
-            (ForkState::Merged, Some(movement.head_move))
-        );
+    for fork in lines {
+        assert!(settled.forks.contains(&ForkSettled {
+            fork,
+            state,
+            head_move: Some(movement.head_move),
+        }));
     }
     let undo = UndoAcceptArgs {
         entity,
