@@ -298,12 +298,13 @@ mod bind_de {
         VariantAccess, Visitor,
     };
     use std::fmt;
-    use std::marker::PhantomData;
 
     const BIND_VARIANTS: &[&str] = &["Role", "Purpose", "Scoped", "OnDevice"];
     const SCOPED_FIELDS: &[&str] = &["role", "models"];
     const ON_DEVICE_DEPTH_ERR: &str = "nested Bind::OnDevice exceeds maximum depth";
 
+    #[derive(serde::Deserialize)]
+    #[serde(variant_identifier)]
     enum BindVariant {
         Role,
         Purpose,
@@ -311,126 +312,13 @@ mod bind_de {
         OnDevice,
     }
 
-    struct BindVariantVisitor;
-
-    impl Visitor<'_> for BindVariantVisitor {
-        type Value = BindVariant;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("variant identifier")
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                0 => Ok(BindVariant::Role),
-                1 => Ok(BindVariant::Purpose),
-                2 => Ok(BindVariant::Scoped),
-                3 => Ok(BindVariant::OnDevice),
-                _ => Err(de::Error::invalid_value(
-                    de::Unexpected::Unsigned(value),
-                    &"variant index 0 <= i < 4",
-                )),
-            }
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                "Role" => Ok(BindVariant::Role),
-                "Purpose" => Ok(BindVariant::Purpose),
-                "Scoped" => Ok(BindVariant::Scoped),
-                "OnDevice" => Ok(BindVariant::OnDevice),
-                _ => Err(de::Error::unknown_variant(value, BIND_VARIANTS)),
-            }
-        }
-
-        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                b"Role" => Ok(BindVariant::Role),
-                b"Purpose" => Ok(BindVariant::Purpose),
-                b"Scoped" => Ok(BindVariant::Scoped),
-                b"OnDevice" => Ok(BindVariant::OnDevice),
-                _ => {
-                    let value = String::from_utf8_lossy(value);
-                    Err(de::Error::unknown_variant(&value, BIND_VARIANTS))
-                }
-            }
-        }
-    }
-
-    impl<'de> Deserialize<'de> for BindVariant {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            deserializer.deserialize_identifier(BindVariantVisitor)
-        }
-    }
-
+    #[derive(serde::Deserialize)]
+    #[serde(field_identifier, rename_all = "lowercase")]
     enum ScopedField {
         Role,
         Models,
+        #[serde(other)]
         Ignore,
-    }
-
-    struct ScopedFieldVisitor;
-
-    impl Visitor<'_> for ScopedFieldVisitor {
-        type Value = ScopedField;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("field identifier")
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                0 => Ok(ScopedField::Role),
-                1 => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                "role" => Ok(ScopedField::Role),
-                "models" => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-
-        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                b"role" => Ok(ScopedField::Role),
-                b"models" => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-    }
-
-    impl<'de> Deserialize<'de> for ScopedField {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            deserializer.deserialize_identifier(ScopedFieldVisitor)
-        }
     }
 
     struct ScopedVisitor;
@@ -486,21 +374,17 @@ mod bind_de {
         }
     }
 
-    /// Type-level remaining `Bind::OnDevice` depth budget: statically non-recursive (at most 3
-    /// frames: `Depth2 -> Depth1 -> Depth0`), rejecting a third nested `OnDevice` without
-    /// recursing.
+    // Two wrappers are decodable for wire compatibility. Routing rejects even a
+    // double wrapper. Stop at the third tag before reading its payload.
+    struct Depth0;
+    struct BindLayer<L>(L);
+
     trait OnDeviceDepth<'de> {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>;
+        fn decode_on_device<V: VariantAccess<'de>>(self, access: V) -> Result<Bind, V::Error>;
     }
 
-    struct Depth0;
-    struct Depth1;
-    struct Depth2;
-
     impl<'de> OnDeviceDepth<'de> for Depth0 {
-        fn decode_on_device<V>(_access: V) -> Result<Bind, V::Error>
+        fn decode_on_device<V>(self, _access: V) -> Result<Bind, V::Error>
         where
             V: VariantAccess<'de>,
         {
@@ -508,27 +392,12 @@ mod bind_de {
         }
     }
 
-    impl<'de> OnDeviceDepth<'de> for Depth1 {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>,
-        {
-            let inner = access.newtype_variant_seed(BindLayer::<Depth0>(PhantomData))?;
+    impl<'de, L: OnDeviceDepth<'de>> OnDeviceDepth<'de> for BindLayer<L> {
+        fn decode_on_device<V: VariantAccess<'de>>(self, access: V) -> Result<Bind, V::Error> {
+            let inner = access.newtype_variant_seed(self)?;
             Ok(Bind::OnDevice(Box::new(inner)))
         }
     }
-
-    impl<'de> OnDeviceDepth<'de> for Depth2 {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>,
-        {
-            let inner = access.newtype_variant_seed(BindLayer::<Depth1>(PhantomData))?;
-            Ok(Bind::OnDevice(Box::new(inner)))
-        }
-    }
-
-    struct BindLayer<L>(PhantomData<L>);
 
     impl<'de, L: OnDeviceDepth<'de>> Visitor<'de> for BindLayer<L> {
         type Value = Bind;
@@ -546,7 +415,7 @@ mod bind_de {
                 BindVariant::Role => access.newtype_variant::<String>().map(Bind::Role),
                 BindVariant::Purpose => access.newtype_variant::<String>().map(Bind::Purpose),
                 BindVariant::Scoped => access.struct_variant(SCOPED_FIELDS, ScopedVisitor),
-                BindVariant::OnDevice => L::decode_on_device(access),
+                BindVariant::OnDevice => self.0.decode_on_device(access),
             }
         }
     }
@@ -567,7 +436,8 @@ mod bind_de {
         where
             D: Deserializer<'de>,
         {
-            BindLayer::<Depth2>(PhantomData).deserialize(deserializer)
+            let base = BindLayer(Depth0);
+            BindLayer(BindLayer(base)).deserialize(deserializer)
         }
     }
 }
@@ -1053,12 +923,10 @@ pub fn is_literal_loopback_endpoint(endpoint: &str) -> bool {
     let Ok(addr) = endpoint.parse::<core::net::SocketAddr>() else {
         return false;
     };
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     let literal_loopback = matches!(
         addr.ip(),
-        core::net::IpAddr::V4(ip) if ip == core::net::Ipv4Addr::LOCALHOST
-    ) || matches!(
-        addr.ip(),
-        core::net::IpAddr::V6(ip) if ip == core::net::Ipv6Addr::LOCALHOST
+        IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
     );
     literal_loopback && addr.port() != 0 && addr.to_string() == endpoint
 }
@@ -1094,17 +962,9 @@ pub fn route_locality(
     }
 }
 
-/// G109: whether a `wire_chat` provider row is attested by the vault's settled, risky Setting
-/// `wire_chat.servers` to reach a literal loopback endpoint (`127.0.0.1:<port>` or `[::1]:<port>`)
-/// explicitly marked `"on_device": true`, with matching host+port, normalized base path, and
-/// login/account handles.
-///
-/// Fails strictly closed (`false`) if the filler is not `wire_chat`, the provider name is empty,
-/// the host is not a literal loopback endpoint, `servers` is missing/not settled/not a Vault row/
-/// not marked risky/not a map, no entry matches `provider_name`, the entry (or any present
-/// route-keyed override) fails strict [`core_pack_api::outside::named::Endpoint::parse`], omits
-/// `"on_device"` or sets `"on_device": false`, the parsed endpoint's host is not literal loopback,
-/// or any of host+port, base path, or login+account disagrees.
+/// Only the vault's settled, risky `wire_chat.servers` setting can attest a loopback
+/// provider. Both its entry and any route override must opt in and match the endpoint,
+/// normalized base path and login/account handles (G109).
 pub fn is_attested_wire_chat_loopback(
     filler: &Name,
     provider_name: &str,
@@ -1124,16 +984,11 @@ pub fn is_attested_wire_chat_loopback(
     {
         return false;
     }
-    let Some(host) = provider_host else {
+    let (Some(host), Some(in_force)) = (provider_host, servers) else {
         return false;
     };
-    if !is_literal_loopback_endpoint(host) {
-        return false;
-    }
-    let Some(in_force) = servers else {
-        return false;
-    };
-    if in_force.key != WIRE_CHAT_SERVERS_KEY
+    if !is_literal_loopback_endpoint(host)
+        || in_force.key != WIRE_CHAT_SERVERS_KEY
         || in_force.source != Source::Row(SettingPlace::Vault)
         || in_force.standing != SlotStanding::Settled
         || in_force.mark != Some(SetBy::Risky)
@@ -1156,28 +1011,14 @@ pub fn is_attested_wire_chat_loopback(
             && base == endpoint.base
             && provider_login == endpoint.login.zip(endpoint.account)
     };
-    let Some(provider_entry) = map.get(provider_name) else {
-        return false;
-    };
-    if !matches_entry(provider_entry) {
-        return false;
-    }
-    if let Some(route_entry) = offer_route_name.and_then(|name| map.get(name))
-        && !matches_entry(route_entry)
-    {
-        return false;
-    }
-    true
+    map.get(provider_name).is_some_and(matches_entry)
+        && offer_route_name
+            .and_then(|name| map.get(name))
+            .is_none_or(matches_entry)
 }
 
-/// G109 (good defaults B11, 28 Dec 2026): whether a call bound as `shown` says (what `model.offers` answers for the
-/// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
-/// can serve and EVERY offer that can is [`Locality::OnDevice`]: either its provider's row names
-/// no host (an in-process filler, not `wire_chat`), or its `wire_chat` provider names a literal loopback
-/// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) explicitly attested with `"on_device": true` in
-/// a matching entry of the vault's settled risky Setting `wire_chat.servers`. Any unattested,
-/// relay/proxy loopback, non-loopback, or mixed binding proves nothing, and an empty binding proves
-/// nothing.
+/// The binding must have at least one able offer. An unable offer may later
+/// recover, so only a route refusal rules it out as a possible remote destination.
 pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
     !shown.able.is_empty()
         && shown
