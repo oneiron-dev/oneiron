@@ -1,7 +1,7 @@
 use super::replies_of_today::{EMBEDDER, NOW, Vault};
-use super::stand_in_tests::{ask, cx, id, place, read};
+use super::stand_in_tests::{ask, cx, id, place, read, step};
 use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
-use crate::forms::{AskArgs, Mark, Reply, Why};
+use crate::forms::{AskArgs, Mark, Read, Reply, Step, Why};
 use crate::{FLOOR_STRONG, FLOOR_WEAK, declaration, floor_pair, keys, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
@@ -147,6 +147,9 @@ fn the_nearest_entry_judges_a_score_and_a_space_with_a_pair_is_held_to_the_old_r
         let told = (reply.mark, reply.why, reply.rows.len());
         assert_eq!(told, abstained, "{question}");
     }
+    let with_words = asked("a heron", LOW, &[(space, old)]);
+    assert_eq!(with_words.mark, Mark::Full);
+    assert_eq!(served(&with_words, &["r0"]), ["r0"]);
     let low = ["r4", "e2", "e4"];
     let cases: [(&[_], &[_]); 6] = [
         (&[(space, old)], &[]),
@@ -231,4 +234,47 @@ fn per_row_floor_empty_reports_below_threshold_not_partial() {
         assert_eq!(reply.withheld_by_floor, 3);
         assert_eq!(reply.empty.unwrap().reason, reason);
     }
+}
+
+#[test]
+fn abstaining_counts_only_rows_actually_withheld() {
+    let mut vault = Vault::small();
+    let space = id(b"a space with floors of its own");
+    let records = format!("{}/memory.record", space.to_hex());
+    let under = |weak, strong| with_floors([(records.clone(), floor_pair(weak, strong))]);
+    let args = |question: &str| AskArgs {
+        question: question.into(),
+        vector: Some(vec![1.0, 0.0]),
+        vector_space: Some(space),
+        ..AskArgs::default()
+    };
+    let low = "r1 0.55 r2 0.40 r4 0.25";
+    let flat = "r1 0.66 r2 0.65 r4 0.64";
+    let malformed = "z".repeat(ANOMALOUS_REPEAT_RUN);
+    for (question, near, withheld) in [
+        ("a walrus", low, 3),
+        ("a walrus", flat, 3),
+        (&malformed, low, 0),
+    ] {
+        vault.near = vault.hits(near);
+        let reply = ask(&under(60, 70), &vault, &args(question));
+        assert_eq!(
+            (reply.mark, reply.why, reply.rows.len()),
+            (Mark::Abstained, vec![Why::NoEvidence], 0)
+        );
+        let found = reply.reads.iter().filter(|made| made.read == Read::Vector);
+        assert_eq!(found.map(|made| made.hits).sum::<u32>(), 3);
+        assert_eq!(reply.withheld_by_floor, withheld);
+    }
+    vault.near = vault.hits(low);
+    let one = AskArgs {
+        rows: Some(1),
+        ..args("a walrus")
+    };
+    let first = step(&under(10, 90), &vault, None, Step::Search(one));
+    let next = step(&under(60, 70), &vault, first.handle, Step::Continue);
+    assert_eq!(
+        (first.rows.len(), next.mark, next.withheld_by_floor),
+        (1, Mark::Abstained, 2)
+    );
 }

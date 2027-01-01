@@ -156,6 +156,12 @@ fn the_version_a_caller_names_answers_whatever_the_setting_says() {
     };
     let refusal = refused(ask_answer(&mut vault, None, &by_number, home()));
     assert_eq!(refusal.word, words::INPUT_REFUSED);
+
+    let again = save_plan(&mut vault, None, Some(id), words_plan("one", 1), home());
+    assert_eq!(again, first);
+    made_by(&ask(&mut vault, &heron_by(id)), "one", &first);
+    let third = save_plan(&mut vault, None, Some(id), words_plan("three", 1), home());
+    assert_eq!(third.number, 3);
 }
 
 #[test]
@@ -309,7 +315,12 @@ fn a_saved_plan_is_a_candidate_of_no_ask() {
 fn effort_plans_setting_activates_shipped_block_plan_without_codemode() {
     let mut vault = opened();
     let key = record(&mut vault, "r1", "a heron by the weir");
-    let entry = Value::Text("shipped:scoped_lexical_v1".into());
+    let name = "scoped_lexical_v1";
+    let requested = PlanGetArgs::Effort(name.into());
+    let seen = the_one(got(&mut vault, None, requested, home()));
+    assert_eq!(Some(&seen.plan), pack_recall_ranking::plan::shipped(name));
+    assert_eq!((seen.price.programs, seen.price.model_calls), (0, 0));
+    let entry = Value::Text(format!("shipped:{name}"));
     let plans = Value::Map([("light".into(), entry)].into());
     vault.put_setting(keys::EFFORT_PLANS, plans);
 
@@ -317,7 +328,7 @@ fn effort_plans_setting_activates_shipped_block_plan_without_codemode() {
     assert_eq!(reply.mark, Mark::Full, "{reply:?}");
     assert_eq!(reply.rows[0].key, key);
     let ran = reply.plan.expect("the shipped block ran");
-    assert_eq!(ran.name, "scoped_lexical_v1");
+    assert_eq!(ran.name, name);
     assert_eq!((ran.version, reply.plan_version), (None, None));
     assert!(ran.not_run.is_empty());
     assert_eq!(ran.legs[0].hits, 1);
@@ -452,20 +463,6 @@ fn the_plans_kept_at_a_place_and_the_one_an_effort_ships_with_are_read_with_what
     assert_eq!(got(&mut vault, None, PlanGetArgs::Here, home()), newest);
     let not_here = got(&mut vault, None, PlanGetArgs::Here, elsewhere());
     assert!(not_here.is_empty(), "{not_here:?}");
-}
-
-#[test]
-fn a_version_saved_again_is_the_version_it_was_and_the_newest() {
-    let mut vault = opened();
-    record(&mut vault, "r1", "a heron by the weir");
-    let first = save_plan(&mut vault, None, None, words_plan("one", 1), home());
-    let id = first.plan;
-    save_plan(&mut vault, None, Some(id), words_plan("two", 1), home());
-    let again = save_plan(&mut vault, None, Some(id), words_plan("one", 1), home());
-    assert_eq!(again, first);
-    made_by(&ask(&mut vault, &heron_by(id)), "one", &first);
-    let third = save_plan(&mut vault, None, Some(id), words_plan("three", 1), home());
-    assert_eq!(third.number, 3);
 }
 
 #[test]

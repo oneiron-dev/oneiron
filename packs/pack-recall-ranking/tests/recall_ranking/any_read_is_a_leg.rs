@@ -16,7 +16,7 @@ use core_secret::KeyHandle;
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
     ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, Reply, Signal, Step,
-    StepArgs, TimeWindow, names,
+    StepArgs, TimeWindow, Why, names,
 };
 use pack_recall_ranking::plan::{NotRun, Plan, of_effort};
 use pack_recall_ranking::{arms, body, declaration, keys, verbs, words};
@@ -25,6 +25,7 @@ use proofs_host::openings::at;
 use proofs_host::{Build, LetIn, Reach, Steered, Steps, Vault, decode, done, holds, refused};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -313,18 +314,27 @@ fn each_arm_of_the_pack_is_asked_by_itself() {
         (
             arms::TIME,
             in_window,
-            vec![barn, note.clone(), heron.clone()],
+            vec![barn.clone(), note.clone(), heron.clone()],
             false,
         ),
         (arms::TIME, first, vec![heron.clone(), note.clone()], true),
         (arms::WALK, from(&seen), vec![miller], false),
-        (arms::SOURCES, from(&note), vec![heron], false),
+        (arms::SOURCES, from(&note), vec![heron.clone()], false),
         (arms::RANKED, of_heron, served, false),
     ] {
         let rows: ArmRows = at_home(&mut vault, Some(ida.key), arm.clone(), &asked);
         let keys: Vec<RowKey> = rows.rows.into_iter().map(|row| row.key).collect();
         assert_eq!((keys, rows.stopped_at_limit), (found, stopped), "{arm}");
     }
+
+    let [a, b] = ["r4", "r5"].map(|id| derived(&mut vault, id, "a note", &barn));
+    let repeated = ArmAsked {
+        seeds: vec![note.clone(), a, note, b],
+        ..ArmAsked::default()
+    };
+    let found: ArmRows = at_home(&mut vault, Some(ida.key), arms::SOURCES, &repeated);
+    let scores = found.rows.into_iter().map(|r| (r.key, r.score));
+    assert!(scores.eq([(barn, 2.0), (heron, 1.0)]));
 
     let olga = vault.let_in("olga", None);
     let holder = Holder::person(olga.person);
@@ -548,11 +558,6 @@ fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     let reply = ask(&mut vault, &exactly(&quoted));
     assert_eq!(served(&reply)[0], &exact, "{reply:?}");
     assert_eq!((reply.mark, &ran(&reply).not_run), (Mark::Full, &vec![]));
-    let own = by_its_own_plan(&mut vault, None, &medium(&quoted));
-    let place = served(&own).iter().position(|key| **key == exact);
-    let of = own.rows.len();
-    println!("the effort's own plan serves {of} rows, that one at {place:?} from 0");
-
     let nowhere = "where is \"packs/pack-recall-ranking/src/body/legs.rs\"?";
     let own = by_its_own_plan(&mut vault, None, &medium(nowhere));
     assert!(!own.rows.is_empty(), "{own:?}");
@@ -678,29 +683,55 @@ fn a_program_reads_by_its_calls_and_the_reply_repeats_no_word_of_its_own() {
     assert_eq!((&ran(&reply).legs[..], reply.mark), (&legs[..], Mark::Full));
 }
 
-struct Bound<'a>(&'a dyn CoreCalls);
+struct Bound<'a> {
+    core: &'a dyn CoreCalls,
+    vector: Option<(Vec<f32>, Id)>,
+    cost: u64,
+    spent: Cell<u64>,
+}
+
+fn bind_embedder(steps: &Steps, vector: Option<(Vec<f32>, Id)>, cost: u64) {
+    steps.next(verbs::ASK, move |call| {
+        let bound = Bound {
+            core: call.core,
+            vector,
+            cost,
+            spent: Cell::new(0),
+        };
+        let mut call = call;
+        call.core = &bound;
+        call.answer()
+    });
+}
 
 impl CoreCalls for Bound<'_> {
     fn has_embedder(&self) -> bool {
         true
     }
+    fn question_vector(&self, _: &str, _: u64) -> Option<(Vec<f32>, Id)> {
+        self.spent.set(self.cost);
+        self.vector.clone()
+    }
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        Ok(self.spent.get())
+    }
     fn read_as_viewer(&self, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
-        self.0.read_as_viewer(verb, input)
+        self.core.read_as_viewer(verb, input)
     }
     fn memory(&self) -> &dyn MemoryCalls {
-        self.0.memory()
+        self.core.memory()
     }
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        self.0.call_verb(verb, input)
+        self.core.call_verb(verb, input)
     }
     fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
-        self.0.call_port(call, ask, bound)
+        self.core.call_port(call, ask, bound)
     }
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
-        self.0.fill_outcome(call)
+        self.core.fill_outcome(call)
     }
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-        self.0.stage_blob(bytes)
+        self.core.stage_blob(bytes)
     }
     fn read_blob(
         &self,
@@ -709,7 +740,48 @@ impl CoreCalls for Bound<'_> {
         hash: &BlobHash,
         range: ByteRange,
     ) -> Result<Vec<u8>, Refusal> {
-        self.0.read_blob(view, row, hash, range)
+        self.core.read_blob(view, row, hash, range)
+    }
+}
+
+#[test]
+fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
+    let steps = Steps::default();
+    let (mut vault, _) = opened_with_programs_behind(&steps);
+    let heron = record(&mut vault, "r1", "a heron by the weir");
+    let words = json!({ "read": "recall.arm.words" });
+    let vector = json!({ "read": "recall.arm.vector" });
+    let ends = |legs: Value, next: &str| json!([round(legs, json!([]), json!(next))]);
+    let goes_again = json!([
+        round(json!([vector]), json!([]), json!({ "Again": {} })),
+        round(json!([words]), json!([{ "Blend": {} }]), json!("Return"))
+    ]);
+    let too_late = Some((vec![1.0], proofs_host::models::id("a space")));
+    for (rounds, embedded) in [
+        (ends(json!([words, vector]), "Return"), too_late.clone()),
+        (ends(json!([words, vector]), "Nothing"), too_late),
+        (ends(json!([words, vector]), "Nothing"), None),
+        (ends(json!([vector, words]), "Nothing"), None),
+        (goes_again, None),
+    ] {
+        bind_embedder(&steps, embedded, u64::MAX);
+        let said = rounds.to_string();
+        let asked = AskArgs {
+            deadline_ms: Some(1_000),
+            ..by("heron", rounds)
+        };
+        let reply = ask(&mut vault, &asked);
+        assert_eq!(
+            (served(&reply), reply.mark),
+            (vec![&heron], Mark::Partial),
+            "{said}"
+        );
+        assert_eq!(reply.why, [Why::Deadline { deadline_ms: 1_000 }], "{said}");
+        let mut parts = reply.rows[0].parts.iter();
+        assert!(
+            parts.any(|part| part.signal == Signal::Fused),
+            "blended: {said}"
+        );
     }
 }
 
@@ -742,12 +814,7 @@ fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as
     let own = by_its_own_plan(&mut vault, None, &with_a_vector);
     assert_eq!(ask(&mut vault, &with_a_vector), own);
     let own = by_its_own_plan(&mut vault, None, &plain);
-    steps.next(verbs::ASK, |call| {
-        let core = Bound(call.core);
-        let mut call = call;
-        call.core = &core;
-        call.answer()
-    });
+    bind_embedder(&steps, None, 0);
     assert_eq!(ask(&mut vault, &plain), own, "an embedder is bound");
     let ida = vault.let_in("ida", None);
     let may = [verbs::ASK, powers::READ];

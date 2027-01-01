@@ -40,10 +40,11 @@ fn id_of(entity: &RowKey) -> Id {
 #[test]
 fn a_row_one_link_from_a_seed_is_served_at_medium_from_named_seeds_and_from_the_best_rows() {
     let mut vault = opened_with_links();
-    let [heron, mill] = node_path(
-        &mut vault,
-        [("n1", "a heron by the weir"), ("n2", "the old mill")],
-    );
+    vault.machine.at(TODAY - 30 * DAY);
+    let mill = node(&mut vault, "n2", "the old mill", home());
+    vault.machine.at(TODAY);
+    let heron = node(&mut vault, "n1", "a heron by the weir", home());
+    link(&mut vault, &heron, &mill, home());
     let named = ask(&mut vault, &from(&[&heron], NO_ROW, Effort::Medium));
     let of_words = ask(&mut vault, &from(&[], "heron", Effort::Medium));
     for reply in [&named, &of_words] {
@@ -52,21 +53,12 @@ fn a_row_one_link_from_a_seed_is_served_at_medium_from_named_seeds_and_from_the_
         let lacks = |why: &Why| matches!(why, Why::ReadNotMade { read, .. } if *read == Read::Walk);
         assert!(!reply.why.iter().any(lacks), "{:?}", reply.why);
     }
-    let order = served(&of_words);
-    assert_eq!(
-        order,
-        [&heron, &mill],
-        "a row only linked stands below the match"
-    );
-}
+    assert_eq!(served(&of_words), [&heron, &mill]);
+    let ferry = record(&mut vault, "r24", "the ferry leaves at nine");
+    let recent = ask(&mut vault, &medium("heron"));
+    assert_eq!(served(&recent), [&heron, &mill, &ferry]);
+    assert!(recent.rows.is_sorted_by(|a, b| a.score >= b.score));
 
-#[test]
-fn the_step_between_a_row_and_its_entity_costs_no_link_and_a_row_with_no_entity_seeds_nothing() {
-    let mut vault = opened_with_links();
-    let [heron, mill] = node_path(
-        &mut vault,
-        [("n1", "a heron by the weir"), ("n2", "the old mill")],
-    );
     let seen = claim(&mut vault, id_of(&heron), "facts.seen_by", "Ada", "c1");
     let owned = claim(&mut vault, id_of(&mill), "facts.owned_by", "Bea", "c2");
     let of_a_claim = ask(&mut vault, &from(&[&seen], NO_ROW, Effort::Medium));

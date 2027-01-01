@@ -10,7 +10,18 @@ fn plan(rounds: Value) -> Plan {
 
 #[test]
 fn efforts_keep_their_walk_and_time_limits_without_requesting_models() {
-    for effort in Effort::ALL {
+    assert_eq!(Effort::from_name("medium "), None);
+    assert_eq!(Effort::default(), Effort::Medium);
+    assert_eq!(EffortProfile::today(Effort::Max).policy_steps, 12);
+    let profiles = [
+        (0, None),
+        (1, None),
+        (2, Some(30)),
+        (4, Some(50)),
+        (10, Some(50)),
+    ];
+    for (effort, (links, rerank)) in Effort::ALL.into_iter().zip(profiles) {
+        assert_eq!(Effort::from_name(effort.name()), Some(effort));
         let own = of_effort(effort);
         assert_eq!((own.name.as_str(), own.check()), (effort.name(), Ok(())));
         assert_eq!(
@@ -25,7 +36,25 @@ fn efforts_keep_their_walk_and_time_limits_without_requesting_models() {
 
         let decision = own.end().unwrap();
         assert_eq!((own.rounds.len(), &decision.next), (1, &Next::Return));
-        let table = plan_reads(effort, EffortProfile::today(effort), false, 7, 0);
+        let table = plan_reads(effort, EffortProfile::today(effort), false, 7, 20);
+        assert!(table.boost_recency_salience_confidence);
+        assert_eq!(table.seed_walk_depth, (links > 0).then_some(links));
+        assert_eq!(table.expand_walk_depth, rerank.map(|_| links));
+        assert_eq!(table.rerank_block, rerank);
+        match table.now_anchor.unwrap() {
+            NowAnchor::EitherClock {
+                at: 7,
+                sigma_secs: 86_400,
+                rows: 20,
+            } => assert_ne!(effort, Effort::Max),
+            NowAnchor::BothClocks {
+                at: 7,
+                learned: (0, 7),
+                sigma_secs: 86_400,
+                rows: 20,
+            } => assert_eq!(effort, Effort::Max),
+            other => panic!("unexpected anchor for {effort:?}: {other:?}"),
+        }
         let walk = own.rounds[0]
             .gather
             .iter()
@@ -36,7 +65,7 @@ fn efforts_keep_their_walk_and_time_limits_without_requesting_models() {
         for op in &decision.operations {
             match op {
                 Operation::NearestNow { both_clocks } => {
-                    anchor = Some(NowAnchor::of(*both_clocks, 7, 0))
+                    anchor = Some(NowAnchor::of(*both_clocks, 7, 20))
                 }
                 Operation::Rerank { .. } => panic!("{effort:?} requested a rerank"),
                 _ => {}

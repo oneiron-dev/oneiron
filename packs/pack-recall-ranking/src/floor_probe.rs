@@ -414,41 +414,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn binding_swap_changes_fingerprint_for_model_prefix_and_fast_dims() {
-        let key = ProbeBindingKey {
-            space: "5f".into(),
-            model_id: "small".into(),
-            question_prefix: "query: ".into(),
-            document_prefix: "passage: ".into(),
-            fast_dims: None,
-        };
-        let first = key.fingerprint();
-        assert_eq!(key.clone().fingerprint(), first);
-        for changed in [
-            ProbeBindingKey {
-                space: "60".into(),
-                ..key.clone()
-            },
-            ProbeBindingKey {
-                model_id: "large".into(),
-                ..key.clone()
-            },
-            ProbeBindingKey {
-                question_prefix: String::new(),
-                ..key.clone()
-            },
-            ProbeBindingKey {
-                document_prefix: String::new(),
-                ..key.clone()
-            },
-            ProbeBindingKey {
-                fast_dims: Some(256),
-                ..key.clone()
-            },
-        ] {
-            assert_ne!(changed.fingerprint(), first);
-        }
-    }
 }

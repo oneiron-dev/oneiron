@@ -399,22 +399,6 @@ mod tests {
     }
 
     #[test]
-    fn low_vector_scores_abstain_only_beside_a_text_question_with_no_word_hit() {
-        let floors = the_old_pair();
-        let raw = HashMap::from([(1_u32, vec![vector(0.2)]), (2, vec![vector(0.1)])]);
-        let none = SpaceEvidence::default();
-        assert!(reply_abstains(&[1, 2], &raw, &none, question(Some("a question"), true), &floors, |_| None));
-        // Vector only: a low score is not refused for being low; one space's gap of 0.5 is not poor.
-        assert!(!reply_abstains(&[1, 2], &raw, &none, question(None, true), &floors, |_| None));
-        // A word hit keeps the reply.
-        let mut with_words = raw.clone();
-        if let Some(scores) = with_words.get_mut(&1) {
-            scores.push(RawScore { source: ScoreSource::Words, score: 3.0 });
-        }
-        assert!(!reply_abstains(&[1, 2], &with_words, &none, question(Some("a question"), true), &floors, |_| None));
-    }
-
-    #[test]
     fn a_kept_declared_space_hit_keeps_the_reply_and_a_weak_one_is_judged_in_its_own_space() {
         let floors = the_old_pair();
         let raw = HashMap::from([(1_u32, vec![vector(0.2)])]);

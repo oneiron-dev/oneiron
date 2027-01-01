@@ -51,24 +51,6 @@ fn complete(reply: &Reply) -> &PlanRan {
 }
 
 #[test]
-fn a_confident_match_uses_three_packs_in_one_round() {
-    let mut v = with_arms();
-    let question = "harbor quartz tariff";
-    let best = record(&mut v, "rule", question);
-    record(&mut v, "note", "harbor ferry schedule");
-    let first = ask(&mut v, &query(question));
-    assert_eq!(first.rows[0].key, best);
-    let legs = &complete(&first).legs;
-    assert!(legs.iter().all(|l| l.round == 1));
-    for name in ["words", "phys_embed", "exact_lemma_fuzzy"] {
-        assert!(
-            legs.iter().any(|l| l.leg == name && l.hits > 0),
-            "{name}: {legs:?}"
-        );
-    }
-}
-
-#[test]
 fn a_comparison_reads_only_five_more_legs() {
     let mut v = with_arms();
     record(&mut v, "first", "tariff for a harbor ferry");
@@ -96,6 +78,10 @@ fn without_optional_packs_words_rank_the_match_and_the_missing_reads_are_named()
     let mut vault = opened();
     let best = record(&mut vault, "rule", "quartz tariff at the harbor");
     record(&mut vault, "other", "harbor ferry");
+    let args = medium("quartz");
+    let default = ask(&mut vault, &args);
+    assert_eq!(default.effort, "medium");
+    assert!(default.plan.is_none());
     let reply = ask(&mut vault, &query("harbor quartz tariff"));
     assert_eq!(reply.rows[0].key, best);
     let ran = reply.plan.unwrap();
@@ -107,12 +93,20 @@ fn without_optional_packs_words_rank_the_match_and_the_missing_reads_are_named()
                 .any(|missing| missing.step == name && missing.round == 1)
         );
     }
+    let entry = Value::Text(format!("shipped:{PLAN}"));
+    vault.put_setting(
+        keys::EFFORT_PLANS,
+        Value::Map([("medium".into(), entry)].into()),
+    );
+    let enabled = ask(&mut vault, &args);
+    assert_eq!(enabled.plan.unwrap().name, PLAN);
+    assert_eq!(enabled.rows[0].key, best);
 }
 
 #[test]
 fn a_members_keys_and_scores_in_both_rounds_ignore_hidden_matches() {
     let mut vault = with_arms();
-    record(&mut vault, "rule", "harbor quartz tariff");
+    let best = record(&mut vault, "rule", "harbor quartz tariff");
     record(&mut vault, "note", "harbor ferry schedule");
     let member = vault.let_in("reader", Some(home()));
     let visible = |vault: &mut Vault| {
@@ -125,6 +119,16 @@ fn a_members_keys_and_scores_in_both_rounds_ignore_hidden_matches() {
             let ran = complete(&reply);
             assert_eq!(ran.legs.iter().map(|l| l.round).max(), Some(rounds));
             assert!(reply.rows.len() >= 2);
+            if rounds == 1 {
+                assert!(ran.legs.iter().all(|leg| leg.round == 1));
+                assert_eq!(reply.rows[0].key, best);
+                for name in ["words", "phys_embed", "exact_lemma_fuzzy"] {
+                    assert!(
+                        ran.legs.iter().any(|l| l.leg == name && l.hits > 0),
+                        "{name}"
+                    );
+                }
+            }
             reply
                 .rows
                 .into_iter()
@@ -142,24 +146,6 @@ fn a_members_keys_and_scores_in_both_rounds_ignore_hidden_matches() {
         );
     }
     assert_eq!(visible(&mut vault), before);
-}
-
-#[test]
-fn the_effort_setting_opts_in_without_code_mode() {
-    let mut vault = opened();
-    let best = record(&mut vault, "rule", "harbor quartz tariff");
-    let args = medium("quartz");
-    let default = ask(&mut vault, &args);
-    assert_eq!(default.effort, "medium");
-    assert!(default.plan.is_none());
-    let entry = Value::Text(format!("shipped:{PLAN}"));
-    vault.put_setting(
-        keys::EFFORT_PLANS,
-        Value::Map([("medium".into(), entry)].into()),
-    );
-    let reply = ask(&mut vault, &args);
-    assert_eq!(reply.plan.unwrap().name, PLAN);
-    assert_eq!(reply.rows[0].key, best);
 }
 
 #[test]

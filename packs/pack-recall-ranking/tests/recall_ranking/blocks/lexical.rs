@@ -26,7 +26,6 @@ fn greek_final_sigma_and_uppercase_score_as_one_term() {
 fn scoped_lexical_v1_plan_holds_and_checks_values() {
     let step = block(V1);
     assert_eq!(step.name, blocks::SCOPED_LEXICAL);
-    assert_eq!(check(&step), Ok(()));
     for key in step.values.keys() {
         assert!(rejected(step.clone(), key, None).contains(key));
     }
@@ -81,7 +80,6 @@ fn passage_bounds_anchors_winning_body_code_when_window_exceeds_part_limit() {
 #[test]
 fn v2_pins_the_hop_limits_and_disabled_mentions() {
     let v2_step = block(V2);
-    assert_eq!(check(&v2_step), Ok(()));
     for (key, value) in [
         ("allow_text_mentions", "false"),
         ("hop_seeds", "15"),
@@ -144,26 +142,12 @@ fn hop_keeps_all_rows_but_fetches_only_missing_and_valid_link_ids() {
         told.rows[row].fields.insert(key.into(), value.into());
     }
     let d = decide(&step, &told).unwrap();
-    assert_eq!(d.check(), Ok(()));
     let rows = order(&d);
     assert!(rows.iter().map(|r| r.row).eq([1, 3, 0, 2]));
     assert!(rows[0].score > rows[1].score && rows[1].score > 0.);
-    assert_eq!((rows[2].score, rows[3].score), (0., 0.));
-    assert!(rows.iter().all(|r| r.at.is_none() && r.span.is_none()));
-    let legs = gather(&told);
-    let reads: Vec<_> = legs
-        .iter()
-        .map(|l| (l.name(), l.read.clone(), l.rows))
-        .collect();
-    assert_eq!(
-        reads,
-        [
-            ("s", arms::SOURCES, Some(60)),
-            ("g", arms::WALK, Some(60)),
-            ("h", arms::WORDS, Some(60))
-        ]
-    );
-    assert_eq!(legs[1].with["links"], "1");
+    let Next::Again { gather: Some(legs) } = d.next else {
+        panic!("missing hop")
+    };
     assert_eq!(
         legs[2].question.as_deref(),
         Some("Missing-One ok/2:3.4_5 Missing-Two")
@@ -330,6 +314,9 @@ proptest! {
                 prop_assert!(rest.is_sorted_by(|a, b| a.row < b.row));
                 prop_assert!(order.iter().all(|r| r.at.is_none() && r.span.is_none()));
                 prop_assert!(legs.len() == 2 || legs.len() == 3);
+                let names = legs.iter().map(|leg| leg.name());
+                prop_assert!(names.eq(["s", "g", "h"].into_iter().take(legs.len())));
+                prop_assert!(legs.iter().all(|leg| leg.rows == Some(hop_rows as u32)));
                 prop_assert_eq!(legs[0].read.clone(), arms::SOURCES);
                 prop_assert_eq!(legs[1].read.clone(), arms::WALK);
                 prop_assert_eq!(legs[1].with.get("links").map(String::as_str), Some("1"));

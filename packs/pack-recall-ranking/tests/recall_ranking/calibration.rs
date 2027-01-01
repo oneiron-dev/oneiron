@@ -85,10 +85,19 @@ fn recall_floor_calibrate_persists_probed_and_fallback_and_setting_override_wins
         }
     };
     assert_eq!(ask(&mut vault, &bound(&binding)).withheld_by_floor, 1);
-    assert_eq!(
-        step(&mut vault, None, Step::Search(bound(&next))).rows[0].key,
-        bird
-    );
+    let changes: &[fn(&mut ProbeBindingKey)] = &[
+        |key| key.model_id = "second".into(),
+        |key| key.space = "60".into(),
+        |key| key.question_prefix.clear(),
+        |key| key.document_prefix.clear(),
+        |key| key.fast_dims = None,
+    ];
+    for change in changes {
+        let mut other = binding.clone();
+        change(&mut other);
+        let reply = step(&mut vault, None, Step::Search(bound(&other)));
+        assert_eq!(reply.rows[0].key, bird, "{other:?}");
+    }
 
     let mut skipped = FloorCalibrateArgs {
         space: space.clone(),

@@ -415,10 +415,11 @@ fn passage_setting_whole_rows_matches_today_byte_for_byte() {
 #[test]
 fn caller_spread_across_five_days_includes_all_sessions() {
     let mut vault = opened();
+    // The latest day alone fills the ordinary 80-row read.
     let mut day_of = BTreeMap::new();
     for day in 0..5 {
         vault.machine.at(TODAY + day * DAY);
-        for n in 0..if day == 4 { 30 } else { 2 } {
+        for n in 0..if day == 4 { 90 } else { 2 } {
             let text = match day {
                 4 => format!("heron {n}"),
                 _ => format!("early that morning we saw a heron far off in the reeds, {n}"),
@@ -431,7 +432,7 @@ fn caller_spread_across_five_days_includes_all_sessions() {
         spread_stretches,
         ..light("heron")
     };
-    let best_first = ask(&mut vault, &asked(38, None));
+    let best_first = ask(&mut vault, &asked(98, None));
     let mut expected = [const { Vec::new() }; 5];
     for key in served(&best_first) {
         expected[day_of[key] as usize].push(key);

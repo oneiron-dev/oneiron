@@ -12,12 +12,11 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::document::{DocumentId, DocumentRead, Version};
 use core_pack_api::rows::memory::ByClocks;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::memory::{
-    EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen,
-    SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WordCorpusStats, WriteContext,
+    EntityBody, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf,
+    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WordCorpusStats, WriteContext,
 };
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
@@ -90,7 +89,6 @@ pub(super) struct Records {
     sources: BTreeMap<RowKey, Vec<RowKey>>,
     stats: Option<WordCorpusStats>,
     counted: RefCell<Vec<Vec<String>>>,
-    document: Option<String>,
     clock: Option<ClockMicros>,
     memory_calls: Cell<u64>,
     embedded: Option<RefCell<Vec<String>>>,
@@ -115,16 +113,6 @@ pub(super) fn stamp(when: u64) -> Stamp {
 
 pub(super) fn place() -> Place {
     Place::whole_world(id(b"a world"))
-}
-
-pub(super) fn document(text: String) -> DocumentRead {
-    DocumentRead {
-        text,
-        version: Version::default(),
-        places: Vec::new(),
-        skipped: Vec::new(),
-        waiting: Vec::new(),
-    }
 }
 
 pub(super) fn read_limit(limit: usize) -> usize {
@@ -231,17 +219,6 @@ impl MemoryCalls for Records {
             rows.extend(self.unmatched.iter().cloned().map(seen));
         }
         by.pick(table, rows, limit)
-    }
-    fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
-        self.document.clone()
-    }
-    fn read_at(
-        &self,
-        _view: &dyn View,
-        _document: DocumentId,
-        _at: Option<&Version>,
-    ) -> Option<DocumentRead> {
-        self.document.clone().map(document)
     }
     fn sources_of(&self, _view: &dyn View, row: &RowKey) -> Option<SourcesOf> {
         self.made_ready.set(self.made_ready.get() + 1);
@@ -358,26 +335,17 @@ fn light(question: &str) -> AskArgs {
 }
 
 fn rows_of(name: &str, count: u32, words: &str) -> Vec<(RowKey, Row)> {
-    let row = |n: u32| {
-        let key = id(format!("{name} {n}").as_bytes()).to_stored().to_vec();
-        let key = RowKey::new(TABLE_ENTITY, key);
-        (key, entity("memory.entity", words, &[]))
-    };
-    (0..count).map(row).collect()
+    let row = entity("memory.entity", words, &[]);
+    (0..count)
+        .map(|n| (key(format!("{name} {n}").as_bytes()), row.clone()))
+        .collect()
 }
 
-fn words_and_act(budget: Option<u64>) -> (String, u64, ActContext) {
-    let words = "a heron ".repeat(50);
-    let cost = tokens(&words);
+fn passage_settings() -> ActContext {
     let mut act = cx();
-    let settings = &mut act.settings;
-    settings.insert(crate::keys::PASSAGE_TOKENS, Value::Int(256));
-    if let Some(rows) = budget {
-        let tokens = Value::Int((rows * cost) as i64);
-        let budget = Value::Map([("default".to_owned(), tokens)].into());
-        settings.insert(crate::keys::READER_BUDGET, budget);
-    }
-    (words, cost, act)
+    act.settings
+        .insert(crate::keys::PASSAGE_TOKENS, Value::Int(256));
+    act
 }
 
 pub(super) fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
@@ -395,12 +363,11 @@ pub(super) fn entity(kind: &'static str, label: &str, fields: &[(&str, String)])
 }
 
 fn learned_window() -> AskArgs {
-    let window = TimeWindow {
-        clock: Clock::Learned,
-        ..Default::default()
-    };
     AskArgs {
-        window: Some(window),
+        window: Some(TimeWindow {
+            clock: Clock::Learned,
+            ..Default::default()
+        }),
         ..light("")
     }
 }
@@ -535,31 +502,20 @@ fn the_rows_asked_have_a_ceiling_and_a_reply_that_meets_it_says_so() {
 
 #[test]
 fn only_a_served_ceiling_is_reported() {
-    let words = "a heron";
-    let cost = tokens(words);
-    for (args, fit, searches, scans) in [
-        (light("heron"), 100, vec![80, 320], vec![]),
-        (light("heron"), 1_500, vec![80, 320, 1_000], vec![]),
-        (learned_window(), 1_500, vec![], vec![8_192]),
+    for (args, searches, scans) in [
+        (light("heron"), vec![80, 320, 1000], vec![]),
+        (learned_window(), vec![], vec![8192]),
     ] {
-        let core = Records::new(rows_of("hit", 1_500, words));
+        let core = Records::new(rows_of("hit", 1500, "a heron"));
         let reply = core.ask(&AskArgs {
-            reader_tokens: Some(fit * cost),
+            reader_tokens: Some(1500 * tokens("a heron")),
             ..args
         });
         assert_eq!(core.searches.into_inner(), searches);
         assert_eq!(core.reads.into_inner(), scans);
-        assert_eq!(reply.rows.len(), fit.min(1_000) as usize);
-        let why = if fit < 1_000 {
-            vec![]
-        } else {
-            vec![Why::RowsCeiling { at_most: 1_000 }]
-        };
-        assert_eq!(reply.why, why);
-        assert_eq!(
-            reply.cut.iter().any(|c| c.why == CutWhy::ReaderBudget),
-            fit < 1_000
-        );
+        assert_eq!(reply.rows.len(), 1000);
+        assert_eq!(reply.why, [Why::RowsCeiling { at_most: 1000 }]);
+        assert!(reply.cut.iter().all(|c| c.why != CutWhy::ReaderBudget));
     }
 }
 
@@ -569,53 +525,47 @@ fn tokens(text: &str) -> u64 {
 
 #[test]
 fn an_ask_its_budget_cuts_reads_and_packs_no_further_than_fills_it() {
-    for (fit, searches, made_ready) in [(40, vec![80], 41), (100, vec![80, 320], 80 + 101)] {
-        for (rows, by_setting) in [
-            (None, false),
-            (None, true),
-            (Some(0), false),
-            (Some(0), true),
-        ] {
-            let (words, cost, act) = words_and_act(by_setting.then_some(fit));
-            let core = Records::new(rows_of("a match", 1_500, &words));
-            let asked = AskArgs {
-                rows,
-                reader_tokens: (!by_setting).then_some(fit * cost),
-                ..light("heron")
-            };
-            let reply = ask(&act, &core, &asked);
-            let found = (reply.rows.len() as u64, reply.why);
-            assert_eq!(found, (fit, vec![]), "{rows:?} {by_setting}");
-            let paid = (core.searches.into_inner(), core.made_ready.get());
-            assert_eq!(
-                paid,
-                (searches.clone(), made_ready),
-                "{rows:?} {by_setting}"
-            );
+    let words = "a heron ".repeat(50);
+    let run = |act: &ActContext, args: AskArgs, fit: usize, searches: &[usize], prepared: usize| {
+        let core = Records::new(rows_of("a match", 1_500, &words));
+        let reply = ask(act, &core, &args);
+        assert_eq!(reply.rows.len(), fit);
+        assert_eq!(core.searches.into_inner(), searches);
+        assert_eq!(core.made_ready.get(), prepared);
+        reply
+    };
+    let act = passage_settings();
+    for (fit, searches, prepared) in [(40, &[80][..], 41), (100, &[80, 320], 80 + 101)] {
+        let budget = fit as u64 * tokens(&words);
+        let entry = ("default".into(), Value::Int(budget as i64));
+        let mut limited = passage_settings();
+        limited
+            .settings
+            .insert(crate::keys::READER_BUDGET, Value::Map([entry].into()));
+        for rows in [None, Some(0)] {
+            for (cx, reader_tokens) in [(&act, Some(budget)), (&limited, None)] {
+                let args = AskArgs {
+                    rows,
+                    reader_tokens,
+                    ..light("heron")
+                };
+                let reply = run(cx, args, fit, searches, prepared);
+                assert!(reply.why.is_empty());
+                assert!(reply.cut.iter().any(|cut| cut.why == CutWhy::ReaderBudget));
+            }
         }
     }
-}
-
-#[test]
-fn multi_round_reads_once_and_packs_only_through_the_budget() {
-    let (words, cost, act) = words_and_act(None);
-    let plan = serde_json::json!({ "Written": { "name": "mine", "rounds": [
-        {
-            "gather": [{ "read": "recall.arm.words" }],
-            "process": { "Fixed": { "operations": [], "next": { "Again": {} } } }
-        },
-        { "process": { "Fixed": { "operations": [{ "Blend": {} }], "next": "Return" } } }
-    ] } });
-    let core = Records::new(rows_of("a match", 1_500, &words));
-    let asked = AskArgs {
+    let rounds = json!([
+        round(json!([{"read": crate::arms::WORDS}]),json!({"Again":{}})),
+        {"process":{"Fixed":{"operations":[{"Blend":{}}],"next":"Return"}}}
+    ]);
+    let two_rounds = AskArgs {
         rows: Some(0),
-        reader_tokens: Some(40 * cost),
-        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        reader_tokens: Some(40 * tokens(&words)),
+        plan: Some(plan(rounds)),
         ..light("heron")
     };
-    let reply = ask(&act, &core, &asked);
-    assert_eq!(*core.searches.borrow(), [1_000]);
-    assert_eq!((reply.rows.len(), core.made_ready.get()), (40, 41));
+    run(&act, two_rounds, 40, &[1_000], 41);
 }
 
 #[test]
@@ -627,7 +577,7 @@ fn matches_leave_room_only_for_deeper_time_reads() {
         (17, "a heron", far_deeper.clone(), 1_000),
         (3, "a heron", far_deeper, 1_000),
     ] {
-        let (_, _, act) = words_and_act(None);
+        let act = passage_settings();
         let core = Records {
             unmatched: rows_of("no match", 1_500, "a mill"),
             ..Records::new(rows_of("a match", matches, words))
@@ -643,7 +593,7 @@ fn matches_leave_room_only_for_deeper_time_reads() {
 }
 
 fn key(name: &[u8]) -> RowKey {
-    RowKey::new(TABLE_ENTITY, id(name).to_stored().to_vec())
+    RowKey::by_id(TABLE_ENTITY, id(name))
 }
 
 fn message(turn: &RowKey, text: &str) -> Row {
@@ -842,29 +792,6 @@ fn a_claim_whose_body_does_not_decode_is_not_served_named_or_refused() {
     assert!(reads_exactly(&drill));
 }
 
-#[test]
-fn continue_skips_only_rows_too_long_for_the_entire_budget() {
-    let mut rows = rows_of("hit", 3, "a heron");
-    rows[0].1 = entity("memory.entity", &"heron ".repeat(40), &[]);
-    let core = Records::new(rows);
-    let first = core.search(AskArgs {
-        rows: Some(2),
-        reader_tokens: Some(10),
-        ..light("heron")
-    });
-    assert_eq!(keys(&first), [&core.hits[1].0]);
-    let long = &core.hits[0].0;
-    assert!(
-        first
-            .cut
-            .iter()
-            .any(|c| &c.key == long && c.why == CutWhy::ReaderBudget)
-    );
-    let next = core.resume(first);
-    assert_eq!(keys(&next), [&core.hits[2].0]);
-    assert!(next.cut.iter().all(|c| &c.key != long));
-}
-
 proptest::proptest! {
     #[test]
     fn continue_serves_every_row_once_in_rank_order(
@@ -885,33 +812,25 @@ proptest::proptest! {
 
 #[test]
 fn a_reply_whose_every_row_the_budget_cut_is_degraded_in_the_frozen_form() {
-    let core = Records::new(vec![(
-        RowKey::new(TABLE_ENTITY, id(b"heron").to_stored().to_vec()),
-        entity("memory.entity", "the heron stood in the shallows", &[]),
-    )]);
+    let core = Records::new(rows_of(
+        "hit",
+        1,
+        "the heron stood in the shallows of the river",
+    ));
     let reply = core.ask(&AskArgs {
         reader_tokens: Some(1),
         ..light("heron")
     });
-    assert!(
-        reply.rows.is_empty()
-            && reply.cut.iter().all(|cut| cut.why == CutWhy::ReaderBudget)
-            && !reply.cut.is_empty(),
-        "{:?}",
-        reply.cut
-    );
+    assert!(crate::tests::reads_exactly(&reply));
+    assert!(reply.rows.is_empty());
     assert_eq!(reply.mark, Mark::Degraded);
-    let empty = reply.empty.as_ref().expect("an empty reply says why");
+    assert_eq!(reply.cut.len(), 1);
+    assert_eq!(reply.cut[0].why, CutWhy::ReaderBudget);
+    let empty = reply.empty.unwrap();
     assert_eq!(empty.reason, "filter_matched_none");
-    assert!(
-        empty.hint.starts_with("Raise recall.reader_budget"),
-        "{empty:?}"
-    );
-    assert!(
-        crate::tests::reads_exactly(&reply),
-        "the frozen form reads it: {:?}",
-        reply.why
-    );
+    assert!(empty.hint.starts_with("Raise recall.reader_budget"));
+    assert!(empty.hint.contains("reader_token_budget"));
+    assert!(!empty.hint.contains("budget.token_budget"));
 }
 
 fn words_stopped_at(at_most: u32) -> Why {
@@ -920,13 +839,10 @@ fn words_stopped_at(at_most: u32) -> Why {
 }
 
 fn by_rounds(rounds: serde_json::Value, deadline_ms: Option<u64>) -> crate::forms::Reply {
-    let heron = |n: u32| {
-        let speaker = [("speaker", "user".to_owned())];
-        let fields = if n < 3 { &speaker[..] } else { &[] };
-        let key = RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec());
-        (key, entity("memory.entity", "a heron", fields))
-    };
-    let rows: Vec<(RowKey, Row)> = (0..330).map(heron).collect();
+    let mut rows = rows_of("hit", 330, "a heron");
+    for (_, row) in &mut rows[..3] {
+        *row = entity("memory.entity", "a heron", &[("speaker", "user".into())]);
+    }
     let core = Records {
         given: rows.iter().cloned().collect(),
         hits: rows,
@@ -1024,28 +940,6 @@ fn ceilings_are_named_once_in_their_order_and_where_the_reply_abstains_too() {
 }
 
 #[test]
-fn a_continue_with_kinds_asked_reads_past_the_rows_it_passes_over() {
-    let mut core = Records::of(300);
-    for (i, (_, row)) in core.hits.iter_mut().enumerate() {
-        row.kind = Name::new(if i < 80 && i % 5 != 0 {
-            "x.other"
-        } else {
-            "x.kept"
-        });
-    }
-    let first = core.search(AskArgs {
-        rows: Some(10),
-        kinds: vec![Name::new("x.kept")],
-        reader_tokens: Some(0),
-        ..light("heron")
-    });
-    assert_eq!(first.rows.len(), 10);
-    let next = core.resume(first);
-    assert_eq!(next.rows.len(), 10);
-    assert!(keys(&next).contains(&&core.hits[80].0));
-}
-
-#[test]
 fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
     let args = AskArgs {
         vector: Some(vec![1., 0.]),
@@ -1129,11 +1023,11 @@ fn late_and_unanswered_are_distinct_even_when_the_query_is_malformed() {
 
 #[test]
 fn on_time_and_late_final_sends_preserve_the_same_ranked_rows() {
-    for (effort, spent, per_read, deadline_ms, late) in [
-        ("light", 4_000, 0, Some(8), true),
-        ("light", 4_000, 0, Some(9), false),
-        ("call", 0, 60_000, None, false),
-        ("call", 0, 60_000, Some(100), true),
+    for (effort, spent, per_read, deadline_ms, mark) in [
+        ("light", 4_000, 0, Some(8), Mark::Partial),
+        ("light", 4_000, 0, Some(9), Mark::Full),
+        ("call", 0, 60_000, None, Mark::Full),
+        ("call", 0, 60_000, Some(100), Mark::Partial),
     ] {
         let args = AskArgs {
             effort: Some(effort.into()),
@@ -1142,103 +1036,16 @@ fn on_time_and_late_final_sends_preserve_the_same_ranked_rows() {
         };
         let core = Records::of(3).timed(spent, per_read);
         let reply = core.ask(&args);
-        assert!(
-            keys(&reply)
-                .into_iter()
-                .eq(core.hits.iter().map(|(k, _)| k))
-        );
-        assert!(
-            reply
-                .reads
-                .iter()
-                .map(|r| r.read)
-                .eq([Read::Words, Read::Time])
-        );
-        if late {
-            assert_eq!(reply.mark, Mark::Partial);
-            assert_eq!(
-                reply.why,
-                [Why::Deadline {
-                    deadline_ms: deadline_ms.unwrap()
-                }]
-            );
-        } else {
-            assert_eq!(reply.mark, Mark::Full);
-            assert!(reply.why.is_empty());
-        }
+        let ranked = core.hits.iter().map(|(k, _)| k);
+        assert!(keys(&reply).into_iter().eq(ranked));
+        let reads = reply.reads.iter().map(|r| r.read);
+        assert!(reads.eq([Read::Words, Read::Time]));
+        let expected = deadline_ms
+            .filter(|_| mark == Mark::Partial)
+            .map(|deadline_ms| Why::Deadline { deadline_ms });
+        assert_eq!(reply.mark, mark);
+        assert!(reply.why.into_iter().eq(expected));
     }
-}
-
-#[test]
-fn a_spread_reads_past_the_rows_of_a_day_that_fill_a_read_alone() {
-    let row = |n: u32| {
-        let when = if n < 100 {
-            NOW_MS - 1_000
-        } else {
-            NOW_MS - 7 * 86_400_000
-        };
-        let key = RowKey::new(TABLE_RECORD, n.to_be_bytes().to_vec());
-        (
-            key,
-            Row::new(Name::new("memory.record"), place(), stamp(when), Vec::new()),
-        )
-    };
-    for (spread_stretches, limit) in [(None, 80), (Some(2), 160)] {
-        let core = Records::new((0..101).map(row).collect());
-        let asked = AskArgs {
-            spread_stretches,
-            rows: Some(2),
-            ..light("heron")
-        };
-        let reply = core.ask(&asked);
-        assert_eq!(*core.searches.borrow(), vec![limit]);
-        let of_last_week = reply.rows.iter().any(|served| served.key == row(100).0);
-        assert_eq!(
-            of_last_week,
-            spread_stretches.is_some(),
-            "{:?}",
-            reply.served_as
-        );
-    }
-}
-
-#[test]
-fn an_entity_includes_its_document_and_a_passage_expands_whole() {
-    use crate::forms::ServedText;
-    let mut act = cx();
-    act.settings
-        .insert(crate::keys::PASSAGE_TOKENS, Value::Int(256));
-    let row = (key(b"note"), entity("notes.note", "Morning brew", &[]));
-    let mut core = Records {
-        given: [row.clone()].into(),
-        hits: vec![row],
-        ..Default::default()
-    };
-    let short = "We switched to high mountain jasmine oolong.";
-    core.document = Some(short.into());
-    let reply = ask(&act, &core, &light("oolong"));
-    assert_eq!(reply.rows.len(), 1);
-    assert!(reply.served_as.is_none());
-    assert_eq!(reply.rows[0].text, format!("Morning brew\n{short}"));
-    let filler = " Water stood in the lower field and nothing was sown there.".repeat(40);
-    let long = format!("{filler} We found the verdigris lantern.{filler}");
-    core.document = Some(long.clone());
-    let reply = ask(&act, &core, &light("verdigris lantern"));
-    assert_eq!(reply.rows.len(), 1);
-    assert!(reply.rows[0].text.contains("verdigris lantern"));
-    let ServedText::Passage { whole } = &reply.served_as.unwrap().texts[0] else {
-        panic!("no passage")
-    };
-    let expanded = step(
-        &act,
-        &core,
-        None,
-        Step::Expand {
-            reference: whole.clone(),
-        },
-    );
-    assert_eq!(expanded.rows.len(), 1);
-    assert_eq!(expanded.rows[0].text, format!("Morning brew\n{long}"));
 }
 
 #[test]
@@ -1267,12 +1074,14 @@ fn a_vector_is_read_of_each_row_served_and_of_no_other() {
             ..light("heron")
         };
         let reply = core.ask(&asked);
-        let served: Vec<RowKey> = reply.rows.into_iter().map(|row| row.key).collect();
-        let expected = match include_vectors {
-            Some(true) => (served, Some(vec![None, None])),
-            _ => (Vec::new(), None),
+        let expected = if include_vectors == Some(true) {
+            assert_eq!(reply.vectors, Some(vec![None, None]));
+            keys(&reply)
+        } else {
+            assert_eq!(reply.vectors, None);
+            vec![]
         };
-        assert_eq!((core.vectors_read.into_inner(), reply.vectors), expected);
+        assert!(core.vectors_read.borrow().iter().eq(expected));
     }
 }
 

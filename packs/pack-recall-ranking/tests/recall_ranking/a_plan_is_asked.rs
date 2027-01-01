@@ -1,24 +1,13 @@
 use crate::set_up::*;
-use core_pack_api::base::Id;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as Set;
-use core_pack_api::rows::memory::{
-    Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
-};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
-use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
-use pack_recall_ranking::forms::{
-    AskArgs, Cut, CutWhy, Mark, ModelStage, Reply, ServedText, Signal, Step, Why,
-};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::RowKey;
+use pack_recall_ranking::forms::{AskArgs, Cut, CutWhy, Mark, ModelStage, ServedText, Step, Why};
 use pack_recall_ranking::plan::{NotRun, PlanAsked, PlanRan};
-use pack_recall_ranking::{
-    FLOOR_STRONG, FLOOR_WEAK, body, declaration, floor_pair, keys, verbs, words,
-};
-use proofs_host::linking_pack::{link, node};
-use proofs_host::models::id;
-use proofs_host::{Build, Steered, Steps, Vault, refused};
+use pack_recall_ranking::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys, words};
+use proofs_host::{Steps, Vault, refused};
 use serde_json::{Value, json};
-use std::cell::Cell;
 
 fn words_alone(operations: Value) -> Value {
     once(json!([{ "read": "recall.arm.words" }]), operations)
@@ -38,111 +27,10 @@ fn chain() -> (Vault, [RowKey; 4]) {
     (vault, rows)
 }
 
-fn opened_behind(steps: &Steps) -> Vault {
-    let body = Steered::new(body(), steps.clone());
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body));
-    vault.install(&declaration());
-    vault
-}
-
-fn script(steps: &Steps, verb: Name, near: &[(RowKey, f32)], embedded: Option<(Vec<f32>, Id)>) {
-    let near = near.to_vec();
-    steps.next(verb, move |call| {
-        let core = Scripted {
-            core: call.core,
-            near,
-            embedded,
-            late: Cell::new(false),
-        };
-        let mut call = call;
-        call.core = &core;
-        call.answer()
-    });
-}
-
-struct Scripted<'a> {
-    core: &'a dyn CoreCalls,
-    near: Vec<(RowKey, f32)>,
-    embedded: Option<(Vec<f32>, Id)>,
-    late: Cell<bool>,
-}
-
-impl CoreCalls for Scripted<'_> {
-    fn question_vector(&self, _question: &str, _within_ms: u64) -> Option<(Vec<f32>, Id)> {
-        self.late.set(true);
-        self.embedded.clone()
-    }
-    fn act_spent_micros(&self) -> Result<u64, Refusal> {
-        Ok(if self.late.get() { u64::MAX } else { 0 })
-    }
-    fn memory(&self) -> &dyn MemoryCalls {
-        self
-    }
-    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        self.core.call_verb(verb, input)
-    }
-    fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
-        self.core.call_port(call, ask, bound)
-    }
-    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
-        self.core.fill_outcome(call)
-    }
-    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-        self.core.stage_blob(bytes)
-    }
-    fn read_blob(
-        &self,
-        view: &dyn View,
-        row: &RowKey,
-        hash: &BlobHash,
-        range: ByteRange,
-    ) -> Result<Vec<u8>, Refusal> {
-        self.core.read_blob(view, row, hash, range)
-    }
-}
-
-impl MemoryCalls for Scripted<'_> {
-    fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
-        if query.vector.is_none() {
-            return self.core.memory().plain_search(view, query);
-        }
-        let found = |(key, score): &(RowKey, f32)| {
-            let row = self.read_row(view, key)?;
-            let hit = Hit {
-                row: key.clone(),
-                score: *score,
-            };
-            Some(Found { hit, row })
-        };
-        self.near.iter().filter_map(found).collect()
-    }
-    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
-        self.core.memory().read_row(view, key)
-    }
-    fn read_rows(&self, view: &dyn View, table: &Name, of: &Filter, limit: usize) -> Vec<Seen> {
-        self.core.memory().read_rows(view, table, of, limit)
-    }
-    fn put_record(
-        &self,
-        view: &dyn View,
-        kind: &KindDecl,
-        cx: &WriteContext,
-        new: NewRecord,
-    ) -> Result<(RecordId, Batch), Refusal> {
-        self.core.memory().put_record(view, kind, cx, new)
-    }
-    fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        self.core.memory().archive(view, cx, key)
-    }
-}
-
 #[test]
 fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
     let (mut vault, [a, b, c, d]) = chain();
-    let own = AskArgs {
-        effort: Some("medium".into()),
-        ..light("heron")
-    };
+    let own = medium("heron");
     let plain = ask(&mut vault, &own);
     assert_eq!(
         (served(&plain), &plain.plan),
@@ -150,27 +38,32 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
         "{plain:?}"
     );
 
-    let mut medium: Value =
-        serde_json::from_str(include_str!("../../src/plans/medium.json")).expect("json");
-    let written = |plan: &Value| {
-        let plan = serde_json::from_value(json!({ "Written": plan })).expect("a plan reads");
-        AskArgs {
-            plan: Some(plan),
-            ..own.clone()
-        }
+    let mut plan = pack_recall_ranking::plan::shipped("medium")
+        .unwrap()
+        .clone();
+    let using = |plan| AskArgs {
+        plan: Some(plan),
+        ..own.clone()
     };
-    let as_it_is = ask(&mut vault, &written(&medium));
-    assert_eq!(
-        Reply {
-            plan: None,
-            ..as_it_is
+    for choice in [
+        PlanAsked::Shipped {
+            name: "medium".into(),
         },
-        plain,
-        "medium's own plan, handed in"
-    );
+        PlanAsked::Written(plan.clone()),
+    ] {
+        let mut reply = ask(&mut vault, &using(choice));
+        reply.plan = None;
+        assert_eq!(reply, plain);
+    }
+    assert_eq!(plain.mark, Mark::Full);
 
-    medium["rounds"][0]["gather"][3]["with"]["links"] = json!("3");
-    let further = ask(&mut vault, &written(&medium));
+    let walk = plan.rounds[0]
+        .gather
+        .iter_mut()
+        .find(|l| l.read == pack_recall_ranking::arms::WALK)
+        .unwrap();
+    walk.with.insert("links".into(), "3".into());
+    let further = ask(&mut vault, &using(PlanAsked::Written(plan.clone())));
     let mut found = served(&further);
     assert_eq!(found.remove(0), &a, "the match stands first");
     found.sort();
@@ -189,9 +82,8 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
     };
     assert_eq!((ran(&further), further.mark), (&said, Mark::Full));
 
-    let gather = medium["rounds"][0]["gather"].as_array_mut().expect("legs");
-    gather.truncate(1);
-    let of_words = ask(&mut vault, &written(&medium));
+    plan.rounds[0].gather.truncate(1);
+    let of_words = ask(&mut vault, &using(PlanAsked::Written(plan)));
     assert_eq!(served(&of_words), [&a]);
     assert_eq!(ran(&of_words).legs, [made(1, "recall.arm.words", 1)]);
 }
@@ -255,20 +147,14 @@ fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
     let heron = record(&mut vault, "r1", "a heron by the weir");
     let mill = record(&mut vault, "r2", "the old mill, seen from the weir");
     let away = record_at(&mut vault, "r3", "a heron far from here", elsewhere());
-    let leg = |name: &str, more: Value| {
-        let mut leg = json!({ "read": "recall.arm.words", "named": name });
-        leg.as_object_mut()
-            .expect("a leg")
-            .append(&mut more.as_object().expect("fields").clone());
-        leg
-    };
+    let words = pack_recall_ranking::arms::WORDS;
     let legs = json!([
-        leg("here", json!({ "inside": [home()] })),
-        leg("mills", json!({ "question": "mill" })),
-        leg("one", json!({ "question": "weir", "rows": 1 })),
-        leg("claims", json!({ "kinds": ["memory.claim"] })),
+        { "read": words, "named": "here", "inside": [home()] },
+        { "read": words, "named": "mills", "question": "mill" },
+        { "read": words, "named": "one", "question": "weir", "rows": 1 },
+        { "read": words, "named": "claims", "kinds": ["memory.claim"] }
     ]);
-    let reply = ask(&mut vault, &by("heron", once(legs.clone(), json!([]))));
+    let reply = ask(&mut vault, &by("heron", once(legs, json!([]))));
     assert_eq!(
         served(&reply),
         [&heron, &mill],
@@ -278,7 +164,7 @@ fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
     assert_eq!(ran(&reply).legs, hits.map(|(leg, hits)| made(1, leg, hits)));
 
     // The ask looks for claims alone: a leg that names records finds none.
-    let records = json!([leg("records", json!({ "kinds": ["memory.record"] }))]);
+    let records = json!([{ "read": words, "named": "records", "kinds": ["memory.record"] }]);
     let kinds = vec![Name::new("memory.claim")];
     let narrow = AskArgs {
         kinds,
@@ -292,27 +178,17 @@ fn a_leg_reads_by_what_it_says_and_never_wider_than_its_ask() {
 #[test]
 fn a_round_goes_on_from_the_set_the_round_before_it_left() {
     let mut vault = opened_with_links();
-    let near = node(&mut vault, "n1", "heron", home());
-    let far = node(
-        &mut vault,
-        "n2",
-        "a heron seen once from the long road by the weir",
-        home(),
-    );
-    let mill = node(&mut vault, "n3", "the old mill", home());
-    let barn = node(&mut vault, "n4", "a barn", home());
-    link(&mut vault, &near, &mill, home());
-    link(&mut vault, &far, &barn, home());
+    let [near, mill] = node_path(&mut vault, [("n1", "heron"), ("n3", "the old mill")]);
+    let distant = "a heron seen once from the long road by the weir";
+    let [far, _] = node_path(&mut vault, [("n2", distant), ("n4", "a barn")]);
     let blend = json!({ "Blend": {} });
+    let words = json!([{ "read": "recall.arm.words" }]);
+    let again = json!({ "Again": { "gather": [{ "read": "recall.arm.walk" }] } });
+    let select = json!(["Floors", blend, { "Cut": { "rows": 1 } }]);
+    let finish = json!([blend, { "Cut": { "rows": 9 } }]);
     let rounds = json!([
-        {
-            "gather": [{ "read": "recall.arm.words" }],
-            "process": { "Fixed": {
-                "operations": ["Floors", blend, { "Cut": { "rows": 1 } }],
-                "next": { "Again": { "gather": [{ "read": "recall.arm.walk" }] } }
-            } }
-        },
-        { "process": { "Fixed": { "operations": [blend, { "Cut": { "rows": 9 } }], "next": "Return" } } }
+        round(words, select, again),
+        round(json!([]), finish, json!("Return"))
     ]);
     let reply = ask(&mut vault, &by("heron", rounds));
     assert_eq!(served(&reply), [&near, &mill], "{reply:?}");
@@ -321,11 +197,12 @@ fn a_round_goes_on_from_the_set_the_round_before_it_left() {
         made(2, "recall.arm.walk", 1),
     ];
     assert_eq!(ran(&reply).legs, legs);
-    let cut: Vec<(&RowKey, CutWhy)> = reply.cut.iter().map(|cut| (&cut.key, cut.why)).collect();
     assert_eq!(
-        cut,
-        [(&far, CutWhy::Rows)],
-        "what the first round cut is named"
+        reply.cut,
+        [Cut {
+            key: far,
+            why: CutWhy::Rows
+        }]
     );
 }
 
@@ -365,62 +242,41 @@ fn a_step_that_is_not_run_is_named_and_the_question_is_answered() {
     assert_eq!(ran(&answered), &said);
 }
 
+fn three_matches() -> Vault {
+    let mut v = opened();
+    for n in 1..=3 {
+        record(&mut v, &format!("r{n}"), &format!("a heron, number {n}"));
+    }
+    v
+}
+
 #[test]
 fn a_number_is_the_callers_then_the_plans_then_the_settings() {
-    let mut vault = opened();
-    for n in 1..=3 {
-        record(
-            &mut vault,
-            &format!("r{n}"),
-            &format!("a heron, number {n}"),
-        );
-    }
-    let plan = |rows: Value, tokens: Value| {
-        by(
-            "heron",
-            words_alone(
-                json!([{ "Blend": {} }, { "Cut": { "rows": rows } }, { "Pack": { "tokens": tokens } }]),
-            ),
-        )
+    let mut v = three_matches();
+    let plan = |rows: Option<u32>, tokens: Option<u64>| {
+        let ops = json!([
+            { "Blend": {} },
+            { "Cut": { "rows": rows } },
+            { "Pack": { "tokens": tokens } }
+        ]);
+        by("heron", words_alone(ops))
     };
-    let mut count = |args: &AskArgs| ask(&mut vault, args).rows.len();
-    assert_eq!(
-        count(&plan(json!(null), json!(null))),
-        3,
-        "the Setting's twenty"
-    );
-    assert_eq!(count(&plan(json!(1), json!(null))), 1, "the plan's one");
-    assert_eq!(
-        count(&AskArgs {
-            rows: Some(2),
-            ..plan(json!(1), json!(null))
-        }),
-        2
-    );
-    assert_eq!(
-        count(&plan(json!(null), json!(10))),
-        1,
-        "ten tokens hold one row"
-    );
-    assert_eq!(
-        count(&AskArgs {
-            reader_tokens: Some(0),
-            ..plan(json!(null), json!(10))
-        }),
-        3
-    );
-    let ten_tokens = Set::Map([("default".to_owned(), Set::Int(10))].into());
-    set(&mut vault, keys::READER_BUDGET, ten_tokens);
-    assert_eq!(
-        ask(&mut vault, &plan(json!(null), json!(9_000))).rows.len(),
-        1
-    );
-    let no_pack = by("heron", words_alone(json!([])));
-    assert_eq!(
-        ask(&mut vault, &no_pack).rows.len(),
-        1,
-        "nor does one that says nothing of it"
-    );
+    let mut count = |args: &AskArgs| ask(&mut v, args).rows.len();
+    assert_eq!(count(&plan(None, None)), 3);
+    let mut by_rows = plan(Some(1), None);
+    assert_eq!(count(&by_rows), 1);
+    by_rows.rows = Some(2);
+    assert_eq!(count(&by_rows), 2);
+    let mut by_tokens = plan(None, Some(10));
+    assert_eq!(count(&by_tokens), 1);
+    by_tokens.reader_tokens = Some(0);
+    assert_eq!(count(&by_tokens), 3);
+
+    let budget = Set::Map([("default".into(), Set::Int(10))].into());
+    set(&mut v, keys::READER_BUDGET, budget);
+    for asked in [plan(None, Some(9_000)), by("heron", words_alone(json!([])))] {
+        assert_eq!(ask(&mut v, &asked).rows.len(), 1);
+    }
 }
 
 #[test]
@@ -432,11 +288,9 @@ fn what_an_earlier_pack_cut_is_still_why_nothing_is_served() {
     let one = json!({ "Pack": { "tokens": 1 } });
     let all = json!({ "Pack": { "tokens": null } });
     let in_its_round = once(words.clone(), json!([one, all]));
-    let first = json!({ "operations": [one], "next": { "Again": {} } });
-    let second = json!({ "operations": [all], "next": "Return" });
     let in_the_round_before = json!([
-        { "gather": words, "process": { "Fixed": first } },
-        { "process": { "Fixed": second } }
+        round(words, json!([one]), json!({ "Again": {} })),
+        round(json!([]), json!([all]), json!("Return"))
     ]);
     for rounds in [in_its_round, in_the_round_before] {
         let reply = ask(&mut vault, &by("heron", rounds));
@@ -526,66 +380,48 @@ fn an_order_places_rows_by_number_and_time_and_nothing_abstains() {
 
 #[test]
 fn a_step_goes_on_by_the_plan_of_its_ask() {
-    let mut vault = opened();
-    for n in 1..=3 {
-        record(
-            &mut vault,
-            &format!("r{n}"),
-            &format!("a heron, number {n}"),
-        );
+    let mut v = three_matches();
+    let blend = json!({"Blend": {}});
+    let cut = json!({"Cut": {"rows": 1}});
+    let final_cut = json!({"Cut": {"rows": null}});
+    let mut search = |ops| step(&mut v, None, Step::Search(by("heron", words_alone(ops))));
+    let first = search(json!([blend, cut]));
+    let intermediate = search(json!([blend, cut, final_cut]));
+    for (page, rows) in [(&first, 2), (&intermediate, 3)] {
+        assert_eq!(page.rows.len(), 1);
+        let wider = step(&mut v, page.handle.clone(), Step::Widen);
+        assert_eq!(wider.rows.len(), rows);
     }
-    let one = by(
-        "heron",
-        words_alone(json!([{ "Blend": {} }, { "Cut": { "rows": 1 } }])),
-    );
-    let first = step(&mut vault, None, Step::Search(one));
-    let second = step(&mut vault, first.handle.clone(), Step::Continue);
-    let third = step(&mut vault, second.handle.clone(), Step::Continue);
-    let mut rows: Vec<&RowKey> = [&first, &second, &third]
-        .into_iter()
-        .flat_map(served)
-        .collect();
-    rows.sort();
-    rows.dedup();
-    assert_eq!(rows.len(), 3, "one row a step, none twice");
+    let second = step(&mut v, first.handle.clone(), Step::Continue);
+    let third = step(&mut v, second.handle.clone(), Step::Continue);
     assert_eq!(ran(&third).legs, [made(1, "recall.arm.words", 3)]);
-    assert_eq!(
-        step(&mut vault, first.handle, Step::Widen).rows.len(),
-        2,
-        "twice the plan's one"
-    );
-}
-
-#[test]
-fn a_widen_goes_past_the_cut_a_plan_makes_on_the_way() {
-    let mut vault = opened();
-    for n in 1..=3 {
-        let text = format!("a heron, number {n}");
-        record(&mut vault, &format!("r{n}"), &text);
-    }
-    let cut = |rows: Value| json!({ "Cut": { "rows": rows } });
-    let cuts = json!([{ "Blend": {} }, cut(json!(1)), cut(json!(null))]);
-    let asked = by("heron", words_alone(cuts));
-    let first = step(&mut vault, None, Step::Search(asked));
-    assert_eq!(first.rows.len(), 1);
-    let wider = step(&mut vault, first.handle, Step::Widen);
-    assert_eq!(wider.rows.len(), 3, "{wider:?}");
+    let pages = [&first, &second, &third];
+    assert!(pages.iter().all(|r| r.rows.len() == 1));
+    let keys: std::collections::BTreeSet<_> = pages.into_iter().flat_map(served).collect();
+    assert_eq!(keys.len(), 3);
 }
 
 #[test]
 fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     let steps = Steps::default();
-    let mut vault = opened_behind(&steps);
-    // The pack ships with no floors: this is the pair that stood for every space when it did.
+    let mut vault = opened_with_links_behind(&steps);
     let old_pair = ("default".to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG));
     vault.put_setting(keys::FLOOR, Set::Map([old_pair].into()));
-    let heron = record(&mut vault, "r1", "a heron by the weir");
-    let mill = record(&mut vault, "r2", "the old mill");
-    let near = [(heron.clone(), 0.9), (mill.clone(), 0.1)];
-    let mut scripted = |handle: Option<Vec<u8>>, say: Step| {
-        script(&steps, verbs::STEP, &near, None);
-        step(&mut vault, handle, say)
-    };
+    let query = embedded([1.0, 0.0]);
+    let [heron, mill] = [
+        (("r1", "a heron by the weir"), &query),
+        (("r2", "the old mill"), &embedded([0.1, 1.0])),
+    ]
+    .map(|(named, vector)| {
+        node_with_vector(
+            &mut vault,
+            &steps,
+            None,
+            named,
+            (home(), level::PRIVATE),
+            vector,
+        )
+    });
     let by_vector = json!({ "read": "recall.arm.vector" });
     let mills = json!({ "read": "recall.arm.words", "named": "mills", "question": "mill" });
     let search = |second: &Value, operations: Value| {
@@ -595,12 +431,13 @@ fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
             round(json!([second]), operations, json!("Return"))
         ]);
         Step::Search(AskArgs {
-            vector: Some(vec![1.0]),
+            vector: Some(query.vector.clone()),
+            vector_space: Some(query.space),
             ..by("heron", rounds)
         })
     };
 
-    let twice = scripted(None, search(&by_vector, json!(["Floors"])));
+    let twice = step(&mut vault, None, search(&by_vector, json!(["Floors"])));
     assert_eq!(
         (served(&twice), twice.withheld_by_floor),
         (vec![&heron], 1),
@@ -608,7 +445,7 @@ fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     );
 
     let one_row = json!(["Floors", { "Cut": { "rows": 1 } }]);
-    let past_the_rows = scripted(None, search(&mills, one_row));
+    let past_the_rows = step(&mut vault, None, search(&mills, one_row));
     let named = Cut {
         key: mill.clone(),
         why: CutWhy::Rows,
@@ -619,13 +456,13 @@ fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     );
     assert_eq!(past_the_rows.withheld_by_floor, 0, "named, not counted");
 
-    let found = scripted(None, search(&mills, json!(["Floors"])));
+    let found = step(&mut vault, None, search(&mills, json!(["Floors"])));
     assert_eq!(
         (served(&found), found.withheld_by_floor),
         (vec![&heron, &mill], 0),
         "served, not counted"
     );
-    let next = scripted(found.handle, Step::Continue);
+    let next = step(&mut vault, found.handle, Step::Continue);
     assert_eq!(
         (next.rows.len(), next.withheld_by_floor),
         (0, 0),
@@ -683,47 +520,6 @@ fn rows_nearest_now_found_after_the_cut_and_the_pack_are_served_or_named_in_cut(
         (3, 0),
         "the row the first cut left out is served: {reply:?}"
     );
-}
-
-#[test]
-fn past_the_deadline_in_the_embedder_the_efforts_own_operations_answer() {
-    let steps = Steps::default();
-    let mut vault = opened_behind(&steps);
-    let heron = record(&mut vault, "r1", "a heron by the weir");
-    let words = json!({ "read": "recall.arm.words" });
-    let vector = json!({ "read": "recall.arm.vector" });
-    let ends = |legs: Value, next: &str| json!([round(legs, json!([]), json!(next))]);
-    let goes_again = json!([
-        round(json!([vector]), json!([]), json!({ "Again": {} })),
-        round(json!([words]), json!([{ "Blend": {} }]), json!("Return"))
-    ]);
-    let too_late = Some((vec![1.0], id("a space")));
-    for (rounds, embedded) in [
-        (ends(json!([words, vector]), "Return"), too_late.clone()),
-        (ends(json!([words, vector]), "Nothing"), too_late),
-        (ends(json!([words, vector]), "Nothing"), None),
-        (ends(json!([vector, words]), "Nothing"), None),
-        (goes_again, None),
-    ] {
-        script(&steps, verbs::ASK, &[], embedded);
-        let said = rounds.to_string();
-        let asked = AskArgs {
-            deadline_ms: Some(1_000),
-            ..by("heron", rounds)
-        };
-        let reply = ask(&mut vault, &asked);
-        assert_eq!(
-            (served(&reply), reply.mark),
-            (vec![&heron], Mark::Partial),
-            "{said}"
-        );
-        assert_eq!(reply.why, [Why::Deadline { deadline_ms: 1_000 }], "{said}");
-        let mut parts = reply.rows[0].parts.iter();
-        assert!(
-            parts.any(|part| part.signal == Signal::Fused),
-            "blended: {said}"
-        );
-    }
 }
 
 #[test]
@@ -797,27 +593,4 @@ fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
     assert_eq!(refusal.word, words::PLAN_UNFIT);
     let why = "round 1: the block recall.block.terms knows no value \"luck\"";
     assert!(refusal.why.contains(why), "{refusal:?}");
-}
-
-#[test]
-fn without_code_mode_an_ask_at_medium_is_answered_by_the_efforts_own_plan() {
-    let mut vault = opened();
-    record(&mut vault, "r1", "a heron by the weir");
-    let of_medium = PlanAsked::Shipped {
-        name: "medium".into(),
-    };
-    let named = AskArgs {
-        plan: Some(of_medium),
-        ..by("heron", json!([]))
-    };
-    let own = Reply {
-        plan: None,
-        ..ask(&mut vault, &named)
-    };
-    assert_eq!((own.rows.len(), own.mark), (1, Mark::Full));
-    let no_plan = AskArgs {
-        plan: None,
-        ..named
-    };
-    assert_eq!(ask(&mut vault, &no_plan), own);
 }

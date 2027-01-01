@@ -124,56 +124,34 @@ fn an_empty_word_corpus_has_zero_mean_even_with_visible_rows() {
 #[test]
 fn place_union_scopes_words_and_counts_before_the_cap() {
     let mut v = opened();
-    record(&mut v, "here", "elm");
-    record_at(&mut v, "away", "elm cedar", elsewhere());
-    for (places, expected, mean, cedar) in [
-        (vec![home()], 1, 1000, 0),
-        (vec![home(), elsewhere()], 2, 1500, 1),
-    ] {
-        let args = StatsArgs {
-            places,
-            count_cap: Some(expected + 1),
-            ..terms(&["cedar", "elm"])
-        };
-        let reply = stats(&mut v, &args);
-        assert_eq!(reply.visible_counts.records, expected);
-        assert_eq!(reply.word_documents, u64::from(expected));
-        assert_eq!(reply.mean_length_milli, mean);
-        assert_eq!(reply.term_df["cedar"], cedar);
-        assert_eq!(reply.term_df["elm"], u64::from(expected));
-        assert!(reply.complete);
-    }
-}
-
-#[test]
-fn unspecified_places_use_the_frame_even_for_the_owner() {
-    let mut v = opened();
-    record(&mut v, "here", "elm");
-    record_at(&mut v, "away", "cedar", elsewhere());
-    let reply: StatsReply = v.owner_at(STATS, &terms(&["elm", "cedar"]), elsewhere());
-    assert_eq!(reply.visible_counts.records, 1);
-    assert_eq!(reply.term_df["elm"], 0);
-    assert_eq!(reply.term_df["cedar"], 1);
-}
-
-#[test]
-fn overlapping_places_charge_the_same_row_only_once() {
-    let mut v = opened();
     let inner = Place {
         facet: Axis::One(elsewhere().world),
         ..home()
     };
-    record_at(&mut v, "inner", "oak", inner);
-    record(&mut v, "outer", "oak");
-    let args = StatsArgs {
-        places: vec![inner, home(), inner],
-        count_cap: Some(3),
-        ..terms(&["oak"])
-    };
-    let reply = stats(&mut v, &args);
-    assert_eq!(reply.visible_counts.records, 2);
-    assert_eq!(reply.term_df["oak"], 2);
-    assert!(reply.complete);
+    record_at(&mut v, "inner", "elm", inner);
+    record(&mut v, "outer", "elm");
+    record_at(&mut v, "away", "elm cedar", elsewhere());
+    record(&mut v, "unrelated", "birch");
+    for (frame, places, expected, cedar, birch, mean) in [
+        (home(), vec![inner], 1, 0, 0, 1000),
+        (home(), vec![inner, home(), inner], 3, 0, 1, 1000),
+        (home(), vec![inner, elsewhere()], 2, 1, 0, 1500),
+        (elsewhere(), vec![], 1, 1, 0, 2000),
+    ] {
+        let args = StatsArgs {
+            places,
+            count_cap: Some(expected + 1),
+            ..terms(&["cedar", "elm", "birch"])
+        };
+        let reply: StatsReply = v.owner_at(STATS, &args, frame);
+        assert_eq!(reply.visible_counts.records, expected);
+        assert_eq!(reply.word_documents, u64::from(expected));
+        assert_eq!(reply.mean_length_milli, mean);
+        assert_eq!(reply.term_df["cedar"], cedar);
+        assert_eq!(reply.term_df["birch"], birch);
+        assert_eq!(reply.term_df["elm"], u64::from(expected) - birch);
+        assert!(reply.complete);
+    }
 }
 
 #[test]

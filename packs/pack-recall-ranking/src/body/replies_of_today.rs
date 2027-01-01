@@ -1,11 +1,8 @@
 //! The old engine's 490 replies pin the compiled wire bytes and every read in order.
 //! These fixtures predate the new defaults for rows (then 20) and evidence floors.
 
-use super::stand_in_tests::{
-    Records, ask, cx, document, entity, id, place, read_limit, stamp, step, wire,
-};
-use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
-use crate::forms::{AskArgs, Clock, Mark, Read, Step, StepArgs, TimeWindow, Why};
+use super::stand_in_tests::{Records, cx, entity, id, place, read_limit, stamp, wire};
+use crate::forms::{AskArgs, Clock, Read, Step, StepArgs, TimeWindow, Why};
 use crate::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys, verbs};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
@@ -326,6 +323,16 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
     )
 }
 
+fn document(text: String) -> DocumentRead {
+    DocumentRead {
+        text,
+        version: Version::default(),
+        places: Vec::new(),
+        skipped: Vec::new(),
+        waiting: Vec::new(),
+    }
+}
+
 impl MemoryCalls for Vault {
     fn put_record(
         &self,
@@ -534,67 +541,6 @@ fn a_walk_charges_each_place_for_the_claims_it_reads_even_where_they_overlap() {
     }));
 }
 
-const CROSSED: [&str; 19] = [
-    "nothing more",
-    "a window by occurred",
-    "a window by learned",
-    "a window by either",
-    "a window by both",
-    "seeds",
-    "claims",
-    "turns",
-    "rows 0",
-    "rows 5",
-    "rows 2000",
-    "a budget that cuts some",
-    "a budget that cuts all",
-    "a deadline past",
-    "a deadline on the way",
-    "a continue",
-    "a spread over time",
-    "passages",
-    "an embedder",
-];
-
-const ONCE: [&str; 28] = [
-    "no effort named",
-    "words that find nothing",
-    "words that find nothing and a faint vector",
-    "a faint vector alone",
-    "a question that is no text",
-    "a window with no end",
-    "a window with no start",
-    "a window, seeds and kinds at max",
-    "a form of text",
-    "a continue under a budget",
-    "a widen",
-    "a reader who is given no search",
-    "a budget of the Setting",
-    "rows and an effort of the Settings",
-    "a short list of the Setting",
-    "weights, half-lives and decay of the Settings",
-    "floors of a kind in a space",
-    "a spread over a window",
-    "a spread, a continue",
-    "a spread of rows that do not match",
-    "passages, a spread and a form of text",
-    "passages, a continue under a budget",
-    "an embedder, a deadline past",
-    "an embedder, a deadline on the way",
-    "an embedder that comes too late",
-    "an embedder, a continue",
-    "an embedder, words that find nothing",
-    "an embedder, floors of a kind in its space",
-];
-const OF_THE_CROWD: [&str; 6] = [
-    "rows 0",
-    "rows 2000",
-    "a rare kind",
-    "a rare kind, a continue",
-    "a spread over time",
-    "a rare kind, a spread",
-];
-
 struct Case {
     args: AskArgs,
     settings: SettingsInForce,
@@ -759,7 +705,7 @@ impl Case {
         }
     }
 
-    fn line(self, name: &str) -> String {
+    fn observation(self) -> String {
         let vault = self.vault;
         let ctx = ActContext {
             at: Moment(NOW),
@@ -779,7 +725,7 @@ impl Case {
         } else {
             wire(verbs::ASK, &ctx, &vault, &self.args).unwrap()
         };
-        format!("{name}\t{}\t{}", &id(&bytes).to_hex()[2..18], vault.reads())
+        format!("{}\t{}", &id(&bytes).to_hex()[2..18], vault.reads())
     }
 }
 
@@ -808,95 +754,27 @@ fn ints(entries: &[(&str, i64)]) -> Value {
 
 #[test]
 fn every_effort_answers_as_it_did_to_the_byte_with_the_same_reads() {
-    let mut kept = include_str!("replies_of_today.tsv").lines();
-    assert_eq!(kept.clone().count(), 490);
-    let mut replay = |name: &str, case: Case| {
-        let found = case.line(name);
-        assert_eq!(found, kept.next().expect("a recorded reply"), "{name}");
-    };
-    for effort in ["light", "medium", "high", "xhigh", "max", "call"] {
-        for by in ["words", "vector", "both", "neither"] {
-            for what in CROSSED {
-                let case = Case::of(effort, by, what, Vault::small());
-                replay(&format!("{effort}, {by}, {what}"), case);
-            }
-        }
-    }
-    for what in ONCE {
-        let by = if what.starts_with("an embedder") {
-            "words"
+    let mut seen = std::collections::BTreeSet::new();
+    for line in include_str!("replies_of_today.tsv").lines() {
+        let (name, expected) = line.split_once('\t').unwrap();
+        assert!(seen.insert(name), "duplicate case: {name}");
+        let mut parts = name.splitn(3, ", ");
+        let case = if let Some(what) = name.strip_prefix("the crowd, ") {
+            Case::of("medium", "words", what, Vault::crowd())
+        } else if let (Some(effort), Some(by), Some(what)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            assert!(matches!(by, "words" | "vector" | "both" | "neither"));
+            Case::of(effort, by, what, Vault::small())
         } else {
-            "both"
+            let by = if name.starts_with("an embedder") {
+                "words"
+            } else {
+                "both"
+            };
+            Case::of("medium", by, name, Vault::small())
         };
-        replay(what, Case::of("medium", by, what, Vault::small()));
+        assert_eq!(case.observation(), expected, "{name}");
     }
-    for what in OF_THE_CROWD {
-        let case = Case::of("medium", "words", what, Vault::crowd());
-        replay(&format!("the crowd, {what}"), case);
-    }
-    assert_eq!(kept.next(), None);
-}
-
-const FLOORED: &[u8] = b"a space with floors of its own";
-
-fn under(weak: i64, strong: i64) -> ActContext {
-    let records = format!("{}/memory.record", id(FLOORED).to_hex());
-    let pair = ints(&[("weak", weak), ("strong", strong)]);
-    ActContext {
-        at: Moment(NOW),
-        settings: [(keys::FLOOR, Value::Map([(records, pair)].into()))].into(),
-        ..cx()
-    }
-}
-
-fn finding(near: &str) -> Vault {
-    let mut vault = Vault::small();
-    vault.near = vault.hits(near);
-    vault
-}
-
-fn by_vector(question: &str) -> AskArgs {
-    AskArgs {
-        question: question.into(),
-        vector: Some(vec![1.0, 0.0]),
-        vector_space: Some(id(FLOORED)),
-        ..AskArgs::default()
-    }
-}
-
-fn found_and_withheld(question: &str, near: &str) -> (u32, u32) {
-    let (vault, asked) = (finding(near), by_vector(question));
-    let reply = ask(&under(60, 70), &vault, &asked);
-    assert_eq!(
-        (reply.mark, reply.why, reply.rows.len()),
-        (Mark::Abstained, vec![Why::NoEvidence], 0)
-    );
-    let found = reply.reads.iter().filter(|made| made.read == Read::Vector);
-    let found = found.map(|made| made.hits).sum();
-    (found, reply.withheld_by_floor)
-}
-
-#[test]
-fn abstaining_counts_only_rows_actually_withheld() {
-    let low = "r1 0.55 r2 0.40 r4 0.25";
-    let flat = "r1 0.66 r2 0.65 r4 0.64";
-    let malformed = "z".repeat(ANOMALOUS_REPEAT_RUN);
-    for (question, near, n) in [
-        ("a walrus", low, 3),
-        ("a walrus", flat, 3),
-        (&malformed, low, 0),
-    ] {
-        assert_eq!(found_and_withheld(question, near), (3, n));
-    }
-    let vault = finding(low);
-    let args = AskArgs {
-        rows: Some(1),
-        ..by_vector("a walrus")
-    };
-    let first = step(&under(10, 90), &vault, None, Step::Search(args));
-    let next = step(&under(60, 70), &vault, first.handle, Step::Continue);
-    assert_eq!(
-        (first.rows.len(), next.mark, next.withheld_by_floor),
-        (1, Mark::Abstained, 2)
-    );
+    assert_eq!(seen.len(), 490);
 }

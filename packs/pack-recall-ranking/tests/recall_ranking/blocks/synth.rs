@@ -14,9 +14,8 @@ fn ids(decision: &Decision) -> Vec<u32> {
     order(decision).iter().map(|r| r.row).collect()
 }
 
-fn monotone(rows: &[Ranked]) -> bool {
-    rows.iter().all(|r| r.score.is_finite() && r.score > 0.0)
-        && rows.windows(2).all(|w| w[0].score >= w[1].score)
+fn positive_ranking(rows: &[Ranked], candidates: usize) -> bool {
+    valid_ranking(rows, candidates) && rows.iter().all(|r| r.score > 0.0)
 }
 
 #[test]
@@ -151,7 +150,7 @@ fn expand_only_when_needed_and_keep_every_candidate_until_return() {
         let d = decide(step, told).unwrap();
         assert!(matches!(d.operations.as_slice(), [Operation::Order { .. }]));
         assert_eq!(ids(&d), [1, 0]);
-        assert!(monotone(order(&d)));
+        assert!(positive_ranking(order(&d), told.rows.len()));
         d.next
     };
     told.question = "compare all samples".into();
@@ -193,7 +192,7 @@ fn chronological_coverage_spreads_the_prefix_only_when_sessions_are_known() {
     told.rows[3].occurred = Some(4_000_000);
     let spread = decide(&step, &told).unwrap();
     assert_eq!(ids(&spread), [0, 3, 1, 2]);
-    assert!(monotone(order(&spread)));
+    assert!(positive_ranking(order(&spread), told.rows.len()));
     for row in &mut told.rows {
         let session = if row.n == 2 { "b" } else { "a" };
         row.fields.insert("session_id".into(), session.into());
@@ -227,7 +226,7 @@ proptest! {
         prop_assert_eq!(d.check(), Ok(()));
         prop_assert!(round == 1 && !told.rows.is_empty() || d.next == Next::Return);
         let rows = order(&d);
-        prop_assert!(valid_ranking(rows, told.rows.len()));
+        prop_assert!(positive_ranking(rows, told.rows.len()));
         let limit = step.values["rows"].parse::<usize>().unwrap();
         let count = if d.next == Next::Return {
             limit.min(told.rows.len())
@@ -235,6 +234,5 @@ proptest! {
             told.rows.len()
         };
         prop_assert_eq!(rows.len(), count);
-        prop_assert!(monotone(rows));
     }
 }

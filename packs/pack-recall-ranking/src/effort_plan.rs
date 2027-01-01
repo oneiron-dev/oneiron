@@ -142,36 +142,3 @@ pub fn half_life_days(table: &[(&str, f32)], kind: &str) -> f32 {
         .find_map(|&(named, days)| (named == kind).then_some(days))
         .unwrap_or(DEFAULT_HALF_LIFE_DAYS)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_effort_adds_its_reads_in_order() {
-        let plan = |effort| plan_reads(effort, EffortProfile::today(effort), false, 1_000, 20);
-        let light = plan(Effort::Light);
-        assert_eq!(light.now_anchor, Some(NowAnchor::EitherClock { at: 1_000, sigma_secs: 86_400, rows: 20 }));
-        assert_eq!((light.seed_walk_depth, light.expand_walk_depth, light.rerank_block), (None, None, None));
-        let medium = plan(Effort::Medium);
-        assert_eq!((medium.seed_walk_depth, medium.expand_walk_depth, medium.rerank_block), (Some(1), None, None));
-        let high = plan(Effort::High);
-        assert_eq!((high.expand_walk_depth, high.rerank_block), (Some(2), Some(30)));
-        let xhigh = plan(Effort::Xhigh);
-        assert_eq!((xhigh.expand_walk_depth, xhigh.rerank_block), (Some(4), Some(50)));
-        let max = plan(Effort::Max);
-        assert_eq!((max.expand_walk_depth, max.rerank_block), (Some(10), Some(50)));
-        assert_eq!(max.now_anchor, Some(NowAnchor::BothClocks { at: 1_000, learned: (0, 1_000), sigma_secs: 86_400, rows: 20 }));
-        assert!(Effort::ALL.iter().all(|&effort| plan(effort).boost_recency_salience_confidence));
-    }
-
-    #[test]
-    fn effort_names_read_back_and_an_unknown_word_is_none() {
-        for effort in Effort::ALL {
-            assert_eq!(Effort::from_name(effort.name()), Some(effort));
-        }
-        assert_eq!(Effort::from_name("medium "), None);
-        assert_eq!(Effort::default(), Effort::Medium);
-        assert_eq!(EffortProfile::today(Effort::Max).policy_steps, 12);
-    }
-}

@@ -6,12 +6,9 @@ use core_pack_api::base::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::{memory::Source, scope::Place, store::RowKey};
 use core_secret::KeyHandle;
-use pack_recall_ranking::effort_plan::Effort;
-use pack_recall_ranking::forms::{
-    AskArgs, Clock, Mark, PlanGetArgs, Plans, Read, Reply, ServedText, TimeWindow, Why,
-};
+use pack_recall_ranking::forms::{AskArgs, Clock, Mark, Read, Reply, ServedText, TimeWindow, Why};
+use pack_recall_ranking::keys;
 use pack_recall_ranking::plan::{self, PlanAsked, Process};
-use pack_recall_ranking::{arms, blocks, keys, verbs};
 use proofs_host::Vault;
 
 const V1: &str = "scoped_lexical_v1";
@@ -108,42 +105,6 @@ fn hits(reply: &Reply, round: u32, leg: &str) -> Option<u32> {
         .iter()
         .find(|l| l.round == round && l.leg == leg)
         .map(|l| l.hits)
-}
-
-#[test]
-fn v1_is_shipped_opt_in_and_leaves_defaults_unchanged() {
-    let plan = plan::shipped(V1).unwrap();
-    assert_eq!(plan.check(), Ok(()));
-    let [round] = plan.rounds.as_slice() else {
-        panic!("one round")
-    };
-    let legs: Vec<_> = round
-        .gather
-        .iter()
-        .map(|l| (l.name(), l.read.clone(), l.rows))
-        .collect();
-    assert_eq!(
-        legs,
-        [("w", arms::WORDS, Some(200)), ("t", arms::TIME, Some(20))]
-    );
-    let Process::Block(step) = &round.process else {
-        panic!("a block")
-    };
-    assert_eq!((step.characters, blocks::check(step)), (65536, Ok(())));
-
-    let mut vault = opened();
-    let got: Plans = vault.owner_at(verbs::PLAN_GET, &PlanGetArgs::Effort(V1.into()), home());
-    let [seen] = got.plans.as_slice() else {
-        panic!("one plan")
-    };
-    assert_eq!(&seen.plan, plan);
-    assert_eq!((seen.price.programs, seen.price.model_calls), (0, 0));
-    for effort in Effort::ALL {
-        assert_eq!(plan::of_effort(effort).name, effort.name());
-        let default = plan::without_vectors(effort).map(|p| p.name.as_str());
-        assert_eq!(default, (effort == Effort::Medium).then_some("unicode_v3"));
-    }
-    assert!(plan::shipped("exact").is_some());
 }
 
 #[test]

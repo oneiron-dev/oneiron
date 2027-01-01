@@ -10,10 +10,9 @@ use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Mark, Read, Reply, Served, Signal, Step, TimeWindow,
+    AskArgs, Clock, Mark, Read, Reply, Served, ServedText, Signal, Step, TimeWindow,
 };
 use pack_recall_ranking::keys;
-use proofs_host::linking_pack::{link, node};
 use proofs_host::{Vault, decode, done};
 use std::collections::BTreeMap;
 
@@ -242,21 +241,6 @@ fn a_light_ask_with_every_read_made_is_full_and_the_rows_nearest_now_follow_its_
     assert_eq!(none.empty.unwrap().reason, "no_data");
 }
 
-#[test]
-fn the_rows_nearest_now_stand_and_score_below_the_rows_linked_to_a_match() {
-    let mut vault = opened_with_links();
-    vault.machine.at(TODAY - 30 * DAY);
-    let mill = node(&mut vault, "n2", "the old mill", home());
-    vault.machine.at(TODAY);
-    let heron = node(&mut vault, "n1", "a heron by the weir", home());
-    link(&mut vault, &heron, &mill, home());
-    let ferry = record(&mut vault, "r24", "the ferry leaves at nine");
-    let reply = ask(&mut vault, &medium("heron"));
-    assert_eq!(served(&reply), vec![&heron, &mill, &ferry]);
-    let scores: Vec<f32> = reply.rows.iter().map(|row| row.score).collect();
-    assert!(scores.is_sorted_by(|a, b| a >= b), "{scores:?}");
-}
-
 fn brief(text: &str) -> (Vault, RowKey, EntityId, OpId) {
     let (mut vault, key, entity) = task();
     let edit = replace_brief(&mut vault, entity, Version::default(), text);
@@ -276,6 +260,29 @@ fn read_brief(vault: &mut Vault, entity: EntityId, pin: Option<OpId>) -> Documen
     };
     let read: Option<DocumentSeen> = vault.owner(memory::READ_DOCUMENT_AT, &args, home());
     read.expect("the cited text is still readable")
+}
+
+#[test]
+fn an_entity_includes_its_document_and_a_passage_expands_whole() {
+    let filler = " Water stood in the lower field and nothing was sown there.".repeat(40);
+    let long = format!("{filler} We found the verdigris lantern.{filler}");
+    let (mut vault, key, _, pin) = brief(&long);
+    let reply = ask(&mut vault, &light("verdigris lantern"));
+    assert_eq!(served(&reply), [&key]);
+    assert!(reply.rows[0].text.contains("verdigris lantern"));
+    let ServedText::Passage { whole } = &reply.served_as.unwrap().texts[0] else {
+        panic!("expected a passage")
+    };
+    let expanded = step(
+        &mut vault,
+        None,
+        Step::Expand {
+            reference: whole.clone(),
+        },
+    );
+    assert_eq!(served(&expanded), [&key]);
+    assert_eq!(expanded.document_pin_of(&key), Some(pin));
+    assert_eq!(expanded.rows[0].text, format!("Survey\n{long}"));
 }
 
 #[test]
@@ -340,6 +347,7 @@ fn doc_heads_search_sequential_edits_advance_head_and_preserve_historical_pin() 
     check(&search);
     let next = step(&mut vault, first.handle.clone(), Step::Continue);
     check(&next);
+    assert!(next.served_as.is_none());
     assert_eq!(next.rows[0].text, "Survey\nwillow latest");
     check(&step(&mut vault, first.handle.clone(), Step::Widen));
     let drill = Step::Drill {

@@ -31,10 +31,7 @@ fn opened_for_campaigns() -> Vault {
     let (links, their_body) = linking();
     let finds_nothing = overlaid(&links, their_body, |_, verb, _, _, _, _| {
         (*verb == WALK).then(|| {
-            let none = ArmRows {
-                rows: Vec::new(),
-                stopped_at_limit: false,
-            };
+            let none = ArmRows::default();
             Ok(Answer {
                 output: postcard::to_allocvec(&none).expect("plain data"),
                 ..Answer::default()
@@ -274,12 +271,24 @@ fn both_versions_answer_the_same_sealed_questions_and_one_verdict_says_which_is_
         [666_666, 333_333],
         [1_000_000, 500_000],
     );
+    let choose = |bed: &mut Bed, version: &VersionNamed| {
+        let pinned = format!("{}/{}", version.plan.to_hex(), version.version.to_hex());
+        let plans = Set::Map([("medium".into(), Set::Text(pinned))].into());
+        bed.vault.put_setting(keys::EFFORT_PLANS, plans);
+    };
+    let otter = |bed: &mut Bed| {
+        let reply = ask(&mut bed.vault, &medium("where was the otter"));
+        (reply.plan_version, reply.rows.len())
+    };
+    choose(&mut bed, &first);
+    assert_eq!(otter(&mut bed), (Some(first.version), 1));
     for (incumbent, other, (word, of_one, of_twelve)) in
         [(&first, &second, better), (&second, &first, not)]
     {
         let candidate = bed.against(incumbent, other);
         assert_eq!(bed.measured(candidate, bed.open), [found(of_one)]);
-        done(bed.judged(candidate), &loop_verbs::CONFIRM);
+        let (bytes, _) = done(bed.judged(candidate), &loop_verbs::CONFIRM);
+        assert_eq!(decode::<xp::Confirmed>(&bytes).word, word);
         let verdicts = bed.verdicts(candidate);
         let [verdict] = verdicts.as_slice() else {
             panic!("one verdict: {verdicts:?}")
@@ -288,38 +297,11 @@ fn both_versions_answer_the_same_sealed_questions_and_one_verdict_says_which_is_
         assert_eq!(said, (word, incumbent.hash, other.hash));
         assert_eq!(verdict.axes, [found(of_twelve)]);
         assert_eq!((verdict.scored, verdict.families), (12, 12));
+        // Neither verdict selects a version. Only a change to the setting does.
+        assert_eq!(otter(&mut bed), (Some(first.version), 1));
     }
-}
-
-#[test]
-fn a_verdict_puts_nothing_in_use_and_the_act_that_names_the_better_version_does() {
-    let mut bed = Bed::new();
-    let (first, second) = (bed.first.clone(), bed.second.clone());
-    let named = |version: &VersionNamed| {
-        let exactly = format!("{}/{}", version.plan.to_hex(), version.version.to_hex());
-        Set::Map([("medium".to_owned(), Set::Text(exactly))].into())
-    };
-    // Its answer hangs on a link.
-    let otter = AskArgs {
-        effort: Some("medium".into()),
-        ..light("where was the otter")
-    };
-    let answered = |bed: &mut Bed| {
-        let reply = ask(&mut bed.vault, &otter);
-        (reply.plan_version, reply.rows.len())
-    };
-    bed.vault.put_setting(keys::EFFORT_PLANS, named(&first));
-    assert_eq!(answered(&mut bed), (Some(first.version), 1));
-
-    let candidate = bed.against(&first, &second);
-    bed.measured(candidate, bed.open);
-    let (verdict, _) = done(bed.judged(candidate), &loop_verbs::CONFIRM);
-    let verdict: xp::Confirmed = decode(&verdict);
-    assert_eq!(verdict.word, VerdictWord::Better);
-    assert_eq!(answered(&mut bed), (Some(first.version), 1));
-
-    bed.vault.put_setting(keys::EFFORT_PLANS, named(&second));
-    assert_eq!(answered(&mut bed), (Some(second.version), 2));
+    choose(&mut bed, &second);
+    assert_eq!(otter(&mut bed), (Some(second.version), 2));
 }
 
 #[test]

@@ -89,27 +89,19 @@ mod tests {
         assert!(cosine_ghosts(Some(&vector[..]), None, 0.3).is_empty());
     }
 
-    #[test]
-    fn rows_near_each_other_in_time_are_lifted_and_a_far_one_is_not() {
-        let mut scores = [1.0_f32, 1.0, 1.0, 1.0];
-        let times = [Some((10 * DAY, 10 * DAY)), Some((10 * DAY + 5, 10 * DAY + 5)), Some((400 * DAY, 400 * DAY)), None];
-        lift_contiguous(&mut scores, &times, DAY);
-        assert!((scores[0] - (1.0 + 0.2 / 3.0)).abs() < 1e-6);
-        assert_eq!(scores[0], scores[1]);
-        assert_eq!(scores[2], 1.0);
-        assert_eq!(scores[3], 1.0);
-    }
-
     proptest! {
         #[test]
         fn the_sorted_count_equals_the_count_over_every_pair(
-            times in prop::collection::vec(prop::option::of((0_u64..40, 0_u64..10)), 2..30),
-            sigma in 0_u64..30,
+            times in prop::collection::vec(
+                prop::option::of((prop_oneof![0_u64..40, 400_u64 * 24..401 * 24], 0_u64..10)),
+                2..30,
+            ),
+            sigma in prop_oneof![Just(0_u64), 1_u64..30, 336_u64..500],
         ) {
             let times: Vec<Option<(u64, u64)>> = times.into_iter().map(|time| time.map(|(start, width)| (start * 3_600, (start + width) * 3_600))).collect();
             let mut fast = vec![1.0_f32; times.len()];
             lift_contiguous(&mut fast, &times, sigma * 3_600);
-            let sigma = crate::time_score::resolve_sigma_secs(sigma * 3_600).min(LONG_INTERVAL_THRESHOLD_SECS);
+            let sigma = if sigma == 0 { DAY } else { (sigma * 3_600).min(14 * DAY) };
             let denominator = (times.len() - 1) as f32;
             for (index, time) in times.iter().enumerate() {
                 let expected = time.map_or(1.0, |(start, end)| {
@@ -121,7 +113,7 @@ mod tests {
                         .filter(|&(_, other_end)| other_end > start.saturating_sub(sigma) || start < sigma)
                         .filter(|&(other_start, _)| other_start < end + sigma)
                         .count();
-                    1.0 + CONTIGUITY_LIFT * (neighbours as f32 / denominator)
+                    1.0 + 0.2 * (neighbours as f32 / denominator)
                 });
                 prop_assert!((fast[index] - expected).abs() < 1e-6, "row {} {} {}", index, fast[index], expected);
             }
