@@ -486,6 +486,7 @@ fn world_widening_by_agent_asks_affected_by_default() {
 fn all_nine_guarded_effects_have_risky_switch_keys() {
     use core_setting::{Caller, Direction, MayChange, OwnerGrant, direction, may_change};
 
+    assert_eq!(GuardedEffect::ALL.map(GuardedEffect::name).as_slice(), effects::ALL);
     let declarations = setting_keys();
     let caller = Caller { is_owner: false, owner_grants: &[] };
     let mut switches = BTreeSet::new();
@@ -583,8 +584,14 @@ fn owner_can_switch_world_widening_guard_off_and_back_on() {
             let off = GoBasis::GuardOff(vec![GuardedEffect::WorldWideningByAgent]);
             assert_eq!(check(&a, &owner, &empty, None), Decision::Go(off));
             asked(check(&a, &agent, &empty, sure), AskTo::Ladder, Mode::AskWhenUnsure);
-            let by_row = GoBasis::NeverAskByRow(vec![never.id]);
-            assert_eq!(check(&a, &agent, &rows, None), Decision::Go(by_row));
+            let (mode, go) = composed_decision(&a, &agent, &rows, &guards, None, 1);
+            assert_eq!((mode.mode, mode.floor), (Mode::NeverAsk, false));
+            assert_eq!(mode.start, Start::VaultRow(vec![never.id]));
+            assert_eq!(go, Decision::Go(GoBasis::NeverAskByRow(vec![never.id])));
+            let project = deputy_row(a.class.clone(), a.reach, Mode::AlwaysAsk, owner.person);
+            let narrowed = mode_rows([never.clone(), project]);
+            let plan = asked(check(&a, &agent, &narrowed, sure), AskTo::Ladder, Mode::AlwaysAsk);
+            assert_eq!(plan.silence, Silence::Hold);
             asked(check(&both, &owner, &empty, sure), AskTo::OwnProof(owner.person), Mode::AlwaysAsk);
             asked(check(&both, &agent, &rows, sure), AskTo::Ladder, Mode::AlwaysAsk);
         }
@@ -642,25 +649,11 @@ fn widening_off_keeps_always_ask_for_outbound_send_member_remove_and_no_role() {
 }
 
 #[test]
-fn widening_off_honors_vault_never_ask_row_for_widen_others_grant() {
+fn widening_off_preserves_the_owner_loosening_on_outbound_send() {
     let off = widening_off();
     let owner = person("owner1");
-    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
-    let a = widening(classes::WIDEN_OTHERS_GRANT, Undo::OneWay);
     let project = Reach::At(project_place("p1"));
-    let vault = deputy_row(a.class.clone(), Reach::Vault, Mode::NeverAsk, owner);
-    let rows = mode_rows([vault.clone()]);
-    let (mode, go) = composed_decision(&a, &deputy, &rows, &off, None, 1);
-    assert_eq!((mode.mode, mode.floor), (Mode::NeverAsk, false));
-    assert_eq!(mode.start, Start::VaultRow(vec![vault.id]));
-    assert_eq!(go, Decision::Go(GoBasis::NeverAskByRow(vec![vault.id])));
-
     let sure = Some(port::Sureness::Sure);
-    let narrowed = mode_rows([vault, deputy_row(a.class.clone(), project, Mode::AlwaysAsk, owner)]);
-    let (_, decision) = composed_decision(&a, &deputy, &narrowed, &off, sure, 1);
-    let plan = asked(decision, AskTo::Ladder, Mode::AlwaysAsk);
-    assert_eq!(plan.silence, Silence::Hold);
-
     let member = actor("member-ag", PersonKind::Agent, roles::MEMBER);
     let send = widening(classes::OUTBOUND_SEND, Undo::OneWayOnceSent);
     let loosen = row(

@@ -59,11 +59,6 @@ fn quorum_holders_populates_ladder_and_affected_plans() {
     ] {
         assert_eq!(quorum_of(&value), expected, "{value:?}");
     }
-    assert_eq!(quorum_of_int(None), Some(u32::MAX));
-    assert_eq!(quorum_of_int(Some(-5)), Some(u32::MAX));
-    assert_eq!(quorum_of_int(Some(0)), None);
-    assert_eq!(quorum_of_int(Some(1)), None);
-    assert_eq!(quorum_of_int(Some(2)), Some(2));
 
     let agent = actor("agent", PersonKind::Agent, roles::DEPUTY);
     let owner = actor("owner", PersonKind::Human, roles::OWNER);

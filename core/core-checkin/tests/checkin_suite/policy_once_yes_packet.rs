@@ -41,14 +41,6 @@ fn record(part: &mut OnceYesPart, entry: &CountedOnceYes) -> Result<(), Refusal>
     )
 }
 
-fn populated(count: u64) -> Result<OnceYesPart, TestCaseError> {
-    let mut part = OnceYesPart::default();
-    for slot in 0..count {
-        prop_assert!(record(&mut part, &packet(slot)).is_ok());
-    }
-    Ok(part)
-}
-
 fn check_indexes(part: &OnceYesPart, entry: &CountedOnceYes) -> TestCaseResult {
     prop_assert_eq!(part.get(&entry.act), Some(entry));
     prop_assert_eq!(part.for_ask(&entry.yes.ask), Some(entry));
@@ -71,17 +63,6 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
-
-    #[test]
-    fn distinct_records_agree_across_all_three_indexes(count in 1u64..13) {
-        let part = populated(count)?;
-        let mut expected: Vec<_> = (0..count).map(packet).collect();
-        expected.sort_by_key(|entry| entry.act);
-        prop_assert!(part.all().eq(expected.iter()));
-        for entry in &expected {
-            check_indexes(&part, entry)?;
-        }
-    }
 
     #[test]
     fn clashing_records_are_refused_and_change_nothing(base in 0u64..1000, other in 0u64..1000) {
@@ -135,36 +116,40 @@ proptest! {
     }
 
     #[test]
-    fn first_spender_wins_and_unknown_spend_changes_nothing(
-        (count, victim) in (2u64..10).prop_flat_map(|n| (Just(n), 0..n)),
-        seed in any::<u64>(),
+    fn spending_in_index_order_skips_nonmatches_and_keeps_the_first_spender(
+        count in 1u64..13, seed in any::<u64>(),
     ) {
-        let mut part = populated(count)?;
-        let first = id("spender-one", seed);
-        let second = id("spender-two", seed);
+        let mut part = OnceYesPart::default();
+        let mut entries: Vec<_> = (0..count).map(packet).collect();
+        for entry in &entries {
+            prop_assert!(record(&mut part, entry).is_ok());
+        }
+        entries.sort_by_key(|entry| entry.act);
+        prop_assert!(part.all().eq(entries.iter()));
+        for entry in &entries {
+            check_indexes(&part, entry)?;
+        }
+
+        let mut first = id("spender-one", seed);
+        let mut second = id("spender-two", seed);
         let before = part.clone();
         prop_assert!(!part.spend(id("unknown-act", seed), first));
         prop_assert_eq!(&part, &before);
-        let entry = CountedOnceYes { spent_by: Some(first), ..packet(victim) };
-        prop_assert!(part.spend(entry.act, first));
-        check_indexes(&part, &entry)?;
-        prop_assert!(!part.spend(entry.act, second));
-        check_indexes(&part, &entry)?;
-        prop_assert_ne!(part.find_unspent(|_| true), Some(entry.act));
-        prop_assert!(part.spend(id("act", (victim + 1) % count), second));
-    }
-
-    #[test]
-    fn find_unspent_is_smallest_unspent_matching_entry(count in 1u64..13) {
-        let mut part = populated(count)?;
-        let mut owners: Vec<_> = (0..count).step_by(2).map(|slot| id("act", slot)).collect();
-        owners.sort();
         prop_assert_eq!(part.find_unspent(|_| false), None);
-        for act in owners {
-            prop_assert_eq!(part.find_unspent(|e| e.approver_is_owner), Some(act));
-            prop_assert!(part.spend(act, id("spender", 7)));
+        for owner in [true, false] {
+            let matches = |e: &CountedOnceYes| e.approver_is_owner == owner;
+            for entry in entries.iter_mut().filter(|e| matches(e)) {
+                prop_assert_eq!(part.find_unspent(matches), Some(entry.act));
+                prop_assert!(part.spend(entry.act, first));
+                entry.spent_by = Some(first);
+                check_indexes(&part, entry)?;
+                prop_assert!(!part.spend(entry.act, second));
+                check_indexes(&part, entry)?;
+                prop_assert_ne!(part.find_unspent(|_| true), Some(entry.act));
+                std::mem::swap(&mut first, &mut second);
+            }
+            prop_assert_eq!(part.find_unspent(matches), None);
         }
-        prop_assert_eq!(part.find_unspent(|e| e.approver_is_owner), None);
     }
 
     #[test]

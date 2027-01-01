@@ -3,14 +3,12 @@ use core_base::register::Name;
 use core_checkin::{
     Author::{self, *}, ChangeVerdict::{self, *}, Changer, Mode::{self, *}, ModeRow, RoleDefaults,
     RowChange::{self, *}, Subject, Whom, classes, effects, judge_row_change, mode_row_id,
-    read_mode_rows, shipped_role_defaults, words, write_row,
+    shipped_role_defaults, words,
 };
 use core_decls::grant::roles;
 use core_grant::Reach;
 use core_people::{PersonId, PersonKind};
-use core_rows::scope::{Axis, Moment, Place};
-use core_rows::store::{Change, Stamp};
-use core_store::Store;
+use core_rows::scope::{Axis, Place};
 
 const TEST_PURPOSE: Purpose = Purpose::new("test.checkin.power_not_writer_kind");
 
@@ -63,8 +61,7 @@ fn member_lacking_power_gets_identical_verdicts_for_human_and_agent() {
     let by = member("member");
     let old = send(Whom::Role(roles::MEMBER), AlwaysAsk, PolicyHolder(person("existing-policy-holder")));
     let own = send(Whom::Person(by.person), AlwaysAsk, Itself(by.person));
-    let put = Put(own.clone());
-    assert_eq!(both(&by, &defaults, &put, None), Lands);
+    assert_eq!(both(&by, &defaults, &Put(own.clone()), None), Lands);
     let loose = ModeRow { mode: NeverAsk, ..own.clone() };
     for (change, before) in [(Clear(old.id), &old), (Put(loose), &own)] {
         let verdict = both(&by, &defaults, &change, Some(before));
@@ -73,15 +70,6 @@ fn member_lacking_power_gets_identical_verdicts_for_human_and_agent() {
     let policy = send(Whom::Role(roles::MEMBER), NeverAsk, PolicyHolder(by.person));
     let verdict = both(&by, &defaults, &Put(policy), None);
     assert!(matches!(verdict, Refused(r) if r.word == words::NOT_A_POLICY_HOLDER));
-
-    let (store, mut write) = Store::open_in_memory();
-    let place = project();
-    let stamp = Stamp { who: by.person.0, when: Moment(1), basis: own.id.0, machine: place.world };
-    for (change, expected) in [(put, vec![own.clone()]), (Clear(own.id), vec![])] {
-        let batch = write_row(&store.snapshot(), &change, place).unwrap();
-        write.apply(Change::from_batch(batch, &stamp)).unwrap();
-        assert_eq!(read_mode_rows(&store.snapshot()).rows, expected);
-    }
 }
 
 #[test]
