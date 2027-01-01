@@ -5,7 +5,7 @@ use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::types::{CallId, CallReq};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, Reach, powers};
+use core_pack_api::decls::grant::{GrantId, Holder, Reach, powers};
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place, level};
@@ -97,13 +97,16 @@ impl Home {
         home
     }
 
-    pub fn grant(&mut self, powers: &[Name]) {
-        self.vault.give(
-            Holder::person(self.resident.person),
-            None,
-            powers,
-            Reach::At(self.desk),
-        );
+    pub fn unattended(setup: Setup) -> Self {
+        let mut home = Self::open(setup);
+        home.vault.never_ask_for_reversible_work();
+        home
+    }
+
+    pub fn grant(&mut self, powers: &[Name]) -> GrantId {
+        let resident = Holder::person(self.resident.person);
+        self.vault
+            .grant(resident, None, powers, Reach::At(self.desk))
     }
 
     pub fn call<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T) -> O {
@@ -173,9 +176,7 @@ Run watch.py.
                 path: "watch.py".into(),
                 bytes: serde_json::to_vec(&script).unwrap(),
             }],
-            protected: false,
-            shipped_by: None,
-            written_from: vec![],
+            ..Default::default()
         };
         let saved: Saved = self.call(pack_skills::verbs::SAVE, &args);
         let skill = saved.skill;

@@ -181,8 +181,7 @@ fn a_paused_timer_does_not_fire_and_a_disarmed_one_is_not_listed_as_due() {
 
 #[test]
 fn one_read_lists_every_timer_of_a_place_with_next_due_and_last_firing() {
-    let mut home = Home::open(Setup::Alarms);
-    home.vault.never_ask_for_reversible_work();
+    let mut home = Home::unattended(Setup::Alarms);
     let shed = home.vault.start_project("shed", log_place().world);
     let owner = home.vault.owner_person().0;
     let resident = home.resident.person.0;
@@ -243,7 +242,10 @@ fn no_bound_on_count_or_period_by_default_and_a_place_setting_may_set_one() {
     let mut home = Home::open(Setup::Alarms);
     let tomorrow = home.vault.now() + DAY;
     let often = arm_args("count", every(1, tomorrow));
-    let armed: Vec<TimerSet> = (0..40).map(|_| home.call(verbs::ARM, &often)).collect();
+    let first: TimerSet = home.call(verbs::ARM, &often);
+    for _ in 1..40 {
+        let _: TimerSet = home.call(verbs::ARM, &often);
+    }
 
     let Axis::One(project) = home.desk.project else {
         panic!("the desk is a project")
@@ -258,7 +260,7 @@ fn no_bound_on_count_or_period_by_default_and_a_place_setting_may_set_one() {
 
     assert_eq!(home.refused(verbs::ARM, &often), words::PERIOD_TOO_SHORT);
     let oftener = ChangeArgs {
-        timer: armed[0].timer,
+        timer: first.timer,
         words: None,
         when: Some(every(HOUR - 1, tomorrow)),
     };
@@ -268,7 +270,7 @@ fn no_bound_on_count_or_period_by_default_and_a_place_setting_may_set_one() {
     );
     let hourly = arm_args("count", every(HOUR, tomorrow));
     assert_eq!(home.refused(verbs::ARM, &hourly), words::TOO_MANY);
-    home.turn(verbs::DISARM, armed[0].timer);
+    home.turn(verbs::DISARM, first.timer);
     let _: TimerSet = home.call(verbs::ARM, &hourly);
     assert_eq!(home.refused(verbs::ARM, &hourly), words::TOO_MANY);
 
@@ -278,8 +280,7 @@ fn no_bound_on_count_or_period_by_default_and_a_place_setting_may_set_one() {
 
 #[test]
 fn a_watch_carries_values_across_firings_and_only_wakes_at_the_threshold() {
-    let mut h = Home::open(Setup::Watches);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::Watches);
     let program = h.program(h.resident, Script::Count);
     let timer = h.watch(program, every(HOUR, h.due().0), vec![], None);
     for value in ["1", "2", "3", "4"] {
@@ -310,8 +311,7 @@ fn a_missing_or_corrupt_watch_is_listed_but_refused_before_execution() {
     use pack_timers::kinds::{OCCURRENCE, WATCH};
 
     for state in [None, Some(vec![0xff])] {
-        let mut h = Home::open(Setup::Watches);
-        h.vault.never_ask_for_reversible_work();
+        let mut h = Home::unattended(Setup::Watches);
         let program = h.program(h.resident, Script::Count);
         let due = h.due();
         let plain = h.arm("ordinary", Trigger::At(Moment(due.0 + 20_000)));
@@ -395,8 +395,7 @@ fn assert_failed(answer: Option<WatchAnswer>, reason: &str) {
 
 #[test]
 fn a_watch_wakes_on_the_first_failure_of_each_streak() {
-    let mut h = Home::open(Setup::Watches);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::Watches);
     let program = h.program(h.resident, Script::Flaky);
     let timer = h.watch(program, every(HOUR, h.due().0), vec![], Some("initial"));
 
@@ -424,8 +423,7 @@ fn a_watch_wakes_on_the_first_failure_of_each_streak() {
 
 #[test]
 fn a_watch_cannot_approve_its_own_write() {
-    let mut h = Home::open(Setup::Watches);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::Watches);
     h.vault.always_ask_for_effect(NOTE_ROWS);
     h.grant(&[PUT]);
     let program = h.program(h.resident, Script::Write);
@@ -439,8 +437,7 @@ fn a_watch_cannot_approve_its_own_write() {
 
 #[test]
 fn a_watch_cannot_run_as_another_person() {
-    let mut h = Home::open(Setup::Watches);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::Watches);
     let other = h.vault.let_in_agent("other", Some(h.desk));
     h.vault.name_agent(other.person);
     let record = h.program(h.resident, Script::Wake);
@@ -475,8 +472,7 @@ fn a_watch_cannot_run_as_another_person() {
     assert_eq!(list[0].armer, h.resident.person.0);
 
     // The Gate also binds the program to its armer for packs that omit their own check.
-    let mut probe = Home::open(Setup::Probe(Job::Armer));
-    probe.vault.never_ask_for_reversible_work();
+    let mut probe = Home::unattended(Setup::Probe(Job::Armer));
     let other = probe.vault.let_in_agent("other", Some(probe.desk));
     probe.vault.name_agent(other.person);
     for who in [other.person, probe.resident.person] {
@@ -497,8 +493,7 @@ fn a_watch_cannot_run_as_another_person() {
 
 #[test]
 fn a_skill_watch_can_read_under_the_armers_grant_alone() {
-    let mut h = Home::open(Setup::ExplicitGrants);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::ExplicitGrants);
     assert!(!declaration().grant_asked.powers.contains(&LIST));
     let _: Id = h.vault.owner(PUT, &"heron on the roof", h.desk);
     h.grant(&[LIST]);
@@ -518,8 +513,7 @@ fn a_skill_watch_can_read_under_the_armers_grant_alone() {
 
 #[test]
 fn a_watch_cannot_use_the_packs_read_or_wake_grants() {
-    let mut h = Home::open(Setup::ExplicitGrants);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::ExplicitGrants);
     h.vault
         .give(pack_holder(&PACK), None, &[LIST], Reach::At(h.desk));
     let at = h.due();
@@ -547,15 +541,9 @@ fn a_watch_cannot_use_the_packs_read_or_wake_grants() {
 
 #[test]
 fn power_lost_between_firings_keeps_the_last_value_and_wakes_the_armer_once() {
-    let mut h = Home::open(Setup::ExplicitGrants);
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::ExplicitGrants);
     let _: Id = h.vault.owner(PUT, &"morning tea", h.desk);
-    let grant = h.vault.grant(
-        Holder::person(h.resident.person),
-        None,
-        &[LIST],
-        Reach::At(h.desk),
-    );
+    let grant = h.grant(&[LIST]);
     let program = h.program(h.resident, Script::Poll);
     let timer = h.watch(program, every(HOUR, h.due().0), vec![LIST], None);
     h.vault.tick_after(HOUR);
@@ -578,8 +566,7 @@ fn power_lost_between_firings_keeps_the_last_value_and_wakes_the_armer_once() {
 
 #[test]
 fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
-    let mut h = Home::open(Setup::Probe(Job::Plain));
-    h.vault.never_ask_for_reversible_work();
+    let mut h = Home::unattended(Setup::Probe(Job::Plain));
     h.grant(&[LIST, ARM, PROGRAM, READ]);
     let program = h.program(h.resident, Script::Read);
     let at = h.due();
@@ -629,16 +616,10 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
         assert_eq!(h.vault.open_asks().len(), 1);
         assert_eq!(wakes_in(&mut h.vault).len(), times.len() - 1);
         assert_eq!(h.run_count(), times.len());
-        assert_eq!(
-            h.runner
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|r| r.at)
-                .collect::<Vec<_>>(),
-            times
-        );
+        {
+            let runs = h.runner.0.lock().unwrap();
+            assert!(runs.iter().map(|r| r.at).eq(times.iter().copied()));
+        }
 
         h.vault.machine.later(10_000);
         if allow {
