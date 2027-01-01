@@ -428,6 +428,34 @@ fn active_descriptors_exclude_inactive_packs_and_malformed_keys() {
         names(&b),
         [Name::new("alpha.do_thing"), Name::new("machine.set_name")]
     );
+
+    // CoreFacts exposes the exact same ordered descriptors through its `folded` and `tables` fields.
+    let facts = crate::types::CoreFacts {
+        folded: &b.m.folded,
+        tables: &b.m.tables,
+        machine: tid("copy"),
+        copy: core_rows::replica::CopyState {
+            storage: tid("copy"),
+            joined: true,
+        },
+        times: crate::types::Times {
+            recording: Moment(100),
+            authority: Moment(100),
+        },
+        signer: None,
+        large_bytes_of: &|_| Vec::new(),
+        called_by: None,
+        parent_fields: &[],
+        children_in_vault: &|_, _| Vec::new(),
+        live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
+        grant_basis: core_decls::grant::GrantBasis::None,
+        heard_rows: None,
+        person_labels_of: &|_| None,
+    };
+    let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
+    let from_folded: Vec<ActPowerDescriptor> =
+        b.m.folded.active_act_power_descriptors(&b.m.tables).collect();
+    assert_eq!(from_facts, from_folded);
 }
 
 #[test]
