@@ -314,14 +314,6 @@ fn carried<'a>(units: &'a [Unit], key: &RowKey) -> &'a CarriedRow {
     r
 }
 
-fn changes(c: &Copy, after: u64) -> BTreeSet<RowKey> {
-    c.store
-        .feed_since(after)
-        .into_iter()
-        .map(|e| e.key)
-        .collect()
-}
-
 fn full(a: &Copy, v: &Vault, b: &Copy) -> Vec<Unit> {
     units_for_peer(&a.view(), &v.machines, &v.full(b.me), None)
 }
@@ -368,7 +360,7 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
     {
         let before = a.view().seq();
         let rows = sample(&mut a, place, tag, start);
-        let keys = changes(&a, before);
+        let keys = a.changed_keys_since(before);
         for k in rows.derived() {
             assert!(keys.contains(k) && keys.contains(&lineage_key(k)));
         }
@@ -376,7 +368,7 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
         rows.check(&b);
         let before = a.view().seq();
         redaction(&mut a, redact_at, &rows.source);
-        let keys = changes(&a, before);
+        let keys = a.changed_keys_since(before);
         assert!(keys.contains(&lineage_key(&rows.plan)));
         send(&a, &mut b, &keys);
         for k in rows.derived() {
@@ -531,7 +523,7 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
     initial.take_all(&v, a.me, &all);
     let mut updated = machine("b");
     let peer = v.full(updated.me);
-    let (units, _) = units_for_rows(&a.view(), &v.machines, &peer, None, &changes(&a, 0));
+    let (units, _) = units_for_rows(&a.view(), &v.machines, &peer, None, &a.changed_keys_since(0));
     updated.take_all(&v, a.me, &units);
     let replaced = replacement(&a, &v, 90);
     for b in [&initial, &updated, &replaced] {
@@ -595,7 +587,7 @@ fn a_narrow_carriage_and_a_shallow_machine_still_get_a_row_at_the_logs_place_and
     let w2 = sample(&mut a, world("w2"), "w2", 30);
     a.write(50, record_holding(&a.view(), &holding(Some(Moment(50)))));
     let key = RowKey::by_id(crate::TABLE_HOLDING, a.me.0);
-    let changed = changes(&a, 0);
+    let changed = a.changed_keys_since(0);
     let view = a.view();
     for (name, wants) in peers {
         let all = units_for_peer(&view, &v.machines, &wants, None);

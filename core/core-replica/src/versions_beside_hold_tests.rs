@@ -13,12 +13,10 @@ use crate::versions_beside::{
 use crate::{KIND_DELETE_MARK, TABLE_DELETE_MARK, draft_in_form, words};
 use core_base::register::{Name, Register};
 
-use core_memory::shapes::{
-    KIND_DELETE_MARK as MEM_KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_LINEAGE,
-};
+use core_memory::shapes::{KIND_DELETE_MARK as MEM_KIND_DELETE_MARK, KIND_ERASE_MARK};
 use core_memory::{
     Body, Lineage, Mark, PresenceState, SealCause, SourceMark, entity_key, holders_key,
-    lineage_key, lineage_of, mark_key_of,
+    lineage_draft, lineage_key, lineage_of, mark_key_of,
 };
 use core_rows::memory::{
     ClaimId, EntityBody, EntityId, Holder, Holders, KIND_HOLDERS, TABLE_CLAIM, TABLE_ENTITY,
@@ -80,25 +78,6 @@ fn stamp_of(machine: &str, who: &str, when: u64, basis: &str) -> Stamp {
     }
 }
 
-fn lineage_row(place: Place, stamp: Stamp, lin: &Lineage, readers: Option<Readers>) -> Row {
-    Row::new(
-        KIND_LINEAGE,
-        place,
-        stamp,
-        postcard::to_allocvec(lin).expect("lineage encodes"),
-    )
-    .with_readers(readers)
-}
-
-fn holders_row(place: Place, stamp: Stamp, named: Vec<Holder>) -> Row {
-    Row::new(
-        KIND_HOLDERS,
-        place,
-        stamp,
-        postcard::to_allocvec(&Holders { named }).expect("holders encode"),
-    )
-}
-
 fn written(machine: &str, at: u64) -> Stamp {
     stamp_of(machine, machine, at, "act")
 }
@@ -127,14 +106,22 @@ fn clock(key: &RowKey, stamp: Stamp, stamps: &[Stamp]) -> (RowKey, Row) {
 }
 
 fn lineage(key: &RowKey, stamp: Stamp, lin: &Lineage) -> (RowKey, Row) {
-    (lineage_key(key), lineage_row(world("w1"), stamp, lin, None))
+    lineage_draft(key, world("w1"), lin).stamped(&stamp)
+}
+
+fn holders_at(key: &RowKey, place: Place, stamp: Stamp, holders: Holders) -> (RowKey, Row) {
+    Draft::of(holders_key(key), KIND_HOLDERS, place, &holders).stamped(&stamp)
 }
 
 fn held_by(key: &RowKey, stamp: Stamp, person: &str) -> (RowKey, Row) {
-    (
-        holders_key(key),
-        holders_row(world("w1"), stamp, vec![Holder::Person(id(person))]),
-    )
+    holders_at(key, world("w1"), stamp, Holders::of_writer(id(person)))
+}
+
+fn companions(key: &RowKey, stamp: Stamp, holder: &str) -> [(RowKey, Row); 2] {
+    [
+        lineage(key, stamp, &Lineage::default()),
+        held_by(key, stamp, holder),
+    ]
 }
 
 fn restricted_lineage(source: &str) -> Lineage {
@@ -146,9 +133,9 @@ fn restricted_lineage(source: &str) -> Lineage {
 }
 
 fn restricted(key: &RowKey, stamp: Stamp, lineage: &Lineage) -> [(RowKey, Row); 2] {
-    let readers = Some(Readers::named([id("alice")]));
-    let lin = lineage_row(world("w1"), stamp, lineage, readers);
-    [(lineage_key(key), lin), held_by(key, stamp, "alice")]
+    let lin = lineage_draft(key, world("w1"), lineage)
+        .with_readers(Some(Readers::named([id("alice")])));
+    [lin.stamped(&stamp), held_by(key, stamp, "alice")]
 }
 
 #[track_caller]
@@ -341,15 +328,24 @@ fn deletion_at(key: &RowKey, place: Place, stamp: Stamp) -> MarkUnit {
 }
 
 fn memory_delete(key: &RowKey, place: Place, stamp: Stamp, by_retention: bool) -> MarkUnit {
+    let (key, row) = memory_delete_row(key, place, stamp, Some(BS_ENTITY), by_retention);
+    MarkUnit::new(key, row)
+}
+
+fn memory_delete_row(
+    key: &RowKey,
+    place: Place,
+    stamp: Stamp,
+    kind: Option<Name>,
+    by_retention: bool,
+) -> (RowKey, Row) {
     let mark = Mark::Deleted {
         at: stamp.when,
         by_retention,
         parts: vec![],
-        kind: Some(BS_ENTITY),
+        kind,
     };
-    let (key, row) =
-        Draft::of(mark_key_of(key), MEM_KIND_DELETE_MARK, place, &mark).stamped(&stamp);
-    MarkUnit::new(key, row)
+    Draft::of(mark_key_of(key), MEM_KIND_DELETE_MARK, place, &mark).stamped(&stamp)
 }
 
 fn deletion_history(delete: Stamp, seen: &[Stamp]) -> VersionsSeen {

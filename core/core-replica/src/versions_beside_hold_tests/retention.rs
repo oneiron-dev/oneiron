@@ -269,14 +269,8 @@ fn erased_sibling_never_returns_or_advances_the_clock_outside_carriage() {
             (key.clone(), old.clone()),
             seen_draft(&key, place, &history(&[local, c10.stamp])).stamped(&local),
             version_beside_row(&key, &c10),
-            (
-                lineage_key(&sibling),
-                lineage_row(secret, c10.stamp, &derived_from(&src), None),
-            ),
-            (
-                holders_key(&sibling),
-                holders_row(secret, c10.stamp, vec![Holder::Person(id("carol"))]),
-            ),
+            lineage_draft(&sibling, secret, &derived_from(&src)).stamped(&c10.stamp),
+            holders_at(&sibling, secret, c10.stamp, Holders::of_writer(id("carol"))),
         ]);
         let mut fresh = vec![Unit::EraseMark(erase.clone())];
         let incoming = fresh_write.map(|s| version_at(&key, shared, s, "replacement"));

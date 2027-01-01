@@ -4,7 +4,7 @@ use crate::behind::{fresh_state_for, move_copy, take_replacement, take_replaceme
 use crate::holding::Carriage;
 use crate::life::{BehindMove, BehindState};
 use crate::merge::{MergeRule, Merged, merge_rows};
-use crate::tests::{Copy, MEMO, NOTE, Vault, memo, mid, note_key, pack_kinds, registered, row_by, world};
+use crate::tests::{Copy, MEMO, NOTE, Vault, mid, note_key, pack_kinds, registered, row_by, world};
 use crate::unit::{MarkUnit, Unit};
 use crate::{TABLE_CONFLICT, units_for_peer};
 use core_base::register::Name;
@@ -31,8 +31,7 @@ fn mark_unit(of: &Copy, marked: &RowKey) -> Unit {
 fn a_delete_and_an_erase_that_arrive_take_what_the_kinds_declare_in_both_orders() {
     let v = Vault::of(&["a", "b", "c"]);
     let mut a = machine("a");
-    let (memo_key, batch) = memo(&a, 10, "m1", "words a person takes back");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "words a person takes back");
     let first = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
     // C erases independently of A’s delete.
     let mut c = machine("c");
@@ -68,8 +67,7 @@ fn a_fresh_state_with_an_erase_takes_what_the_kinds_declare_on_the_machine_behin
     let mut v = Vault::of(&["a", "b"]);
     v.machines.set_home(mid("a"));
     let mut a = machine("a");
-    let (memo_key, batch) = memo(&a, 10, "m1", "erased while B was away");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "erased while B was away");
     let first = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
     let (_, erase) = erase_taken(&a.view(), &a.cx(30), &memo_key).expect("A erases the memo");
     a.write(30, erase);
@@ -98,9 +96,7 @@ fn a_fresh_state_with_an_erase_takes_what_the_kinds_declare_on_the_machine_behin
 }
 
 fn mark_row(machine: &str, at: u64, mark: &Mark) -> Row {
-    let mut row = row_by(machine, at, Name::new("memory.mark"), world("w1"), "");
-    row.body = postcard::to_allocvec(mark).expect("a mark encodes");
-    row
+    row_by(machine, at, Name::new("memory.mark"), world("w1"), mark)
 }
 
 fn joined(key: &RowKey, x: &Row, y: &Row) -> Mark {

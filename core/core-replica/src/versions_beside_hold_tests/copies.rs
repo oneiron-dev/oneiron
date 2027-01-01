@@ -22,13 +22,6 @@ enum Local {
     Sent,
 }
 
-fn companions(key: &RowKey, stamp: Stamp, holder: &str) -> [(RowKey, Row); 2] {
-    [
-        lineage(key, stamp, &Lineage::default()),
-        held_by(key, stamp, holder),
-    ]
-}
-
 /// Deliver the same version graph through live replacement, a sealed image or a signed archive.
 fn transfer(
     route: Route,
@@ -169,7 +162,7 @@ fn exercise(route: Route, local: Local, explicit_delete: bool) {
                 let old = stamp_of("a", "alice", 3, "old");
                 let mut seen = history(&[old]);
                 seen.seen.insert(id("x"), Moment(2));
-                let mut rows = companions(key, old, "carol").to_vec();
+                let mut rows = Vec::from(companions(key, old, "carol"));
                 rows.push((key.clone(), version(key, old, "sent")));
                 rows.push(seen_draft(key, w, &seen).stamped(&old));
                 live.seed(rows);
@@ -194,9 +187,9 @@ fn exercise(route: Route, local: Local, explicit_delete: bool) {
         let mut with = vec![];
         for row in [version(&partial, c10, "beside"), survivor.clone()] {
             let (key, outer) = version_beside_row(&partial, &row);
-            let holders = holders_row(w, row.stamp, vec![Holder::Person(row.stamp.who)]);
-            with.push((key.clone(), outer));
-            with.push((holders_key(&key), holders));
+            let holders = holders_at(&key, w, row.stamp, Holders::of_writer(row.stamp.who));
+            with.push((key, outer));
+            with.push(holders);
         }
         with.push(seen_draft(&partial, w, &seen).stamped(&e25));
         let row = version(&partial, a15, "target");
@@ -363,7 +356,7 @@ fn each_version_keeps_its_own_lineage_holders_and_readers_across_copies() {
                 } else {
                     peer.stamp
                 };
-                companions(&key, stamp, "bob").to_vec()
+                companions(&key, stamp, "bob").into()
             };
             incoming.push(carried(&key, &peer, with));
             cases.push((key, own, peer, bare));
@@ -571,12 +564,9 @@ fn identical_bodies_deduplicate_only_when_their_readers_also_agree() {
             let new = version(&key, b20, "same").with_readers(new_readers.clone());
             let [lineage, held] = companions(&key, a10, "alice");
             live.seed([(key.clone(), old.clone()), lineage, held]);
-            let lin = lineage_row(world("w1"), b20, &private, new_readers);
-            fresh.push(carried(
-                &key,
-                &new,
-                vec![(lineage_key(&key), lin), held_by(&key, b20, "bob")],
-            ));
+            let lin = lineage_draft(&key, world("w1"), &private).with_readers(new_readers);
+            let with = vec![lin.stamped(&b20), held_by(&key, b20, "bob")];
+            fresh.push(carried(&key, &new, with));
             cases.push((key, old, new));
         }
         let after = transfer(route, &mut live, fresh, &BTreeSet::new());
@@ -663,13 +653,7 @@ fn restore_obeys_each_kinds_policy_for_the_whole_version_group() {
 fn delete_rows(key: &RowKey, stamp: Stamp, kind: Option<Name>) -> Vec<(RowKey, Row)> {
     let w = world("w1");
     let mark = if key.table == TABLE_ENTITY {
-        let mark = Mark::Deleted {
-            at: stamp.when,
-            by_retention: false,
-            parts: vec![],
-            kind,
-        };
-        Draft::of(mark_key_of(key), MEM_KIND_DELETE_MARK, w, &mark).stamped(&stamp)
+        memory_delete_row(key, w, stamp, kind, false)
     } else {
         let d = deletion(key, stamp);
         (d.key, d.mark)

@@ -1,6 +1,4 @@
-//! Need G48: the layout operations of a document, made apart on two machines, meet through `receive` as ordinary
-//! rows, and both machines read one layout by Memory's ONE fold: cells set apart both stand, and a child moved on
-//! one machine and taken out on the other is not brought back.
+//! G48. Concurrent cell edits survive on both peers. Removing a child wins over moving it.
 
 use crate::behind::units_for_peer;
 use crate::tests::*;
@@ -18,8 +16,7 @@ fn deck() -> KindDecl {
 
 #[test]
 fn layout_operations_made_apart_meet_through_receive_and_fold_alike() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
+    let (v, mut a, mut b) = Vault::indexed_pair();
     let e = EntityId::of(&[b"deck one"]);
     a.write(10, put_entity(&a.view(), &deck(), &a.cx(10), e, world("w1"), &EntityBody::new(PAGE, "a deck"), &[]).expect("the entity"));
     let first = DocumentChange { offset: 0, remove: 0, insert: "deck".into(), source: Source::UserStated, written_from: vec![] };

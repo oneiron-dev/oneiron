@@ -10,33 +10,13 @@ use crate::tests::*;
 use crate::unit::Unit;
 use core_memory::index;
 use core_memory::shapes::{KIND_RECORD, TABLE_MARK};
-use core_rows::memory::{NewRecord, Source, record_key};
-use core_memory::{Mark, erase_begin, lineage_of, mark_of, purge, put_record};
+use core_memory::{Mark, erase_begin, lineage_of, mark_of, purge};
 use core_base::register::Name;
 use core_rows::scope::Moment;
 use core_secret::{FileKey, Keystore};
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, View};
+use core_rows::store::{Batch, Draft, RowKey, View};
 use core_vault::{ActBody, SignedAct, VaultId};
-use std::collections::{BTreeMap, BTreeSet};
-
-fn record_kind() -> KindDecl {
-    core_memory::kinds().into_iter().find(|k| k.name == KIND_RECORD).expect("Memory declares its record")
-}
-
-fn derived(c: &Copy, at: u64, origin: &str, text: &str, from: &RowKey, kind: &KindDecl) -> (RowKey, Batch) {
-    let new = NewRecord {
-        place: world("w1"),
-        text: text.into(),
-        fields: BTreeMap::new(),
-        source: Source::Inferred,
-        level: 0,
-        written_from: vec![from.clone()],
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let (rid, batch) = put_record(&c.view(), kind, &c.cx(at), new).expect("the derived record is put");
-    (record_key(rid), batch)
-}
+use std::collections::BTreeSet;
 
 fn erase_on(a: &mut Copy, v: &Vault, key: &RowKey, at: u64) -> Vec<Unit> {
     let (_, first) = erase_begin(&a.view(), &a.cx(at), key).expect("the erase begins");
@@ -100,12 +80,8 @@ fn join_on_word(x: &mut Copy, at: u64) {
 fn an_eviction_takes_the_shared_counts_back_once_for_all_its_rows() {
     let v = Vault::of(&["a", "b"]);
     let mut a = Copy::new("a", true, true);
-    let mut keys = Vec::new();
-    for (origin, text) in [("m1", "first words"), ("m2", "second words")] {
-        let (k, batch) = memo(&a, 10, origin, text);
-        a.write(10, batch);
-        keys.push(k);
-    }
+    let keys = [("m1", "first words"), ("m2", "second words")]
+        .map(|(origin, text)| a.write_memo(10, origin, text));
     let mut before = Copy::new("b", true, true);
     let mut after = Copy::new("b", true, true);
     exchange(&v, &a, &mut before);
@@ -133,20 +109,18 @@ fn an_eviction_takes_the_shared_counts_back_once_for_all_its_rows() {
 fn erase_on_receiving_peer(b_knows_pack: bool) {
     let v = Vault::of(&["a", "b", "c"]);
     let mut a = Copy::new("a", true, true);
-    let (r, batch) = memo(&a, 10, "r1", "the words to be erased");
-    a.write(10, batch);
+    let r = a.write_memo(10, "r1", "the words to be erased");
     let mut b = Copy::new("b", b_knows_pack, true);
     let mut c = Copy::new("c", true, true);
     exchange(&v, &a, &mut b);
     exchange(&v, &a, &mut c);
     assert_eq!(has_entries(&b, &r), b_knows_pack, "B indexes A's row only when it knows its kind");
 
-    let (d, batch) = derived(&b, 20, "d1", "what B derived", &r, &record_kind());
-    b.write(20, batch);
+    let record = crate::tests_third_pass::memory_kind(KIND_RECORD);
+    let d = b.write_derived(20, &record, "d1", "what B derived", &r);
     assert!(has_entries(&b, &d), "B indexes its own derived row");
     exchange(&v, &b, &mut c);
-    let (d2, batch) = derived(&c, 21, "d2", "what C derived", &r, &memo_kind());
-    c.write(21, batch);
+    let d2 = c.write_derived(21, &memo_kind(), "d2", "what C derived", &r);
     exchange(&v, &c, &mut b);
     assert!(b.view().get(&d2).is_some() && lineage_of(&b.view(), &d2).is_some());
 
@@ -198,8 +172,7 @@ fn the_first_proof_rows_derived_on_the_receiving_machine_go_also_when_it_does_no
 fn a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase() {
     let v = Vault::of(&["a", "x"]);
     let mut a = Copy::new("a", true, true);
-    let (r, batch) = memo(&a, 10, "r1", "words");
-    a.write(10, batch);
+    let r = a.write_memo(10, "r1", "words");
     a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"a note".to_string())));
     let mut x = landed_from(&a);
     assert!(!copy_state(&x.view()).joined, "restored, not joined");

@@ -22,8 +22,7 @@ fn put_derived(text: &str) -> Batch {
 #[test]
 fn a_delete_that_travels_takes_out_on_its_writer_what_its_mark_takes_out_on_a_peer() {
     for writes_again in ["a", "b"] {
-        let v = Vault::of(&["a", "b"]);
-        let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
+        let (v, mut a, mut b) = Vault::indexed_pair();
         let note = note_key("n1");
         act(&mut a, 10, put_derived("a note"));
         exchange(&v, &a, &mut b);
@@ -69,8 +68,7 @@ fn memorys_own_delete_of_a_packs_row_gets_no_second_mark_and_no_second_removal()
 #[test]
 fn a_write_over_a_row_that_stands_is_stamped_past_it_when_the_clock_went_back() {
     for deleted_before in [true, false] {
-        let v = Vault::of(&["a", "b"]);
-        let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+        let (v, mut a, mut b) = Vault::unindexed_pair();
         if deleted_before {
             act(&mut a, 10, put("a note"));
             let gone = delete(&a, &note_key("n1"));
@@ -121,8 +119,7 @@ fn assert_erased(c: &Copy) {
 
 #[test]
 fn a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     write_again(&mut a, put);
     exchange(&v, &a, &mut b);
     assert_eq!((text(&b), mark(&b)), (text(&a), mark(&a)));

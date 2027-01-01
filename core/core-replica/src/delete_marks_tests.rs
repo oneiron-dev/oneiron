@@ -9,8 +9,7 @@ use core_rows::store::{Batch, Draft, RowKey, View};
 
 #[test]
 fn a_plain_delete_reaches_a_second_machine_only_once_its_mark_is_made() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let note = note_key("n1");
     a.write(10, put("a note"));
     exchange(&v, &a, &mut b);
@@ -103,8 +102,7 @@ fn a_plain_put_over_a_record_that_stands_with_another_content_is_refused_and_the
 #[test]
 fn a_plain_row_deleted_and_put_again_with_another_content_passes_and_the_later_row_stands_on_both_machines()
  {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let note = note_key("n1");
     a.write(10, put("a note"));
     exchange(&v, &a, &mut b);

@@ -37,14 +37,10 @@ fn replacement_respects_delete_scope_with_or_without_explicit_history() {
             if explicit && place == shared {
                 let sibling = version_at(&key, shared, c8, "stale");
                 let slot = side(&key, c8);
-                let holders = vec![Holder::Person(id("carol"))];
                 with.extend([
                     version_beside_row(&key, &sibling),
-                    (
-                        lineage_key(&slot),
-                        lineage_row(shared, c8, &Lineage::default(), None),
-                    ),
-                    (holders_key(&slot), holders_row(shared, c8, holders)),
+                    lineage_draft(&slot, shared, &Lineage::default()).stamped(&c8),
+                    holders_at(&slot, shared, c8, Holders::of_writer(id("carol"))),
                     seen_draft(&key, shared, &history(&[a10, c8])).stamped(&a10),
                 ]);
             }
@@ -114,13 +110,9 @@ fn direct_and_cascading_deletes_preserve_versions_outside_carriage() {
         } else {
             ((*key).clone(), row.clone())
         };
-        let named = vec![Holder::Person(id("bob"))];
         live.seed([
-            (
-                lineage_key(&slot),
-                lineage_row(secret, row.stamp, &sealed, None),
-            ),
-            (holders_key(&slot), holders_row(secret, row.stamp, named)),
+            lineage_draft(&slot, secret, &sealed).stamped(&row.stamp),
+            holders_at(&slot, secret, row.stamp, Holders::of_writer(id("bob"))),
             (slot, value),
         ]);
     }
@@ -190,10 +182,9 @@ fn a_partial_replacement_cannot_discard_private_or_local_only_versions() {
         (local.clone(), local_row.clone()),
     ]);
     for (key, stamp) in [(&delete, b30), (&win, b30), (&slot, b10)] {
-        let named = vec![Holder::Person(id("bob"))];
         live.seed([
-            (lineage_key(key), lineage_row(secret, stamp, &sealed, None)),
-            (holders_key(key), holders_row(secret, stamp, named)),
+            lineage_draft(key, secret, &sealed).stamped(&stamp),
+            holders_at(key, secret, stamp, Holders::of_writer(id("bob"))),
         ]);
     }
 

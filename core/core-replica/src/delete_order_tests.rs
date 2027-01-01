@@ -40,8 +40,7 @@ pub(crate) fn mark_unit(machine: &str, at: u64, by_stamp: bool) -> Unit {
 
 #[test]
 fn a_row_a_body_deletes_is_gone_on_both_machines_and_written_again_later_it_stands_on_both() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let note = note_key("n1");
     act(&mut a, 10, put("a note"));
     exchange(&v, &a, &mut b);
@@ -104,8 +103,7 @@ fn a_mark_for_good_outranks_a_mark_ordered_by_stamps_and_of_two_ordered_by_stamp
 
 #[test]
 fn a_records_key_stays_out_for_good_and_a_put_under_it_is_refused_at_the_door() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let key = RowKey::new(RECEIPT, b"r1".to_vec());
     let receipt = |text: &str| Batch::new().put(Draft::of(key.clone(), RECEIPT, world("w1"), &text.to_string()));
     act(&mut a, 10, receipt("the receipt"));
@@ -130,8 +128,7 @@ fn a_records_key_stays_out_for_good_and_a_put_under_it_is_refused_at_the_door() 
 
 #[test]
 fn a_row_written_again_is_sent_beside_its_mark_and_a_fresh_state_lands_both() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let note = note_key("n1");
     act(&mut a, 10, put("a note"));
     exchange(&v, &a, &mut b);

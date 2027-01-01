@@ -123,6 +123,12 @@ pub(crate) fn record(m: MachineId, level: u8) -> MachineRecord {
 }
 
 impl Vault {
+    pub(crate) fn unindexed_pair() -> (Self, Copy, Copy) {
+        (Self::of(&["a", "b"]), Copy::new("a", true, false), Copy::new("b", true, false))
+    }
+    pub(crate) fn indexed_pair() -> (Self, Copy, Copy) {
+        (Self::of(&["a", "b"]), Copy::new("a", true, true), Copy::new("b", true, true))
+    }
     pub(crate) fn of(names: &[&str]) -> Vault {
         let mut machines = MachinePart::default();
         let mut carries = BTreeMap::new();
@@ -184,12 +190,37 @@ impl Copy {
     pub(crate) fn view(&self) -> Snapshot {
         self.store.snapshot()
     }
+    pub(crate) fn changed_keys_since(&self, after: u64) -> BTreeSet<RowKey> {
+        self.store.feed_since(after).into_iter().map(|entry| entry.key).collect()
+    }
     pub(crate) fn stamp(&self, at: u64) -> Stamp {
         Stamp { who: self.me.0, when: Moment(at), basis: id("act"), machine: self.me.0 }
     }
     pub(crate) fn write(&mut self, at: u64, batch: Batch) {
         let stamp = self.stamp(at);
         self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
+    }
+    pub(crate) fn write_memo(&mut self, at: u64, origin: &str, text: &str) -> RowKey {
+        let (key, batch) = memo(self, at, origin, text);
+        self.write(at, batch);
+        key
+    }
+    pub(crate) fn write_derived(
+        &mut self,
+        at: u64,
+        kind: &KindDecl,
+        origin: &str,
+        text: &str,
+        from: &RowKey,
+    ) -> RowKey {
+        let new = NewRecord {
+            source: Source::Inferred,
+            written_from: vec![from.clone()],
+            ..memo_body(origin, text)
+        };
+        let (rid, batch) = put_record(&self.view(), kind, &self.cx(at), new).expect("the derived record is put");
+        self.write(at, batch);
+        core_rows::memory::record_key(rid)
     }
     pub(crate) fn cx(&self, at: u64) -> WriteContext {
         WriteContext { writer: Writer { id: self.me.0, class: WriterClass::Human }, at: Moment(at) }
@@ -342,14 +373,15 @@ impl Owner {
     }
 }
 
-pub(crate) fn row_by(machine: &str, at: u64, kind: Name, place: Place, body: &str) -> Row {
-    Row {
-        kind,
-        place,
-        stamp: Stamp { who: id(machine), when: Moment(at), basis: id("act"), machine: id(machine) },
-        body: postcard::to_allocvec(&body).unwrap(),
-        readers: None,
-    }
+pub(crate) fn row_by<T: serde::Serialize + ?Sized>(
+    machine: &str,
+    at: u64,
+    kind: Name,
+    place: Place,
+    body: &T,
+) -> Row {
+    let stamp = Stamp { who: id(machine), when: Moment(at), basis: id("act"), machine: id(machine) };
+    Row::new(kind, place, stamp, postcard::to_allocvec(&body).unwrap())
 }
 
 #[track_caller]
@@ -371,8 +403,8 @@ pub(crate) fn delete_mark_unit(machine: &str, at: u64, key: &RowKey, place: Plac
     Unit::DeleteMark(MarkUnit::new(mark_key_in(TABLE_DELETE_MARK, key), mark))
 }
 
-pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batch) {
-    let new = NewRecord {
+fn memo_body(origin: &str, text: &str) -> NewRecord {
+    NewRecord {
         place: world("w1"),
         text: text.into(),
         fields: BTreeMap::new(),
@@ -381,7 +413,11 @@ pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batc
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
         occurred: None,
-    };
+    }
+}
+
+pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batch) {
+    let new = memo_body(origin, text);
     let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(at), new).expect("the record is put");
     (core_rows::memory::record_key(rid), batch)
 }
@@ -548,8 +584,7 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     let v = Vault::of(&["a", "b", "c"]);
     // A has the pack's declaration and the indexes; B has neither; C is an old copy that was away.
     let mut a = Copy::new("a", true, true);
-    let (memo_key, batch) = memo(&a, 10, "m1", "words to be erased");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "words to be erased");
     a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"kept".to_string())));
     assert!(!a.view().scan(&index::TABLE_ROW, b"").is_empty(), "A indexes the record");
 
@@ -643,8 +678,7 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     let mut v = Vault::of(&["a", "b"]);
     v.machines.set_home(mid("a"));
     let mut a = Copy::new("a", true, true);
-    let (memo_key, batch) = memo(&a, 10, "m1", "erased while B was away");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "erased while B was away");
     for (n, at) in [("n1", 11), ("n2", 12)] {
         a.write(at, Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &format!("{n} on a"))));
     }
@@ -1005,8 +1039,7 @@ fn rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged() {
 fn rp_11_a_machine_says_caught_up_only_after_both_sides_compared() {
     let v = Vault::of(&["a", "b"]);
     let mut a = Copy::new("a", true, true);
-    let (_, batch) = memo(&a, 10, "m1", "words");
-    a.write(10, batch);
+    a.write_memo(10, "m1", "words");
     a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
     let mut b = Copy::new("b", false, false);
     let fill = move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap();

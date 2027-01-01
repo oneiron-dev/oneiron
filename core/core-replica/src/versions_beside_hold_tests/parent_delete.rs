@@ -93,20 +93,14 @@ fn unsent_children_follow_only_the_parent_delete_that_stands() {
     let old = Row::new(BS_CLAIM, w, c10, b"beside".to_vec());
     let arrived = Row::new(BS_CLAIM, w, d28, b"fresh".to_vec());
     let slot = side(&rich, c10);
+    let [lin, held] = companions(&slot, c10, "carol");
     live.seed([
         clock(&rich, b32, &[a25, b32, c10]),
         version_beside_row(&rich, &old),
-        lineage(&slot, c10, &Lineage::default()),
-        held_by(&slot, c10, "carol"),
+        lin,
+        held,
     ]);
-    fresh.push(carried(
-        &rich,
-        &arrived,
-        vec![
-            lineage(&rich, d28, &Lineage::default()),
-            held_by(&rich, d28, "dave"),
-        ],
-    ));
+    fresh.push(carried(&rich, &arrived, companions(&rich, d28, "dave").into()));
     let mut unsent = BTreeSet::new();
     for (key, row, lin, _) in &expected {
         let [lineage, holders] = restricted(key, row.stamp, lin);

@@ -511,9 +511,7 @@ mod tests {
 
     #[test]
     fn take_row_drops_stale_thin_index_and_ignores_thin_index_when_entity_held() {
-        let v = Vault::of(&["a", "b"]);
-        let mut a = Copy::new("a", true, true);
-        let mut b = Copy::new("b", true, true);
+        let (v, mut a, mut b) = Vault::indexed_pair();
         let (_, key) = entity_at(&mut a, 10, "Ann Contact", world("w1"));
         let summary = thin_index_key(&key);
         let units =

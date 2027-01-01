@@ -24,22 +24,12 @@ fn a_delete_of_an_erased_entity_or_its_claim_cannot_reintroduce_metadata_or_requ
             Row::new(BS_CLAIM, w, stamp, b"claim".to_vec())
         };
         let deleted = written("b", at + 10);
-        let mark = Mark::Deleted {
-            at: deleted.when,
-            by_retention: false,
-            parts: vec![],
-            kind: Some(kind.clone()),
-        };
-        let (mk, row) =
-            Draft::of(mark_key_of(&key), MEM_KIND_DELETE_MARK, w, &mark).stamped(&deleted);
+        let (mk, row) = memory_delete_row(&key, w, deleted, Some(kind.clone()), false);
         let vector = deletion_history(deleted, &[stamp]);
         let slot = side(&key, stamp);
         let mut with = vec![version_beside_row(&key, &ghost)];
         if kind == BS_ENTITY {
-            with.extend([
-                lineage(&slot, stamp, &Lineage::default()),
-                held_by(&slot, stamp, "b"),
-            ]);
+            with.extend(companions(&slot, stamp, "b"));
         }
         with.push(seen_draft(&key, w, &vector).stamped(&deleted));
         let mark = MarkUnit::with_beside(mk, row, with);
@@ -104,8 +94,8 @@ fn a_sibling_and_its_sources_can_only_name_their_writer_as_holder() {
         Unit::DeleteMark(MarkUnit::with_beside(mark.key, mark.mark, with))
     };
     let forged = |key: &RowKey, stamp: Stamp| {
-        let people = vec![Holder::Person(stamp.who), Holder::Person(id("attacker"))];
-        (holders_key(key), holders_row(w, stamp, people))
+        let named = vec![Holder::Person(stamp.who), Holder::Person(id("attacker"))];
+        holders_at(key, w, stamp, Holders { named })
     };
     let own = delete(vec![outer.clone(), forged(&sibling, by(10))]);
     let invalid = vec![outer.clone(), lin.clone(), forged(&source, src)];
@@ -133,7 +123,7 @@ fn a_sibling_and_its_sources_can_only_name_their_writer_as_holder() {
         &carried(&key, &row, vec![held_by(&key, by(40), "writer")]),
     )
     .unwrap();
-    let altered = (holders_key(&key), holders_row(w, by(45), vec![]));
+    let altered = holders_at(&key, w, by(45), Holders { named: vec![] });
     let err = live
         .take(&v, mid("b"), &carried(&key, &row, vec![altered]))
         .unwrap_err();
@@ -241,13 +231,8 @@ fn same_write_seals_follow_promotion_demotion_and_delete() {
     };
     let readers = Some(Readers::named([id("only-alice")]));
     let mut live = copy_with_both_stand("a");
-    live.seed([
-        (key.clone(), old.clone()),
-        (
-            lineage_key(&key),
-            lineage_row(world("w1"), old.stamp, &sealed, readers.clone()),
-        ),
-    ]);
+    let lin = lineage_draft(&key, world("w1"), &sealed).with_readers(readers.clone());
+    live.seed([(key.clone(), old.clone()), lin.stamped(&old.stamp)]);
     let independent = carried(
         &key,
         &new,

@@ -1,7 +1,7 @@
 //! A repeated write can leave its lineage under an older stamp. The winning
 //! row still needs its own sources for erase propagation on both machines.
 
-use crate::tests::{Copy, NOTE, Vault, exchange, memo, memo_kind, note_key, world};
+use crate::tests::{Copy, NOTE, Vault, exchange, memo_kind, note_key, world};
 use core_memory::{SideRows, erase_statement, lineage_of, put_table_row, redact};
 use core_rows::store::{Draft, RowKey, View};
 
@@ -35,9 +35,7 @@ fn the_winning_write_keeps_its_sources_in_both_delivery_orders_even_after_redact
         let mut a = Copy::new("a", true, true);
         let mut b = Copy::new("b", true, true);
         let [s, u, n] = [(1, "s"), (2, "u"), (3, "n")].map(|(at, name)| {
-            let (key, batch) = memo(&a, at, name, &format!("the memo {name}"));
-            a.write(at, batch);
-            key
+            a.write_memo(at, name, &format!("the memo {name}"))
         });
         card(&mut a, 10, |_| true, &[s.clone(), u.clone()]);
         exchange(&v, &a, &mut b);

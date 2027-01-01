@@ -15,10 +15,8 @@ fn note_with(with: Vec<(RowKey, Row)>) -> Unit {
     Unit::Row(CarriedRow::new(note_key("n"), row_by("a", 1, NOTE, world("w1"), "x"), MergeRule::LaterStamp, with))
 }
 
-fn lineage_row(machine: &str, at: u64, place: Place) -> Row {
-    let mut row = row_by(machine, at, KIND_LINEAGE, place, "");
-    row.body = postcard::to_allocvec(&Lineage::default()).expect("a lineage encodes");
-    row
+fn empty_lineage(at: u64) -> Row {
+    row_by("a", at, KIND_LINEAGE, world("w1"), &Lineage::default())
 }
 
 /// Each invalid companion has a later stamp than the row it could overwrite.
@@ -36,7 +34,7 @@ fn rows_that_may_not_ride() -> Vec<(RowKey, Row)> {
         by_table("grant.grant"),
         (RowKey::new(core_vault::log::TABLE_ACT, b"k".to_vec()), row_by("a", ahead, Name::new("vault.act"), core_vault::log::log_place(), "theirs")),
         (note_key("other"), row_by("a", ahead, NOTE, world("w1"), "theirs")),
-        (lineage_key(&note_key("other")), lineage_row("a", ahead, world("w1"))),
+        (lineage_key(&note_key("other")), empty_lineage(ahead)),
     ]
 }
 
@@ -60,11 +58,11 @@ fn a_fresh_state_lands_beside_a_row_only_that_rows_lineage() {
     let mut b = Copy::new("b", true, false);
     let tag = RowKey::new(TAG, b"t".to_vec());
     b.write(1, Batch::new().put(Draft::of(tag.clone(), TAG, world("w1"), &"mine".to_string())));
-    let own = (lineage_key(&note_key("n")), lineage_row("a", 2, world("w1")));
+    let own = (lineage_key(&note_key("n")), empty_lineage(2));
     let mut with = rows_that_may_not_ride();
     with.push(own.clone());
-    let alone = Unit::Row(CarriedRow::new(lineage_key(&note_key("other")), lineage_row("a", 2, world("w1")), MergeRule::LaterStamp, Vec::new()));
-    let as_catalogue = Unit::Catalogue(CatalogueUnit::new(lineage_key(&note_key("other")), lineage_row("a", 2, world("w1"))));
+    let alone = Unit::Row(CarriedRow::new(lineage_key(&note_key("other")), empty_lineage(2), MergeRule::LaterStamp, Vec::new()));
+    let as_catalogue = Unit::Catalogue(CatalogueUnit::new(lineage_key(&note_key("other")), empty_lineage(2)));
     b.replace_from(mid("a"), &[note_with(with), alone, as_catalogue], 50);
     assert_eq!(b.view().get(&tag).unwrap().read::<String>().unwrap(), "mine", "the row held here stands");
     for (key, _) in rows_that_may_not_ride() {
@@ -74,10 +72,8 @@ fn a_fresh_state_lands_beside_a_row_only_that_rows_lineage() {
 }
 
 fn lineage_from(machine: &str, at: u64, sources: &[&str], sealed: Option<SealCause>) -> Row {
-    let mut row = lineage_row(machine, at, world("w1"));
     let sources = sources.iter().map(|s| (note_key(s), SourceMark::Unknown)).collect();
-    row.body = postcard::to_allocvec(&Lineage { sources, sealed, ..Lineage::default() }).expect("a lineage encodes");
-    row
+    row_by(machine, at, KIND_LINEAGE, world("w1"), &Lineage { sources, sealed, ..Lineage::default() })
 }
 
 /// A post-removal lineage may supply sources to a local seal, never its own authority.
@@ -123,8 +119,7 @@ fn a_catalogue_unit_lands_only_in_the_catalogues_table() {
 /// Deleting metadata could remove a seal or revive content suppressed by another mark.
 #[test]
 fn a_mark_that_arrives_names_content_never_a_lineage_a_mark_or_a_row_of_the_cores_own() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let own = lineage_key(&note_key("n"));
     b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], Some(SealCause::SourceErased)))])).expect("a row with its sealed lineage");
     let redaction = mark_key_of(&note_key("s"));
@@ -183,9 +178,8 @@ fn a_join_under_a_seal_held_here_never_lowers_a_sources_level() {
     let own = lineage_key(&note_key("n"));
     let seen = |place: Place, level: u8| SourceMark::Seen { place, written: Moment(1), level };
     let reading = |at: u64, sources: &[(&str, SourceMark)], sealed: Option<SealCause>| {
-        let mut row = lineage_row("a", at, world("w1"));
         let sources = sources.iter().map(|(s, m)| (note_key(s), *m)).collect();
-        row.body = postcard::to_allocvec(&Lineage { sources, sealed, ..Lineage::default() }).expect("a lineage encodes");
+        let row = row_by("a", at, KIND_LINEAGE, world("w1"), &Lineage { sources, sealed, ..Lineage::default() });
         note_with(vec![(own.clone(), row)])
     };
     let held = [("s", seen(world("w1"), 1)), ("t", seen(world("w1"), 1)), ("u", seen(world("w1"), 2))];
@@ -203,13 +197,11 @@ fn a_join_under_a_seal_held_here_never_lowers_a_sources_level() {
 /// Redaction marks travel at world scope. Their grant cannot authorize attached rows.
 #[test]
 fn nothing_rides_beside_a_mark_sent_as_a_row() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", true, false);
-    let mut b = Copy::new("b", true, false);
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let key = mark_key_of(&note_key("s"));
     a.write(3, Batch::new().put(Draft::of(key.clone(), KIND_REDACTION_MARK, world("w1"), &Mark::Redacted { at: Moment(1) })));
     let mark = a.view().get(&key).unwrap();
-    let beside = vec![(lineage_key(&key), lineage_row("a", 4, world("w1")))];
+    let beside = vec![(lineage_key(&key), empty_lineage(4))];
     let unit = Unit::Row(CarriedRow::new(key.clone(), mark.clone(), MergeRule::StrongerMark, beside));
     assert_eq!(b.take(&v, mid("a"), &unit).unwrap_err().word, words::NOT_ITS_LINEAGE);
     assert!(b.view().get(&key).is_none() && b.view().get(&lineage_key(&key)).is_none(), "nothing of the unit landed");

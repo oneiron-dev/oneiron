@@ -107,8 +107,7 @@ fn page() -> Vec<u8> {
 
 #[test]
 fn a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let bytes = page();
     let (key, hash) = keep(&mut a, 10, "page", &bytes);
     let units = offered(&v, &a, &v.full(mid("b")));
@@ -143,8 +142,7 @@ fn a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
 
 #[test]
 fn a_wrong_piece_is_refused_and_nothing_of_it_is_kept() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let (key, hash) = keep(&mut a, 10, "page", &page());
     let units = offered(&v, &a, &v.full(mid("b")));
     let unit = unit_of(&units, &key);
@@ -185,8 +183,7 @@ fn a_wrong_piece_is_refused_and_nothing_of_it_is_kept() {
 
 #[test]
 fn a_delete_and_an_erase_that_arrive_free_the_bytes_there() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
+    let (v, mut a, mut b) = Vault::indexed_pair();
     let (memo_key, record) = memo(&a, 10, "m1", "what was said");
     let recording = a.handle.stage_blob(b"a recording of what was said").expect("staged");
     a.write(10, record.use_blob(memo_key.clone(), recording));
@@ -249,8 +246,7 @@ fn a_machine_that_is_not_sent_the_row_is_offered_none_of_its_bytes() {
 
 #[test]
 fn bytes_another_row_holds_here_are_not_bound_by_their_hash() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let (mine, hash) = keep(&mut b, 5, "mine", &page());
     let (key, _) = keep(&mut a, 10, "page", &page());
     let units = offered(&v, &a, &v.full(mid("b")));
@@ -274,8 +270,7 @@ fn bytes_another_row_holds_here_are_not_bound_by_their_hash() {
 
 #[test]
 fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let (key, old) = keep(&mut a, 10, "page", b"the first scan of the page");
     for unit in &offered(&v, &a, &v.full(mid("b"))) {
         take(&v, &a, &mut b, unit, bound(RECEIVERS), &identity).expect("the first exchange lands");
@@ -337,8 +332,7 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
 
 #[test]
 fn a_unit_whose_uses_are_over_the_bound_in_all_is_refused_before_a_byte_is_asked() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let (v, mut a, mut b) = Vault::unindexed_pair();
     let key = note_key("two scans");
     let (front, back) = (vec![1u8; 400], vec![2u8; 400]);
     let hashes = [&front, &back].map(|bytes| a.handle.stage_blob(bytes).expect("staged"));
@@ -362,8 +356,7 @@ fn an_ask_is_judged_on_the_one_unit_of_its_row_as_on_the_whole_list_that_machine
     let mut a = Copy::new("a", true, true);
     let (key, hash) = keep(&mut a, 10, "page", &page());
     let (gone, _) = keep(&mut a, 11, "gone", b"the scan of a page that is deleted");
-    let (_, batch) = memo(&a, 12, "m1", "a memo with its lineage");
-    a.write(12, batch);
+    a.write_memo(12, "m1", "a memo with its lineage");
     let local = crate::tests::TAG;
     a.write(
         13,

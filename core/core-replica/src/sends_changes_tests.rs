@@ -1,17 +1,13 @@
 //! A delta should deliver the same row and its companions as a full pass.
 
 use crate::behind::{units_for_peer, units_for_peer_counted, units_for_rows};
-use crate::tests::{Copy, NOTE, Vault, id, memo, mid, note_key, pack_kinds, registered, unit_of, world};
+use crate::tests::{Copy, NOTE, Vault, id, mid, note_key, pack_kinds, registered, unit_of, world};
 use crate::unit::{Unit, encode};
 use core_base::register::Name;
 use core_memory::{entity_key, holders_key, holders_without, put_entity};
 use core_rows::memory::{EntityBody, EntityId, Holders, KIND_HOLDERS, TABLE_ENTITY};
-use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Shape, View};
 use std::collections::BTreeSet;
-
-fn changed_since(c: &Copy, after: u64) -> BTreeSet<RowKey> {
-    c.store.feed_since(after).into_iter().map(|entry| entry.key).collect()
-}
 
 fn note(n: &str, body: &str) -> Batch {
     Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &body))
@@ -29,8 +25,7 @@ fn filled() -> (Vault, Copy, Copy, Copy) {
     for n in 0..300 {
         a.write(10, note(&format!("n{n}"), &format!("note {n}")));
     }
-    let (_, batch) = memo(&a, 11, "m1", "a record with its index entries");
-    a.write(11, batch);
+    a.write_memo(11, "m1", "a record with its index entries");
     let full = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
     let mut by_changes = Copy::with_kinds("b", kinds.clone());
     let mut by_full = Copy::with_kinds("b", kinds);
@@ -45,9 +40,8 @@ fn the_rows_changed_since_the_peer_applied_bring_it_where_the_full_pass_brings_i
     let applied = a.view().seq();
     a.write(20, note("new", "a note written after the peer applied"));
     a.write(21, note("n5", "note 5 written again"));
-    let (_, batch) = memo(&a, 22, "m2", "a second record");
-    a.write(22, batch);
-    let changed = changed_since(&a, applied);
+    a.write_memo(22, "m2", "a second record");
+    let changed = a.changed_keys_since(applied);
     let (units, looked) = units_for_rows(&a.view(), &v.machines, &v.full(mid("b")), None, &changed);
     let (full, all) = units_for_peer_counted(&a.view(), &v.machines, &v.full(mid("b")), None);
     assert_eq!(looked, changed.len(), "it passes over the rows changed and no other");
@@ -93,7 +87,7 @@ fn a_holders_list_that_changes_sends_its_row_again_with_the_list_beside_it() {
         let applied = a.view().seq();
         let list = holders_key(&key);
         a.write(30, update);
-        let changed = changed_since(&a, applied);
+        let changed = a.changed_keys_since(applied);
         assert_eq!(changed, BTreeSet::from([list.clone()]));
 
         let (delta, _) = units_for_rows(&a.view(), &v.machines, &peer, None, &changed);
