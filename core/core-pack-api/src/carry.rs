@@ -83,17 +83,12 @@ pub enum ProposalTarget {
 impl ProposalTarget {
     /// Intersects two target constraints for the same verb.
     pub fn meet(&self, other: &ProposalTarget) -> ProposalTarget {
-        match (self, other) {
-            (ProposalTarget::Row(a), ProposalTarget::Row(b)) if a == b => {
-                ProposalTarget::Row(a.clone())
-            }
-            _ => ProposalTarget::Empty,
-        }
+        if self == other { self.clone() } else { Self::Empty }
     }
 
     /// True when `row` satisfies this target constraint.
     pub fn allows_row(&self, row: &RowKey) -> bool {
-        matches!(self, ProposalTarget::Row(expected) if expected == row)
+        self.row() == Some(row)
     }
 
     /// The single admitted target row, or `None` when intersected to [`ProposalTarget::Empty`].
@@ -138,25 +133,25 @@ impl RunProposals {
 
     /// True when `row` satisfies any per-verb target constraint on `verb`.
     pub fn allows_target(&self, verb: &Name, row: &RowKey) -> bool {
-        self.verbs
-            .get(verb)
-            .is_none_or(|target| target.allows_row(row))
+        self.target_for(verb).is_none_or(|target| target.allows_row(row))
     }
 
     /// Combines two proposal constraint sets across layers: terms union, per-verb target
     /// constraints intersect.
     pub fn meet(&self, other: &RunProposals) -> RunProposals {
-        let mut verbs = self.verbs.clone();
+        let mut combined = self.clone();
+        combined.all_writes |= other.all_writes;
         for (verb, target) in &other.verbs {
-            verbs
-                .entry(verb.clone())
-                .and_modify(|existing| *existing = existing.meet(target))
-                .or_insert_with(|| target.clone());
+            combined.restrict(verb.clone(), target.clone());
         }
-        RunProposals {
-            all_writes: self.all_writes || other.all_writes,
-            verbs,
-        }
+        combined
+    }
+
+    fn restrict(&mut self, verb: Name, target: ProposalTarget) {
+        self.verbs
+            .entry(verb)
+            .and_modify(|existing| *existing = existing.meet(&target))
+            .or_insert(target);
     }
 }
 
@@ -254,35 +249,23 @@ impl RunCut {
     /// `subject`. Never adds `verb` to `self.verbs`. Calling this twice for the same `verb` with
     /// distinct subjects intersects the target constraint to [`ProposalTarget::Empty`].
     pub fn propose_only(mut self, verb: Name, subject: RowKey) -> Self {
-        let next = ProposalTarget::Row(subject);
-        self.proposals
-            .verbs
-            .entry(verb)
-            .and_modify(|existing| *existing = existing.meet(&next))
-            .or_insert(next);
+        self.proposals.restrict(verb, ProposalTarget::Row(subject));
         self
     }
 
     /// Intersects two run cuts (AND between layers). An empty intersection stays `Some(empty)`.
     /// Proposal terms union across layers while per-verb target constraints intersect.
     pub fn meet(&self, other: &RunCut) -> RunCut {
-        let verbs = match (&self.verbs, &other.verbs) {
-            (None, None) => None,
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
-            (Some(a), Some(b)) => Some(a.intersection(b).cloned().collect()),
-        };
-        let places = match (&self.places, &other.places) {
-            (None, None) => None,
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
-            (Some(a), Some(b)) => Some(meet_place_unions(a, b)),
-        };
-        let proposals = self.proposals.meet(&other.proposals);
+        fn axis<T: Clone>(a: &Option<T>, b: &Option<T>, both: impl FnOnce(&T, &T) -> T) -> Option<T> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(both(a, b)),
+                _ => a.as_ref().or(b.as_ref()).cloned(),
+            }
+        }
         RunCut {
-            verbs,
-            places,
-            proposals,
+            verbs: axis(&self.verbs, &other.verbs, |a, b| a & b),
+            places: axis(&self.places, &other.places, meet_place_unions),
+            proposals: self.proposals.meet(&other.proposals),
         }
     }
 }

@@ -53,27 +53,30 @@ use std::time::{Duration, Instant};
 // Keep this live bound out of stored forms (in particular the replay digest of START).
 thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
-    // Beside the answer of a step and never in it: a `RunnerStep` keeps its stored form.
     static TRAP_TEXT: Cell<Option<TrapText>> = const { Cell::new(None) };
-    // Beside a START and never in it: a `RunnerStart` keeps its stored form, and a replay its digest.
     static RUN_VALUES: Cell<Option<RunValues>> = const { Cell::new(None) };
-    // Beside a START and never in it: the guest origin (fail-closed as Foreign when absent).
     static GUEST_ORIGIN: Cell<Option<GuestOrigin>> = const { Cell::new(None) };
-    // Beside a START: whether the host readiness probe proved the in-program fence.
     static IN_PROGRAM_PROVED: Cell<bool> = const { Cell::new(false) };
-    // Active fence load context for the START currently executing on this thread.
     static FENCE_LOAD_CONTEXT: RefCell<Option<OwnedFenceLoadContext>> =
         const { RefCell::new(None) };
-    // Only an active `with_manifest` can receive a record, never the next caller on this thread.
     static MANIFEST: RefCell<Option<ManifestCapture>> = const { RefCell::new(None) };
 }
 
-struct RestoreDeadline(Option<Instant>);
-
-impl Drop for RestoreDeadline {
-    fn drop(&mut self) {
-        DEADLINE.set(self.0);
+// Nested calls restore the enclosing thread-local value, even if a guest unwinds.
+fn scoped<T: Default, R>(replace: fn(T) -> T, value: T, run: impl FnOnce() -> R) -> R {
+    struct Restore<T: Default> {
+        replace: fn(T) -> T,
+        previous: T,
     }
+
+    impl<T: Default> Drop for Restore<T> {
+        fn drop(&mut self) {
+            (self.replace)(std::mem::take(&mut self.previous));
+        }
+    }
+
+    let _restore = Restore { replace, previous: replace(value) };
+    run()
 }
 
 /// Budget a whole execution. Nested programs can only shorten the enclosing deadline.
@@ -81,8 +84,7 @@ impl Drop for RestoreDeadline {
 pub fn with_run_deadline<T>(milliseconds: u64, run: impl FnOnce() -> T) -> T {
     let requested = Instant::now().checked_add(Duration::from_millis(milliseconds));
     let until = run_deadline().into_iter().chain(requested).min();
-    let _restore = RestoreDeadline(DEADLINE.replace(until));
-    run()
+    scoped(|next| DEADLINE.replace(next), until, run)
 }
 
 /// Absolute end of this execution, if any. An ordinary host call has no such bound.
@@ -109,14 +111,6 @@ pub struct RunValues {
     pub seed: [u8; 32],
 }
 
-struct RestoreRunValues(Option<RunValues>);
-
-impl Drop for RestoreRunValues {
-    fn drop(&mut self) {
-        RUN_VALUES.set(self.0);
-    }
-}
-
 /// Makes one START whose guest is told `values`. A body says them of a run that it keeps, which a
 /// later act may go on with; of any other START the Gate says those of the act that makes it.
 /// What was said before is restored on every exit, including an unwind.
@@ -125,8 +119,7 @@ impl Drop for RestoreRunValues {
 /// let step = runner::with_run_values(values, || core.call_port(&call, &start.encode(), None));
 /// ```
 pub fn with_run_values<T>(values: RunValues, start: impl FnOnce() -> T) -> T {
-    let _restore = RestoreRunValues(RUN_VALUES.replace(Some(values)));
-    start()
+    scoped(|next| RUN_VALUES.replace(next), Some(values), start)
 }
 
 /// The fence's side of [`with_run_values`], as it loads a guest. `None`: no act runs this one (a host
@@ -176,19 +169,10 @@ pub enum GuestOrigin {
     Foreign,
 }
 
-struct RestoreGuestOrigin(Option<GuestOrigin>);
-
-impl Drop for RestoreGuestOrigin {
-    fn drop(&mut self) {
-        GUEST_ORIGIN.set(self.0);
-    }
-}
-
 /// Makes one START carrying `origin` beside its stored [`RunnerStart`] form.
 /// Restores the previous value on every exit, including an unwind.
 pub fn with_guest_origin<T>(origin: GuestOrigin, start: impl FnOnce() -> T) -> T {
-    let _restore = RestoreGuestOrigin(GUEST_ORIGIN.replace(Some(origin)));
-    start()
+    scoped(|next| GUEST_ORIGIN.replace(next), Some(origin), start)
 }
 
 /// The Gate's side of [`with_guest_origin`]. `None` fails closed as [`GuestOrigin::Foreign`].
@@ -196,19 +180,10 @@ pub fn guest_origin() -> Option<GuestOrigin> {
     GUEST_ORIGIN.get()
 }
 
-struct RestoreInProgramProved(bool);
-
-impl Drop for RestoreInProgramProved {
-    fn drop(&mut self) {
-        IN_PROGRAM_PROVED.set(self.0);
-    }
-}
-
 /// Runs `start` with the host's in-program readiness status (`false` by default, fail-closed).
 /// Restores the previous value on every exit, including an unwind.
 pub fn with_in_program_proved<T>(proved: bool, start: impl FnOnce() -> T) -> T {
-    let _restore = RestoreInProgramProved(IN_PROGRAM_PROVED.replace(proved));
-    start()
+    scoped(|next| IN_PROGRAM_PROVED.replace(next), proved, start)
 }
 
 /// Whether the enclosing host scope proved the in-program fence via its readiness probe.
@@ -303,27 +278,15 @@ impl OwnedFenceLoadContext {
     }
 }
 
-struct RestoreFenceLoadContext(Option<OwnedFenceLoadContext>);
-
-impl Drop for RestoreFenceLoadContext {
-    fn drop(&mut self) {
-        FENCE_LOAD_CONTEXT.with(|slot| {
-            *slot.borrow_mut() = self.0.take();
-        });
-    }
-}
-
 /// Installs `ctx` for one START call on this thread so [`InProgramFence::load_observed`] forwards
 /// it to [`InProgramFence::load_with_context`]. Restored on every exit, including an unwind.
 pub fn with_fence_load_context<T>(ctx: OwnedFenceLoadContext, start: impl FnOnce() -> T) -> T {
-    let prev = FENCE_LOAD_CONTEXT.with(|slot| slot.borrow_mut().replace(ctx));
-    let _restore = RestoreFenceLoadContext(prev);
-    start()
+    scoped(|next| FENCE_LOAD_CONTEXT.replace(next), Some(ctx), start)
 }
 
 /// The active [`OwnedFenceLoadContext`] on this thread, if any.
 pub fn current_fence_load_context() -> Option<OwnedFenceLoadContext> {
-    FENCE_LOAD_CONTEXT.with(|slot| slot.borrow().clone())
+    FENCE_LOAD_CONTEXT.with_borrow(Clone::clone)
 }
 
 /// Move this START to its local runner or fence. A nested load cannot reuse its authority,
@@ -354,14 +317,6 @@ pub struct RunnerManifest {
 #[derive(Default)]
 struct ManifestCapture(Option<RunnerManifest>);
 
-struct RestoreCapture(Option<ManifestCapture>);
-
-impl Drop for RestoreCapture {
-    fn drop(&mut self) {
-        MANIFEST.set(self.0.take());
-    }
-}
-
 /// Records the manifest of an admitted guest start for the enclosing [`with_manifest`] call.
 pub fn record_manifest(manifest: RunnerManifest) {
     MANIFEST.with_borrow_mut(|slot| {
@@ -374,9 +329,10 @@ pub fn record_manifest(manifest: RunnerManifest) {
 /// Return the manifest of one admitted START beside its answer, or `None` on refusal.
 /// A nested call gets its own record and restores the enclosing capture, even on unwind.
 pub fn with_manifest<T>(call: impl FnOnce() -> T) -> (T, Option<RunnerManifest>) {
-    let _restore = RestoreCapture(MANIFEST.replace(Some(ManifestCapture::default())));
-    let answer = call();
-    (answer, MANIFEST.take().and_then(|capture| capture.0))
+    scoped(|next| MANIFEST.replace(next), Some(ManifestCapture::default()), || {
+        let answer = call();
+        (answer, MANIFEST.take().and_then(|capture| capture.0))
+    })
 }
 
 /// The runner port, filled by the Gate with the host's local runner. A call names NO filler (one that does is
