@@ -15,14 +15,10 @@ struct Scene {
 fn scene() -> Scene {
     let home = Home::with(&["notes", "talk", "tasks"]);
     home.never_ask();
-    let [lead, other] = ["lead", "other"].map(|label| {
-        let seat = home.seat(label);
-        home.member(&seat);
-        seat
-    });
+    let [lead, other] = crate::project::members(&home, ["lead", "other"]);
     let room = home.room(&[&lead, &other]);
     for kind in ["plan", "decision", "result"] {
-        home.owner("notes.kind.register", json!({"kind": kind, "name": kind, "level": "vault", "extraction": "allowed", "retention": "durable", "archive_after_days": null}));
+        home.notes_of(kind, kind);
     }
     Scene {
         home,

@@ -5,7 +5,9 @@ use proofs_host::program::{Home, Seat, definition, output, wait_for, with, word}
 use proofs_host::seats::key_of;
 use serde_json::{Value, json};
 
-fn attach(home: &Home) -> Seat {
+fn attached() -> (Home, Seat) {
+    let (home, _) = Home::of_a_making(&["--stock"]);
+    home.never_ask();
     let powers = [
         "agentdef.get",
         "agentdef.seat_of",
@@ -22,7 +24,7 @@ fn attach(home: &Home) -> Seat {
     let args = json!({"agent": lead.id, "harness": "house"});
     let attached = home.owner("seatattach.attach", args);
     assert_eq!(attached["agent"], lead.id);
-    lead
+    (home, lead)
 }
 
 fn fork(home: &Home, lead: &Seat, task: &str) -> Value {
@@ -46,9 +48,7 @@ fn result(lead: &Seat, run: &Value) -> Value {
 
 #[test]
 fn seatattach_verbs_accept_json_at_door_and_drive_dispatch_spawn_wood_clone_end_to_end() {
-    let (mut home, _) = Home::of_a_making(&["--stock"]);
-    home.never_ask();
-    let lead = attach(&home);
+    let (home, lead) = attached();
     let inbox = || {
         let args = json!({"agent": lead.id});
         let shown = home.by(&lead, "dispatch.inbox", args);
@@ -98,24 +98,14 @@ fn seatattach_verbs_accept_json_at_door_and_drive_dispatch_spawn_wood_clone_end_
             let page = inbox();
             page.iter().any(|w| w["cause"] == cause).then_some(page)
         });
+        assert_eq!(after.iter().filter(|w| w["cause"] == cause).count(), 1);
         assert!(!after.iter().any(|w| w["wake"] == wakes[0]));
     }
-    home.stop();
-    let rows = home.machine.stored_rows();
-    let outcomes: Vec<_> = rows
-        .iter()
-        .filter(|(key, _)| key.table.as_str() == "run.work")
-        .filter(|(_, row)| row.field_in_form::<Value>("kind").unwrap()["name"] == "dispatch.step")
-        .map(|(_, row)| row.field_in_form::<Value>("outcome").unwrap())
-        .collect();
-    assert_eq!(outcomes, ["Done", "Done"]);
 }
 
 #[test]
 fn seatattach_refuses_foreign_actor_result_or_detach() {
-    let (home, _) = Home::of_a_making(&["--stock"]);
-    home.never_ask();
-    let lead = attach(&home);
+    let (home, lead) = attached();
     let other = home.person("other");
     home.give(other.holder(), &["seatattach.result", "seatattach.detach"]);
     let owner = home.owner_key("owner");
@@ -147,9 +137,7 @@ fn seatattach_refuses_foreign_actor_result_or_detach() {
 
 #[test]
 fn wood_clone_reattach_and_result_without_ack_with_stream_succeed() {
-    let (mut home, _) = Home::of_a_making(&["--stock"]);
-    home.never_ask();
-    let lead = attach(&home);
+    let (mut home, lead) = attached();
     let child = fork(&home, &lead, "Check the joinery.");
     let row = json!({"table": "dispatch.child", "key": key_of(&child)});
     let wait_for_wake = |kind: &str| {

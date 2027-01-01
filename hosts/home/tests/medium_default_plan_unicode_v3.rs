@@ -6,7 +6,7 @@ use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::plan::{
     self, Decision, Found, Operation, Plan, Process, ProgramAsked, RowAsked, Span,
 };
-use proofs_host::kit::sha256;
+use proofs_host::kit::{list, sha256};
 use proofs_host::program::{Home, output, read, text, wait_for, with};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -408,14 +408,28 @@ fn the_owner_reads_unicode_v3_changes_it_and_keeps_it() {
     let kept = json!({ "id": null, "plan": plan });
     let kept = filled.home.owner("recall.plan.save", kept);
     let kept = json!({"Saved": {"plan": kept["saved"]["plan"], "version": null}});
-    let [shipped, changed] = [shipped(V3), kept].map(|plan| {
-        let (mut reply, _) = filled.ask(&asked(&TALK.questions[1], plan));
-        assert_eq!(reply["plan"]["not_run"], json!([]), "{reply}");
-        reply["rows"].take()
-    });
-    let shipped = shipped.as_array().expect("rows");
-    assert!(shipped.len() > 2, "{shipped:?}");
-    assert_eq!(changed.as_array().map(Vec::as_slice), shipped.get(..2));
+    assert_eq!(
+        filled.home.setting("machine.code_guest.budget"),
+        2_000_000_000
+    );
+    for (index, question) in TALK.questions.iter().skip(1).step_by(2).enumerate() {
+        let (reply, _) = filled.ask(&asked(question, shipped(V3)));
+        assert_eq!(reply["mark"], "Full");
+        assert_eq!(reply["plan"]["not_run"], json!([]), "{question}");
+        let words = json!({"round": 1, "leg": "w", "hits": 80});
+        assert_eq!(reply["plan"]["legs"][0], words, "{question}");
+        let rows = list(&reply["rows"]);
+        assert!(
+            !rows.is_empty() && rows.iter().all(|r| text(&r["text"]).contains('。')),
+            "{question}: {reply}"
+        );
+        if index == 0 {
+            let (changed, _) = filled.ask(&asked(question, kept.clone()));
+            assert_eq!(changed["plan"]["not_run"], json!([]), "{changed}");
+            assert!(rows.len() > 2, "{reply}");
+            assert_eq!(list(&changed["rows"]), &rows[..2]);
+        }
+    }
 }
 
 #[test]
@@ -446,28 +460,6 @@ fn an_ask_at_medium_by_no_plan_runs_by_unicode_v3_and_with_a_vector_by_the_effor
         assert_eq!(own, named, "{question}");
         let [own_bytes, bytes] = [&own_bytes, &bytes].map(|hex| hex.as_str().expect("hex"));
         assert!(bytes.starts_with(own_bytes), "{question}");
-    }
-}
-
-#[test]
-fn a_long_japanese_history_is_answered_within_the_default_fuel() {
-    let filled = Filled::with(&[]);
-    let fuel = filled.home.setting("machine.code_guest.budget");
-    assert_eq!(fuel, 2_000_000_000);
-    for question in TALK.questions.iter().skip(1).step_by(2) {
-        let (reply, _) = filled.ask(&asked(question, shipped(V3)));
-        assert_eq!(
-            (&reply["mark"], &reply["plan"]["not_run"]),
-            (&json!("Full"), &json!([]))
-        );
-        let words = json!({"round": 1, "leg": "w", "hits": 80});
-        assert_eq!(reply["plan"]["legs"][0], words, "{question}");
-        let rows = reply["rows"].as_array().expect("rows");
-        let japanese = |row: &Value| row["text"].as_str().is_some_and(|text| text.contains('。'));
-        assert!(
-            !rows.is_empty() && rows.iter().all(japanese),
-            "{question}: {reply}"
-        );
     }
 }
 
@@ -507,6 +499,8 @@ fn an_ask_by_unicode_v3_is_within_the_speed_bar() {
         }
     }
     let (default, _) = filled.ask(&asked(&questions[0], Value::Null));
+    let fixed = json!({"Fixed":{"operations":[],"next":"Return"}});
+    assert_eq!(crate::code::recall(&filled.home, fixed)["mark"], "Full");
     filled.home.stop();
 
     let [(today, today_95, _), (v3, v3_95, _), (guest, guest_95, _)] = took.map(percentiles);
@@ -518,7 +512,11 @@ fn an_ask_by_unicode_v3_is_within_the_speed_bar() {
         .lines()
         .filter_map(|line| line.strip_prefix("host.steps: recall.ask "))
         .collect();
-    assert_eq!(steps.len(), order.len() + 1, "one of each ask");
+    assert_eq!(steps.len(), order.len() + 2, "one of each ask");
+    for step in &steps {
+        // The total, twelve phase times and the read count.
+        assert_eq!(step.split_whitespace().count(), 14, "{step}");
+    }
     for (which, name) in ["medium", V3].into_iter().enumerate() {
         let its = order.iter().zip(&steps);
         let its = its.filter(|((n, of), _)| *n >= WARMUP && *of == which);
@@ -534,6 +532,24 @@ fn an_ask_by_unicode_v3_is_within_the_speed_bar() {
         WARMUP + asks,
         "a guest runs the tested program alone"
     );
+    assert_eq!(log.matches("host.guest: recall.ask ").count(), guests.len());
+    for guest in &guests {
+        let observed: Vec<_> = phases(guest).map(|(name, _)| name).collect();
+        assert_eq!(
+            observed,
+            [
+                "view_call",
+                "pack_input",
+                "prepare",
+                "list_verbs",
+                "surface",
+                "runner",
+                "wasm_start",
+                "wasm_run",
+                "wasm_drop"
+            ]
+        );
+    }
     let its = steps_of(guests.into_iter().skip(WARMUP));
     println!("  the tested program {guest:.2} / {guest_95:.2} ms, its host.guest: {its}");
 

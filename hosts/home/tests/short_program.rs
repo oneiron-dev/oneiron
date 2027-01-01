@@ -154,11 +154,7 @@ fn imports_share_the_budget_and_expiry_keeps_the_committed_write() {
     assert_eq!(ran["state"], "Expired", "{ran}");
     let calls: usize = read(&ran["calls"]);
     assert!(calls > 1 && reports(&home) >= calls - 1, "{ran}");
-}
 
-#[test]
-fn awaiting_review_does_not_start_the_deadline() {
-    let home = home(false);
     home.set("codemode.outside_code.review", json!({"Bool": true}));
     home.set("codemode.run_deadline_ms", json!({"Int": 1}));
     let parked = home.owner(

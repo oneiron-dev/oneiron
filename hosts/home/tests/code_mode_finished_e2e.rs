@@ -3,6 +3,7 @@ use crate::typed_program_preparation::apple_launcher;
 use host_node::typecheck::TSRS_BIN_ENV;
 use pack_code_mode::typed_prepare::MAX_PREPARED_BYTES;
 use proofs_host::program::{Home, word};
+use proofs_host::shows;
 use serde_json::{Value, json};
 
 fn desk(power: &str) -> Desk {
@@ -37,10 +38,8 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
     // Nobody ever set the review of outside code: it is off, and a seat's program runs.
     let review = json!("codemode.outside_code.review");
     let review = desk.home.owner("setting.read", review);
-    assert_eq!(
-        (&review["value"], &review["source"]),
-        (&json!({"Bool": false}), &json!("Default"))
-    );
+    assert_eq!(review["value"], json!({"Bool":false}));
+    assert_eq!(review["source"], "Default");
     let (run, output) = desk.run(typescript(
         "declare const input: string; declare function finish(text: string): void;\nconst n: number = input;\nfinish(String(Number(n) + 1));",
         b"41",
@@ -53,18 +52,8 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
             &json!({"status":"failed","diagnostics":[],"truncated":0})
         );
     } else {
-        assert_eq!(
-            (&checked["status"], &checked["diagnostics"][0]["code"]),
-            (&json!("checked"), &json!("TS2322")),
-            "{checked}"
-        );
-        assert_eq!(
-            (
-                &checked["diagnostics"][0]["line"],
-                &checked["diagnostics"][0]["column"]
-            ),
-            (&json!(2), &json!(7))
-        );
+        assert_eq!(checked["status"], "checked");
+        shows!(checked["diagnostics"][0], {"code":"TS2322", "line":2, "column":7});
     }
     let shadow = "const input = 'own'; finish(input)";
     assert_eq!(desk.run(js(shadow, &[])).1, "own");

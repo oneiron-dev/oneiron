@@ -91,6 +91,9 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
     let input = json!({"files": ["ä".repeat(600)], "dry": true});
     let payloads = Payloads::from([
         ("output", output.into_bytes()),
+        ("1", vec![255]),
+        ("2", vec![255, 238]),
+        ("3", vec![255, 238, 0]),
         ("input", serde_json::to_vec(&input).unwrap()),
     ]);
     let apart = |binding: &str| json!({"binding": binding, "length": payloads[binding].len()});
@@ -108,7 +111,10 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
             "tool",
             json!([
                 result("c-1", apart("output")),
-                result("c-2", json!([1.5, null]))
+                result("c-2", json!([1.5, null])),
+                result("1", apart("1")),
+                result("2", apart("2")),
+                result("3", apart("3"))
             ])
         )]),
     ];
@@ -116,7 +122,10 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
     shows!(history(export(SESSION, &pages, &payloads)), {"messages": [
         {"role": "user", "content": [block("Only said.")]},
         {"role": "assistant", "content": [used("c-1", input), used("c-2", json!({"input": "ls -la"})), used("c-3", json!({"input": null}))]},
-        {"role": "user", "content": [told("c-1", &kept), told("c-2", "[1.5,null]")]}
+        {"role": "user", "content": [
+            told("c-1", &kept), told("c-2", "[1.5,null]"),
+            told("1", "/w=="), told("2", "/+4="), told("3", "/+4A")
+        ]}
     ]});
     // One payload short of its length, one that is gone, another session: nothing on stdout, no name on stderr.
     let mut short = apart("output");
@@ -133,27 +142,6 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
         let why = String::from_utf8_lossy(&out.stderr);
         assert!(!why.contains("session-other"), "{why}");
     }
-}
-
-#[test]
-fn binary_tool_outputs_keep_their_bytes_in_standard_base64() {
-    let parts = (1..=3)
-        .map(|n| {
-            result(
-                &n.to_string(),
-                json!({"binding": n.to_string(), "length": n}),
-            )
-        })
-        .collect();
-    let page = json!([message("tool", Value::Array(parts))]);
-    let payloads = Payloads::from([
-        ("1", vec![255]),
-        ("2", vec![255, 238]),
-        ("3", vec![255, 238, 0]),
-    ]);
-    shows!(history(export(SESSION, &[page], &payloads)), {"messages": [
-        {"role": "user", "content": [told("1", "/w=="), told("2", "/+4="), told("3", "/+4A")]}
-    ]});
 }
 
 #[test]

@@ -66,6 +66,7 @@ fn every_linked_pack_verb_has_walked_forms_and_valid_tool_schema() {
 
     let core = core_gate::tables::core_decl().unwrap();
     let forms = Forms::of(&core, &home.compiled, &home.forms);
+    crate::form_unit_notes::check_descriptions(&forms);
     check_paging(&forms, std::iter::once(&core).chain(&home.compiled));
 
     let mut rpc_verbs = 0;

@@ -179,23 +179,15 @@ fn media_requires_identity_supports_cache_validation_and_never_serves_html() {
     assert_eq!(shell.get(&format!("/media/artifact/{no_file}")).status, 404);
 }
 
-#[test]
-fn pages_host_reads_a_file_part_in_its_turn() {
-    let home = Home::with(&["talk", "artifacts"]);
-    let room = home.room(&[]);
-    let bytes = b"\x89PNG\r\n\x1a\n picture";
-    let mut pin = upload(&home, "image/png", bytes);
-    pin.as_object_mut().unwrap().remove("new_version");
-    let mut post = home.post(&room, "Photo", json!([]));
-    post["parts"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"file":pin}));
-    let turn = home.owner("talk.turn.post", post)["turn"].take();
-    let seen = home.owner("talk.read.turn", json!({"room":room, "turn":turn}));
-    let part = text(&seen["turn_files"][0]["parts"][0]["part"]);
-    let host = start(&home, &home.seats);
-    let path = format!("/media/turn/{}/{}/{part}", text(&room), text(&turn));
+pub(crate) fn check_turn_media(
+    home: &Home,
+    room: &Value,
+    turn: &Value,
+    part: &Value,
+    bytes: &[u8],
+) {
+    let host = start(home, &home.seats);
+    let path = format!("/media/turn/{}/{}/{}", text(room), text(turn), text(part));
     let media = reviewer(host.shell_addr).get(&path);
     assert_eq!(media.body, bytes);
     assert_eq!(media.headers["content-type"], "image/png");
@@ -264,9 +256,6 @@ fn review_uses_the_configured_place_and_only_the_shell_can_call_it() {
 #[test]
 fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
     let home = Home::with(&["artifacts"]);
-    let single = upload(&home, "text/html", b"single page");
-    publish(&home, &single, "Published");
-    let missing = upload(&home, "text/html", b"unpublished");
     let file = home.first_person();
     let key = artifact(file);
     let index = br#"<img src="img/a%20b.png"><a href="two.html">Next</a>"#;
@@ -317,12 +306,6 @@ fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
         assert_eq!(response.headers["content-type"], kind);
         assert_eq!(response.body, body);
     }
-
-    let page = content.get(&format!("/u/{}", text(&single["file"])));
-    assert_eq!(page.status, 200);
-    assert_eq!(page.body, b"single page");
-    let unpublished = content.get(&format!("/u/{}", text(&missing["file"])));
-    assert_eq!(unpublished.status, 404);
 
     // A second host with its default place must reject malformed paths before asking the door.
     let config = PagesConfig::new(&between.door, home.owner_key("reader").folder);

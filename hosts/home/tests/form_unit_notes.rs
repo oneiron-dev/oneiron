@@ -75,11 +75,7 @@ fn inspect(node: &mut Value, original: &Value, path: &str, notes: &mut Notes) {
     }
 }
 
-#[test]
-fn only_declared_descriptions_change_and_numeric_fields_name_their_units() {
-    let home = host_home::linked::linked();
-    let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &home.compiled, &home.forms);
+pub(crate) fn check_descriptions(forms: &Forms) {
     assert_eq!(forms.dead_units(UNITS), Vec::<String>::new());
     assert_eq!(forms.dead_field_docs(FIELD_DOCS), Vec::<String>::new());
     let mut by_form = BTreeMap::<_, Notes>::new();
@@ -98,16 +94,12 @@ fn only_declared_descriptions_change_and_numeric_fields_name_their_units() {
         }
     }
 
-    let mut added = 0;
     for form in forms.names() {
         let mut schema = forms.schema(form).unwrap();
         let mut notes = by_form.remove(form.as_str()).unwrap_or_default();
         let base = forms.type_schema(form).unwrap_or(&Value::Null);
         if !notes.is_empty() {
             assert_tool(form, &schema);
-            let extra = schema.to_string().len() - base.to_string().len();
-            println!("{form} adds {extra} bytes");
-            added += extra;
         }
         inspect(&mut schema, base, "", &mut notes);
         if !notes.is_empty() {
@@ -118,10 +110,6 @@ fn only_declared_descriptions_change_and_numeric_fields_name_their_units() {
         }
     }
     assert!(by_form.is_empty());
-    println!(
-        "{} walked forms, {added} bytes of descriptions",
-        forms.names().count()
-    );
     for (name, path, words) in [
         (
             "talk.form.post_args",
@@ -139,10 +127,6 @@ fn only_declared_descriptions_change_and_numeric_fields_name_their_units() {
         let said = schema.pointer(path).and_then(Value::as_str).unwrap();
         assert!(said.contains(words), "{name} at {path}: {said}");
     }
-    stale_notes(&forms);
-}
-
-fn stale_notes(forms: &Forms) {
     let stale: FormFieldDocs = (
         "notes.form.create_args",
         &[("overrides.renamed", "old default")],

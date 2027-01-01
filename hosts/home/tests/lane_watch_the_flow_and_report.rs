@@ -146,14 +146,8 @@ fn each_entry_is_due_at_its_threshold_and_no_sooner() {
         });
         assert_eq!(raised, expected, "{rule} = {record:?}");
     }
-}
 
-/// An alarm that stands is said again once its cooldown is over; one that clears and comes back sooner is not; and an
-/// unknown value neither ends it nor counts as held.
-#[test]
-fn an_alarm_is_said_once_in_its_cooldown() {
-    let mut watch = Watch::new();
-    let entries = watch.entries(json!({})).unwrap();
+    // Missing samples break a streak. A brief recovery does not reset the cooldown.
     let disk = named(&entries, "disk-low");
     let low = |seen: &mut Value, minute| {
         if minute != 3 {
@@ -165,11 +159,7 @@ fn an_alarm_is_said_once_in_its_cooldown() {
     assert!(watch.raised(disk, 0..3, unknown).is_empty());
     let loaded = |unknown: u64| {
         move |seen: &mut Value, minute: u64| {
-            seen["machines"][0]["load"] = if minute == unknown {
-                Value::Null
-            } else {
-                json!(15)
-            }
+            seen["machines"][0]["load"] = json!((minute != unknown).then_some(15));
         }
     };
     let entry = named(&entries, "coordinator-loaded");

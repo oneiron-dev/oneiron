@@ -1,8 +1,9 @@
 //! `hook end` keeps a reply once and tells the truth of it: continued into its opening, or a turn of its own when
 //! that opening was completed meanwhile; a refused reply leaves the ONE fixed line in the opening, which the next
 //! start names, and no word of what was refused; an answer that is lost is never told again.
+use crate::kept::run_hook;
 use host_node::hook;
-use proofs_host::program::{Home, Seat, fed, text, world};
+use proofs_host::program::{Home, Seat, text, world};
 use proofs_host::seats::at_a_door;
 use proofs_host::shows;
 use serde_json::{Value, json};
@@ -31,7 +32,7 @@ fn end(home: &Home, to: (&Seat, &Value), input: &str, model: &str, way: Way) -> 
         let mut command = home.hook(to.0, to.1, &["end", "--session", "garden"]);
         command.env("ONEIRON_MODEL", model);
         door.map(|door| command.env("ONEIRON_DOOR", door));
-        fed(&mut command, input.as_bytes())
+        run_hook(&mut command, input)
     };
     let answer = |request: &Value| {
         if request["params"]["verb"] != "talk.turn.post" {
@@ -54,10 +55,7 @@ fn end(home: &Home, to: (&Seat, &Value), input: &str, model: &str, way: Way) -> 
             _ => Some(reply),
         }
     };
-    let out = at_a_door(home.machine.folder(), answer, |door| run(Some(door), input));
-    // An end never blocks its harness.
-    assert!(out.status.success(), "{out:?}");
-    let [said, why] = [out.stdout, out.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
+    let (said, why) = at_a_door(home.machine.folder(), answer, |door| run(Some(door), input));
     [said, why, posts.join(" ")]
 }
 

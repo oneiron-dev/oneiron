@@ -48,13 +48,10 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
         return;
     }
     let long = "f".repeat(20_000);
-    let mut failures = vec![];
+    assert_eq!(words, "ZeroDivisionError: division by zero");
+    assert_eq!(word(&result(&desk, &first)), "codemode.no_result");
+    let mut failures = vec![first];
     for (code, imports, said) in [
-        (
-            "1/0".into(),
-            vec![],
-            "ZeroDivisionError: division by zero".into(),
-        ),
         (
             "import json\njson.loads('')".into(),
             vec!["json.loads"],
@@ -78,7 +75,7 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
         ),
     ] {
         let (run, words) = desk.run(program(&code, "python", &imports));
-        assert_eq!((&run["state"], words), (&first["state"], said));
+        assert_eq!((&run["state"], words), (&failures[0]["state"], said));
         assert_eq!(word(&result(&desk, &run)), "codemode.no_result");
         failures.push(run);
     }
@@ -128,5 +125,8 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
     desk.home.set("codemode.run_deadline_ms", json!({"Int":1}));
     let (late, words) = runs("finish('late');", &[]);
     assert_eq!((&late["state"], &*words), (&json!("Expired"), ""));
-    assert!(output(result(&desk, &finished))["bytes"].is_array());
+    assert_eq!(
+        output(result(&desk, &finished))["bytes"],
+        finished["output"]
+    );
 }

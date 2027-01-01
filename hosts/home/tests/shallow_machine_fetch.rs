@@ -10,7 +10,9 @@ use pack_notes::note_kinds::Level;
 use pack_talk::kept_forms::conversation_prefix;
 use pack_tasks::forms::CreateArgs;
 use proofs_host::decode;
+use proofs_host::kit::list;
 use proofs_host::program::{Home, Seat, fed, note, output, read, said, text, wait_within, word};
+use proofs_host::shows;
 use serde_json::{Value, json};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -135,10 +137,8 @@ impl Room {
     fn post(&self, home: &Home, who: &Seat, text: &str) {
         let head = self.turns().get(home, who)["head"].take();
         let post = json!({
-            "placing": {"room": self.id, "head": head, "thread": null, "answers": null,
-                        "addressed": [], "once_for": null, "continues": null,
-                        "regenerates": null, "started_session": null},
-            "parts": [{"text": text, "quote": null}], "end": "Complete"
+            "placing": {"room": self.id, "head": head, "addressed": []},
+            "parts": [{"text": text}], "end": "Complete"
         });
         output(home.call_as(who, &self.place, "talk.turn.post", post));
     }
@@ -237,13 +237,7 @@ fn shallow_machine_thin_index_fetch_auth_offline_follow_and_partial_search() {
     }
     let rooms = request("scope.read_rooms", Value::Null).get(&shallow, &alice);
     for title in ["Workshop", "Secret Archive"] {
-        assert!(
-            rooms
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["title"] == title)
-        );
+        assert!(list(&rooms).iter().any(|r| r["title"] == title));
     }
     let turns = workshop.turns();
     let tasks = request(
@@ -350,23 +344,15 @@ fn shallow_machine_thin_index_fetch_auth_offline_follow_and_partial_search() {
             "words": "quicksilver", "vector": null, "tables": ["memory.entity"], "limit": 10
         }),
     );
-    let one_hit = |result: &Value, note: &Value| {
-        let rows = result["output"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(&rows[0]["note"]["note"], note);
-    };
-    one_hit(&remote.search(&shallow, &alice, false), &almanac);
-    assert!(
-        !memory.search(&shallow, &alice, false)["output"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let hit = remote.search(&shallow, &alice, false);
+    shows!(hit["output"], [{"note":{"note":almanac}}]);
+    let hits = memory.search(&shallow, &alice, false);
+    assert!(!list(&hits["output"]).is_empty());
     assert_eq!(find("obsidian").get(&shallow, &bob), json!([]));
     link.cut();
     assert_eq!(remote.search(&shallow, &alice, true)["output"], json!([]));
     let local = find("sapphire").search(&shallow, &alice, true);
-    one_hit(&local, &guide);
+    shows!(local["output"], [{"note":{"note":guide}}]);
     let raw = hex::decode_vec_any_case(text(&local["output_raw"])).unwrap();
     assert_eq!(
         decode::<Vec<NoteFound>>(&raw),

@@ -40,7 +40,8 @@ use pack_code_mode::call_journal::{CallAnswer as JournalCallAnswer, JournalEntry
 use pack_code_mode::forms::{Execute, RunAnswer, RunState};
 use pack_code_mode::{call_key, keys as cm_keys, verbs as cm_verbs};
 use proofs_host::{
-    Build, GrantId, LetIn, ProofKind, Reply, Vault, decode, done, refused, setting_key_power,
+    Build, GrantId, LetIn, ProofKind, Reply, Vault, decode, done, openings::plain, refused,
+    setting_key_power,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -327,8 +328,11 @@ fn grant(v: &mut Vault, holder: Holder, powers: &[Name], kind: GrantKind) -> Gra
     granted
 }
 
-fn ordinary(v: &mut Vault, actor: &LetIn, powers: &[Name]) -> GrantId {
-    grant(v, Holder::person(actor.person), powers, GrantKind::Ordinary)
+fn ordinary(v: &mut Vault, label: &str, powers: &[Name]) -> (LetIn, GrantId) {
+    let actor = v.let_in(label, None);
+    let holder = Holder::person(actor.person);
+    let granted = grant(v, holder, powers, GrantKind::Ordinary);
+    (actor, granted)
 }
 
 fn revoke(v: &mut Vault, grant: GrantId) {
@@ -341,18 +345,13 @@ fn named() -> Name {
 }
 
 fn lead(v: &mut Vault) -> LetIn {
-    let lead = v.let_in("lead", None);
-    ordinary(
-        v,
-        &lead,
-        &[
-            cm_verbs::EXECUTE,
-            cm_verbs::RESUME,
-            powers::READ,
-            checkin::ANSWER,
-        ],
-    );
-    lead
+    let powers = [
+        cm_verbs::EXECUTE,
+        cm_verbs::RESUME,
+        powers::READ,
+        checkin::ANSWER,
+    ];
+    ordinary(v, "lead", &powers).0
 }
 
 fn answer(v: &mut Vault, who: Option<&LetIn>, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
@@ -362,10 +361,12 @@ fn answer(v: &mut Vault, who: Option<&LetIn>, ask: &OpenAskSeen, reply: Reply) -
         proof: ProofKind::ConfirmByHand,
         reply,
     };
-    match who {
-        Some(person) => v.call_as(&person.key, checkin::ANSWER, &args, home()),
-        None => v.owner_answer(checkin::ANSWER, &args, home()),
-    }
+    v.call(
+        who.map(|person| person.key),
+        checkin::ANSWER,
+        plain(&args),
+        home(),
+    )
 }
 
 fn held(answer: CallAnswer, verb: Name) -> HeldId {
@@ -554,18 +555,12 @@ fn proposal_grant_request_only_named_only_and_delegated_holder_acceptance() {
     feed.expect(&mut v, "trusted");
     assert!(!changes(&mut v).is_empty());
 
-    let reader = v.let_in("reader-only", None);
-    ordinary(&mut v, &reader, &[powers::READ]);
-    let delegate = v.let_in("delegated-holder", None);
-    let id = ordinary(
-        &mut v,
-        &delegate,
-        &[SET, named(), powers::READ, checkin::ANSWER],
-    );
+    let (reader, _) = ordinary(&mut v, "reader-only", &[powers::READ]);
+    let powers = [SET, named(), powers::READ, checkin::ANSWER];
+    let (delegate, id) = ordinary(&mut v, "delegated-holder", &powers);
     let clear = v.call_as(&reader.key, CLEAR_AT_ROW, &feed.slot(), home());
     let ask = sole_ask(&mut v, CLEAR_AT_ROW, held(clear, CLEAR_AT_ROW));
-    let blind = v.let_in("blind-delegate", None);
-    ordinary(&mut v, &blind, &[SET, named(), checkin::ANSWER]);
+    let (blind, _) = ordinary(&mut v, "blind-delegate", &[SET, named(), checkin::ANSWER]);
     let approve = |v: &mut Vault, who: &LetIn| answer(v, Some(who), &ask, Reply::ApproveOnce);
     assert_eq!(
         refused(approve(&mut v, &blind)).word,
@@ -576,8 +571,7 @@ fn proposal_grant_request_only_named_only_and_delegated_holder_acceptance() {
     feed.expect(&mut v, "standard");
     assert_eq!(changes(&mut v).last().unwrap().under, Some(id.0));
 
-    let named_only = v.let_in("named-grant-only", None);
-    ordinary(&mut v, &named_only, &[named(), powers::READ]);
+    let (named_only, _) = ordinary(&mut v, "named-grant-only", &[named(), powers::READ]);
     let call = v.call_as(&named_only.key, SET_AT_ROW, &trusted, home());
     v.answer_the_ask_of(held(call, SET_AT_ROW));
     applied(&mut v, SET_AT_ROW);
@@ -591,11 +585,7 @@ fn broad_set_only_and_named_grant_in_one_direction_of_call_chain() {
     let feed = Feed::new(&mut v, "chain source");
     let trusted = feed.set("trusted");
     let broad = [SET, powers::READ, checkin::ANSWER, RELAY_SET, RELAY_CLEAR];
-    let [a, b] = ["broad-1", "broad-2"].map(|label| {
-        let actor = v.let_in(label, None);
-        ordinary(&mut v, &actor, &broad);
-        actor
-    });
+    let [a, b] = ["broad-1", "broad-2"].map(|label| ordinary(&mut v, label, &broad).0);
     let id = held(v.call_as(&a.key, SET_AT_ROW, &trusted, home()), SET_AT_ROW);
     let ask = sole_ask(&mut v, SET_AT_ROW, id);
     let attempt = answer(&mut v, Some(&b), &ask, Reply::ApproveOnce);
@@ -607,10 +597,9 @@ fn broad_set_only_and_named_grant_in_one_direction_of_call_chain() {
     applied(&mut v, SET_AT_ROW);
     feed.expect(&mut v, "trusted");
 
-    let caller = v.let_in("caller-with-named", None);
     let mut full = broad.to_vec();
     full.push(named());
-    ordinary(&mut v, &caller, &full);
+    let (caller, _) = ordinary(&mut v, "caller-with-named", &full);
     let pack = |v: &mut Vault, powers: &[Name]| {
         grant(v, pack_holder(&SOURCES), powers, GrantKind::Ordinary)
     };
@@ -653,32 +642,19 @@ fn direct_owner_and_specific_grant_paths_remain_immediate_in_both_directions() {
     assert!(!local.signed);
     feed.expect(&mut v, "trusted");
     mark_risky(&mut v);
-    done(
-        v.owner_answer(SET_AT_ROW, &feed.set("untrusted"), home()),
-        &SET_AT_ROW,
-    );
+    let _: Change = v.owner(SET_AT_ROW, &feed.set("untrusted"), home());
     feed.expect(&mut v, "untrusted");
-    done(
-        v.owner_answer(CLEAR_AT_ROW, &feed.slot(), home()),
-        &CLEAR_AT_ROW,
-    );
+    let _: Change = v.owner(CLEAR_AT_ROW, &feed.slot(), home());
     feed.expect(&mut v, "standard");
     assert!(v.open_asks().is_empty());
 
-    let delegate = v.let_in("direct-delegate", None);
-    let id = ordinary(&mut v, &delegate, &[SET, named(), powers::READ]);
+    let (delegate, id) = ordinary(&mut v, "direct-delegate", &[SET, named(), powers::READ]);
     for value in ["trusted", "standard"] {
-        done(
-            v.call_as(&delegate.key, SET_AT_ROW, &feed.set(value), home()),
-            &SET_AT_ROW,
-        );
+        let _: Change = v.done_by(Some(delegate.key), SET_AT_ROW, &feed.set(value), home());
         feed.expect(&mut v, value);
         assert_eq!(changes(&mut v).last().unwrap().under, Some(id.0));
     }
-    done(
-        v.call_as(&delegate.key, CLEAR_AT_ROW, &feed.slot(), home()),
-        &CLEAR_AT_ROW,
-    );
+    let _: Change = v.done_by(Some(delegate.key), CLEAR_AT_ROW, &feed.slot(), home());
     assert!(v.open_asks().is_empty());
 
     assert_eq!(
@@ -710,8 +686,7 @@ fn rejects_unrelated_risky_keys_forged_lookalikes_import_settles_and_unseen_sour
     let wrong = v.owner(WRONG_ADD, &"bad", home());
 
     let lead = lead(&mut v);
-    let broad = v.let_in("broad-negative", None);
-    ordinary(&mut v, &broad, &[SET, powers::READ]);
+    let (broad, _) = ordinary(&mut v, "broad-negative", &[SET, powers::READ]);
     let outsider = v.let_in("outsider-no-grant", None);
     let other_only = v.let_in("other-world-only", None);
     v.give(
@@ -808,10 +783,7 @@ fn stale_declined_replayed_and_holder_authority_loss_on_row_proposals() {
     };
 
     let stale = propose(&mut v, &feed);
-    done(
-        v.owner_answer(SET_AT_ROW, &feed.set("untrusted"), home()),
-        &SET_AT_ROW,
-    );
+    let _: Change = v.owner(SET_AT_ROW, &feed.set("untrusted"), home());
     v.answer_the_ask_of(stale);
     expect(&mut v, ReceiptEnd::Refused, "gate.stale");
     feed.expect(&mut v, "untrusted");
@@ -847,12 +819,8 @@ fn stale_declined_replayed_and_holder_authority_loss_on_row_proposals() {
     feed.expect(&mut v, "trusted");
 
     // Revoke after approval but before the worker resumes the held edit.
-    let delegate = v.let_in("revoked-delegate", None);
-    let grant = ordinary(
-        &mut v,
-        &delegate,
-        &[SET, named(), powers::READ, checkin::ANSWER],
-    );
+    let powers = [SET, named(), powers::READ, checkin::ANSWER];
+    let (delegate, grant) = ordinary(&mut v, "revoked-delegate", &powers);
     let pending = Feed::new(&mut v, "source-3");
     let approval = ask(&mut v, &pending);
     done(

@@ -104,7 +104,7 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
     let home = Home::with(&["codemode"]);
     let seat = Help::with(&home, "writer", SET.as_str());
     let forms = forms();
-    let shown = |verb: Name, keys: &[&str], more: &[&str]| {
+    let shown = |verb: Name, keys: &[&str], more: &[&str], typed: Value| {
         let schema = seat.shown(&verb);
         let whole = forms.schema(&input_of(&verb));
         assert_eq!(whole.as_ref(), Some(&schema), "shown whole");
@@ -112,17 +112,36 @@ fn help_by_path_names_every_claim_key_and_its_example_is_one_whole_call() {
         for word in keys.iter().chain(more) {
             assert!(says.contains(word), "{verb} says {word}: {says}");
         }
+        let mut fields = schema.clone();
+        fields.as_object_mut().unwrap().remove("description");
+        fields.as_object_mut().unwrap().remove("examples");
+        assert_eq!(fields, typed, "{verb}");
         schema
     };
     let more = ["setting.read,", "table", "propose", "setting.list"];
-    shown(SET, &VAULT_KEYS, &more);
+    shown(SET, &VAULT_KEYS, &more, shape::schema::<SlotValue>());
     let more = [
         "setting.read_at_row,",
         "illustrative",
         "propose",
         "setting.list",
     ];
-    let at_row = shown(SET_AT_ROW, &ROW_KEYS, &more);
+    let at_row = shown(
+        SET_AT_ROW,
+        &ROW_KEYS,
+        &more,
+        shape::schema::<RowSlotValue>(),
+    );
+
+    for (verb, own) in [
+        (READ, shape::schema::<Name>()),
+        (LIST, shape::schema::<Nothing>()),
+        (CLEAR, shape::schema::<Slot>()),
+        (READ_AT_ROW, shape::schema::<RowSlot>()),
+        (MOVE_MARK, shape::schema::<MarkMove>()),
+    ] {
+        assert_eq!(forms.schema(&input_of(&verb)).unwrap(), own, "{verb}");
+    }
 
     let example = tool_example(&at_row);
     let read: RowSlot = typed(&READ_AT_ROW, example["at"].clone());
@@ -186,32 +205,6 @@ fn a_seat_without_the_grant_is_told_none_of_it_and_a_key_named_gives_no_verb() {
     for branch in ["tools", "calendar", "mail", "linear", "rented", "import"] {
         let (failed, text) = writer.help(branch);
         assert!(failed, "{branch}: {text}");
-    }
-}
-
-#[test]
-fn the_words_restrict_nothing_and_stand_in_the_two_writes_alone() {
-    let forms = forms();
-    let schema = |verb: Name| forms.schema(&input_of(&verb)).unwrap();
-    for (verb, own) in [
-        (SET, shape::schema::<SlotValue>()),
-        (SET_AT_ROW, shape::schema::<RowSlotValue>()),
-    ] {
-        let mut said = schema(verb.clone());
-        assert_ne!(said, own);
-        let fields = said.as_object_mut().unwrap();
-        fields.remove("description");
-        fields.remove("examples");
-        assert_eq!(said, own, "{verb}");
-    }
-    for (verb, own) in [
-        (READ, shape::schema::<Name>()),
-        (LIST, shape::schema::<Nothing>()),
-        (CLEAR, shape::schema::<Slot>()),
-        (READ_AT_ROW, shape::schema::<RowSlot>()),
-        (MOVE_MARK, shape::schema::<MarkMove>()),
-    ] {
-        assert_eq!(schema(verb.clone()), own, "{verb}");
     }
 }
 

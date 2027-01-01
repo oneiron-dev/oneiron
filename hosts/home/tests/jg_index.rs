@@ -104,6 +104,9 @@ fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
             {"at": 310, "result": 402, "end": "quota-stop:http-402", "sent": 4},
             {"at": 400, "plan": "greenhouse", "for": ["beta"], "end": "provider-stopped", "sent": 4},
             {"at": 500, "day": "2026-04-03", "plan": "greenhouse", "for": ["beta"], "end": "done", "sent": 5},
+            {"at": 510, "result": 429, "end": "quota-stop:http-429", "sent": 5},
+            {"at": 610, "plan": "greenhouse", "for": ["alpha"], "end": "provider-stopped", "sent": 5},
+            {"at": 720, "day": "2026-04-04", "plan": "greenhouse", "for": ["alpha"], "end": "done", "sent": 6},
         ]),
     );
     assert_eq!(
@@ -114,12 +117,9 @@ fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
         .iter()
         .map(|sent| &sent["binding"]["board"])
         .collect();
-    assert_eq!(asked, ["acme", "beta", "acme", "beta"]);
-}
+    assert_eq!(asked, ["acme", "beta", "acme", "beta", "alpha"]);
 
-/// A request nobody can answer for keeps its share of the quota; one whose reply was lost is never sent twice.
-#[test]
-fn sources_result_updates_sync_enforces_host_day_and_402_429_stops() {
+    // A lost handoff still consumes the discovery quota.
     let mut s = stage();
     play(
         &mut s,
@@ -132,18 +132,6 @@ fn sources_result_updates_sync_enforces_host_day_and_402_429_stops() {
         ]),
     );
     assert_eq!(s.handoffs[1]["binding"]["query"], "two");
-    for status in [402, 429] {
-        let reason = format!("quota-stop:http-{status}");
-        play(
-            &mut stage(),
-            json!([
-                {"plan":"greenhouse","for":["alpha"],"end":"done","sent":1},
-                {"at":1,"result":status,"end":reason,"sent":1},
-                {"at":61,"plan":"greenhouse","for":["beta"],"end":"provider-stopped","sent":1},
-                {"at":122,"day":"2026-04-02","plan":"greenhouse","for":["beta"],"end":"done","sent":2}
-            ]),
-        );
-    }
 }
 
 /// The answer of a board with these jobs: id, title, text, details.

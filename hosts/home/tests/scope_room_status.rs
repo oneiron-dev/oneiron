@@ -7,22 +7,14 @@ use core_pack_api::rows::scope::{Axis, Place, Window};
 use core_pack_api::{ActInput, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use pack_talk::forms::{PostArgs, Posted, ReadRoomArgs, RoomPage};
 use pack_talk::verbs::{READ_ROOM, TURN_POST};
+use proofs_host::openings::at;
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use proofs_host::{program::read, seats::id};
 
 fn world() -> Place {
     Place::whole_world(id("world"))
-}
-
-fn at<T: Serialize>(place: Place, args: &T) -> ActInput {
-    ActInput {
-        place: Some(place),
-        args: postcard::to_allocvec(args).unwrap(),
-        ..ActInput::default()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,7 +50,7 @@ fn add(v: &mut Vault, room: Room, who: &LetIn, role: &'static str) {
         history: History::Full,
         role: Some(Name::new(role)),
     };
-    let answer = v.owner_frame(ADD_TO_ROOM, at(room.place, &add), room.place);
+    let answer = v.call_at(None, ADD_TO_ROOM, &add, room.place);
     v.done_or_confirmed(answer, &ADD_TO_ROOM);
 }
 
@@ -127,28 +119,6 @@ impl Scene {
             }
             entry
         }))
-    }
-}
-
-#[test]
-fn a_member_who_sets_the_roles_archives_one_room_of_two_and_restores_it() {
-    let mut s = scene(Vault::open(Build::default()));
-    let before = listed(&mut s.v, &s.ben);
-    assert_eq!(before.1, s.list(None, None), "no room was ever archived");
-
-    let legacy: Vec<ScopeRoom> = decode(&before.0);
-    for (verb, status) in [(ARCHIVE_ROOM, "archived"), (RESTORE_ROOM, "active")] {
-        accepted(&mut s.v, Some(&s.ben), verb, s.garden);
-        let expected = s.list(Some(status), Some("active"));
-        assert_eq!(s.bens_list(), expected);
-        s.v.reopen();
-        let (bytes, rooms) = listed(&mut s.v, &s.ben);
-        assert_eq!(rooms, expected);
-        assert_eq!(
-            decode::<Vec<ScopeRoom>>(&bytes),
-            legacy,
-            "a client predating status"
-        );
     }
 }
 
@@ -228,16 +198,22 @@ fn the_status_travels_with_the_room_and_a_room_out_of_sight_shows_nothing() {
     let before = listed(&mut s.v, &s.ben);
     let cellar = made(&mut s.v, "cellar", Value::Null);
     accepted(&mut s.v, None, ARCHIVE_ROOM, cellar);
-    let after = listed(&mut s.v, &s.ben);
-    assert_eq!(after, before, "Ben is not in the cellar");
-
-    accepted(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden);
-    s.v.exchange_with(&mut other);
-    let there = listed(&mut other, &s.ben);
-    assert_eq!(there.1, s.list(Some("archived"), Some("active")));
-    assert_eq!(there, listed(&mut s.v, &s.ben));
-
-    accepted(&mut other, Some(&s.ben), RESTORE_ROOM, s.garden);
-    s.v.exchange_with(&mut other);
-    assert_eq!(s.bens_list(), s.list(Some("active"), Some("active")));
+    assert_eq!(listed(&mut s.v, &s.ben), before, "Ben is not in the cellar");
+    assert_eq!(before.1, s.list(None, None));
+    let legacy: Vec<ScopeRoom> = decode(&before.0);
+    for (verb, status) in [(ARCHIVE_ROOM, "archived"), (RESTORE_ROOM, "active")] {
+        let (writer, peer) = if verb == ARCHIVE_ROOM {
+            (&mut s.v, &mut other)
+        } else {
+            (&mut other, &mut s.v)
+        };
+        accepted(writer, Some(&s.ben), verb, s.garden);
+        let changed = listed(writer, &s.ben);
+        writer.reopen();
+        assert_eq!(listed(writer, &s.ben), changed);
+        writer.exchange_with(peer);
+        assert_eq!(listed(peer, &s.ben), changed);
+        assert_eq!(changed.1, s.list(Some(status), Some("active")));
+        assert_eq!(decode::<Vec<ScopeRoom>>(&changed.0), legacy);
+    }
 }

@@ -138,102 +138,20 @@ fn read_children_gives_the_direct_children_the_caller_may_read_with_lead_home_ro
     // A Grant at one child alone shows that child.
     let of_his = children(&home, &builder, &c.place, &p.id);
     assert_eq!(of_his, by_id(json!([held(&c)])));
-}
 
-/// A lead's own program, its input the id of a project: every direction under it, each with what the core holds of
-/// it, how many of its tasks are live and the line of its newest result. It calls by the names of the verbs: whoever
-/// holds `tasks.ask` and `tasks.ask.withdraw` is handed no functions of those names (`pack-code-mode`, NOTES.md).
-const DIRECTIONS: &str = "
-const call = globalThis.__callVerb;
-const directionOf = async ({ key }) => (await call('memory.read_row', key)).row.place.project.One;
-const live = {};
-let after = null;
-do {
-  const page = await call('tasks.list', { live_only: true, after });
-  for (const [, task] of page.tasks) {
-    const id = await directionOf(task);
-    live[id] = (live[id] || 0) + 1;
-  }
-  after = page.next;
-} while (after);
-const newest = {};
-for (const note of await call('notes.list', { kind: 'result' })) {
-  const id = await directionOf(note);
-  if (!(id in newest)) newest[id] = note.title;
-}
-const directions = await call('project.read_children', input);
-finish(JSON.stringify(directions.map((direction) => ({
-  ...direction,
-  live: live[direction.project] || 0,
-  result: newest[direction.project] || null,
-}))));
-";
-
-#[test]
-fn one_program_of_the_lead_lists_every_direction_with_live_tasks_and_newest_result() {
-    let (home, lead, builder, p) = house(&["tasks", "codemode"]);
-    let root = home.root();
-    let c = home.starts("the roof", "keep the rain out", &builder, &[&p.id]);
-    let e = home.starts("the garden", "grow beans", &builder, &[&root]);
-    let elsewhere = home.starts("the shop", "sell the beans", &builder, &[&root]);
-    output(home.revises(&home.device, &e, |next| {
-        next.seats.parents.push(read(&p.id));
-    }));
-    home.member(&lead);
-
-    for line in ["Water the beans", "Weed the beds"] {
-        home.task(&e.place, line, None, json!({}));
-    }
-    home.task(&elsewhere.place, "Paint the sign", None, json!({}));
-    let over = home.task(
-        &e.place,
-        "Dig the beds",
-        None,
-        json!({"open_to_take": true}),
-    );
-    home.owner_at(&e.place, "tasks.take", json!({"task": over}));
-    let done =
-        json!({"task": over, "attempt": null, "result": "dug", "behind": null, "judged": null});
-    home.owner_at(&e.place, "tasks.finish", done);
-    for (project, line) in [
-        (&e, "The beds are dug"),
-        (&e, "The beans are up"),
-        (&elsewhere, "The sign is dry"),
-    ] {
-        let kind = json!({
-            "kind": "result", "name": "Result", "level": "vault", "extraction": "allowed",
-            "retention": "durable", "archive_after_days": null,
+    for above in [&p, &c, &gutters] {
+        let link = home.revises(&home.device, &p, |next| {
+            next.seats.parents.push(read(&above.id));
         });
-        home.owner_at(&project.place, "notes.kind.register", kind);
-        let result = note("result", line, "As the line says.", &[]);
-        home.owner_at(&project.place, "notes.create", result);
+        assert_eq!(word(&link), "project.cycle", "{}", above.card["name"]);
     }
-
-    let imports = [
-        "project.read_children",
-        "tasks.list",
-        "notes.list",
-        "memory.read_row",
-    ];
-    let mut program = program(DIRECTIONS, "javascript", &imports);
-    program["input"] = json!(text(&p.id).as_bytes());
-    let run = home.by(&lead, "codemode.execute", program);
-    let told = written(&run);
-    assert_eq!(run["state"], "Finished", "{told}");
-    let told = serde_json::from_str(&told).expect("a list of directions");
-    let wanted = json!([
-        with(&held(&c), json!({"live": 0, "result": null})),
-        with(&held(&e), json!({"live": 2, "result": "The beans are up"})),
-    ]);
-    assert_eq!(by_id(told), by_id(wanted));
+    assert_eq!(parents(&home, &p), ids(&[&home.root()]));
 }
 
 #[test]
 fn an_existing_project_is_linked_under_by_a_revision_and_keeps_its_rooms_and_tasks() {
-    let home = Projects::with(&["talk", "tasks"]);
-    let [lead, gardener] = ["lead", "gardener"].map(|name| home.stand_in(name));
+    let (home, lead, gardener, p) = house(&["talk", "tasks", "codemode"]);
     let root = home.root();
-    let p = home.starts("the house", "a house to live in", &lead, &[&root]);
     let e = home.starts("the garden", "grow beans", &gardener, &[&root]);
     home.member(&lead);
     let task = home.task(&e.place, "Water the beans", Some(&gardener), json!({}));
@@ -258,33 +176,51 @@ fn an_existing_project_is_linked_under_by_a_revision_and_keeps_its_rooms_and_tas
     let under_p = children(&home, &lead, &home.place, &p.id);
     assert_eq!(under_p, by_id(json!([held(&e)])));
     assert_eq!(stands(), before);
-}
 
-#[test]
-fn a_link_that_would_close_a_cycle_is_refused() {
-    let (home, _, builder, p) = house(&[]);
-    let root = home.root();
-    let c = home.starts("the roof", "keep the rain out", &builder, &[&p.id]);
-    let gutters = home.starts("the gutters", "lead the rain away", &builder, &[&c.id]);
-    for above in [&p, &c, &gutters] {
-        let link = home.revises(&home.device, &p, |next| {
-            next.seats.parents.push(read(&above.id));
-        });
-        assert_eq!(word(&link), "project.cycle", "{}", above.card["name"]);
+    // The lead's program can relate work and results to the linked child by row key.
+    let kind = json!({
+        "kind": "result", "name": "Result", "level": "vault", "extraction": "allowed",
+        "retention": "durable", "archive_after_days": null,
+    });
+    home.owner_at(&e.place, "notes.kind.register", kind);
+    for title in ["The beds are dug", "The beans are up"] {
+        let result = note("result", title, "As the line says.", &[]);
+        home.owner_at(&e.place, "notes.create", result);
     }
-    assert_eq!(parents(&home, &p), ids(&[&root]));
+    // tasks.ask and tasks.ask.withdraw prevent generated verb functions for this grant.
+    let code = r#"const call = globalThis.__callVerb;
+        const children = await call('project.read_children', input);
+        const projectOf = async ({ key }) => (await call('memory.read_row', key)).row.place.project.One;
+        const { tasks: live } = await call('tasks.list', { live_only: true, after: null });
+        const [latest] = await call('notes.list', { kind: 'result' });
+        const work = live[0][1];
+        finish(JSON.stringify([children, live.length, work.task, await projectOf(work),
+                               latest.title, await projectOf(latest)]));"#;
+    let imports = [
+        "project.read_children",
+        "tasks.list",
+        "notes.list",
+        "memory.read_row",
+    ];
+    let mut program = program(code, "javascript", &imports);
+    program["input"] = json!(text(&p.id).as_bytes());
+    let run = home.by(&lead, "codemode.execute", program);
+    assert_eq!(run["state"], "Finished", "{run}");
+    let reply: Value = serde_json::from_str(&written(&run)).unwrap();
+    assert_eq!(
+        reply,
+        json!([under_p, 1, task, e.id, "The beans are up", e.id])
+    );
 }
 
 #[test]
 fn a_second_parent_sits_on_the_board_and_each_parent_is_no_wider_than_its_own() {
-    let home = Projects::with(&[]);
-    let [lead, second] = ["lead", "second"].map(|name| home.stand_in(name));
+    let (home, lead, second, p) = house(&[]);
     // Both may write in the whole world: what stops one below is that it holds no seat.
     for seat in [&lead, &second] {
         home.member(seat);
     }
     let root = home.root();
-    let p = home.starts("the house", "a house to live in", &lead, &[&root]);
     let c = home.starts("the shed", "keep the tools dry", &home.device, &[&p.id]);
     let slice = |powers: Value| json!({"places": null, "powers": powers});
     let narrow = json!({"slice": slice(json!(["memory.read", "memory.write"]))});

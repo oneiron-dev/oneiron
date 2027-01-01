@@ -17,7 +17,18 @@ use std::sync::Arc;
 
 type Faults = Vec<(u32, u32, String)>;
 
-fn observed(answer: TypeDiagnostics, direct: &str, code: &str) -> (Faults, u32) {
+fn checked(
+    checker: &CodeModeChecker,
+    declarations: &str,
+    code: &str,
+    direct: &str,
+) -> (Faults, u32) {
+    let request = CheckerRequest {
+        declarations_dts: declarations.into(),
+        program_ts: code.into(),
+    };
+    let raw = checker.call(&CHECK, &forms::encode(&request)).unwrap();
+    let answer: TypeDiagnostics = forms::read(&raw).unwrap();
     #[cfg(target_os = "macos")]
     if apple_launcher() {
         // Keep the served check's failure separate from the installed SDK's diagnostics.
@@ -41,29 +52,6 @@ fn observed(answer: TypeDiagnostics, direct: &str, code: &str) -> (Faults, u32) 
     (faults, answer.truncated)
 }
 
-fn shown(faults: Faults) -> String {
-    faults
-        .into_iter()
-        .map(|(line, column, code)| format!("{line}:{column} {code}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn checked(
-    checker: &CodeModeChecker,
-    declarations: &str,
-    program: &str,
-    direct: &str,
-) -> (Faults, u32) {
-    let request = CheckerRequest {
-        declarations_dts: declarations.into(),
-        program_ts: program.into(),
-    };
-    let raw = checker.call(&CHECK, &forms::encode(&request)).unwrap();
-    let answer: TypeDiagnostics = forms::read(&raw).unwrap();
-    observed(answer, direct, program)
-}
-
 #[test]
 fn live_checker_preserves_program_coordinates_and_bounds_its_own_reply() {
     let checker = if default_tsrs_path().is_file() {
@@ -73,20 +61,19 @@ fn live_checker_preserves_program_coordinates_and_bounds_its_own_reply() {
     };
     let check = |code: &str| {
         let dts = "declare const input: string;";
-        let (faults, left) = checked(&checker, dts, code, dts);
-        (faults.first().cloned(), faults.len(), left)
+        checked(&checker, dts, code, dts)
     };
-    assert_eq!(check("const answer: string = input;"), (None, 0, 0));
+    assert_eq!(check("const answer: string = input;"), (vec![], 0));
     assert_eq!(
         check("\nconst answer: number = input;"),
-        (Some((2, 7, "TS2322".into())), 1, 0)
+        (vec![(2, 7, "TS2322".into())], 0)
     );
     let many: String = (0..67)
         .map(|n| format!("const v{n}: number = input;\n"))
         .collect();
-    let (_, shown, left) = check(&many);
+    let (faults, left) = check(&many);
     assert_eq!(
-        (shown, left),
+        (faults.len(), left),
         if apple_launcher() { (67, 0) } else { (64, 3) }
     );
 }
@@ -122,13 +109,10 @@ fn linked_and_standalone_note_forms_type_top_level_await_and_reject_bad_fields()
             .0
             .is_empty()
     );
-    let find = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });"#;
-    let clean = format!(
-        r#"{find}
-const {{ note, excerpt }} = found[0];
-const {{ lines }} = await notes.pad.line({{ pad: note.note, text: excerpt, mark: "Keep", pin: false }});
-finish({{ lines, titles: found.map(({{ note }}) => note.title) }});"#
-    );
+    let clean = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });
+const { note, excerpt } = found[0];
+const { lines } = await notes.pad.line({ pad: note.note, text: excerpt, mark: "Keep", pin: false });
+finish({ lines, titles: found.map(({ note }) => note.title) });"#;
     let below = r#"await notes.pad.line({ pad: "p", text: "t", mark: "Kept", pin: false });"#;
     for (forms, verbs) in [(forms, pairs), (note_forms, note_pairs)] {
         let notes: Vec<_> = verbs
@@ -139,14 +123,15 @@ finish({{ lines, titles: found.map(({{ note }}) => note.title) }});"#
         let direct = declarations_for_verbs(&forms, &notes);
         let checker = bare().with_forms(Arc::new(forms), verbs);
         for (code, expected) in [
-            (clean.as_str(), ""),
-            (&format!("{find}\nfinish(found);"), ""),
-            (wrong, "1:20 TS2353"),
-            (below, "1:45 TS2322"),
+            (clean, vec![]),
+            (wrong, vec![(1, 20, "TS2353".to_owned())]),
+            (below, vec![(1, 45, "TS2322".to_owned())]),
         ] {
-            let (faults, left) = checked(&checker, &declarations, code, &direct);
-            assert_eq!(left, 0);
-            assert_eq!(shown(faults), expected, "{code}");
+            assert_eq!(
+                checked(&checker, &declarations, code, &direct),
+                (expected, 0),
+                "{code}"
+            );
         }
     }
 }

@@ -26,7 +26,7 @@ fn an_end_with_no_words_is_complete_with_its_wrote_line_and_no_loss_at_the_next_
         let ended = desk.turn(&turn);
         assert_eq!(ended.end, "Complete", "{}", ended.words);
         assert!(ended.says(NO_WORDS), "{}", ended.words);
-        assert_eq!(ended.wrote(), BTreeSet::from([note]));
+        ended.notes(&[&note]);
         let shown = desk.next("s");
         assert!(!shown.contains("NOT Complete"), "{shown}");
     }
@@ -41,20 +41,30 @@ fn a_turn_cut_by_the_next_ask_is_closed_at_that_ask_with_its_notes_and_a_later_e
         ("", "sweep the hall"),
     ] {
         let desk = Desk::new();
+        let (_, beside) = desk.start("t", json!({"prompt": "sweep the hall"}));
+        let hall = desk.note("t", "The hall");
         let (_, cut) = desk.start("s", json!({"prompt": first}));
         let notes = ["one", "two"].map(|title| desk.note("s", title));
+        let stairs = desk.note("t", "The stairs");
         let (shown, open) = desk.start("s", json!({"prompt": second}));
         let closed = desk.turn(&cut);
         closed.cut(&[], &[]);
-        assert_eq!(closed.wrote(), BTreeSet::from(notes.clone()));
+        closed.notes(&[&notes[0], &notes[1]]);
         let line = told(&shown, &cut).unwrap();
         assert!(line.contains("kept NOT Complete"), "{line}");
         assert!(notes.iter().all(|note| line.contains(note)), "{line}");
 
         shows!(desk.home.turns(&desk.room, 20)["turns"], [
+            {"turn": beside, "end": "Incomplete"},
             {"turn": cut, "end": "Incomplete"},
             {"turn": open, "end": "Incomplete"},
         ]);
+        assert!(!desk.turn(&beside).says(CUT) && told(&shown, &beside).is_none());
+        desk.answer("t", "sweep the hall", "swept");
+        let other = desk.turn(&beside);
+        other.complete(&["swept"], &[]);
+        other.notes(&[&hall, &stairs]);
+
         desk.answer("s", second, "it is done");
         let ended = desk.turn(&open);
         ended.complete(&["it is done"], &[]);
@@ -81,7 +91,7 @@ fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_
         &["I looked at the gate\nits lock is broken"],
         &["an older answer"],
     );
-    assert_eq!(closed.wrote(), BTreeSet::from([note]));
+    closed.notes(&[&note]);
     let line = told(&shown, &cut).unwrap();
     assert!(
         line.contains("I looked at the gate its lock is broken"),
@@ -119,11 +129,11 @@ fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_
     let after = desk.note("u", "The stairs");
     let kept = desk.answer("u", "meanwhile", "another turn");
     let own = kept.split_whitespace().nth(2).unwrap();
-    assert_eq!(desk.turn(own).wrote(), BTreeSet::from([after]));
+    desk.turn(own).notes(&[&after]);
     desk.start("u", json!({"prompt": "and now"}));
     let closed = desk.turn(&cut);
     closed.cut(&["half of it is swept"], &["another turn"]);
-    assert_eq!(closed.wrote(), BTreeSet::from([before]));
+    closed.notes(&[&before]);
 }
 
 #[test]
@@ -152,29 +162,11 @@ fn an_end_of_a_died_harness_is_kept_not_complete_and_the_next_start_names_its_re
         // An end that comes later is a turn of its own.
         desk.answer("s", "mend the gate", "late words");
         let closed = desk.turn(&turn);
-        assert_eq!(closed.end, "Incomplete");
+        closed.incomplete(&[], &["late words"]);
         assert!(closed.says(&format!("{DIED}{why}")), "{}", closed.words);
         assert_eq!(closed.words.matches("half done").count(), 1);
-        assert!(!closed.words.contains("late words"));
-        assert_eq!(closed.wrote(), BTreeSet::from([note]));
+        closed.notes(&[&note]);
     }
-}
-
-#[test]
-fn a_cut_in_one_session_closes_nothing_of_another_session_of_the_same_key() {
-    let desk = Desk::new();
-    let (_, beside) = desk.start("t", json!({"prompt": "sweep the hall"}));
-    let hall = desk.note("t", "The hall");
-    let (_, cut) = desk.start("s", json!({"prompt": "count the lamps"}));
-    let (lamps, stairs) = (desk.note("s", "The lamps"), desk.note("t", "The stairs"));
-    let (shown, _) = desk.start("s", json!({"prompt": "mend the gate"}));
-    assert_eq!(desk.turn(&cut).wrote(), BTreeSet::from([lamps]));
-    let open = desk.turn(&beside);
-    assert!(open.end == "Incomplete" && !open.says(CUT) && told(&shown, &beside).is_none());
-    desk.answer("t", "sweep the hall", "swept");
-    let ended = desk.turn(&beside);
-    assert_eq!(ended.end, "Complete");
-    assert_eq!(ended.wrote(), BTreeSet::from([hall, stairs]));
 }
 
 #[test]

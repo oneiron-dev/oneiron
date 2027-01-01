@@ -5,7 +5,7 @@ use pack_recall_ranking::forms::StoredVector;
 use proofs_host::embedder;
 use proofs_host::joined::Joined;
 use proofs_host::models::id;
-use proofs_host::program::{Home, read, wait_for, with, world};
+use proofs_host::program::{Home, read, wait_for, with};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -184,8 +184,23 @@ fn similarities_equal_the_cosines_of_the_stored_vectors() {
     for words in rows {
         home.owner("memory.put_record", record(words));
     }
-    let contact = home.owner("memory.put_entity", contact("heron keeper"));
     let space = home.embedded(5);
+    let more = json!([
+        {"name": "links", "rows": 1}, {"name": "vectors", "rows": 2},
+        {"name": "similarities", "rows": 3},
+    ]);
+    let numbers = "JSON.stringify([
+      told.rows.length,
+      told.links.map(({ n }) => n),
+      told.vectors.rows.map(({ n }) => n),
+      told.similarities.rows,
+      told.similarities.pairs.map((row) => row.length),
+    ])";
+    let ask = json!({"question": "heron"});
+    let (told, _) = said(&home, &ask, naming(more), numbers);
+    assert_eq!(told, "[5,[0],[0,1],[0,1,2],[2,1,0]]");
+
+    let contact = home.owner("memory.put_entity", contact("heron keeper"));
     let question: Vec<f32> = (0..12).map(|n| 0.5 - n as f32 / 8.0).collect();
     let ask = json!({
         "question": "heron", "vector": question, "vector_space": space, "include_vectors": true,
@@ -243,12 +258,12 @@ fn the_vector_shown_is_the_one_the_reply_gives() {
         Some((serde_json::from_str(&told).ok()?, reply))
     });
     let kept: Vec<Option<StoredVector>> = read(&reply["vectors"]);
-    let shown = told.rows.into_iter().zip(0..).map(|(row, n)| {
-        assert_eq!(row.n, n);
-        let shown = row.vector.zip(row.space);
-        shown.map(|(vector, space)| StoredVector { vector, space })
-    });
-    assert_eq!(shown.collect::<Vec<_>>(), kept);
+    assert_eq!(told.rows.len(), kept.len());
+    for (n, (row, stored)) in told.rows.into_iter().zip(&kept).enumerate() {
+        assert_eq!(row.n as usize, n);
+        assert_eq!(row.vector.as_ref(), stored.as_ref().map(|s| &s.vector));
+        assert_eq!(row.space, stored.as_ref().map(|s| s.space));
+    }
     let rows = reply["rows"].as_array().expect("rows");
     let of_the_same = rows.iter().zip(&kept).find(|(row, _)| row["key"] == same);
     let (_, of_the_same) = of_the_same.expect("the row with the question's words");
@@ -261,105 +276,47 @@ fn the_vector_shown_is_the_one_the_reply_gives() {
 }
 
 #[test]
-fn an_entry_that_says_rows_is_of_the_first_so_many() {
+fn a_program_reranks_vector_hits_by_mean_pair_similarity() {
     let _alone = alone();
-    let home = embedding(4, &[]);
-    for n in 0..5 {
-        home.owner("memory.put_record", record(&format!("heron {n}")));
-    }
-    home.embedded(5);
-    let more = json!([
-        {"name": "links", "rows": 1}, {"name": "vectors", "rows": 2},
-        {"name": "similarities", "rows": 3},
-    ]);
-    let numbers = "JSON.stringify([
-      told.rows.length,
-      told.links.map(({ n }) => n),
-      told.vectors.rows.map(({ n }) => n),
-      told.similarities.rows,
-      told.similarities.pairs.map((row) => row.length),
-    ])";
-    let ask = json!({"question": "heron"});
-    let (told, _) = said(&home, &ask, naming(more), numbers);
-    assert_eq!(told, "[5,[0],[0,1],[0,1,2],[2,1,0]]");
-}
-
-/// Most alike to the question first, then each time the row that is least alike to those picked.
-const GREEDY: &str = r#"const { rows, question, pairs } = JSON.parse(input).similarities;
-const alike = (a, b) => (a < b ? pairs[a][b - a - 1] : pairs[b][a - b - 1]);
-const picked = [];
-const score = (row) => {
-  if (picked.length === 0) return -question[row];
-  return Math.max(...picked.map((other) => alike(row, other)));
-};
-let rest = rows.map((_, at) => at);
-while (rest.length > 0) {
-  const next = rest.reduce((best, row) => (score(row) < score(best) ? row : best));
-  picked.push(next);
-  rest = rest.filter((row) => row !== next);
-}
-const order = picked.map((at, place) => ({ row: rows[at], score: rows.length - place }));
-finish(JSON.stringify({ operations: [{ Order: { rows: order } }], next: "Return" }));"#;
-
-/// The same pick, reckoned from the vectors themselves: the places of `rows` in its order.
-fn greedy(question: &[f32], rows: &[Vec<f32>]) -> Vec<usize> {
-    let mut picked: Vec<usize> = Vec::new();
-    let mut rest: Vec<usize> = (0..rows.len()).collect();
-    while !rest.is_empty() {
-        let score = |row: usize| {
-            let to_picked = picked.iter().map(|at| cosine(&rows[row], &rows[*at]));
-            let nearest = to_picked.max_by(f64::total_cmp);
-            nearest.unwrap_or_else(|| -cosine(question, &rows[row]))
-        };
-        let best = (0..rest.len()).min_by(|a, b| score(rest[*a]).total_cmp(&score(rest[*b])));
-        picked.push(rest.remove(best.expect("a row is left")));
-    }
-    picked
-}
-
-/// The rows of these words are served as the pick orders them.
-fn a_greedy_pick_orders(paragraphs: &[String], question: &str) {
-    let _alone = alone();
-    let home = embedding(256, &[]);
-    // A reply gives no vector of a question: the vault keeps the same one of a row with its words, in a world apart.
-    let apart = world();
-    home.owner_at(&apart, "memory.put_record", record(question));
-    for words in paragraphs {
-        home.owner("memory.put_record", record(words));
-    }
-    home.embedded(paragraphs.len() as u64 + 1);
-    let step = naming(json!([{"name": "similarities"}]))(json!({"code": GREEDY}));
-    let served = |inside: &Value, rows: usize| -> Vec<Vec<f32>> {
-        let ask = json!({"question": question, "inside": [inside], "include_vectors": true});
-        // An ask whose question got no vector in time finds nothing by it: it is asked again.
-        let reply = wait_for("the rows by the question's vector", || {
-            let reply = answered(&home, &ask, &["vector"], step.clone());
-            let served = reply["rows"].as_array().map_or(0, Vec::len);
-            (served == rows).then_some(reply)
-        });
-        let kept: Vec<StoredVector> = read(&reply["vectors"]);
-        kept.into_iter().map(|kept| kept.vector).collect()
-    };
-    let question = served(&apart, 1).remove(0);
-    let rows = served(&home.place, paragraphs.len());
-    let as_served: Vec<usize> = (0..rows.len()).collect();
-    assert_eq!(greedy(&question, &rows), as_served);
-    let by_the_question = |a: &usize, b: &usize| {
-        let [a, b] = [a, b].map(|row| cosine(&question, &rows[*row]));
-        b.total_cmp(&a)
-    };
-    let mut without_the_matrix = as_served.clone();
-    without_the_matrix.sort_by(by_the_question);
-    assert_ne!(without_the_matrix, as_served);
-}
-
-#[test]
-fn a_program_orders_by_a_greedy_pick_over_the_matrix() {
     for (paragraphs, question) in [
         (&TALK.english, &TALK.questions[0]),
         (&TALK.japanese, &TALK.questions[1]),
     ] {
-        a_greedy_pick_orders(paragraphs, question);
+        let home = embedding(256, &[]);
+        for words in paragraphs {
+            home.owner("memory.put_record", record(words));
+        }
+        home.embedded(paragraphs.len() as u64);
+        let code = r#"const { rows, pairs, unit } = JSON.parse(input).similarities;
+            const order = rows.map(row => ({ row, score: 0 }));
+            pairs.forEach((pair, a) => pair.forEach((value, offset) => {
+                const score = value * unit / (rows.length - 1);
+                order[a].score += score;
+                order[a + offset + 1].score += score;
+            }));
+            order.sort((a, b) => a.score - b.score);
+            finish(JSON.stringify({ operations: [{ Order: { rows: order } }], next: "Return" }));"#;
+        let step = naming(json!([{"name": "similarities"}]))(json!({"code": code}));
+        let ask = json!({"question": question, "inside": [home.place], "include_vectors": true});
+        let reply = wait_for("all vector hits", || {
+            let reply = answered(&home, &ask, &["vector"], step.clone());
+            (reply["rows"].as_array()?.len() == paragraphs.len()).then_some(reply)
+        });
+        let rows = reply["rows"].as_array().unwrap();
+        let scores = rows.iter().map(|row| row["score"].as_f64().unwrap());
+        assert!(scores.clone().is_sorted());
+        let kept: Vec<StoredVector> = read(&reply["vectors"]);
+        assert_eq!(kept.len(), paragraphs.len());
+        for (n, score) in scores.enumerate() {
+            let other = kept.iter().enumerate().filter(|(i, _)| *i != n);
+            let sum: f64 = other.map(|(_, v)| cosine(&kept[n].vector, &v.vector)).sum();
+            let expected = sum / (kept.len() - 1) as f64;
+            assert!(
+                (score - expected).abs() < 1e-4,
+                "{n}: {score} vs {expected}"
+            );
+        }
+        assert_ne!(rows[0]["score"], rows.last().unwrap()["score"]);
     }
 }
 

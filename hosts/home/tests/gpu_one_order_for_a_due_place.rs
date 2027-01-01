@@ -106,23 +106,6 @@ impl Rig {
 }
 
 #[test]
-fn changed_control_replaces_only_an_unused_plan() {
-    let r = rig();
-    let before = r.read();
-    let (old, _) = r.open(&before);
-    r.controlled_again();
-    let after = r.read();
-    assert_eq!(before.line.takes, after.line.takes);
-    r.refused(r.wake(&before));
-    let (new, state) = r.open(&after);
-    assert!(old != new && state["Open"].is_object(), "{state}");
-    assert!(r.state(old)["GivenUp"].is_object());
-    assert_eq!(r.open(&after).0, new);
-    r.home.wakes("paused");
-    r.refused(r.wake(&after));
-}
-
-#[test]
 fn two_due_reads_one_open_order() {
     let mut r = rig();
     let (first, second) = (r.read(), r.read());
@@ -151,13 +134,8 @@ fn two_due_reads_one_open_order() {
     assert_eq!(r.open(&newer).0, order);
     shows!(r.home.owner("gpu.order.list", Value::Null), [{"order": order}]);
     assert_eq!(r.read().line.takes, first.line.takes);
-}
 
-#[test]
-fn cancelled_unused_wake_order_allows_replacement_and_blocks_member_cancel() {
-    let r = rig();
-    let first = r.read();
-    let (order, _) = r.open(&first);
+    // Neither the original order nor the newer binding gives another member any power over it.
     let named = json!({"order": order});
     let cancel = with(&named, json!({"why": "gpu.stopped", "key": null}));
     let output = with(&named, json!({"n": 1, "name": null, "from": 0, "len": 0}));
@@ -176,13 +154,25 @@ fn cancelled_unused_wake_order_allows_replacement_and_blocks_member_cancel() {
     shows!(r.home.by(&r.lead, "gpu.order.list", Value::Null), [{"order": order}]);
 
     r.home.owner("gpu.order.cancel", cancel);
-    assert_eq!(r.open(&first), (order, json!("Cancelled")));
+    assert_eq!(r.open(&newer), (order, json!("Cancelled")));
     r.controlled_again();
     let after = r.read();
     assert_eq!(after.line.takes, first.line.takes);
     let (next, state) = r.open(&after);
     assert!(next != order && state["Open"].is_object(), "{state}");
     assert_eq!(r.state(order), "Cancelled");
+
+    // A further control change retires the unused replacement. A pause blocks its successor.
+    r.controlled_again();
+    let latest = r.read();
+    assert_eq!(latest.line.takes, first.line.takes);
+    r.refused(r.wake(&after));
+    let (last, state) = r.open(&latest);
+    assert!(last != next && state["Open"].is_object(), "{state}");
+    assert!(r.state(next)["GivenUp"].is_object());
+    assert_eq!(r.open(&latest).0, last);
+    r.home.wakes("paused");
+    r.refused(r.wake(&latest));
 }
 
 #[test]
