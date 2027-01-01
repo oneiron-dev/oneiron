@@ -5,16 +5,18 @@
 //! this body. An action answers one verb call for the host to make as the clicker; nothing is executed here.
 
 use super::{
-    CachedLens, CachedRender, LensBody, done, encode, etag_matches, limits_digest, no_such,
+    CachedLens, CachedRender, CachedTheme, LensBody, done, encode, etag_matches, limits_digest, no_such,
 };
 use crate::forms::{Action, ActionArgs, AtomRef, LensFile, LiveAnswer, LiveRequest, ReadAnswer, RenderArgs, RenderSource, RenderWhat, Rendered, Slot};
 use crate::wire::atom::{LensAtom, LensTextSpan, TextBlockAtom};
 use crate::wire::bounds::LensLimits;
 use crate::wire::generated_ui::{
-    GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier,
+    GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier,
     GeneratedUiCard, GeneratedUiCatalog, GeneratedUiPrimitive, GeneratedUiRender,
     GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities,
 };
+#[cfg(test)]
+use crate::wire::generated_ui::GeneratedLens;
 use crate::wire::wire_ids::LensRenderId;
 use crate::{builtin, file, keys, port, words};
 use core_pack_api::base::fingerprint::Id;
@@ -24,20 +26,17 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall,
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// The lens a call draws: its file, where it came from and, for a stored one, its version; for the default view,
-/// the already-built lens and the references of its atoms.
-pub(super) struct Loaded {
-    pub file: Arc<LensFile>,
-    pub file_hash: Option<BlobHash>,
-    pub built_lens: Option<GeneratedLens>,
-    pub source: RenderSource,
-    pub version: Option<Id>,
-    pub refs: Vec<AtomRef>,
+struct Loaded {
+    file: Arc<LensFile>,
+    lens: Arc<CachedLens>,
+    cache_key: Option<BlobHash>,
+    source: RenderSource,
+    version: Option<Id>,
+    refs: Vec<AtomRef>,
 }
 
-pub(super) enum Load {
-    Found(Box<Loaded>),
-    /// The filler of `lens.live` waits: the act waits on it.
+enum Load {
+    Found(Loaded),
     Waits(HeldAct),
 }
 
@@ -63,7 +62,7 @@ use crate::wire::bounds::within;
 /// Answers how many atoms were lowered.
 pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurfaceCapabilities) -> u32 {
     let state = &render.state;
-    let stripped: BTreeSet<String> =
+    let stripped: BTreeSet<&str> =
         if render.actions.is_empty() || surface.supports(GeneratedUiPrimitive::ResultSet) {
             BTreeSet::new()
         } else {
@@ -78,7 +77,7 @@ pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurface
                 .actions
                 .iter()
                 .filter(|action| lost_actions.contains(action.action_id.as_str()))
-                .map(|action| action.element_id.as_str().to_string())
+                .map(|action| action.element_id.as_str())
                 .collect()
         };
     let mut lowered = 0;
@@ -102,7 +101,8 @@ pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurface
 }
 
 /// The card of a lens: its tree, one declared action per control, and whether any component requests execution.
-fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<(GeneratedUiCard, bool), Refusal> {
+fn card_of(file: &LensFile, checked: file::CheckedFile) -> Result<CachedLens, Refusal> {
+    let lens = checked.lens;
     let mut actions = Vec::new();
     let mut has_execution = false;
     let mut stack = vec![lens.root()];
@@ -121,7 +121,7 @@ fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<(GeneratedUiCard, boo
         false => GeneratedUiCard::interactive(card, lens, actions, GeneratedUiStateSnapshot::default()),
     }
     .map_err(tree_refused)?;
-    Ok((card, has_execution))
+    Ok(CachedLens { card, fingerprint: checked.fingerprint, has_execution })
 }
 
 fn lens_cache_key(file_hash: BlobHash, limits: &LensLimits, refuse_addresses: bool) -> BlobHash {
@@ -182,14 +182,21 @@ fn render_etag(
     format!("\"{}\"", BlobHash::of(&buf).to_hex())
 }
 
-impl LensBody {
+fn themed(rendered: GeneratedUiRender, lowered: u32, theme: &CachedTheme) -> Result<CachedRender, Refusal> {
+    let render = rendered.to_themed_json(&theme.public, theme.private.as_ref()).map_err(tree_refused)?;
+    Ok(CachedRender { lowered, render_hash: BlobHash::of(render.as_bytes()), render })
+}
 
-    pub(super) fn execution_profiles(&self, cx: &ActContext, render: &mut GeneratedUiRender) {
+impl LensBody {
+    /// Only components that survive lowering need an execution profile and an isolated theme.
+    pub(super) fn execution_profiles(&self, cx: &ActContext, render: &mut GeneratedUiRender) -> bool {
+        let mut executable = false;
         let authority = std::cell::LazyCell::new(|| (self.authority)(cx));
         for node in &mut render.nodes {
             if let LensAtom::Component(component) = &mut node.atom
                 && let Some(request) = &mut component.execution
             {
+                executable = true;
                 request.profile = Some(authority.resolve(
                     request,
                     &cx.settings,
@@ -197,6 +204,7 @@ impl LensBody {
                 ));
             }
         }
+        executable
     }
 
     /// What the calling host says it can draw; no word: every atom of the kit. What it names is held to the
@@ -233,179 +241,82 @@ impl LensBody {
         }
     }
 
-    /// The lens a call names: a version by its id; or, for a slot, the version the filler of `lens.live` names,
-    /// else the file the slot's pack shipped, else the default view.
-    pub(super) fn load(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, what: &RenderWhat) -> Result<Load, Refusal> {
+    fn load(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, what: &RenderWhat) -> Result<Load, Refusal> {
+        let limits = self.bounds(cx);
+        let cached = |source, version: Option<Id>, (file, hash): (Arc<LensFile>, BlobHash)| {
+            // A stored file admitted with the address guard off must be checked again
+            // when it comes back on. Shipped files are the pack's own words.
+            let guard = version.is_some() && self.refuses_addresses(cx);
+            let key = lens_cache_key(hash, &limits, guard);
+            let lens = self.checked_cache.get_or_try_insert(key, || {
+                card_of(&file, file::check(&file, limits, guard)?)
+            })?;
+            Ok(Load::Found(Loaded { file, lens, cache_key: Some(key), source, version, refs: Vec::new() }))
+        };
+
         let slot = match what {
-            RenderWhat::Version(version) => {
-                let (file, file_hash) = self
-                    .file_of_cached(cx, view, core, *version)
-                    .ok_or_else(|| no_such("version"))?;
-                return Ok(Load::Found(Box::new(Loaded {
-                    file,
-                    file_hash: Some(file_hash),
-                    built_lens: None,
-                    source: RenderSource::Named,
-                    version: Some(*version),
-                    refs: Vec::new(),
-                })));
+            RenderWhat::Version(id) => {
+                let file = self.file_of_cached(cx, view, core, *id).ok_or_else(|| no_such("version"))?;
+                return cached(RenderSource::Named, Some(*id), file);
             }
             RenderWhat::Slot(slot) => slot,
         };
-        // What the filler answers is data: the version is drawn only if this viewer is shown it and it was made
-        // for this slot.
-        match self.live_version(cx, core, slot) {
-            Ok(Some(version)) => {
-                if let Some((file, file_hash)) = self
-                    .file_of_cached(cx, view, core, version)
-                    .filter(|(file, _)| &file.slot == slot)
-                {
-                    return Ok(Load::Found(Box::new(Loaded {
-                        file,
-                        file_hash: Some(file_hash),
-                        built_lens: None,
-                        source: RenderSource::Live,
-                        version: Some(version),
-                        refs: Vec::new(),
-                    })));
-                }
-            }
-            Ok(None) => {}
+        // The live filler cannot grant access or redirect to a different slot.
+        let live = match self.live_version(cx, core, slot) {
+            Ok(version) => version,
             Err(held) => return Ok(Load::Waits(held)),
+        };
+        if let Some(id) = live
+            && let Some(file) = self.file_of_cached(cx, view, core, id)
+            && &file.0.slot == slot
+        {
+            return cached(RenderSource::Live, Some(id), file);
         }
-        Ok(Load::Found(Box::new(match builtin::shipped_arc(slot) {
-            Some((file, file_hash)) => Loaded {
-                file,
-                file_hash: Some(file_hash),
-                built_lens: None,
-                source: RenderSource::Shipped,
-                version: None,
-                refs: Vec::new(),
-            },
-            None => {
-                let (file, lens, refs) = self.default_view(cx, view, core, slot)?;
-                Loaded {
-                    file: Arc::new(file),
-                    file_hash: None,
-                    built_lens: Some(lens),
-                    source: RenderSource::Default,
-                    version: None,
-                    refs,
-                }
-            }
-        })))
+        if let Some(file) = builtin::shipped_arc(slot) {
+            return cached(RenderSource::Shipped, None, file);
+        }
+
+        let (file, lens, refs) = self.default_view(cx, view, core, slot)?;
+        let checked = file::check_built(&file, lens, limits)?;
+        Ok(Load::Found(Loaded {
+            lens: Arc::new(card_of(&file, checked)?),
+            file: Arc::new(file),
+            cache_key: None,
+            source: RenderSource::Default,
+            version: None,
+            refs,
+        }))
     }
 
-    /// A lens is checked again at every drawing, with the bounds in force now. A STORED version is held to the guard
-    /// before an address as it stands now too: a tree proposed while the Owner had the key off is not drawn after
-    /// he switched it on. The default view and a shipped file draw the vault's and the pack's own words: no guard.
-    /// Content-addressed `(file_hash, limits, refuse_addresses)` hits reuse the validated card without re-parsing JSON.
-    fn checked_lens(
-        &self,
-        cx: &ActContext,
-        loaded: &mut Loaded,
-    ) -> Result<(Arc<CachedLens>, Option<BlobHash>), Refusal> {
-        let limits = self.bounds(cx);
-        let refuse_addresses = loaded.version.is_some() && self.refuses_addresses(cx);
-        if let Some(lens) = loaded.built_lens.take() {
-            let checked = file::check_built(&loaded.file, lens, limits)?;
-            let (card, has_execution) = card_of(&loaded.file, checked.lens)?;
-            return Ok((
-                Arc::new(CachedLens {
-                    card,
-                    fingerprint: checked.fingerprint,
-                    has_execution,
-                }),
-                None,
-            ));
-        }
-        let key = loaded
-            .file_hash
-            .map(|fh| lens_cache_key(fh, &limits, refuse_addresses));
-        if let Some(key) = key
-            && let Some(cached) = self.cached_lens(&key)
-        {
-            return Ok((cached, Some(key)));
-        }
-        let checked = file::check(&loaded.file, limits, refuse_addresses)?;
-        let (card, has_execution) = card_of(&loaded.file, checked.lens)?;
-        let cached_lens = CachedLens {
-            card,
-            fingerprint: checked.fingerprint,
-            has_execution,
+    fn draw(&self, cx: &ActContext, core: &dyn CoreCalls, loaded: &Loaded, surface: &str) -> Result<Arc<CachedRender>, Refusal> {
+        let capabilities = self.surface_of(cx, surface)?;
+        let draw = || loaded.lens.card.render_for_surface_with_lowered(&capabilities).map_err(tree_refused);
+        let resolve = |isolated: bool| {
+            let viewer = (!isolated).then(|| self.themes.native_viewer(cx, core)).flatten();
+            self.resolve_theme_cached(&cx.settings, cx.at, viewer)
         };
-        let arc = match key {
-            Some(key) => self.cache_lens(key, cached_lens),
-            None => Arc::new(cached_lens),
-        };
-        Ok((arc, key))
+        if let Some(key) = loaded.cache_key.filter(|_| !loaded.lens.has_execution) {
+            let theme = resolve(capabilities.catalog != GeneratedUiCatalog::LensAtomKit)?;
+            let key = render_cache_key(key, BlobHash::of(surface.as_bytes()), theme.digest);
+            return self.render_cache.get_or_try_insert(key, || {
+                let (render, lowered) = draw()?;
+                themed(render, lowered, &theme)
+            });
+        }
+
+        let (mut render, lowered) = draw()?;
+        let executable = self.execution_profiles(cx, &mut render);
+        let theme = resolve(executable || render.catalog != GeneratedUiCatalog::LensAtomKit)?;
+        Ok(Arc::new(themed(render, lowered, &theme)?))
     }
 
     pub(super) fn render(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RenderArgs) -> Result<Answer, Refusal> {
-        let mut loaded = match self.load(cx, view, core, &args.what)? {
+        let loaded = match self.load(cx, view, core, &args.what)? {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let (cached, lens_key) = self.checked_lens(cx, &mut loaded)?;
-        let surface = self.surface_of(cx, &args.surface)?;
-        let fingerprint = cached.fingerprint;
-        let drawn = if !cached.has_execution
-            && let Some(lens_key) = lens_key
-        {
-            let isolated = surface.catalog != GeneratedUiCatalog::LensAtomKit;
-            let viewer = (!isolated)
-                .then(|| self.themes.native_viewer(cx, core))
-                .flatten();
-            let theme = self.resolve_theme_cached(&cx.settings, cx.at, viewer)?;
-            let rkey = render_cache_key(
-                lens_key,
-                BlobHash::of(args.surface.as_bytes()),
-                theme.digest,
-            );
-            if let Some(hit) = self.cached_render(&rkey) {
-                hit
-            } else {
-                let (rendered, lowered) = cached
-                    .card
-                    .render_for_surface_with_lowered(&surface)
-                    .map_err(tree_refused)?;
-                let json = rendered
-                    .to_themed_json(&theme.public, theme.private.as_ref())
-                    .map_err(tree_refused)?;
-                let hash = BlobHash::of(json.as_bytes());
-                self.cache_render(
-                    rkey,
-                    CachedRender {
-                        lowered,
-                        render: json,
-                        render_hash: hash,
-                    },
-                )
-            }
-        } else {
-            let (mut rendered, lowered) = cached
-                .card
-                .render_for_surface_with_lowered(&surface)
-                .map_err(tree_refused)?;
-            self.execution_profiles(cx, &mut rendered);
-            let isolated = rendered.catalog != GeneratedUiCatalog::LensAtomKit
-                || rendered.nodes.iter().any(
-                    |node| matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some()),
-                );
-            let viewer = (!isolated)
-                .then(|| self.themes.native_viewer(cx, core))
-                .flatten();
-            let theme = self.resolve_theme_cached(&cx.settings, cx.at, viewer)?;
-            let json = rendered
-                .to_themed_json(&theme.public, theme.private.as_ref())
-                .map_err(tree_refused)?;
-            let hash = BlobHash::of(json.as_bytes());
-            Arc::new(CachedRender {
-                lowered,
-                render: json,
-                render_hash: hash,
-            })
-        };
+        let fingerprint = loaded.lens.fingerprint;
+        let drawn = self.draw(cx, core, &loaded, &args.surface)?;
         let lowered = drawn.lowered;
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
@@ -433,39 +344,23 @@ impl LensBody {
             &loaded.refs,
             lowered,
         );
-        if args
-            .if_none_match
-            .as_deref()
-            .is_some_and(|header| etag_matches(header, &etag))
-        {
-            return done(
-                &Rendered {
-                    source: loaded.source,
-                    version: loaded.version,
-                    fingerprint,
-                    render: String::new(),
-                    reads: Vec::new(),
-                    withheld,
-                    refs: Vec::new(),
-                    lowered,
-                    not_modified: Some(true),
-                    etag: Some(etag),
-                },
-                Batch::new(),
-            )
-            .map(|answer| ending_lowered(answer, lowered));
-        }
+        let unchanged = etag_matches(args.if_none_match.as_deref(), &etag);
+        let (render, reads, refs) = if unchanged {
+            (String::new(), Vec::new(), Vec::new())
+        } else {
+            (Arc::unwrap_or_clone(drawn).render, reads, loaded.refs)
+        };
         done(
             &Rendered {
                 source: loaded.source,
                 version: loaded.version,
                 fingerprint,
-                render: Arc::unwrap_or_clone(drawn).render,
+                render,
                 reads,
                 withheld,
-                refs: loaded.refs,
+                refs,
                 lowered,
-                not_modified: None,
+                not_modified: unchanged.then_some(true),
                 etag: Some(etag),
             },
             Batch::new(),
@@ -474,30 +369,25 @@ impl LensBody {
     }
 
     pub(super) fn action_resolve(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActionArgs) -> Result<Answer, Refusal> {
-        let mut loaded = match self.load(cx, view, core, &args.what)? {
+        let loaded = match self.load(cx, view, core, &args.what)? {
             Load::Found(loaded) => loaded,
             Load::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let (cached, _) = self.checked_lens(cx, &mut loaded)?;
         // A click is on the drawing its clicker saw. When the lens the call names no longer gives that drawing's
         // reads and actions (the slot moved since), the click is refused: it never resolves to another version's verb.
-        if cached.fingerprint != args.saw {
+        if loaded.lens.fingerprint != args.saw {
             return Err(Refusal::new(words::STALE_REF, "the lens is not the drawing this click saw: draw it again"));
         }
         let event: GeneratedUiActionEvent = serde_json::from_str(&args.event).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the action event does not read: {why}")))?;
         crate::wire::bounds::check_wire_bounds(&event, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
         // The event names what was touched and nothing else: the element must be a control of THIS lens with that
         // command, and the command one the file names. The verb and its input come from the file, never the event.
-        let mut stack = vec![cached.card.tree.root()];
-        let mut command = None;
-        while let Some(node) = stack.pop() {
-            if node.id == event.element_id {
-                command = node.atom.action().filter(|action| action.command == event.action_id).map(|action| action.command.as_str());
-                break;
-            }
-            stack.extend(&node.children);
-        }
-        let declared = command.and_then(|command| loaded.file.actions.iter().find(|action| action.command == command)).ok_or_else(|| no_such("action"))?;
+        let action = loaded.lens.card.actions.iter()
+            .find(|action| action.element_id == event.element_id && action.action_id == event.action_id)
+            .ok_or_else(|| no_such("action"))?;
+        let declared = loaded.file.actions.iter()
+            .find(|decl| decl.command == action.action_id.as_str())
+            .ok_or_else(|| no_such("action"))?;
         done(&Action { verb: declared.verb.clone(), input: declared.input.clone() }, Batch::new())
     }
 }
