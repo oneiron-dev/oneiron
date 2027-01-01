@@ -1,5 +1,4 @@
-//! Recording the CLI's wire arguments keeps harness layout independent of what
-//! the current import pack accepts. Upgrade consent exercises both shipped packs.
+//! The CLI wire fixture accepts historical arguments. Upgrade approval uses both shipped packs.
 
 use core_base::register::Name;
 use core_pack_api::{Declaration, Version};
