@@ -1,30 +1,30 @@
 # Untangle scoreboard
 
-At `acc539f31a`, the branch has removed **266,768 test lines (31.45%)** and **30,104 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **296.872 KLOC removed**. The target is 45–55% fewer test lines.
+At `1f8eeb194d`, the branch has removed **268,214 test lines (31.62%)** and **30,172 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **298.386 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +29 other text lines, excluding this scoreboard. The net change across all those files is **-294,593 lines**.
+Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +29 other text lines, excluding this scoreboard. The net change across all those files is **-296,107 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | leaves | 29,981 | 28,870 | 12,310 | 8,129 | 4,181 | 206 → 161 |
-| core | 334,197 | 323,012 | 319,331 | 196,884 | 122,447 | 3,331 → 3,170 |
-| packs | 310,233 | 302,864 | 218,038 | 160,851 | 57,187 | 3,695 → 3,216 |
-| hosts | 202,288 | 194,697 | 234,104 | 165,485 | 68,619 | 2,385 → 2,022 |
+| core | 334,197 | 322,993 | 319,331 | 196,881 | 122,450 | 3,331 → 3,170 |
+| packs | 310,233 | 302,817 | 218,038 | 159,408 | 58,630 | 3,695 → 3,216 |
+| hosts | 202,288 | 194,695 | 234,104 | 165,485 | 68,619 | 2,385 → 2,022 |
 | proofs | 0 | 0 | 36,883 | 29,265 | 7,618 | 108 → 104 |
 | components | 42,063 | 39,413 | 25,670 | 19,181 | 6,489 | 438 → 278 |
 | import | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 891,417 | 848,121 | 581,353 | 266,768 | 10,209 → 8,988 |
+| **All Rust** | 921,521 | 891,349 | 848,121 | 579,907 | 268,214 | 10,209 → 8,988 |
 
 ## Production changes
 
-At `acc539f31a3a`, the production and other Rust files have **23,640 fewer lines containing code**, 6,028 fewer comment-only lines and 436 fewer blank lines. The test reduction includes 221,831 lines containing code. The same source comparison found 1,696 fewer `if` expressions and 1,193 fewer `match` arms outside tests.
+At `1f8eeb194de4`, the production and other Rust files have **23,699 fewer lines containing code**, 6,035 fewer comment-only lines and 438 fewer blank lines. The test reduction includes 223,229 lines containing code. The same source comparison found 1,703 fewer `if` expressions and 1,189 fewer `match` arms outside tests.
 
 | Selected area | Code before | Code now | Code lines cut |
 | --- | ---: | ---: | ---: |
-| `hosts/node` | 125,095 | 121,078 | 4,017 |
-| `core/core-gate` | 96,572 | 92,397 | 4,175 |
+| `hosts/node` | 125,095 | 121,076 | 4,019 |
+| `core/core-gate` | 96,572 | 92,385 | 4,187 |
 | `components/neon-decode` | 33,582 | 31,213 | 2,369 |
 | `hosts/home` | 16,186 | 15,210 | 976 |
 | `packs/pack-talk` | 21,150 | 20,167 | 983 |
@@ -34,7 +34,7 @@ The split uses the same Rust test regions as the totals. A blank line has no non
 
 ## Next pass for Nixi
 
-Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `acc539f31a3a` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
+Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `1f8eeb194de4` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
 
 Start with `host-node` (1,716), `core-gate` (1,365), `core-pack-api` (1,202), `pack-gpu-jobs` (1,108), `core-memory` (1,064) and `proofs-host` (978). Group aliases by definition. Check downstream, feature-specific, generated and platform callers. Separate test-only exposure from supported public contracts. Prefer private or `pub(crate)` for proven internal details. Review breaking changes separately. Preserve CLI, wire, declaration, authority and refusal contracts.
 
@@ -42,7 +42,7 @@ Seven proof helpers each have just one identifier match in the workspace Rust so
 
 ### Targeted reviews after the concurrent work lands
 
-The hard fence contains **19,761 test lines** in this inventory. At `acc539f31a3a`, another 83,232 lines would be needed to reach even 350,000 lines of savings. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
+The hard fence contains **19,761 test lines** in this inventory. At `1f8eeb194de4`, another 81,786 lines would reach 350,000 test lines saved. Reaching 45% would take another 113,441. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
 
 | Suggested owner | Scope at `70058be01d` | What to check |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Gate | Admission, call evidence, cleanup and reviewer attribution now flow through shared paths. Gate Read reuses its staged reads and the same rules for standing, check-in and disclosure. | All 552 active Gate tests and 234 active Gate Read tests passed. Two and seven cases respectively stayed ignored. The Gate documentation rerun succeeded after serializing builds that share a target directory. |
 | Data and authority | Replica uses one version join for incoming rows, images and archive approval. Grant uses one projection of historical evidence. Check-in shares proofs and veto handling. | 212 Replica tests and 191 Grant and Check-in tests passed. Grant and Check-in now pass all 187 rewritten cases. Replica passes 207. |
 | GPU jobs | Admission shares protocol validation with detached checks and model forms share one definition. | All 228 prior tests passed. Four independent comparisons covered serialized bytes, tags, defaults and refusals. |
-| Parser and wire tests | The existing proptest dependency supports shrinking. Parser and framing laws replace repeated examples while public wire examples remain independent. | The revised leaf-crypto suite passed 69 tests and kept its manual generator ignored. All 32 protected selectors retained their prior run or ignore state. |
+| Parser and wire tests | These properties use the existing shrinking harness in `proptest`. No Hegel dependency was added. Parser and framing laws replace repeated examples while public wire examples remain independent. | The revised leaf-crypto suite passed 69 tests and kept its manual generator ignored. All 32 protected selectors retained their prior run or ignore state. |
 | Pack CLI and forms | Board and Notes use shared lookups for reads and edits. Extraction and consolidation share evidence checks. | The first 30-pack run had 2,792 passes, one ignore, four CLI failures from the missing program and four interrupted documentation targets. With a binary built from the same tree, all 487 tests across the seven selected packs passed, including the four CLI cases. These totals overlap. |
 | Keystore and Secret | Secret shares writer preparation, JSON spans and session persistence. | All 245 original Secret tests passed. The revised tests are under review. |
 | Neon child crates | Four child crates share checks for layout, dimensions, replay and device parity. Tests went from 7,463 to 4,909 lines. | Default and full-feature runs each passed 98 tests. Both manual tests passed in separate runs. Apple Silicon startup matched all 34 reference choices. |
@@ -114,20 +114,65 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Narrower interfaces | Gate collects direct approval targets once. Peer reads construct an answer after checking its binding. Reader intersections share the same base sight restriction and grant overlap rules. Only the document writer supplies a document edit. | The selected run passed 1,235 tests with 15 ignored, including all 18 dispatch tests. |
 | Replication | The receive context builds its own plans. Signed acts stay borrowed before commit. Whole runs and single retries count outcomes in the same place. | The Gate group above includes all 492 active library tests and 21 model tests. Six kept-turn cases use signed admissions and project revisions. |
 | Host fixtures | A replay uses its original request. Pool accounts and card tests share budget and runtime fixtures. | All 27 selected Home tests and 15 Node tests passed. All three test binaries used the same source tree. |
+| Route inputs | Gate rebuilds the catalogue without a caller clock and uses the pending request to supply outer inputs. Node owns batch timing. Import reads an identified message once and Lens reads through its view. | The locked selection passed 1,345 tests with two ignored. The old and new import parsers agreed on all 11,664 comparisons across 12 layouts, including 10,158 errors. |
+| Nine pack suites | Ranking, Tasks, Lens, Board, GPU Jobs, Talk, Notes, Skills and Document Editing share setup and check outcomes at their public doors. The 98 files retain all 485 directly named tests. | The first run had 1,282 passes and three failures. Counting each target’s latest run once gives 1,285 passes, zero failures and zero ignores. Two earlier failures in Board and Notes refused an executable from another tree. Rebuilding Home fixed the stamp mismatch. The document reuse fixture had used a long label in its own origin. Memory refused that write. The fourth file now uses the label `d` and reuses the released path `a`. The test reached the intended undo refusal. The three complete pack reruns passed. |
 
 ### Integration checks
 
-The locked macOS workspace check of all targets passed with the production sources at `acc539f31a3a`. An earlier selected run before the fixture repair at `a02c4bd67fb1` reported 2,592 passed, 10 failed and 15 ignored across top-level targets. The three Node failures passed after building Home from the matching tree. The seven proof fixture failures passed in the corrected suite described above. These reruns overlap. The full native run at `e532957d9702` was interrupted. The form, package order and guard checks passed. All 1,885 tracked selectors remain accounted for relative to the base, with 14 cases flagged for manual review.
+The locked macOS workspace check of all targets passed at `1f8eeb194de4`. An earlier selected run before the fixture repair at `a02c4bd67fb1` reported 2,592 passed, 10 failed and 15 ignored across top-level targets. The three Node failures passed after building Home from the matching tree. The seven proof fixture failures passed in the corrected suite described above. These reruns overlap. The full native run at `e532957d9702` was interrupted. Across 123 completed targets in that run, 3,827 tests passed, six failed and 23 were ignored. The static form, package order and guard location checks passed. All 1,885 tracked selectors remain accounted for relative to the base, with 14 cases flagged for manual review.
 
-The API inventory found the same 32,269 public names, 4,676 pack identities, 996 form walks and 50 declaration test bindings. Two retry constants use the existing shared values 5 and 60. The public SHA-256 text predicate reexports the matching implementation. Name counts alone do not establish API compatibility.
+The strict source review remains open because of the lane exceptions below. The API inventory found the same 32,269 public names, 4,676 pack identities, 996 form walks and 50 declaration test bindings. Two retry constants use the existing shared values 5 and 60. The public SHA-256 text predicate reexports the matching implementation. Name counts alone do not establish API compatibility.
 
 The protected Store test `tests_folder::p29_store_remove_build_handles_readonly_guest_dir_without_following_symlinks` failed at `tests_folder.rs:617` with permission denied on macOS. Three isolated reruns and a separate build of base `6bc42dd2fbba` reproduced it. Store is unchanged. Home’s earlier `all` run had 568 passes and five failures in `kit_incoming`, `kit_tick` and `kit_wait`. These use Linux process or file APIs or newer Python features than Apple’s system interpreter supplies. Runtime verification on the final source remains open.
 
 Three static checks remain open.
 
 - The lane's per-file guard rejects 28 changed files, including 22 test module moves, two original files containing NUL bytes, two changes to test visibility or lint attributes and both ends of a moved lane fixture. The checker is unchanged. These exceptions require review before a lane hand-in.
-- The boundary linter reports 334 hard findings against 431 at the base. Eight newly flagged locations in Node fixtures include machine enrollment moved from an existing test and a meter check before replay. The latter matters because a replay can use the journal without asking the meter again.
+- The boundary linter reports 334 hard findings against 431 at the base. Eight new findings in Node fixtures include machine enrollment moved from an existing test and a meter check before replay. The latter matters because a replay can use the journal without asking the meter again.
 - The repository's 40,000-line budget still fails for `core-gate` and `host-node`, the same two crates as the base. The budget tool counts a different set of files from this scoreboard.
+
+### Integration rehearsal
+
+The branch is unmerged. A disposable merge with `origin/rebuild` at `cd79f7198dd4` produced conflicts in `hosts/home/Cargo.toml` and `Cargo.lock`. Starting from the diet branch, preserve Home’s existing dependencies and add workspace `blake3` and `flate2 = "1"`. Add those two names to the `host-home` lock entry. A shared Cargo output directory mixed the two versions of Artifacts on a repeat run. With separate output directories, both snapshots passed the locked macOS workspace check for all targets. The resolved tree also passed locked Cargo metadata. No runtime suite ran on that merged tree. Recheck against the actual target revision before landing.
+
+<details>
+<summary>Files for the overnight review</summary>
+
+Use the base and the source revision above for these comparisons. Compare both sides of module moves. The list includes the original locations.
+
+| Lane check | Paths |
+| --- | --- |
+| Test visibility | `core/core-gate/src/effect.rs` |
+| Lint attribute | `core/core-gate/src/call/session.rs` |
+| Lane fixture | `hosts/home/tests/lane/repo.rs`, `hosts/home/tests/lane_stamp_at_the_merge.rs` |
+| NUL bytes in base | `core/core-gate-read/src/judge.rs`, `hosts/node/src/clock/guard.rs` |
+| Test module | `core/core-gate-read/src/fold.rs`, `core/core-gate-read/src/fold/old_powers.rs`, `core/core-gate-read/src/memory_door.rs`, `core/core-gate-read/src/setting_authority.rs` |
+| Test module | `core/core-gate-read/src/view.rs`, `core/core-gate/src/call.rs`, `core/core-gate/src/effect/renewal.rs`, `core/core-gate/src/meter.rs` |
+| Test module | `core/core-gate/src/receive/send/outgoing.rs`, `core/core-gate/src/tick/markers/model_index.rs`, `core/core-memory/src/lineage.rs`, `core/core-memory/src/read.rs` |
+| Test module | `hosts/door-client/src/ws/sealed.rs`, `hosts/iroh-transport/src/mesh.rs`, `hosts/job-unit/src/linux.rs`, `hosts/mcp/src/current/tasks.rs` |
+| Test module | `hosts/node/src/git_organ/mod.rs`, `leaves/leaf-analyzer/src/analyzer/japanese.rs`, `leaves/leaf-analyzer/src/analyzer/mod.rs`, `leaves/leaf-analyzer/src/analyzer/script.rs` |
+| Test module | `packs/pack-model-wire/src/body/named.rs`, `packs/pack-recall-ranking/src/scoped_lexical.rs` |
+
+The 14 manual checks cover the following changes.
+
+- Inspect the test resolver in `tools/check_guards.py`.
+- Verify the two repaired links in `core/core-gate-bodies/NOTES.md` and `hosts/node/NOTES.md`.
+- Review the platform conditions for 11 selectors. Their original paths and counts follow.
+  - `hosts/home/tests/m3_carried_outcome_reaches_next_opening.rs` (4)
+  - `hosts/node/src/clock/company.rs` (1)
+  - `hosts/node/src/clock/handoff/intent.rs` (1)
+  - `hosts/node/src/clock/handoff/job.rs` (1)
+  - `hosts/node/src/clock/handoff/projection.rs` (1)
+  - `hosts/node/src/clock/mod.rs` (1)
+  - `hosts/node/src/clock/native.rs` (1)
+  - `hosts/node/tests/node_suite_b/house_clock_one.rs` (1)
+
+The eight new hard findings occur at the following locations. Repeated lines can trigger multiple rules.
+
+- `hosts/node/src/door.rs` at 5240, 5242, 5246, 5255, 5260
+- `hosts/node/tests/home_launches_won_rentable_order.rs` at 318
+
+</details>
 
 ### Guard evidence
 
@@ -157,11 +202,11 @@ The pinned Anneal fork is `3271719cf1c85ee5730dc9a7789bfcfa999d080b`. Rust captu
 | Wave 8 | All 14 historical Gate projections verified. | 31 of 31 |
 | Additional local predicates | Tensor extent, nearest-even rounding, renewal deadlines, HTTP deletion evidence and training cost. | 12 of 12 |
 
-The Linux evidence index at `acc539f31a3a` matched 108 selected verification units and 110 distinct rejected mutations, including 59 original units without a new mutation count. The totals include the rows above. Wave 6 and Wave 8 runner sources differ from the archived runs. The selected Rust, Lean and mutation inputs matched. This verifies the selected functions only. A full proof replay on the final branch is pending. The temporary Agent37 VM was deleted after collecting its logs. Its baseline workspace build yielded no completed runtime result.
+The Linux evidence index at `1f8eeb194de4` matched 108 selected verification units and 110 distinct rejected mutations, including 59 original units without a new mutation count. The totals include the rows above. Wave 6 and Wave 8 runner sources differ from the archived runs. The selected Rust, Lean and mutation inputs matched. This verifies the selected functions only. A full proof replay on the final branch is pending. The temporary Agent37 VM was deleted after collecting its logs. Its baseline workspace build yielded no completed runtime result.
 
 ### Platform inventory
 
-The base Engine has 9,613 eligible registrations on Apple Silicon macOS, including 38 ignored, and 9,881 on x86-64 Linux, including 36 ignored. Neon and the 13-test CPU training recipe use separate Cargo workspaces. The named platform inventory below records exclusions until final test logs are available.
+The Engine inventory went from 9,613 eligible registrations to 8,594 on Apple Silicon macOS and from 9,881 to 8,751 on x86-64 Linux. Those totals include 38 and 36 ignored cases respectively at both revisions. Neon and the 13-test CPU training recipe use separate Cargo workspaces. The named platform inventory below records exclusions until final test logs are available.
 
 ## Changes by crate
 
@@ -174,7 +219,7 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
 | `core/core-checkin` | 6,264 | 6,094 | 6,132 | 3,427 | 2,705 | 94 → 88 |
 | `core/core-decls` | 2,767 | 2,719 | 669 | 569 | 100 | 29 → 27 |
-| `core/core-gate` | 112,648 | 107,876 | 87,535 | 48,951 | 38,584 | 548 → 525 |
+| `core/core-gate` | 112,648 | 107,857 | 87,535 | 48,948 | 38,587 | 548 → 525 |
 | `core/core-gate-bodies` | 27,332 | 26,485 | 20,417 | 10,987 | 9,430 | 195 → 177 |
 | `core/core-gate-read` | 33,214 | 30,774 | 37,989 | 18,947 | 19,042 | 238 → 236 |
 | `core/core-gate-tests` | 11 | 0 | 57,445 | 35,513 | 21,932 | 444 → 428 |
@@ -203,7 +248,7 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `hosts/job-unit` | 3,045 | 2,743 | 4,310 | 1,893 | 2,417 | 40 → 15 |
 | `hosts/mcp` | 19,867 | 18,679 | 14,895 | 9,579 | 5,316 | 162 → 117 |
 | `hosts/native-tools` | 1,512 | 1,507 | 1,513 | 1,210 | 303 | 18 → 15 |
-| `hosts/node` | 145,472 | 141,023 | 101,960 | 76,998 | 24,962 | 1,214 → 1,066 |
+| `hosts/node` | 145,472 | 141,021 | 101,960 | 76,998 | 24,962 | 1,214 → 1,066 |
 | `import/old` | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | `leaves/leaf-analyzer` | 4,765 | 4,346 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
@@ -233,16 +278,16 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/pack-budget-presets` | 1,543 | 1,524 | 1,835 | 1,199 | 636 | 31 → 27 |
 | `packs/pack-claim-extraction` | 5,620 | 5,516 | 4,546 | 2,452 | 2,094 | 73 → 65 |
 | `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,629 | 953 | 80 → 65 |
-| `packs/pack-context-board` | 6,839 | 6,784 | 4,812 | 3,860 | 952 | 88 → 83 |
+| `packs/pack-context-board` | 6,839 | 6,784 | 4,812 | 3,703 | 1,109 | 88 → 83 |
 | `packs/pack-context-folding` | 8,497 | 8,210 | 3,606 | 2,534 | 1,072 | 88 → 70 |
-| `packs/pack-document-editing` | 5,577 | 5,478 | 4,068 | 3,268 | 800 | 74 → 62 |
+| `packs/pack-document-editing` | 5,577 | 5,478 | 4,068 | 3,075 | 993 | 74 → 62 |
 | `packs/pack-entity-resolution` | 2,521 | 2,479 | 2,504 | 1,822 | 682 | 44 → 37 |
 | `packs/pack-experiment-loop` | 10,535 | 10,425 | 4,422 | 3,049 | 1,373 | 93 → 85 |
-| `packs/pack-gpu-jobs` | 30,727 | 30,176 | 22,828 | 17,622 | 5,206 | 228 → 214 |
+| `packs/pack-gpu-jobs` | 30,727 | 30,176 | 22,828 | 17,584 | 5,244 | 228 → 214 |
 | `packs/pack-grant-slate` | 1,717 | 1,706 | 577 | 525 | 52 | 22 → 19 |
 | `packs/pack-hubs` | 4,483 | 4,494 | 2,429 | 1,755 | 674 | 65 → 58 |
 | `packs/pack-lane-economy` | 5,132 | 4,995 | 1,331 | 1,216 | 115 | 42 → 39 |
-| `packs/pack-lens` | 15,281 | 15,004 | 6,342 | 5,152 | 1,190 | 121 → 96 |
+| `packs/pack-lens` | 15,281 | 15,004 | 6,342 | 4,989 | 1,353 | 121 → 96 |
 | `packs/pack-linux-scope` | 711 | 697 | 1,610 | 907 | 703 | 17 → 12 |
 | `packs/pack-local-inference` | 5,309 | 4,983 | 2,431 | 2,128 | 303 | 113 → 92 |
 | `packs/pack-memory-consolidation` | 4,492 | 4,413 | 3,352 | 2,648 | 704 | 80 → 76 |
@@ -250,23 +295,23 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `packs/pack-model-routing` | 5,738 | 5,451 | 6,143 | 4,032 | 2,111 | 122 → 106 |
 | `packs/pack-model-training` | 17,624 | 17,578 | 8,111 | 5,687 | 2,424 | 99 → 85 |
 | `packs/pack-model-wire` | 9,312 | 9,106 | 5,796 | 4,499 | 1,297 | 144 → 121 |
-| `packs/pack-notes` | 6,886 | 6,732 | 6,899 | 5,043 | 1,856 | 111 → 100 |
+| `packs/pack-notes` | 6,886 | 6,732 | 6,899 | 4,877 | 2,022 | 111 → 100 |
 | `packs/pack-personal-asr` | 2,562 | 2,585 | 1,424 | 1,149 | 275 | 38 → 28 |
 | `packs/pack-program` | 6,696 | 6,675 | 2,997 | 2,196 | 801 | 38 → 31 |
 | `packs/pack-recall-graph` | 4,222 | 3,209 | 1,138 | 535 | 603 | 31 → 21 |
 | `packs/pack-recall-physics` | 3,385 | 2,470 | 919 | 439 | 480 | 27 → 13 |
-| `packs/pack-recall-ranking` | 16,233 | 16,051 | 16,185 | 13,370 | 2,815 | 358 → 295 |
+| `packs/pack-recall-ranking` | 16,233 | 16,051 | 16,185 | 13,210 | 2,975 | 358 → 295 |
 | `packs/pack-rented-machine-providers` | 5,194 | 5,103 | 2,893 | 2,150 | 743 | 33 → 31 |
 | `packs/pack-room-participation` | 4,674 | 4,534 | 4,767 | 3,017 | 1,750 | 81 → 75 |
 | `packs/pack-sandbox-runner` | 2,838 | 2,816 | 2,154 | 1,365 | 789 | 51 → 46 |
 | `packs/pack-seat-attach` | 1,632 | 1,609 | 1,134 | 912 | 222 | 29 → 25 |
 | `packs/pack-seat-endpoint` | 676 | 632 | 1,311 | 784 | 527 | 26 → 20 |
-| `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 4,126 | 1,054 | 102 → 91 |
-| `packs/pack-source-import` | 18,092 | 17,847 | 7,667 | 5,847 | 1,820 | 132 → 120 |
+| `packs/pack-skills` | 5,529 | 5,417 | 5,180 | 3,994 | 1,186 | 102 → 91 |
+| `packs/pack-source-import` | 18,092 | 17,800 | 7,667 | 5,847 | 1,820 | 132 → 120 |
 | `packs/pack-storage-tiers` | 1,678 | 1,607 | 4,177 | 2,483 | 1,694 | 70 → 53 |
 | `packs/pack-tagging` | 2,348 | 2,349 | 1,290 | 988 | 302 | 27 → 25 |
-| `packs/pack-talk` | 24,670 | 23,557 | 22,987 | 16,528 | 6,459 | 321 → 270 |
-| `packs/pack-tasks` | 8,980 | 8,918 | 4,444 | 4,024 | 420 | 80 → 74 |
+| `packs/pack-talk` | 24,670 | 23,557 | 22,987 | 16,320 | 6,667 | 321 → 270 |
+| `packs/pack-tasks` | 8,980 | 8,918 | 4,444 | 3,798 | 646 | 80 → 74 |
 | `packs/pack-themes` | 1,547 | 1,274 | 1,503 | 729 | 774 | 25 → 16 |
 | `packs/pack-timers` | 1,584 | 1,488 | 2,740 | 1,487 | 1,253 | 19 → 18 |
 | `packs/pack-typed-judgments` | 2,751 | 2,598 | 1,620 | 1,301 | 319 | 52 → 49 |
@@ -292,7 +337,7 @@ Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 f
 <details>
 <summary>Named tests unavailable on Apple Silicon macOS</summary>
 
-At `acc539f31a3a`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
+At `1f8eeb194de4`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
 
 ## Workspace Linux targets (165)
 
