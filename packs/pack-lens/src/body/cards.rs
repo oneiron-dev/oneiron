@@ -600,6 +600,10 @@ fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/lens/planner.rs"]
+mod planner;
+
+#[cfg(test)]
 mod tests {
     use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
     use crate::forms::CardPhase;
@@ -710,67 +714,7 @@ mod tests {
 
     #[test]
     fn drawn_skips_stored_patch_outside_bound_control_domain() {
-        use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
-        use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, GeneratedUiCard,
-            SelfUiBindableProperty, SelfUiBinding,
-        };
-        use crate::wire::self_ui::{SegmentedControl, SelfUiAction, SelfUiControl, SelfUiOption};
-        use crate::wire::wire_ids::{
-            LensAtomId, LensRenderId, SelfUiActionId, SelfUiControlId, SelfUiOptionValue,
-            SelfUiStateKey,
-        };
-        let text = |s: &str| LensText::new(s).expect("a text");
-        let action = || SelfUiAction {
-            command: SelfUiActionId::new("pace.set").expect("an action"),
-            args: Vec::new(),
-        };
-        let option = |v: &str| SelfUiOption {
-            value: SelfUiOptionValue::new(v).expect("a value"),
-            label: text(v),
-        };
-        let control = SegmentedControl {
-            id: SelfUiControlId::new("pace").expect("an id"),
-            label: text("Pace"),
-            options: vec![option("easy"), option("brisk")],
-            selected: None,
-            action: action(),
-        };
-        let mut pace = LensNode::with_fallback_text(
-            LensAtomId::new("pace").expect("an id"),
-            LensAtom::SelfUi(SelfUiControl::Segmented(control)),
-            text("Pace"),
-        );
-        pace.state_bindings = vec![SelfUiBinding {
-            state_key: SelfUiStateKey::new("pace").expect("a key"),
-            property: SelfUiBindableProperty::Selected,
-        }];
-        let mut root = LensNode::with_fallback_text(
-            LensAtomId::new("root").expect("an id"),
-            LensAtom::DossierSection(SectionAtom { title: text("Walk"), lines: Vec::new() }),
-            text("Walk"),
-        );
-        root.children.push(pace);
-        let declared = GeneratedUiActionDeclaration {
-            element_id: LensAtomId::new("pace").expect("an id"),
-            action_id: SelfUiActionId::new("pace.set").expect("an action"),
-            tier: GeneratedUiActionTier::Local,
-            action: action(),
-        };
-        let state = serde_json::from_value(serde_json::json!({
-            "pace": { "type": "token", "value": "easy" }
-        }))
-        .expect("a state");
-        let lens = GeneratedLens::new(root).expect("a tree");
-        let lines = GeneratedUiCard::interactive(
-            LensRenderId::new("card-1").expect("an id"),
-            lens,
-            vec![declared],
-            state,
-        )
-        .expect("a card")
-        .json_lines()
-        .expect("segments");
+        let lines = super::planner::planner().json_lines().unwrap();
         let mut changes: Vec<CardChange> = lines
             .into_iter()
             .map(|segment| CardChange::Part { segment, last: false })
@@ -786,10 +730,7 @@ mod tests {
         let Ok(Drawn::Whole(render)) = drawn(&stored(changes)) else {
             panic!("the card is whole");
         };
-        let key = SelfUiStateKey::new("pace").expect("a key");
-        assert_eq!(
-            serde_json::to_value(render.state.get(&key)).expect("state value"),
-            serde_json::json!({ "type": "token", "value": "easy" })
-        );
+        let state = serde_json::to_value(render.state).unwrap();
+        assert_eq!(state["pace"], serde_json::json!({"type":"token","value":"easy"}));
     }
 }

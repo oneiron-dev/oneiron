@@ -489,62 +489,6 @@ impl GeneratedUiSummaryCardPrebuilt {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn summary(title: &str, body: &str) -> GeneratedUiPrebuilt {
-        serde_json::from_value(json!({
-            "name": "summary_card",
-            "props": { "title": title, "body": body, "details": [] },
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_summary_card_expands_to_a_sheet_with_its_body_and_refuses_an_empty_title() {
-        let root = summary("Week", "Three things moved").expand().unwrap();
-        assert_eq!(root.id.as_str(), "summary-card-root");
-        assert!(matches!(root.atom, LensAtom::Sheet(_)));
-        assert_eq!(root.children.len(), 1);
-        assert_eq!(root.children[0].fallback_text.as_str(), "Three things moved");
-        assert_eq!(
-            summary(" ", "body").expand(),
-            Err(Error::InvalidConfig("generated-ui summary_card title must not be empty".into()))
-        );
-        assert_eq!(
-            summary("Week", "").expand(),
-            Err(Error::InvalidConfig("generated-ui summary_card body must not be empty".into()))
-        );
-    }
-
-    #[test]
-    fn every_primitive_but_the_component_is_in_the_kit_and_names_its_wire_kind() {
-        assert_eq!(GeneratedUiPrimitive::ALL.len() + 1, crate::wire::atom::GENERATED_LENS_ATOM_KINDS.len());
-        for (primitive, kind) in GeneratedUiPrimitive::ALL.iter().zip(crate::wire::atom::GENERATED_LENS_ATOM_KINDS) {
-            assert_eq!(primitive.as_str(), *kind);
-            assert_eq!(serde_json::to_value(primitive).unwrap(), json!(kind));
-        }
-        assert_eq!(GeneratedUiPrimitive::ResultSet.minimum_catalog_version(), 3);
-        assert_eq!(GeneratedUiPrimitive::Media.minimum_catalog_version(), 2);
-    }
-
-    #[test]
-    fn text_always_renders_and_a_primitive_needs_its_minimum_kit_stamp() {
-        let text_only = GeneratedUiSurfaceCapabilities::text_only();
-        assert!(text_only.supports(GeneratedUiPrimitive::TextBlock));
-        assert!(!text_only.supports(GeneratedUiPrimitive::Sheet));
-        let all = GeneratedUiSurfaceCapabilities::all_atom_kit();
-        assert!(GeneratedUiPrimitive::ALL.iter().all(|primitive| all.supports(*primitive)));
-        assert!(!all.supports(GeneratedUiPrimitive::Component), "a component is decided by supports_atom");
-        let old_kit = GeneratedUiSurfaceCapabilities::new(GeneratedUiCatalog::LensAtomKit, 2, GeneratedUiPrimitive::ALL.to_vec());
-        assert!(!old_kit.supports(GeneratedUiPrimitive::ResultSet));
-        assert!(old_kit.supports(GeneratedUiPrimitive::Media));
-        assert!(GeneratedUiSurfaceCapabilities::new(GeneratedUiCatalog::LensAtomKit, 0, Vec::new()).supports(GeneratedUiPrimitive::TextBlock));
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentBindings {

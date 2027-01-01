@@ -396,54 +396,6 @@ impl<'de> Deserialize<'de> for HeadScalar {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn head(text: &str) -> GeneratedUiEnvelopeHead {
-        serde_json::from_str(text).expect("the first pass reads any JSON value")
-    }
-
-    #[test]
-    fn first_pass_reads_version_and_fallback_only_and_keeps_the_first() {
-        let read = head(
-            r#"{"root": {"deep": [[{"protocolVersion": 7}]]}, "protocolVersion": 9,
-                "fallbackText": "plain", "protocolVersion": 10, "fallbackText": 3}"#,
-        );
-        assert_eq!(read.protocol_version(), Some(9));
-        assert_eq!(read.fallback_text.as_deref(), Some("plain"));
-        for other in ["[1, 2]", "null", "true", "-1", "1.5", "\"card\"", r#"{"protocolVersion": -3}"#] {
-            assert_eq!(head(other).protocol_version(), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn unsupported_version_without_fallback_is_refused_and_current_is_none() {
-        let current = head(&format!(r#"{{"protocolVersion": {GENERATED_UI_WIRE_VERSION}}}"#));
-        assert!(current.unsupported_fallback("card").unwrap().is_none());
-        assert!(head("{}").unsupported_fallback("card").unwrap().is_none());
-        let error = head(r#"{"protocolVersion": 999}"#).unsupported_fallback("card").unwrap_err();
-        assert!(error.to_string().contains(
-            "generated-ui card of unsupported wire version 999 must carry its whole-card fallbackText"
-        ));
-    }
-
-    #[test]
-    fn unsupported_version_decodes_to_its_fallback_text_alone() {
-        let decoded = GeneratedUiCard::decode_json(
-            r#"{"protocolVersion": 999, "fallbackText": "an older card", "root": {"anything": [1]}}"#,
-        )
-        .unwrap();
-        let GeneratedUiDecoded::Fallback(fallback) = decoded else {
-            panic!("an unknown version is never decoded as a card");
-        };
-        assert_eq!(fallback.protocol_version, 999);
-        assert_eq!(fallback.fallback_text.as_str(), "an older card");
-        let blank = GeneratedUiRender::decode_json(r#"{"protocolVersion": 999, "fallbackText": " "}"#);
-        assert!(blank.is_err());
-    }
-}
-
 /// Editable transport: the typed card can change, but custom blocks must travel
 /// as raw JSON (including duplicate keys, spacing, escapes and numeric spelling).
 /// Blocks are never passed to a renderer or interpreted as capabilities.

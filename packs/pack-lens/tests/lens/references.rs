@@ -2,7 +2,7 @@
 //! answers `lens.not_visible`, the same as for a missing row; after the text changed it answers `lens.stale_ref`.
 
 use crate::pages;
-use crate::set_up::{elsewhere, home, note, vault, vault_with_pages};
+use crate::set_up::{elsewhere, home, note, overview, render_version, vault, vault_with_pages};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD};
@@ -92,7 +92,7 @@ fn lens_ref_inform_slices_exact_subfield_and_decodes_claim_turn_message() {
     };
     use core_pack_api::rows::scope::Window;
     use core_pack_api::rows::store::Draft;
-    use pack_lens::forms::{RenderArgs, RenderWhat, Rendered, Slot};
+    use pack_lens::forms::Rendered;
     use proofs_host::decode;
     use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
 
@@ -153,14 +153,7 @@ fn lens_ref_inform_slices_exact_subfield_and_decodes_claim_turn_message() {
     let body = pack_lens::body();
     let cx = call_of_a_person(home(), 2, Default::default());
     let lab = BodyAlone::new(&body, cx, rows, []);
-    let draw = RenderArgs {
-        what: RenderWhat::Slot(Slot {
-            pack: pages::PACK,
-            view: "overview".into(),
-        }),
-        surface: String::new(),
-        if_none_match: None,
-    };
+    let draw = overview();
     let drawn: Rendered = decode(&lab.call(&verbs::RENDER, encode(&draw)).unwrap().output);
     for (row, expected) in [
         (fact, claim.value),
@@ -226,12 +219,13 @@ fn lens_reads_enforce_viewer_visibility_for_narrower_readers() {
     use crate::set_up::{bound, facet, file, notes_read, propose, tree, words as leaf};
     use core_gate::core_body::part_a::memory::SeenRow;
     use core_pack_api::rows::readers::Readers;
-    use pack_lens::forms::{RenderArgs, RenderWhat, Rendered, Slot};
+    use pack_lens::forms::Rendered;
     use proofs_host::decode;
 
     let mut vault = vault();
     let member = vault.let_in("Ben", Some(facet()));
     let visible = note(&mut vault, None, facet(), "the garden opens at nine");
+    let hidden = note(&mut vault, None, home(), "a letter to the bank");
     let private = note(&mut vault, None, facet(), "the gate code");
     let sealed = note(&mut vault, None, facet(), "the alarm code");
     let owner = vault.owner_person().0;
@@ -257,20 +251,19 @@ fn lens_reads_enforce_viewer_visibility_for_narrower_readers() {
     let open: LensRef = vault.done_by(Some(member.key), verbs::REF_MAKE, &args, facet());
     let read: RefResolved = vault.done_by(Some(member.key), verbs::REF_RESOLVE, &open, facet());
     assert_eq!(read.snippet, "the garden opens at nine");
-    let draw = RenderArgs {
-        what: RenderWhat::Slot(Slot {
-            pack: pages::PACK,
-            view: "overview".into(),
-        }),
-        surface: String::new(),
-        if_none_match: None,
-    };
+    let draw = overview();
     let drawn: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &draw, facet());
+    assert_eq!(drawn.source,pack_lens::forms::RenderSource::Default);
     assert!(drawn.render.contains(&read.snippet));
+    assert!(!drawn.render.contains("a letter to the bank"));
     assert!(!drawn.render.contains("the gate code"));
     assert!(!drawn.render.contains("the alarm code"));
     assert_eq!(drawn.refs.len(), 1);
     assert_eq!(drawn.refs[0].reference, open);
+    let owner:Rendered = vault.owner(verbs::RENDER,&draw,home());
+    for key in [&hidden,&visible] {
+        assert!(owner.refs.iter().any(|atom| &atom.reference.row==key));
+    }
 
     // A named read goes through the Gate with the same reader, not the version's writer.
     let lens = file(
@@ -280,10 +273,7 @@ fn lens_reads_enforce_viewer_visibility_for_narrower_readers() {
         vec![],
     );
     let version = propose(&mut vault, facet(), &lens).version;
-    let named = RenderArgs {
-        what: RenderWhat::Version(version),
-        ..draw
-    };
+    let named = render_version(version);
     let drawn: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &named, facet());
     let rows: Vec<SeenRow> = decode(drawn.reads[0].output.as_deref().unwrap());
     assert_eq!(rows.len(), 1);

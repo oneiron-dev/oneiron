@@ -1,33 +1,20 @@
 //! Lens entities through the real artifacts port, including its public carry verb,
 //! `artifacts.thread.carry`.
 
+use crate::set_up::{elsewhere, home, section, tree, with_pack};
 use core_pack_api::ActInput;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use pack_artifacts::forms::*;
 use pack_artifacts::{keys, kinds, pointer_key, verbs};
 use pack_lens::forms::{LensFile, Proposed, Slot};
-use pack_lens::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
-use pack_lens::wire::generated_ui::GeneratedLens;
-use pack_lens::wire::wire_ids::LensAtomId;
 use proofs_host::openings::plain;
-use proofs_host::{Build, Vault, done, refused};
-
-fn home() -> Place {
-    Place::whole_world(Id::of(pack_lens::PURPOSE_REF, &[b"lens artifacts"]))
-}
+use proofs_host::{Vault, done, refused};
 
 fn vault() -> Vault {
-    let build = Build::default()
-        .with_pack(pack_artifacts::declaration(), pack_artifacts::body())
-        .with_pack(pack_lens::declaration(), pack_lens::body());
-    let mut vault = Vault::open(build);
-    vault.install(&pack_artifacts::declaration());
-    vault.install(&pack_lens::declaration());
+    let mut vault = with_pack(pack_artifacts::declaration(), pack_artifacts::body());
     let fillers = Value::Map(
         [
             (kinds::FILE.to_string(), Value::Name(pack_artifacts::PACK)),
@@ -46,28 +33,16 @@ fn vault() -> Vault {
 }
 
 fn file(sections: &[(&str, &str)]) -> LensFile {
-    let section = |id: &str, title: &str| {
-        let title = LensText::new(title).unwrap();
-        LensNode::with_fallback_text(
-            LensAtomId::new(id).unwrap(),
-            LensAtom::DossierSection(SectionAtom {
-                title: title.clone(),
-                lines: vec![],
-            }),
-            title,
-        )
-    };
-    let mut root = section("root", "Birds");
-    root.children = sections
+    let children = sections
         .iter()
-        .map(|(id, title)| section(id, title))
+        .map(|(id, title)| section(id, title, vec![]))
         .collect();
     LensFile {
         slot: Slot {
             pack: pack_lens::PACK,
             view: "birds".into(),
         },
-        tree: serde_json::to_string(&GeneratedLens::new(root).unwrap()).unwrap(),
+        tree: tree(section("root", "Birds", children)),
         reads: vec![],
         actions: vec![],
         intent: "Compare birds".into(),
@@ -80,24 +55,18 @@ fn freeze(vault: &mut Vault, file: &LensFile) -> RowKey {
 }
 
 fn versions(vault: &mut Vault, key: &RowKey) -> Vec<VersionSeen> {
-    vault.owner(
-        verbs::VERSIONS,
-        &ArtifactAsked {
-            artifact: key.clone(),
-        },
-        home(),
-    )
+    let args = ArtifactAsked {
+        artifact: key.clone(),
+    };
+    vault.owner(verbs::VERSIONS, &args, home())
 }
 
 fn units(vault: &mut Vault, key: &RowKey, version: u64) -> Vec<Unit> {
-    vault.owner(
-        verbs::UNITS,
-        &VersionAsked {
-            artifact: key.clone(),
-            version,
-        },
-        home(),
-    )
+    let args = VersionAsked {
+        artifact: key.clone(),
+        version,
+    };
+    vault.owner(verbs::UNITS, &args, home())
 }
 
 fn carry(vault: &mut Vault, key: &RowKey, unit: &Unit, to: u64) -> ThreadCarried {
@@ -128,7 +97,7 @@ fn carry(vault: &mut Vault, key: &RowKey, unit: &Unit, to: u64) -> ThreadCarried
 #[test]
 fn lens_kind_port_versions_file_and_pin_work_through_artifacts() {
     let mut vault = vault();
-    let first = file(&[("tern", "Tern")]);
+    let first = file(&[("tern", "Tern"), ("heron", "Héron"), ("owl", "Owl")]);
     let expected = serde_json::to_vec(&first).unwrap();
     let hash = BlobHash::of(&expected);
     let key = freeze(&mut vault, &first);
@@ -167,12 +136,36 @@ fn lens_kind_port_versions_file_and_pin_work_through_artifacts() {
     let published = vault.owner_frame(verbs::PUBLISH, frame, home());
     vault.done_or_confirmed(published, &verbs::PUBLISH);
 
-    freeze(&mut vault, &file(&[("tern", "Tern"), ("owl", "Owl")]));
+    let second = file(&[
+        ("tern", "Tern"),
+        ("new", "Héron"),
+        ("egret", "Egret"),
+        ("owl", "Owl"),
+    ]);
+    freeze(&mut vault, &second);
     let history = versions(&mut vault, &key);
     assert_eq!(history.len(), 2);
     assert_eq!(history[1].before, Some(1));
-    let carried = carry(&mut vault, &key, &named[1], history[1].number);
-    assert_eq!(carried.anchor, Anchor::Attached);
+    let next = history[1].number;
+    let to = units(&mut vault, &key, next);
+    let kept = carry(&mut vault, &key, &named[1], next);
+    let moved = carry(&mut vault, &key, &named[3], next);
+    let detached = carry(&mut vault, &key, &named[2], next);
+    assert_eq!((kept.anchor, kept.moved), (Anchor::Attached, false));
+    assert_eq!((moved.anchor, moved.moved), (Anchor::Attached, true));
+    assert_eq!((detached.anchor, detached.offers), (Anchor::Detached, 1));
+    let asked = ArtifactAsked {
+        artifact: key.clone(),
+    };
+    let threads: Vec<ThreadSeen> = vault.owner(verbs::THREADS, &asked, home());
+    let standing = |id| threads.iter().find(|t| t.thread == id).unwrap();
+    assert_eq!(standing(moved.thread).locator, to[4].locator);
+    assert_eq!(
+        standing(detached.thread).detached_text.as_deref(),
+        Some("Héron")
+    );
+    assert_eq!(standing(detached.thread).offers, [to[2].locator.clone()]);
+
     let served: BytesRead = vault.owner(
         verbs::SERVE,
         &Serve {
@@ -201,47 +194,11 @@ fn lens_kind_port_versions_file_and_pin_work_through_artifacts() {
 }
 
 #[test]
-fn lens_kind_port_carry_tracks_unchanged_moved_and_detached_units() {
-    let mut vault = vault();
-    let key = freeze(
-        &mut vault,
-        &file(&[("owl", "Owl"), ("heron", "Héron"), ("tern", "Tern")]),
-    );
-    let from = units(&mut vault, &key, 1);
-    freeze(
-        &mut vault,
-        &file(&[
-            ("owl", "Owl"),
-            ("new", "Héron"),
-            ("egret", "Egret"),
-            ("tern", "Tern"),
-        ]),
-    );
-    let next = versions(&mut vault, &key)[1].number;
-    let to = units(&mut vault, &key, next);
-    let kept = carry(&mut vault, &key, &from[1], next);
-    assert_eq!((kept.anchor, kept.moved), (Anchor::Attached, false));
-    let moved = carry(&mut vault, &key, &from[3], next);
-    assert_eq!((moved.anchor, moved.moved), (Anchor::Attached, true));
-    let detached = carry(&mut vault, &key, &from[2], next);
-    assert_eq!((detached.anchor, detached.offers), (Anchor::Detached, 1));
-    let threads: Vec<ThreadSeen> =
-        vault.owner(verbs::THREADS, &ArtifactAsked { artifact: key }, home());
-    let standing = |id| threads.iter().find(|t| t.thread == id).unwrap();
-    assert_eq!(standing(moved.thread).locator, to[4].locator);
-    assert_eq!(
-        standing(detached.thread).detached_text.as_deref(),
-        Some("Héron")
-    );
-    assert_eq!(standing(detached.thread).offers, [to[2].locator.clone()]);
-}
-
-#[test]
 fn lens_kind_port_fails_closed_for_unshown_or_wrong_kind_artifact() {
     let mut vault = vault();
     let lens = file(&[("owl", "Owl")]);
     let artifact = freeze(&mut vault, &lens);
-    let elsewhere = Place::whole_world(Id::of(pack_lens::PURPOSE_REF, &[b"elsewhere"]));
+    let elsewhere = elsewhere();
     let outside = vault.let_in("Outside", Some(elsewhere));
     let denied = vault.call_as(
         &outside.key,

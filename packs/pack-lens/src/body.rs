@@ -9,8 +9,6 @@ mod render;
 mod stand_in_tests;
 mod take;
 mod versions;
-#[cfg(test)]
-pub(crate) use versions::page_slots;
 
 use crate::declaration::declaration;
 use crate::forms::{CardPhase, LensFile, ThemeProjection};

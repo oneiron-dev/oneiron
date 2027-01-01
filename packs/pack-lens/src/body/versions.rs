@@ -64,7 +64,7 @@ fn page<T>(
     (rows.take(count).map(|(_, item)| item).collect(), more)
 }
 
-pub(crate) fn page_slots(
+fn page_slots(
     standing: impl IntoIterator<Item = (Slot, u64, Id)>,
     after: Option<Id>,
     count: usize,

@@ -1,35 +1,30 @@
-use super::*;
-use crate::forms::{AvatarIdentity, RenderArgs, RenderWhat, Rendered, Slot, ViewerOverride};
-use crate::wire::atom::{LensAtom, LensNode, LensText};
-use crate::wire::bounds::LensLimits;
-use crate::wire::wire_ids::{LensAtomId, LensRenderId, SelfUiStateKey};
-use crate::{keys, verbs};
 use core_pack_api::SettingsInForce;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value::{Bool, Text};
 use core_pack_api::rows::scope::Moment;
+use pack_lens::forms::{AvatarIdentity, RenderArgs, Rendered, Slot, ViewerOverride};
+use pack_lens::wire::atom::{LensAtom, LensText};
+use pack_lens::wire::bounds::LensLimits;
+use pack_lens::wire::generated_ui::*;
+use pack_lens::wire::wire_ids::LensRenderId;
+use pack_lens::{keys, verbs};
 use proofs_host::{Build, Vault, log_place, refused};
 use serde_json::{Value, json};
 
 const APRIL: Moment = Moment(1_743_465_600_000); // 2025-04-01 00:00 UTC
 
 fn chart() -> GeneratedUiRender {
-    let atom = serde_json::from_value(json!({"kind":"component","props":{
-        "catalog":"lens_atom_kit", "name":"Chart",
-        "props":{"label":"Rain", "width":80,"height":40,"color":"token:accent","values":[5,3]}
-    }}))
-    .unwrap();
-    let root = LensNode::with_fallback_text(
-        LensAtomId::new("chart").unwrap(),
-        atom,
-        LensText::new("Rain: 5, 3").unwrap(),
+    let mut root = super::set_up::component(
+        "chart",
+        "lens_atom_kit",
+        "Chart",
+        json!({
+            "label":"Rain","width":80,"height":40,"color":"token:accent","values":[5,3]
+        }),
     );
-    let initial = [(
-        SelfUiStateKey::new("dragging").unwrap(),
-        SelfUiStateValue::Bool(false),
-    )]
-    .into_iter()
-    .collect();
+    root.fallback_text = LensText::new("Rain: 5, 3").unwrap();
+    let initial =
+        serde_json::from_value(json!({"dragging":{"type":"bool","value":false}})).unwrap();
     GeneratedUiCard::interactive(
         LensRenderId::new("weather").unwrap(),
         GeneratedLens::new(root).unwrap(),
@@ -50,7 +45,7 @@ fn worn(value: Value) -> SettingsInForce {
 }
 
 #[test]
-fn p26_hemispheres_milestone_overlay_precedence_and_in_place_theme_switch() {
+fn pins_override_milestones_and_calendar_without_resetting_a_drag() {
     let mut provider = ThemeProvider::default();
     let mut settings = SettingsInForce::new();
     let resolve = |p: &ThemeProvider, s: &SettingsInForce| p.resolve(s, APRIL).unwrap();
@@ -111,7 +106,7 @@ fn p26_hemispheres_milestone_overlay_precedence_and_in_place_theme_switch() {
     };
     mount.render.state =
         apply_generated_ui_state_patch(&mount.render.state, &mount.render.state, &[drag]).unwrap();
-    let state = mount.render.state.clone();
+    let before = mount.render.clone();
     let id = mount.mount_id().clone();
     let anchors: Vec<_> = mount.block_anchors().cloned().collect();
     let old = mount.theme.tokens.clone();
@@ -137,14 +132,12 @@ fn p26_hemispheres_milestone_overlay_precedence_and_in_place_theme_switch() {
             old.get(key) != mount.theme.tokens.get(key)
         );
     }
-    // Reapplying Sakura (rather than the now active automatic milestone)
-    // emits no patch, even when selected through a different policy.
     settings.insert(keys::THEME_SEASONAL_MODE, Text("pin".into()));
     settings.insert(keys::THEME_SEASONAL_PIN, Text("Sakura".into()));
     let same = resolve(&provider, &settings);
     assert_eq!(same.choice, ThemeChoice::Pin("Sakura".into()));
     assert!(mount.change_theme(same).is_none());
-    assert_eq!(mount.render.state, state);
+    assert_eq!(mount.render, before);
     assert_eq!(mount.mount_id(), &id);
     assert!(mount.block_anchors().eq(&anchors));
 
@@ -200,18 +193,14 @@ fn p26_hemispheres_milestone_overlay_precedence_and_in_place_theme_switch() {
 }
 
 fn about() -> RenderArgs {
-    RenderArgs {
-        what: RenderWhat::Slot(Slot {
-            pack: crate::PACK,
-            view: crate::builtin::VIEW_ABOUT.into(),
-        }),
-        surface: String::new(),
-        if_none_match: None,
-    }
+    crate::set_up::render_slot(Slot {
+        pack: pack_lens::PACK,
+        view: pack_lens::builtin::VIEW_ABOUT.into(),
+    })
 }
 
 #[test]
-fn p26_every_stock_overlay_over_every_stock_seed_passes_wcag_contrast_and_render() {
+fn stock_overlays_meet_contrast_profiles_on_every_seed() {
     let provider = ThemeProvider::default();
     for seed in provider.overlays.keys() {
         let mut settings = worn(json!({"seed":seed}));
@@ -228,8 +217,8 @@ fn p26_every_stock_overlay_over_every_stock_seed_passes_wcag_contrast_and_render
         }
     }
 
-    let declaration = crate::declaration();
-    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), crate::body()));
+    let declaration = pack_lens::declaration();
+    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), pack_lens::body()));
     vault.install(&declaration);
     let seed = json!({"seed":"Safelight"});
     vault.put_setting(keys::THEME_WORN, Text(seed.to_string()));
@@ -243,7 +232,7 @@ fn p26_every_stock_overlay_over_every_stock_seed_passes_wcag_contrast_and_render
 }
 
 #[test]
-fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
+fn private_theme_and_etag_stay_with_the_viewer() {
     let mut vault = Vault::open(Build::default());
     let owner = vault.owner_person();
     let mut provider = ThemeProvider::default();
@@ -255,10 +244,10 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
     provider
         .viewers
         .insert(owner.0, [("light".into(), viewer)].into());
-    let body = crate::body().with_theme_provider(provider.clone());
-    vault.build = Build::default().with_pack(crate::declaration(), body);
+    let body = pack_lens::body().with_theme_provider(provider);
+    vault.build = Build::default().with_pack(pack_lens::declaration(), body);
     vault.reopen();
-    vault.install(&crate::declaration());
+    vault.install(&pack_lens::declaration());
     let place = log_place();
     let member = vault.let_in("guest", Some(place));
     let layers = json!({"seed":"Hourlight-night", "person":{
@@ -272,8 +261,20 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
     }});
     vault.put_setting(keys::THEME_WORN, Text(layers.to_string()));
     vault.put_setting(keys::THEME_SEASONAL_MODE, Text("off".into()));
-    let private: Rendered = vault.owner(verbs::RENDER, &about(), place);
-    let public: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &about(), place);
+    let mut args = about();
+    let private: Rendered = vault.owner(verbs::RENDER, &args, place);
+    assert!(!private.render.is_empty() && private.not_modified.is_none());
+    let wire = postcard::to_allocvec(&private).unwrap();
+    assert_eq!(postcard::from_bytes::<Rendered>(&wire).unwrap(), private);
+    args.if_none_match = Some(private.etag.clone().unwrap());
+    let hit: Rendered = vault.owner(verbs::RENDER, &args, place);
+    assert_eq!(hit.not_modified, Some(true));
+    assert!(hit.render.is_empty() && hit.reads.is_empty());
+    assert_eq!(hit.etag, private.etag);
+    let public: Rendered = vault.done_by(Some(member.key), verbs::RENDER, &args, place);
+    assert!(public.not_modified.is_none() && !public.render.is_empty());
+    assert_ne!(public.etag, private.etag);
+    assert!(!public.render.contains("privateTheme"));
     let isolated = serde_json::to_string(&private.isolated_theme().unwrap()).unwrap();
     for marker in [
         "cast-sentinel",
@@ -284,13 +285,7 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
         "override-cast",
     ] {
         assert!(private.render.contains(marker), "{marker}");
-        assert!(
-            !public
-                .render
-                .as_bytes()
-                .windows(marker.len())
-                .any(|s| s == marker.as_bytes())
-        );
+        assert!(!public.render.contains(marker), "{marker}");
         assert!(!isolated.contains(marker));
     }
     assert_eq!(
@@ -308,6 +303,10 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
         2
     );
     assert!(GeneratedUiRender::decode_json(&public.render).is_ok());
+}
+
+#[test]
+fn matching_avatar_names_show_their_origins() {
     let local = AvatarIdentity {
         handle: "cloud".into(),
         name: "Cloud".into(),
@@ -322,7 +321,11 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
     let roster = [local.clone(), visitor.clone()];
     assert!(avatar_label(&visitor, &roster, Some("Cloud")).contains("visitor-studio"));
     assert!(avatar_label(&local, &roster, None).contains("home"));
+}
 
+#[test]
+fn quiet_or_reduced_motion_freezes_the_drawing_and_preserves_the_chart() {
+    let mut provider = ThemeProvider::default();
     let surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
     let svg = r#"<svg><circle r="4">
         <animate attributeName="opacity" from="0" to="1" dur="1s"/>
@@ -398,9 +401,9 @@ fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
 }
 
 #[test]
-fn p26_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
-    let declaration = crate::declaration();
-    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), crate::body()));
+fn only_authorized_changes_reach_the_viewer_and_revocation_masks_the_next_read() {
+    let declaration = pack_lens::declaration();
+    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), pack_lens::body()));
     vault.install(&declaration);
     let place = log_place();
     let reader = vault.let_in("reader", Some(place));
@@ -419,49 +422,26 @@ fn p26_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
     let layers = json!({"vault":{"components":{"chart":"inked"}},
         "person":{"components":{"divider":"bold"},"style":{"medium":"secret-ink"},
         "avatars":{"a":[{"cast":"secret-cast","variant":"noon"}]}}});
-    for (key, default, value) in [
-        (
-            keys::THEME_WORN,
-            Text(String::new()),
-            Text(layers.to_string()),
-        ),
-        (
-            keys::THEME_SEASONAL_MODE,
-            Text("auto_calendar".into()),
-            Text("pin".into()),
-        ),
-        (
-            keys::THEME_SEASONAL_PIN,
-            Text(String::new()),
-            Text("Sakura".into()),
-        ),
-        (
-            keys::THEME_CALENDAR_LOCALE,
-            Text("en-US".into()),
-            Text("en-AU".into()),
-        ),
-        (
-            keys::THEME_HEMISPHERE,
-            Text("north".into()),
-            Text("south".into()),
-        ),
-        (
-            keys::THEME_CONTRAST_PROFILE,
-            Text("standard".into()),
-            Text("high".into()),
-        ),
+    let worn = layers.to_string();
+    let settings = [
+        (keys::THEME_WORN, "", worn.as_str()),
+        (keys::THEME_SEASONAL_MODE, "auto_calendar", "pin"),
+        (keys::THEME_SEASONAL_PIN, "", "Sakura"),
+        (keys::THEME_CALENDAR_LOCALE, "en-US", "en-AU"),
+        (keys::THEME_HEMISPHERE, "north", "south"),
+        (keys::THEME_CONTRAST_PROFILE, "standard", "high"),
+        (keys::THEME_SOUND_HAPTICS, "off", "haptics"),
+    ]
+    .map(|(key, default, value)| (key, Text(default.to_owned()), Text(value.to_owned())));
+    let flags = [
         (keys::THEME_QUIET_FOCUS, Bool(false), Bool(true)),
         (keys::THEME_REDUCED_MOTION, Bool(false), Bool(true)),
-        (
-            keys::THEME_SOUND_HAPTICS,
-            Text("off".into()),
-            Text("haptics".into()),
-        ),
         (keys::THEME_ORNAMENTS, Bool(true), Bool(false)),
-    ] {
+    ];
+    let mut previous = theme;
+    for (key, default, value) in settings.into_iter().chain(flags) {
         let declared = declaration.keys.iter().find(|k| k.name == key).unwrap();
         assert_eq!(declared.default, default);
-        let previous = draw(&mut vault).isolated_theme().unwrap();
         let denied = vault.set_signed(Some(outsider.key), key.clone(), value.clone());
         assert_eq!(refused(denied).word, core_grant::words::MISSING_POWER);
         let before = draw(&mut vault).isolated_theme().unwrap();
@@ -477,6 +457,7 @@ fn p26_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
             assert_ne!(before.variant, "Sakura");
             assert_eq!(after.variant, "Sakura");
         }
+        previous = after;
     }
     let masked = draw(&mut vault);
     let prefs = masked.isolated_theme().unwrap();
@@ -491,7 +472,7 @@ fn p26_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
             .act_power_judgement(&verbs::RENDER, holder, place)
             .is_allowed()
     );
-    let grant = vault.grant(holder, None, &[power.clone()], Reach::At(place));
+    let grant = vault.grant(holder, None, std::slice::from_ref(&power), Reach::At(place));
     let allowed = vault
         .act_power_judgement(&verbs::RENDER, holder, place)
         .into_result()

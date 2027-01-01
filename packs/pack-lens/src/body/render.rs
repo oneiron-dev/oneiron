@@ -15,8 +15,6 @@ use crate::wire::generated_ui::{
     GeneratedUiCard, GeneratedUiCatalog, GeneratedUiPrimitive, GeneratedUiRender,
     GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities,
 };
-#[cfg(test)]
-use crate::wire::generated_ui::GeneratedLens;
 use crate::wire::wire_ids::LensRenderId;
 use crate::{builtin, file, keys, port, words};
 use core_pack_api::base::fingerprint::Id;
@@ -390,61 +388,4 @@ impl LensBody {
             .ok_or_else(|| no_such("action"))?;
         done(&Action { verb: declared.verb.clone(), input: declared.input.clone() }, Batch::new())
     }
-}
-
-#[test]
-fn rendered_lowered_counts_coupled_actions_lowered_with_rejected_result_set() {
-    use crate::forms::{ActionDecl, Proposed, SlotsArgs};
-    use crate::verbs;
-    use crate::wire::atom::{
-        GeneratedUiResultSetAtom, GeneratedUiResultSetSelectAll, LensNode, LensText,
-    };
-    use crate::wire::generated_ui::GeneratedUiPrimitive;
-    use crate::wire::self_ui::{ButtonControl, SelfUiAction, SelfUiControl};
-    use crate::wire::wire_ids::{LensAtomId, SelfUiActionId, SelfUiControlId};
-    use core_pack_api::rows::scope::Place;
-    use proofs_host::{Build, Vault};
-
-    let command = SelfUiActionId::new("list_views").unwrap();
-    let set = GeneratedUiResultSetAtom {
-        rows: Vec::new(),
-        select_all: GeneratedUiResultSetSelectAll::Disabled {},
-        action_bar: vec![command.clone()],
-    };
-    let button = ButtonControl {
-        id: SelfUiControlId::new("list").unwrap(),
-        label: LensText::new("List views").unwrap(),
-        action: SelfUiAction { command: command.clone(), args: Vec::new() },
-    };
-    let mut root = LensNode::new(LensAtomId::new("views").unwrap(), LensAtom::ResultSet(set));
-    root.children.push(LensNode::new(
-        LensAtomId::new("button").unwrap(),
-        LensAtom::SelfUi(SelfUiControl::Button(button)),
-    ));
-    let file = LensFile {
-        slot: Slot { pack: crate::PACK, view: "views".into() },
-        tree: serde_json::to_string(&GeneratedLens::new(root).unwrap()).unwrap(),
-        reads: Vec::new(),
-        actions: vec![ActionDecl {
-            command: command.as_str().into(),
-            verb: verbs::SLOTS,
-            input: encode(&SlotsArgs::default()),
-        }],
-        intent: String::new(),
-    };
-    let mut vault = Vault::open(Build::default().with_pack(crate::declaration(), crate::body()));
-    vault.install(&crate::declaration());
-    let place = Place::whole_world(Id::of(crate::PURPOSE_REF, &[b"world"]));
-    let proposed: Proposed = vault.owner_at(verbs::PROPOSE, &file, place);
-    let mut surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
-    surface.max_catalog_version = 2;
-    assert!(surface.supports(GeneratedUiPrimitive::SelfUi));
-    assert!(!surface.supports(GeneratedUiPrimitive::ResultSet));
-    let args = RenderArgs {
-        what: RenderWhat::Version(proposed.version),
-        surface: serde_json::to_string(&surface).unwrap(),
-        if_none_match: None,
-    };
-    let drawn: Rendered = vault.owner(verbs::RENDER, &args, place);
-    assert_eq!(drawn.lowered, 2, "the result set and its button");
 }
