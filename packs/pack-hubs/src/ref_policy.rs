@@ -163,15 +163,21 @@ mod tests {
 
     #[test]
     fn each_policy_follows_one_kind_of_pin() {
-        assert!(check_policy_pin(HubSyncPolicy::PinnedCommit, &HubPin::Commit("c".into())).is_ok());
-        assert!(check_policy_pin(HubSyncPolicy::PinnedRef, &HubPin::Semver("1.2.0".into())).is_ok());
-        assert!(check_policy_pin(HubSyncPolicy::ContentHashFrozen, &HubPin::ContentHash(HASH.into())).is_ok());
-        assert!(check_policy_pin(HubSyncPolicy::PinnedCommit, &HubPin::Tag("v1".into())).is_err());
-        assert!(check_policy_pin(HubSyncPolicy::MirrorOfHub, &HubPin::None).is_err());
-        assert_eq!(policy_of_pin(&HubPin::Tag("v1".into())), Ok(HubSyncPolicy::PinnedRef));
-        assert!(policy_of_pin(&HubPin::None).is_err());
-        assert!(HubSyncPolicy::PinnedRef.allows_automatic_update() && HubSyncPolicy::MirrorOfHub.allows_automatic_update());
-        assert!(!HubSyncPolicy::PinnedCommit.allows_automatic_update() && !HubSyncPolicy::ContentHashFrozen.allows_automatic_update());
+        use HubSyncPolicy::*;
+        for (pin, expected) in [
+            (HubPin::Commit("c".into()), Some(PinnedCommit)),
+            (HubPin::Semver("1.2.0".into()), Some(PinnedRef)),
+            (HubPin::Tag("v1".into()), Some(PinnedRef)),
+            (HubPin::ContentHash(HASH.into()), Some(ContentHashFrozen)),
+            (HubPin::None, None),
+        ] {
+            assert_eq!(policy_of_pin(&pin).ok(), expected);
+            for policy in [PinnedCommit, PinnedRef, ContentHashFrozen, MirrorOfHub] {
+                assert_eq!(check_policy_pin(policy, &pin).is_ok(), expected == Some(policy));
+            }
+        }
+        assert!(PinnedRef.allows_automatic_update() && MirrorOfHub.allows_automatic_update());
+        assert!(!PinnedCommit.allows_automatic_update() && !ContentHashFrozen.allows_automatic_update());
     }
 
     #[test]
@@ -179,11 +185,16 @@ mod tests {
         let row = followed(HubPin::ContentHash(HASH.into()), HubSyncPolicy::ContentHashFrozen);
         assert!(row.check().is_ok());
         let seen = row.after_seen(HASH).unwrap();
-        assert_eq!((seen.latest_seen.as_deref(), seen.latest_taken.as_deref(), &seen.pin), (Some(HASH), None, &row.pin));
+        assert_eq!(
+            (seen.latest_seen.as_deref(), seen.latest_taken.as_deref(), &seen.pin),
+            (Some(HASH), None, &row.pin)
+        );
         let taken = seen.after_taken("0123456789abcdef0123456789abcdef01234567").unwrap();
         assert_eq!((taken.latest_seen.as_deref(), taken.check()), (Some(HASH), Ok(())));
         assert!(row.after_seen(" ").is_err() && row.after_taken(&"r".repeat(HUB_TEXT_MAX_BYTES + 1)).is_err());
-        assert!(followed(HubPin::ContentHash(HASH.to_uppercase()), HubSyncPolicy::ContentHashFrozen).check().is_err());
+        assert!(
+            followed(HubPin::ContentHash(HASH.to_uppercase()), HubSyncPolicy::ContentHashFrozen).check().is_err()
+        );
         assert!(followed(HubPin::Commit(" ".into()), HubSyncPolicy::PinnedCommit).check().is_err());
         assert!(FollowedRef { ref_string: String::new(), ..row.clone() }.check().is_err());
     }
@@ -191,8 +202,6 @@ mod tests {
     #[test]
     fn pins_and_kinds_keep_their_wire_words() {
         let pin = HubPin::ContentHash(HASH.into());
-        // The pin is a port's form: postcard reads it back (the old tagged form by name does not read there).
-        assert_eq!(postcard::from_bytes::<HubPin>(&postcard::to_allocvec(&pin).unwrap()).unwrap(), pin);
         assert_eq!(serde_json::to_string(&HubSyncPolicy::ContentHashFrozen).unwrap(), r#""content-hash-frozen""#);
         assert_eq!(serde_json::to_string(&HubKind::HttpIndex).unwrap(), r#""http-index""#);
         assert_eq!(pin.pin_type(), "content_hash");

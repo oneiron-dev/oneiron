@@ -190,10 +190,12 @@ mod tests {
 
     #[test]
     fn risk_order_is_the_severity_order_and_words_are_pinned() {
-        let all = [ScanRisk::None, ScanRisk::Low, ScanRisk::Medium, ScanRisk::High, ScanRisk::Critical];
-        assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
-        for level in all {
-            assert_eq!(ScanRisk::parse(level.as_str()), Some(level));
+        use ScanRisk::{Critical, High, Low, Medium};
+        let risks = [ScanRisk::None, Low, Medium, High, Critical];
+        assert!(risks.windows(2).all(|pair| pair[0] < pair[1]));
+        for (level, word) in risks.into_iter().zip(["none", "low", "medium", "high", "critical"]) {
+            assert_eq!(level.as_str(), word);
+            assert_eq!(ScanRisk::parse(word), Some(level));
         }
         assert_eq!(ScanRisk::parse("High"), None);
         assert_eq!(ScanVerdict::parse("clean"), Some(ScanVerdict::Clean));
@@ -201,30 +203,31 @@ mod tests {
 
     #[test]
     fn a_blank_or_oversized_provider_is_refused() {
-        assert!(SignalReceipt::new(" ", 1, ScanVerdict::Unknown, ScanRisk::None, ScanCompleteness::Partial, ScanGovernance::Recommended).is_err());
+        assert!(
+            SignalReceipt::new(
+                " ",
+                1,
+                ScanVerdict::Unknown,
+                ScanRisk::None,
+                ScanCompleteness::Partial,
+                ScanGovernance::Recommended
+            )
+            .is_err()
+        );
         assert!(check_provider(&"p".repeat(PROVIDER_MAX_BYTES + 1)).is_err());
         assert!(check_provider(&"p".repeat(PROVIDER_MAX_BYTES)).is_ok());
     }
 
     #[test]
     fn one_1892_a_stamp_from_the_future_is_clamped_and_the_declared_stamp_kept() {
-        let kept = receipt_for_keeping(
-            receipt("s", 1_000 + 301),
-            1_000,
-            DEFAULT_FUTURE_SKEW_SECONDS,
-        );
-        assert_eq!(
-            (kept.scanned_at, kept.scanned_at_declared),
-            (1_000, Some(1_301))
-        );
-        let kept = receipt_for_keeping(receipt("s", 1_300), 1_000, DEFAULT_FUTURE_SKEW_SECONDS);
-        assert_eq!((kept.scanned_at, kept.scanned_at_declared), (1_300, None));
-        let kept = receipt_for_keeping(
-            receipt("s", u64::MAX),
-            u64::MAX - 1,
-            DEFAULT_FUTURE_SKEW_SECONDS,
-        );
-        assert_eq!(kept.scanned_at, u64::MAX);
+        for (stamp, now, expected) in [
+            (1301, 1000, (1000, Some(1301))),
+            (1300, 1000, (1300, None)),
+            (u64::MAX, u64::MAX - 1, (u64::MAX, None)),
+        ] {
+            let kept = receipt_for_keeping(receipt("s", stamp), now, DEFAULT_FUTURE_SKEW_SECONDS);
+            assert_eq!((kept.scanned_at, kept.scanned_at_declared), expected);
+        }
     }
 
     #[test]
@@ -238,8 +241,8 @@ mod tests {
     #[test]
     fn fix_5995_a_changed_input_over_the_same_tree_scans_again() {
         let mut kept = receipt("oneiron.static.v1", 1);
-        kept.static_input_digest = Some(static_input_digest(&[b"tree", b"record-1", b"caps"]));
         let same = static_input_digest(&[b"tree", b"record-1", b"caps"]);
+        kept.static_input_digest = Some(same.clone());
         let changed = static_input_digest(&[b"tree", b"record-2", b"caps"]);
         assert!(static_scan_is_current([&kept], "oneiron.static.v1", Some(&same)));
         assert!(!static_scan_is_current([&kept], "oneiron.static.v1", Some(&changed)));

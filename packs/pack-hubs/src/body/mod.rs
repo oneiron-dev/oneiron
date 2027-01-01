@@ -2,10 +2,10 @@
 //! bytes and a batch. A row of its own tables is read through the view and cut to the call's place: a row out of
 //! reach reads as one that is not there. Every write lands at the call's place or inside it.
 
-pub(crate) mod http_index;
+mod http_index;
 mod hub_rows;
-pub(crate) mod package;
-pub(crate) mod scan;
+mod package;
+mod scan;
 mod take;
 mod update;
 
@@ -212,7 +212,7 @@ impl CompiledBody for HubsBody {
 }
 
 /// A form read in exactly its bytes: a byte after the form is no form.
-pub(crate) fn exactly<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+fn exactly<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     postcard::take_from_bytes::<T>(bytes).ok().filter(|(_, rest)| rest.is_empty()).map(|(value, _)| value)
 }
 
