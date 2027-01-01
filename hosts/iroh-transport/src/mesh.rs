@@ -979,17 +979,8 @@ impl Shared {
         {
             return;
         }
-        let Some(ticket) = lock(&self.tickets).get(&to).cloned() else {
-            self.note(
-                Side::Dialed,
-                "-".into(),
-                Some(to),
-                alpn::REPLICA,
-                Outcome::Refused(words::NO_ROUTE.into()),
-            );
-            return;
-        };
-        let Ok(addr) = ticket.endpoint_addr() else {
+        let ticket = lock(&self.tickets).get(&to).cloned();
+        let Some(addr) = ticket.and_then(|ticket| ticket.endpoint_addr().ok()) else {
             self.note(
                 Side::Dialed,
                 "-".into(),
@@ -1548,7 +1539,11 @@ impl ProtocolHandler for ReplicaProtocol {
                 words::MESH_STOPPED,
             )));
         }
-        match self.0.desk.admits(&conn.remote_id(), alpn::REPLICA) {
+        match self
+            .0
+            .desk
+            .admits_endpoint(&conn.remote_id(), alpn::REPLICA)
+        {
             Ok(_) => Ok(conn),
             Err(word) => {
                 self.0.refuse(Side::Accepted, &conn, &word);
@@ -1557,7 +1552,11 @@ impl ProtocolHandler for ReplicaProtocol {
         }
     }
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        match self.0.desk.admits(&conn.remote_id(), alpn::REPLICA) {
+        match self
+            .0
+            .desk
+            .admits_endpoint(&conn.remote_id(), alpn::REPLICA)
+        {
             Ok(machine) => self.0.install(machine, conn.clone(), Side::Accepted, None),
             Err(word) => self.0.refuse(Side::Accepted, &conn, &word),
         }
@@ -1743,13 +1742,8 @@ impl Mesh {
                     .map_err(|e| MeshFault(format!("cannot bind {addr}: {e}")))?;
             }
         }
-        if !config.relay_roots.is_empty() {
-            let roots = config
-                .relay_roots
-                .iter()
-                .map(|der| rustls::pki_types::CertificateDer::from(der.clone()));
-            builder = builder
-                .ca_tls_config(iroh_relay_tls::CaTlsConfig::embedded().with_extra_roots(roots));
+        if let Some(tls) = config.relay_tls() {
+            builder = builder.ca_tls_config(tls);
         }
         let endpoint = block_on_safe(&handle, builder.bind())
             .map_err(|e| MeshFault(format!("the endpoint did not bind: {e}")))?;
@@ -2264,10 +2258,6 @@ impl Drop for Mesh {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-mod iroh_relay_tls {
-    pub use iroh::tls::CaTlsConfig;
 }
 
 #[cfg(test)]

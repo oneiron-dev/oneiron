@@ -4,7 +4,8 @@ use crate::receipt::ReceiptBook;
 use crate::{MeshConfig, Outcome, PeerTicket, RelayChoice, Side, alpn};
 use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, TransportAddr};
+#[cfg(test)]
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,29 +51,14 @@ async fn write(stream: &mut SendStream, body: &[u8]) -> Result<(), &'static str>
 }
 
 fn join_candidates(route: &PeerTicket) -> Result<Vec<EndpointAddr>, &'static str> {
-    let full = route.endpoint_addr().map_err(|_| "invalid join ticket")?;
-    let direct: Vec<SocketAddr> = full.ip_addrs().copied().collect();
-    let mut relays: Vec<RelayUrl> = Vec::new();
-    for raw in &route.relays {
-        if let Ok(url) = raw.parse::<RelayUrl>()
-            && !relays.contains(&url)
-        {
-            relays.push(url);
-        }
-    }
-    if relays.len() <= 1 {
-        return Ok(vec![full]);
+    let (id, relays) = route.routes().map_err(|_| "invalid join ticket")?;
+    let direct = EndpointAddr::from_parts(id, route.direct.iter().copied().map(TransportAddr::Ip));
+    if relays.is_empty() {
+        return Ok(vec![direct]);
     }
     Ok(relays
         .into_iter()
-        .map(|relay| {
-            let mut addrs: Vec<TransportAddr> = Vec::with_capacity(direct.len().saturating_add(1));
-            for &ip in &direct {
-                addrs.push(TransportAddr::Ip(ip));
-            }
-            addrs.push(TransportAddr::Relay(relay));
-            EndpointAddr::from_parts(full.id, addrs)
-        })
+        .map(|relay| direct.clone().with_relay_url(relay))
         .collect())
 }
 
@@ -270,14 +256,8 @@ impl Client {
                     builder = builder.bind_addr(local).map_err(|_| IO)?;
                 }
             }
-            if !config.relay_roots.is_empty() {
-                let roots = config
-                    .relay_roots
-                    .iter()
-                    .cloned()
-                    .map(rustls::pki_types::CertificateDer::from);
-                builder = builder
-                    .ca_tls_config(iroh::tls::CaTlsConfig::embedded().with_extra_roots(roots));
+            if let Some(tls) = config.relay_tls() {
+                builder = builder.ca_tls_config(tls);
             }
             let endpoint = tokio::time::timeout_at(overall, builder.bind())
                 .await

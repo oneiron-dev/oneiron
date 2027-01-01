@@ -11,9 +11,9 @@
 //! Only the host program and this client parse its parts. The link's challenge bytes never appear
 //! in `Debug` output or error strings.
 
-use crate::OwnKey;
 use crate::ws::{SealedStream, TimeoutStream, Wire, read_sealed_machine_join_greeting};
-use core_base::fingerprint::{Id, Purpose};
+use crate::{OwnKey, join};
+use core_base::fingerprint::Purpose;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer, PairingLinkId};
 use core_machine::{DeviceClass, MachineId};
 use core_secret::{PublicKey, Signature};
@@ -27,7 +27,7 @@ use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// Prefix of every version-1 one-line machine pairing token.
 pub const MACHINE_LINE_PREFIX: &str = "oneiron-machine-1-";
@@ -61,9 +61,10 @@ pub const PURPOSE_SEALED_MACHINE_JOIN_PROOF: Purpose =
     Purpose::new("host.sealed_machine_join_proof");
 
 const MACHINE_LINE_VERSION: u8 = 1;
-const TAG_LEN: usize = 4;
-const JOIN_IO_TIMEOUT: Duration = Duration::from_secs(30);
-const PURPOSE_MACHINE_LINE_CHECK: Purpose = Purpose::new("host.machine_line.check");
+const FORMAT: join::LineFormat = join::LineFormat {
+    prefix: MACHINE_LINE_PREFIX,
+    purpose: Purpose::new("host.machine_line.check"),
+};
 
 #[derive(Serialize, Deserialize)]
 struct LinePayload {
@@ -129,14 +130,7 @@ impl MachineLine {
             address: self.address.clone(),
             offer: self.offer.clone(),
         };
-        let mut bytes =
-            Zeroizing::new(postcard::to_allocvec(&payload).expect("machine line encodes"));
-        let tag = integrity_tag(&bytes);
-        bytes.extend_from_slice(&tag);
-        let mut out = String::with_capacity(MACHINE_LINE_PREFIX.len() + bytes.len() * 2);
-        out.push_str(MACHINE_LINE_PREFIX);
-        core_base::hex::encode_into(&bytes, &mut out);
-        out
+        FORMAT.encode(postcard::to_allocvec(&payload).expect("machine line encodes"))
     }
 
     /// Parses one machine pairing line. Refuses any malformed, truncated, corrupted, or
@@ -145,34 +139,15 @@ impl MachineLine {
     pub fn parse(text: &str) -> Result<Self, MachineJoinError> {
         let unreadable =
             || MachineJoinError::refused(MACHINE_LINE_UNREADABLE, "the machine line does not read");
-        let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(unreadable());
-        }
-        let hex_part = trimmed
-            .strip_prefix(MACHINE_LINE_PREFIX)
-            .ok_or_else(unreadable)?;
-        if hex_part.is_empty() || !core_base::hex::is_lower_hex(hex_part, None) {
-            return Err(unreadable());
-        }
-        let raw = Zeroizing::new(core_base::hex::decode_vec(hex_part).ok_or_else(unreadable)?);
-        if raw.len() <= TAG_LEN {
-            return Err(unreadable());
-        }
-        let (body, tag) = raw.split_at(raw.len() - TAG_LEN);
-        if tag != integrity_tag(body) {
-            return Err(unreadable());
-        }
+        let body = FORMAT.decode(text).ok_or_else(unreadable)?;
         let (mut payload, rest) =
-            postcard::take_from_bytes::<LinePayload>(body).map_err(|_| unreadable())?;
-        if !rest.is_empty() || payload.version != MACHINE_LINE_VERSION {
-            payload.offer.challenge.zeroize();
-            return Err(unreadable());
-        }
-        if let Some(addr) = &payload.address
-            && (addr.trim().is_empty()
-                || addr != addr.trim()
-                || addr.chars().any(|c| c.is_whitespace() || c.is_control()))
+            postcard::take_from_bytes::<LinePayload>(&body).map_err(|_| unreadable())?;
+        if !rest.is_empty()
+            || payload.version != MACHINE_LINE_VERSION
+            || payload
+                .address
+                .as_deref()
+                .is_some_and(|address| !join::is_token(address))
         {
             payload.offer.challenge.zeroize();
             return Err(unreadable());
@@ -182,13 +157,6 @@ impl MachineLine {
             offer: payload.offer,
         })
     }
-}
-
-fn integrity_tag(body: &[u8]) -> [u8; TAG_LEN] {
-    let stored = Id::of_secret(PURPOSE_MACHINE_LINE_CHECK, &[body]).to_stored();
-    let mut tag = [0u8; TAG_LEN];
-    tag.copy_from_slice(&stored[1..1 + TAG_LEN]);
-    tag
 }
 
 /// Message signed under [`PURPOSE_MACHINE_JOIN_PROOF`] binding a joining box's live key proof to
@@ -259,12 +227,7 @@ impl MachineJoinError {
 
     pub fn key(why: impl Into<String>) -> Self {
         let why = why.into();
-        let word = why
-            .split_once(':')
-            .map(|(head, _)| head.trim())
-            .filter(|head| head.starts_with("host."))
-            .unwrap_or("host.key_folder")
-            .to_owned();
+        let word = join::key_word(&why).to_owned();
         Self {
             word,
             why,
@@ -294,6 +257,15 @@ impl fmt::Display for MachineJoinError {
 }
 
 impl Error for MachineJoinError {}
+
+impl From<join::Failure> for MachineJoinError {
+    fn from(failure: join::Failure) -> Self {
+        match failure {
+            join::Failure::Transport(why) => Self::transport(why),
+            join::Failure::Refused(error) => Self::refused(error.word(), error.why()),
+        }
+    }
+}
 
 /// Outcome returned by the showing machine on a joining-machine `machine.redeem` RPC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,79 +361,7 @@ pub fn parse_machine_door_address(raw: &str) -> Result<MachineDoorTarget, Machin
             "no outside door address in the machine line or beside it",
         ));
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(MachineJoinError::refused(
-            MACHINE_LINE_UNREADABLE,
-            "the outside door address contains whitespace or control characters",
-        ));
-    }
-    if let Some(rest) = trimmed.strip_prefix("wss://") {
-        let (authority, path) = match rest.find('/') {
-            Some(pos) => (&rest[..pos], &rest[pos..]),
-            None => (rest, ""),
-        };
-        if authority.is_empty() {
-            return Err(MachineJoinError::refused(
-                MACHINE_LINE_UNREADABLE,
-                "the outside door address names no host",
-            ));
-        }
-        let uri = if path.is_empty() {
-            format!("wss://{authority}/door")
-        } else {
-            trimmed.to_owned()
-        };
-        return Ok(MachineDoorTarget::Tcp {
-            connect: authority.to_owned(),
-            uri,
-            sealed: true,
-        });
-    }
-    if let Some(rest) = trimmed.strip_prefix("ws://") {
-        let (authority, path) = match rest.find('/') {
-            Some(pos) => (&rest[..pos], &rest[pos..]),
-            None => (rest, ""),
-        };
-        if authority.is_empty() {
-            return Err(MachineJoinError::refused(
-                MACHINE_LINE_UNREADABLE,
-                "the outside door address names no host",
-            ));
-        }
-        let uri = if path.is_empty() {
-            format!("ws://{authority}/door")
-        } else {
-            trimmed.to_owned()
-        };
-        return Ok(MachineDoorTarget::Tcp {
-            connect: authority.to_owned(),
-            uri,
-            sealed: false,
-        });
-    }
-    if let Some(path) = trimmed.strip_prefix("unix:") {
-        if path.is_empty() {
-            return Err(MachineJoinError::refused(
-                MACHINE_LINE_UNREADABLE,
-                "empty Unix socket address for outside door",
-            ));
-        }
-        return Ok(MachineDoorTarget::Unix {
-            path: PathBuf::from(path),
-            uri: "ws://localhost/door".to_owned(),
-        });
-    }
-    if trimmed.contains("://") {
-        return Err(MachineJoinError::refused(
-            MACHINE_LINE_UNREADABLE,
-            "unsupported scheme in outside door address",
-        ));
-    }
-    Ok(MachineDoorTarget::Tcp {
-        connect: trimmed.to_owned(),
-        uri: format!("wss://{trimmed}/door"),
-        sealed: true,
-    })
+    join::target(trimmed).map_err(|why| MachineJoinError::refused(MACHINE_LINE_UNREADABLE, why))
 }
 
 /// Resolves the target address from `address_beside` or `parsed.address()` and parses it.
@@ -496,7 +396,7 @@ pub fn connect_machine_join(
             uri,
             sealed: true,
         } => {
-            let (mut tls, binding) = SealedStream::connect_tcp(connect, Some(JOIN_IO_TIMEOUT))
+            let (mut tls, binding) = SealedStream::connect_tcp(connect, Some(join::IO_TIMEOUT))
                 .map_err(|e| {
                     MachineJoinError::transport(format!("could not connect to outside door: {e}"))
                 })?;
@@ -517,20 +417,15 @@ pub fn connect_machine_join(
             uri,
             sealed: false,
         } => {
-            let stream = TcpStream::connect(connect).map_err(|e| {
+            let stream = join::tcp(connect).map_err(|e| {
                 MachineJoinError::transport(format!("could not connect to outside door: {e}"))
             })?;
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(JOIN_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(JOIN_IO_TIMEOUT));
             Wire::open_as_machine_join(MachineStream::Tcp(stream), uri, key, parsed, device, None)
         }
         MachineDoorTarget::Unix { path, uri } => {
-            let stream = UnixStream::connect(path).map_err(|e| {
+            let stream = join::unix(path).map_err(|e| {
                 MachineJoinError::transport(format!("could not connect to outside door: {e}"))
             })?;
-            let _ = stream.set_read_timeout(Some(JOIN_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(JOIN_IO_TIMEOUT));
             Wire::open_as_machine_join(MachineStream::Unix(stream), uri, key, parsed, device, None)
         }
     }
@@ -563,96 +458,58 @@ pub fn decode_machine_redeem(
     reply_bytes: &[u8],
 ) -> Result<MachineJoinRedeemResult, MachineJoinError> {
     let result = parse_rpc_result(reply_bytes)?;
-    match result.get("answer").and_then(Value::as_str) {
-        Some("done") => {
-            let machine: MachineId =
-                serde_json::from_value(result.get("machine").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("redeem reply missing machine id"))?;
-            let vault: VaultId =
-                serde_json::from_value(result.get("vault").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("redeem reply missing vault id"))?;
-            let admitted_on: MachineId =
-                serde_json::from_value(result.get("admitted_on").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("redeem reply missing admitted_on"))?;
-            let peer_door = result
-                .get("peer_door")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let already_paired = result
-                .get("already_paired")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            Ok(MachineJoinRedeemResult::Done {
-                machine,
-                vault,
-                admitted_on,
-                peer_door,
-                already_paired,
-            })
-        }
+    let (kind, link) = match result["answer"].as_str() {
+        Some("done") => ("redeem", None),
         Some("waiting") => {
-            let word = result
-                .get("word")
-                .and_then(Value::as_str)
-                .unwrap_or(MACHINE_JOIN_WAITING)
-                .to_owned();
-            let why = result
-                .get("why")
-                .and_then(Value::as_str)
-                .unwrap_or("pairing answer waits on the showing machine for one press of the Owner")
-                .to_owned();
-            let link: PairingLinkId =
-                serde_json::from_value(result.get("link").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("waiting reply missing link id"))?;
-            let machine: MachineId =
-                serde_json::from_value(result.get("machine").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("waiting reply missing machine id"))?;
-            let vault: VaultId =
-                serde_json::from_value(result.get("vault").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("waiting reply missing vault id"))?;
-            let admitted_on: MachineId =
-                serde_json::from_value(result.get("admitted_on").cloned().unwrap_or(Value::Null))
-                    .map_err(|_| MachineJoinError::transport("waiting reply missing admitted_on"))?;
-            Ok(MachineJoinRedeemResult::Waiting {
-                word,
-                why,
-                link,
-                machine,
-                vault,
-                admitted_on,
-            })
+            let link = PairingLinkId::deserialize(&result["link"])
+                .map_err(|_| MachineJoinError::transport("waiting reply missing link id"))?;
+            ("waiting", Some(link))
         }
-        _ => Err(MachineJoinError::transport(
-            "outside door gave an unexpected answer for machine redeem",
-        )),
-    }
+        _ => {
+            return Err(MachineJoinError::transport(
+                "outside door gave an unexpected answer for machine redeem",
+            ));
+        }
+    };
+    let missing =
+        |field: &str| MachineJoinError::transport(format!("{kind} reply missing {field}"));
+    let machine = MachineId::deserialize(&result["machine"]).map_err(|_| missing("machine id"))?;
+    let vault = VaultId::deserialize(&result["vault"]).map_err(|_| missing("vault id"))?;
+    let admitted_on =
+        MachineId::deserialize(&result["admitted_on"]).map_err(|_| missing("admitted_on"))?;
+    Ok(match link {
+        Some(link) => MachineJoinRedeemResult::Waiting {
+            machine,
+            vault,
+            admitted_on,
+            link,
+            word: result["word"]
+                .as_str()
+                .unwrap_or(MACHINE_JOIN_WAITING)
+                .to_owned(),
+            why: result["why"]
+                .as_str()
+                .unwrap_or("pairing answer waits on the showing machine for one press of the Owner")
+                .to_owned(),
+        },
+        None => MachineJoinRedeemResult::Done {
+            machine,
+            vault,
+            admitted_on,
+            peer_door: result["peer_door"].as_str().map(str::to_owned),
+            already_paired: result["already_paired"].as_bool().unwrap_or(false),
+        },
+    })
 }
 
 pub fn parse_rpc_result(bytes: &[u8]) -> Result<Value, MachineJoinError> {
-    let reply: Value = serde_json::from_slice(bytes)
-        .map_err(|_| MachineJoinError::transport("outside door reply is not JSON"))?;
-    if let Some(err) = reply.get("error") {
-        let word = err
-            .pointer("/data/word")
-            .and_then(Value::as_str)
-            .unwrap_or("host.door")
-            .to_owned();
-        let why = err
-            .pointer("/data/why")
-            .and_then(Value::as_str)
-            .or_else(|| err.get("message").and_then(Value::as_str))
-            .unwrap_or("refused by outside door")
-            .to_owned();
-        return Err(MachineJoinError::refused(word, why));
-    }
-    reply.get("result").cloned().ok_or_else(|| {
-        MachineJoinError::transport("outside door reply has neither result nor error")
-    })
+    join::rpc_result(bytes).map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_base::fingerprint::Id;
     use core_secret::Keystore;
     use core_vault::checkpoint::{PairingPin, QuorumPolicy};
 

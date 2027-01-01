@@ -1,5 +1,5 @@
 //! Read-only checks outside the guest. Only the fixed program below changes the worktree.
-use super::{Assignment, FileChange, Refusal, problem, runs::run_env};
+use super::{Assignment, FileChange, Refusal, problem};
 use pack_program::forms::RunArgs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -160,7 +160,12 @@ impl Assignment {
         requested: Option<&str>,
         creating: bool,
     ) -> Result<String, Refusal> {
-        let target = requested.unwrap_or(self.writable_file.as_str());
+        let target = requested.unwrap_or(&self.writable_file);
+        self.check_target(target, creating)?;
+        Ok(target.into())
+    }
+
+    fn check_target(&self, target: &str, creating: bool) -> Result<(), Refusal> {
         if !relative(target) {
             return Err(problem("Expected a simple relative file path"));
         }
@@ -178,14 +183,14 @@ impl Assignment {
         if !allowed {
             return Err(problem("The file is not assigned for writing"));
         }
-        Ok(target.into())
+        Ok(())
     }
 
-    fn deletion_target(&self, path: &str) -> Result<String, Refusal> {
+    fn deletion_target(&self, path: &str) -> Result<(), Refusal> {
         if !self.allow_delete_files {
             return Err(problem("The assignment does not allow deletions"));
         }
-        self.resolve_target_path(Some(path), false)
+        self.check_target(path, false)
     }
 
     // No later component can exist if a parent is absent. A dangling link is never absence.
@@ -289,7 +294,7 @@ impl Assignment {
                 .ok_or_else(|| problem("Missing changed path"))?;
             match status {
                 "M" | "A" => {
-                    self.resolve_target_path(Some(rel), status == "A")?;
+                    self.check_target(rel, status == "A")?;
                     self.private_file(rel)?;
                     if status == "A" {
                         added.insert(rel);
@@ -337,7 +342,7 @@ impl Assignment {
         Err(problem("Expected the deleted file to be absent"))
     }
 
-    fn resolve_change(&self, change: &mut FileChange) -> Result<String, Refusal> {
+    fn resolve_change<'a>(&self, change: &'a mut FileChange) -> Result<&'a str, Refusal> {
         match change {
             FileChange::Edit {
                 path,
@@ -353,12 +358,18 @@ impl Assignment {
                         "Expected a nonempty match, a change and no NUL byte",
                     ));
                 }
-                let target = self.resolve_target_path(path.as_deref(), false)?;
-                *path = Some(target.clone());
+                let target = path.get_or_insert_with(|| self.writable_file.clone());
+                self.check_target(target, false)?;
                 Ok(target)
             }
-            FileChange::CreateFile { path, .. } => self.resolve_target_path(Some(path), true),
-            FileChange::DeleteFile { path } => self.deletion_target(path),
+            FileChange::CreateFile { path, .. } => {
+                self.check_target(path, true)?;
+                Ok(path)
+            }
+            FileChange::DeleteFile { path } => {
+                self.deletion_target(path)?;
+                Ok(path)
+            }
         }
     }
 
@@ -374,9 +385,10 @@ impl Assignment {
         }
         let mut targets = BTreeMap::new();
         for change in &mut changes {
-            let path = self.resolve_change(change)?;
             let editing = matches!(change, FileChange::Edit { .. });
-            if let Some(was_edit) = targets.insert(path.clone(), editing) {
+            let creating = matches!(change, FileChange::CreateFile { .. });
+            let path = self.resolve_change(change)?;
+            if let Some(was_edit) = targets.insert(path, editing) {
                 if editing && was_edit {
                     continue;
                 }
@@ -384,25 +396,24 @@ impl Assignment {
             }
             // A program replays the request after the run, when created paths now exist and deleted ones do not.
             if !replaying {
-                match change {
-                    FileChange::CreateFile { .. } => self.validate_new_file(&path)?,
-                    _ => self.validate_existing_file(&path)?,
+                if creating {
+                    self.validate_new_file(path)?;
+                } else {
+                    self.validate_existing_file(path)?;
                 }
             }
         }
         let data = serde_json::to_string(&changes).map_err(|e| problem(e.to_string()))?;
-        Ok(RunArgs {
-            work: self.work_key.clone(),
-            worktree: self.repo()?.into(),
-            command: CHANGE.into(),
-            expect: "edited".into(),
-            env: run_env(vec![
+        self.run_request(
+            CHANGE,
+            "edited",
+            [
                 ("CHANGES".into(), data),
                 ("BASE".into(), self.base_commit.clone()),
                 ("FROM".into(), from.into()),
                 ("BRANCH".into(), self.branch.clone()),
-            ]),
-        })
+            ],
+        )
     }
 
     pub(super) fn edited_head(&self) -> Result<String, Refusal> {

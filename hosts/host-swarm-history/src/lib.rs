@@ -9,17 +9,8 @@
 //! `experiment_heads_at(T)` queries. The wire shape is fixed by `CONTRACT.md` in this crate
 //! (wire version 1); the TypeScript client must match it exactly.
 //!
-//! Why a host-layer crate: a core crate may not name a crate of published forms, and a pack may
-//! name only `core-pack-api` plus forms crates, so neither can adapter on both the forms types
-//! and the Gate receipt type. A host library can name both (the precedent is `host-door-client`,
-//! a library of layer `host`; `host-node` reads `core_gate::types::Receipt` the same way here).
-//! This crate declares no verb, links no pack and opens no endpoint: a future pack or host
-//! adapter calls [`project`] with values it already read. Sight, Grant and Check-in decisions
-//! stay outside; the projector only names fork/restore targets.
-//!
-//! Rules it keeps: no writes, no clock, no I/O, no threads. Output ordering is fully
-//! deterministic for a given input slice order: events sort by `(at, id)`, duplicate event ids
-//! keep the first occurrence, and every derived collection is sorted before it is returned.
+//! Callers supply already-authorized values. This crate reads no store or clock and
+//! grants nothing, including when naming fork and restore targets.
 
 use core_base::fingerprint::Id;
 use core_decls::grant::HolderKind;
@@ -477,12 +468,6 @@ impl<'a> TimelineInputs<'a> {
     }
 }
 
-// --- Small helpers ---
-
-fn id_hex(id: Id) -> String {
-    id.to_hex()
-}
-
 fn rowkey_wire(key: &RowKey) -> RowKeyWire {
     RowKeyWire {
         table: key.table.as_str().to_owned(),
@@ -490,16 +475,8 @@ fn rowkey_wire(key: &RowKey) -> RowKeyWire {
     }
 }
 
-fn rowkey_str(key: &RowKeyWire) -> String {
-    format!("{}:{}", key.table, key.key_hex)
-}
-
 fn short12(hex: &str) -> String {
     hex.chars().take(12).collect()
-}
-
-fn payload_preview(payload: &str) -> String {
-    payload.chars().take(PREVIEW_CHARS).collect()
 }
 
 fn marker_str(marker: Marker) -> &'static str {
@@ -557,14 +534,6 @@ fn talk_end_str(end: TalkEnd) -> &'static str {
     }
 }
 
-fn talk_mark_str(mark: TalkMark) -> &'static str {
-    match mark {
-        TalkMark::JobEnd => "job_end",
-        TalkMark::Carried => "carried",
-        TalkMark::HostEnded => "host_ended",
-    }
-}
-
 fn message_class_str(cls: MessageClassWire) -> &'static str {
     match cls {
         MessageClassWire::Interrupt => "interrupt",
@@ -582,14 +551,6 @@ fn verdict_word_str(word: VerdictWordWire) -> &'static str {
         VerdictWordWire::Unknown => "unknown",
     }
 }
-
-fn finish_markers(mut markers: Vec<Marker>) -> Vec<Marker> {
-    markers.sort_by_key(|marker| marker_str(*marker));
-    markers.dedup();
-    markers
-}
-
-// --- Enum mapping from the actual engine types ---
 
 fn map_receipt_end(end: ReceiptEnd) -> ReceiptEndWire {
     match end {
@@ -654,61 +615,48 @@ fn map_axis_kind(kind: AxisKind) -> AxisKindWire {
     }
 }
 
-// --- Adapters: one actual engine value in, one timeline event out ---
-
-/// Promotion and rollback are marked only from the verb the Gate reported on the receipt:
-/// promotion for exactly `lane.arm.promote` / `asr.adapter.promote`, rollback for exactly
-/// `asr.adapter.back` or a verb with a dot-segment `rollback`. A talk `job_end`, an artifact
-/// publish or an experiment advance never imply either marker (CONTRACT.md section 4).
-fn verb_markers(verb: &str) -> Vec<Marker> {
-    let mut markers = Vec::new();
-    if verb == "lane.arm.promote" || verb == "asr.adapter.promote" {
-        markers.push(Marker::Promotion);
+// Only applied Gate verbs establish a promotion or rollback. Talk, artifact and
+// experiment events do not imply either marker (CONTRACT.md section 4).
+fn receipt_markers(end: ReceiptEndWire, verb: &str) -> Vec<Marker> {
+    match end {
+        ReceiptEndWire::Applied => match verb {
+            "lane.arm.promote" | "asr.adapter.promote" => vec![Marker::Promotion],
+            "asr.adapter.back" => vec![Marker::Rollback],
+            _ if verb.split('.').any(|part| part == "rollback") => vec![Marker::Rollback],
+            _ => Vec::new(),
+        },
+        ReceiptEndWire::Refused => vec![Marker::Refused],
+        ReceiptEndWire::Held => vec![Marker::Held],
+        _ => Vec::new(),
     }
-    if verb == "asr.adapter.back" || verb.split('.').any(|segment| segment == "rollback") {
-        markers.push(Marker::Rollback);
-    }
-    markers
 }
 
 pub fn event_from_receipt(receipt: &Receipt) -> TimelineEvent {
     let end = map_receipt_end(receipt.end);
     let verb = receipt.verb.as_str().to_owned();
-    let mut markers = if end == ReceiptEndWire::Applied {
-        verb_markers(&verb)
-    } else {
-        Vec::new()
-    };
-    if end == ReceiptEndWire::Refused {
-        markers.push(Marker::Refused);
-    }
-    if end == ReceiptEndWire::Held {
-        markers.push(Marker::Held);
-    }
-    let summary = match &receipt.word {
-        Some(word) => Some(word.as_str().to_owned()),
-        None => Some(gate_end_str(end).to_owned()),
-    };
+    let word = receipt.word.as_ref().map(|word| word.as_str().to_owned());
+    let id = receipt.id.id().to_hex();
+    let machine = receipt.machine.to_hex();
     TimelineEvent {
-        id: format!("gate_receipt:{}", receipt.id.id().to_hex()),
+        id: format!("gate_receipt:{id}"),
         kind: EventKind::GateReceipt,
         at: receipt.at.0,
-        cluster_id: format!("gate:{}", id_hex(receipt.machine)),
-        actor: Some(id_hex(receipt.actor.id)),
+        cluster_id: format!("gate:{machine}"),
+        actor: Some(receipt.actor.id.to_hex()),
         title: verb.clone(),
-        summary,
-        markers: finish_markers(markers),
+        summary: Some(word.clone().unwrap_or_else(|| gate_end_str(end).to_owned())),
+        markers: receipt_markers(end, &verb),
         refs: EventRefs::Gate(GateRefs {
-            receipt: receipt.id.id().to_hex(),
+            receipt: id,
             call: receipt.call.id().to_hex(),
             verb,
-            word: receipt.word.as_ref().map(|word| word.as_str().to_owned()),
+            word,
             end,
             actor_kind: map_holder_kind(receipt.actor.kind),
-            for_whom: id_hex(receipt.for_whom.id),
+            for_whom: receipt.for_whom.id.to_hex(),
             for_whom_kind: map_holder_kind(receipt.for_whom.kind),
-            machine: id_hex(receipt.machine),
-            place_world: id_hex(receipt.place.world),
+            machine,
+            place_world: receipt.place.world.to_hex(),
             changed: receipt.changed.iter().map(rowkey_wire).collect(),
             outer_call: receipt.outer.map(|call| call.id().to_hex()),
         }),
@@ -717,23 +665,22 @@ pub fn event_from_receipt(receipt: &Receipt) -> TimelineEvent {
 
 pub fn event_from_turn_seen(seen: &TurnSeen, exchange: &[ExchangeRun]) -> TimelineEvent {
     let row = &seen.row;
-    let turn_hex = id_hex(seen.turn);
+    let turn_hex = seen.turn.to_hex();
     let end = map_talk_end(seen.end);
     let mark = row.mark.map(map_talk_mark);
-    let mut markers = Vec::new();
-    match mark {
-        Some(TalkMark::JobEnd) => markers.push(Marker::JobEnd),
-        Some(TalkMark::Carried) => markers.push(Marker::Carried),
-        Some(TalkMark::HostEnded) => markers.push(Marker::HostEnded),
-        None => {}
-    }
+    let room = row.room.to_hex();
+    let author = row.author.to_hex();
+    let marker = mark.map(|mark| match mark {
+        TalkMark::JobEnd => Marker::JobEnd,
+        TalkMark::Carried => Marker::Carried,
+        TalkMark::HostEnded => Marker::HostEnded,
+    });
+    let summary = marker.map(marker_str).unwrap_or_else(|| talk_end_str(end));
+    let mut markers: Vec<_> = marker.into_iter().collect();
     if end == TalkEnd::Incomplete {
         markers.push(Marker::Incomplete);
+        markers.sort_by_key(|kind| marker_str(*kind));
     }
-    let summary = match mark {
-        Some(mark) => Some(talk_mark_str(mark).to_owned()),
-        None => Some(talk_end_str(end).to_owned()),
-    };
     let exchange_wire = exchange
         .iter()
         .map(|run| ExchangeWire {
@@ -753,7 +700,7 @@ pub fn event_from_turn_seen(seen: &TurnSeen, exchange: &[ExchangeRun]) -> Timeli
                     },
                     name: part.name.clone(),
                     call_id: part.call_id.clone(),
-                    payload_preview: Some(payload_preview(&part.payload)),
+                    payload_preview: Some(part.payload.chars().take(PREVIEW_CHARS).collect()),
                 })
                 .collect(),
         })
@@ -762,22 +709,22 @@ pub fn event_from_turn_seen(seen: &TurnSeen, exchange: &[ExchangeRun]) -> Timeli
         id: format!("talk_turn:{turn_hex}"),
         kind: EventKind::TalkTurn,
         at: row.at.0,
-        cluster_id: format!("room:{}", id_hex(row.room)),
-        actor: Some(id_hex(row.author)),
+        cluster_id: format!("room:{room}"),
+        actor: Some(author.clone()),
         title: format!("turn {}", short12(&turn_hex)),
-        summary,
-        markers: finish_markers(markers),
+        summary: Some(summary.to_owned()),
+        markers,
         refs: EventRefs::Talk(TalkRefs {
-            room: id_hex(row.room),
+            room,
             turn: turn_hex,
-            session: id_hex(row.session),
-            author: id_hex(row.author),
-            follows: row.follows.map(id_hex),
-            thread: row.thread.map(id_hex),
-            answers: row.answers.map(id_hex),
-            addressed_to: row.addressed_to.iter().map(|id| id_hex(*id)).collect(),
-            regenerates: row.regenerates.map(id_hex),
-            started_session: row.started_session.map(id_hex),
+            session: row.session.to_hex(),
+            author,
+            follows: row.follows.as_ref().map(Id::to_hex),
+            thread: row.thread.as_ref().map(Id::to_hex),
+            answers: row.answers.as_ref().map(Id::to_hex),
+            addressed_to: row.addressed_to.iter().map(Id::to_hex).collect(),
+            regenerates: row.regenerates.as_ref().map(Id::to_hex),
+            started_session: row.started_session.as_ref().map(Id::to_hex),
             end,
             mark,
             exchange: exchange_wire,
@@ -787,19 +734,22 @@ pub fn event_from_turn_seen(seen: &TurnSeen, exchange: &[ExchangeRun]) -> Timeli
 
 pub fn event_from_wake(wake: &WakeShown, agent: Id) -> TimelineEvent {
     let cls = map_message_class(wake.class);
+    let agent = agent.to_hex();
+    let wake_id = wake.wake.to_hex();
+    let cause_kind = wake.cause.kind.as_str().to_owned();
     TimelineEvent {
-        id: format!("dispatch_wake:{}", id_hex(wake.wake)),
+        id: format!("dispatch_wake:{wake_id}"),
         kind: EventKind::DispatchWake,
         at: wake.at.0,
-        cluster_id: format!("agent:{}", id_hex(agent)),
-        actor: Some(id_hex(agent)),
-        title: wake.cause.kind.as_str().to_owned(),
+        cluster_id: format!("agent:{agent}"),
+        actor: Some(agent.clone()),
+        title: cause_kind.clone(),
         summary: Some(message_class_str(cls).to_owned()),
         markers: Vec::new(),
         refs: EventRefs::Dispatch(DispatchRefs {
-            wake: Some(id_hex(wake.wake)),
-            agent: id_hex(agent),
-            cause_kind: wake.cause.kind.as_str().to_owned(),
+            wake: Some(wake_id),
+            agent,
+            cause_kind,
             cause_row: Some(rowkey_wire(&wake.cause.row)),
             cls: Some(cls),
             run_label: None,
@@ -815,58 +765,57 @@ pub fn event_from_wake(wake: &WakeShown, agent: Id) -> TimelineEvent {
 pub fn run_label(run: &SeatRun) -> String {
     match &run.run {
         RunRef::OfAgent { n, .. } => format!("agent-{n}"),
-        RunRef::Child { child, .. } => format!("child-{}", short12(&id_hex(*child))),
+        RunRef::Child { child, .. } => format!("child-{}", short12(&child.to_hex())),
     }
 }
 
 pub fn event_from_run(run: &SeatRun, at: Moment) -> TimelineEvent {
     let label = run_label(run);
-    let agent_hex = id_hex(run.agent);
+    let agent = run.agent.to_hex();
+    let run_id = run.id.to_hex();
     TimelineEvent {
-        id: format!("dispatch_run:{}", id_hex(run.id)),
+        id: format!("dispatch_run:{run_id}"),
         kind: EventKind::DispatchRun,
         at: at.0,
-        cluster_id: format!("agent:{agent_hex}"),
-        actor: Some(agent_hex),
+        cluster_id: format!("agent:{agent}"),
+        actor: Some(agent.clone()),
         title: format!("run {label}"),
         summary: None,
         markers: Vec::new(),
         refs: EventRefs::Dispatch(DispatchRefs {
             wake: None,
-            agent: id_hex(run.agent),
+            agent,
             cause_kind: String::new(),
             cause_row: None,
             cls: None,
             run_label: Some(label),
             session: None,
-            definition: run.child.as_ref().map(|child| id_hex(child.definition)),
-            run_id: Some(id_hex(run.id)),
+            definition: run.child.as_ref().map(|child| child.definition.to_hex()),
+            run_id: Some(run_id),
             child: match &run.run {
-                RunRef::Child { child, .. } => Some(id_hex(*child)),
+                RunRef::Child { child, .. } => Some(child.to_hex()),
                 RunRef::OfAgent { .. } => None,
             },
-            carried_wakes: run.wakes.iter().map(|wake| id_hex(wake.wake)).collect(),
+            carried_wakes: run.wakes.iter().map(|wake| wake.wake.to_hex()).collect(),
         }),
     }
 }
 
 pub fn event_from_artifact_version(artifact: &RowKey, version: &VersionSeen) -> TimelineEvent {
-    let artifact_wire = rowkey_wire(artifact);
+    let artifact = rowkey_wire(artifact);
+    let key = format!("{}:{}", artifact.table, artifact.key_hex);
+    let writer = version.writer.to_hex();
     TimelineEvent {
-        id: format!(
-            "artifact_version:{}:v{}",
-            rowkey_str(&artifact_wire),
-            version.number
-        ),
+        id: format!("artifact_version:{key}:v{}", version.number),
         kind: EventKind::ArtifactVersion,
         at: version.written.0,
-        cluster_id: format!("artifact:{}", rowkey_str(&artifact_wire)),
-        actor: Some(id_hex(version.writer)),
+        cluster_id: format!("artifact:{key}"),
+        actor: Some(writer.clone()),
         title: version.name.clone(),
         summary: Some(version.media_type.clone()),
         markers: vec![Marker::ArtifactVersion],
         refs: EventRefs::Artifact(ArtifactRefs {
-            artifact: artifact_wire,
+            artifact,
             version: version.number,
             hash: version.hash.to_hex(),
             bytes: version.bytes,
@@ -878,35 +827,35 @@ pub fn event_from_artifact_version(artifact: &RowKey, version: &VersionSeen) -> 
             name: version.name.clone(),
             media_type: version.media_type.clone(),
             archived: version.archived,
-            writer: id_hex(version.writer),
+            writer,
             written: version.written.0,
         }),
     }
 }
 
 pub fn event_from_verdict(verdict: &VerdictShown) -> TimelineEvent {
-    let campaign_hex = id_hex(verdict.campaign);
+    let campaign_hex = verdict.campaign.to_hex();
     let word = map_verdict_word(verdict.word);
-    let mut markers = Vec::new();
-    if verdict.voided {
-        markers.push(Marker::Voided);
+    let marker = if verdict.voided {
+        Marker::Voided
     } else if word == VerdictWordWire::Better {
-        markers.push(Marker::ExperimentWinner);
+        Marker::ExperimentWinner
     } else {
-        markers.push(Marker::ExperimentLoser);
-    }
+        Marker::ExperimentLoser
+    };
+    let verdict_id = verdict.verdict.to_hex();
     TimelineEvent {
-        id: format!("experiment_verdict:{}", id_hex(verdict.verdict)),
+        id: format!("experiment_verdict:{verdict_id}"),
         kind: EventKind::ExperimentVerdict,
         at: verdict.at.0,
         cluster_id: format!("campaign:{campaign_hex}"),
         actor: None,
         title: format!("verdict {}", verdict_word_str(word)),
         summary: Some(short12(&campaign_hex)),
-        markers: finish_markers(markers),
+        markers: vec![marker],
         refs: EventRefs::Experiment(ExperimentRefs {
             campaign: campaign_hex,
-            verdict: id_hex(verdict.verdict),
+            verdict: verdict_id,
             candidate: core_base::hex::encode(&verdict.candidate),
             incumbent: core_base::hex::encode(&verdict.incumbent),
             word,
@@ -931,104 +880,76 @@ pub fn event_from_verdict(verdict: &VerdictShown) -> TimelineEvent {
     }
 }
 
-// --- Clusters ---
+fn new_cluster(event: &TimelineEvent) -> TimelineCluster {
+    let cluster = |kind, label| TimelineCluster {
+        id: event.cluster_id.clone(),
+        kind,
+        label,
+        room: None,
+        agent: None,
+        artifact: None,
+        campaign: None,
+        machine: None,
+        first_at: None,
+        last_at: None,
+        event_count: 0,
+    };
+    match &event.refs {
+        EventRefs::Gate(refs) => TimelineCluster {
+            machine: Some(refs.machine.clone()),
+            ..cluster(
+                ClusterKind::Gate,
+                format!("gate {}", short12(&refs.machine)),
+            )
+        },
+        EventRefs::Talk(refs) => TimelineCluster {
+            room: Some(refs.room.clone()),
+            ..cluster(ClusterKind::Room, format!("room {}", short12(&refs.room)))
+        },
+        EventRefs::Dispatch(refs) => TimelineCluster {
+            agent: Some(refs.agent.clone()),
+            ..cluster(
+                ClusterKind::Agent,
+                format!("agent {}", short12(&refs.agent)),
+            )
+        },
+        EventRefs::Artifact(refs) => TimelineCluster {
+            artifact: Some(refs.artifact.clone()),
+            ..cluster(ClusterKind::Artifact, refs.name.clone())
+        },
+        EventRefs::Experiment(refs) => TimelineCluster {
+            campaign: Some(refs.campaign.clone()),
+            ..cluster(
+                ClusterKind::Campaign,
+                format!("campaign {}", short12(&refs.campaign)),
+            )
+        },
+    }
+}
 
 fn build_clusters(events: &[TimelineEvent]) -> Vec<TimelineCluster> {
-    let mut clusters: BTreeMap<String, TimelineCluster> = BTreeMap::new();
-    let mut artifact_best: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut clusters = BTreeMap::new();
     for event in events {
-        let cluster =
-            clusters
-                .entry(event.cluster_id.clone())
-                .or_insert_with(|| match &event.refs {
-                    EventRefs::Gate(refs) => TimelineCluster {
-                        id: event.cluster_id.clone(),
-                        kind: ClusterKind::Gate,
-                        label: format!("gate {}", short12(&refs.machine)),
-                        room: None,
-                        agent: None,
-                        artifact: None,
-                        campaign: None,
-                        machine: Some(refs.machine.clone()),
-                        first_at: None,
-                        last_at: None,
-                        event_count: 0,
-                    },
-                    EventRefs::Talk(refs) => TimelineCluster {
-                        id: event.cluster_id.clone(),
-                        kind: ClusterKind::Room,
-                        label: format!("room {}", short12(&refs.room)),
-                        room: Some(refs.room.clone()),
-                        agent: None,
-                        artifact: None,
-                        campaign: None,
-                        machine: None,
-                        first_at: None,
-                        last_at: None,
-                        event_count: 0,
-                    },
-                    EventRefs::Dispatch(refs) => TimelineCluster {
-                        id: event.cluster_id.clone(),
-                        kind: ClusterKind::Agent,
-                        label: format!("agent {}", short12(&refs.agent)),
-                        room: None,
-                        agent: Some(refs.agent.clone()),
-                        artifact: None,
-                        campaign: None,
-                        machine: None,
-                        first_at: None,
-                        last_at: None,
-                        event_count: 0,
-                    },
-                    EventRefs::Artifact(refs) => TimelineCluster {
-                        id: event.cluster_id.clone(),
-                        kind: ClusterKind::Artifact,
-                        label: refs.name.clone(),
-                        room: None,
-                        agent: None,
-                        artifact: Some(refs.artifact.clone()),
-                        campaign: None,
-                        machine: None,
-                        first_at: None,
-                        last_at: None,
-                        event_count: 0,
-                    },
-                    EventRefs::Experiment(refs) => TimelineCluster {
-                        id: event.cluster_id.clone(),
-                        kind: ClusterKind::Campaign,
-                        label: format!("campaign {}", short12(&refs.campaign)),
-                        room: None,
-                        agent: None,
-                        artifact: None,
-                        campaign: Some(refs.campaign.clone()),
-                        machine: None,
-                        first_at: None,
-                        last_at: None,
-                        event_count: 0,
-                    },
-                });
-        cluster.first_at = Some(match cluster.first_at {
-            Some(first) => first.min(event.at),
-            None => event.at,
-        });
-        cluster.last_at = Some(match cluster.last_at {
-            Some(last) => last.max(event.at),
-            None => event.at,
-        });
+        let (cluster, best) = clusters
+            .entry(&event.cluster_id)
+            .or_insert_with(|| (new_cluster(event), None));
+        cluster.first_at = Some(
+            cluster
+                .first_at
+                .map_or(event.at, |first| first.min(event.at)),
+        );
+        cluster.last_at = Some(cluster.last_at.map_or(event.at, |last| last.max(event.at)));
         cluster.event_count += 1;
         if let EventRefs::Artifact(refs) = &event.refs {
             let key = (refs.written, refs.version);
-            let best = artifact_best.entry(event.cluster_id.clone()).or_insert(key);
-            if key > *best {
-                *best = key;
-                cluster.label = refs.name.clone();
+            if key > *best.get_or_insert(key) {
+                *best = Some(key);
+                cluster.label.clone_from(&refs.name);
             }
         }
     }
-    clusters.into_values().collect()
+    clusters.into_values().map(|(cluster, _)| cluster).collect()
 }
-
-// --- Edges ---
 
 /// Both the edge token and the optional event id come from the same endpoint.
 /// An external reference names a key, never an event the caller didn't supply.
@@ -1044,6 +965,13 @@ impl<'a> Endpoint<'a> {
             token: Cow::Borrowed(&event.id),
             event: Some(&event.id),
             cluster: &event.cluster_id,
+        }
+    }
+
+    fn resolve(event: Option<&&'a TimelineEvent>, key: &str, fallback: &'a str) -> Self {
+        match event {
+            Some(event) => Self::event(event),
+            None => Self::external(key, fallback),
         }
     }
 
@@ -1128,11 +1056,7 @@ fn build_edges(events: &[TimelineEvent]) -> Vec<TimelineEdge> {
                     (EdgeKind::Regenerates, refs.regenerates.as_ref()),
                 ] {
                     if let Some(id) = id {
-                        let source = turns
-                            .get(id)
-                            .copied()
-                            .map(Endpoint::event)
-                            .unwrap_or_else(|| external(id));
+                        let source = Endpoint::resolve(turns.get(id), id, &event.cluster_id);
                         out.push(edge(kind, source, here(), event.at));
                     }
                 }
@@ -1150,11 +1074,7 @@ fn build_edges(events: &[TimelineEvent]) -> Vec<TimelineEdge> {
             }
             EventRefs::Dispatch(refs) => {
                 for wake in &refs.carried_wakes {
-                    let source = wakes
-                        .get(wake)
-                        .copied()
-                        .map(Endpoint::event)
-                        .unwrap_or_else(|| external(wake));
+                    let source = Endpoint::resolve(wakes.get(wake), wake, &event.cluster_id);
                     out.push(edge(EdgeKind::CarriedWake, source, here(), event.at));
                 }
                 if let Some(cause_row) = &refs.cause_row {
@@ -1173,11 +1093,11 @@ fn build_edges(events: &[TimelineEvent]) -> Vec<TimelineEdge> {
             }
             EventRefs::Experiment(refs) => {
                 // Only a preceding comparison in this campaign can supply the incumbent.
-                let target = candidates
-                    .get(&(&refs.campaign, &refs.incumbent))
-                    .copied()
-                    .map(Endpoint::event)
-                    .unwrap_or_else(|| external(&refs.incumbent));
+                let target = Endpoint::resolve(
+                    candidates.get(&(&refs.campaign, &refs.incumbent)),
+                    &refs.incumbent,
+                    &event.cluster_id,
+                );
                 out.push(edge(
                     EdgeKind::CandidateVsIncumbent,
                     here(),
@@ -1196,11 +1116,7 @@ fn build_edges(events: &[TimelineEvent]) -> Vec<TimelineEdge> {
                     ));
                 }
                 if let Some(outer) = &refs.outer_call {
-                    let source = calls
-                        .get(outer)
-                        .copied()
-                        .map(Endpoint::event)
-                        .unwrap_or_else(|| external(outer));
+                    let source = Endpoint::resolve(calls.get(outer), outer, &event.cluster_id);
                     out.push(edge(EdgeKind::ReceiptOuter, source, here(), event.at));
                 }
             }
@@ -1211,72 +1127,62 @@ fn build_edges(events: &[TimelineEvent]) -> Vec<TimelineEdge> {
     out
 }
 
+// Events arrive in (at, id) order, each with its markers in wire-label order.
 fn build_markers(events: &[TimelineEvent]) -> Vec<TimelineMarkerRef> {
-    let mut out = Vec::new();
-    for event in events {
-        for marker in &event.markers {
-            out.push(TimelineMarkerRef {
+    events
+        .iter()
+        .flat_map(|event| {
+            event.markers.iter().map(|&kind| TimelineMarkerRef {
                 event_id: event.id.clone(),
                 at: event.at,
-                kind: *marker,
-                label: marker_str(*marker).to_owned(),
-            });
-        }
-    }
-    out.sort_by(|a, b| {
-        a.at.cmp(&b.at)
-            .then_with(|| a.event_id.cmp(&b.event_id))
-            .then_with(|| a.label.cmp(&b.label))
-    });
-    out
+                kind,
+                label: marker_str(kind).to_owned(),
+            })
+        })
+        .collect()
 }
-
-// --- The projection and its at-T queries ---
 
 /// Project already-read values into one deterministic causal snapshot (CONTRACT.md).
 /// Duplicate event ids keep the first occurrence in input order (receipts, then turns,
 /// then wakes, then runs, then artifact versions, then verdicts); counts still report
 /// every handed-in item.
 pub fn project(inputs: &TimelineInputs) -> TimelineSnapshot {
-    let mut artifact_versions: u64 = 0;
-    for group in inputs.artifacts {
-        artifact_versions += group.versions.len() as u64;
-    }
     let input_counts = InputCounts {
         receipts: inputs.receipts.len() as u64,
         turns: inputs.turns.len() as u64,
         wakes: inputs.wakes.len() as u64,
         runs: inputs.runs.len() as u64,
-        artifact_versions,
+        artifact_versions: inputs
+            .artifacts
+            .iter()
+            .map(|group| group.versions.len() as u64)
+            .sum(),
         verdicts: inputs.verdicts.len() as u64,
     };
 
-    let mut by_id: BTreeMap<String, TimelineEvent> = BTreeMap::new();
-    for receipt in inputs.receipts {
-        let event = event_from_receipt(receipt);
+    let mut by_id = BTreeMap::new();
+    let mut add = |event: TimelineEvent| {
         by_id.entry(event.id.clone()).or_insert(event);
+    };
+    for receipt in inputs.receipts {
+        add(event_from_receipt(receipt));
     }
     for turn in inputs.turns {
-        let event = event_from_turn_seen(turn.seen, turn.exchange);
-        by_id.entry(event.id.clone()).or_insert(event);
+        add(event_from_turn_seen(turn.seen, turn.exchange));
     }
     for wake in inputs.wakes {
-        let event = event_from_wake(wake.shown, wake.agent);
-        by_id.entry(event.id.clone()).or_insert(event);
+        add(event_from_wake(wake.shown, wake.agent));
     }
     for run in inputs.runs {
-        let event = event_from_run(run.run, run.at);
-        by_id.entry(event.id.clone()).or_insert(event);
+        add(event_from_run(run.run, run.at));
     }
     for group in inputs.artifacts {
         for version in group.versions {
-            let event = event_from_artifact_version(group.artifact, version);
-            by_id.entry(event.id.clone()).or_insert(event);
+            add(event_from_artifact_version(group.artifact, version));
         }
     }
     for verdict in inputs.verdicts {
-        let event = event_from_verdict(verdict);
-        by_id.entry(event.id.clone()).or_insert(event);
+        add(event_from_verdict(verdict));
     }
 
     let mut events: Vec<TimelineEvent> = by_id.into_values().collect();
@@ -1299,69 +1205,64 @@ pub fn project(inputs: &TimelineInputs) -> TimelineSnapshot {
     }
 }
 
+// Public head queries accept unsorted events. Keep references until the winners
+// are known so earlier versions do not need owned copies of their wire fields.
+fn latest<'a, Key: Ord, Rank: Ord, T>(
+    events: &'a [TimelineEvent],
+    t: u64,
+    select: impl Fn(&'a TimelineEvent) -> Option<(Key, Rank, T)>,
+) -> impl Iterator<Item = (&'a TimelineEvent, T)> {
+    let mut heads = BTreeMap::new();
+    for event in events.iter().filter(|event| event.at <= t) {
+        let Some((key, rank, refs)) = select(event) else {
+            continue;
+        };
+        if heads.get(&key).is_none_or(|(best, _, _)| &rank > best) {
+            heads.insert(key, (rank, event, refs));
+        }
+    }
+    heads.into_values().map(|(_, event, refs)| (event, refs))
+}
+
 /// The artifact head at `t` per artifact: the greatest `(written, version)` not after `t`.
 /// Archived versions are kept as heads, flagged on the head itself.
 pub fn artifact_heads_at(events: &[TimelineEvent], t: u64) -> Vec<ArtifactHead> {
-    let mut by_artifact: BTreeMap<&RowKeyWire, ArtifactHead> = BTreeMap::new();
-    for event in events {
-        if event.at > t {
-            continue;
-        }
-        if let EventRefs::Artifact(refs) = &event.refs {
-            let key = &refs.artifact;
-            let head = ArtifactHead {
-                artifact: refs.artifact.clone(),
-                version: refs.version,
-                hash: refs.hash.clone(),
-                name: refs.name.clone(),
-                media_type: refs.media_type.clone(),
-                archived: refs.archived,
-                writer: refs.writer.clone(),
-                written: refs.written,
-                event_id: event.id.clone(),
-            };
-            match by_artifact.get(key) {
-                Some(current)
-                    if (refs.written, refs.version) <= (current.written, current.version) => {}
-                _ => {
-                    by_artifact.insert(key, head);
-                }
-            }
-        }
-    }
-    by_artifact.into_values().collect()
+    latest(events, t, |event| match &event.refs {
+        EventRefs::Artifact(refs) => Some((&refs.artifact, (refs.written, refs.version), refs)),
+        _ => None,
+    })
+    .map(|(event, refs)| ArtifactHead {
+        artifact: refs.artifact.clone(),
+        version: refs.version,
+        hash: refs.hash.clone(),
+        name: refs.name.clone(),
+        media_type: refs.media_type.clone(),
+        archived: refs.archived,
+        writer: refs.writer.clone(),
+        written: refs.written,
+        event_id: event.id.clone(),
+    })
+    .collect()
 }
 
 /// The experiment head at `t` per campaign: the latest verdict not after `t`
 /// (ties break by the greater event id). A voided latest verdict is the head.
 pub fn experiment_heads_at(events: &[TimelineEvent], t: u64) -> Vec<ExperimentHead> {
-    let mut by_campaign: BTreeMap<String, ExperimentHead> = BTreeMap::new();
-    for event in events {
-        if event.at > t {
-            continue;
-        }
-        if let EventRefs::Experiment(refs) = &event.refs {
-            let head = ExperimentHead {
-                campaign: refs.campaign.clone(),
-                candidate: refs.candidate.clone(),
-                incumbent: refs.incumbent.clone(),
-                word: refs.word,
-                voided: refs.voided,
-                verdict: refs.verdict.clone(),
-                at: event.at,
-                event_id: event.id.clone(),
-            };
-            match by_campaign.get(&refs.campaign) {
-                Some(current)
-                    if (event.at, event.id.as_str()) <= (current.at, current.event_id.as_str()) => {
-                }
-                _ => {
-                    by_campaign.insert(refs.campaign.clone(), head);
-                }
-            }
-        }
-    }
-    by_campaign.into_values().collect()
+    latest(events, t, |event| match &event.refs {
+        EventRefs::Experiment(refs) => Some((&refs.campaign, (event.at, &event.id), refs)),
+        _ => None,
+    })
+    .map(|(event, refs)| ExperimentHead {
+        campaign: refs.campaign.clone(),
+        candidate: refs.candidate.clone(),
+        incumbent: refs.incumbent.clone(),
+        word: refs.word,
+        voided: refs.voided,
+        verdict: refs.verdict.clone(),
+        at: event.at,
+        event_id: event.id.clone(),
+    })
+    .collect()
 }
 
 /// Everything the lens shows at moment `t`: events, clusters and edges not after `t`,

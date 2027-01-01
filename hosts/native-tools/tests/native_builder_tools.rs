@@ -109,7 +109,12 @@ impl OutsidePort for LocalProcess {
             &wire.payload,
         ));
         let mut receipt: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(receipt["fence"], "host.fence.linux_landlock_run");
+        let expected = if cfg!(target_os = "macos") {
+            "host.fence.macos_seatbelt_run"
+        } else {
+            "host.fence.linux_landlock_run"
+        };
+        assert_eq!(receipt["fence"], expected);
         (receipt["millis"], receipt["tree"]) = (json!(1), tree);
         SendOutcome::Sent {
             answer: FarAnswer {

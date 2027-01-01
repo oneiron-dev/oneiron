@@ -1,7 +1,5 @@
-//! The roster desk: the machines this mesh knows a binding of, and the host's judgement of each against the vault's
-//! live `MACHINE` roster and its grants. The mesh never judges a machine itself: it asks, and admits nothing that
-//! was not judged in (fail closed). The host hands its judge at every turn of its loop ([`crate::Mesh::follow`]);
-//! a machine that falls out is cut there.
+//! The host supplies the current MACHINE roster judgement on each `Mesh::follow`.
+//! Bindings identify endpoints but never grant access.
 
 use crate::identity::{BindingFault, EndpointBinding};
 use crate::words;
@@ -61,6 +59,16 @@ struct Bound {
     touched: u64,
 }
 
+impl Bound {
+    fn was_admitted(&self) -> bool {
+        self.ever_admitted || matches!(self.standing, Standing::Judged(Judgement::Admitted(_)))
+    }
+
+    fn refused_stranger(&self) -> bool {
+        !self.pinned && matches!(self.standing, Standing::Judged(Judgement::Refused(_)))
+    }
+}
+
 #[derive(Default)]
 struct Desk {
     machine_of: BTreeMap<EndpointId, MachineId>,
@@ -70,6 +78,15 @@ struct Desk {
 }
 
 impl Desk {
+    fn binding(&self, endpoint: &EndpointId) -> Option<(MachineId, &Standing)> {
+        let &machine = self.machine_of.get(endpoint)?;
+        let bound = self
+            .bound
+            .get(&machine)
+            .expect("an endpoint's machine is bound");
+        Some((machine, &bound.standing))
+    }
+
     fn next_touch(&mut self) -> u64 {
         self.touch_seq = self.touch_seq.saturating_add(1);
         self.touch_seq
@@ -84,9 +101,7 @@ impl Desk {
         let mut refused: Vec<(u64, MachineId)> = self
             .bound
             .iter()
-            .filter(|(_, b)| {
-                !b.pinned && matches!(b.standing, Standing::Judged(Judgement::Refused(_)))
-            })
+            .filter(|(_, b)| b.refused_stranger())
             .map(|(m, b)| (b.touched, *m))
             .collect();
         if refused.len() <= MAX_REFUSED_STRANGERS {
@@ -105,16 +120,6 @@ impl Desk {
 pub(crate) struct RosterDesk {
     desk: Mutex<Desk>,
     changed: watch::Sender<u64>,
-}
-
-fn check_standing(standing: &Standing, alpn: &[u8]) -> Result<(), String> {
-    match standing {
-        Standing::Judged(Judgement::Admitted(protocols)) if protocols.contains(alpn) => Ok(()),
-        Standing::Judged(Judgement::Admitted(_)) => Err(words::PROTOCOL_NOT_GRANTED.into()),
-        Standing::Judged(Judgement::Refused(word)) => Err(word.clone()),
-        Standing::Revoked(_) => Err(words::MACHINE_REVOKED.into()),
-        Standing::Waiting => Err(words::AWAITING_JUDGEMENT.into()),
-    }
 }
 
 impl RosterDesk {
@@ -139,101 +144,64 @@ impl RosterDesk {
         let machine = binding.machine;
         let mut desk = self.desk();
         let touch = desk.next_touch();
-        let waiting_unpinned = desk.waiting_unpinned();
-        if let Some(held) = desk.bound.get(&machine) {
-            // MA-2: a revoked machine is never moved back to Waiting or re-bound to a fresh endpoint in this process.
+        let full = !pinned && desk.waiting_unpinned() >= MAX_WAITING_STRANGERS;
+        if let Some(held) = desk.bound.get_mut(&machine) {
+            // MA-2 survives both re-presentation and endpoint rotation.
             if matches!(held.standing, Standing::Revoked(_)) {
-                if pinned && let Some(held) = desk.bound.get_mut(&machine) {
-                    held.pinned = true;
-                }
+                held.pinned |= pinned;
                 return Ok((machine, false));
             }
             if held.key == binding.key && held.endpoint == endpoint {
-                let recheck = !held.pinned
-                    && matches!(held.standing, Standing::Judged(Judgement::Refused(_)));
-                if recheck && !pinned && waiting_unpinned >= MAX_WAITING_STRANGERS {
+                let recheck = held.refused_stranger();
+                if recheck && full {
                     return Err(OfferFault::DeskFull);
                 }
-                let held = desk.bound.get_mut(&machine).expect("machine present");
-                held.ever_admitted |=
-                    matches!(held.standing, Standing::Judged(Judgement::Admitted(_)));
-                if pinned {
-                    held.pinned = true;
-                }
+                held.ever_admitted = held.was_admitted();
+                held.pinned |= pinned;
                 held.touched = touch;
                 if recheck {
                     held.standing = Standing::Waiting;
-                    return Ok((machine, true));
                 }
-                return Ok((machine, false));
+                return Ok((machine, recheck));
             }
-            if desk
-                .machine_of
-                .get(&endpoint)
-                .is_some_and(|&owner| owner != machine)
-            {
-                return Err(OfferFault::Binding(BindingFault::NotAnEndpoint));
-            }
-            let was_pinned = held.pinned;
-            let was_waiting = held.standing == Standing::Waiting;
-            let ever_admitted = held.ever_admitted
-                || matches!(held.standing, Standing::Judged(Judgement::Admitted(_)));
-            if !pinned && !was_pinned && !was_waiting && waiting_unpinned >= MAX_WAITING_STRANGERS {
-                return Err(OfferFault::DeskFull);
-            }
-            let old_endpoint = held.endpoint;
-            desk.machine_of.remove(&old_endpoint);
-            desk.bound.insert(
-                machine,
-                Bound {
-                    key: binding.key,
-                    endpoint,
-                    standing: Standing::Waiting,
-                    ever_admitted,
-                    pinned: pinned || was_pinned,
-                    touched: touch,
-                },
-            );
-            desk.machine_of.insert(endpoint, machine);
-            return Ok((machine, true));
         }
-        if desk.machine_of.contains_key(&endpoint) {
+
+        let previous = desk.bound.get(&machine);
+        if desk
+            .machine_of
+            .get(&endpoint)
+            .is_some_and(|&owner| owner != machine || previous.is_none())
+        {
             return Err(OfferFault::Binding(BindingFault::NotAnEndpoint));
         }
-        if !pinned && waiting_unpinned >= MAX_WAITING_STRANGERS {
+        // Rotating an unpinned waiting peer consumes no additional waiting slot.
+        let pinned = pinned || previous.is_some_and(|held| held.pinned);
+        if full && !pinned && !previous.is_some_and(|held| held.standing == Standing::Waiting) {
             return Err(OfferFault::DeskFull);
         }
-        desk.bound.insert(
-            machine,
-            Bound {
-                key: binding.key,
-                endpoint,
-                standing: Standing::Waiting,
-                ever_admitted: false,
-                pinned,
-                touched: touch,
-            },
-        );
+        let next = Bound {
+            key: binding.key,
+            endpoint,
+            standing: Standing::Waiting,
+            ever_admitted: previous.is_some_and(Bound::was_admitted),
+            pinned,
+            touched: touch,
+        };
+        if let Some(previous) = desk.bound.insert(machine, next) {
+            desk.machine_of.remove(&previous.endpoint);
+        }
         desk.machine_of.insert(endpoint, machine);
         Ok((machine, true))
     }
+
     pub(crate) fn machine_of(&self, endpoint: &EndpointId) -> Option<MachineId> {
         self.desk().machine_of.get(endpoint).copied()
     }
     pub(crate) fn endpoint_of(&self, machine: MachineId) -> Option<EndpointId> {
         self.desk().bound.get(&machine).map(|b| b.endpoint)
     }
-    /// Whether the endpoint may open `alpn`: the machine it is bound to, or the word of the refusal.
-    pub(crate) fn admits(&self, endpoint: &EndpointId, alpn: &[u8]) -> Result<MachineId, String> {
-        let desk = self.desk();
-        let Some(machine) = desk.machine_of.get(endpoint).copied() else {
-            return Err(words::ENDPOINT_UNKNOWN.into());
-        };
-        let bound = desk
-            .bound
-            .get(&machine)
-            .expect("an endpoint's machine is bound");
-        match &bound.standing {
+    fn admits(machine: MachineId, standing: &Standing, alpn: &[u8]) -> Result<MachineId, String> {
+        match standing {
             Standing::Judged(Judgement::Admitted(protocols)) if protocols.contains(alpn) => {
                 Ok(machine)
             }
@@ -243,48 +211,43 @@ impl RosterDesk {
             Standing::Waiting => Err(words::AWAITING_JUDGEMENT.into()),
         }
     }
-    /// Whether this machine may open an outbound connection to `endpoint` under `alpn`.
-    /// Fails closed on unknown, waiting, refused, and revoked peers; permits `alpn::BIND` only
-    /// for peers admitted to at least one protocol, and any other ALPN only when granted.
+    pub(crate) fn admits_endpoint(
+        &self,
+        endpoint: &EndpointId,
+        alpn: &[u8],
+    ) -> Result<MachineId, String> {
+        let desk = self.desk();
+        let (machine, standing) = desk.binding(endpoint).ok_or(words::ENDPOINT_UNKNOWN)?;
+        Self::admits(machine, standing, alpn)
+    }
+
+    /// A BIND presentation requires at least one granted protocol. All other
+    /// dials require their specific protocol, just as incoming streams do.
     pub(crate) fn allows_dial(
         &self,
         endpoint: &EndpointId,
         alpn: &[u8],
     ) -> Result<MachineId, (Option<MachineId>, String)> {
         let desk = self.desk();
-        let Some(machine) = desk.machine_of.get(endpoint).copied() else {
+        let Some((machine, standing)) = desk.binding(endpoint) else {
             return Err((None, words::ENDPOINT_UNKNOWN.into()));
         };
-        let bound = desk
-            .bound
-            .get(&machine)
-            .expect("an endpoint's machine is bound");
-        match &bound.standing {
-            Standing::Judged(Judgement::Admitted(protocols)) if alpn == crate::alpn::BIND => {
-                if protocols.is_empty() {
-                    Err((Some(machine), words::PROTOCOL_NOT_GRANTED.into()))
-                } else {
-                    Ok(machine)
-                }
-            }
-            Standing::Judged(Judgement::Admitted(protocols)) if protocols.contains(alpn) => {
-                Ok(machine)
-            }
-            Standing::Judged(Judgement::Admitted(_)) => {
-                Err((Some(machine), words::PROTOCOL_NOT_GRANTED.into()))
-            }
-            Standing::Judged(Judgement::Refused(word)) => Err((Some(machine), word.clone())),
-            Standing::Revoked(_) => Err((Some(machine), words::MACHINE_REVOKED.into())),
-            Standing::Waiting => Err((Some(machine), words::AWAITING_JUDGEMENT.into())),
+        if alpn == crate::alpn::BIND
+            && let Standing::Judged(Judgement::Admitted(protocols)) = standing
+            && !protocols.is_empty()
+        {
+            return Ok(machine);
         }
+        Self::admits(machine, standing, alpn).map_err(|word| (Some(machine), word))
     }
+
     /// Whether the machine is admitted to the protocol now (single lock acquisition).
     pub(crate) fn admits_machine(&self, machine: MachineId, alpn: &[u8]) -> Result<(), String> {
         let desk = self.desk();
         let Some(bound) = desk.bound.get(&machine) else {
             return Err(words::NO_ROUTE.into());
         };
-        check_standing(&bound.standing, alpn)
+        Self::admits(machine, &bound.standing, alpn).map(drop)
     }
     pub(crate) fn standing(&self, machine: MachineId) -> Option<Standing> {
         self.desk().bound.get(&machine).map(|b| b.standing.clone())
@@ -308,18 +271,12 @@ impl RosterDesk {
             let mut desk = self.desk();
             let mut judged_any = false;
             for (machine, bound) in desk.bound.iter_mut() {
-                if matches!(bound.standing, Standing::Revoked(_)) {
-                    continue;
-                }
-                if !bound.pinned
-                    && matches!(bound.standing, Standing::Judged(Judgement::Refused(_)))
-                {
+                if matches!(bound.standing, Standing::Revoked(_)) || bound.refused_stranger() {
                     continue;
                 }
                 judged_any = true;
                 let now = judge(*machine, &bound.key);
-                let was_admitted = bound.ever_admitted
-                    || matches!(bound.standing, Standing::Judged(Judgement::Admitted(_)));
+                let was_admitted = bound.was_admitted();
                 bound.standing = match now {
                     Judgement::Refused(word) if was_admitted => {
                         lost.push(*machine);

@@ -1,7 +1,7 @@
 //! Mutually authenticated peer-machine handshake over a sealed TLS 1.3 outside-door channel.
 //!
 //! Uses the seal row's construction (`ws::sealed`) both ways:
-//! - Direction 1 (listener -> dialer): [`SealedGreeting::verify`] verifies the listening door's
+//! - Direction 1 (listener -> dialer): [`super::SealedGreeting::verify`] verifies the listening door's
 //!   machine signing key against `expected_listener` over THIS TLS 1.3 [`ChannelBinding`], producing
 //!   a [`ProvedDoor`].
 //! - Direction 2 (dialer -> listener): [`PeerLinkProof::sign`] requires a [`ProvedDoor`] and signs a
@@ -14,19 +14,16 @@
 //! the listening door first) and [`ProvedPeer`] has private fields (cannot be built without verifying
 //! the dialling machine's signature over this channel's binding).
 
-use super::sealed::{
-    ChannelBinding, MAX_GREETING_BYTES, ProvedDoor, SealedGreeting, SealedStream,
-    WS_DOOR_MACHINE_MISMATCH, WireRefusalLine, WsRefusal,
-};
-use crate::invite::REFUSAL_HEADER;
+#[cfg(test)]
+use super::sealed::SealedGreeting;
+use super::sealed::{ChannelBinding, ProvedDoor, SealedStream, WsRefusal};
 use core_machine::MachineId;
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, PurposeSigner, Signature};
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use tungstenite::client::{IntoClientRequest, client_with_config};
-use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error, HandshakeError, WebSocket};
 
 /// HTTP upgrade header carrying the hex-encoded JSON [`PeerLinkProof`] of a dialling peer machine.
@@ -100,7 +97,7 @@ impl ProvedPeer {
 }
 
 impl PeerLinkProof {
-    /// Signs this machine's channel-bound peer-link proof after [`SealedGreeting::verify`] has
+    /// Signs this machine's channel-bound peer-link proof after [`super::SealedGreeting::verify`] has
     /// produced `proved` for the listening door on `binding`.
     pub fn sign(
         signer: &PurposeSigner,
@@ -184,45 +181,18 @@ impl PeerLinkProof {
     }
 }
 
-/// Completes a mutually authenticated, sealed peer-link WebSocket upgrade over an already-handshaked
-/// [`SealedStream`]:
-/// 1. Reads the listening door's [`SealedGreeting`] and verifies it against `expected_listener`
-///    over `binding` BEFORE sending the dialer's proof;
-/// 2. Signs [`PeerLinkProof`] bound to `binding` and upgrades to WebSocket carrying
-///    [`PEER_PROOF_HEADER`];
-/// 3. Surfaces any closed refusal word returned on [`REFUSAL_HEADER`] as a [`WsRefusal`].
-/// Reads the listening outside door's [`SealedGreeting`] from `tls`, verifies it against
+/// Reads the listening outside door's [`super::SealedGreeting`] from `tls`, verifies it against
 /// `expected_listener` over `binding`, and returns the verified [`ProvedDoor`] and greeting salt.
 pub fn read_and_verify_peer_greeting<S: Read + Write>(
     tls: &mut SealedStream<S>,
     binding: &ChannelBinding,
     expected_listener: MachineId,
 ) -> io::Result<(ProvedDoor, [u8; 32])> {
-    let mut line = Vec::new();
-    tls.take(MAX_GREETING_BYTES as u64)
-        .read_until(b'\n', &mut line)?;
-    if !line.ends_with(b"\n") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "incomplete sealed door greeting",
-        ));
-    }
-    if let Some(refusal) = WireRefusalLine::try_parse(&line) {
-        return Err(refusal.into_io_error());
-    }
-    let greeting: SealedGreeting = serde_json::from_slice(&line).map_err(|_| {
-        WsRefusal::new(
-            WS_DOOR_MACHINE_MISMATCH,
-            "the outside door sent no valid machine proof",
-        )
-        .into_io_error()
-    })?;
-    let proved = greeting
-        .verify(expected_listener.0, binding)
-        .map_err(WsRefusal::into_io_error)?;
-    Ok((proved, greeting.salt))
+    super::proved_greeting(tls, binding, expected_listener.0)
+        .map_err(|e| e.into_io("incomplete sealed door greeting"))
 }
 
+/// Verify the listening door before sending the dialer's channel-bound proof.
 pub fn connect_peer_stream<S: Read + Write>(
     mut tls: SealedStream<S>,
     binding: ChannelBinding,
@@ -246,35 +216,28 @@ pub fn connect_peer_stream<S: Read + Write>(
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid peer proof header"))?,
     );
 
-    let config = WebSocketConfig::default()
-        .max_frame_size(None)
-        .max_message_size(None);
-    let (socket, response) = match client_with_config(request, tls, Some(config)) {
-        Ok(pair) => pair,
-        Err(HandshakeError::Failure(Error::Http(resp))) => {
-            if let Some(word) = resp
-                .headers()
-                .get(REFUSAL_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|w| !w.is_empty())
-            {
-                return Err(
-                    WsRefusal::new(word, "the outside door refused the peer link").into_io_error(),
-                );
+    let (socket, response) =
+        match client_with_config(request, tls, Some(super::socket_config(None))) {
+            Ok(pair) => pair,
+            Err(HandshakeError::Failure(Error::Http(resp))) => {
+                if let Some(word) = super::refusal_header(resp.headers()) {
+                    return Err(
+                        WsRefusal::new(word, "the outside door refused the peer link")
+                            .into_io_error(),
+                    );
+                }
+                return Err(WsRefusal::new(
+                    "people.bad_proof",
+                    format!(
+                        "the outside door refused the peer link (HTTP {})",
+                        resp.status().as_u16()
+                    ),
+                )
+                .into_io_error());
             }
-            return Err(WsRefusal::new(
-                "people.bad_proof",
-                format!(
-                    "the outside door refused the peer link (HTTP {})",
-                    resp.status().as_u16()
-                ),
-            )
-            .into_io_error());
-        }
-        Err(HandshakeError::Failure(Error::Io(err))) => return Err(err),
-        Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
-    };
+            Err(HandshakeError::Failure(Error::Io(err))) => return Err(err),
+            Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
+        };
     if response.headers().contains_key("Sec-WebSocket-Extensions") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

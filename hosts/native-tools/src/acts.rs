@@ -1,10 +1,6 @@
-//! The builder's acts as calls of its own program (`pack_program::builder`). They come one by one from inside the
-//! vault's process, while the program runs there and its harness waits outside: so the harness lays its runner down for
-//! that one program, each act is judged by the runner as the act before it left it, and the harness takes the runner back
-//! when the program is over. An act tells no more than its words, and everything else is the assignment's.
-//!
-//! [`next`] keeps nothing between two calls. It steps the act from its beginning each time, tells it again what its
-//! calls came to so far, and stops at the first call that nobody made yet.
+//! A builder program runs in the vault while its harness waits outside. Each act
+//! replays completed calls from the same initial state until it reaches an untold
+//! call. Only the final result carries state into the next act.
 
 use super::{
     Assignment, CallerPort, Id, Moment, Name, NativeToolRunner, Place, Refusal, ToolAction, Work,
@@ -16,21 +12,27 @@ use pack_program::forms::{ProcessAnswer, RunArgs, RunSeen};
 use serde::{Deserialize, Serialize};
 use std::vec::IntoIter;
 
-/// What one program is served from: the ask of the turn that it answers, and the runner as the harness holds it.
+// Borrow while encoding the runner. A replay owns the decoded state.
 #[derive(Serialize, Deserialize)]
-struct Laid {
+struct Laid<A = Assignment, W = Work> {
     turn: Id,
     ask: u32,
-    assignment: Assignment,
-    work: Work,
+    assignment: A,
+    work: W,
 }
 
-/// What the acts of that program leave each other, and the harness: the work, and why acts of it were refused. A program
-/// is told the word alone.
+// The harness receives refusal details. The program sees only the refusal word.
 #[derive(Default, Serialize, Deserialize)]
 struct Left {
     work: Work,
     refused: Vec<Refusal>,
+}
+
+fn resume(stood: Option<Stood>, turn: Id, ask: u32) -> Result<Option<Left>, Refusal> {
+    stood
+        .filter(|state| (state.turn, state.ask) == (turn, ask))
+        .map(|state| read(&state.work).ok_or_else(|| problem("The work does not read")))
+        .transpose()
 }
 
 impl NativeToolRunner {
@@ -39,8 +41,8 @@ impl NativeToolRunner {
         encode(&Laid {
             turn,
             ask,
-            assignment: self.assignment.clone(),
-            work: self.work.clone(),
+            assignment: &self.assignment,
+            work: &self.work,
         })
     }
 
@@ -52,10 +54,9 @@ impl NativeToolRunner {
         ask: u32,
         stood: Option<Stood>,
     ) -> Result<Vec<Refusal>, Refusal> {
-        let Some(stood) = stood.filter(|stood| (stood.turn, stood.ask) == (turn, ask)) else {
-            return Ok(vec![]);
+        let Some(left) = resume(stood, turn, ask)? else {
+            return Ok(Vec::new());
         };
-        let left: Left = read(&stood.work).ok_or_else(|| problem("The work does not read"))?;
         self.work = left.work;
         Ok(left.refused)
     }
@@ -119,14 +120,10 @@ pub fn next(laid: &[u8], asked: &[u8]) -> Option<Vec<u8>> {
     let laid: Laid = read(laid)?;
     let asked: Asked = read(asked)?;
     let (turn, ask) = (laid.turn, laid.ask);
-    let of_this_program = |stood: &Stood| (stood.turn, stood.ask) == (turn, ask);
-    let mut left = match asked.stood.filter(of_this_program) {
-        Some(stood) => read(&stood.work)?,
-        None => Left {
-            work: laid.work,
-            refused: vec![],
-        },
-    };
+    let mut left = resume(asked.stood, turn, ask).ok()?.unwrap_or(Left {
+        work: laid.work,
+        refused: Vec::new(),
+    });
     let mut runner = NativeToolRunner {
         assignment: laid.assignment,
         work: left.work,
@@ -196,8 +193,7 @@ impl CallerPort for Calls {
     ) -> Option<Result<RunSeen, Refusal>> {
         let Some(told) = self.told.next() else {
             // Asked before the run alone: once it ran, the worktree stands at another commit.
-            let next = Next::Run(request.clone());
-            return Some(ready().and_then(|()| Err(self.ask(next))));
+            return Some(ready().and_then(|()| Err(self.ask(Next::Run(request.clone())))));
         };
         Some(told.and_then(|answer| {
             let ended: ProcessAnswer = serde_json::from_slice(&answer)

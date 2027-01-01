@@ -144,13 +144,10 @@ pub struct NativeToolRunner {
     work: Work,
 }
 
-// How far the work is: all that its rules judge the next act by, and nothing of the assignment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Work {
     claim: Option<Claim>,
-    // The program.hand_in calls this runner has made, the latest included.
     hand_ins: u32,
-    // The last words of the turn, once its end was accepted: nothing is done after them.
     ended: Option<String>,
 }
 
@@ -168,7 +165,6 @@ struct Claim {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Edit {
     head: String,
-    // A check of it was started, and nobody saw its end yet.
     checking: bool,
     passing: Option<RunSeen>,
 }
@@ -204,8 +200,7 @@ impl ToolOutcome {
 }
 
 impl Claim {
-    // The edited head, only while a check of exactly that head passed.
-    fn checked_head(&self) -> Result<&str, Refusal> {
+    fn checked_edit(&self) -> Result<(&str, &RunSeen), Refusal> {
         let edit = self
             .edit
             .as_ref()
@@ -217,20 +212,17 @@ impl Claim {
         if passing.commit.as_deref() != Some(edit.head.as_str()) {
             return Err(problem("The passing check is of another head"));
         }
-        Ok(&edit.head)
+        Ok((&edit.head, passing))
     }
 
-    // What a turn may end on: the check that passed, and the hand-in of the very commit it passed on.
-    fn closes(&self) -> Result<(ToolOutcome, ToolOutcome), Refusal> {
-        let head = self.checked_head()?;
+    fn closing_evidence(&self) -> Result<(&str, &RunSeen, &ToolOutcome), Refusal> {
+        let (head, passing) = self.checked_edit()?;
         let handed = self
             .handed
             .as_ref()
             .filter(|handed| handed.commit.as_deref() == Some(head))
             .ok_or_else(|| problem("No hand-in of the checked commit"))?;
-        let edit = self.edit.as_ref();
-        let checked = edit.and_then(|edit| Some(checked(&edit.head, edit.passing.as_ref()?)));
-        Ok((checked.expect("its head was checked"), handed.clone()))
+        Ok((head, passing, handed))
     }
 
     fn handed_in(&self, row: &LandingSeen, args: &HandInArgs) -> bool {
@@ -257,7 +249,6 @@ impl Edit {
     }
 }
 
-// What the assigned check of `head` came to.
 fn checked(head: &str, seen: &RunSeen) -> ToolOutcome {
     let passed = runs::passed(seen);
     ToolOutcome {
@@ -299,15 +290,16 @@ impl NativeToolRunner {
         })
     }
 
-    /// The try the work goes on under.
+    /// The attempt opened by this runner’s current claim.
     pub fn attempt(&self) -> Option<Id> {
         self.work.claim.as_ref().map(|claim| claim.attempt)
     }
 
     /// The last words of the turn, once its end was accepted, with the check and the hand-in it ends on.
     pub fn ended(&self) -> Option<(&str, ToolOutcome, ToolOutcome)> {
-        let (checked, handed) = self.work.claim.as_ref()?.closes().ok()?;
-        Some((self.work.ended.as_deref()?, checked, handed))
+        let text = self.work.ended.as_deref()?;
+        let (head, passing, handed) = self.work.claim.as_ref()?.closing_evidence().ok()?;
+        Some((text, checked(head, passing), handed.clone()))
     }
 
     pub fn parse_action(raw_json: &str) -> Result<ToolAction, Refusal> {
@@ -315,9 +307,14 @@ impl NativeToolRunner {
         // internally tagged unit variants otherwise discard the rest of the object, and its
         // tagged form also reads an array led by the tag: only an object is an action.
         let action = serde_json::from_str(raw_json).map_err(invalid_action)?;
+        if !matches!(action, ToolAction::Claim | ToolAction::Check)
+            && raw_json.trim_start().starts_with('{')
+        {
+            return Ok(action);
+        }
         let fields: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(raw_json).map_err(invalid_action)?;
-        if matches!(action, ToolAction::Claim | ToolAction::Check) && fields.len() != 1 {
+        if fields.len() != 1 {
             return Err(invalid_action("Only op is allowed for this action"));
         }
         Ok(action)
@@ -453,7 +450,6 @@ impl NativeToolRunner {
             .ok_or_else(|| problem("The assigned run did not start"))?
     }
 
-    // Starts the assigned check of the edited head and does not wait for it. Its commit.
     fn start_check(&mut self, port: &mut dyn CallerPort) -> Result<String, Refusal> {
         let (a, claim) = self.current(port)?;
         let edit = claim
@@ -490,10 +486,9 @@ impl NativeToolRunner {
         }))
     }
 
-    // Accepts `text` as the last words of the turn, where a passed check and the hand-in of its commit stand.
     fn end(&mut self, port: &mut dyn CallerPort, text: String) -> Result<(), Refusal> {
         let (_, claim) = self.current(port)?;
-        claim.closes()?;
+        claim.closing_evidence()?;
         if text.trim().is_empty() {
             return Err(problem("Expected the last words of the turn"));
         }
@@ -506,7 +501,7 @@ impl NativeToolRunner {
         // read must name the bound try: no separate claim read stands before the hand-in.
         let a = &self.assignment;
         let claim = self.work.claim.as_mut().ok_or_else(not_holder)?;
-        let head = claim.checked_head()?;
+        let (head, _) = claim.checked_edit()?;
         a.clean(head)?;
         let args = HandInArgs {
             work: a.work_key.clone(),

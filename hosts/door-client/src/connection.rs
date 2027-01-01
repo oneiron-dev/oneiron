@@ -30,15 +30,7 @@ pub fn ws_door_in(keys: &Path) -> PathBuf {
 
 /// Reads the serving host's bound WebSocket door address from `keys`.
 pub fn read_ws_door(keys: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(ws_door_in(keys))?;
-    let addr = text.trim();
-    if addr.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "empty WebSocket door address file",
-        ));
-    }
-    Ok(addr.to_owned())
+    read_address(ws_door_in(keys), "empty WebSocket door address file")
 }
 
 /// The file where the serving host writes the bound loopback address of its HTTP MCP door.
@@ -48,15 +40,16 @@ pub fn mcp_http_door_in(keys: &Path) -> PathBuf {
 
 /// Reads the serving host's bound loopback HTTP MCP door address from `keys`.
 pub fn read_mcp_http_door(keys: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(mcp_http_door_in(keys))?;
-    let addr = text.trim();
-    if addr.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "empty MCP HTTP door address file",
-        ));
+    read_address(mcp_http_door_in(keys), "empty MCP HTTP door address file")
+}
+
+fn read_address(file: PathBuf, empty: &'static str) -> io::Result<String> {
+    let text = std::fs::read_to_string(file)?;
+    let address = text.trim();
+    if address.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, empty));
     }
-    Ok(addr.to_owned())
+    Ok(address.to_owned())
 }
 
 /// The host-kept books file for the loopback HTTP MCP door inside `keys`.

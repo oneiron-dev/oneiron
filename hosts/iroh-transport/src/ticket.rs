@@ -4,9 +4,8 @@
 
 use crate::identity::{BindingFault, EndpointBinding};
 use core_machine::MachineId;
-use iroh::{EndpointAddr, RelayUrl, TransportAddr};
+use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -88,8 +87,13 @@ impl PeerTicket {
     }
     /// Checks the ticket's binding signature, address/relay bounds and relay URLs.
     pub fn check(&self) -> Result<(), TicketFault> {
-        self.binding.check().map_err(TicketFault::Binding)?;
-        self.validate_addrs().map(|_| ())
+        self.routes().map(drop)
+    }
+
+    // Join tries relays in ticket order. EndpointAddr stores a sorted set.
+    pub(crate) fn routes(&self) -> Result<(EndpointId, Vec<RelayUrl>), TicketFault> {
+        let id = self.binding.check().map_err(TicketFault::Binding)?;
+        Ok((id, self.validate_addrs()?))
     }
     fn validate_addrs(&self) -> Result<Vec<RelayUrl>, TicketFault> {
         if self.direct.len() > MAX_DIRECT_ADDRS {
@@ -121,19 +125,12 @@ impl PeerTicket {
     }
     /// The address iroh dials: the endpoint id, every unique direct address and every unique relay of the ticket.
     pub(crate) fn endpoint_addr(&self) -> Result<EndpointAddr, TicketFault> {
-        let id = self.binding.check().map_err(TicketFault::Binding)?;
-        let relays = self.validate_addrs()?;
-        let mut seen_direct = BTreeSet::new();
-        let mut addrs: Vec<TransportAddr> = Vec::with_capacity(self.direct.len() + relays.len());
-        for &addr in &self.direct {
-            if seen_direct.insert(addr) {
-                addrs.push(TransportAddr::Ip(addr));
-            }
-        }
-        for url in relays {
-            addrs.push(TransportAddr::Relay(url));
-        }
-        Ok(EndpointAddr::from_parts(id, addrs))
+        let (id, relays) = self.routes()?;
+        let direct = self.direct.iter().copied().map(TransportAddr::Ip);
+        Ok(EndpointAddr::from_parts(
+            id,
+            direct.chain(relays.into_iter().map(TransportAddr::Relay)),
+        ))
     }
 }
 
