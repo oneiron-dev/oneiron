@@ -459,6 +459,22 @@ def room_place(project_place: dict, name: str) -> dict:
     return address.normalize_place({**project_place, "relationship": {"One": rel}})
 
 
+def save_manifest(file: Path, manifest: dict) -> None:
+    """The manifest whole or as it was before: written beside its place, then moved into it."""
+    fresh = file.with_name(file.name + ".new")
+    with open(fresh, "w", encoding="utf-8") as out:
+        json.dump(manifest, out, indent=1)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(fresh, file)
+
+
+def standing_place(vault: Vault, project: str) -> dict:
+    """The place of a project that stands, from the vault alone: the root's place, with the project in it."""
+    root = vault.cli(["project-frame", "{}"])
+    return address.normalize_place({**root["place"], "project": {"One": project}})
+
+
 def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> dict:
     """The migration. It reads what stands before each step, so that run again it changes nothing."""
     manifest_file = work / "migration-manifest.json"
@@ -471,15 +487,20 @@ def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> d
     if named.get(UNIFIED):
         project = named[UNIFIED][0]
         seen = vault.call("project.read", project)
-        place = address.normalize_place(manifest["place"])
+        # A run that stopped before its first save left a project and no manifest: the vault says both.
+        place = address.normalize_place(manifest.get("place") or standing_place(vault, project))
         need(place["project"]["One"] == project, "the manifest's place is not the project's")
-        unified = {"project": project, "home_room": seen["home_room"], "place": place, "lead": manifest["lead"]}
+        lead = manifest.get("lead") or seen["lead"]
+        need(lead is not None, "the project that stands has no lead", seen)
+        unified = {"project": project, "home_room": seen["home_room"], "place": place, "lead": lead}
     else:
         unified = start_project(vault, ids, UNIFIED, "oneiron-lead")
-        link_and_seat(vault, unified["place"], unified["home_room"], unified["project"], unified["lead"])
-        manifest.update(place=unified["place"], lead=unified["lead"])
         did["made"].append("project")
     project, place = unified["project"], unified["place"]
+    manifest.update(place=place, lead=unified["lead"])
+    save_manifest(manifest_file, manifest)
+    # Said again of a room that is linked and seated, it writes nothing: a run that stopped between the two goes on.
+    link_and_seat(vault, place, unified["home_room"], project, unified["lead"])
 
     # 2. Five rooms, each at its own sub-place, each linked to the project AT THE PROJECT'S PLACE.
     rooms = {}
@@ -492,8 +513,8 @@ def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> d
             room = here[0]
         else:
             room = vault.call("scope.make_room", None, place=at)
-            link_and_seat(vault, at, room, project, unified["lead"], linked_at=place)
             did["made"].append(f"room:{name}")
+        link_and_seat(vault, at, room, project, unified["lead"], linked_at=place)
         rooms[name] = {"room": room, "place": at}
 
     # 3. The Corpus: two sources at the project's place, fed by folder deltas.
@@ -509,10 +530,17 @@ def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> d
             # The folder's rule set is named with its adapter: `Routed` of the format a host's deltas feed.
             route = {"preset": profile["preset"], "rules": [], "default_project": None, "retract_mode": None}
             attach = {"adapter": {"Routed": {"format": "FolderDelta", "route": route}}, "standing": True}
-            source = vault.call("import.source.attach", attach, place=place)["source"]
+            # One that a stopped run attached and did not write down is taken up, not attached beside itself.
+            stands = [row["source"] for row in known.values() if row["adapter"] == attach["adapter"]]
+            need(len(stands) <= 1, f"more than one source of {key} stands", stands)
+            if stands:
+                source = stands[0]
+            else:
+                source = vault.call("import.source.attach", attach, place=place)["source"]
+                did["made"].append(f"source:{key}")
             manifest["sources"][key] = source
             manifest["sent"][key] = {}
-            did["made"].append(f"source:{key}")
+            save_manifest(manifest_file, manifest)
         delta, now = folder_delta(fixtures[key], profile["extensions"], manifest["sent"][key], hubs=profile["hubs"],
                                   source=source)
         ran = vault.call("import.folder.delta", delta, place=place)
@@ -520,7 +548,7 @@ def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> d
         manifest["sent"][key] = now
         did["counts"][key] = ran["counts"]
         sources[key] = source
-        manifest_file.write_text(json.dumps(manifest, indent=1))
+        save_manifest(manifest_file, manifest)
 
     # 4. The repo, by name.
     bound = vault.call("import.repo.bind", {"project": project, "repo_name": REPO_NAME, "read_only": False}, place=place)
@@ -539,7 +567,7 @@ def migrate(vault: Vault, ids: dict, work: Path, fixtures: dict[str, Path]) -> d
         if not made.get("already_stood"):
             did["made"].append(f"task:{name}")
         rooms[name].update(note=note, task=made["task"], title=title)
-    manifest_file.write_text(json.dumps(manifest, indent=1))
+    save_manifest(manifest_file, manifest)
     return {"unified": unified, "rooms": rooms, "sources": sources, "bound": bound, "did": did}
 
 
