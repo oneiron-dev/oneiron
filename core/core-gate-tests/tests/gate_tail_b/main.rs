@@ -1,3 +1,6 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod owner_key_readmit;
 mod owner_key_upgrade;
 mod pack_catalogue_setting_classes;

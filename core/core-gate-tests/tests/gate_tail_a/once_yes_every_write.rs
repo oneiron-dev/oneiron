@@ -9,9 +9,7 @@
 //!   or widening a spent once-yes or signing one without authority counts for nothing on every
 //!   machine.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_checkin::words::{ANSWERER_WOULD_ASK, NOT_ON_RUNG, OWN_ASK};
 use core_checkin::{ACT_ONCE_YES, AskId, AskState, OnceYes, Reply, RungKind, read_ask};
@@ -38,7 +36,6 @@ use core_scope::room::{RoomRoster, RoomState};
 use core_scope::words::NOT_A_MEMBER;
 use core_scope::{Actor, ActorKind, TABLE_ROOM, VaultStanding};
 use core_vault::{SignedAct, Verdict, log};
-use laboratory::*;
 
 fn room_place(label: &str) -> Place {
     Place {

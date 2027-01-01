@@ -1,15 +1,13 @@
 //! `project.read_root_lead`: who leads the vault's root project, read without naming a project. Within the caller's
 //! reach it is the root's own lead, never a sub-project's; beyond it, the bytes of a root with no lead.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::project::*;
 use core_gate::open::vault_place;
 use core_pack_api::forms::FormNames;
 use core_people::PersonId;
 use core_project::Revision;
-use laboratory::*;
 use std::collections::BTreeSet;
 
 fn root_lead(lab: &mut Lab, who: &Device, at: core_rows::scope::Place) -> Option<PersonId> {

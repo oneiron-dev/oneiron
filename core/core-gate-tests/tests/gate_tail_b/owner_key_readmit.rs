@@ -1,8 +1,7 @@
 //! `people.let_back_in` by a person the Owner opened it to: the one who went out is in again with their own key, in
 //! the role the caller may give and no Grant of before; and the fold judges the signed act by what its signer knew.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::{EndChoice, GrantKind, powers, roles};
 use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER};
 use core_gate::core_body::part_b::people::*;
@@ -13,7 +12,6 @@ use core_people::words::NOT_AN_OWNER_KEY;
 use core_people::{PersonId, PersonKind};
 use core_rows::scope::Moment;
 use core_vault::{Verdict, log};
-use laboratory::*;
 
 fn put_out(lab: &mut Lab, person: PersonId) {
     lab.owner(

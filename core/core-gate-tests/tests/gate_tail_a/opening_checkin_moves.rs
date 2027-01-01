@@ -1,8 +1,7 @@
 //! An ask for an opening among Check-in's asks: only its own answer settles it, by an Owner it reached, on the machine
 //! that decides it, for exactly what was asked; of two answers from one snapshot one counts.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::{id, world};
 use core_checkin::ask::opening::{self, Evidence, settle};
 use core_checkin::*;
 use core_grant::Reach;
@@ -10,7 +9,6 @@ use core_people::{PersonId, PersonKind, Strength};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Change, Stamp, View, words::STALE};
 use core_store::Store;
-use laboratory::{id, world};
 
 fn person(label: &str) -> PersonId {
     PersonId(id(label))

@@ -11,9 +11,7 @@
 //! 4. Cleanup on archive, delete, and erase removes `memory.index.graph.edge` and
 //!    `memory.index.row` entries so `graph_walk` no longer traverses them.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
@@ -30,7 +28,6 @@ use core_rows::memory::{
 };
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Draft, Indexed, KindDecl, RowKey, Shape, View};
-use laboratory::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

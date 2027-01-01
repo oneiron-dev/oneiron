@@ -2,15 +2,13 @@
 //! for every held row each of those reads gave. Its ticks let them go, a page a tick, and the tick that takes the last
 //! one compacts the store, whose size is what this is about.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_gate::commit::ReceiptLine;
 use core_gate::kinds::{TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE};
 use core_gate::open::vault_place;
 use core_rows::memory::{OwnerAccess, OwnerAct, TABLE_OWNER_ACCESS};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Row, RowKey};
-use laboratory::*;
 use std::collections::BTreeMap;
 
 /// No tick takes out more rows than this.

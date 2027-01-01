@@ -3,9 +3,7 @@
 //! any pack's name. With no file pack installed, number faces still work and picture faces are
 //! refused by a word.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::{pack_holder, powers};
@@ -14,7 +12,6 @@ use core_gate::core_body::part_b::people::{
 };
 use core_gate::open::vault_place;
 use core_rows::scope::Place;
-use laboratory::*;
 
 #[test]
 fn a_vault_with_no_file_pack_installed_sets_and_reads_number_faces_and_refuses_a_picture_face_by_a_word()

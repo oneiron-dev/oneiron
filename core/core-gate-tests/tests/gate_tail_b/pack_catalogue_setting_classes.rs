@@ -1,12 +1,10 @@
 //! The catalogue names a pack whose declaration cannot be read as one that asks for nothing it knows of, and names
 //! apart the rows it cannot read at all.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_gate::core_body::part_a::pack::listing_here;
 use core_store::{Change, Op, Row, RowKey, Store};
-use laboratory::*;
 
 const PLAIN: Name = Name::new("plain");
 

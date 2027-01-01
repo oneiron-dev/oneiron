@@ -5,9 +5,7 @@
 //! 3. Proposal-only Grants (`GrantKind::Proposal`) cannot view or settle non-risky missing-power asks
 //!    and do not grant `ApproveAlways` visibility or authority via `grant.give`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_checkin::{AskState, RungKind, read_ask};
 use core_decls::grant::powers;
 use core_gate::call::read_held;
@@ -17,7 +15,6 @@ use core_gate::open::vault_place;
 use core_gate_read::opening::OpeningChoice::{ApproveAlways, ApproveOnce, Deny};
 use core_gate_read::opening::OpeningPreview;
 use core_grant::words::MISSING_POWER;
-use laboratory::*;
 
 fn can_approve_always(preview: &OpeningPreview) -> bool {
     preview.choices.iter().any(|c| c.choice == ApproveAlways)

@@ -5,9 +5,7 @@
 //! 4. Opened entities whose access is later narrowed on home disappear completely from `replica.thin_index`.
 //! 5. Open-kind entities written with `written_from` a held source carry restricted `replica.thin_index` readers.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{Holder, Reach, powers};
@@ -34,7 +32,6 @@ use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{
     Batch, DocumentForm, Draft, Indexed, KindDecl, ReaderRule, RowKey, Shape, View,
 };
-use laboratory::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

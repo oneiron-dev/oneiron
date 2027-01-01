@@ -1,8 +1,7 @@
 //! `pack.accept_upgrade`: the version a build links runs once the Owner, or one he opened the verb to, accepts it;
 //! what it asks beyond the version before is given by the one who accepts, as far as they may give it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::Reply;
 use core_decls::grant::{pack_holder, powers};
@@ -26,7 +25,6 @@ use core_pack_api::{ActInput, FileDecl, Pin, Version, shipped_texts};
 use core_rows::store::{KindDecl, ReaderRule, Shape, View};
 use core_schedule::{DueKey, DueRow, Trigger};
 use core_setting::{DefaultRead, read_default};
-use laboratory::*;
 
 const LANTERN: Name = Name::new("lantern");
 /// Says the version that runs.

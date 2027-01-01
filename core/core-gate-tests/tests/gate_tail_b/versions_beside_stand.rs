@@ -1,9 +1,7 @@
 //! End-to-end tests for `WrittenApart::BothStand` rows through the Gate's own entries (`call`,
 //! `receive`, `exchange_until_quiet`) — never calling merge functions directly.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes::REVERSIBLE_WORK;
@@ -31,7 +29,6 @@ use core_rows::memory::{Source, TABLE_ENTITY, TABLE_RECORD};
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
 use core_store::ReadTrace;
-use laboratory::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};

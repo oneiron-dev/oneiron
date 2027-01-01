@@ -1,8 +1,6 @@
 //! Proofs through the Gate for row `a-row-at-the-logs-place-leaves-as-the-row-it-is`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::Reach;
 use core_decls::setting::Value;
@@ -39,7 +37,6 @@ use core_rows::store::{Batch, Change, Draft, Row, RowKey, Stamp, View};
 use core_secret::Keystore;
 use core_store::Store;
 use core_vault::log::{TABLE_ACT, log_place};
-use laboratory::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn put_record_at_log(

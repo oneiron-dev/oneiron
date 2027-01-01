@@ -7,9 +7,6 @@
 //! the row, or in the one that the pass over the older rows leaves for a row no marker names. The first tick after the
 //! high water came pays it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::core_body::part_a::memory::PutRecordInput;
@@ -646,9 +643,9 @@ fn however_the_numbers_come_back_in_two_parts_every_older_row_has_its_own() {
 
 #[test]
 fn hard_erase_purges_model_short_and_long_mappings_without_reusing_number() {
+    use crate::laboratory::{Lab, OWNER, entity_of};
     use core_gate::core_body::part_a::memory::ERASE;
     use core_memory::KIND_CONTACT;
-    use laboratory::{Lab, OWNER, entity_of};
 
     let mut lab = Lab::rooted();
     let first = lab.keep_entity(OWNER, KIND_CONTACT, "first", vault_place());

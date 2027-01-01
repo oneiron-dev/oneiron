@@ -1,8 +1,6 @@
 //! Erase confirmation across the Gate, with independent on-disk Stores.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::{Lab, OWNER, confirm_erase_at_log};
 use core_gate::core_body::part_b::machine::{MachineArgs, REMOVE};
 use core_memory::PresenceState;
 use core_memory::shapes::KIND_RECORD;
@@ -11,7 +9,6 @@ use core_replica::holding::confirmations;
 use core_replica::{Unit, carry_progress, decode};
 use core_rows::store::View;
 use core_vault::log::log_place;
-use laboratory::{Lab, OWNER, confirm_erase_at_log};
 use std::collections::BTreeSet;
 
 #[test]

@@ -3,8 +3,7 @@
 //! No arrival names a row of a receipt any more, and the lines that stand leave the store on the tick, a page a tick;
 //! the tick that takes the last of them compacts it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_gate::commit::ReceiptLine;
 use core_gate::core_body::part_a::memory::READ_BY_KIND;
@@ -21,7 +20,6 @@ use core_memory::shapes::KIND_RECORD;
 use core_rows::memory::{OwnerAccess, OwnerAct, TABLE_ENTITY, TABLE_OWNER_ACCESS};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
-use laboratory::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,8 +1,7 @@
 //! What a verb that asks "is the Owner's branch open to this caller" is told, and what stands on the answer: the
 //! Grant or the Setting on the receipt, the kept answer of a call told again, the act that waited, the commit.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::Reply;
 use core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
@@ -20,7 +19,6 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
 use core_setting::SettingPlace;
 use core_setting::words::RISKY_NEEDS_OWNER;
-use laboratory::*;
 
 /// Whether the read that is the Owner's is open to `who` at `place`, and by which basis beside their own Grant.
 #[track_caller]

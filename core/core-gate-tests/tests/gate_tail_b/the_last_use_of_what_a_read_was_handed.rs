@@ -2,9 +2,7 @@
 //! the recall door answers in one run, and one a phone's home answered for it. Such a read is a use of what it was
 //! handed, and of nothing it only weighed.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
@@ -18,7 +16,6 @@ use core_rows::document::DocumentId;
 use core_rows::memory::{Query, Source, TABLE_ENTITY};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{DocumentForm, KindDecl, RowKey, Shape, View};
-use laboratory::*;
 
 const MARSH: Name = Name::new("marsh");
 const PLANT: Name = Name::new("marsh.plant");

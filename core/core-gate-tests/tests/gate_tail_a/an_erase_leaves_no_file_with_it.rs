@@ -7,8 +7,7 @@
 //! feed, no record of the journal. The reader of before lets go at its next read
 //! (`store.moment_gone`), and the erase did not wait for it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::setting::Value;
 use core_gate::core_body::part_a::memory;
 use core_gate::tables::keys::COMPACTION_THRESHOLD_BYTES;
@@ -16,7 +15,6 @@ use core_memory::PresenceState;
 use core_memory::shapes::KIND_RECORD;
 use core_rows::store::View;
 use core_rows::store::words::MOMENT_GONE;
-use laboratory::*;
 
 /// Words that no other row of the vault holds.
 const WORDS: [&str; 3] = ["quorvath", "mindlewick", "sarrowfen"];

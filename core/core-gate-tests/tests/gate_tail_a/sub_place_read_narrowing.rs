@@ -4,9 +4,7 @@
 //! keeping unnarrowed parent, sibling, and other-world places visible across core Memory reads
 //! and pack `NarrowedView` reads.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::{GrantId, Reach, powers};
@@ -22,7 +20,6 @@ use core_rows::memory::{EntityBody, EntityId, Source, Stake, TABLE_ENTITY};
 use core_rows::scope::{Axis, Place, Window, level};
 use core_rows::store::{DocumentForm, KindDecl, RowKey, Shape};
 use core_vault::{Verdict, log};
-use laboratory::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PROBE_PACK: Name = Name::new("narrow_probe");

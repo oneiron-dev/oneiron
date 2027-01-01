@@ -11,9 +11,7 @@
 //! - Multi-write negative: a multi-write act touching Project A + Project B, Project A + Vault, or
 //!   Project A + Risky key never counts as full for any write.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::{EndChoice, GrantKind, Reach, roles};
 use core_decls::setting::{
@@ -31,7 +29,6 @@ use core_setting::{
     ACT_BATCH, ACT_SET, MarkMove, SettingActPayload, SettingPlace, SlotId, SlotWrite, Source,
 };
 use core_vault::Verdict;
-use laboratory::*;
 
 const PACK: Name = Name::new("projset");
 const READ_PING: Name = Name::new("projset.ping");

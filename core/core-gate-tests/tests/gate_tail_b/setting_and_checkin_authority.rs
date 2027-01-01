@@ -1,9 +1,7 @@
 //! Integration tests for pack actor resolution, Setting `Kin`, and Check-in delegated policy-holder
 //! and grantor/parent mode-row authority through the real Gate.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::{Author, Mode, ModeRow, Reply, Subject, Whom, classes, effects, mode_row_id};
 use core_decls::grant::{Reach, pack_holder, powers, roles};
@@ -18,7 +16,6 @@ use core_gate::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall};
 use core_rows::scope::Place;
 use core_setting::{Direction, RowRelation, SettingPlace, Source};
-use laboratory::*;
 
 const SETPACK: Name = Name::new("setpack");
 const SETPACK_TRIGGER: Name = Name::new("setpack.trigger");

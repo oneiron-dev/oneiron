@@ -1,8 +1,7 @@
 //! A body may insist on the exact Grants its act stands on (`CoreCalls::expect_grants`): asked for and not met, at the
 //! entry or at the write, nothing lands; not asked for, another Grant that gives the power is as good.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_checkin::Reply;
@@ -13,7 +12,6 @@ use core_gate::words::POWER_ENDED;
 use core_gate::{CallAnswer, CallReq, Gate};
 use core_grant::fold::TakeBack;
 use core_rows::store::{Row, View};
-use laboratory::*;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
