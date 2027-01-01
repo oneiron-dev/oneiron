@@ -379,16 +379,21 @@ mod tests {
         let hold = AllowanceHold { period: 0, secs: 1_000, draws: vec![Draw { source: DrawSource::Floor, secs: 1_000 }] };
         let rows = [SpendRow::Hold { arm: id(51), family: id(1), hold, arm_open: true }];
         let room = PeriodRoom::fold(&period, &[], &rows);
-        let draws = plan_draws(&room, &ask(1, Track::Demand, DrawPurpose::Claim { rung: 1 }, 3_000)).unwrap();
+        let plan = |secs| plan_draws(&room, &ask(1, Track::Demand, DrawPurpose::Claim { rung: 1 }, secs));
         let rule = RuleRef::current(ShareRule::Payoff);
         assert_eq!(
-            draws,
+            plan(3_000).unwrap(),
             vec![
                 Draw { source: DrawSource::FirstAllowance, secs: 1_000 },
                 Draw { source: DrawSource::Floor, secs: 1_000 },
                 Draw { source: DrawSource::Market { rule }, secs: 1_000 },
             ]
         );
+        let limit = 2_000 + period.ceiling_of(&id(1), rule);
+        assert_eq!(plan(limit).unwrap().iter().map(|d| d.secs).sum::<u64>(), limit);
+        let short = plan(limit + 1).unwrap_err();
+        assert_eq!(short.fits, limit);
+        assert_eq!(short.short, Some(Pool::Market { family: id(1), rule }));
     }
 
     #[test]
@@ -396,17 +401,32 @@ mod tests {
         let period = period();
         let rule = RuleRef::current(ShareRule::Payoff);
         let draws = vec![Draw { source: DrawSource::Floor, secs: 2_000 }, Draw { source: DrawSource::Market { rule }, secs: 500 }];
-        let claim = |charge| SpendRow::Claim { arm: id(51), family: id(1), period: 0, draws: draws.clone(), charge };
-        let floor = Pool::Floor { family: id(1) };
-        let market = Pool::Market { family: id(1), rule };
-        let held = PeriodRoom::fold(&period, &[], &[claim(ClaimCharge::Held)]);
-        assert_eq!((held.used(floor), held.used(market)), (2_000, 500));
-        let settled = PeriodRoom::fold(&period, &[], &[claim(ClaimCharge::Settled(2_100))]);
-        assert_eq!((settled.used(floor), settled.used(market)), (2_000, 100));
-        let void = PeriodRoom::fold(&period, &[], &[claim(ClaimCharge::Void)]);
-        assert_eq!(void.used(floor), 0);
-        let other_period = SpendRow::Claim { arm: id(51), family: id(1), period: 1, draws, charge: ClaimCharge::Held };
-        assert_eq!(PeriodRoom::fold(&period, &[], &[other_period]).used(floor), 0, "room never crosses a period");
+        let spent = |period_id, charge| {
+            let row = SpendRow::Claim { arm: id(51), family: id(1), period: period_id, draws: draws.clone(), charge };
+            let room = PeriodRoom::fold(&period, &[], &[row]);
+            (room.used(Pool::Floor { family: id(1) }), room.used(Pool::Market { family: id(1), rule }))
+        };
+        assert_eq!(spent(0, ClaimCharge::Held), (2_000, 500));
+        assert_eq!(spent(0, ClaimCharge::Settled(2_100)), (2_000, 100));
+        assert_eq!(spent(0, ClaimCharge::Void), (0, 0));
+        assert_eq!(spent(1, ClaimCharge::Held), (0, 0));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn settlement_fills_every_prefix_in_draw_order(secs: [u64; 3], charged: u64) {
+            let sources = [DrawSource::FirstAllowance, DrawSource::Floor, DrawSource::Pinned];
+            let draws = sources.into_iter().zip(secs).map(|(source, secs)| Draw { source, secs });
+            let paid = claim_charged(&draws.collect::<Vec<_>>(), ClaimCharge::Settled(charged));
+            assert_eq!(paid.len(), 3);
+            let (mut limit, mut total) = (0_u128, 0_u128);
+            for (i, (source, take)) in paid.into_iter().enumerate() {
+                assert_eq!(source, sources[i]);
+                limit += u128::from(secs[i]);
+                total += u128::from(take);
+                assert_eq!(total, limit.min(u128::from(charged)));
+            }
+        }
     }
 
     #[test]

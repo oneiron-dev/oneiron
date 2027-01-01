@@ -846,7 +846,7 @@ struct OrderLimits {
 
 /// The machines an order's limits bind it to (empty: any machine). `None`: the bytes are not the input of
 /// `gpu.order.place` (a caller's key may follow it; it is not read).
-pub(crate) fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
+fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
     let (order, _) = postcard::take_from_bytes::<OrderLimitsRead>(args).ok()?;
     Some(order.limits.machines)
 }
@@ -855,7 +855,7 @@ pub(crate) fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
 /// `words::MANAGED_OFFERS_NOT_READ` as a name, says EVERY offer is managed. The core gives a key its strictest where
 /// it cannot read the vault's slot (SG-2) and where two heads at the vault meet with no value below both, so neither
 /// reads as "no offer managed".
-pub(crate) enum ManagedOffers<'a> {
+enum ManagedOffers<'a> {
     Every,
     Listed(Vec<&'a str>),
     NoList,
@@ -871,7 +871,7 @@ impl ManagedOffers<'_> {
     }
 }
 
-pub(crate) fn managed_offers(value: &Value) -> ManagedOffers<'_> {
+fn managed_offers(value: &Value) -> ManagedOffers<'_> {
     let Some(entries) = value.as_list() else {
         return ManagedOffers::NoList;
     };
@@ -892,7 +892,7 @@ pub(crate) fn managed_offers(value: &Value) -> ManagedOffers<'_> {
 /// The hook's judgement of an order with no claim, given the vault's `lane.managed_offers` and the machines the
 /// order's limits bind (read only when an offer is managed). It goes on only when no offer is managed, or when its
 /// limits name machines and none is a managed offer; every other order is skipped, naming why.
-pub(crate) fn judge_unclaimed_order(
+fn judge_unclaimed_order(
     list: &Value,
     bound: impl FnOnce() -> Result<Vec<Id>, Refusal>,
 ) -> Result<HookOutcome, Refusal> {
