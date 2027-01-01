@@ -166,13 +166,30 @@ pub(crate) struct PendingDuplex {
     pub closed_cleanly: bool,
 }
 
+impl PendingDuplex {
+    fn abort_connection(&mut self) {
+        self.conn.abort();
+        if let Some(preview) = &self.preview {
+            preview.discard();
+        }
+        self.closed_cleanly = true;
+    }
+
+    fn abort(&mut self, gate: &mut Gate, action: SocketAction) {
+        self.abort_connection();
+        if action == SocketAction::ReleaseLane && self.plan.terms.stream_lanes {
+            session::release_aborted_lane(gate, &self.ticket);
+            sweep_sockets(gate, None);
+        } else {
+            retire_and_close_generation(gate, self.ticket.socket);
+        }
+    }
+}
+
 impl Drop for PendingDuplex {
     fn drop(&mut self) {
         if !self.closed_cleanly {
-            self.conn.abort();
-            if let Some(preview) = &self.preview {
-                preview.discard();
-            }
+            self.abort_connection();
         }
         wipe(&mut self.codec_state);
         wipe(&mut self.prior_clean);
@@ -370,13 +387,8 @@ fn retire_and_close_generation(gate: &mut Gate, generation: u64) {
 
 /// Closes all live duplex exchanges and all pooled host sockets on Gate shutdown (`Drop`).
 pub(crate) fn shutdown_all(gate: &mut Gate) {
-    let live = std::mem::take(&mut gate.sessions.duplex);
-    for (_, mut pending) in live {
-        pending.conn.abort();
-        if let Some(preview) = &pending.preview {
-            preview.discard();
-        }
-        pending.closed_cleanly = true;
+    for (_, mut pending) in std::mem::take(&mut gate.sessions.duplex) {
+        pending.abort_connection();
     }
     let retired = session::retire_all(gate);
     close_generations(gate, &retired);
@@ -393,29 +405,7 @@ pub(crate) fn abort_for_wait(gate: &mut Gate, inner: HeldId) {
     if let Some(key) = found
         && let Some(mut pending) = gate.sessions.duplex.remove(&key)
     {
-        let generation = pending.ticket.socket;
-        let correlated = pending.plan.terms.correlated();
-        pending.conn.abort();
-        if let Some(preview) = &pending.preview {
-            preview.discard();
-        }
-        pending.closed_cleanly = true;
-        if correlated {
-            session::release_aborted_lane(gate, &pending.ticket);
-            sweep_sockets(gate, None);
-        } else {
-            retire_and_close_generation(gate, generation);
-        }
-    }
-}
-
-trait TermsExt {
-    fn correlated(&self) -> bool;
-}
-
-impl TermsExt for SocketTerms {
-    fn correlated(&self) -> bool {
-        self.stream_lanes
+        pending.abort(gate, SocketAction::ReleaseLane);
     }
 }
 
@@ -627,7 +617,7 @@ pub(crate) fn launch(
             Ok(())
         }
         Err(refusal) => {
-            if plan.terms.correlated() && refusal.word != crate::words::NOT_AVAILABLE_HERE {
+            if plan.terms.stream_lanes && refusal.word != crate::words::NOT_AVAILABLE_HERE {
                 session::release_aborted_lane(gate, &ticket);
                 sweep_sockets(gate, Some(times.authority.0));
             } else {
@@ -796,143 +786,32 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
     for (key, mut pending) in std::mem::take(&mut gate.sessions.duplex) {
         let mut row = match read_intent(&gate.store.snapshot(), &key) {
             Ok(Some(row)) if row.state != IntentState::Closed => row,
-            Ok(_) => {
+            other => {
                 pending.permit.finish(super::ReservationEnd::StartedUnknown);
-                abort_pending(gate, &mut pending);
-                continue;
-            }
-            Err(r) => {
-                pending.permit.finish(super::ReservationEnd::StartedUnknown);
-                abort_pending(gate, &mut pending);
-                receipts.push(Err(r));
+                pending.abort(gate, SocketAction::ReleaseLane);
+                if let Err(r) = other {
+                    receipts.push(Err(r));
+                }
                 continue;
             }
         };
 
-        // Check boot, source row marks, access, binding/login recheck, and SessionBook liveness.
-        if let Err(stop) = check_live_authority(gate, &row, &pending, times) {
-            let sent_any = pending.sent_any;
-            let opened = pending.opened;
-            let socket_action = authority_stop_socket_action(&stop);
-            apply_socket_abort(gate, &mut pending, socket_action);
-            if sent_any || opened {
-                row.used = pending.used.take();
-            }
-            pending
-                .permit
-                .finish(if !sent_any && !matches!(stop, DuplexEndRecord::Unknown) {
-                    super::ReservationEnd::ProvedBeforeSend
-                } else {
-                    super::ReservationEnd::StartedUnknown
-                });
-            receipts.push(finish_duplex(gate, row, stop, None, sent_any, times));
-            continue;
-        }
-
-        let events = pending.conn.poll();
-        let mut outcome: Option<PumpOutcome> = None;
-
-        for event in events {
-            // Recheck authority BEFORE every single response/event!
-            if let Err(stop) = check_live_authority(gate, &row, &pending, times) {
-                let socket = authority_stop_socket_action(&stop);
-                outcome = Some(PumpOutcome::Finish {
-                    end_rec: stop,
-                    finished: None,
-                    sent_any: pending.sent_any,
-                    socket,
-                    cursor: None,
-                });
-                break;
-            }
-
-            match event {
-                DuplexEvent::Open { reused } => {
-                    if pending.opened {
-                        outcome = Some(PumpOutcome::Finish {
-                            end_rec: DuplexEndRecord::Unknown,
-                            finished: None,
-                            sent_any: pending.sent_any,
-                            socket: SocketAction::RetireSocket,
-                            cursor: None,
-                        });
-                        break;
-                    }
-                    pending.opened = true;
-                    let cursor = pending.ticket.cursor.take();
-                    if let Some(done) = step_codec(
-                        gate,
-                        &row,
-                        &mut pending,
-                        CleanEvent::Opened { reused, cursor },
-                        times,
-                    ) {
-                        outcome = Some(done);
-                        break;
-                    }
-                }
-                DuplexEvent::Message(raw_msg) => {
-                    if !pending.opened {
-                        outcome = Some(PumpOutcome::Finish {
-                            end_rec: DuplexEndRecord::Unknown,
-                            finished: None,
-                            sent_any: pending.sent_any,
-                            socket: SocketAction::RetireSocket,
-                            cursor: None,
-                        });
-                        break;
-                    }
-                    let Some(cleaned) = clean_inbound_message(gate, &mut pending, raw_msg) else {
-                        // Secret withheld (single-message or cross-message secret split).
-                        outcome = Some(PumpOutcome::Finish {
-                            end_rec: DuplexEndRecord::Unknown,
-                            finished: None,
-                            sent_any: true,
-                            socket: SocketAction::RetireSocket,
-                            cursor: None,
-                        });
-                        break;
-                    };
-                    if let Some(done) = step_codec(
-                        gate,
-                        &row,
-                        &mut pending,
-                        CleanEvent::Message(cleaned),
-                        times,
-                    ) {
-                        outcome = Some(done);
-                        break;
-                    }
-                }
-                DuplexEvent::End(end) => {
-                    outcome = Some(handle_connection_end(gate, &row, &mut pending, end, times));
-                    break;
-                }
-            }
-        }
-
-        match outcome {
+        match poll_exchange(gate, &row, &mut pending, times) {
             None => {
-                // Still open and waiting for more messages.
                 gate.sessions.duplex.insert(key, pending);
             }
             Some(PumpOutcome::FallbackHttp) => {
-                let frame = pending.frame.clone();
-                let plan = pending.plan.clone();
                 let preview = pending.preview.take();
                 if let Some(preview) = &preview {
                     preview.discard();
                 }
-                let generation = pending.ticket.socket;
-                pending.conn.abort();
-                pending.closed_cleanly = true;
-                retire_and_close_generation(gate, generation);
+                pending.abort(gate, SocketAction::RetireSocket);
                 match fallback_to_http(
                     gate,
                     &pending.permit,
                     row,
-                    &frame,
-                    &plan,
+                    &pending.frame,
+                    &pending.plan,
                     preview,
                     times,
                     None,
@@ -953,12 +832,11 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
                     SocketAction::Keep => {
                         pending.conn.finish();
                         pending.closed_cleanly = true;
-                        let ticket = pending.ticket.clone();
-                        session::finish(gate, &ticket, cursor);
+                        session::finish(gate, &pending.ticket, cursor);
                         sweep_sockets(gate, Some(times.authority.0));
                     }
                     SocketAction::ReleaseLane | SocketAction::RetireSocket => {
-                        apply_socket_abort(gate, &mut pending, socket);
+                        pending.abort(gate, socket);
                     }
                 }
                 if finished.is_some() || sent_any || pending.opened {
@@ -998,46 +876,74 @@ enum PumpOutcome {
     },
 }
 
-fn authority_stop_socket_action(stop: &DuplexEndRecord) -> SocketAction {
-    match stop {
-        DuplexEndRecord::Cancelled { word } if *word == words::SEND_PAST_DEADLINE => {
-            SocketAction::ReleaseLane
+impl PumpOutcome {
+    fn unknown(sent_any: bool) -> Self {
+        Self::Finish {
+            end_rec: DuplexEndRecord::Unknown,
+            finished: None,
+            sent_any,
+            socket: SocketAction::RetireSocket,
+            cursor: None,
         }
-        _ => SocketAction::RetireSocket,
+    }
+
+    fn stopped(end_rec: DuplexEndRecord, sent_any: bool) -> Self {
+        let socket = match &end_rec {
+            DuplexEndRecord::Cancelled { word } if *word == words::SEND_PAST_DEADLINE => {
+                SocketAction::ReleaseLane
+            }
+            _ => SocketAction::RetireSocket,
+        };
+        Self::Finish {
+            end_rec,
+            finished: None,
+            sent_any,
+            socket,
+            cursor: None,
+        }
     }
 }
 
-fn apply_socket_abort(gate: &mut Gate, pending: &mut PendingDuplex, action: SocketAction) {
-    match action {
-        SocketAction::ReleaseLane => abort_pending(gate, pending),
-        SocketAction::RetireSocket | SocketAction::Keep => retire_pending(gate, pending),
+fn poll_exchange(
+    gate: &Gate,
+    row: &IntentRow,
+    pending: &mut PendingDuplex,
+    times: Times,
+) -> Option<PumpOutcome> {
+    if let Err(stop) = check_live_authority(gate, row, pending, times) {
+        return Some(PumpOutcome::stopped(stop, pending.sent_any));
     }
-}
-
-fn abort_pending(gate: &mut Gate, pending: &mut PendingDuplex) {
-    let generation = pending.ticket.socket;
-    let correlated = pending.plan.terms.correlated();
-    pending.conn.abort();
-    if let Some(preview) = &pending.preview {
-        preview.discard();
+    for event in pending.conn.poll() {
+        // Polling and each codec callback can outlive the authority that admitted the send.
+        if let Err(stop) = check_live_authority(gate, row, pending, times) {
+            return Some(PumpOutcome::stopped(stop, pending.sent_any));
+        }
+        let clean = match event {
+            DuplexEvent::Open { reused } if !pending.opened => {
+                pending.opened = true;
+                CleanEvent::Opened {
+                    reused,
+                    cursor: pending.ticket.cursor.take(),
+                }
+            }
+            DuplexEvent::Message(message) if pending.opened => {
+                let Some(message) = clean_inbound_message(gate, pending, message) else {
+                    return Some(PumpOutcome::unknown(true));
+                };
+                CleanEvent::Message(message)
+            }
+            DuplexEvent::End(end) => {
+                return Some(handle_connection_end(gate, row, pending, end, times));
+            }
+            DuplexEvent::Open { .. } | DuplexEvent::Message(_) => {
+                return Some(PumpOutcome::unknown(pending.sent_any));
+            }
+        };
+        if let Some(done) = step_codec(gate, row, pending, clean, times) {
+            return Some(done);
+        }
     }
-    pending.closed_cleanly = true;
-    if correlated {
-        session::release_aborted_lane(gate, &pending.ticket);
-        sweep_sockets(gate, None);
-    } else {
-        retire_and_close_generation(gate, generation);
-    }
-}
-
-fn retire_pending(gate: &mut Gate, pending: &mut PendingDuplex) {
-    let generation = pending.ticket.socket;
-    pending.conn.abort();
-    if let Some(preview) = &pending.preview {
-        preview.discard();
-    }
-    pending.closed_cleanly = true;
-    retire_and_close_generation(gate, generation);
+    None
 }
 
 /// Checks every live authority invariant before processing an event or writing a message.
@@ -1220,13 +1126,7 @@ fn handle_connection_end(
                 Some(PumpOutcome::Finish {
                     end_rec: DuplexEndRecord::Unknown,
                     ..
-                }) => PumpOutcome::Finish {
-                    end_rec: DuplexEndRecord::Unknown,
-                    finished: None,
-                    sent_any: true,
-                    socket: SocketAction::RetireSocket,
-                    cursor: None,
-                },
+                }) => PumpOutcome::unknown(true),
                 Some(PumpOutcome::Finish {
                     end_rec: DuplexEndRecord::Cancelled { word },
                     sent_any,
@@ -1290,7 +1190,6 @@ fn step_codec(
         Err(refusal) => return Some(step_failure(pending.sent_any, refusal.word)),
     };
 
-    // Validate bounds and pure contract invariants.
     let max_msg = pending.plan.max_message_bytes as usize;
     let valid_bounds = output.send.len() <= MAX_MESSAGES_PER_STEP
         && output.state.len() <= MAX_STATE_BYTES
@@ -1305,26 +1204,14 @@ fn step_codec(
         .iter()
         .all(|m| is_clean_bytes(gate, pending.placed.as_ref(), m.as_bytes()))
     {
-        return Some(PumpOutcome::Finish {
-            end_rec: DuplexEndRecord::Unknown,
-            finished: None,
-            sent_any: true,
-            socket: SocketAction::RetireSocket,
-            cursor: None,
-        });
+        return Some(PumpOutcome::unknown(true));
     }
 
     // Validate Terminal answer, combined preview cleanliness, and cursor BEFORE flushing preview
     // events or writing any outbound messages.
     if let StepStatus::Terminal(terminal) = &output.status {
         if !is_clean_bytes(gate, pending.placed.as_ref(), &terminal.finished.answer) {
-            return Some(PumpOutcome::Finish {
-                end_rec: DuplexEndRecord::Unknown,
-                finished: None,
-                sent_any: true,
-                socket: SocketAction::RetireSocket,
-                cursor: None,
-            });
+            return Some(PumpOutcome::unknown(true));
         }
         if let Some(preview) = &pending.preview
             && preview
@@ -1336,38 +1223,19 @@ fn step_codec(
                 )
                 .is_err()
         {
-            return Some(PumpOutcome::Finish {
-                end_rec: DuplexEndRecord::Unknown,
-                finished: None,
-                sent_any: true,
-                socket: SocketAction::RetireSocket,
-                cursor: None,
-            });
+            return Some(PumpOutcome::unknown(true));
         }
         if let Some(cursor) = &terminal.cursor
             && (cursor.len() > MAX_CURSOR_BYTES
                 || !is_clean_bytes(gate, pending.placed.as_ref(), cursor))
         {
-            return Some(PumpOutcome::Finish {
-                end_rec: DuplexEndRecord::Unknown,
-                finished: None,
-                sent_any: true,
-                socket: SocketAction::RetireSocket,
-                cursor: None,
-            });
+            return Some(PumpOutcome::unknown(true));
         }
     }
 
     // Recheck authority after the codec callback and before publishing progress or writing I/O.
     if let Err(stop) = check_live_authority(gate, row, pending, times) {
-        let socket = authority_stop_socket_action(&stop);
-        return Some(PumpOutcome::Finish {
-            end_rec: stop,
-            finished: None,
-            sent_any: pending.sent_any,
-            socket,
-            cursor: None,
-        });
+        return Some(PumpOutcome::stopped(stop, pending.sent_any));
     }
 
     let is_terminal = matches!(output.status, StepStatus::Terminal(_));
@@ -1382,27 +1250,13 @@ fn step_codec(
         );
         pending.preview = Some(preview);
         if published.is_err() {
-            return Some(PumpOutcome::Finish {
-                end_rec: DuplexEndRecord::Unknown,
-                finished: None,
-                sent_any: true,
-                socket: SocketAction::RetireSocket,
-                cursor: None,
-            });
+            return Some(PumpOutcome::unknown(true));
         }
     }
 
-    // Write ordered outbound messages on the admitted duplex lane.
     for msg in output.send {
         if let Err(stop) = check_live_authority(gate, row, pending, times) {
-            let socket = authority_stop_socket_action(&stop);
-            return Some(PumpOutcome::Finish {
-                end_rec: stop,
-                finished: None,
-                sent_any: pending.sent_any,
-                socket,
-                cursor: None,
-            });
+            return Some(PumpOutcome::stopped(stop, pending.sent_any));
         }
         pending
             .permit
@@ -1519,7 +1373,7 @@ pub(crate) fn cancel_duplex(
         } else {
             super::ReservationEnd::ProvedBeforeSend
         });
-        abort_pending(gate, &mut pending);
+        pending.abort(gate, SocketAction::ReleaseLane);
         let Some(mut row) = read_intent(&gate.store.snapshot(), &key)? else {
             return Ok(None);
         };
