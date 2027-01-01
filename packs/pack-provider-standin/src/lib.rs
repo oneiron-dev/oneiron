@@ -66,7 +66,8 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// An account and the handle of its kept login (never a value).
     pub const ACCOUNT: Name = Name::new("provider.standin.account");
-    /// A request that left and was not told yet: what it was about, under the request's own key.
+    /// A request that left, under the create's key or the id of the end or the command: what it was about, and what
+    /// the core said of it.
     pub const REQUEST: Name = Name::new("provider.standin.request");
 }
 
@@ -118,8 +119,6 @@ pub mod words {
     pub const NO_SUCH_ACCOUNT: Name = Name::new("provider.standin.no_such_account");
     /// The port is answered to the pack `compute` alone.
     pub const NOT_THE_SCHEDULER: Name = Name::new("provider.standin.not_the_scheduler");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.standin.not_built");
     /// the stand-in refused the login: connect the account again.
     pub const LOGIN_REFUSED: Name = Name::new("provider.standin.login_refused");
     /// the stand-in refused for its quota, and made nothing.
@@ -134,12 +133,11 @@ pub mod words {
     pub const TOO_LATE: Name = Name::new("provider.standin.too_late");
     /// The create's key does not follow from the offer and the effect.
     pub const WRONG_KEYS: Name = Name::new("provider.standin.wrong_keys");
-    pub const ALL: [Name; 12] = [
+    pub const ALL: [Name; 11] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
         NOT_THE_SCHEDULER,
-        NOT_BUILT,
         LOGIN_REFUSED,
         QUOTA,
         WRONG_ACCOUNT,

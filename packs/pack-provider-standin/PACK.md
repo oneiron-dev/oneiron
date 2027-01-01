@@ -10,4 +10,5 @@ How a box ends: The stand-in ends a box at the time it was made with.
 Everything it makes carries two labels, `oneiron-vault` and `oneiron-lease`. What stands at the provider without them
 is not this vault's, and is never used nor deleted.
 
-This build declares the pack and answers nothing yet: every entry refuses with `provider.standin.not_built`.
+One key makes one box: a create leaves once and never again, whatever became of it. That a box is gone, or was never
+made, is said only when the stand-in says so; until then the answer is that nobody can tell.
