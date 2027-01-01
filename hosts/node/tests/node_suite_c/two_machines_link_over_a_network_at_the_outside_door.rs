@@ -386,6 +386,7 @@ fn the_bytes_of_a_linked_connection_hold_no_part_of_a_marker_that_crossed() {
 
 mod fix_hold {
     use super::*;
+    use crate::tls::TestCa;
     use core_gate::open::Start;
     use core_secret::PublicKey;
     use host_node::door::ws_client::client_tls_config;
@@ -397,12 +398,8 @@ mod fix_hold {
     };
     use host_node::outside::{DoorPath, Given, SharedPath};
     use host_node::{Host, Opening};
-    use rcgen::{
-        BasicConstraints, CertificateParams, DnType, IsCa, Issuer as CaIssuer, KeyPair,
-        KeyUsagePurpose,
-    };
     use rustls::client::Resumption;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+    use rustls::pki_types::{CertificateDer, ServerName};
     use rustls::{
         ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
         StreamOwned,
@@ -501,39 +498,11 @@ mod fix_hold {
     }
 
     fn build_outer_tls_configs() -> (Arc<ClientConfig>, Arc<ServerConfig>) {
-        let ca_key = KeyPair::generate().expect("ca key");
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![
-            KeyUsagePurpose::KeyCertSign,
-            KeyUsagePurpose::DigitalSignature,
-        ];
-        ca_params
-            .distinguished_name
-            .push(DnType::CommonName, "fix-hold-outer-ca");
-        let root_der = ca_params.self_signed(&ca_key).unwrap().der().to_vec();
-        let issuer = CaIssuer::new(ca_params, ca_key);
-
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let leaf_params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
-        let leaf_der = leaf_params
-            .signed_by(&leaf_key, &issuer)
-            .unwrap()
-            .der()
-            .to_vec();
-
+        let TestCa {
+            root_der,
+            server_config,
+        } = TestCa::new("127.0.0.1");
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(Arc::clone(&provider))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![CertificateDer::from(leaf_der)],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-                )
-                .unwrap(),
-        );
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(root_der)).unwrap();
         let mut client_cfg = ClientConfig::builder_with_provider(provider)
@@ -542,7 +511,7 @@ mod fix_hold {
             .with_root_certificates(roots)
             .with_no_client_auth();
         client_cfg.resumption = Resumption::disabled();
-        (Arc::new(client_cfg), server_cfg)
+        (Arc::new(client_cfg), server_config)
     }
 
     #[allow(clippy::type_complexity)]
@@ -1029,7 +998,17 @@ mod fix_hold {
             sent_outbound += 1;
             let snap = wait_poll(&poll_sig, |s| s.turns > prev, "outbound pump turn");
             if snap.poll_out {
-                break snap;
+                // A delayed ACK can free a loopback write even without a peer read.
+                // Only begin the turn count once the same poll stays parked through that window.
+                let (state, changed) = &*poll_sig;
+                let (current, _) = changed
+                    .wait_timeout_while(state.lock().unwrap(), Duration::from_millis(500), |poll| {
+                        *poll == Some(snap)
+                    })
+                    .unwrap();
+                if *current == Some(snap) {
+                    break snap;
+                }
             }
             assert!(sent_outbound < 256, "socket send buffer never blocked");
         };

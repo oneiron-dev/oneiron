@@ -1,13 +1,11 @@
 //! A turn opened in a fresh folder with the kit and no earlier conversation (`clock::turn::run_fresh`): it is shown the
 //! outcome of the one kept turn it is pinned to, whole or cut and said so, and runs only when that turn is the lead's
 //! own, kept, at this tree.
-#[path = "../../src/clock/turn.rs"]
-mod turn;
 
+use crate::turn::{Turn, run_fresh, run_turn};
 use proofs_host::native::{House, in_a_house};
 use proofs_host::program::{kit_env, program, text};
 use serde_json::{Value, json};
-use turn::{Turn, run_fresh, run_turn};
 
 const TREE: &str = "tree-3f9a6c1e";
 const ENTRY: [&str; 2] = ["--model", "entry-model"];

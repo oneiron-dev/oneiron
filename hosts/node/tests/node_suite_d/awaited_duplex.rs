@@ -1,9 +1,8 @@
 //! Real-Gate + real-Host (`Beside(HttpPort)`) + real-TLS/WebSocket integration and property tests
 //! for row `broker-duplex-on-an-awaited-send` using a stand-in, non-Responses two-way codec.
 
-#[allow(dead_code)]
-#[path = "../../../../packs/pack-budget-presets/src/policy.rs"]
-mod policy;
+use crate::tls::TestCa;
+use pack_budget_presets::policy;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -42,10 +41,6 @@ use core_secret::broker::{Binding, Placement};
 use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use host_node::outside::{Beside, HttpPort, Network, Resolver};
 use proptest::prelude::*;
-use rcgen::{
-    BasicConstraints, CertificateParams, DnType, IsCa, Issuer as CaIssuer, KeyPair, KeyUsagePurpose,
-};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -104,59 +99,6 @@ fn unit() -> Unit {
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain test data encodes")
-}
-
-// -----------------------------------------------------------------------------------------------
-// Throw-away TLS CA + scripted WebSocket test server
-// -----------------------------------------------------------------------------------------------
-
-struct TestCa {
-    root_der: Vec<u8>,
-    server_config: Arc<ServerConfig>,
-}
-
-impl TestCa {
-    fn new(host: &str) -> Self {
-        let ca_key = KeyPair::generate().expect("ca key");
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![
-            KeyUsagePurpose::KeyCertSign,
-            KeyUsagePurpose::DigitalSignature,
-        ];
-        ca_params
-            .distinguished_name
-            .push(DnType::CommonName, "standin-test-ca");
-        let root_der = ca_params
-            .self_signed(&ca_key)
-            .expect("self sign ca")
-            .der()
-            .to_vec();
-        let issuer = CaIssuer::new(ca_params, ca_key);
-
-        let leaf_key = KeyPair::generate().expect("leaf key");
-        let leaf_params = CertificateParams::new(vec![host.to_string()]).expect("leaf params");
-        let leaf_cert = leaf_params
-            .signed_by(&leaf_key, &issuer)
-            .expect("sign leaf")
-            .der()
-            .to_vec();
-
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let server_config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("tls versions")
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(leaf_cert)],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-            )
-            .expect("server tls config");
-        Self {
-            root_der,
-            server_config: Arc::new(server_config),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

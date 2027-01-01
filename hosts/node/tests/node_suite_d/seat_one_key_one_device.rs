@@ -1,12 +1,9 @@
 //! The journal of a machine's jobs: one signed request has one unit and one lease, whatever is asked again.
 
-#[path = "../journal/mod.rs"]
-mod journal;
-
+use crate::journal::{ENTRY, Host, id};
 use core_machine::MachineId;
 use core_rows::scope::Moment;
 use host_node::outside::job_journal::*;
-use journal::{ENTRY, Host, id};
 use std::fs;
 
 fn fresh() -> (Host, Journal) {

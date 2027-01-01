@@ -1,12 +1,9 @@
 //! `<program> host update --mode/--pin/--unpin/--status`: when an engine home takes a release.
 
-#[path = "../update/mod.rs"]
-mod update;
-
+use crate::update::{Home, VERSION, chmod, refusal};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::symlink;
-use update::{Home, VERSION, chmod, refusal};
 
 /// The mode is kept in a private file of the engine home; a pin holds everything that is offered, keeps what waits and
 /// gives back the mode before it.

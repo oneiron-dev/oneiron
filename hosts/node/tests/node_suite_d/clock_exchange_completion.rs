@@ -1,9 +1,7 @@
 //! What the clock takes as a turn's answer (`verify_answer_text`): the framed exchange `[oneiron.exchange/1]`, whose
 //! counted fields no quoted text can forge, and the older flat completion.
-#[path = "../../src/clock/turn.rs"]
-mod turn;
 
-use turn::verify_answer_text;
+use crate::turn::verify_answer_text;
 
 /// Counted fields one after another: `3:abc`.
 fn fields<const N: usize>(values: [&str; N]) -> String {

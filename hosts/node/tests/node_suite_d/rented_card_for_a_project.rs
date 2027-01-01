@@ -3,12 +3,8 @@
 //! stand-in that counts every call it gets, and the machine a box is, one that keeps its files in memory: no account, no
 //! cash, no card and no network. Who rents is a person each time: the ticket's carrier proves the rent with his key.
 
-#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
-mod laboratory;
-#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/seats.rs"]
-#[allow(dead_code)]
-mod seats;
-
+use crate::laboratory::{RATE, Scope, bytes, card, end, id, offer_for};
+use crate::seats::{Seats, elsewhere, place};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -24,7 +20,6 @@ use core_pack_api::{
 };
 use host_node::native_job::attempt_key_for;
 use host_node::rental::{self, Admitted, Attempt, Counted, Ledger, Rent};
-use laboratory::{RATE, Scope, bytes, card, end, id, offer_for};
 use pack_budget_presets::policy;
 use pack_budget_presets::verbs::{LIMITS_CHANGE, LIMITS_READ};
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
@@ -33,7 +28,6 @@ use pack_gpu_jobs::forms::all_in::{self, Ask, Offer, Up};
 use pack_gpu_jobs::forms::{names as form, *};
 use pack_gpu_jobs::{keys, ports, verbs, words};
 use proofs_host::{LetIn, LineId, Unit, UnitClass, decode, done};
-use seats::{Seats, elsewhere, place};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 

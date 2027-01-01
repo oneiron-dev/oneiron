@@ -1,11 +1,8 @@
 //! Bytes are promised once, on the volume that takes them. The storage reads, the placing loop and the journal of the
 //! machine that starts the payload judge with one plan.
 
-#[path = "../journal/mod.rs"]
-mod journal;
-#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
-mod laboratory;
-
+use crate::journal::Host;
+use crate::laboratory::{self, Rig, bytes, cancel, facet, id, order, pin, reasons, world};
 use core_base::Id;
 use core_grant::Reach;
 use core_machine::MachineId;
@@ -17,8 +14,6 @@ use host_node::outside::job_journal::volume::{START_ON_VOLUME, Selection, Volume
 use host_node::outside::job_journal::{
     Error, Journal, Probe as Unit, Record, Request as Job, Resource, State,
 };
-use journal::Host;
-use laboratory::{Rig, bytes, cancel, facet, id, order, pin, reasons, world};
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::disk::{self, *};
 use pack_gpu_jobs::fleet::snapshot::{Disk, Mount, Probe, Reading};

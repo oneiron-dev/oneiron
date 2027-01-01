@@ -11,7 +11,6 @@ pub const SYSTEM: &str = "/usr/bin:/bin";
 
 pub struct Shell {
     name: &'static str,
-    /// The variable that moves the shell's configuration, and the variables of a run.
     moved_by: &'static str,
     dir: tempfile::TempDir,
     pub home: PathBuf,
@@ -48,7 +47,6 @@ impl Shell {
         }
     }
 
-    /// A path outside the home.
     pub fn outside(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -74,7 +72,6 @@ impl Shell {
         )
     }
 
-    /// `host init <shell>` with these arguments, in this home.
     pub fn init_in(&self, home: &str, moved: Option<&str>, path: &str, args: &[&str]) -> Said {
         let mut command = self.command(env!("CARGO_BIN_EXE_host-node").as_ref(), home, moved, path);
         command.args(["host", "init", self.name]).args(args);
@@ -85,14 +82,11 @@ impl Shell {
         self.init_in(text(&self.home), moved, path, args)
     }
 
-    /// The lines an interactive shell of the person's writes for `script`.
     pub fn runs(&self, moved: Option<&str>, path: &str, script: &str) -> Vec<String> {
         let program = ["/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin"]
             .iter()
-            .map(|dir| Path::new(dir).join(self.name));
-        let program = program
-            .into_iter()
-            .find(|file| file.exists())
+            .map(|dir| Path::new(dir).join(self.name))
+            .find(|file| file.is_file())
             .expect("the shell is on this machine");
         let mut command = self.command(program.as_os_str(), text(&self.home), moved, path);
         command.args(["-i", "-c", script]);
@@ -101,7 +95,6 @@ impl Shell {
         out.lines().map(String::from).collect()
     }
 
-    /// An `oneiron` in `folder` that says `label`.
     pub fn program(&self, folder: &Path, label: &str) -> PathBuf {
         let file = folder.join("oneiron");
         write(

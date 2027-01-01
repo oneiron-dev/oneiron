@@ -1,4 +1,20 @@
-//! Consolidated `host-node` integration test suite `node_suite_d` (14 modules).
+#[path = "../journal/mod.rs"]
+mod journal;
+#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
+mod laboratory;
+#[path = "../../src/clock/record.rs"]
+mod record;
+#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/seats.rs"]
+#[allow(dead_code)]
+mod seats;
+#[path = "../shell/mod.rs"]
+mod shell;
+#[path = "../support/tls.rs"]
+mod tls;
+#[path = "../../src/clock/turn.rs"]
+mod turn;
+#[path = "../update/mod.rs"]
+mod update;
 
 mod awaited_duplex;
 mod boxed_company_turn;

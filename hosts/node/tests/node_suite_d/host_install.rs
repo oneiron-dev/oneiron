@@ -1,12 +1,9 @@
 //! `<program> host init --to <engine home> [--from <release>]` in a person's home.
 
-#[path = "../update/mod.rs"]
-mod update;
-
+use crate::update::Home;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
-use update::Home;
 
 /// A source that is no program and a home that is no folder of the person's own are refused, and so are words that do not
 /// read: nothing is written.

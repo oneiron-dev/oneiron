@@ -51,12 +51,10 @@ impl Home {
         Home { dir, home }
     }
 
-    /// A path in the engine home.
     pub fn at(&self, name: &str) -> PathBuf {
         self.home.join(".oneiron").join(name)
     }
 
-    /// A path beside the home.
     pub fn beside(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -79,7 +77,6 @@ impl Home {
         refusal(self.update(args).output().unwrap())
     }
 
-    /// The status as JSON: the mode, and the version and the changes of what waits.
     pub fn status(&self) -> Value {
         let status: Value = serde_json::from_str(&self.ok(&["--status", "--json"])).unwrap();
         json!([
@@ -101,7 +98,6 @@ impl Home {
         path
     }
 
-    /// The releases run so far.
     pub fn runs(&self) -> String {
         match fs::read_to_string(self.beside("runs")) {
             Ok(text) => text.replace('\n', " "),
@@ -110,7 +106,6 @@ impl Home {
         }
     }
 
-    /// The offer of the program at `path` with this record.
     pub fn offer_with(&self, path: &Path, record: &str) -> Command {
         let file = self.beside("record.json");
         fs::write(&file, record).unwrap();
@@ -152,15 +147,20 @@ impl Home {
         let (mut found, mut folders) = (BTreeMap::new(), vec![self.home.clone()]);
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(&folder).unwrap() {
-                let (path, meta) = (
-                    entry.as_ref().unwrap().path(),
-                    entry.unwrap().metadata().unwrap(),
-                );
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let meta = entry.metadata().unwrap();
                 if meta.is_dir() {
                     folders.push(path.clone());
                 }
-                let bytes = if meta.is_file() {
-                    fs::read(&path).unwrap_or_default()
+                // Mode 000 is intentional in the unreadable update-mode test.
+                let bytes = if meta.is_file() && meta.mode() & 0o400 != 0 {
+                    fs::read(&path).unwrap()
+                } else if meta.is_symlink() {
+                    fs::read_link(&path)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes()
                 } else {
                     Vec::new()
                 };

@@ -1,4 +1,5 @@
-//! Consolidated `host-node` integration test suite `node_suite_c` (7 modules).
+#[path = "../support/tls.rs"]
+mod tls;
 
 mod a_vault_is_made_with_the_stock_packs_in_force;
 mod company_clock;
