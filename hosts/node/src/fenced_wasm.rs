@@ -2,6 +2,7 @@
 //! the imports, run values, memory and suspended stack belong to a single START.
 
 use crate::fenced_code::GUEST_TRAPPED;
+use crate::fenced_component::{LOOK_EVERY, MEMORY, MESSAGE, OUTPUT, Port, Replay};
 use crate::forms::Forms;
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
@@ -11,7 +12,6 @@ use core_pack_api::runner::{
 use core_pack_api::{ContentHash, ImportAnswer};
 use serde_json::value::RawValue;
 use std::collections::{BTreeSet, VecDeque};
-use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -36,15 +36,8 @@ wasmtime::component::bindgen!({
 });
 
 const COMPONENT: usize = 16 << 20;
-const MEMORY: usize = 32 << 20;
-const MESSAGE: usize = 1 << 20;
-const OUTPUT: usize = 24 << 20;
 const RANDOM: u32 = 64 << 10;
-const LOOK_EVERY: u64 = 10_000_000;
 const CACHE_SIZE: usize = 32;
-const PROOF_MS: u64 = 1_700_000_000_000;
-const PROOF_SEED: u64 = 0x4f6e_6569_726f_6e31;
-
 #[derive(Default)]
 struct Cache {
     entries: VecDeque<(ContentHash, Arc<PackBodyPre<Step>>)>,
@@ -72,7 +65,9 @@ impl WasmComponentFence {
             .relaxed_simd_deterministic(true);
         let mut linker = Linker::<Step>::new(&Engine::new(&config)?);
         let mut root = linker.root();
-        root.func_wrap("clock-now-unix-ms", |store, ()| Ok((store.data().now_ms,)))?;
+        root.func_wrap("clock-now-unix-ms", |store, ()| {
+            Ok((store.data().replay.now_ms,))
+        })?;
         root.func_wrap("random-bytes", |mut store, (length,)| {
             check_time()?;
             Ok((store.data_mut().random_bytes(length),))
@@ -133,7 +128,7 @@ impl WasmComponentFence {
         code: &[u8],
         input: &[u8],
         ctx: Option<&FenceLoadContext<'_>>,
-        port: Arc<Mutex<Port>>,
+        port: Port,
     ) -> wasmtime::Result<(Arc<PackBodyPre<Step>>, Step, Request)> {
         check_time()?;
         wasmtime::ensure!(code.len() <= COMPONENT, "oversize Wasm component");
@@ -163,12 +158,12 @@ impl WasmComponentFence {
     }
 
     fn program(&self, code: &[u8], input: &[u8], ctx: Option<&FenceLoadContext<'_>>) -> Program {
-        let port = Arc::default();
-        let prepared = self.prepare(code, input, ctx, Arc::clone(&port));
+        let port = Port::default();
+        let prepared = self.prepare(code, input, ctx, port.clone());
         // A load error also goes through step, so Runner can take its TrapText.
         let run = async move {
             let (pre, step, request) = prepared?;
-            let budget = step.port.lock().unwrap().fuel;
+            let budget = step.port.fuel();
             let mut store = Store::new(pre.engine(), step);
             store.limiter(|step| &mut step.limits);
             store.set_fuel(budget)?;
@@ -180,7 +175,7 @@ impl WasmComponentFence {
                     .await
             }
             .await;
-            store.data().port.lock().unwrap().fuel = store.get_fuel()?;
+            store.data().port.finish(store.get_fuel()?);
             result
         };
         Program {
@@ -243,27 +238,18 @@ fn check_time() -> wasmtime::Result<()> {
 struct Step {
     forms: Arc<Forms>,
     imports: BTreeSet<Name>,
-    port: Arc<Mutex<Port>>,
+    port: Port,
     limits: StoreLimits,
-    now_ms: u64,
-    seed: u64,
+    replay: Replay,
 }
 
 impl Step {
-    fn new(forms: Arc<Forms>, imports: BTreeSet<Name>, port: Arc<Mutex<Port>>) -> Self {
-        let (now_ms, seed) = run_values().map_or((PROOF_MS, PROOF_SEED), |values| {
-            let first = values
-                .seed
-                .first_chunk()
-                .expect("eight bytes of a run seed");
-            (values.unix_ms, u64::from_le_bytes(*first).max(1))
-        });
+    fn new(forms: Arc<Forms>, imports: BTreeSet<Name>, port: Port) -> Self {
         Self {
             forms,
             imports,
             port,
-            now_ms,
-            seed,
+            replay: Replay::new(run_values()),
             limits: StoreLimitsBuilder::new()
                 .memory_size(MEMORY)
                 .table_elements(10_000)
@@ -279,15 +265,7 @@ impl Step {
         if length > RANDOM {
             return Err("too many random bytes".into());
         }
-        // The same xorshift64 stream as the JavaScript fence.
-        Ok((0..length)
-            .map(|_| {
-                self.seed ^= self.seed << 13;
-                self.seed ^= self.seed >> 7;
-                self.seed ^= self.seed << 17;
-                self.seed as u8
-            })
-            .collect())
+        Ok(self.replay.bytes(length))
     }
 
     fn arguments(&self, name: String, input: String) -> Result<(Name, Vec<u8>, Wire), String> {
@@ -334,14 +312,6 @@ impl Wire {
     }
 }
 
-// Only step polls the future. Never hold this lock across a poll or await.
-#[derive(Default)]
-struct Port {
-    fuel: u64,
-    request: Option<(Name, Vec<u8>)>,
-    answer: Option<ImportAnswer>,
-}
-
 async fn verb_call(
     mut store: StoreContextMut<'_, Step>,
     name: String,
@@ -352,28 +322,19 @@ async fn verb_call(
         Ok(call) => call,
         Err(why) => return Ok((Err(why),)),
     };
-    let port = store.data().port.clone();
-    *port.lock().unwrap() = Port {
-        fuel: store.get_fuel()?,
-        request: Some((verb.clone(), args)),
-        answer: None,
-    };
-    let (answer, budget) = poll_fn(|_| {
-        let mut port = port.lock().unwrap();
-        match port.answer.take() {
-            Some(answer) => Poll::Ready((answer, port.fuel)),
-            None => Poll::Pending,
-        }
-    })
-    .await;
-    store.set_fuel(budget)?;
+    let answer = store
+        .data()
+        .port
+        .clone()
+        .call(&mut store, verb.clone(), args)
+        .await?;
     Ok((wire.reply(&store.data().forms, &verb, answer),))
 }
 
 type Ended = wasmtime::Result<Result<String, String>>;
 
 struct Program {
-    port: Arc<Mutex<Port>>,
+    port: Port,
     run: Option<Pin<Box<dyn Future<Output = Ended> + Send>>>,
     waiting: bool,
     diagnostic: Option<TrapText>,
@@ -401,22 +362,16 @@ impl InProgramGuest for Program {
         if self.waiting != answer.is_some() {
             return self.trap("expected an answer only on resume");
         }
-        *self.port.lock().unwrap() = Port {
-            fuel: *fuel,
-            answer,
-            request: None,
-        };
+        self.port.resume(*fuel, answer);
         let mut cx = Context::from_waker(Waker::noop());
         while *fuel > 0 && !run_expired() {
             let polled = run.as_mut().poll(&mut cx);
             if run_expired() {
                 break;
             }
-            let mut port = self.port.lock().unwrap();
-            *fuel = port.fuel;
+            let event = self.port.take(fuel);
             match polled {
                 Poll::Ready(result) => {
-                    drop(port);
                     return match result {
                         Ok(Ok(text)) if text.len() <= OUTPUT => GuestStep::Done {
                             output: text.into_bytes(),
@@ -430,10 +385,10 @@ impl InProgramGuest for Program {
                     };
                 }
                 Poll::Pending => {
-                    if let Some((import, args)) = port.request.take() {
+                    if let Some(request) = event {
                         self.waiting = true;
                         self.run = Some(run);
-                        return GuestStep::Import { import, args };
+                        return request;
                     }
                     // A fuel interval elapsed: check the deadline and poll again.
                 }

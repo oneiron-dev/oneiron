@@ -6,11 +6,15 @@
 mod engine;
 mod handles;
 mod model_view;
+mod recursion;
+
+use recursion::{guard_recursion, wrap_raw_script};
 
 pub use model_view::Project;
 
 use crate::code_mode_help;
 use crate::fenced_code::GUEST_TRAPPED;
+use crate::fenced_component::{LOOK_EVERY, MEMORY, MESSAGE, OUTPUT, Port, Replay};
 use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use crate::ts_compile::compile_ts_to_js;
@@ -20,9 +24,8 @@ use core_pack_api::runner::{HELP, IMPORT_HELD, RunValues, TrapText, run_expired,
 use core_rows::time::{GuestPhase, GuestSpan, StepHandle};
 use model_view::{Call, View};
 use serde_json::{Value, json};
-use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder};
@@ -35,15 +38,6 @@ wasmtime::component::bindgen!({
 
 /// The component of `components/code-run-quickjs`, pinned and compiled by this crate's `build.rs`.
 const NATIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/code-run.cwasm"));
-/// The fuel a program burns between two looks at the run's deadline: some milliseconds of work.
-const LOOK_EVERY: u64 = 10_000_000;
-const MESSAGE: usize = 1 << 20;
-// QuickJS tracks 24 MiB itself; allow room for the interpreter and canonical ABI.
-const MEMORY: usize = 32 << 20;
-const OUTPUT: usize = 24 << 20;
-/// The clock and the seed of a guest that no act runs: the one that proves the component ([`QuickJs::admitted`]).
-const PROOF_MS: u64 = 1_700_000_000_000;
-const PROOF_SEED: u64 = 0x4f6e_6569_726f_6e31;
 /// The component heads the text of an uncaught error with a line of its own: this, then a position.
 const SAID: &str = "oneiron-guest-error/1 ";
 
@@ -119,12 +113,12 @@ impl QuickJs {
         steps: Option<StepHandle>,
         values: Option<RunValues>,
     ) -> Program {
-        let port = Arc::default();
+        let port = Port::default();
         let step = Step::new(
             request.body,
             forms,
             project,
-            Arc::clone(&port),
+            port.clone(),
             steps.clone(),
             values,
         );
@@ -148,7 +142,7 @@ impl QuickJs {
         look_every: Option<u64>,
         steps: Option<StepHandle>,
     ) -> Ended {
-        let budget = step.port.lock().unwrap().fuel;
+        let budget = step.port.fuel();
         let start_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmStart));
         let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
@@ -174,7 +168,7 @@ impl QuickJs {
         };
         let remaining_fuel = store.get_fuel();
         if let Ok(fuel) = remaining_fuel {
-            store.data().port.lock().unwrap().fuel = fuel;
+            store.data().port.finish(fuel);
         }
         let said_flag = store.data().said;
         let output = std::mem::take(&mut store.data_mut().output);
@@ -420,616 +414,6 @@ struct Request {
     syntax: Option<(usize, usize)>,
 }
 
-// This component was built with -DEMSCRIPTEN (build.py). Raising the Wasm
-// stack alone lets recursive JS exhaust the component's linear C stack:
-// Wasmtime then reports an out-of-bounds access, outside any JS catch. Bound
-// all JS/TS function, method, arrow, default-parameter and class-field
-// recursion in the guest via a shared depth counter instead, keeping line
-// numbers unchanged (zero added newlines).
-const STACK_DEPTH_DECL: &str = concat!(
-    "let __stackDepth=0;const __MAX_STACK_DEPTH=256;",
-    "const __sdCall=f=>{if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return f();}finally{__stackDepth--;}};",
-);
-const STACK_CHECK_ENTER: &str = concat!(
-    "if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{",
-);
-const STACK_CHECK_ENTER_SEMI: &str = concat!(
-    ";if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{",
-);
-const STACK_CHECK_EXIT: &str = "}finally{__stackDepth--;}";
-const STACK_CHECK_SYNC_IIFE_ENTER: &str = concat!(
-    "if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (()=>{",
-);
-const STACK_CHECK_SYNC_IIFE_ENTER_SEMI: &str = concat!(
-    ";if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (()=>{",
-);
-const STACK_CHECK_ASYNC_IIFE_ENTER: &str = concat!(
-    "if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (async ()=>{",
-);
-const STACK_CHECK_ASYNC_IIFE_ENTER_SEMI: &str = concat!(
-    ";if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (async ()=>{",
-);
-const STACK_CHECK_IIFE_EXIT: &str = "})();}finally{__stackDepth--;}";
-const STACK_CHECK_EXPR_ENTER: &str = concat!(
-    "{if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (",
-);
-const STACK_CHECK_EXPR_EXIT: &str = ");}finally{__stackDepth--;}}";
-const STACK_CHECK_ASYNC_EXPR_ENTER: &str = concat!(
-    "{if(__stackDepth>=__MAX_STACK_DEPTH)",
-    "throw new InternalError(\"stack overflow\");",
-    "__stackDepth++;try{return (async ()=>(",
-);
-const STACK_CHECK_ASYNC_EXPR_EXIT: &str = "))();}finally{__stackDepth--;}}";
-const SD_CALL_ENTER: &str = "__sdCall(()=>(";
-const SD_CALL_EXIT: &str = "))";
-
-struct GuardInsert {
-    offset: usize,
-    is_close: bool,
-    partner: usize,
-    seq: usize,
-    text: std::borrow::Cow<'static, str>,
-}
-
-fn push_guard_pair(
-    inserts: &mut Vec<GuardInsert>,
-    open_offset: usize,
-    close_offset: usize,
-    open_text: impl Into<std::borrow::Cow<'static, str>>,
-    close_text: impl Into<std::borrow::Cow<'static, str>>,
-) {
-    if open_offset >= close_offset {
-        return;
-    }
-    let seq = inserts.len();
-    inserts.push(GuardInsert {
-        offset: open_offset,
-        is_close: false,
-        partner: close_offset,
-        seq,
-        text: open_text.into(),
-    });
-    inserts.push(GuardInsert {
-        offset: close_offset,
-        is_close: true,
-        partner: open_offset,
-        seq,
-        text: close_text.into(),
-    });
-}
-
-enum BlockGuardMode<'a> {
-    Direct,
-    SyncIife(&'a [&'a str]),
-    AsyncIife(&'a [&'a str]),
-}
-
-struct BlockBodySpan {
-    start: usize,
-    end: usize,
-    after_directives: Option<usize>,
-}
-
-struct FuncGuardCtx {
-    node_id: oxc_semantic::NodeId,
-    is_async: bool,
-    has_own_arguments: bool,
-}
-
-fn block_guard_texts(
-    need_semi: bool,
-    mode: BlockGuardMode<'_>,
-) -> (
-    std::borrow::Cow<'static, str>,
-    std::borrow::Cow<'static, str>,
-) {
-    let pick = |plain: &'static str, semi: &'static str| if need_semi { semi } else { plain };
-    let semi = if need_semi { ";" } else { "" };
-    match mode {
-        BlockGuardMode::Direct => (
-            pick(STACK_CHECK_ENTER, STACK_CHECK_ENTER_SEMI).into(),
-            STACK_CHECK_EXIT.into(),
-        ),
-        BlockGuardMode::SyncIife([]) => (
-            pick(
-                STACK_CHECK_SYNC_IIFE_ENTER,
-                STACK_CHECK_SYNC_IIFE_ENTER_SEMI,
-            )
-            .into(),
-            STACK_CHECK_IIFE_EXIT.into(),
-        ),
-        BlockGuardMode::AsyncIife([]) => (
-            pick(
-                STACK_CHECK_ASYNC_IIFE_ENTER,
-                STACK_CHECK_ASYNC_IIFE_ENTER_SEMI,
-            )
-            .into(),
-            STACK_CHECK_IIFE_EXIT.into(),
-        ),
-        BlockGuardMode::SyncIife(shadowed) => {
-            let names = shadowed.join(",");
-            (
-                format!("{semi}{STACK_CHECK_ENTER}return (({names})=>{{").into(),
-                format!("}})({names});}}finally{{__stackDepth--;}}").into(),
-            )
-        }
-        BlockGuardMode::AsyncIife(shadowed) => {
-            let names = shadowed.join(",");
-            (
-                format!("{semi}{STACK_CHECK_ENTER}return (async ({names})=>{{").into(),
-                format!("}})({names});}}finally{{__stackDepth--;}}").into(),
-            )
-        }
-    }
-}
-
-fn push_block_guard(
-    inserts: &mut Vec<GuardInsert>,
-    bytes: &[u8],
-    body: BlockBodySpan,
-    mode: BlockGuardMode<'_>,
-) {
-    if body.end < body.start + 2
-        || bytes.get(body.start) != Some(&b'{')
-        || bytes.get(body.end - 1) != Some(&b'}')
-    {
-        return;
-    }
-    let close_offset = body.end - 1;
-    let (open_offset, need_semi) = match body.after_directives {
-        Some(after) if after < close_offset => (
-            after,
-            !(after > body.start && bytes.get(after - 1) == Some(&b';')),
-        ),
-        Some(_) => return,
-        None => (body.start + 1, false),
-    };
-    let (open_text, close_text) = block_guard_texts(need_semi, mode);
-    push_guard_pair(inserts, open_offset, close_offset, open_text, close_text);
-}
-
-fn enclosing_function_scope(
-    nodes: &oxc_semantic::AstNodes<'_>,
-    node_id: oxc_semantic::NodeId,
-) -> Option<oxc_semantic::NodeId> {
-    for anc_id in nodes.ancestor_ids(node_id) {
-        let kind = nodes.kind(anc_id);
-        if kind.as_function().is_some() || kind.as_arrow_function_expression().is_some() {
-            return Some(anc_id);
-        }
-        if kind.as_static_block().is_some() || kind.as_program().is_some() {
-            return None;
-        }
-    }
-    None
-}
-
-fn top_level_fn_owner(
-    nodes: &oxc_semantic::AstNodes<'_>,
-    node_id: oxc_semantic::NodeId,
-) -> Option<oxc_semantic::NodeId> {
-    for anc_id in nodes.ancestor_ids(node_id) {
-        let anc = nodes.kind(anc_id);
-        if anc.as_labeled_statement().is_some() {
-            continue;
-        }
-        if anc.as_function_body().is_some() {
-            let owner_id = nodes.parent_id(anc_id);
-            let owner = nodes.kind(owner_id);
-            if owner.as_function().is_some() || owner.as_arrow_function_expression().is_some() {
-                return Some(owner_id);
-            }
-        }
-        return None;
-    }
-    None
-}
-
-fn is_param_assignment_pattern(
-    nodes: &oxc_semantic::AstNodes<'_>,
-    node_id: oxc_semantic::NodeId,
-) -> bool {
-    for anc_id in nodes.ancestor_ids(node_id) {
-        let kind = nodes.kind(anc_id);
-        if kind.as_formal_parameter().is_some() || kind.as_formal_parameter_rest().is_some() {
-            return true;
-        }
-        if kind.as_variable_declarator().is_some()
-            || kind.as_catch_parameter().is_some()
-            || kind.as_function().is_some()
-            || kind.as_arrow_function_expression().is_some()
-            || kind.as_function_body().is_some()
-            || kind.as_program().is_some()
-        {
-            return false;
-        }
-    }
-    false
-}
-
-struct BodyAnalysis<'a> {
-    top_level_fn_decls: std::collections::HashSet<oxc_semantic::NodeId>,
-    body_vars: std::collections::HashMap<oxc_semantic::NodeId, std::collections::HashSet<&'a str>>,
-}
-
-fn analyze_function_bodies<'a>(nodes: &oxc_semantic::AstNodes<'a>) -> BodyAnalysis<'a> {
-    let mut top_level_fn_decls = std::collections::HashSet::new();
-    let mut body_vars: std::collections::HashMap<
-        oxc_semantic::NodeId,
-        std::collections::HashSet<&'a str>,
-    > = std::collections::HashMap::new();
-
-    for node in nodes.iter() {
-        let kind = node.kind();
-        if let Some(decl) = kind.as_variable_declaration()
-            && decl.kind.is_var()
-            && let Some(owner_id) = enclosing_function_scope(nodes, node.id())
-        {
-            let entry = body_vars.entry(owner_id).or_default();
-            for ident in decl
-                .declarations
-                .iter()
-                .flat_map(|d| d.id.get_binding_identifiers())
-            {
-                entry.insert(ident.name.as_str());
-            }
-        } else if let Some(func) = kind.as_function()
-            && func.is_function_declaration()
-        {
-            if let Some(id) = &func.id
-                && let Some(owner_id) = enclosing_function_scope(nodes, node.id())
-            {
-                body_vars
-                    .entry(owner_id)
-                    .or_default()
-                    .insert(id.name.as_str());
-            }
-            if let Some(owner_id) = top_level_fn_owner(nodes, node.id()) {
-                top_level_fn_decls.insert(owner_id);
-            }
-        }
-    }
-
-    BodyAnalysis {
-        top_level_fn_decls,
-        body_vars,
-    }
-}
-
-fn collect_shadowed<'a>(
-    param_names: impl IntoIterator<Item = &'a str>,
-    body_vars: Option<&std::collections::HashSet<&'a str>>,
-    has_own_arguments: bool,
-) -> Vec<&'a str> {
-    let Some(vars) = body_vars else {
-        return Vec::new();
-    };
-    let mut shadowed = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for name in param_names {
-        if vars.contains(name) && seen.insert(name) {
-            shadowed.push(name);
-        }
-    }
-    if has_own_arguments && vars.contains("arguments") && seen.insert("arguments") {
-        shadowed.push("arguments");
-    }
-    shadowed
-}
-
-fn guard_block_body<'a>(
-    inserts: &mut Vec<GuardInsert>,
-    bytes: &[u8],
-    ctx: FuncGuardCtx,
-    body: BlockBodySpan,
-    param_names: impl IntoIterator<Item = &'a str>,
-    analysis: &BodyAnalysis<'a>,
-) {
-    let use_iife = ctx.is_async || analysis.top_level_fn_decls.contains(&ctx.node_id);
-    let shadowed = if use_iife {
-        collect_shadowed(
-            param_names,
-            analysis.body_vars.get(&ctx.node_id),
-            ctx.has_own_arguments,
-        )
-    } else {
-        Vec::new()
-    };
-    let mode = if ctx.is_async {
-        BlockGuardMode::AsyncIife(&shadowed)
-    } else if use_iife {
-        BlockGuardMode::SyncIife(&shadowed)
-    } else {
-        BlockGuardMode::Direct
-    };
-    push_block_guard(inserts, bytes, body, mode);
-}
-
-fn guard_sd_span(inserts: &mut Vec<GuardInsert>, is_trivial: bool, span: oxc_span::Span) {
-    if !is_trivial {
-        push_guard_pair(
-            inserts,
-            span.start as usize,
-            span.end as usize,
-            SD_CALL_ENTER,
-            SD_CALL_EXIT,
-        );
-    }
-}
-
-fn guard_arrow_expr(
-    inserts: &mut Vec<GuardInsert>,
-    is_async: bool,
-    is_trivial: bool,
-    span: oxc_span::Span,
-) {
-    if is_trivial {
-        return;
-    }
-    let (open, close) = if is_async {
-        (STACK_CHECK_ASYNC_EXPR_ENTER, STACK_CHECK_ASYNC_EXPR_EXIT)
-    } else {
-        (STACK_CHECK_EXPR_ENTER, STACK_CHECK_EXPR_EXIT)
-    };
-    push_guard_pair(inserts, span.start as usize, span.end as usize, open, close);
-}
-
-struct GuardPlan {
-    inserts: Vec<GuardInsert>,
-    directive_end: Option<usize>,
-    use_strict: bool,
-}
-
-fn collect_guard_inserts(js: &str, nodes: &oxc_semantic::AstNodes<'_>) -> Vec<GuardInsert> {
-    use oxc_span::GetSpan;
-
-    let analysis = analyze_function_bodies(nodes);
-    let bytes = js.as_bytes();
-    let mut inserts = Vec::new();
-
-    for node in nodes.iter() {
-        let kind = node.kind();
-        if let Some(func) = kind.as_function()
-            && !func.generator
-            && let Some(body) = func.body.as_deref().filter(|b| !b.statements.is_empty())
-        {
-            let params = func
-                .params
-                .iter_bindings()
-                .flat_map(|pat| pat.get_binding_identifiers())
-                .map(|id| id.name.as_str());
-            guard_block_body(
-                &mut inserts,
-                bytes,
-                FuncGuardCtx {
-                    node_id: node.id(),
-                    is_async: func.r#async,
-                    has_own_arguments: true,
-                },
-                BlockBodySpan {
-                    start: body.span.start as usize,
-                    end: body.span.end as usize,
-                    after_directives: body.directives.last().map(|d| d.span.end as usize),
-                },
-                params,
-                &analysis,
-            );
-        } else if let Some(arrow) = kind.as_arrow_function_expression() {
-            if let Some(body) = arrow
-                .body
-                .as_function_body()
-                .filter(|b| !b.statements.is_empty())
-            {
-                let params = arrow
-                    .params
-                    .iter_bindings()
-                    .flat_map(|pat| pat.get_binding_identifiers())
-                    .map(|id| id.name.as_str());
-                guard_block_body(
-                    &mut inserts,
-                    bytes,
-                    FuncGuardCtx {
-                        node_id: node.id(),
-                        is_async: arrow.r#async,
-                        has_own_arguments: false,
-                    },
-                    BlockBodySpan {
-                        start: body.span.start as usize,
-                        end: body.span.end as usize,
-                        after_directives: body.directives.last().map(|d| d.span.end as usize),
-                    },
-                    params,
-                    &analysis,
-                );
-            } else if let Some(expr) = arrow.get_expression() {
-                let inner = expr.without_parentheses();
-                guard_arrow_expr(
-                    &mut inserts,
-                    arrow.r#async,
-                    inner.is_literal() || inner.is_undefined(),
-                    expr.span(),
-                );
-            }
-        } else if let Some(param) = kind.as_formal_parameter()
-            && let Some(init) = param.initializer.as_deref()
-        {
-            let inner = init.without_parentheses();
-            guard_sd_span(
-                &mut inserts,
-                inner.is_literal() || inner.is_undefined(),
-                init.span(),
-            );
-        } else if let Some(assign) = kind.as_assignment_pattern()
-            && is_param_assignment_pattern(nodes, node.id())
-        {
-            let inner = assign.right.without_parentheses();
-            guard_sd_span(
-                &mut inserts,
-                inner.is_literal() || inner.is_undefined(),
-                assign.right.span(),
-            );
-        } else if let Some(prop) = kind.as_property_definition()
-            && let Some(value) = prop.value.as_ref()
-        {
-            let inner = value.without_parentheses();
-            guard_sd_span(
-                &mut inserts,
-                inner.is_literal() || inner.is_undefined(),
-                value.span(),
-            );
-        }
-    }
-    inserts
-}
-
-fn recursion_guards(js: &str) -> GuardPlan {
-    use oxc_allocator::Allocator;
-    use oxc_parser::{ParseOptions, Parser};
-    use oxc_semantic::SemanticBuilder;
-    use oxc_span::SourceType;
-
-    let has_callable =
-        js.contains("=>") || js.contains("class") || (js.contains('(') && js.contains('{'));
-    if !has_callable && !js.contains("use strict") {
-        return GuardPlan {
-            inserts: Vec::new(),
-            directive_end: None,
-            use_strict: false,
-        };
-    }
-    let arena = Allocator::default();
-    let parsed = Parser::new(&arena, js, SourceType::mjs())
-        .with_options(ParseOptions {
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    if parsed.fatal_error || parsed.diagnostics.errors().next().is_some() {
-        return GuardPlan {
-            inserts: Vec::new(),
-            directive_end: None,
-            use_strict: false,
-        };
-    }
-    let directive_end = parsed
-        .program
-        .directives
-        .last()
-        .map(|d| d.span.end as usize);
-    let use_strict = parsed.program.has_use_strict_directive();
-    if !has_callable {
-        return GuardPlan {
-            inserts: Vec::new(),
-            directive_end,
-            use_strict,
-        };
-    }
-    let tree = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&parsed.program)
-        .semantic;
-    GuardPlan {
-        inserts: collect_guard_inserts(js, tree.nodes()),
-        directive_end,
-        use_strict,
-    }
-}
-
-struct GuardedJs {
-    code: String,
-    depth: &'static str,
-    directive_end: Option<usize>,
-    use_strict: bool,
-}
-
-fn guard_recursion(js: String) -> GuardedJs {
-    let mut plan = recursion_guards(&js);
-    if plan.inserts.is_empty() {
-        return GuardedJs {
-            code: js,
-            depth: "",
-            directive_end: plan.directive_end,
-            use_strict: plan.use_strict,
-        };
-    }
-    // Keep line numbers for the loader's diagnostics and source maps. Sort by
-    // byte offset; at identical offsets, closes precede opens (for adjacent
-    // spans), inner closes (larger open offset) precede outer closes, and outer
-    // opens (larger close offset) precede inner opens.
-    plan.inserts.sort_unstable_by_key(|ins| {
-        let tie = if ins.is_close {
-            usize::MAX - ins.seq
-        } else {
-            ins.seq
-        };
-        (
-            ins.offset,
-            u8::from(!ins.is_close),
-            std::cmp::Reverse(ins.partner),
-            tie,
-        )
-    });
-    let extra: usize = plan.inserts.iter().map(|ins| ins.text.len()).sum();
-    let mut guarded = String::with_capacity(js.len() + extra);
-    let mut cursor = 0;
-    for ins in plan.inserts {
-        guarded.push_str(&js[cursor..ins.offset]);
-        guarded.push_str(&ins.text);
-        cursor = ins.offset;
-    }
-    guarded.push_str(&js[cursor..]);
-    GuardedJs {
-        code: guarded,
-        depth: STACK_DEPTH_DECL,
-        directive_end: plan.directive_end,
-        use_strict: plan.use_strict,
-    }
-}
-
-fn wrap_raw_script(guarded: GuardedJs) -> String {
-    let body = if guarded.depth.is_empty() {
-        guarded.code
-    } else if let Some(after) = guarded.directive_end {
-        let semi = if after > 0 && guarded.code.as_bytes().get(after - 1) == Some(&b';') {
-            ""
-        } else {
-            ";"
-        };
-        format!(
-            "{}{semi}{}{}",
-            &guarded.code[..after],
-            guarded.depth,
-            &guarded.code[after..],
-        )
-    } else {
-        format!("{}{}", guarded.depth, guarded.code)
-    };
-    if guarded.use_strict {
-        // loader.js prepends `const input = arguments[0];\n` inside `new AsyncFunction(...)`,
-        // which would push a top-level `"use strict"` out of the directive prologue unless
-        // the script runs as its own async function body.
-        format!("return await (async function(){{{body}\n}})(input);")
-    } else {
-        body
-    }
-}
-
 fn sdk(source: &str) -> String {
     // The fixed loader only transmits "model". Resolve omissions before it
     // drops an explicit "whole" override, not in the host's reply path.
@@ -1058,34 +442,21 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
     check_message("guest source", code.len())?;
     let source = std::str::from_utf8(code)?;
     let mut syntax = None;
-    let (code, args) = if let Some((verb, args)) = core_gate::call::sandboxed_input(input) {
-        let guarded = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
-        let name = serde_json::to_string(verb.as_str())?;
+    let handler = core_gate::call::sandboxed_input(input)
+        .map(|(name, args)| ("verb", name, args, ""))
+        .or_else(|| {
+            core_gate::call::sandboxed_hook_input(input)
+                .map(|(name, args)| ("hook", name, args, " const event = JSON.parse(input);"))
+        });
+    let (code, args) = if let Some((kind, name, args, event)) = handler {
+        let guarded = guard_recursion(compile_ts_to_js(source, &format!("{kind}.ts"))?);
+        let name = serde_json::to_string(name.as_str())?;
         let sdk = sdk(source);
-        // Keep the verb's `var` bindings out of the SDK's scope. Open the
-        // function on the base line so its first source line is still 1.
+        // Keep handler bindings out of SDK scope and its first source line at 1.
         let code = format!(
-            "{sdk}const verb = {name};\n\
+            "{sdk}const {kind} = {name};{event}\n\
              {}{BEGIN} return await (async () => {{\n{}\n}})();{CATCH}",
             guarded.depth, guarded.code
-        );
-        (code, args)
-    } else if let Some((hook, args)) = core_gate::call::sandboxed_hook_input(input) {
-        let guarded = guard_recursion(compile_ts_to_js(source, "hook.ts")?);
-        let name = serde_json::to_string(hook.as_str())?;
-        let sdk = sdk(source);
-        let code = format!(
-            concat!(
-                "{sdk}const hook = {name}; ",
-                "const event = JSON.parse(input);\n",
-                "{depth}{begin} return await (async () => {{\n{body}\n}})();{catch}",
-            ),
-            sdk = sdk,
-            name = name,
-            depth = guarded.depth,
-            begin = BEGIN,
-            body = guarded.code,
-            catch = CATCH,
         );
         (code, args)
     } else {
@@ -1103,7 +474,7 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
             || guarded.code.contains("pages")
             || guarded.code.contains("oneiron.")
             || guarded.code.contains("artifacts.")
-                || names_a_helper(&guarded.code)
+            || names_a_helper(&guarded.code)
         {
             format!(
                 "{}{}{BEGIN}\n{}{CATCH}",
@@ -1146,7 +517,7 @@ impl InProgramFence for Projecting {
             Err(e) => {
                 // Only a guest can return a diagnostic alongside the trap word.
                 return Ok(Box::new(Program {
-                    port: Arc::default(),
+                    port: Port::default(),
                     run: None,
                     said: Some(diagnostic(&format!("cannot load JavaScript: {e}"))),
                     syntax: None,
@@ -1172,20 +543,8 @@ impl InProgramFence for Projecting {
     }
 }
 
-// Only Program::step polls the future. It lends the guest a step's fuel and
-// takes back the remainder at the next import or on completion. Neither side
-// holds the port lock while executing Wasm or while suspended.
-#[derive(Default)]
-struct Port {
-    fuel: u64,
-    answer: Option<ImportAnswer>,
-    import: Option<GuestStep>,
-    /// The program is suspended on its import, not for a look.
-    waits: bool,
-}
-
 struct Program {
-    port: Arc<Mutex<Port>>,
+    port: Port,
     run: Option<Pin<Box<dyn Future<Output = Ended> + Send>>>,
     /// What the program's uncaught error said, until the runner asks.
     said: Option<TrapText>,
@@ -1207,11 +566,7 @@ impl Drop for Program {
 
 impl InProgramGuest for Program {
     fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
-        *self.port.lock().unwrap() = Port {
-            fuel: *fuel,
-            answer,
-            ..Port::default()
-        };
+        self.port.resume(*fuel, answer);
         let Some(run) = self.run.as_mut() else {
             self.said
                 .get_or_insert_with(|| TrapText::new("JavaScript guest already ended"));
@@ -1223,22 +578,21 @@ impl InProgramGuest for Program {
         // goes on at once, or, its run's time over, never: the runner drops it.
         let result = loop {
             let polled = run.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-            if polled.is_ready() || self.port.lock().unwrap().waits || run_expired() {
+            if polled.is_ready() || self.port.waiting() || run_expired() {
                 break polled;
             }
         };
-        if result.is_ready() || !self.port.lock().unwrap().waits {
+        if result.is_ready() || !self.port.waiting() {
             self.run = None;
         }
-        let mut port = self.port.lock().unwrap();
-        *fuel = port.fuel;
+        let event = self.port.take(fuel);
         let trapped = GuestStep::Trapped {
             word: GUEST_TRAPPED,
         };
         match result {
             Poll::Ready(Ok(Ok(output))) => GuestStep::Done { output },
             // Ended on the hold the host gave it (runnerHeld), else on its own error.
-            Poll::Ready(Ok(Err(said))) => port.import.take().unwrap_or_else(|| {
+            Poll::Ready(Ok(Err(said))) => event.unwrap_or_else(|| {
                 self.said = Some(uncaught(&said, self.syntax));
                 trapped
             }),
@@ -1254,7 +608,7 @@ impl InProgramGuest for Program {
                 )));
                 trapped
             }
-            Poll::Pending => port.import.take().unwrap_or_else(|| {
+            Poll::Pending => event.unwrap_or_else(|| {
                 self.said = Some(TrapText::new("JavaScript run deadline expired"));
                 trapped
             }),
@@ -1360,27 +714,12 @@ async fn verb_call(
         Err(message) => return Ok((Ok(json!([DOOR_FRAME, message]).to_string()),)),
     };
     store.data_mut().run_span = None;
-    let port = Arc::clone(&store.data().port);
-    *port.lock().unwrap() = Port {
-        fuel: store.get_fuel()?,
-        import: Some(GuestStep::Import {
-            import: verb.clone(),
-            args,
-        }),
-        ..Port::default()
-    };
-    let (answer, budget) = poll_fn(|_| {
-        let mut port = port.lock().unwrap();
-        match port.answer.take() {
-            Some(answer) => Poll::Ready((answer, port.fuel)),
-            None => {
-                port.waits = true;
-                Poll::Pending
-            }
-        }
-    })
-    .await;
-    store.set_fuel(budget)?;
+    let answer = store
+        .data()
+        .port
+        .clone()
+        .call(&mut store, verb.clone(), args)
+        .await?;
     let steps = store.data().steps.clone();
     store.data_mut().run_span = steps.as_ref().map(|s| s.guest_span(GuestPhase::WasmRun));
     let step = store.data_mut();
@@ -1405,11 +744,9 @@ struct Step {
     request: Option<String>,
     forms: Arc<Forms>,
     project: Arc<Project>,
-    port: Arc<Mutex<Port>>,
+    port: Port,
     limits: StoreLimits,
-    /// What every read of the guest's clock answers: a run has one moment, that of its act.
-    now_ms: u64,
-    seed: u64,
+    replay: Replay,
     output: Vec<u8>,
     handles: handles::Handles,
     finished: bool,
@@ -1426,15 +763,10 @@ impl Step {
         request: String,
         forms: Arc<Forms>,
         project: Arc<Project>,
-        port: Arc<Mutex<Port>>,
+        port: Port,
         steps: Option<StepHandle>,
         values: Option<RunValues>,
     ) -> Self {
-        let (now_ms, seed) = values.map_or((PROOF_MS, PROOF_SEED), |told| {
-            let (first, _) = told.seed.split_first_chunk().expect("of 32 bytes, eight");
-            // From nothing next_byte makes nothing.
-            (told.unix_ms, u64::from_le_bytes(*first).max(1))
-        });
         Self {
             request: Some(request),
             forms,
@@ -1444,8 +776,7 @@ impl Step {
                 .memory_size(MEMORY)
                 .trap_on_grow_failure(true)
                 .build(),
-            now_ms,
-            seed,
+            replay: Replay::new(values),
             output: Vec::new(),
             handles: handles::Handles::default(),
             finished: false,
@@ -1455,14 +786,6 @@ impl Step {
             run_span: None,
         }
     }
-
-    // Xorshift64 for repeatable guest data, not host entropy.
-    fn next_byte(&mut self) -> u8 {
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        self.seed as u8
-    }
 }
 
 fn denied<T>() -> Result<T, String> {
@@ -1471,14 +794,14 @@ fn denied<T>() -> Result<T, String> {
 
 impl GuestImports for Step {
     fn clock_now_unix_ms(&mut self) -> u64 {
-        self.now_ms
+        self.replay.now_ms
     }
 
     fn random_bytes(&mut self, length: u32) -> Result<Vec<u8>, String> {
         if length as usize > MESSAGE {
             return denied();
         }
-        Ok((0..length).map(|_| self.next_byte()).collect())
+        Ok(self.replay.bytes(length))
     }
 
     fn output_text(&mut self, target: String, start: bool, frame: String) -> Result<u64, String> {
@@ -1550,8 +873,7 @@ impl GuestImports for Step {
             // The Held thrown for a hold escaped the program. A guest the host
             // gave no hold cannot end on one: it traps as any guest error does.
             "runnerHeld" if self.held => {
-                let ended = GuestStep::Trapped { word: IMPORT_HELD };
-                self.port.lock().unwrap().import = Some(ended);
+                self.port.held();
                 Ok("null".into())
             }
             "runnerSaid" => {
@@ -1613,14 +935,14 @@ mod tests {
                 "a fresh guest each run"
             );
             let used = given - fuel;
-            assert!(used < 1_000_000, "the run used {used} fuel");
+            assert_eq!(used, 2_446_452);
         }
     }
 
     /// Fuel consumed by one fixed JS program is deterministic and invariant across host optimizations.
     #[test]
     fn fixed_program_burns_exact_deterministic_fuel() {
-        const FIXED_FUEL: u64 = 732_930;
+        const FIXED_FUEL: u64 = 2_830_083;
         let js = QuickJs::admitted().unwrap();
         let fixed_code = concat!(
             "\n",

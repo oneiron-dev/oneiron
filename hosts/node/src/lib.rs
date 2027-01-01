@@ -31,6 +31,7 @@ pub mod code_mode_help;
 pub mod detached;
 pub mod door;
 pub mod fenced_code;
+mod fenced_component;
 pub mod fenced_js;
 pub mod fenced_wasm;
 pub mod forms;
@@ -716,12 +717,6 @@ struct Handed {
 /// moves nothing, as a word for no hand-over.
 const FLYING_KEPT: usize = 64;
 
-/// THE WAIT FOLLOWS THE COST (row m3-first-hook-after-a-fill-in-time): an unanswered hand-over is not made again
-/// before this many times what making and sending it held the loop (within the carriage's pauses). A whole vault of
-/// 190000 units held A's loop 6 to 7 s a hand-over, and made again at 1, 2 and 4 s while the other machine applied
-/// it, it held the door three times in one hook start (19.29 s); a hand-over of a few units waits the first pause.
-const AGAIN_PER_COST: u64 = 10;
-
 impl Handed {
     /// The moment the loop turns for this machine again with no new commit: the end of the pause after a refusal, or
     /// of the wait for the other machine's word for a lot or at `commit`.
@@ -731,9 +726,8 @@ impl Handed {
         }
         match self.sent {
             None => (self.retry_at > 0).then_some(Moment(self.retry_at)),
-            Some(sent) => (self.applied.is_none_or(|applied| applied < sent)
-                && self.applied != Some(commit))
-            .then_some(Moment(self.again_at)),
+            Some(sent) => (self.applied < Some(sent) && self.applied != Some(commit))
+                .then_some(Moment(self.again_at)),
         }
     }
 }
@@ -1764,15 +1758,9 @@ impl Host {
             .map(|()| sent)
     }
 
-    /// The loop's side of `send_to`: at most [`Carriage::machines_a_turn`] machines met are looked at, from where the
-    /// last turn stopped; each whose pause after a refusal is over is handed what the Gate says it is owed now
-    /// (`Gate::units_for`) with the frames owed to it. The Gate is asked again after a commit, and at one commit
-    /// until that machine said it applied the units handed at it: the path's taking them moves nothing, and while
-    /// its word is not in the same units are handed again after a wait that doubles as the pause does. A refusal of
-    /// the interactive send keeps everything owed and starts or doubles that machine's pause. A full
-    /// bulk lane defers only the pieces. A few changes leave in the turn after each commit, even
-    /// when the turn yields to the door ([`Handed::owes_few`]). While serving, a larger hand-over
-    /// leaves one lot a turn and waits for a word when enough lots are under way ([`handover::Sending`]).
+    /// Rotate among ready peers. The path accepting a pass does not advance the
+    /// applied base. Only a peer acknowledgement can do that. A refused interactive
+    /// send retains all frames, while a full bulk lane defers only its pieces.
     fn carry_out(
         &mut self,
         carry: Carry,
@@ -1785,10 +1773,6 @@ impl Host {
             self.gate.seq(),
             self.carriage,
         );
-        let doubled = |ms: u64| {
-            ms.saturating_mul(2)
-                .clamp(carriage.first_pause_ms, carriage.longest_pause_ms)
-        };
         let (machines, mut sent) = self.machines_to_carry_to(me, now, carry);
         let serving = self.serving.load(std::sync::atomic::Ordering::SeqCst);
         // Even a succession of turns that yield to the door must rotate among ready peers.
@@ -1809,29 +1793,17 @@ impl Host {
             if now.authority.0 < handed.retry_at {
                 continue;
             }
-            // THE WORD FIRST (row m3-first-hook-after-a-fill-in-time): while the other machine's word for the last
-            // hand-over is not in, no new one leaves before the wait for it ends, also when the commit moved. Each holds
-            // every row changed since `applied`: one a turn while that machine is behind passed the whole backlog over
-            // in every turn (7.96 s a turn of `out` after a fill of 5000 turns, the door answering no line meanwhile).
-            let unanswered = handed
-                .sent
-                .is_some_and(|sent| handed.applied.is_none_or(|applied| applied < sent));
-            let waits = unanswered && now.authority.0 < handed.again_at;
-            // THE CHANGES OF A FEW COMMITS are no backlog (row a-post-reaches-the-other-host-at-once): once after each
-            // commit they leave, before that word too and in a turn that yields to the door. Held behind the two, a post
-            // that had taken 28 ms to a host on the same machine took 122 ms, later 150 ms one time in three.
-            let few = waits || carry == Carry::Few;
+            // A fresh commit can send a small delta while the last pass awaits its
+            // acknowledgement. Re-sending a backlog must wait for the deadline.
+            let ack = handed.ack(now);
+            let few = ack == handover::Ack::Waiting || carry == Carry::Few;
             let due = handed.applied != Some(commit)
                 && (!few
                     || (handed.sent != Some(commit) && handed.owes_few(&self.gate, *peer, now)));
-            // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
-            // when its wants changed or the feed no longer keeps what follows (the Gate says which).
-            // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
-            // the whole vault at the next hand-over, until one is applied that owes nothing.
             let began = Instant::now();
             let pause_ms = handed.pause_ms;
             if let Err(refusal) = handed.reconnect(&mut self.path, me, *peer, serving) {
-                handed.back_off(now, doubled(pause_ms));
+                handed.back_off(now, carriage.doubled(pause_ms));
                 sent.push((*peer, Err(refusal)));
                 continue;
             }
@@ -1843,7 +1815,7 @@ impl Host {
             } else {
                 Some(handed.whole(&self.gate, *peer, now, passes))
             };
-            let owed = handover::owed_now(&mut self.owed, *peer, carry);
+            let (interactive_owed, bulk_owed) = handover::owed_now(&mut self.owed, *peer, carry);
             if let Some(part) = part.as_ref().filter(|part| part.empty_pass()) {
                 // Only an entirely empty pass is current, never a filtered slice.
                 handed.note_empty(*peer, part);
@@ -1851,21 +1823,24 @@ impl Host {
                     .hold_feed_for(*peer, handed.applied, now.recording);
             }
             let count = part.as_ref().map_or(0, |p| p.units.len());
-            let (interactive_owed, bulk_owed): (Vec<_>, Vec<_>) =
-                owed.into_iter().partition(|f| !handover::is_piece(f));
             let has_interactive = !interactive_owed.is_empty()
                 || part.as_ref().is_some_and(handover::Part::has_frames);
             if !has_interactive && bulk_owed.is_empty() {
                 continue;
             }
             if has_interactive {
-                let result =
-                    handed.send(&mut self.path, me, *peer, part.as_ref(), &interactive_owed);
+                let result = handover::send_interactive(
+                    &mut self.path,
+                    me,
+                    *peer,
+                    part.as_ref(),
+                    &interactive_owed,
+                );
                 if serving {
                     handed.held_the_loop(count, began.elapsed());
                 }
                 if let Err(refusal) = result {
-                    handed.back_off(now, doubled(pause_ms));
+                    handed.back_off(now, carriage.doubled(pause_ms));
                     let owed = self.owed.entry(*peer).or_default();
                     owed.extend(interactive_owed);
                     owed.extend(bulk_owed);
@@ -1894,61 +1869,32 @@ impl Host {
                         .hold_feed_for(*peer, Some(first.at), now.recording);
                 }
                 if let Some(end) = part.filter(|p| p.finished && !p.empty_pass()) {
-                    let cost = u64::try_from(end.began.elapsed().as_millis())
-                        .unwrap_or(u64::MAX)
-                        .saturating_mul(AGAIN_PER_COST);
-                    let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
-                    let first = cost.clamp(carriage.first_pause_ms, longest);
-                    // A hand-over that ended the wait doubles it; the few changes that left inside it do not.
-                    handed.again_ms = match (unanswered, waits) {
-                        (false, _) => first,
-                        (true, true) => handed.again_ms.max(first),
-                        (true, false) => doubled(handed.again_ms).max(first),
-                    };
-                    handed.sent = Some(end.at);
-                    handed.again_at = now.authority.0.saturating_add(handed.again_ms);
-                    handed.flying.insert(end.at, (Some(end.wants), end.owes()));
-                    while handed.flying.len() > FLYING_KEPT {
-                        handed.flying.pop_first();
-                    }
+                    handed.note_sent(end, ack, now, carriage);
                 }
                 sent.push((*peer, Ok(count)));
             }
 
-            let mut bulk_iter = bulk_owed.into_iter().peekable();
-            let mut bulk_sent = false;
-            let mut bulk_refused = false;
-            while let Some(frame) = bulk_iter.peek() {
-                let frame_len = frame.len();
-                if !self.path.bulk_outbound_fits(*peer, frame_len) {
-                    break;
-                }
-                let key = frame
-                    .strip_prefix(&[frame::PIECE])
-                    .and_then(frame::split_piece)
-                    .map(|(ask, _)| bulk_piece_key(ask))
-                    .unwrap_or_else(|| bulk_piece_key(frame));
-                // The port consumes the frame even on refusal. Keep the original until accepted.
-                if let Err(refusal) = self.path.send_bulk_keyed(me, *peer, key, frame.clone()) {
-                    bulk_refused = true;
-                    if !has_interactive && self.path.bulk_outbound_fits(*peer, frame_len) {
-                        handed.back_off(now, doubled(pause_ms));
+            let mut pieces = VecDeque::from(bulk_owed);
+            let before = pieces.len();
+            let refused = handover::send_pieces(&mut self.path, me, *peer, &mut pieces);
+            let progressed = pieces.len() < before;
+            if !pieces.is_empty() {
+                self.owed.entry(*peer).or_default().extend(pieces);
+            }
+            // Interactive progress wins over a blocked bulk lane. Otherwise a partial
+            // send reports both the refusal and the progress, keeping its backoff.
+            if !has_interactive {
+                if let Some((refusal, size)) = refused {
+                    if self.path.bulk_outbound_fits(*peer, size) {
+                        handed.back_off(now, carriage.doubled(pause_ms));
                         sent.push((*peer, Err(refusal)));
                     }
-                    break;
-                }
-                // Already in flight is as good as sent.
-                bulk_iter.next();
-                bulk_sent = true;
-            }
-            if bulk_iter.peek().is_some() {
-                self.owed.entry(*peer).or_default().extend(bulk_iter);
-            }
-            if !has_interactive && bulk_sent {
-                if !bulk_refused {
+                } else if progressed {
                     (handed.pause_ms, handed.retry_at) = (0, 0);
                 }
-                sent.push((*peer, Ok(0)));
+                if progressed {
+                    sent.push((*peer, Ok(0)));
+                }
             }
         }
         if carry == Carry::All || looked < machines.len() {
