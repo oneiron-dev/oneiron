@@ -1,86 +1,57 @@
-// COPIED FROM crates/oneiron-crypto/tests/envelope.rs @ fc850abbb26
-//! Envelope contract: round trips for every wrap type, fail-closed parsing, reader
-//! policy, AAD binding of every header field, ciphertext swaps, nonces, hybrid capsule.
+use std::sync::LazyLock;
 
-use std::convert::Infallible;
-
+use getrandom::SysRng;
+use leaf_crypto::WrapType::*;
 use leaf_crypto::{
-    Argon2Cost, Envelope, Error, HybridSecretKey, Kek, OpenKey, OpenPolicy, Passphrase, Purpose,
-    RecoverySecret, SealKey, SealParams, SuiteId, WrapType, seal,
+    Argon2Cost, Envelope, Error, HybridSecretKey, Kek, OpenKey, OpenPolicy, Purpose,
+    RecoverySecret, SealKey, SealParams, SuiteId, TAG_LEN, WrapType, seal,
 };
-use rand_core::{TryCryptoRng, TryRng};
+use proptest::prelude::*;
 
-const KEY_ID: &[u8] = b"kek-1";
-const RECIPIENT: &[u8] = b"device-a";
-const VAULT: &[u8] = b"vault-1";
-const ALL_WRAPS: &[WrapType] = &[
-    WrapType::SymmetricKek,
-    WrapType::Passphrase,
-    WrapType::DeviceKeystore,
-    WrapType::Passkey,
-    WrapType::ShamirRecovery,
-    WrapType::HybridCapsule,
-];
-const AEADS: &[SuiteId] = &[SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1];
-const KEMS: &[SuiteId] = &[SuiteId::KEM_X25519_MLKEM1024_V1];
+#[path = "shared/parser.rs"]
+mod parser;
+#[path = "shared/replay.rs"]
+mod replay;
+
+const XCHACHA: SuiteId = SuiteId::XCHACHA20POLY1305_V1;
+const AES: SuiteId = SuiteId::AES256GCM_V1;
+const KEM: SuiteId = SuiteId::KEM_X25519_MLKEM1024_V1;
 const FAST_ARGON: Argon2Cost = Argon2Cost {
     m_kib: Argon2Cost::MIN_M_KIB,
     t: 1,
     p: 1,
 };
-const SHARE_SET: [u8; 16] = [7; 16];
 const PLAINTEXT: &[u8] = b"a 256-bit vault DEK would go here";
-
-fn rng() -> getrandom::SysRng {
-    getrandom::SysRng
-}
-
-/// Always yields the same byte: two seals draw the same salt and nonce.
-struct FixedRng;
-impl TryRng for FixedRng {
-    type Error = Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-        Ok(0x4242_4242)
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
-        Ok(0x4242_4242_4242_4242)
-    }
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
-        dst.fill(0x42);
-        Ok(())
-    }
-}
-impl TryCryptoRng for FixedRng {}
-
-fn params(suite: SuiteId) -> SealParams<'static> {
-    SealParams {
-        suite,
-        purpose: Purpose::VaultDek,
-        epoch: 3,
-        key_id: KEY_ID,
-        recipient: RECIPIENT,
-        vault_id: VAULT,
-    }
-}
-
-fn policy() -> OpenPolicy<'static> {
-    OpenPolicy {
-        purpose: Purpose::VaultDek,
-        vault_id: VAULT,
-        recipient: RECIPIENT,
-        key_id: KEY_ID,
-        wraps: ALL_WRAPS,
-        aead_suites: AEADS,
-        kem_suites: KEMS,
-        min_epoch: 1,
-        argon2_max: Argon2Cost::RFC9106_SECOND,
-    }
-}
+const PARAMS: SealParams<'static> = SealParams {
+    suite: XCHACHA,
+    purpose: Purpose::VaultDek,
+    epoch: 3,
+    key_id: b"kek-1",
+    recipient: b"device-a",
+    vault_id: b"vault-1",
+};
+const POLICY: OpenPolicy<'static> = OpenPolicy {
+    purpose: PARAMS.purpose,
+    vault_id: PARAMS.vault_id,
+    recipient: PARAMS.recipient,
+    key_id: PARAMS.key_id,
+    wraps: &[
+        SymmetricKek,
+        Passphrase,
+        DeviceKeystore,
+        Passkey,
+        ShamirRecovery,
+        HybridCapsule,
+    ],
+    aead_suites: &[XCHACHA, AES],
+    kem_suites: &[KEM],
+    min_epoch: 1,
+    argon2_max: Argon2Cost::RFC9106_SECOND,
+};
 
 struct Keys {
     kek: Kek,
-    other_kek: Kek,
-    passphrase: Passphrase,
+    passphrase: leaf_crypto::Passphrase,
     recovery: RecoverySecret,
     hybrid: HybridSecretKey,
 }
@@ -88,293 +59,279 @@ struct Keys {
 fn keys() -> Keys {
     Keys {
         kek: Kek::from_bytes_ref(&[1; 32]),
-        other_kek: Kek::from_bytes_ref(&[2; 32]),
-        passphrase: Passphrase::new(b"correct horse battery staple").expect("passphrase"),
+        passphrase: leaf_crypto::Passphrase::new(b"correct horse battery staple")
+            .expect("passphrase"),
         recovery: RecoverySecret::from_bytes([3; 32]),
         hybrid: HybridSecretKey::from_seeds(&[4; 64], &[5; 32]),
     }
 }
 
-fn seal_key(keys: &Keys, wrap: WrapType) -> SealKey<'_> {
-    match wrap {
-        WrapType::SymmetricKek => SealKey::SymmetricKek(&keys.kek),
-        WrapType::Passphrase => SealKey::Passphrase {
-            passphrase: &keys.passphrase,
-            cost: FAST_ARGON,
-        },
-        WrapType::DeviceKeystore => SealKey::DeviceKeystore(&keys.kek),
-        WrapType::Passkey => SealKey::Passkey(&keys.kek),
-        WrapType::ShamirRecovery => SealKey::ShamirRecovery {
-            secret: &keys.recovery,
-            threshold: 2,
-            shares: 3,
-            share_set_id: SHARE_SET,
-        },
-        WrapType::HybridCapsule => SealKey::Hybrid {
-            recipient: keys.hybrid.public_key(),
-            kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
-        },
-    }
-}
-
-fn open_key(keys: &Keys, wrap: WrapType) -> OpenKey<'_> {
-    match wrap {
-        WrapType::SymmetricKek => OpenKey::SymmetricKek(&keys.kek),
-        WrapType::Passphrase => OpenKey::Passphrase(&keys.passphrase),
-        WrapType::DeviceKeystore => OpenKey::DeviceKeystore(&keys.kek),
-        WrapType::Passkey => OpenKey::Passkey(&keys.kek),
-        WrapType::ShamirRecovery => OpenKey::ShamirRecovery(&keys.recovery),
-        WrapType::HybridCapsule => OpenKey::Hybrid(&keys.hybrid),
-    }
-}
-
-fn sealed(keys: &Keys, suite: SuiteId, wrap: WrapType) -> Vec<u8> {
-    seal(&params(suite), seal_key(keys, wrap), PLAINTEXT, &mut rng())
-        .expect("seal")
-        .to_bytes()
-}
-
-fn open_bytes(bytes: &[u8], key: OpenKey<'_>, policy: &OpenPolicy<'_>) -> Result<Vec<u8>, Error> {
-    Envelope::parse(bytes)?
-        .open(key, policy)
-        .map(|pt| pt.to_vec())
-}
-
-/// Byte offsets of the header fields of an envelope sealed with `params()`.
-struct Layout {
-    key_id: usize,
-    recipient: usize,
-    vault: usize,
-    kdf: usize,
-    after_kdf: usize,
-}
-
-fn layout(bytes: &[u8]) -> Layout {
-    let key_id = 20;
-    let recipient = key_id + usize::from(bytes[19]) + 1;
-    let vault = recipient + usize::from(bytes[recipient - 1]) + 1;
-    let kdf = vault + usize::from(bytes[vault - 1]);
-    let after_kdf = kdf + 1 + if bytes[kdf] == 2 { 4 + 4 + 1 + 32 } else { 32 };
-    Layout {
-        key_id,
-        recipient,
-        vault,
-        kdf,
-        after_kdf,
-    }
-}
-
-/// Flips one metadata field and opens with a policy that accepts the flipped value,
-/// so only the cryptographic binding can refuse it.
-fn assert_bound(
-    bytes: &[u8],
-    mutate: impl Fn(&mut Vec<u8>),
-    key: OpenKey<'_>,
-    policy: &OpenPolicy<'_>,
-    field: &str,
-) {
-    let mut b = bytes.to_vec();
-    mutate(&mut b);
-    assert_ne!(b, bytes, "{field}: the mutation changed nothing");
-    match Envelope::parse(&b) {
-        Ok(env) => assert_eq!(
-            env.open(key, policy).map(|p| p.to_vec()),
-            Err(Error::OpenFailed),
-            "{field}"
-        ),
-        Err(err) => {
-            panic!("{field}: expected the parse to pass and the AEAD to refuse, got {err:?}")
+impl Keys {
+    fn pair(&self, wrap: WrapType) -> (SealKey<'_>, OpenKey<'_>) {
+        match wrap {
+            SymmetricKek => (
+                SealKey::SymmetricKek(&self.kek),
+                OpenKey::SymmetricKek(&self.kek),
+            ),
+            DeviceKeystore => (
+                SealKey::DeviceKeystore(&self.kek),
+                OpenKey::DeviceKeystore(&self.kek),
+            ),
+            Passkey => (SealKey::Passkey(&self.kek), OpenKey::Passkey(&self.kek)),
+            Passphrase => (
+                SealKey::Passphrase {
+                    passphrase: &self.passphrase,
+                    cost: FAST_ARGON,
+                },
+                OpenKey::Passphrase(&self.passphrase),
+            ),
+            ShamirRecovery => (
+                SealKey::ShamirRecovery {
+                    secret: &self.recovery,
+                    threshold: 2,
+                    shares: 3,
+                    share_set_id: [7; 16],
+                },
+                OpenKey::ShamirRecovery(&self.recovery),
+            ),
+            HybridCapsule => (
+                SealKey::Hybrid {
+                    recipient: self.hybrid.public_key(),
+                    kem_suite: KEM,
+                },
+                OpenKey::Hybrid(&self.hybrid),
+            ),
         }
     }
+
+    fn sealed(&self, suite: SuiteId, wrap: WrapType) -> Vec<u8> {
+        let params = SealParams { suite, ..PARAMS };
+        seal(&params, self.pair(wrap).0, PLAINTEXT, &mut SysRng)
+            .expect("seal")
+            .to_bytes()
+    }
 }
 
-#[test]
-fn every_header_field_is_bound_into_the_aead() {
-    let keys = keys();
-    let bytes = sealed(&keys, SuiteId::XCHACHA20POLY1305_V1, WrapType::SymmetricKek);
-    let l = layout(&bytes);
-    let kek = || OpenKey::SymmetricKek(&keys.kek);
-    let nonce_at = l.after_kdf;
+// ONEV v1 offsets for PARAMS. HKDF has a one-byte tag and a 32-byte salt.
+const KEY: usize = 20;
+const RECIPIENT: usize = KEY + PARAMS.key_id.len() + 1;
+const VAULT: usize = RECIPIENT + PARAMS.recipient.len() + 1;
+const KDF: usize = VAULT + PARAMS.vault_id.len();
+const AFTER_HKDF: usize = KDF + 1 + 32;
 
-    assert_bound(
+#[test]
+fn the_aead_binds_every_header_field_and_its_ciphertext() {
+    let keys = keys();
+    let mut bytes = keys.sealed(XCHACHA, SymmetricKek);
+    let pass = keys.sealed(XCHACHA, Passphrase);
+    let shares = keys.sealed(XCHACHA, ShamirRecovery);
+
+    // The policy accepts the edited value. Only the AEAD can refuse it.
+    let check = |source: &[u8], wrap, policy: OpenPolicy<'_>, field: &str, at: usize, value| {
+        let mut edited = source.to_vec();
+        assert_ne!(edited[at], value, "{field}");
+        edited[at] = value;
+        let env = Envelope::parse(&edited).expect(field);
+        policy.check_header(env.header()).expect(field);
+        assert_eq!(
+            env.open(keys.pair(wrap).1, &policy).err(),
+            Some(Error::OpenFailed),
+            "{field}"
+        );
+    };
+    check(
         &bytes,
-        |b| b[8] = WrapType::DeviceKeystore as u8,
-        OpenKey::DeviceKeystore(&keys.kek),
-        &policy(),
+        DeviceKeystore,
+        POLICY,
         "wrap",
+        8,
+        DeviceKeystore as u8,
     );
-    let p = OpenPolicy {
+    let purpose = OpenPolicy {
         purpose: Purpose::RecoveryKek,
-        ..policy()
+        ..POLICY
     };
-    assert_bound(
-        &bytes,
-        |b| b[9..11].copy_from_slice(&2u16.to_be_bytes()),
-        kek(),
-        &p,
-        "purpose",
-    );
-    assert_bound(&bytes, |b| b[18] ^= 1, kek(), &policy(), "epoch");
-    let p = OpenPolicy {
+    let key = OpenPolicy {
         key_id: b"kek-0",
-        ..policy()
+        ..POLICY
     };
-    assert_bound(&bytes, |b| b[l.key_id + 4] = b'0', kek(), &p, "key_id");
-    let p = OpenPolicy {
+    let recipient = OpenPolicy {
         recipient: b"device-b",
-        ..policy()
+        ..POLICY
     };
-    assert_bound(
-        &bytes,
-        |b| b[l.recipient + 7] = b'b',
-        kek(),
-        &p,
-        "recipient",
-    );
-    let p = OpenPolicy {
+    let vault = OpenPolicy {
         vault_id: b"vault-2",
-        ..policy()
+        ..POLICY
     };
-    assert_bound(&bytes, |b| b[l.vault + 6] = b'2', kek(), &p, "vault_id");
-    assert_bound(&bytes, |b| b[l.kdf + 1] ^= 1, kek(), &policy(), "kdf salt");
-    assert_bound(&bytes, |b| b[nonce_at] ^= 1, kek(), &policy(), "nonce");
     let last = bytes.len() - 1;
-    assert_bound(&bytes, |b| b[last] ^= 1, kek(), &policy(), "ciphertext");
+    for (field, at, value, policy) in [
+        ("purpose", 10, 2, purpose),
+        ("epoch", 18, bytes[18] ^ 1, POLICY),
+        ("key_id", KEY + 4, b'0', key),
+        ("recipient", RECIPIENT + 7, b'b', recipient),
+        ("vault_id", VAULT + 6, b'2', vault),
+        ("kdf salt", KDF + 1, bytes[KDF + 1] ^ 1, POLICY),
+        ("nonce", AFTER_HKDF, bytes[AFTER_HKDF] ^ 1, POLICY),
+        ("ciphertext", last, bytes[last] ^ 1, POLICY),
+    ] {
+        check(&bytes, SymmetricKek, policy, field, at, value);
+    }
+    for (field, at, value) in [
+        ("argon2id m_kib", KDF + 4, pass[KDF + 4] ^ 1),
+        ("argon2id t", KDF + 8, 2),
+        ("argon2id p", KDF + 9, 2),
+    ] {
+        check(&pass, Passphrase, POLICY, field, at, value);
+    }
+    for (field, at, value) in [
+        ("threshold", AFTER_HKDF, 3),
+        ("shares", AFTER_HKDF + 1, 4),
+        ("share set", AFTER_HKDF + 2, shares[AFTER_HKDF + 2] ^ 1),
+    ] {
+        check(&shares, ShamirRecovery, POLICY, field, at, value);
+    }
 
-    let pass = sealed(&keys, SuiteId::XCHACHA20POLY1305_V1, WrapType::Passphrase);
-    let pl = layout(&pass);
-    let key = || OpenKey::Passphrase(&keys.passphrase);
-    assert_bound(
-        &pass,
-        |b| b[pl.kdf + 4] ^= 1,
-        key(),
-        &policy(),
-        "argon2id m_kib",
-    );
-    assert_bound(&pass, |b| b[pl.kdf + 8] = 2, key(), &policy(), "argon2id t");
-    assert_bound(&pass, |b| b[pl.kdf + 9] = 2, key(), &policy(), "argon2id p");
+    let mut other = keys.sealed(XCHACHA, SymmetricKek);
+    let header = bytes.len() - (PLAINTEXT.len() + TAG_LEN);
+    other[..header].copy_from_slice(&bytes[..header]);
+    let swapped = Envelope::parse(&other).expect("swapped ciphertext");
+    let opened = swapped.open(OpenKey::SymmetricKek(&keys.kek), &POLICY);
+    assert_eq!(opened.err(), Some(Error::OpenFailed));
 
-    let shamir = sealed(
-        &keys,
-        SuiteId::XCHACHA20POLY1305_V1,
-        WrapType::ShamirRecovery,
-    );
-    let at = layout(&shamir).after_kdf;
-    let key = || OpenKey::ShamirRecovery(&keys.recovery);
-    assert_bound(&shamir, |b| b[at] = 3, key(), &policy(), "shamir threshold");
-    assert_bound(
-        &shamir,
-        |b| b[at + 1] = 4,
-        key(),
-        &policy(),
-        "shamir shares",
-    );
-    assert_bound(
-        &shamir,
-        |b| b[at + 2] ^= 1,
-        key(),
-        &policy(),
-        "shamir share set",
-    );
-
-    // The two AEAD suites have different nonce lengths, so relabelling between them
-    // cannot even parse; the version byte is refused as unsupported.
-    let mut b = bytes;
-    b[6..8].copy_from_slice(&SuiteId::AES256GCM_V1.0.to_be_bytes());
-    assert!(Envelope::parse(&b).is_err(), "suite relabel");
-}
-
-#[test]
-fn a_ciphertext_moved_under_another_header_does_not_open() {
-    let keys = keys();
-    let a = sealed(&keys, SuiteId::XCHACHA20POLY1305_V1, WrapType::SymmetricKek);
-    let b = sealed(&keys, SuiteId::XCHACHA20POLY1305_V1, WrapType::SymmetricKek);
-    let body = PLAINTEXT.len() + 16;
-    let mut swapped = a[..a.len() - body].to_vec();
-    swapped.extend_from_slice(&b[b.len() - body..]);
-    assert_eq!(
-        open_bytes(&swapped, OpenKey::SymmetricKek(&keys.kek), &policy()),
-        Err(Error::OpenFailed)
-    );
+    // AES and XChaCha have different nonce lengths.
+    bytes[6..8].copy_from_slice(&AES.0.to_be_bytes());
+    assert!(Envelope::parse(&bytes).is_err(), "suite relabel");
 }
 
 #[test]
 fn sealed_bytes_match_an_independent_implementation_of_the_spec() {
-    // tests/vectors/golden_envelopes.py builds these from README.md with OpenSSL,
-    // libsodium and the reference Argon2, every random byte 0x42 as FixedRng gives.
+    // tests/vectors/golden_envelopes.py uses OpenSSL, libsodium and reference Argon2.
     let golden: serde_json::Value =
         serde_json::from_str(include_str!("vectors/golden_envelopes.json")).expect("golden json");
     let keys = keys();
-    let cases = [
-        (
-            "aes256gcm_symmetric_kek",
-            SuiteId::AES256GCM_V1,
-            WrapType::SymmetricKek,
-        ),
-        (
-            "xchacha20poly1305_symmetric_kek",
-            SuiteId::XCHACHA20POLY1305_V1,
-            WrapType::SymmetricKek,
-        ),
-        (
-            "xchacha20poly1305_shamir_2_of_3",
-            SuiteId::XCHACHA20POLY1305_V1,
-            WrapType::ShamirRecovery,
-        ),
-        (
-            "aes256gcm_passphrase_argon2id",
-            SuiteId::AES256GCM_V1,
-            WrapType::Passphrase,
-        ),
-    ];
-    for (name, suite, wrap) in cases {
+    for (name, suite, wrap) in [
+        ("aes256gcm_symmetric_kek", AES, SymmetricKek),
+        ("xchacha20poly1305_symmetric_kek", XCHACHA, SymmetricKek),
+        ("xchacha20poly1305_shamir_2_of_3", XCHACHA, ShamirRecovery),
+        ("aes256gcm_passphrase_argon2id", AES, Passphrase),
+    ] {
         let expected = hex::decode(golden[name].as_str().expect("hex")).expect("hex");
-        let sealed = seal(
-            &params(suite),
-            seal_key(&keys, wrap),
-            PLAINTEXT,
-            &mut FixedRng,
-        )
-        .expect("seal");
+        let (to, with) = keys.pair(wrap);
+        let params = SealParams { suite, ..PARAMS };
+        let sealed = seal(&params, to, PLAINTEXT, &mut replay::slice_rng(&[0x42; 56])).expect(name);
         assert_eq!(sealed.to_bytes(), expected, "{name}");
-        assert_eq!(
-            open_bytes(&expected, open_key(&keys, wrap), &policy()).expect("opens"),
-            PLAINTEXT,
-            "{name}"
-        );
+        let opened = Envelope::parse(&expected)
+            .expect(name)
+            .open(with, &POLICY)
+            .expect(name);
+        assert_eq!(opened.as_slice(), PLAINTEXT, "{name}");
     }
 }
 
 #[test]
 fn an_argon2_cost_over_the_reader_budget_is_refused_before_argon2_runs() {
     let keys = keys();
-    let pass = sealed(&keys, SuiteId::AES256GCM_V1, WrapType::Passphrase);
-    let at = layout(&pass).kdf;
-    let mut b = pass.clone();
-    b[at + 1..at + 5].copy_from_slice(&Argon2Cost::MAX_M_KIB.to_be_bytes());
-    b[at + 5..at + 9].copy_from_slice(&Argon2Cost::MAX_T.to_be_bytes());
+    let mut bytes = keys.sealed(AES, Passphrase);
+    let tight = OpenPolicy {
+        argon2_max: FAST_ARGON,
+        ..POLICY
+    };
+    let open = |bytes: &[u8], policy| {
+        Envelope::parse(bytes)
+            .expect("parse")
+            .open(OpenKey::Passphrase(&keys.passphrase), policy)
+    };
+    assert_eq!(
+        open(&bytes, &tight).expect("within budget").as_slice(),
+        PLAINTEXT
+    );
+
     let requested = Argon2Cost {
         m_kib: Argon2Cost::MAX_M_KIB,
         t: Argon2Cost::MAX_T,
         p: 1,
     };
-    assert_eq!(
-        open_bytes(&b, OpenKey::Passphrase(&keys.passphrase), &policy()),
-        Err(Error::Argon2OverBudget {
-            requested,
-            budget: Argon2Cost::RFC9106_SECOND
-        })
-    );
-    let tight = OpenPolicy {
-        argon2_max: Argon2Cost {
-            m_kib: Argon2Cost::MIN_M_KIB,
-            t: 1,
-            p: 1,
-        },
-        ..policy()
+    bytes[KDF + 1..KDF + 5].copy_from_slice(&requested.m_kib.to_be_bytes());
+    bytes[KDF + 5..KDF + 9].copy_from_slice(&requested.t.to_be_bytes());
+    let refusal = Error::Argon2OverBudget {
+        requested,
+        budget: Argon2Cost::RFC9106_SECOND,
     };
-    assert_eq!(
-        open_bytes(&pass, OpenKey::Passphrase(&keys.passphrase), &tight).expect("within budget"),
-        PLAINTEXT
-    );
+    assert_eq!(open(&bytes, &POLICY).err(), Some(refusal));
+}
+
+const PAYLOAD: &[u8] = b"payload";
+static CORPUS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+    let keys = keys();
+    let policy = OpenPolicy {
+        key_id: b"k",
+        recipient: b"r",
+        vault_id: b"v",
+        ..POLICY
+    };
+    policy
+        .wraps
+        .iter()
+        .enumerate()
+        .map(|(i, &wrap)| {
+            let params = SealParams {
+                suite: [XCHACHA, AES][i % 2],
+                purpose: policy.purpose,
+                epoch: 1,
+                key_id: policy.key_id,
+                recipient: policy.recipient,
+                vault_id: policy.vault_id,
+            };
+            let (to, with) = keys.pair(wrap);
+            // Keep a shrunk edit sequence reproducible across processes.
+            let draw = [0x40 + i as u8; 32 + 24 + 64];
+            let bytes = seal(&params, to, PAYLOAD, &mut replay::slice_rng(&draw))
+                .expect("seal")
+                .to_bytes();
+            let env = Envelope::parse(&bytes).expect("parse");
+            assert_eq!(env.open(with, &policy).expect("open").as_slice(), PAYLOAD);
+            bytes
+        })
+        .collect()
+});
+
+#[test]
+fn a_prefix_ends_before_the_exact_ciphertext_extent() {
+    for bytes in CORPUS.iter() {
+        let (header, len) = parser::prefix(bytes).expect("complete envelope");
+        let body_len = PAYLOAD.len() + TAG_LEN;
+        assert_eq!(header.ciphertext_len as usize, body_len);
+        assert_eq!(bytes.len(), len + body_len);
+        assert!(parser::prefix(&bytes[..len - 1]).is_err());
+        let extended = [bytes.as_slice(), &[0]].concat();
+        let short = &bytes[..bytes.len() - 1];
+        for input in [&bytes[..len], short, &extended[..]] {
+            let (seen, taken) = parser::prefix(input).expect("complete header");
+            assert_eq!((&seen, taken), (&header, len));
+        }
+        assert_eq!(Envelope::parse(bytes).expect("parse").to_bytes(), *bytes);
+        assert_eq!(
+            Envelope::parse(short),
+            Err(Error::Truncated {
+                field: "ciphertext"
+            })
+        );
+        assert_eq!(
+            Envelope::parse(&extended),
+            Err(Error::TrailingBytes { extra: 1 })
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn mutated_envelopes_never_panic_and_stay_canonical(
+        which in 0usize..CORPUS.len(),
+        edits in parser::edits(any::<usize>()),
+    ) {
+        let bytes = parser::mutated(&CORPUS[which], &edits);
+        parser::check_canonical(&bytes);
+    }
 }
