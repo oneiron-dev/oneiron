@@ -375,14 +375,20 @@ impl Scan<'_> {
         Ok(())
     }
 
-    // Keep both pipes moving during the timed wait. The guard lives inside
+    // Keep all pipes moving during the timed wait. The guard lives inside
     // the scope so it kills and reaps before the scope joins on any error.
     fn git(&self, args: &[&str], input: &str, limit: usize) -> Result<Zeroizing<Vec<u8>>, String> {
         self.check_time()?;
         let helper_end = Instant::now() + GIT_HELPER_TIMEOUT;
         let deadline = self.deadline.map_or(helper_end, |end| end.min(helper_end));
         let mut cmd = git_helper(self.bare, self.quarantine);
-        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+        let diff_tree = args.first() == Some(&"diff-tree");
+        cmd.args(args).stdout(Stdio::piped());
+        cmd.stderr(if diff_tree {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         if !input.is_empty() {
             cmd.stdin(Stdio::piped());
         }
@@ -394,7 +400,7 @@ impl Scan<'_> {
         };
         thread::scope(|scope| {
             let mut guard = ChildGuard::spawn(&mut cmd).map_err(|_| SCAN_FAILED)?;
-            let (stdin, stdout, _) = guard.take_stdio().map_err(|_| SCAN_FAILED)?;
+            let (stdin, stdout, stderr) = guard.take_stdio().map_err(|_| SCAN_FAILED)?;
             let stdout = stdout.ok_or(SCAN_FAILED)?;
             let writer =
                 stdin.map(|mut pipe| scope.spawn(move || pipe.write_all(input.as_bytes())));
@@ -402,6 +408,11 @@ impl Scan<'_> {
                 let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
                 stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
                 Ok::<_, std::io::Error>(bytes)
+            });
+            let diagnostics = stderr.map(|mut pipe| {
+                // diff-tree can skip commits and exit zero. Drain in constant
+                // space and keep only the byte count, never the diagnostic.
+                scope.spawn(move || std::io::copy(&mut pipe, &mut std::io::sink()))
             });
             let status = guard.wait_until(deadline).map_err(|err| match err {
                 GitOrganError::Timeout(_) => TIMED_OUT,
@@ -417,6 +428,9 @@ impl Scan<'_> {
                 .join()
                 .map_err(|_| SCAN_FAILED)?
                 .map_err(|_| SCAN_FAILED)?;
+            if diff_tree && !matches!(diagnostics.ok_or(SCAN_FAILED)?.join(), Ok(Ok(0))) {
+                return Err(SCAN_FAILED.into());
+            }
             if Instant::now() >= deadline {
                 return Err(TIMED_OUT.into());
             }
@@ -551,27 +565,37 @@ impl Scan<'_> {
                 "--no-abbrev",
                 "--no-renames",
                 "--diff-filter=AMT",
+                "--always",
             ],
             &input,
             MAX_BUFFERED_RESPONSE_BYTES,
         )?;
-        // Empty/filtered commits may have no output. -m may repeat a header
-        // for multiple parents. Only advance in the order sent to --stdin.
-        let mut remaining = commits.iter();
+        // --always gives even a filtered commit a header. Only -m can
+        // repeat the current header; every new one must be the next input.
+        let mut next_idx = 0;
         let mut current: Option<&Commit> = None;
         let mut bytes = diff.as_slice();
         while !bytes.is_empty() {
-            let mut record = field(&mut bytes, 0)?;
-            if !record.starts_with(b":") {
-                let oid = full_oid(record)?;
-                if current.is_none_or(|c| c.oid != oid) {
-                    current = Some(remaining.find(|c| c.oid == oid).ok_or(SCAN_FAILED)?);
-                }
-                record = field(&mut bytes, 0)?;
+            let record = field(&mut bytes, 0)?;
+            if record.starts_with(b":") {
+                let commit = current.ok_or(SCAN_FAILED)?;
+                let path = field(&mut bytes, 0)?;
+                blobs.change(commit, record, path)?;
+                continue;
             }
-            let commit = current.ok_or(SCAN_FAILED)?;
-            let path = field(&mut bytes, 0)?;
-            blobs.change(commit, record, path)?;
+            let oid = full_oid(record)?;
+            if current.is_some_and(|c| c.oid == oid) {
+                continue;
+            }
+            let next = commits.get(next_idx).ok_or(SCAN_FAILED)?;
+            if next.oid != oid {
+                return Err(SCAN_FAILED.into());
+            }
+            current = Some(next);
+            next_idx += 1;
+        }
+        if next_idx != commits.len() {
+            return Err(SCAN_FAILED.into());
         }
         Ok(())
     }

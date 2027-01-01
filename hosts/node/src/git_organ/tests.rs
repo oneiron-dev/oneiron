@@ -2773,6 +2773,73 @@ fn secret_scan_pre_receive_handles_large_multi_commit_push_and_catches_deep_secr
 }
 
 #[test]
+fn secret_scan_rejects_two_refs_when_a_tree_oid_poisons_a_later_parent() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "poison.git", "main");
+    let work = machine.folder().join("seed-poison.git");
+    let git = |args: &[&str]| git_stdout(Some(&work), args);
+    git(&["commit", "--allow-empty", "-qm", "C"]);
+    let c = git(&["rev-parse", "HEAD"]);
+    let secret = format!("{}{}", "AKIA", "Q8".repeat(8));
+    fs::write(work.join("settings"), secret).unwrap();
+    git(&["add", "settings"]);
+    git(&["commit", "-qm", "Y"]);
+    let y = git(&["rev-parse", "HEAD"]);
+
+    // X names C as a tree before diff-tree sees C as the parent of Y.
+    let who = "A <test@example.com> 1700000000 +0000";
+    let raw = format!("tree {c}\nauthor {who}\ncommitter {who}\n\nX\n");
+    fs::write(work.join("X"), raw).unwrap();
+    let x = git(&["hash-object", "-w", "-t", "commit", "--literally", "X"]);
+    let create = |name: &str, new_oid| ProposedRefUpdate {
+        old_oid: ZERO_OID.into(),
+        new_oid,
+        ref_name: name.into(),
+        kind: RefUpdateKind::Create,
+    };
+    let updates = [create("refs/heads/a", x), create("refs/heads/b", y)];
+    // Call the Enforce scan directly with the incoming objects as quarantine:
+    // a transport-level rejection would not exercise the scanner.
+    let objects = work.join(".git/objects");
+    assert_eq!(
+        secret_scan::scan_quarantined_push_for_secrets(&bare, Some(&objects), &updates),
+        Err("secret scan: Git helper failed".into())
+    );
+}
+
+#[test]
+fn secret_scan_checks_additions_between_empty_and_delete_only_commits() {
+    let machine = proofs_host::Machine::new();
+    let (bare, _) = create_seeded_bare_repo(machine.folder(), "empty.git", "main");
+    let work = machine.folder().join("seed-empty.git");
+    let git = |args: &[&str]| git_stdout(Some(&work), args);
+    let (server, _) =
+        scan_server(RepoRegistration::writable(&bare).with_secret_scan(SecretScanPolicy::Enforce));
+    let secret = format!("{}{}", "xoxb-", "Q7-".repeat(10));
+    for data in ["clean", secret.as_str()] {
+        // Newest first, the diff ends with two bare headers and starts with one.
+        git(&["commit", "--allow-empty", "-qm", "empty"]);
+        git(&["rm", "README.md"]);
+        git(&["commit", "-qm", "delete only"]);
+        fs::write(work.join("README.md"), data).unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-qm", "restore readme"]);
+        let added = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "empty tip"]);
+        let out = push_to_scan_server(&work, &server, &["main"]);
+        if data == secret {
+            let reason = format!(
+                "secret: Slack tokens, line 1, {} on refs/heads/main:README.md",
+                &added[..12]
+            );
+            assert_door_refusal(&out, &reason, &secret);
+        } else {
+            assert_git_ok(&out, "push clean addition after deletion");
+        }
+    }
+}
+
+#[test]
 fn secret_scan_rejects_oversized_blob_via_batch_check_without_admitting_push() {
     let machine = proofs_host::Machine::new();
     let (bare, before) = create_seeded_bare_repo(machine.folder(), "sizes.git", "main");
