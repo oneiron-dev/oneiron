@@ -1100,29 +1100,37 @@ pub(crate) fn query_proc_macos(pid: i32) -> Option<ObservedProc> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_pids(
+    mut capacity: usize,
+    limit: usize,
+    list: impl Fn(&mut [libc::pid_t], libc::c_int) -> libc::c_int,
+) -> Option<Vec<i32>> {
+    loop {
+        let mut pids = vec![0; capacity];
+        // These three libproc wrappers take a byte capacity and return a PID count.
+        let bytes = libc::c_int::try_from(size_of_val(pids.as_slice())).ok()?;
+        let count = usize::try_from(list(&mut pids, bytes)).ok()?;
+        if count < capacity || capacity == limit {
+            pids.truncate(count);
+            pids.retain(|&pid| pid > 1);
+            return Some(pids);
+        }
+        capacity = (capacity * 2).min(limit);
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn macos_list_child_pids(ppid: i32) -> Option<Vec<i32>> {
     if ppid <= 0 {
         return Some(Vec::new());
     }
-    let mut cap = 64usize;
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    macos_pids(64, 16_384, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe {
-            libc::proc_listchildpids(ppid as libc::pid_t, buf.as_mut_ptr().cast(), byte_len)
-        };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listchildpids(ppid, buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 16384 {
-            cap *= 2;
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1130,52 +1138,31 @@ pub(crate) fn macos_list_pgrp_pids(pgid: i32) -> Option<Vec<i32>> {
     if pgid <= 1 {
         return Some(Vec::new());
     }
-    let mut cap = 64usize;
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    macos_pids(64, 16_384, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe {
-            libc::proc_listpgrppids(pgid as libc::pid_t, buf.as_mut_ptr().cast(), byte_len)
-        };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 16384 {
-            cap *= 2;
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_list_all_pids() -> Option<Vec<i32>> {
     #[allow(unsafe_code)]
-    // SAFETY: `proc_listallpids(NULL, 0)` queries the current process count without writing.
-    let est = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if est < 0 {
-        return None;
-    }
-    let mut cap = (est as usize).saturating_add(128).clamp(128, 65536);
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: a null buffer and zero length request only the process count.
+    let estimate = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let capacity = usize::try_from(estimate)
+        .ok()?
+        .saturating_add(128)
+        .min(65_536);
+    macos_pids(capacity, 65_536, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe { libc::proc_listallpids(buf.as_mut_ptr().cast(), byte_len) };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listallpids(buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 65536 {
-            cap = (cap * 2).min(65536);
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -3543,7 +3530,7 @@ fn graceful_teardown_on_parent_gone(watch: &GuestWatch) -> ! {
 }
 
 #[cfg(target_os = "macos")]
-fn attach_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
+pub(crate) fn attach_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
     if pid <= 1 || !attached.insert(pid) {
         return;
     }

@@ -15,9 +15,9 @@ use super::seatbelt::{
 };
 use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
 use crate::sandbox_run::{
-    DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, macos_list_all_pids,
-    macos_query_pgrp_members, macos_walk_descendants, make_host_death_pipe, query_proc_macos,
-    query_proc_macos_with_uid, scan_responsible_with, send_safe_target,
+    DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, attach_kqueue_proc,
+    macos_list_all_pids, macos_query_pgrp_members, macos_walk_descendants, make_host_death_pipe,
+    query_proc_macos, query_proc_macos_with_uid, scan_responsible_with, send_safe_target,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr};
@@ -808,35 +808,6 @@ fn active_trackers() -> &'static Mutex<BTreeMap<u32, Weak<MacDescendantTracker>>
     TRACKERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn register_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
-    if pid <= 1 || !attached.insert(pid) {
-        return;
-    }
-    let ev = libc::kevent {
-        ident: pid as libc::uintptr_t,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-        fflags: libc::NOTE_FORK | libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    #[allow(unsafe_code)]
-    // SAFETY: `ev` is a valid stack `kevent` registering `EVFILT_PROC` on `kq`.
-    let rc = unsafe {
-        libc::kevent(
-            kq,
-            &raw const ev,
-            1,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc < 0 {
-        attached.remove(&pid);
-    }
-}
-
 /// Continuously tracks all descendant PIDs and external descendant PGIDs (including `setsid`
 /// daemons and `set -m` job-control children) of a macOS supervised child via `kqueue`
 /// `EVFILT_PROC` (`NOTE_FORK | NOTE_EXIT`) plus recursive `proc_listchildpids` /
@@ -917,9 +888,9 @@ impl MacDescendantTracker {
                     );
                 }
             }
-            register_kqueue_proc(kq.as_raw_fd(), root_pid, &mut attached);
+            attach_kqueue_proc(kq.as_raw_fd(), root_pid, &mut attached);
             for pid in initial_pids {
-                register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
             Some(kq)
         } else {
@@ -1014,7 +985,7 @@ impl MacDescendantTracker {
                 macos_walk_descendants(&[], &mut state)
             };
             for pid in newly_found {
-                register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
         }
     }
