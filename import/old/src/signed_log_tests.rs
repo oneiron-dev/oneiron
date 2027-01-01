@@ -9,55 +9,59 @@ use rmpv::Value;
 
 use crate::{CHECKED_LOG_KINDS, ImportRefusal, OLD_LOG_KINDS, OldKey, OldLogOp, decode_old_log_entry};
 
-/// A made-up signer of the old signed log: its key as the old encoder writes it, and its signature over a transcript.
-trait OldSigner {
-    fn key_value(&self) -> Value;
-    fn signature_value(&self, transcript: &[u8]) -> Value;
+enum Key {
+    Ed25519(SigningKey),
+    P256(p256::ecdsa::SigningKey),
 }
 
-impl OldSigner for SigningKey {
+fn ed_key(seed: u8) -> Key {
+    Key::Ed25519(SigningKey::from_bytes(&[seed; 32]))
+}
+
+fn p256_key(seed: u8) -> p256::ecdsa::SigningKey {
+    p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap()
+}
+
+fn compressed(key: &p256::ecdsa::SigningKey) -> [u8; 33] {
+    key.verifying_key()
+        .to_encoded_point(true)
+        .as_bytes()
+        .try_into()
+        .unwrap()
+}
+
+impl Key {
+    fn fields(&self) -> Fields {
+        let (suite, bytes) = match self {
+            Self::Ed25519(key) => ("ed25519", key.verifying_key().to_bytes().to_vec()),
+            Self::P256(key) => ("p256", compressed(key).to_vec()),
+        };
+        vec![
+            ("suite", suite.into()),
+            ("public_key", Value::Binary(bytes)),
+        ]
+    }
+
     fn key_value(&self) -> Value {
-        key_value(self)
+        map(self.fields())
     }
 
     fn signature_value(&self, transcript: &[u8]) -> Value {
-        Value::Map(vec![
-            (Value::from("suite"), Value::from("ed25519")),
-            (Value::from("public_key"), Value::Binary(self.verifying_key().to_bytes().to_vec())),
-            (Value::from("signature"), Value::Binary(self.sign(transcript).to_bytes().to_vec())),
-        ])
-    }
-}
-
-/// A P-256 signer from a fixed made-up seed: its key compressed, its signature 64 raw bytes with s in the low half.
-struct P256Signer(p256::ecdsa::SigningKey);
-
-impl P256Signer {
-    fn from_seed(seed: u8) -> Self {
-        Self(p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap())
-    }
-
-    fn compressed(&self) -> [u8; 33] {
-        self.0.verifying_key().to_encoded_point(true).as_bytes().try_into().unwrap()
-    }
-
-    fn sign(&self, transcript: &[u8]) -> p256::ecdsa::Signature {
-        let signature: p256::ecdsa::Signature = p256::ecdsa::signature::Signer::sign(&self.0, transcript);
-        signature.normalize_s().unwrap_or(signature)
-    }
-}
-
-impl OldSigner for P256Signer {
-    fn key_value(&self) -> Value {
-        map(vec![("suite", Value::from("p256")), ("public_key", Value::Binary(self.compressed().to_vec()))])
-    }
-
-    fn signature_value(&self, transcript: &[u8]) -> Value {
-        map(vec![
-            ("suite", Value::from("p256")),
-            ("public_key", Value::Binary(self.compressed().to_vec())),
-            ("signature", Value::Binary(self.sign(transcript).to_bytes().to_vec())),
-        ])
+        let bytes = match self {
+            Self::Ed25519(key) => key.sign(transcript).to_bytes().to_vec(),
+            Self::P256(key) => {
+                let signature: p256::ecdsa::Signature =
+                    p256::ecdsa::signature::Signer::sign(key, transcript);
+                signature
+                    .normalize_s()
+                    .unwrap_or(signature)
+                    .to_bytes()
+                    .to_vec()
+            }
+        };
+        let mut fields = self.fields();
+        fields.push(("signature", Value::Binary(bytes)));
+        map(fields)
     }
 }
 
@@ -67,13 +71,13 @@ struct Entry {
     vault: Option<[u8; 32]>,
     parents: Vec<[u8; 32]>,
     op: Fields,
-    signer: Box<dyn OldSigner>,
-    cosigners: Vec<Box<dyn OldSigner>>,
+    signer: Key,
+    cosigners: Vec<Key>,
 }
 
-fn device_value(key: &SigningKey, roles: u64) -> Value {
+fn device_value(key: &Key, roles: u64) -> Value {
     map(vec![
-        ("key", key_value(key)),
+        ("key", key.key_value()),
         ("transport_key_binding", Value::Binary(vec![0; 32])),
         ("attestation", map(vec![("kind", Value::from("made-up-attestation")), ("evidence", Value::Binary(vec![]))])),
         ("tier", Value::from("software")),
@@ -92,7 +96,7 @@ pub(crate) fn slip_revoke_bytes() -> Vec<u8> {
 }
 
 fn entry(kind: &str) -> Entry {
-    let signer = SigningKey::from_bytes(&[7; 32]);
+    let signer = ed_key(7);
     let mut op = vec![("kind", kind.into())];
     let genesis = kind == "genesis";
     if genesis {
@@ -109,16 +113,9 @@ fn entry(kind: &str) -> Entry {
         vault: (!genesis).then_some(VAULT),
         parents: if genesis { vec![] } else { vec![[0x11; 32], [0x22; 32]] },
         op,
-        signer: Box::new(signer),
+        signer,
         cosigners: vec![],
     }
-}
-
-fn key_value(key: &SigningKey) -> Value {
-    Value::Map(vec![
-        (Value::from("suite"), Value::from("ed25519")),
-        (Value::from("public_key"), Value::Binary(key.verifying_key().to_bytes().to_vec())),
-    ])
 }
 
 impl Entry {
@@ -132,7 +129,7 @@ impl Entry {
             ("op", map(self.op.clone())),
             ("ts", 1_700_000_000_u64.into()),
         ];
-        let keys = self.cosigners.iter().map(|key| key.key_value()).collect();
+        let keys = self.cosigners.iter().map(Key::key_value).collect();
         let mut transcript = b"oneiron/authority/v1".to_vec();
         transcript.extend(bytes(vec![
             ("entry", map(fields.clone())),
@@ -223,7 +220,7 @@ fn a_changed_entry_or_a_signature_by_another_key_is_refused() {
     });
     assert_eq!(frame_refused(&weak), "a key is not a strong Ed25519 point");
     let mut cosigned = entry("machine_profile");
-    cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[9; 32]))];
+    cosigned.cosigners = vec![ed_key(9)];
     assert!(matches!(decode_old_log_entry(&cosigned.bytes()), Err(ImportRefusal::NotCheckedYet(_))));
     let forged_cosign = cosigned.bytes_with(|fields| {
         let Value::Array(cosigns) = &mut fields[6].1 else { unreachable!() };
@@ -258,29 +255,24 @@ fn the_frame_holds_its_shape() {
     assert!(matches!(many("enroll_device"), Err(ImportRefusal::OldBodyRefused { .. })));
     assert!(matches!(many("frontier_join"), Err(ImportRefusal::NotCheckedYet(_))), "a frontier join names any number");
     let mut self_cosigned = entry("enroll_device");
-    self_cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[7; 32]))];
+    self_cosigned.cosigners = vec![ed_key(7)];
     assert_eq!(frame_refused(&self_cosigned.bytes()), "co-signers are not ordered by key, each once, none the signer");
-    let swapped = entry("enroll_device").bytes_with(|fields| fields.swap(0, 2));
+    let enroll = entry("enroll_device");
+    let swapped = enroll.bytes_with(|fields| fields.swap(0, 2));
     assert_eq!(frame_refused(&swapped), "entry keys are not the eight pinned keys in their order");
-    let version = entry("enroll_device").bytes_with(|fields| fields[0].1 = Value::from(2));
+    let version = enroll.bytes_with(|fields| fields[0].1 = Value::from(2));
     assert_eq!(frame_refused(&version), "schema_version is not 1");
-    let mut trailing = entry("enroll_device").bytes();
-    trailing.push(0xC0);
-    assert_eq!(frame_refused(&trailing), "trailing bytes after the entry");
-}
+    let mut bytes = enroll.bytes();
+    bytes.push(0xC0);
+    assert_eq!(frame_refused(&bytes), "trailing bytes after the entry");
+    bytes.pop();
 
-#[test]
-fn bytes_not_in_the_old_encoders_shortest_forms_are_refused() {
-    let bytes = entry("enroll_device").bytes();
     let short = [0xA3, b's', b'e', b'q', 0x05];
     let at = bytes.windows(short.len()).position(|w| w == short).unwrap();
-    let mut long = bytes[..at + 4].to_vec();
-    long.extend_from_slice(&[0xCF, 0, 0, 0, 0, 0, 0, 0, 5]);
-    long.extend_from_slice(&bytes[at + 5..]);
-    assert_eq!(frame_refused(&long), "entry is not written in the shortest forms of the old encoder");
+    bytes.splice(at + 4..at + 5, [0xCF, 0, 0, 0, 0, 0, 0, 0, 5]);
+    assert_eq!(frame_refused(&bytes), "entry is not written in the shortest forms of the old encoder");
 }
 
-/// `signed`'s bytes with the signer's map changed after signing.
 fn with_signer_changed(signed: &Entry, change: impl FnOnce(&mut Vec<(Value, Value)>)) -> Vec<u8> {
     signed.bytes_with(|fields| {
         let Value::Map(signer) = &mut fields[5].1 else { unreachable!() };
@@ -290,12 +282,12 @@ fn with_signer_changed(signed: &Entry, change: impl FnOnce(&mut Vec<(Value, Valu
 
 #[test]
 fn a_p256_signature_is_checked_as_the_old_crypto_checks_it() {
-    let p256 = P256Signer::from_seed(0x21);
+    let p256 = p256_key(0x21);
     let mut signed = entry("revoke_device");
-    signed.op.push(("revoked_key", key_value(&SigningKey::from_bytes(&[9; 32]))));
-    signed.signer = Box::new(P256Signer::from_seed(0x21));
-    assert_eq!(decode_old_log_entry(&signed.bytes()).map(|read| read.signer), Ok(OldKey::P256(p256.compressed())));
-    checks_signed_fields(&signed, P256Signer::from_seed(0x22).compressed().to_vec());
+    signed.op.push(("revoked_key", ed_key(9).key_value()));
+    signed.signer = Key::P256(p256_key(0x21));
+    assert_eq!(decode_old_log_entry(&signed.bytes()).map(|read| read.signer), Ok(OldKey::P256(compressed(&p256))));
+    checks_signed_fields(&signed, compressed(&p256_key(0x22)).to_vec());
     let high = with_signer_changed(&signed, |signer| {
         let Value::Binary(bytes) = &signer[2].1 else { unreachable!() };
         let (r, s) = p256::ecdsa::Signature::from_slice(bytes).unwrap().split_scalars();
@@ -303,7 +295,7 @@ fn a_p256_signature_is_checked_as_the_old_crypto_checks_it() {
     });
     assert_eq!(frame_refused(&high), "a P-256 signature's s is not in its low half");
     // The key uncompressed: refused, as the old key's canonical form is compressed.
-    let uncompressed = p256.0.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let uncompressed = p256.verifying_key().to_encoded_point(false).as_bytes().to_vec();
     let long_key = with_signer_changed(&signed, |signer| signer[1].1 = Value::Binary(uncompressed));
     assert_eq!(frame_refused(&long_key), "a P-256 key is 33 bytes, compressed");
     // A passkey's assertion in its envelope (another length than 64): refused by name, never passed.
@@ -314,8 +306,8 @@ fn a_p256_signature_is_checked_as_the_old_crypto_checks_it() {
     );
     // A P-256 co-signer comes after every Ed25519 co-signer, as the old keys were ordered.
     let mut cosigned = entry("revoke_device");
-    cosigned.op.push(("revoked_key", key_value(&SigningKey::from_bytes(&[9; 32]))));
-    cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[8; 32])), Box::new(P256Signer::from_seed(0x21))];
+    cosigned.op.push(("revoked_key", ed_key(9).key_value()));
+    cosigned.cosigners = vec![ed_key(8), Key::P256(p256)];
     assert!(decode_old_log_entry(&cosigned.bytes()).is_ok());
     cosigned.cosigners.reverse();
     assert_eq!(frame_refused(&cosigned.bytes()), "co-signers are not ordered by key, each once, none the signer");
@@ -331,7 +323,7 @@ fn with_op(kind: &str, entries: Fields) -> Result<OldLogOp, ImportRefusal> {
 fn each_checked_kind_reads_and_holds_its_rules() {
     let slip = || Value::Binary(vec![0x31; 32]);
     let id = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
-    let other = SigningKey::from_bytes(&[9; 32]);
+    let other = ed_key(9);
     assert!(matches!(with_op("slip_revoke", vec![("slip_id", slip())]), Ok(OldLogOp::SlipRevoke { .. })));
     assert!(matches!(with_op("slip_consume", vec![("slip_id", slip())]), Ok(OldLogOp::SlipConsume { .. })));
     assert!(matches!(with_op("slip_consume", vec![("slip_id", Value::Binary(vec![0; 32]))]), Err(ImportRefusal::OldBodyRefused { .. })));
@@ -345,23 +337,24 @@ fn each_checked_kind_reads_and_holds_its_rules() {
     assert!(with_op("removal_archive_consume", vec![("slip_id", slip()), ("member", Value::from(id.to_uppercase()))]).is_err());
     assert!(matches!(with_op("enroll_device", vec![("device", device_value(&other, 0x04))]), Ok(OldLogOp::EnrollDevice { .. })));
     assert!(with_op("enroll_device", vec![("device", device_value(&other, 0))]).is_err());
-    assert!(matches!(with_op("revoke_device", vec![("revoked_key", key_value(&other))]), Ok(OldLogOp::RevokeDevice { .. })));
-    let p256 = P256Signer::from_seed(0x21);
+    assert!(matches!(with_op("revoke_device", vec![("revoked_key", other.key_value())]), Ok(OldLogOp::RevokeDevice { .. })));
+    let p256 = p256_key(0x21);
+    let key = OldKey::P256(compressed(&p256));
     assert_eq!(
-        with_op("revoke_device", vec![("revoked_key", p256.key_value())]),
-        Ok(OldLogOp::RevokeDevice { key: OldKey::P256(p256.compressed()) })
+        with_op("revoke_device", vec![("revoked_key", Key::P256(p256).key_value())]),
+        Ok(OldLogOp::RevokeDevice { key })
     );
     let off_curve = map(vec![("suite", Value::from("p256")), ("public_key", Value::Binary([&[2][..], &[0xff; 32]].concat()))]);
     assert!(with_op("revoke_device", vec![("revoked_key", off_curve)]).is_err());
-    let signer = SigningKey::from_bytes(&[7; 32]);
-    assert!(with_op("rotate_key", vec![("old_key", key_value(&signer)), ("new_device", device_value(&other, 0x01))]).is_ok());
-    assert!(with_op("rotate_key", vec![("old_key", key_value(&other)), ("new_device", device_value(&other, 0x01))]).is_err());
+    let signer = ed_key(7);
+    assert!(with_op("rotate_key", vec![("old_key", signer.key_value()), ("new_device", device_value(&other, 0x01))]).is_ok());
+    assert!(with_op("rotate_key", vec![("old_key", other.key_value()), ("new_device", device_value(&other, 0x01))]).is_err());
     assert!(matches!(with_op("re_root", vec![("new_device", device_value(&other, 0x02))]), Ok(OldLogOp::ReRoot { .. })));
     assert!(with_op("re_root", vec![("new_device", device_value(&other, 0x04))]).is_err(), "a root holds the owner or the admin role");
     assert!(with_op("slip_revoke", vec![("slip_id", slip()), ("made_up", Value::Nil)]).is_err());
     let binding = |kind: &str, class: &str, epoch: u64, actor: &str| {
         with_op(kind, vec![
-            ("authority_key", key_value(&other)),
+            ("authority_key", other.key_value()),
             ("actor_ref", Value::from(actor)),
             ("actor_class", Value::from(class)),
             ("epoch", Value::from(epoch)),
@@ -372,7 +365,7 @@ fn each_checked_kind_reads_and_holds_its_rules() {
     for (class, epoch, actor) in [("Human", 3, id.to_owned()), ("agent", 0, id.to_owned()), ("agent", 3, id.to_uppercase())] {
         assert!(binding("bind_actor", class, epoch, &actor).is_err(), "{class} {epoch} {actor}");
     }
-    let revoke = |epoch: u64| with_op("revoke_actor", vec![("authority_key", key_value(&other)), ("epoch", Value::from(epoch))]);
+    let revoke = |epoch: u64| with_op("revoke_actor", vec![("authority_key", other.key_value()), ("epoch", Value::from(epoch))]);
     assert!(matches!(revoke(5), Ok(OldLogOp::RevokeActor { epoch: 5, .. })));
     assert!(revoke(0).is_err());
 }
@@ -495,10 +488,10 @@ fn a_full_copy_mark_is_signed_by_one_ed25519_key_alone() {
     assert!(matches!(decode_old_log_entry(&mark(Value::from(true)).bytes()).map(|read| read.op), Ok(OldLogOp::FullCopyMark { held: true, .. })));
     assert!(decode_old_log_entry(&mark(Value::from(1)).bytes()).is_err());
     let mut cosigned = mark(Value::from(false));
-    cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[9; 32]))];
+    cosigned.cosigners = vec![ed_key(9)];
     assert_eq!(frame_refused(&cosigned.bytes()), "a full copy mark is signed by one Ed25519 key alone");
     let mut by_p256 = mark(Value::from(false));
-    by_p256.signer = Box::new(P256Signer::from_seed(0x21));
+    by_p256.signer = Key::P256(p256_key(0x21));
     assert_eq!(frame_refused(&by_p256.bytes()), "a full copy mark is signed by one Ed25519 key alone");
 }
 

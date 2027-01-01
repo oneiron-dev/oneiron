@@ -43,22 +43,6 @@ fn grant<const N: usize>(edits: [(&'static str, Value); N]) -> Result<OldGrantBo
 }
 
 #[test]
-fn a_live_old_grant_reads_with_its_six_axis_scope() {
-    let id = |text| OldEntityId::from_hex_any_case(text).unwrap();
-    let read = grant([]).unwrap();
-    assert_eq!(read.principal, Some(id(PRINCIPAL)));
-    assert_eq!(read.scope, OldGrantScope::Messages { space: id(SPACE) });
-    assert_eq!((read.capability, read.status), ("messages.read", OldGrantStatus::Active));
-    let scope = read.authority_scope;
-    assert_eq!(scope.worlds, OldAxis::Some(vec![id(WORLD)]));
-    assert_eq!(scope.facets, OldAxis::All);
-    assert_eq!(scope.bands, OldAxis::Some(vec![3]));
-    assert_eq!(scope.audience, OldAxis::Bottom);
-    assert_eq!(scope.verbs, OldAxis::Some(vec!["read".into()]));
-    assert_eq!(scope.sensitivity, Some("private"));
-}
-
-#[test]
 fn an_erased_principal_reads_as_inert_history() {
     let erased = ("principal_ref", Value::from("erased"));
     assert_eq!(grant([erased.clone()]).unwrap().principal, None);
@@ -135,6 +119,19 @@ fn status_revoked_at_and_expires_at_must_agree() {
 
 #[test]
 fn the_six_axis_scope_reads_as_its_serde_form_read_it() {
+    let id = |text| OldEntityId::from_hex_any_case(text).unwrap();
+    let read = grant([]).unwrap();
+    assert_eq!(read.principal, Some(id(PRINCIPAL)));
+    assert_eq!(read.scope, OldGrantScope::Messages { space: id(SPACE) });
+    assert_eq!((read.capability, read.status), ("messages.read", OldGrantStatus::Active));
+    let scope = read.authority_scope;
+    assert_eq!(scope.worlds, OldAxis::Some(vec![id(WORLD)]));
+    assert_eq!(scope.facets, OldAxis::All);
+    assert_eq!(scope.bands, OldAxis::Some(vec![3]));
+    assert_eq!(scope.audience, OldAxis::Bottom);
+    assert_eq!(scope.verbs, OldAxis::Some(vec!["read".into()]));
+    assert_eq!(scope.sensitivity, Some("private"));
+
     let with = |scope| grant([("authority_scope", scope)]);
     let missing = with(map([])).unwrap().authority_scope;
     assert_eq!((missing.worlds, missing.sensitivity), (OldAxis::Bottom, None));

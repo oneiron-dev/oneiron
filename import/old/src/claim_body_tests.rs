@@ -33,8 +33,9 @@ fn claim(field: &'static str, value: Value) -> Result<OldClaimBody, ImportRefusa
 }
 
 #[test]
-fn an_old_claim_body_reads_with_its_four_stamps() {
-    let read = decode_old_claim_body(&bytes(fields())).unwrap();
+fn every_stamp_and_the_scope_version_are_required() {
+    let valid = fields();
+    let read = decode_old_claim_body(&bytes(valid.clone())).unwrap();
     assert_eq!(read.predicate, "profile.name");
     assert_eq!(read.subject, OldClaimSubject::Entity(id(0x60)));
     assert_eq!(read.value, Value::from("x"));
@@ -45,12 +46,9 @@ fn an_old_claim_body_reads_with_its_four_stamps() {
     assert_eq!(read.scope_facet, id(0x61));
     assert_eq!(read.scope_project, OldEntityId::DEFAULT_PROJECT);
     assert!(!read.stale);
-}
 
-#[test]
-fn every_stamp_and_the_scope_version_are_required() {
     for key in ["worldId", "scopeFacetId", "scopeProjectId", "scopeRelationshipId", "scopeVersion"] {
-        let mut body = fields();
+        let mut body = valid.clone();
         body.retain(|f| f.0 != key);
         let why = refused("claim", decode_old_claim_body(&bytes(body)));
         if key == "worldId" {
@@ -95,21 +93,14 @@ fn a_key_twice_an_unknown_key_or_bytes_after_the_map_are_refused() {
     let extra = |item| {
         let mut body = fields();
         body.push(item);
-        refused("claim", decode_old_claim_body(&bytes(body)))
-    };
-    assert_eq!(extra(("pred", "profile.other".into())), "duplicate body key");
-    extra(("made_up_key", 1.into()));
-    requires_one_complete_body("claim", fields(), decode_old_claim_body);
-    refused("claim", decode_old_claim_body(&[0x92, 0x01, 0x02]));
-}
-
-#[test]
-fn a_recognized_scope_entry_twice_or_malformed_is_refused() {
-    let scoped = |entries| {
-        let mut body = fields();
-        body.push(("scope", map(entries)));
         decode_old_claim_body(&bytes(body))
     };
+    assert_eq!(refused("claim", extra(("pred", "profile.other".into()))), "duplicate body key");
+    refused("claim", extra(("made_up_key", 1.into())));
+    requires_one_complete_body("claim", fields(), decode_old_claim_body);
+    refused("claim", decode_old_claim_body(&[0x92, 0x01, 0x02]));
+
+    let scoped = |entries| extra(("scope", map(entries)));
     let hex = Value::from("71717171717171717171717171717171");
     scoped(vec![("facetRef", hex.clone())]).unwrap();
     let principal = Binary(vec![0x73; 16]);
@@ -125,7 +116,7 @@ fn a_recognized_scope_entry_twice_or_malformed_is_refused() {
 
 #[test]
 fn the_predicate_grammar_holds_and_the_reserved_namespaces_read() {
-    for good in ["profile.name", "edge.provenance", "skill.a1_b", "a.b.c"] {
+    for good in ["edge.provenance", "skill.a1_b", "a.b.c"] {
         claim("pred", good.into()).unwrap();
     }
     let long = format!("a.{}", "b".repeat(127));
