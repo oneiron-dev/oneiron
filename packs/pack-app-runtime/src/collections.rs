@@ -3,7 +3,7 @@
 
 use crate::body::{Act, Work, encode, hidden, invalid};
 use crate::forms::*;
-use crate::storage::{part, prefix, read, row_key};
+use crate::storage::{append_part, prefix, read, row_key};
 use crate::{PACK, kinds, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -64,9 +64,9 @@ impl AppRow {
             for (table, fields) in [(kinds::IDX, &decl.indexed), (kinds::UNIQUE, &decl.unique)] {
                 for field in fields {
                     let mut key = prefix(artifact, &decl.name, field);
-                    key.extend(part(&doc[field]).as_bytes());
+                    append_part(&mut key, &doc[field]);
                     if table == kinds::IDX {
-                        key.extend(part(&self.row_id).as_bytes());
+                        append_part(&mut key, &self.row_id);
                     }
                     slots.insert(RowKey::new(table.clone(), key));
                 }
@@ -131,7 +131,7 @@ impl Act<'_> {
             audience: args.audience,
             caller_key: args.caller_key,
         };
-        self.mutate(vec![op], &args.read_sources)
+        self.mutate([op], &args.read_sources)
     }
 
     pub fn delete(&mut self, args: RowDelete) -> Work<Vec<Applied>> {
@@ -141,7 +141,7 @@ impl Act<'_> {
             expect_rev: args.expect_rev,
             caller_key: None,
         };
-        self.mutate(vec![op], &[])
+        self.mutate([op], &[])
     }
 
     pub fn group(&mut self, args: RowBatch) -> Work<Vec<Applied>> {
@@ -173,7 +173,11 @@ impl Act<'_> {
         }
     }
 
-    fn mutate(&mut self, ops: Vec<Mutation>, sources: &[RowKey]) -> Work<Vec<Applied>> {
+    fn mutate(
+        &mut self,
+        ops: impl IntoIterator<Item = Mutation>,
+        sources: &[RowKey],
+    ) -> Work<Vec<Applied>> {
         let schema = self.schema()?.ok_or_else(invalid)?;
         let mut results = Vec::new();
         for (ordinal, op) in ops.into_iter().enumerate() {
@@ -214,7 +218,6 @@ impl Act<'_> {
                 return Err(invalid().into());
             }
             let intent_id = self.intent_id(caller_key.as_deref(), ordinal);
-            let intent_key = self.key(kinds::INTENT, intent_id.as_bytes());
             let key = row_key(&self.artifact, &collection, &row_id);
             let before: Option<AppRow> = self.lookup(&key)?;
             if before.as_ref().is_some_and(|r| !self.admits(&r.audience)) {
@@ -239,6 +242,7 @@ impl Act<'_> {
                 read_sources: sources.to_vec(),
             };
             self.check_sources(&key, &after)?;
+            let intent_key = self.key(kinds::INTENT, intent_id.as_bytes());
             if let Some(intent) = self.lookup::<Intent>(&intent_key)? {
                 if intent.request != request || intent.actor != self.cx.actor.id {
                     return Err(conflict().into());

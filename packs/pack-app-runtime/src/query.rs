@@ -5,7 +5,7 @@ use crate::body::{Act, Work, invalid};
 use crate::collections::Slot;
 use crate::forms::*;
 use crate::kinds;
-use crate::storage::{part, prefix, read, row_key};
+use crate::storage::{append_part, prefix, read, row_key};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Row, RowKey};
 
@@ -48,7 +48,7 @@ impl Act<'_> {
             _ => return Err(invalid().into()),
         };
         if let Some(value) = args.eq_value {
-            scope.extend(part(&decl.fields[field].equality(&value)?).as_bytes());
+            append_part(&mut scope, &decl.fields[field].equality(&value)?);
         }
         self.walk(
             table,
@@ -65,7 +65,7 @@ impl Act<'_> {
         &mut self,
         table: Name,
         scope: Vec<u8>,
-        mut cursor: Vec<u8>,
+        cursor: Vec<u8>,
         limit: Option<u32>,
         select: impl Fn(&Self, Row) -> Result<Option<T>, Refusal>,
     ) -> Work<Vec<T>> {
@@ -74,9 +74,10 @@ impl Act<'_> {
             end.pop();
         }
         *end.last_mut().ok_or_else(invalid)? += 1;
-        let mut from = scope.clone();
+        let prefix_len = scope.len();
+        let mut from = scope;
         if !cursor.is_empty() {
-            from.extend(&cursor);
+            from.extend(cursor);
             from.push(0);
         }
         let mut out = Vec::new();
@@ -87,11 +88,14 @@ impl Act<'_> {
             let last = page.len() < count;
             for (key, row) in page {
                 if self.remaining == 0 {
+                    // The range starts at the bare prefix or just after the last
+                    // scanned key. Only the latter carries an extra zero byte.
+                    let mut cursor = from.split_off(prefix_len);
+                    cursor.pop();
                     self.pause(cursor);
                     return Ok(out);
                 }
                 self.charge(1)?;
-                cursor = key[scope.len()..].to_vec();
                 from = key;
                 from.push(0);
                 if row.place == self.place
