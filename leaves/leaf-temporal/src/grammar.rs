@@ -1,36 +1,74 @@
 // PORTED FROM crates/oneiron-contracts/src/temporal.rs @ fc850abbb26
-//! The phrase grammar: tokens, anchors, counts. Lines 323 to 654 and 850 to 861 of the old file.
+//! Temporal phrase grammar shared by whole-text and bounded reads.
 
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::ops::Range;
 
-use super::{TEMPORAL_MAX_COUNT, TemporalExpression, TemporalUnit, WeekdayRelation};
+use super::{
+    TEMPORAL_MAX_COUNT, TEMPORAL_MAX_PHRASES, TemporalExpression, TemporalRefusal, TemporalUnit,
+    WeekdayRelation,
+};
 
-/// The temporal phrase starting at `tokens[index]`: where it ends (exclusive) and its expression, `None` when it
-/// reads as a time but cannot resolve.
-pub(crate) fn hint_at(
-    tokens: &Tokens<'_>,
-    index: usize,
-) -> Option<(usize, Option<TemporalExpression>)> {
-    let one = |expression| Some((index + 1, Some(expression)));
-    match tokens.get(index)? {
-        "recent" => one(TemporalExpression::Recent),
-        "yesterday" => one(TemporalExpression::Yesterday),
-        "today" | "tonight" => one(TemporalExpression::Calendar {
-            unit: TemporalUnit::Day,
-            offset: 0,
-        }),
-        "tomorrow" => one(TemporalExpression::Calendar {
-            unit: TemporalUnit::Day,
-            offset: 1,
-        }),
-        "last" | "past" | "this" | "next" => anchored_hint(tokens, index),
-        _ => ago_hint(tokens, index),
+pub(crate) enum Reading {
+    Skip,
+    /// A vague time is still a phrase, even without a resolvable expression.
+    Phrase(Option<TemporalExpression>),
+}
+
+pub(crate) fn read_phrases<T>(
+    words: &[Cow<'_, str>],
+    mut report: impl FnMut(Range<usize>, Option<TemporalExpression>) -> T,
+) -> Result<Vec<T>, TemporalRefusal> {
+    let tokens = Tokens::new(words);
+    let mut phrases = Vec::new();
+    let mut start = 0;
+    while start < words.len() {
+        let (end, reading) = tokens.scan(start);
+        if let Reading::Phrase(expression) = reading {
+            if phrases.len() == TEMPORAL_MAX_PHRASES {
+                return Err(TemporalRefusal::TooManyPhrases);
+            }
+            phrases.push(report(start..end, expression));
+        }
+        start = end;
+    }
+    Ok(phrases)
+}
+
+impl Tokens<'_> {
+    /// Returns the next token to read, even for a count without a time. Restarting inside
+    /// `half a year` would make it read as `a year`.
+    pub(crate) fn scan(&self, index: usize) -> (usize, Reading) {
+        let one = |expression| (index + 1, Reading::Phrase(Some(expression)));
+        match self.get(index) {
+            Some("recent") => one(TemporalExpression::Recent),
+            Some("yesterday") => one(TemporalExpression::Yesterday),
+            Some("today" | "tonight") => one(TemporalExpression::Calendar {
+                unit: TemporalUnit::Day,
+                offset: 0,
+            }),
+            Some("tomorrow") => one(TemporalExpression::Calendar {
+                unit: TemporalUnit::Day,
+                offset: 1,
+            }),
+            Some(anchor @ ("last" | "past" | "this" | "next")) => {
+                match anchored_hint(self, index, anchor) {
+                    Some((end, expression)) => (end, Reading::Phrase(expression)),
+                    None => (index + 1, Reading::Skip),
+                }
+            }
+            _ => ago_hint(self, index),
+        }
     }
 }
 
 /// `last|past|this|next` followed by a unit, a weekday, or a count of units.
-fn anchored_hint(tokens: &Tokens<'_>, index: usize) -> Option<(usize, Option<TemporalExpression>)> {
-    let anchor = tokens.get(index)?;
+fn anchored_hint(
+    tokens: &Tokens<'_>,
+    index: usize,
+    anchor: &str,
+) -> Option<(usize, Option<TemporalExpression>)> {
     let next = tokens.get(index + 1)?;
     let two = |expression| Some((index + 2, Some(expression)));
     match (anchor, next) {
@@ -93,11 +131,15 @@ fn anchored_hint(tokens: &Tokens<'_>, index: usize) -> Option<(usize, Option<Tem
 }
 
 /// `<count> <unit> ago`.
-fn ago_hint(tokens: &Tokens<'_>, index: usize) -> Option<(usize, Option<TemporalExpression>)> {
-    let (quantity, after) = quantity_at(tokens, index)?;
-    let unit = TemporalUnit::from_token(tokens.get(after)?)?;
+fn ago_hint(tokens: &Tokens<'_>, index: usize) -> (usize, Reading) {
+    let Some((quantity, after)) = quantity_at(tokens, index) else {
+        return (index + 1, Reading::Skip);
+    };
+    let Some(unit) = tokens.get(after).and_then(TemporalUnit::from_token) else {
+        return (after, Reading::Skip);
+    };
     if tokens.get(after + 1) != Some("ago") {
-        return None;
+        return (after, Reading::Skip);
     }
     let expression = match quantity {
         Quantity::Vague => None,
@@ -109,14 +151,14 @@ fn ago_hint(tokens: &Tokens<'_>, index: usize) -> Option<(usize, Option<Temporal
         }),
         Quantity::Count(count) => Some(TemporalExpression::Calendar {
             unit,
-            offset: -i32::try_from(count).unwrap_or(i32::MAX),
+            offset: -(count as i32),
         }),
     };
-    Some((after + 2, expression))
+    (after + 2, Reading::Phrase(expression))
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Quantity {
+enum Quantity {
     Count(u32),
     /// `several`, `many`, `half`: a count the reader will not guess.
     Vague,
@@ -124,7 +166,7 @@ pub(crate) enum Quantity {
 
 /// A count at `tokens[index]` and the index after it, past a trailing `of` (`couple of`). Digits, number words
 /// (`twenty four`), `a`/`an`, `couple`, `few` and `dozen` resolve; `several`, `many` and `half` are vague.
-pub(crate) fn quantity_at(tokens: &Tokens<'_>, index: usize) -> Option<(Quantity, usize)> {
+fn quantity_at(tokens: &Tokens<'_>, index: usize) -> Option<(Quantity, usize)> {
     let mut index = index;
     let token = tokens.get(index)?;
     if is_numeral(token) {
@@ -133,9 +175,11 @@ pub(crate) fn quantity_at(tokens: &Tokens<'_>, index: usize) -> Option<(Quantity
             return Some((Quantity::Vague, skip_of(tokens, index + 1)));
         }
         let count = token
-            .replace(',', "")
-            .parse::<u32>()
-            .map_or(TEMPORAL_MAX_COUNT, |count| count.min(TEMPORAL_MAX_COUNT));
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .fold(0, |n, digit| {
+                (n * 10 + u32::from(digit - b'0')).min(TEMPORAL_MAX_COUNT)
+            });
         return Some((Quantity::Count(count), skip_of(tokens, index + 1)));
     }
     if matches!(token, "a" | "an") {
@@ -201,12 +245,7 @@ fn number_words_at(tokens: &Tokens<'_>, index: usize) -> Option<(u32, usize)> {
             current = 0;
         }
     }
-    (end > index).then(|| {
-        (
-            (total + current).min(u64::from(TEMPORAL_MAX_COUNT)) as u32,
-            end,
-        )
-    })
+    (end > index).then_some(((total + current) as u32, end))
 }
 
 pub(crate) fn number_word(token: &str) -> Option<u32> {
@@ -264,17 +303,17 @@ fn weekday_index(token: &str) -> Option<u8> {
 /// The tokens the grammar reads: the words an open phrase holds, then the text's. It keeps how far the grammar
 /// looked, so a reader holding only some of the text's tokens knows when the rest would count.
 pub(crate) struct Tokens<'a> {
-    held: &'a [String],
-    words: &'a [String],
+    held: &'a [&'a str],
+    words: &'a [Cow<'a, str>],
     looked: Cell<usize>,
 }
 
 impl<'a> Tokens<'a> {
-    pub(crate) fn new(words: &'a [String]) -> Self {
+    pub(crate) fn new(words: &'a [Cow<'a, str>]) -> Self {
         Self::after(&[], words)
     }
 
-    pub(crate) fn after(held: &'a [String], words: &'a [String]) -> Self {
+    pub(crate) fn after(held: &'a [&'a str], words: &'a [Cow<'a, str>]) -> Self {
         Self {
             held,
             words,
@@ -282,13 +321,12 @@ impl<'a> Tokens<'a> {
         }
     }
 
-    pub(crate) fn get(&self, index: usize) -> Option<&'a str> {
+    fn get(&self, index: usize) -> Option<&'a str> {
         self.looked.set(self.looked.get().max(index + 1));
         match index.checked_sub(self.held.len()) {
-            None => self.held.get(index),
-            Some(at) => self.words.get(at),
+            None => self.held.get(index).copied(),
+            Some(at) => self.words.get(at).map(Cow::as_ref),
         }
-        .map(String::as_str)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -300,12 +338,11 @@ impl<'a> Tokens<'a> {
         self.looked.get()
     }
 
-    pub(crate) fn words(&self) -> Vec<&'a str> {
+    pub(crate) fn words(&self) -> impl Iterator<Item = &'a str> {
         self.held
             .iter()
-            .chain(self.words)
-            .map(String::as_str)
-            .collect()
+            .copied()
+            .chain(self.words.iter().map(Cow::as_ref))
     }
 }
 
@@ -321,11 +358,9 @@ pub(crate) fn is_numeral(token: &str) -> bool {
 /// Lowercased ASCII alphanumeric runs, each with its byte range in `value`. A `.` or `,` between two digits, or a
 /// `.` opening a number, stays in it (`0.5`, `.5`, `1,000`), so a decimal never splits into a different count.
 /// One pass over the characters, looking one back and one ahead.
-pub(crate) fn temporal_tokens(value: &str) -> (Vec<String>, Vec<(usize, usize)>) {
-    let mut tokens = Vec::new();
+pub(crate) fn temporal_tokens(value: &str) -> (Vec<Cow<'_, str>>, Vec<(usize, usize)>) {
     let mut ranges = Vec::new();
-    let mut current = String::new();
-    let mut start = 0;
+    let mut start = None;
     let mut before: Option<char> = None;
     let mut chars = value.char_indices().peekable();
     while let Some((at, ch)) = chars.next() {
@@ -335,19 +370,25 @@ pub(crate) fn temporal_tokens(value: &str) -> (Vec<String>, Vec<(usize, usize)>)
             && (before.is_some_and(|before| before.is_ascii_digit())
                 || (ch == '.' && !before.is_some_and(char::is_alphanumeric)));
         if ch.is_ascii_alphanumeric() || in_number {
-            if current.is_empty() {
-                start = at;
-            }
-            current.push(ch.to_ascii_lowercase());
-        } else if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
-            ranges.push((start, at));
+            start.get_or_insert(at);
+        } else if let Some(first) = start.take() {
+            ranges.push((first, at));
         }
         before = Some(ch);
     }
-    if !current.is_empty() {
-        tokens.push(current);
-        ranges.push((start, value.len()));
+    if let Some(first) = start {
+        ranges.push((first, value.len()));
     }
+    let tokens = ranges
+        .iter()
+        .map(|&(first, end)| {
+            let word = &value[first..end];
+            if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Cow::Owned(word.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(word)
+            }
+        })
+        .collect();
     (tokens, ranges)
 }

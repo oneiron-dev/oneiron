@@ -8,10 +8,10 @@
 //! [`TemporalReference`]. With [`TemporalReference::utc`] every range is the old reader's (UTC, weeks from Monday).
 
 mod calendar;
-mod grammar;
-mod steps;
 #[cfg(test)]
 mod edge_tests;
+mod grammar;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +22,7 @@ pub use steps::{
     temporal_phrase_steps,
 };
 
-use grammar::{Tokens, hint_at, quantity_at, temporal_tokens};
+use grammar::{Reading, Tokens, read_phrases, temporal_tokens};
 
 /// Inclusive Unix-second interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,8 +208,8 @@ impl TemporalExpression {
         if tokens.is_empty() {
             return Err(TemporalRefusal::Empty);
         }
-        match hint_at(&Tokens::new(&tokens), 0) {
-            Some((end, Some(expression))) if end == tokens.len() => Ok(expression),
+        match Tokens::new(&tokens).scan(0) {
+            (end, Reading::Phrase(Some(expression))) if end == tokens.len() => Ok(expression),
             _ => Err(TemporalRefusal::Unsupported {
                 expression: tokens.join(" "),
             }),
@@ -295,15 +295,8 @@ pub fn temporal_hints_from_query(
     }
     let reference = reference.check_zone()?;
     let tokens = temporal_tokens(query).0;
-    let words = Tokens::new(&tokens);
-    let mut out = QueryTemporalHints::default();
-    let mut index = 0;
-    while index < tokens.len() {
-        let Some((end, expression)) = hint_at(&words, index) else {
-            // Never restart inside a count that read as no time: `half a year` must not become `a year`.
-            index = quantity_at(&words, index).map_or(index + 1, |(_, after)| after.max(index + 1));
-            continue;
-        };
+    let mut window: Option<TimeRange> = None;
+    let hints = read_phrases(&tokens, |words, expression| {
         let resolved = expression
             .and_then(|expression| Some((expression, expression.resolve(reference).ok()?)));
         let status = match resolved {
@@ -312,7 +305,7 @@ pub fn temporal_hints_from_query(
                 TemporalHintStatus::Future
             }
             Some((_, range)) => {
-                out.range = Some(match out.range {
+                window = Some(match window {
                     Some(window) => TimeRange {
                         start: window.start.min(range.start),
                         end: window.end.max(range.end),
@@ -322,16 +315,15 @@ pub fn temporal_hints_from_query(
                 TemporalHintStatus::Used
             }
         };
-        if out.hints.len() == TEMPORAL_MAX_PHRASES {
-            return Err(TemporalRefusal::TooManyPhrases);
-        }
-        out.hints.push(TemporalHintReport {
-            phrase: tokens[index..end].join(" "),
+        TemporalHintReport {
+            phrase: tokens[words].join(" "),
             status,
             start: resolved.map(|(_, range)| range.start),
             end: resolved.map(|(_, range)| range.end),
-        });
-        index = end;
-    }
-    Ok(out)
+        }
+    })?;
+    Ok(QueryTemporalHints {
+        hints,
+        range: window,
+    })
 }

@@ -1,10 +1,10 @@
 // PORTED FROM crates/oneiron-contracts/src/temporal.rs @ fc850abbb26
-//! The phrase reader over running text, step by step: lines 656 to 848 of the old file.
+//! Whole and resumable reads of running text.
 
 use serde::{Deserialize, Serialize};
 
-use super::grammar::{Tokens, hint_at, is_numeral, number_word, quantity_at, temporal_tokens};
-use super::{TEMPORAL_MAX_PHRASES, TEMPORAL_MAX_TEXT_BYTES, TemporalRefusal, TemporalUnit};
+use super::grammar::{Reading, Tokens, is_numeral, number_word, read_phrases, temporal_tokens};
+use super::{TEMPORAL_MAX_TEXT_BYTES, TemporalRefusal, TemporalUnit};
 
 /// One temporal phrase found in running text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,23 +19,17 @@ pub struct TemporalPhraseSpan {
 }
 
 /// Every temporal phrase [`super::temporal_hints_from_query`] would read in `text`, with its byte range, in reading
-/// order. Refuses a text over [`TEMPORAL_MAX_TEXT_BYTES`] or with more than [`TEMPORAL_MAX_PHRASES`] phrases.
+/// order. Refuses a text over [`TEMPORAL_MAX_TEXT_BYTES`] or with more than [`super::TEMPORAL_MAX_PHRASES`] phrases.
 pub fn temporal_phrase_spans(text: &str) -> Result<Vec<TemporalPhraseSpan>, TemporalRefusal> {
-    let spans: Vec<TemporalPhraseSpan> =
-        temporal_phrase_steps(text, 0, usize::MAX, OpenPhrase::default(), true)?
-            .into_iter()
-            .filter_map(|step| {
-                step.phrase.map(|resolved| TemporalPhraseSpan {
-                    start: step.start,
-                    end: step.end,
-                    resolved,
-                })
-            })
-            .collect();
-    if spans.len() > TEMPORAL_MAX_PHRASES {
-        return Err(TemporalRefusal::TooManyPhrases);
+    if text.len() > TEMPORAL_MAX_TEXT_BYTES {
+        return Err(TemporalRefusal::TextTooLong);
     }
-    Ok(spans)
+    let (tokens, ranges) = temporal_tokens(text);
+    read_phrases(&tokens, |words, expression| TemporalPhraseSpan {
+        start: ranges[words.start].0,
+        end: ranges[words.end - 1].1,
+        resolved: expression.is_some(),
+    })
 }
 
 /// One step the reader takes through running text: a phrase, a count it reads past, one token it skips, or a part
@@ -72,51 +66,49 @@ const HELD_WORDS: [&str; 13] = [
 ];
 
 impl OpenPhrase {
-    fn words(self) -> Vec<String> {
+    fn words(self) -> Vec<&'static str> {
         self.0
             .iter()
             .take_while(|&&code| code != 0)
-            .filter_map(|&code| Some((*HELD_WORDS.get(usize::from(code) - 1)?).to_owned()))
+            .filter_map(|&code| HELD_WORDS.get(usize::from(code) - 1).copied())
             .collect()
     }
 
     /// `words`, read so far of a phrase the grammar has not settled, held by the few that tell it the same.
     /// `None` for words no open phrase holds.
-    fn hold(words: &[&str]) -> Option<Self> {
-        let mut held = Vec::with_capacity(OPEN_WORDS);
+    fn hold<'a>(words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut codes = [0; OPEN_WORDS];
+        let mut slots = codes.iter_mut();
+        let mut push = |word: &str| {
+            let code = HELD_WORDS.iter().position(|&known| known == word)?;
+            *slots.next()? = u8::try_from(code + 1).ok()?;
+            Some(())
+        };
         // While in a count's number words: whether the last is `and`, still waiting on the word after it.
         let mut count: Option<bool> = None;
-        for &word in words {
+        for word in words {
             let counting = count.is_some() && matches!(word, "hundred" | "thousand" | "and");
             if number_word(word).is_some() || counting {
                 if count.is_none() {
-                    held.push("one");
+                    push("one")?;
                 }
                 count = Some(word == "and");
                 continue;
             }
             if count.take() == Some(true) {
-                held.push("and");
+                push("and")?;
             }
-            held.push(match word {
+            push(match word {
                 "an" => "a",
                 "few" | "dozen" => "couple",
                 "many" => "several",
                 word if TemporalUnit::from_token(word).is_some() => "day",
                 word if is_numeral(word) => "5",
                 word => word,
-            });
-            if held.len() > OPEN_WORDS {
-                return None;
-            }
+            })?;
         }
         if count == Some(true) {
-            held.push("and");
-        }
-        let mut codes = [0; OPEN_WORDS];
-        for (slot, word) in held.into_iter().enumerate() {
-            let code = HELD_WORDS.iter().position(|&known| known == word)?;
-            *codes.get_mut(slot)? = u8::try_from(code + 1).ok()?;
+            push("and")?;
         }
         Some(Self(codes))
     }
@@ -153,7 +145,7 @@ pub fn temporal_phrase_steps(
         }
         let last = reach.max(index + 1);
         let read = Tokens::after(&held, &tokens[index..last]);
-        let found = hint_at(&read, 0);
+        let (end, reading) = read.scan(0);
         let step = |end: usize, phrase, open| TemporalPhraseStep {
             start,
             end: ranges[end - 1].1,
@@ -163,7 +155,7 @@ pub fn temporal_phrase_steps(
         let unread = last < tokens.len() || !ends;
         if read.looked() > read.len()
             && unread
-            && let Some(open) = OpenPhrase::hold(&read.words())
+            && let Some(open) = OpenPhrase::hold(read.words())
         {
             steps.push(step(last, None, open));
             held = open.words();
@@ -171,21 +163,20 @@ pub fn temporal_phrase_steps(
             continue;
         }
         if held.is_empty() {
-            let (end, phrase) = match found {
-                Some((end, expression)) => (end, Some(expression.is_some())),
-                None => (
-                    quantity_at(&read, 0).map_or(1, |(_, after)| after.max(1)),
-                    None,
-                ),
+            let phrase = match reading {
+                Reading::Phrase(expression) => Some(expression.is_some()),
+                Reading::Skip => None,
             };
             steps.push(step(index + end, phrase, OpenPhrase::default()));
             index += end;
         } else {
             // The open phrase ends after its last word, or, where it reads as no phrase, at the word that told:
             // the reading of the whole text restarts there too, with no phrase in between.
-            let end = found
-                .map_or(read.looked().saturating_sub(1), |(end, _)| end)
-                .saturating_sub(held.len());
+            let end = match reading {
+                Reading::Phrase(_) => end,
+                Reading::Skip => read.looked().saturating_sub(1),
+            }
+            .saturating_sub(held.len());
             if end > 0 {
                 steps.push(step(index + end, None, OpenPhrase::default()));
             }
