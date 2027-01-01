@@ -14,7 +14,6 @@ use core_pack_api::rows::store::{BlobHash, RowKey};
 use pack_experiment_loop::{forms as loops, target};
 use pack_model_training::forms::{self as train, gpu};
 use pack_model_training::{assessment, timeline, verbs};
-use proptest::prelude::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -620,19 +619,12 @@ fn a_cost_is_that_of_every_attempt_and_none_while_one_of_them_is_not_told() {
     );
     assert_eq!(cost(vec![attempt(1, Some(3)), attempt(2, None)]), None);
     assert_eq!(cost(Vec::new()), None);
-    assert_eq!([0, 3_600_000].map(cheapness), [1_000_000, 500_000]);
+    assert_eq!(
+        [0, 3_600_000, u64::MAX].map(cheapness),
+        [1_000_000, 500_000, 0]
+    );
 }
 
-proptest! {
-    #[test]
-    fn a_dearer_run_never_stands_higher_on_the_scale(one: u64, other: u64) {
-        let (cheap, dear) = (one.min(other), one.max(other));
-        prop_assert!(cheapness(cheap) >= cheapness(dear));
-        prop_assert!(cheapness(cheap) <= 1_000_000);
-    }
-}
-
-/// The version `n`, forked from `parent`, whose content hash is 32 times its number.
 #[test]
 fn two_versions_compare_equal_when_only_their_name_and_version_label_differ() {
     let needs = CapabilitySurface::default();

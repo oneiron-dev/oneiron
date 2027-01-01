@@ -1,0 +1,19 @@
+source = "body/training.rs"
+root = "training::cheapness"
+item = "fn cheapness(occupied_ms: u64) -> u32 {"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "seconds treated as milliseconds"
+before = "3_600_000"
+after = "3_600"
+
+[[fault]]
+name = "long runs wrap to a cheaper duration"
+before = "u128::from(occupied_ms)"
+after = "u128::from(occupied_ms as u32)"
+
+[[fault]]
+name = "score scale exceeds one million"
+before = "1_000_000 * HOUR"
+after = "1_000_001 * HOUR"
