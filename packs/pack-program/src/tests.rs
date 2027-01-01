@@ -8,8 +8,6 @@ fn declaration_pin() {
     );
 }
 
-/// `program.file_read`'s selector check: a plain alias and a path of plain components, and a commit either
-/// absent or forty hex digits.
 #[test]
 fn a_file_read_selector_is_plain_components_and_maybe_forty_hex_digits() {
     use crate::files::FileRead;
@@ -38,47 +36,18 @@ fn a_file_read_selector_is_plain_components_and_maybe_forty_hex_digits() {
     }
 }
 
-/// A `cargo clippy` compiles into the folder of its selection below a clippy folder; any other command keeps the target
-/// folder it was asked with, and its placement says nothing of a selection.
 #[test]
 fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink_stay_untouched() {
     use crate::bench::{TargetCacheLane as Lane, isolate_clippy_target_env, target_cache_lane};
     use crate::bench::{plan_placement, plan_placement_with_env};
 
-    let in_lane = |lane: Lane, commands: &[&str]| {
-        for command in commands {
-            assert_eq!(target_cache_lane(command), lane, "{command}");
-        }
-    };
-    in_lane(
-        Lane::Clippy,
-        &[
-            "cargo clippy --no-deps -p host-node",
-            "cargo +nightly --config build.jobs=2 clippy",
-            "env RUSTFLAGS=-Dwarnings ~/.cargo/bin/cargo clippy",
-            "(cd core; cargo \\\n clippy) 2>&1 | tee log",
-            "cargo test && cargo blink clippy || cargo clippy",
-            "bash -lc 'cd core && cargo clippy'",
-        ],
-    );
-    in_lane(
-        Lane::BlinkClippy,
-        &[
-            "cargo blink clippy -p host-node",
-            "cargo test\ncargo +nightly blink clippy",
-        ],
-    );
-    in_lane(
-        Lane::Default,
-        &[
-            "cargo test -p host-node",
-            "cargo test --test clippy",
-            "cargo test # not cargo clippy",
-            "echo 'not cargo clippy' && cargo test",
-            "echo not cargo clippy; cargo test",
-            "cat docs/cargo clippy.toml cargo-clippy",
-        ],
-    );
+    for command in [
+        "env RUSTFLAGS=-Dwarnings ~/.cargo/bin/cargo clippy",
+        "(cd core; cargo \\\n clippy) 2>&1 | tee log",
+        "cargo test && cargo blink clippy || cargo clippy",
+    ] {
+        assert_eq!(target_cache_lane(command), Lane::Clippy, "{command}");
+    }
 
     let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
     let unset = vec![pair("MY_TARGET_DIR", "/tmp/t"), pair("CARGO_HOME", "/c")];
@@ -106,7 +75,17 @@ fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink
     let mut added = unset.clone();
     added.push(pair("CARGO_TARGET_DIR", &below("target-clippy")));
     assert_eq!(isolate_clippy_target_env(clippy, &unset), added);
-    for command in ["cargo test -p host-node", "cargo blink clippy -p host-node"] {
+    for (command, lane) in [
+        ("cargo blink clippy -p host-node", Lane::BlinkClippy),
+        ("cargo test\ncargo +nightly blink clippy", Lane::BlinkClippy),
+        ("cargo test -p host-node", Lane::Default),
+        ("cargo test --test clippy", Lane::Default),
+        ("cargo test # not cargo clippy", Lane::Default),
+        ("echo 'not cargo clippy' && cargo test", Lane::Default),
+        ("echo not cargo clippy; cargo test", Lane::Default),
+        ("cat docs/cargo clippy.toml cargo-clippy", Lane::Default),
+    ] {
+        assert_eq!(target_cache_lane(command), lane, "{command}");
         for env in [set("/tmp/t"), unset.clone()] {
             assert_eq!(isolate_clippy_target_env(command, &env), env, "{command}");
             let plan = plan_placement_with_env(command, &[], &env);
@@ -117,8 +96,15 @@ fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink
 }
 
 fn clippy_run(command: &str, env: &[(&str, &str)]) -> (String, Option<String>, bool) {
-    use crate::bench::{isolate_clippy_target_env, plan_placement_with_env};
+    use crate::bench::{
+        TargetCacheLane, isolate_clippy_target_env, plan_placement_with_env, target_cache_lane,
+    };
 
+    assert_eq!(
+        target_cache_lane(command),
+        TargetCacheLane::Clippy,
+        "{command}"
+    );
     let asked = [("CARGO_TARGET_DIR", "/tmp/t-clippy")];
     let asked = asked.iter().chain(env);
     let asked: Vec<(String, String)> = asked.map(|(n, v)| (n.to_string(), v.to_string())).collect();
@@ -260,8 +246,6 @@ fn bench_cache_clippy_mixed_or_uncertain_selection_requires_a_clean_target_dir_o
     assert_ne!(of("pack-a"), of("pack-b"));
 }
 
-/// A run that touches a heavy crate asks for 24 GiB before it starts and says what made it heavy; a single pack's run
-/// asks for 12.
 #[test]
 fn bench_cache_mem_routes_heavy_crates_to_24gib_and_single_packs_to_12gib() {
     use crate::bench::{MemoryClass, plan_placement};

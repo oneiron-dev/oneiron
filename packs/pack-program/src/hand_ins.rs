@@ -795,6 +795,47 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_reuses_only_the_same_target_and_remote() {
+        let landed = "LAND landed 0123abcd | ran before the push: text scan, 0 hits";
+        let back = "LAND handed-back the merge with main at e4174e0 conflicts | README";
+        for (outcome, state) in [
+            (None, LandState::Landing),
+            (Some(landed), LandState::Landed),
+            (Some(back), LandState::HandedBack),
+        ] {
+            for (target, remote) in [
+                ("main", "origin"),
+                ("next", "origin"),
+                ("main", "elsewhere"),
+            ] {
+                let mut bench = Bench::new();
+                bench.hand_in("aaaa");
+                bench.passed_run("aaaa");
+                let first = bench.land();
+                if let Some(line) = outcome {
+                    bench.landing_said(first, line);
+                }
+                let before = bench.landing();
+                assert_eq!(before.read::<LandingSeen>().unwrap().state, state);
+                let asked = LandArgs {
+                    work: bench.task.to_hex(),
+                    target: target.into(),
+                    remote: remote.into(),
+                    private: String::new(),
+                };
+                let (_, bytes) = bench.act(verbs::LAND, &asked);
+                let seen: LandingSeen = decode(&bytes);
+                let reuse =
+                    state != LandState::HandedBack && target == "main" && remote == "origin";
+                assert_eq!(bench.host.request.borrow().is_none(), reuse);
+                assert_eq!(bench.landing() == before, reuse);
+                let expected = (reuse && state == LandState::Landed).then_some("0123abcd");
+                assert_eq!(seen.commit.as_deref(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn legacy_pre_receipt_landing_enters_cut_without_becoming_proof() {
         let mut bench = Bench::new();
         let work = bench.task.to_hex();
@@ -838,10 +879,33 @@ mod tests {
         // Plain-work landing row does not enter the cut.
         let plain = LandingBefore {
             work: "plain".into(),
-            ..legacy
+            ..legacy.clone()
         };
         let plain_row = Row::new(LANDING_ROW, bench.place, stamp, out(&plain));
         bench.host.rows.0.insert(landing_key("plain"), plain_row);
         assert_eq!(bench.cut(None).cut, with_work.cut);
+
+        // Postcard appended the receipt first, then the after and grade, then the attempt.
+        let landed = LandingBefore {
+            state: LandState::Landed,
+            commit: Some("0123abcd".into()),
+            ..legacy
+        };
+        let receipt = (&landed, Some("r1"));
+        let after = Some("after: not set");
+        for (body, expected) in [
+            (out(&receipt), None),
+            (out(&(receipt, after, None::<String>)), after),
+        ] {
+            assert!(postcard::from_bytes::<LandingSeen>(&body).is_err());
+            let row = Row::new(LANDING_ROW, bench.place, stamp, body);
+            bench.host.rows.0.insert(landing_key(&work), row);
+            let (_, bytes) = bench.act(verbs::LANDING, &work);
+            let read: LandingSeen = decode(&bytes);
+            assert_eq!(read.commit.as_deref(), Some("0123abcd"));
+            assert_eq!(read.receipt.as_deref(), Some("r1"));
+            assert_eq!(read.after.as_deref(), expected);
+            assert_eq!((read.grade, read.attempt), (None, None));
+        }
     }
 }
