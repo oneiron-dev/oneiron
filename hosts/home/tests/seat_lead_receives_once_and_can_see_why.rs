@@ -129,8 +129,8 @@ while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     #[cfg(target_os = "macos")]
     {
         let before = c.turns(room, 32)["turns"].take();
-        assert_eq!(before[0]["messages"][0]["text"], "Check every artifact.");
-        assert_eq!(before[1]["messages"][0]["text"], "Shall it run?");
+        assert_eq!(before[0]["messages"][0]["text"], "Shall it run?");
+        assert_eq!(before[1]["messages"][0]["text"], "Check every artifact.");
         crate::home::house_clock_refused(&c, &c.team, &profile);
         assert_eq!(c.turns(room, 32)["turns"], before);
         assert!(!c.file("turn-0").exists());
@@ -279,11 +279,14 @@ fn other_seat_sees_no_ids_amounts_or_handles() {
     assert_eq!(c.by(other, "gpu.order.list", Value::Null), json!([]));
     assert!(c.by(other, "gpu.order.by_key", key_of(request)).is_null());
     shows!(inbox(&c, other), {"items": [], "next": null, "unread_total": 0});
-    for (order, report) in [(&order, &item["report"]), (&unknown, &unknown)] {
+    for (order, report, result_word) in [
+        (&order, &item["report"], "gpu.result_denied"),
+        (&unknown, &unknown, "gpu.no_such_order"),
+    ] {
         c.refused_each(other, json!([
             ["gpu.order.read", {"order": order}, "gpu.no_such_order"],
             ["gpu.order.status", {"order": order}, "gpu.report_denied"],
-            ["gpu.result.read", {"order": order}, "gpu.result_denied"],
+            ["gpu.result.read", {"order": order}, result_word],
             ["gpu.output.read", {"order": order, "n": 1, "name": null, "from": 0, "len": 0}, "gpu.no_such_order"],
             ["gpu.report.page", {"after": [item["at"], report], "limit": 16}, "gpu.report_denied"],
             ["gpu.report.ack", ack(report, &unknown), "gpu.report_denied"]

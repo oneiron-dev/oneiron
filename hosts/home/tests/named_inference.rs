@@ -22,7 +22,7 @@ use proofs_host::{Answer, Authority, Route, Service, decode, done, frame, owner_
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 const TAKE: u64 = 7;
@@ -133,6 +133,7 @@ struct Quoted {
     http: HttpPort,
     wire: Wire,
     line: OnceLock<LineId>,
+    quoted: Mutex<Option<IntentKey>>,
 }
 
 impl OutsidePort for Quoted {
@@ -151,6 +152,7 @@ impl OutsidePort for Quoted {
         _: Moment,
     ) -> Result<meter::Quote, Refusal> {
         let key = IntentKey { call, number: 0 };
+        *self.quoted.lock().unwrap() = Some(key);
         let line = *self.line.get().unwrap();
         let row = core_line::read_line(&read.snapshot, &line).unwrap();
         assert_eq!(row.line, line);
@@ -186,6 +188,7 @@ impl OutsidePort for Quoted {
 /// A home whose role `near` is served by one own server, and what the Owner signed for it.
 struct Desk {
     home: Served,
+    port: Arc<Quoted>,
 }
 
 impl Desk {
@@ -201,6 +204,7 @@ impl Desk {
             http: HttpPort::new(network),
             wire,
             line: OnceLock::new(),
+            quoted: Mutex::default(),
         });
         let own = port.clone();
         let filler = wire.pack();
@@ -246,7 +250,7 @@ impl Desk {
             json!({"Map": {"near": {"List": [{"Text": "near"}]}}}),
         );
         home.owner("model.here.report", Value::Null);
-        Desk { home }
+        Desk { home, port }
     }
 
     /// The Owner signs how much credit the server may take, one request at a time.
@@ -303,7 +307,9 @@ impl Desk {
         };
         let (answer, heard) = host.call_observing(request.clone());
         assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
-        (request, IntentKey { call, number: 0 }, heard)
+        // The provider meters a child call made by the router.
+        let intent = self.port.quoted.lock().unwrap().take().unwrap();
+        (request, intent, heard)
     }
 
     fn again(&mut self, asked: &CallReq) -> CallAnswer {

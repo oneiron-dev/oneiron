@@ -688,9 +688,12 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
         unreachable!("the agent works in a Project")
     };
     let at = SettingPlace::Project(project);
-    orchard
-        .vault
-        .put_setting_at(keys::CONTEXT_CEILING, at, Said::Int(300));
+    let ceiling = setting::SlotValue {
+        key: keys::CONTEXT_CEILING,
+        place: at,
+        value: Said::Int(300),
+    };
+    orchard.sets(setting::SET, &ceiling);
     let by_line = json!({"Sort": [{"cell": "line", "descending": false}]});
     let kept = orchard.keeps_a_copy(saying("open", json!([by_line])));
     let three = saying("open", json!([{"Rows": 3}]));
