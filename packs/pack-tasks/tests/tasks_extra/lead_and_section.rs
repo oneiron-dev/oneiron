@@ -8,7 +8,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, Answer, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
 use laboratory::*;
 use pack_context_board::verbs::FRAME_PEEK;
 use pack_tasks::board_forms::*;
@@ -295,11 +295,11 @@ fn held_or_refused_seats_never_silently_drop_lead_authority() {
     let reason = Refusal::new(core_grant::words::MISSING_POWER, "no seats for this reader");
     let blocked = |rows: &seats::Replay, verb: Name, args: Vec<u8>| {
         let answer = rows
-            .call(lead, verb.clone(), args.clone(), PortAnswer::Held(held))
+            .call(lead, verb.clone(), args.clone(), InnerCall::Held(held))
             .unwrap();
         assert_eq!(answer.waits_on, Some(held), "{verb}");
         assert!(answer.batch.wants.is_empty());
-        let refusal = rows.call(lead, verb, args, PortAnswer::Refused(reason.clone()));
+        let refusal = rows.call(lead, verb, args, InnerCall::Refused(reason.clone()));
         assert_eq!(refusal.unwrap_err(), reason);
     };
     let before = seats::Replay::new(&mut t);
@@ -311,14 +311,14 @@ fn held_or_refused_seats_never_silently_drop_lead_authority() {
         mira,
         verbs::CANCEL,
         bytes(&note(task, "")),
-        PortAnswer::Held(held),
+        InnerCall::Held(held),
     );
     assert_eq!(owner.unwrap().waits_on, None);
 
     t.moved(Some(&lead), verbs::ASSIGN, &give);
     let mut rows = seats::Replay::new(&mut t);
     let seen = rows
-        .call(mira, verbs::GET, bytes(&of(task)), PortAnswer::Held(held))
+        .call(mira, verbs::GET, bytes(&of(task)), InnerCall::Held(held))
         .unwrap();
     assert_eq!(decode::<TaskSeen>(&seen.output).assignee, Some(who(&pip)));
     rows.as_legacy(task);
@@ -334,7 +334,7 @@ fn held_or_refused_seats_never_silently_drop_lead_authority() {
             mira,
             verbs::GET,
             bytes(&of(task)),
-            PortAnswer::Answered(bytes(&seats)),
+            InnerCall::Done(bytes(&seats)),
         )
         .unwrap();
     assert_eq!(decode::<TaskSeen>(&seen.output).assignee, Some(who(&pip)));

@@ -29,19 +29,14 @@ pub fn garden() -> (Tasks, LetIn, LetIn, LetIn) {
 }
 
 struct Seats<'a> {
-    answer: PortAnswer,
+    answer: InnerCall,
     memory: &'a dyn MemoryCalls,
 }
 
 impl CoreCalls for Seats<'_> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         assert_eq!(verb, &READ_SEATS);
-        match &self.answer {
-            PortAnswer::Held(held) => InnerCall::Held(*held),
-            PortAnswer::Refused(reason) => InnerCall::Refused(reason.clone()),
-            PortAnswer::Answered(rows) => InnerCall::Done(rows.clone()),
-            other => panic!("unexpected seats answer: {other:?}"),
-        }
+        self.answer.clone()
     }
 
     fn memory(&self) -> &dyn MemoryCalls {
@@ -87,7 +82,7 @@ impl Replay {
         actor: LetIn,
         verb: Name,
         args: Vec<u8>,
-        answer: PortAnswer,
+        answer: InnerCall,
     ) -> Result<Answer, Refusal> {
         let mut cx = call_of_a_person(self.place, 1, Default::default());
         cx.actor = Holder::person(who(&actor));

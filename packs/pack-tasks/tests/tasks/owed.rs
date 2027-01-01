@@ -2,10 +2,9 @@
 
 use crate::laboratory::*;
 use TaskState::{Assigned, Blocked, Cancelled, Done, Failed, Taken, Withdrawn};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use pack_tasks::forms::*;
-use pack_tasks::{keys, kinds, verbs, words};
+use pack_tasks::{kinds, verbs, words};
 
 #[test]
 fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused() {
@@ -153,6 +152,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     watch.watch = true;
     watch.due = Some(Moment(t.v.now() + HOUR));
     let watcher = t.create(None, &watch);
+    assert!(!t.get(watcher).open_to_take);
     let mut beans = CreateArgs::line("plant the beans");
     beans.waits_on.push(watcher);
     let waiting = t.create(None, &beans);
@@ -194,29 +194,6 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     with_bea.sort();
     expected.sort();
     assert_eq!(with_bea, expected);
-}
-
-#[test]
-fn a_new_task_is_open_to_take_until_the_owner_turns_the_key_off_and_a_watcher_never_is() {
-    let mut t = Tasks::open();
-    let bea = t.member("Bea");
-    let dig = t.create(None, &CreateArgs::line("dig the bed"));
-    let watcher = CreateArgs {
-        watch: true,
-        due: Some(Moment(t.v.now() + HOUR)),
-        ..CreateArgs::line("the frost is over")
-    };
-    let watcher = t.create(None, &watcher);
-    assert!(!t.get(watcher).open_to_take);
-    let taken = t.moved(Some(&bea), verbs::TAKE, &of(dig));
-    assert_eq!(taken.state, Taken);
-
-    t.v.put_setting(keys::OPEN_TO_TAKE, Value::Bool(false));
-    let turn = t.create(None, &CreateArgs::line("turn the compost"));
-    assert_eq!(
-        t.no(Some(&bea), verbs::TAKE, &of(turn)),
-        words::NOT_ASSIGNEE
-    );
 }
 
 #[test]

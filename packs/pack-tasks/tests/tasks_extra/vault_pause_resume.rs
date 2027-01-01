@@ -152,14 +152,11 @@ fn pause_guards_and_replays() {
 fn paused_assignment_cannot_be_taken() {
     let mut t = Tasks::open();
     let (one, two) = (t.member("One"), t.member("Two"));
-    let open_to_take = Some(true);
-    let task = t.create(
-        None,
-        &CreateArgs {
-            open_to_take,
-            ..given("hers", &one)
-        },
-    );
+    let assigned = |line: &str, open| CreateArgs {
+        open_to_take: Some(open),
+        ..given(line, &one)
+    };
+    let task = t.create(None, &assigned("hers", true));
     let other = t.create(None, &open("another"));
     let first = t.begin(Some(&one), verbs::ACCEPT, task);
     let id = pause(&mut t, &one, &pause_of(task, first), TaskState::Assigned);
@@ -191,14 +188,7 @@ fn paused_assignment_cannot_be_taken() {
     );
     assert_ne!(t.begin(Some(&one), verbs::TAKE, task), first);
     // A task that was never open to take is not paused.
-    let open_to_take = Some(false);
-    let named = t.create(
-        None,
-        &CreateArgs {
-            open_to_take,
-            ..given("hers alone", &one)
-        },
-    );
+    let named = t.create(None, &assigned("hers alone", false));
     let attempt = t.begin(Some(&one), verbs::ACCEPT, named);
     assert_eq!(
         t.no(Some(&one), verbs::PAUSE, &pause_of(named, attempt)),

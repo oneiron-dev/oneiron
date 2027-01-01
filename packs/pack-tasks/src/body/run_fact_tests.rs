@@ -329,3 +329,42 @@ fn steering_replaces_a_close_without_making_a_try() {
         );
     }
 }
+
+#[test]
+fn tries_wire_preserves_legacy_bytes_without_handed_in_pauses() {
+    use core_pack_api::rows::scope::Moment;
+    use proofs_host::{decode, models::encode};
+
+    let mut b = Bench::new();
+    let task = b.create();
+    let base = b.tries(task);
+    let empty = TriesWire::with_handed_in(base.clone(), vec![]);
+    let wire = encode(&empty);
+    assert_eq!(wire, encode(&base));
+    assert_eq!(
+        postcard::take_from_bytes::<TriesSeen>(&wire).unwrap(),
+        (base.clone(), &[][..])
+    );
+
+    let record = HandedInPauseSeen {
+        id: id("pause-id"),
+        task: base.task,
+        by: id("adapter"),
+        holder: id("holder"),
+        attempt: id("attempt"),
+        hand_in: id("proof"),
+        hand_in_seq: 3,
+        at: Moment(42),
+        reason: "honest pause".into(),
+        head: "c".repeat(40),
+        session: "runner".into(),
+        session_id: "run-3".into(),
+        via: "honest-exit".into(),
+    };
+    let extended = encode(&TriesWire::with_handed_in(
+        base.clone(),
+        vec![record.clone()],
+    ));
+    assert_eq!(decode::<TriesWire>(&extended).handed_in_pauses, [record]);
+    assert_eq!(decode::<TriesSeen>(&extended), base);
+}

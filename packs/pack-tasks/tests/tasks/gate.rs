@@ -313,8 +313,9 @@ fn a_reopen_and_a_redo_by_one_writer_at_one_moment_keep_their_own_reasons() {
 fn closing_admission_keeps_the_existing_taker_but_refuses_the_next_take() {
     let mut t = Tasks::open();
     let (bea, cal) = (t.member("Bea"), t.member("Cal"));
-    let task = t.create(None, &open("dig the bed"));
+    let task = t.create(None, &CreateArgs::line("dig the bed"));
     let taken = t.moved(Some(&bea), verbs::TAKE, &of(task));
+    assert_eq!(taken.state, TaskState::Taken);
     let revise = ReviseArgs {
         open_to_take: Some(false),
         ..ReviseArgs::of(task)
@@ -330,6 +331,13 @@ fn closing_admission_keeps_the_existing_taker_but_refuses_the_next_take() {
     assert_eq!(t.state(task), TaskState::Open);
     let word = t.no(Some(&cal), verbs::TAKE, &of(task));
     assert_eq!(word, words::NOT_ASSIGNEE);
+
+    t.v.put_setting(keys::OPEN_TO_TAKE, Value::Bool(false));
+    let next = t.create(None, &CreateArgs::line("turn the compost"));
+    assert_eq!(
+        t.no(Some(&bea), verbs::TAKE, &of(next)),
+        words::NOT_ASSIGNEE
+    );
 }
 
 /// A whole archive brings a settled ask back: its asker, its form, how it settled, and both words by their writers.
