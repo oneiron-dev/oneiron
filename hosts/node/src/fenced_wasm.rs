@@ -753,8 +753,10 @@ mod tests {
             let mut runner = wasm_runner(Arc::new(forms));
             let mut program = CALL.to_vec();
             program.extend([
+                0x41, 0, 0x2d, 0, 0, 0x45, 0x04, 0x40, // if the result tag is Ok
                 0x41, 4, 0x28, 2, 0, 0x41, 4, 0x28, 2, 0, // result pointer twice
                 0x2d, 0, 5, 0x41, 1, 0x6a, 0x3a, 0, 5, // increment x in {"x":4}
+                0x0b, // end
             ]);
             let code = component(&program);
             let wrong = br#"{"verb":"demo.echo","input":"{}"}"#;
