@@ -10,7 +10,7 @@ pub use core_gate_read::quote::{
     CeilingError, PURPOSE_QUOTE_ASK_EFFECT, QuoteAskSeen, checked_ceiling, checked_room, fits_room,
     inputs_digest,
 };
-use core_line::{Cap, LineRow};
+use core_line::LineRow;
 use core_pack_api::ActContext;
 use core_rows::form;
 
@@ -370,7 +370,8 @@ pub(crate) fn quote_preview(
     {
         return None;
     }
-    let room = live_room_for_read(read, &qh);
+    // None means uncapped. An unreadable policy must show zero room.
+    let room = limits::preview_room(read, &qh).unwrap_or(Some(0));
     Some(QuoteAskSeen {
         purpose: qh.quoted.purpose,
         job: qh.quoted.job,
@@ -392,78 +393,6 @@ pub(crate) fn quote_preview(
         absolute_end: qh.quoted.absolute_end,
         quote_effect: qh.quoted.quote.effect,
     })
-}
-
-fn live_room_for_read(read: &ReadState, qh: &QuoteHold) -> Option<u64> {
-    let view = &read.snapshot;
-    let q = &qh.quoted.quote;
-    let now = read.times.authority;
-    if now >= qh.quoted.expiry || now >= qh.quoted.absolute_end {
-        return Some(0);
-    }
-    let line = match core_line::read_line(view, &q.request.hold.line) {
-        Some(l) if l.payer == qh.payer && l.unit == q.request.hold.unit => l,
-        _ => return Some(0),
-    };
-    let line_count = match core_line::read_line_count(view, &line.line) {
-        Ok(c) => c,
-        Err(_) => return Some(0),
-    };
-    let cap = match budget::limit_in_keys(&read.tables.keys, view, &line) {
-        Ok(c) => c,
-        Err(_) => return Some(0),
-    };
-    let mut best: Option<u64> = match cap {
-        Cap::AtMost(c) => Some(checked_room(c, line_count.spent, line_count.held).unwrap_or(0)),
-        Cap::Uncapped => None,
-    };
-    let all = match limits::meters_in(view, q, line.payer) {
-        Ok(m) => m,
-        Err(_) => return Some(0),
-    };
-    if all.iter().any(|m| m.blocks_quote(q))
-        || !all.iter().all(|m| limits::retained_in(view, q, &m.quote))
-    {
-        return Some(0);
-    }
-    let mut window_seen: Option<RowKey> = None;
-    for r in &q.restrictions {
-        if !q.includes_scope(&r.scope, q)
-            || view.get(&r.row).is_none_or(|v| v.version() != r.version)
-        {
-            return Some(0);
-        }
-        let used = if r.row.table == core_setting::TABLE_VALUE {
-            if window_seen.is_some() {
-                return Some(0);
-            }
-            window_seen = Some(r.row.clone());
-            match limits::window_used_in_keys(
-                &read.tables.keys,
-                view,
-                line.line,
-                r,
-                &q.provider,
-                now,
-            ) {
-                Ok(c) => c,
-                Err(_) => return Some(0),
-            }
-        } else {
-            match limits::scoped_used(&all, q, &r.scope) {
-                Ok(c) => c,
-                Err(_) => return Some(0),
-            }
-        };
-        let left = checked_room(r.cap, used.spent, used.held).unwrap_or(0);
-        best = Some(best.map_or(left, |cur| cur.min(left)));
-    }
-    if limits::require_window_in_keys(&read.tables.keys, view, line.line, window_seen.as_ref())
-        .is_err()
-    {
-        return Some(0);
-    }
-    best
 }
 
 /// Gate-level guard on `checkin.answer` for quote-bound asks:

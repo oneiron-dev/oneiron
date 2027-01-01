@@ -1,7 +1,7 @@
 //! Admission is serialized by &mut Gate. Check the same snapshot that Line uses,
 //! and carry its policy versions into the reservation batch.
 use super::*;
-use core_line::LineRow;
+use core_line::{Cap, LineRow};
 
 pub(super) fn hold_error(r: Refusal) -> Refusal {
     use core_line::words;
@@ -69,9 +69,6 @@ impl Quote {
             Mode::Measured => None,
             Mode::Turn { slots, .. } | Mode::Job { slots, .. } => Some(slots),
         }
-    }
-    pub(super) fn includes_scope(&self, scope: &Scope, other: &Quote) -> bool {
-        self.includes(scope, other)
     }
     fn includes(&self, scope: &Scope, other: &Quote) -> bool {
         match scope {
@@ -185,7 +182,7 @@ pub(super) fn authorize(
     Ok(line)
 }
 
-pub(super) fn meters_in(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
+fn meters_in(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
     let mut same = Vec::new();
     for (_, row) in view.scan(&TABLE, b"e") {
         let m: Meter = row.read_in_form().map_err(|_| unavailable())?;
@@ -216,9 +213,6 @@ pub(super) fn slots(view: &dyn View, q: &Quote, payer: Id) -> Result<u32, Refusa
 }
 
 impl Meter {
-    pub(super) fn blocks_quote(&self, q: &Quote) -> bool {
-        self.blocks(q)
-    }
     fn blocks(&self, q: &Quote) -> bool {
         self.suspended()
             && (self.quote.account == q.account
@@ -327,10 +321,6 @@ fn is_other_line_setting(r: &Restriction, line: LineId) -> bool {
     )
 }
 
-pub(super) fn retained_in(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
-    retained(view, q, previous)
-}
-
 fn retained(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
     previous
         .restrictions
@@ -348,6 +338,63 @@ fn retained(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
         })
 }
 
+fn policy_meters(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
+    let all = meters_in(view, q, payer)?;
+    // Recheck at use: the issuer may have suspended this scope since reservation.
+    if all.iter().any(|m| m.blocks(q)) {
+        return Err(no_room());
+    }
+    if !all.iter().all(|m| retained(view, q, &m.quote)) {
+        return Err(unavailable());
+    }
+    Ok(all)
+}
+
+fn check_restriction(view: &dyn View, q: &Quote, r: &Restriction) -> Result<(), Refusal> {
+    if !q.includes(&r.scope, q) || view.get(&r.row).is_none_or(|v| v.version() != r.version) {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+pub(super) fn preview_room(
+    read: &crate::ReadState,
+    hold: &QuoteHold,
+) -> Result<Option<u64>, Refusal> {
+    let view = &read.snapshot;
+    let q = &hold.quoted.quote;
+    let now = read.times.authority;
+    if now >= hold.quoted.expiry || now >= hold.quoted.absolute_end {
+        return Ok(Some(0));
+    }
+    let line = core_line::read_line(view, &q.request.hold.line)
+        .filter(|line| line.payer == hold.payer && line.unit == q.request.hold.unit)
+        .ok_or_else(unavailable)?;
+    let keys = &read.tables.keys;
+    let count = core_line::read_line_count(view, &line.line)?;
+    let mut best = match budget::limit_in_keys(keys, view, &line)? {
+        Cap::AtMost(cap) => Some(checked_room(cap, count.spent, count.held).unwrap_or(0)),
+        Cap::Uncapped => None,
+    };
+    let all = policy_meters(view, q, line.payer)?;
+    let mut window = None;
+    for r in &q.restrictions {
+        check_restriction(view, q, r)?;
+        let used = if r.row.table == core_setting::TABLE_VALUE {
+            if window.replace(&r.row).is_some() {
+                return Err(unavailable());
+            }
+            window_used_in_keys(keys, view, line.line, r, &q.provider, now)?
+        } else {
+            scoped(&all, q, &r.scope)?
+        };
+        let left = checked_room(r.cap, used.spent, used.held).unwrap_or(0);
+        best = Some(best.map_or(left, |cur| cur.min(left)));
+    }
+    require_window_in_keys(keys, view, line.line, window)?;
+    Ok(best)
+}
+
 fn policy(
     view: &dyn View,
     q: &Quote,
@@ -356,14 +403,7 @@ fn policy(
     adding: bool,
     now: Moment,
 ) -> Result<(Batch, budget::Room), Refusal> {
-    let all = meters_in(view, q, line.payer)?;
-    // Recheck at use: the issuer may have suspended this scope since reservation.
-    if all.iter().any(|m| m.blocks(q)) {
-        return Err(no_room());
-    }
-    if !all.iter().all(|m| retained(view, q, &m.quote)) {
-        return Err(unavailable());
-    }
+    let all = policy_meters(view, q, line.payer)?;
     let id = q.request.hold.line;
     let draw = if adding { q.request.hold.amount } else { 0 };
     let cap = budget::limit_in(gate, view, line)?;
@@ -372,11 +412,9 @@ fn policy(
     for m in &all {
         checks = checks.and(budget::pin(view, key(b'e', m.quote.effect)));
     }
-    let mut window_seen: Option<RowKey> = None;
+    let mut window_seen = None;
     for r in &q.restrictions {
-        if !q.includes(&r.scope, q) || view.get(&r.row).is_none_or(|v| v.version() != r.version) {
-            return Err(unavailable());
-        }
+        check_restriction(view, q, r)?;
         // What was reserved under a signed limit is not used once a newer revision of that document stands.
         if !adding && replaced(view, &r.row) {
             return Err(unavailable());
@@ -389,7 +427,7 @@ fn policy(
             let (period, count, extra) = apply_window(view, q, gate, line, r, adding, now)?;
             room.period = period;
             checks = checks.and(extra);
-            window_seen = Some(r.row.clone());
+            window_seen = Some(&r.row);
             count
         } else {
             scoped(&all, q, &r.scope)?
@@ -397,7 +435,7 @@ fn policy(
         room.include(budget::Bound { used, cap: r.cap })
             .map_err(hold_error)?;
     }
-    require_window(gate, view, id, window_seen.as_ref())?;
+    require_window_in_keys(&gate.tables.keys, view, id, window_seen)?;
     check_slots(&all, q, adding, room.short())?;
     Ok((checks, room))
 }
@@ -454,16 +492,7 @@ fn apply_window(
     Ok((period, count, checks.and(pinned)))
 }
 
-fn require_window(
-    gate: &Gate,
-    view: &dyn View,
-    id: LineId,
-    seen: Option<&RowKey>,
-) -> Result<(), Refusal> {
-    require_window_in_keys(&gate.tables.keys, view, id, seen)
-}
-
-pub(super) fn require_window_in_keys(
+fn require_window_in_keys(
     keys: &core_setting::KeyTable,
     view: &dyn View,
     id: LineId,
@@ -476,10 +505,6 @@ pub(super) fn require_window_in_keys(
         return Err(unavailable());
     }
     Ok(())
-}
-
-pub(super) fn scoped_used(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal> {
-    scoped(all, q, scope)
 }
 
 fn scoped(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal> {
@@ -677,7 +702,7 @@ pub(crate) fn parse_window(
     parse_window_in_keys(&gate.tables.keys, view, line, row_key)
 }
 
-pub(super) fn window_used_in_keys(
+fn window_used_in_keys(
     keys: &core_setting::KeyTable,
     view: &dyn View,
     line: LineId,
