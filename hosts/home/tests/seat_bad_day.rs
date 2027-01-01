@@ -602,6 +602,7 @@ fn lost_report_and_late_bill() {
         day.ample();
         let (plan, _) = day.credit("plan.seconds", 600);
         let (free, _) = day.credit("free.credit", 100);
+        let cash = day.opens_line("Cash", "seat.egress.micro_usd", 1000);
 
         let allowed = vec![
             day.limit_on(["own", "Credit", "plan.seconds"], None, 500),
@@ -628,6 +629,7 @@ fn lost_report_and_late_bill() {
         day.unit.loses_the_next_answer();
         let (ticket, order) = day.detached(&day.team, "the build");
         let attempt = day.reach(&order, "Unconfirmed");
+        assert_eq!(day.balance(&cash), (0, 0));
         assert_eq!(books(&day), [(30, 5), (7, 0), (8, 0)]);
 
         day.company.home.reopen();
@@ -649,13 +651,21 @@ fn lost_report_and_late_bill() {
         day.ends(&nested, &bill("the free call's bill", 5)).unwrap();
         day.unit.show(attempt, Observation::Live);
         assert_eq!(day.running(&order), attempt);
-        day.hands_in(attempt, &ticket, "payload\n", "green");
+        // A worker's description of its own calls is not evidence of a billable request.
+        let worker_report =
+            "opaque_internal_call=1\nopaque_internal_call=2\nopaque_internal_call=3\n";
+        day.hands_in(attempt, &ticket, worker_report, "green");
         day.finish(attempt, 0, 1_100);
         let kept = day.result(&order);
         shows!(kept, {"result": {"state": "Done"}, "report": {"status": "Due"}});
 
         shows!(kept["costs"],[{"seconds":2, "cash":0,"observed":{"charge":{"line":home}}}]);
         assert_eq!(books(&day), [(0, 27), (0, 5), (0, 2)]);
+        let local = day.record(attempt);
+        assert_eq!((local.stage, local.hold.charged), (Stage::Settled, 2));
+        assert!(matches!(local.cash, None | Some(0)));
+        assert_eq!(day.balance(&cash), (0, 0));
+        assert_eq!(day.provider.heard(), sent);
 
         let harness = "cat > ../turn-$(ls .. | grep -c '^turn-' || true)\necho 'A turn.'\n";
         let profile = day.house_profile(harness);

@@ -125,18 +125,27 @@ fn job(arguments: usize) -> WorkloadPin {
 }
 
 #[test]
-fn with_nothing_set_a_program_that_takes_five_minutes_finishes_by_itself() {
+fn the_owner_can_shorten_the_default_code_deadline() {
     let folder = tempfile::tempdir().unwrap();
     let sample = Sample::default();
     let mut v = vault(&folder, sample.clone());
     let answer = run(&mut v);
     assert_eq!(answer.state, RunState::Finished);
     assert_eq!(answer.output, b"done\n");
-    assert_eq!(*sample.0.lock().unwrap(), [FIVE_MINUTES]);
+    let waits = || std::mem::take(&mut *sample.0.lock().unwrap());
+    assert_eq!(waits(), [FIVE_MINUTES]);
+    v.put_setting(pack_code_mode::keys::RUN_DEADLINE_MS, Value::Int(1_000));
+    assert_eq!(run(&mut v).state, RunState::Expired);
+    let left = waits();
+    assert!(!left.is_empty(), "expired before entering sample.wait");
+    assert!(
+        left.iter()
+            .all(|duration| *duration <= Duration::from_secs(1))
+    );
 }
 
 #[test]
-fn with_nothing_set_a_job_of_a_hundred_arguments_is_accepted() {
+fn a_workload_accepts_a_hundred_arguments_until_the_owner_sets_a_limit() {
     let folder = tempfile::tempdir().unwrap();
     let mut v = vault(&folder, Sample::default());
     let pinned: WorkloadRef = v.owner(pack_gpu_jobs::verbs::WORKLOAD_PIN, &job(100), place());
@@ -159,19 +168,6 @@ fn with_nothing_set_a_job_of_a_hundred_arguments_is_accepted() {
         earliest: None,
     };
     assert_eq!(placed.state, open);
-}
-
-#[test]
-fn a_tighter_value_the_owner_sets_is_kept() {
-    let folder = tempfile::tempdir().unwrap();
-    let sample = Sample::default();
-    let mut v = vault(&folder, sample.clone());
-    v.put_setting(pack_code_mode::keys::RUN_DEADLINE_MS, Value::Int(1_000));
-    let answer = run(&mut v);
-    assert_eq!(answer.state, RunState::Expired);
-    let waits = sample.0.lock().unwrap();
-    assert!(!waits.is_empty(), "expired before entering sample.wait");
-    assert!(waits.iter().all(|left| *left <= Duration::from_secs(1)));
 
     v.put_setting(pack_gpu_jobs::keys::WORKLOAD_ARGS_MAX, Value::Int(64));
     let pin = pack_gpu_jobs::verbs::WORKLOAD_PIN;

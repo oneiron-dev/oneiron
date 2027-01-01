@@ -18,7 +18,7 @@ use core_pack_api::definition::{
 };
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Location, Place};
-use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, InnerCall,
 };
@@ -28,10 +28,10 @@ use pack_agent_definitions::forms::{
     MadeSeen, SaveArgs, Saved, SwitchArgs, VersionRef,
 };
 use pack_agent_definitions::verbs as agentdef;
+use pack_agent_dispatch::child_id;
 use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
 use pack_agent_dispatch::forms::{SpawnArgs, Spawned};
 use pack_agent_dispatch::verbs::SPAWN;
-use pack_agent_dispatch::{child_id, kinds as dispatched};
 use pack_agent_loop::body::carry::{CarriedCall, LocalStepInput, LocalStepPlan};
 use pack_agent_loop::body::{body_with_local_steps, window};
 use pack_agent_loop::forms::{SeatEnd, SeatEnded, SeatRun};
@@ -54,8 +54,6 @@ use std::sync::{Arc, Mutex};
 const NEED: Name = Name::new("home.a_look_at_the_orchard");
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
-
-const WORK: Name = Name::new("run.work");
 
 const TASKS: usize = 5;
 
@@ -574,35 +572,16 @@ impl Orchard {
         read
     }
 
-    fn recorded(&mut self, child: Id) -> ChildRecord {
-        let mut rows = self.vault.rows_and_reopen();
-        let count = |table: Name| rows.iter().filter(|(key, _)| key.table == table).count();
-        let (children, work) = (count(dispatched::CHILD), count(WORK));
-        assert!(work >= children, "a child is a piece of work");
-        let starts = rows
-            .iter()
+    fn start_receipts(&mut self) -> Vec<ReceiptEnd> {
+        self.vault
+            .rows_and_reopen()
+            .into_iter()
             .filter(|(key, _)| key.table == TABLE_RECEIPT)
             .map(|(_, row)| row.read_in_form::<Receipt>().expect("a receipt reads"))
             .filter(|r| r.verb == SPAWN && r.actor.id == self.agent)
             .map(|r| r.end)
-            .collect();
-        let named = child.to_stored();
-        rows.retain(|(key, _)| key.key.windows(named.len()).any(|part| part == named));
-        ChildRecord {
-            rows,
-            children,
-            work,
-            starts,
-        }
+            .collect()
     }
-}
-
-#[derive(Debug, PartialEq)]
-struct ChildRecord {
-    rows: Vec<(RowKey, Row)>,
-    children: usize,
-    work: usize,
-    starts: Vec<ReceiptEnd>,
 }
 
 fn the_one(sent: &[CapturedSlotRequest], who: &str) -> Vec<(Role, String)> {
@@ -789,12 +768,14 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
     };
     orchard.sets(agentdef::SET_OFF, &copy);
     let chosen = |orchard: &Orchard| orchard.heard.lock().unwrap().resolved;
-    let mut expected = orchard.recorded(child.id);
-    expected.starts.push(ReceiptEnd::Applied);
+    // Replay after disabling the template must acknowledge the same spawn
+    // without resolving the template or sending another model request.
+    let mut expected = orchard.start_receipts();
+    expected.push(ReceiptEnd::Applied);
     let chosen_before = chosen(&orchard);
     let sent = orchard.does(orchard.parent, vec![child.start.clone()]);
     assert_eq!((sent.len(), chosen(&orchard)), (0, chosen_before));
-    assert_eq!(orchard.recorded(child.id), expected);
+    assert_eq!(orchard.start_receipts(), expected);
     assert_eq!(orchard.why(child.id), why);
 }
 

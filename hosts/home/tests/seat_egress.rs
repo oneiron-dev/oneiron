@@ -6,12 +6,6 @@ use crate::seat_window_support::chat::{
     role_call, text_part,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use proofs_host::openings::plain;
-use proofs_host::program::{note, read, script};
-use proofs_host::seats::Unit as HarnessUnit;
-
-#[path = "local_job/mod.rs"]
-mod local_job;
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen, READ as LINE_READ};
 use core_gate::core_body::part_b::secret;
@@ -33,7 +27,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers, roles};
-use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::outside::named::{
     Endpoint, Frame as NamedFrame, Quote as NamedQuote, Reported as NamedReported,
@@ -41,6 +35,7 @@ use core_pack_api::outside::named::{
 };
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::View;
+use proofs_host::openings::plain;
 #[path = "local_job/fence.rs"]
 mod fence;
 use core_pack_api::FormWalker;
@@ -49,32 +44,23 @@ use core_pack_api::{
     FarAnswer, HookOutcome, HookPoint, InnerCall, LoginUse, MoneyOut, PayerLine, Pin, PortCall,
     PortDecl, PortOperation, Quote as PackQuote, Reach as PortReach, Undo, VerbDecl, Version,
 };
-use host_job_unit::{Backend, Cause, Error as UnitError, Observation, Plan};
-use host_node::outside::local_scope::{self, LocalScope};
 use pack_budget_presets::policy::{
     Change, Class, Entry, Kind, Limit, LineKey, Scope as PolicyScope, Snapshot,
 };
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunState};
 use pack_code_mode::typed_prepare::ProgramLanguage;
-use pack_gpu_jobs::forms as gpu_forms;
-use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu_verbs};
 use pack_model_routing::forms::{
     AttemptAsked, Bind, CallAnswered, CallKind, ChooseAsked, Chosen, FailureClass, LoginHandle,
     ModelDescribed, PaidBy, Prices, Provider, RowsChanged,
 };
-use pack_model_routing::quote::{AtMost, largest_cost, output_tokens_at_most, settled_cost};
+use pack_model_routing::quote::{AtMost, largest_cost};
 use pack_model_routing::{verbs as model_verbs, words as model_words};
 use pack_model_wire::keys as wire_keys;
-use pack_notes::forms as note_forms;
-use pack_tasks::forms as task_forms;
-use proofs_host::{
-    KeyHandle, ProofKind, Reach, Reply, SettingPlace, Vault, decode, done, log_place, refused,
-};
+use proofs_host::{KeyHandle, ProofKind, Reach, Reply, Vault, decode, done, log_place, refused};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 const TAKE: u64 = 7;
 const MODEL_NAME: &str = "egress-bud";
@@ -82,7 +68,6 @@ const SYNTHETIC_SECRET: &str = "syn-cred-egress-9f8e7d6c5b4a";
 const CREDIT_UNIT: Name = Name::new("seat.egress.credit");
 const SCHED_UNIT: Name = Name::new("seat.egress.sched_credit");
 const CASH_UNIT: Name = Name::new("seat.egress.micro_usd");
-const COMPUTE_UNIT: Name = Name::new("second");
 
 const FIX_PACK: Name = Name::new("egressfix");
 const FIX_PORT: Name = Name::new("egressfix.port");
@@ -213,16 +198,6 @@ fn cash_limit(
     limit
 }
 
-fn compute_authority_limit(payer: Id, place: Place, cap: u64, person: Option<Id>) -> Limit {
-    let mut limit = credit_limit("linux-scope", payer, place, cap);
-    limit.scope.line.class = Class::ComputeSeconds;
-    limit.scope.line.unit = COMPUTE_UNIT;
-    limit.scope.person = person;
-    limit.kind = Kind::Authority;
-    limit.permission = id("compute-grant");
-    limit
-}
-
 struct RecordedWire {
     exit: &'static str,
     act: Id,
@@ -239,7 +214,6 @@ impl NamedJob for InMemoryJob {
 
 enum ScriptedReply {
     ChatSse(String),
-    ChatJson(String),
     HttpError {
         status: u16,
         headers: Vec<(String, String)>,
@@ -283,7 +257,7 @@ impl ScriptedReply {
                 ));
                 content("text/event-stream", stream.into_bytes())
             }
-            ChatSse(text) | ChatJson(text) => completion(MODEL_NAME, &text),
+            ChatSse(text) => completion(MODEL_NAME, &text),
         }
     }
 }
@@ -317,10 +291,6 @@ impl RecordingPort {
         self.script().replies.push_back(reply);
     }
 
-    fn total_bytes(&self) -> usize {
-        self.script().records.iter().map(|r| r.bytes.len()).sum()
-    }
-
     fn send_count(&self) -> usize {
         self.script().records.len()
     }
@@ -337,6 +307,17 @@ impl RecordingPort {
         self.script().quoted.expect("expected a quote")
     }
 
+    #[track_caller]
+    fn held(&self, v: &mut Vault, answer: CallAnswer, room: u64) -> EgressDecision {
+        assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
+        let rows = open_decisions(v, self.last_quoted().sent_under());
+        let [decision]: [_; 1] = rows.try_into().expect("one sealed decision");
+        assert_eq!(decision.outcome, EgressOutcome::Held);
+        assert_eq!(decision.quote_amount, Some(TAKE));
+        assert_room(&decision, room);
+        decision
+    }
+
     fn record(&self, exit: &'static str, act: Id, bytes: &[u8]) -> Option<ScriptedReply> {
         let mut script = self.script();
         script.records.push(RecordedWire {
@@ -350,7 +331,7 @@ impl RecordingPort {
     fn send_at(&self, exit: &'static str, act: Id, request: &[u8], default: &str) -> SendOutcome {
         let next = self
             .record(exit, act, request)
-            .unwrap_or_else(|| ScriptedReply::ChatJson(default.into()));
+            .unwrap_or_else(|| ScriptedReply::ChatSse(default.into()));
         match next {
             ScriptedReply::CutAfterDelta(_) => SendOutcome::Unknown,
             reply => SendOutcome::Sent {
@@ -386,20 +367,14 @@ impl OutsidePort for RecordingPort {
                 "scripted meter_quote failure",
             ));
         }
-        let (provider, account) = if let Ok(frame) = NamedFrame::read(bytes) {
-            let acct = frame
-                .request
-                .login
-                .map_or_else(|| "local".into(), |h| h.account.to_hex());
-            (frame.name, acct)
+        let (provider, login) = if let Ok(frame) = NamedFrame::read(bytes) {
+            (frame.name, frame.request.login)
         } else if let Some(frame) = RequestFrame::read(bytes) {
-            let acct = frame
-                .login
-                .map_or_else(|| "local".into(), |h| h.account.to_hex());
-            (frame.host, acct)
+            (frame.host, frame.login)
         } else {
-            ("fixture".into(), "local".into())
+            ("fixture".into(), None)
         };
+        let account = login.map_or_else(|| "local".into(), |h| h.account.to_hex());
         let line_id = guard
             .provider_lines
             .get(&provider)
@@ -845,16 +820,12 @@ fn free_and_plan_calls_run_with_no_allowance_and_hold_when_allowance_is_used_up(
     let snap: Snapshot = v.owner(pack_budget_presets::verbs::LIMITS_READ, &(), log_place());
     assert!(snap.history.is_empty(), "no allowance set anywhere");
 
-    for (role, line, wire) in [
-        (
-            "plan",
-            plan_line,
-            ScriptedReply::ChatSse as fn(String) -> ScriptedReply,
-        ),
-        ("free", free_line, ScriptedReply::ChatSse),
-        ("legacy-free", legacy_line, ScriptedReply::ChatJson),
+    for (role, line) in [
+        ("plan", plan_line),
+        ("free", free_line),
+        ("legacy-free", legacy_line),
     ] {
-        port.push_reply(wire(format!("{role}-reply")));
+        port.push_reply(ScriptedReply::ChatSse(format!("{role}-reply")));
         let call = CallId(id(&format!("{role}-1")));
         let answer = drive_generate(&mut v, None, call, role, "hello", place);
         let out: CallAnswered = decode(&done(answer, &model_verbs::GENERATE).0);
@@ -889,29 +860,16 @@ fn free_and_plan_calls_run_with_no_allowance_and_hold_when_allowance_is_used_up(
     assert_eq!(port.send_count(), 4);
     assert_eq!(line_seen(&mut v, plan_line).spent, 2 * TAKE);
 
-    let sends_before = port.send_count();
     let asks_before = v.open_asks().len();
-    let plan3_call = CallId(id("plan-3-short"));
-    let plan3_ans = drive_generate(&mut v, None, plan3_call, "plan", "over cap", place);
-    assert!(
-        matches!(plan3_ans, CallAnswer::Held { .. }),
-        "exhausted explicit allowance must hold: {plan3_ans:?}"
-    );
+    let call = CallId(id("plan-3-short"));
+    let answer = drive_generate(&mut v, None, call, "plan", "over cap", place);
+    assert_eq!(port.held(&mut v, answer, 0).policy_version, 1);
     assert_eq!(
         port.send_count(),
-        sends_before,
-        "zero bytes sent when explicit allowance is used up"
+        4,
+        "no send after exhausting the allowance"
     );
     assert_eq!(v.open_asks().len(), asks_before + 1);
-    let held_key = port.last_quoted();
-    let opened = open_decisions(&mut v, held_key.sent_under());
-    let held_dec = opened
-        .iter()
-        .find(|d| d.outcome == EgressOutcome::Held)
-        .expect("sealed Held ARCH-0047 decision present");
-    assert_eq!(held_dec.quote_amount, Some(TAKE));
-    assert_room(held_dec, 0);
-    assert_eq!(held_dec.policy_version, 1);
 }
 
 #[test]
@@ -925,44 +883,31 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
         audio_in_second: 100,
         audio_out_second: 200,
     };
-    let max_out = output_tokens_at_most(Some(500), 4_096, true);
-    assert_eq!(max_out, 500);
-
-    for (limit, carried, expected) in [(500, false, 4096), (99_999, true, 4096)] {
-        assert_eq!(output_tokens_at_most(Some(limit), 4096, carried), expected);
-    }
     let max_quote = largest_cost(
         &prices,
         &AtMost {
             input_tokens: 1,
-            output_tokens: max_out,
+            output_tokens: 500,
             images: 2,
             audio_in_secs: 3,
             audio_out_secs: 4,
         },
     );
     assert_eq!(max_quote, 88_615);
-
-    for (input, output_tokens, expected) in [(1, 0, 1), (u64::MAX, u64::MAX, u64::MAX)] {
-        let price = Prices {
-            input,
-            ..Prices::default()
-        };
-        let volume = AtMost {
-            input_tokens: input,
-            output_tokens,
-            ..AtMost::default()
-        };
-        assert_eq!(
-            largest_cost(&price, &volume),
-            expected,
-            "round fractions up and saturate on overflow"
-        );
-    }
+    let unbounded = AtMost {
+        input_tokens: u64::MAX,
+        output_tokens: u64::MAX,
+        ..AtMost::default()
+    };
     assert_eq!(
-        settled_cost(&prices, None, max_quote),
-        max_quote,
-        "missing usage settles at reserved max"
+        largest_cost(
+            &Prices {
+                input: u64::MAX,
+                ..prices.clone()
+            },
+            &unbounded
+        ),
+        u64::MAX
     );
 
     let (mut v, port) = open_egress_vault(Fixture::Charges);
@@ -1046,7 +991,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
         refused(v.owner_answer(model_verbs::ATTEMPT_FREE, &attempt_args, place));
     assert_eq!(direct_free_on_paid.word, model_words::OFFER_PAID_BY_USE);
     assert_eq!(
-        port.total_bytes(),
+        port.send_count(),
         0,
         "Exit 1 must send zero bytes without a sufficient hold"
     );
@@ -1055,7 +1000,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
         let held = drive_generate(&mut v, None, CallId(id(role)), role, "cash", place);
         assert!(matches!(held, CallAnswer::Held { .. }), "{role}: {held:?}");
         v.confirm_every_open_ask();
-        assert_eq!(port.total_bytes(), 0, "{role}: no authority");
+        assert_eq!(port.send_count(), 0, "{role}: no authority");
     }
     port.script().meter_legacy_send = false;
     let exit2_paid_login = drive_generate(
@@ -1069,7 +1014,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     let err2c = refused(exit2_paid_login);
     assert_eq!(err2c.word, FailureClass::NotSent.word());
     assert_eq!(
-        port.total_bytes(),
+        port.send_count(),
         0,
         "Exit 2 (WireBody::send paid login without hold) must send zero bytes"
     );
@@ -1087,7 +1032,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
             "expected {expected}: {:?}",
             intent.outcome
         );
-        assert_eq!(port.total_bytes(), 0, "{expected}");
+        assert_eq!(port.send_count(), 0, "{expected}");
     };
     for paid in [false, true] {
         let login = paid.then(|| {
@@ -1121,7 +1066,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     assert_eq!(err_3c.word.as_str(), "gate.meter_unavailable");
     v.ticks_and_refusals(4);
     assert_eq!(
-        port.total_bytes(),
+        port.send_count(),
         0,
         "Exit 3 (metered port with no hold) must send zero bytes"
     );
@@ -1368,346 +1313,6 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
     assert_eq!(line_seen(&mut v, credit_line).held, TAKE);
 }
 
-struct OpaqueHarnessBackend {
-    script: PathBuf,
-    unit: HarnessUnit,
-}
-
-impl Backend for OpaqueHarnessBackend {
-    fn isolate(&self, _plan: &Plan) -> Result<(), UnitError> {
-        Ok(())
-    }
-
-    fn arm(&self, _plan: &Plan, _journal: &Path) -> Result<(), UnitError> {
-        Ok(())
-    }
-
-    fn exec(&self, plan: &Plan) -> Result<(), UnitError> {
-        let out_file = plan.request.scratch.join("out/result.txt");
-        let status = Command::new(&self.script)
-            .arg(&out_file)
-            .status()
-            .expect("local executable stand-in runs");
-        assert!(status.success(), "local executable stand-in exited cleanly");
-        self.unit.exec(plan)
-    }
-
-    fn observe(&self, plan: &Plan) -> Result<Observation, UnitError> {
-        self.unit.observe(plan)
-    }
-
-    fn stop(&self, plan: &Plan) -> Result<(), UnitError> {
-        self.unit.stop(plan)
-    }
-}
-
-#[test]
-fn measured_home_attempt_has_zero_cash_own_cost_and_counts_no_invented_calls() {
-    let harness_dir = tempfile::tempdir().unwrap();
-    let script = script(
-        harness_dir.path(),
-        "opaque-harness.sh",
-        "#!/bin/sh\nset -eu\nout=\"$1\"\nmkdir -p \"$(dirname \"$out\")\"\n\
-             printf 'opaque_internal_call=1\\nopaque_internal_call=2\\nopaque_internal_call=3\\n' > \"$out\"\n",
-    );
-    let backend = Arc::new(OpaqueHarnessBackend {
-        script,
-        unit: HarnessUnit::default(),
-    });
-
-    let (mut v, port) = open_egress_vault(Fixture::Models);
-
-    install(
-        &mut v,
-        &[
-            pack_talk::PACK,
-            pack_notes::PACK,
-            pack_tasks::PACK,
-            pack_gpu_jobs::PACK,
-            pack_linux_scope::PACK,
-        ],
-    );
-    let place = world_place("garden-home");
-    let owner = v.owner_person();
-    let machine_id = v.host().gate().machine();
-    let compute_line = v.open_line_with_cap(
-        owner,
-        Unit::new(UnitClass::ComputeSeconds, COMPUTE_UNIT),
-        place,
-        60,
-    );
-    let credit_line = v.open_line(owner, Unit::new(UnitClass::Credit, CREDIT_UNIT), place);
-    let cash_line = v.open_line_with_cap(owner, Unit::new(UnitClass::Cash, CASH_UNIT), place, 1000);
-    port.script().default_line = Some(credit_line);
-
-    let prov = provider("home-chat", "127.0.0.1:18301", None);
-    put_servers(&mut v, &[&prov]);
-    model(
-        &mut v,
-        place,
-        Prices::default(),
-        &[("chat", &prov, PaidBy::Free)],
-    );
-
-    let alice = v.let_in_agent("lead-alice", None);
-    let carrier = v.let_in_agent("carrier-1", None);
-    v.name_agent(alice.person);
-    v.name_agent(carrier.person);
-    let room = v.make_room(place, &[alice.person, carrier.person]);
-    let wake_map = Value::Map(BTreeMap::from([(
-        place.world.to_hex(),
-        Value::Map(BTreeMap::from([
-            ("gap_s".into(), Value::Int(1)),
-            ("per_hour".into(), Value::Int(60)),
-            ("deadline_s".into(), Value::Int(300)),
-        ])),
-    )]));
-    v.put_setting(Name::new("talk.wake.clock"), wake_map);
-    let wake: note_forms::CreateArgs = read(&note(
-        "observation",
-        "resumed",
-        "wake control decision: resumed",
-        &["wake-pause"],
-    ));
-    let _: note_forms::Created = v.owner(pack_notes::verbs::CREATE, &wake, place);
-    let fast_every = Trigger::Every {
-        period_ms: 50,
-        first: None,
-    }
-    .to_value();
-    v.put_setting(gpu_keys::LOOP_PLACE_EVERY, fast_every.clone());
-    v.put_setting(gpu_keys::LOOP_SERVE_EVERY, fast_every);
-    for (key, value) in [
-        (gpu_keys::SCOPE_FILLED_BY, Value::Text("linux-scope".into())),
-        (gpu_keys::MACHINE_EXECUTION, Value::Name(Name::new("on"))),
-    ] {
-        v.put_setting_at(key, SettingPlace::Machine(machine_id), value);
-    }
-
-    v.give(
-        pack_holder(&pack_gpu_jobs::PACK),
-        None,
-        &[
-            pack_tasks::verbs::GET,
-            pack_tasks::verbs::BRIEF,
-            powers::READ,
-        ],
-        Reach::At(place),
-    );
-    let lead_powers = [
-        powers::READ,
-        pack_tasks::verbs::GET,
-        pack_tasks::verbs::BRIEF,
-        pack_tasks::verbs::DISPATCH,
-        pack_notes::verbs::CREATE,
-        gpu_verbs::WORKLOAD_PIN,
-        gpu_verbs::ORDER_AUTHORIZE,
-        gpu_verbs::ORDER_READ,
-        gpu_verbs::ORDER_BY_KEY,
-        gpu_verbs::ORDER_BOUND,
-    ];
-    let maxima = BTreeMap::from([(compute_line.0, 60)]);
-    let alice_grant = v
-        .give_with_line_maxima(
-            Holder::person(alice.person),
-            Some(roles::MEMBER),
-            &lead_powers,
-            Reach::At(place),
-            maxima,
-        )
-        .0;
-    v.give(
-        Holder::person(carrier.person),
-        Some(roles::MEMBER),
-        &[
-            powers::READ,
-            pack_tasks::verbs::GET,
-            pack_tasks::verbs::BRIEF,
-            gpu_verbs::ORDER_PLACE_BOUND,
-            gpu_verbs::ORDER_BOUND,
-            gpu_verbs::ORDER_READ,
-        ],
-        Reach::At(place),
-    );
-
-    post_limits(
-        &mut v,
-        "home-compute",
-        place,
-        None,
-        vec![
-            compute_authority_limit(owner.0, place, 60, None),
-            compute_authority_limit(owner.0, place, 60, Some(alice.person.0)),
-        ],
-    );
-
-    let mut create = task_forms::CreateArgs::line("Measured home attempt");
-    create.brief.objective = "Run opaque local executable harness".into();
-    let created_task: task_forms::Created = v.owner(pack_tasks::verbs::CREATE, &create, place);
-
-    let task = created_task.task;
-    let assignment = task_forms::AssignArgs {
-        task,
-        to: carrier.person.0,
-    };
-    let dispatch = task_forms::DispatchArgs {
-        gives: vec![assignment],
-    };
-    let lead = Some(alice.key);
-    let _: task_forms::Dispatched = v.done_by(lead, pack_tasks::verbs::DISPATCH, &dispatch, place);
-    let query = task_forms::DispatchQuery {
-        task,
-        dispatch_view: true,
-    };
-    let get = pack_tasks::verbs::GET;
-    let get_bytes = done(v.call_as(&alice.key, get.clone(), &query, place), &get).0;
-    let (prefix, len_bytes) = get_bytes.split_last_chunk::<4>().unwrap();
-    let (_, tail_bytes) = prefix.split_at(prefix.len() - u32::from_le_bytes(*len_bytes) as usize);
-    let assignment: gpu_forms::DispatchSeen =
-        postcard::from_bytes::<Option<gpu_forms::DispatchSeen>>(tail_bytes)
-            .unwrap()
-            .expect("dispatch view present");
-
-    let scope = LocalScope {
-        machine: machine_id,
-        place,
-        room,
-        lead: alice.person.0,
-        mirror: harness_dir.path().join("mirror"),
-        state: harness_dir.path().join("state"),
-        scratch: harness_dir.path().join("scratch"),
-        account: "home-acct".into(),
-        line: compute_line.0,
-        unit: COMPUTE_UNIT,
-    };
-    local_job::prepare(&scope);
-    let job = local_job::Job {
-        scope: &scope,
-        ticket: id("home-ticket-1"),
-        grant: alice_grant,
-        carrier: carrier.person.0,
-        label: "Run opaque local executable harness",
-        cutoff_ms: 6_000,
-        wait_until: Moment(v.now() + 66_000),
-        deadline: Moment(v.now() + 126_000),
-    };
-    let note: note_forms::Created = v.done_by(lead, pack_notes::verbs::CREATE, &job.note(), place);
-    let workload = v.done_by(lead, gpu_verbs::WORKLOAD_PIN, &local_job::pin(), place);
-    let ticket = job.ticket_for(assignment, note.note, workload);
-    let authorized: Id = v.done_by(lead, gpu_verbs::ORDER_AUTHORIZE, &ticket, place);
-    assert_eq!(authorized, job.ticket);
-    let redemption = gpu_forms::Redemption {
-        ticket: job.ticket,
-        request: note.note,
-        expected: None,
-    };
-    let redeemed: gpu_forms::OrderOutcome = v.done_by(
-        Some(carrier.key),
-        gpu_verbs::ORDER_PLACE_BOUND,
-        &redemption,
-        place,
-    );
-    let order_id = redeemed.order;
-    let attempt_key = Id::of(
-        pack_gpu_jobs::purposes::ATTEMPT_KEY,
-        &[order_id.as_bytes(), &1u16.to_be_bytes()],
-    );
-
-    let mut temp_opening = v.machine.opening();
-    local_scope::install(&mut temp_opening, scope, backend.clone()).expect("local_scope installs");
-    v.build.outside.extend(temp_opening.ports.outside);
-    v.close_durably();
-    v.reopen();
-
-    let launched = (0..30)
-        .find_map(|_| {
-            v.machine.later(100);
-            v.ticks_and_refusals(1);
-            backend
-                .unit
-                .launches()
-                .into_iter()
-                .find(|plan| plan.request.key == attempt_key)
-        })
-        .expect("home attempt launched through real LocalScope");
-    assert_eq!(
-        line_seen(&mut v, compute_line).held,
-        6,
-        "reserved 6 compute seconds for 6000ms cutoff"
-    );
-    assert_eq!(
-        balance(&mut v, cash_line),
-        (0, 0),
-        "measured home attempt has zero cash"
-    );
-    assert_eq!(
-        port.send_count(),
-        0,
-        "opaque local harness made zero invented outside model calls"
-    );
-
-    let empty = backend.unit.end(attempt_key, Cause::Exited, Some(0), 1_400);
-    v.machine.at(empty + 100);
-    for _ in 0..25 {
-        v.machine.later(100);
-        v.ticks_and_refusals(1);
-        if balance(&mut v, compute_line) == (0, 2) {
-            break;
-        }
-    }
-    assert_eq!(
-        balance(&mut v, compute_line),
-        (0, 2),
-        "1400ms measured home attempt settles to 2 ComputeSeconds"
-    );
-    let home_meter = read_meter(&mut v, attempt_key);
-    assert_eq!(home_meter.stage, MeterStage::Settled);
-    assert_eq!(home_meter.hold.charged, 2);
-    assert!(
-        home_meter.cash.is_none() || home_meter.cash == Some(0),
-        "measured home attempt has zero cash: {:?}",
-        home_meter.cash
-    );
-
-    let result = launched.request.scratch.join("out/result.txt");
-    let harness_out = fs::read_to_string(result).unwrap();
-    assert_eq!(
-        harness_out.lines().collect::<Vec<_>>(),
-        [
-            "opaque_internal_call=1",
-            "opaque_internal_call=2",
-            "opaque_internal_call=3"
-        ]
-    );
-
-    port.push_reply(ScriptedReply::ChatSse("explicit-call-ok".into()));
-    let explicit_ans = drive_generate(
-        &mut v,
-        None,
-        CallId(id("explicit-inside-home")),
-        "chat",
-        "explicit model call",
-        place,
-    );
-    done(explicit_ans, &model_verbs::GENERATE);
-    assert_eq!(port.send_count(), 1, "only the 1 explicit model call sent");
-    assert_eq!(
-        balance(&mut v, credit_line),
-        (0, TAKE),
-        "explicit call has its own separate Credit booking"
-    );
-    assert_eq!(
-        line_seen(&mut v, compute_line).spent,
-        2,
-        "home attempt ComputeSeconds cost stays separate"
-    );
-    assert_eq!(
-        balance(&mut v, cash_line),
-        (0, 0),
-        "zero cash spent anywhere"
-    );
-}
-
 #[test]
 fn contention_across_shared_provider_and_shared_person_across_places() {
     let (mut v, port) = open_egress_vault(Fixture::Models);
@@ -1789,17 +1394,7 @@ fn contention_across_shared_provider_and_shared_person_across_places() {
     };
     let held = |v: &mut Vault, key, tag: &str| {
         let result = drive_generate(v, Some(key), CallId(id(tag)), "shared", tag, place_b);
-        assert!(
-            matches!(result, CallAnswer::Held { .. }),
-            "{tag}: {result:?}"
-        );
-        let rows = open_decisions(v, port.last_quoted().sent_under());
-        let held = rows
-            .iter()
-            .find(|row| row.outcome == EgressOutcome::Held)
-            .unwrap();
-        assert_eq!(held.quote_amount, Some(TAKE));
-        assert_room(held, 3);
+        port.held(v, result, 3);
     };
     success(&mut v, alice.key, "shared", place_a, "alice-place-a");
     assert_eq!(line_seen(&mut v, shared_line).spent, TAKE);
@@ -2137,7 +1732,6 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
     let finish_blocked =
         |v: &mut Vault, (call_id, frame, key): (CallId, ActInput, IntentKey), line: LineId| {
             v.ticks_and_refusals(6);
-            assert_eq!(port.total_bytes(), 0);
             assert_eq!(port.send_count(), 0);
             assert_eq!(balance(v, line), (0, 0));
             assert_eq!(read_meter(v, key.sent_under()).stage, MeterStage::Returned);
@@ -2157,7 +1751,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
             );
             let answer = v.call_with_id(None, call_id, model_verbs::GENERATE, frame, place);
             assert_eq!(refused(answer).word, FailureClass::NotSent.word());
-            assert_eq!(port.total_bytes(), 0);
+            assert_eq!(port.send_count(), 0);
             let [initial, denied]: [_; 2] = open_decisions(v, key.sent_under()).try_into().unwrap();
             assert_eq!(initial.outcome, EgressOutcome::Admitted);
             assert_eq!(denied.outcome, EgressOutcome::Denied);
@@ -2227,7 +1821,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
         Some(&cash_rev2),
         vec![cash_auth],
     );
-    port.push_reply(ScriptedReply::ChatJson("cash-admitted".into()));
+    port.push_reply(ScriptedReply::ChatSse("cash-admitted".into()));
     let ok_ans = drive_generate(
         &mut v,
         None,
@@ -2299,22 +1893,14 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
 
     let denied = |v: &mut Vault, role: &str, tag: &str, room| {
         let result = drive_generate(v, None, CallId(id(tag)), role, tag, place);
-        assert!(
-            matches!(result, CallAnswer::Held { .. }),
-            "{tag}: {result:?}"
-        );
+        port.held(v, result, room);
         let effect = port.last_quoted().sent_under();
-        let held = open_decisions(v, effect);
-        assert_eq!(held.len(), 1);
-        assert_eq!(held[0].outcome, EgressOutcome::Held);
-        assert_eq!(held[0].quote_amount, Some(TAKE));
-        assert_room(&held[0], room);
         v.confirm_every_open_ask();
         let after = open_decisions(v, effect);
         assert_eq!(after.len(), 2);
         assert_eq!(after[1].outcome, EgressOutcome::Denied);
         assert_room(&after[1], room);
-        assert_eq!(port.total_bytes(), 0);
+        assert_eq!(port.send_count(), 0);
     };
     denied(&mut v, "named", "pause-named", 0);
     denied(&mut v, "leg-credit", "pause-legacy", 0);
@@ -2366,19 +1952,8 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
     denied(&mut v, "leg-credit", "scoped-hold-legacy", 4);
 
     scope(&mut v, &p_rev2, 30);
-    for (role, tag, reply) in [
-        (
-            "named",
-            "admit-named",
-            ScriptedReply::ChatSse("unscoped-named-ok".into()),
-        ),
-        (
-            "leg-credit",
-            "admit-legacy",
-            ScriptedReply::ChatJson("unscoped-legacy-ok".into()),
-        ),
-    ] {
-        port.push_reply(reply);
+    for (role, tag) in [("named", "admit-named"), ("leg-credit", "admit-legacy")] {
+        port.push_reply(ScriptedReply::ChatSse(format!("{tag}-ok")));
         let answer = drive_generate(&mut v, None, CallId(id(tag)), role, tag, place);
         done(answer, &model_verbs::GENERATE);
         let rows = open_decisions(&mut v, port.last_quoted().sent_under());

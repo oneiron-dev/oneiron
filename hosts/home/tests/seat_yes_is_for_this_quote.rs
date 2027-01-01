@@ -1,6 +1,7 @@
 //! Only the Owner's decision about this exact quoted act can release a metered send.
 //! The port records actual dispatches, including ones for which it loses the answer.
 
+use crate::seat_window_support::chat;
 use core_gate::core_body::part_b::{
     checkin::{
         self, ANSWER, AnswerArgs, AskArgs, Author, Mode as CheckinMode, ModeChange, ModeRow,
@@ -12,14 +13,11 @@ use core_gate::core_body::part_b::{
 };
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::meter::{
-    End, MachineId, Mode, Quote, QuotedEffect, Restriction, Scope, Stage, checked_ceiling,
-    inputs_digest,
+    End, MachineId, QuotedEffect, Restriction, Scope, Stage, checked_ceiling, inputs_digest,
 };
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, ReceiptEnd};
-use core_line::{
-    HeldFor, HoldRequest, HoldStage, IssuerRequest, KEY_CAP, LineId, Unit, UnitClass, cap_place,
-};
+use core_line::{HeldFor, HoldStage, KEY_CAP, LineId, Unit, UnitClass, cap_place};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
@@ -27,9 +25,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{Loss, Value as SettingValue};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{
-    Batch, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View,
-};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     FarAnswer, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortCall, PortDecl, PortOperation,
@@ -42,14 +38,12 @@ use pack_tasks::forms::{
     KeyedAsked as TaskAsked,
 };
 use proofs_host::program::{note, read, task};
-use proofs_host::{Build, LetIn, Vault, done, log_place, refused};
+use proofs_host::{Build, LetIn, Vault, decode, done, large_files, log_place, refused};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const PACK: Name = Name::new("bill");
 const BUY: Name = Name::new("bill.buy");
-const PUT_POLICY: Name = Name::new("bill.put_policy");
-const POLICY_KIND: Name = Name::new("bill.policy");
 const WIRE: Name = Name::new("bill.wire");
 const SEND: Name = Name::new("bill.wire.send");
 const FORM: Name = Name::new("bill.payload");
@@ -98,22 +92,10 @@ fn bill_declaration() -> Declaration {
         });
         op
     };
-    let put_policy = VerbDecl::write(
-        PUT_POLICY,
-        FORM,
-        FORM,
-        classes::REVERSIBLE_WORK,
-        Undo::ByVerb { verb: PUT_POLICY },
-        &[USE],
-    );
-    d.kinds = vec![
-        KindDecl::new(POLICY_KIND, POLICY_KIND, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
-    ];
     d.verbs = vec![
         purchase(BUY, UNIT_CASH),
         purchase(BUY_CREDIT, UNIT_CREDIT),
         purchase(BUY_COMPUTE, UNIT_COMPUTE),
-        put_policy,
     ];
     d
 }
@@ -139,41 +121,13 @@ impl CompiledBody for BillBody {
 
     fn call(
         &self,
-        verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let frame: ActInput = postcard::from_bytes(input).map_err(|_| {
-            Refusal::new(
-                Name::new("bill.bad_input"),
-                "could not decode ActInput for bill",
-            )
-        })?;
-        if *verb == PUT_POLICY {
-            let (row_id, body): (Id, String) = postcard::from_bytes(&frame.args).map_err(|_| {
-                Refusal::new(
-                    Name::new("bill.bad_policy"),
-                    "could not decode bill.put_policy args",
-                )
-            })?;
-            let key = RowKey::by_id(POLICY_KIND, row_id);
-            let expected = view
-                .get(&key)
-                .map_or(Expected::Absent, |r| Expected::Version(r.version()));
-            let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(
-                key,
-                POLICY_KIND,
-                cx.place,
-                &body,
-            ));
-            return Ok(Answer {
-                output: Vec::new(),
-                batch,
-                ..Answer::default()
-            });
-        }
+        let frame: ActInput = decode(input);
         core.call_port(&PortCall::new(WIRE, SEND), &frame.args, None)
             .journalled()?;
         Ok(Answer {
@@ -185,7 +139,7 @@ impl CompiledBody for BillBody {
 
 #[derive(Default)]
 struct Recorder {
-    sent: Mutex<Vec<(Id, Vec<u8>)>>,
+    sent: Mutex<Vec<Vec<u8>>>,
     unknown: AtomicBool,
 }
 
@@ -196,7 +150,7 @@ impl Recorder {
 
     fn only_request(&self) -> WireRequest {
         let sent = self.sent.lock().unwrap();
-        let [(_, bytes)] = sent.as_slice() else {
+        let [bytes] = sent.as_slice() else {
             panic!("expected one send, got {}", sent.len())
         };
         WireRequest::read(bytes).expect("WireRequest envelope")
@@ -208,8 +162,8 @@ impl Recorder {
 }
 
 impl OutsidePort for Recorder {
-    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
-        self.sent.lock().unwrap().push((act, request.to_vec()));
+    fn send(&self, _: Id, request: &[u8]) -> SendOutcome {
+        self.sent.lock().unwrap().push(request.to_vec());
         if self.unknown.load(Ordering::SeqCst) {
             return SendOutcome::Unknown;
         }
@@ -241,12 +195,15 @@ fn quote_asks(v: &mut Vault) -> Vec<OpenAskSeen> {
 
 fn open_vault() -> (Vault, Arc<Recorder>) {
     let recorder = Arc::new(Recorder::default());
+    let (filing, files) = large_files::filing();
     let build = Build::default()
+        .with_pack(filing.clone(), files)
         .with_pack(bill_declaration(), BillBody)
         .with_pack(pack_notes::declaration(), pack_notes::body())
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_outside(WIRE, recorder.clone());
     let mut v = Vault::open(build);
+    v.install(&filing);
     v.install(&bill_declaration());
     v.install(&pack_notes::declaration());
     v.install(&pack_tasks::declaration());
@@ -254,16 +211,20 @@ fn open_vault() -> (Vault, Arc<Recorder>) {
 }
 
 struct Policy {
-    id: Id,
+    name: &'static str,
     row: RowKey,
     version: Id,
 }
 
 impl Policy {
-    fn write(v: &mut Vault, id: Id, text: &str) -> Self {
-        let answer = v.owner_answer(PUT_POLICY, &(id, text), home());
-        v.done_or_confirmed(answer, &PUT_POLICY);
-        let row = RowKey::by_id(POLICY_KIND, id);
+    fn write(v: &mut Vault, name: &'static str, text: &str) -> Self {
+        let file = large_files::Put {
+            name: name.into(),
+            bytes: text.as_bytes().to_vec(),
+        };
+        let answer = v.owner_answer(large_files::PUT, &file, home());
+        v.done_or_confirmed(answer, &large_files::PUT);
+        let row = large_files::file_key(name);
         let version = v
             .rows_and_reopen()
             .into_iter()
@@ -271,7 +232,7 @@ impl Policy {
             .expect("stored price")
             .1
             .version();
-        Self { id, row, version }
+        Self { name, row, version }
     }
 }
 
@@ -328,28 +289,19 @@ impl Wallet {
             place: home(),
             for_whom: None,
         };
-        let quote = Quote {
-            request: IssuerRequest {
-                issuer: MachineId(v.host().gate().machine()),
-                generation: 1,
-                hold: HoldRequest {
-                    line: self.line,
-                    amount,
-                    unit: self.unit.clone(),
-                    held_for: HeldFor::Act(call.0),
-                },
-            },
-            effect: id(&format!("effect:{label}")),
-            client: MachineId(id(&format!("client:{label}"))),
-            person: self.user.person.0,
-            provider: provider.into(),
-            account: account.into(),
-            parents: vec![],
-            mode: Mode::Measured,
-            quantum_ms: 1000,
-            units: 1,
-            restrictions: vec![],
-        };
+        let snapshot = v.host().gate().store_snapshot();
+        let line = core_line::read_line(&snapshot, &self.line).unwrap();
+        let mut quote = chat::measured(
+            line,
+            call,
+            id(&format!("effect:{label}")),
+            self.user.person.0,
+            amount,
+            provider.into(),
+            account.into(),
+        );
+        quote.client = MachineId(id(&format!("client:{label}")));
+        quote.quantum_ms = 1_000;
         let terms = QuotedEffect {
             quote,
             purpose: format!("Run {label}"),
@@ -477,7 +429,7 @@ fn hold_within_cap_single_open_ask_repeated_ticks_and_reopen_preserves_quote_fac
     let bob = v.let_in_agent("bob-agent", None);
 
     let cash = Wallet::open(&mut v, bob, UnitClass::Cash, 100, 100);
-    let price = Policy::write(&mut v, id("sweep"), "h100-spot: 351 milli-cents / 60s");
+    let price = Policy::write(&mut v, "sweep", "h100-spot: 351 milli-cents / 60s");
     let ceiling = checked_ceiling(61_000, 60_000, 351, 100).unwrap();
     assert_eq!(ceiling, 8);
     let Order { req, mut terms } = cash.order(&mut v, &price, "sweep-hyperparams-v1", ceiling);
@@ -637,7 +589,7 @@ fn resume_by_matching_standing_permission_and_already_covered_no_redundant_ask()
     let charlie = v.let_in_agent("charlie-other", None);
     v.name_agent(charlie.person);
     let compute = Wallet::open(&mut v, bob, UnitClass::ComputeSeconds, 100, 100);
-    let price = Policy::write(&mut v, id("a100"), "a100: 1 gpu-sec / 1000ms");
+    let price = Policy::write(&mut v, "a100", "a100: 1 gpu-sec / 1000ms");
     let mode = never_ask(&mut v, bob, classes::OUTBOUND_SEND);
     let mut covered = compute.order(&mut v, &price, "covered-compute", 20);
     covered.terms.expiry = Moment(v.now() + 10_000);
@@ -648,13 +600,9 @@ fn resume_by_matching_standing_permission_and_already_covered_no_redundant_ask()
     v.tick_after(100);
     assert_eq!(recorder.sends(), 1);
     assert_eq!(compute.balance(&mut v), (20, 0));
-    let lease = v
-        .host()
-        .read_metered(effect)
-        .unwrap()
-        .unwrap()
-        .admission
-        .lease;
+    let accepted = v.host().read_metered(effect).unwrap().unwrap();
+    assert_eq!(accepted.stage, Stage::Accepted);
+    let lease = accepted.admission.lease;
     v.host()
         .finish_metered(
             &lease,
@@ -748,7 +696,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
     let owner = v.owner_person();
     let bob = v.let_in_agent("bob-cap", None);
     let cash = Wallet::open(&mut v, bob, UnitClass::Cash, 100, 200);
-    let price = Policy::write(&mut v, id("rate"), "rate: 1 cent/s");
+    let price = Policy::write(&mut v, "rate", "rate: 1 cent/s");
     let mut over = cash.order(&mut v, &price, "over-cap-initial", 101);
     over.terms.tariff_duration_ms = None;
     over.terms.expiry = Moment(v.now() + 10_000);
@@ -786,7 +734,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
         .order(&mut v, &price, "competing-victim", 40)
         .hold(&mut v);
     let Order { mut req, mut terms } = cash.order(&mut v, &price, "competing", 70);
-    let now = crate::seat_window_support::chat::now(&v);
+    let now = chat::now(&v);
     req.presented = v.host().gate().present_signing_key(req.call, now).unwrap();
     terms.quote.person = owner.0;
     terms.quote.account = "acct-2".into();
@@ -816,7 +764,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
         .unwrap();
     cash.unspent(&mut v, &recorder);
 
-    let cap = Policy::write(&mut v, id("account-cap"), "acct-1 cap: 50");
+    let cap = Policy::write(&mut v, "account-cap", "acct-1 cap: 50");
     let mut restricted = cash.order(&mut v, &price, "restricted", 40);
     restricted.terms.quote.restrictions.push(Restriction {
         scope: Scope::Account,
@@ -826,7 +774,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
     });
     let ask = restricted.hold(&mut v);
     assert_eq!(ask.quote.as_ref().unwrap().room, Some(50));
-    Policy::write(&mut v, cap.id, "acct-1 cap: 20");
+    Policy::write(&mut v, cap.name, "acct-1 cap: 20");
     reply(&mut v, &ask, Reply::ApproveOnce);
     refused_tick(&mut v, 100, "gate.meter_unavailable");
     cash.unspent(&mut v, &recorder);
@@ -840,11 +788,11 @@ fn mismatched_quote_price_revision_expired_revoked_denied_cancelled_vetoed_and_f
     let charlie = v.let_in("charlie-member", Some(home()));
 
     let cash = Wallet::open(&mut v, bob, UnitClass::Cash, 100, 100);
-    let price = Policy::write(&mut v, id("h100"), "h100: 10 cents");
+    let price = Policy::write(&mut v, "h100", "h100: 10 cents");
     let pending = cash
         .order(&mut v, &price, "price-rev-drift", 10)
         .hold(&mut v);
-    let revised = Policy::write(&mut v, price.id, "h100: 25 cents");
+    let revised = Policy::write(&mut v, price.name, "h100: 25 cents");
     assert_ne!(price.version, revised.version);
     reply(&mut v, &pending, Reply::ApproveOnce);
     refused_tick(&mut v, 100, "gate.meter_unavailable");

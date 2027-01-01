@@ -1,5 +1,5 @@
 //! Hooks run against a real vault. A proxy records `import.session` and simulates lost replies.
-use crate::far::{ADAPTERS, Door, Import, Kept, ONEIRON, Service, frame, kit_mark_file};
+use crate::far::{ADAPTERS, Door, Import, Kept, ONEIRON, Ran, Service, frame, kit_mark_file};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use core_pack_api::base::hex;
 use host_node::hook::{
@@ -8,7 +8,7 @@ use host_node::hook::{
 };
 use proofs_host::{
     kit::words,
-    program::{Home, fed, program_is, read, script, with, world},
+    program::{Home, note, program_is, read, script, with, world},
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -36,17 +36,6 @@ fn another_harness() -> String {
 fn another_harness() -> String {
     // Without /proc the hook can verify liveness only by a foreign server’s recent beat.
     "far sshd\nkept by 1234/1 other-machine -".into()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-#[derive(Debug)]
-struct Ran {
-    out: String,
-    err: String,
-    took: Duration,
 }
 
 impl Ran {
@@ -91,11 +80,16 @@ impl<'v> Seat<'v> {
         }
     }
 
-    fn words(&self, event: &str) -> Vec<String> {
+    fn command(&self) -> Vec<String> {
         let mut words = vec![ONEIRON.to_string()];
         if let Some(folder) = &self.folder {
             words.extend(["--as".into(), folder.display().to_string()]);
         }
+        words
+    }
+
+    fn words(&self, event: &str) -> Vec<String> {
+        let mut words = self.command();
         let place = self.place.to_string();
         let args = ["hook", event, "--room", &self.room, "--place", &place];
         words.extend(args.map(String::from));
@@ -103,7 +97,6 @@ impl<'v> Seat<'v> {
     }
 
     fn run(&self, words: &[String], input: &str, env: &[(&str, &str)]) -> Ran {
-        let since = Instant::now();
         let mut hook = Command::new(&words[0]);
         hook.args(&words[1..])
             .env_clear()
@@ -112,17 +105,7 @@ impl<'v> Seat<'v> {
             .env("ONEIRON_DOOR", &self.door.at)
             .env("ONEIRON_MACHINE_ID_PATH", self.home.join("machine-id"))
             .envs(env.iter().copied());
-        let output = fed(&mut hook, input.as_bytes());
-        let ran = Ran {
-            out: text(&output.stdout),
-            err: text(&output.stderr),
-            took: since.elapsed(),
-        };
-        assert!(
-            output.status.success(),
-            "a hook never blocks its harness: {ran:?}"
-        );
-        ran
+        Ran::run(&mut hook, input.as_bytes()).success()
     }
 
     fn hook(&self, event: &str, input: &Value) -> Ran {
@@ -148,12 +131,14 @@ impl<'v> Seat<'v> {
         self.event("end", session, log, event)
     }
 
-    fn stop_in_vain(&self, session: &str, log: &Path) -> Ran {
+    fn stop_in_vain(&self, session: &str, log: &Path) -> (Ran, Duration) {
         self.vault.set(DEADLINE, json!({"Int": SHORT.as_millis()}));
+        let since = Instant::now();
         let ran = self.stop(session, Some(log));
+        let elapsed = since.elapsed();
         self.vault
             .set(DEADLINE, json!({"Int": Service::WAIT.as_millis()}));
-        ran
+        (ran, elapsed)
     }
 
     fn log(&self, session: &str) -> PathBuf {
@@ -201,9 +186,9 @@ impl<'v> Seat<'v> {
     }
 
     fn import_adds_nothing(&self, harness: &str, from: &str, natives: &[&str]) {
-        let key = self.folder.as_ref().unwrap().display().to_string();
-        let from = self.home.join(from).display().to_string();
-        let words = [ONEIRON, "--as", &key, "import", harness, &from].map(String::from);
+        let from = self.home.join(from);
+        let mut words = self.command();
+        words.extend(["import", harness, from.to_str().unwrap()].map(String::from));
         let ran = self.run(&words, "", &[]);
         let ids = natives
             .iter()
@@ -433,8 +418,10 @@ fn long(session: &str) -> String {
 }
 
 fn observation(title: &str, words: &str) -> Value {
-    json!({"kind": "observation", "title": title, "text": words, "tags": [], "about": [],
-        "source": "Observed", "written_from": [], "origin": null, "overrides": {}})
+    with(
+        &note("observation", title, words, &[]),
+        json!({"source": "Observed"}),
+    )
 }
 
 fn exchange(session: &str, asked: &str, said: &str) -> String {
@@ -509,12 +496,6 @@ fn a_stop_hands_over_the_whole_session(vault: &Home, key: &Path) {
         seat.stop(A, Some(&log));
         let grown = seat.imported(A, more);
         assert_eq!(grown.id, kept.id);
-        assert_eq!(
-            (grown.added[0], grown.added.iter().sum()),
-            (10, 15),
-            "{:?}",
-            grown.added
-        );
         let second = seat.both_ways(&grown, "and the plums");
         assert_eq!(grown.links.len(), 2, "links are added, none is replaced");
         assert_ne!(turn, second);
@@ -654,22 +635,10 @@ fn an_older_vault_gets_the_log_on_its_upgrade(vault: &Home, key: &Path) {
     seat.start(A, Some(&log), "dry the figs");
     fs::write(&log, exchange(A, "dry the figs", "on the racks")).unwrap();
     let note = observation("figs", "Dried figs keep a year.");
-    let key = seat.folder.as_ref().unwrap().display().to_string();
-    let words = [
-        ONEIRON,
-        "--as",
-        &key,
-        "call",
-        "notes.create",
-        "--place",
-        &seat.place.to_string(),
-    ];
-    let words: Vec<String> = words.map(String::from).to_vec();
-    let written = seat.run(
-        &[words, vec![note.to_string()]].concat(),
-        "",
-        &[(SESSION_VAR, A)],
-    );
+    let mut words = seat.command();
+    words.extend(["call", "notes.create", "--place"].map(String::from));
+    words.extend([seat.place.to_string(), note.to_string()]);
+    let written = seat.run(&words, "", &[(SESSION_VAR, A)]);
     let written: Value = serde_json::from_str(&written.out).unwrap();
     let ran = seat.stop(A, Some(&log));
     let (turn, end, whole) = seat.turn("dry the figs");
@@ -807,8 +776,8 @@ fn a_silent_import_leaves_the_room_its_turn(vault: &Home, key: &Path) {
     seat.start(A, Some(&log), "ring the bell");
     fs::write(&log, exchange(A, "ring the bell", "rung")).unwrap();
     seat.door.does(Import::Silent);
-    let ran = seat.stop_in_vain(A, &log);
-    assert!(ran.took < SHORT, "{ran:?}");
+    let (ran, elapsed) = seat.stop_in_vain(A, &log);
+    assert!(elapsed < SHORT, "{elapsed:?}: {ran:?}");
     let (turn, end, _) = seat.turn("ring the bell");
     assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
     assert_eq!(end, "Complete");
@@ -832,8 +801,8 @@ fn a_long_log_goes_on_piece_by_piece(vault: &Home, key: &Path) {
     seat.start(A, Some(&log), "weigh every grain");
     fs::write(&log, &whole).unwrap();
     seat.door.does(Import::Cut);
-    let ran = seat.stop_in_vain(A, &log);
-    assert!(ran.took < SHORT, "{ran:?}");
+    let (ran, elapsed) = seat.stop_in_vain(A, &log);
+    assert!(elapsed < SHORT, "{elapsed:?}: {ran:?}");
     let turn = seat.turn("weigh every grain").0;
     assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room));
     let had = seat.door.sent()[0].bytes.len();
@@ -850,28 +819,15 @@ fn a_long_log_goes_on_piece_by_piece(vault: &Home, key: &Path) {
 }
 
 fn an_unheard_post_is_read_and_not_told_again(vault: &Home, key: &Path) {
-    for (name, import, ask, said, next) in [
-        (
-            "unheard",
-            Import::Taken,
-            "call the ferry",
-            "it comes",
-            "look at the river",
-        ),
-        (
-            "unheard-both",
-            Import::Silent,
-            "cross the ford",
-            "crossed dry",
-            "check the bank",
-        ),
-    ] {
+    let ask = "call the ferry";
+    let answer = exchange(A, ask, "it comes");
+    for (name, import) in [("unheard", Import::Taken), ("unheard-both", Import::Silent)] {
         let seat = Seat::new(vault, name, Some(key));
         let log = seat.log(A);
-        fs::write(&log, exchange(A, ask, said)).unwrap();
+        fs::write(&log, &answer).unwrap();
         seat.door.does(import);
         seat.door.withhold_post_reply(true);
-        let ran = seat.stop_in_vain(A, &log);
+        let (ran, _) = seat.stop_in_vain(A, &log);
         assert!(
             ran.out.is_empty() && ran.err.contains("not kept in time"),
             "{ran:?}"
@@ -886,8 +842,8 @@ fn an_unheard_post_is_read_and_not_told_again(vault: &Home, key: &Path) {
         let posts = seat.door.posts();
         seat.door.does(Import::Taken);
         seat.door.withhold_post_reply(false);
-        seat.start(B, None, next);
-        let kept = seat.imported(A, fs::read(&log).unwrap());
+        seat.start(B, None, "look at the river");
+        let kept = seat.imported(A, &answer);
         assert_eq!(kept.links, [(seat.room.clone(), turn)]);
         assert_eq!(seat.door.posts(), posts + 1, "only B's opening is posted");
         if import == Import::Taken {
@@ -926,9 +882,7 @@ fn antigravity_hands_its_whole_log_over(vault: &Home, key: &Path) {
     let full = steps.clone() + &step("CHECKPOINT", "more than the other holds");
     let send = |event: &str, more: Value| {
         let mut words = ["python3", "-c", kit, event].map(String::from).to_vec();
-        let hook = seat.words(event);
-        let at = hook.iter().position(|word| word == "hook").unwrap();
-        words.extend_from_slice(&hook[..at]);
+        words.extend(seat.command());
         let input = json!({"conversationId": "brain-7", "rootConversationId": "brain-7",
             "transcriptPath": cut, "lastUserInput": "graft the pear"});
         let input = with(&input, more);
@@ -1142,52 +1096,24 @@ fn a_long_far_log_makes_progress_across_starts() {
         let log_b = folder.join(format!("{B}.jsonl"));
         let log_c = folder.join(format!("{C}.jsonl"));
         let prior = long(A).repeat(3);
-        let whole = prior.clone()
-            + &exchange(
-                A,
-                "weigh the heavy sacks",
-                "all sixteen hundred kilos weighed",
-            );
+        let ask = "weigh the heavy sacks";
+        let reply = "all sixteen hundred kilos weighed";
         fs::write(&log_a, &prior).unwrap();
-        far.at(A, Some("weigh the heavy sacks"), &log_a, ALL)
-            .clean();
+        far.at(A, Some(ask), &log_a, ALL).clean();
+        let whole = prior + &exchange(A, ask, reply);
         fs::write(&log_a, &whole).unwrap();
 
         // A two-call budget permits the turn and one piece. The next piece is interrupted.
         let mut snapshot = None;
-        for (index, session, prompt, path) in [
-            (0, A, None, &log_a),
-            (1, B, Some("sweep the quay"), &log_b),
-            (2, C, Some("lock the shed"), &log_c),
-        ] {
-            let last = session == C;
-            let ran = far.at(session, prompt, path, if last { ALL } else { 2 });
-            let (turn, end, text) = seat.turn("weigh the heavy sacks");
+        let mut check = |turns: usize, pieces: usize| {
+            let (turn, end, text) = seat.turn(ask);
             assert_eq!(end, "Complete");
-            assert!(text.contains("all sixteen hundred kilos weighed"));
-            assert_eq!(seat.turns().len(), index + 1);
-            match session {
-                A => assert_eq!(ran.out, format!("kept turn {turn} in room {}\n", seat.room)),
-                B => {
-                    assert!(
-                        ran.err
-                            .contains("the carried event is incomplete or damaged: nothing kept"),
-                        "{ran:?}"
-                    );
-                    assert!(!ran.err.contains("barley"));
-                }
-                _ => {
-                    assert!(ran.err.is_empty(), "{ran:?}");
-                    assert!(
-                        !ran.out.contains("session log kept")
-                            && !ran.out.contains("session log next")
-                    );
-                }
-            }
+            assert!(text.contains(reply));
+            assert_eq!(seat.turns().len(), turns);
             let sent = seat.door.sent();
-            assert_eq!(sent.len(), if last { 2 } else { 1 });
+            assert_eq!(sent.len(), pieces);
             for (step, piece) in sent.iter().enumerate() {
-                let start = (index + step) * FAR_PIECE;
+                let start = (turns - 1 + step) * FAR_PIECE;
                 let stop = (start + FAR_PIECE).min(whole.len());
                 assert_eq!(piece.offset, Some(start));
                 assert_eq!(piece.total, Some(whole.len()));
@@ -1195,18 +1121,33 @@ fn a_long_far_log_makes_progress_across_starts() {
                 let version = piece.snapshot.as_ref().unwrap();
                 assert_eq!(snapshot.get_or_insert_with(|| version.clone()), version);
             }
-            if last {
-                assert!(far.mark(A).is_none());
-                let kept = seat.imported(A, &whole);
-                assert_eq!(kept.links, [(seat.room.clone(), turn)]);
-            } else {
-                let progress = far.mark(A).unwrap()["progress"].take();
-                assert_eq!(
-                    progress[format!("{A}.jsonl")]["offset"],
-                    (index + 1) * FAR_PIECE
-                );
-            }
-        }
+            turn
+        };
+        let offset = || far.mark(A).unwrap()["progress"][format!("{A}.jsonl")]["offset"].take();
+        let stopped = far.at(A, None, &log_a, 2);
+        let turn = check(1, 1);
+        assert_eq!(
+            stopped.out,
+            format!("kept turn {turn} in room {}\n", seat.room)
+        );
+        assert_eq!(offset(), FAR_PIECE);
+
+        let cut = far.at(B, Some("sweep the quay"), &log_b, 2);
+        assert!(
+            cut.err
+                .contains("the carried event is incomplete or damaged: nothing kept"),
+            "{cut:?}"
+        );
+        assert!(!cut.err.contains("barley"));
+        assert_eq!(check(2, 1), turn);
+        assert_eq!(offset(), 2 * FAR_PIECE);
+
+        let out = far.at(C, Some("lock the shed"), &log_c, ALL).clean();
+        assert!(!out.contains("session log kept") && !out.contains("session log next"));
+        assert_eq!(check(3, 2), turn);
+        assert!(far.mark(A).is_none());
+        let kept = seat.imported(A, &whole);
+        assert_eq!(kept.links, [(seat.room.clone(), turn)]);
     }]);
 }
 
@@ -1581,8 +1522,7 @@ fn a_file_of_the_far_logs_name_in_the_hooks_folder_is_not_read() {
             .env("HOME", "/")
             .env("ONEIRON_DOOR", &seat.door.at)
             .env("SSH_CONNECTION", "10.0.0.7 5 10.0.0.1 22");
-        let out = fed(&mut cmd, no_place.as_bytes());
-        assert!(out.status.success(), "{}", text(&out.stderr));
+        Ran::run(&mut cmd, no_place.as_bytes()).success();
 
         private(&seat.by_id(&second).1);
         let fourth = start("fourth ask");

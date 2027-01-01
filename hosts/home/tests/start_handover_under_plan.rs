@@ -180,25 +180,18 @@ fn neither_an_empty_plan_list_nor_a_plan_and_wake_offer_a_handover() {
 }
 
 #[test]
-fn with_no_newer_plan_the_handover_is_shown_whole_as_before() {
-    for at in EVERYWHERE {
-        let seat = Desk::new(at);
-        let handover = seat.write("plan", TITLE, HANDOVER, &[]);
-        let out = seat.shows_whole("morning", TITLE, &handover);
-        assert!(out.contains(CHARTER), "{out}");
-        assert!(out.contains("ASK-FROM-THE-BINDERY-20261203.md"), "{out}");
-        for title in ["carried memory/tides.md", "carried memory/knots.md"] {
-            assert_eq!(out.contains(title), at != At::Board, "{title}: {out}");
-        }
-    }
-}
-
-#[test]
 fn a_newer_plan_leaves_the_handover_one_line_and_the_rest_as_it_was() {
     for at in EVERYWHERE {
         let seat = Desk::new(at);
         let handover = seat.write("plan", TITLE, HANDOVER, &[]);
         let whole = seat.shows_whole("morning", TITLE, &handover);
+        assert!(
+            whole.contains("ASK-FROM-THE-BINDERY-20261203.md"),
+            "{whole}"
+        );
+        for title in ["carried memory/tides.md", "carried memory/knots.md"] {
+            assert_eq!(whole.contains(title), at != At::Board, "{title}: {whole}");
+        }
         let since = hook::utc_text(seat.home.machine.now() / 1_000);
         let (plan, pin) = seat.write("plan", "Today", "Splice the heron rope.", &[]);
         let named = seat.names_in_one_line("noon", &handover);
@@ -229,6 +222,17 @@ fn a_newer_plan_leaves_the_handover_one_line_and_the_rest_as_it_was() {
             left.insert(i, format!("{prefix}{age}{suffix}"));
         }
         assert_eq!(left, right, "{at:?}");
+        if at == At::Board {
+            let (later, _) = seat.start("morning");
+            assert!(later.contains("Splice the heron rope."), "{later}");
+            assert!(!later.contains(&handover.0), "{later}");
+            assert!(!seat.start("noon").0.contains(&handover.0));
+            let compact = seat
+                .program(&["hook", "compact", "--session", "morning"])
+                .output();
+            assert!(compact.unwrap().status.success());
+            seat.names_in_one_line("morning", &handover);
+        }
     }
 }
 
@@ -259,22 +263,4 @@ fn an_older_plan_and_a_wake_leave_the_handover_whole() {
         let again = seat.write("plan", title, HANDOVER, &[]);
         seat.shows_whole("dawn", title, &again);
     }
-}
-
-#[test]
-fn a_session_shown_the_handover_is_not_told_of_it_again() {
-    let seat = Desk::new(At::Board);
-    let handover = seat.write("plan", TITLE, HANDOVER, &[]);
-    seat.shows_whole("morning", TITLE, &handover);
-    seat.write("plan", "Today", "Splice the heron rope.", &[]);
-    let (later, _) = seat.start("morning");
-    assert!(later.contains("Splice the heron rope."), "{later}");
-    assert!(!later.contains(&handover.0), "{later}");
-    seat.names_in_one_line("noon", &handover);
-    assert!(!seat.start("noon").0.contains(&handover.0));
-    let compact = seat
-        .program(&["hook", "compact", "--session", "morning"])
-        .output();
-    assert!(compact.unwrap().status.success());
-    seat.names_in_one_line("morning", &handover);
 }

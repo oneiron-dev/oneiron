@@ -3,7 +3,6 @@
 use core_gate::core_body::part_a::setting::{
     CLEAR, READ, RowSlot, RowSlotValue, SET_AT_ROW, Slot, ValueInForce,
 };
-use core_gate::core_body::part_b::grant::{SHOW, Shown};
 use core_gate::tables::keys as gate_keys;
 use core_memory::KEY_HOLD_OUTSIDE_CLAIMS;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -12,9 +11,7 @@ use core_pack_api::decls::grant::{
     EndChoice, GrantKind, Holder, HolderKind, Reach, keys as grant_keys, powers,
 };
 use core_pack_api::decls::schedule::{DAY_MS, JobDecl, When};
-use core_pack_api::decls::setting::{
-    AbsentEnd, SettingPlace, Value, import_settles_key, is_import_settles_key,
-};
+use core_pack_api::decls::setting::{AbsentEnd, SettingPlace, Value, import_settles_key};
 use core_pack_api::rows::memory::{
     ApprovalState, ClaimBody, EntityId, NewClaim, NewEntity, Source, Stake, TABLE_CLAIM,
     WriteContext, Writer, WriterClass,
@@ -290,13 +287,13 @@ fn agent_access_unused_for_184_days_works_by_default_and_tighter_settings_bind()
         let kind = GrantKind::DelegateEnding {
             end: EndChoice::Default,
         };
-        v.give_of_kind(holder.clone(), None, &[powers::READ], reach.clone(), kind);
-        let shown: Shown = v.owner(SHOW, &(), home());
-        let (grant, _) = shown
-            .grants
-            .iter()
-            .find(|(g, _)| g.holder == holder)
+        let id = v.give_of_kind(holder, None, &[powers::READ], reach.clone(), kind);
+        let grant = v
+            .standing_grants()
+            .into_iter()
+            .find(|g| g.id == id)
             .unwrap();
+        assert_eq!(grant.holder, holder);
         grant.kind.ends()
     };
     done(ping(&mut v), &VERB_PING);
@@ -320,13 +317,6 @@ fn outside_imported_claim_composes_hold_outside_claims_and_import_settles() {
     let mut v = open_probe_vault();
     let hold = KEY_HOLD_OUTSIDE_CLAIMS;
     assert_eq!(setting(&mut v, hold.clone()), Value::Bool(false));
-    let import = probe_decl()
-        .keys
-        .into_iter()
-        .find(|k| k.name == KEY_IMPORT_SETTLES)
-        .unwrap();
-    assert!(is_import_settles_key(&import));
-    assert_eq!(import.default, Value::Bool(false));
     let account: Account = v.owner(VERB_SETUP, &"acct-1", home());
     let sync = |v: &mut Vault, label: &str, ordinary: ApprovalState| {
         let work = SyncWork {

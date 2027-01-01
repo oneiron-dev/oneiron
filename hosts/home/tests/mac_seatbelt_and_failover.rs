@@ -16,7 +16,7 @@ use host_node::child::seatbelt::{
     FENCE_UNPROVEN_BADGE, FenceRecord, SEATBELT_RUN_FENCE, SeatbeltPolicy, render_profile,
 };
 use proofs_host::program::{fed, program, said};
-use proofs_host::{Build, Vault, done, output_of};
+use proofs_host::{Build, Vault, decode, done, output_of};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -48,31 +48,20 @@ fn wake_pack_decl() -> Declaration {
         name: KEEP_EFFECT,
         guarded: false,
     }];
-    let start = VerbDecl::write(
-        START_WAKE,
-        FORM_BYTES,
-        FORM_BYTES,
-        REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[KEEP_EFFECT],
-    );
-    let step_entry = VerbDecl::write(
-        STEP_WAKE,
-        FORM_BYTES,
-        FORM_BYTES,
-        STANDING_GRANT_WORK,
-        Undo::Unstated,
-        &[KEEP_EFFECT],
-    );
-    d.grant_asked.powers.insert(powers::WORK);
-    d.grant_asked.powers.insert(step_entry.power.clone());
-    d.verbs = vec![
-        start,
-        VerbDecl {
-            callers: Callers::CoreOnly,
-            ..step_entry
-        },
-    ];
+    let verb = |name, class| {
+        VerbDecl::write(
+            name,
+            FORM_BYTES,
+            FORM_BYTES,
+            class,
+            Undo::Unstated,
+            &[KEEP_EFFECT],
+        )
+    };
+    let mut step = verb(STEP_WAKE, STANDING_GRANT_WORK);
+    step.callers = Callers::CoreOnly;
+    d.grant_asked.powers = [powers::WORK, step.power.clone()].into();
+    d.verbs = vec![verb(START_WAKE, REVERSIBLE_WORK), step];
     d.work = vec![WorkDecl::new(STEP_WAKE).may_be_taken_again(&[])];
     d
 }
@@ -104,9 +93,8 @@ impl CompiledBody for ResidentWakeBody {
         _core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         if name == &START_WAKE {
-            let bad = || Refusal::new(Name::new("resident_wake_test.bad_input"), "bad wake input");
-            let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
-            let wake_id: String = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
+            let frame: ActInput = decode(input);
+            let wake_id: String = decode(&frame.args);
             let bytes = wake_id.as_bytes().to_vec();
             return Ok(Answer::default().enqueuing(STEP_WAKE, wake_id.as_bytes(), bytes));
         }
@@ -122,30 +110,15 @@ impl CompiledBody for ResidentWakeBody {
                     .map_or_else(|| "step-1-complete".to_owned(), |action| action(&wake_id)),
             ),
             Some(b"after-step-1") => {
-                let prior = view
+                let row = view
                     .get(&step_row_key(&wake_id, 1))
-                    .and_then(|row| row.read::<StepRecord>())
-                    .ok_or_else(|| {
-                        Refusal::new(
-                            Name::new("resident_wake_test.missing_step_1"),
-                            "step 1 state missing on step 2",
-                        )
-                    })?;
-                if prior.step != 1 || prior.wake_id != wake_id {
-                    return Err(Refusal::new(
-                        Name::new("resident_wake_test.bad_step_1"),
-                        "unexpected step 1 record",
-                    ));
-                }
-
+                    .expect("step one was committed");
+                let prior: StepRecord = row.read().expect("stored step");
+                assert_eq!(prior.wake_id, wake_id);
+                assert_eq!(prior.step, 1);
                 (2, format!("continued-from-{}", prior.note))
             }
-            Some(other) => {
-                return Err(Refusal::new(
-                    Name::new("resident_wake_test.bad_checkpoint"),
-                    format!("unexpected checkpoint {other:?}"),
-                ));
-            }
+            Some(other) => panic!("unexpected checkpoint {other:?}"),
         };
         let key = step_row_key(&wake_id, step);
         let record = StepRecord {

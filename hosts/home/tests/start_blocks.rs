@@ -757,26 +757,17 @@ fn conduct_changes_only_with_approval_and_tracks_archive_and_restore() {
         "quay",
     );
     assert!(compact.contains("Light at dawn.") && compact.contains(FRAMING));
-}
 
-#[test]
-fn the_reader_can_change_or_blank_the_framing_without_changing_the_rules() {
-    let desk = Desk::owner(&BOARD);
-    let note = desk.home.note("conduct", "Lamp", "Light at noon.", &[]);
-    desk.home
-        .owner("notes.approve", json!({"note": note["note"]}));
-    let start = || desk.start("lamp", "quay").0;
-    assert!(start().contains(FRAMING));
     let custom = "Preferences are personal.";
     for words in [custom, ""] {
         desk.set("conduct_framing", json!({"Value":{"Text":words}}));
         let shown = start();
         assert!(
-            shown.contains("Light at noon.") && !shown.contains(FRAMING),
+            shown.contains("Light at dawn.") && !shown.contains(FRAMING),
             "{shown}"
         );
         assert_eq!(shown.contains(custom), !words.is_empty());
-        assert!(!start().contains("Light at noon."));
+        assert!(!start().contains("Light at dawn."));
     }
 }
 

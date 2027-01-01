@@ -400,17 +400,27 @@ fn room_wake_reads_the_committed_turn() {
         door.advance_time_ms(1_000);
         let prior = room.post(door, None, None, Complete, &[VISIBLE]);
         let head = room.post(door, Some(prior.turn), None, Complete, &[HEAD]);
+        for post in [&prior, &head] {
+            for message in [None, Some(post.messages[0])] {
+                let mark =
+                    json!({"room": room.id, "turn": post.turn, "message": message, "mark": "👍"});
+                let reply = door.owner_call_done("talk.reaction.put", Some(room.place), mark);
+                assert_eq!(reply["output"], json!({"stands":true,"written":true}));
+            }
+        }
         refused(
             "pre-join",
             room.advance(door, &seat, hidden.turn, 0, "hidden-pre-join"),
         );
         for n in [0, 1] {
-            let reply = room.advance(door, &seat, head.turn, n, &format!("from-now-try-{n}"));
+            let reply =
+                door.cli_advance_stdin(&seat, room.place, &room.request(head.turn, n), None);
             assert!(reply.is_done(), "{reply:?}");
         }
     });
     let sent = vault.slot.captured();
     assert_eq!(sent.len(), 2);
+    assert_eq!(text_joined(&sent[1].messages[1]), format!("Task:\n{HEAD}"));
     let text = sent[1].all_text();
     assert!(text.contains(HEAD) && !text.contains(HIDDEN) && !text.contains(VISIBLE));
     host.close();
