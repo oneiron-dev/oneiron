@@ -5,8 +5,8 @@
 
 use super::ws_rpc::{self, Call, ParsedBatchCall, RpcBatch};
 use super::{
-    Answer, AnswerMeta, Answers, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request,
-    Side, What, call_parts_with, error, log_name, needs_report_reconcile, result, unix_ms,
+    Answer, AnswerMeta, Answers, Asked, DOOR_ROWS_READ, Ends, Params, Reply, Request, Side, What,
+    call_parts_with, needs_report_reconcile, unix_ms,
 };
 use crate::challenges::Challenges;
 use crate::forms::Forms;
@@ -402,12 +402,7 @@ impl PoolShared {
     }
 
     fn direct_challenge(&self, request: Request<'_>) -> Option<(String, AnswerMeta)> {
-        let params: Params = request
-            .params
-            .map(|raw| serde_json::from_str(raw.get()))
-            .transpose()
-            .ok()?
-            .unwrap_or_default();
+        let params = Params::read(request.params).ok()?;
         let (times, snapshot) = self.direct_snapshot()?;
         // Validate every name and build the reply outside the critical section.
         // A malformed list must go back to the writer without publishing a prefix.
@@ -426,8 +421,8 @@ impl PoolShared {
         }
         let reply = super::with_host_moments(reply, snapshot.view.active_host_moments());
         let mut meta = AnswerMeta::single(Some("challenge"), params.verb.as_deref());
-        meta.result(&reply);
-        Some((result(request.id.unwrap_or(Value::Null), reply), meta))
+        let id = request.id.unwrap_or(Value::Null);
+        Some((meta.line_reply(id, Ok(reply)), meta))
     }
 
     /// Take and enqueue as one operation with respect to other challenges. A full
@@ -511,11 +506,8 @@ fn line_call(line: &str) -> Option<(Value, Params)> {
 }
 
 fn call_request(request: Request<'_>) -> Option<(Value, Params)> {
-    if request.method.as_deref() != Some("call") {
-        return None;
-    }
-    let params: Params = serde_json::from_str(request.params?.get()).ok()?;
-    (params.taken != Some(true)).then_some((request.id.unwrap_or(Value::Null), params))
+    let (id, params) = request.into_call()?;
+    (params.taken != Some(true)).then_some((id.unwrap_or(Value::Null), params))
 }
 
 fn needs_writer(verb: &Name) -> bool {
@@ -1213,21 +1205,8 @@ fn run_line_read(
         Answers::Read(&shared.forms, &shared.linked).line(&called, answer, job.model, job.omit_raw);
 
     if let What::Line { ref mut meta, .. } = job.one.what {
-        *meta = AnswerMeta {
-            method: "call".into(),
-            verbs: vec![log_name(Some(called.as_str()))],
-            receipts: Vec::new(),
-        };
-        let reply = match formatted {
-            Ok(value) => {
-                meta.result(&value);
-                result(job.id, value)
-            }
-            Err((code, message, data)) => {
-                meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
-                error(job.id, code, &message, data)
-            }
-        };
+        *meta = AnswerMeta::single(Some("call"), Some(called.as_str()));
+        let reply = meta.line_reply(job.id, formatted);
         if shared.trace {
             eprintln!(
                 "host.line: {} {} {} call {} read_pool=1 took={}us waited={}us rows={rows}",

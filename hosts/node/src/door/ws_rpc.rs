@@ -28,8 +28,8 @@ use super::ws_sub::{
     SubCloseBatch, SubOpen, SubOpenBatch, SubOpenItem, sub_line, sub_value,
 };
 use super::{
-    Answers, Asked, Ends, Reply, What, call_named, declared_refusal, error, not_the_form, place_of,
-    refused, result, signed_acts, unquoted_text,
+    Answers, Asked, Ends, Reply, What, call_named, declared_refusal, not_the_form, object,
+    place_of, refused, rpc_answer, signed_acts, unquoted_text,
 };
 use crate::Host;
 use crate::forms::{DOOR_FRAME, Forms};
@@ -322,11 +322,7 @@ fn not_projected(verb: &Name) -> NotDone {
 
 /// The answer's payload: the line the door gives a request of one call.
 pub(super) fn line(answered: Result<Value, NotDone>) -> String {
-    let id = Value::from(1);
-    let mut line = match answered {
-        Ok(value) => result(id, value),
-        Err((code, message, data)) => error(id, code, &message, data),
-    };
+    let mut line = rpc_item_value(answered).to_string();
     line.push('\n');
     line
 }
@@ -425,16 +421,7 @@ fn parse_batch_sub_items(
 }
 
 pub(super) fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
-    match answered {
-        Ok(value) => json!({"jsonrpc": "2.0", "id": 1, "result": value}),
-        Err((code, message, data)) => {
-            let mut err = json!({"code": code, "message": message});
-            if let Some(data) = data {
-                err["data"] = data;
-            }
-            json!({"jsonrpc": "2.0", "id": 1, "error": err})
-        }
-    }
+    rpc_answer(Value::from(1), answered)
 }
 
 pub(super) fn batch_payload(
@@ -443,12 +430,17 @@ pub(super) fn batch_payload(
     subscriptions: Vec<Value>,
     aborted: bool,
 ) -> Vec<u8> {
-    let mut payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "commit": commit,
-        "result": {"results": results, "subscriptions": subscriptions, "aborted": aborted}
-    })
+    let result = object([
+        ("results", Value::Array(results)),
+        ("subscriptions", Value::Array(subscriptions)),
+        ("aborted", aborted.into()),
+    ]);
+    let mut payload = object([
+        ("jsonrpc", "2.0".into()),
+        ("id", 1.into()),
+        ("commit", commit.into()),
+        ("result", result),
+    ])
     .to_string();
     payload.push('\n');
     payload.into_bytes()

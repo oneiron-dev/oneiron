@@ -1780,27 +1780,16 @@ impl Host {
             }
         };
         let id = request.id.unwrap_or(Value::Null);
-        let params: Params = match request
-            .params
-            .as_deref()
-            .map(|raw| serde_json::from_str(raw.get()))
-            .transpose()
-        {
-            Ok(params) => params.unwrap_or_default(),
-            Err(e) => {
-                let params = request.params.map_or("", RawValue::get);
-                let raw = serde_json::from_str(params).unwrap_or(Value::Null);
+        let params = match Params::read(request.params) {
+            Ok(params) => params,
+            Err((text, e)) => {
+                let (raw, why) = bad_params(&e, text);
                 *meta = AnswerMeta::fallback(request.method.as_deref(), &raw);
-                let why = format!("the params do not read: {}", unquoted(&e.to_string(), &raw));
                 return (error(id, -32602, &why, None), None);
             }
         };
         meta.method = log_name(request.method.as_deref());
-        if meta.method != "calls" || params.calls.is_none() {
-            meta.verbs.push(log_name(params.verb.as_deref()));
-        } else if params.calls.as_ref().is_some_and(Vec::is_empty) {
-            meta.verbs.push("-".into());
-        }
+        meta.record_params(request.method.as_deref(), &params);
         let Some(method) = request.method else {
             return (error(id, -32600, "the request names no method", None), None);
         };
@@ -1808,9 +1797,6 @@ impl Host {
             "status" => Ok(self.door_status()),
             "started_as" if side == Side::Owners => Ok(json!(self.started_as)),
             "started_as" => Err(not_the_owners_side("only a caller on the Owner's side of the door (its socket) asks how the program started")),
-            // The store's own count of the rows its reads handed out while this host answered lines at its door (its
-            // own turns between two lines not counted): what a read costs, measured as the difference around it
-            // (tools/m2/room_read_flat.sh), never by a clock.
             "memory_by_part" if side == Side::Owners => Ok(self.say_memory()),
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
             "presence" => self.door_presence(&params),
@@ -1857,17 +1843,7 @@ impl Host {
             "stop_if_idle" => Err(not_the_owners_side("stop_if_idle is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
-        let reply = match answered {
-            Ok(value) => {
-                meta.result(&value);
-                result(id, value)
-            }
-            Err((code, message, data)) => {
-                meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
-                error(id, code, &message, data)
-            }
-        };
-        (reply, None)
+        (meta.line_reply(id, answered), None)
     }
 
     fn answer_peer_read(
@@ -2808,37 +2784,54 @@ impl Host {
         answers
     }
 
-    /// Each item of `calls` told as one `call`, in their order: what each was answered.
-    fn calls_of_line(
+    // A malformed, machine-signed or individually profiled call is a barrier. The Gate
+    // can also stop a run early for an inner call. Only its answered prefix is consumed.
+    fn answer_read_prefix<'a, Item, Tag>(
         &mut self,
-        params: &Params,
+        remaining: &'a [Item],
         side: Side,
-        verbs: &mut Vec<String>,
-    ) -> Result<Value, (i64, String, Option<Value>)> {
-        let mut answers = Vec::new();
-        let omit_raw = params.omits_raw();
-        let trace = tracing();
-        let wrap = |answer: Result<Value, (i64, String, Option<Value>)>| match answer {
-            Ok(value) => object([("result", value)]),
-            Err((code, message, data)) => {
-                let mut error = json!({"code": code, "message": message});
-                if let Some(data) = data {
-                    error["data"] = data;
+        profile: Option<&StepObserver>,
+        trace: &CallTrace,
+        decode: impl Fn(&Item) -> Option<(Tag, Params)>,
+        mut emit: impl FnMut(Tag, String, DoorAnswer),
+    ) -> Option<&'a [Item]> {
+        if remaining.len() < 2 {
+            return None;
+        }
+        let (reads, views): (Vec<_>, Vec<_>) = remaining
+            .iter()
+            .take(core_gate::Gate::MAX_RECALL_READS)
+            .map_while(|item| {
+                let (tag, params) = decode(item)?;
+                params.call.as_ref()?;
+                let named = params.verb.as_deref()?;
+                if profile.is_some_and(|steps| steps.records(named)) {
+                    return None;
                 }
-                object([("error", error)])
-            }
-        };
-        let trace_call = |began: Instant, before, verb: &str| {
-            if trace {
-                let ms = began.elapsed().as_millis();
-                let rows = core_store::rows_read().saturating_sub(before);
-                eprintln!("host.call: {} {ms} {rows} {verb}", unix_ms());
-            }
-        };
-        // Global row counts on overlapping calls cover the shared interval. The
-        // extra body spans distinguish worker time from the serial part of that run.
+                let view = (tag, params.model_view(), params.omits_raw());
+                let (call, verb, input, place, presented) = self.call_parts(params, side).ok()?;
+                self.gate.recall_read(&verb).then_some((
+                    CallReq {
+                        call,
+                        verb,
+                        input,
+                        place,
+                        presented: presented?,
+                        for_whom: None,
+                    },
+                    view,
+                ))
+            })
+            .unzip();
+        if reads.len() < 2 {
+            return None;
+        }
+        if reads.iter().any(|r| needs_report_reconcile(&r.verb)) {
+            self.reconcile_report_intake();
+        }
+        // Global row counts cover the shared interval. Measure each body inside its worker.
         let span = |_, verb: &Name| {
-            let start = trace.then(|| (Instant::now(), verb.clone()));
+            let start = tracing().then(|| (Instant::now(), verb.clone()));
             move || {
                 if let Some((at, verb)) = start {
                     let us = at.elapsed().as_micros();
@@ -2846,80 +2839,66 @@ impl Host {
                 }
             }
         };
-        // Only a consecutive run of named calls with their own proofs. A write,
-        // malformed item or machine signature is a barrier, not a hole to skip.
-        // So is a read the step profile records: it goes alone, under a handle of
-        // its own (`door_item`), and its record is of that one call.
+        let done = self.recall_reads(&reads, &span)?;
+        let rest = &remaining[done.len()..];
+        for ((req, (tag, model, omit_raw)), answer) in reads.into_iter().zip(views).zip(done) {
+            let verb = log_name(Some(req.verb.as_str()));
+            trace.log(req.verb.as_str());
+            let answer = Answers::Live(self).line(&req.verb, answer, model, omit_raw);
+            emit(tag, verb, answer);
+        }
+        Some(rest)
+    }
+
+    fn calls_of_line(
+        &mut self,
+        params: &Params,
+        side: Side,
+        verbs: &mut Vec<String>,
+    ) -> DoorAnswer {
+        let mut answers = Vec::new();
+        let omit_raw = params.omits_raw();
         let profile = self.steps_at(side).filter(|steps| steps.is_on());
         let mut rest = params.calls.as_deref().unwrap_or_default();
         while let Some((one, tail)) = rest.split_first() {
-            let began = Instant::now();
-            let before = core_store::rows_read();
-            let (reads, views): (Vec<_>, Vec<_>) = rest
-                .iter()
-                .take(core_gate::Gate::MAX_RECALL_READS)
-                .take_while(|_| !tail.is_empty())
-                .map_while(|raw| {
-                    let p = serde_json::from_str::<Params>(raw.get()).ok()?;
-                    p.call.as_ref()?;
-                    let named = p.verb.as_deref()?;
-                    if profile.as_ref().is_some_and(|steps| steps.records(named)) {
-                        return None;
-                    }
-                    let view = (p.model_view(), omit_raw || p.omits_raw());
-                    let (call, verb, input, place, presented) = self.call_parts(p, side).ok()?;
-                    self.gate.recall_read(&verb).then_some((
-                        CallReq {
-                            call,
-                            verb,
-                            input,
-                            place,
-                            presented: presented?,
-                            for_whom: None,
-                        },
-                        view,
-                    ))
-                })
-                .unzip();
-            if reads.len() > 1 {
-                if reads.iter().any(|r| needs_report_reconcile(&r.verb)) {
-                    self.reconcile_report_intake();
-                }
-                if let Some(done) = self.recall_reads(&reads, &span) {
-                    rest = &rest[done.len()..];
-                    for ((req, (model, omit_raw)), answer) in reads.into_iter().zip(views).zip(done)
-                    {
-                        verbs.push(log_name(Some(req.verb.as_str())));
-                        trace_call(began, before, req.verb.as_str());
-                        answers.push(wrap(
-                            Answers::Live(self).line(&req.verb, answer, model, omit_raw),
-                        ));
-                    }
-                    continue;
-                }
+            let trace = CallTrace::start();
+            if let Some(next) = self.answer_read_prefix(
+                rest,
+                side,
+                profile.as_deref(),
+                &trace,
+                |raw| {
+                    let mut call: Params = serde_json::from_str(raw.get()).ok()?;
+                    call.omit_raw |= omit_raw;
+                    Some(((), call))
+                },
+                |(), verb, answer| {
+                    verbs.push(verb);
+                    answers.push(object([answer_field(answer)]));
+                },
+            ) {
+                rest = next;
+                continue;
             }
             rest = tail;
             let answered = match serde_json::from_str::<Params>(one.get()) {
                 Ok(one) => {
                     verbs.push(log_name(one.verb.as_deref()));
-                    let verb = trace.then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
+                    let verb = tracing().then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
                     let answered = self.door_item(one, side, omit_raw);
                     if let Some(verb) = verb {
-                        trace_call(began, before, &verb);
+                        trace.log(&verb);
                     }
                     answered
                 }
                 Err(e) => {
-                    let raw = serde_json::from_str(one.get()).unwrap_or(Value::Null);
+                    let (raw, why) = bad_params(&e, one.get());
                     verbs.push(AnswerMeta::item_verb(&raw));
-                    let why = unquoted(&e.to_string(), &raw);
-                    Err((-32602, format!("the params do not read: {why}"), None))
+                    Err((-32602, why, None))
                 }
             };
-            answers.push(wrap(answered));
+            answers.push(object([answer_field(answered)]));
         }
-        // THE ARRIVED IN THE SAME LINE (row hole-hook-start-time-red-on-head): a hook's start asks what came into its
-        // room after its calls, in their line, so the start is three lines at the door.
         let answers = Value::Array(answers);
         let Some(arrived) = &params.arrived else {
             return Ok(self.with_host_moments(object([("answers", answers)])));
@@ -3371,13 +3350,27 @@ pub(super) fn decode_invite_link_output(
     Some((handed.answer, invited, secret))
 }
 
-/// One request at the door.
+// In a JSON-RPC batch an absent id denotes a notification. An explicit null still needs a reply.
+fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    <Value as serde::Deserialize>::deserialize(d).map(Some)
+}
+
 #[derive(serde::Deserialize)]
 struct Request<'a> {
+    #[serde(default, deserialize_with = "present_id")]
     id: Option<Value>,
     method: Option<String>,
     #[serde(borrow)]
     params: Option<&'a RawValue>,
+}
+
+impl Request<'_> {
+    fn into_call(self) -> Option<(Option<Value>, Params)> {
+        if self.method.as_deref() != Some("call") {
+            return None;
+        }
+        Some((self.id, serde_json::from_str(self.params?.get()).ok()?))
+    }
 }
 
 /// The params of every method; each reads the ones it needs.
@@ -3435,6 +3428,14 @@ pub(super) struct Params {
 }
 
 impl Params {
+    fn read(raw: Option<&RawValue>) -> Result<Self, (&str, serde_json::Error)> {
+        let Some(raw) = raw else {
+            return Ok(Self::default());
+        };
+        let text = raw.get();
+        serde_json::from_str(text).map_err(|e| (text, e))
+    }
+
     /// Read the caller and call identity before unpacking any arguments. A Seats
     /// request must bring its own proof, even if the verb or arguments are bad.
     fn call_parts(
@@ -3511,6 +3512,12 @@ fn row_key_of(params: &Params) -> Result<core_rows::store::RowKey, (i64, String,
             None,
         )
     })
+}
+
+fn bad_params(error: &serde_json::Error, text: &str) -> (Value, String) {
+    let raw = serde_json::from_str(text).unwrap_or(Value::Null);
+    let why = unquoted(&error.to_string(), &raw);
+    (raw, format!("the params do not read: {why}"))
 }
 
 /// Serde's sentence for a `text` that does not read, without a word of what the text's fields hold.
@@ -3961,20 +3968,33 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
+type DoorAnswer = Result<Value, (i64, String, Option<Value>)>;
+
+fn answer_field(answer: DoorAnswer) -> (&'static str, Value) {
+    match answer {
+        Ok(value) => ("result", value),
+        Err((code, message, data)) => {
+            let mut error = object([("code", code.into()), ("message", message.into())]);
+            if let Some(data) = data {
+                error["data"] = data;
+            }
+            ("error", error)
+        }
+    }
+}
+
+fn rpc_answer(id: Value, answer: DoorAnswer) -> Value {
+    object([("jsonrpc", "2.0".into()), ("id", id), answer_field(answer)])
+}
+
 fn result(id: Value, result: Value) -> String {
-    object([("jsonrpc", "2.0".into()), ("id", id), ("result", result)]).to_string()
+    rpc_answer(id, Ok(result)).to_string()
 }
 
 fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
-    let mut error = json!({"code": code, "message": message});
-    if let Some(data) = data {
-        error["data"] = data;
-    }
-    json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()
+    rpc_answer(id, Err((code, message.into(), data))).to_string()
 }
 
-/// The rows the store's reads handed out while the host's loop answered a line at its door, since it started: the
-/// host's own turns between two lines are not counted (row hole-room-read-flat).
 /// The purpose a room's conversation id is drawn under (pack-talk's `kept_forms::PURPOSE_CONVERSATION`): the door's
 /// `arrived` finds a room's turns under its conversation's key.
 const TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
@@ -3985,6 +4005,7 @@ const READ_TURN: &str = "talk.read.turn";
 /// `arrived` reads the room's newest turn by this verb, as the caller, to learn whether it reads the room at all.
 const READ_ROOM: &str = "talk.read.room";
 
+/// `tools/m2/room_read_flat.sh` measures row deltas across requests, excluding turns between lines.
 static DOOR_ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The number the door's log gives the next connection (its first line that is not a beat), from 1 in a run.
@@ -4259,6 +4280,22 @@ struct Connection {
     lines: u64,
 }
 
+struct CallTrace(Option<(Instant, u64)>);
+
+impl CallTrace {
+    fn start() -> Self {
+        Self(tracing().then(|| (Instant::now(), core_store::rows_read())))
+    }
+
+    fn log(&self, verb: &str) {
+        if let Some((at, before)) = self.0 {
+            let ms = at.elapsed().as_millis();
+            let rows = core_store::rows_read().saturating_sub(before);
+            eprintln!("host.call: {} {ms} {rows} {verb}", unix_ms());
+        }
+    }
+}
+
 /// Only what the log prints crosses back beside the wire answer. In particular it keeps no output or arguments.
 #[derive(Default)]
 struct AnswerMeta {
@@ -4336,21 +4373,36 @@ impl AnswerMeta {
         log_name(inner.as_ref().unwrap_or(item)["verb"].as_str())
     }
 
-    fn result(&mut self, value: &Value) {
-        if self.method == "calls"
+    fn record_params(&mut self, method: Option<&str>, params: &Params) {
+        if method != Some("calls") || params.calls.is_none() {
+            self.verbs.push(log_name(params.verb.as_deref()));
+        } else if params.calls.as_ref().is_some_and(Vec::is_empty) {
+            self.verbs.push("-".into());
+        }
+    }
+
+    fn line_reply(&mut self, id: Value, answer: DoorAnswer) -> String {
+        self.record_answer(self.method == "calls", &answer);
+        rpc_answer(id, answer).to_string()
+    }
+
+    fn record_answer(&mut self, is_calls: bool, answer: &DoorAnswer) {
+        if is_calls
+            && let Ok(value) = answer
             && let Some(answers) = value["answers"].as_array()
         {
-            self.receipts = answers
-                .iter()
-                .map(|answer| {
-                    let data = answer
-                        .get("result")
-                        .unwrap_or_else(|| &answer["error"]["data"]);
-                    LogReceipt::of(data)
-                })
-                .collect();
+            self.receipts.extend(answers.iter().map(|answer| {
+                let data = answer
+                    .get("result")
+                    .unwrap_or_else(|| &answer["error"]["data"]);
+                LogReceipt::of(data)
+            }));
         } else {
-            self.receipts.push(LogReceipt::of(value));
+            let data = match answer {
+                Ok(value) => Some(value),
+                Err((_, _, data)) => data.as_ref(),
+            };
+            self.receipts.push(data.and_then(LogReceipt::of));
         }
     }
 }
