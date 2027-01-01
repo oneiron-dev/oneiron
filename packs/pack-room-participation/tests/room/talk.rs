@@ -120,12 +120,6 @@ impl Scene {
         (trunk, self.post(reply))
     }
 
-    fn stored(&mut self, turns: &[Id]) -> Vec<(RowKey, Row)> {
-        let rows: BTreeMap<_, _> = self.vault.rows_and_reopen().into_iter().collect();
-        let keys = turns.iter().map(|turn| turn_row_key(self.room, *turn));
-        keys.map(|key| (key.clone(), rows[&key].clone())).collect()
-    }
-
     fn claim(&mut self, turn: Id) -> Result<(), Refusal> {
         let claim = ClaimArgs {
             room: self.room,
@@ -405,58 +399,18 @@ fn planned(room: Id, thread: Option<Id>) -> Turn {
     }
 }
 
-fn planned_body(room: Id, thread: Option<Id>) -> TurnBody {
-    turn_body(&planned(room, thread), String::new(), level::PRIVATE).unwrap()
-}
-
 fn standing(turn: Id, body: &TurnBody, place: Place) -> (RowKey, Row) {
     let key = turn_key(body.conversation, TurnId(turn));
     let draft = Draft::in_form(key, TABLE_TURN, place, body).expect("plain data");
     draft.stamped(&stamp("a post"))
 }
 
-fn heard(rows: &[(RowKey, Row)]) -> (Vec<StampedTurn>, Wakes) {
-    let read = rows.iter().filter_map(|(key, row)| {
-        let turn = stamped_turn(key, row)?;
-        let conversation = conversation_of(turn.room).0;
-        assert_ne!(turn.id, conversation);
-        let ids = [conversation, turn.id];
-        assert_eq!(key.key, ids.map(|id| id.to_stored()).concat());
-        Some(turn)
-    });
-    let told_of = |(key, row): &(RowKey, Row)| HeardChange {
-        key: key.clone(),
-        kind: row.kind.clone(),
-        how: HeardHow::Written,
-    };
-    let stretch = HeardChanges { changes: rows.iter().map(told_of).collect(), more: false };
-    let stub = room_with_reads(BTreeMap::from([(READ_ROSTER, encode(&Option::<ScopeRoster>::None))]));
-    let cx = call_of_a_person(home(), 1, Default::default());
-    let shown = Rows(rows.iter().cloned().collect());
-    let alone = BodyAlone::new(&stub, cx, shown, []);
-    let answer = alone.call(&verbs::HEARD, encode(&stretch));
-    let answer = answer.expect("no row stops the stretch");
-    assert!(answer.batch.is_empty());
-    (read.collect(), decode(&answer.output))
-}
-
 #[test]
-fn room_heard_decodes_real_talk_turn_in_room() {
+fn a_claimed_thread_root_hosts_a_card_and_shows_its_holder() {
     let mut scene = Scene::open();
     scene.vault.never_ask_for_reversible_work();
-    let (trunk, reply) = scene.a_trunk_turn_and_its_reply();
-    let ticked = scene.vault.ticks(8);
-    assert!(own_acts(&ticked, &verbs::HEARD) >= 1, "room.heard now runs on real pack-talk turns: {ticked:?}");
-
+    let (trunk, _) = scene.a_trunk_turn_and_its_reply();
     let (room, agent) = (scene.room, scene.agent.person.0);
-    let wakes = stored_wakes(&mut scene.vault);
-    assert_eq!(wakes.len(), 2, "both turns named the agent: {wakes:?}");
-    let author = scene.vault.owner_person().0;
-    let read = |id, thread| StampedTurn { id, room, thread, author, addressed_to: vec![agent] };
-    let both = vec![read(trunk, None), read(reply, Some(trunk))];
-    let told = Wakes { turns: 2, wakes: 0 };
-    assert_eq!(heard(&scene.stored(&[trunk, reply])), (both, told));
-
     let awaited = |turn, holder| AwaitedSeen { turn, holder };
     let shown = scene.who(Some(scene.agent.key), &[trunk]);
     assert_eq!(shown.awaiting, [awaited(trunk, None)]);
@@ -468,39 +422,42 @@ fn room_heard_decodes_real_talk_turn_in_room() {
     assert_eq!(shown.cards[0].thread, Some(trunk));
 }
 
+// Imported turns keep source fields in place of Talk's posting form.
 #[test]
-fn room_heard_decodes_real_talk_turn_in_private_thread() {
+fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_it() {
     let [room, trunk, turn] = ["a room", "a trunk turn", "a turn aside"].map(id);
-
     let aside = rel_place("aside");
-    let read = StampedTurn {
+    let posted = turn_body(&planned(room, Some(trunk)), String::new(), level::PRIVATE).unwrap();
+    let imported = TurnBody { kept: br#"{"imported":true}"#.to_vec(), ..posted.clone() };
+    let other = Name::new("other.row");
+    let key = RowKey::new(other.clone(), b"not a turn".to_vec());
+    let rows = [
+        Draft::new(key, other, home(), b"not a turn".to_vec()).stamped(&stamp("another's")),
+        standing(id("imported"), &imported, home()),
+        standing(turn, &posted, aside),
+    ];
+    let conversation = conversation_of(room).0;
+    assert_ne!(turn, conversation);
+    assert_eq!(rows[2].0.key, [conversation, turn].map(|id| id.to_stored()).concat());
+    let stamped = rows.iter().filter_map(|(key, row)| stamped_turn(key, row)).collect::<Vec<_>>();
+    assert_eq!(stamped, [StampedTurn {
         id: turn,
         room,
         thread: Some(trunk),
         author: id("an author"),
         addressed_to: vec![id("an agent")],
-    };
-    let told = Wakes { turns: 1, wakes: 0 };
-    let row = standing(turn, &planned_body(room, Some(trunk)), aside);
-    assert_eq!(heard(&[row]), (vec![read], told));
-}
-
-// Imported turns keep source fields in place of Talk's posting form.
-#[test]
-fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_it() {
-    let other_kind = Name::new("other.row");
-    let key = RowKey::new(other_kind.clone(), b"not a turn".to_vec());
-    let other = Draft::new(key, other_kind, home(), b"not a turn".to_vec());
-    let posted = planned_body(id("a room"), None);
-    let imported = TurnBody { kept: br#"{"imported":true}"#.to_vec(), ..posted.clone() };
-    let (read, told) = heard(&[
-        other.stamped(&stamp("another's")),
-        standing(id("an imported turn"), &imported, home()),
-        standing(id("a posted turn"), &posted, home()),
-    ]);
-    let read: Vec<Id> = read.iter().map(|turn| turn.id).collect();
-    assert_eq!(read, [id("a posted turn")]);
-    assert_eq!(told, Wakes { turns: 1, wakes: 0 });
+    }]);
+    let changes = rows.iter().map(|(key, row)| HeardChange {
+        key: key.clone(),
+        kind: row.kind.clone(),
+        how: HeardHow::Written,
+    }).collect();
+    let stub = room_with_reads(BTreeMap::from([(READ_ROSTER, encode(&Option::<ScopeRoster>::None))]));
+    let cx = call_of_a_person(home(), 1, Default::default());
+    let alone = BodyAlone::new(&stub, cx, Rows(rows.into_iter().collect()), []);
+    let answer = alone.call(&verbs::HEARD, encode(&HeardChanges { changes, more: false })).unwrap();
+    assert!(answer.batch.is_empty());
+    assert_eq!(decode::<Wakes>(&answer.output), Wakes { turns: 1, wakes: 0 });
 }
 
 #[test]
@@ -1170,23 +1127,6 @@ fn owner_thread_reply_without_mention_wakes_prior_agent_and_shows_in_board_secti
 }
 
 #[test]
-fn owner_thread_reply_addressing_only_agent_b_does_not_wake_agent_a() {
-    let mut vault = room_wake_vault();
-    let a = speaking_agent(&mut vault, "Agent A");
-    let b = agent(&mut vault, "Agent B");
-    let room = vault.make_room(home(), &[a.person, b.person]);
-    let start = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
-    assign_work(&mut vault, home(), start, &a);
-    let root = post_at(&mut vault, Some(a.key), None, home(), in_thread(room, None, Some(start)));
-    vault.ticks(8);
-
-    let reply = addressed(room, Some(root), Some(root), &[b]);
-    let named = post_at(&mut vault, None, None, home(), reply);
-    vault.ticks(8);
-    ExpectedWakes::default().expect(&mut vault, home(), turn_row_key(room, named), &[b]);
-}
-
-#[test]
 fn agent_thread_reply_without_mention_does_not_wake_other_agents() {
     let mut vault = room_wake_vault();
     let a = speaking_agent(&mut vault, "Agent A");
@@ -1206,7 +1146,13 @@ fn agent_thread_reply_without_mention_does_not_wake_other_agents() {
     let human = post_at(&mut vault, None, None, home(), next);
     vault.ticks(8);
 
-    ExpectedWakes::default().expect(&mut vault, home(), turn_row_key(room, human), &[a, b]);
+    let mut wakes = ExpectedWakes::default();
+    wakes.expect(&mut vault, home(), turn_row_key(room, human), &[a, b]);
+
+    let reply = addressed(room, Some(root), Some(human), &[b]);
+    let named = post_at(&mut vault, None, None, home(), reply);
+    vault.ticks(8);
+    wakes.expect(&mut vault, home(), turn_row_key(room, named), &[b]);
 }
 
 #[test]

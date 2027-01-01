@@ -198,9 +198,10 @@ mod tests {
             answers in proptest::bool::ANY,
             participating in proptest::bool::ANY,
             assigned in proptest::bool::ANY,
+            fallback in proptest::bool::ANY,
         ) {
             let tasks = BTreeSet::from([HOST]);
-            let prior = BTreeSet::from([COMPANION]);
+            let prior = BTreeSet::from([COMPANION, HUMAN, 'x']);
             let mut turn = turn();
             turn.speaker_is_human = human;
             turn.explicitly_addressed = addressed;
@@ -208,7 +209,13 @@ mod tests {
             if participating { turn.thread_participants = &prior; }
             if assigned { turn.task_holders = &tasks; }
             let mut here = room(&standing);
+            if !fallback { here.unnamed_wake = UnnamedWake::Nobody; }
             let mut expected = whom_a_turn_wakes(&turn, &here).unwrap();
+            let wakes_participant = participating && human && !addressed && standing.contains(&COMPANION);
+            let as_participant = expected.get(&COMPANION) == Some(&WakeCause::ThreadParticipant);
+            proptest::prop_assert_eq!(as_participant, wakes_participant);
+            proptest::prop_assert!(!expected.contains_key(&HUMAN));
+            proptest::prop_assert!(!expected.contains_key(&'x'));
             if !addressed {
                 for &agent in watchers.intersection(&standing) {
                     if agent != *turn.speaker {
@@ -240,27 +247,6 @@ mod tests {
                 assert_eq!(whom_a_turn_wakes(&input, &here), expected);
             }
             assert_eq!(whom_a_turn_wakes(&turn(), &WakeableRoom { watchers: &people, ..here }), expected);
-        }
-    }
-
-    #[test]
-    fn only_unaddressed_human_replies_wake_standing_thread_participants() {
-        let all = BTreeSet::from([HOST, COMPANION, HUMAN]);
-        let here = WakeableRoom { unnamed_wake: UnnamedWake::Nobody, ..room(&all) };
-        let prior = BTreeSet::from([COMPANION, HUMAN, 'x']);
-        for (human, addressed) in [(true, false), (true, true), (false, false), (false, true)] {
-            let input = NewTurn {
-                speaker_is_human: human,
-                explicitly_addressed: addressed,
-                thread_participants: &prior,
-                ..turn()
-            };
-            let expected = if human && !addressed {
-                BTreeMap::from([(COMPANION, WakeCause::ThreadParticipant)])
-            } else {
-                BTreeMap::new()
-            };
-            assert_eq!(whom_a_turn_wakes(&input, &here), Ok(expected));
         }
     }
 
