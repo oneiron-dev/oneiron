@@ -1,7 +1,7 @@
 use crate::archive_precheck::{ArchiveRefusal, EntryReader};
 use crate::body::adapters::{
-    Bounds, DECODED_BYTES_CEILING, Gathered, PATH_DEPTH_CEILING, StoredTurn, checked, cut,
-    entries_read, entry_of, gather, given_turns, left_out_archive, turns_text,
+    Bounds, DECODED_BYTES_CEILING, Gathered, PATH_DEPTH_CEILING, checked, cut, entries_read,
+    entry_of, gather, given_turns, left_out_archive, turns_text,
 };
 use crate::body::item_id;
 use crate::forms::{Format, LeftOutWhy, Turn};
@@ -12,25 +12,21 @@ use std::io::{Cursor, Write};
 
 const BOUNDS: Bounds = Bounds { note_bytes: 1_048_576, record_bytes: 134_217_728, hook_log_bytes: 67_108_864, title_bytes: 256, archive_entries: 262_144 };
 
-fn zip_of(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+fn zip_of(files: &[(impl AsRef<str>, impl AsRef<[u8]>)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let deflated = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in files {
-        writer.start_file(name.as_str(), deflated).expect("start");
-        writer.write_all(bytes).expect("write");
+        writer.start_file(name.as_ref(), deflated).expect("start");
+        writer.write_all(bytes.as_ref()).expect("write");
     }
     writer.finish().expect("finish").into_inner()
 }
 
-/// The turns a document's original bytes keep, in their stored form (no model, no segment id).
-fn kept_turns(original: &[u8]) -> Option<Vec<Turn>> {
-    let stored: Vec<StoredTurn> = postcard::from_bytes(original).ok()?;
-    Some(stored.into_iter().map(|turn| Turn { speaker: turn.speaker.into_owned(), at_ms: turn.at_ms, text: turn.text.into_owned(), model: None, segment: String::new() }).collect())
-}
+// The original turn wire format predates models and segment IDs.
+type OriginalTurn<'a> = (&'a str, Option<i64>, &'a str);
 
 fn folder(files: &[(&str, &[u8])], bounds: &Bounds) -> Result<Gathered, core_pack_api::base::register::Refusal> {
-    let files: Vec<(String, Vec<u8>)> = files.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect();
-    gather(Format::TextFolder, &zip_of(&files), None, bounds)
+    gather(Format::TextFolder, &zip_of(files), None, bounds)
 }
 
 #[test]
@@ -122,7 +118,7 @@ fn a_path_that_nests_past_the_ceiling_and_an_archive_past_the_entries_key_are_re
 /// entry out and the read goes on.
 #[test]
 fn one_entry_past_what_the_archives_ceiling_leaves_ends_the_read_with_no_bound_set() {
-    let zip = zip_of(&[("a.md".to_owned(), b"eight by".to_vec())]);
+    let zip = zip_of(&[("a.md", b"eight by")]);
     let read = |bound, mut decoded| {
         let mut archive = checked(&zip, u64::MAX).expect("checked");
         entry_of(&mut archive, 0, EntryReader::Text, bound, &mut decoded)
@@ -169,38 +165,39 @@ fn a_session_log_without_its_files_name_is_refused_and_with_it_gives_the_thread_
 
 #[test]
 fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speaker_by_the_members_name() {
-    let files = [
-        ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "", "real_name": "Ringer"}}]"#),
-        ("channels.json", r#"[{"id": "C1", "name": "general", "created": 1761955000, "members": ["U0", "U1"]}]"#),
-        ("general/2026-11-01.json", r#"[{"type": "message", "user": "U0", "text": "is the venue booked?", "ts": "1761955300.000100"}, {"type": "message", "user": "U1", "text": "the venue is booked", "ts": "1761955400.000200"}]"#),
-        ("readme.txt", "not a part of the export's lists"),
+    let files: [(&str, &[u8]); 4] = [
+        ("users.json", br#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "", "real_name": "Ringer"}}]"#),
+        ("channels.json", br#"[{"id": "C1", "name": "general", "created": 1761955000, "members": ["U0", "U1"]}]"#),
+        ("general/2026-11-01.json", br#"[{"type": "message", "user": "U0", "text": "is the venue booked?", "ts": "1761955300.000100"}, {"type": "message", "user": "U1", "text": "the venue is booked", "ts": "1761955400.000200"}]"#),
+        ("readme.txt", b"not a part of the export's lists"),
     ];
-    let files: Vec<(String, Vec<u8>)> = files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect();
-    let gathered = gather(Format::SlackExport, &zip_of(&files), Some("Example"), &BOUNDS).expect("gathered");
+    let read =
+        |files: &[(&str, &[u8])], stem| gather(Format::SlackExport, &zip_of(files), stem, &BOUNDS);
+    let gathered = read(&files, Some("Example")).unwrap();
     assert_eq!(gathered.items.len(), 1, "one conversation: the channel");
     assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
-    let turns = kept_turns(&gathered.items[0].original).expect("turns");
-    assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("warden", Some(1_761_955_300_000), "is the venue booked?"), ("Ringer", Some(1_761_955_400_000), "the venue is booked")]);
+    let expected = [
+        ("warden", Some(1_761_955_300_000), "is the venue booked?"),
+        ("Ringer", Some(1_761_955_400_000), "the venue is booked"),
+    ];
+    let turns: Vec<OriginalTurn> = postcard::from_bytes(&gathered.items[0].original).unwrap();
+    assert_eq!(turns, expected);
     // An incomplete snapshot must never trigger retractions.
     for broken in [b"[".as_slice(), b"{}", &[0xff, 0xfe, 0x00, 0xc3]] {
         let mut torn = files[..3].to_vec();
-        torn.insert(2, ("general/2026-10-31.json".to_owned(), broken.to_vec()));
-        let gathered = gather(
-            Format::SlackExport,
-            &zip_of(&torn),
-            Some("Example"),
-            &BOUNDS,
-        )
-        .unwrap();
+        torn.insert(2, ("general/2026-10-31.json", broken));
+        let gathered = read(&torn, Some("Example")).unwrap();
         assert!(!gathered.complete);
         assert_eq!(gathered.items.len(), 1);
         assert!(gathered.items[0].text.contains("the venue is booked"));
         assert_eq!(gathered.not_landed.other, 1);
     }
-    let mut no_list = files.clone();
-    no_list[1].1 = vec![0xff, 0xfe, 0x00, 0xc3];
-    assert_eq!(gather(Format::SlackExport, &zip_of(&no_list), Some("Example"), &BOUNDS).expect_err("a list that does not read").word, words::EXPORT_UNREADABLE);
-    assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
+    let mut no_list = files;
+    no_list[1].1 = &[0xff, 0xfe, 0x00, 0xc3];
+    let unreadable = read(&no_list, Some("Example")).expect_err("a list that does not read");
+    let missing = read(&files[1..], None).expect_err("no users.json");
+    assert_eq!(unreadable.word, words::EXPORT_UNREADABLE);
+    assert_eq!(missing.word, words::EXPORT_UNREADABLE);
 }
 
 /// A kept Slack export is cut by entry (way 1): the entries ONLY a given conversation was read from (its day files,
@@ -219,14 +216,13 @@ fn a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_
         ("harbour/2026-11-01.json", r#"[{"type": "message", "user": "U1", "text": "two seals off the harbour wall", "ts": "1761955500.000300"}]"#),
         ("D1/2026-11-01.json", r#"[{"type": "message", "user": "U1", "text": "the kittiwake tally stays between us", "ts": "1761955400.000200"}]"#),
     ];
-    let export = |files: &[(&str, &str)]| zip_of(&files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect::<Vec<_>>());
     let given_channel = |zip: &[u8]| {
         let mut gathered = gather(Format::SlackExport, zip, Some("Example"), &BOUNDS).expect("gathered");
         gathered.items.retain(|given| given.own_id == "T1:C1");
         assert_eq!(gathered.items.len(), 1, "the channel is given; the other channel and the direct message are not");
         gathered
     };
-    let zip = export(&files);
+    let zip = zip_of(&files);
     let gathered = given_channel(&zip);
     let read = entries_read(&gathered).expect("no entry the channel was read from is woven");
     assert_eq!(read, ["general/2026-11-01.json"].into_iter().collect(), "the channel's day file alone: every list is shared with a left-out conversation");
@@ -249,7 +245,7 @@ fn a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_
     let joined = r#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}, {"type": "message", "subtype": "channel_join", "user": "U1", "text": "ringer joined", "ts": "1761955350.000100"}]"#;
     let mut woven = files;
     woven[3].1 = joined;
-    assert_eq!(entries_read(&given_channel(&export(&woven))), None, "a woven day keeps the whole file on way (2)");
+    assert_eq!(entries_read(&given_channel(&zip_of(&woven))), None, "a woven day keeps the whole file on way (2)");
 }
 
 #[test]
@@ -257,7 +253,7 @@ fn lean_zip_reads_only_a_full_git_object_id_from_the_archive_comment() {
     use crate::normalized::extract_git_archive_commit;
 
     let sha = "Ac".repeat(20);
-    let zip = zip_of(&[(sha.clone(), sha.as_bytes().to_vec())]);
+    let zip = zip_of(&[(&sha, sha.as_bytes())]);
     let commit = |comment: &str| {
         let mut writer = zip::ZipWriter::new_append(Cursor::new(zip.clone())).unwrap();
         writer.set_comment(comment);
@@ -286,11 +282,11 @@ fn lean_zip_normalizes_the_tree_under_an_explicit_directory_in_path_order() {
     use crate::normalized::{IngestError, normalize_lean_corpus_zip};
 
     let zip = zip_of(&[
-        ("repo/".into(), vec![]),
-        ("repo/Z.lean".into(), b"def z := 2".to_vec()),
-        ("repo/README.md".into(), vec![0xff; 64]),
-        (r"repo\A\B.lean".into(), b"def b := 1".to_vec()),
-        ("repo/lakefile.toml".into(), vec![]),
+        ("repo/", b"".as_slice()),
+        ("repo/Z.lean", b"def z := 2"),
+        ("repo/README.md", &[0xff; 64]),
+        (r"repo\A\B.lean", b"def b := 1"),
+        ("repo/lakefile.toml", b""),
     ]);
     let mut writer = zip::ZipWriter::new_append(Cursor::new(zip)).unwrap();
     writer.set_comment("AB".repeat(20));
@@ -350,11 +346,11 @@ fn lean_zip_refuses_a_damaged_or_ambiguous_tree_whole() {
 #[test]
 fn lean_archive_cuts_even_renamed_modules_but_keeps_non_lean_and_blank_files() {
     let zip = zip_of(&[
-        ("README.md".into(), b"about".to_vec()),
-        (r"A\B.lean".into(), b"def b := 1".to_vec()),
-        ("Blank.lean".into(), b" \n".to_vec()),
-        ("Barrel.lean".into(), b"import A.B".to_vec()),
-        ("C.LEAN".into(), vec![0xff]),
+        ("README.md", b"about".as_slice()),
+        (r"A\B.lean", b"def b := 1"),
+        ("Blank.lean", b" \n"),
+        ("Barrel.lean", b"import A.B"),
+        ("C.LEAN", &[0xff]),
     ]);
     let format = Format::LeanCorpusArchive;
     let gathered = gather(format, &zip, None, &BOUNDS).unwrap();
@@ -467,14 +463,11 @@ proptest! {
     /// before keeps its bytes (and its version) when a run states its models, and decodes as it was.
     #[test]
     fn the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns(said in prop::collection::vec(("[A-Z][a-z]{1,6}", prop::option::of(0i64..4_000_000_000_000), "[a-z ]{1,30}", prop::option::of("[a-z0-9.-]{1,12}")), 1..6)) {
-        /// A turn's form before it had a model or a segment.
-        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
-        struct TurnBefore { speaker: String, at_ms: Option<i64>, text: String }
         let turns: Vec<Turn> = said.into_iter().map(|(speaker, at_ms, text, model)| Turn { speaker, at_ms, text, model, segment: String::new() }).collect();
         let given = given_turns("thread".into(), 0, "a title".into(), &turns);
-        let before: Vec<TurnBefore> = turns.iter().map(|turn| TurnBefore { speaker: turn.speaker.clone(), at_ms: turn.at_ms, text: turn.text.clone() }).collect();
+        let before: Vec<OriginalTurn> = turns.iter().map(|t| (t.speaker.as_str(), t.at_ms, t.text.as_str())).collect();
         prop_assert_eq!(&given.original, &postcard::to_allocvec(&before).expect("encode"));
-        prop_assert_eq!(postcard::from_bytes::<Vec<TurnBefore>>(&given.original).expect("turns"), before);
+        prop_assert_eq!(postcard::from_bytes::<Vec<OriginalTurn>>(&given.original).expect("turns"), before);
         let stated: Vec<(u32, String)> = turns.iter().enumerate().filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?))).collect();
         prop_assert_eq!(&given.models, &stated);
         prop_assert_eq!(&given.text, &turns_text(&turns));
