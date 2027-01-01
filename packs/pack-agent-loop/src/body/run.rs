@@ -3,6 +3,7 @@
 //! Keep the reply before running hooks, Code Mode or Talk so a held action can resume
 //! without sending the model request again.
 
+use super::note;
 use super::program;
 use super::talk::{self, ReplyTo};
 use super::window::{self, Built, LocalToolSource, Rode};
@@ -31,7 +32,8 @@ pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Use 
     inputs.";
 
 /// A step inherits its source's readers and erasure. Task facts begin with the 33-byte
-/// entity ID, so the task itself controls the lifetime of a step made from a fact.
+/// entity ID, so the task itself controls the lifetime of a step made from a fact. An edit request
+/// is a part of its note: the dispatcher names the note as the run's line.
 pub fn source_of(run: &SeatRun) -> Option<RowKey> {
     if let Some(child) = &run.child {
         return Some(child.prompt.clone());
@@ -40,6 +42,12 @@ pub fn source_of(run: &SeatRun) -> Option<RowKey> {
     if cause.kind == outside::TASKS_FACT {
         let task = Id::from_stored(cause.row.key.get(..33)?)?;
         return Some(RowKey::by_id(TABLE_ENTITY, task));
+    }
+    if cause.kind == outside::NOTES_EDIT_DELIVERY {
+        return run
+            .line
+            .clone()
+            .filter(|line| cause.row.table == outside::NOTES_EDIT_DELIVERY && note::is_note(line));
     }
     if (cause.kind == TABLE_TURN || cause.kind == TABLE_MESSAGE) && cause.row.table != cause.kind {
         return None;
@@ -54,6 +62,8 @@ pub(super) struct ShownCause {
     pub primary: RowKey,
     pub sources: Vec<RowKey>,
     pub talk: Option<ReplyTo>,
+    /// What a program of this run is given as its `input`: the ids that are in no prose.
+    pub input: Vec<u8>,
 }
 
 /// Talk requires a complete turn, tasks a visible brief. Never send row keys or IDs.
@@ -79,12 +89,19 @@ pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Opt
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// `require_open`: a model is about to be asked, so an edit request must still wait for its agent. The program of a
+/// kept reply goes on without it, for its own earlier call may have settled the request.
 pub(super) fn shown_cause(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
+    run: &SeatRun,
     source: &RowKey,
+    require_open: bool,
 ) -> Option<ShownCause> {
+    if is_of_a_note(run) {
+        return note::read_request(cx, view, core, run, source, require_open);
+    }
     if source.table == TABLE_TURN || source.table == TABLE_MESSAGE {
         let wake = talk::read_cause_turn(Some(cx.place), view, core, source)?;
         let target = wake.reply_to(view, core)?;
@@ -93,6 +110,7 @@ pub(super) fn shown_cause(
             primary: wake.sources.first()?.clone(),
             sources: wake.sources,
             talk: Some(target),
+            input: Vec::new(),
         });
     }
     let text = shown_text(view, core, source)?;
@@ -101,7 +119,13 @@ pub(super) fn shown_cause(
         primary: source.clone(),
         sources: vec![source.clone()],
         talk: None,
+        input: Vec::new(),
     })
+}
+
+fn is_of_a_note(run: &SeatRun) -> bool {
+    let cause = run.wakes.first().map(|wake| &wake.cause.kind);
+    run.child.is_none() && cause == Some(&outside::NOTES_EDIT_DELIVERY)
 }
 
 fn end_of_the_run(end: &StepEnd) -> Option<(SeatEnd, Name)> {
@@ -431,6 +455,16 @@ impl Try<'_> {
         self.close_failed(step, end, std::slice::from_ref(&self.source))
     }
 
+    /// A run of a note whose earlier step settled its request (applied, suggested or answered) has nothing left to ask
+    /// a model: it rests. None: some other reason keeps the window from being built.
+    fn settled_by_the_run(&self, kept: &[KeptStep]) -> Option<ShownCause> {
+        if kept.is_empty() || !is_of_a_note(&self.run) {
+            return None;
+        }
+        let Try { cx, view, core, .. } = self;
+        shown_cause(cx, *view, *core, &self.run, &self.source, false)
+    }
+
     fn parks(&self) -> u32 {
         self.run
             .left
@@ -463,6 +497,9 @@ impl Try<'_> {
         let Try { cx, view, core, .. } = self;
         let prepared = match window::digest_only(cx, *view, *core, self.tools, &self.run, kept) {
             Ok(prepared) => prepared,
+            Err(_) if self.settled_by_the_run(kept).is_some() => {
+                return Ok(ended(SeatEnd::Ended).ending_in(words::RESTED));
+            }
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
         if let Some(held) = self.fire_moment(&verbs::MOMENT_WAKE, step)? {
@@ -509,7 +546,12 @@ impl Try<'_> {
             self.turn_opened(),
         ) {
             Ok(built) => built,
-            Err(word) => return self.close_failed_unshown(step, StepEnd::Failed { word }),
+            Err(word) => {
+                return match self.settled_by_the_run(kept) {
+                    Some(cause) => self.close_failed(step, StepEnd::Rested, &cause.sources),
+                    None => self.close_failed_unshown(step, StepEnd::Failed { word }),
+                };
+            }
         };
         // Redaction or erasure after opening invalidates the request before it leaves.
         if made.digest != opened.request.digest {
@@ -653,7 +695,9 @@ impl Try<'_> {
             .view
             .get(&key)
             .ok_or_else(|| Refusal::new(words::UNREADABLE, "the waiting step is not shown"))?;
-        let Some(cause) = shown_cause(self.cx, self.view, self.core, &self.source) else {
+        let run = &self.run;
+        let Some(cause) = shown_cause(self.cx, self.view, self.core, run, &self.source, false)
+        else {
             return Ok(ended(SeatEnd::Failed {
                 word: words::CAUSE_NOT_SHOWN,
             }));
@@ -662,7 +706,7 @@ impl Try<'_> {
         let mut closed = prior.clone();
         let executing = matches!(
             action,
-            program::Pending::Program(program::Action::Execute(_))
+            program::Pending::Program(program::Action::Execute(..))
         );
         match action {
             program::Pending::MomentReply => {
@@ -682,6 +726,7 @@ impl Try<'_> {
                     .talk
                     .as_ref()
                     .map(|turn| program::RoomTarget { turn, last_posted });
+                let action = action.with_input(&cause.input);
                 if let Err(held) =
                     action.advance(self.cx, self.core, &self.run, step, room, &mut closed)
                 {

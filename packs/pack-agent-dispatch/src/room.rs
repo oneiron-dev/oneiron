@@ -13,12 +13,14 @@ use core_pack_api::rows::conversation::{
     message_key, turn_key,
 };
 use core_pack_api::rows::form::decode as decode_stored_form;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, CoreCalls, HeldAct, InnerCall};
 use forms_talk::{
-    End as TalkEnd, MessageKept as TalkMessageKept, ReadRoomArgs, ReadSpanArgs, ReadTurnArgs,
-    RoomOrder, RoomPage, SpanRead, TurnKept as TalkTurnKept, TurnRead, TurnSeen,
+    End as TalkEnd, MessageKept as TalkMessageKept, NotePartState, ReadRoomArgs, ReadSpanArgs,
+    ReadTurnArgs, RoomOrder, RoomPage, SpanRead, TurnKept as TalkTurnKept, TurnReadWithNotes,
+    TurnSeen,
 };
 use std::collections::BTreeSet;
 
@@ -104,11 +106,14 @@ fn call_talk_room(core: &dyn CoreCalls, room: Id) -> Result<TalkCall<RoomPage>, 
     Ok(TalkCall::Done(page))
 }
 
+/// The turn with the notes it shows this reader, each by its id. A note that Talk withholds, one that is erased and
+/// one the view does not hold are nothing that was said to this reader.
 fn call_talk_turn(
     core: &dyn CoreCalls,
+    view: &dyn View,
     room: Id,
     turn: Id,
-) -> Result<TalkCall<Option<TurnSeen>>, Refusal> {
+) -> Result<TalkCall<Option<(TurnSeen, Vec<RowKey>)>>, Refusal> {
     let input = ActInput {
         args: encode(&ReadTurnArgs { room, turn }),
         ..ActInput::default()
@@ -125,13 +130,25 @@ fn call_talk_turn(
             ));
         }
     };
-    let (read, _) = postcard::take_from_bytes::<TurnRead>(&bytes).map_err(|_| {
+    let (read, _) = postcard::take_from_bytes::<TurnReadWithNotes>(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
-            "the answer of talk.read.turn does not decode as TurnRead",
+            "the answer of talk.read.turn does not decode as TurnReadWithNotes",
         )
     })?;
-    Ok(TalkCall::Done(read.turn.map(without_marks)))
+    let mut notes: Vec<RowKey> = Vec::new();
+    for held in read.turn_notes.iter().filter(|held| held.turn == turn) {
+        for part in &held.parts {
+            if let NotePartState::Shown(facts) = &part.state {
+                let key = RowKey::by_id(TABLE_ENTITY, facts.note);
+                if !notes.contains(&key) && view.get(&key).is_some() {
+                    notes.push(key);
+                }
+            }
+        }
+    }
+    let seen = read.read.turn.map(without_marks);
+    Ok(TalkCall::Done(seen.map(|seen| (seen, notes))))
 }
 
 fn call_talk_span(
@@ -214,6 +231,7 @@ fn validate_complete_wake_turn(
     room: Id,
     turn: Id,
     seen: &TurnSeen,
+    shows_a_note: bool,
 ) -> Result<(RowKey, Vec<RowKey>), Refusal> {
     if seen.turn != turn || seen.row.room != room {
         return Err(Refusal::new(
@@ -227,13 +245,15 @@ fn validate_complete_wake_turn(
             "room wake turn is not complete",
         ));
     }
-    if seen.messages.is_empty() {
+    if seen.messages.is_empty() && !shows_a_note {
         return Err(Refusal::new(
             words::STALE_ATTEMPT,
             "room wake turn carries no shown messages",
         ));
     }
-    if seen.messages.last().and_then(|m| m.row.end) != Some(TalkEnd::Complete) {
+    if let Some(last) = seen.messages.last()
+        && last.row.end != Some(TalkEnd::Complete)
+    {
         return Err(Refusal::new(
             words::STALE_ATTEMPT,
             "room wake turn does not end in a Complete final message",
@@ -278,7 +298,7 @@ fn validate_complete_wake_turn(
     let mut seen_msg_ids = BTreeSet::new();
     let mut expected_parent: Option<Id> = None;
     let mut full_text = String::new();
-    let last_idx = seen.messages.len() - 1;
+    let last_idx = seen.messages.len().saturating_sub(1);
 
     for (idx, m) in seen.messages.iter().enumerate() {
         let expected_order = u32::try_from(idx).map_err(|_| {
@@ -354,10 +374,10 @@ fn validate_complete_wake_turn(
         expected_parent = Some(m.message);
     }
 
-    if full_text.trim().is_empty() {
+    if full_text.trim().is_empty() && !shows_a_note {
         return Err(Refusal::new(
             words::STALE_ATTEMPT,
-            "room wake turn has no non-empty shown text",
+            "room wake turn has no non-empty shown text and no shown note",
         ));
     }
 
@@ -427,8 +447,8 @@ pub(crate) fn prove_room_wake(
         ));
     }
 
-    let seen = match call_talk_turn(core, room, turn)? {
-        TalkCall::Done(Some(seen)) => seen,
+    let (seen, note_keys) = match call_talk_turn(core, view, room, turn)? {
+        TalkCall::Done(Some(read)) => read,
         TalkCall::Done(None) => {
             return Err(Refusal::new(
                 words::NOT_HOLDER,
@@ -438,14 +458,15 @@ pub(crate) fn prove_room_wake(
         TalkCall::Held(held) => return Ok(RoomProofOutcome::Held(held)),
     };
 
-    let (t_key, message_keys) = validate_complete_wake_turn(view, cx.place, room, turn, &seen)?;
+    let (t_key, message_keys) =
+        validate_complete_wake_turn(view, cx.place, room, turn, &seen, !note_keys.is_empty())?;
 
     // Validate the selected branch via `talk.read.span` when a shown predecessor exists in the
     // same branch/session; single-turn wakes stay on `talk.read.turn` alone.
     let anchor = find_branch_anchor(view, cx.place, room, &seen)?;
     if anchor != turn {
-        let anchor_seen = match call_talk_turn(core, room, anchor)? {
-            TalkCall::Done(Some(t)) => t,
+        let anchor_seen = match call_talk_turn(core, view, room, anchor)? {
+            TalkCall::Done(Some((t, _))) => t,
             TalkCall::Done(None) => {
                 return Err(Refusal::new(
                     words::NOT_HOLDER,
@@ -500,9 +521,9 @@ pub(crate) fn prove_room_wake(
         }
     }
 
-    let mut sources = Vec::with_capacity(1 + message_keys.len());
-    sources.push(t_key);
+    let mut sources = vec![t_key];
     sources.extend(message_keys);
+    sources.extend(note_keys);
 
     Ok(RoomProofOutcome::Proved(ProvedRoomWake {
         author: seen.row.author,

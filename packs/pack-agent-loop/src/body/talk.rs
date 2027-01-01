@@ -9,12 +9,13 @@ use core_pack_api::rows::conversation::{
     message_key, turn_key,
 };
 use core_pack_api::rows::form::decode as decode_stored_form;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActInput, CoreCalls, InnerCall};
 use forms_talk::{
-    End as TalkEnd, MessageKept as TalkMessageKept, ReadSpanArgs, ReadTurnArgs, SpanRead,
-    TurnKept as TalkTurnKept, TurnRead, TurnSeen,
+    End as TalkEnd, MessageKept as TalkMessageKept, NotePartFacts, NotePartSeen, NotePartState,
+    ReadSpanArgs, ReadTurnArgs, SpanRead, TurnKept as TalkTurnKept, TurnReadWithNotes, TurnSeen,
 };
 use std::collections::BTreeSet;
 
@@ -59,7 +60,11 @@ fn without_marks(mut seen: TurnSeen) -> TurnSeen {
     seen
 }
 
-fn call_talk_turn(core: &dyn CoreCalls, room: Id, turn: Id) -> Option<TurnSeen> {
+fn call_talk_turn(
+    core: &dyn CoreCalls,
+    room: Id,
+    turn: Id,
+) -> Option<(TurnSeen, Vec<NotePartSeen>)> {
     let input = ActInput {
         args: encode(&ReadTurnArgs { room, turn }),
         ..ActInput::default()
@@ -68,8 +73,35 @@ fn call_talk_turn(core: &dyn CoreCalls, room: Id, turn: Id) -> Option<TurnSeen> 
     let InnerCall::Done(bytes) = core.call_verb(&outside::TALK_READ_TURN, &input) else {
         return None;
     };
-    let (read, _) = postcard::take_from_bytes::<TurnRead>(&bytes).ok()?;
-    read.turn.map(without_marks)
+    let (read, _) = postcard::take_from_bytes::<TurnReadWithNotes>(&bytes).ok()?;
+    let notes = read.turn_notes.into_iter().filter(|held| held.turn == turn);
+    let parts = notes.flat_map(|held| held.parts).collect();
+    Some((without_marks(read.read.turn?), parts))
+}
+
+/// The notes a turn shows this reader, each once. Of one that is withheld or erased nothing is said, not even that it
+/// was there; one the view does not hold is none that was shown.
+fn shown_notes(view: &dyn View, parts: &[NotePartSeen]) -> Vec<(RowKey, String)> {
+    let mut shown: Vec<(RowKey, String)> = Vec::new();
+    for part in parts {
+        let NotePartState::Shown(facts) = &part.state else {
+            continue;
+        };
+        let key = RowKey::by_id(TABLE_ENTITY, facts.note);
+        if !shown.iter().any(|(held, _)| *held == key) && view.get(&key).is_some() {
+            shown.push((key, note_line(facts)));
+        }
+    }
+    shown
+}
+
+fn note_line(facts: &NotePartFacts) -> String {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = one_line(&facts.title);
+    match &facts.kind {
+        Some(kind) => format!("[Attached note ({}): {title}]", one_line(kind)),
+        None => format!("[Attached note: {title}]"),
+    }
 }
 
 fn call_talk_span(
@@ -159,6 +191,7 @@ fn visit_complete_turn(
     room: Id,
     turn: Id,
     seen: &TurnSeen,
+    shows_a_note: bool,
     mut part: impl FnMut(RowKey, &str),
 ) -> Option<()> {
     if seen.turn != turn || seen.row.room != room {
@@ -167,8 +200,10 @@ fn visit_complete_turn(
     if seen.end != TalkEnd::Complete || seen.row.end != TalkEnd::Complete {
         return None;
     }
-    if seen.messages.is_empty() || seen.messages.last()?.row.end != Some(TalkEnd::Complete) {
-        return None;
+    match seen.messages.last() {
+        Some(last) if last.row.end != Some(TalkEnd::Complete) => return None,
+        None if !shows_a_note => return None,
+        _ => {}
     }
 
     let t_body = read_stored_turn(view, place, room, turn)?;
@@ -191,8 +226,8 @@ fn visit_complete_turn(
     let conv = conversation_of(room);
     let mut seen_msg_ids = BTreeSet::new();
     let mut expected_parent: Option<Id> = None;
-    let mut has_text = false;
-    let last_idx = seen.messages.len() - 1;
+    let mut has_words = shows_a_note;
+    let last_idx = seen.messages.len().saturating_sub(1);
 
     for (idx, m) in seen.messages.iter().enumerate() {
         let expected_order = u32::try_from(idx).ok()?;
@@ -223,12 +258,12 @@ fn visit_complete_turn(
         {
             return None;
         }
-        has_text |= !part_text.trim().is_empty();
+        has_words |= !part_text.trim().is_empty();
         part(m_key, part_text);
         expected_parent = Some(m.message);
     }
 
-    has_text.then_some(())
+    has_words.then_some(())
 }
 
 /// Stop at the oldest shown turn of this session and thread, including a shown thread root.
@@ -265,16 +300,32 @@ pub(super) fn read_cause_turn(
     source: &RowKey,
 ) -> Option<Wake> {
     let (room, turn, place, required_message) = resolve_cause_coords(expected_place, view, source)?;
-    let seen = call_talk_turn(core, room, turn)?;
+    let (seen, parts) = call_talk_turn(core, room, turn)?;
+    let notes = shown_notes(view, &parts);
     let mut text = String::new();
     let mut sources = Vec::with_capacity(1 + seen.messages.len());
     sources.push(turn_row_key(room, turn));
-    visit_complete_turn(view, place, room, turn, &seen, |key, words| {
-        text.push_str(words);
-        sources.push(key);
-    })?;
+    visit_complete_turn(
+        view,
+        place,
+        room,
+        turn,
+        &seen,
+        !notes.is_empty(),
+        |key, words| {
+            text.push_str(words);
+            sources.push(key);
+        },
+    )?;
     if required_message.is_some() && !sources.contains(source) {
         return None;
+    }
+    for (key, line) in notes {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&line);
+        sources.push(key);
     }
     let anchor = shown_anchor(view, place, &seen)?;
     Some(Wake {
@@ -303,7 +354,7 @@ impl Wake {
         if self.anchor == turn {
             return Some(target);
         }
-        let root = call_talk_turn(core, room, self.anchor)?;
+        let (root, _) = call_talk_turn(core, room, self.anchor)?;
         if root.turn != self.anchor || root.row.room != room || root.row.session != session {
             return None;
         }
@@ -334,7 +385,7 @@ impl Wake {
         // earlier turns even though only the wake contributes text. A missing
         // or incomplete predecessor still leaves the wake usable.
         for seen in std::iter::once(&root).chain(earlier) {
-            let _ = visit_complete_turn(view, self.place, room, seen.turn, seen, |_, _| {});
+            let _ = visit_complete_turn(view, self.place, room, seen.turn, seen, false, |_, _| {});
         }
         Some(target)
     }

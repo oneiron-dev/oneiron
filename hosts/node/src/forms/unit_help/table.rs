@@ -321,6 +321,7 @@ pub static UNITS: &[FormUnits] = &[
         "dispatch.form.cursor_move",
         &[
             ("SettleEnded.ended.end.Parked.after_ms", MILLISECONDS),
+            ("SettleNoteEnded.ended.end.Parked.after_ms", MILLISECONDS),
             ("SettleRoomEnded.ended.end.Parked.after_ms", MILLISECONDS),
         ],
     ),

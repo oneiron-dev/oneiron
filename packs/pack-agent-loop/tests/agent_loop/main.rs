@@ -4,6 +4,7 @@
 pub mod laboratory;
 
 mod gate;
+mod notes;
 mod reply_heal;
 mod talk;
 mod window;

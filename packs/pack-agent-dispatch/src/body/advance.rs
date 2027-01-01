@@ -1,8 +1,9 @@
-//! A task holder or a room wake can advance one reserved try. Reconcile an earlier
+//! A task holder, a room wake or a note's edit request can advance one reserved try. Reconcile an earlier
 //! fill first, then recheck the live wake before any new hand-over.
 
 mod cursor;
 mod movement;
+mod note;
 
 use super::seat::{self, SeatHandover};
 use super::wake::{
@@ -25,6 +26,8 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use cursor::{Cursor, Origin, Run, Settlement};
 use forms_tasks::{TaskRef, TaskSeen, TaskState};
 use movement::Sources;
+use serde::{Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
 
 struct Visit<'a> {
     cx: &'a ActContext,
@@ -156,26 +159,31 @@ fn call_cursor_move(
     }
 }
 
-fn call_tasks_get(core: &dyn CoreCalls, task: Id) -> Result<TaskSeen, Refusal> {
+/// One read of another pack's, as the caller: its answer may hold more than `T` at its end.
+fn call_read<T: DeserializeOwned>(
+    core: &dyn CoreCalls,
+    verb: &Name,
+    args: &impl Serialize,
+) -> Result<T, Refusal> {
     let input = ActInput {
-        args: encode(&TaskRef { task }),
+        args: encode(args),
         ..ActInput::default()
     }
     .encode();
-    let bytes = match core.call_verb(&outside::TASKS_GET, &input) {
+    let bytes = match core.call_verb(verb, &input) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Refused(refusal) => return Err(refusal),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
             return Err(Refusal::new(
                 words::UNREADABLE,
-                "tasks.get did not return a live answer",
+                format!("{verb} did not return a live answer"),
             ));
         }
     };
-    let (seen, _) = postcard::take_from_bytes::<TaskSeen>(&bytes).map_err(|_| {
+    let (seen, _) = postcard::take_from_bytes(&bytes).map_err(|_| {
         Refusal::new(
             words::UNREADABLE,
-            "the answer of tasks.get does not decode as TaskSeen",
+            format!("the answer of {verb} does not decode"),
         )
     })?;
     Ok(seen)
@@ -272,6 +280,11 @@ pub(crate) fn run_advance(
     match req.wake {
         AdvanceWake::Task { cause } => run_advance_task(&visit, cause, req.expected),
         AdvanceWake::Room { room, turn } => run_advance_room(&visit, room, turn, req.expected),
+        AdvanceWake::Note {
+            delivery_id,
+            request,
+            note,
+        } => note::run_advance_note(&visit, delivery_id, request, note, req.expected),
     }
 }
 
@@ -369,7 +382,8 @@ fn run_advance_task(visit: &Visit<'_>, cause: Cause, expected: u64) -> Result<An
         Start::Send(existing) => existing,
     };
     let source = RowKey::by_id(TABLE_ENTITY, parsed.task);
-    let seen = call_tasks_get(core, parsed.task)?;
+    let task = TaskRef { task: parsed.task };
+    let seen: TaskSeen = call_read(core, &outside::TASKS_GET, &task)?;
     if seen.task != parsed.task {
         return Err(Refusal::new(
             words::AMBIGUOUS_FACT,
@@ -449,13 +463,22 @@ fn run_advance_room(
         caused_by: proved.author,
         line: None,
     };
-    visit.send(
-        run,
-        existing,
-        expected,
-        Sources::Room(&proved.sources),
-        delivery,
-    )
+    let sources = room_sources(existing.as_ref(), &proved.sources);
+    visit.send(run, existing, expected, Sources::Room(&sources), delivery)
+}
+
+/// The sources a room run's cursor is written from. A run that stands keeps the ones it began with, when all that is
+/// new is a note of the turn this reader is shown only now: every source it began with must still be proved.
+fn room_sources<'a>(existing: Option<&Cursor>, proved: &'a [RowKey]) -> Cow<'a, [RowKey]> {
+    if let Some(cursor) = existing
+        && cursor.sources.iter().all(|key| proved.contains(key))
+        && proved
+            .iter()
+            .all(|key| key.table == TABLE_ENTITY || cursor.sources.contains(key))
+    {
+        return Cow::Owned(cursor.sources.clone());
+    }
+    Cow::Borrowed(proved)
 }
 
 impl Visit<'_> {
@@ -555,6 +578,10 @@ impl Visit<'_> {
             Origin::Task { task, .. } => {
                 source = RowKey::by_id(TABLE_ENTITY, task);
                 Sources::Task(&source)
+            }
+            Origin::Note { note, .. } => {
+                source = RowKey::by_id(TABLE_ENTITY, note);
+                Sources::Note(&source)
             }
             Origin::Room { .. } => {
                 keys = cursor.sources.clone();

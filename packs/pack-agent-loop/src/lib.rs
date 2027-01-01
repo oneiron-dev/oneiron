@@ -249,6 +249,18 @@ pub mod outside {
     pub const CODEMODE_EXECUTE: Name = Name::new("codemode.execute");
     pub const CODEMODE_RESUME: Name = Name::new("codemode.resume");
     pub const NOTES_LIST: Name = Name::new("notes.list");
+    /// A wake caused by an edit request on a note: the delivery names ids alone, and the step is written from the note.
+    pub const NOTES_EDIT_DELIVERY: Name = Name::new("notes.edit_delivery");
+    /// The power that reads an edit request and the note's live head.
+    pub const NOTES_BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    pub const NOTES_EDIT_REQUEST_READ: Name = Name::new("notes.edit_request.read");
+    pub const NOTES_EDIT_REQUEST_ANSWER: Name = Name::new("notes.edit_request.answer");
+    /// Under the power of [`NOTES_EDIT`].
+    pub const NOTES_EDIT_REQUEST_APPLY: Name = Name::new("notes.edit_request.apply");
+    pub const NOTES_EDIT: Name = Name::new("notes.edit");
+    pub const NOTES_SUGGEST: Name = Name::new("notes.suggest");
+    /// Under the power of [`NOTES_SUGGEST`].
+    pub const NOTES_SUGGESTION_WITHDRAW: Name = Name::new("notes.suggestion.withdraw");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names

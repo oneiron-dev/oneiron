@@ -71,6 +71,10 @@ fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_win
         outside::CODEMODE_RESUME,
         outside::NOTES_CREATE,
         outside::NOTES_LIST,
+        outside::NOTES_BRIEF_VIEW,
+        outside::NOTES_EDIT_REQUEST_ANSWER,
+        outside::NOTES_SUGGEST,
+        outside::NOTES_EDIT,
         outside::TALK_TURN_POST,
         outside::AGENTDEF_GET,
         outside::AGENTDEF_SEAT_OF,
@@ -242,7 +246,7 @@ fn cm11_loop_wire_teaching_and_pack_md_name_help_and_short_ids() {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.7.0 2bd36c4583c43104aa3f1aa09535344ab367d8030ca45772c1ef04f5e1018843",
+        "0.8.0 9f1a2350edba64496d3d2e8b64b92b11306f93edfbc99ae812f794f4162b3255",
     );
 }
 

@@ -53,6 +53,11 @@ pub(crate) fn run_inbox(
             recorded.push((row.stamp.machine, shown));
         }
     }
+    for (key, row) in view.scan(&outside::NOTES_EDIT_DELIVERY, &args.agent.to_stored()) {
+        if let Some(shown) = super::wake::note_edit_wake(cx, core, &key, &row, args.agent) {
+            recorded.push((row.stamp.machine, shown));
+        }
+    }
     let size = args.size.unwrap_or(PAGE).clamp(1, PAGE);
     Ok(Answer {
         output: encode(&page(recorded, args.cursor, size as usize)),

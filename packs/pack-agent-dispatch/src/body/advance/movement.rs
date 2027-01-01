@@ -15,6 +15,7 @@ use core_pack_api::{Answer, HeldAct};
 pub(super) enum Sources<'a> {
     Task(&'a RowKey),
     Room(&'a [RowKey]),
+    Note(&'a RowKey),
 }
 
 impl Sources<'_> {
@@ -22,13 +23,14 @@ impl Sources<'_> {
         match self {
             Self::Task(_) => Kind::Task,
             Self::Room(_) => Kind::Room,
+            Self::Note(_) => Kind::Note,
         }
     }
 
-    // The task entity key is implied by the task ID. A room wake can name many messages.
+    // The entity key of a task or a note is implied by its ID. A room wake can name many messages.
     fn stored(&self) -> &[RowKey] {
         match self {
-            Self::Task(_) => &[],
+            Self::Task(_) | Self::Note(_) => &[],
             Self::Room(keys) => keys,
         }
     }
@@ -37,7 +39,7 @@ impl Sources<'_> {
 impl Visit<'_> {
     fn put(&self, cursor: Cursor, sources: Sources<'_>) -> Result<Batch, Refusal> {
         let keys = match sources {
-            Sources::Task(key) => std::slice::from_ref(key),
+            Sources::Task(key) | Sources::Note(key) => std::slice::from_ref(key),
             Sources::Room([]) => {
                 return Err(Refusal::new(
                     words::UNREADABLE,
@@ -212,6 +214,39 @@ impl Visit<'_> {
                     seat,
                 )
             }
+            CursorMove::PrepareNote {
+                run: id,
+                agent,
+                wake,
+                cause,
+                delivery_id,
+                request,
+                note,
+                expected,
+                owner_act,
+                source,
+                seat,
+            } => {
+                let origin = Origin::Note {
+                    delivery_id,
+                    request,
+                    note,
+                };
+                self.prepare(
+                    Run {
+                        id,
+                        agent,
+                        place,
+                        wake,
+                        cause,
+                        origin,
+                    },
+                    Sources::Note(&source),
+                    expected,
+                    owner_act,
+                    seat,
+                )
+            }
             CursorMove::SettleEnded {
                 run,
                 agent,
@@ -300,6 +335,50 @@ impl Visit<'_> {
                 Sources::Room(&sources),
                 Settlement::Unknown,
             ),
+            CursorMove::SettleNoteEnded {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                ended,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Ended(&ended),
+            ),
+            CursorMove::SettleNoteFailed {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                word,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Failed(&word),
+            ),
+            CursorMove::SettleNoteUnknown {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                source,
+            } => self.settle(
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                Sources::Note(&source),
+                Settlement::Unknown,
+            ),
         }
     }
 
@@ -342,6 +421,26 @@ impl Visit<'_> {
                 expected,
                 owner_act,
                 sources: keys.to_vec(),
+                seat,
+            },
+            (
+                Origin::Note {
+                    delivery_id,
+                    request,
+                    note,
+                },
+                Sources::Note(source),
+            ) => CursorMove::PrepareNote {
+                run: id,
+                agent,
+                wake,
+                cause,
+                delivery_id,
+                request,
+                note,
+                expected,
+                owner_act,
+                source: source.clone(),
                 seat,
             },
             _ => return Err(Refusal::new(words::UNREADABLE, "unsettled run cursor")),
@@ -424,6 +523,29 @@ impl Visit<'_> {
                 expected_generation,
                 owner_act,
                 sources: keys.to_vec(),
+            },
+            (Sources::Note(key), Settlement::Ended(ended)) => CursorMove::SettleNoteEnded {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                ended: ended.clone(),
+                source: key.clone(),
+            },
+            (Sources::Note(key), Settlement::Failed(word)) => CursorMove::SettleNoteFailed {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                word: word.clone(),
+                source: key.clone(),
+            },
+            (Sources::Note(key), Settlement::Unknown) => CursorMove::SettleNoteUnknown {
+                run,
+                agent,
+                expected_generation,
+                owner_act,
+                source: key.clone(),
             },
         };
         call_cursor_move(self.core, &movement)

@@ -164,17 +164,29 @@ pub struct Advance {
     pub expected: u64,
 }
 
-/// Wake target for `dispatch.advance`: either a held-task cause or a Talk room HEAD turn.
+/// Wake target for `dispatch.advance`: a held-task cause, a Talk room HEAD turn, or the delivery of
+/// an edit request on a note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AdvanceWake {
-    Task { cause: Cause },
-    Room { room: Id, turn: Id },
+    Task {
+        cause: Cause,
+    },
+    Room {
+        room: Id,
+        turn: Id,
+    },
+    Note {
+        delivery_id: Id,
+        request: Id,
+        note: Id,
+    },
 }
 
 /// Registered wire form for `dispatch.advance` (`dispatch.form.advance`).
 ///
-/// Accepts both `wake: { Room: { room, turn } }` / `wake: { Task: { cause } }` and legacy
+/// Accepts `wake: { Room: { room, turn } }`, `wake: { Note: { delivery_id, request, note } }`,
+/// `wake: { Task: { cause } }` and legacy
 /// held-task `{ cause, expected }` JSON and postcard bytes, while rejecting unknown caller fields
 /// (such as caller-supplied words or history).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,7 +220,7 @@ impl Serialize for AdvanceRequest {
                     }
                     .serialize(to)
                 }
-                AdvanceWake::Room { .. } => {
+                AdvanceWake::Room { .. } | AdvanceWake::Note { .. } => {
                     #[derive(Serialize)]
                     struct WakeJson<'a> {
                         wake: &'a AdvanceWake,
@@ -226,7 +238,9 @@ impl Serialize for AdvanceRequest {
                 AdvanceWake::Task { cause } => {
                     (&cause.kind, &cause.row, self.expected).serialize(to)
                 }
-                AdvanceWake::Room { .. } => ("", &self.wake, self.expected).serialize(to),
+                AdvanceWake::Room { .. } | AdvanceWake::Note { .. } => {
+                    ("", &self.wake, self.expected).serialize(to)
+                }
             }
         }
     }
@@ -281,9 +295,9 @@ impl<'de> Deserialize<'de> for AdvanceRequest {
                     let wake: AdvanceWake = seq
                         .next_element()?
                         .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                    if !matches!(wake, AdvanceWake::Room { .. }) {
+                    if matches!(wake, AdvanceWake::Task { .. }) {
                         return Err(serde::de::Error::custom(
-                            "tagged binary dispatch.advance must carry a Room wake",
+                            "tagged binary dispatch.advance must carry a Room or a Note wake",
                         ));
                     }
                     let expected: u64 = seq
@@ -403,11 +417,29 @@ pub(crate) struct RoomRunCursor {
     pub phase: RunPhase,
 }
 
+/// The run of one edit request on a note. Its lineage is the note, whose erase takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NoteRunCursor {
+    pub run: Id,
+    pub agent: Id,
+    pub place: Place,
+    pub wake: Id,
+    pub cause: Cause,
+    pub delivery_id: Id,
+    pub request: Id,
+    pub note: Id,
+    pub generation: u64,
+    pub landed: u64,
+    pub sequence_fence: u64,
+    pub phase: RunPhase,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CursorRow {
     Wake(WakeRecord),
     Run(RunCursor),
     RoomRun(RoomRunCursor),
+    NoteRun(NoteRunCursor),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +515,43 @@ pub(crate) enum CursorMove {
         expected_generation: u64,
         owner_act: Id,
         sources: Vec<RowKey>,
+    },
+    PrepareNote {
+        run: Id,
+        agent: Id,
+        wake: Id,
+        cause: Cause,
+        delivery_id: Id,
+        request: Id,
+        note: Id,
+        expected: u64,
+        owner_act: Id,
+        source: RowKey,
+        #[serde(default)]
+        seat: Option<Name>,
+    },
+    SettleNoteEnded {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        ended: SeatEnded,
+        source: RowKey,
+    },
+    SettleNoteFailed {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        word: Name,
+        source: RowKey,
+    },
+    SettleNoteUnknown {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        source: RowKey,
     },
 }
 

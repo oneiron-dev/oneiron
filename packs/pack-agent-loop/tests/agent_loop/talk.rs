@@ -25,7 +25,7 @@ pub fn with_talk(build: Build) -> Build {
     build.with_pack(pack_talk::declaration(), pack_talk::body())
 }
 
-fn request(room: Id, head: Option<Id>, parts: &[&str]) -> PostArgs {
+pub fn request(room: Id, head: Option<Id>, parts: &[&str]) -> PostArgs {
     PostArgs {
         placing: TurnPlacing {
             room,
@@ -73,7 +73,7 @@ pub fn assert_spoken(l: &mut Loop, room: Id, turn: Id, agent: Id) {
     assert_eq!(seen.messages[0].text.as_deref(), Some("All done."));
 }
 
-fn hidden(l: &mut Loop, run: &SeatRun) {
+pub fn hidden(l: &mut Loop, run: &SeatRun) {
     let asked = WindowAsked { run: run.clone() };
     assert_eq!(
         refused(l.v.owner_answer(verbs::WINDOW, &asked, home())).word,

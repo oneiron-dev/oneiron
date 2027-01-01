@@ -172,7 +172,8 @@ pub(super) enum Pending<'a> {
 }
 
 pub(super) enum Action<'a> {
-    Execute(&'a str),
+    /// The program, and what it is given as its `input`.
+    Execute(&'a str, &'a [u8]),
     Resume(Id),
     Post(&'a str),
 }
@@ -186,7 +187,7 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
         (name, []) if *name == verbs::MOMENT_REPLY => return Some(Pending::MomentReply),
         (name, _) if *name == verbs::MOMENT_REST => return Some(Pending::MomentRest),
         (name, []) if *name == outside::CODEMODE_EXECUTE => {
-            Action::Execute(reply.program.as_deref()?)
+            Action::Execute(reply.program.as_deref()?, &[])
         }
         (name, [run]) if *name == REVIEW_NEEDED || *name == outside::CODEMODE_RESUME => {
             Action::Resume(*run)
@@ -214,7 +215,14 @@ pub(super) struct RoomTarget<'a> {
     pub last_posted: Option<Id>,
 }
 
-impl Action<'_> {
+impl<'a> Action<'a> {
+    pub(super) fn with_input(self, input: &'a [u8]) -> Self {
+        match self {
+            Self::Execute(code, _) => Self::Execute(code, input),
+            other => other,
+        }
+    }
+
     pub(super) fn advance(
         self,
         cx: &ActContext,
@@ -231,7 +239,7 @@ impl Action<'_> {
             return Ok(());
         }
         let (verb, args) = match self {
-            Self::Execute(code) => {
+            Self::Execute(code, input) => {
                 let Some(imports) = run
                     .left
                     .as_deref()
@@ -246,7 +254,7 @@ impl Action<'_> {
                 let origin = format!("loop {run_id} step {step}");
                 let args = Execute {
                     code,
-                    input: &[],
+                    input,
                     imports,
                     source: CodeSource::Outside { origin },
                     framed: &[],

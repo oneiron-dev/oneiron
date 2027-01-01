@@ -131,6 +131,10 @@ fn dispatch() -> Declaration {
         outside::TALK_READ_TURN,
         outside::TALK_READ_SPAN,
         outside::TALK_TURN_POST,
+        outside::NOTES_BRIEF_VIEW,
+        outside::NOTES_EDIT_REQUEST_ANSWER,
+        outside::NOTES_SUGGEST,
+        outside::NOTES_EDIT,
     ];
     d.grant_asked.powers = outside::MODEL_CALL_POWERS
         .into_iter()

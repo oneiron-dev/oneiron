@@ -1,6 +1,7 @@
 mod checkin_notifier;
 mod exhaust;
 mod hold_defects;
+mod note_runs;
 mod seat;
 mod team_recipe;
 #[path = "../../../test_model.rs"]
