@@ -2,26 +2,38 @@
 #![allow(dead_code)]
 
 use core_gate::{
-    core_body::part_a::memory::{PUT_RECORD, PutRecordInput},
+    core_body::part_a::memory::{
+        DocumentEditForm, DocumentEdited, EDIT_DOCUMENT, PUT_RECORD, PutRecordInput,
+    },
     core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW},
-    types::CallAnswer,
+    types::{CallAnswer, CallId, CallReq, Times},
 };
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::document::{OpId, Version};
+use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Row, RowKey};
 use pack_notes::forms::*;
 use pack_notes::note_kinds::{Extraction, Level, Retention};
 use pack_notes::{body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault, openings::plain, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 pub fn id(of: &str) -> Id {
     Id::of(Purpose::new("notes.test"), &[of.as_bytes()])
+}
+
+pub fn times(ms: u64) -> Times {
+    Times {
+        recording: Moment(ms),
+        authority: Moment(ms),
+    }
 }
 
 pub fn home() -> Place {
@@ -32,8 +44,26 @@ pub fn key(note: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, note)
 }
 
+pub fn ids(notes: &[NoteSeen]) -> Vec<Id> {
+    notes
+        .iter()
+        .map(|item| {
+            assert_eq!(item.key, key(item.note));
+            assert_eq!(item.pin, item.version.as_ref().and_then(Version::pin));
+            item.note
+        })
+        .collect()
+}
+
 pub fn named(note: Id) -> NoteNamed {
     NoteNamed { note }
+}
+
+pub fn diary_read(note: Id, reason: &str) -> DiaryReadArgs {
+    DiaryReadArgs {
+        note,
+        reason: reason.into(),
+    }
 }
 
 pub fn find(words: &str) -> FindArgs {
@@ -106,26 +136,10 @@ impl Notes {
         Notes { v, at: home() }
     }
 
-    pub fn with_runs(
-        others: Build,
-    ) -> (
-        Notes,
-        proofs_host::Steps,
-        proofs_host::running_pack::Runs,
-        LetIn,
-    ) {
-        use proofs_host::running_pack::{Runs, START};
-        use proofs_host::{Steered, Steps};
-
-        let runs = Runs::of(pack_notes::PACK);
-        let others = others.with_pack(runs.declaration(), runs.clone());
-        let steps = Steps::default();
-        let mut notes = Self::with_body(others, Steered::new(body(), steps.clone()));
-        notes.v.never_ask_for_reversible_work();
-        let agent = notes.v.let_in_agent("Robin", Some(notes.at));
-        notes.v.name_agent(agent.person);
-        notes.grant(agent, &[START]);
-        (notes, steps, runs, agent)
+    pub fn peer(&mut self) -> Self {
+        let mut v = self.v.pair_a_second_machine();
+        self.v.give_a_full_copy(&mut v);
+        Self { v, at: self.at }
     }
 
     pub fn member(&mut self, label: &str) -> LetIn {
@@ -135,6 +149,28 @@ impl Notes {
     pub fn call<T: Serialize, O: DeserializeOwned>(&mut self, who: Who, verb: Name, args: &T) -> O {
         let key = who.map(|who| who.key);
         self.v.done_by(key, verb, args, self.at)
+    }
+
+    pub fn read_request(&mut self, who: Who, verb: &Name, input: &ActInput) -> CallReq {
+        let now = self.v.now();
+        let call = CallId::of(&[&now.to_be_bytes(), verb.as_str().as_bytes(), &input.args]);
+        let presented = match who {
+            Some(reader) => self.v.proof_of(call, &reader.key),
+            None => self
+                .v
+                .host()
+                .gate()
+                .present_signing_key(call, times(now))
+                .unwrap(),
+        };
+        CallReq {
+            call,
+            verb: verb.clone(),
+            input: input.encode(),
+            presented,
+            for_whom: None,
+            place: self.at,
+        }
     }
 
     pub fn set_kind(&mut self, row: &RowKey, key: Name, value: Value) -> CallAnswer {
@@ -163,8 +199,19 @@ impl Notes {
     }
 
     #[track_caller]
-    pub fn no(&mut self, who: Who, verb: Name, args: &impl Serialize) -> Name {
-        refused(self.answer(who, verb, args)).word
+    pub fn refusal(&mut self, who: Who, verb: Name, args: &impl Serialize) -> Refusal {
+        refused(self.answer(who, verb, args))
+    }
+
+    #[track_caller]
+    pub fn refuses(&mut self, who: Who, verb: Name, args: &impl Serialize, word: Name) {
+        let refusal = self.refusal(who, verb.clone(), args);
+        assert_eq!(refusal.word, word, "{who:?} {verb}: {}", refusal.why);
+    }
+
+    #[track_caller]
+    pub fn no_such_note(&mut self, who: Who, verb: Name, args: &impl Serialize) {
+        self.refuses(who, verb, args, pack_notes::words::NO_SUCH_NOTE);
     }
 
     pub fn source(&mut self, text: &str, level: u8, origin: &[u8]) -> RowKey {
@@ -179,6 +226,17 @@ impl Notes {
             occurred: None,
         };
         self.v.owner_at(PUT_RECORD, &put, self.at)
+    }
+
+    pub fn replace_from(&mut self, note: Id, pin: OpId, source: RowKey, text: &str) {
+        let change = DocumentEditForm::replace(
+            EntityId(note),
+            text.into(),
+            Some(Version::of([pin])),
+            Source::UserStated,
+            vec![source],
+        );
+        let _: DocumentEdited = self.v.owner_at(EDIT_DOCUMENT, &change, self.at);
     }
 
     pub fn create(&mut self, who: Who, note: &CreateArgs) -> Created {
@@ -199,15 +257,12 @@ impl Notes {
 
     pub fn status(&mut self, who: Who, verb: Name, note: Id) -> Status {
         let state: NoteState = self.call(who, verb, &named(note));
+        assert_eq!(state.note, note);
         state.status
     }
 
     pub fn diary(&mut self, who: Who, note: Id, reason: &str) -> DiaryRead {
-        let args = DiaryReadArgs {
-            note,
-            reason: reason.into(),
-        };
-        self.call(who, verbs::DIARY_READ, &args)
+        self.call(who, verbs::DIARY_READ, &diary_read(note, reason))
     }
 
     pub fn records(&mut self, who: Who, note: Id) -> Vec<ReadRecord> {
@@ -229,19 +284,30 @@ impl Notes {
     }
 
     pub fn listed(&mut self, who: Who) -> Vec<Id> {
-        self.list(who, &ListArgs::default())
-            .into_iter()
-            .map(|note| note.note)
-            .collect()
+        ids(&self.list(who, &ListArgs::default()))
+    }
+
+    pub fn matches(&mut self, who: Who, words: &str) -> Vec<NoteSeen> {
+        let hits: Vec<NoteFound> = self.call(who, verbs::FIND, &find(words));
+        hits.into_iter().map(|hit| hit.note).collect()
     }
 
     pub fn found(&mut self, who: Who, words: &str) -> Vec<Id> {
-        let hits: Vec<NoteFound> = self.call(who, verbs::FIND, &find(words));
-        hits.into_iter().map(|hit| hit.note.note).collect()
+        ids(&self.matches(who, words))
     }
 
     pub fn view(&mut self, who: Who, note: Id) -> BriefView {
         self.call(who, verbs::BRIEF_VIEW, &named(note))
+    }
+
+    pub fn archived(&mut self, who: Who, note: Id) -> BriefView {
+        let view: BriefView = self.call(who, verbs::ARCHIVED_VIEW, &named(note));
+        assert_eq!((view.note.note, view.note.status), (note, Status::Archived));
+        view
+    }
+
+    pub fn snapshot(&mut self) -> BTreeMap<RowKey, Row> {
+        self.v.rows_and_reopen().into_iter().collect()
     }
 
     pub fn rows(&mut self, table: Name) -> usize {

@@ -1,8 +1,8 @@
 use crate::laboratory::*;
 use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET, SET_AT_ROW};
+use core_grant::words::MISSING_POWER;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
-use pack_notes::forms::*;
 use pack_notes::{keys, kinds, verbs, words};
 use proofs_host::{log_place, setting_key_power};
 
@@ -43,15 +43,9 @@ fn default_locked_access_log_off_writes_zero_access_records() {
     let later = n.write(writer, &note("diary", "Wednesday", TEXT));
     assert_eq!(n.listed(guest), [later]);
     assert!(!n.found(guest, "orchard").contains(&diary));
-    assert_eq!(
-        n.no(guest, verbs::BRIEF_VIEW, &named(diary)),
-        words::NO_SUCH_NOTE
-    );
-    let args = DiaryReadArgs {
-        note: diary,
-        reason: "curious".into(),
-    };
-    assert_eq!(n.no(guest, verbs::DIARY_READ, &args), words::NO_SUCH_NOTE);
+    n.no_such_note(guest, verbs::BRIEF_VIEW, &named(diary));
+    let args = diary_read(diary, "curious");
+    n.no_such_note(guest, verbs::DIARY_READ, &args);
     for reason in ["", "checking on her mood"] {
         open(&mut n, None, diary, reason);
         check(&mut n, writer, diary, &[]);
@@ -82,9 +76,8 @@ fn enabled_locked_access_log_records_non_writer_opens_with_optional_reason_at_ro
     let later = n.write(writer, &note("diary", "By kind", TEXT));
 
     let on = row_log(watched, true);
-    let missing = core_grant::words::MISSING_POWER;
-    assert_eq!(n.no(writer, SET_AT_ROW, &on), missing);
-    assert_ne!(n.no(guest, SET_AT_ROW, &on), missing);
+    n.refuses(writer, SET_AT_ROW, &on, MISSING_POWER);
+    assert_ne!(n.refusal(guest, SET_AT_ROW, &on).word, MISSING_POWER);
     n.grant(bea, &[SET, power]);
     let set = n.answer(writer, SET_AT_ROW, &on);
     n.v.done_or_confirmed(set, &SET_AT_ROW);
@@ -116,14 +109,13 @@ fn enabled_locked_access_log_records_non_writer_opens_with_optional_reason_at_ro
     assert!(n.listed(writer).contains(&watched));
     assert!(n.found(writer, "orchard").contains(&watched));
     check(&mut n, writer, watched, &two);
-    let forged = DiaryReadArgs {
-        note: watched,
-        reason: "forged".into(),
-    };
+    let forged = diary_read(watched, "forged");
     for who in [None, guest] {
-        assert_eq!(
-            n.no(who, verbs::LOCKED_ACCESS_RECORD, &forged),
-            words::NO_SUCH_ENTRY
+        n.refuses(
+            who,
+            verbs::LOCKED_ACCESS_RECORD,
+            &forged,
+            words::NO_SUCH_ENTRY,
         );
     }
     check(&mut n, writer, watched, &two);
@@ -140,21 +132,13 @@ fn enabled_locked_access_log_records_non_writer_opens_with_optional_reason_at_ro
         open(&mut n, who, public, "public");
     }
     check(&mut n, writer, public, &[]);
-    for sealed in [false, true] {
-        if sealed {
-            n.status(writer, verbs::SEAL, reflection);
-        }
-        let review = n.for_review();
-        assert_eq!(review.iter().any(|item| item.note == reflection), sealed);
-        let review_verb = verbs::REVIEW_NEXT;
-        let record = [(owner, review_verb.as_str())];
-        check(
-            &mut n,
-            writer,
-            reflection,
-            if sealed { &record } else { &[] },
-        );
-    }
+    let in_review = |n: &mut Notes| n.for_review().iter().any(|item| item.note == reflection);
+    assert!(!in_review(&mut n));
+    check(&mut n, writer, reflection, &[]);
+    n.status(writer, verbs::SEAL, reflection);
+    assert!(in_review(&mut n));
+    let review = verbs::REVIEW_NEXT;
+    check(&mut n, writer, reflection, &[(owner, review.as_str())]);
     n.v.put_setting(keys::KIND_LEVEL, Value::Text("writer_only".into()));
     open(&mut n, guest, later, "covering for her");
     check(&mut n, writer, later, &[(cal.person.0, "covering for her")]);
@@ -173,7 +157,7 @@ fn writer_clears_diary_reads_in_one_call_and_unauthorized_callers_cannot_read_or
     let other = n.write(writer, &locked("diary", "Friday", TEXT));
     let archived = n.write(writer, &note("handoff", "Old", TEXT));
     n.status(writer, verbs::ARCHIVE, archived);
-    let _: BriefView = n.call(writer, verbs::ARCHIVED_VIEW, &named(archived));
+    n.archived(writer, archived);
     for (note, reason) in [(diary, ""), (diary, "audit reason"), (other, "keep me")] {
         open(&mut n, None, note, reason);
     }
@@ -183,7 +167,7 @@ fn writer_clears_diary_reads_in_one_call_and_unauthorized_callers_cannot_read_or
     assert_eq!(n.rows(kinds::READ_RECORD), 4);
     for who in [Some(cal), None] {
         for verb in [verbs::DIARY_READS, verbs::DIARY_CLEAR_READS] {
-            assert_eq!(n.no(who, verb, &named(diary)), words::NO_SUCH_NOTE);
+            n.no_such_note(who, verb, &named(diary));
         }
     }
     check(&mut n, writer, diary, &first);

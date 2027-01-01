@@ -47,11 +47,7 @@ impl Notes {
             order: Some(order),
             ..Default::default()
         };
-        self.at(at)
-            .list(who, &args)
-            .iter()
-            .map(|row| row.note)
-            .collect()
+        ids(&self.at(at).list(who, &args))
     }
     fn row(&mut self, at: Place) -> RowKey {
         let rows = self.v.rows_and_reopen();
@@ -77,10 +73,12 @@ fn a_registration_at_the_root_keeps_its_key_and_stands_for_a_company_that_made_n
     n.register(None, acme, Level::WriterOnly);
     for away in [birch, root] {
         assert_eq!(n.level(None, away), None);
-        let word = n
-            .at(away)
-            .no(None, verbs::CREATE, &note(BRIEF, "Plan", "Plan"));
-        assert_eq!(word, words::KIND_UNKNOWN);
+        n.at(away).refuses(
+            None,
+            verbs::CREATE,
+            &note(BRIEF, "Plan", "Plan"),
+            words::KIND_UNKNOWN,
+        );
     }
     n.register(None, root, Level::Vault);
     assert_eq!(
@@ -103,21 +101,17 @@ fn a_registration_at_the_root_keeps_its_key_and_stands_for_a_company_that_made_n
         kind: Some(BRIEF.into()),
         ..ListArgs::default()
     };
-    let by_name = n.at(root).list(None, &named);
-    let by_name: Vec<Id> = by_name.iter().map(|one| one.note).collect();
-    assert_eq!(by_name, [at_birch, at_root]);
+    assert_eq!(ids(&n.at(root).list(None, &named)), [at_birch, at_root]);
 
     n.register(None, birch, Level::Relationship);
     let other = kind(BRIEF, Level::Vault);
-    assert_eq!(
-        n.at(birch).no(None, verbs::KIND_REGISTER, &other),
-        words::REFUSED_BY_RULE
-    );
+    n.at(birch)
+        .refuses(None, verbs::KIND_REGISTER, &other, words::REFUSED_BY_RULE);
     let key = n.row(acme);
     let archive = KindNamed { kind: BRIEF.into() };
     let _: KindNamed = n.at(acme).call(None, verbs::KIND_ARCHIVE, &archive);
     n.at(acme)
-        .no(None, verbs::CREATE, &note(BRIEF, "Plan", "Plan"));
+        .refusal(None, verbs::CREATE, &note(BRIEF, "Plan", "Plan"));
     n.brief(None, "Birch goes on", birch);
     n.register(None, acme, Level::WriterOnly);
     assert_eq!(
@@ -146,10 +140,7 @@ fn the_owners_page_leaves_out_what_a_second_lead_keeps_for_himself_and_is_filled
     let (written, edited) = (ListOrder::Written, ListOrder::Edited);
     assert_eq!(n.page(None, root, 8, written), [his, two, one, owners]);
     n.set_level("writer_only", birch);
-    let text = "at dusk".into();
-    let _: Edited = n
-        .at(acme)
-        .call(Some(ada), verbs::EDIT, &EditArgs { note: one, text });
+    n.at(acme).edit(Some(ada), one, "at dusk");
     for (order, page) in [(written, [two, one, owners]), (edited, [one, two, owners])] {
         for count in [1, 2, 3, 8] {
             let shown = &page[..page.len().min(count)];
@@ -164,7 +155,7 @@ fn the_owners_page_leaves_out_what_a_second_lead_keeps_for_himself_and_is_filled
     assert!(n.page(Some(cal), birch, 8, written).is_empty());
     for (who, away) in [(ada, birch), (bob, acme)] {
         let away = n.at(away);
-        away.no(Some(who), verbs::LIST, &ListArgs::default());
-        away.no(Some(who), verbs::KIND_LIST, &Nothing {});
+        away.refusal(Some(who), verbs::LIST, &ListArgs::default());
+        away.refusal(Some(who), verbs::KIND_LIST, &Nothing {});
     }
 }

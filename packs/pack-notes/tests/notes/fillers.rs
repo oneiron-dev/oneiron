@@ -151,7 +151,17 @@ fn notes_artifact_versions_lists_real_edits_and_carry_remaps_spans() {
 
 #[test]
 fn notes_pad_open_checks_agent_run_and_board_section_honors_who_filter() {
-    let (mut n, steps, runs, agent) = Notes::with_runs(with_board());
+    use proofs_host::running_pack::{Runs, START};
+    use proofs_host::{Steered, Steps};
+
+    let runs = Runs::of(PACK);
+    let others = with_board().with_pack(runs.declaration(), runs.clone());
+    let steps = Steps::default();
+    let mut n = Notes::with_body(others, Steered::new(body(), steps.clone()));
+    n.v.never_ask_for_reversible_work();
+    let agent = n.v.let_in_agent("Robin", Some(n.at));
+    n.v.name_agent(agent.person);
+    n.grant(agent, &[START]);
     let explicit = PadOpenArgs {
         run: id("owner's run"),
     };

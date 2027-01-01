@@ -8,7 +8,7 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{OwnerAccess, TABLE_ENTITY, TABLE_OWNER_ACCESS};
 use core_pack_api::rows::scope::{Moment, level};
-use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt, HookDecl,
     HookOutcome, HookPoint, OutcomeKind, Pin, VerbPattern, VerbSelector, Version,
@@ -65,10 +65,6 @@ fn measured_notes() -> Notes {
     n
 }
 
-fn ids(notes: &[NoteSeen]) -> Vec<Id> {
-    notes.iter().map(|item| item.note).collect()
-}
-
 fn project(n: &mut Notes, name: &str) -> Who {
     n.at = n.v.start_project(name, proofs_host::log_place().world);
     let writer = n.member(name);
@@ -89,15 +85,10 @@ fn writer_only_is_consistent_across_reads_and_filtering_precedes_pagination() {
         locked("diary", "Private 1", "orchard secret one"),
         locked("diary", "Private 2", "orchard secret two"),
     ]
-    .map(|entry| {
-        n.write(
-            writer,
-            &CreateArgs {
-                tags: vec!["shared".into()],
-                about: vec![target],
-                ..entry
-            },
-        )
+    .map(|mut entry| {
+        entry.tags.push("shared".into());
+        entry.about.push(target);
+        n.write(writer, &entry)
     });
 
     let public = [sun, soil, water];
@@ -110,8 +101,7 @@ fn writer_only_is_consistent_across_reads_and_filtering_precedes_pagination() {
         ..unfiltered
     };
     assert_eq!(all, n.list(writer, &off));
-    let found: Vec<NoteFound> = n.call(writer, verbs::FIND, &find("orchard"));
-    for seen in [all, found.into_iter().map(|hit| hit.note).collect()] {
+    for seen in [all, n.matches(writer, "orchard")] {
         assert_eq!(seen.len(), expected.len());
         let flags = seen.iter().map(|s| (s.note, s.writer_only));
         assert_eq!(flags.collect::<BTreeSet<_>>(), expected);
@@ -150,25 +140,15 @@ fn writer_only_is_consistent_across_reads_and_filtering_precedes_pagination() {
         args.since = Some(Moment(0));
         check(&args, &public);
     }
-    check(
-        &ListArgs {
-            about: Some(target),
-            ..only_public.clone()
-        },
-        &public,
-    );
-    check(
-        &ListArgs {
-            kind: Some("diary".into()),
-            ..only_public.clone()
-        },
-        &public[..1],
-    );
-    let tagged = ListArgs {
-        tag: Some("shared".into()),
-        count: Some(2),
-        ..only_public
-    };
+    let mut by_subject = only_public.clone();
+    by_subject.about = Some(target);
+    check(&by_subject, &public);
+    let mut by_kind = only_public.clone();
+    by_kind.kind = Some("diary".into());
+    check(&by_kind, &public[..1]);
+    let mut tagged = only_public;
+    tagged.tag = Some("shared".into());
+    tagged.count = Some(2);
     check(&tagged, &public[..2]);
 }
 
@@ -259,7 +239,7 @@ fn indexed_list_measures_only_matching_public_rows_and_logs_no_owner_opens() {
                 assert!(dep.place.is_inside(&n.at), "{:?}", dep.place);
                 assert!(!excluded(&dep.key), "{:?}", dep.key);
             }
-            let rows: BTreeMap<RowKey, Row> = n.v.rows_and_reopen().into_iter().collect();
+            let rows = n.snapshot();
             assert!(rows.keys().all(|k| k.table != TABLE_OWNER_ACCESS));
             let record: Measurement = rows[&measurement_key(&receipt.call)].read().unwrap();
             assert!(record.served.contains(&key(shown)));

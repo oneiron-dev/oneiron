@@ -97,7 +97,7 @@ fn age_and_review_keep_reader_restrictions_local_to_the_source() {
     );
 
     n.days(68);
-    let rows: BTreeMap<_, _> = n.v.rows_and_reopen().into_iter().collect();
+    let rows = n.snapshot();
     for id in [held, fresh] {
         let entity = &rows[&key(id)];
         assert_eq!(entity.kind, kinds::NOTE);
@@ -157,8 +157,8 @@ fn read_logs_and_archives_follow_their_source_across_projects() {
         n.diary(None, note, reason);
     }
     n.days(68);
-    let _: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(public_a));
-    let rows: BTreeMap<_, _> = n.v.rows_and_reopen().into_iter().collect();
+    n.archived(None, public_a);
+    let rows = n.snapshot();
     let sources = |k: &RowKey| {
         let lineage = &rows[&RowKey::new(TABLE_LINEAGE, encode(k))];
         postcard::take_from_bytes::<BTreeSet<RowKey>>(&lineage.body)
@@ -223,10 +223,7 @@ fn read_logs_and_archives_follow_their_source_across_projects() {
 
 #[test]
 fn archived_view_logs_only_successful_opens_including_calls_through_a_pack() {
-    use core_gate::core_body::part_a::memory::{DocumentEditForm, DocumentEdited, EDIT_DOCUMENT};
     use core_pack_api::decls::grant::{pack_holder, powers};
-    use core_pack_api::document::Version;
-    use core_pack_api::rows::memory::{EntityId, Source};
     use core_pack_api::rows::scope::level;
     use pack_notes::words;
     use proofs_host::{Build, calling_pack, decode};
@@ -259,14 +256,7 @@ fn archived_view_logs_only_successful_opens_including_calls_through_a_pack() {
         b"archived-view/sealed-source",
     );
     let text = "opening plus sealed addendum";
-    let edit = DocumentEditForm::replace(
-        EntityId(shared),
-        text.into(),
-        Some(Version::of([created.pin.unwrap()])),
-        Source::UserStated,
-        vec![source],
-    );
-    let _: DocumentEdited = n.v.owner_at(EDIT_DOCUMENT, &edit, n.at);
+    n.replace_from(shared, created.pin.unwrap(), source, text);
     assert_eq!(n.status(None, verbs::ARCHIVE, shared), Status::Archived);
 
     let nested = |n: &mut Notes, who, note| -> calling_pack::Called {
@@ -275,10 +265,7 @@ fn archived_view_logs_only_successful_opens_including_calls_through_a_pack() {
     };
     assert_eq!(n.rows(kinds::READ_RECORD), 0);
     for (reader, note) in [(cal, private), (cal, shared), (bea, shared)] {
-        assert_eq!(
-            n.no(Some(reader), verbs::ARCHIVED_VIEW, &named(note)),
-            words::NO_SUCH_NOTE
-        );
+        n.no_such_note(Some(reader), verbs::ARCHIVED_VIEW, &named(note));
         let result = nested(&mut n, reader, note);
         assert_eq!(
             result.refused.as_deref(),
@@ -287,12 +274,11 @@ fn archived_view_logs_only_successful_opens_including_calls_through_a_pack() {
         assert!(result.done.is_none());
         assert_eq!(n.rows(kinds::READ_RECORD), 0);
     }
-    let owner: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(shared));
+    let owner = n.archived(None, shared);
     assert_eq!(owner.text, text);
     assert_eq!(n.rows(kinds::READ_RECORD), 1);
-    let direct: BriefView = n.call(Some(bea), verbs::ARCHIVED_VIEW, &named(private));
+    let direct = n.archived(Some(bea), private);
     assert_eq!(direct.text, secret);
-    assert_eq!(direct.note.status, Status::Archived);
     assert!(direct.note.writer_only);
     assert_eq!(n.rows(kinds::READ_RECORD), 2);
     let result = nested(&mut n, bea, private);

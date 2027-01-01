@@ -1,17 +1,16 @@
 //! Reads project the document frontier beside the stable version of the stored entity.
+use super::kinds::{register, register_observation, registered, set};
 use super::laboratory::*;
 use core_gate::core_body::part_a::memory::{
-    self, DocumentAt, DocumentEditForm, DocumentEdited, DocumentReadForm, DocumentSeen, SearchHit,
-    SearchQuery, SeenRow,
+    self, DocumentAt, DocumentReadForm, DocumentSeen, SearchHit, SearchQuery, SeenRow,
 };
-use core_gate::types::{CallId, CallReq, Times};
+use core_gate::types::{CallId, CallReq};
 use core_pack_api::VerbMark;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::document::{DocumentId, OpId, Version};
-use core_pack_api::rows::memory::{EntityBody, EntityId, Source, TABLE_ENTITY};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use pack_notes::forms::*;
@@ -94,18 +93,15 @@ fn check_memory(n: &mut Notes, who: Who, note: Id, word: &str, expected: &Versio
 }
 
 fn check_notes(n: &mut Notes, who: Who, note: Id, expected: &Version) {
-    let found: Vec<NoteFound> = n.call(who, verbs::FIND, &find(TERM));
-    let mut views = vec![found.into_iter().map(|f| f.note).collect::<Vec<_>>()];
-    for order in [None, Some(ListOrder::Edited)] {
-        views.push(n.list(
-            who,
-            &ListArgs {
-                order,
-                ..Default::default()
-            },
-        ));
-    }
-    for rows in views {
+    let edited = ListArgs {
+        order: Some(ListOrder::Edited),
+        ..Default::default()
+    };
+    for rows in [
+        n.matches(who, TERM),
+        n.list(who, &ListArgs::default()),
+        n.list(who, &edited),
+    ] {
         let item = rows.into_iter().find(|s| s.note == note).unwrap();
         assert_eq!(item.key, key(note));
         assert_eq!(item.version.as_ref(), Some(expected));
@@ -167,11 +163,7 @@ fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
     let mut a = Notes::open();
     let writer = Some(a.member("Robin"));
     let (note, birth) = create(&mut a);
-    let mut b = Notes {
-        v: a.v.pair_a_second_machine(),
-        at: home(),
-    };
-    a.v.give_a_full_copy(&mut b.v);
+    let mut b = a.peer();
     // The paired machine's default signer isn't the owner; use a real member device.
     assert_eq!(read(&mut b, writer, note, None).pin, Some(birth));
     let left = edit(&mut a, None, note, "north willow before");
@@ -229,7 +221,7 @@ fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
 fn denied(n: &mut Notes, who: Who, note: Id, pin: OpId) {
     let mut refusal = |target| {
         let args = request(target, None);
-        proofs_host::refused(n.answer(who, memory::READ_DOCUMENT_AT, &args))
+        n.refusal(who, memory::READ_DOCUMENT_AT, &args)
     };
     let absent = refusal(id("absent"));
     assert_eq!(absent.word, Name::new("memory.not_shown"));
@@ -277,14 +269,7 @@ fn a_new_edit_from_an_inaccessible_source_invalidates_a_previously_good_pin() {
     let source = n.source(secret, level::SEALED, b"tk1/source");
     let hidden: Option<SeenRow> = n.call(reader, memory::READ_ROW, &source);
     assert!(hidden.is_none(), "fixture must have an inaccessible source");
-    let change = DocumentEditForm::replace(
-        EntityId(note),
-        format!("{TERM} {secret}"),
-        Some(Version::of([old])),
-        Source::UserStated,
-        vec![source],
-    );
-    let _written: DocumentEdited = n.v.owner_at(memory::EDIT_DOCUMENT, &change, n.at);
+    n.replace_from(note, old, source, &format!("{TERM} {secret}"));
     let current = read(&mut n, None, note, None);
     assert!(current.text.contains(secret));
     assert_ne!(current.pin, Some(old));
@@ -376,28 +361,9 @@ fn compare_reads(
     who: Who,
     calls: &[(Name, core_pack_api::ActInput)],
 ) -> Vec<Vec<u8>> {
-    let now = Moment(n.v.now());
-    let times = Times {
-        recording: now,
-        authority: now,
-    };
     let requests: Vec<_> = calls
         .iter()
-        .map(|(verb, input)| {
-            let call = CallId::of(&[&now.0.to_be_bytes(), verb.as_str().as_bytes(), &input.args]);
-            let presented = match who {
-                Some(reader) => n.v.proof_of(call, &reader.key),
-                None => n.v.host().gate().present_signing_key(call, times).unwrap(),
-            };
-            CallReq {
-                call,
-                verb: verb.clone(),
-                input: input.encode(),
-                presented,
-                for_whom: None,
-                place: n.at,
-            }
-        })
+        .map(|(verb, input)| n.read_request(who, verb, input))
         .collect();
     let answers = n.v.host().recall_reads(&requests, &|_, _| || {}).unwrap();
     assert_eq!(answers.len(), calls.len());
@@ -421,25 +387,16 @@ fn parallel_recall_reads_match_gate_for_registered_custom_and_shipped_kinds() {
     let mut n = Notes::open();
     let bea = n.member("Bea");
     n.grant(bea, &[verbs::REVIEW_NEXT]);
-    let memo = kind("memo", Level::Vault);
-    let mut observation = kind("observation", Level::Relationship);
-    observation.extraction = Extraction::Allowed;
-    for args in [&memo, &observation] {
-        let _: KindNamed = n.call(None, verbs::KIND_REGISTER, args);
-    }
+    register(&mut n, "memo");
+    register_observation(&mut n);
     // The unsealed memo needs its row to allow extraction. Observation ships at relationship.
-    let registered: Vec<KindSeen> = n.call(None, verbs::KINDS, &Nothing {});
+    let kinds: Vec<KindSeen> = n.call(None, verbs::KINDS, &Nothing {});
     for (name, key, value) in [
         ("memo", keys::KIND_EXTRACTION, "allowed"),
         ("observation", keys::KIND_LEVEL, "vault"),
     ] {
-        let kind = registered.iter().find(|k| k.kind == name).unwrap();
-        super::kinds::set(
-            &mut n,
-            kind.key.as_ref().unwrap(),
-            key,
-            Value::Text(value.into()),
-        );
+        let row = registered(&kinds, name);
+        set(&mut n, row, key, Value::Text(value.into()));
     }
     let ids = [
         n.write(None, &note("memo", "Width", "one metre")),
@@ -477,70 +434,24 @@ fn parallel_recall_reads_match_gate_for_registered_custom_and_shipped_kinds() {
     }
 }
 
-// Host::gate() is read-only. Open the same compiled pack on a real in-memory Gate
-// to drive the mutable, zero-write evaluator used by the WS door.
 mod subscriptions {
     use super::*;
     use core_gate::Gate;
-    use core_gate::call::{BoundKey, ReadDeps, SubscriptionEval};
-    use core_gate::open::{OpenArgs, Start, StoreAt};
-    use core_gate::types::Ports;
-    use core_pack_api::rows::scope::Place;
+    use core_gate::call::{ReadDeps, SubscriptionEval};
     use proofs_host::frame;
-    use std::sync::Arc;
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn write(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>, place: Place) -> Vec<u8> {
+    fn write(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>) -> Vec<u8> {
+        let at = times(ms);
         let call = CallId::of(&[b"tk1", &ms.to_be_bytes()]);
         let req = CallReq {
             call,
             verb: verb.clone(),
             input: frame(args),
-            place,
+            place: home(),
             for_whom: None,
-            presented: gate.present_signing_key(call, at(ms)).unwrap(),
+            presented: gate.present_signing_key(call, at).unwrap(),
         };
-        done(gate.call(req, at(ms)), &verb).0
-    }
-
-    fn fixture() -> (Gate, BoundKey, Id, OpId) {
-        let decl = pack_notes::declaration();
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Default::default(),
-            compiled: vec![decl.clone()],
-            bodies: vec![Arc::new(pack_notes::body())],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Robin".into(),
-            times: at(1_000),
-        })
-        .unwrap();
-        write(
-            &mut gate,
-            1_010,
-            core_pack::verbs::INSTALL,
-            decl.encode(),
-            core_vault::log::log_place(),
-        );
-        let report = gate.tick(at(1_110), Default::default());
-        assert!(
-            report.refused.is_empty(),
-            "pack activation: {:?}",
-            report.refused
-        );
-        let args = encode(&note("observation", "State", BIRTH));
-        let made: Created = decode(&write(&mut gate, 1_120, verbs::CREATE, args, home()));
-        let call = CallId::of(&[b"tk1-owner"]);
-        let proof = gate.present_signing_key(call, at(1_130)).unwrap();
-        let owner = gate.bind_key(call, &proof, at(1_130)).unwrap();
-        (gate, owner, made.note, made.pin.unwrap())
+        done(gate.call(req, at), &verb).0
     }
 
     fn projection(verb: &Name, bytes: &[u8]) -> Vec<(RowKey, Option<Version>)> {
@@ -576,20 +487,22 @@ mod subscriptions {
 
     #[test]
     fn document_edits_wake_all_four_reads_and_change_their_payloads() {
-        let (mut gate, owner, note, birth) = fixture();
-        let mut watches = [
-            (memory::READ_ROW, encode(&key(note))),
-            (memory::SEARCH, encode(&query(TERM))),
-            (verbs::LIST, encode(&ListArgs::default())),
-            (verbs::FIND, encode(&find(TERM))),
-        ]
-        .map(|(verb, args)| (verb, frame(args), ReadDeps::default(), None));
-        let mut refresh = |gate: &mut Gate, ms, pin: Option<OpId>, change: Option<_>| {
-            let expected: Vec<_> = pin
-                .into_iter()
-                .map(|p| (key(note), Some(Version::of([p]))))
-                .collect();
-            for (verb, input, deps, last) in &mut watches {
+        let mut n = Notes::open();
+        let (note, birth) = create(&mut n);
+        n.v.with_subscriber(None, |gate, owner, bound| {
+            let start = bound.recording.0;
+            let mut watches = [
+                (memory::READ_ROW, encode(&key(note))),
+                (memory::SEARCH, encode(&query(TERM))),
+                (verbs::LIST, encode(&ListArgs::default())),
+                (verbs::FIND, encode(&find(TERM))),
+            ]
+            .map(|(verb, args)| (verb, frame(args), ReadDeps::default(), None));
+            let mut refresh = |gate: &mut Gate, ms, pin: Option<OpId>, change: Option<_>| {
+                let expected: Vec<_> = pin
+                    .into_iter()
+                    .map(|p| (key(note), Some(Version::of([p]))))
+                    .collect();
                 if let Some(before) = change {
                     let feed = gate.feed_items_since(before);
                     if let Some(pin) = pin {
@@ -599,46 +512,47 @@ mod subscriptions {
                             [note.to_stored(), pin.0.to_stored()].concat(),
                         );
                         let item = feed.iter().find(|f| f.entry.key == op).unwrap();
-                        assert!(deps.matches_item(item), "{verb} missed edit");
+                        for (verb, _, deps, _) in &watches {
+                            assert!(deps.matches_item(item), "{verb} missed edit");
+                        }
                     } else {
-                        assert!(deps.matches_any(&feed), "{verb} missed archive");
+                        for (verb, _, deps, _) in &watches {
+                            assert!(deps.matches_any(&feed), "{verb} missed archive");
+                        }
                     }
                 }
+                for (verb, input, deps, last) in &mut watches {
+                    let seq = gate.seq();
+                    let eval =
+                        gate.eval_subscription_read(owner, verb, input.clone(), home(), times(ms));
+                    assert_eq!(gate.seq(), seq, "subscriptions never commit");
+                    let SubscriptionEval::Done {
+                        output,
+                        partial: false,
+                        deps: next,
+                    } = eval
+                    else {
+                        panic!("{verb} incomplete read: {eval:?}");
+                    };
+                    assert_eq!(projection(verb, &output), expected, "{verb}");
+                    assert_ne!(last.as_ref(), Some(&output), "{verb} would deduplicate");
+                    *last = Some(output);
+                    *deps = next;
+                }
+            };
+            refresh(gate, start + 10, Some(birth), None);
+            for (ms, text) in [(start + 20, FIRST), (start + 40, LAST)] {
                 let seq = gate.seq();
-                let eval = gate.eval_subscription_read(&owner, verb, input.clone(), home(), at(ms));
-                assert_eq!(gate.seq(), seq, "subscriptions never commit");
-                let SubscriptionEval::Done {
-                    output,
-                    partial: false,
-                    deps: next,
-                } = eval
-                else {
-                    panic!("{verb} incomplete read: {eval:?}");
-                };
-                assert_eq!(projection(verb, &output), expected, "{verb}");
-                assert_ne!(last.as_ref(), Some(&output), "{verb} would deduplicate");
-                *last = Some(output);
-                *deps = next;
+                let args = encode(&EditArgs {
+                    note,
+                    text: text.into(),
+                });
+                let wrote: Edited = decode(&write(gate, ms, verbs::EDIT, args));
+                refresh(gate, ms + 1, Some(wrote.pin.unwrap()), Some(seq));
             }
-        };
-        refresh(&mut gate, 1140, Some(birth), None);
-        for (ms, text) in [(1150, FIRST), (1170, LAST)] {
             let seq = gate.seq();
-            let args = encode(&EditArgs {
-                note,
-                text: text.into(),
-            });
-            let wrote: Edited = decode(&write(&mut gate, ms, verbs::EDIT, args, home()));
-            refresh(&mut gate, ms + 1, Some(wrote.pin.unwrap()), Some(seq));
-        }
-        let seq = gate.seq();
-        write(
-            &mut gate,
-            1200,
-            verbs::ARCHIVE,
-            encode(&named(note)),
-            home(),
-        );
-        refresh(&mut gate, 1201, None, Some(seq));
+            write(gate, start + 70, verbs::ARCHIVE, encode(&named(note)));
+            refresh(gate, start + 71, None, Some(seq));
+        });
     }
 }

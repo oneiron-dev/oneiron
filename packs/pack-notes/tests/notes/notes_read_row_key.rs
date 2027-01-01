@@ -1,29 +1,20 @@
 //! Read answers carry each note's exact entity row key, and none of a note the caller may not see. The file holds a copy of
 //! the pack's pin, which the landing writes with the pin itself.
 
+use crate::laboratory::{Notes, Who, id, key, locked, note};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Place;
-use crate::laboratory::{Notes, Who, id, key, locked, note};
-use pack_notes::forms::*;
-use pack_notes::{declaration, verbs};
+use pack_notes::declaration;
 
 const PIN: &str = "0.20.0 f503935b950417bf57fcab6a75c20928d264616aa143ee02f93b934ff129204d";
 
-/// The notes the caller is shown by the list and by a search, each under its own key.
 fn seen(notes: &mut Notes, who: Who, words: &str) -> Vec<Id> {
-    let listed: Vec<NoteSeen> = notes.call(who, verbs::LIST, &ListArgs::default());
-    assert!(listed.iter().all(|note| note.key == key(note.note)));
-    let mut ids: Vec<Id> = listed.iter().map(|note| note.note).collect();
+    let mut ids = notes.listed(who);
     ids.sort();
-    let args = FindArgs {
-        words: words.into(),
-        kind: None,
-        count: None,
-    };
-    let found: Vec<NoteFound> = notes.call(who, verbs::FIND, &args);
-    assert!(found.iter().all(|hit| hit.note.key == key(hit.note.note)));
-    assert!(found.iter().all(|hit| ids.contains(&hit.note.note)));
+    let mut found = notes.found(who, words);
+    found.sort();
+    assert_eq!(found, ids);
     ids
 }
 
@@ -39,16 +30,10 @@ fn a_caller_with_no_sight_of_a_note_gets_no_key_of_it_from_list_or_find() {
     both.sort();
     assert_eq!(seen(&mut notes, bea, words), both);
 
-    let review: Vec<NoteForReview> =
-        notes.call(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default());
+    let review = notes.for_review();
     let keys: Vec<_> = review.iter().map(|item| &item.key).collect();
     assert_eq!(keys, [&key(shown)]);
-    let reason = "checking the private note".into();
-    let args = DiaryReadArgs {
-        note: hidden,
-        reason,
-    };
-    let read: DiaryRead = notes.call(None, verbs::DIARY_READ, &args);
+    let read = notes.diary(None, hidden, "checking the private note");
     assert_eq!(read.note.key, key(hidden));
 
     notes.at = Place::whole_world(id("elsewhere"));

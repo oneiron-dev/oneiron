@@ -2,7 +2,9 @@
 
 use super::archive::{aging, proposals, reviewer};
 use super::fillers::{line, with_artifacts, with_board};
+use super::kinds::{register, registered};
 use crate::laboratory::*;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::BlobHash;
@@ -10,19 +12,21 @@ use pack_context_board::verbs::FRAME_PEEK;
 use pack_notes::forms::*;
 use pack_notes::note_kinds::Level;
 use pack_notes::{PACK, jobs, keys, kinds, verbs, words};
-use proofs_host::{Build, done, models::encode, openings::plain, refused};
+use proofs_host::{Build, done, models::encode, openings::plain};
 
 const TEXT: &str = "water the seedlings before noon";
+
+fn handoff(origin: &[u8]) -> CreateArgs {
+    let mut entry = note("handoff", "Shift", TEXT);
+    entry.origin = Some(origin.to_vec());
+    entry
+}
 
 #[test]
 fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_restore_and_a_seal_is_set_once()
  {
     let mut n = Notes::open();
-    let origin = Some(b"transcript 1".to_vec());
-    let landing = CreateArgs {
-        origin,
-        ..note("handoff", "Shift", TEXT)
-    };
+    let landing = handoff(b"transcript 1");
     let id = n.write(None, &landing);
     n.v.reopen();
     assert_eq!(
@@ -35,14 +39,10 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
     }
     assert_eq!(n.status(None, verbs::ARCHIVE, id), Status::Archived);
     assert!(n.listed(None).is_empty() && n.found(None, "seedlings").is_empty());
-    let archived = refused(n.answer(None, verbs::BRIEF_VIEW, &named(id)));
+    let archived = n.refusal(None, verbs::BRIEF_VIEW, &named(id));
     assert_eq!(archived.word, words::ARCHIVED);
     assert!(archived.why.contains(verbs::ARCHIVED_VIEW.as_str()));
-    let view: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
-    assert_eq!(
-        (view.note.status, view.text.as_str()),
-        (Status::Archived, TEXT)
-    );
+    assert_eq!(n.archived(None, id).text, TEXT);
     assert_eq!(n.status(None, verbs::RESTORE, id), Status::Sealed);
     assert_eq!(n.listed(None), [id]);
 }
@@ -127,7 +127,7 @@ fn default_and_approved_lists_match_a_full_scan_without_reading_the_vault() {
         };
         let expected = n.list(None, &scan);
         if args.approved_only {
-            let ids: Vec<_> = expected.iter().map(|item| item.note).collect();
+            let ids = ids(&expected);
             assert_eq!(ids, approved.iter().rev().copied().collect::<Vec<_>>());
         } else {
             assert_eq!(expected.len(), 64);
@@ -161,10 +161,7 @@ fn default_and_approved_lists_match_a_full_scan_without_reading_the_vault() {
 #[test]
 fn named_origin_replay_reports_standing_note_bytes_not_retry_input_bytes() {
     let mut n = Notes::open();
-    let mut landing = CreateArgs {
-        origin: Some(b"transcript".to_vec()),
-        ..note("handoff", "Shift", TEXT)
-    };
+    let mut landing = handoff(b"transcript");
     let note = n.write(None, &landing);
     let text = "café at noon";
     let standing = n.edit(None, note, text);
@@ -174,6 +171,20 @@ fn named_origin_replay_reports_standing_note_bytes_not_retry_input_bytes() {
     assert_eq!(replay.bytes, text.len() as u64);
 }
 
+fn mark(pad: Id, line: u32, mark: Mark) -> PadMarkArgs {
+    PadMarkArgs {
+        pad,
+        line,
+        mark: Some(mark),
+        pin: false,
+    }
+}
+
+fn open_pad(n: &mut Notes, who: Who, run: &str) -> Id {
+    let opened: PadState = n.call(who, verbs::PAD_OPEN, &PadOpenArgs { run: id(run) });
+    opened.pad
+}
+
 #[test]
 fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() {
     use core_pack_api::rows::memory::{EntityId, document_op_key};
@@ -181,8 +192,7 @@ fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() 
 
     let mut n = Notes::open();
     let writer = Some(n.member("Bea"));
-    let opened: PadState = n.call(writer, verbs::PAD_OPEN, &PadOpenArgs { run: id("run") });
-    let pad = opened.pad;
+    let pad = open_pad(&mut n, writer, "run");
     let line = line(pad, TEXT, None);
     let written: PadState = n.call(writer, verbs::PAD_LINE, &line);
     assert_eq!(written.lines, 1);
@@ -192,14 +202,9 @@ fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() 
     let edit = document_op_key(EntityId(pad), pin);
     n.v.hold_rows(&[edit], Readers::named([]));
     assert!(n.listed(writer).contains(&pad));
-    assert_eq!(n.no(writer, verbs::PAD_LINE, &line), words::NO_SUCH_NOTE);
-    let mark = PadMarkArgs {
-        pad,
-        line: 0,
-        mark: Some(Mark::Keep),
-        pin: false,
-    };
-    assert_eq!(n.no(writer, verbs::PAD_MARK, &mark), words::NO_SUCH_NOTE);
+    n.no_such_note(writer, verbs::PAD_LINE, &line);
+    let mark = mark(pad, 0, Mark::Keep);
+    n.no_such_note(writer, verbs::PAD_MARK, &mark);
 }
 
 #[test]
@@ -210,35 +215,20 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     const PLAIN: &str = "the beans need a taller fence";
     let mut n = Notes::beside(with_board());
     let (bea, cal) = (n.member("Bea"), n.member("Cal"));
-    let open = |n: &mut Notes, who, run: &str| -> PadState {
-        n.call(who, verbs::PAD_OPEN, &PadOpenArgs { run: id(run) })
-    };
-    let pad = open(&mut n, None, "run").pad;
-    assert_eq!(open(&mut n, None, "run").pad, pad, "one pad a run");
+    let pad = open_pad(&mut n, None, "run");
+    assert_eq!(open_pad(&mut n, None, "run"), pad, "one pad a run");
     for (text, mark) in [(KEEP, Some(Mark::Keep)), (SCRATCH, None), (PLAIN, None)] {
         let _: PadState = n.call(None, verbs::PAD_LINE, &line(pad, text, mark));
     }
-    let mark = Some(Mark::Scratch);
-    let _: PadState = n.call(
-        None,
-        verbs::PAD_MARK,
-        &PadMarkArgs {
-            pad,
-            line: 1,
-            mark,
-            pin: false,
-        },
-    );
+    let scratch = mark(pad, 1, Mark::Scratch);
+    let _: PadState = n.call(None, verbs::PAD_MARK, &scratch);
     let recall = |pad, query: &str| PadRecallArgs {
         pad,
         query: query.into(),
     };
     let recalled: PadRecalled = n.call(Some(bea), verbs::PAD_RECALL, &recall(pad, "fence beans"));
     assert_eq!(recalled.lines, [(2, PLAIN.to_string())]);
-    assert_eq!(
-        n.no(Some(bea), verbs::PAD_LINE, &line(pad, "another's", None)),
-        words::NO_SUCH_NOTE
-    );
+    n.no_such_note(Some(bea), verbs::PAD_LINE, &line(pad, "another's", None));
 
     n.v.put_setting(keys::PAD_NEWEST_WHOLE, Value::Int(2));
     n.v.put_setting(keys::PAD_FOLD_WORDS, Value::Int(3));
@@ -256,7 +246,7 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     assert!(at("remember the frost…").is_some() && at(KEEP).is_none());
 
     n.v.put_setting(keys::KIND_LEVEL, Value::Text("writer_only".into()));
-    let hers = open(&mut n, Some(bea), "her run").pad;
+    let hers = open_pad(&mut n, Some(bea), "her run");
     let _: PadState = n.call(
         Some(bea),
         verbs::PAD_LINE,
@@ -266,32 +256,25 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     let sees = |n: &mut Notes, who| shown(n, who, "her run").concat().contains("her own line");
     assert!(sees(&mut n, Some(bea)) && !sees(&mut n, Some(cal)));
     for who in [Some(cal), None] {
-        assert_eq!(
-            n.no(who, verbs::PAD_RECALL, &recall(hers, "line")),
-            words::NO_SUCH_NOTE
-        );
+        n.no_such_note(who, verbs::PAD_RECALL, &recall(hers, "line"));
     }
 
-    let review = |text_read, verdict| {
-        let (note, importance, topic) = (pad, 3, None);
-        ReviewArgs {
-            note,
-            text_read,
-            verdict,
-            importance,
-            topic,
-        }
+    let review = |text_read, verdict| ReviewArgs {
+        note: pad,
+        text_read,
+        verdict,
+        importance: 3,
+        topic: None,
     };
     assert!(n.for_review().is_empty());
     let unread = review(id("a text nobody was given"), Verdict::Extract);
-    assert_eq!(
-        n.no(None, verbs::REVIEW_RECORD, &unread),
-        words::REFUSED_BY_RULE
-    );
+    n.refuses(None, verbs::REVIEW_RECORD, &unread, words::REFUSED_BY_RULE);
     n.status(None, verbs::SEAL, pad);
-    assert_eq!(
-        n.no(None, verbs::PAD_LINE, &line(pad, "one more", None)),
-        words::SEALED
+    n.refuses(
+        None,
+        verbs::PAD_LINE,
+        &line(pad, "one more", None),
+        words::SEALED,
     );
     let [given] = &n.for_review()[..] else {
         panic!("the sealed pad alone")
@@ -304,10 +287,7 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
         .iter()
         .map(|(from, to)| &text[*from as usize..*to as usize]);
     assert_eq!(kept.collect::<Vec<_>>(), [KEEP]);
-    assert_eq!(
-        n.no(None, verbs::REVIEW_RECORD, &unread),
-        words::REFUSED_BY_RULE
-    );
+    n.refuses(None, verbs::REVIEW_RECORD, &unread, words::REFUSED_BY_RULE);
     for verdict in [Verdict::Extract, Verdict::Skip] {
         let _: NoteNamed = n.call(
             None,
@@ -333,8 +313,12 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     );
     let explicit = note("observation", "By name", "the cellar key");
     let by_name = n.write(None, &aging(at_level(Level::ExplicitOnly, explicit), 60));
-    let not_archived = n.no(None, verbs::ARCHIVED_VIEW, &named(read));
-    assert_eq!(not_archived, words::REFUSED_BY_RULE);
+    n.refuses(
+        None,
+        verbs::ARCHIVED_VIEW,
+        &named(read),
+        words::REFUSED_BY_RULE,
+    );
 
     n.days(59);
     assert_eq!(n.listed(None).len(), 3);
@@ -345,9 +329,9 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     assert_eq!(n.rows(kinds::AGED), 4, "each once");
     assert!(super::archive::aged(&mut n)[&forgotten].readers.is_none());
     proposals(&mut n, None, &[]);
-    assert_eq!(n.no(None, verbs::BRIEF_VIEW, &named(read)), words::ARCHIVED);
+    n.refuses(None, verbs::BRIEF_VIEW, &named(read), words::ARCHIVED);
     assert_eq!(n.rows(kinds::READ_RECORD), 0);
-    let _: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(read));
+    n.archived(None, read);
     assert_eq!(n.rows(kinds::READ_RECORD), 1);
 
     n.days(125);
@@ -364,7 +348,7 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     proposals(&mut n, None, &[visible, (hers, None), (by_name, None)]);
     proposals(&mut n, Some(bea), &[visible, (hers, Some("Tuesday"))]);
     assert!(n.v.open_asks().is_empty());
-    let view: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(forgotten));
+    let view = n.archived(None, forgotten);
     assert_eq!(view.text, TEXT, "no job deletes");
     assert_eq!(n.status(None, verbs::RESTORE, forgotten), Status::Active);
     n.days(8);
@@ -425,14 +409,8 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     };
     let _: NoteNamed = n.call(None, verbs::REVIEW_RECORD, &review);
     assert_eq!(n.found(Some(bea), "marmalade"), [id]);
-    let read = DiaryReadArgs {
-        note: id,
-        reason: "an audit".into(),
-    };
-    assert_eq!(
-        n.no(Some(cal), verbs::DIARY_READ, &read),
-        words::NO_SUCH_NOTE
-    );
+    let read = diary_read(id, "an audit");
+    n.no_such_note(Some(cal), verbs::DIARY_READ, &read);
     let told: DiaryRead = n.call(None, verbs::DIARY_READ, &read);
     assert_eq!(told.text, "quince marmalade");
     assert!(
@@ -491,8 +469,7 @@ fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
                     count,
                     ..Default::default()
                 };
-                let shown: Vec<_> = n.list(None, &args).iter().map(|note| note.note).collect();
-                assert_eq!(shown, newest[..limit], "{args:?}");
+                assert_eq!(ids(&n.list(None, &args)), newest[..limit], "{args:?}");
             }
         }
     }
@@ -500,10 +477,9 @@ fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
 
 #[test]
 fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_settings() {
-    use core_gate::{CallId, CallReq, PureReadOutcome, Times};
+    use core_gate::PureReadOutcome;
     use core_pack_api::document::{DocumentId, TextChange, Version};
     use core_pack_api::rows::memory::{EntityId, Source, WriteContext};
-    use core_pack_api::rows::scope::Moment;
     use core_pack_api::{ActInput, Answer};
     use proofs_host::openings::overlaid;
     use std::sync::{Arc, Mutex};
@@ -578,40 +554,23 @@ fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_setting
     }
     let docs = Name::new("memory.document");
     assert!(n.rows(docs.clone()) >= 64 * 202);
-    let _: KindNamed = n.call(None, verbs::KIND_REGISTER, &kind("memo", Level::Vault));
-    let registered: Vec<KindSeen> = n.call(None, verbs::KINDS, &());
-    let skipped = registered
-        .into_iter()
-        .find(|k| k.kind == "memo")
-        .unwrap()
-        .key
-        .unwrap();
+    register(&mut n, "memo");
+    let kinds: Vec<KindSeen> = n.call(None, verbs::KINDS, &());
+    let skipped = registered(&kinds, "memo");
     for i in 0..101 {
         let mut start = note("memo", &format!("Start {i}"), TEXT);
         start.tags.push("start-map".into());
         n.write(None, &start);
     }
     expected.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
-    let at = Moment(n.v.now());
-    let times = Times {
-        authority: at,
-        recording: at,
-    };
-    let call = CallId::of(&[b"flat list"]);
-    let req = CallReq {
-        call,
-        verb: verbs::LIST,
-        place: home(),
-        for_whom: None,
-        input: plain(&ListArgs::default()).encode(),
-        presented: n.v.host().gate().present_signing_key(call, times).unwrap(),
-    };
+    let now = times(n.v.now());
+    let req = n.read_request(None, &verbs::LIST, &plain(&ListArgs::default()));
     let trace = Arc::new(Mutex::new(Default::default()));
     let result =
         n.v.host()
             .gate()
             .read_handle()
-            .try_call_pure_read(&req, times, Some(trace.clone()));
+            .try_call_pure_read(&req, now, Some(trace.clone()));
     let PureReadOutcome::Done { output, .. } = result else {
         panic!("{result:?}")
     };
@@ -627,5 +586,5 @@ fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_setting
     assert!(!trace.keys.iter().any(|key| key.table == docs));
     assert!(!trace.prefixes.iter().any(|(table, _)| *table == docs));
     assert!(!trace.ranges.iter().any(|(table, _, _)| *table == docs));
-    assert!(!trace.keys.contains(&skipped));
+    assert!(!trace.keys.contains(skipped));
 }

@@ -8,10 +8,21 @@ use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::{KindNamed, KindSeen, Nothing, ReviewNextArgs};
 use pack_notes::note_kinds::{Extraction, KindDefaults, Level, Retention, SHIPPED_KINDS, Seal};
 use pack_notes::{keys, verbs, words};
-use proofs_host::{Build, log_place, refused};
+use proofs_host::{Build, log_place};
 
-fn register(n: &mut Notes, name: &str) -> KindNamed {
+pub(super) fn register(n: &mut Notes, name: &str) -> KindNamed {
     n.call(None, verbs::KIND_REGISTER, &kind(name, Level::Vault))
+}
+
+pub(super) fn register_observation(n: &mut Notes) {
+    let mut observation = kind("observation", Level::Relationship);
+    observation.extraction = Extraction::Allowed;
+    let _: KindNamed = n.call(None, verbs::KIND_REGISTER, &observation);
+}
+
+pub(super) fn registered<'a>(kinds: &'a [KindSeen], name: &str) -> &'a RowKey {
+    let kind = kinds.iter().find(|k| k.kind == name).unwrap();
+    kind.key.as_ref().expect("registered kind has a row")
 }
 
 pub(super) fn set(n: &mut Notes, row: &RowKey, key: Name, value: Value) {
@@ -48,7 +59,7 @@ fn both_kind_lists_require_create_and_resolve_the_same_registrations() {
     for verb in aliases.clone() {
         let declared = decl.verbs.iter().find(|v| v.name == verb).unwrap();
         assert_eq!(declared.power, verbs::CREATE);
-        assert_eq!(n.no(Some(caller), verb, &Nothing {}), MISSING_POWER);
+        n.refuses(Some(caller), verb, &Nothing {}, MISSING_POWER);
     }
 
     let author = n.v.let_in("Tia", None);
@@ -68,8 +79,7 @@ fn unknown(n: &mut Notes, who: Who, guidance: &str) -> String {
     let kinds: Vec<KindSeen> = n.call(who, verbs::KIND_LIST, &Nothing {});
     let names: Vec<_> = kinds.iter().map(|k| k.kind.as_str()).collect();
     let args = note("reserch", "Plan", "Questions");
-    let answer = n.answer(who, verbs::CREATE, &args);
-    let refusal = refused(answer);
+    let refusal = n.refusal(who, verbs::CREATE, &args);
     assert_eq!(refusal.word, words::KIND_UNKNOWN);
     let listed = if names.len() <= 32 {
         names.join(", ")
@@ -204,12 +214,14 @@ fn read_workers_without_row_settings_refuse_every_affected_view() {
     let writer = Some(n.member("Writer"));
     let id = n.write(writer, &note("memo", "Depth", "two metres"));
     for verb in [verbs::KINDS, verbs::KIND_LIST] {
-        assert_eq!(n.no(None, verb, &Nothing {}), NO_SETTING_AT_ROW);
+        n.refuses(None, verb, &Nothing {}, NO_SETTING_AT_ROW);
     }
-    assert_eq!(n.no(None, verbs::BRIEF_VIEW, &named(id)), NO_SETTING_AT_ROW);
-    assert_eq!(
-        n.no(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default()),
-        NO_SETTING_AT_ROW
+    n.refuses(None, verbs::BRIEF_VIEW, &named(id), NO_SETTING_AT_ROW);
+    n.refuses(
+        None,
+        verbs::REVIEW_NEXT,
+        &ReviewNextArgs::default(),
+        NO_SETTING_AT_ROW,
     );
 }
 
@@ -223,25 +235,14 @@ fn legacy_archived_shipped_kinds_keep_settings_but_retired_custom_kinds_are_unav
     let mut n = Notes::open();
     n.v.never_ask_for_reversible_work();
     n.at = n.v.start_project("Project", log_place().world);
-    let mut observation = kind("observation", Level::Relationship);
-    observation.extraction = Extraction::Allowed;
-    let _: KindNamed = n.call(None, verbs::KIND_REGISTER, &observation);
-    for name in ["conduct", "brief", "memo"] {
-        register(&mut n, name);
-    }
+    register_observation(&mut n);
+    register(&mut n, "conduct");
+    let retired = register(&mut n, "brief");
+    assert_eq!(retired.kind, "brief");
+    register(&mut n, "memo");
     let kinds: Vec<KindSeen> = n.call(None, verbs::KINDS, &Nothing {});
-    let registered = |name: &str| {
-        kinds
-            .iter()
-            .find(|k| k.kind == name)
-            .unwrap()
-            .key
-            .as_ref()
-            .unwrap()
-    };
-    let observation = registered("observation");
-    let conduct = registered("conduct");
-    let brief = registered("brief");
+    let [observation, conduct, brief] =
+        ["observation", "conduct", "brief"].map(|name| registered(&kinds, name));
     for (row, key, value) in [
         (observation, keys::KIND_SEAL, "granted"),
         (observation, keys::KIND_LEVEL, "explicit_only"),
@@ -250,19 +251,9 @@ fn legacy_archived_shipped_kinds_keep_settings_but_retired_custom_kinds_are_unav
     ] {
         set(&mut n, row, key, Value::Text(value.into()));
     }
-    set(
-        &mut n,
-        observation,
-        keys::KIND_ARCHIVE_AFTER,
-        Value::Int(30),
-    );
-    let _: KindNamed = n.call(
-        None,
-        verbs::KIND_ARCHIVE,
-        &KindNamed {
-            kind: "brief".into(),
-        },
-    );
+    let days = keys::KIND_ARCHIVE_AFTER;
+    set(&mut n, observation, days, Value::Int(30));
+    let _: KindNamed = n.call(None, verbs::KIND_ARCHIVE, &retired);
 
     // Current Gates reject archiving shipped kinds. Reopen a vault with legacy records.
     #[derive(Serialize)]
@@ -302,7 +293,7 @@ fn legacy_archived_shipped_kinds_keep_settings_but_retired_custom_kinds_are_unav
     let visible: Vec<KindSeen> = n.call(None, verbs::KIND_LIST, &Nothing {});
     for item in &visible {
         if ["observation", "conduct", "memo"].contains(&item.kind.as_str()) {
-            assert_eq!(item.key.as_ref(), Some(registered(&item.kind)));
+            assert_eq!(item.key.as_ref(), Some(registered(&kinds, &item.kind)));
         }
     }
     let get = |name: &str| visible.iter().find(|k| k.kind == name).unwrap();
@@ -324,15 +315,14 @@ fn legacy_archived_shipped_kinds_keep_settings_but_retired_custom_kinds_are_unav
     assert!(get("conduct").shipped);
     assert_eq!(get("conduct").seal, Seal::Writer);
     assert!(!visible.iter().any(|k| k.kind == "brief"));
-    assert_eq!(
-        n.no(None, verbs::CREATE, &note("brief", "Plan", "work")),
-        words::KIND_UNKNOWN
+    n.refuses(
+        None,
+        verbs::CREATE,
+        &note("brief", "Plan", "work"),
+        words::KIND_UNKNOWN,
     );
     for name in ["observation", "conduct", "diary"] {
         let args = KindNamed { kind: name.into() };
-        assert_eq!(
-            n.no(None, verbs::KIND_ARCHIVE, &args),
-            words::REFUSED_BY_RULE
-        );
+        n.refuses(None, verbs::KIND_ARCHIVE, &args, words::REFUSED_BY_RULE);
     }
 }

@@ -52,7 +52,7 @@ fn a_member_editing_between_approval_requests_keeps_only_the_first_request() {
     for _ in 0..2 {
         assert_eq!(n.edit(bea, id, "v0").note, id);
     }
-    assert_eq!(n.no(bea, verbs::APPROVE, &named(id)), OPENING_REQUEST_WAITS);
+    n.refuses(bea, verbs::APPROVE, &named(id), OPENING_REQUEST_WAITS);
     assert_eq!(pending(&mut n), original);
     n.v.deny_power_ask(original);
     n.v.tick_after(1);
@@ -81,15 +81,9 @@ fn approving_sibling_drafts_retires_each_predecessor() {
     assert_eq!(same, root);
     assert_ne!(first, second);
     for (old, next) in [(root, first), (first, second)] {
-        assert_eq!(
-            n.no(bea, verbs::ARCHIVE, &named(old)),
-            words::APPROVAL_REQUIRED
-        );
+        n.refuses(bea, verbs::ARCHIVE, &named(old), words::APPROVAL_REQUIRED);
         assert_eq!(n.status(None, verbs::ARCHIVE, old), Status::Archived);
-        assert_eq!(
-            n.no(bea, verbs::RESTORE, &named(old)),
-            words::APPROVAL_REQUIRED
-        );
+        n.refuses(bea, verbs::RESTORE, &named(old), words::APPROVAL_REQUIRED);
         if old == root {
             assert_eq!(n.status(None, verbs::RESTORE, old), Status::Sealed);
         }
@@ -103,10 +97,7 @@ fn approving_sibling_drafts_retires_each_predecessor() {
                 .map(|row| row.note)
                 .eq([next])
         );
-        assert_eq!(
-            n.no(None, verbs::RESTORE, &named(old)),
-            words::REFUSED_BY_RULE
-        );
+        n.refuses(None, verbs::RESTORE, &named(old), words::REFUSED_BY_RULE);
     }
     assert_eq!(n.listed(None), [second]);
 }

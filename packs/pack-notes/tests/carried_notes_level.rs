@@ -11,11 +11,10 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, OwnerAccess, Source, TAB
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::rows::words::TABLE_LINEAGE;
 use laboratory::*;
-use pack_notes::forms::{BriefView, CreateArgs, EditArgs, Edited, KindNamed};
+use pack_notes::forms::{CreateArgs, KindNamed};
 use pack_notes::note_kinds::Level;
-use pack_notes::{kinds, verbs, words};
+use pack_notes::{kinds, verbs};
 use proofs_host::{Build, LetIn, calling_pack, decode, done, models::encode};
-use std::collections::BTreeMap;
 
 fn setup(others: Build, kinds: &[(&str, Level)]) -> (Notes, LetIn, LetIn) {
     let mut n = Notes::beside(others);
@@ -106,10 +105,7 @@ fn owner_command_opens_carried_notes_preserves_locked_is_idempotent_and_keeps_wr
             assert_eq!((view.text, view.note.writer), (text, resident.person.0));
             assert_eq!(n.found(reader, word), [note]);
         } else {
-            assert_eq!(
-                n.no(reader, verbs::BRIEF_VIEW, &named(note)),
-                words::NO_SUCH_NOTE
-            );
+            n.no_such_note(reader, verbs::BRIEF_VIEW, &named(note));
             assert!(n.found(reader, word).is_empty());
             assert_eq!(n.view(writer, note).text, text);
         }
@@ -125,10 +121,7 @@ fn owner_command_opens_carried_notes_preserves_locked_is_idempotent_and_keeps_wr
         n.v.call_at(writer, DELETE_OWN, &key(first), n.at),
         &DELETE_OWN,
     );
-    assert_eq!(
-        n.no(reader, verbs::BRIEF_VIEW, &named(first)),
-        words::NO_SUCH_NOTE
-    );
+    n.no_such_note(reader, verbs::BRIEF_VIEW, &named(first));
     let own = unlock(tiller);
     assert_eq!(opened(&mut n, reader, &own), Err("memory.not_shown".into()));
     assert_eq!(opened(&mut n, writer, &own), Ok(true));
@@ -141,22 +134,16 @@ fn non_writer_cannot_strip_open_note_field_via_open_held() {
     let mut plan = note("plan", "Open Plan", "Open note with writer_only tag.");
     plan.tags.push("writer_only".into());
     let note = n.write(Some(resident), &plan);
-    let row = |n: &mut Notes| {
-        n.v.rows_and_reopen()
-            .into_iter()
-            .find(|(k, _)| *k == key(note))
-            .unwrap()
-            .1
-    };
-    let before = row(&mut n);
+    let before = n.snapshot()[&key(note)].version();
     let args = OpenHeldArgs {
         open_kind: None,
         clear_writer_only_field: Some("tags".into()),
         ..unlock(note)
     };
     assert_eq!(opened(&mut n, Some(reader), &args), Ok(false));
-    let after = row(&mut n);
-    assert_eq!(after.version(), before.version());
+    let rows = n.snapshot();
+    let after = &rows[&key(note)];
+    assert_eq!(after.version(), before);
     let body: EntityBody = after.read().unwrap();
     assert_eq!(body.fields["tags"], "writer_only");
 }
@@ -176,10 +163,7 @@ fn nested_pack_call_to_open_held_is_refused() {
     let called: calling_pack::Called = n.call(None, calling_pack::CALL, &unlock(diary));
     assert_eq!(called.refused.as_deref(), Some("gate.direct_only"));
     assert!(called.done.is_none());
-    assert_eq!(
-        n.no(Some(reader), verbs::BRIEF_VIEW, &named(diary)),
-        words::NO_SUCH_NOTE
-    );
+    n.no_such_note(Some(reader), verbs::BRIEF_VIEW, &named(diary));
 }
 
 #[test]
@@ -215,8 +199,7 @@ fn held_note_whose_document_edit_references_another_held_note_is_refused() {
 #[test]
 fn replicated_opened_note_clears_peer_lineage_readers_and_allows_peer_edits() {
     let (mut n, resident, reader) = setup(Build::default(), &[("memory", Level::Vault)]);
-    let mut peer = n.v.pair_a_second_machine();
-    n.v.give_a_full_copy(&mut peer);
+    let mut peer = n.peer();
     let source = n.write(
         Some(resident),
         &note("memory", "Open Source", "Shared source background."),
@@ -228,21 +211,16 @@ fn replicated_opened_note_clears_peer_lineage_readers_and_allows_peer_edits() {
     let record = key(held);
     let lineage = RowKey::new(TABLE_LINEAGE, encode(&record));
     let holders = RowKey::new(TABLE_HOLDERS, encode(&record));
-    n.v.exchange_with(&mut peer);
-    let before: BTreeMap<_, _> = peer.rows_and_reopen().into_iter().collect();
+    n.v.exchange_with(&mut peer.v);
+    let before = peer.snapshot();
     assert!(before[&lineage].readers.is_some() && before.contains_key(&holders));
     assert_eq!(opened(&mut n, None, &carried(held)), Ok(true));
-    n.v.exchange_with(&mut peer);
-    let after: BTreeMap<_, _> = peer.rows_and_reopen().into_iter().collect();
+    n.v.exchange_with(&mut peer.v);
+    let after = peer.snapshot();
     assert_eq!(after[&record].kind, kinds::NOTE);
     assert!(after[&record].readers.is_none() && after[&lineage].readers.is_none());
     assert!(!after.contains_key(&holders));
-    let edit = EditArgs {
-        note: held,
-        text: "Edited on peer after replication open.".into(),
-    };
-    let changed: Edited = peer.done_by(Some(resident.key), verbs::EDIT, &edit, n.at);
-    assert_eq!(changed.note, held);
-    let view: BriefView = peer.done_by(Some(reader.key), verbs::BRIEF_VIEW, &named(held), n.at);
-    assert_eq!(view.text, edit.text);
+    let text = "Edited on peer after replication open.";
+    assert_eq!(peer.edit(Some(resident), held, text).note, held);
+    assert_eq!(peer.view(Some(reader), held).text, text);
 }
