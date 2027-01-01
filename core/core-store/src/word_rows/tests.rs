@@ -437,6 +437,72 @@ fn counts_after(act: &Act, documents: u64, under: [u64; 3]) {
 }
 
 #[test]
+fn a_long_file_of_words_opens_as_it_was_written() {
+    let mut bench = Bench::new(false);
+    let shared: Vec<_> = (0..19).map(term).collect();
+    let long_list = |n: u32| {
+        let row = key(&format!("r{n:04}"));
+        let at = encoded(&row);
+        let header = (row, place(), Moment(1), 0, vec![]);
+        let mut ids = shared.clone();
+        ids.insert(1, Id::of(P, &[&n.to_be_bytes()]));
+        let large = 300 + n;
+        let mut frequency = vec![[1, 0, 0, 0]; ids.len()];
+        frequency[2] = [0, large, 0, 0];
+        let counted = Counted {
+            length: [19, large, 0, 0],
+            frequency,
+        };
+        let body: ListBody = (header, ids, Some(19 + large), vec![], true, Some(counted));
+        put_row(index_row(TABLE_LIST, at, &body))
+    };
+    for first in (0..3_072).step_by(256) {
+        let batch = (first..first + 256).map(long_list).collect();
+        ops(&mut bench.w, batch).unwrap();
+    }
+    // Two postings of one header, but of different commits, beside the lists.
+    for n in [0, 1] {
+        let one = posting(&of(9), term(n), [1, 0, 0, 0], [2, 0, 0, 0]);
+        ops(&mut bench.w, vec![put_row(one)]).unwrap();
+    }
+    bench.w.compact().unwrap();
+    {
+        let now = bench.store.now();
+        let file = &now.stand().unwrap().words.as_ref().unwrap().listed;
+        assert!(file.bytes > 2 * 1024 * 1024);
+        assert!(file.entries >= 3_072);
+    }
+
+    ops(&mut bench.w, vec![put_row(list(0, Some([3, 0, 700])))]).unwrap();
+    ops(&mut bench.w, vec![long_list(3_072)]).unwrap();
+    let before = seen(&bench.store);
+    let ids = bench.store.now().rows.words.dictionary.read().ids.clone();
+    let bench = bench.reopened();
+    let after = seen(&bench.store);
+    assert_eq!(before.0.len(), after.0.len());
+    for (key, written) in &before.0 {
+        assert_eq!(after.0.get(key), Some(written), "{key:?}");
+    }
+    assert_eq!(before.1, after.1);
+
+    let words = bench.store.now().rows.words;
+    assert_eq!(words.dictionary.read().ids, ids);
+    let stretches = [(0, 512), (512, 1_024), (1_024, 2_048), (2_048, words.next)];
+    let together = words.segments_of(&stretches);
+    assert_eq!(together.len(), stretches.len());
+    for (segment, stretch) in together.iter().zip(stretches) {
+        let alone = words.segments_of(&[stretch]);
+        for term in 0..ids.len() as u32 {
+            assert_eq!(
+                segment.lot(term).map(|lot| (lot.documents, lot.frequency)),
+                alone[0].lot(term).map(|lot| (lot.documents, lot.frequency)),
+                "{stretch:?} term {term}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_word_document_deleted_by_itself_leaves_the_count_and_stays_out() {
     counts_after(&Act::Document(0, 0), 2, [1, 2, 1]);
 }

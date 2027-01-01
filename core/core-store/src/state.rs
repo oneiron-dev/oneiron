@@ -7,6 +7,7 @@
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace};
 use crate::constraints::{self, Relaxed};
+use crate::pages::PART_ROWS;
 use crate::rows::Rows;
 use crate::shared::{SharedList, SharedMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
@@ -524,17 +525,23 @@ impl State {
         }
     }
 
-    /// The moment with `index` kept. An index already kept under its name stays as it is. Its entries are made from
-    /// the rows of its table this moment holds; where the files hold them whole as of the moment they were written
-    /// (`pending`), only the rows changed since are filed again, and no other row of the table is read.
-    pub fn with_index(&self, index: RowIndex) -> State {
-        if self.indexes.iter().any(|kept| kept.name == index.name) {
-            return self.clone();
-        }
+    /// The moment with a new index, and whether the next tick should write it. Where the files
+    /// already hold it whole (`pending`), only the rows changed since are filed again.
+    fn with_index(&self, index: RowIndex) -> (State, bool) {
+        let held = self
+            .pending
+            .iter()
+            .any(|(name, table)| *name == index.name && *table == index.table);
+        let owed = self
+            .lower
+            .under
+            .as_ref()
+            .filter(|_| !held)
+            .is_some_and(|under| under.stand.may_hold_table(PART_ROWS, &index.table));
         let mut next = self.clone();
         let entry =
             |filed: &Vec<u8>, key: &RowKey| (index.name.clone(), filed.clone(), key.key.clone());
-        if self.pending.iter().any(|(name, table)| *name == index.name && *table == index.table) {
+        if held {
             let changed = self
                 .unfiled
                 .iter()
@@ -577,19 +584,19 @@ impl State {
             }
         }
         Arc::make_mut(&mut next.indexes).push(index);
-        next
+        (next, owed)
     }
 
     /// Like [`State::with_index`], refusing when any page could not be read so no partial index
     /// is kept or named whole in the next compaction's head.
-    pub fn try_with_index(&self, index: RowIndex) -> Result<State, Refusal> {
+    pub fn try_with_index(&self, index: RowIndex) -> Result<(State, bool), Refusal> {
         if self.indexes.iter().any(|kept| kept.name == index.name) {
-            return Ok(self.clone());
+            return Ok((self.clone(), false));
         }
-        let next = self.with_index(index);
+        let (next, owed) = self.with_index(index);
         match self.lower.fault() {
             Some(unread) => Err(unread.to_a_writer()),
-            None => Ok(next.with_own_fault()),
+            None => Ok((next.with_own_fault(), owed)),
         }
     }
 

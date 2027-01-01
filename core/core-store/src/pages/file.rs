@@ -76,6 +76,10 @@ const SAMPLE_BYTES: usize = 2 * 1024 * 1024;
 /// How many pages are asked of the disk together: a page alone took 0.17 ms on a busy disk,
 /// eight side by side 0.03 ms each.
 pub(crate) const TOGETHER: usize = 8;
+/// A whole-file open keeps at most two lots waiting per opener, besides the one it is making.
+const LOT: u32 = 32;
+const LOTS_WAITING: usize = 2;
+const OPENERS: usize = 8;
 const FILTER_BITS_A_SLOT: usize = 10;
 const FILTER_HASHES: u8 = 7;
 
@@ -1478,6 +1482,88 @@ impl PageFile {
         }
     }
 
+    /// Like `ahead` over the whole file, but the openers can make pages independently. Only
+    /// the caller takes them, in file order, including the good prefix of a lot that failed.
+    pub fn each_page<T: Send>(
+        &self,
+        files: &dyn StoreFiles,
+        key: &FileKey,
+        make: impl Fn(Vec<(Slot, Entry)>) -> Result<T, Unread> + Sync,
+        mut take: impl FnMut(T) -> Result<(), Unread>,
+    ) -> Result<(), Unread> {
+        let lots = self.pages().div_ceil(LOT);
+        let openers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(OPENERS)
+            .min(lots as usize / 2);
+        let lot_of = |lot: u32| {
+            let first = lot.saturating_mul(LOT);
+            let end = self.pages().min(lot.saturating_add(1).saturating_mul(LOT));
+            let numbers: Vec<_> = (first..end).collect();
+            let mut ready = Vec::with_capacity(numbers.len());
+            let result = numbers.chunks(TOGETHER).try_for_each(|together| {
+                let (pages, end) = match self.read_pages(files, key, together) {
+                    Ok(pages) => (pages, Ok(())),
+                    Err(unread) => {
+                        // A bad page costs read_pages the entire batch. Recover only the
+                        // prefix before it, never turning a failed read into success.
+                        let mut prefix: Vec<_> = together
+                            .iter()
+                            .map_while(|&n| self.read_page(files, key, n).ok())
+                            .collect();
+                        if prefix.len() == together.len() {
+                            prefix.clear();
+                        }
+                        (prefix, Err(unread))
+                    }
+                };
+                for page in pages {
+                    ready.push(make(page.into_entries())?);
+                }
+                end
+            });
+            (ready, result)
+        };
+        let mut take_lot = |(pages, result): (Vec<T>, Result<(), Unread>)| {
+            pages.into_iter().try_for_each(&mut take)?;
+            result
+        };
+        if openers < 2 {
+            return (0..lots).map(lot_of).try_for_each(take_lot);
+        }
+
+        std::thread::scope(|scope| {
+            // Keep the receivers inside the scope: an early return drops them before the
+            // scope joins any opener that might be waiting to send.
+            let mut waiting = Vec::with_capacity(openers);
+            for first in 0..openers as u32 {
+                let (give, receive) = std::sync::mpsc::sync_channel(LOTS_WAITING);
+                let lot_of = &lot_of;
+                let opener = std::thread::Builder::new().name("store-open".into());
+                let started = opener.spawn_scoped(scope, move || {
+                    for lot in (first..lots).step_by(openers) {
+                        let pages = lot_of(lot);
+                        let failed = pages.1.is_err();
+                        if give.send(pages).is_err() || failed {
+                            return;
+                        }
+                    }
+                });
+                waiting.push(started.is_ok().then_some(receive));
+            }
+            for lot in 0..lots {
+                let pages = match &waiting[lot as usize % openers] {
+                    Some(receive) => receive
+                        .recv()
+                        .expect("an opener sends through its first error"),
+                    None => lot_of(lot),
+                };
+                take_lot(pages)?;
+            }
+            Ok(())
+        })
+    }
+
     /// [`PageFile::ahead`] from the first entry of `part` on.
     pub fn ahead_part<'a>(
         &'a self,
@@ -1498,6 +1584,23 @@ impl PageFile {
         }
     }
 
+    /// The range of pages that could hold a slot of this table, from the first keys alone.
+    fn pages_of_table(&self, part: u8, table: &Name) -> Option<(u32, u32)> {
+        let first = Slot {
+            part,
+            table: table.clone(),
+            key: Vec::new(),
+        };
+        let start = self.page_from(&first);
+        let not_past = |page: &Located| (page.first.part, &page.first.table) <= (part, table);
+        let end = self.pages.partition_point(not_past) as u32;
+        (start < end).then_some((start, end))
+    }
+
+    pub fn may_hold_table(&self, part: u8, table: &Name) -> bool {
+        self.pages_of_table(part, table).is_some()
+    }
+
     /// [`PageFile::ahead`] over the entries of `part` under `table` alone. No page that can hold none
     /// of them is read: not one of a file that lies whole before the table, or whole after it.
     pub fn ahead_table<'a>(
@@ -1507,15 +1610,7 @@ impl PageFile {
         part: u8,
         table: &Name,
     ) -> Ahead<'a> {
-        let first = Slot {
-            part,
-            table: table.clone(),
-            key: Vec::new(),
-        };
-        let start = self.page_from(&first);
-        let not_past = |page: &Located| (page.first.part, &page.first.table) <= (part, table);
-        let end = self.pages.partition_point(not_past) as u32;
-        let (next, end) = if start < end { (start, end) } else { (0, 0) };
+        let (next, end) = self.pages_of_table(part, table).unwrap_or_default();
         Ahead {
             file: self,
             files,

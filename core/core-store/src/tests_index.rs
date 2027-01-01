@@ -199,6 +199,41 @@ proofs_harness::join!(
     h5_an_index_the_store_keeps_is_the_fold_of_its_table: fold_stored::equals::<ByWord>()
 );
 
+#[test]
+fn an_index_the_files_do_not_hold_is_written_by_the_next_tick_once() {
+    let OnDisk {
+        dir,
+        fk,
+        store,
+        mut w,
+    } = ByWord::start();
+    commit(&mut w, put("a", "red blue"));
+    assert!(w.compact_past_image(u64::MAX).unwrap().is_none());
+    drop((store, w));
+
+    // Write the table without handing in its index. An unrelated table lies before it.
+    let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+    w.compact().unwrap();
+    w.keep_index(RowIndex {
+        name: Name::new("test.other_by_word"),
+        table: Name::new("test.other"),
+        keys: words,
+    });
+    assert!(w.compact_past_image(u64::MAX).unwrap().is_none());
+
+    w.keep_index(BY_WORD);
+    w.keep_index(BY_WORD);
+    assert!(w.compact_past_image(u64::MAX).unwrap().is_some());
+    assert!(w.compact_past_image(u64::MAX).unwrap().is_none());
+    w.keep_index(BY_WORD);
+    assert!(w.compact_past_image(u64::MAX).unwrap().is_none());
+    drop((store, w));
+
+    let mut disk = opened(dir, fk);
+    agrees(&disk.store.snapshot(), "from the files");
+    assert!(disk.w.compact_past_image(u64::MAX).unwrap().is_none());
+}
+
 proptest! {
     #[test]
     fn even_empty_index_reads_trace_exactly_the_filed_keys_requested(

@@ -203,6 +203,78 @@ fn a_run_written_reads_the_same_at_every_key_and_ahead() {
 }
 
 #[test]
+fn a_file_read_whole_by_threads_gives_what_a_read_ahead_gives() {
+    let folder = folder();
+    for size in [0, 1, 900, 9_000, 30_000] {
+        let file = written(&folder, (0..size).map(long).collect());
+        if size == 30_000 {
+            assert!(file.pages() > 300);
+        }
+        let mut read = Vec::new();
+        file.each_page(&folder.files, &folder.key, Ok, |page| {
+            read.extend(page);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read, ahead(&folder, &file, None), "{size} entries");
+    }
+}
+
+#[test]
+fn a_file_read_whole_by_threads_ends_at_its_first_bad_page() {
+    let folder = folder();
+    // One entry per page, enough lots to fill all the waiting channels.
+    let packing = Packing {
+        piece_bytes: 128,
+        ..Packing::of(false)
+    };
+    let file = written_as(&folder, (0..1_029).map(long).collect(), packing);
+    assert_eq!(file.pages(), 1_029);
+    let check = |bad_make: &[u32], bad_take: Option<u32>, first: u32, expected: Unread| {
+        let mut taken = Vec::new();
+        let result = file.each_page(
+            &folder.files,
+            &folder.key,
+            |page| {
+                let number = file.page_of(&page[0].0).unwrap();
+                if bad_make.contains(&number) {
+                    return Err(Unread::Damaged(format!("make {number}")));
+                }
+                Ok(number)
+            },
+            |number| {
+                if Some(number) == bad_take {
+                    return Err(Unread::Damaged(format!("take {number}")));
+                }
+                taken.push(number);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(expected));
+        assert_eq!(taken, (0..first).collect::<Vec<_>>());
+    };
+    check(&[203, 514], None, 203, Unread::Damaged("make 203".into()));
+    check(&[203], Some(199), 199, Unread::Damaged("take 199".into()));
+    check(&[], Some(1), 1, Unread::Damaged("take 1".into()));
+
+    let last = file.pages() - 2;
+    spoil(&folder.files, &file, [200, last]);
+    for first in [200, last] {
+        let error = file
+            .ahead(&folder.files, &folder.key, None)
+            .find_map(Result::err)
+            .expect("a flipped bit is damage");
+        assert_eq!(
+            error,
+            file.read_page(&folder.files, &folder.key, first)
+                .unwrap_err()
+        );
+        check(&[], None, first, error);
+        spoil(&folder.files, &file, [first]);
+    }
+}
+
+#[test]
 fn a_page_says_a_table_a_kind_a_place_and_a_stamp_once() {
     let folder = folder();
     let run: Vec<(Slot, Entry)> = (0..400).map(|k| (slot(k), row(3, "short"))).collect();

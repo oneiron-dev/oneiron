@@ -145,11 +145,20 @@ impl Dictionary {
 
     /// The numbers of `terms`, each given one when it has none.
     fn numbers(&self, terms: &[Id]) -> Vec<u32> {
-        let mut out = Vec::with_capacity(terms.len());
-        {
-            let known = self.read();
-            out.extend(terms.iter().map(|term| known.numbers.get(term).copied().unwrap_or(u32::MAX)));
-        }
+        self.numbers_after(terms, self.known(terms))
+    }
+
+    /// A number once given never changes. Openers can look it up, but leave new terms
+    /// unnumbered until the caller reaches them in file order.
+    fn known(&self, terms: &[Id]) -> Vec<u32> {
+        let known = self.read();
+        terms
+            .iter()
+            .map(|term| known.numbers.get(term).copied().unwrap_or(u32::MAX))
+            .collect()
+    }
+
+    fn numbers_after(&self, terms: &[Id], mut out: Vec<u32>) -> Vec<u32> {
         if out.contains(&u32::MAX) {
             let mut known = self.0.write().unwrap_or_else(PoisonError::into_inner);
             for (term, number) in terms.iter().zip(&mut out).filter(|(_, number)| **number == u32::MAX) {
@@ -222,8 +231,12 @@ impl Doc {
     }
 
     fn push(&mut self, term: u32, frequency: ByChannel) {
-        let at = self.terms.len() as u32;
         self.terms.push(term);
+        self.push_frequency(frequency);
+    }
+
+    fn push_frequency(&mut self, frequency: ByChannel) {
+        let at = self.frequency.len() as u32;
         self.frequency.push(packed(&frequency).unwrap_or_else(|| {
             self.large.push((at, frequency));
             LARGE
@@ -286,6 +299,61 @@ impl Doc {
         let marks = self.of.4.capacity() * std::mem::size_of::<Mark>();
         let edges = self.list.as_ref().map_or(0, |rest| rest.edges.capacity() * std::mem::size_of::<(Id, Id)>());
         std::mem::size_of::<Doc>() + 16 + key_heap(&self.of.0) + marks + edges + 4 * (self.terms.capacity() + self.frequency.capacity())
+    }
+}
+
+/// A checked list with its frequencies packed, awaiting term numbers in file order.
+pub(crate) struct ListRead {
+    doc: Doc,
+    ids: Vec<Id>,
+    known: Vec<u32>,
+}
+
+impl ListRead {
+    fn of(key: &RowKey, row: &Row, seq: u64) -> Option<Self> {
+        let (of, ids, sum, edges, text, counted) = whole::<ListBody>(&row.body)?;
+        let counted = counted?;
+        let fits = row.kind == TABLE_LIST
+            && row.place == of.1
+            && encoded(&of.0) == key.key
+            && ids.len() == counted.frequency.len()
+            && sum == Some(total(counted.length));
+        if !fits || has_duplicate_terms(&ids) {
+            return None;
+        }
+        let mut doc = Doc {
+            list: Some(Rest { edges, text }),
+            ..Doc::empty(of, row, seq, counted.length)
+        };
+        doc.frequency.reserve_exact(ids.len());
+        for frequency in counted.frequency {
+            doc.push_frequency(frequency);
+        }
+        Some(Self {
+            doc,
+            ids,
+            known: Vec::new(),
+        })
+    }
+
+    fn numbered(mut self, dictionary: &Dictionary) -> Doc {
+        self.doc.terms = if self.known.is_empty() {
+            dictionary.numbers(&self.ids)
+        } else {
+            dictionary.numbers_after(&self.ids, self.known)
+        };
+        self.doc
+    }
+}
+
+/// The read-only view of the dictionary shared by the openers.
+pub(crate) struct ListReader(Arc<Dictionary>);
+
+impl ListReader {
+    pub fn read(&self, key: &RowKey, row: &Row, seq: u64) -> Option<ListRead> {
+        let mut list = ListRead::of(key, row, seq)?;
+        list.known = self.0.known(&list.ids);
+        Some(list)
     }
 }
 
@@ -672,22 +740,7 @@ impl Words {
 
     /// The document a list row packs into; `None` for a list that holds no words, or in another form than Memory's.
     fn list_read(&self, key: &RowKey, row: &Row, seq: u64) -> Option<Doc> {
-        let (of, terms, sum, edges, text, counted) = whole::<ListBody>(&row.body)?;
-        let counted = counted?;
-        let fits = row.kind == TABLE_LIST && row.place == of.1 && encoded(&of.0) == key.key && terms.len() == counted.frequency.len() && sum == Some(total(counted.length));
-        if !fits {
-            return None;
-        }
-        if has_duplicate_terms(&terms) {
-            return None;
-        }
-        let mut doc = Doc { list: Some(Rest { edges, text }), ..Doc::empty(of, row, seq, counted.length) };
-        doc.terms.reserve_exact(terms.len());
-        doc.frequency.reserve_exact(terms.len());
-        for (term, frequency) in self.dictionary.numbers(&terms).into_iter().zip(counted.frequency) {
-            doc.push(term, frequency);
-        }
-        Some(doc)
+        Some(ListRead::of(key, row, seq)?.numbered(&self.dictionary))
     }
 
     /// Everything the word index holds of `row` goes: its list says all of it, so a whole list put in its place, or

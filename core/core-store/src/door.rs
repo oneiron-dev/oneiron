@@ -2592,16 +2592,17 @@ impl WriteHandle {
         Ok(Committed { seq })
     }
 
-    /// Keeps `index` beside the rows of its table, in memory alone (row m3-go-open-asks-read-by-person): built now
-    /// from the rows the store holds, then kept by every commit, so each snapshot taken from here reads by it
-    /// ([`View::indexed`]) and one taken before reads as it did. It writes nothing to the disk and takes no commit
-    /// number; a store opened again holds it once it is handed it again. An index already kept under its name stays.
+    /// Keeps `index` beside the rows of its table from this moment on ([`View::indexed`]).
+    /// This takes no commit and writes nothing now. If the files may hold rows of the table
+    /// but do not hold the index, the next tick writes it to avoid a scan at every open.
+    /// An index already kept under its name stays.
     /// If any page cannot be read while building or updating it, the fault is told ([`Store::unread_since`]) and
     /// no partial index is kept or named whole in the next compaction's head.
     pub fn keep_index(&mut self, index: RowIndex) {
         let own = self.inner.now_telling();
-        if let Ok(next) = own.try_with_index(index) {
+        if let Ok((next, owed)) = own.try_with_index(index) {
             self.inner.publish(next);
+            self.image_due |= owed && !self.inner.engine.seam().reads_only();
         }
     }
 

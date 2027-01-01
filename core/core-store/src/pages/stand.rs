@@ -721,6 +721,13 @@ impl Stand {
             .any(|open| open.file.page_of(slot).is_some())
     }
 
+    /// Whether any file could hold a slot of the table, without reading a page.
+    pub fn may_hold_table(&self, part: u8, table: &Name) -> bool {
+        self.of(part)
+            .iter()
+            .any(|open| open.file.may_hold_table(part, table))
+    }
+
     /// One run a file of `part`, newest first, each from `begin` on. A scan reads through the
     /// cache; a pass over the whole vault (`passing`) reads ahead beside it and counts as no use.
     pub fn runs<'a>(&'a self, part: u8, begin: Begin<'_>, passing: bool) -> Vec<Run<'a>> {

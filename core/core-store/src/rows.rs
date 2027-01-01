@@ -9,14 +9,15 @@
 use crate::kinds::KindDecl;
 use crate::pages::file::{BodyAt, Entry, Held, PageFile, Passed, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
-use crate::pages::stand::{Begin, PASS_BODY_PAGES, PassBodies};
+use crate::pages::stand::{Begin, PASS_BODY_PAGES, PassBodies, Stand};
 use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS};
 use crate::shared::{SharedMap, TableMap};
 use crate::state::over::{Over, Under, row_slot};
-use crate::word_rows::{Sides, Taken, Words, is_word_table};
+use crate::word_rows::{ListRead, Sides, Taken, Words, is_word_table};
 use crate::{Row, RowKey};
 use core_base::register::Name;
 use core_rows::scope::Place;
+use core_rows::words::{TABLE_LIST, TABLE_POSTING};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -703,7 +704,7 @@ impl Rows {
     /// Takes in one row of an image. Its commit comes after ([`Rows::commit_of`]); nothing is counted until
     /// [`Rows::settle`].
     pub fn take_in(&mut self, key: RowKey, row: Row) {
-        if is_word_table(&key.table) && self.words.take_in(&key, &row) {
+        if is_word_table(&key.table) && self.words.take_in(&key, &row, 0) {
             return;
         }
         self.kept.now.insert(key, Kept { row, seq: 0 });
@@ -746,29 +747,62 @@ impl Rows {
         };
         let (files, key) = (under.stand.files.as_ref(), &under.stand.key);
         let file = PageFile::open(files, key, lying.listed.name)?;
+        self.take_words(&file, &under.stand)
+    }
+
+    fn take_words(&mut self, file: &PageFile, stand: &Stand) -> Result<(), Unread> {
+        enum Said {
+            List(ListRead),
+            Posting(RowKey, Row, u64),
+            Guard(Vec<u8>, Vec<u8>),
+            Kinds(Name, Vec<u8>, Vec<u8>),
+        }
+
         let unread = |what: &str| Unread::Damaged(format!("the file of the words holds {what}"));
-        let (mut commits, mut sides) = (Vec::new(), Sides::default());
-        for next in file.ahead(files, key, None) {
-            let (slot, entry) = next?;
-            match (slot.part, entry.held) {
-                (PART_ROWS, Held::Row(row)) => {
-                    let key = key_of(&slot);
-                    if !self.words.take_in(&key, &row) {
-                        return Err(unread("a row that is none of the words"));
-                    }
-                    commits.push((key, entry.seq));
+        let bad_row = || unread("a row that is none of the words");
+        let reader = self.words.list_reader();
+        let make = |(slot, entry): (Slot, Entry)| match (slot.part, entry.held) {
+            (PART_ROWS, Held::Row(row)) => {
+                let key = RowKey::new(slot.table, slot.key);
+                if key.table == TABLE_LIST {
+                    let list = reader.read(&key, &row, entry.seq).ok_or_else(bad_row)?;
+                    Ok(Said::List(list))
+                } else if key.table == TABLE_POSTING {
+                    Ok(Said::Posting(key, row, entry.seq))
+                } else {
+                    Err(bad_row())
                 }
-                (PART_WORD_GUARD, Held::Bytes(bytes)) => drop(sides.guards.insert(slot.key, bytes)),
-                (PART_WORD_KINDS, Held::Bytes(bytes)) => {
-                    sides.kinds.push((slot.table, slot.key, bytes))
-                }
-                _ => return Err(unread("an entry that is none of its own")),
             }
+            (PART_WORD_GUARD, Held::Bytes(bytes)) => Ok(Said::Guard(slot.key, bytes)),
+            (PART_WORD_KINDS, Held::Bytes(bytes)) => Ok(Said::Kinds(slot.table, slot.key, bytes)),
+            _ => Err(unread("an entry that is none of its own")),
+        };
+        let (mut commits, mut sides) = (Vec::new(), Sides::default());
+        file.each_page(
+            stand.files.as_ref(),
+            &stand.key,
+            |page| page.into_iter().map(make).collect::<Result<Vec<_>, _>>(),
+            |page| {
+                for said in page {
+                    match said {
+                        Said::List(list) => self.words.take_list(list),
+                        Said::Posting(key, row, seq) => {
+                            // Postings with the same header may split by commit later.
+                            if !self.words.take_in(&key, &row, 0) {
+                                return Err(bad_row());
+                            }
+                            commits.push((key, seq));
+                        }
+                        Said::Guard(key, bytes) => drop(sides.guards.insert(key, bytes)),
+                        Said::Kinds(table, key, bytes) => sides.kinds.push((table, key, bytes)),
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        for (key, seq) in commits {
+            self.words.commit_of(&key, seq);
         }
-        for (key, seq) in &commits {
-            self.words.commit_of(key, *seq);
-        }
-        drop(commits);
         match self.words.settle_from(sides, &self.kept) {
             true => Ok(()),
             false => Err(unread("a count that cannot be read")),

@@ -1,7 +1,10 @@
 //! The words of a moment to the disk and back: what of them an image holds, the rows of an image taken in without a
 //! count until all are there, and the vaults of before, whose every posting was a row of its own.
 
-use super::{Doc, Guard, Header, Kinds, PAGE, Segment, Words, encoded, posting_parts, posting_read, whole};
+use super::{
+    Doc, Guard, Header, Kinds, ListRead, ListReader, PAGE, Segment, Words, encoded, posting_parts,
+    posting_read, whole,
+};
 use crate::pages::{PART_WORD_GUARD, PART_WORD_KINDS};
 use crate::rows::{Kept, KeptRows};
 use crate::state::over::OWN;
@@ -11,7 +14,10 @@ use core_base::register::Name;
 use core_rows::scope::Place;
 use core_rows::words::{ByChannel, TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+const SEGMENT_MAKERS: usize = 8;
 
 /// What the file of the words says of the row a document is of: its kind, who holds it, and whether only Memory can
 /// judge who reads it ([`Guard`]).
@@ -61,10 +67,20 @@ impl Words {
         (doc.list_row(&self.dictionary).unwrap_or_else(|| doc.posting(which.at)), doc.seq)
     }
 
-    /// Takes in one row of an image, uncounted and with no commit; false when it is to be kept as a row.
-    pub fn take_in(&mut self, key: &RowKey, row: &Row) -> bool {
+    pub fn list_reader(&self) -> ListReader {
+        ListReader(self.dictionary.clone())
+    }
+
+    pub fn take_list(&mut self, list: ListRead) {
+        let doc = list.numbered(&self.dictionary);
+        self.place(doc, None);
+    }
+
+    /// Takes in one row, uncounted. A zero commit is filled in later by `commit_of`.
+    /// False when it is to be kept as a row.
+    pub fn take_in(&mut self, key: &RowKey, row: &Row, seq: u64) -> bool {
         if key.table == TABLE_LIST {
-            let doc = self.list_read(key, row, 0);
+            let doc = self.list_read(key, row, seq);
             let packs = doc.is_some();
             if let Some(doc) = doc {
                 self.place(doc, None);
@@ -79,7 +95,7 @@ impl Words {
             return false;
         };
         let term = self.dictionary.numbers(&[term])[0];
-        let doc = Doc::empty(of, row, 0, length);
+        let doc = Doc::empty(of, row, seq, length);
         let found = self.docs_of(&key.key[super::TERM..]).iter().copied().find(|n| self.doc(*n).is_some_and(|old| old.of_one_write(&doc)));
         let number = match found {
             Some(number) => number,
@@ -211,14 +227,58 @@ impl Words {
             let page = Arc::make_mut(self.pages.make_mut(number as usize / PAGE));
             page.columns.facet[number as usize % PAGE] = facet;
         }
-        let mut segments = Vec::new();
+        let mut stretches = Vec::new();
         while self.next - self.through >= super::RECENT {
             let end = self.next.min(self.through + Segment::widest());
-            let docs = (self.through..end).filter_map(|n| Some((n, self.doc(n)?.as_ref())));
-            segments.push(Arc::new(Segment::of(self.through, end, self.dictionary.len(), docs)));
+            stretches.push((self.through, end));
             self.through = end;
         }
-        self.segments = Arc::new(segments);
+        self.segments = Arc::new(self.segments_of(&stretches));
+    }
+
+    /// The numbers of documents and terms are settled. Each maker claims a stretch, but
+    /// its place in the index depends only on the stretch, never on which maker finishes first.
+    pub(super) fn segments_of(&self, stretches: &[(u32, u32)]) -> Vec<Arc<Segment>> {
+        let known = self.dictionary.len();
+        let make = |&(first, end): &(u32, u32)| {
+            let docs = (first..end).filter_map(|n| Some((n, self.doc(n)?.as_ref())));
+            Arc::new(Segment::of(first, end, known, docs))
+        };
+        let makers = if stretches.len() < 2 {
+            stretches.len()
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .min(SEGMENT_MAKERS)
+                .min(stretches.len())
+        };
+        if makers < 2 {
+            return stretches.iter().map(make).collect();
+        }
+
+        let next = AtomicUsize::new(0);
+        let made: Vec<OnceLock<Arc<Segment>>> =
+            (0..stretches.len()).map(|_| OnceLock::new()).collect();
+        let work = || loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(stretch) = stretches.get(at) else {
+                break;
+            };
+            made[at].get_or_init(|| make(stretch));
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..makers {
+                let maker = std::thread::Builder::new().name("store-segment".into());
+                if maker.spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+            // The caller takes all remaining stretches even if no thread could start.
+            work();
+        });
+        made.into_iter()
+            .map(|slot| slot.into_inner().expect("every stretch made"))
+            .collect()
     }
 
     /// The mark of a word document kept as a row, uncounted; [`Words::settle`] counts it.
