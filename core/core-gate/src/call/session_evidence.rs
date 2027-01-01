@@ -2218,73 +2218,96 @@ fn bytes_to_json(bytes: &[u8]) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofs_harness::{Held, claim, hold, proptest::prelude::any};
 
     #[test]
     fn json_parser_round_trips_escapes_unicode_surrogates_and_pointers() {
-        let input = concat!(
-            r#"{"a/b":"hi \"there\"\n\uD83C\uDF0A","#,
-            r#""c~d":[1,-2.5,true,null,{"k":"before ***** after"}]}"#,
-        )
-        .as_bytes();
-        let mut doc = Json::parse(input).unwrap();
+        let src = br#"{"a/b":"hi \"there\"\n\uD83C\uDF0A","c~d":[1,-2.5,true,null,{"k":"before ***** after"}],"a/b":0}"#;
+        let mut doc = Json::parse(src).unwrap();
         assert_eq!(
             doc.pointer("/a~1b"),
             Some(&Json::Str("hi \"there\"\n🌊".into()))
         );
-        assert_eq!(
-            doc.pointer("/c~0d/4/k"),
-            Some(&Json::Str("before ***** after".into()))
-        );
-        if let Some(Json::Str(s)) = doc.pointer_mut("/c~0d/4/k") {
-            s.replace_range(7..12, "HELLO");
+        let Some(Json::Str(text)) = doc.pointer_mut("/c~0d/4/k") else {
+            panic!("missing pointer")
+        };
+        assert_eq!(text, "before ***** after");
+        text.replace_range(7..12, "HELLO");
+        let encoded = r#"{"a/b":"hi \"there\"\n🌊","c~d":[1,-2.5,true,null,{"k":"before HELLO after"}],"a/b":0}"#;
+        assert_eq!(doc.to_json_string(), encoded);
+        assert_eq!(Json::parse(encoded.as_bytes()).unwrap(), doc);
+        for bad in [
+            r#""\uD83C""#,
+            r#""\uDF0A""#,
+            r#""\uD83C\u0041""#,
+            "01",
+            "1e",
+            "[0,]",
+        ] {
+            assert!(Json::parse(bad.as_bytes()).is_err(), "{bad}");
         }
-        let encoded = doc.to_json_string();
-        let reparsed = Json::parse(encoded.as_bytes()).unwrap();
-        assert_eq!(reparsed, doc);
-        assert_eq!(
-            reparsed.pointer("/c~0d/4/k"),
-            Some(&Json::Str("before HELLO after".into()))
-        );
     }
 
     #[test]
     fn locates_span_inside_bound_json_object_ancestor() {
-        let orig =
-            Json::parse(br#"{"z":"line1\n\"q\"","nested":{"k":"before ***** after"}}"#).unwrap();
-        let pos = locate_in_serialized_json(&orig, "/nested/k", 7, 5).unwrap() as usize;
-        let ser = orig.to_canonical_json_string();
-        assert_eq!(&ser[pos..pos + 5], "*****");
+        let doc =
+            Json::parse(br#"{"z":"z","nested":[{"k":"before ***** after"}],"a":"line1\n\"q\""}"#)
+                .unwrap();
+        let prefix = br#"{"a":"line1\n\"q\"","nested":[{"k":"before "#;
+        let locate = |ptr, start, len| locate_in_serialized_json(&doc, ptr, start, len);
+        assert_eq!(locate("/nested/0/k", 7, 5), Some(prefix.len() as u64));
+        assert_eq!(locate("/nested/0/k", 7, 6), None);
+        assert_eq!(locate("/nested/0/k", u64::MAX, 1), None);
+        assert_eq!(locate("/nested/1/k", 7, 5), None);
+
+        // A literal prefix can overlap the replacement marker used by older gates.
+        let head = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A";
+        let text = Json::Str(format!("{head}****"));
+        let start = head.len() as u64;
+        assert_eq!(
+            locate_in_serialized_json(&text, "", start, 4),
+            Some(start + 1)
+        );
     }
 
     #[test]
-    fn json_escape_inner_produces_valid_json_string_for_newlines_quotes_backslashes_and_controls() {
-        let secret = "line1\n\"quoted\"\\path\t\r\u{0007}end";
-        let escaped = json_escape_inner(secret.as_bytes()).unwrap();
-        let wrapped = format!("\"{}\"", std::str::from_utf8(&escaped).unwrap());
-        let parsed = Json::parse(wrapped.as_bytes()).unwrap();
-        assert_eq!(parsed, Json::Str(secret.to_owned()));
+    fn json_escape_inner_produces_valid_json_string_for_newlines_quotes_backslashes_and_controls()
+    -> Held {
+        let secret = b"line1\n\"quoted\"\\path\t\r\x07end";
+        let escaped = json_escape_inner(secret).unwrap();
+        assert_eq!(escaped, br#"line1\n\"quoted\"\\path\t\r\u0007end"#);
+        assert!(json_escape_inner(&[0xff]).is_none());
+        hold(
+            "masked UTF-8 session wire offsets",
+            (any::<String>(), 1usize..65),
+            |(text, width)| {
+                let escaped = json_escape_inner(text.as_bytes()).unwrap();
+                let prefix = String::from_utf8(escaped).unwrap();
+                let mask = "*".repeat(width);
+                let wire = format!(r#""{prefix}{mask}""#);
+                let doc = Json::parse(wire.as_bytes()).map_err(|()| "invalid escaped JSON")?;
+                claim(
+                    doc == Json::Str(format!("{text}{mask}")),
+                    "text changed during escaping",
+                )?;
+                let position = locate_in_serialized_json(&doc, "", text.len() as u64, width as u64);
+                claim(
+                    position == Some(1 + prefix.len() as u64),
+                    "mask offset must count encoded bytes",
+                )
+            },
+        )
     }
 
     #[test]
-    fn kept_version_row_merges_turns_for_same_version_and_replaces_on_newer_version() {
+    fn kept_version_row_merges_turns_for_same_version_and_replaces_on_newer_version() -> Held {
         let p = Purpose::new("test.session_kept");
-        let v1 = Id::of(p, &[b"v1"]);
-        let v2 = Id::of(p, &[b"v2"]);
-        let sess = Id::of(p, &[b"s1"]);
-        let conv = Id::of(p, &[b"c1"]);
-        let room = Id::of(p, &[b"r1"]);
-        let t1 = KeptTurn {
+        let [v1, v2, sess, conv, room] =
+            [b"v1", b"v2", b"s1", b"c1", b"r1"].map(|tag| Id::of(p, &[tag]));
+        let [t1, t2, t3] = [b"t1", b"t2", b"t3"].map(|tag| KeptTurn {
             room,
-            turn: Id::of(p, &[b"t1"]),
-        };
-        let t2 = KeptTurn {
-            room,
-            turn: Id::of(p, &[b"t2"]),
-        };
-        let t3 = KeptTurn {
-            room,
-            turn: Id::of(p, &[b"t3"]),
-        };
+            turn: Id::of(p, &[tag]),
+        });
 
         let r1 = KeptVersionRow::record_landing(None, v1, 100, sess, conv, Some(t1));
         assert!(r1.covers(v1, 100, None));
@@ -2292,15 +2315,46 @@ mod tests {
         assert!(!r1.covers(v1, 100, Some(t2)));
         assert!(!r1.covers(v1, 101, Some(t1)));
 
-        let r1_more = KeptVersionRow::record_landing(Some(r1), v1, 100, sess, conv, Some(t2));
-        assert!(r1_more.covers(v1, 100, Some(t1)));
-        assert!(r1_more.covers(v1, 100, Some(t2)));
-        assert_eq!(r1_more.turns.len(), 2);
-
-        let r2 = KeptVersionRow::record_landing(Some(r1_more), v2, 200, sess, conv, Some(t3));
-        assert!(!r2.covers(v1, 100, Some(t1)));
-        assert!(r2.covers(v2, 200, Some(t3)));
-        assert!(!r2.covers(v2, 200, Some(t1)));
+        let repeated = proofs_harness::proptest::collection::vec(0usize..3, 0..12);
+        hold(
+            "turns belong only to their landing version",
+            repeated,
+            |replays| {
+                let mut row = r1.clone();
+                for i in std::iter::once(1).chain(replays) {
+                    let turn = [Some(t1), Some(t2), None][i];
+                    row = KeptVersionRow::record_landing(Some(row), v1, 100, sess, conv, turn);
+                    claim(
+                        row.turns.len() == 2
+                            && [t1, t2].iter().all(|t| row.covers(v1, 100, Some(*t))),
+                        "same version must merge without duplicates",
+                    )?;
+                }
+                for (tag, total, session, conversation) in [
+                    (v2, 200, sess, conv),
+                    (v2, 100, sess, conv),
+                    (v1, 200, sess, conv),
+                    (v1, 100, v2, conv),
+                    (v1, 100, sess, v2),
+                ] {
+                    let next = KeptVersionRow::record_landing(
+                        Some(row.clone()),
+                        tag,
+                        total,
+                        session,
+                        conversation,
+                        Some(t3),
+                    );
+                    claim(
+                        next.covers(tag, total, Some(t3))
+                            && !next.covers(tag, total, Some(t1))
+                            && !next.covers(v1, 100, Some(t1)),
+                        "another version must reset the turn set",
+                    )?;
+                }
+                Ok(())
+            },
+        )
     }
 
     #[test]

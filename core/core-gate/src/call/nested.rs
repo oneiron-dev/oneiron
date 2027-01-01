@@ -2529,18 +2529,84 @@ impl<'g> GateCalls<'g> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use super::{FirstProof, GateCalls};
     use crate::Gate;
-    use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::types::{CallAnswer, CallId, CallReq, Times};
-    use core_base::register::{Name, Refusal};
-    use core_pack_api::{
-        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
-        HookPoint, Pin, PortAnswer, PortCall, VerbDecl, Version, read_input,
+    use crate::call::tests::{
+        done, refused,
+        rooted::{Vault, open_args},
     };
-    use core_rows::scope::Moment;
-    use core_rows::store::View;
+    use crate::call::{Flight, admit, body_view, judge_flight, port_facts};
+    use crate::open::vault_place;
+    use crate::types::{CallReq, CoreFacts, Origin, ReadState, Times};
+    use crate::view::NarrowedView;
+    use crate::walk::verbs::verbs;
+    use core_base::register::Name;
+    use core_gate_read::view::run_sight::RunSight;
+    use core_pack_api::{
+        ActInput, Answer, BodyForm, Declaration, PortAnswer, PortCall, VerbDecl, Version,
+        read_input,
+    };
     use std::sync::Arc;
+
+    pub(crate) fn admitted(gate: &Gate, req: CallReq, time: Times) -> Flight {
+        admit(gate, req, Origin::Host, FirstProof::default(), time)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    pub(crate) fn core_facts(read: &ReadState) -> CoreFacts<'_> {
+        CoreFacts {
+            folded: &read.folded,
+            tables: &read.tables,
+            machine: read.machine,
+            copy: read.copy,
+            times: read.times,
+            signer: None,
+            large_bytes_of: &|_| Vec::new(),
+            parent_fields: &[],
+            called_by: None,
+            children_in_vault: &|_, _| Vec::new(),
+            live_held_of: &|_| Ok(Default::default()),
+            grant_basis: core_decls::grant::GrantBasis::None,
+            heard_rows: None,
+            person_labels_of: &|_| None,
+        }
+    }
+
+    // Use the same signed request, view and port facts as a real pack. Only the
+    // per-run restriction and the pre-commit observations need a test seam.
+    pub(in crate::call) fn with_nested_call<T>(
+        gate: &mut Gate,
+        req: CallReq,
+        time: Times,
+        sight: Option<RunSight>,
+        probe: impl FnOnce(&mut GateCalls<'_>, &NarrowedView) -> T,
+    ) -> T {
+        let f = admitted(gate, req, time);
+        let read = gate.read_state(time);
+        let judged = judge_flight(gate, &read, &f, true).unwrap();
+        let mut view = body_view(&read, &f, &judged, None, &gate.public_places);
+        if let Some(sight) = sight {
+            view = view.with_run_sight(sight);
+        }
+        let header = port_facts(&read, &f, &judged, None, &judged.context(), &view);
+        let mut calls = GateCalls::new(
+            gate,
+            judged.owner.clone(),
+            f.call,
+            f.request,
+            &judged.power.holders,
+            f.row.entry.runs_caller_program,
+            f.actor.carries(),
+            f.for_whom,
+            judged.input.place,
+            time,
+            None,
+            None,
+            header,
+        );
+        probe(&mut calls, &view)
+    }
 
     const CALLER: Name = Name::new("portprobe");
     const CALLER_ASK: Name = Name::new("portprobe.ask");
@@ -2549,166 +2615,59 @@ mod tests {
     const GHOST_ROOM: Name = Name::new("ghost.room");
     const GHOST_ROOM_STANDING: Name = Name::new("ghost.room.standing");
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn caller_decl() -> Declaration {
-        let mut d = Declaration::new(CALLER, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.verbs = vec![
-            VerbDecl::read(CALLER_ASK, CALLER_FORM, CALLER_FORM)
-                .calling(GHOST_ROOM, GHOST_ROOM_STANDING),
-        ];
-        d
-    }
-
-    struct CallerBody(Declaration);
-
-    impl CompiledBody for CallerBody {
-        fn pin(&self) -> Pin {
-            self.0.pin()
-        }
-
-        fn call(
-            &self,
-            _name: &Name,
-            cx: &ActContext,
-            _view: &dyn View,
-            input: &[u8],
-            core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let read = read_input(&self.0.verbs[0], &cx.place, input)?;
-            let call = if read.args.as_slice() == b"with" {
-                PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING).filled_by(GHOST)
-            } else {
-                PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING)
-            };
-            match core.call_port(&call, &[], None) {
+    #[test]
+    fn missing_port_returns_route_halted_only_when_filler_is_not_installed() {
+        let mut decl = Declaration::new(CALLER, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        let ask = VerbDecl::read(CALLER_ASK, CALLER_FORM, CALLER_FORM)
+            .calling(GHOST_ROOM, GHOST_ROOM_STANDING);
+        decl.verbs.push(ask.clone());
+        let body = verbs(decl.pin(), move |call| {
+            let input = read_input(&ask, &call.context.place, call.input)?;
+            let mut port = PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING);
+            if input.args == b"with" {
+                port = port.filled_by(GHOST);
+            }
+            match call.core.call_port(&port, &[], None) {
                 PortAnswer::Refused(refusal) => Err(refusal),
                 _ => Ok(Answer::default()),
             }
-        }
-
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    fn call_owner(gate: &mut Gate, tag: &[u8], verb: Name, args: Vec<u8>, ms: u64) -> CallAnswer {
-        let call = CallId::of(&[tag]);
-        let req = CallReq {
-            call,
-            verb,
-            input: ActInput {
-                args,
+        });
+        let mut vault = Vault::installed(open_args(vec![decl], vec![Arc::new(body)]));
+        let ask = |vault: &mut Vault, args: &[u8]| {
+            let input = ActInput {
+                args: args.to_vec(),
                 ..ActInput::default()
-            }
-            .encode(),
-            presented: gate.present_signing_key(call, at(ms)).unwrap(),
-            place: core_vault::log::log_place(),
-            for_whom: None,
+            };
+            refused(vault.call_at(CALLER_ASK, input, vault_place())).0
         };
-        gate.call(req, at(ms))
-    }
-
-    #[test]
-    fn missing_port_returns_route_halted_only_when_filler_is_not_installed() {
-        let decl = caller_decl();
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![decl.clone()],
-            bodies: vec![Arc::new(CallerBody(decl.clone()))],
-            ports: crate::Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: at(1000),
-        })
-        .unwrap();
-        assert!(matches!(
-            call_owner(
-                &mut gate,
-                b"install-caller",
-                core_pack::verbs::INSTALL,
-                decl.encode(),
-                1010
-            ),
-            CallAnswer::Done { .. }
-        ));
-        gate.tick(at(1020), crate::tick::TickBudget::default());
-
-        assert!(gate.tables.ports.get(&GHOST_ROOM).is_none());
-
-        // 1. Named filler has NO catalogue row in this vault -> pack.route_halted ("not installed").
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-uninstalled",
-            CALLER_ASK,
-            b"with".to_vec(),
-            1030,
-        ) else {
-            panic!("expected refusal when ghost is not installed");
-        };
-        assert_eq!(refusal.word, core_pack::words::ROUTE_HALTED);
+        assert!(vault.gate.tables.ports.get(&GHOST_ROOM).is_none());
+        let uninstalled = ask(&mut vault, b"with");
+        assert_eq!(uninstalled.word, core_pack::words::ROUTE_HALTED);
         assert!(
-            refusal
+            uninstalled
                 .why
                 .starts_with("the pack ghost is not installed in this vault"),
             "unexpected why: {}",
-            refusal.why
+            uninstalled.why
         );
+        let unnamed = ask(&mut vault, b"none");
+        assert_eq!(unnamed.word, crate::words::NOT_AVAILABLE_HERE);
 
-        // 2. Call with no filler named -> gate.not_available_here.
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-no-filler",
-            CALLER_ASK,
-            b"none".to_vec(),
-            1040,
-        ) else {
-            panic!("expected refusal when no filler is named");
+        let ghost = Declaration::new(GHOST, Version::new(0, 1, 0));
+        let input = ActInput {
+            args: ghost.encode(),
+            ..ActInput::default()
         };
-        assert_eq!(refusal.word, crate::words::NOT_AVAILABLE_HERE);
-
-        // 3. Install ghost WITHOUT declaring `ghost.room` -> catalogue row exists, port still absent -> gate.not_available_here.
-        let ghost_decl = Declaration::new(GHOST, Version::new(0, 1, 0));
-        assert!(matches!(
-            call_owner(
-                &mut gate,
-                b"install-ghost",
-                core_pack::verbs::INSTALL,
-                ghost_decl.encode(),
-                1050
-            ),
-            CallAnswer::Done { .. }
-        ));
-        gate.tick(at(1060), crate::tick::TickBudget::default());
-
-        assert!(gate.tables.ports.get(&GHOST_ROOM).is_none());
+        done(vault.call_at(core_pack::verbs::INSTALL, input, vault_place()));
+        vault.tick();
+        assert!(vault.gate.tables.ports.get(&GHOST_ROOM).is_none());
         assert!(
-            core_pack::read_row(&gate.store.snapshot(), &GHOST)
+            core_pack::read_row(&vault.gate.store.snapshot(), &GHOST)
                 .unwrap()
                 .is_some()
         );
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-installed-no-port",
-            CALLER_ASK,
-            b"with".to_vec(),
-            1070,
-        ) else {
-            panic!("expected refusal when ghost is installed without ghost.room");
-        };
-        assert_eq!(refusal.word, crate::words::NOT_AVAILABLE_HERE);
+        let missing = ask(&mut vault, b"with");
+        assert_eq!(missing.word, crate::words::NOT_AVAILABLE_HERE);
     }
 }

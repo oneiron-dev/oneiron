@@ -91,27 +91,6 @@ impl Json {
             }
         }
     }
-
-    #[cfg(test)]
-    fn sort_keys(&mut self) {
-        match self {
-            Self::Arr(items) => items.iter_mut().for_each(Self::sort_keys),
-            Self::Obj(fields) => {
-                fields.sort_by(|(a, _), (b, _)| a.cmp(b));
-                for (_, value) in fields {
-                    value.sort_keys();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn to_canonical_json_string(&self) -> String {
-        let mut sorted = self.clone();
-        sorted.sort_keys();
-        sorted.to_json_string()
-    }
 }
 
 /// The Talk wire sorts object keys stably. Siblings before the target contribute their
