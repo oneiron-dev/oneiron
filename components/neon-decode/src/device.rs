@@ -1172,132 +1172,72 @@ impl DeviceServer {
 
 #[cfg(all(test, feature = "qwen35"))]
 mod tests {
-    //! `model.load` itself, with the Metal attempt failed by the test hook:
-    //! the fallback and the refusal run on targets without Metal.
+    //! The Metal failure hook is thread-local, so exercise model.load here.
+    //! Real descriptor handling and refusal order are checked in tests/device_eval.rs.
     use super::*;
-    use crate::execution::{CUDA_UNSUPPORTED, METAL_NOT_COMPILED};
     use crate::execution::test_hook::InjectedMetalFailure;
     use crate::qwen35::{test_support::model_file, tiny};
 
     const PIPELINE: &str = "pipeline q35_fa_tile needs 256 threads a threadgroup, the device allows 128";
     const PARITY: &str = "startup parity check failed: max scaled diff 0.31 exceeds the bound 0.02";
 
-    fn server() -> DeviceServer {
-        DeviceServer::new(&serde_json::from_value(json!({"mode": "device"})).unwrap()).unwrap()
-    }
-
-    fn without_epoch(identity: &Value) -> Value {
-        let mut identity = identity.clone();
-        identity.as_object_mut().unwrap().remove("backend_epoch");
-        identity
-    }
-
     #[test]
-    fn auto_with_a_failed_metal_device_runs_the_exact_cpu_path_and_names_the_reason() {
+    fn model_load_respects_backend_policy_after_metal_failure() {
         let data = tiny::tiny();
-        let server = server();
-        let plain = server
-            .model_load(&json!({"input_encoding": "chat_json", "backend": "cpu", "observe_only": true}),
-                        Some(model_file(&data)))
-            .unwrap();
+        let server = DeviceServer::new(&serde_json::from_value(json!({"mode": "device"})).unwrap()).unwrap();
+        let load = |backend: &str, mut body: Value| {
+            body["input_encoding"] = json!("chat_json");
+            body["backend"] = json!(backend);
+            server.model_load(&body, Some(model_file(&data)))
+        };
+        let observe = json!({"observe_only": true});
+        let plain = load("cpu", observe.clone()).unwrap();
         assert_eq!(plain["execution"]["fallback_reason"], Value::Null);
-        for (index, reason) in [PIPELINE, PARITY].into_iter().enumerate() {
+        let pins = &plain["identity"];
+        assert!(pins.get("backend_epoch").is_none());
+
+        for (index, reason) in [PARITY, PIPELINE].into_iter().enumerate() {
             let _hook = InjectedMetalFailure::new(reason);
-            let observed = server
-                .model_load(&json!({"input_encoding": "chat_json", "backend": "auto", "observe_only": true}),
-                            Some(model_file(&data)))
-                .unwrap();
+            let stats = server.stats();
+            assert_eq!(stats["loaded_models"], index);
+            if index == 0 {
+                assert_eq!(stats["gpu_bytes"], 0);
+            }
+            let handle = format!("q-{index}");
+            let request = json!({"handle":handle, "pins":pins});
+            for observe_only in [false, true] {
+                let mut body = request.clone();
+                body["observe_only"] = json!(observe_only);
+                let refusal = load("metal", body).unwrap_err();
+                assert_eq!(refusal.body, json!({"code":"unsupported_backend","message":"unsupported_backend","detail":reason}));
+                assert_eq!(server.model_list()["models"].as_array().unwrap().len(), index);
+                let after = server.stats();
+                for field in ["loaded_models", "gpu_bytes"] {
+                    assert_eq!(after[field], stats[field]);
+                }
+            }
+            let observed = load("auto", observe.clone()).unwrap();
             let execution = &observed["execution"];
             assert_eq!(execution["backend"], "cpu");
             assert_eq!(execution["fallback_reason"], reason);
             assert_eq!(execution["cpu_packed"], true);
             assert_eq!(execution["packed_bytes"], execution["packed_bytes_needed"]);
-            assert_eq!(observed["identity"], plain["identity"]);
-            assert!(observed["identity"].get("backend_epoch").is_none());
+            assert_eq!(&observed["identity"], pins);
 
-            let handle = format!("q-{index}");
-            let live = server
-                .model_load(&json!({"handle": handle, "input_encoding": "chat_json", "backend": "auto",
-                                    "pins": plain["identity"]}),
-                            Some(model_file(&data)))
-                .unwrap();
+            let live = load("auto", request).unwrap();
             assert_eq!(&live["execution"], execution);
             assert_eq!(live["identity"]["backend"], "cpu");
-            assert!(live["identity"]["backend_epoch"].is_string());
-            assert_eq!(without_epoch(&live["identity"]), plain["identity"]);
+            let mut identity = live["identity"].clone();
+            let epoch = identity.as_object_mut().unwrap().remove("backend_epoch").unwrap();
+            assert!(epoch.is_string());
+            assert_eq!(&identity, pins);
             assert_eq!(live["worker"]["identity"], live["identity"]);
             let list = server.model_list();
-            let entry = list["models"].as_array().unwrap().iter()
-                .find(|m| m["handle"] == handle.as_str()).unwrap();
+            let entries = list["models"].as_array().unwrap();
+            assert_eq!(entries.len(), index + 1);
+            let entry = entries.iter().find(|m| m["handle"] == handle.as_str()).unwrap();
             assert_eq!(&entry["execution"], execution);
             assert_eq!(entry["identity"], live["identity"]);
-            println!("auto after an injected failure: {execution}");
         }
-        assert_eq!(server.model_list()["models"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn metal_with_a_failed_device_refuses_with_the_reason_and_registers_nothing() {
-        let data = tiny::tiny();
-        let server = server();
-        let _hook = InjectedMetalFailure::new(PARITY);
-        let pins = server
-            .model_load(&json!({"input_encoding": "chat_json", "backend": "cpu", "observe_only": true}),
-                        Some(model_file(&data)))
-            .unwrap()["identity"].clone();
-        for observe_only in [false, true] {
-            let refusal = server
-                .model_load(&json!({"handle": "q", "input_encoding": "chat_json", "backend": "metal",
-                                    "pins": pins, "observe_only": observe_only}),
-                            Some(model_file(&data)))
-                .err()
-                .unwrap();
-            assert_eq!(refusal.body, json!({"code": "unsupported_backend", "message": "unsupported_backend",
-                                            "detail": PARITY}));
-            println!("metal after an injected failure: {}", refusal.body);
-        }
-        assert_eq!(server.model_list()["models"], json!([]));
-        let stats = server.stats();
-        assert_eq!((stats["loaded_models"].clone(), stats["gpu_bytes"].clone()), (json!(0), json!(0)));
-    }
-
-    #[test]
-    fn backend_refusals_without_the_hook() {
-        let data = tiny::tiny();
-        let server = server();
-        // `cuda` is refused before the descriptor is looked at.
-        let cuda = server.model_load(&json!({"backend": "cuda", "pins": {}}), None).err().unwrap();
-        assert_eq!(cuda.body, json!({"code": "unsupported_backend", "message": "unsupported_backend",
-                                     "detail": CUDA_UNSUPPORTED}));
-        let bogus = server.model_load(&json!({"backend": "gpu"}), None).err().unwrap();
-        assert_eq!(bogus.body, json!({"code": "invalid_request", "message": "invalid_request"}));
-        #[cfg(not(target_os = "macos"))]
-        {
-            // `metal` without Metal: the same answer with a valid file, an
-            // unusable one and none at all, as it is given before the file is read.
-            let not_compiled = json!({"code": "unsupported_backend", "message": "unsupported_backend",
-                                      "detail": METAL_NOT_COMPILED});
-            for (observe_only, fd) in [(true, Some(model_file(&data))), (false, Some(model_file(&data))),
-                                       (true, Some(model_file(&data[..data.len() / 2]))),
-                                       (false, Some(model_file(&data[..100]))), (true, None), (false, None)] {
-                let refusal = server
-                    .model_load(&json!({"input_encoding": "chat_json", "backend": "metal",
-                                        "observe_only": observe_only, "pins": {}}), fd)
-                    .err()
-                    .unwrap();
-                assert_eq!(refusal.body, not_compiled);
-            }
-            // Without an encoding either: the refusal does not wait for the file to be sniffed.
-            let bare = server.model_load(&json!({"backend": "metal"}), None).err().unwrap();
-            assert_eq!(bare.body, not_compiled);
-            assert_eq!(server.model_list()["models"], json!([]));
-            let auto = server
-                .model_load(&json!({"input_encoding": "chat_json", "backend": "auto", "observe_only": true}),
-                            Some(model_file(&data)))
-                .unwrap();
-            assert_eq!(auto["execution"]["backend"], "cpu");
-            assert_eq!(auto["execution"]["fallback_reason"], Value::Null);
-        }
-        let _ = (&data, METAL_NOT_COMPILED);
     }
 }

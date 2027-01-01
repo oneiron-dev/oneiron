@@ -3,13 +3,10 @@
 //! entry; every other token keeps its byte-level bytes. For a GGUF-only load the added-token array is the set
 //! of type-3 and type-4 tokens. Checked on the tiny synthetic Qwen3.5 GGUF, through `Vocab::from_gguf` and
 //! through `Prompt` as `Qwen35::load` makes it.
-#[path = "../../crates/neon-decode-qwen35-gguf/tests/support/tiny.rs"]
-#[allow(dead_code)]
-mod tiny;
-
+use super::{tiny, Dir};
 use neon_decode::exact_memory::{map_tail, EntryKind, MapPath, Vocab};
 use neon_decode_qwen35_gguf::Model;
-use std::{fs, os::unix::fs::DirBuilderExt};
+use std::fs;
 
 pub(super) fn gguf_control_and_user_defined_tokens_are_emptied() {
     let data = tiny::tiny();
@@ -38,12 +35,9 @@ pub(super) fn gguf_control_and_user_defined_tokens_are_emptied() {
 }
 
 pub(super) fn gguf_prompt_gives_the_same_table() {
-    let dir = std::env::temp_dir().join(format!("em-gguf-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let path = dir.join("tiny.gguf");
-    fs::write(&path, tiny::tiny()).unwrap();
-    let (_, prompt) = neon_decode::qwen35::Qwen35::load(fs::File::open(&path).unwrap()).unwrap();
-    let _ = fs::remove_dir_all(&dir);
+    let dir = Dir::new();
+    fs::write(dir.0.join("tiny.gguf"), tiny::tiny()).unwrap();
+    let (_, prompt) = neon_decode::qwen35::Qwen35::load(dir.model()).unwrap();
     let vocab = Vocab::from_prompt(&prompt).unwrap();
     assert_eq!(vocab.emptied_ids(), &[0, 1, 2, 3]);
     assert_eq!(vocab.len(), tiny::VOCAB);

@@ -853,7 +853,6 @@ pub fn execute_eval<M: EvalModel>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prompt::Config, reference::Reference};
 
     #[test]
     fn top_k_tie_break_and_lse_and_full_vocab() {
@@ -880,70 +879,5 @@ mod tests {
     fn mt19937_matches_libstdcxx_reference() {
         let mut r = Mt::new(5489);
         assert_eq!([r.word(), r.word(), r.word()], [3499211612, 581869302, 3890346734]);
-    }
-
-    #[test]
-    fn eval_run_reference_topk_teacher_force_and_full() {
-        let cfg: Config = serde_json::from_value(json!({"pages": 16})).unwrap();
-        let prompt = Prompt::load(&cfg).unwrap();
-        let dev = Reference { drafting: false };
-        let model = (&dev, &prompt);
-        let budget = Budget::unbounded();
-        let eval_doc = json!({
-            "probes": [
-                {
-                    "id": "free-1",
-                    "input_encoding": "token_ids",
-                    "tokens": [1, 2, 3],
-                    "max_tokens": 3,
-                    "score_ids": [0, 25]
-                },
-                {
-                    "id": "tf-1",
-                    "input_encoding": "token_ids",
-                    "tokens": [1, 2, 3],
-                    "teacher_force_ids": [4, 5],
-                    "score_ids": [4, 5]
-                }
-            ],
-            "tasks": [
-                {
-                    "id": "task-1",
-                    "input_encoding": "chat_json",
-                    "messages": [{"role": "user", "content": "hi"}],
-                    "max_tokens": 4
-                }
-            ]
-        });
-        let raw = serde_json::to_vec(&eval_doc).unwrap();
-        let worker = json!({"kind": "neon-decode", "backend": "ref-stub"});
-
-        // top_k == vocab_size (26): full vocab in JSON, no upper cap.
-        let spec_all = parse_logits_spec(&json!({"logits": {"mode": "top_k", "top_k": 26, "score_ids": [7]}})).unwrap();
-        let prep = prepare_eval(&model, &budget, "chat_json", &raw, spec_all).unwrap();
-        let out = execute_eval(&model, &budget, 10, "ref-0", &worker, prep, &|| false).unwrap();
-        assert!(out.full_logits.is_none());
-        assert_eq!(out.body["probes"][0]["logits"][0]["top_k"].as_array().unwrap().len(), 26);
-        assert_eq!(out.body["probes"][0]["prompt_ids_sha256"], ids_sha256(&[1, 2, 3]));
-        assert_eq!(out.body["probes"][1]["teacher_forced"], true);
-        assert_eq!(out.body["probes"][1]["token_ids"], json!([4, 5]));
-        assert_eq!(out.body["probes"][1]["finish_reason"], "teacher_forced");
-        assert_eq!(out.body["tasks"][0]["token_ids"].as_array().unwrap().len(), 4);
-        assert!(out.body["tasks"][0]["prompt_ids_sha256"].as_str().unwrap().len() == 64);
-
-        // full binary FD mode.
-        let spec_full = parse_logits_spec(&json!({"logits": {"mode": "full"}})).unwrap();
-        let prep2 = prepare_eval(&model, &budget, "chat_json", &raw, spec_full).unwrap();
-        let out2 = execute_eval(&model, &budget, 11, "ref-0", &worker, prep2, &|| false).unwrap();
-        let bytes = out2.full_logits.unwrap();
-        assert_eq!(bytes.len(), (3 + 2) * 26 * 4);
-        assert_eq!(out2.body["logits_sha256"], sha256(&bytes));
-        assert_eq!(out2.body["probes"][0]["logits"]["offset_rows"], 0);
-        assert_eq!(out2.body["probes"][0]["logits"]["rows"], 3);
-        assert_eq!(out2.body["probes"][1]["logits"]["offset_rows"], 3);
-        assert_eq!(out2.body["probes"][1]["logits"]["rows"], 2);
-        let p0_end = 3 * 26 * 4;
-        assert_eq!(out2.body["probes"][0]["logits"]["sha256"], sha256(&bytes[..p0_end]));
-        assert_eq!(out2.body["probes"][1]["logits"]["sha256"], sha256(&bytes[p0_end..]));
     }
 }

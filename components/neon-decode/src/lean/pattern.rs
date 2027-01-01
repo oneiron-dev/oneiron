@@ -156,15 +156,15 @@ impl SplitPattern {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Family {
+enum Family {
     Gpt2,
     Qwen { digits: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GptParams {
-    pub(super) family: Family,
-    pub(super) include_marks: bool,
+    family: Family,
+    include_marks: bool,
 }
 
 pub(super) const GPT2_PARAMS: GptParams = GptParams { family: Family::Gpt2, include_marks: false };
@@ -255,7 +255,7 @@ impl GptParams {
     }
 }
 
-pub(super) fn gpt_is_letter(c: char, params: &GptParams) -> bool {
+fn gpt_is_letter(c: char, params: &GptParams) -> bool {
     match category(c) {
         Category::LowercaseLetter
         | Category::UppercaseLetter
@@ -271,7 +271,7 @@ fn number(c: char) -> bool {
     matches!(category(c), Category::DecimalNumber | Category::LetterNumber | Category::OtherNumber)
 }
 
-pub(super) fn match_contraction(chars: &[char], pos: usize, insensitive: bool) -> Option<usize> {
+fn match_contraction(chars: &[char], pos: usize, insensitive: bool) -> Option<usize> {
     // Unicode simple case folding maps long s to s, unlike lowercasing.
     let fold = |c: char| match c {
         'ſ' if insensitive => 's',

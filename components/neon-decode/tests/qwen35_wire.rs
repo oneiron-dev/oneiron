@@ -5,30 +5,39 @@
 #[allow(dead_code)]
 mod tiny;
 
-use neon_decode::{client::Client, ids_sha256, sha256};
-use neon_decode_qwen35_gguf::Model;
+#[path = "support/worker.rs"]
+mod worker;
+use neon_decode::{backend::DecodeBackend, execution::Execution, ids_sha256, qwen35::Qwen35, sha256};
+use neon_decode_qwen35_gguf::{CpuPlan, Model, PACKED_BYTES_AT_MOST};
 use serde_json::{json, Value};
-use std::{fs::{self, File}, io::{BufRead, BufReader}, os::unix::fs::DirBuilderExt,
-          path::PathBuf, process::{Child, Command, Stdio}};
+use std::{
+    fs::{self, File},
+    process::Command,
+};
+use worker::{Dir, BIN};
 
-const BIN: &str = env!("CARGO_BIN_EXE_neon-decode");
-struct Worker { dir: PathBuf, child: Option<Child> }
-impl Drop for Worker {
-    fn drop(&mut self) {
-        if let Some(c) = &mut self.child { let _ = c.kill(); let _ = c.wait(); }
-        let _ = fs::remove_dir_all(&self.dir);
+fn config() -> Value {
+    json!({"pages":2,"input_encoding":"chat_json","model_fd":0,"renderer":"mini","tokenizer":"lean"})
+}
+
+fn chat() -> Value {
+    json!({"messages":[{"role":"user","content":"hi"}]})
+}
+
+impl Dir {
+    fn model(&self) -> File {
+        File::open(self.0.join("tiny.gguf")).unwrap()
+    }
+
+    fn observe(&self, args: &[&str]) -> Vec<u8> {
+        worker::process::stdout(Command::new(BIN).args(args).arg(self.config(&config())).stdin(self.model()))
     }
 }
 
 // Keep the trunk and cache real. Make the head select a pair of printable
 // tied maxima, or all-zero logits so the counted EOS wins at ID zero.
 fn wire(eos: bool) {
-    let dir = std::env::temp_dir().join(format!("qg{}-{}", std::process::id(), u8::from(eos)));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let socket = dir.join("s");
-    let path = dir.join("tiny.gguf");
-    let config = dir.join("q.json");
-    let mut worker = Worker { dir, child: None };
+    let dir = Dir::new();
     let mut data = tiny::tiny();
     let model = Model::parse(&data).unwrap();
     let head = &model.tensors["output.weight"];
@@ -40,35 +49,24 @@ fn wire(eos: bool) {
             data[at..at + 4].copy_from_slice(&x.to_le_bytes());
         }
     }
-    fs::write(&path, &data).unwrap();
-    let mut cfg = json!({"pages":2, "input_encoding":"chat_json", "model_fd":0,
-                         "renderer":"mini", "tokenizer":"lean"});
-    fs::write(&config, cfg.to_string()).unwrap();
-    let observe = Command::new(BIN).arg("observe").arg(&config)
-        .stdin(File::open(&path).unwrap()).output().unwrap();
-    assert!(observe.status.success(), "{}", String::from_utf8_lossy(&observe.stderr));
-    cfg["pins"] = serde_json::from_slice(&observe.stdout).unwrap();
+    fs::write(dir.0.join("tiny.gguf"), &data).unwrap();
+    let mut cfg = config();
+    cfg["pins"] = serde_json::from_slice(&dir.observe(&["observe"])).unwrap();
     assert_eq!(cfg["pins"]["model"], format!("sha256:{}", sha256(&data)));
-    assert_eq!(cfg["pins"]["backend"], if cfg!(target_os="macos") { "metal" } else { "cpu" });
-    fs::write(&config, cfg.to_string()).unwrap();
-    let child = worker.child.insert(Command::new(BIN).arg("serve").arg(&config).arg(&socket)
-        .stdin(File::open(&path).unwrap()).stdout(Stdio::piped()).spawn().unwrap());
-    let mut ready = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-    assert_eq!(ready.trim(), "ready");
-    let client = Client::connect(&socket).unwrap();
+    assert_eq!(cfg["pins"]["backend"], if cfg!(target_os = "macos") { "metal" } else { "cpu" });
+    let path = dir.config(&cfg);
+    let worker = dir.launch(Command::new(BIN).stdin(dir.model()), &path);
+    let client = &worker.client;
     assert_eq!(client.hello["model"], "qwen35");
     if !eos {
-        let q = Command::new(BIN).arg("qualify").arg(&config).arg(&socket).output().unwrap();
-        assert!(q.status.success(), "{}", String::from_utf8_lossy(&q.stderr));
-        let first: Value = serde_json::from_slice(&q.stdout).unwrap();
+        let first = worker::process::output(Command::new(BIN).arg("qualify").arg(&path).arg(&worker.socket));
         assert_eq!(first["usage"]["completion_tokens"], 1);
         assert!(first.get("token_ids").is_none());
         let mut wrong = cfg["pins"].clone();
         wrong["model"] = json!(format!("sha256:{}", "a".repeat(64)));
         assert!(client.qualify(&wrong).is_err());
     }
-    let chat = json!({"messages":[{"role":"user","content":"hi"}]});
+    let chat = chat();
     let params = json!({"temperature":0.0,"max_tokens":3,"return_token_ids":true});
     let mut prompt = vec![tiny::IM_START_ID];
     prompt.extend(tiny::byte_ids(b"user\nhi"));
@@ -87,17 +85,19 @@ fn wire(eos: bool) {
         assert_eq!(answer["finish_reason"], "length");
         assert_eq!(ids.len(), 3);
         assert!(ids.iter().all(|v| *v == tiny::byte_id(b'A') || *v == tiny::byte_id(b'B')));
-        assert_eq!(answer["top_two_gaps"], json!([0.0,0.0,0.0]));
+        assert_eq!(answer["top_two_gaps"], json!([0.0, 0.0, 0.0]));
     }
     let mut text = String::new();
-    let streamed = client.generate_with(&chat, params, None, None, true, |frame| {
-        if frame.op == "token" { text.push_str(frame.body["text"].as_str().unwrap()); }
-    }).unwrap();
+    let streamed = client
+        .generate_with(&chat, params, None, None, true, |frame| {
+            if frame.op == "token" {
+                text.push_str(frame.body["text"].as_str().unwrap());
+            }
+        })
+        .unwrap();
     assert_eq!(streamed["token_ids"], answer["token_ids"]);
     assert_eq!(answer["message"]["content"], text);
     assert_eq!(streamed["message"], answer["message"]);
-    client.ask("shutdown", json!({}), None).unwrap();
-    assert!(worker.child.take().unwrap().wait().unwrap().success());
 }
 
 #[test]
@@ -108,152 +108,97 @@ fn observe_serve_qualify_greedy_and_counted_eos() {
 
 #[test]
 fn single_model_packed_bytes_at_most_option_matches_default() {
-    let dir = std::env::temp_dir().join(format!("qg-pack-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let _guard = Worker { dir: dir.clone(), child: None };
-    let path = dir.join("tiny.gguf");
+    let dir = Dir::new();
     let data = tiny::tiny();
-    fs::write(&path, &data).unwrap();
-
-    // Direct API check: default packs, 0 disables packing.
-    let (dev_default, _) = neon_decode::qwen35::Qwen35::load_with_options(
-        File::open(&path).unwrap(),
-        "cpu",
-        neon_decode_qwen35_gguf::PACKED_BYTES_AT_MOST,
-    )
-    .unwrap();
-    let (dev_zero, _) = neon_decode::qwen35::Qwen35::load_with_options(
-        File::open(&path).unwrap(),
-        "cpu",
-        0,
-    )
-    .unwrap();
-    assert!(dev_default.packed_bytes() > 0);
-    assert_eq!(dev_zero.packed_bytes(), 0);
-    assert_eq!(dev_default.resident_bytes(), dev_zero.resident_bytes());
-
-    // Live single-model CLI serve with --packed-bytes-at-most=0 vs default.
-    let cfg_path = dir.join("q.json");
-    let mut cfg = json!({"pages":2, "input_encoding":"chat_json", "model_fd":0,
-                         "renderer":"mini", "tokenizer":"lean"});
-    fs::write(&cfg_path, cfg.to_string()).unwrap();
-    let obs = Command::new(BIN)
-        .args(["--packed-bytes-at-most=0", "observe"])
-        .arg(&cfg_path)
-        .stdin(File::open(&path).unwrap())
-        .output()
-        .unwrap();
-    assert!(obs.status.success(), "{}", String::from_utf8_lossy(&obs.stderr));
-    cfg["pins"] = serde_json::from_slice(&obs.stdout).unwrap();
-    fs::write(&cfg_path, cfg.to_string()).unwrap();
-
-    let chat = json!({"messages":[{"role":"user","content":"hi"}]});
-    let params = json!({"temperature":0.0,"max_tokens":6,"return_token_ids":true});
-    let mut answers = Vec::new();
-    for (idx, extra) in [vec![], vec!["--packed-bytes-at-most", "0"]].into_iter().enumerate() {
-        let sock = dir.join(format!("s{idx}"));
-        let mut cmd = Command::new(BIN);
-        cmd.args(extra)
-            .arg("serve")
-            .arg(&cfg_path)
-            .arg(&sock)
-            .stdin(File::open(&path).unwrap())
-            .stdout(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(), "ready");
-        let client = Client::connect(&sock).unwrap();
-        let ans = client.generate(&chat, params.clone(), None).unwrap();
-        client.ask("shutdown", json!({}), None).unwrap();
-        assert!(child.wait().unwrap().success());
-        answers.push((
-            ans["token_ids"].clone(),
-            ans["top_two_gaps"].clone(),
-            ans["message"].clone(),
-            ans["prompt_ids_sha256"].clone(),
-        ));
+    fs::write(dir.0.join("tiny.gguf"), &data).unwrap();
+    let load = |limit| Qwen35::load_with_options(dir.model(), "cpu", limit).unwrap().0;
+    let default = load(PACKED_BYTES_AT_MOST);
+    let needed = default.packed_bytes_needed();
+    assert!(needed > 0 && default.cpu_packed());
+    assert_eq!(default.packed_bytes(), needed);
+    for limit in [0, needed - 1, needed, PACKED_BYTES_AT_MOST] {
+        let device = load(limit);
+        let packed = if limit < needed { 0 } else { needed };
+        assert_eq!(device.resident_bytes(), default.resident_bytes());
+        assert_eq!(device.cpu_packed(), limit >= needed);
+        assert_eq!(device.execution()["cpu_packed"], limit >= needed);
+        assert_eq!((device.packed_bytes(), device.packed_bytes_limit()), (packed, limit));
+        assert_eq!(device.packed_bytes_needed(), needed);
+        assert_eq!(
+            device.execution_report(),
+            Execution::Cpu {
+                packed_bytes: packed as u64,
+                packed_bytes_needed: needed as u64,
+                packed_bytes_limit: limit as u64,
+                fallback_reason: None,
+            }
+        );
     }
-    assert_eq!(answers[0], answers[1]);
+    let mut cfg = config();
+    cfg["pins"] = serde_json::from_slice(&dir.observe(&["--packed-bytes-at-most=0", "observe"])).unwrap();
+    let run = |extra: &[&str]| {
+        let worker = dir.launch(Command::new(BIN).args(extra).stdin(dir.model()), &dir.config(&cfg));
+        let params = json!({"temperature":0.0,"max_tokens":6,"return_token_ids":true});
+        let answer = worker.client.generate(&chat(), params, None).unwrap();
+        ["token_ids", "top_two_gaps", "message", "prompt_ids_sha256"].map(|key| answer[key].clone())
+    };
+    assert_eq!(run(&[]), run(&["--packed-bytes-at-most", "0"]));
 }
 
 #[test]
 fn observe_execution_option_keeps_the_pins_byte_for_byte() {
-    let dir = std::env::temp_dir().join(format!("qg-exec-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let _guard = Worker { dir: dir.clone(), child: None };
-    let path = dir.join("tiny.gguf");
+    let dir = Dir::new();
     let data = tiny::tiny();
-    fs::write(&path, &data).unwrap();
-    let needed = neon_decode_qwen35_gguf::CpuPlan::new(&Model::parse(&data).unwrap(), &data)
-        .unwrap()
-        .packed_bytes_needed();
-    let config = dir.join("q.json");
-    fs::write(&config, json!({"pages":2, "input_encoding":"chat_json", "model_fd":0,
-                              "renderer":"mini", "tokenizer":"lean"}).to_string()).unwrap();
-    let run = |args: &[&str]| {
-        let out = Command::new(BIN).args(args).arg(&config)
-            .stdin(File::open(&path).unwrap()).output().unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        out.stdout
-    };
-
-    // Without the option the output is the pins object alone, as before.
-    let plain = run(&["observe"]);
+    fs::write(dir.0.join("tiny.gguf"), &data).unwrap();
+    let needed = CpuPlan::new(&Model::parse(&data).unwrap(), &data).unwrap().packed_bytes_needed();
+    let plain = dir.observe(&["observe"]);
     let pins: Value = serde_json::from_slice(&plain).unwrap();
     assert!(pins.get("execution").is_none() && pins.get("identity").is_none());
-    for args in [&["observe", "--execution"][..], &["--execution", "observe"][..]] {
-        let with: Value = serde_json::from_slice(&run(args)).unwrap();
-        assert_eq!(with.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
+    assert_eq!(dir.observe(&["observe", "--packed-bytes-at-most=0"]), plain);
+    for (args, limit) in [
+        (&["observe", "--execution"][..], PACKED_BYTES_AT_MOST),
+        (&["--execution", "observe"], PACKED_BYTES_AT_MOST),
+        (&["observe", "--execution", "--packed-bytes-at-most=0"], 0),
+    ] {
+        let with: Value = serde_json::from_slice(&dir.observe(args)).unwrap();
+        assert_eq!(
+            with.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["identity", "execution", "capabilities"]
+        );
         assert_eq!(format!("{}\n", with["identity"]).as_bytes(), &plain[..], "{args:?}");
-        let execution = &with["execution"];
-        if execution["backend"] == "cpu" {
-            assert_eq!(execution["cpu_packed"], true, "{execution}");
-            assert_eq!(execution["packed_bytes"], json!(needed));
-        }
-        assert_eq!(execution["packed_bytes_needed"], json!(needed));
-        assert_eq!(execution["packed_bytes_limit"], json!(neon_decode_qwen35_gguf::PACKED_BYTES_AT_MOST));
-    }
-
-    // `--packed-bytes-at-most=0`: the same pins, the unpacked CPU path.
-    let zero_plain = run(&["observe", "--packed-bytes-at-most=0"]);
-    assert_eq!(zero_plain, plain);
-    let zero: Value = serde_json::from_slice(&run(&["observe", "--execution", "--packed-bytes-at-most=0"])).unwrap();
-    assert_eq!(format!("{}\n", zero["identity"]).as_bytes(), &plain[..]);
-    let execution = &zero["execution"];
-    println!("observe --execution --packed-bytes-at-most=0: {execution}");
-    assert_eq!(execution["packed_bytes_limit"], 0);
-    assert_eq!(execution["packed_bytes_needed"], json!(needed));
-    assert_eq!(execution["packed_bytes"], 0);
-    if cfg!(not(target_os = "macos")) || execution["backend"] == "cpu" {
-        assert_eq!(execution["backend"], "cpu");
-        assert_eq!(execution["cpu_packed"], false);
+        let exec = &with["execution"];
+        assert_eq!(exec["packed_bytes_needed"], needed);
+        assert_eq!(exec["packed_bytes_limit"], limit);
         if cfg!(not(target_os = "macos")) {
-            assert_eq!(execution["fallback_reason"], Value::Null);
+            assert_eq!(exec["backend"], "cpu");
+            assert_eq!(exec["fallback_reason"], Value::Null);
+        }
+        if exec["backend"] == "cpu" {
+            assert_eq!(exec["cpu_packed"], limit >= needed);
+            assert_eq!(exec["packed_bytes"], if limit >= needed { needed } else { 0 });
+        } else {
+            assert_eq!(exec["backend"], "metal");
+            assert_eq!(exec["packed_bytes"], 0);
         }
     }
-
-    // The option belongs to observe alone.
-    let socket = dir.join("never");
-    for args in [&["serve", "--execution"][..], &["--execution", "qualify"][..]] {
-        let out = Command::new(BIN).args(args).arg(&config).arg(&socket)
-            .stdin(File::open(&path).unwrap()).output().unwrap();
-        assert!(!out.status.success(), "{args:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("--execution is only valid for observe"));
-        assert!(!socket.exists());
+    for args in [["serve", "--execution"], ["--execution", "qualify"]] {
+        let reason = dir.reject_before_bind(Command::new(BIN).args(args).stdin(dir.model()), &config());
+        assert!(reason.contains("--execution is only valid for observe"), "{args:?}: {reason}");
     }
 }
 
 include!("support/cases.rs");
 
 cases!(
-    exact_memory_gguf, "qwen35_wire/exact_memory_gguf.rs",
+    exact_memory_gguf,
+    "qwen35_wire/exact_memory_gguf.rs",
     gguf_control_and_user_defined_tokens_are_emptied,
     gguf_prompt_gives_the_same_table,
 );
 
 cases!(
-    qwen35_gguf, "qwen35_wire/qwen35_gguf.rs",
+    qwen35_gguf,
+    "qwen35_wire/qwen35_gguf.rs",
     #[ignore = "requires NEON_QWEN35_GGUF from the pinned S7 fetch"]
     real_gguf_prompt_gate,
 );

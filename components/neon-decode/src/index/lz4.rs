@@ -148,164 +148,9 @@ fn extra_length(src: &[u8], ip: &mut usize) -> Result<usize, &'static str> {
 mod tests {
     use super::decompress_block_exact as decode;
 
-    /// A length nibble and its continuation bytes.
-    fn length_bytes(n: usize) -> (u8, Vec<u8>) {
-        if n < 15 {
-            return (n as u8, Vec::new());
-        }
-        let (mut rest, mut more) = (n - 15, Vec::new());
-        while rest >= 255 {
-            more.push(255);
-            rest -= 255;
-        }
-        more.push(rest as u8);
-        (15, more)
-    }
-
-    /// One sequence: literals, then a match of `match_len` bytes at `offset` (`None` for the last sequence).
-    fn sequence(block: &mut Vec<u8>, literals: &[u8], matched: Option<(u16, usize)>) {
-        let (lit_nibble, lit_more) = length_bytes(literals.len());
-        let (match_nibble, match_more) = match matched {
-            Some((_, len)) => length_bytes(len - 4),
-            None => (0, Vec::new()),
-        };
-        block.push(lit_nibble << 4 | match_nibble);
-        block.extend(lit_more);
-        block.extend_from_slice(literals);
-        if let Some((offset, _)) = matched {
-            block.extend_from_slice(&offset.to_le_bytes());
-            block.extend(match_more);
-        }
-    }
-
     fn decoded(block: &[u8], len: usize) -> Result<Vec<u8>, &'static str> {
         let mut out = vec![0xAA; len];
         decode(block, &mut out).map(|()| out)
-    }
-
-    #[test]
-    fn literals_only() {
-        let text: Vec<u8> = (0..40u8).collect();
-        let mut block = Vec::new();
-        sequence(&mut block, &text, None);
-        assert_eq!(decoded(&block, 40).unwrap(), text);
-    }
-
-    #[test]
-    fn long_literal_length_with_runs_of_255() {
-        let text: Vec<u8> = (0..15 + 255 + 255 + 10).map(|i| (i * 7 % 256) as u8).collect();
-        let mut block = Vec::new();
-        sequence(&mut block, &text, None);
-        assert_eq!(&block[..4], &[0xF0, 255, 255, 10]);
-        assert_eq!(decoded(&block, text.len()).unwrap(), text);
-    }
-
-    #[test]
-    fn overlapping_and_long_matches() {
-        // "ab" + 10 bytes copied at offset 2 (overlapping), then a match of 600 at offset 12, then 5 literals.
-        let mut block = Vec::new();
-        sequence(&mut block, b"ab", Some((2, 10)));
-        sequence(&mut block, b"", Some((12, 600)));
-        sequence(&mut block, b"tail!", None);
-        let mut expected = b"ab".repeat(6);
-        let period = expected.clone();
-        while expected.len() < 12 + 600 {
-            expected.push(period[expected.len() % 12]);
-        }
-        expected.extend_from_slice(b"tail!");
-        assert_eq!(decoded(&block, expected.len()).unwrap(), expected);
-        // Offset 1 repeats one byte (a run).
-        let mut run = Vec::new();
-        sequence(&mut run, b"x", Some((1, 300)));
-        sequence(&mut run, b"12345", None);
-        let mut expected = vec![b'x'; 301];
-        expected.extend_from_slice(b"12345");
-        assert_eq!(decoded(&run, expected.len()).unwrap(), expected);
-    }
-
-    #[test]
-    fn a_full_page() {
-        let mut block = Vec::new();
-        sequence(&mut block, b"page text ", Some((10, 16384 - 10 - 20)));
-        sequence(&mut block, b"twenty bytes of tail", None);
-        let out = decoded(&block, 16384).unwrap();
-        let mut expected: Vec<u8> = (0..16364).map(|i| b"page text "[i % 10]).collect();
-        expected.extend_from_slice(b"twenty bytes of tail");
-        assert_eq!(out, expected);
-    }
-
-    /// The decoder against a byte-by-byte copy of the same sequences, for every offset 1..=40 and lengths
-    /// around the fixed copy width, at the start, the middle and the end of the output.
-    #[test]
-    fn matches_of_every_short_offset_equal_a_byte_by_byte_copy() {
-        for offset in 1..=40usize {
-            for length in [4usize, 5, 15, 16, 17, 31, 32, 33, 100, 1000] {
-                for lead in [0usize, 7, 300] {
-                    let literals: Vec<u8> = (0..offset + lead).map(|i| (i * 37 % 251) as u8 + 1).collect();
-                    let mut block = Vec::new();
-                    sequence(&mut block, &literals, Some((offset as u16, length)));
-                    // The last literals are at least 12 bytes: a match starts 12 or more bytes before the end.
-                    sequence(&mut block, b"the last literals", None);
-                    let mut expected = literals.clone();
-                    for _ in 0..length {
-                        expected.push(expected[expected.len() - offset]);
-                    }
-                    expected.extend_from_slice(b"the last literals");
-                    assert_eq!(decoded(&block, expected.len()).unwrap(), expected, "offset {offset} length {length}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn refusals() {
-        let mut ok = Vec::new();
-        sequence(&mut ok, b"abcdefgh", Some((8, 16)));
-        sequence(&mut ok, b"12345", None);
-        assert!(decoded(&ok, 29).is_ok());
-
-        assert_eq!(decoded(&[], 29), Err("empty LZ4 block"));
-        let mut zero = Vec::new();
-        sequence(&mut zero, b"abcdefgh", Some((0, 16)));
-        sequence(&mut zero, b"12345", None);
-        assert_eq!(decoded(&zero, 29), Err("LZ4 match offset 0"));
-        let mut before = Vec::new();
-        sequence(&mut before, b"abcdefgh", Some((9, 16)));
-        sequence(&mut before, b"12345", None);
-        assert_eq!(decoded(&before, 29), Err("LZ4 match starts before the output"));
-        // Output overrun by literals, and by a match.
-        assert_eq!(decoded(&ok, 28), Err("LZ4 literals run past the output"));
-        assert_eq!(decoded(&ok[..12], 20), Err("LZ4 match runs past the output"));
-        let mut literals = Vec::new();
-        sequence(&mut literals, &[1; 30], None);
-        assert_eq!(decoded(&literals, 29), Err("LZ4 literals run past the output"));
-        // Output underrun.
-        assert_eq!(decoded(&ok, 30), Err("LZ4 block decodes to fewer bytes than its page"));
-        assert_eq!(decoded(&literals, 31), Err("LZ4 block decodes to fewer bytes than its page"));
-        // Input overrun: cut literals, a cut length continuation, a cut offset.
-        assert_eq!(decoded(&literals[..20], 30), Err("LZ4 literals run past the input"));
-        assert_eq!(decoded(&[0xF0, 255], 300), Err("LZ4 length runs past the input"));
-        let mut cut = Vec::new();
-        sequence(&mut cut, &[3; 20], Some((4, 40)));
-        assert_eq!(decoded(&cut[..23], 100), Err("LZ4 match offset runs past the input"));
-        assert_eq!(decoded(&cut, 100), Err("LZ4 block ends after a match, without its last literals"));
-        let mut ends = Vec::new();
-        sequence(&mut ends, &[3; 20], Some((4, 4 + 15 + 255 * 5 + 10)));
-        assert_eq!(decoded(&ends, 2000), Err("LZ4 block ends after a match, without its last literals"));
-        // A match into the last 5 bytes of the output is taken (rule 3); one byte after the last sequence is not.
-        let mut late = Vec::new();
-        sequence(&mut late, b"abcdefgh", Some((8, 4 + 15 + 255 + 1)));
-        sequence(&mut late, b"123", None);
-        let mut expected = b"abcdefgh".repeat(36)[..283].to_vec();
-        expected.extend_from_slice(b"123");
-        assert_eq!(decoded(&late, 8 + 275 + 3).unwrap(), expected);
-        let mut trailing = literals.clone();
-        trailing.push(0);
-        assert_eq!(decoded(&trailing, 30), Err("LZ4 match offset runs past the input"));
-        // An empty output takes only `00`.
-        assert_eq!(decoded(&[0], 0), Ok(Vec::new()));
-        assert_eq!(decoded(&[5], 0), Err("LZ4 block of an empty output is not the single byte 00"));
-        assert_eq!(decoded(&[0, 0], 0), Err("LZ4 block of an empty output is not the single byte 00"));
     }
 
     fn unhex(h: &str) -> Vec<u8> {
@@ -355,27 +200,21 @@ mod tests {
     fn blocks_of_the_writer_for_the_reference() {
         let Ok(path) = std::env::var("NEON_LZ4_WRITER_BLOCKS_OUT") else { return };
         let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-        let mut state = 0x5EED_1234_u64;
-        let mut next = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut rng = crate::xorshift::Rng(0x5EED_1234);
         let words: [&[u8]; 8] = [b"the ", b"memory ", b"    ", b"\n", b"index", "です。".as_bytes(), b"0", b"ab"];
         let sizes = [1usize, 5, 12, 13, 17, 31, 32, 33, 64, 100, 256, 1000, 4096, 16384];
         for _ in 0..100_000 {
-            let mut n = sizes[(next() % sizes.len() as u64) as usize];
-            if n == 16384 && next() % 3 != 0 {
-                n = 1 + (next() % 64) as usize;
+            let mut n = sizes[rng.below(sizes.len())];
+            if n == 16384 && rng.below(3) != 0 {
+                n = 1 + rng.below(64);
             }
             let mut text = Vec::with_capacity(n);
-            let random = next() % 4 == 0;
+            let random = rng.below(4) == 0;
             while text.len() < n {
                 if random {
-                    text.push(next() as u8);
+                    text.push(rng.next() as u8);
                 } else {
-                    text.extend_from_slice(words[(next() % words.len() as u64) as usize]);
+                    text.extend_from_slice(words[rng.below(words.len())]);
                 }
             }
             text.truncate(n);

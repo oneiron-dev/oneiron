@@ -332,19 +332,13 @@ mod tests {
     /// leaves (and some below it), many sums and many lam: equal f32 bits everywhere.
     #[test]
     fn ln_shortcut_is_libm_ln_bit_for_bit() {
-        let mut state = 0x1234_5678_9ABC_DEF0u64;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut rng = crate::xorshift::Rng(0x1234_5678_9ABC_DEF0);
         let mut shortcut = 0usize;
         let mut computed = 0usize;
         for round in 0..40 {
             let n = 4096 + round * 37;
             let spread = [0.5f32, 4.0, 20.0, 80.0][round % 4];
-            let logits: Vec<f32> = (0..n).map(|_| ((next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * spread)
+            let logits: Vec<f32> = (0..n).map(|_| ((rng.next() >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * spread)
                 .collect();
             let lam_max = [0.0, 0.3, 0.85, 0.99][(round / 4) % 4];
             let p = Params { lam_max, base: 1.0, uncert_scale: 1.0, ..Params::default() };

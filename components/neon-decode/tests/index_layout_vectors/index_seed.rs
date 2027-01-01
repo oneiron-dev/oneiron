@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The shared base of the index (`format`, `xxh64`, `anchor`) against the Wonder company's layout vectors.
+use super::xorshift::Rng;
+use neon_decode::index::format::{RULE_HYBRID, RULE_STRIDE_K, RULE_WORD_CJK};
 use neon_decode::index::{anchor, format, xxh64::xxh64};
-use std::path::PathBuf;
-
-fn vector(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/onix/layout_20261224").join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+use super::{dense_turns, vector, Laid, TAIL, VECTORS};
 
 /// The dense pair of a vector: header, section offsets, page hashes, and anchors == the anchor rule over the text.
 fn check_dense_pair(segment_name: &str, text_name: &str) {
@@ -31,13 +28,12 @@ fn check_dense_pair(segment_name: &str, text_name: &str) {
 
     let mut expected = Vec::new();
     let mut of_turn = Vec::new();
-    for j in 0..header.n_turns as usize {
-        let entry = layout.turn_tab as usize + 16 * j;
-        let (start, len) = (format::u32_at(&segment, entry) as usize, format::u32_at(&segment, entry + 4) as usize);
-        let turn = &text[start..start + len];
+    for Laid { global, bytes: turn, .. } in dense_turns(&header, &segment, &text) {
+        let start = (global - header.base) as usize;
+        let len = turn.len();
         assert!(!turn.contains(&format::SENTINEL));
         assert_eq!(text.get(start + len).copied().unwrap_or(format::SENTINEL), format::SENTINEL);
-        anchor::scan_anchors(header.anchor_rule, header.stride, turn, &mut of_turn);
+        anchor::scan_anchors(header.anchor_rule, header.stride, &turn, &mut of_turn);
         expected.extend(of_turn.iter().map(|&p| start as u32 + p));
     }
     let stored: Vec<u32> = (0..header.n_anchors as usize)
@@ -56,14 +52,14 @@ fn check_dense_pair(segment_name: &str, text_name: &str) {
 }
 
 pub(super) fn dense_vectors_agree_with_the_shared_base() {
-    check_dense_pair("vec_a_clean.derived.onx", "vec_a_clean.derived.text");
-    check_dense_pair("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text");
+    for v in VECTORS {
+        check_dense_pair(v.segment, v.text);
+    }
 }
 
 pub(super) fn packed_vectors_have_the_file_length_of_section_9() {
-    for name in ["vec_a_clean_lz4.packed.onx", "vec_a_clean_zstd1.packed.onx",
-                 "vec_b_hole_canonical_lz4.packed.onx", "vec_b_hole_canonical_zstd1.packed.onx"] {
-        let file = vector(name);
+    for name in VECTORS.iter().flat_map(|v| [v.packed("lz4"), v.packed("zstd1")]) {
+        let file = vector(&name);
         let header = format::SegmentHeader::parse(&file).unwrap();
         assert!(header.is_packed(), "{name}");
         let layout = header.layout();
@@ -76,9 +72,68 @@ pub(super) fn packed_vectors_have_the_file_length_of_section_9() {
 }
 
 pub(super) fn tail_vector_has_the_header_of_section_4() {
-    let file = vector("vec_c_tail.onixtail");
+    let file = vector(TAIL);
     let header = format::TailHeader::parse(&file).unwrap();
     assert_eq!(header.encode()[..], file[..format::TAIL_HEADER_BYTES]);
     assert_eq!((header.scope, header.n_turns, header.stream_bytes), (7, 4, 32703));
     assert_eq!(header.file_bytes(), file.len() as u64);
+}
+
+fn anchors(rule: u32, stride: u32, turn: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    anchor::scan_anchors(rule, stride, turn, &mut out);
+    out
+}
+
+#[test]
+fn words_and_cjk_boundaries_survive_thinning() {
+    let turn = "The quick brown fox, 日本語のテキスト and aaaaaaaaaaaaaaaaaaaaaaaa 🙂 end".as_bytes();
+    for stride in 1..=16 {
+        let mut found = anchors(RULE_HYBRID, stride, turn);
+        assert_eq!(found[0], 0);
+        found.push(turn.len() as u32);
+        for pair in found.windows(2) {
+            assert!(pair[1] > pair[0] && pair[1] - pair[0] <= stride, "stride {stride}: {pair:?}");
+        }
+    }
+    let cjk = "日本語アンカー検証".as_bytes();
+    for rule in [RULE_HYBRID, RULE_WORD_CJK] {
+        assert_eq!(anchors(rule, 3, cjk), (0..cjk.len() as u32).step_by(3).collect::<Vec<_>>());
+    }
+    assert_eq!(anchors(RULE_WORD_CJK, 3, b"ab cd  e"), [0, 3, 7]);
+    assert_eq!(anchors(RULE_HYBRID, 3, b"abcdefgh ij"), [0, 3, 6, 9]);
+    assert_eq!(anchors(RULE_STRIDE_K, 4, b"abcdefghi"), [0, 4, 8]);
+    assert!(anchors(RULE_HYBRID, 3, b"").is_empty());
+    for (bytes, at) in [
+        (b"abc def".as_slice(), Some(4)), (b"abcdef", None), (b" x", Some(1)),
+        ("検証".as_bytes(), Some(0)), (&"検証".as_bytes()[1..], Some(2)),
+        ("語x".as_bytes(), Some(0)), (&"語x".as_bytes()[1..], None),
+    ] {
+        assert_eq!(anchor::guaranteed_anchor(bytes), at, "{bytes:?}");
+    }
+}
+
+/// The guaranteed anchor of a pattern is an anchor in every text that holds it.
+#[test]
+fn guaranteed_anchor_is_sound_on_random_contexts() {
+    let alphabet: [&[u8]; 12] = [b"a", b"Z", b"7", b" ", b"_", b"-", "日".as_bytes(), "ア".as_bytes(),
+        "é".as_bytes(), "\u{3000}".as_bytes(), "\u{1F642}".as_bytes(), b"\x80"];
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..4000 {
+        let mut text = Vec::new();
+        for _ in 0..1 + rng.below(12) {
+            text.extend_from_slice(alphabet[rng.below(alphabet.len())]);
+        }
+        let start = rng.below(text.len());
+        let end = start + 1 + rng.below(text.len() - start);
+        let pattern = &text[start..end];
+        let Some(b) = anchor::guaranteed_anchor(pattern) else { continue };
+        for stride in 1..=16 {
+            for rule in [RULE_HYBRID, RULE_WORD_CJK] {
+                let found = anchors(rule, stride, &text);
+                assert!(found.contains(&((start + b) as u32)),
+                    "rule {rule} stride {stride} text {text:?} pattern {pattern:?} b {b}");
+            }
+        }
+    }
 }

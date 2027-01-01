@@ -2,6 +2,9 @@
 #![recursion_limit = "512"]
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+#[path = "../tests/support/xorshift.rs"]
+mod xorshift;
 mod activity;
 pub mod backend;
 pub mod client;

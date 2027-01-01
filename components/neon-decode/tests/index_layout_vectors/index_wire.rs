@@ -6,222 +6,60 @@
 //! after a frame and that a detach has unmapped before it answers.
 
 use neon_decode::{
-    client::Client,
     frame::Frame,
     index::writer::{write_tail, SegmentOptions, SegmentWriter},
     index_wire::{digest_word, hex16_word, index_digest, FileEntry},
     transport,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader},
-    os::unix::{fs::DirBuilderExt, net::UnixStream},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    process::Command,
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_neon-decode");
+#[path = "index_registry.rs"]
+mod registry;
+use super::vector;
+#[path = "../support/worker.rs"]
+mod worker;
+#[path = "../support/index_digest.rs"]
+mod index_digest;
+use worker::{Dir, Worker, BIN};
+use index_digest::{attach_body, digest_of, sha};
+
 const EMPTY_DIGEST: &str = "9bd27289287e1b1059379b31508821e4338cc7fdf7a0a05256783991f57735e7";
 
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "nd-ix-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-struct Worker {
-    child: Child,
-    socket: PathBuf,
-    epoch: String,
-    hello: Value,
-    dir: Dir,
-}
-
+#[cfg(target_os = "linux")]
 impl Worker {
-    fn start(config: Value) -> Self {
-        let dir = Dir::new();
-        let config_path = dir.0.join("device.json");
-        fs::write(&config_path, config.to_string()).unwrap();
-        let socket = dir.0.join("s");
-        let mut child = Command::new(BIN)
-            .arg("serve")
-            .arg(&config_path)
-            .arg(&socket)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(), "ready");
-        let client = Client::connect(&socket).unwrap();
-        Self { child, socket, epoch: client.epoch, hello: client.hello, dir }
-    }
-
-    fn connect(&self) -> UnixStream {
-        UnixStream::connect(&self.socket).unwrap()
-    }
-
-    /// Sends one frame with `files` on `stream` and reads its one reply.
-    fn ask_on(&self, stream: &UnixStream, op: &str, id: u64, body: Value, files: &[&File]) -> Frame {
-        transport::send_with_descriptors(stream, &Frame::new(op, id, body).at(&self.epoch), files).unwrap();
-        let (reply, fd) = transport::recv(stream).unwrap().expect("a reply");
-        assert!(fd.is_none());
-        assert_eq!(reply.request_id, id);
-        assert_eq!(reply.epoch.as_deref(), Some(self.epoch.as_str()));
-        reply
-    }
-
-    fn ask(&self, op: &str, body: Value, files: &[&File]) -> Frame {
-        self.ask_on(&self.connect(), op, 7, body, files)
-    }
-
-    /// The reply body of an operation that must succeed.
-    fn ok(&self, op: &str, body: Value, files: &[&File]) -> Value {
-        let reply = self.ask(op, body, files);
-        assert_eq!(reply.op, op, "{op} refused: {}", reply.body);
-        reply.body
-    }
-
-    /// The refusal body of an operation that must be refused.
-    fn refused(&self, op: &str, body: Value, files: &[&File]) -> Value {
-        let reply = self.ask(op, body, files);
-        assert_eq!(reply.op, "refused", "{op} was not refused: {}", reply.body);
-        reply.body
-    }
-
-    fn list(&self) -> Value {
-        self.ok("index.list", json!({}), &[])
-    }
-
-    fn sealed(&self, bytes: &[u8]) -> File {
-        transport::readonly_region(&self.dir.0, bytes).unwrap()
-    }
-
-    /// Descriptors the worker holds open, once its connection threads have let go of closed sockets.
-    #[cfg(target_os = "linux")]
-    fn settled_open_descriptors(&self, expected: usize) -> usize {
-        let count = || fs::read_dir(format!("/proc/{}/fd", self.child.id())).unwrap().count();
-        for _ in 0..100 {
-            if count() == expected {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    fn settled_open_descriptors(&self) -> usize {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let pid = self.child.id();
+        // With no model loaded, only the listener remains once peer threads
+        // have dropped the last socket clones. Count actual descriptors then.
+        let tasks = format!("/proc/{pid}/task");
+        while fs::read_dir(&tasks).unwrap().count() > 1 && Instant::now() < deadline {
+            std::thread::yield_now();
         }
-        count()
+        fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count()
     }
-
-    /// Index files the worker maps now: its mappings of the memfds this test hands it.
-    #[cfg(target_os = "linux")]
-    fn mapped_index_files(&self) -> usize {
-        fs::read_to_string(format!("/proc/{}/maps", self.child.id()))
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains("memfd:neon-decode-region"))
-            .count()
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let shutdown = UnixStream::connect(&self.socket).ok().and_then(|stream| {
-            transport::send(&stream, &Frame::new("shutdown", 1, json!({})), None).ok()?;
-            transport::recv(&stream).ok()?
-        });
-        if shutdown.is_none() {
-            let _ = self.child.kill();
-        }
-        let status = self.child.wait().unwrap();
-        if !std::thread::panicking() {
-            assert!(status.success());
-        }
-    }
-}
-
-fn vector(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/onix/layout_20261224").join(name);
-    fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// Vector C moved to `scope`.
 fn tail_of(scope: u64) -> Vec<u8> {
-    let mut bytes = vector("vec_c_tail.onixtail");
+    let mut bytes = vector(super::TAIL);
     bytes[16..24].copy_from_slice(&scope.to_le_bytes());
     bytes
 }
 
-fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn entry(scope: u64, kind: &str, bytes: &[u8], carry_fd: bool) -> Value {
-    json!({"scope": hex16_word(scope), "base": "0000000000000000", "kind": kind, "bytes": bytes.len(),
-           "sha256": sha(bytes), "carry_fd": carry_fd})
+    let mut file = staged_entry(scope, kind, bytes);
+    file["carry_fd"] = json!(carry_fd);
+    file
 }
 
 fn staged_entry(scope: u64, kind: &str, bytes: &[u8]) -> Value {
-    let mut item = entry(scope, kind, bytes, true);
-    item.as_object_mut().unwrap().remove("carry_fd");
-    item
-}
-
-/// The canonical digest of a file list, from the test's own spelling of the form (answer 22, point 3).
-fn digest_of(files: &[Value]) -> String {
-    let mut sorted: Vec<(u64, u64, u8, u64, Vec<u8>)> = files
-        .iter()
-        .map(|file| {
-            let kind = match file["kind"].as_str().unwrap() {
-                "segment" => 1,
-                "text" => 2,
-                "tail" => 3,
-                other => panic!("{other}"),
-            };
-            let hex = file["sha256"].as_str().unwrap();
-            let raw = (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
-            (
-                u64::from_str_radix(file["scope"].as_str().unwrap(), 16).unwrap(),
-                u64::from_str_radix(file["base"].as_str().unwrap(), 16).unwrap(),
-                kind,
-                file["bytes"].as_u64().unwrap(),
-                raw,
-            )
-        })
-        .collect();
-    sorted.sort_by_key(|file| (file.0, file.1, file.2));
-    let mut hasher = Sha256::new();
-    hasher.update(b"oneiron.index.attach.v1\0");
-    hasher.update((files.len() as u64).to_le_bytes());
-    for (scope, base, kind, bytes, raw) in sorted {
-        hasher.update(scope.to_le_bytes());
-        hasher.update(base.to_le_bytes());
-        hasher.update([kind]);
-        hasher.update(bytes.to_le_bytes());
-        hasher.update(raw);
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-fn attach_body(vault: &str, generation: u64, activate: bool, files: &[Value]) -> Value {
-    json!({"vault": vault, "generation": generation, "activate": activate, "format": "onix0001_v2",
-           "index_digest": digest_of(files), "files": files})
+    index_digest::staged(scope, 0, kind, bytes)
 }
 
 fn generation<'a>(list: &'a Value, vault: &str, number: u64) -> &'a Value {
@@ -245,17 +83,23 @@ fn numbers(list: &Value, vault: &str) -> Vec<(u64, bool)> {
 
 pub(super) fn hello_and_observe_advertise_the_index_capability() {
     let worker = Worker::start(json!({"mode": "device", "index": {"page_cache_pages": 64}}));
-    let index = &worker.hello["capabilities"]["index"];
-    let codecs = if cfg!(all(feature = "index-zstd", target_os = "linux")) { json!([0, 1, 2]) } else { json!([0, 1]) };
+    let index = &worker.client.hello["capabilities"]["index"];
+    let codecs = if super::ZSTD { json!([0, 1, 2]) } else { json!([0, 1]) };
     assert_eq!(
         index,
         &json!({"ops": ["index.stage", "index.attach", "index.detach", "index.list"],
                 "max_fds_per_frame": 64, "packed_text_codecs": codecs})
     );
+    use neon_decode::index_wire::carries_index_files;
+    assert!(carries_index_files("index.stage") && carries_index_files("index.attach"));
+    assert!(!carries_index_files("index.detach") && !carries_index_files("model.load"));
     let list = worker.list();
     assert_eq!(list["page_cache_pages"], 64);
+    assert_eq!(Worker::device().list()["page_cache_pages"], 4096);
+    let configured = Worker::start(json!({"mode":"device","index":{"page_cache_pages":1024}}));
+    assert_eq!(configured.list()["page_cache_pages"], 1024);
     // The library's client speaks the same operations.
-    let client = Client::connect(&worker.socket).unwrap();
+    let client = &worker.client;
     assert_eq!(client.index_op("index.list", json!({}), &[]).unwrap(), list);
     let tail = tail_of(5);
     let staged = client
@@ -269,9 +113,13 @@ pub(super) fn hello_and_observe_advertise_the_index_capability() {
                (json!([]), json!([]), json!(0)));
     // Every index operation needs the worker's epoch.
     let stream = worker.connect();
-    transport::send(&stream, &Frame::new("index.list", 3, json!({})), None).unwrap();
-    let (reply, _) = transport::recv(&stream).unwrap().unwrap();
-    assert_eq!((reply.op.as_str(), reply.body["code"].as_str()), ("refused", Some("epoch_mismatch")));
+    for op in ["index.list", "index.stage", "index.attach", "index.detach"] {
+        transport::send(&stream, &Frame::new(op, 3, json!({})), None).unwrap();
+        let (reply, fd) = transport::recv(&stream).unwrap().unwrap();
+        assert!(fd.is_none());
+        assert_eq!(reply.op, "refused", "{op}");
+        assert_eq!(reply.body["code"], "epoch_mismatch", "{op}");
+    }
 
     let dir = Dir::new();
     let config = dir.0.join("single.json");
@@ -279,9 +127,15 @@ pub(super) fn hello_and_observe_advertise_the_index_capability() {
     let observed = Command::new(BIN).args(["observe", "--execution"]).arg(&config).output().unwrap();
     assert!(observed.status.success(), "{}", String::from_utf8_lossy(&observed.stderr));
     let observed: Value = serde_json::from_slice(&observed.stdout).unwrap();
+    assert_eq!(observed.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
     assert_eq!(&observed["capabilities"]["index"], index);
+    let memory = &observed["capabilities"]["exact_memory"];
+    assert_eq!(memory, &neon_decode::exact_memory_wire::capability());
+    assert_eq!(memory["modes"], json!(["csm8_cursor_mix_v2_text"]));
     let plain = Command::new(BIN).arg("observe").arg(&config).output().unwrap();
-    assert!(serde_json::from_slice::<Value>(&plain.stdout).unwrap().get("capabilities").is_none());
+    assert!(plain.status.success());
+    assert_eq!(plain.stdout, format!("{}\n", observed["identity"]).as_bytes());
+    assert!(observed["identity"].get("capabilities").is_none());
     // The index settings belong to the device worker.
     fs::write(&config, r#"{"index": {"page_cache_pages": 64}}"#).unwrap();
     let refused = Command::new(BIN).arg("observe").arg(&config).output().unwrap();
@@ -290,9 +144,9 @@ pub(super) fn hello_and_observe_advertise_the_index_capability() {
 }
 
 pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_the_worker_stays_usable() {
-    let worker = Worker::start(json!({"mode": "device"}));
+    let worker = Worker::device();
     #[cfg(target_os = "linux")]
-    let open_at_start = worker.settled_open_descriptors(usize::MAX);
+    let open_at_start = worker.settled_open_descriptors();
     let tails: Vec<Vec<u8>> = (0..66).map(|i| tail_of(0x100 + i)).collect();
     let regions: Vec<File> = tails.iter().map(|bytes| worker.sealed(bytes)).collect();
     let all: Vec<&File> = regions.iter().collect();
@@ -312,8 +166,8 @@ pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_t
     drop(stream);
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(worker.settled_open_descriptors(open_at_start), open_at_start);
-        assert_eq!(worker.mapped_index_files(), 0);
+        assert_eq!(worker.settled_open_descriptors(), open_at_start);
+        assert_eq!(worker.mapped_regions(), 0);
     }
 
     // 64 descriptors in one index.stage frame.
@@ -323,8 +177,8 @@ pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_t
     assert_eq!((staged["mapped_bytes"].as_u64(), staged["staged_total_bytes"].as_u64()), (Some(total), Some(total)));
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(worker.settled_open_descriptors(open_at_start), open_at_start, "descriptors piled up");
-        assert_eq!(worker.mapped_index_files(), 64);
+        assert_eq!(worker.settled_open_descriptors(), open_at_start, "descriptors piled up");
+        assert_eq!(worker.mapped_regions(), 64);
     }
     assert_eq!(worker.list()["staged"].as_array().unwrap().len(), 64);
 
@@ -343,14 +197,14 @@ pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_t
     assert_eq!(list["mapped_bytes"].as_u64(), Some(2 * total));
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(worker.settled_open_descriptors(open_at_start), open_at_start);
-        assert_eq!(worker.mapped_index_files(), 128);
+        assert_eq!(worker.settled_open_descriptors(), open_at_start);
+        assert_eq!(worker.mapped_regions(), 128);
     }
 
     // A frame of another operation with two descriptors ends its connection without a reply, as before;
     // the worker serves the next connection.
     let stream = worker.connect();
-    transport::send_with_descriptors(&stream, &Frame::new("hello", 14, json!({})).at(&worker.epoch), &all[..2])
+    transport::send_with_descriptors(&stream, &Frame::new("hello", 14, json!({})).at(&worker.client.epoch), &all[..2])
         .unwrap();
     assert!(!matches!(transport::recv(&stream), Ok(Some(_))));
     // One descriptor on an index operation that takes none.
@@ -360,19 +214,19 @@ pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_t
     let detached = worker.ok("index.detach", json!({"vault": "v"}), &[]);
     assert_eq!(detached["unmapped_segments"].as_array().unwrap().len(), 64);
     #[cfg(target_os = "linux")]
-    assert_eq!(worker.mapped_index_files(), 64, "vault w keeps its 64 files; v's are unmapped before the reply");
+    assert_eq!(worker.mapped_regions(), 64, "vault w keeps its 64 files; v's are unmapped before the reply");
     worker.ok("index.detach", json!({"vault": "w"}), &[]);
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(worker.mapped_index_files(), 0);
-        assert_eq!(worker.settled_open_descriptors(open_at_start), open_at_start);
+        assert_eq!(worker.mapped_regions(), 0);
+        assert_eq!(worker.settled_open_descriptors(), open_at_start);
     }
     assert_eq!(worker.list()["mapped_bytes"], 0);
 }
 
 pub(super) fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_refusals() {
-    let worker = Worker::start(json!({"mode": "device"}));
-    let (segment, text) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
+    let worker = Worker::device();
+    let (segment, text) = (vector(super::VECTORS[0].segment), vector(super::VECTORS[0].text));
     let tail = tail_of(8);
     let (segment_fd, text_fd, tail_fd) = (worker.sealed(&segment), worker.sealed(&text), worker.sealed(&tail));
 
@@ -404,8 +258,7 @@ pub(super) fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_ref
     assert_eq!(listed["segments"][0]["refcount"], 1);
 
     // The library's digest agrees with the test's own spelling of the form.
-    let parsed: Vec<FileEntry> = Vec::new();
-    assert_eq!(digest_word(&index_digest(&parsed)), EMPTY_DIGEST);
+    assert_eq!(digest_word(&index_digest(&[])), EMPTY_DIGEST);
     assert_eq!(digest_of(&[]), EMPTY_DIGEST);
 
     // The empty attach: a valid generation that holds nothing; its digest is the vector of answer 23.
@@ -422,13 +275,14 @@ pub(super) fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_ref
     let unknown = worker.refused("index.attach", attach_body("v", 4, true, &files), &[]);
     assert_eq!(unknown["code"], "unknown_segment");
     // A wrong index_digest.
-    let mut body = attach_body("v", 4, true, &[entry(8, "tail", &tail, true)]);
+    let carried = [entry(8, "tail", &tail, true)];
+    let mut body = attach_body("v", 4, true, &carried);
     body["index_digest"] = json!(EMPTY_DIGEST);
     let mismatch = worker.refused("index.attach", body, &[&tail_fd]);
     assert_eq!(mismatch["code"], "index_digest_mismatch");
-    assert_eq!(mismatch["computed"].as_str(), Some(digest_of(&[entry(8, "tail", &tail, true)]).as_str()));
+    assert_eq!(mismatch["computed"].as_str(), Some(digest_of(&carried).as_str()));
     // The count of carried files must be the count of descriptors.
-    let mismatch = worker.refused("index.attach", attach_body("v", 4, true, &[entry(8, "tail", &tail, true)]), &[]);
+    let mismatch = worker.refused("index.attach", attach_body("v", 4, true, &carried), &[]);
     assert_eq!(mismatch["code"], "invalid_input");
     let stage_count = worker.refused("index.stage", json!({"vault": "v", "files": [staged_entry(8, "tail", &tail)]}), &[]);
     assert_eq!(stage_count["code"], "invalid_input");
@@ -436,75 +290,86 @@ pub(super) fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_ref
     let lying = worker.refused("index.stage", json!({"vault": "v", "files": [staged_entry(8, "tail", &tail)]}),
                                &[&worker.sealed(&tail_of(9))]);
     assert_eq!(lying["code"], "invalid_input");
-    // A file of 0 bytes, uppercase or short hex, kind 4, a duplicate part, an unknown key.
-    let refusals = [
-        (json!({"bytes": 0}), "invalid_input"),
-        (json!({"scope": "000000000000000A"}), "invalid_input"),
-        (json!({"base": "000000000000000"}), "invalid_input"),
-        (json!({"scope": 8}), "invalid_input"),
-        (json!({"sha256": sha(&tail).to_uppercase()}), "invalid_input"),
-        (json!({"sha256": &sha(&tail)[2..]}), "invalid_input"),
-        (json!({"kind": 4}), "invalid_input"),
-        (json!({"kind": "packed"}), "invalid_input"),
-        (json!({"role": "segment"}), "invalid_request"),
-    ];
-    for (change, code) in refusals {
-        let mut item = entry(8, "tail", &tail, true);
-        for (key, value) in change.as_object().unwrap() {
-            item[key] = value.clone();
-        }
+    for (key, value) in [
+        ("bytes", json!(0)),
+        ("scope", json!("000000000000000A")),
+        ("base", json!("000000000000000")),
+        ("scope", json!(8)),
+        ("sha256", json!(sha(&tail).to_uppercase())),
+        ("sha256", json!(&sha(&tail)[2..])),
+        ("kind", json!(4)),
+        ("kind", json!("packed")),
+        ("kind", json!("Segment")),
+        ("kind", json!("")),
+        ("role", json!("segment")),
+        ("carry_fd", Value::Null),
+    ] {
+        let mut item = staged_entry(8, "tail", &tail);
         let mut body = attach_body("v", 4, true, &[]);
+        if key != "carry_fd" {
+            item["carry_fd"] = json!(true);
+            item[key] = value;
+        }
         body["files"] = json!([item]);
         let refusal = worker.refused("index.attach", body, &[&tail_fd]);
-        assert_eq!(refusal["code"], code, "{change}: {refusal}");
+        let code = if matches!(key, "carry_fd" | "role") { "invalid_request" } else { "invalid_input" };
+        assert_eq!(refusal["code"], code, "{item}: {refusal}");
     }
-    let twice = [entry(8, "tail", &tail, true), entry(8, "tail", &tail, true)];
-    assert_eq!(worker.refused("index.attach", attach_body("v", 4, true, &twice), &[&tail_fd, &tail_fd])["code"],
-               "invalid_input");
-    for (key, value) in [("activate", Value::Null), ("format", json!("csm8sto1")), ("index_digest", json!("sha256:00"))] {
+    let stage = json!({"vault":"v", "files":[entry(8, "tail", &tail, false)]});
+    assert_eq!(worker.refused("index.stage", stage, &[&tail_fd])["code"], "invalid_request");
+    for kind in ["tail", "text"] {
+        let twice = [entry(8, kind, &tail, true), entry(8, kind, &tail, true)];
+        let refused = worker.refused("index.attach", attach_body("v", 4, true, &twice), &[&tail_fd, &tail_fd]);
+        assert_eq!(refused["code"], "invalid_input");
+        assert!(refused["detail"].as_str().unwrap().contains("repeats"));
+    }
+    for (key, value) in [
+        ("activate", None),
+        ("files", None),
+        ("format", Some("csm8sto1")),
+        ("index_digest", Some("sha256:00")),
+    ] {
         let mut body = attach_body("v", 4, true, &[]);
-        if value.is_null() {
-            body.as_object_mut().unwrap().remove(key);
+        let code = if let Some(word) = value {
+            body[key] = json!(word);
+            "invalid_input"
         } else {
-            body[key] = value;
-        }
+            body.as_object_mut().unwrap().remove(key);
+            "invalid_request"
+        };
         let refusal = worker.refused("index.attach", body, &[]);
-        assert!(matches!(refusal["code"].as_str(), Some("invalid_request" | "invalid_input")), "{key}: {refusal}");
+        assert_eq!(refusal["code"], code, "{key}: {refusal}");
     }
     assert_eq!(numbers(&worker.list(), "v"), [(3, true)]);
     assert_eq!(worker.list()["mapped_bytes"], 0);
 }
 
 pub(super) fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form_b() {
-    let worker = Worker::start(json!({"mode": "device"}));
-    let packed = vector("vec_a_clean_lz4.packed.onx");
-    let (segment, text) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
-    let other_text = vector("vec_b_hole_canonical.derived.text");
+    let worker = Worker::device();
+    let packed = vector(&super::VECTORS[0].packed("lz4"));
+    let (segment, text) = (vector(super::VECTORS[0].segment), vector(super::VECTORS[0].text));
+    let other_text = vector(super::VECTORS[1].text);
     let fd = |bytes: &[u8]| worker.sealed(bytes);
 
-    // 1. A packed segment (flag bit 5) has no text entry.
-    let files = [entry(7, "segment", &packed, true), entry(7, "text", &text, true)];
-    let refusal = worker.refused("index.attach", attach_body("v", 1, true, &files), &[&fd(&packed), &fd(&text)]);
-    assert_eq!(refusal["code"], "invalid_input", "{refusal}");
-    // 2. A dense segment with pages needs its text, of exactly n_pages * 16384 bytes.
-    let files = [entry(7, "segment", &segment, true)];
-    let refusal = worker.refused("index.attach", attach_body("v", 1, true, &files), &[&fd(&segment)]);
-    assert_eq!(refusal["code"], "invalid_input", "{refusal}");
-    let files = [entry(7, "segment", &segment, true), entry(7, "text", &other_text, true)];
-    let refusal = worker.refused("index.attach", attach_body("v", 1, true, &files), &[&fd(&segment), &fd(&other_text)]);
-    assert_eq!(refusal["code"], "invalid_input", "{refusal}");
-    // 3. A text entry without its dense segment, and beside a segment with no page.
-    let files = [entry(7, "text", &text, true)];
-    let refusal = worker.refused("index.attach", attach_body("v", 1, true, &files), &[&fd(&text)]);
-    assert_eq!(refusal["code"], "invalid_input", "{refusal}");
     let gap = SegmentWriter::new(11, 0, 16384, SegmentOptions::default()).unwrap().build().unwrap();
-    let gap = gap.dense_segment().to_vec();
-    assert_eq!(neon_decode::index::format::SegmentHeader::parse(&gap).unwrap().n_pages, 0);
+    let gap = gap.dense_segment();
+    assert_eq!(neon_decode::index::format::SegmentHeader::parse(gap).unwrap().n_pages, 0);
     let page_of_text = vec![0xFF_u8; 16384];
-    let files = [entry(11, "segment", &gap, true), entry(11, "text", &page_of_text, true)];
-    let refusal = worker.refused("index.attach", attach_body("v", 1, true, &files), &[&fd(&gap), &fd(&page_of_text)]);
-    assert_eq!(refusal["code"], "invalid_input", "{refusal}");
-    let alone = worker.ok("index.attach", attach_body("g", 1, true, &[entry(11, "segment", &gap, true)]), &[&fd(&gap)]);
+    // A dense segment with live pages needs exactly its own text. Packed
+    // and empty segments reject any text, and text cannot stand alone.
+    let rejected = |scope, files: &[(&str, &[u8])]| {
+        let list: Vec<_> = files.iter().map(|(kind, bytes)| entry(scope, kind, bytes, true)).collect();
+        let regions: Vec<_> = files.iter().map(|(_, bytes)| fd(bytes)).collect();
+        let body = attach_body("v", 1, true, &list);
+        let refusal = worker.refused("index.attach", body, &regions.iter().collect::<Vec<_>>());
+        assert_eq!(refusal["code"], "invalid_input", "{list:?}: {refusal}");
+    };
+    rejected(7, &[("segment", &packed), ("text", &text)]);
+    rejected(7, &[("segment", &segment)]);
+    rejected(7, &[("segment", &segment), ("text", &other_text)]);
+    rejected(7, &[("text", &text)]);
+    rejected(11, &[("segment", gap), ("text", &page_of_text)]);
+    let alone = worker.ok("index.attach", attach_body("g", 1, true, &[entry(11, "segment", gap, true)]), &[&fd(gap)]);
     assert_eq!(alone["files_count"], 1);
     worker.ok("index.detach", json!({"vault": "g"}), &[]);
     assert_eq!(worker.list()["mapped_bytes"], 0, "a refused attach left a file mapped");
@@ -518,16 +383,16 @@ pub(super) fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form
     let b = worker.ok("index.attach", attach_body("b", 1, true, &files), &[&fd(&segment), &fd(&text)]);
     assert_eq!(b["files_count"], 2);
     // The header names its scope: a segment of scope 7 named as scope 8 is refused.
-    let mut misnamed = entry(7, "segment", &packed, true);
-    misnamed["scope"] = json!(hex16_word(8));
+    let misnamed = entry(8, "segment", &packed, true);
     let refusal = worker.refused("index.attach", attach_body("c", 1, true, &[misnamed]), &[&fd(&packed)]);
     assert_eq!(refusal["code"], "invalid_input");
 
     // A packed part in a codec this build does not read: refused by name, nothing mapped.
-    let zstd = vector("vec_a_clean_zstd1.packed.onx");
+    let zstd = vector(&super::VECTORS[0].packed("zstd1"));
     let before = worker.list()["mapped_bytes"].clone();
-    let staged = worker.ask("index.stage", json!({"vault": "z", "files": [staged_entry(7, "segment", &zstd)]}), &[&fd(&zstd)]);
-    if cfg!(all(feature = "index-zstd", target_os = "linux")) {
+    let body = json!({"vault": "z", "files": [staged_entry(7, "segment", &zstd)]});
+    let staged = worker.ask_on(&worker.connect(), "index.stage", 7, body, &[&fd(&zstd)]);
+    if super::ZSTD {
         assert_eq!(staged.op, "index.stage", "{}", staged.body);
         assert_eq!(staged.body["staged_segments"], json!([sha(&zstd)]));
     } else {
@@ -541,7 +406,7 @@ pub(super) fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form
 }
 
 pub(super) fn generations_move_forward_retries_answer_the_same_handle_and_detach_clears_what_it_names() {
-    let worker = Worker::start(json!({"mode": "device"}));
+    let worker = Worker::device();
     let (seven, eight, nine) = (tail_of(7), tail_of(8), tail_of(9));
     let fd = |bytes: &[u8]| worker.sealed(bytes);
     let g10 = worker.ok("index.attach", attach_body("v", 10, true, &[entry(7, "tail", &seven, true)]), &[&fd(&seven)]);
@@ -606,7 +471,7 @@ pub(super) fn generations_move_forward_retries_answer_the_same_handle_and_detach
     let list = worker.list();
     assert_eq!((list["generations"].clone(), list["mapped_bytes"].clone()), (json!([]), json!(0)));
     #[cfg(target_os = "linux")]
-    assert_eq!(worker.mapped_index_files(), 0);
+    assert_eq!(worker.mapped_regions(), 0);
 }
 
 /// A refused stage leaves nothing of its request staged or mapped, and a refused stage or attach of a new vault
@@ -614,7 +479,7 @@ pub(super) fn generations_move_forward_retries_answer_the_same_handle_and_detach
 /// sent in one frame as a text file and as a tail at the same (scope, base); the text entry opens (a text file
 /// has no header), the tail entry finds the digest held as text.
 pub(super) fn a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault() {
-    let worker = Worker::start(json!({"mode": "device"}));
+    let worker = Worker::device();
     let turn = vec![b'a'; 16255];
     let tail = write_tail(7, 0, &[(1, &turn[..])]).unwrap();
     assert_eq!(tail.len(), 16384);
@@ -626,7 +491,7 @@ pub(super) fn a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault() {
     let list = worker.list();
     assert_eq!((list["staged"].clone(), list["mapped_bytes"].clone()), (json!([]), json!(0)), "{list}");
     #[cfg(target_os = "linux")]
-    assert_eq!(worker.mapped_index_files(), 0);
+    assert_eq!(worker.mapped_regions(), 0);
     assert_eq!(worker.refused("index.detach", json!({"vault": "v"}), &[])["code"], "unknown_index");
     // An attach of a new vault refused by the pairing rule (a text file with no segment).
     let text = entry(7, "text", &tail, true);
@@ -634,4 +499,33 @@ pub(super) fn a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault() {
     assert_eq!(refused["code"], "invalid_input", "{refused}");
     assert_eq!(worker.refused("index.detach", json!({"vault": "w"}), &[])["code"], "unknown_index");
     assert_eq!(worker.list()["generations"], json!([]));
+}
+
+#[test]
+fn mapping_budget_accounts_once_per_digest_until_unmap() {
+    let worker = Worker::start(json!({"mode":"device","index":{"page_cache_pages":16, "map_bytes_at_most":40_000}}));
+    let stage = |scope| {
+        let bytes = tail_of(scope);
+        let body = json!({"vault":"v", "files":[staged_entry(scope, "tail", &bytes)]});
+        worker.ask_on(&worker.connect(), "index.stage", 7, body, &[&worker.sealed(&bytes)])
+    };
+    let seven = tail_of(7);
+    let first = stage(7);
+    assert_eq!(first.op, "index.stage");
+    assert_eq!(first.body["staged_segments"], json!([sha(&seven)]));
+    assert_eq!(first.body["staged_total_bytes"], seven.len());
+    let again = stage(7);
+    assert_eq!(again.op, "index.stage");
+    assert_eq!(again.body["already_held_segments"], json!([sha(&seven)]));
+    assert_eq!(again.body["mapped_bytes"], 0);
+    let refused = stage(8);
+    assert_eq!(refused.op, "refused");
+    assert_eq!(refused.body, json!({"code":"insufficient_memory", "message":"insufficient_memory",
+                                    "asked":tail_of(8).len(), "free":40_000 - seven.len(), "budget":40_000,
+                                    "used":seven.len()}));
+    assert_eq!(worker.list()["mapped_bytes"], seven.len());
+    let reply = worker.ok("index.detach", json!({"vault":"v"}), &[]);
+    assert_eq!(reply["unmapped_segments"], json!([sha(&seven)]));
+    assert_eq!(worker.list()["mapped_bytes"], 0);
+    assert_eq!(stage(8).op, "index.stage");
 }

@@ -1,110 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The hand-in guard against home paths, in every feature set: `check_no_home_paths.py`
-//! (run as `python3 -I`) passes its own unit tests, rejects each kind of home path on the line
-//! it is on, passes a clean record, and finds the shipped package tree clean (the files
-//! `PACKAGE.sha256` lists, or the root without `target/` and `.git/`). `record_paths.sh`
-//! (sourced by the record scripts) writes the record folder, the package root and the home
-//! directory as tokens. A missing `python3` or `bash` fails the test: a guard that skips is no guard.
+//! Exercise the same checker and redactor as the shipped package.
+#[path = "support/private_dir.rs"]
+mod private_dir;
+use private_dir::Dir;
 use std::{
-    env,
     ffi::OsStr,
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    process::{Command, Stdio},
 };
 
-// Pieces of home-directory paths, joined at run time so that this file itself stays clean.
+// The guard scans this file too. Assemble the sample paths at runtime.
 const USERS: &str = concat!("/", "Users");
 const HOMES: &str = concat!("/", "home");
 const ROOT_HOME: &str = concat!("/", "root", "/");
 const TILDE: &str = concat!("~", "/");
 const USER: &str = "neon-guard-user";
-/// The HOME every checker run below sees, so that the results do not depend on this machine.
 const FAKE_HOME: &str = "/opt/neon-guard-home";
+const PACKAGE: &str = env!("CARGO_MANIFEST_DIR");
 
-fn package_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn checker() -> PathBuf {
-    package_root().join("check_no_home_paths.py")
-}
-
-fn run(program: &str, cmd: &mut Command) -> Output {
-    match cmd.output() {
-        Ok(output) => output,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => panic!(
-            "`{program}` is not on PATH, so the home-path guard cannot run. Install it \
-             (Python 3, standard library only, for check_no_home_paths.py) and run the tests again."
-        ),
-        Err(e) => panic!("cannot start `{program}`: {e}"),
-    }
-}
-
-/// `python3 -I check_no_home_paths.py ARGS` with HOME set to `home` (None: this machine's HOME).
-fn check<S: AsRef<OsStr>>(args: &[S], home: Option<&str>, dir: &Path) -> Output {
-    let mut cmd = Command::new("python3");
-    cmd.arg("-I").arg(checker()).args(args).current_dir(dir).stdin(Stdio::null());
-    if let Some(home) = home {
-        cmd.env("HOME", home);
-    }
-    run("python3", &mut cmd)
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn describe(output: &Output) -> String {
-    format!("status {:?}\n--- stdout\n{}--- stderr\n{}", output.status.code(), text(&output.stdout), text(&output.stderr))
-}
-
-/// A private folder under the system temp directory, removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = env::temp_dir().join(format!(
-            "neon-home-path-guard-{}-{label}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn write(&self, name: &str, body: &[u8]) -> PathBuf {
+impl Dir {
+    fn write(&self, name: &str, data: impl AsRef<[u8]>) -> PathBuf {
         let path = self.0.join(name);
-        fs::File::create(&path).unwrap().write_all(body).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
         path
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+fn check(root: &Path, args: &[impl AsRef<OsStr>], expected: i32) -> String {
+    let mut cmd = Command::new("python3");
+    cmd.arg("-I").arg(Path::new(PACKAGE).join("check_no_home_paths.py")).args(args).current_dir(root);
+    if root != Path::new(PACKAGE) {
+        cmd.env("HOME", FAKE_HOME);
     }
-}
-
-/// Two clean lines, then `line` as line 3.
-fn record_with_line_3(line: &str) -> String {
-    format!("{{\n  \"executable\": \"neon-decode\",\n{line}\n}}\n")
+    let output = cmd.output().expect("python3 is required for the home-path guard");
+    assert_eq!(output.status.code(), Some(expected), "{cmd:?}: {output:?}");
+    if args.first().is_some_and(|a| a.as_ref() == "--self-test") {
+        assert!(String::from_utf8_lossy(&output.stderr).contains("OK"), "{output:?}");
+    }
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
 fn checker_self_test_passes() {
-    let output = check(&["--self-test"], Some(FAKE_HOME), &package_root());
-    assert!(output.status.success(), "--self-test failed:\n{}", describe(&output));
-    assert!(text(&output.stderr).contains("OK"), "{}", describe(&output));
+    check(&Dir::new().0, &["--self-test"], 0);
 }
 
 #[test]
 fn clean_record_passes() {
-    let scratch = Scratch::new("clean");
+    let scratch = Dir::new();
     let body = [
         "{",
         "  \"binary\": \"neon-decode\",",
@@ -119,223 +65,148 @@ fn clean_record_passes() {
     ]
     .join("\n");
     let path = scratch.write("RELEASE-RECORD.json", body.as_bytes());
-    let output = check(&[&path], Some(FAKE_HOME), &scratch.0);
-    assert_eq!(output.status.code(), Some(0), "clean record rejected:\n{}", describe(&output));
-    assert!(text(&output.stdout).contains("0 findings in 0 files; 1 text file checked"), "{}", describe(&output));
+    assert!(check(&scratch.0, &[path], 0).contains("0 findings in 0 files; 1 text file checked"));
 }
 
 #[test]
 fn each_rule_rejects_its_path_on_its_line() {
-    let windows_backslash = format!("C:\\Users\\{USER}");
-    let windows_slash = format!("C:/Users/{USER}");
-    let windows_json = format!("C:\\\\Users\\\\{USER}");
-    let cases: Vec<(&str, &str, String, String)> = vec![
-        // (file name, rule, line 3, matched text); each match starts at column 14, after `  "binary": "`.
-        ("users.json", "unix-user-home", format!("  \"binary\": \"{USERS}/{USER}/t/neon-decode\","), format!("{USERS}/{USER}")),
-        ("home.json", "unix-user-home", format!("  \"binary\": \"{HOMES}/{USER}/t/neon-decode\","), format!("{HOMES}/{USER}")),
-        ("escaped.json", "unix-user-home", format!("  \"binary\": \"\\{HOMES}\\/{USER}\\/x\","), format!("\\{HOMES}\\/{USER}")),
-        ("root.txt", "root-home", format!("  \"binary\": \"{ROOT_HOME}.cargo/bin/x\","), ROOT_HOME.to_string()),
-        ("var-root.txt", "root-home", format!("  \"binary\": \"/var{ROOT_HOME}x\","), format!("/var{ROOT_HOME}")),
-        ("windows.txt", "windows-user-home", format!("  \"binary\": \"{windows_backslash}\\x\","), windows_backslash.clone()),
-        ("windows-slash.txt", "windows-user-home", format!("  \"binary\": \"{windows_slash}/x\","), windows_slash.clone()),
-        ("windows-json.json", "windows-user-home", format!("  \"binary\": \"{windows_json}\\\\x\","), windows_json.clone()),
-        ("file-url.md", "file-url-home", format!("  \"binary\": \"file://{HOMES}/{USER}/x\","), format!("file://{HOMES}/{USER}")),
-        ("tilde.log", "tilde-home", format!("  \"binary\": \"{TILDE}notes\","), TILDE.to_string()),
-        ("tilde-user.log", "tilde-home", format!("  \"binary\": \"~{USER}/notes\","), format!("~{USER}/")),
-        ("home-variable.txt", "home-variable", format!("  \"binary\": \"{FAKE_HOME}/records/x\","), FAKE_HOME.to_string()),
-    ];
-    let scratch = Scratch::new("rules");
-    for (name, rule, line, matched) in &cases {
-        let path = scratch.write(name, record_with_line_3(line).as_bytes());
-        let output = check(&[&path], Some(FAKE_HOME), &scratch.0);
+    let dir = Dir::new();
+    let reject = |file: &str, rule: &str, matched: String, suffix: &str| {
+        let path = dir.write(
+            file,
+            format!("{{\n  \"executable\": \"neon-decode\",\n  \"binary\": \"{matched}{suffix}\",\n}}\n"),
+        );
+        let out = check(&dir.0, &[&path], 1);
         let expected = format!("{}:3:14: {rule}: {matched}\n", path.display());
-        assert_eq!(output.status.code(), Some(1), "{name}: not rejected:\n{}", describe(&output));
-        assert!(text(&output.stdout).contains(&expected), "{name}: wanted {expected:?}\n{}", describe(&output));
-    }
-
-    // The password-database home of this user, when the machine has one (a container user may not).
-    let mut ask = Command::new("python3");
-    ask.args(["-I", "-c", "import os, pwd\nprint(pwd.getpwuid(os.getuid()).pw_dir)"]);
-    let passwd = text(&run("python3", &mut ask).stdout).trim().trim_end_matches('/').to_string();
-    if passwd.len() > 1 && passwd != FAKE_HOME {
-        let path = scratch.write("passwd.txt", record_with_line_3(&format!("  \"binary\": \"{passwd}/x\",")).as_bytes());
-        let output = check(&[&path], Some(FAKE_HOME), &scratch.0);
-        let expected = format!("{}:3:14: passwd-home: {passwd}\n", path.display());
-        assert_eq!(output.status.code(), Some(1), "passwd-home not rejected:\n{}", describe(&output));
-        assert!(text(&output.stdout).contains(&expected), "wanted {expected:?}\n{}", describe(&output));
-    } else {
-        eprintln!("note: this user has no password-database home longer than one character; passwd-home not exercised here (its unit test still runs in --self-test)");
-    }
-}
-
-#[test]
-fn binary_file_is_skipped_and_listed() {
-    let scratch = Scratch::new("binary");
-    let mut body = b"\x7fELF\0\0\0".to_vec();
-    body.extend_from_slice(format!("{HOMES}/{USER}/src").as_bytes());
-    let path = scratch.write("neon-decode", &body);
-    let output = check(&[&scratch.0], Some(FAKE_HOME), &scratch.0);
-    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
-    let listed = format!("{}: skipped: binary file", path.display());
-    assert!(text(&output.stdout).contains(&listed), "{}", describe(&output));
-}
-
-#[test]
-fn allow_admits_a_deliberate_fixture() {
-    let scratch = Scratch::new("allow");
-    let path = scratch.write("fixture.txt", format!("{HOMES}/{USER}/x\n").as_bytes());
-    assert_eq!(check(&[&path], Some(FAKE_HOME), &scratch.0).status.code(), Some(1));
-    let allowed = check(&[OsStr::new("--allow"), OsStr::new(USER), path.as_os_str()], Some(FAKE_HOME), &scratch.0);
-    assert_eq!(allowed.status.code(), Some(0), "{}", describe(&allowed));
-}
-
-#[test]
-fn usage_and_read_errors_exit_2() {
-    let scratch = Scratch::new("usage");
-    let none: [&str; 0] = [];
-    for (label, output) in [
-        ("no path", check(&none, Some(FAKE_HOME), &scratch.0)),
-        ("missing path", check(&["no-such-record"], Some(FAKE_HOME), &scratch.0)),
-        ("bad --allow", check(&["--allow", "(", "."], Some(FAKE_HOME), &scratch.0)),
-        ("unknown option", check(&["--no-such-option", "."], Some(FAKE_HOME), &scratch.0)),
+        assert!(out.contains(&expected), "wanted {expected:?}, got {out}");
+    };
+    for (file, rule, matched, tail) in [
+        ("users.json", "unix-user-home", format!("{USERS}/{USER}"), "/t/neon-decode"),
+        ("home.json", "unix-user-home", format!("{HOMES}/{USER}"), "/t/neon-decode"),
+        ("escaped.json", "unix-user-home", format!(r"\{HOMES}\/{USER}"), r"\/x"),
+        ("root.txt", "root-home", ROOT_HOME.into(), ".cargo/bin/x"),
+        ("var-root.txt", "root-home", format!("/var{ROOT_HOME}"), "x"),
+        ("windows.txt", "windows-user-home", format!(r"C:\Users\{USER}"), r"\x"),
+        ("windows-slash.txt", "windows-user-home", format!("C:/Users/{USER}"), "/x"),
+        ("windows-json.json", "windows-user-home", format!(r"C:\\Users\\{USER}"), r"\\x"),
+        ("file-url.md", "file-url-home", format!("file://{HOMES}/{USER}"), "/x"),
+        ("tilde.log", "tilde-home", TILDE.into(), "notes"),
+        ("tilde-user.log", "tilde-home", format!("~{USER}/"), "notes"),
+        ("home-variable.txt", "home-variable", FAKE_HOME.into(), "/records/x"),
     ] {
-        assert_eq!(output.status.code(), Some(2), "{label}:\n{}", describe(&output));
+        reject(file, rule, matched, tail);
+    }
+    let passwd = Command::new("python3")
+        .args(["-I", "-c", "import os,pwd\nprint(pwd.getpwuid(os.getuid()).pw_dir)"])
+        .output()
+        .unwrap();
+    let home = String::from_utf8(passwd.stdout).unwrap();
+    let home = home.trim().trim_end_matches('/');
+    if home.len() > 1 && home != FAKE_HOME {
+        reject("passwd.txt", "passwd-home", home.into(), "/x");
+    } else {
+        eprintln!("No distinct password-database home available for this user");
     }
 }
 
-/// What a check of the shipped tree reads, relative to `root`. With `PACKAGE.sha256` in the root:
-/// exactly the files it lists, and itself; a listed file that is missing is an error. Without it
-/// (a development tree): every entry of the root but `target/` and `.git/`. So a file that a
-/// runner or a person leaves in the root of a sealed package is not taken for a shipped one.
+#[test]
+fn binary_allowlist_and_usage_contracts() {
+    let dir = Dir::new();
+    let path = dir.write("neon-decode", format!("\x7fELF\0\0\0{HOMES}/{USER}/src"));
+    assert!(check(&dir.0, &[&dir.0], 0).contains(&format!("{}: skipped: binary file", path.display())));
+    let path = dir.write("fixture.txt", format!("{HOMES}/{USER}/x\n"));
+    check(&dir.0, &[&path], 1);
+    check(&dir.0, &[OsStr::new("--allow"), OsStr::new(USER), path.as_os_str()], 0);
+    for args in [&[][..], &["no-such-record"], &["--allow", "(", "."], &["--no-such-option", "."]] {
+        check(&dir.0, args, 2);
+    }
+}
+
+// A seal fixes the exact file list. Ignore artifacts left beside that list.
 fn shipped_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
     let manifest = root.join("PACKAGE.sha256");
     if !manifest.exists() {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(root).map_err(|e| format!("cannot list {}: {e}", root.display()))? {
-            let name = entry.map_err(|e| format!("cannot list {}: {e}", root.display()))?.file_name();
-            if name != "target" && name != ".git" {
-                entries.push(PathBuf::from(name));
-            }
-        }
+        let mut entries: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| PathBuf::from(e.unwrap().file_name()))
+            .filter(|name| name != Path::new("target") && name != Path::new(".git"))
+            .collect();
         entries.sort();
         return Ok(entries);
     }
-    let text = fs::read_to_string(&manifest).map_err(|e| format!("cannot read PACKAGE.sha256: {e}"))?;
-    let mut entries = vec![PathBuf::from("PACKAGE.sha256")];
+    let mut files = vec![PathBuf::from("PACKAGE.sha256")];
     let mut missing = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (i, line) in fs::read_to_string(manifest).unwrap().lines().enumerate() {
         if line.is_empty() {
             continue;
         }
-        // A `sha256sum` / `shasum -a 256` line: 64 hex digits, a space, a space or `*`, the path.
         let bytes = line.as_bytes();
-        let well_formed = bytes.len() > 66
-            && bytes[..64].iter().all(u8::is_ascii_hexdigit)
-            && bytes[64] == b' '
-            && (bytes[65] == b' ' || bytes[65] == b'*');
-        if !well_formed {
-            return Err(format!("PACKAGE.sha256 line {}: not `<sha256>  <path>`: {line:?}", index + 1));
+        if bytes.len() <= 66
+            || !bytes[..64].iter().all(u8::is_ascii_hexdigit)
+            || bytes[64] != b' '
+            || !matches!(bytes[65], b' ' | b'*')
+        {
+            return Err(format!("PACKAGE.sha256 line {}: {line:?}", i + 1));
         }
         let name = &line[66..];
         if !root.join(name).is_file() {
             missing.push(name.to_string());
         }
-        entries.push(PathBuf::from(name));
+        files.push(PathBuf::from(name));
     }
-    if !missing.is_empty() {
-        return Err(format!(
-            "PACKAGE.sha256 lists {} file(s) that are not in the package tree: {}",
-            missing.len(),
-            missing.join(", ")
-        ));
+    if missing.is_empty() {
+        Ok(files)
+    } else {
+        Err(format!("not in the package tree: {}", missing.join(", ")))
     }
-    Ok(entries)
-}
-
-/// The checker on the shipped files of `root` (see `shipped_entries`), run from `root`.
-fn check_shipped_tree(root: &Path, home: Option<&str>) -> Result<Output, String> {
-    let entries = shipped_entries(root)?;
-    Ok(check(&entries, home, root))
 }
 
 #[test]
 fn shipped_package_tree_is_clean() {
-    let root = package_root();
-    let mode = if root.join("PACKAGE.sha256").exists() {
-        "the files PACKAGE.sha256 lists"
-    } else {
-        "the root without target/ and .git/ (no PACKAGE.sha256)"
-    };
-    // This machine's own HOME and password-database home apply here.
-    let output = check_shipped_tree(&root, None).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "the shipped package tree ({mode}) names a home directory; fix the file, or report it to its owner:\n{}",
-        describe(&output)
-    );
+    let root = Path::new(PACKAGE);
+    check(root, &shipped_entries(root).unwrap(), 0);
 }
 
 #[test]
 fn package_list_decides_what_is_checked() {
-    let scratch = Scratch::new("listed");
-    let digest = "0".repeat(64);
-    scratch.write("clean.txt", b"neon-decode\n");
-    let left_behind = format!("vendor = {HOMES}/{USER}/vendor\n");
-    scratch.write("operator.log", left_behind.as_bytes());
-    fs::create_dir_all(scratch.0.join(".cargo")).unwrap();
-    scratch.write(".cargo/config.toml", left_behind.as_bytes());
-
-    // Only clean.txt is listed: the files left in the root are not shipped, so the check passes.
-    scratch.write("PACKAGE.sha256", format!("{digest}  clean.txt\n").as_bytes());
-    let output = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap();
-    assert_eq!(output.status.code(), Some(0), "unlisted files were checked:\n{}", describe(&output));
-
-    // The same file listed (in the binary-mode form too): the check fails and names it.
-    scratch.write("PACKAGE.sha256", format!("{digest}  clean.txt\n{digest} *operator.log\n").as_bytes());
-    let output = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap();
-    assert_eq!(output.status.code(), Some(1), "a listed dirty file passed:\n{}", describe(&output));
-    let expected = format!("operator.log:1:10: unix-user-home: {HOMES}/{USER}\n");
-    assert!(text(&output.stdout).contains(&expected), "wanted {expected:?}\n{}", describe(&output));
-    assert!(!text(&output.stdout).contains("config.toml"), "{}", describe(&output));
-
-    // A listed file that is missing, and a malformed line: errors that say so.
-    scratch.write("PACKAGE.sha256", format!("{digest}  clean.txt\n{digest}  src/gone.rs\n").as_bytes());
-    let error = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap_err();
-    assert!(error.contains("not in the package tree: src/gone.rs"), "{error}");
-    scratch.write("PACKAGE.sha256", b"not a digest line\n");
-    let error = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap_err();
-    assert!(error.contains("PACKAGE.sha256 line 1"), "{error}");
-}
-
-#[test]
-fn development_tree_without_package_list_skips_target_and_git() {
-    let scratch = Scratch::new("development");
+    let dir = Dir::new();
+    let scan = |status| check(&dir.0, &shipped_entries(&dir.0).unwrap(), status);
     let dirty = format!("{HOMES}/{USER}/src/main.rs\n");
-    scratch.write("clean.txt", b"neon-decode\n");
-    for dir in ["target/debug", ".git"] {
-        fs::create_dir_all(scratch.0.join(dir)).unwrap();
-    }
-    scratch.write("target/debug/neon-decode.d", dirty.as_bytes());
-    scratch.write(".git/config", dirty.as_bytes());
-    let output = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap();
-    assert_eq!(output.status.code(), Some(0), "target/ or .git/ was checked:\n{}", describe(&output));
+    dir.write("clean.txt", "neon-decode\n");
+    dir.write("target/debug/neon-decode.d", &dirty);
+    dir.write(".git/config", &dirty);
+    scan(0);
+    dir.write("notes.md", &dirty);
+    assert!(scan(1).contains("notes.md:1:1: unix-user-home: "));
 
-    scratch.write("notes.md", dirty.as_bytes());
-    let output = check_shipped_tree(&scratch.0, Some(FAKE_HOME)).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
-    assert!(text(&output.stdout).contains("notes.md:1:1: unix-user-home: "), "{}", describe(&output));
+    let left = format!("vendor = {HOMES}/{USER}/vendor\n");
+    dir.write("operator.log", &left);
+    dir.write(".cargo/config.toml", &left);
+    let digest = "0".repeat(64);
+    let manifest = |more: &str| dir.write("PACKAGE.sha256", format!("{digest}  clean.txt\n{more}"));
+    manifest("");
+    scan(0);
+    manifest(&format!("{digest} *operator.log\n"));
+    let out = scan(1);
+    assert!(out.contains(&format!("operator.log:1:10: unix-user-home: {HOMES}/{USER}\n")));
+    assert!(!out.contains("config.toml"));
+    manifest(&format!("{digest}  src/gone.rs\n"));
+    assert!(shipped_entries(&dir.0).unwrap_err().contains("not in the package tree: src/gone.rs"));
+    dir.write("PACKAGE.sha256", "not a digest line\n");
+    assert!(shipped_entries(&dir.0).unwrap_err().contains("PACKAGE.sha256 line 1"));
 }
 
 #[test]
 fn record_paths_writes_tokens_for_the_run_folder_package_and_home() {
-    let scratch = Scratch::new("redact");
+    let scratch = Dir::new();
     let home = scratch.0.join("home");
     let run_dir = home.join("work").join("evidence");
     fs::create_dir_all(&run_dir).unwrap();
     let home = home.to_str().unwrap().to_string();
     let run_dir = run_dir.to_str().unwrap().to_string();
-    let package = root_text();
+    let pwd = Command::new("bash").args(["-c", "pwd"]).current_dir(PACKAGE).output().unwrap();
+    let package = String::from_utf8(pwd.stdout).unwrap();
+    let package = package.trim();
     let input = format!(
         "Compiling neon-decode v0.1.0 ({package})\n\
          RUSTFLAGS=--remap-path-prefix={package}=/src --remap-path-prefix={home}/.cargo=/cargo --remap-path-prefix={home}=/builder\n\
@@ -349,20 +220,16 @@ fn record_paths_writes_tokens_for_the_run_folder_package_and_home() {
                   digest_by_name \"$PWD/record_paths.sh\"\n";
     let mut cmd = Command::new("bash");
     cmd.args(["-c", script, "record_paths", &run_dir])
-        .current_dir(package_root())
+        .current_dir(PACKAGE)
         .env("HOME", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => panic!("`bash` is not on PATH: record_paths.sh cannot be tested"),
-        Err(e) => panic!("cannot start bash: {e}"),
-    };
+    let mut child = cmd.spawn().expect("bash is required to check record_paths.sh");
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", describe(&output));
-    let out = text(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let out = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], "Compiling neon-decode v0.1.0 (<package>)", "{out}");
     assert_eq!(
@@ -377,10 +244,4 @@ fn record_paths_writes_tokens_for_the_run_folder_package_and_home() {
     assert_eq!(digest.len(), 2, "{out}");
     assert_eq!(digest[0].len(), 64, "{out}");
     assert_eq!(digest[1], "record_paths.sh", "{out}");
-}
-
-fn root_text() -> String {
-    // record_paths_init writes the package root as `cd ... && pwd` gives it.
-    let output = run("bash", Command::new("bash").args(["-c", "pwd"]).current_dir(package_root()));
-    text(&output.stdout).trim().to_string()
 }

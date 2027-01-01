@@ -11,39 +11,7 @@ use neon_decode::index::writer::{
     SegmentOptions, SegmentWriter,
 };
 use neon_decode::index::IndexError;
-use std::path::PathBuf;
-
-fn vector(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/onix/layout_20261224").join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// The SHA-256 the vectors' manifest gives for `file`.
-fn manifest_sha256(file: &str) -> String {
-    let manifest: serde_json::Value = serde_json::from_slice(&vector("manifest.json")).unwrap();
-    let mut found = None;
-    fn walk(value: &serde_json::Value, file: &str, found: &mut Option<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (key, child) in map {
-                    if let (Some(name), Some(sha)) = (child.as_str(), key.strip_suffix("_file")) {
-                        if name == file {
-                            let sha_key = format!("{sha}_sha256");
-                            if let Some(s) = map.get(&sha_key).and_then(|v| v.as_str()) {
-                                *found = Some(s.to_string());
-                            }
-                        }
-                    }
-                    walk(child, file, found);
-                }
-            }
-            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, file, found)),
-            _ => {}
-        }
-    }
-    walk(&manifest, file, &mut found);
-    found.unwrap_or_else(|| panic!("manifest names no SHA-256 for {file}"))
-}
+use super::{dense_turns, manifest, vector, xorshift::Rng, Vector, TAIL, VECTORS, ZSTD};
 
 /// The SHA-256 values answer 27 gives for the nine files (the manifest repeats the packed ones).
 fn letter_sha256(file: &str) -> &'static str {
@@ -61,23 +29,10 @@ fn letter_sha256(file: &str) -> &'static str {
     }
 }
 
-/// The scope, base, span, options and turns `(rel_start, turn_id, bytes)` of a dense vector.
-struct DenseVector {
-    header: SegmentHeader,
-    options: SegmentOptions,
-    turns: Vec<(u32, u64, Vec<u8>)>,
-}
-
-fn read_dense_vector(segment: &[u8], text: &[u8]) -> DenseVector {
-    let header = SegmentHeader::parse(segment).unwrap();
-    let layout = header.layout();
-    let turns = (0..header.n_turns as usize)
-        .map(|j| {
-            let at = layout.turn_tab as usize + 16 * j;
-            let (rel, len) = (format::u32_at(segment, at), format::u32_at(segment, at + 4));
-            (rel, format::u64_at(segment, at + 8), text[rel as usize..(rel + len) as usize].to_vec())
-        })
-        .collect();
+/// Replay the records at their explicit offsets or in sequence with whole-page gaps.
+fn rewrite(v: &Vector, sequential: bool) -> SegmentIndex {
+    let (segment, text) = (vector(v.segment), vector(v.text));
+    let header = SegmentHeader::parse(&segment).unwrap();
     let options = SegmentOptions {
         anchor_rule: header.anchor_rule,
         stride: header.stride,
@@ -88,41 +43,31 @@ fn read_dense_vector(segment: &[u8], text: &[u8]) -> DenseVector {
         generation: header.generation,
         file_id: header.file_id,
     };
-    DenseVector { header, options, turns }
-}
-
-/// Writes the vector's turns again: at their explicit offsets, or as records in sequence with gap pages.
-fn rewrite(vector: &DenseVector, options: &SegmentOptions, sequential: bool) -> SegmentIndex {
-    let h = &vector.header;
-    let mut writer = SegmentWriter::new(h.scope, h.base, h.span, options.clone()).unwrap();
-    for (rel, turn_id, bytes) in &vector.turns {
+    let mut writer = SegmentWriter::new(header.scope, header.base, header.span, options).unwrap();
+    for turn in dense_turns(&header, &segment, &text) {
+        let rel = (turn.global - header.base) as u32;
         if !sequential {
-            writer.push_turn_at(*rel, *turn_id, bytes).unwrap();
+            writer.push_turn_at(rel, turn.turn_id, &turn.bytes).unwrap();
             continue;
         }
-        if *rel != writer.used() {
+        if rel != writer.used() {
             let page_end = writer.used().div_ceil(PAGE_SIZE as u32) * PAGE_SIZE as u32;
             assert_eq!((rel - page_end) % PAGE_SIZE as u32, 0, "a gap of whole pages");
             writer.skip_pages((rel - page_end) / PAGE_SIZE as u32).unwrap();
         }
-        assert_eq!(writer.push_turn(*turn_id, bytes).unwrap(), *rel);
+        assert_eq!(writer.push_turn(turn.turn_id, &turn.bytes).unwrap(), rel);
     }
     writer.build().unwrap()
 }
 
-const DENSE_VECTORS: [(&str, &str); 2] = [
-    ("vec_a_clean.derived.onx", "vec_a_clean.derived.text"),
-    ("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text"),
-];
-
 pub(super) fn the_dense_vectors_are_written_again_byte_for_byte() {
-    for (segment_name, text_name) in DENSE_VECTORS {
+    for v in VECTORS {
+        let (segment_name, text_name) = (v.segment, v.text);
         let (segment, text) = (vector(segment_name), vector(text_name));
         assert_eq!(neon_decode::sha256(&segment), letter_sha256(segment_name));
         assert_eq!(neon_decode::sha256(&text), letter_sha256(text_name));
-        let dense = read_dense_vector(&segment, &text);
         for sequential in [false, true] {
-            let built = rewrite(&dense, &dense.options, sequential);
+            let built = rewrite(&v, sequential);
             assert_eq!(neon_decode::sha256(built.dense_segment()), letter_sha256(segment_name), "{segment_name}");
             assert_eq!(neon_decode::sha256(built.dense_text()), letter_sha256(text_name), "{text_name}");
             assert!(built.dense_segment() == segment.as_slice() && built.dense_text() == text.as_slice());
@@ -137,13 +82,12 @@ pub(super) fn the_dense_vectors_are_written_again_byte_for_byte() {
 }
 
 pub(super) fn the_tail_vector_is_written_again_byte_for_byte() {
-    let (segment, text) = (vector(DENSE_VECTORS[0].0), vector(DENSE_VECTORS[0].1));
-    let dense = read_dense_vector(&segment, &text);
-    let turns: Vec<(u64, &[u8])> = dense.turns.iter().map(|(_, id, bytes)| (*id, bytes.as_slice())).collect();
+    let laid = VECTORS[0].turns();
+    let turns: Vec<_> = laid.iter().map(|turn| (turn.turn_id, turn.bytes.as_slice())).collect();
     let tail = write_tail(7, 0, &turns).unwrap();
     assert_eq!(neon_decode::sha256(&tail), letter_sha256("vec_c_tail.onixtail"));
-    assert_eq!(tail, vector("vec_c_tail.onixtail"));
-    assert_eq!(neon_decode::sha256(&tail), manifest_sha256("vec_c_tail.onixtail"));
+    assert_eq!(tail, vector(TAIL));
+    assert_eq!(manifest()["vec_c_onixtail"]["tail_sha256"], neon_decode::sha256(&tail));
 }
 
 pub(super) fn the_tail_writer_refuses_what_section_4_forbids() {
@@ -158,21 +102,14 @@ pub(super) fn the_tail_writer_refuses_what_section_4_forbids() {
     assert_eq!(one[one.len() - 1], 0xFF);
 }
 
-/// The packed vectors of one dense vector: their file names and codec.
-fn packed_vectors(segment_name: &str) -> [(String, u32); 2] {
-    let stem = segment_name.trim_end_matches(".derived.onx");
-    [(format!("{stem}_lz4.packed.onx"), CODEC_LZ4), (format!("{stem}_zstd1.packed.onx"), CODEC_ZSTD)]
-}
-
 pub(super) fn the_lz4_vectors_are_packed_again_byte_for_byte() {
-    for (segment_name, text_name) in DENSE_VECTORS {
-        let dense = read_dense_vector(&vector(segment_name), &vector(text_name));
-        let built = rewrite(&dense, &dense.options, false);
-        let (name, codec) = &packed_vectors(segment_name)[0];
+    for v in VECTORS {
+        let built = rewrite(&v, false);
+        let name = &v.packed("lz4");
         let expected = vector(name);
         assert_eq!(neon_decode::sha256(&expected), letter_sha256(name));
-        assert_eq!(neon_decode::sha256(&expected), manifest_sha256(name));
-        let part = built.packed_part(*codec).unwrap();
+        assert_eq!(manifest()[v.key]["lz4"]["packed_sha256"], neon_decode::sha256(&expected));
+        let part = built.packed_part(CODEC_LZ4).unwrap();
         assert_eq!(part.file.len(), expected.len(), "{name}");
         assert_eq!(neon_decode::sha256(&part.file), letter_sha256(name), "{name}: this writer's LZ4 differs");
         assert_eq!(part.summary.raw_pages, 1, "{name}");
@@ -180,15 +117,15 @@ pub(super) fn the_lz4_vectors_are_packed_again_byte_for_byte() {
 }
 
 pub(super) fn the_packed_vectors_derive_to_the_dense_pairs() {
-    for (segment_name, text_name) in DENSE_VECTORS {
-        for (name, codec) in packed_vectors(segment_name) {
-            if codec == CODEC_ZSTD && !cfg!(all(feature = "index-zstd", target_os = "linux")) {
+    for v in VECTORS {
+        for (name, codec) in [(v.packed("lz4"), CODEC_LZ4), (v.packed("zstd1"), CODEC_ZSTD)] {
+            if codec == CODEC_ZSTD && !ZSTD {
                 assert!(matches!(derive_dense_pair(&vector(&name)), Err(IndexError::UnsupportedCodec(2))));
                 continue;
             }
             let (segment, text) = derive_dense_pair(&vector(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(neon_decode::sha256(&segment), letter_sha256(segment_name), "{name}");
-            assert_eq!(neon_decode::sha256(&text), letter_sha256(text_name), "{name}");
+            assert_eq!(neon_decode::sha256(&segment), letter_sha256(v.segment), "{name}");
+            assert_eq!(neon_decode::sha256(&text), letter_sha256(v.text), "{name}");
             let (summary, dense) = check_packed_part(&vector(&name)).unwrap();
             assert_eq!((summary.text_codec, summary.raw_pages), (codec, 1), "{name}");
             assert_eq!(dense.n_turns, 4);
@@ -199,11 +136,10 @@ pub(super) fn the_packed_vectors_derive_to_the_dense_pairs() {
 #[cfg(all(feature = "index-zstd", target_os = "linux"))]
 pub(super) fn the_zstd_vectors_against_the_system_libzstd_at_level_1() {
     // Reported, not required: the system libzstd may be another version than the one that wrote the vectors.
-    for (segment_name, text_name) in DENSE_VECTORS {
-        let dense = read_dense_vector(&vector(segment_name), &vector(text_name));
-        let built = rewrite(&dense, &dense.options, false);
-        let (name, codec) = &packed_vectors(segment_name)[1];
-        let part = built.packed_part(*codec).unwrap();
+    for v in VECTORS {
+        let built = rewrite(&v, false);
+        let name = &v.packed("zstd1");
+        let part = built.packed_part(CODEC_ZSTD).unwrap();
         let expected = vector(name);
         let same = part.file == expected;
         eprintln!("{name}: system libzstd level 1 gives {} bytes, the vector {} bytes, identical: {same}",
@@ -216,7 +152,7 @@ pub(super) fn the_zstd_vectors_against_the_system_libzstd_at_level_1() {
 /// A part of every codec this build writes passes Section 9's checks and derives to the dense pair.
 fn check_every_codec(built: &SegmentIndex, what: &str) {
     let mut codecs = vec![CODEC_PLAIN, CODEC_LZ4];
-    if cfg!(all(feature = "index-zstd", target_os = "linux")) {
+    if ZSTD {
         codecs.push(CODEC_ZSTD);
     } else {
         assert!(matches!(built.packed_part(CODEC_ZSTD), Err(IndexError::UnsupportedCodec(2))));
@@ -239,13 +175,7 @@ fn check_every_codec(built: &SegmentIndex, what: &str) {
 
 /// A deterministic mix of English, Japanese, code and incompressible bytes, with no 0xFF.
 fn sample_turns(seed: u64, count: usize) -> Vec<Vec<u8>> {
-    let mut state = seed | 1;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut rng = Rng(seed | 1);
     let pieces: [&[u8]; 6] = [b"the quick brown fox ", "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}".as_bytes(),
                               b"                if x == 1:\n", b"----------------\n", b"<tool_call>{}", b"\x00ab"];
     (0..count)
@@ -253,10 +183,10 @@ fn sample_turns(seed: u64, count: usize) -> Vec<Vec<u8>> {
             let len = match i % 5 { 0 => 0, 1 => 7, 2 => 300, 3 => 2500, _ => 9000 };
             let mut turn = Vec::with_capacity(len + 32);
             while turn.len() < len {
-                if next() % 7 == 0 {
-                    turn.extend((0..40).map(|_| (next() % 255) as u8));
+                if rng.below(7) == 0 {
+                    turn.extend((0..40).map(|_| rng.below(255) as u8));
                 } else {
-                    turn.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
+                    turn.extend_from_slice(pieces[rng.below(pieces.len())]);
                 }
             }
             turn

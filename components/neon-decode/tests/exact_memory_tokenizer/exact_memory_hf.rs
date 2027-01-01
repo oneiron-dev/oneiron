@@ -1,19 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The token-bytes table through the `hf` oracle codec against the lean one, on the self-made byte-level
-//! fixture and, when `NEON_QWEN35_TOKENIZER` is set, on the real Qwen3.5 tokenizer: every entry, every kind,
-//! the emptied ids. A decoder the hf path cannot cut per token (Metaspace) refuses the mode by name.
-#[path = "../support/exact_memory_tokenizers.rs"]
-mod tokenizers;
-
+//! The hf oracle must match lean on every token. Unsupported decoders refuse the mode.
+#[path = "../support/private_dir.rs"]
+mod private_dir;
+use super::{env_path, prompt, tokenizers};
 use neon_decode::exact_memory::{Vocab, UNSUPPORTED_MODE};
-use neon_decode::prompt::{Config, Prompt};
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
-
-fn prompt(codec: &str, path: &Path) -> Prompt {
-    let config: Config = serde_json::from_value(serde_json::json!({"tokenizer": codec, "tokenizer_file": path}))
-        .unwrap();
-    Prompt::load(&config).unwrap()
-}
 
 fn same_tables(a: &Vocab, b: &Vocab) {
     assert_eq!(a.len(), b.len());
@@ -25,18 +15,16 @@ fn same_tables(a: &Vocab, b: &Vocab) {
 }
 
 pub(super) fn hf_and_lean_give_the_same_table() {
-    let dir = std::env::temp_dir().join(format!("em-hf-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let mut json = tokenizers::byte_level().json;
-    json["truncation"] = serde_json::Value::Null;
-    json["padding"] = serde_json::Value::Null;
-    let path = dir.join("byte_level.json");
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let mut meta = tokenizers::metaspace();
-    meta["truncation"] = serde_json::Value::Null;
-    meta["padding"] = serde_json::Value::Null;
-    let meta_path = dir.join("metaspace.json");
-    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let dir = private_dir::Dir::new();
+    let save = |name: &str, mut json: serde_json::Value| {
+        json["truncation"] = serde_json::Value::Null;
+        json["padding"] = serde_json::Value::Null;
+        let path = dir.0.join(name);
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        path
+    };
+    let path = save("byte_level.json", tokenizers::byte_level().json);
+    let meta_path = save("metaspace.json", tokenizers::metaspace());
     let hf = Vocab::from_prompt(&prompt("hf", &path)).unwrap();
     let lean = Vocab::from_prompt(&prompt("lean", &path)).unwrap();
     same_tables(&hf, &lean);
@@ -44,11 +32,10 @@ pub(super) fn hf_and_lean_give_the_same_table() {
     let e = Vocab::from_prompt(&prompt("hf", &meta_path)).unwrap_err();
     assert_eq!(e.code(), UNSUPPORTED_MODE);
     assert!(Vocab::from_prompt(&prompt("lean", &meta_path)).is_ok());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 pub(super) fn hf_and_lean_give_the_same_table_on_qwen35() {
-    let path = std::path::PathBuf::from(std::env::var_os("NEON_QWEN35_TOKENIZER").unwrap());
+    let path = env_path("NEON_QWEN35_TOKENIZER").unwrap();
     let hf = Vocab::from_prompt(&prompt("hf", &path)).unwrap();
     let lean = Vocab::from_prompt(&prompt("lean", &path)).unwrap();
     same_tables(&hf, &lean);

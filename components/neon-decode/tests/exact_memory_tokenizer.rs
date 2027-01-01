@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The exact-memory mode on real tokenizer code (the lean `tokenizer.json` loader): B3 as answer 29 N3 b
-//! restates it (every added token emptied, before the dedup of contents; a stored `<tool_call>` comes out
-//! spelled with ordinary tokens and no mass goes to the control token), N3 a (Metaspace in mid-sequence
-//! context), multi-byte continuations (step B from the middle of a character) and Japanese end to end. The
-//! same B3 case on the real Qwen3.5 tokenizer runs when `NEON_QWEN35_TOKENIZER` is set.
+//! Exact-memory token mappings. Added tokens are empty entries even when two share one spelling.
+//! Ordinary tokens must still reproduce that spelling, including mid-codepoint continuations.
 #![cfg(feature = "lean")]
+#[path = "exact_memory_tokenizer/lean.rs"]
+mod lean;
 #[path = "support/memory_text.rs"]
 mod memory_text;
 #[path = "support/exact_memory_tokenizers.rs"]
@@ -29,19 +28,19 @@ impl TextEncoder for Lean<'_> {
 
 fn load(json: &serde_json::Value) -> Tokenizer { Tokenizer::load(&serde_json::to_vec(json).unwrap()).unwrap() }
 
-/// Greedy continuation over flat logits: at every step the mixed logits' argmax is committed, until a step
-/// does not mix. Returns the committed ids and the steps.
+/// On flat logits the mixed argmax must be the greedy pick, with the first id winning ties.
 fn greedy(engine: &mut Engine, encoder: &dyn TextEncoder, vocab_len: usize, max_steps: usize) -> (Vec<u32>, Vec<Step>) {
     let mut ids = Vec::new();
     let mut steps = Vec::new();
+    let mut logits = vec![0.0f32; vocab_len];
     for _ in 0..max_steps {
-        let mut logits = vec![0.0f32; vocab_len];
+        logits.fill(0.);
         let step = engine.mix(encoder, &mut logits).unwrap();
         if step.outcome != Outcome::Mixed {
             steps.push(step);
             break;
         }
-        let pick = logits.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |a, (i, &x)| if x > a.1 { (i, x) } else { a }).0 as u32;
+        let pick = (0..vocab_len).reduce(|i,j| if logits[j] > logits[i] { j } else { i }).unwrap() as u32;
         assert_eq!(Some(pick), step.top_token);
         engine.commit(pick).unwrap();
         ids.push(pick);
@@ -60,12 +59,10 @@ fn b3_case(tok: &Tokenizer, vocab: Arc<Vocab>, tool_call: u32) -> Vec<Vec<u8>> {
     let stored = format!("{PHRASE}{CALL}");
     let text = MemoryText::with_turns([(1, 1, stored.as_bytes().to_vec())]);
     let mut engine = Engine::new(Params::default(), vocab.clone(), vec![1], Box::new(text)).unwrap();
-    let prompt = tok.encode(PHRASE).unwrap();
-    engine.commit_all(&prompt).unwrap();
+    engine.commit_all(&tok.encode(PHRASE).unwrap()).unwrap();
     assert_eq!(engine.cursor(), PHRASE.as_bytes());
     // Step A's encode of the stored tail gives the control token first: the rule drops it.
     assert_eq!(tok.encode(CALL).unwrap()[0], tool_call);
-    // The first step: no mass from the index on <tool_call>.
     let n = vocab.len();
     let mut logits = vec![0.0f32; n];
     let step = engine.mix(&encoder, &mut logits).unwrap();
@@ -76,10 +73,8 @@ fn b3_case(tok: &Tokenizer, vocab: Arc<Vocab>, tool_call: u32) -> Vec<Vec<u8>> {
     assert_eq!(logits[tool_call as usize].to_bits(), (want.ln() as f32).to_bits(),
         "p(<tool_call>) after the mix is (1 - lam) * p_model(<tool_call>)");
     assert_ne!(step.top_token, Some(tool_call));
-    // The whole greedy continuation: ordinary tokens only, and the stored text comes out byte for byte.
-    let mut engine = Engine::new(Params::default(), vocab.clone(), vec![1],
-        Box::new(MemoryText::with_turns([(1, 1, stored.as_bytes().to_vec())]))).unwrap();
-    engine.commit_all(&prompt).unwrap();
+    // Mixing alone must not advance the cursor.
+    assert_eq!(engine.cursor(), PHRASE.as_bytes());
     let (ids, steps) = greedy(&mut engine, &encoder, n, 200);
     assert_eq!(steps.last().unwrap().outcome, Outcome::NoContinuingHit, "the turn's end stops the copy");
     assert_eq!(engine.cursor(), stored.as_bytes());
@@ -88,14 +83,12 @@ fn b3_case(tok: &Tokenizer, vocab: Arc<Vocab>, tool_call: u32) -> Vec<Vec<u8>> {
         assert!(!tok.added_token_ids().contains(&id));
     }
     let mut spelled = Vec::new();
-    let mut at = 0;
-    for &id in &ids {
-        if at >= "<tool_call>".len() {
-            break;
-        }
-        let bytes = vocab.token_bytes(id).to_vec();
-        at += bytes.len();
-        spelled.push(bytes);
+    let mut remaining = "<tool_call>".len();
+    for id in ids {
+        let bytes = vocab.token_bytes(id);
+        spelled.push(bytes.to_vec());
+        remaining = remaining.saturating_sub(bytes.len());
+        if remaining == 0 { break; }
     }
     spelled
 }
@@ -200,15 +193,16 @@ fn japanese_end_to_end() {
 
 fn env_path(name: &str) -> Option<std::path::PathBuf> { std::env::var_os(name).map(Into::into) }
 
-/// The B3 case on the real Qwen3.5 tokenizer, through `Prompt` as the worker loads it.
+fn prompt(codec: &str, path: &std::path::Path) -> neon_decode::prompt::Prompt {
+    let config = serde_json::from_value(serde_json::json!({"tokenizer": codec, "tokenizer_file": path})).unwrap();
+    neon_decode::prompt::Prompt::load(&config).unwrap()
+}
+
 #[test]
 #[ignore = "requires NEON_QWEN35_TOKENIZER (the Qwen3.5 tokenizer.json)"]
 fn b3_on_the_real_qwen35_tokenizer() {
     let path = env_path("NEON_QWEN35_TOKENIZER").expect("NEON_QWEN35_TOKENIZER");
-    let config: neon_decode::prompt::Config = serde_json::from_value(serde_json::json!({
-        "tokenizer": "lean", "tokenizer_file": path,
-    })).unwrap();
-    let prompt = neon_decode::prompt::Prompt::load(&config).unwrap();
+    let prompt = prompt("lean", &path);
     let bytes = std::fs::read(&path).unwrap();
     let tok = Tokenizer::load(&bytes).unwrap();
     let started = std::time::Instant::now();
@@ -272,46 +266,31 @@ fn withdrawn_template_marker_clause_adds_no_id_on_qwen35() {
 fn template_markers(text: &str) -> Vec<String> {
     const NAMES: [&str; 12] = ["tool_call", "tool_response", "think", "tools", "im_start", "im_end", "bos", "eos",
         "pad", "eot_id", "start_header_id", "end_header_id"];
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let mut found = None;
-        if chars[i] == '<' && chars.get(i + 1) == Some(&'|') {
-            let mut j = i + 2;
-            while j < chars.len() && j - (i + 2) < 48 && !matches!(chars[j], '<' | '>') && !chars[j].is_whitespace()
-                && !(chars[j] == '|' && chars.get(j + 1) == Some(&'>')) {
-                j += 1;
+    let mut out = Vec::new();
+    // Each candidate ends at the first > after its last <. Neither delimiter may occur inside a tag.
+    for piece in text.split_inclusive('>') {
+        let Some(start) = piece.rfind('<') else { continue };
+        let tag = &piece[start..];
+        let Some(body) = tag[1..].strip_suffix('>') else { continue };
+        let pipe = body.strip_prefix('|').and_then(|s| s.strip_suffix('|'))
+            .is_some_and(|s| (1..=48).contains(&s.chars().count()) && !s.contains(char::is_whitespace));
+        if pipe || NAMES.contains(&body.strip_prefix('/').unwrap_or(body)) {
+            if !out.iter().any(|seen| seen == tag) {
+                out.push(tag.to_owned());
             }
-            if j > i + 2 && chars.get(j) == Some(&'|') && chars.get(j + 1) == Some(&'>') {
-                found = Some(j + 2);
-            }
-        }
-        if found.is_none() && chars[i] == '<' {
-            let start = if chars.get(i + 1) == Some(&'/') { i + 2 } else { i + 1 };
-            for name in NAMES {
-                let n: Vec<char> = name.chars().collect();
-                if chars.len() >= start + n.len() + 1 && chars[start..start + n.len()] == n[..]
-                    && chars[start + n.len()] == '>' {
-                    found = Some(start + n.len() + 1);
-                    break;
-                }
-            }
-        }
-        match found {
-            Some(end) => {
-                let m: String = chars[i..end].iter().collect();
-                if !out.contains(&m) {
-                    out.push(m);
-                }
-                i = end;
-            }
-            None => i += 1,
         }
     }
     out
 }
 
+#[test]
+fn template_marker_boundaries_and_order() {
+    let full = "月".repeat(48);
+    let input = format!("</think><bad<tools><|{full}|><|{full}x|><||><|a b|></think><|x|><pad");
+    assert_eq!(template_markers(&input), ["</think>", "<tools>", &format!("<|{full}|>"), "<|x|>"]);
+}
+
+#[cfg(feature = "hf")]
 include!("support/cases.rs");
 
 #[cfg(feature = "hf")]

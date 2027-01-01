@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The exact memory `csm8_cursor_mix_v2_text` end to end: the device worker started as its own process and
-//! driven over its Unix socket. Each vault is written with the index's own writer (scope A: a packed part,
-//! form A with LZ4, and a tail; scope B: a dense pair, form B), staged by descriptor and attached by digest.
-//! A request that binds the vault (`vault_index`, wire v3) reproduces the stored continuation where the same
-//! request without the binding gives the model's own tokens. Both model paths run: the keepsake
-//! (`--features keepsake`) and Qwen3.5 (`--features qwen35`), each with its fixture model.
-//!
-//! The rounds whose detach must wait are held by the socket: a streamed answer that the test does not read
-//! fills the connection's buffer, so the worker's writer blocks and the round stays in flight until the test
-//! reads on.
+//! Packed LZ4, dense and tail context on both model paths over real worker sockets.
+//! A stopped reader applies backpressure while another client detaches the vault.
 #![cfg(any(feature = "keepsake", feature = "qwen35"))]
 
 #[cfg(feature = "keepsake")]
@@ -21,66 +13,46 @@ mod fixture;
 #[allow(dead_code)]
 mod tiny;
 
-use neon_decode::{
-    client::Client,
-    frame::{self, Frame},
-    index::{
-        format::{SegmentHeader, CODEC_LZ4, SEG_PACKED_TEXT},
-        writer::{write_tail, SegmentFiles, SegmentOptions, SegmentWriter},
-        xxh64::Xxh64,
-    },
-    transport,
+use neon_decode::frame::Frame;
+use neon_decode::index::{
+    format::{SegmentHeader, CODEC_LZ4, SEG_PACKED_TEXT},
+    writer::{write_tail, SegmentFiles, SegmentOptions, SegmentWriter},
 };
-use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
 use std::{
-    fs::{self, File},
-    io::{BufRead, BufReader, ErrorKind, Read},
-    os::unix::{fs::DirBuilderExt, net::UnixStream},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    io::{ErrorKind, Read},
     time::{Duration, Instant},
 };
+#[path = "support/index_digest.rs"]
+mod index_digest;
+#[path = "support/segment.rs"]
+mod layout;
+#[path = "support/worker.rs"]
+mod worker;
+use index_digest::attach_body;
+use worker::{read_answer, Worker};
 
-const BIN: &str = env!("CARGO_BIN_EXE_neon-decode");
-const MODE: &str = "csm8_cursor_mix_v2_text";
-/// The 12 keys of the rule page's table 4.2, in its order (the test's own spelling).
+#[path = "support/bindings.rs"]
+mod bindings;
+use bindings::{binding, word, MODE};
 const PARAM_KEYS: [&str; 12] = [
-    "suffix_window_bytes", "min_len_bytes", "len_ramp_bytes", "lookahead_bytes", "max_tied_hits",
-    "max_hits_examined", "policy", "recency_gamma", "lam_max", "entropy_gate", "base", "uncert_scale",
+    "suffix_window_bytes",
+    "min_len_bytes",
+    "len_ramp_bytes",
+    "lookahead_bytes",
+    "max_tied_hits",
+    "max_hits_examined",
+    "policy",
+    "recency_gamma",
+    "lam_max",
+    "entropy_gate",
+    "base",
+    "uncert_scale",
 ];
 const SCOPE_A: u64 = 0x0a;
 const SCOPE_B: u64 = 0x14;
 const PAGE: usize = 16384;
-const REQUEST: u64 = 3;
 
-fn word(scope: u64) -> String {
-    format!("{scope:016x}")
-}
-
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "nd-em-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// One file of a vault as the writer gives it.
 struct VaultFile {
     scope: u64,
     base: u64,
@@ -88,8 +60,6 @@ struct VaultFile {
     bytes: Vec<u8>,
 }
 
-/// One segment of `scope` at base 0 holding `turns` (ascending ids), stride `stride`: form A with `codec`, or
-/// form B (the segment and its dense text) with `None`.
 fn part(scope: u64, turns: &[(u64, &[u8])], stride: u32, codec: Option<u32>) -> Vec<VaultFile> {
     let mut options = SegmentOptions { stride, ..SegmentOptions::default() };
     if let Some(codec) = codec {
@@ -102,7 +72,9 @@ fn part(scope: u64, turns: &[(u64, &[u8])], stride: u32, codec: Option<u32>) -> 
         writer.push_turn(id, bytes).unwrap();
     }
     match writer.build().unwrap().write().unwrap() {
-        SegmentFiles::Packed(packed) => vec![VaultFile { scope, base: 0, kind: "segment", bytes: packed.file }],
+        SegmentFiles::Packed(packed) => {
+            vec![VaultFile { scope, base: 0, kind: "segment", bytes: packed.file }]
+        }
         SegmentFiles::Dense { segment, text } => vec![
             VaultFile { scope, base: 0, kind: "segment", bytes: segment },
             VaultFile { scope, base: 0, kind: "text", bytes: text },
@@ -110,7 +82,6 @@ fn part(scope: u64, turns: &[(u64, &[u8])], stride: u32, codec: Option<u32>) -> 
     }
 }
 
-/// The span a part of `used` bytes of records takes: whole pages, at least one.
 fn span_of(used: usize) -> u64 {
     used.div_ceil(PAGE).max(1) as u64 * PAGE as u64
 }
@@ -119,226 +90,36 @@ fn tail(scope: u64, base: u64, turns: &[(u64, &[u8])]) -> VaultFile {
     VaultFile { scope, base, kind: "tail", bytes: write_tail(scope, base, turns).unwrap() }
 }
 
-/// A packed part whose page 0 does not open at read time but which passes every attach-time check: the
-/// page's stored payload is zeroed (an LZ4 sequence of offset 0, which no decoder takes), and the header's
-/// XXH64 digest is computed again over items 1 to 13 and 14a to 14c as the layout page says.
-fn with_corrupt_first_page(mut file: Vec<u8>) -> Vec<u8> {
-    let header = SegmentHeader::parse(&file).unwrap();
-    assert!(header.is_packed());
-    let layout = header.layout();
-    let n_pages = header.n_pages as usize;
-    let u64_at = |file: &[u8], at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap());
-    let entry = layout.packed_page_tab() as usize;
-    let (off, len) = (u64_at(&file, entry) as usize, u32::from_le_bytes(file[entry + 8..entry + 12].try_into().unwrap()));
-    let payload_at = layout.packed_payload(header.n_pages) as usize;
-    file[payload_at + off..payload_at + off + len as usize].fill(0);
-    let sub = layout.v21_file_bytes as usize;
-    let payload_bytes = u64_at(&file, sub + 8) as usize;
-    let mut digest = Xxh64::new();
-    for range in [16..24, 24..32, 12..16, 8..12, 32..112] {
-        digest.update(&file[range]);
-    }
-    let (pages, turns, anchors, blocks) = (n_pages as u64, u64::from(header.n_turns), u64::from(header.n_anchors),
-                                           u64::from(header.n_blocks));
-    let mut items = vec![(Some(layout.page_tab), 16 * pages), (Some(layout.turn_tab), 16 * turns),
-                         (Some(layout.anchors), 4 * anchors)];
-    items.extend([(layout.blkmax, 4 * blocks), (layout.fence, 12 * blocks), (layout.head4, 4 * anchors),
-                  (layout.head8, 8 * anchors), (layout.tag8, anchors)]);
-    for (at, len) in items {
-        if let Some(at) = at {
-            digest.update(&file[at as usize..(at + len) as usize]);
-        }
-    }
-    digest.update(&file[sub..layout.packed_page_tab() as usize + 16 * n_pages]);
-    digest.update(&file[payload_at..payload_at + payload_bytes]);
-    let digest = digest.finish();
-    file[112..120].copy_from_slice(&digest.to_le_bytes());
-    file
-}
-
-/// The vault of one packed LZ4 part in scope A holding `turn`, its page 0 corrupt.
+// Keep the attachment digest valid while forcing an LZ4 offset-zero refusal on the first read.
 fn corrupt_vault(turn: &[u8]) -> Vec<VaultFile> {
     let mut files = part(SCOPE_A, &[(1, turn)], 3, Some(CODEC_LZ4));
     assert_eq!(files.len(), 1);
-    files[0].bytes = with_corrupt_first_page(std::mem::take(&mut files[0].bytes));
+    let data = &mut files[0].bytes;
+    let h = SegmentHeader::parse(data).unwrap();
+    assert!(h.is_packed());
+    let layout = h.layout();
+    let at = layout.packed_page_tab() as usize;
+    let off = layout.packed_payload(h.n_pages) as usize + layout::le64(data, at) as usize;
+    let len = layout::le32(data, at + 8) as usize;
+    data[off..][..len].fill(0);
+    layout::reseal(data);
     files
 }
 
-fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn entry(file: &VaultFile) -> Value {
-    json!({"scope": word(file.scope), "base": word(file.base), "kind": file.kind, "bytes": file.bytes.len(),
-           "sha256": sha(&file.bytes)})
-}
-
-/// The canonical digest of a file list (answer 22, point 3), from the test's own spelling of the form.
-fn digest_of(files: &[VaultFile]) -> String {
-    let mut sorted: Vec<(u64, u64, u8, u64, [u8; 32])> = files
-        .iter()
-        .map(|file| {
-            let kind = match file.kind {
-                "segment" => 1,
-                "text" => 2,
-                _ => 3,
-            };
-            (file.scope, file.base, kind, file.bytes.len() as u64, Sha256::digest(&file.bytes).into())
-        })
-        .collect();
-    sorted.sort_by_key(|file| (file.0, file.1, file.2));
-    let mut hasher = Sha256::new();
-    hasher.update(b"oneiron.index.attach.v1\0");
-    hasher.update((files.len() as u64).to_le_bytes());
-    for (scope, base, kind, bytes, raw) in sorted {
-        hasher.update(scope.to_le_bytes());
-        hasher.update(base.to_le_bytes());
-        hasher.update([kind]);
-        hasher.update(bytes.to_le_bytes());
-        hasher.update(raw);
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-struct Worker {
-    child: Child,
-    socket: PathBuf,
-    epoch: String,
-    hello: Value,
-    dir: Dir,
-}
-
 impl Worker {
-    fn start() -> Self {
-        let dir = Dir::new();
-        let config = dir.0.join("device.json");
-        fs::write(&config, json!({"mode": "device"}).to_string()).unwrap();
-        let socket = dir.0.join("s");
-        let mut child = Command::new(BIN)
-            .arg("serve")
-            .arg(&config)
-            .arg(&socket)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(), "ready");
-        let client = Client::connect(&socket).unwrap();
-        Self { child, socket, epoch: client.epoch, hello: client.hello, dir }
-    }
-
-    fn connect(&self) -> UnixStream {
-        UnixStream::connect(&self.socket).unwrap()
-    }
-
-    fn sealed(&self, bytes: &[u8]) -> File {
-        transport::readonly_region(&self.dir.0, bytes).unwrap()
-    }
-
-    /// Sends `op` with `body` (and `input` as its region) on a connection of its own.
-    fn send(&self, op: &str, mut body: Value, input: Option<(&[u8], &str)>, files: &[&File]) -> UnixStream {
-        let stream = self.connect();
-        let region = input.map(|(bytes, encoding)| {
-            body["input"] = frame::region(REQUEST, bytes.len() as u64, encoding);
-            self.sealed(bytes)
-        });
-        let mut carried: Vec<&File> = region.iter().collect();
-        carried.extend_from_slice(files);
-        transport::send_with_descriptors(&stream, &Frame::new(op, REQUEST, body).at(&self.epoch), &carried).unwrap();
-        stream
-    }
-
-    /// One request's answer: every frame up to its terminal one.
-    fn exchange(&self, op: &str, body: Value, input: Option<(&[u8], &str)>) -> Vec<Frame> {
-        read_answer(&self.send(op, body, input, &[]), op)
-    }
-
-    fn ok(&self, op: &str, body: Value, files: &[&File]) -> Value {
-        let reply = read_answer(&self.send(op, body, None, files), op).pop().unwrap();
-        assert_eq!(reply.op, op, "{op} refused: {}", reply.body);
-        reply.body
-    }
-
-    fn list(&self) -> Value {
-        self.ok("index.list", json!({}), &[])
-    }
-
-    /// Stages `files` by descriptor, then attaches them by digest as `generation` of `vault`.
     fn attach(&self, vault: &str, generation: u64, files: &[VaultFile]) -> Value {
-        let regions: Vec<File> = files.iter().map(|file| self.sealed(&file.bytes)).collect();
-        let staged: Vec<Value> = files.iter().map(entry).collect();
-        self.ok("index.stage", json!({"vault": vault, "files": staged}), &regions.iter().collect::<Vec<_>>());
-        let named: Vec<Value> = files
-            .iter()
-            .map(|file| {
-                let mut item = entry(file);
-                item["carry_fd"] = json!(false);
-                item
-            })
-            .collect();
-        self.ok("index.attach", json!({"vault": vault, "generation": generation, "activate": true,
-                                       "format": "onix0001_v2", "index_digest": digest_of(files), "files": named}), &[])
-    }
-
-    /// Loads `bytes` as `handle` through `observe_only` and its pins.
-    fn load(&self, handle: &str, encoding: &str, bytes: &[u8]) {
-        let client = Client::connect(&self.socket).unwrap();
-        let mut body = json!({"input_encoding": encoding, "observe_only": true});
-        if encoding == "chat_json" {
-            body["backend"] = json!("cpu");
+        let regions: Vec<_> = files.iter().map(|file| self.sealed(&file.bytes)).collect();
+        let mut entries: Vec<_> = files.iter().map(|f| {
+            index_digest::staged(f.scope, f.base, f.kind, &f.bytes)
+        }).collect();
+        self.ok("index.stage", json!({"vault":vault,"files":entries}), &regions.iter().collect::<Vec<_>>());
+        for item in &mut entries {
+            item["carry_fd"] = json!(false);
         }
-        let observed = client.model_load(body.clone(), bytes).unwrap();
-        let load = body.as_object_mut().unwrap();
-        load.remove("observe_only");
-        load.insert("handle".into(), json!(handle));
-        load.insert("pins".into(), observed["identity"].clone());
-        client.model_load(body, bytes).unwrap();
-    }
-
-    /// The memory descriptors the worker maps now (the regions this test handed it).
-    #[cfg(target_os = "linux")]
-    fn mapped_regions(&self) -> usize {
-        fs::read_to_string(format!("/proc/{}/maps", self.child.id()))
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains("memfd:neon-decode-region"))
-            .count()
+        self.ok("index.attach", attach_body(vault, generation, true, &entries), &[])
     }
 }
 
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let shutdown = UnixStream::connect(&self.socket).ok().and_then(|stream| {
-            transport::send(&stream, &Frame::new("shutdown", 1, json!({})), None).ok()?;
-            transport::recv(&stream).ok()?
-        });
-        if shutdown.is_none() {
-            let _ = self.child.kill();
-        }
-        let status = self.child.wait().unwrap();
-        if !std::thread::panicking() {
-            assert!(status.success());
-        }
-    }
-}
-
-fn read_answer(stream: &UnixStream, op: &str) -> Vec<Frame> {
-    let mut frames = Vec::new();
-    loop {
-        let (frame, fd) = transport::recv(stream).unwrap().expect("a frame of the answer");
-        assert!(fd.is_none());
-        assert_eq!(frame.request_id, REQUEST);
-        let end = matches!(frame.op.as_str(), "final" | "refused" | "released") || frame.op == op;
-        frames.push(frame);
-        if end {
-            return frames;
-        }
-    }
-}
-
-/// The body of a `final` that is done.
 fn done(frames: &[Frame]) -> &Value {
     let last = frames.last().unwrap();
     assert_eq!(last.op, "final", "{}", last.body);
@@ -346,29 +127,21 @@ fn done(frames: &[Frame]) -> &Value {
     &last.body
 }
 
-/// The body of a refusal, with its code.
 fn refused<'a>(frames: &'a [Frame], code: &str) -> &'a Value {
     let last = frames.last().unwrap();
     assert_eq!((last.op.as_str(), last.body["code"].as_str()), ("refused", Some(code)), "{}", last.body);
     &last.body
 }
 
-/// Whether `stream` holds no byte to read yet. A byte read here fails the caller's check anyway.
-fn silent(stream: &UnixStream) -> bool {
-    stream.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
-    let read = (&mut &*stream).read(&mut [0u8; 1]);
-    stream.set_read_timeout(None).unwrap();
-    matches!(read, Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
-}
-
-/// Waits until `index.list` shows `in_flight` rounds on `generation` of `vault`.
-fn wait_in_flight(worker: &Worker, vault: &str, generation: u64, in_flight: u64) {
+fn wait_in_flight(worker: &Worker, vault: &str) {
     let started = Instant::now();
     loop {
         let list = worker.list();
-        let seen = list["generations"].as_array().unwrap().iter().any(|g| {
-            g["vault"] == vault && g["generation"] == generation && g["in_flight"] == in_flight
-        });
+        let seen = list["generations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["vault"] == vault && g["generation"] == 1 && g["in_flight"] == 1);
         if seen {
             return;
         }
@@ -377,38 +150,30 @@ fn wait_in_flight(worker: &Worker, vault: &str, generation: u64, in_flight: u64)
     }
 }
 
-fn binding(vault: &str, scopes: &[u64], params: Value) -> Value {
-    json!({"vault": vault, "scopes": scopes.iter().map(|&s| word(s)).collect::<Vec<_>>(),
-           "exact_memory": {"mode": MODE, "params": params}})
-}
-
-/// Every key of the session open's echo, its 12 params in the table's order with their effective values.
 #[cfg(feature = "qwen35")]
 fn check_echo(echo: &Value, overrides: &Value) {
-    let params = echo["exact_memory"]["params"].as_object().unwrap();
-    assert_eq!(params.keys().map(String::as_str).collect::<Vec<_>>().len(), 12);
-    let mut keys: Vec<&str> = params.keys().map(String::as_str).collect();
-    let mut table = PARAM_KEYS.to_vec();
-    keys.sort_unstable();
-    table.sort_unstable();
-    assert_eq!(keys, table);
-    let defaults = json!({"suffix_window_bytes": 128, "min_len_bytes": 16, "len_ramp_bytes": 12.0,
-        "lookahead_bytes": 64, "max_tied_hits": 16, "max_hits_examined": 256, "policy": "newest_wins",
-        "recency_gamma": 0.35, "lam_max": 0.85, "entropy_gate": true, "base": 0.45, "uncert_scale": 0.55});
+    let mut defaults = json!({"suffix_window_bytes":128, "min_len_bytes":16, "len_ramp_bytes":12.0,
+        "lookahead_bytes":64, "max_tied_hits":16, "max_hits_examined":256, "policy":"newest_wins",
+        "recency_gamma":0.35, "lam_max":0.85, "entropy_gate":true, "base":0.45, "uncert_scale":0.55});
     for key in PARAM_KEYS {
-        let expected = overrides.get(key).unwrap_or(&defaults[key]);
-        assert_eq!(&params[key], expected, "{key}");
+        if let Some(value) = overrides.get(key) {
+            defaults[key] = value.clone();
+        }
     }
+    assert_eq!(echo["exact_memory"]["params"], defaults);
     assert_eq!(echo["exact_memory"]["mode"], MODE);
 }
 
-/// The turn record of a round: it names the mode, the generation it read and the counts of the mode's work.
 fn check_record(record: &Value, vault: &str, generation: u64, steps: usize, mixed: usize) {
     assert_eq!(record["vault"], vault, "{record}");
     assert_eq!(record["generation"], generation, "{record}");
     assert_eq!(record["index_digest"].as_str().unwrap().len(), 64);
-    assert_eq!(record["generations_read"], json!([{"generation": generation, "handle": record["handle"],
-                                                    "index_digest": record["index_digest"]}]), "{record}");
+    assert_eq!(
+        record["generations_read"],
+        json!([{"generation": generation, "handle": record["handle"],
+                                                    "index_digest": record["index_digest"]}]),
+        "{record}"
+    );
     let memory = &record["exact_memory"];
     assert_eq!(memory["mode"], MODE);
     assert_eq!(memory["logits_stage"], "post_mix");
@@ -420,88 +185,303 @@ fn check_record(record: &Value, vault: &str, generation: u64, steps: usize, mixe
 
 #[test]
 fn hello_advertises_the_mode_and_its_params() {
-    let worker = Worker::start();
-    assert_eq!(worker.hello["capabilities"]["exact_memory"], json!({"modes": [MODE], "params": PARAM_KEYS}));
+    let worker = Worker::device();
+    assert_eq!(
+        worker.client.hello["capabilities"]["exact_memory"],
+        json!({"modes": [MODE], "params": PARAM_KEYS})
+    );
 }
 
-/// The refusals of a binding that no vault, model or session state is needed for, over the wire.
-fn check_binding_refusals(worker: &Worker, op: &str, body: &Value, input: (&[u8], &str), vault: &str) {
-    let ask = |vault_index: Value| {
-        let mut body = body.clone();
-        body["vault_index"] = vault_index;
-        worker.exchange(op, body, Some(input))
-    };
-    let scopes = [word(SCOPE_A)];
-    let named = |frames: &[Frame], code: &str, key: &str| {
-        assert_eq!(refused(frames, code)["key"], key);
-    };
-    named(&ask(json!({"vault": vault, "scopes": scopes})), "unsupported_mode", "mode");
-    named(&ask(json!({"vault": vault, "scopes": scopes, "exact_memory": {}})), "unsupported_mode", "mode");
-    named(&ask(json!({"vault": vault, "scopes": scopes, "exact_memory": {"mode": "csm8_cursor_mix_v1_text"}})),
-          "unsupported_mode", "mode");
-    named(&ask(json!({"vault": vault, "scopes": scopes, "ngram_copy": {"enabled": true},
-                      "exact_memory": {"mode": MODE}})), "unsupported_mode", "ngram_copy");
-    for key in ["scope_ids", "scopes", "agreement", "agreement_floor", "bogus"] {
-        let mut params = Map::new();
-        params.insert(key.into(), json!([word(SCOPE_A)]));
-        named(&ask(binding(vault, &[SCOPE_A], Value::Object(params))), "unknown_param", key);
-    }
-    named(&ask(json!({"vault": vault, "scopes": scopes, "exact_memory": {"mode": MODE, "rule_version": 2}})),
-          "invalid_request", "rule_version");
-    named(&ask(binding(vault, &[SCOPE_A], json!({"min_len_bytes": 3}))), "invalid_input", "min_len_bytes");
-    for bad in [json!(["000000000000000A"]), json!([10]), json!(["0a"]), json!([])] {
-        let frames = ask(json!({"vault": vault, "scopes": bad, "exact_memory": {"mode": MODE}}));
-        refused(&frames, "invalid_input");
-    }
-    let frames = ask(binding("no-such-vault", &[SCOPE_A], json!({})));
-    assert_eq!(refused(&frames, "no_active_generation")["vault"], "no-such-vault");
+struct Scenario {
+    handle: &'static str,
+    encoding: &'static str,
+    weights: fn() -> Vec<u8>,
+    moon: &'static str,
+    sun: &'static str,
+    answers: [&'static str; 3],
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// The keepsake path.
+#[cfg(feature = "keepsake")]
+const TEXT: Scenario = Scenario {
+    handle: "keepsake-moon",
+    encoding: "text_json",
+    weights: fixture::moon,
+    moon: "moon",
+    sun: "the sun",
+    answers: [" is 月夜猫-4711.", " is 星空-0815.", " is 星-42."],
+};
+#[cfg(feature = "qwen35")]
+const CHAT: Scenario = Scenario {
+    handle: "qwen35-tiny",
+    encoding: "chat_json",
+    weights: tiny::tiny,
+    moon: "What is the moon code?",
+    sun: "What is the sun code?",
+    answers: [
+        "The moon code is 4711-A.",
+        "The moon code is 0815-B.",
+        "The sun code is 42, said the archive.",
+    ],
+};
+fn content(body: &Value) -> &str {
+    body["message"]["content"].as_str().unwrap()
+}
+
+impl Scenario {
+    fn is_chat(&self) -> bool {
+        self.encoding == "chat_json"
+    }
+    fn start(&self) -> Worker {
+        let w = Worker::device();
+        w.load(self.handle, self.encoding, &(self.weights)());
+        w
+    }
+
+    fn rendered(&self, question: &str) -> String {
+        if self.is_chat() {
+            format!("user\n{question}\nassistant\n")
+        } else {
+            question.into()
+        }
+    }
+    fn input(&self, question: &str) -> Vec<u8> {
+        let doc = if self.is_chat() {
+            json!({"messages":[{"role":"user","content":question}]})
+        } else {
+            json!({"text":question})
+        };
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn vault_files(&self) -> Vec<VaultFile> {
+        let [a, b, sun] = self.answers;
+        let packed = self.rendered(self.moon) + a;
+        let dense = self.rendered(self.moon) + b;
+        let extra = self.rendered(self.sun) + sun;
+        let mut files = part(SCOPE_A, &[(1, packed.as_bytes())], 3, Some(CODEC_LZ4));
+        files.push(tail(SCOPE_A, PAGE as u64, &[(5, extra.as_bytes())]));
+        files.extend(part(SCOPE_B, &[(3, dense.as_bytes())], 3, None));
+        files
+    }
+    fn deciding(&self) -> Value {
+        if self.is_chat() {
+            json!({"entropy_gate":false})
+        } else {
+            json!({"min_len_bytes":4,"len_ramp_bytes":1.0,"entropy_gate":false})
+        }
+    }
+    fn body(&self, max_tokens: usize, stream: bool, index: Option<Value>) -> Value {
+        let mut body = json!({"model":self.handle,"stream":stream,
+                           "params":{"temperature":0,"max_tokens":max_tokens,"return_token_ids":true}});
+        if let Some(index) = index {
+            body["vault_index"] = index;
+        }
+        body
+    }
+    fn generate(&self, worker: &Worker, question: &str, n: usize, index: Option<Value>) -> Vec<Frame> {
+        worker.exchange("generate", self.body(n, false, index), Some((&self.input(question), self.encoding)))
+    }
+}
+
+fn check_grants(model: &Scenario) {
+    let worker = model.start();
+    let attached = worker.attach("moon", 1, &model.vault_files());
+    assert_eq!(attached["generation"], 1);
+    let [a, b, sun] = model.answers;
+    let n = a.chars().count();
+    let run = |n, index| model.generate(&worker, model.moon, n, index);
+    let plain = run(n, None);
+    let plain = done(&plain);
+    assert_ne!(content(plain), a);
+    assert!(plain.get("vault_index").is_none());
+    let null = run(n, Some(Value::Null));
+    assert_eq!(done(&null)["token_ids"], plain["token_ids"]);
+    assert!(done(&null).get("vault_index").is_none());
+
+    let grant = |scopes: &[u64]| binding("moon", scopes, model.deciding());
+    let frames = run(n, Some(grant(&[SCOPE_A])));
+    let body = done(&frames);
+    assert_eq!(content(body), a);
+    let record = &body["vault_index"];
+    check_record(record, "moon", 1, n, n);
+    assert_eq!(record["handle"], attached["handle"]);
+    assert_eq!(record["index_digest"], attached["index_digest"]);
+    assert_eq!(record["scopes"], json!([word(SCOPE_A)]));
+    assert_eq!(record["pinned"], false);
+    assert!(record["exact_memory"]["page_opens"].as_u64().unwrap() > 0);
+    for scopes in [&[SCOPE_A, SCOPE_B][..], &[SCOPE_B]] {
+        assert_eq!(content(done(&run(b.chars().count(), Some(grant(scopes))))), b);
+    }
+    let tail = model.generate(&worker, model.sun, sun.chars().count(), Some(grant(&[SCOPE_A])));
+    assert_eq!(content(done(&tail)), sun);
+    let defaults = run(n, Some(binding("moon", &[SCOPE_A], json!({}))));
+    bindings::check_refusals(|index| {
+        let frame = run(1, Some(index)).pop().unwrap();
+        assert_eq!(frame.op, "refused", "{}", frame.body);
+        frame.body
+    });
+    let absent = run(1, Some(binding("no-such-vault", &[SCOPE_A], json!({}))));
+    assert_eq!(refused(&absent, "no_active_generation")["vault"], "no-such-vault");
+    if model.is_chat() {
+        assert_eq!(
+            frames.iter().take(3).map(|f| f.op.as_str()).collect::<Vec<_>>(),
+            ["accepted", "admitted", "first_token"]
+        );
+        assert_eq!(content(done(&defaults)), a);
+        let mut pinned = grant(&[SCOPE_A]);
+        pinned["generation"] = json!(1);
+        assert_eq!(done(&run(n, Some(pinned.clone())))["vault_index"]["pinned"], true);
+        pinned["generation"] = json!(9);
+        refused(&run(1, Some(pinned)), "unknown_index");
+        let eval = json!({"probes":[{"id":"p","input_encoding":"chat_json",
+            "messages":[{"role":"user","content":model.moon}],"max_tokens":1}]});
+        let body = json!({"model":model.handle,"logits":{"mode":"top_k","top_k":1},
+                        "vault_index":binding("moon",&[SCOPE_A],json!({}))});
+        let frames =
+            worker.exchange("eval.run", body, Some((&serde_json::to_vec(&eval).unwrap(), "eval_json")));
+        assert_eq!(refused(&frames, "unsupported_mode")["key"], "vault_index");
+    } else {
+        assert_eq!(content(plain), " over water.\n");
+        assert_eq!(body["finish_reason"], "length");
+        assert_eq!(record["exact_memory"]["params"]["min_len_bytes"], 4);
+        assert_eq!(done(&defaults)["token_ids"], plain["token_ids"]);
+        check_record(&done(&defaults)["vault_index"], "moon", 1, n, 0);
+        let stored = model.rendered(model.moon) + a;
+        worker.attach("thin", 1, &part(SCOPE_A, &[(1, stored.as_bytes())], 12, Some(CODEC_LZ4)));
+        let thin = |scope| run(1, Some(binding("thin", &[scope], json!({"min_len_bytes":8}))));
+        let frames = thin(SCOPE_A);
+        let err = refused(&frames, "invalid_input");
+        assert_eq!(err["key"], "min_len_bytes");
+        assert_eq!(err["stride"], 12);
+        assert!(err["detail"].as_str().unwrap().contains("12"));
+        done(&thin(SCOPE_B));
+        let list = worker.list();
+        let generations = list["generations"].as_array().unwrap();
+        assert_eq!(generations.len(), 2);
+        assert!(generations.iter().all(|g| g["in_flight"] == 0));
+    }
+}
+
+fn check_corrupt_page(model: &Scenario) {
+    let worker = model.start();
+    let answer = model.answers[0];
+    let stored = model.rendered(model.moon) + answer;
+    worker.attach("bad", 1, &corrupt_vault(stored.as_bytes()));
+    let run = |vault: Option<&str>| {
+        model.generate(
+            &worker,
+            model.moon,
+            answer.chars().count(),
+            vault.map(|v| binding(v, &[SCOPE_A], model.deciding())),
+        )
+    };
+    let frames = run(Some("bad"));
+    let error = if model.is_chat() {
+        assert_eq!(
+            frames.iter().map(|f| f.op.as_str()).collect::<Vec<_>>(),
+            ["accepted", "admitted", "final"]
+        );
+        let last = &frames[2].body;
+        assert_eq!(last["outcome"], "error");
+        assert!(last.get("message").is_none() && last.get("token_ids").is_none());
+        check_record(&last["vault_index"], "bad", 1, 0, 0);
+        &last["error"]
+    } else {
+        assert_eq!(frames.len(), 1);
+        refused(&frames, "exact_memory_failed")
+    };
+    assert_eq!(error["code"], "exact_memory_failed");
+    assert!(error["detail"].as_str().unwrap().contains("page 0"));
+    let plain = run(None);
+    assert_ne!(content(done(&plain)), answer);
+    if !model.is_chat() {
+        assert_eq!(content(done(&plain)), " over water.\n");
+    }
+    worker.attach("moon", 1, &model.vault_files());
+    assert_eq!(content(done(&run(Some("moon")))), answer);
+}
+
+fn check_detach(model: &Scenario, force: bool) {
+    let worker = model.start();
+    #[cfg(target_os = "linux")]
+    let regions = worker.mapped_regions();
+    let vault = if force { "force" } else { "drain" };
+    let cycle = "abcdefghij".repeat(60);
+    let stored = model.rendered("loop") + &cycle;
+    worker.attach(vault, 1, &[tail(SCOPE_A, 0, &[(1, stored.as_bytes())])]);
+    let n = 470;
+    let grant = binding(vault, &[SCOPE_A], model.deciding());
+    let stream = worker.send(
+        "generate",
+        model.body(n, true, Some(grant.clone())),
+        Some((&model.input("loop"), model.encoding)),
+        &[],
+    );
+    wait_in_flight(&worker, vault);
+    let detach = worker.send("index.detach", json!({"vault":vault,"force":force}), None, &[]);
+    if !force {
+        detach.set_read_timeout(Some(Duration::from_millis(401))).unwrap();
+        let read = (&detach).read(&mut [0]);
+        assert!(
+            matches!(read, Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+            "detach answered with its round in flight"
+        );
+        detach.set_read_timeout(None).unwrap();
+        let list = worker.list();
+        let g = &list["generations"][0];
+        assert_eq!(g["generation"], 1);
+        assert_eq!(g["in_flight"], 1);
+        assert_eq!(g["detaching"], true);
+        refused(&model.generate(&worker, "loop", 1, Some(grant)), "no_active_generation");
+    }
+    let frames = read_answer(&stream, "generate");
+    let tokens = frames.iter().filter(|f| f.op == "token");
+    if force {
+        let last = frames.last().unwrap();
+        assert_eq!(last.op, "final");
+        assert_eq!(last.body["outcome"], "error");
+        assert_eq!(last.body["error"]["code"], "index_detached");
+        let streamed: String = tokens.map(|f| f.body["text"].as_str().unwrap()).collect();
+        assert!(streamed.len() < n && cycle.starts_with(&streamed));
+        let steps = last.body["vault_index"]["exact_memory"]["steps"].as_u64().unwrap() as usize;
+        assert!((streamed.len()..=streamed.len() + 1).contains(&steps));
+    } else {
+        assert_eq!(content(done(&frames)), &cycle[..n]);
+        if model.is_chat() {
+            assert_eq!(tokens.count(), n);
+        }
+        check_record(&done(&frames)["vault_index"], vault, 1, n, n);
+    }
+    let reply = read_answer(&detach, "index.detach").pop().unwrap();
+    assert_eq!(reply.op, "index.detach");
+    assert_eq!(reply.body["unmapped_handles"].as_array().unwrap().len(), 1);
+    assert_eq!(reply.body["cancelled_calls"], u64::from(force));
+    #[cfg(target_os = "linux")]
+    assert_eq!(worker.mapped_regions(), regions, "detach answered before the unmap");
+    assert_eq!(worker.list()["generations"], json!([]));
+}
 
 #[cfg(feature = "keepsake")]
 mod keepsake {
     use super::*;
-
-    const MODEL: &str = "keepsake-moon";
-    /// The window of a keepsake prompt is short: `min_len_bytes` 4 (the lowest the page allows, above the parts'
-    /// stride 3), the ramp at its lowest so that a match of the minimum length counts whole, and no entropy
-    /// gate, so that lam = lam_max = 0.85 and the memory decides every pick (0.85 > 0.15).
-    fn deciding() -> Value {
-        json!({"min_len_bytes": 4, "len_ramp_bytes": 1.0, "entropy_gate": false})
+    use neon_decode::transport;
+    use std::{
+        fs::{self, File},
+        process::Command,
+    };
+    use worker::{Dir, BIN};
+    #[test]
+    fn a_keepsake_round_reproduces_the_stored_continuation_of_the_granted_scopes_only() {
+        check_grants(&TEXT);
     }
 
-    const STORED_A: &str = "moon is 月夜猫-4711.";
-    const STORED_B: &str = "moon is 星空-0815.";
-    const STORED_TAIL: &str = "the sun is 星-42.";
-
-    fn vault_files() -> Vec<VaultFile> {
-        let mut files = part(SCOPE_A, &[(1, STORED_A.as_bytes())], 3, Some(CODEC_LZ4));
-        files.push(tail(SCOPE_A, PAGE as u64, &[(5, STORED_TAIL.as_bytes())]));
-        files.extend(part(SCOPE_B, &[(3, STORED_B.as_bytes())], 3, None));
-        files
+    #[test]
+    fn a_detach_without_force_waits_for_a_keepsake_round_and_answers_after_the_unmap() {
+        check_detach(&TEXT, false);
     }
 
-    fn generate_body(max_tokens: usize, stream: bool, vault_index: Option<Value>) -> Value {
-        let mut body = json!({"model": MODEL, "stream": stream,
-                              "params": {"temperature": 0, "max_tokens": max_tokens, "return_token_ids": true}});
-        if let Some(vault_index) = vault_index {
-            body["vault_index"] = vault_index;
-        }
-        body
-    }
-
-    fn input(text: &str) -> Vec<u8> {
-        json!({"text": text}).to_string().into_bytes()
-    }
-
-    fn generate(worker: &Worker, text: &str, max_tokens: usize, vault_index: Option<Value>) -> Vec<Frame> {
-        worker.exchange("generate", generate_body(max_tokens, false, vault_index), Some((&input(text), "text_json")))
-    }
-
-    fn content(body: &Value) -> &str {
-        body["message"]["content"].as_str().unwrap()
+    #[test]
+    fn a_page_that_does_not_open_ends_the_keepsake_round_with_exact_memory_failed() {
+        check_corrupt_page(&TEXT);
     }
 
     #[test]
@@ -509,7 +489,10 @@ mod keepsake {
         let dir = Dir::new();
         let bytes = fixture::moon();
         let model = neon_decode::keepsake::Keepsake::load_unverified(
-            transport::readonly_region(&dir.0, &bytes).unwrap(), true).unwrap();
+            transport::readonly_region(&dir.0, &bytes).unwrap(),
+            true,
+        )
+        .unwrap();
         let table = model.exact_memory_vocab().unwrap();
         assert_eq!(table.len(), model.vocab_size());
         // <unk> decodes to nothing; <s> and </s> are CONTROL: emptied (N3 b); no entry is inexact.
@@ -527,117 +510,6 @@ mod keepsake {
     }
 
     #[test]
-    fn a_keepsake_round_reproduces_the_stored_continuation_of_the_granted_scopes_only() {
-        let worker = Worker::start();
-        worker.load(MODEL, "text_json", &fixture::moon());
-        let attached = worker.attach("moon", 1, &vault_files());
-        assert_eq!(attached["generation"], 1);
-
-        // Without the binding the model's own tokens, exactly as before.
-        let plain = generate(&worker, "moon", 13, None);
-        let plain = done(&plain);
-        assert_eq!(content(plain), " over water.\n");
-        assert!(plain.get("vault_index").is_none());
-
-        // Scope A granted: A's continuation, 13 characters, every step mixed.
-        let frames = generate(&worker, "moon", 13, Some(binding("moon", &[SCOPE_A], deciding())));
-        let body = done(&frames);
-        assert_eq!(content(body), " is 月夜猫-4711.");
-        assert_eq!(body["finish_reason"], "length");
-        check_record(&body["vault_index"], "moon", 1, 13, 13);
-        assert_eq!(body["vault_index"]["handle"], attached["handle"]);
-        assert_eq!(body["vault_index"]["scopes"], json!([word(SCOPE_A)]));
-        assert_eq!(body["vault_index"]["exact_memory"]["params"]["min_len_bytes"], 4);
-        assert!(body["vault_index"]["exact_memory"]["page_opens"].as_u64().unwrap() > 0, "{body}");
-
-        // Scope B holds the same cue in a newer turn: read only when granted.
-        let both = generate(&worker, "moon", 12, Some(binding("moon", &[SCOPE_A, SCOPE_B], deciding())));
-        assert_eq!(content(done(&both)), " is 星空-0815.");
-        let only_b = generate(&worker, "moon", 12, Some(binding("moon", &[SCOPE_B], deciding())));
-        assert_eq!(content(done(&only_b)), " is 星空-0815.");
-
-        // The tail of scope A.
-        let from_tail = generate(&worker, "the sun", 9, Some(binding("moon", &[SCOPE_A], deciding())));
-        assert_eq!(content(done(&from_tail)), " is 星-42.");
-
-        // With the page's defaults the window of "moon" is below min_len_bytes 16: the model's own tokens,
-        // bit for bit, and a record whose steps changed nothing.
-        let defaults = generate(&worker, "moon", 13, Some(binding("moon", &[SCOPE_A], json!({}))));
-        let defaults = done(&defaults);
-        assert_eq!(defaults["token_ids"], plain["token_ids"]);
-        check_record(&defaults["vault_index"], "moon", 1, 13, 0);
-
-        let body = generate_body(1, false, None);
-        check_binding_refusals(&worker, "generate", &body, (&input("moon"), "text_json"), "moon");
-        // N2 against a stride-12 part of another vault.
-        worker.attach("thin", 1, &part(SCOPE_A, &[(1, STORED_A.as_bytes())], 12, Some(CODEC_LZ4)));
-        let frames = generate(&worker, "moon", 1, Some(binding("thin", &[SCOPE_A], json!({"min_len_bytes": 8}))));
-        let n2 = refused(&frames, "invalid_input");
-        assert_eq!((n2["key"].as_str(), n2["stride"].as_u64()), (Some("min_len_bytes"), Some(12)));
-        assert!(n2["detail"].as_str().unwrap().contains("12"), "{n2}");
-        // The stride is of the granted scopes only.
-        let frames = generate(&worker, "moon", 1, Some(binding("thin", &[SCOPE_B], json!({"min_len_bytes": 8}))));
-        done(&frames);
-
-        let list = worker.list();
-        assert_eq!(list["generations"].as_array().unwrap().len(), 2, "{list}");
-        assert!(list["generations"].as_array().unwrap().iter().all(|g| g["in_flight"] == 0));
-    }
-
-    #[test]
-    fn a_detach_without_force_waits_for_a_keepsake_round_and_answers_after_the_unmap() {
-        let worker = Worker::start();
-        worker.load(MODEL, "text_json", &fixture::moon());
-        #[cfg(target_os = "linux")]
-        let regions_before = worker.mapped_regions();
-        let cycle = format!("loop{}", "abcdefghij".repeat(60));
-        worker.attach("drain", 1, &[tail(SCOPE_A, 0, &[(1, cycle.as_bytes())])]);
-        // 470 streamed characters: more token events than the connection's buffer holds.
-        let max_tokens = 470;
-        let stream = worker.send("generate", generate_body(max_tokens, true, Some(binding("drain", &[SCOPE_A], deciding()))),
-                                 Some((&input("loop"), "text_json")), &[]);
-        wait_in_flight(&worker, "drain", 1, 1);
-        let detach = worker.send("index.detach", json!({"vault": "drain", "force": false}), None, &[]);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(silent(&detach), "the detach answered while its round was in flight");
-        let list = worker.list();
-        let draining = &list["generations"][0];
-        assert_eq!((draining["generation"].as_u64(), draining["in_flight"].as_u64()), (Some(1), Some(1)), "{list}");
-        // No new round starts on a detached vault.
-        let late = generate(&worker, "loop", 1, Some(binding("drain", &[SCOPE_A], deciding())));
-        refused(&late, "no_active_generation");
-
-        let frames = read_answer(&stream, "generate");
-        let body = done(&frames);
-        assert_eq!(content(body), &cycle[4..4 + max_tokens]);
-        check_record(&body["vault_index"], "drain", 1, max_tokens, max_tokens);
-        let reply = read_answer(&detach, "index.detach").pop().unwrap();
-        assert_eq!(reply.op, "index.detach", "{}", reply.body);
-        assert_eq!(reply.body["unmapped_handles"].as_array().unwrap().len(), 1);
-        #[cfg(target_os = "linux")]
-        assert_eq!(worker.mapped_regions(), regions_before, "the detach answered before the unmap");
-        assert_eq!(worker.list()["generations"], json!([]));
-    }
-
-    /// A page that passed every attach-time check does not open at read time: the round is refused
-    /// `exact_memory_failed` naming the page (keepsake publishes nothing before its last token), and the worker
-    /// serves the next round.
-    #[test]
-    fn a_page_that_does_not_open_ends_the_keepsake_round_with_exact_memory_failed() {
-        let worker = Worker::start();
-        worker.load(MODEL, "text_json", &fixture::moon());
-        worker.attach("bad", 1, &corrupt_vault(STORED_A.as_bytes()));
-        let frames = generate(&worker, "moon", 13, Some(binding("bad", &[SCOPE_A], deciding())));
-        assert_eq!(frames.len(), 1);
-        let failed = refused(&frames, "exact_memory_failed");
-        assert!(failed["detail"].as_str().unwrap().contains("page 0"), "{failed}");
-        assert_eq!(content(done(&generate(&worker, "moon", 13, None))), " over water.\n");
-        worker.attach("moon", 1, &vault_files());
-        let good = generate(&worker, "moon", 13, Some(binding("moon", &[SCOPE_A], deciding())));
-        assert_eq!(content(done(&good)), " is 月夜猫-4711.");
-    }
-
-    #[test]
     fn the_single_model_worker_refuses_a_binding() {
         let dir = Dir::new();
         let bytes = fixture::moon();
@@ -646,533 +518,295 @@ mod keepsake {
         let config = dir.0.join("single.json");
         let mut cfg = json!({"pages": 2, "input_encoding": "text_json", "model_fd": 0});
         fs::write(&config, cfg.to_string()).unwrap();
-        let observed = Command::new(BIN).arg("observe").arg(&config).stdin(File::open(&path).unwrap()).output().unwrap();
+        let observed =
+            Command::new(BIN).arg("observe").arg(&config).stdin(File::open(&path).unwrap()).output().unwrap();
         assert!(observed.status.success(), "{}", String::from_utf8_lossy(&observed.stderr));
         cfg["pins"] = serde_json::from_slice(&observed.stdout).unwrap();
         fs::write(&config, cfg.to_string()).unwrap();
-        let socket = dir.0.join("s");
-        let mut child = Command::new(BIN).arg("serve").arg(&config).arg(&socket)
-            .stdin(File::open(&path).unwrap()).stdout(Stdio::piped()).spawn().unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(), "ready");
-        let client = Client::connect(&socket).unwrap();
-        let stream = UnixStream::connect(&socket).unwrap();
-        let text = input("moon");
-        let mut body = generate_body(1, false, Some(binding("moon", &[SCOPE_A], json!({}))));
+        let worker = dir.launch(Command::new(BIN).stdin(File::open(&path).unwrap()), &config);
+        let text = TEXT.input("moon");
+        let mut body = TEXT.body(1, false, Some(binding("moon", &[SCOPE_A], json!({}))));
         body.as_object_mut().unwrap().remove("model");
-        body["input"] = frame::region(REQUEST, text.len() as u64, "text_json");
-        let region = transport::readonly_region(&dir.0, &text).unwrap();
-        transport::send(&stream, &Frame::new("generate", REQUEST, body).at(&client.epoch), Some(&region)).unwrap();
-        let frames = read_answer(&stream, "generate");
+        let frames = worker.exchange("generate", body, Some((&text, "text_json")));
         assert_eq!(refused(&frames, "unsupported_mode")["key"], "vault_index");
-        // `session.import` with a binding is refused there as well, never imported unbound.
-        let stream = UnixStream::connect(&socket).unwrap();
         let import = json!({"binding": "ab".repeat(32), "handle": "0".repeat(32), "op_id": 2, "generation": 0,
                             "vault_index": binding("moon", &[SCOPE_A], json!({}))});
-        transport::send(&stream, &Frame::new("session.import", REQUEST, import).at(&client.epoch), None).unwrap();
-        let frames = read_answer(&stream, "session.import");
+        let frames = worker.exchange("session.import", import, None);
         assert_eq!(refused(&frames, "unsupported_mode")["key"], "vault_index");
-        // Without the binding the same worker answers.
-        assert_eq!(client.generate(&json!({"text": "moon"}), json!({"temperature": 0, "max_tokens": 1}), None)
-            .unwrap()["outcome"], "done");
-        client.ask("shutdown", json!({}), None).unwrap();
-        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            worker
+                .client
+                .generate(&json!({"text":"moon"}), json!({"temperature":0,"max_tokens":1}), None)
+                .unwrap()["outcome"],
+            "done"
+        );
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// The Qwen3.5 path.
 
 #[cfg(feature = "qwen35")]
 mod qwen35 {
     use super::*;
+    use neon_decode::frame::SNAPSHOT_V1;
 
-    const MODEL: &str = "qwen35-tiny";
-    const BINDING_WORD: &str = "abababababababababababababababababababababababababababababababab";
+    const KEY: &str = "abababababababababababababababababababababababababababababababab";
+    const MOON: &str = CHAT.moon;
+    const ANSWER: &str = CHAT.answers[0];
+    const N: usize = ANSWER.len();
 
-    /// The bytes the tiny model's chat template puts into the cursor for one user message: its control tokens
-    /// are emptied (N3 b), the rest is byte tokens.
-    fn rendered(question: &str) -> String {
-        format!("user\n{question}\nassistant\n")
-    }
-
-    const MOON: &str = "What is the moon code?";
-    const SUN: &str = "What is the sun code?";
-    const ANSWER_A: &str = "The moon code is 4711-A.";
-    const ANSWER_B: &str = "The moon code is 0815-B.";
-    const ANSWER_SUN: &str = "The sun code is 42, said the archive.";
-
-    fn deciding() -> Value {
-        json!({"entropy_gate": false})
-    }
-
-    fn vault_files() -> Vec<VaultFile> {
-        let a = format!("{}{ANSWER_A}", rendered(MOON));
-        let b = format!("{}{ANSWER_B}", rendered(MOON));
-        let sun = format!("{}{ANSWER_SUN}", rendered(SUN));
-        let mut files = part(SCOPE_A, &[(1, a.as_bytes())], 3, Some(CODEC_LZ4));
-        files.push(tail(SCOPE_A, PAGE as u64, &[(5, sun.as_bytes())]));
-        files.extend(part(SCOPE_B, &[(3, b.as_bytes())], 3, None));
-        files
-    }
-
-    fn chat(question: &str) -> Vec<u8> {
-        json!({"messages": [{"role": "user", "content": question}]}).to_string().into_bytes()
-    }
-
-    fn generate_body(max_tokens: usize, stream: bool, vault_index: Option<Value>) -> Value {
-        let mut body = json!({"model": MODEL, "stream": stream,
-                              "params": {"temperature": 0, "max_tokens": max_tokens, "return_token_ids": true}});
-        if let Some(vault_index) = vault_index {
-            body["vault_index"] = vault_index;
+    fn create(w: &Worker, id: u64, grant: Option<Value>) -> Vec<Frame> {
+        let mut body = json!({"model":CHAT.handle,"binding":KEY,"op_id":id});
+        if let Some(index) = grant {
+            body["vault_index"] = index;
         }
-        body
+        w.exchange("session.create", body, None)
     }
 
-    fn generate(worker: &Worker, question: &str, max_tokens: usize, vault_index: Option<Value>) -> Vec<Frame> {
-        worker.exchange("generate", generate_body(max_tokens, false, vault_index), Some((&chat(question), "chat_json")))
+    fn reply(mut events: Vec<Frame>, op: &str) -> Value {
+        let frame = events.pop().unwrap();
+        assert_eq!(frame.op, op, "{}", frame.body);
+        frame.body
     }
 
-    fn content(body: &Value) -> &str {
-        body["message"]["content"].as_str().unwrap()
+    struct Session<'a> {
+        worker: &'a Worker,
+        handle: Value,
     }
 
-    fn start() -> Worker {
-        let worker = Worker::start();
-        worker.load(MODEL, "chat_json", &tiny::tiny());
-        worker
-    }
-
-    fn create(worker: &Worker, op_id: u64, vault_index: Value) -> Vec<Frame> {
-        worker.exchange("session.create", json!({"model": MODEL, "binding": BINDING_WORD, "op_id": op_id,
-                                                 "vault_index": vault_index}), None)
-    }
-
-    /// A fork of a session that has published nothing: the branch a `session.generate` claims.
-    fn fork(worker: &Worker, handle: &Value, op_id: u64, question: &str) -> Value {
-        let frames = worker.exchange("session.fork", json!({"model": MODEL, "binding": BINDING_WORD, "handle": handle,
-            "op_id": op_id, "generation": 0, "expected": null, "canonical_messages": 0}),
-            Some((&chat(question), "chat_json")));
-        let reply = frames.last().unwrap();
-        assert_eq!(reply.op, "session.fork", "{}", reply.body);
-        reply.body["branch"].clone()
-    }
-
-    fn session_generate(worker: &Worker, handle: &Value, op_id: u64, question: &str, max_tokens: usize,
-                        update: Option<Value>) -> Vec<Frame> {
-        let branch = fork(worker, handle, op_id, question);
-        let mut body = generate_body(max_tokens, false, update);
-        body["session"] = json!({"handle": handle, "binding": BINDING_WORD, "branch": branch, "op_id": op_id + 1});
-        worker.exchange("session.generate", body, Some((&chat(question), "chat_json")))
+    impl Session<'_> {
+        fn fork(&self, id: u64, q: &str, point: Option<&Value>) -> Vec<Frame> {
+            let n = usize::from(point.is_some());
+            let body = json!({"model":CHAT.handle,"binding":KEY,"handle":self.handle,"op_id":id,
+                            "generation":n,"canonical_messages":n,"expected":point});
+            self.worker.exchange("session.fork", body, Some((&CHAT.input(q), "chat_json")))
+        }
+        fn generate(&self, id: u64, q: &str, n: usize, update: Option<Value>, branch: &Value) -> Vec<Frame> {
+            let mut body = CHAT.body(n, false, update);
+            body["session"] = json!({"handle":self.handle,"binding":KEY,"branch":branch,"op_id":id});
+            self.worker.exchange("session.generate", body, Some((&CHAT.input(q), "chat_json")))
+        }
+        fn turn(&self, id: u64, q: &str, n: usize, update: Option<Value>) -> Vec<Frame> {
+            let forked = reply(self.fork(id, q, None), "session.fork");
+            self.generate(id + 1, q, n, update, &forked["branch"])
+        }
+        fn ask(&self, op: &str, id: u64, mut body: Value, input: Option<&[u8]>) -> Value {
+            body["model"] = json!(CHAT.handle);
+            body["binding"] = json!(KEY);
+            body["handle"] = self.handle.clone();
+            body["op_id"] = json!(id);
+            body["generation"] = json!(0);
+            self.worker.client.ask(op, body, input).unwrap().0
+        }
+        fn publish(&self, id: u64, point: &Value) {
+            let body = json!({"staged":point["digest"],"publish":true});
+            assert_eq!(self.ask("session.checkpoint", id, body, None)["generation"], 1);
+        }
     }
 
     #[test]
     fn sessionless_rounds_reproduce_the_stored_continuation_of_the_granted_scopes_only() {
-        let worker = start();
-        let attached = worker.attach("moon", 1, &vault_files());
-        let n = ANSWER_A.len();
-
-        let plain = generate(&worker, MOON, n, None);
-        let plain = done(&plain);
-        assert_ne!(content(plain), ANSWER_A);
-        assert!(plain.get("vault_index").is_none());
-        // A JSON null binding is no binding.
-        let null = generate(&worker, MOON, n, Some(Value::Null));
-        assert_eq!(done(&null)["token_ids"], plain["token_ids"]);
-        assert!(done(&null).get("vault_index").is_none());
-
-        let frames = generate(&worker, MOON, n, Some(binding("moon", &[SCOPE_A], deciding())));
-        assert_eq!(frames.iter().map(|f| f.op.as_str()).take(3).collect::<Vec<_>>(),
-                   ["accepted", "admitted", "first_token"]);
-        let body = done(&frames);
-        assert_eq!(content(body), ANSWER_A);
-        check_record(&body["vault_index"], "moon", 1, n, n);
-        assert_eq!(body["vault_index"]["handle"], attached["handle"]);
-        assert_eq!(body["vault_index"]["index_digest"], attached["index_digest"]);
-        assert_eq!(body["vault_index"]["pinned"], false);
-        assert!(body["vault_index"]["exact_memory"]["page_opens"].as_u64().unwrap() > 0, "{body}");
-
-        // The page's defaults with the entropy gate decide here too: the tiny model is near uniform.
-        let gated = generate(&worker, MOON, n, Some(binding("moon", &[SCOPE_A], json!({}))));
-        assert_eq!(content(done(&gated)), ANSWER_A);
-
-        let both = generate(&worker, MOON, n, Some(binding("moon", &[SCOPE_A, SCOPE_B], deciding())));
-        assert_eq!(content(done(&both)), ANSWER_B);
-        let only_b = generate(&worker, MOON, n, Some(binding("moon", &[SCOPE_B], deciding())));
-        assert_eq!(content(done(&only_b)), ANSWER_B);
-        let from_tail = generate(&worker, SUN, ANSWER_SUN.len(), Some(binding("moon", &[SCOPE_A], deciding())));
-        assert_eq!(content(done(&from_tail)), ANSWER_SUN);
-        // A pinned sessionless round names its generation.
-        let mut pinned = binding("moon", &[SCOPE_A], deciding());
-        pinned["generation"] = json!(1);
-        let frames = generate(&worker, MOON, n, Some(pinned));
-        assert_eq!(done(&frames)["vault_index"]["pinned"], true);
-        let mut unknown = binding("moon", &[SCOPE_A], deciding());
-        unknown["generation"] = json!(9);
-        refused(&generate(&worker, MOON, 1, Some(unknown)), "unknown_index");
-
-        let body = generate_body(1, false, None);
-        check_binding_refusals(&worker, "generate", &body, (&chat(MOON), "chat_json"), "moon");
-        // An evaluation takes no binding in this cut: refused, never run without the memory.
-        let eval = json!({"probes": [{"id": "p", "input_encoding": "chat_json",
-                                      "messages": [{"role": "user", "content": MOON}], "max_tokens": 1}]});
-        let frames = worker.exchange("eval.run", json!({"model": MODEL, "logits": {"mode": "top_k", "top_k": 1},
-            "vault_index": binding("moon", &[SCOPE_A], json!({}))}),
-            Some((&serde_json::to_vec(&eval).unwrap(), "eval_json")));
-        assert_eq!(refused(&frames, "unsupported_mode")["key"], "vault_index");
+        check_grants(&CHAT);
     }
 
-    #[test]
-    fn a_session_binds_at_its_open_and_its_params_change_by_update() {
-        let worker = start();
-        worker.attach("moon", 1, &vault_files());
-        worker.attach("thin", 1, &part(SCOPE_A, &[(1, rendered(MOON).as_bytes())], 12, Some(CODEC_LZ4)));
-        let n = ANSWER_A.len();
-
-        // The open echoes the binding with all 12 params; a retry answers the same session.
-        let opened = create(&worker, 1, binding("moon", &[SCOPE_A], deciding()));
-        let reply = opened.last().unwrap();
-        assert_eq!(reply.op, "session.create", "{}", reply.body);
-        let echo = &reply.body["vault_index"];
-        check_echo(echo, &deciding());
-        assert_eq!((echo["vault"].as_str(), echo["pinned"].as_bool()), (Some("moon"), Some(false)));
-        assert_eq!(echo["generation"], Value::Null);
-        assert_eq!(echo["scopes"], json!([word(SCOPE_A)]));
-        assert_eq!(echo["read_at_open"]["generation"], 1);
-        let handle = reply.body["handle"].clone();
-        let again = create(&worker, 1, binding("moon", &[SCOPE_A], deciding()));
-        assert_eq!(again.last().unwrap().body["handle"], handle);
-
-        let plain = generate(&worker, MOON, n, None);
-        let plain = done(&plain);
-        let first = session_generate(&worker, &handle, 10, MOON, n, None);
-        let body = done(&first);
-        assert_eq!(content(body), ANSWER_A);
-        check_record(&body["vault_index"], "moon", 1, n, n);
-        let sun = session_generate(&worker, &handle, 12, SUN, ANSWER_SUN.len(), None);
-        assert_eq!(content(done(&sun)), ANSWER_SUN);
-
-        // An update: min_len_bytes 64 is above every window of this round, so the logits stay untouched and
-        // the tokens are the model's own, bit for bit. The update stays for the next round.
-        let update = json!({"exact_memory": {"params": {"min_len_bytes": 64}}});
-        let frames = session_generate(&worker, &handle, 14, MOON, n, Some(update));
-        let body = done(&frames);
-        assert_eq!(body["token_ids"], plain["token_ids"]);
-        check_record(&body["vault_index"], "moon", 1, n, 0);
-        assert_eq!(body["vault_index"]["exact_memory"]["params"]["min_len_bytes"], 64);
-        let kept = session_generate(&worker, &handle, 16, MOON, n, None);
-        assert_eq!(done(&kept)["token_ids"], plain["token_ids"]);
-        let back = json!({"vault": "moon", "scopes": [word(SCOPE_A)], "exact_memory": {"mode": MODE,
-                                                                                         "params": {"min_len_bytes": 16}}});
-        assert_eq!(content(done(&session_generate(&worker, &handle, 18, MOON, n, Some(back)))), ANSWER_A);
-
-        // Updates are checked as at the open; the vault, the scopes and the pin cannot change.
-        let refuse = |op_id: u64, update: Value, code: &str, key: &str| {
-            let frames = session_generate(&worker, &handle, op_id, MOON, 1, Some(update));
-            assert_eq!(refused(&frames, code)["key"], key);
-        };
-        refuse(20, json!({"exact_memory": {"params": {"bogus": 1}}}), "unknown_param", "bogus");
-        refuse(22, json!({"exact_memory": {"params": {"scopes": [word(SCOPE_B)]}}}), "unknown_param", "scopes");
-        refuse(24, json!({"exact_memory": {"params": {"min_len_bytes": 2}}}), "invalid_input", "min_len_bytes");
-        refuse(26, json!({"exact_memory": {"mode": "csm8_cursor_mix_v1_text"}}), "unsupported_mode", "mode");
-        refuse(28, json!({"vault": "thin"}), "invalid_request", "vault");
-        refuse(30, json!({"scopes": [word(SCOPE_A), word(SCOPE_B)]}), "invalid_request", "scopes");
-        refuse(32, json!({"generation": 1}), "invalid_request", "generation");
-        // A refused update leaves the params as they were.
-        assert_eq!(content(done(&session_generate(&worker, &handle, 34, MOON, n, None))), ANSWER_A);
-
-        // N2 at the open and at an update, against the stride-12 part of `thin`.
-        let n2 = create(&worker, 2, binding("thin", &[SCOPE_A], json!({"min_len_bytes": 8})));
-        let n2 = refused(&n2, "invalid_input");
-        assert_eq!((n2["key"].as_str(), n2["stride"].as_u64()), (Some("min_len_bytes"), Some(12)));
-        let thin = create(&worker, 3, binding("thin", &[SCOPE_A], json!({})));
-        let thin = thin.last().unwrap().body["handle"].clone();
-        let frames = session_generate(&worker, &thin, 40, MOON, 1,
-                                      Some(json!({"exact_memory": {"params": {"min_len_bytes": 8}}})));
-        let n2 = refused(&frames, "invalid_input");
-        assert_eq!((n2["key"].as_str(), n2["stride"].as_u64()), (Some("min_len_bytes"), Some(12)));
-
-        // The binding is made at the open: a session opened without one takes none later.
-        let plain_session = worker.exchange("session.create", json!({"model": MODEL, "binding": BINDING_WORD,
-                                                                     "op_id": 4}), None);
-        let plain_handle = plain_session.last().unwrap().body["handle"].clone();
-        assert!(plain_session.last().unwrap().body.get("vault_index").is_none());
-        let frames = session_generate(&worker, &plain_handle, 42, MOON, 1,
-                                      Some(json!({"exact_memory": {"params": {}}})));
-        assert_eq!(refused(&frames, "invalid_request")["key"], "vault_index");
-        assert_eq!(done(&session_generate(&worker, &plain_handle, 44, MOON, n, None))["token_ids"], plain["token_ids"]);
-
-        // A following session whose vault loses its generation: the round is refused before its first
-        // token; the session stays and runs again once a generation is attached.
-        let detached = worker.ok("index.detach", json!({"vault": "moon"}), &[]);
-        assert_eq!(detached["dropped_pinned_sessions"], 0);
-        let frames = session_generate(&worker, &handle, 50, MOON, n, None);
-        let none = refused(&frames, "no_active_generation");
-        assert_eq!((none["vault"].as_str(), &none["session_id"]), (Some("moon"), &handle), "{none}");
-        assert_eq!(frames.len(), 1);
-        worker.attach("moon", 2, &vault_files());
-        let body = session_generate(&worker, &handle, 52, MOON, n, None);
-        let body = done(&body);
-        assert_eq!(content(body), ANSWER_A);
-        assert_eq!(body["vault_index"]["generation"], 2);
-        // No open on a vault without an active generation.
-        let frames = create(&worker, 5, binding("nowhere", &[SCOPE_A], json!({})));
-        refused(&frames, "no_active_generation");
-    }
-
-    #[test]
-    fn a_forced_detach_ends_a_pinned_session_with_index_detached() {
-        let worker = start();
-        worker.attach("pin", 1, &vault_files());
-        let mut pinned = binding("pin", &[SCOPE_A], deciding());
-        pinned["generation"] = json!(1);
-        let opened = create(&worker, 1, pinned);
-        let reply = &opened.last().unwrap().body;
-        assert_eq!((reply["vault_index"]["generation"].as_u64(), reply["vault_index"]["pinned"].as_bool()),
-                   (Some(1), Some(true)));
-        let handle = reply["handle"].clone();
-        let n = ANSWER_A.len();
-        assert_eq!(content(done(&session_generate(&worker, &handle, 10, MOON, n, None))), ANSWER_A);
-        assert_eq!(worker.list()["generations"][0]["pinned_sessions"], 1);
-
-        let busy = read_answer(&worker.send("index.detach", json!({"vault": "pin", "force": false}), None, &[]),
-                               "index.detach");
-        let busy = refused(&busy, "index_busy");
-        assert_eq!(busy["pinned_sessions"], 1, "{busy}");
-        let forced = worker.ok("index.detach", json!({"vault": "pin", "force": true}), &[]);
-        assert_eq!(forced["dropped_pinned_sessions"], 1);
-        // The ended pin ends the session's forks and rounds by the same word.
-        let frames = worker.exchange("session.fork", json!({"model": MODEL, "binding": BINDING_WORD, "handle": handle,
-            "op_id": 12, "generation": 0, "expected": null, "canonical_messages": 0}), Some((&chat(MOON), "chat_json")));
-        let ended = refused(&frames, "index_detached");
-        assert_eq!((ended["vault"].as_str(), ended["generation"].as_u64()), (Some("pin"), Some(1)));
-        let mut body = generate_body(n, false, None);
-        body["session"] = json!({"handle": handle, "binding": BINDING_WORD, "branch": "0".repeat(32), "op_id": 13});
-        let frames = worker.exchange("session.generate", body, Some((&chat(MOON), "chat_json")));
-        refused(&frames, "index_detached");
-        assert_eq!(worker.list()["generations"], json!([]));
-    }
-
-    /// A page that passed every attach-time check does not open at read time: the round ends with
-    /// `exact_memory_failed` naming the page, with the turn record so far and no token; the worker serves the
-    /// next rounds.
     #[test]
     fn a_page_that_does_not_open_ends_the_round_with_exact_memory_failed() {
-        let worker = start();
-        let turn = format!("{}{ANSWER_A}", rendered(MOON));
-        worker.attach("bad", 1, &corrupt_vault(turn.as_bytes()));
-        let frames = generate(&worker, MOON, ANSWER_A.len(), Some(binding("bad", &[SCOPE_A], deciding())));
-        assert_eq!(frames.iter().map(|f| f.op.as_str()).collect::<Vec<_>>(), ["accepted", "admitted", "final"]);
-        let last = &frames[2].body;
-        assert_eq!(last["outcome"], "error", "{last}");
-        assert_eq!(last["error"]["code"], "exact_memory_failed", "{last}");
-        assert!(last["error"]["detail"].as_str().unwrap().contains("page 0"), "{last}");
-        assert!(last.get("message").is_none() && last.get("token_ids").is_none(), "{last}");
-        check_record(&last["vault_index"], "bad", 1, 0, 0);
-        let plain = generate(&worker, MOON, ANSWER_A.len(), None);
-        assert_ne!(content(done(&plain)), ANSWER_A);
-        worker.attach("moon", 1, &vault_files());
-        let good = generate(&worker, MOON, ANSWER_A.len(), Some(binding("moon", &[SCOPE_A], deciding())));
-        assert_eq!(content(done(&good)), ANSWER_A);
-    }
-
-    fn session_ask(client: &Client, op: &str, handle: &Value, op_id: u64, generation: u64, mut extra: Value,
-                   input: Option<&[u8]>) -> Value {
-        extra["model"] = json!(MODEL);
-        extra["binding"] = json!(BINDING_WORD);
-        extra["handle"] = handle.clone();
-        extra["op_id"] = json!(op_id);
-        extra["generation"] = json!(generation);
-        client.ask(op, extra, input).unwrap_or_else(|e| panic!("{op}: {e}")).0
-    }
-
-    /// The canonical transcript of one user turn, appended, committed and published as generation 1.
-    fn publish_turn(client: &Client, handle: &Value, question: &str) -> Value {
-        let chat = chat(question);
-        let staged = session_ask(client, "session.append", handle, 2, 0, json!({"base": null, "head": "turn-one"}),
-                                 Some(&chat));
-        assert!(staged["staged_tokens"].as_u64().unwrap() > 0);
-        let point = session_ask(client, "session.suffix_commit", handle, 3, 0, json!({}), None)["staged"].clone();
-        let done = session_ask(client, "session.checkpoint", handle, 4, 0,
-                               json!({"staged": point["digest"], "publish": true}), None);
-        assert_eq!(done["generation"], 1);
-        point
-    }
-
-    /// A snapshot carries no binding: the host restates its grant at `session.import`, which takes
-    /// `vault_index` as `session.create` does; the restored session reads the vault again.
-    #[test]
-    fn an_imported_session_reads_the_vault_again_with_the_restated_grant() {
-        let worker = start();
-        worker.attach("moon", 1, &vault_files());
-        let client = Client::connect(&worker.socket).unwrap();
-        let first = create(&worker, 1, binding("moon", &[SCOPE_A], deciding()));
-        let first = first.last().unwrap().body["handle"].clone();
-        let point = publish_turn(&client, &first, MOON);
-        let (receipt, payload) = client.ask("session.export", json!({"model": MODEL, "binding": BINDING_WORD,
-            "handle": first, "op_id": 5, "generation": 1, "checkpoint": point}), None).unwrap();
-        let payload = payload.unwrap();
-        assert!(receipt.get("vault_index").is_none());
-        assert!(!payload.windows(11).any(|w| w == b"vault_index") && !payload.windows(4).any(|w| w == b"moon"));
-
-        let second = worker.exchange("session.create", json!({"model": MODEL, "binding": BINDING_WORD, "op_id": 7}),
-                                     None);
-        let second = second.last().unwrap().body["handle"].clone();
-        let mut import = json!({"model": MODEL, "binding": BINDING_WORD, "handle": second, "op_id": 2,
-                                "generation": 0, "vault_index": binding("moon", &[SCOPE_A], deciding())});
-        for key in ["checkpoint", "snapshot_sha256", "snapshot_bytes"] {
-            import[key] = receipt[key].clone();
-        }
-        // The same checks as at the open.
-        let mut bad = import.clone();
-        bad["vault_index"] = binding("moon", &[SCOPE_A], json!({"bogus": 1}));
-        let refusal = worker.exchange("session.import", bad, Some((&payload, frame::SNAPSHOT_V1)));
-        assert_eq!(refused(&refusal, "unknown_param")["key"], "bogus");
-        let imported = worker.exchange("session.import", import.clone(), Some((&payload, frame::SNAPSHOT_V1)));
-        let reply = imported.last().unwrap();
-        assert_eq!(reply.op, "session.import", "{}", reply.body);
-        assert_eq!(reply.body["staged"], point);
-        check_echo(&reply.body["vault_index"], &deciding());
-        // A retry answers the same, and a different grant on the now bound session is refused by name.
-        let again = worker.exchange("session.import", import.clone(), Some((&payload, frame::SNAPSHOT_V1)));
-        assert_eq!(again.last().unwrap().body["vault_index"], reply.body["vault_index"]);
-        let mut other = import.clone();
-        other["vault_index"] = binding("moon", &[SCOPE_B], deciding());
-        let other = worker.exchange("session.import", other, Some((&payload, frame::SNAPSHOT_V1)));
-        assert_eq!(refused(&other, "invalid_request")["key"], "scopes");
-
-        let done = session_ask(&client, "session.checkpoint", &second, 3, 0,
-                               json!({"staged": point["digest"], "publish": true}), None);
-        assert_eq!(done["generation"], 1);
-        let forked = worker.exchange("session.fork", json!({"model": MODEL, "binding": BINDING_WORD, "handle": second,
-            "op_id": 4, "generation": 1, "expected": point, "canonical_messages": 1}),
-            Some((&chat(MOON), "chat_json")));
-        let forked = &forked.last().unwrap().body;
-        assert_eq!(forked["frontier_tokens"], point["frontier_tokens"], "{forked}");
-        assert_eq!(forked["vault_index"]["vault"], "moon");
-        let mut body = generate_body(ANSWER_A.len(), false, None);
-        body["session"] = json!({"handle": second, "binding": BINDING_WORD, "branch": forked["branch"], "op_id": 5});
-        let frames = worker.exchange("session.generate", body, Some((&chat(MOON), "chat_json")));
-        let body = done_body(&frames);
-        assert_eq!(content(body), ANSWER_A);
-        check_record(&body["vault_index"], "moon", 1, ANSWER_A.len(), ANSWER_A.len());
-    }
-
-    fn done_body(frames: &[Frame]) -> &Value {
-        done(frames)
-    }
-
-    fn pinned_sessions(worker: &Worker) -> u64 {
-        worker.list()["generations"][0]["pinned_sessions"].as_u64().unwrap()
-    }
-
-    /// The fork of a pinned session pins the same generation until its branch is claimed or replaced; the
-    /// fork's reply echoes the binding; dropping the session releases every pin it holds.
-    #[test]
-    fn a_fork_of_a_pinned_session_holds_its_own_pin_and_a_drop_releases_every_pin() {
-        let worker = start();
-        worker.attach("pin", 1, &vault_files());
-        let mut pinned = binding("pin", &[SCOPE_A], deciding());
-        pinned["generation"] = json!(1);
-        let handle = create(&worker, 1, pinned).last().unwrap().body["handle"].clone();
-        assert_eq!(pinned_sessions(&worker), 1);
-        let branch = fork(&worker, &handle, 10, MOON);
-        assert!(branch.is_string());
-        assert_eq!(pinned_sessions(&worker), 2);
-        let forked = worker.exchange("session.fork", json!({"model": MODEL, "binding": BINDING_WORD, "handle": handle,
-            "op_id": 12, "generation": 0, "expected": null, "canonical_messages": 0}), Some((&chat(MOON), "chat_json")));
-        let echo = &forked.last().unwrap().body["vault_index"];
-        assert_eq!((echo["generation"].as_u64(), echo["pinned"].as_bool()), (Some(1), Some(true)), "{echo}");
-        check_echo(echo, &deciding());
-        assert_eq!(pinned_sessions(&worker), 2, "a later fork replaces the earlier fork's pin");
-        let mut body = generate_body(ANSWER_A.len(), false, None);
-        body["session"] = json!({"handle": handle, "binding": BINDING_WORD,
-                                 "branch": forked.last().unwrap().body["branch"], "op_id": 13});
-        let frames = worker.exchange("session.generate", body, Some((&chat(MOON), "chat_json")));
-        let body = done(&frames);
-        assert_eq!(content(body), ANSWER_A);
-        assert_eq!(body["vault_index"]["pinned"], true);
-        assert_eq!(pinned_sessions(&worker), 1, "the claimed fork released its pin");
-        fork(&worker, &handle, 14, MOON);
-        assert_eq!(pinned_sessions(&worker), 2);
-        let busy = read_answer(&worker.send("index.detach", json!({"vault": "pin"}), None, &[]), "index.detach");
-        assert_eq!(refused(&busy, "index_busy")["pinned_sessions"], 2);
-        let dropped = worker.exchange("session.drop", json!({"model": MODEL, "binding": BINDING_WORD, "handle": handle,
-                                                             "op_id": 16}), None);
-        assert_eq!(dropped.last().unwrap().op, "session.drop", "{}", dropped.last().unwrap().body);
-        assert_eq!(pinned_sessions(&worker), 0);
-        let detached = worker.ok("index.detach", json!({"vault": "pin"}), &[]);
-        assert_eq!(detached["dropped_pinned_sessions"], 0);
-    }
-
-    /// A round held in flight by its unread stream: a cyclic turn makes the memory decide every one of
-    /// `max_tokens` picks, each a token event of its own.
-    fn held_round(worker: &Worker, vault: &str, max_tokens: usize) -> (UnixStream, String) {
-        let cycle = format!("{}{}", rendered("loop"), "abcdefghij".repeat(60));
-        worker.attach(vault, 1, &[tail(SCOPE_A, 0, &[(1, cycle.as_bytes())])]);
-        let stream = worker.send("generate", generate_body(max_tokens, true, Some(binding(vault, &[SCOPE_A], deciding()))),
-                                 Some((&chat("loop"), "chat_json")), &[]);
-        wait_in_flight(worker, vault, 1, 1);
-        (stream, cycle[rendered("loop").len()..].to_owned())
+        check_corrupt_page(&CHAT);
     }
 
     #[test]
     fn a_detach_without_force_waits_for_the_running_round_and_answers_after_the_unmap() {
-        let worker = start();
-        #[cfg(target_os = "linux")]
-        let regions_before = worker.mapped_regions();
-        let max_tokens = 470;
-        let (stream, cycle) = held_round(&worker, "drain", max_tokens);
-        let detach = worker.send("index.detach", json!({"vault": "drain", "force": false}), None, &[]);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(silent(&detach), "the detach answered while its round was in flight");
-        let list = worker.list();
-        assert_eq!(list["generations"][0]["in_flight"], 1, "{list}");
-        assert_eq!(list["generations"][0]["detaching"], true, "{list}");
-        refused(&generate(&worker, "loop", 1, Some(binding("drain", &[SCOPE_A], deciding()))), "no_active_generation");
-
-        let frames = read_answer(&stream, "generate");
-        let tokens = frames.iter().filter(|f| f.op == "token").count();
-        let body = done(&frames);
-        assert_eq!(content(body), &cycle[..max_tokens]);
-        assert_eq!(tokens, max_tokens);
-        check_record(&body["vault_index"], "drain", 1, max_tokens, max_tokens);
-        let reply = read_answer(&detach, "index.detach").pop().unwrap();
-        assert_eq!(reply.op, "index.detach", "{}", reply.body);
-        assert_eq!(reply.body["cancelled_calls"], 0);
-        #[cfg(target_os = "linux")]
-        assert_eq!(worker.mapped_regions(), regions_before, "the detach answered before the unmap");
-        assert_eq!(worker.list()["generations"], json!([]));
+        check_detach(&CHAT, false);
     }
 
-    /// The forced detach cancels the round, which ends at its next step; the detach answers once it has
-    /// ended and its files are unmapped. Whether the round was still filling its stream or already held by it
-    /// when the detach came, the stream is read first, so no order between the two answers is assumed.
     #[test]
     fn a_forced_detach_cancels_the_running_round_with_index_detached() {
-        let worker = start();
-        #[cfg(target_os = "linux")]
-        let regions_before = worker.mapped_regions();
-        let max_tokens = 470;
-        let (stream, cycle) = held_round(&worker, "force", max_tokens);
-        let detach = worker.send("index.detach", json!({"vault": "force", "force": true}), None, &[]);
-        let frames = read_answer(&stream, "generate");
-        let last = frames.last().unwrap();
-        assert_eq!((last.op.as_str(), last.body["outcome"].as_str()), ("final", Some("error")), "{}", last.body);
-        assert_eq!(last.body["error"]["code"], "index_detached", "{}", last.body);
-        let streamed: String = frames.iter().filter(|f| f.op == "token")
-            .map(|f| f.body["text"].as_str().unwrap()).collect();
-        assert!(streamed.len() < max_tokens && cycle.starts_with(&streamed), "{streamed}");
-        // The cancel ends the round at the mode's next step, or between a step's pick and its token event
-        // (the decode's own cancel check): the last step may have no token.
-        let steps = last.body["vault_index"]["exact_memory"]["steps"].as_u64().unwrap() as usize;
-        assert!(steps == streamed.len() || steps == streamed.len() + 1, "{steps} steps, {} tokens", streamed.len());
-        let reply = read_answer(&detach, "index.detach").pop().unwrap();
-        assert_eq!(reply.op, "index.detach", "{}", reply.body);
-        assert_eq!(reply.body["cancelled_calls"], 1);
-        #[cfg(target_os = "linux")]
-        assert_eq!(worker.mapped_regions(), regions_before, "the detach answered before the unmap");
-        assert_eq!(worker.list()["generations"], json!([]));
+        check_detach(&CHAT, true);
+    }
+
+    #[test]
+    fn a_session_binds_at_its_open_and_its_params_change_by_update() {
+        let w = CHAT.start();
+        w.attach("moon", 1, &CHAT.vault_files());
+        w.attach("thin", 1, &part(SCOPE_A, &[(1, CHAT.rendered(MOON).as_bytes())], 12, Some(CODEC_LZ4)));
+        let open =
+            || reply(create(&w, 1, Some(binding("moon", &[SCOPE_A], CHAT.deciding()))), "session.create");
+        let first = open();
+        let echo = &first["vault_index"];
+        check_echo(echo, &CHAT.deciding());
+        assert_eq!(echo["vault"], "moon");
+        assert_eq!(echo["pinned"], false);
+        assert_eq!(echo["generation"], Value::Null);
+        assert_eq!(echo["scopes"], json!([word(SCOPE_A)]));
+        assert_eq!(echo["read_at_open"]["generation"], 1);
+        assert_eq!(open()["handle"], first["handle"]);
+        let s = Session { worker: &w, handle: first["handle"].clone() };
+        let baseline = CHAT.generate(&w, MOON, N, None);
+        let plain = &done(&baseline)["token_ids"];
+        let turn = |id, update| s.turn(id, MOON, N, update);
+        let frames = turn(10, None);
+        assert_eq!(content(done(&frames)), ANSWER);
+        check_record(&done(&frames)["vault_index"], "moon", 1, N, N);
+        let sun = s.turn(12, CHAT.sun, CHAT.answers[2].len(), None);
+        assert_eq!(content(done(&sun)), CHAT.answers[2]);
+        let params = |values| json!({"exact_memory":{"params":values}});
+        let muted = turn(14, Some(params(json!({"min_len_bytes":64}))));
+        let body = done(&muted);
+        assert_eq!(&body["token_ids"], plain);
+        check_record(&body["vault_index"], "moon", 1, N, 0);
+        assert_eq!(body["vault_index"]["exact_memory"]["params"]["min_len_bytes"], 64);
+        assert_eq!(&done(&turn(16, None))["token_ids"], plain);
+        let back = binding("moon", &[SCOPE_A], json!({"min_len_bytes":16}));
+        assert_eq!(content(done(&turn(18, Some(back)))), ANSWER);
+        for (id, update, code, key) in [
+            (20, params(json!({"bogus":1})), "unknown_param", "bogus"),
+            (22, params(json!({"scopes":[word(SCOPE_B)]})), "unknown_param", "scopes"),
+            (24, params(json!({"min_len_bytes":2})), "invalid_input", "min_len_bytes"),
+            (26, json!({"exact_memory":{"mode":"csm8_cursor_mix_v1_text"}}), "unsupported_mode", "mode"),
+            (28, json!({"vault":"thin"}), "invalid_request", "vault"),
+            (30, json!({"scopes":[word(SCOPE_A),word(SCOPE_B)]}), "invalid_request", "scopes"),
+            (32, json!({"generation":1}), "invalid_request", "generation"),
+        ] {
+            assert_eq!(refused(&s.turn(id, MOON, 1, Some(update)), code)["key"], key);
+        }
+        assert_eq!(content(done(&turn(34, None))), ANSWER);
+
+        let short = json!({"min_len_bytes":8});
+        let refused_open = create(&w, 2, Some(binding("thin", &[SCOPE_A], short.clone())));
+        let thin = reply(create(&w, 3, Some(binding("thin", &[SCOPE_A], json!({})))), "session.create");
+        let thin = Session { worker: &w, handle: thin["handle"].clone() };
+        for frames in [refused_open, thin.turn(40, MOON, 1, Some(params(short)))] {
+            let error = refused(&frames, "invalid_input");
+            assert_eq!(error["key"], "min_len_bytes");
+            assert_eq!(error["stride"], 12);
+        }
+        let unbound = reply(create(&w, 4, None), "session.create");
+        assert!(unbound.get("vault_index").is_none());
+        let unbound = Session { worker: &w, handle: unbound["handle"].clone() };
+        let frames = unbound.turn(42, MOON, 1, Some(params(json!({}))));
+        assert_eq!(refused(&frames, "invalid_request")["key"], "vault_index");
+        assert_eq!(&done(&unbound.turn(44, MOON, N, None))["token_ids"], plain);
+
+        // Following sessions survive detach. They can resume only on a new active generation.
+        assert_eq!(w.ok("index.detach", json!({"vault":"moon"}), &[])["dropped_pinned_sessions"], 0);
+        let frames = turn(50, None);
+        assert_eq!(frames.len(), 1);
+        let none = refused(&frames, "no_active_generation");
+        assert_eq!(none["vault"], "moon");
+        assert_eq!(none["session_id"], s.handle);
+        w.attach("moon", 2, &CHAT.vault_files());
+        let resumed = turn(52, None);
+        assert_eq!(content(done(&resumed)), ANSWER);
+        assert_eq!(done(&resumed)["vault_index"]["generation"], 2);
+        refused(&create(&w, 5, Some(binding("nowhere", &[SCOPE_A], json!({})))), "no_active_generation");
+    }
+
+    fn pinned(worker: &Worker) -> u64 {
+        worker.list()["generations"][0]["pinned_sessions"].as_u64().unwrap()
+    }
+
+    fn check_pin(echo: &Value) {
+        assert_eq!(echo["generation"], 1);
+        assert_eq!(echo["pinned"], true);
+        check_echo(echo, &CHAT.deciding());
+    }
+
+    fn pinned_session(w: &Worker) -> Session<'_> {
+        w.attach("pin", 1, &CHAT.vault_files());
+        let mut grant = binding("pin", &[SCOPE_A], CHAT.deciding());
+        grant["generation"] = json!(1);
+        let opened = reply(create(w, 1, Some(grant)), "session.create");
+        check_pin(&opened["vault_index"]);
+        assert_eq!(pinned(w), 1);
+        Session { worker: w, handle: opened["handle"].clone() }
+    }
+
+    #[test]
+    fn a_forced_detach_ends_a_pinned_session_with_index_detached() {
+        let w = CHAT.start();
+        let s = pinned_session(&w);
+        assert_eq!(content(done(&s.turn(10, MOON, N, None))), ANSWER);
+        assert_eq!(pinned(&w), 1);
+        let busy = w.refused("index.detach", json!({"vault":"pin","force":false}), &[]);
+        assert_eq!(busy["pinned_sessions"], 1);
+        assert_eq!(busy["code"], "index_busy");
+        let detached = w.ok("index.detach", json!({"vault":"pin","force":true}), &[]);
+        assert_eq!(detached["dropped_pinned_sessions"], 1);
+        let fork = s.fork(12, MOON, None);
+        let ended = refused(&fork, "index_detached");
+        assert_eq!(ended["vault"], "pin");
+        assert_eq!(ended["generation"], 1);
+        refused(&s.generate(13, MOON, N, None, &json!("0".repeat(32))), "index_detached");
+        assert_eq!(w.list()["generations"], json!([]));
+    }
+
+    #[test]
+    fn a_fork_of_a_pinned_session_holds_its_own_pin_and_a_drop_releases_every_pin() {
+        let w = CHAT.start();
+        let s = pinned_session(&w);
+        assert!(reply(s.fork(10, MOON, None), "session.fork")["branch"].is_string());
+        assert_eq!(pinned(&w), 2);
+        let next = reply(s.fork(12, MOON, None), "session.fork");
+        check_pin(&next["vault_index"]);
+        assert_eq!(pinned(&w), 2, "new fork replaces the previous pin");
+        let frames = s.generate(13, MOON, N, None, &next["branch"]);
+        assert_eq!(content(done(&frames)), ANSWER);
+        assert_eq!(done(&frames)["vault_index"]["pinned"], true);
+        assert_eq!(pinned(&w), 1);
+        reply(s.fork(14, MOON, None), "session.fork");
+        assert_eq!(pinned(&w), 2);
+        let busy = w.refused("index.detach", json!({"vault":"pin"}), &[]);
+        assert_eq!(busy["code"], "index_busy");
+        assert_eq!(busy["pinned_sessions"], 2);
+        w.ok("session.drop", json!({"model":CHAT.handle,"binding":KEY,"handle":s.handle,"op_id":16}), &[]);
+        assert_eq!(pinned(&w), 0);
+        assert_eq!(w.ok("index.detach", json!({"vault":"pin"}), &[])["dropped_pinned_sessions"], 0);
+        assert_eq!(w.list()["generations"], json!([]));
+    }
+
+    #[test]
+    fn an_imported_session_reads_the_vault_again_with_the_restated_grant() {
+        let w = CHAT.start();
+        w.attach("moon", 1, &CHAT.vault_files());
+        let grant = || binding("moon", &[SCOPE_A], CHAT.deciding());
+        let open = |id, index| Session {
+            worker: &w,
+            handle: reply(create(&w, id, index), "session.create")["handle"].clone(),
+        };
+        let first = open(1, Some(grant()));
+        let staged =
+            first.ask("session.append", 2, json!({"base":null,"head":"turn-one"}), Some(&CHAT.input(MOON)));
+        assert!(staged["staged_tokens"].as_u64().unwrap() > 0);
+        let point = first.ask("session.suffix_commit", 3, json!({}), None)["staged"].clone();
+        first.publish(4, &point);
+        let export = json!({"model":CHAT.handle,"binding":KEY,"handle":first.handle,"op_id":5,"generation":1,"checkpoint":point});
+        let (receipt, payload) = w.client.ask("session.export", export, None).unwrap();
+        let payload = payload.unwrap();
+        assert!(receipt.get("vault_index").is_none());
+        assert!(
+            !payload.windows(11).any(|w| w == b"vault_index") && !payload.windows(4).any(|w| w == b"moon")
+        );
+        let second = open(7, None);
+        let import = |index: Value| {
+            let mut request = json!({"model":CHAT.handle,"binding":KEY,"handle":second.handle,
+                                   "op_id":2,"generation":0,"vault_index":index});
+            for key in ["checkpoint", "snapshot_sha256", "snapshot_bytes"] {
+                request[key] = receipt[key].clone();
+            }
+            w.exchange("session.import", request, Some((&payload, SNAPSHOT_V1)))
+        };
+        let bad = import(binding("moon", &[SCOPE_A], json!({"bogus":1})));
+        assert_eq!(refused(&bad, "unknown_param")["key"], "bogus");
+        let imported = reply(import(grant()), "session.import");
+        assert_eq!(imported["staged"], point);
+        check_echo(&imported["vault_index"], &CHAT.deciding());
+        assert_eq!(reply(import(grant()), "session.import")["vault_index"], imported["vault_index"]);
+        let other = import(binding("moon", &[SCOPE_B], CHAT.deciding()));
+        assert_eq!(refused(&other, "invalid_request")["key"], "scopes");
+        second.publish(3, &point);
+        let forked = reply(second.fork(4, MOON, Some(&point)), "session.fork");
+        assert_eq!(forked["frontier_tokens"], point["frontier_tokens"]);
+        assert_eq!(forked["vault_index"]["vault"], "moon");
+        let frames = second.generate(5, MOON, N, None, &forked["branch"]);
+        assert_eq!(content(done(&frames)), ANSWER);
+        check_record(&done(&frames)["vault_index"], "moon", 1, N, N);
     }
 }

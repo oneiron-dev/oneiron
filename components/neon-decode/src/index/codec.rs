@@ -44,15 +44,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codecs_of_this_build() {
-        #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-        assert_eq!(supported_codecs(), &[0, 1, 2]);
-        #[cfg(not(all(feature = "index-zstd", target_os = "linux")))]
-        assert_eq!(supported_codecs(), &[0, 1]);
-        assert!(!is_supported(3));
-    }
-
-    #[test]
     fn raw_and_plain_pages_are_copied() {
         let stored = vec![0x41u8; PAGE_SIZE];
         let mut out = Box::new([0u8; PAGE_SIZE]);

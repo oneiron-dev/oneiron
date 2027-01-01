@@ -1,51 +1,68 @@
-//! Exercises the shipped executable, not a same-address-space session round trip.
+//! Exercises the shipped executable over Unix sockets.
 use neon_decode::{client::Client, frame::{self, Frame}, ids_sha256, prompt::{Config, Prompt, source},
                   sha256, transport};
 use serde_json::{Value, json};
-use std::{fs, io::{BufRead, BufReader}, os::unix::{fs::DirBuilderExt, net::UnixStream},
-    path::{Path,PathBuf}, process::{Child,Command,Stdio}, sync::atomic::{AtomicUsize, Ordering}};
+use std::{fs, process::Command, sync::Arc};
+#[cfg(feature = "mini")]
+#[path = "worker/mini.rs"]
+mod mini;
+#[path = "support/worker.rs"]
+mod support;
+use support::{Dir as Directory, Worker, BIN};
 
-const BIN: &str = env!("CARGO_BIN_EXE_neon-decode");
+#[test]
+fn invalid_cli_options_and_configurations_fail_before_bind() {
+    let dir = Directory::new();
+    let fail = |args: &str| {
+        let out = Command::new(BIN).current_dir(&dir.0).args(args.split_whitespace()).output().unwrap();
+        assert!(!out.status.success() && !dir.socket().exists(), "{args}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for option in ["", "=", " -1", "=+64", "=64M", "=99999999999999999999999999"] {
+        assert!(fail(&format!("serve config.json s --packed-bytes-at-most{option}")).contains("--packed-bytes-at-most"));
+    }
+    for args in [
+        "serve --packed-bytes-at-most 0 --packed-bytes-at-most 1 config.json s",
+        "serve --unknown-flag config.json s",
+        "qualify --packed-bytes-at-most 0 config.json s",
+        "--execution qualify config.json s",
+        "qualify config.json s --execution",
+        "--execution self-check-room-turn",
+        "self-check-metal --execution",
+        "observe --execution=1 config.json",
+        "--execution",
+        "observe --execution config.json extra",
+    ] {
+        let message = fail(args);
+        assert!(message.contains("--") || message.contains("usage"), "{args}: {message}");
+    }
+    for args in ["--execution --execution observe config.json", "observe --execution config.json --execution"] {
+        assert!(fail(args).contains("duplicate --execution"));
+    }
+    assert!(fail("").contains("[--execution] observe CONFIG"));
+    for data in [
+        r#"{"mode":"device","index":{"pages":1}}"#,
+        r#"{"mode":"device","unknown":1}"#,
+        r#"{"mode":"device","index":{},"unknown":1}"#,
+        "not json",
+    ] {
+        fs::write(dir.0.join("config.json"), data).unwrap();
+        let message = fail("observe config.json");
+        assert!(!message.contains("mode: device supports serve only"), "{data}: {message}");
+    }
+}
+
 const BINDING: &str = "abababababababababababababababababababababababababababababababab";
 
-struct Directory(PathBuf);
 impl Directory {
-    fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        // Keep sockaddr_un under the Darwin limit even in a long checkout.
-        let dir = std::env::temp_dir().join(format!("nd-{}-{}",std::process::id(),N.fetch_add(1,Ordering::Relaxed)));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
     fn pin(&self, mut config: Value) -> Value {
-        let path = self.0.join("config.json");
-        fs::write(&path,config.to_string()).unwrap();
-        let data = Command::new(BIN).arg("observe").arg(&path).output().unwrap();
-        assert!(data.status.success(),"{}",String::from_utf8_lossy(&data.stderr));
-        config["pins"] = serde_json::from_slice(&data.stdout).unwrap();
+        let path=self.config(&config);
+        config["pins"] = support::process::output(Command::new(BIN).arg("observe").arg(&path));
         fs::write(path,config.to_string()).unwrap();
         config
     }
-    fn start(&self) -> Worker {
-        let socket = self.0.join("s");
-        let mut child = Command::new(BIN).arg("serve").arg(self.0.join("config.json")).arg(&socket)
-            .stdout(Stdio::piped()).spawn().unwrap();
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready.trim(),"ready");
-        let client = Client::connect(&socket).unwrap();
-        Worker { child, client, socket }
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
-struct Worker { child: Child, client: Client, socket: PathBuf }
-impl Drop for Worker {
-    fn drop(&mut self) {
-        if self.client.ask("shutdown",json!({}),None).is_err() { let _ = self.child.kill(); }
-        let status = self.child.wait().unwrap();
-        if !std::thread::panicking() { assert!(status.success()); }
+    fn start(self:&Arc<Self>) -> Worker {
+        self.launch(&mut Command::new(BIN), &self.0.join("config.json"))
     }
 }
 
@@ -176,12 +193,8 @@ fn pin_mismatch_stays_down_before_bind() {
     for k in ["features","runtime","library_version","draft_kind","draft_weights_digest","kernel_sha256"] {
         let mut bad = pinned.clone();
         bad["pins"][k] = json!("wrong");
-        let config = dir.0.join("bad.json");
-        let sock = dir.0.join("s");
-        fs::write(&config,bad.to_string()).unwrap();
-        let output = Command::new(BIN).arg("serve").arg(config).arg(&sock).output().unwrap();
-        assert!(!output.status.success() && !sock.exists());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(k));
+        let reason = dir.reject_before_bind(Command::new(BIN).arg("serve"), &bad);
+        assert!(reason.contains(k), "{k}: {reason}");
     }
 }
 
@@ -199,29 +212,49 @@ fn cancellation_telemetry_and_refusals() {
         assert!(!c.hello.to_string().contains(key));
         assert!(!c.ask("stats",json!({}),None).unwrap().0.to_string().contains(key));
     }
-    let s = UnixStream::connect(&w.socket).unwrap();
+    let s = w.connect();
     let bytes = serde_json::to_vec(&chat()).unwrap();
     let fd = transport::region(&dir.0,&bytes).unwrap();
     let mut b = frame::generate_body(8,bytes.len() as u64,json!({"max_tokens":65536}),true,None);
     let send = |op:&str,b:Value,fd:Option<&fs::File>| {
         transport::send(&s,&Frame::new(op,8,b).at(&c.epoch),fd).unwrap();
     };
-    let read = || transport::recv(&s).unwrap().unwrap().0;
+    let read = || {
+        let (f, fd) = transport::recv(&s).unwrap().unwrap();
+        assert!(fd.is_none());
+        assert_eq!((f.request_id, f.epoch.as_deref()), (8, Some(c.epoch.as_str())));
+        f
+    };
     b["input"]["encoding"] = json!("token_ids_v1");
     send("generate",b.clone(),Some(&fd));
     assert_eq!(read().body["code"],"unsupported_encoding");
     b["input"]["encoding"] = json!("chat_json");
-    send("generate",b,Some(&fd));
-    assert_eq!(read().op,"accepted");
-    assert_eq!(read().op,"admitted");
+    b["admission"] = json!({"grant_id":1,"revision":3,"resource_class":"chat","profile_id":"local","envelope_mib":4});
+    // A missing branch must give back both the request id and the grant.
+    send("session.generate", b.clone(), Some(&fd));
+    let refused = read();
+    assert_eq!((refused.op.as_str(), refused.seq), ("refused", None));
+    assert_eq!(refused.body["code"], "invalid_request");
+    b["admission"]["revision"] = json!(2);
+    send("generate", b.clone(), Some(&fd));
+    let accepted = read();
+    assert_eq!((accepted.op.as_str(), accepted.seq), ("accepted", Some(0)));
+    assert_eq!(accepted.body["scheduling"]["revision"], 2);
+    let admitted = read();
+    assert_eq!((admitted.op.as_str(), admitted.seq), ("admitted", Some(1)));
+    b["admission"]["revision"] = json!(1);
+    let stale = w.ask_on(&w.connect(), "generate", 8, b, &[&fd]);
+    assert_eq!(stale.op, "refused");
+    assert_eq!(stale.body["code"], "stale_grant");
     send("cancel",json!({}),None);
     let mut ack = false;
-    loop {
+    for seq in 2.. {
         let f = read();
+        assert_eq!(f.seq, Some(seq));
         match f.op.as_str() {
-            "cancel_ack" => { assert_eq!(f.body["found"],true); ack = true; }
-            "released" => { assert!(ack); break; }
-            "admitted" | "first_token" | "token" => (),
+            "cancel_ack" => { assert!(!ack); assert_eq!(f.body["found"],true); ack = true; }
+            "released" => { assert!(ack); assert_eq!(f.body["outcome"], "cancelled"); break; }
+            "first_token" | "token" => assert!(!ack),
             _ => panic!("unexpected {}",f.op),
         }
     }
@@ -230,7 +263,7 @@ fn cancellation_telemetry_and_refusals() {
     assert!(c.generate(&chat(),json!({"max_tokens":200000}),None).is_err());
     assert_eq!(c.ask("stats",json!({}),None).unwrap().0,stats);
     c.ask("drain",json!({}),None).unwrap();
-    assert!(c.generate(&chat(),params(),None).is_err());
+    assert_eq!(c.generate(&chat(),params(),None).unwrap_err(), r#"refused: "draining""#);
 }
 
 #[test]
@@ -252,7 +285,7 @@ fn concurrent_and_streamed_calls() {
     assert_eq!(streamed["scheduling"]["work_class"],"background");
     assert_eq!(text.len(),24);
     assert_eq!(streamed["message"],json!({"role":"assistant","content":text}));
-    let waker = Waker::from(std::sync::Arc::new(Signal(thread::current())));
+    let waker = Waker::from(Arc::new(Signal(thread::current())));
     let mut cx = Context::from_waker(&waker);
     for future in pending {
         let mut f = Box::pin(future);
@@ -336,6 +369,29 @@ fn stock_prompt_gates() {
     }
 }
 
+#[cfg(any(feature = "lean", feature = "hf"))]
+fn compare_stream(client: &Client, request: Value) -> (Value, Vec<String>) {
+    let mut pieces = Vec::new();
+    let mut first = false;
+    let streamed = client.generate_with(&chat(), request.clone(), None, None, true, |event| {
+        match event.op.as_str() {
+            "first_token" => { assert!(!first && pieces.is_empty()); first = true; }
+            "token" => {
+                let piece = event.body["text"].as_str().unwrap();
+                assert!(first && !piece.is_empty());
+                pieces.push(piece.to_owned());
+            }
+            _ => {}
+        }
+    }).unwrap();
+    assert!(first);
+    let whole = client.generate(&chat(), request, None).unwrap();
+    assert_eq!(streamed["token_ids"], whole["token_ids"]);
+    assert_eq!(streamed["message"], whole["message"]);
+    assert_eq!(whole["message"]["content"], pieces.concat());
+    (streamed, pieces)
+}
+
 // Force the reference picks to spell a four-byte scalar, punctuation and
 // an unfinished three-byte scalar. No token-ID input or backend test hook.
 #[cfg(any(feature = "lean", feature = "hf"))]
@@ -351,29 +407,10 @@ fn split_bytes_over_uds(tokenizer: &str) {
     fs::write(&path, spec.to_string()).unwrap();
     dir.pin(json!({"pages":8,"tokenizer":tokenizer,"tokenizer_file":path}));
     let w = dir.start();
-    let request = json!({"return_token_ids":true, "max_tokens":6});
-    let mut first = 0;
-    let mut pieces = Vec::new();
-    let streamed = w.client.generate_with(&chat(),request.clone(),None,None,true,|event| {
-        match event.op.as_str() {
-            "first_token" => { assert!(pieces.is_empty()); first += 1; }
-            "token" => {
-                assert_eq!(first, 1);
-                let text = event.body["text"].as_str().unwrap();
-                assert!(!text.is_empty());
-                pieces.push(text.to_owned());
-            }
-            _ => (),
-        }
-    }).unwrap();
-    assert_eq!(first, 1);
-    assert_eq!(pieces, ["🙂".to_owned(), "!".to_owned(), "�".to_owned()]);
-    assert_eq!(streamed["token_ids"], json!([24,0,19,6,8,3]));
-    assert_eq!(streamed["message"], json!({"role":"assistant","content":pieces.concat()}));
-    let whole = w.client.generate(&chat(),request,None).unwrap();
-    assert_eq!(whole["token_ids"], streamed["token_ids"]);
-    assert_eq!(whole["message"]["content"], pieces.concat());
-    assert_eq!(streamed["message"], whole["message"]);
+    let (reply, pieces) = compare_stream(&w.client, json!({"return_token_ids":true,"max_tokens":6}));
+    assert_eq!(pieces, ["🙂", "!", "�"]);
+    assert_eq!(reply["token_ids"], json!([24,0,19,6,8,3]));
+    assert_eq!(reply["message"], json!({"role":"assistant","content":pieces.concat()}));
 }
 
 #[cfg(any(feature = "lean", feature = "hf"))]
@@ -406,24 +443,9 @@ fn check_prompt_decoder(tokenizer: &str, file: &str, model: &Value) {
         assert!(pipeline.decode(&[bad], true).is_err());
         assert!(pipeline.stream_decoder(false).push(bad).is_err());
     }
-    // Also cross the process boundary for each real file, checking all IDs
-    // even when skipping special tokens produces fewer events than picks.
-    let w = dir.start();
-    let mut joined = String::new();
-    let mut first = false;
-    let result = w.client.generate_with(&chat(),params(),None,None,true,|event| {
-        if event.op == "first_token" { assert!(!first); first = true; }
-        if event.op == "token" {
-            assert!(first);
-            let text = event.body["text"].as_str().unwrap();
-            assert!(!text.is_empty());
-            joined.push_str(text);
-        }
-    }).unwrap();
-    assert!(first);
+    let (result, pieces) = compare_stream(&dir.start().client, params());
     let ids: Vec<u32> = serde_json::from_value(result["token_ids"].clone()).unwrap();
-    assert_eq!(joined, pipeline.decode(&ids, true).unwrap());
-    assert_eq!(w.client.generate(&chat(),params(),None).unwrap()["message"]["content"], joined);
+    assert_eq!(pieces.concat(), pipeline.decode(&ids, true).unwrap());
 }
 
 #[cfg(feature = "lean")]
@@ -489,7 +511,7 @@ fn decode_and_stream_gates() {
 // The supervisor measures the whole process and the wire. Never put these
 // numbers in hello, stats or a model receipt.
 fn first_from_spawn(w: &Worker, start: std::time::Instant) -> u128 {
-    let s = UnixStream::connect(&w.socket).unwrap();
+    let s = w.connect();
     let bytes = serde_json::to_vec(&chat()).unwrap();
     let fd = transport::region(w.socket.parent().unwrap(),&bytes).unwrap();
     let b = frame::generate_body(1,bytes.len() as u64,params(),true,None);
@@ -509,8 +531,10 @@ fn first_from_spawn(w: &Worker, start: std::time::Instant) -> u128 {
 // macOS: the resident size from proc_pidinfo, the number ps prints (in KiB); /bin/ps is setuid root and a sandbox may refuse it.
 #[cfg(target_os = "macos")]
 fn rss(w: &Worker) -> u64 {
+    // SAFETY: proc_taskinfo is a C structure of integer fields.
     let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: info is exclusively borrowed and the advertised length is its exact size.
     let n = unsafe { libc::proc_pidinfo(w.child.id() as libc::c_int, libc::PROC_PIDTASKINFO, 0,
                                         (&mut info as *mut libc::proc_taskinfo).cast(), size) };
     assert_eq!(n, size);
@@ -524,7 +548,7 @@ fn rss(w: &Worker) -> u64 {
     String::from_utf8(output.stdout).unwrap().trim().parse::<u64>().unwrap()*1024
 }
 
-fn transfer(dir: &Directory, n: usize) {
+fn transfer(dir: &Arc<Directory>, n: usize) {
     let server = dir.start();
     let c = &server.client;
     let h = create(c);

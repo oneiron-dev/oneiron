@@ -212,13 +212,7 @@ mod tests {
     /// stream read as its dense text: every page, turn, anchor, key, block maximum, fence and tag.
     #[test]
     fn the_derived_index_passes_the_deep_check_against_its_stream() {
-        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = move |n: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed % n as u64) as usize
-        };
+        let mut rng = crate::xorshift::Rng(0x9E37_79B9_7F4A_7C15);
         let mut cases: Vec<Vec<(u64, Vec<u8>)>> = vec![
             vec![(1, Vec::new())],
             vec![(1, b"x".to_vec())],
@@ -232,9 +226,9 @@ mod tests {
             for max_len in [2usize, 40, 900, 5000] {
                 let mut id = 0u64;
                 cases.push((0..n).map(|_| {
-                    id += 1 + next(3) as u64;
-                    let len = if next(5) == 0 { next(2) } else { next(max_len) };
-                    (id, (0..len).map(|_| next(255) as u8).collect())
+                    id += 1 + rng.below(3) as u64;
+                    let len = if rng.below(5) == 0 { rng.below(2) } else { rng.below(max_len) };
+                    (id, (0..len).map(|_| rng.below(255) as u8).collect())
                 }).collect());
             }
         }

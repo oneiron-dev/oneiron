@@ -5,14 +5,11 @@
 //! through a `Reader` over it. The layouts: every scope as one packed part (form A, LZ4); as one dense pair
 //! (form B); as one tail; and split, oldest turns first, into a packed part, a dense pair and a tail. With
 //! `index-zstd`, form A with zstd as well.
-#[path = "../support/exact_memory_rule_fixtures.rs"]
-mod fixtures;
-
-use fixtures::Case;
+use super::{fixtures::{self, Case}, index_files::open};
 use neon_decode::index::{
     format::{CODEC_LZ4, SEG_PACKED_TEXT},
     writer::{write_tail, SegmentFiles, SegmentOptions, SegmentWriter},
-    ExactText, FileKind, Generation, GenerationEntry, Mapping, OpenedFile, PageCache, Reader,
+    FileKind, Generation, GenerationEntry, PageCache, Reader,
 };
 use std::sync::Arc;
 
@@ -29,11 +26,6 @@ enum Layout {
     Tail,
     /// The oldest third in a packed LZ4 part, the next third in a dense pair, the newest third in a tail.
     Split,
-}
-
-fn open(kind: FileKind, scope: u64, base: u64, bytes: Vec<u8>) -> GenerationEntry {
-    let file = OpenedFile::open(kind, Arc::new(Mapping::from_vec(bytes))).unwrap();
-    GenerationEntry { scope, base, file }
 }
 
 /// One segment at `base` holding `turns` (ascending ids), form A with `codec` or form B with `None`; the next
@@ -72,7 +64,7 @@ fn generation(case: &Case, layout: Layout) -> Generation {
     let mut entries = Vec::new();
     for scope in case.all_scopes() {
         let mut turns: Vec<(u64, &[u8])> = case.turns.iter().filter(|t| t.scope == scope)
-            .map(|t| (t.turn_id, t.bytes.as_slice())).collect();
+            .map(|t| (t.turn_id, t.text_utf8.as_bytes())).collect();
         turns.sort_by_key(|t| t.0);
         match layout {
             Layout::Packed(codec) => {
@@ -103,9 +95,7 @@ fn generation(case: &Case, layout: Layout) -> Generation {
 }
 
 fn check(layout: Layout) {
-    let checked = fixtures::check_all(&mut |case: &Case| {
-        Box::new(Reader::new(Arc::new(generation(case, layout)))) as Box<dyn ExactText>
-    });
+    let checked = fixtures::check_all(|case| Reader::new(Arc::new(generation(case, layout))));
     assert_eq!(checked, 18, "{layout:?}");
 }
 

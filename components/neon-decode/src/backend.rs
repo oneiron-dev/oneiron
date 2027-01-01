@@ -91,14 +91,6 @@ pub fn decode<B: DecodeBackend>(device: &B, cache: &mut B::Cache, count: usize, 
     run_decode(device, cache, count, width, true, None, emit)
 }
 
-/// The chat branch is discarded, not committed. Never run a full model
-/// step for the logits *after* the last returned token.
-#[cfg(test)]
-fn complete<B: DecodeBackend>(device: &B, cache: B::Cache, count: usize,
-                                         emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
-    complete_mixed(device, cache, count, None, emit)
-}
-
 /// A step between the target's logits and the pick: the exact memory (rule page 4.5, the
 /// mix after `logits()` and before `pick()`). `commit` takes every token of the sequence in order: the
 /// prompt's before the first step, then each pick right after it. An error of either ends the decode.
@@ -235,7 +227,7 @@ mod tests {
         assert_eq!(report.flip_count, 2);
         assert!(report.flips[0].candidate.unwrap().margin > 0.);
         assert_eq!(report.flips[1].candidate, None);
-        println!("{}", serde_json::to_string(&report).unwrap());
+        assert_eq!(serde_json::to_value(report).unwrap()["flip_count"], 2);
     }
     /// A mix that records what it is handed and, with `force`, makes that token win at every position.
     #[derive(Default)]
@@ -254,7 +246,7 @@ mod tests {
     fn a_mix_decides_the_pick_and_a_draft_is_checked_against_the_mixed_pick() {
         let spec = Reference { drafting: true };
         // A mix that leaves the logits as they are gives the old path's run bit for bit, drafts included.
-        let plain = complete(&spec, Default::default(), 64, |_| Ok(())).unwrap();
+        let plain = complete_mixed(&spec, Default::default(), 64, None, |_| Ok(())).unwrap();
         let mut untouched = Recording::default();
         let same = complete_mixed(&spec, Default::default(), 64, Some(&mut untouched), |_| Ok(())).unwrap();
         assert_eq!(plain.trace.picks, same.trace.picks);

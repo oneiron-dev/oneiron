@@ -8,86 +8,52 @@ mod oracle;
 use neon_decode::{client::Client, frame::{self, Frame, TEXT_JSON, CHAT_JSON}, ids_sha256,
                   keepsake::{model::Model, blake3}, sha256, transport};
 use serde_json::{Value,json};
-use std::{env,fs::{self,File},io::{BufRead,BufReader,Seek,SeekFrom},
-    os::unix::{fs::DirBuilderExt,net::UnixStream}, path::{Path,PathBuf},
-    process::{Child,Command,Stdio}, sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{fs::{self,File},io::{Seek,SeekFrom},
+    os::unix::net::UnixStream,path::Path,process::Command,sync::Arc,time::Instant};
+#[path="process.rs"]
+mod process;
+use process::{output,Dir,Worker};
 
 const TRAINING: &str = "moon over water.\n月夜猫。\n";
 const SUFFIX: &str = " over water.\n月夜猫。\n";
 const IDS: &[u32] = &[1,336,338,338,337,259,338,345,328,341,259,346,324,343,328,341,273,13,354,355,356,359,13,2];
 const OFFICIAL: &str = "dce6ed012afd265b235debe829403760082fe992ad6046569a3b1d218678f3e6";
 
-struct Dir(PathBuf);
 impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = env::temp_dir().join(format!("ks-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        Self(path)
-    }
     fn fd(&self, bytes: &[u8]) -> File {
-        let file = transport::region(&self.0,bytes).unwrap();
-        #[cfg(target_os = "linux")]
-        let file = {
-            use std::os::fd::AsRawFd;
-            File::open(format!("/proc/self/fd/{}",file.as_raw_fd())).unwrap()
-        };
-        // Exercise offset-independent model reads on both platforms.
-        let mut file = file;
+        let mut file = transport::readonly_region(&self.0,bytes).unwrap();
+        // Model loading must be independent of the inherited descriptor's offset.
         file.seek(SeekFrom::End(0)).unwrap();
         file
     }
-    fn config(&self, c: &Value) -> PathBuf {
-        let path = self.0.join("config.json");
-        fs::write(&path,c.to_string()).unwrap();
-        path
-    }
-    fn socket(&self) -> PathBuf { self.0.join("s") }
-}
-impl Drop for Dir {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
-
-fn output(cmd: &mut Command) -> Value {
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
-    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 fn observe(bin: &Path, d: &Dir, bytes: &[u8], pages: usize) -> Value {
     let mut cfg = json!({"pages":pages,"model_fd":0,"input_encoding":TEXT_JSON});
     let pins = output(Command::new(bin).arg("observe").arg(d.config(&cfg)).stdin(d.fd(bytes)));
+    check_pins(&pins, bytes, &sha256(&fs::read(bin).unwrap()));
+    cfg["pins"] = pins;
+    cfg
+}
+
+fn check_pins(pins: &Value, bytes: &[u8], exe: &str) {
     let tagged = format!("blake3:{}",blake3::hash(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>());
     assert_eq!(pins["model"],tagged);
     assert_eq!(pins["tokenizer"],tagged);
     assert_eq!(pins["template"],"none");
     assert_eq!(pins["backend"],"cpu");
-    let exe = sha256(&fs::read(bin).unwrap());
     assert_eq!(pins["kernel_sha256"],exe);
     assert!(pins["runtime"].as_str().unwrap().ends_with(&format!("/exe-sha256:{exe}")));
-    cfg["pins"] = pins;
-    cfg
 }
 
 fn no_bind(bin: &Path, d: &Dir, cfg: &Value, file: File) {
-    let mut child = Command::new(bin).arg("serve").arg(d.config(cfg)).arg(d.socket())
-        .stdin(file).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    if !line.is_empty() { let _ = child.kill(); }
-    let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success() && line.is_empty() && !d.socket().exists(),"unexpected bind or ready");
+    d.reject_before_bind(Command::new(bin).arg("serve").stdin(file), cfg);
 }
 
-struct Worker { child: Child, client: Client }
 impl Worker {
-    fn start(bin: &Path, d: &Dir, cfg: &Value, file: File) -> Self {
-        let mut child = Command::new(bin).arg("serve").arg(d.config(cfg)).arg(d.socket())
-            .stdin(file).stdout(Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        assert_eq!(line.trim(),"ready");
-        let client = Client::connect(&d.socket()).unwrap();
+    fn start(bin: &Path, d: &Arc<Dir>, cfg: &Value, file: File) -> Self {
+        let worker=d.launch(Command::new(bin).stdin(file),&d.config(cfg));
+        let client=&worker.client;
         let hello = &client.hello;
         assert_eq!(hello["capabilities"]["input_encodings"],json!([TEXT_JSON]));
         assert_eq!(hello["worker"]["backend"],"cpu");
@@ -95,19 +61,16 @@ impl Worker {
         let mut identity = cfg["pins"].clone();
         identity["backend_epoch"] = json!(client.epoch);
         assert_eq!(hello["worker"]["identity"],identity);
-        Self { child,client }
-    }
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
-        if self.client.ask("shutdown",json!({}),None).is_err() { let _ = self.child.kill(); }
-        let status = self.child.wait().unwrap();
-        if !std::thread::panicking() { assert!(status.success()); }
+        worker
     }
 }
 
 fn qualify(bin: &Path, d: &Dir, cfg: &Value, client: &Client) -> Value {
     let result = output(Command::new(bin).arg("qualify").arg(d.config(cfg)).arg(d.socket()));
+    check_qualification(client, result)
+}
+
+fn check_qualification(client: &Client, result: Value) -> Value {
     let call = &result["usage"]["inference_calls"][0];
     assert_eq!(call["worker"],client.hello["worker"]);
     assert_eq!(call["output_tokens"],1);
@@ -177,16 +140,21 @@ fn greedy(c: &Client, prefix: &str, stream: bool, suffix: &str, ids: &[u32]) -> 
     answer
 }
 
-fn benchmark(c: &Client, expected: &Value) -> Value {
-    let mut elapsed = Vec::new();
-    for _ in 0..7 {
+fn timings(c:&Client,expected:&Value,max_tokens:usize,calls:usize)->Vec<f64>{
+    let mut elapsed=Vec::new();
+    for _ in 0..calls {
         let start = Instant::now();
         let r = c.generate(&json!({"text":"moon"}),
-            json!({"temperature":0,"max_tokens":32,"return_token_ids":true}),None).unwrap();
+            json!({"temperature":0,"max_tokens":max_tokens,"return_token_ids":true}),None).unwrap();
         elapsed.push(start.elapsed().as_secs_f64());
         assert_eq!(r["token_ids"],expected["token_ids"]);
     }
     elapsed.sort_by(f64::total_cmp);
+    elapsed
+}
+
+fn benchmark(c: &Client, expected: &Value) -> Value {
+    let elapsed=timings(c,expected,32,7);
     let tokens = expected["usage"]["completion_tokens"].as_u64().unwrap();
     json!({"method":"warm worker; median of 7 wire calls including prefill and EOS",
         "tokens":tokens,"seconds_sorted":elapsed,"tok_s":tokens as f64 / elapsed[3]})
@@ -266,8 +234,10 @@ pub fn edge_cases(bin: &Path) {
     #[cfg(target_os = "linux")]
     {
         use std::{io::Write, os::fd::{AsRawFd,FromRawFd}};
+        // SAFETY: the name is a NUL-terminated literal.
         let raw = unsafe { libc::memfd_create(c"test".as_ptr(),libc::MFD_ALLOW_SEALING) };
         assert!(raw >= 0);
+        // SAFETY: memfd_create returned a new descriptor, now solely owned by file.
         let mut file = unsafe { File::from_raw_fd(raw) };
         file.write_all(&bytes).unwrap();
         let ro = File::open(format!("/proc/self/fd/{}",file.as_raw_fd())).unwrap();
@@ -296,12 +266,7 @@ pub fn chat_cross_encoding(bin: &Path) {
     let d = Dir::new();
     let mut cfg = json!({"pages":2,"input_encoding":CHAT_JSON});
     cfg["pins"] = output(Command::new(bin).arg("observe").arg(d.config(&cfg)));
-    let mut child = Command::new(bin).arg("serve").arg(d.config(&cfg)).arg(d.socket())
-        .stdout(Stdio::piped()).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert_eq!(line.trim(),"ready");
-    let w = Worker {child,client:Client::connect(&d.socket()).unwrap()};
+    let w=d.launch(&mut Command::new(bin),&d.config(&cfg));
     refused(&d,&w.client,TEXT_JSON,br#"{"text":""}"#,json!({}),"unsupported_encoding");
 }
 
@@ -362,20 +327,9 @@ pub fn dump_fixture(path: &Path) {
 #[allow(dead_code)]
 pub fn fence_client(bin: &Path, cfg_path: &Path, sock_path: &Path) {
     let client = Client::connect(sock_path).unwrap();
-    let q_res = output(Command::new(bin).arg("qualify").arg(cfg_path).arg(sock_path));
-    let q_call = &q_res["usage"]["inference_calls"][0];
-    assert_eq!(q_call["worker"], client.hello["worker"]);
-    assert_eq!(q_call["output_tokens"], 1);
-    assert_eq!(q_res["usage"]["prompt_tokens"], 1);
-    assert!(q_res.get("token_ids").is_none());
-    let r = client
-        .generate(
-            &json!({"text":"moon"}),
-            json!({"temperature":0,"max_tokens":32,"return_token_ids":true}),
-            None,
-        )
-        .unwrap();
-    assert_eq!(r["token_ids"], json!(&IDS[5..]));
+    let result = output(Command::new(bin).arg("qualify").arg(cfg_path).arg(sock_path));
+    check_qualification(&client, result);
+    greedy(&client, "moon", false, SUFFIX, &IDS[5..]);
     client.ask("drain", json!({}), None).unwrap();
     client.ask("shutdown", json!({}), None).unwrap();
 }
@@ -388,31 +342,11 @@ pub fn benchmark_30m(bin: &Path) -> Value {
     let cfg = observe(bin, &d, &bytes, 2);
     let w = Worker::start(bin, &d, &cfg, d.fd(&bytes));
     let c = &w.client;
-    let _ = qualify(bin, &d, &cfg, c);
-    let warm = c
-        .generate(
-            &json!({"text":"moon"}),
-            json!({"temperature":0,"max_tokens":16,"return_token_ids":true}),
-            None,
-        )
-        .unwrap();
-    let expected_ids = warm["token_ids"].clone();
-    let tokens = warm["usage"]["completion_tokens"].as_u64().unwrap();
-    assert_eq!(tokens, 16);
-    let mut elapsed = Vec::new();
-    for _ in 0..5 {
-        let start = Instant::now();
-        let r = c
-            .generate(
-                &json!({"text":"moon"}),
-                json!({"temperature":0,"max_tokens":16,"return_token_ids":true}),
-                None,
-            )
-            .unwrap();
-        elapsed.push(start.elapsed().as_secs_f64());
-        assert_eq!(r["token_ids"], expected_ids);
-    }
-    elapsed.sort_by(f64::total_cmp);
+    qualify(bin, &d, &cfg, c);
+    let warm=c.generate(&json!({"text":"moon"}),json!({"temperature":0,"max_tokens":16,"return_token_ids":true}),None).unwrap();
+    let tokens=warm["usage"]["completion_tokens"].as_u64().unwrap();
+    assert_eq!(tokens,16);
+    let elapsed=timings(c,&warm,16,5);
     c.ask("drain", json!({}), None).unwrap();
     drop(w);
     json!({
@@ -422,7 +356,7 @@ pub fn benchmark_30m(bin: &Path) -> Value {
         "pins": cfg["pins"],
         "method": "warm worker; median of 5 wire calls (16 greedy tokens including prefill)",
         "tokens": tokens,
-        "token_ids": expected_ids,
+        "token_ids": warm["token_ids"],
         "seconds_sorted": elapsed,
         "tok_s": tokens as f64 / elapsed[2],
     })
@@ -436,13 +370,14 @@ pub fn benchmark_30m(bin: &Path) -> Value {
 pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
     use std::{
         ffi::CString,
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         os::fd::{AsRawFd, FromRawFd, RawFd},
     };
 
     fn sealed_exe_memfd(bin: &Path) -> (File, String) {
         let exe_bytes = fs::read(bin).unwrap();
         let exe_sha = sha256(&exe_bytes);
+        // SAFETY: the fixed memfd name is NUL-terminated.
         let raw = unsafe {
             libc::memfd_create(
                 c"neon-decode-exec".as_ptr(),
@@ -450,10 +385,12 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
             )
         };
         assert!(raw >= 0, "memfd_create failed");
+        // SAFETY: a successful memfd_create returns a fresh, owned descriptor.
         let mut f = unsafe { File::from_raw_fd(raw) };
         f.write_all(&exe_bytes).unwrap();
         let seals =
             libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+        // SAFETY: f stays open and F_ADD_SEALS takes a c_int mask.
         assert_eq!(
             unsafe { libc::fcntl(f.as_raw_fd(), libc::F_ADD_SEALS, seals) },
             0,
@@ -487,6 +424,7 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
     fn spawn_memfd(mfd: RawFd, args: &[&str], stdin_file: File) -> (libc::pid_t, File, File) {
         let mut out_pipe = [0i32; 2];
         let mut err_pipe = [0i32; 2];
+        // SAFETY: pipe2 writes two descriptors to each exclusively borrowed array.
         assert_eq!(unsafe { libc::pipe2(out_pipe.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         assert_eq!(unsafe { libc::pipe2(err_pipe.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let mut c_args: Vec<CString> = Vec::with_capacity(args.len() + 1);
@@ -499,6 +437,8 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
         let empty_env: [*const libc::c_char; 1] = [std::ptr::null()];
         let extra_fds = open_fds_above_2();
         let in_fd = stdin_file.as_raw_fd();
+        // SAFETY: all allocation and descriptor enumeration precedes fork. The child
+        // uses only the prepared handles and NUL-terminated argument lists, then execs or exits.
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
@@ -534,10 +474,12 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
             }
         }
         drop(stdin_file);
+        // SAFETY: the parent owns both pairs and closes only its unused write ends.
         unsafe {
             libc::close(out_pipe[1]);
             libc::close(err_pipe[1]);
         }
+        // SAFETY: ownership of each fresh read end passes to exactly one File.
         let stdout_r = unsafe { File::from_raw_fd(out_pipe[0]) };
         let stderr_r = unsafe { File::from_raw_fd(err_pipe[0]) };
         (pid, stdout_r, stderr_r)
@@ -547,6 +489,7 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
         let mut err = String::new();
         let _ = stderr_r.read_to_string(&mut err);
         let mut status: libc::c_int = 0;
+        // SAFETY: pid belongs to this child and status is writable until waitpid returns.
         assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
         assert!(
             libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
@@ -568,12 +511,7 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
     o_out.read_to_end(&mut out_bytes).unwrap();
     wait_ok(opid, o_err, "observe");
     let pins: Value = serde_json::from_slice(&out_bytes).unwrap();
-    assert_eq!(pins["kernel_sha256"], exe_sha);
-    assert!(pins["runtime"]
-        .as_str()
-        .unwrap()
-        .ends_with(&format!("/exe-sha256:{exe_sha}")));
-    assert_eq!(pins["backend"], "cpu");
+    check_pins(&pins, &bytes, &exe_sha);
     cfg["pins"] = pins;
 
     // 2. serve via sealed memfd execveat
@@ -591,11 +529,13 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
     let mut line = String::new();
     BufReader::new(s_out).read_line(&mut line).unwrap();
     if line.trim() != "ready" {
+        // SAFETY: spid identifies the child created above and has not yet been reaped.
         let _ = unsafe { libc::kill(spid, libc::SIGKILL) };
         let mut err = String::new();
         let mut s_err = s_err;
         let _ = s_err.read_to_string(&mut err);
         let mut status: libc::c_int = 0;
+        // SAFETY: status is exclusively borrowed until waitpid returns.
         let _ = unsafe { libc::waitpid(spid, &mut status, 0) };
         panic!("serve did not print ready under memfd execveat (line={line:?}, stderr={err})");
     }
@@ -615,17 +555,12 @@ pub fn run_sealed_memfd_execveat(bin: &Path, source: Option<&Path>) -> Value {
     let mut q_bytes = Vec::new();
     q_out.read_to_end(&mut q_bytes).unwrap();
     wait_ok(qpid, q_err, "qualify");
-    let q_res: Value = serde_json::from_slice(&q_bytes).unwrap();
-    let q_call = &q_res["usage"]["inference_calls"][0];
-    assert_eq!(q_call["worker"], client.hello["worker"]);
-    assert_eq!(q_call["output_tokens"], 1);
-    assert_eq!(q_res["usage"]["prompt_tokens"], 1);
-    assert!(q_res.get("token_ids").is_none());
+    check_qualification(&client, serde_json::from_slice(&q_bytes).unwrap());
     let moon = greedy(&client, "moon", false, SUFFIX, &IDS[5..]);
     assert_eq!(moon["prompt_ids_sha256"], ids_sha256(&IDS[..5]));
     greedy(&client, "moon", true, SUFFIX, &IDS[5..]);
     greedy(&client, "", false, TRAINING, &IDS[1..]);
-    let _ = negatives(&d, &client);
+    negatives(&d, &client);
     client.ask("drain", json!({}), None).unwrap();
     client.ask("shutdown", json!({}), None).unwrap();
     wait_ok(spid, s_err, "serve");
