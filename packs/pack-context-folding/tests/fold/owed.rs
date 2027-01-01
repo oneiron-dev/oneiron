@@ -25,7 +25,7 @@ fn a_member_who_names_the_owners_run_in_an_idle_note_or_a_packet_is_refused_and_
     let mut vault = vault();
     let turns = log(&mut vault, &["read the seed catalogue", "console of the soil test"], elsewhere());
     let expires = vault.now() + 300_000;
-    let idle = |parked: bool, cache_expires_ms: u64| IdleNoteArgs { run: run(), parked, class: "user".into(), session: "connected".into(), cache_expires_ms };
+    let idle = |parked: bool, cache_expires_ms: u64| IdleNoteArgs { run: run(), parked, class: "user".into(), session: "connected".into(), cache_expires_ms, fence_generation: None };
     let parked: IdleNoted = vault.owner(verbs::IDLE_NOTE, &idle(true, expires), elsewhere());
     assert!(parked.armed_for_ms.is_some(), "the Owner's run parked with a deadline");
     let wait_rows = |vault: &mut proofs_host::Vault| {
@@ -71,6 +71,7 @@ fn a_member_who_names_the_owners_run_in_an_idle_note_or_a_packet_is_refused_and_
         run: run(),
         text: text.into(),
         read: turns,
+        fence_generation: None,
     };
     let packet = vault.call_as(&member.key, verbs::PACKET_PUT, &packet_args, elsewhere());
     vault.deny_held_power(packet, &verbs::PACKET_PUT);

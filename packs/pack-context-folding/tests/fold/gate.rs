@@ -23,7 +23,7 @@ fn unmark_never_reuses_fold_handle_number() {
     // Reopen first with no surviving marks, then with a lower handle still live.
     for (turn, fold) in [(0, 1), (1, 3)] {
         assert_eq!(next(&mut v, turn, "first"), fold);
-        let removed: Unmarked = v.owner(verbs::UNMARK, &FoldRef { run: run(), fold }, home());
+        let removed: Unmarked = v.owner(verbs::UNMARK, &FoldRef { run: run(), fold, fence_generation: None }, home());
         assert_eq!(removed.fold, fold);
         v.reopen();
         assert_eq!(next(&mut v, turn, "again"), fold + 1);
@@ -250,6 +250,7 @@ fn marks_name_exactly_the_turns_in_their_span() {
     let reference = FoldRef {
         run: run(),
         fold: marked.fold,
+        fence_generation: None,
     };
     let described: FoldDescription = v.owner(verbs::DESCRIBE, &reference, home());
     assert_eq!(described.sources, turns[1..]);

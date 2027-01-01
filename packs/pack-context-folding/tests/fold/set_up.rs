@@ -71,6 +71,7 @@ pub fn mark(turns: &[RowKey], turn: u64, kind: Option<FoldKind>, note: &str) -> 
         kind,
         note: Some(note.into()),
         step: turns.len() as u64 - 1,
+        fence_generation: None,
     }
 }
 
@@ -86,6 +87,7 @@ pub fn stub(v: &mut Vault, args: MarkArgs) -> StubArgs {
             handles: vec![format!("output:{turn}")],
             ids: vec![format!("id-{turn}")],
         }],
+        fence_generation: None,
     }
 }
 
@@ -127,6 +129,7 @@ pub fn compact(v: &mut Vault, run: Id, turns: &[RowKey], note: Option<&str>) {
         run,
         turns: turns.to_vec(),
         note: note.map(String::from),
+        fence_generation: None,
     };
     let _: CompactAsked = v.owner(verbs::COMPACT, &args, home());
 }
