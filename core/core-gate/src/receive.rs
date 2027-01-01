@@ -1,42 +1,11 @@
-//! G7-receive: `Gate::receive` (step 2, 4.4 `receive` and its table of what an arriving unit
-//! makes this machine do; 4.5 "A machine that joins later"; seam 8, seam 11; step 3, 1.13; the
-//! second design, C.4 and D.7): Replica (form and signature of what arrives; what this machine may
-//! carry) -> for a signed act, the fold step -> the Store, with markers. It does not pass `call`:
-//! "the rules for content are not run again on it". And the other direction: what this machine
-//! sends a peer ([`Gate::units_for`]).
+//! Replica judges units against what their sender may carry. Signed acts are
+//! folded as a chain. Other rows are judged in order against an overlay, with
+//! a commit before overlapping writes and after catalogue changes.
 //!
-//! SEAM (keep the names and signatures): [`ReceiveReport`], [`Gate::receive`],
-//! [`Gate::units_for`].
-//!
-//! For hosts and tests (`pub`): [`exchange`] (one round both ways through a `MemoryPort`),
-//! [`exchange_until_quiet`] and its answer [`Exchanged`]; [`Gate::say_follows`] (this machine's
-//! own word of what it follows, Replica's `replica.follows`).
-//!
-//! For the builders of `open`, `call` and `tick` (`pub(crate)`):
-//! - [`fold_and_commit`]: signed acts with a batch of the caller's in ONE commit, through the
-//!   commit door (`commit::commit_acts_at`: the door folds `CommitPlan::acts` as one run, so a
-//!   chain made in one commit counts whole), each act's outcome given back;
-//! - [`handed::carriage_of`]: what a machine may carry by its Grants;
-//! - [`retry_held_now`]: the acts held aside whose wait has landed, folded in waves until none moves.
-//!
-//! How the units of one `receive` share commits (CHOICE, said in NOTES-G7-RECEIVE.md):
-//! - a run of signed acts is ONE commit (`fold_run` chains them), then one more commit per wave of
-//!   acts held aside that can now count (the second design, C.4 step 11);
-//! - a run of other units shares ONE commit: each is judged by Replica on the raw snapshot with the
-//!   units before it laid over it (`pending::RowRun`), and the run is committed early only when a
-//!   unit would carry a row onto a key an earlier unit's batch writes (the door applies the arriving
-//!   ops of a plan before its stamped batch, so that order would be wrong), and after a catalogue row
-//!   (the tables are built again before the rest is judged);
-//! - a unit that changes nothing on this machine is "known" and makes no commit and no receipt
-//!   (the second design, C.4 step 9: "identical rows and acts alone make deltas of zero").
-//!
-//! Every commit has a receipt with the end `Received` whose actor is the sending machine.
-//!
-//! On a copy that joins (J3): the first act that arrives is checked against the pin this copy
-//! answered (Vault's `check_first_act`), and the act that pairs it against its own answer
-//! (Machine's `check_own_pairing`); a view of the fold (`grant.grant`) that arrives in a rooted
-//! vault changes nothing (this machine's fold writes its own, VA-9); an intent with its outcome
-//! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
+//! A known unit alone leaves no receipt. A changed run has a Received receipt
+//! naming its sender. Content rules run on the originating call only.
+//! On a joining copy the first act must match its pin and the pairing must
+//! match its own answer. Rooted copies rebuild grant rows locally (VA-9).
 
 pub(crate) mod handed;
 pub use send::{Handing, Outgoing, OutgoingCursor, OutgoingView, Pass};
@@ -731,7 +700,7 @@ impl Gate {
         exchange: ReconnectExchange,
         units: Vec<Vec<u8>>,
         times: Times,
-        mut ask: Option<AskSender<'_>>,
+        ask: Option<AskSender<'_>>,
         at_home_phone_journal: bool,
     ) -> Result<ReplayStepReport, Refusal> {
         use ReconnectBlockReason::StaleExchange;
@@ -762,13 +731,8 @@ impl Gate {
             self.rewind(StaleExchange)?;
         } else {
             self.begin_reconnect(e, at_home_phone_journal)?;
-            let before = self.seq();
             let count = units.len();
-            receive = self.receive_and_publish(e.peer, units, times, &mut ask);
-            self.note_came_in(before);
-            if before != self.seq() {
-                self.notify_observing_ports(times);
-            }
+            receive = self.receive_and_publish(e.peer, units, times, ask);
             already_applied = count > 0 && receive.known == count;
             if let Some(r) = receive.refused.first() {
                 self.rewind(debt(r.why.clone()))?;
@@ -1342,13 +1306,7 @@ impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
-        let before = self.seq();
-        let report = self.receive_and_publish(from, units, times, &mut None);
-        self.note_came_in(before);
-        if self.seq() != before {
-            self.notify_observing_ports(times);
-        }
-        report
+        self.receive_and_publish(from, units, times, None)
     }
 
     /// [`Gate::receive`], with the way to ask the sending machine for the large bytes its rows name (need G3 on a
@@ -1356,13 +1314,7 @@ impl Gate {
     /// and the hash, bounded by this machine's two Settings for large bytes, and kept only when the whole is the
     /// bytes the hash names; a unit over the bound is refused before a byte is asked.
     pub fn receive_asking(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: AskSender<'_>) -> ReceiveReport {
-        let before = self.seq();
-        let report = self.receive_and_publish(from, units, times, &mut Some(ask));
-        self.note_came_in(before);
-        if self.seq() != before {
-            self.notify_observing_ports(times);
-        }
-        report
+        self.receive_and_publish(from, units, times, Some(ask))
     }
 
     /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row
@@ -1388,9 +1340,15 @@ impl Gate {
         from: MachineId,
         units: Vec<Vec<u8>>,
         times: Times,
-        ask: &mut Option<AskSender<'_>>,
+        mut ask: Option<AskSender<'_>>,
     ) -> ReceiveReport {
-        self.publish_after(|gate| gate.receive_through(from, units, times, ask))
+        let before = self.seq();
+        let report = self.publish_after(|gate| gate.receive_through(from, units, times, &mut ask));
+        self.note_came_in(before);
+        if self.seq() != before {
+            self.notify_observing_ports(times);
+        }
+        report
     }
 
     fn receive_through(

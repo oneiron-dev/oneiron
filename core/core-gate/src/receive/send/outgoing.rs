@@ -11,9 +11,8 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
+use core_replica::Unit;
 use core_replica::behind::{self, PeerWants, RowJudge, StoredBehind};
-use core_replica::versions_beside::{VersionBeside, VersionId, version_beside_key};
-use core_replica::{CarriedUse, Unit};
 use core_rows::store::{Row, RowKey, View, WholeView};
 use core_store::{Snapshot, Store};
 use core_vault::log::TABLE_ACT;
@@ -376,92 +375,6 @@ impl Gate {
     }
 }
 
-impl OutgoingView {
-    // The single-unit counterpart of send::filtered_counted. No Gate, write handle or
-    // signing key crosses the worker boundary. Keep the original key when a thin index or
-    // a version beside was projected in place of the stored row.
-    fn prepare(&self, snapshot: &Snapshot, unit: Unit, missed: &mut usize) -> Option<Unit> {
-        if super::carries_a_roster_row(&unit)
-            || (self.folded.rooted && super::is_view_of_the_fold(&unit))
-        {
-            return None;
-        }
-        match unit {
-            Unit::Catalogue(c) if self.folded.rooted => {
-                if let Some(pack) = core_pack::read_body(&c.row.body)
-                    && let Some(pins) = self.folded.pins.get(pack.name())
-                    && !core_pack::proved_by_installs(&c.key, &c.row, pins)
-                {
-                    let kept = crate::open::read_proved_catalogue(snapshot, pack.name())?;
-                    return core_pack::is_non_widening_over_proved(&c.key, &c.row, &kept, pins)
-                        .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)));
-                }
-                Some(Unit::Catalogue(c))
-            }
-            Unit::Row(_) | Unit::DeleteMark(_) => {
-                let named = self.name_uses(snapshot, unit);
-                *missed += usize::from(named.is_none());
-                named
-            }
-            _ => Some(unit),
-        }
-    }
-
-    fn name_uses(&self, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
-        let read = |key: &RowKey| -> Option<Vec<CarriedUse>> {
-            snapshot
-                .blobs_of_row(key)
-                .into_iter()
-                .map(|hash| {
-                    let len = self.store.blob_len(&hash).ok()??;
-                    Some(CarriedUse { hash, len })
-                })
-                .collect()
-        };
-        let with = match &unit {
-            Unit::Row(c) => &c.with,
-            Unit::DeleteMark(m) => &m.with,
-            _ => return Some(unit),
-        };
-        let mut beside = Vec::new();
-        for (key, _) in with {
-            if key.table == core_replica::TABLE_VERSION_BESIDE {
-                let uses = read(key)?;
-                if !uses.is_empty() {
-                    beside.push((key.clone(), uses));
-                }
-            }
-        }
-        Some(match unit {
-            Unit::Row(mut c) => {
-                let uses = if snapshot.get(&c.key).as_ref() == Some(&c.row) {
-                    read(&c.key)?
-                } else {
-                    let key = version_beside_key(&c.key, VersionId::of_row(&c.row));
-                    if snapshot
-                        .get(&key)
-                        .and_then(|r| r.read_in_form::<VersionBeside>().ok())
-                        .is_some_and(|v| v.key == c.key && v.row == c.row)
-                    {
-                        read(&key)?
-                    } else {
-                        Vec::new()
-                    }
-                };
-                if !uses.is_empty() {
-                    c = c.using(uses);
-                }
-                if !beside.is_empty() {
-                    c = c.using_beside(beside);
-                }
-                Unit::Row(c)
-            }
-            Unit::DeleteMark(m) if !beside.is_empty() => Unit::DeleteMark(m.using_beside(beside)),
-            _ => unit,
-        })
-    }
-}
-
 struct Lot<'a> {
     snapshot: &'a Snapshot,
     view: &'a OutgoingView,
@@ -511,9 +424,15 @@ impl Lot<'_> {
         {
             return true;
         }
-        self.view
-            .prepare(self.snapshot, unit, &mut self.missed)
-            .is_none_or(|unit| self.push(&unit))
+        super::prepare(
+            &self.view.store,
+            &self.view.folded,
+            self.snapshot,
+            unit,
+            None,
+            &mut self.missed,
+        )
+        .is_none_or(|unit| self.push(&unit))
     }
 
     fn send_acts(&mut self, acts: &mut IntoIter<Unit>) -> bool {

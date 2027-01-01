@@ -5,9 +5,11 @@ use core_base::{
     Id, Purpose,
     register::{Name, Refusal},
 };
-use core_checkin::{AskId, AskRow, Here};
+use core_checkin::{AskId, AskPlan, AskRow, AskTo, Asker, Here, Ladder};
+use core_decls::grant::{Holder, HolderKind};
 use core_line::{CallerHoldAnswer, Cap, HoldAnswer, HoldRequest, LineCount, LineId, LineRow};
 use core_pack_api::body::BudgetHit;
+use core_people::{PersonId, PersonKind};
 use core_rows::{
     scope::Place,
     store::{Batch, Draft, Expected, Op, RowKey, View, Want},
@@ -352,87 +354,93 @@ fn identity(hit: &RowKey) -> (Id, Id) {
         Id::of(PURPOSE, &[b"acknowledge", &hit.key]),
     )
 }
-/// Attributes an Owner-reviewed Check-in ask to its real originating person with full CK-2 safety:
-/// an Owner originating the act uses `AskTo::OwnProof(owner)` (rung 0 `Owners([owner])`, optional
-/// rung 1 `OtherOwners(others)`), an Agent or non-Owner Member uses `AskTo::Ladder` to `Owners`,
-/// and only a truly non-person act falls back to `(PersonId(machine), PersonKind::Agent)`.
+/// CK-2 permits own proof only for an actual originating owner. The machine
+/// fallback cannot self-approve, even if its id coincides with an owner.
 pub(crate) fn owner_or_ladder_ask(
-    originating: Option<(core_people::PersonId, core_people::PersonKind)>,
+    originating: Option<(PersonId, PersonKind)>,
     machine: Id,
-    owners: Vec<core_people::PersonId>,
-) -> (
-    core_people::PersonId,
-    core_people::PersonKind,
-    core_checkin::AskTo,
-    core_checkin::Ladder,
-) {
-    use core_checkin::{AskTo, Rung, RungKind};
-    match originating {
-        Some((person, kind)) if owners.contains(&person) => {
-            let mut rungs = vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![person],
-                waits_ms: None,
-            }];
-            let others: Vec<_> = owners.into_iter().filter(|p| *p != person).collect();
-            if !others.is_empty() {
-                rungs.push(Rung {
-                    kind: RungKind::OtherOwners,
-                    people: others,
-                    waits_ms: None,
-                });
-            }
-            (
-                person,
-                kind,
-                AskTo::OwnProof(person),
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
-        Some((person, kind)) => {
-            let rungs = if owners.is_empty() {
-                Vec::new()
-            } else {
-                vec![Rung {
-                    kind: RungKind::Owners,
-                    people: owners,
-                    waits_ms: None,
-                }]
-            };
-            (
-                person,
-                kind,
-                AskTo::Ladder,
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
-        None => {
-            let rungs = if owners.is_empty() {
-                Vec::new()
-            } else {
-                vec![Rung {
-                    kind: RungKind::Owners,
-                    people: owners,
-                    waits_ms: None,
-                }]
-            };
-            (
-                core_people::PersonId(machine),
-                core_people::PersonKind::Agent,
-                AskTo::Ladder,
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
+    mut owners: Vec<PersonId>,
+) -> (PersonId, PersonKind, AskTo, Ladder) {
+    use core_checkin::{Rung, RungKind};
+    let (person, kind) = originating.unwrap_or((PersonId(machine), PersonKind::Agent));
+    let mut rungs = Vec::new();
+    let (to, remaining) = if originating.is_some() && owners.contains(&person) {
+        rungs.push(Rung {
+            kind: RungKind::Owners,
+            people: vec![person],
+            waits_ms: None,
+        });
+        owners.retain(|owner| *owner != person);
+        (AskTo::OwnProof(person), RungKind::OtherOwners)
+    } else {
+        (AskTo::Ladder, RungKind::Owners)
+    };
+    if !owners.is_empty() {
+        rungs.push(Rung {
+            kind: remaining,
+            people: owners,
+            waits_ms: None,
+        });
     }
+    let ladder = Ladder {
+        rungs,
+        skipped: Vec::new(),
+    };
+    (person, kind, to, ladder)
+}
+
+pub(crate) fn confirm_by_hand(to: AskTo) -> AskPlan {
+    use core_checkin::{Mode, ProofKind, ProofWanted, Silence};
+    AskPlan {
+        to,
+        proof: ProofWanted {
+            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+            quorum: None,
+            window_ms: None,
+        },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    }
+}
+
+/// Budget reviews and unknown sends attribute the ask to the first member
+/// in actor/beneficiary order, then any named person, then the retry initiator.
+pub(crate) fn owner_review(
+    gate: &Gate,
+    actor: &Holder,
+    for_whom: &Holder,
+    again_by: Option<Id>,
+    run: Option<Id>,
+) -> (Asker, AskPlan, Ladder) {
+    let people = &gate.folded.people;
+    let actor_id = actor.person_id();
+    let beneficiary = for_whom.person_id();
+    let originating = [actor_id, beneficiary]
+        .into_iter()
+        .flatten()
+        .find(|id| people.is_in(&PersonId(*id)))
+        .or(actor_id)
+        .or(beneficiary)
+        .or(again_by)
+        .map(|id| {
+            let person = PersonId(id);
+            (person, people.kind(&person).unwrap_or(PersonKind::Agent))
+        });
+    let (person, kind, to, ladder) =
+        owner_or_ladder_ask(originating, gate.machine, gate.folded.owners().to_vec());
+    let asker = Asker {
+        person,
+        kind,
+        lineage: BTreeSet::new(),
+        run,
+        fork: None,
+        pack: (actor.kind == HolderKind::Pack).then_some(actor.id),
+        slot: None,
+        longer_wait_ms: None,
+        cutoff: None,
+    };
+    (asker, confirm_by_hand(to), ladder)
 }
 
 fn review(
@@ -442,7 +450,7 @@ fn review(
     place: Place,
     times: Times,
 ) -> Result<(AskId, Batch), Refusal> {
-    use core_checkin::{Act, AskPlan, Asker, Mode, ProofKind, ProofWanted, Silence, classes};
+    use core_checkin::{Act, classes};
     let (held_act, effect) = identity(hit);
     let act = Act {
         held_act,
@@ -457,53 +465,7 @@ fn review(
         owner_own: None,
         statutory_request: false,
     };
-    let originating = header
-        .actor
-        .person_id()
-        .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
-        .or_else(|| {
-            header
-                .for_whom
-                .person_id()
-                .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
-        })
-        .or_else(|| header.actor.person_id())
-        .or_else(|| header.for_whom.person_id())
-        .map(|id| {
-            let person = core_people::PersonId(id);
-            let kind = gate
-                .folded
-                .people
-                .kind(&person)
-                .unwrap_or(core_people::PersonKind::Agent);
-            (person, kind)
-        });
-    let (person, kind, to, ladder) =
-        owner_or_ladder_ask(originating, gate.machine, gate.folded.owners().to_vec());
-    let pack =
-        (header.actor.kind == core_decls::grant::HolderKind::Pack).then_some(header.actor.id);
-    let plan = AskPlan {
-        to,
-        proof: ProofWanted {
-            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: vec![],
-    };
-    let asker = Asker {
-        person,
-        kind,
-        lineage: BTreeSet::new(),
-        run: None,
-        fork: None,
-        pack,
-        slot: None,
-        longer_wait_ms: None,
-        cutoff: None,
-    };
+    let (asker, plan, ladder) = owner_review(gate, &header.actor, &header.for_whom, None, None);
     let here = Here {
         machine: gate.machine,
         copy: gate.copy.storage,
@@ -810,7 +772,6 @@ use crate::{
     judge,
     tick::CoreCommit,
 };
-use core_decls::grant::Holder;
 use core_pack_api::{
     ActContext, ActorClass, HookAt, HookOutcome, HookPoint, HostMoment, Phase, Pin,
     body::SettingsInForce,

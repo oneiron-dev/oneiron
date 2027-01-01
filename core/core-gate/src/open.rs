@@ -1,43 +1,6 @@
-//! G6-open: `Gate::open` (step 2, 4.4 `open` and 4.5): Secret (the key for the files) -> Store
-//! (open, check the format stamp) -> the catalogue rows -> the tables of declarations, handed to
-//! each notion -> the fold step over the log -> the table of verbs for the bodies this machine
-//! has. On an empty store it writes the first commit, and the rooting commit of the start given.
-//!
-//! SEAM (keep the names and signatures): [`StoreAt`], [`Start`], [`OpenArgs`], [`Gate::open`],
-//! [`Gate::root`], [`rebuild_tables`].
-//!
-//! The order of `open` (step 2, 4.4 and 4.5; the second design, C.1):
-//! 1. the build: the core's own declaration, checked (`tables::core_decl`);
-//! 2. Secret gives the key for the files (`Keystore::file_key`), the Store opens (writer lock,
-//!    format stamp; a second open of a folder is refused with the Store's word);
-//! 3. the catalogue rows -> the tables of declarations (`tables::open_tables_from`: an installed
-//!    pack that clashes is left out and the vault still opens) -> the table of verbs;
-//! 4. on an empty store only: the first commit ([`first_commit`]), the same in every start;
-//! 5. the tables and the table of verbs again from the catalogue as it is now, each notion handed
-//!    its table (`commit::set_kinds`): [`rebuild_tables`];
-//! 6. the folded state (`Folded::at_open`: from the log when the store holds a vault id, else from
-//!    the rows), the copy state (`core_replica::copies::copy_state`), this machine and its key;
-//! 7. on a store that was not empty: what Setting and Schedule ask of every later open
-//!    (`keys_new_in_build`, `arm_jobs_in_force`), in one commit, only when it writes something;
-//! 8. on an empty store with start A or B: the rooting commit ([`Gate::root`]).
-//!
-//! For the builders of `call`, `tick` and `receive` (all `pub(crate)` unless said):
-//! - [`rebuild_tables`]: after the marker `pack.rebuild_verb_table` (an install, a switch, a removal);
-//! - [`vault_place`]: the one place of the vault's own rows (TRIAL[gate-g4-10]);
-//! - [`fresh_bytes`]: 32 bytes no one can foresee, drawn through Secret;
-//! - [`read_local`], [`LocalRow`]: the Gate's own row of this copy (storage id, how it was made,
-//!   the account of start B, this machine's id once it has a profile);
-//! - [`Gate::open_report`] (`pub`): what the tables of this open left out, and how the vault stands.
-//!
-//! Beside the seam (J3, `pub`): [`OpenArgs::new`] and its builder methods; what `OpenArgs` lacks
-//! (a source of fresh bytes, the first person's kind, our host's key, the recovery root) through
-//! [`OpenExtra`] and [`OpenRequest`] (a struct literal of `OpenArgs` keeps building), opened with
-//! [`Gate::open_request`]; [`Gate::answer_pairing`]: the joining machine's side of a pairing.
-//! Beside it (join B, `pub`): `Gate::bring_in_archive` (`open/bring_in.rs`), the owner's archive
-//! brought into an empty copy; and for `receive` (`pub(crate)`): [`arm_jobs_here`].
-//! [`Gate::open_existing`] (`pub`): the same open for a vault made and rooted before; it makes
-//! nothing (no file key on a miss, no first commit, no rooting) and refuses under the writer lock.
-//! A restarted copy loads its reconnect fence before Run may reclaim any earlier worker.
+//! Opening an empty store writes the first commit, then roots the vault for starts A and B.
+//! On restart, the reconnect fence must be loaded before Run can reclaim earlier work.
+//! [`Gate::open_existing`] refuses an empty or unrooted vault under the writer lock.
 
 mod bring_in;
 mod first_commit;
@@ -261,7 +224,6 @@ impl OpenRequest {
         self.extra.recovery_root = root;
         self
     }
-    /// The open with [`OpenExtra::line_raise_allowed`] as given.
     pub fn line_raise_allowed(mut self, allowed: bool) -> OpenRequest {
         self.extra.line_raise_allowed = allowed;
         self
@@ -270,10 +232,6 @@ impl OpenRequest {
         Gate::open_request(self)
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Words, purposes, the names receipts of `open` carry, the format stamp
-// ---------------------------------------------------------------------------------------------
 
 /// The words a refusal of `open` and `root` can end in.
 pub mod words {
@@ -365,10 +323,6 @@ pub fn purposes() -> Vec<Purpose> {
 /// This build's format stamp, checked by the Store against the folder's stamp (ST-4).
 // TRIAL[gate-g6-3]: the design does not say what a build's format stamp is or when it changes; built one fixed line that names the core's version.
 pub const FORMAT_STAMP: &str = "oneiron core trial, core 0.0.1";
-
-// ---------------------------------------------------------------------------------------------
-// Values `open` makes and the other entries use
-// ---------------------------------------------------------------------------------------------
 
 opened! {
 /// The one place of the vault's own rows: the first commit's rows, the rooting's, the views of the
@@ -588,10 +542,6 @@ pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: Rec
 }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The entries
-// ---------------------------------------------------------------------------------------------
-
 impl std::ops::Deref for Gate {
     type Target = crate::host::ScheduleRules;
 
@@ -637,11 +587,9 @@ impl Gate {
             times,
         } = args;
 
-        // 1. The build. A core that declares a name twice, or a compiled pack that clashes with
-        // it, ends `open` here (step 2, 4.5 "Before any vault: the build").
+        // Reject a broken build before opening or creating any vault.
         let core = core_decl()?;
 
-        // 2. Secret, then the Store. The one write handle moves into the commit door.
         let (store, mut handle) = match &at {
             StoreAt::InMemory => Store::open_in_memory(),
             StoreAt::Folder(folder) => {
@@ -662,8 +610,6 @@ impl Gate {
         opening.refuse_empty(empty)?;
 
         ports.phase("gate_tables");
-        // 3. The tables from the catalogue as it is (on an empty store: the build alone), and the
-        // table of verbs for the bodies this machine has.
         let mut tables = open_tables_from(&core, &compiled, &view)?.tables;
         tables.line_raise_allowed = extra.line_raise_allowed;
         // The bytes this program holds of the packs' files: what each linked body was built with, by their hash.
@@ -719,25 +665,21 @@ impl Gate {
         // And so are the names of the files it writes.
         commit::name_store_files(&mut gate);
 
-        // 4. The first commit, the same in all three starts.
         if empty {
             first_commit::write(&mut gate, &core, &start, &first_person, &extra, times)?;
-            // 5. The tables again from the catalogue as it is now, handed to each notion.
             rebuild_with(&mut gate, &core)?;
         } else {
-            // 5. Nothing was committed since step 3 built the tables: those are handed to each notion.
             let tables = gate.tables.clone();
             commit::set_kinds(&mut gate, kinds_for_store(&tables))?;
         }
 
-        // 6. Everything read back: the folded state, the copy, this machine and its key.
         gate.ports.phase("gate_fold");
         read_back(&mut gate, times)?;
         // The existing-only open refuses a vault with no root here, before upkeep or a rooting.
         opening.refuse_unrooted(&gate.folded)?;
 
         gate.ports.phase("gate_upkeep");
-        // 7. A saved cut is progress, never permission to act on this link.
+        // A saved cut is progress, never permission to act on this link.
         let saved_reconnect = gate.open_reconnect(times, empty)?;
         if !empty {
             // N4=B: recover durably committed group-commit outcomes, cursor, policy epochs, and
@@ -769,10 +711,8 @@ impl Gate {
             }
         }
 
-        // 8. The rooting commit of start A or B, in the same open. A store whose first commit was made for start A
-        // or B and that holds no root yet (an earlier open's rooting was refused, or the process ended before it)
-        // is rooted by this open: an open of start A or B ends rooted or with the rooting's refusal, never Ok
-        // with no root. Starts C and `Joining` root nothing, on an empty store and on a later open.
+        // A crash can leave the first commit without its root. Only starts A and B
+        // resume rooting, and only with the start recorded by that first commit.
         if matches!(start, Start::OwnersKey | Start::HostedFor { .. }) {
             let start = if empty {
                 Some(start)
@@ -830,30 +770,14 @@ impl Gate {
         times: Times,
     ) -> Result<PairingAnswer, Refusal> {
         let view = self.store.snapshot();
-        let local = read_local(&view);
-        let joining = local
-            .as_ref()
-            .is_none_or(|l| l.made_with == MadeWith::Joining);
-        if !joining
-            || self.folded.rooted
-            || core_people::person::part_from_rows(&view)
-                .first_person()
-                .is_some()
-        {
-            return Err(Refusal::new(
-                words::NOT_A_JOINING_COPY,
-                "only a copy that joins later, before it holds a vault, answers a pairing",
-            ));
-        }
+        let machine = self.joining_machine(&view)?;
         // A second answer (a link lost, shown again, or after a restart before the log arrives)
         // keeps the key, so the machine keeps its id.
         let kept_from_row = read_machine_key(&view)
-            .filter(|k| local.as_ref().and_then(|l| l.machine) == Some(MachineId::of_key(k).0))
+            .filter(|k| machine == Some(MachineId::of_key(k).0))
             .map(|k| KeyHandle(k.id()))
             .filter(|k| self.keystore.holds(k));
-        let kept = local
-            .as_ref()
-            .and_then(|l| l.machine)
+        let kept = machine
             .and(self.signing_key)
             .filter(|k| self.keystore.holds(k))
             .or(kept_from_row);
@@ -876,13 +800,23 @@ impl Gate {
         times: Times,
     ) -> Result<PairingAnswer, Refusal> {
         let view = self.store.snapshot();
-        let local = read_local(&view);
-        let joining = local
+        self.joining_machine(&view)?;
+        if !self.keystore.holds(&key) {
+            return Err(Refusal::new(
+                crate::words::NO_KEY_HERE,
+                "the named signing key is not kept in this keystore",
+            ));
+        }
+        self.finish_answer_pairing(&view, offer, key, device, times)
+    }
+
+    fn joining_machine(&self, view: &dyn View) -> Result<Option<Id>, Refusal> {
+        let local = read_local(view);
+        if local
             .as_ref()
-            .is_none_or(|l| l.made_with == MadeWith::Joining);
-        if !joining
+            .is_some_and(|row| row.made_with != MadeWith::Joining)
             || self.folded.rooted
-            || core_people::person::part_from_rows(&view)
+            || core_people::person::part_from_rows(view)
                 .first_person()
                 .is_some()
         {
@@ -891,13 +825,7 @@ impl Gate {
                 "only a copy that joins later, before it holds a vault, answers a pairing",
             ));
         }
-        if !self.keystore.holds(&key) {
-            return Err(Refusal::new(
-                crate::words::NO_KEY_HERE,
-                "the named signing key is not kept in this keystore",
-            ));
-        }
-        self.finish_answer_pairing(&view, offer, key, device, times)
+        Ok(local.and_then(|row| row.machine))
     }
 
     fn finish_answer_pairing(
@@ -1338,23 +1266,7 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let mut batch = over.take_in(new_keys);
     batch = batch.and(over.take_in(projection));
     batch = batch.and(over.take_in(moved));
-    let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
-    let in_force = in_force_at_vault(&over, keys, &jobs)?;
-    let home = arms_as_home(gate);
-    let arming = core_schedule::Arming {
-        now: times.recording,
-        place: vault_place(),
-        this_copy: gate.copy.storage,
-        armed_by: None,
-    };
-    let (armed, _refused) = core_schedule::arm_jobs_in_force_best_effort_with_zones(
-        &over,
-        &jobs,
-        &in_force,
-        &arming,
-        home,
-        &gate.known_zones,
-    );
+    let armed = arm_installed_jobs(gate, &over, times)?;
     batch = batch.and(over.take_in(armed));
     // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
@@ -1416,40 +1328,25 @@ pub(crate) fn grant_rows_missing(gate: &Gate) -> Batch {
     core_grant::rows::rewrite_rows(&gate.store.snapshot(), &gate.folded.grant, &vault_place())
 }
 
-/// Does this machine arm the jobs wanted once in the vault? Card T13: only the home in force by
-/// Machine's part (`effective_home`: the pick; with none, the machine that made the vault while
-/// it is in). With no home in force NO machine arms them, as no machine claims them at the tick
-/// (`tick::due::home_in_force`, which also reads Replica's hand-over).
+/// Open and receive use the effective home. Claiming a job at tick
+/// additionally requires that Replica's hand-over permits it (T13).
 pub(crate) fn arms_as_home(gate: &Gate) -> bool {
     gate.folded.machine.effective_home() == Some(MachineId(gate.machine))
 }
 
-/// The jobs in force armed on this machine as the home it now is (Schedule's `arm_jobs_in_force`,
-/// a job armed already left as it is), in one commit when it arms anything. A job wanted once in
-/// the vault has its row on the home machine only and a due row never travels (step 3, 1.12), so
-/// the machine an arriving pick makes the home arms it here: `receive` calls this after the
-/// commit of the acts that moved the home (join B; before, only `open` and the rebuild of the
-/// tables armed jobs, so a home-only job ran on no machine until the new home was opened again).
+fn arm_installed_jobs(gate: &Gate, view: &dyn View, times: Times) -> Result<Batch, Refusal> {
+    let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
+    let (batch, _) =
+        crate::tick::due::arm_jobs(gate, view, &jobs, times.recording, arms_as_home(gate))?;
+    Ok(batch)
+}
+
+/// Due rows never travel. When a home pick arrives, the new home arms
+/// its jobs immediately so they can run before the next open.
 // TRIAL[gate-jb-7]: step 3, 1.12 arms "in the commit that makes the job due"; the pick arrives in the commit of its acts and the arming is the next commit of the same receive; the old home's row is not disarmed (Run refuses its claim there: `run.home_machine_only`).
 pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Receipt>, Refusal> {
     let view = gate.store.snapshot();
-    let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
-    let in_force = in_force_at_vault(&view, &gate.tables.keys, &jobs)?;
-    let home = arms_as_home(gate);
-    let arming = core_schedule::Arming {
-        now: times.recording,
-        place: vault_place(),
-        this_copy: gate.copy.storage,
-        armed_by: None,
-    };
-    let (batch, _refused) = core_schedule::arm_jobs_in_force_best_effort_with_zones(
-        &view,
-        &jobs,
-        &in_force,
-        &arming,
-        home,
-        &gate.known_zones,
-    );
+    let batch = arm_installed_jobs(gate, &view, times)?;
     if batch.is_empty() {
         return Ok(None);
     }
@@ -1469,6 +1366,12 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
     Ok(Some(commit::commit_at(gate, plan, times)?.receipt))
 }
 
+fn home_without_pairing(gate: &Gate, view: &dyn View) -> bool {
+    crate::tick::due::home_in_force(gate, view)
+        && read_local(view)
+            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
+}
+
 /// Rooting alone adds no peer. Use the Home in force and every machine in the
 /// fold (even a removed one), not the start requested on this open.
 pub(crate) fn sole_local_copy(gate: &Gate) -> bool {
@@ -1476,9 +1379,7 @@ pub(crate) fn sole_local_copy(gate: &Gate) -> bool {
     let machines = &gate.folded.machine;
     gate.copy.joined
         && machines.all_machines().iter().all(|m| m.0 == gate.machine)
-        && crate::tick::due::home_in_force(gate, &view)
-        && read_local(&view)
-            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
+        && home_without_pairing(gate, &view)
         && view.scan(&core_replica::TABLE_PEER, &[]).is_empty()
 }
 
@@ -1487,11 +1388,7 @@ pub(crate) fn sole_local_copy(gate: &Gate) -> bool {
 /// earlier-boot try. Any saved reconnect fence or open try keeps it fenced.
 fn clean_paired_home_reopen(gate: &Gate) -> bool {
     let view = gate.store.snapshot();
-    gate.copy.joined
-        && crate::tick::due::home_in_force(gate, &view)
-        && read_local(&view)
-            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
-        && core_run::open_tries(&view).is_empty()
+    gate.copy.joined && home_without_pairing(gate, &view) && core_run::open_tries(&view).is_empty()
 }
 
 /// Only a sole local restart or an eligible, reconciled lane may enter. Each
@@ -1559,36 +1456,9 @@ pub(crate) fn after_restart(gate: &mut Gate, times: Times) -> Result<usize, Refu
     }
 }
 
-/// Where and when a move of Run's is made at `open`.
 pub(crate) fn run_here(gate: &Gate, times: Times) -> core_run::Here {
-    core_run::Here {
-        machine: MachineId(gate.machine),
-        copy: gate.copy,
-        now: times.recording,
-    }
+    crate::tick::due::run_here(gate, times.recording)
 }
-
-/// The values in force at the vault of the keys the jobs name, for an arming at `open`. A key
-/// the table does not declare is left out; Schedule refuses the job that needs it.
-fn in_force_at_vault(
-    view: &dyn View,
-    keys: &core_setting::KeyTable,
-    jobs: &core_base::register::Register<core_decls::schedule::JobDecl>,
-) -> Result<core_schedule::InForce, Refusal> {
-    let named = jobs.iter().flat_map(|job| job.what.keys());
-    let mut out = core_schedule::InForce::new();
-    for key in named {
-        if keys.get(&key).is_some() {
-            let v = core_setting::value_in_force(view, keys, &key, &core_setting::ReadAt::vault())?;
-            out.insert(key, v.value);
-        }
-    }
-    Ok(out)
-}
-
-// ---------------------------------------------------------------------------------------------
-// What `open` learned, for a host
-// ---------------------------------------------------------------------------------------------
 
 /// What the tables of this open left out, and how the vault stands on this copy.
 #[derive(Clone, Debug)]

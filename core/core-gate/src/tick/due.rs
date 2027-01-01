@@ -163,23 +163,31 @@ pub(crate) fn jobs_here(gate: &Gate, core_jobs: &[CoreJob]) -> Register<JobDecl>
     b.close()
 }
 
-/// Schedule's `arm_jobs_in_force_best_effort_with_zones` for the jobs that may run here, with the
-/// values in force at the vault of the keys they name (a key the tables do not declare is left
-/// out: Schedule refuses the job that needs it). A job wanted once in the vault is armed only on
-/// the home machine. Each job stands alone so one refusal does not stop sibling jobs from arming.
 pub(super) fn arm_jobs_in_force(
     gate: &Gate,
     pass: &Pass<'_>,
 ) -> Result<(Batch, Vec<Refusal>), Refusal> {
     let view = gate.store.snapshot();
     let jobs = jobs_here(gate, pass.core_jobs);
-    let in_force = in_force_at_vault(gate, &view, jobs.iter().map(|j| &j.what))?;
+    arm_jobs(gate, &view, &jobs, pass.times.recording, home_in_force(gate, &view))
+}
+
+/// A refused job must not keep its siblings from being armed. On open
+/// the view includes pending settings, so it cannot be read from the Gate.
+pub(crate) fn arm_jobs(
+    gate: &Gate,
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    now: Moment,
+    home: bool,
+) -> Result<(Batch, Vec<Refusal>), Refusal> {
+    let in_force = in_force_at_vault(gate, view, jobs.iter().map(|j| &j.what))?;
     Ok(core_schedule::arm_jobs_in_force_best_effort_with_zones(
-        &view,
-        &jobs,
+        view,
+        jobs,
         &in_force,
-        &vault_arming(gate, pass),
-        home_in_force(gate, &view),
+        &vault_arming(gate, now),
+        home,
         &gate.known_zones,
     ))
 }
@@ -199,8 +207,8 @@ fn in_force_at_vault<'a>(gate: &Gate, view: &dyn View, jobs: impl Iterator<Item 
 }
 
 /// The core's arming of a job about nothing, at the vault's own level, by this copy.
-fn vault_arming(gate: &Gate, pass: &Pass<'_>) -> core_schedule::Arming {
-    core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None }
+fn vault_arming(gate: &Gate, now: Moment) -> core_schedule::Arming {
+    core_schedule::Arming { now, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None }
 }
 
 /// Need COACH-JOB-SWITCH, once a tick before what is due is read: the rows of a job switched off are disarmed and a
@@ -220,7 +228,7 @@ fn follow_switches(gate: &mut Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl
         &view,
         jobs,
         &in_force,
-        &vault_arming(gate, pass),
+        &vault_arming(gate, pass.times.recording),
         home_in_force(gate, &view),
         &gate.known_zones,
     );

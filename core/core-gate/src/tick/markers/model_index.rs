@@ -249,20 +249,8 @@ impl Gate {
                 return None;
             }
         }
-        let facts = Facts {
-            path: &proved.path,
-            vault: proved.vault,
-            owner: proved.owner,
-            machines: &self.folded.machine,
-        };
-        let vector = proved
-            .registry
-            .with_channel(proved.channel, &facts, |transport, _| {
-                transport_admitted(destination, transport)
-                    .then(|| installed.embed_question(question, within_ms))
-            })
-            .flatten()
-            .flatten()?;
+        let vector =
+            proved.with_session(self, |_| installed.embed_question(question, within_ms))?;
         let usable = !vector.is_empty() && vector.iter().all(|x| x.is_finite());
         usable.then(|| (vector, installed.space()))
     }
@@ -307,7 +295,7 @@ fn ready_embedder(gate: &Gate) -> Option<BoundEmbedderReady> {
     let owner = proved.owner;
     let destination = proved.destination;
     let binding_gen = proved.binding_gen;
-    let session_gen = proved_session(gate, proved)?;
+    let session_gen = proved.with_session(gate, Some)?;
     let space = installed.space();
     Some(BoundEmbedderReady {
         embedder: installed,
@@ -468,7 +456,11 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
         deferrals: gate.index_embedder.deferred_no_answer.changes(),
         witnesses: gate.index_embedder.stale_witnesses.changes(),
     };
-    let mut looked = gate.index_embedder.runnable_looked.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut looked = gate
+        .index_embedder
+        .runnable_looked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if let Some((before, runnable)) = looked.as_ref()
         && *before == look
     {
@@ -513,6 +505,53 @@ impl BoundEmbedderReady {
     }
 }
 
+struct VectorRequest {
+    embedder: Arc<dyn Embedder + Send + Sync>,
+    binding_gen: u64,
+    space: Id,
+    progress: u64,
+}
+
+impl VectorRequest {
+    fn begin(gate: &Gate, embedder: &dyn Embedder) -> Option<(ProvedEmbedder, Self)> {
+        let installed = gate.ports.embedder.clone()?;
+        if !std::ptr::addr_eq(
+            installed.as_ref() as *const dyn Embedder,
+            embedder as *const dyn Embedder,
+        ) {
+            return None;
+        }
+        let proved = prove_embedder_channel(gate, &installed)?;
+        // Capture progress before handing over text so a concurrent answer is never missed.
+        let request = Self {
+            binding_gen: proved.binding_gen,
+            space: installed.space(),
+            progress: installed.progress()?,
+            embedder: installed,
+        };
+        Some((proved, request))
+    }
+
+    fn request(
+        &self,
+        gate: &Gate,
+        session_gen: Id,
+        marker: &Marker,
+        witness: &LiveWitness,
+    ) -> Option<DeferredVectorWork> {
+        let asked = DeferredVectorWork {
+            binding_gen: self.binding_gen,
+            session_gen,
+            space: self.space,
+            progress: self.progress,
+            marker_token: marker.token,
+            text_version: witness.text_version,
+            source_version: witness.source_version,
+        };
+        (gate.index_embedder.deferred_no_answer.get(&marker.key) != Some(&asked)).then_some(asked)
+    }
+}
+
 /// Drains one `WORK_VECTOR` marker only through the bound installed embedder, exact live source
 /// revision, and admitted model route; returns `Ok(None)` without calling `embed` when unbound,
 /// unattested, route-blocked, stale, or deferred after `NoAnswer`.
@@ -522,29 +561,21 @@ pub(super) fn vector_one_bound(
     embedder: &dyn Embedder,
     times: Times,
 ) -> Result<Option<CommitDone>, Refusal> {
-    let Some(installed) = gate.ports.embedder.clone() else {
-        return Ok(None);
-    };
-    if !std::ptr::addr_eq(
-        installed.as_ref() as *const dyn Embedder,
-        embedder as *const dyn Embedder,
-    ) {
-        return Ok(None);
-    }
-    let Some(proved) = prove_embedder_channel(gate, &installed) else {
-        return Ok(None);
-    };
-    let destination = proved.destination;
-    let binding_gen = proved.binding_gen;
-    let space = installed.space();
-    // Read before the text is handed over: an answer that comes in from here on is not missed.
-    let Some(progress) = installed.progress() else {
+    let Some((proved, fill)) = VectorRequest::begin(gate, embedder) else {
         return Ok(None);
     };
     let snap = gate.store.snapshot();
     let source = {
         let feed = FeedRecency::of(gate);
-        resolve_live_source(gate, &snap, marker, proved.owner, destination, times, &feed)
+        resolve_live_source(
+            gate,
+            &snap,
+            marker,
+            proved.owner,
+            proved.destination,
+            times,
+            &feed,
+        )
     };
     let witness = match source {
         IndexSourceState::NothingOwed => {
@@ -557,47 +588,19 @@ pub(super) fn vector_one_bound(
         IndexSourceState::Blocked => return Ok(None),
         IndexSourceState::Live(witness) => witness,
     };
-    let facts = Facts {
-        path: &proved.path,
-        vault: proved.vault,
-        owner: proved.owner,
-        machines: &gate.folded.machine,
-    };
-    let Some((asked, filled)) = proved
-        .registry
-        .with_channel(proved.channel, &facts, |transport, session_gen| {
-            if !transport_admitted(destination, transport) {
-                return None;
-            }
-            let asked = DeferredVectorWork {
-                binding_gen,
-                session_gen,
-                space,
-                progress,
-                marker_token: marker.token,
-                text_version: witness.text_version,
-                source_version: witness.source_version,
-            };
-            if gate.index_embedder.deferred_no_answer.get(&marker.key) == Some(&asked) {
-                return None;
-            }
-            Some((asked, vector_fill(&snap, &marker.key, installed.as_ref())))
-        })
-        .flatten()
-    else {
+    let Some((asked, filled)) = proved.with_session(gate, |session| {
+        let asked = fill.request(gate, session, marker, &witness)?;
+        Some((
+            asked,
+            vector_fill(&snap, &marker.key, fill.embedder.as_ref()),
+        ))
+    }) else {
         return Ok(None);
     };
     let commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
-    let commit = match filled {
-        VectorFill::Filled(mut batch) => {
-            append_expects(&mut batch, witness.expects);
-            commit.batch(batch)
-        }
-        VectorFill::NothingOwed => {
-            let mut batch = Batch::new();
-            append_expects(&mut batch, witness.expects);
-            commit.batch(batch)
-        }
+    let mut batch = match filled {
+        VectorFill::Filled(batch) => batch,
+        VectorFill::NothingOwed => Batch::new(),
         VectorFill::NoAnswer => {
             gate.index_embedder
                 .deferred_no_answer
@@ -605,7 +608,8 @@ pub(super) fn vector_one_bound(
             return Ok(None);
         }
     };
-    let done = land(gate, commit, times)?;
+    append_expects(&mut batch, witness.expects);
+    let done = land(gate, commit.batch(batch), times)?;
     clear_marker_state(gate, &marker.key);
     Ok(Some(done))
 }
@@ -624,21 +628,7 @@ pub(super) fn vector_batch_bound<'a>(
     embedder: &dyn Embedder,
     times: Times,
 ) -> Result<Option<(CommitDone, usize)>, BatchFailure<'a>> {
-    let Some(installed) = gate.ports.embedder.clone() else {
-        return Ok(None);
-    };
-    if !std::ptr::addr_eq(
-        installed.as_ref() as *const dyn Embedder,
-        embedder as *const dyn Embedder,
-    ) {
-        return Ok(None);
-    }
-    let Some(proved) = prove_embedder_channel(gate, &installed) else {
-        return Ok(None);
-    };
-    let destination = proved.destination;
-    let space = installed.space();
-    let Some(progress) = installed.progress() else {
+    let Some((proved, fill)) = VectorRequest::begin(gate, embedder) else {
         return Ok(None);
     };
     let snap = gate.store.snapshot();
@@ -646,7 +636,15 @@ pub(super) fn vector_batch_bound<'a>(
     let mut cleared = Vec::new();
     let mut live = Vec::new();
     for marker in markers {
-        match resolve_live_source(gate, &snap, marker, proved.owner, destination, times, &feed) {
+        match resolve_live_source(
+            gate,
+            &snap,
+            marker,
+            proved.owner,
+            proved.destination,
+            times,
+            &feed,
+        ) {
             IndexSourceState::NothingOwed => cleared.push(marker),
             IndexSourceState::Blocked => {}
             IndexSourceState::Live(witness) => live.push((marker, witness)),
@@ -654,44 +652,22 @@ pub(super) fn vector_batch_bound<'a>(
     }
     drop(feed);
 
-    let facts = Facts {
-        path: &proved.path,
-        vault: proved.vault,
-        owner: proved.owner,
-        machines: &gate.folded.machine,
-    };
     let mut work = BTreeMap::new();
-    let Some(mut filled) = proved
-        .registry
-        .with_channel(proved.channel, &facts, |transport, session_gen| {
-            if !transport_admitted(destination, transport) {
-                return None;
-            }
-            let mut live_keys = Vec::with_capacity(live.len());
-            for (marker, witness) in live {
-                let asked = DeferredVectorWork {
-                    binding_gen: proved.binding_gen,
-                    session_gen,
-                    space,
-                    progress,
-                    marker_token: marker.token,
-                    text_version: witness.text_version,
-                    source_version: witness.source_version,
-                };
-                if gate.index_embedder.deferred_no_answer.get(&marker.key) == Some(&asked) {
-                    continue;
-                }
-                live_keys.push(marker.key.clone());
-                work.insert(marker.key.as_slice(), (marker, asked, witness.expects));
-            }
-            Some(core_memory::index::vector_fill_batch(
-                &snap,
-                &live_keys,
-                installed.as_ref(),
-            ))
-        })
-        .flatten()
-    else {
+    let Some(mut filled) = proved.with_session(gate, |session| {
+        let mut live_keys = Vec::with_capacity(live.len());
+        for (marker, witness) in live {
+            let Some(asked) = fill.request(gate, session, marker, &witness) else {
+                continue;
+            };
+            live_keys.push(marker.key.clone());
+            work.insert(marker.key.as_slice(), (marker, asked, witness.expects));
+        }
+        Some(core_memory::index::vector_fill_batch(
+            &snap,
+            &live_keys,
+            fill.embedder.as_ref(),
+        ))
+    }) else {
         return Ok(None);
     };
     for key in filled.no_answer {
@@ -817,20 +793,23 @@ fn prove_embedder_channel(
     })
 }
 
-fn proved_session(gate: &Gate, proved: ProvedEmbedder) -> Option<Id> {
-    let facts = Facts {
-        path: &proved.path,
-        vault: proved.vault,
-        owner: proved.owner,
-        machines: &gate.folded.machine,
-    };
-    let destination = proved.destination;
-    proved
-        .registry
-        .with_channel(proved.channel, &facts, |transport, session_gen| {
-            transport_admitted(destination, transport).then_some(session_gen)
-        })
-        .flatten()
+impl ProvedEmbedder {
+    /// Consume this single-use witness at the point bytes may leave the Gate.
+    fn with_session<T>(self, gate: &Gate, run: impl FnOnce(Id) -> Option<T>) -> Option<T> {
+        let facts = Facts {
+            path: &self.path,
+            vault: self.vault,
+            owner: self.owner,
+            machines: &gate.folded.machine,
+        };
+        self.registry
+            .with_channel(self.channel, &facts, |transport, session| {
+                if !transport_admitted(self.destination, transport) {
+                    return None;
+                }
+                run(session)
+            })?
+    }
 }
 
 fn resolve_live_source(

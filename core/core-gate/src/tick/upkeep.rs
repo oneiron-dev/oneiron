@@ -1,5 +1,7 @@
 //! Steps 7 and 8 of the tick: upkeep of the Store, and when to wake next.
 
+pub(super) mod cleanup;
+
 use super::due::this_copy;
 use super::waits::tries_here;
 use super::{Pass, words};
@@ -36,10 +38,7 @@ pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bo
 pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
     super::model_ids::give(gate, pass);
     super::markers::latch_stale_vector_markers(gate);
-    // Before the prune: no reader then holds the feed of the last standing access records that left.
-    super::standing_access::pass_the_last_page(gate, pass);
-    // Nor of the last lines that named a row of the Gate's own receipts.
-    super::peer_receipt_lines::pass_the_last_page(gate, pass);
+    cleanup::pass_last_pages(gate, pass);
     match feed_retention_ms(gate) {
         Ok(ms) => {
             if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {
@@ -48,9 +47,7 @@ pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         Err(r) => pass.refuse(r),
     }
-    // After the prune: the image written behind the last of them then holds no feed of them.
-    super::standing_access::compact_behind_the_last(gate, pass);
-    super::peer_receipt_lines::compact_behind_the_last(gate, pass);
+    cleanup::compact_after_prune(gate, pass);
     match super::number_in_force(gate, &crate::tables::keys::COMPACTION_THRESHOLD_BYTES, crate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES) {
         Ok(bytes) => {
             if let Err(r) = crate::commit::compact_past_image(gate, bytes) {
@@ -73,7 +70,6 @@ impl Gate {
     /// some are left).
     // TRIAL[gate-j2-18]: the design says `tick` is the host's clock and gives no way for a host to learn that a call owed work at once; `next_wake` names due rows only, so a held act answered between two ticks would wait for the next due row (a rung's wait: a day); built: this function, which a host calls after each call.
     pub fn owes_work(&self) -> bool {
-        use core_rows::store::View as _;
         let view = self.store.snapshot();
         // VA4, the tick's own first question: a vault that serves no more runs no step, so it owes none at once
         // (a host that follows this would otherwise tick in a loop over a marker that never drains).

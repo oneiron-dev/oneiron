@@ -6,6 +6,7 @@ mod outgoing;
 pub use outgoing::{Outgoing, OutgoingCursor, OutgoingView};
 
 use super::handed::peer_wants;
+use crate::folded::Folded;
 use crate::types::Times;
 use crate::Gate;
 use core_machine::MachineId;
@@ -16,7 +17,7 @@ use core_base::register::{Name, Refusal};
 use core_replica::versions_beside::{VersionBeside, VersionId, version_beside_key};
 use core_replica::{BytesBound, CarriedUse, Piece, Unit};
 use core_rows::store::{RowKey, View};
-use core_store::Snapshot;
+use core_store::{Snapshot, Store};
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,14 +48,11 @@ pub(crate) fn admitted_row_units(
         })
         .collect();
     let unread = gate.store.unread_so_far();
-    let units = filtered(gate, snapshot, units, None);
+    let (units, _) = filtered(gate, snapshot, units, None);
     if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
         return Vec::new();
     }
-    in_sending_order(units)
-        .iter()
-        .map(core_replica::encode)
-        .collect()
+    encode_ordered(units)
 }
 
 /// The encoded units this machine sends `peer` now, in the order of sending.
@@ -65,7 +63,14 @@ pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u
     if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
         return Vec::new();
     }
-    in_sending_order(units).iter().map(core_replica::encode).collect()
+    encode_ordered(units)
+}
+
+fn encode_ordered(units: Vec<Unit>) -> Vec<Vec<u8>> {
+    in_sending_order(units)
+        .iter()
+        .map(core_replica::encode)
+        .collect()
 }
 
 /// One hand-over to a peer: the encoded units, in the order of sending, the mark of the peer's wants they were judged
@@ -134,33 +139,42 @@ fn changes_after(
 pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Option<(u64, core_base::fingerprint::Id)>, owes: Option<&'static str>) -> Handing {
     let snapshot = gate.store.snapshot();
     let wants = peer_wants(gate, &snapshot, peer, times);
-    let mark = mark_with_kinds(&snapshot, core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants));
-    let full = |why: &'static str| {
-        let unread = gate.store.unread_so_far();
-        let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, &wants, None);
-        if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+    let mark = mark_with_kinds(
+        &snapshot,
+        core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants),
+    );
+    let scope = changes_after(gate, &snapshot, peer, mark, base, owes);
+    let changed = if let Ok(after) = scope {
+        if snapshot.fault().is_some() {
             return Handing::nothing("a page of the vault could not be read");
         }
-        Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked }, left_out }
+        let unread = gate.store.unread_so_far();
+        let keys = gate.store.feed_since(after)
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect();
+        if gate.store.unread_since(unread).is_some() {
+            return Handing::nothing("a page of the feed could not be read");
+        }
+        Some(keys)
+    } else {
+        None
     };
-    let after = match changes_after(gate, &snapshot, peer, mark, base, owes) {
-        Ok(after) => after,
-        Err(why) => return full(why),
-    };
-    if snapshot.fault().is_some() {
-        return Handing::nothing("a page of the vault could not be read");
-    }
     let unread = gate.store.unread_so_far();
-    let changed: BTreeSet<RowKey> = gate.store.feed_since(after).into_iter().map(|entry| entry.key).collect();
-    if gate.store.unread_since(unread).is_some() {
-        return Handing::nothing("a page of the feed could not be read");
-    }
-    let unread = gate.store.unread_so_far();
-    let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, &wants, Some(&changed));
+    let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, &wants, changed.as_ref());
     if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
         return Handing::nothing("a page of the vault could not be read");
     }
-    Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked }, left_out }
+    let pass = match scope {
+        Ok(after) => Pass::Changes { after, looked },
+        Err(why) => Pass::Full { why, looked },
+    };
+    Handing {
+        units: encode_ordered(units),
+        wants: mark,
+        pass,
+        left_out,
+    }
 }
 
 /// The mark of a peer's wants with the kinds whose rows stay on this machine: a kind that starts to travel (a pack's
@@ -207,7 +221,7 @@ fn sent_counted(
             Some(&TABLE_CATALOGUE),
         ),
     };
-    let (units, left_out) = filtered_counted(gate, snapshot, units, None);
+    let (units, left_out) = filtered(gate, snapshot, units, None);
     (units, looked, left_out)
 }
 
@@ -232,162 +246,122 @@ fn sent_to(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, only
         (_, Some(key)) => core_replica::row_unit_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), key).into_iter().collect(),
         (_, None) => core_replica::units_for_peer(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
-    filtered(gate, snapshot, units, only)
+    filtered(gate, snapshot, units, only).0
 }
 
-/// The filters of the sender after Replica's judgement: the one row an ask names, no view of the fold in a rooted
-/// vault, no roster row, and the large bytes each row uses named with their lengths.
-fn filtered(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> Vec<Unit> {
-    filtered_counted(gate, snapshot, units, only).0
-}
-
-/// [`filtered`], with the number of units left out because the large bytes they use cannot be read here now.
-/// Keeps outgoing `CatalogueUnit`s PK-7 proved in a rooted vault: when a pack's catalogue row on
-/// this machine moved via local non-widening auto-land (so its current pin has no Owner `ACT_INSTALL`
-/// in `gate.folded.pins`), send the saved Owner-proved catalogue row instead so peers on older or
-/// newer builds converge cleanly without breaking PK-7.
-fn proved_catalogue_unit(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
+/// PK-7 permits a non-widening local upgrade without a signed install.
+/// Peers must receive the last catalogue row actually proved by the owner.
+fn proved_catalogue_unit(folded: &Folded, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
     let Unit::Catalogue(c) = unit else {
         return Some(unit);
     };
-    if !gate.folded.rooted {
-        return Some(Unit::Catalogue(c));
+    if folded.rooted
+        && let Some(pack) = core_pack::read_body(&c.row.body)
+        && let Some(pins) = folded.pins.get(pack.name())
+        && !core_pack::proved_by_installs(&c.key, &c.row, pins)
+    {
+        let kept = crate::open::read_proved_catalogue(snapshot, pack.name())?;
+        return core_pack::is_non_widening_over_proved(&c.key, &c.row, &kept, pins)
+            .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)));
     }
-    let Some(pack) = core_pack::read_body(&c.row.body).map(|r| r.name().clone()) else {
-        return Some(Unit::Catalogue(c));
-    };
-    let Some(pins) = gate.folded.pins.get(&pack) else {
-        return Some(Unit::Catalogue(c));
-    };
-    if core_pack::proved_by_installs(&c.key, &c.row, pins) {
-        return Some(Unit::Catalogue(c));
-    }
-    let kept = crate::open::read_proved_catalogue(snapshot, &pack)?;
-    core_pack::is_non_widening_over_proved(&c.key, &c.row, &kept, pins)
-        .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)))
+    Some(Unit::Catalogue(c))
 }
 
-fn unit_passes_filters(
-    gate: &Gate,
+/// Full passes, feed deltas, piece requests and paged workers share this
+/// last decision. Workers need only a snapshot, store and fold, never keys.
+fn prepare(
+    store: &Store,
+    folded: &Folded,
     snapshot: &Snapshot,
     unit: Unit,
     only: Option<&RowKey>,
-    uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>,
-    beside_uses: &mut BTreeMap<RowKey, Vec<(RowKey, Vec<CarriedUse>)>>,
     left_out: &mut usize,
 ) -> Option<Unit> {
-    let unit = proved_catalogue_unit(gate, snapshot, unit)?;
+    let unit = proved_catalogue_unit(folded, snapshot, unit)?;
     let asked = only.is_none_or(|key| {
         matches!(&unit, Unit::Row(c) if c.key == *key)
             || matches!(&unit, Unit::DeleteMark(m) if m.key == *key && !m.with.is_empty())
     });
-    let allowed = asked
-        && !(gate.folded.rooted && is_view_of_the_fold(&unit))
-        && !carries_a_roster_row(&unit);
-    if !allowed {
+    if !asked || (folded.rooted && is_view_of_the_fold(&unit)) || carries_a_roster_row(&unit) {
         return None;
     }
-    let read = uses_read(gate, snapshot, &unit, uses, beside_uses);
-    *left_out += usize::from(!read);
-    read.then_some(unit)
+    let named = name_uses(store, snapshot, unit);
+    *left_out += usize::from(named.is_none());
+    named
 }
 
-/// True when `unit` survives the Gate's own send filters (catalogue proof, fold view, roster,
-/// and readable large-bytes uses) without naming uses or encoding.
 fn unit_is_owed(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> bool {
-    let mut uses = BTreeMap::new();
-    let mut beside_uses = BTreeMap::new();
-    let mut left_out = 0;
-    unit_passes_filters(
-        gate,
-        snapshot,
-        unit,
-        None,
-        &mut uses,
-        &mut beside_uses,
-        &mut left_out,
-    )
-    .is_some()
+    prepare(&gate.store, &gate.folded, snapshot, unit, None, &mut 0).is_some()
 }
 
-fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
-    let mut uses = BTreeMap::new();
-    let mut beside_uses = BTreeMap::new();
-    let mut left_out = 0;
-    let units: Vec<Unit> = units
-        .into_iter()
-        .filter_map(|u| {
-            unit_passes_filters(
-                gate,
-                snapshot,
-                u,
-                only,
-                &mut uses,
-                &mut beside_uses,
-                &mut left_out,
-            )
-        })
-        .collect();
-    (core_replica::name_all_uses(units, &uses, &beside_uses), left_out)
-}
-
-/// Reads what a unit's main row and any `replica.version_beside` companions use here, each with its
-/// length. False when the length of one cannot be read: the unit would arrive naming fewer bytes
-/// than it uses, and end them on the next machine.
-fn uses_read(
+fn filtered(
     gate: &Gate,
     snapshot: &Snapshot,
-    unit: &Unit,
-    uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>,
-    beside_uses: &mut BTreeMap<RowKey, Vec<(RowKey, Vec<CarriedUse>)>>,
-) -> bool {
-    let read_one = |k: &RowKey| -> Option<Vec<CarriedUse>> {
-        let used = snapshot.blobs_of_row(k);
-        if used.is_empty() {
-            return Some(Vec::new());
-        }
-        used.into_iter()
-            .map(|hash| gate.store.blob_len(&hash).ok().flatten().map(|len| CarriedUse { hash, len }))
+    units: Vec<Unit>,
+    only: Option<&RowKey>,
+) -> (Vec<Unit>, usize) {
+    let mut left_out = 0;
+    let units = units
+        .into_iter()
+        .filter_map(|u| prepare(&gate.store, &gate.folded, snapshot, u, only, &mut left_out))
+        .collect();
+    (units, left_out)
+}
+
+/// Name uses on the actual projected version, including any companions.
+/// A missing length excludes the whole unit so no reference is silently lost.
+fn name_uses(store: &Store, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
+    let read = |key: &RowKey| -> Option<Vec<CarriedUse>> {
+        snapshot
+            .blobs_of_row(key)
+            .into_iter()
+            .map(|hash| {
+                let len = store.blob_len(&hash).ok()??;
+                Some(CarriedUse { hash, len })
+            })
             .collect()
     };
-    let (unit_key, with) = match unit {
-        Unit::Row(c) => {
-            let main_storage = if View::get(snapshot, &c.key).as_ref() == Some(&c.row) {
-                Some(c.key.clone())
-            } else {
-                let vb_key = version_beside_key(&c.key, VersionId::of_row(&c.row));
-                View::get(snapshot, &vb_key)
-                    .and_then(|r| r.read_in_form::<VersionBeside>().ok())
-                    .filter(|vb| vb.key == c.key && vb.row == c.row)
-                    .map(|_| vb_key)
-            };
-            let Some(main_uses) = (match main_storage {
-                Some(ref k) => read_one(k),
-                None => Some(Vec::new()),
-            }) else {
-                return false;
-            };
-            if !main_uses.is_empty() {
-                uses.insert(c.key.clone(), main_uses);
-            }
-            (&c.key, c.with.as_slice())
-        }
-        Unit::DeleteMark(m) if !m.with.is_empty() => (&m.key, m.with.as_slice()),
-        _ => return true,
+    let with = match &unit {
+        Unit::Row(c) => &c.with,
+        Unit::DeleteMark(m) => &m.with,
+        _ => return Some(unit),
     };
-    let mut per_beside: Vec<(RowKey, Vec<CarriedUse>)> = Vec::new();
-    for (k, _) in with {
-        if k.table == core_replica::TABLE_VERSION_BESIDE {
-            let Some(bu) = read_one(k) else { return false };
-            if !bu.is_empty() {
-                per_beside.push((k.clone(), bu));
+    let mut beside = Vec::new();
+    for (key, _) in with {
+        if key.table == core_replica::TABLE_VERSION_BESIDE {
+            let uses = read(key)?;
+            if !uses.is_empty() {
+                beside.push((key.clone(), uses));
             }
         }
     }
-    if !per_beside.is_empty() {
-        beside_uses.insert(unit_key.clone(), per_beside);
-    }
-    true
+    Some(match unit {
+        Unit::Row(mut c) => {
+            let uses = if snapshot.get(&c.key).as_ref() == Some(&c.row) {
+                read(&c.key)?
+            } else {
+                let key = version_beside_key(&c.key, VersionId::of_row(&c.row));
+                if snapshot
+                    .get(&key)
+                    .and_then(|r| r.read_in_form::<VersionBeside>().ok())
+                    .is_some_and(|v| v.key == c.key && v.row == c.row)
+                {
+                    read(&key)?
+                } else {
+                    Vec::new()
+                }
+            };
+            if !uses.is_empty() {
+                c = c.using(uses);
+            }
+            if !beside.is_empty() {
+                c = c.using_beside(beside);
+            }
+            Unit::Row(c)
+        }
+        Unit::DeleteMark(m) if !beside.is_empty() => Unit::DeleteMark(m.using_beside(beside)),
+        _ => unit,
+    })
 }
 
 /// This machine's answer to one ask of `peer` for a piece of the large bytes of a row: the ask is judged, every

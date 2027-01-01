@@ -9,6 +9,7 @@
 //! (Memory's notes: one `Upkeep` per batch). Vector fills instead share a single graph update
 //! and retry separately on conflict.
 
+use super::upkeep::cleanup::Cleanup;
 use super::{CoreCommit, Pass, land, words};
 use crate::Gate;
 use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
@@ -147,13 +148,13 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
     MarkerDrain {
         work: crate::kinds::WORK_STANDING_ACCESS,
         what: "Gate: the access records of the Owner's reads that stood when this Gate opened, and the receipt lines that name one, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: super::standing_access::take_a_page_out,
+        drain: |g, p| Cleanup::OwnerAccess.take_page(g, p),
     },
     // Right behind the access records: a tick takes a page out for one of the two (`peer_receipt_lines`).
     MarkerDrain {
         work: crate::kinds::WORK_PEER_RECEIPT_LINES,
         what: "Gate: the receipt lines that stayed here, name a row of the Gate's own receipts and stood when this Gate opened, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: super::peer_receipt_lines::take_a_page_out,
+        drain: |g, p| Cleanup::PeerLines.take_page(g, p),
     },
     MarkerDrain {
         work: crate::kinds::WORK_MODEL_IDS,
@@ -1297,8 +1298,6 @@ pub(crate) const OUTCOME_PACK_REMOVED: Name = Name::new("gate.outcome_pack_remov
     )
 )]
 pub(crate) const OUTCOME_LET_GO: Name = Name::new("gate.outcome_let_go");
-/// The verb on the receipts of the tries of an owed outcome's delivery.
-const OUTCOME_TOLD: Name = Name::new("gate.outcome_told");
 
 /// `run.outcome_owed` (card T12): each recorded outcome is owed to the pack that sent as work in
 /// Run, with one executor, behind the fence. This machine, when it is that executor, tells it once:
@@ -1353,6 +1352,7 @@ fn tell_outcome(
     request_key: &[u8],
     work: core_run::WorkId,
 ) -> Result<bool, Refusal> {
+    use super::pack_work::{Delivery, Start};
     use core_run::TryState;
     let view = gate.store.snapshot();
     let intent = core_rows::store::View::scan(&view, &crate::kinds::TABLE_INTENT, request_key)
@@ -1388,80 +1388,19 @@ fn tell_outcome(
     if gate.verbs.get(&told.entry).is_none() {
         return Ok(true);
     }
-    // The try of this delivery: Run's ready try claimed and started by this process's worker, each
-    // in its commit; after a try that closed, Run's next try where Run's rule gives the core one
-    // (RN-5: after a lapse). A try another process holds is left to Run's recovery (the tick's
-    // step "lapsed"), and the next tick goes on.
     let here = super::due::run_here(gate, pass.now());
-    let holder = super::due::worker(gate);
     let lease_ms = super::lease_ms(gate)?;
-    let subject = |step: &[u8]| [request_key, step].concat();
-    let mut latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
+    let delivery = Delivery::Outcome(work, request_key);
+    let latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
     let closed = latest
         .and_then(|id| core_run::read_try(&view, id))
         .is_some_and(|tr| tr.state() == TryState::Closed);
-    let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
-        // A telling that the entry refused ended its try failed, and Run gives the core no next
-        // try of it: the outcome stays owed, with no step spent, until a person asks again, its
-        // pack is removed or a holder lets it go. The Gate invents no back-off and no retry.
-        Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
-        Some(Err(r)) => return Err(r),
-        Some(Ok(next)) => Some(next),
-        None => None,
+    let start = delivery.begin(gate, pass, view, lease_ms, latest, closed)?;
+    let (at, holder) = match start {
+        Start::NoBudget => return Ok(false),
+        Start::Waiting => return Ok(true),
+        Start::Running { at, holder, .. } => (at, holder),
     };
-    drop(view);
-    if !pass.take() {
-        return Ok(false);
-    }
-    if let Some((next, batch)) = next {
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"next try")).batch(batch),
-            pass.times,
-        )?);
-        latest = Some(next);
-    }
-    let Some(try_id) = latest else {
-        return Ok(true);
-    };
-    let state = |gate: &Gate| {
-        core_run::read_try(&gate.store.snapshot(), try_id)
-            .map(|t| (t.state(), t.holder(), t.reference()))
-    };
-    if matches!(state(gate), Some((TryState::Ready, ..))) {
-        let batch = core_run::claim_under_grant(
-            &gate.store.snapshot(),
-            &here,
-            try_id,
-            holder,
-            lease_ms,
-            true,
-            None,
-        )?;
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"claim")).batch(batch),
-            pass.times,
-        )?);
-    }
-    if let Some((TryState::Claimed, Some(by), at)) = state(gate)
-        && by == holder
-    {
-        let batch = match core_run::start(&gate.store.snapshot(), &here, at, &holder, true, None)? {
-            core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
-        };
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"start")).batch(batch),
-            pass.times,
-        )?);
-    }
-    let Some((TryState::Running, Some(by), at)) = state(gate) else {
-        return Ok(true);
-    };
-    if by != holder {
-        return Ok(true);
-    }
     // RN-13, before the entry runs: this machine is the executor at the try's fence and its lease
     // is live. The Gate is the one writer of this Store and the clock is handed in, so what the
     // check says holds through the entry's commit.
@@ -1525,7 +1464,7 @@ fn tell_outcome(
             drop(view);
             pass.landed(land(
                 gate,
-                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch),
+                delivery.commit(gate, b"delivered").batch(batch),
                 pass.times,
             )?);
             pass.drained(1);
@@ -1542,7 +1481,7 @@ fn tell_outcome(
             )?;
             pass.landed(land(
                 gate,
-                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch),
+                delivery.commit(gate, b"refused").batch(batch),
                 pass.times,
             )?);
         }

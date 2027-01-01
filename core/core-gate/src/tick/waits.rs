@@ -119,8 +119,7 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage, eligible: boo
     if woke == 0 && (!whole || only_own) {
         if whole && let Some(newest) = newest {
             gate.waits_looked_through = gate.waits_looked_through.max(newest);
-            gate.standing_access.looked_through(FEED_READER.to_vec(), page.through);
-            gate.peer_receipt_lines.looked_through(FEED_READER.to_vec(), page.through);
+            super::upkeep::cleanup::looked_through(gate, FEED_READER, page.through);
         }
         return;
     }
