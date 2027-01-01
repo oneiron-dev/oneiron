@@ -1,12 +1,14 @@
 //! Observe real hook events through transcript files, CLI output and stored turns.
 use host_node::door::DOOR_VAR;
 use host_node::hook::{CUT, OPEN_TURNS, REPLY_VIEW_VAR, SESSION_VAR, WROTE};
-use proofs_host::program::{Home, Seat, fed, note, said, text, with};
+use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
+use proofs_host::sessions::Room;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) struct Desk {
     pub(crate) home: Home,
@@ -178,11 +180,48 @@ impl Desk {
         Self::in_home(Home::with(&["notes", "talk", "tasks"]))
     }
 
-    pub(crate) fn main_room(&self) -> proofs_host::sessions::Room {
-        proofs_host::sessions::Room {
+    pub(crate) fn main_room(&self) -> Room {
+        Room {
             place: self.home.place.clone(),
             id: self.room.clone(),
         }
+    }
+
+    pub(crate) fn beside(&self) -> Room {
+        let place = world();
+        self.home.member_at(&self.seat, &place);
+        self.home.room_at(&place, &[&self.seat])
+    }
+
+    pub(crate) fn age_mark(&self, session: &str, opened: u64, heartbeat: u64) {
+        let path = self.mark_path(session);
+        let now = SystemTime::now();
+        let began = now - Duration::from_secs(opened);
+        let mark = self.mark(session);
+        let mut lines: Vec<_> = mark.lines().map(String::from).collect();
+        lines[1] = began
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string();
+        fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(now - Duration::from_secs(heartbeat))
+            .unwrap();
+    }
+
+    pub(crate) fn run_at(
+        &self,
+        room: &Room,
+        port: Option<u16>,
+        args: &[&str],
+        event: &str,
+    ) -> (String, String) {
+        let mut hook = self.home.hook_at(&self.seat, &room.place, &room.id, args);
+        if let Some(port) = port {
+            hook.env("SSH_CONNECTION", ssh(port));
+        }
+        run_hook(&mut hook, event)
     }
 
     pub(crate) fn in_home(home: Home) -> Self {
@@ -251,6 +290,10 @@ impl Desk {
         let turn = self.home.owner("talk.read.turn", read)["turn"].take();
         Kept::from_turn(&turn)
     }
+}
+
+pub(crate) fn ssh(port: u16) -> String {
+    format!("10.0.0.7 {port} 10.0.0.1 22")
 }
 
 pub(crate) fn run_hook(hook: &mut std::process::Command, event: &str) -> (String, String) {
