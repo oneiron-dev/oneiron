@@ -1,5 +1,4 @@
-//! The hand-over's seal and open under the encryption policy the Gate hands in (the encryption switch's design,
-//! version 2, part 8: "Secret seals to a public key only on `Settled`"; the revision is the object epoch).
+//! A handover can seal only under a settled policy. Its epoch is the policy revision.
 
 use super::super::testing::*;
 use super::*;
@@ -9,7 +8,6 @@ use core_secret::policy::{Policy, Span};
 /// No state of key records is handed: the recipient's receiving key stands in its signed profile alone.
 const NO_RECORDS: CapsuleContext<'static> = CapsuleContext::between_machines(Protects::Payload);
 
-/// The next revision of a policy that changes nothing: each class's written list read one revision on.
 fn next(before: &Policy) -> Policy {
     let mut after = Policy { revision: before.revision + 1, closes: None, ..before.clone() };
     for class in &mut after.classes {
@@ -18,8 +16,6 @@ fn next(before: &Policy) -> Policy {
     after
 }
 
-/// A seal that must wait seals nothing and says so in Secret's word, on which the Gate parks the act; a settled
-/// policy stamps its revision as the capsule's object epoch; the open reads the coverage of the policy handed in.
 #[test]
 fn the_hand_overs_seal_waits_for_the_policy_and_stamps_the_revision_in_force() {
     let mut next_home = Keystore::in_memory();

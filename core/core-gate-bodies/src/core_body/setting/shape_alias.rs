@@ -1,9 +1,8 @@
 //! Retired setting names still read and write the matching field of the preset.
-use core_setting::slot_row_key as row_of;
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::testing::{Bench, core_declaration, output, world};
+    use super::super::super::testing::{Bench, core_declaration, world};
     use super::super::{
         CLEAR, Change, READ, READ_SLOT, SET, Slot, SlotRevision, SlotValue, ValueInForce,
     };
@@ -38,8 +37,7 @@ mod tests {
             .push(old.at(&[PlaceKind::Vault, PlaceKind::Project]));
         let mut b = Bench::of(&declaration);
         let ana = b.person("ana", PersonKind::Human);
-        let read =
-            |b: &mut Bench| output::<ValueInForce>(&b.call(&READ, ana, world(), &OLD).unwrap());
+        let read = |b: &mut Bench| b.ask::<ValueInForce>(&READ, ana, world(), &OLD);
         assert_eq!(
             (read(&mut b).value, rows(&b)),
             (Value::Int(7), (0, 0)),
@@ -58,10 +56,10 @@ mod tests {
                 place: SettingPlace::Vault,
                 value: value.clone(),
             };
-            let change: Change = output(&b.call(&SET, ana, world(), &ask).unwrap());
+            let change: Change = b.ask(&SET, ana, world(), &ask);
             assert!(!change.signed, "a row where the vault has no root");
             assert_eq!((read(&mut b).value, rows(&b)), (value.clone(), (1, 0)));
-            let own: SlotRevision = output(&b.call(&READ_SLOT, ana, world(), &slot).unwrap());
+            let own: SlotRevision = b.ask(&READ_SLOT, ana, world(), &slot);
             assert_eq!(
                 (own.value, own.standing),
                 (Some(value), SlotStanding::Settled)
@@ -87,12 +85,8 @@ mod tests {
         declaration
             .retired_keys
             .push(old.at(&[PlaceKind::Vault]).risky());
-        let mut b = Bench::of(&declaration);
-        let (owner, member) = (
-            b.person("owner", PersonKind::Human),
-            b.person("member", PersonKind::Human),
-        );
-        b.owner(owner);
+        let (mut b, owner) = Bench::of(&declaration).with_owner();
+        let member = b.person("member", PersonKind::Human);
         let ask = SlotValue {
             key: OLD,
             place: SettingPlace::Vault,
@@ -101,7 +95,8 @@ mod tests {
         let refused = b.call(&SET, member, world(), &ask).unwrap_err();
         assert_eq!(refused.word, core_setting::words::RISKY_NEEDS_OWNER);
         b.call(&SET, owner, world(), &ask).unwrap();
-        let edit = super::row_of(b.tables.keys.require(&OLD).unwrap(), &SettingPlace::Vault);
+        let edit =
+            core_setting::slot_row_key(b.tables.keys.require(&OLD).unwrap(), &SettingPlace::Vault);
         assert!(b.view().get(&edit).is_some(), "the Owner's own edit");
     }
 }

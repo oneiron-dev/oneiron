@@ -1802,1218 +1802,542 @@ fn build_set_power_answer(
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
+    use super::super::vault_place;
     use super::*;
-    use core_base::register::Name;
-    use core_decls::grant::owner_open_key;
-    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-    use core_grant::LegacyOpeningGrant;
+    use SourceRef::Grant;
+    use SwitchTarget::{MigratedVault, Role};
+    use core_decls::grant::{EndChoice, owner_open_key};
+    use core_decls::setting::{CompareRule, KeyDecl};
+    use core_grant::{LegacyOpeningGrant, words};
     use core_people::PersonKind;
     use core_project::fold::InForce;
     use core_project::revision::folded_digest;
     use core_project::{ProjectId, ProjectState, Seats, Slice};
-    use core_rows::store::{Batch, Draft};
+    use core_rows::store::{Draft, RowKey};
 
-    const TEST_VERB: Name = Name::new("vault.receipts");
+    const RECEIPTS: Name = Name::new("vault.receipts");
 
-    fn test_bed_with_registered_verb() -> Bed {
+    fn power() -> Name {
+        core_grant::act_power_name(RECEIPTS.as_str()).unwrap()
+    }
+
+    fn catalogue(shipped_to: Option<Name>) -> Bed {
         let mut bed = Bed::with_owner("ann");
         let mut core = declaration();
         core.keys = core_machine::settings::setting_keys();
-        core.keys.push(core_decls::setting::KeyDecl::new(
+        core.keys.extend(core_grant::access::setting_keys());
+        let mut table = core_grant::default_role_table();
+        if let Some(role) = shipped_to {
+            core.act_powers
+                .push(core_pack_api::ActPowerDecl::open(RECEIPTS));
+            let Value::Map(ref mut roles) = table else {
+                unreachable!()
+            };
+            for (name, row) in roles {
+                let Value::List(powers) = row else {
+                    unreachable!()
+                };
+                powers.retain(|p| *p != Value::Name(power()));
+                if name == role.as_str() {
+                    powers.push(Value::Name(power()));
+                }
+            }
+        } else {
+            core.keys.push(legacy_switch(RECEIPTS.as_str()));
+        }
+        core.keys.push(KeyDecl::new(
             core_grant::KEY_ROLE_TABLE,
-            core_grant::default_role_table(),
+            table,
             Value::Map(BTreeMap::new()),
             CompareRule::SubsetPerEntryIsStricter,
         ));
-        core.keys.extend(core_grant::access::setting_keys());
-        let key = owner_open_key(TEST_VERB.as_str()).expect("owner open key");
-        core.keys.push(
-            KeyDecl::new(
-                key,
-                Value::Bool(false),
-                Value::Bool(false),
-                CompareRule::FalseIsStricter,
-            )
-            .at(&[PlaceKind::Vault])
-            .risky(),
-        );
-        bed.tables = crate::core_body::part_a::testing::put_together(&core, &[]).expect("tables");
-        let mut defaults_batch = Batch::new();
-        for key_decl in &core.keys {
-            let row = core_setting::DefaultRow {
-                key: key_decl.name.clone(),
-                value: key_decl.default.clone(),
-            };
-            defaults_batch = defaults_batch.put(Draft::of(
-                core_setting::default_row_key(&key_decl.name),
-                core_setting::TABLE_DEFAULT,
-                super::super::vault_place(),
-                &row,
-            ));
-        }
-        bed.apply(defaults_batch);
-        bed.folded
-            .refresh_role_table(&bed.store.snapshot(), &bed.tables.keys);
-        bed.folded
-            .refresh_active_catalogue(&bed.store.snapshot(), &bed.tables);
+        bed.tables = crate::core_body::part_a::testing::put_together(&core, &[]).unwrap();
+        bed.apply(core_setting::first_commit(&bed.tables.keys));
+        let view = bed.store.snapshot();
+        bed.folded.refresh_role_table(&view, &bed.tables.keys);
+        bed.folded.refresh_active_catalogue(&view, &bed.tables);
         bed
     }
 
-    fn add_project(bed: &mut Bed, label: &str, parents: Vec<ProjectId>) -> (ProjectId, Place) {
-        let pid = ProjectId(id(label));
-        let proj_place = core_project::revision::place_of(pid, super::super::vault_place().world);
-        let in_force = InForce {
-            project: pid,
+    fn project(bed: &mut Bed, label: &str, parents: Vec<ProjectId>) -> (ProjectId, Place) {
+        let project = ProjectId(id(label));
+        let place = core_project::revision::place_of(project, vault_place().world);
+        let state = InForce {
+            project,
             state: ProjectState::Started,
             head: None,
             seats: Seats {
                 lead: None,
                 board: vec![person("ann")],
-                members: Vec::new(),
+                members: vec![],
                 parents,
             },
             goal: None,
             home_room: id(&format!("room-{label}")),
-            place: proj_place,
+            place,
             slice: Slice::default(),
             fork: None,
             folded: folded_digest(&BTreeSet::new()),
-            quarantined: Vec::new(),
-            held_aside: Vec::new(),
+            quarantined: vec![],
+            held_aside: vec![],
         };
-        let draft = Draft::of(
-            core_rows::store::RowKey::by_id(core_project::TABLE_IN_FORCE, pid.0),
-            core_project::TABLE_IN_FORCE,
-            proj_place,
-            &in_force,
+        let table = core_project::TABLE_IN_FORCE;
+        let row = Draft::of(
+            RowKey::by_id(table.clone(), project.0),
+            table,
+            place,
+            &state,
         );
-        bed.apply(Batch::new().put(draft));
-        (pid, proj_place)
+        bed.apply(Batch::new().put(row));
+        (project, place)
     }
 
-    fn apply_grant_batch(bed: &mut Bed, batch: Batch) {
-        if !batch.is_empty() {
-            bed.apply(batch);
-            let (part, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-            bed.folded.grant = part.into();
-            bed.folded
-                .grant
-                .import_role_table(&core_grant::default_role_table());
-            bed.folded
-                .refresh_active_catalogue(&bed.store.snapshot(), &bed.tables);
-        }
+    fn apply(bed: &mut Bed, batch: Batch) {
+        bed.apply_grants(batch);
+        let view = bed.store.snapshot();
+        bed.folded
+            .grant
+            .import_role_table(&core_grant::default_role_table());
+        bed.folded.refresh_active_catalogue(&view, &bed.tables);
     }
 
-    fn run_at<T: Serialize>(
+    fn at(
         bed: &Bed,
-        verb_name: &str,
+        name: Name,
         actor: PersonId,
-        act: &str,
-        at_place: Place,
-        a: &T,
+        label: &str,
+        place: Place,
+        args: &impl Serialize,
     ) -> Result<CoreAnswer, Refusal> {
-        let v = verb(verb_name);
-        let snapshot = bed.store.snapshot();
+        let mut cx = bed.cx(actor, label);
+        cx.place = place;
         let facts = CoreFacts {
             grant_basis: bed.grant_basis(actor),
             ..bed.facts()
         };
-        let mut cx = bed.cx(actor, act);
-        cx.place = at_place;
-        (v.run)(&cx, &snapshot, &frame(a), &facts)
+        (verb(name.as_str()).run)(&cx, &bed.store.snapshot(), &frame(args), &facts)
     }
 
-    fn give_grant(bed: &mut Bed, actor: PersonId, act: &str, g: Give) -> GrantId {
-        let ans = run_at(
-            bed,
-            "grant.give",
-            actor,
-            act,
-            super::super::vault_place(),
-            &g,
+    fn give(bed: &mut Bed, label: &str, g: Give) -> GrantId {
+        let answer = at(bed, grant::GIVE, person("ann"), label, vault_place(), &g).unwrap();
+        apply(bed, answer.batch);
+        GrantId::of(&[&id(label).to_stored()])
+    }
+
+    fn member(who: PersonId) -> Give {
+        Give::new(
+            Holder::person(who),
+            Some(roles::MEMBER),
+            BTreeSet::new(),
+            Reach::Vault,
+            GrantKind::Ordinary,
         )
-        .expect("give");
-        apply_grant_batch(bed, ans.batch);
-        GrantId::of(&[&id(act).to_stored()])
+    }
+
+    fn named(who: PersonId, reach: Reach, powers: impl IntoIterator<Item = Name>) -> Give {
+        Give::new(
+            Holder::person(who),
+            None,
+            powers.into_iter().collect(),
+            reach,
+            GrantKind::Ordinary,
+        )
+    }
+
+    fn who(bed: &Bed, actor: PersonId, place: Place) -> ActWhoMay {
+        let ask = WhoMayArgs {
+            verb: Some(RECEIPTS),
+        };
+        let raw = at(bed, WHO_MAY, actor, "who", place, &ask).unwrap();
+        assert!(raw.batch.is_empty() && raw.acts.is_empty());
+        let result: WhoMayAnswer = postcard::from_bytes(&raw.output).unwrap();
+        assert_eq!(result.place, place);
+        let [act]: [ActWhoMay; 1] = result.acts.try_into().unwrap();
+        act
+    }
+
+    fn holder(who: PersonId) -> SwitchTarget {
+        SwitchTarget::Holder(Holder::person(who))
+    }
+
+    fn on(target: SwitchTarget, reach: Reach) -> SetPowerArgs {
+        SetPowerArgs {
+            verb: RECEIPTS,
+            target,
+            reach,
+            desired: DesiredPower::On,
+            observed: vec![],
+        }
+    }
+
+    fn off(target: SwitchTarget, reach: Reach, observed: Vec<SourceRef>) -> SetPowerArgs {
+        SetPowerArgs {
+            verb: RECEIPTS,
+            target,
+            reach,
+            desired: DesiredPower::Off,
+            observed,
+        }
+    }
+
+    fn set(bed: &mut Bed, label: &str, place: Place, request: &SetPowerArgs) -> SetPowerAnswer {
+        let raw = at(bed, SET_POWER, person("ann"), label, place, request).unwrap();
+        let answer: SetPowerAnswer = postcard::from_bytes(&raw.output).unwrap();
+        assert_eq!(answer.target, request.target);
+        assert_eq!(answer.desired, request.desired);
+        assert_eq!(answer.changed, !raw.batch.is_empty());
+        assert!(raw.acts.is_empty());
+        if answer.changed {
+            apply(bed, raw.batch);
+        }
+        answer
     }
 
     #[test]
     fn stale_and_repeated_writes_and_canonical_ordering() {
-        let mut bed = test_bed_with_registered_verb();
+        let mut bed = catalogue(None);
         let ann = person("ann");
         let bob = person("bob");
-        let carol = person("carol");
         bed.folded.people.admit(bob, PersonKind::Human);
-        bed.folded.people.admit(carol, PersonKind::Human);
-        let (_, proj_p) = add_project(&mut bed, "proj-p", Vec::new());
+        let (_, p) = project(&mut bed, "p", vec![]);
+        let reach = Reach::At(p);
+        let steward = Role(roles::STEWARD);
+        let start = on(steward.clone(), reach);
+        let first = set(&mut bed, "on", p, &start);
+        assert!(first.changed && first.effective && first.role_membership.is_some());
+        let repeated = set(&mut bed, "on-again", p, &start);
+        assert!(!repeated.changed && repeated.effective);
 
-        // Role switch works even when the role is empty.
-        let on_empty = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::STEWARD),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        let r1 = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "on-steward",
-            proj_p,
-            &on_empty,
-        )
-        .expect("switch on empty role");
-        let a1: SetPowerAnswer = postcard::from_bytes(&r1.output).expect("decode");
-        assert!(a1.changed && a1.effective && a1.role_membership.is_some());
-        apply_grant_batch(&mut bed, r1.batch);
-
-        // Repeat of desired On does not toggle or duplicate.
-        let r_rep = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "on-steward-2",
-            proj_p,
-            &on_empty,
-        )
-        .expect("repeat on");
-        let a_rep: SetPowerAnswer = postcard::from_bytes(&r_rep.output).expect("decode");
+        let raw = at(&bed, WHO_MAY, ann, "all", p, &WhoMayArgs::default()).unwrap();
         assert!(
-            !a_rep.changed && a_rep.effective && r_rep.batch.is_empty() && r_rep.acts.is_empty()
-        );
-
-        // `grant.who_may` shows empty role membership sorted by role name and no former keys.
-        let who_raw = run_at(
-            &bed,
-            "grant.who_may",
-            ann,
-            "who-1",
-            proj_p,
-            &WhoMayArgs { verb: None },
-        )
-        .expect("who_may");
-        assert!(
-            !who_raw
-                .output
+            !raw.output
                 .windows(b"owner_open".len())
                 .any(|w| w == b"owner_open")
         );
-        let who: WhoMayAnswer = postcard::from_bytes(&who_raw.output).expect("decode");
-        assert_eq!(who.acts.len(), 1);
-        assert_eq!(who.acts[0].roles.len(), 1);
-        assert_eq!(who.acts[0].roles[0].role, roles::STEWARD);
-        assert_eq!(who.acts[0].holders.len(), 1);
-
-        // Removing an active role without observed source ref fails closed.
-        let blind_off = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::STEWARD),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
-                "blind-off",
-                proj_p,
-                &blind_off
-            )),
-            core_grant::words::PAYLOAD_UNREADABLE
-        );
-
-        // Removing with a stale/wrong observed reach fails closed.
-        let stale_reach_off = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::STEWARD),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Role {
+        let all: WhoMayAnswer = postcard::from_bytes(&raw.output).unwrap();
+        let [act]: [ActWhoMay; 1] = all.acts.try_into().unwrap();
+        assert_eq!(act.roles.len(), 1);
+        assert_eq!(act.roles[0].role, roles::STEWARD);
+        assert_eq!(act.holders.len(), 1);
+        let old = |reach, observed_heads| {
+            vec![SourceRef::Role {
                 role: roles::STEWARD,
-                reach: Reach::Vault,
-                observed_heads: Vec::new(),
-            }],
+                reach,
+                observed_heads,
+            }]
         };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
-                "stale-reach",
-                proj_p,
-                &stale_reach_off
-            )),
-            core_grant::words::CONCURRENT_TAKE_BACK
-        );
-
-        // Removing with a stale revision head fails closed.
-        let stale_head_off = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::STEWARD),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Role {
-                role: roles::STEWARD,
-                reach: Reach::At(proj_p),
-                observed_heads: vec![ActId(id("old-head"))],
-            }],
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
-                "stale-head",
-                proj_p,
-                &stale_head_off
-            )),
-            core_grant::words::CONCURRENT_TAKE_BACK
-        );
-
-        // Exact observed ref switches off cleanly, and repeating off is a no-op.
-        let exact_off = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::STEWARD),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![who.acts[0].roles[0].switch.source_ref.clone()],
-        };
-        let r_off = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "off-steward",
-            proj_p,
-            &exact_off,
-        )
-        .expect("off");
-        let a_off: SetPowerAnswer = postcard::from_bytes(&r_off.output).expect("decode");
-        assert!(a_off.changed && !a_off.effective && a_off.role_membership.is_none());
-        apply_grant_batch(&mut bed, r_off.batch);
-
-        let r_off2 = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "off-steward-2",
-            proj_p,
-            &exact_off,
-        )
-        .expect("repeat off");
-        let a_off2: SetPowerAnswer = postcard::from_bytes(&r_off2.output).expect("decode");
-        assert!(!a_off2.changed && !a_off2.effective && r_off2.batch.is_empty());
-
-        // Holder ordering: stable Holder id, source kind Owner < Role < Named.
-        let m_bob = give_grant(
-            &mut bed,
-            ann,
-            "bob-member",
-            Give::new(
-                Holder::person(bob),
-                Some(roles::MEMBER),
-                BTreeSet::new(),
-                Reach::Vault,
-                GrantKind::Ordinary,
+        for (label, observed, expected) in [
+            ("blind", vec![], words::PAYLOAD_UNREADABLE),
+            (
+                "reach",
+                old(Reach::Vault, vec![]),
+                words::CONCURRENT_TAKE_BACK,
             ),
-        );
-        let on_member = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::Vault,
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        let rm = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "on-member",
-            proj_p,
-            &on_member,
-        )
-        .unwrap();
-        apply_grant_batch(&mut bed, rm.batch);
-        let on_bob = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(bob)),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        let rb = run_at(&bed, "grant.set_power", ann, "on-bob", proj_p, &on_bob).unwrap();
-        let ab: SetPowerAnswer = postcard::from_bytes(&rb.output).unwrap();
-        assert!(ab.changed && ab.effective);
-        assert_eq!(ab.resulting_reasons.len(), 2);
-        assert!(matches!(
-            ab.resulting_reasons[0],
-            PowerReason::Role {
-                membership_grant,
-                ..
-            } if membership_grant == m_bob
-        ));
-        assert!(matches!(ab.resulting_reasons[1], PowerReason::Named { .. }));
-        apply_grant_batch(&mut bed, rb.batch);
-
-        // Repeat Holder On does not duplicate.
-        let rb2 = run_at(&bed, "grant.set_power", ann, "on-bob-2", proj_p, &on_bob).unwrap();
-        let ab2: SetPowerAnswer = postcard::from_bytes(&rb2.output).unwrap();
-        assert!(!ab2.changed && rb2.batch.is_empty());
-    }
-
-    /// A non-Owner who holds `grant.give` over the whole vault (given by an Owner) sees every holder in
-    /// `grant.who_may`, as an Owner does; one who holds only the act power sees only its own reasons.
-    #[test]
-    fn a_holder_of_grant_give_sees_every_holder_in_who_may() {
-        let mut bed = test_bed_with_registered_verb();
-        let ann = person("ann");
-        let bob = person("bob");
-        let dana = person("dana");
-        bed.folded.people.admit(bob, PersonKind::Human);
-        bed.folded.people.admit(dana, PersonKind::Agent);
-        let (_, proj_p) = add_project(&mut bed, "proj-p", Vec::new());
-        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
-        give_grant(
-            &mut bed,
-            ann,
-            "bob-bp",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [bp.clone(), powers::READ].into(),
-                Reach::At(proj_p),
-                GrantKind::Ordinary,
+            (
+                "head",
+                old(reach, vec![ActId(id("old"))]),
+                words::CONCURRENT_TAKE_BACK,
             ),
-        );
-        give_grant(
+        ] {
+            let stale = off(steward.clone(), reach, observed);
+            assert_eq!(word(at(&bed, SET_POWER, ann, label, p, &stale)), expected);
+        }
+        let exact = off(steward, reach, vec![act.roles[0].switch.source_ref.clone()]);
+        for (label, changed) in [("off", true), ("off-again", false)] {
+            let answer = set(&mut bed, label, p, &exact);
+            assert_eq!(answer.changed, changed);
+            assert!(!answer.effective && answer.role_membership.is_none());
+        }
+        let membership = give(&mut bed, "bob-member", member(bob));
+        set(
             &mut bed,
-            ann,
-            "dana-give",
-            Give::new(
-                Holder::person(dana),
-                None,
-                [powers::GIVE, powers::READ].into(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
+            "member",
+            p,
+            &on(Role(roles::MEMBER), Reach::Vault),
         );
-        let who = |bed: &Bed, by: PersonId, act: &str| -> WhoMayAnswer {
-            let raw = run_at(
-                bed,
-                "grant.who_may",
-                by,
-                act,
-                proj_p,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .expect("who_may reads");
-            postcard::from_bytes(&raw.output).unwrap()
-        };
-        let bob_sees = who(&bed, bob, "bob-who");
-        assert_eq!(bob_sees.acts[0].holders.len(), 1);
-        assert_eq!(bob_sees.acts[0].holders[0].holder, Holder::person(bob));
-        let dana_sees = who(&bed, dana, "dana-who");
-        let holders: BTreeSet<Holder> =
-            dana_sees.acts[0].holders.iter().map(|h| h.holder).collect();
-        assert!(
-            holders.contains(&Holder::person(bob)) && holders.contains(&Holder::person(ann)),
-            "the holder of grant.give sees the Owner and bob: {holders:?}"
-        );
+        let direct = on(holder(bob), reach);
+        let answer = set(&mut bed, "bob", p, &direct);
+        assert!(answer.changed && answer.effective);
+        assert!(matches!(answer.resulting_reasons.as_slice(),
+        [PowerReason::Role { membership_grant, .. }, PowerReason::Named { .. }] if *membership_grant == membership));
+        assert!(!set(&mut bed, "bob-again", p, &direct).changed);
     }
 
     #[test]
-    fn unauthorized_changes_owner_preservation_and_non_owner_read_masking() {
-        let mut bed = test_bed_with_registered_verb();
-        let ann = person("ann");
-        let bob = person("bob");
-        let carol = person("carol");
+    fn who_may_masks_other_holders_without_give_and_protects_owner_authority() {
+        let mut bed = catalogue(None);
+        let (ann, bob, carol, dana) = (
+            person("ann"),
+            person("bob"),
+            person("carol"),
+            person("dana"),
+        );
         bed.folded.people.admit(bob, PersonKind::Human);
         bed.folded.people.admit(carol, PersonKind::Human);
-        let (_, proj_p) = add_project(&mut bed, "proj-p", Vec::new());
-
-        // Give Bob the act power itself — holding an act is NOT the right to distribute it.
-        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
-        let bob_act = give_grant(
-            &mut bed,
-            ann,
-            "bob-bp",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [bp.clone(), powers::READ].into(),
-                Reach::At(proj_p),
-                GrantKind::Ordinary,
-            ),
-        );
-        let bob_dist = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(carol)),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
+        bed.folded.people.admit(dana, PersonKind::Agent);
+        let (_, p) = project(&mut bed, "p", vec![]);
+        let reach = Reach::At(p);
+        let grant = give(&mut bed, "bob", named(bob, reach, [power(), powers::READ]));
+        let grantor = named(dana, Reach::Vault, [powers::GIVE, powers::READ]);
+        give(&mut bed, "dana", grantor);
+        let seen = |actor| {
+            who(&bed, actor, p)
+                .holders
+                .into_iter()
+                .map(|h| h.holder)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                bob,
-                "bob-gives-carol",
-                proj_p,
-                &bob_dist
-            )),
-            core_grant::words::GIVER_LACKS_POWER
-        );
-
-        // Non-Owner cannot inspect others via `grant.who_may`: sees only self (not Owner or others).
-        let bob_who_raw = run_at(
-            &bed,
-            "grant.who_may",
-            bob,
-            "bob-who",
-            proj_p,
-            &WhoMayArgs {
-                verb: Some(TEST_VERB),
-            },
-        )
-        .expect("bob reads own standing");
-        let bob_who: WhoMayAnswer = postcard::from_bytes(&bob_who_raw.output).unwrap();
-        assert_eq!(bob_who.acts[0].holders.len(), 1);
-        assert_eq!(bob_who.acts[0].holders[0].holder, Holder::person(bob));
-
-        // Admin without the act power cannot distribute it.
-        give_grant(
+        assert_eq!(seen(bob), vec![Holder::person(bob)]);
+        let mut all = vec![Holder::person(ann), Holder::person(bob)];
+        all.sort();
+        assert_eq!(seen(dana), all);
+        give(
             &mut bed,
-            ann,
-            "carol-admin",
+            "admin",
             Give::new(
                 Holder::person(carol),
                 Some(roles::ADMIN),
                 BTreeSet::new(),
-                Reach::At(proj_p),
+                reach,
                 GrantKind::Ordinary,
             ),
         );
-        let admin_role_on = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
+        let owner = bed.grant_basis(ann).grant().unwrap();
+        for (label, actor, request, expected) in [
+            (
+                "redistribute",
+                bob,
+                on(holder(carol), reach),
+                words::GIVER_LACKS_POWER,
+            ),
+            (
+                "admin",
                 carol,
-                "carol-role-on",
-                proj_p,
-                &admin_role_on
-            )),
-            core_grant::words::GIVER_LACKS_POWER
-        );
-
-        // Owner role and Owner structural Grant cannot be edited or switched off.
-        let owner_role = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::OWNER),
-            reach: Reach::Vault,
-            desired: DesiredPower::Off,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
+                on(Role(roles::MEMBER), reach),
+                words::GIVER_LACKS_POWER,
+            ),
+            (
                 "owner-role",
-                proj_p,
-                &owner_role
-            )),
-            core_grant::words::OWNER_BY_STRUCTURE
-        );
-        let ann_grant = bed.folded.grant.standing_of(&Holder::person(ann))[0].id;
-        let owner_off = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(ann)),
-            reach: Reach::Vault,
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(ann_grant)],
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
                 ann,
+                off(Role(roles::OWNER), Reach::Vault, vec![]),
+                words::OWNER_BY_STRUCTURE,
+            ),
+            (
                 "owner-off",
-                proj_p,
-                &owner_off
-            )),
-            core_grant::words::OWNER_BY_STRUCTURE
-        );
-
-        // Self-widening is refused (GR-4).
-        let self_on = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(ann)),
-            reach: Reach::Vault,
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
                 ann,
-                "self-on",
-                proj_p,
-                &self_on
-            )),
-            core_grant::words::OWN_WIDENING
-        );
-
-        // Unrelated Grant ID belongs to another holder -> refused.
-        let wrong_holder = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(carol)),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(bob_act)],
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
+                off(holder(ann), Reach::Vault, vec![Grant(owner)]),
+                words::OWNER_BY_STRUCTURE,
+            ),
+            (
+                "self",
                 ann,
-                "wrong-holder",
-                proj_p,
-                &wrong_holder
-            )),
-            core_grant::words::UNKNOWN_GRANT
-        );
+                on(holder(ann), Reach::Vault),
+                words::OWN_WIDENING,
+            ),
+            (
+                "mismatch",
+                ann,
+                off(holder(carol), reach, vec![Grant(grant)]),
+                words::UNKNOWN_GRANT,
+            ),
+        ] {
+            assert_eq!(
+                word(at(&bed, SET_POWER, actor, label, p, &request)),
+                expected
+            );
+        }
     }
 
     #[test]
-    fn compound_narrowing_personal_always_migrated_vault_and_remaining_reasons() {
-        let mut bed = test_bed_with_registered_verb();
+    fn narrowing_a_compound_grant_preserves_siblings_and_separates_migrated_reasons() {
+        let mut bed = catalogue(None);
         let ann = person("ann");
         let bob = person("bob");
         bed.folded.people.admit(bob, PersonKind::Human);
-        let (_, proj_p) = add_project(&mut bed, "proj-p", Vec::new());
-        let (_, proj_q) = add_project(&mut bed, "proj-q", Vec::new());
-        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
-        let sk = setting_key_power(&owner_open_key(TEST_VERB.as_str()).unwrap()).unwrap();
-
-        // Compound Grant { READ, bp } at Vault: removing bp at P narrows only bp at P, preserving READ and Q.
-        let g_comp = give_grant(
+        let (_, p) = project(&mut bed, "p", vec![]);
+        let (_, q) = project(&mut bed, "q", vec![]);
+        let legacy = owner_open_key(RECEIPTS.as_str()).unwrap();
+        let comp = give(
             &mut bed,
-            ann,
-            "bob-comp",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [powers::READ, bp.clone()].into(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
+            "compound",
+            named(bob, Reach::Vault, [powers::READ, power()]),
         );
-        // Independent personal Always Grant { sk } at P.
-        let g_always = give_grant(
+        let personal = give(
             &mut bed,
-            ann,
-            "bob-always",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [sk.clone()].into(),
-                Reach::At(proj_p),
-                GrantKind::Ordinary,
-            ),
+            "always",
+            named(bob, Reach::At(p), [setting_key_power(&legacy).unwrap()]),
         );
-
-        // Remove compound Grant at P only: narrows bp at P, keeps READ, returns still-effective g_always!
-        let off_comp_p = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(bob)),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(g_comp)],
-        };
-        let r = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "narrow-comp-p",
-            proj_p,
-            &off_comp_p,
-        )
-        .unwrap();
-        let a: SetPowerAnswer = postcard::from_bytes(&r.output).unwrap();
-        assert!(a.changed && a.effective);
-        assert_eq!(a.resulting_reasons.len(), 1);
-        assert!(matches!(
-            a.resulting_reasons[0],
-            PowerReason::Named {
-                grant,
-                migrated: true,
-                vault_wide_migrated: false,
-                ..
-            } if grant == g_always
-        ));
-        apply_grant_batch(&mut bed, r.batch);
-
-        // g_comp is STILL Standing, STILL gives READ at P, and STILL gives bp at sibling Q!
-        let (comp_after, comp_state) = bed.folded.grant.grant(&g_comp).unwrap();
-        assert_eq!(comp_state, GrantState::Standing);
-        assert!(comp_after.powers.contains(&powers::READ));
-        let who_q: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-q",
-                proj_q,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
+        let narrow = |grant| off(holder(bob), Reach::At(p), vec![Grant(grant)]);
+        let result = set(&mut bed, "narrow", p, &narrow(comp));
+        assert!(result.changed && result.effective);
+        assert!(matches!(result.resulting_reasons.as_slice(),
+        [PowerReason::Named { grant, migrated: true, vault_wide_migrated: false, .. }] if *grant == personal));
+        let (grant, state) = bed.folded.grant.grant(&comp).unwrap();
+        assert_eq!(state, GrantState::Standing);
+        assert!(grant.powers.contains(&powers::READ));
         assert!(
-            who_q.acts[0]
+            who(&bed, ann, q)
                 .holders
                 .iter()
                 .any(|h| h.holder == Holder::person(bob))
         );
-
-        // One off on personal Always by id ends g_always cleanly.
-        let off_always = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(bob)),
-            reach: Reach::At(proj_p),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(g_always)],
+        let removed = |answer: SetPowerAnswer| {
+            assert!(answer.changed && !answer.effective && answer.resulting_reasons.is_empty())
         };
-        let r2 = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "off-always",
-            proj_p,
-            &off_always,
-        )
-        .unwrap();
-        let a2: SetPowerAnswer = postcard::from_bytes(&r2.output).unwrap();
-        assert!(a2.changed && !a2.effective && a2.resulting_reasons.is_empty());
-        apply_grant_batch(&mut bed, r2.batch);
+        removed(set(&mut bed, "end-always", p, &narrow(personal)));
         assert_eq!(
-            bed.folded.grant.grant(&g_always).unwrap().1,
+            bed.folded.grant.grant(&personal).unwrap().1,
             GrantState::Ended
         );
 
-        // Translated vault-wide LegacyOpeningGrant: visible in who_may and consumed in one off.
-        let legacy_id = core_grant::legacy_opening_grant_id(None, &TEST_VERB, &bp, &[id("slot-1")]);
+        let sources = vec![id("slot")];
+        let opening = core_grant::legacy_opening_grant_id(None, &RECEIPTS, &power(), &sources);
         bed.folded
             .grant
             .sync_legacy_openings(vec![LegacyOpeningGrant {
-                id: legacy_id,
-                verb: TEST_VERB,
+                id: opening,
+                verb: RECEIPTS,
                 ordinary_power: powers::READ,
-                branch_power: bp.clone(),
-                legacy_key: owner_open_key(TEST_VERB.as_str()).unwrap(),
+                branch_power: power(),
+                legacy_key: legacy,
                 giver: Giver::Person(ann),
                 parent: None,
-                source_ids: vec![id("slot-1")],
+                source_ids: sources,
                 state: GrantState::Standing,
             }]);
-        let who_leg: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-leg",
-                proj_p,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        let bob_leg = who_leg.acts[0]
+        let eligible = who(&bed, ann, p)
             .holders
-            .iter()
+            .into_iter()
             .find(|h| h.holder == Holder::person(bob))
-            .expect("bob eligible through legacy vault opening");
-        assert!(bob_leg.reasons.iter().any(|r| matches!(
-            r,
-            PowerReason::Named {
-                grant,
-                migrated: true,
-                vault_wide_migrated: true,
-                ..
-            } if *grant == legacy_id
-        )));
-
-        let off_leg = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::MigratedVault(legacy_id),
-            reach: Reach::Vault,
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(legacy_id)],
-        };
-        let r3 = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "off-legacy",
-            super::super::vault_place(),
-            &off_leg,
-        )
-        .unwrap();
-        let a3: SetPowerAnswer = postcard::from_bytes(&r3.output).unwrap();
-        assert!(a3.changed && !a3.effective && a3.resulting_reasons.is_empty());
-        apply_grant_batch(&mut bed, r3.batch);
+            .unwrap();
+        assert!(eligible.reasons.iter().any(|r| matches!(r,
+        PowerReason::Named { grant, migrated: true, vault_wide_migrated: true, .. } if *grant == opening)));
+        let close = off(MigratedVault(opening), Reach::Vault, vec![Grant(opening)]);
+        removed(set(&mut bed, "close", vault_place(), &close));
         assert!(
             bed.folded
                 .grant
-                .is_legacy_opening_closed_for_verb(&TEST_VERB)
+                .is_legacy_opening_closed_for_verb(&RECEIPTS)
         );
     }
 
     #[test]
-    fn parent_vs_sibling_containment_and_invalid_project_rejection() {
-        let mut bed = test_bed_with_registered_verb();
+    fn parent_grants_reach_children_and_child_overrides_leave_siblings_unchanged() {
+        let mut bed = catalogue(None);
         let ann = person("ann");
         let bob = person("bob");
         bed.folded.people.admit(bob, PersonKind::Human);
-        let (parent_id, parent_place) = add_project(&mut bed, "parent", Vec::new());
-        let (_, child_place) = add_project(&mut bed, "child", vec![parent_id]);
-        let (_, sibling_place) = add_project(&mut bed, "sibling", Vec::new());
-
-        give_grant(
-            &mut bed,
-            ann,
-            "bob-member",
-            Give::new(
-                Holder::person(bob),
-                Some(roles::MEMBER),
-                BTreeSet::new(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
-        );
-
-        // Turn Member ON at Parent: reaches Parent and Child, NOT Sibling.
-        let on_parent = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(parent_place),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
+        let (pid, parent) = project(&mut bed, "parent", vec![]);
+        let (_, child) = project(&mut bed, "child", vec![pid]);
+        let (_, sibling) = project(&mut bed, "unrelated", vec![]);
+        give(&mut bed, "member", member(bob));
+        let enable = |place| on(Role(roles::MEMBER), Reach::At(place));
+        set(&mut bed, "parent-on", parent, &enable(parent));
+        let sees_bob =
+            |act: &ActWhoMay| act.holders.iter().any(|h| h.holder == Holder::person(bob));
+        let inherited = who(&bed, ann, child);
+        assert!(sees_bob(&inherited));
+        assert!(!sees_bob(&who(&bed, ann, sibling)));
+        let source = inherited.roles[0].switch.source_ref.clone();
+        let remove = off(Role(roles::MEMBER), Reach::At(child), vec![source]);
+        set(&mut bed, "child-off", child, &remove);
+        assert!(!sees_bob(&who(&bed, ann, child)));
+        assert!(sees_bob(&who(&bed, ann, parent)));
+        let unknown =
+            core_project::revision::place_of(ProjectId(id("unknown")), vault_place().world);
+        let facet = Place {
+            facet: Axis::One(id("facet")),
+            ..parent
         };
-        let r = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "on-parent",
-            parent_place,
-            &on_parent,
-        )
-        .unwrap();
-        apply_grant_batch(&mut bed, r.batch);
-
-        let who_child: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-child",
-                child_place,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        assert!(
-            who_child.acts[0]
-                .holders
-                .iter()
-                .any(|h| h.holder == Holder::person(bob))
-        );
-        let inherited_ref = who_child.acts[0].roles[0].switch.source_ref.clone();
-
-        let who_sib: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-sib",
-                sibling_place,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        assert!(
-            !who_sib.acts[0]
-                .holders
-                .iter()
-                .any(|h| h.holder == Holder::person(bob))
-        );
-
-        // Override Member OFF at Child alone using observed Parent ref: Child off, Parent still on!
-        let off_child = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(child_place),
-            desired: DesiredPower::Off,
-            observed: vec![inherited_ref],
-        };
-        let r_off = run_at(
-            &bed,
-            "grant.set_power",
-            ann,
-            "off-child",
-            child_place,
-            &off_child,
-        )
-        .unwrap();
-        apply_grant_batch(&mut bed, r_off.batch);
-
-        let who_child2: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-child-2",
-                child_place,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        assert!(
-            !who_child2.acts[0]
-                .holders
-                .iter()
-                .any(|h| h.holder == Holder::person(bob))
-        );
-
-        let who_parent: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-parent",
-                parent_place,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        assert!(
-            who_parent.acts[0]
-                .holders
-                .iter()
-                .any(|h| h.holder == Holder::person(bob))
-        );
-
-        // Unknown / bogus Project ID is refused.
-        let fake_place = core_project::revision::place_of(
-            ProjectId(id("fake")),
-            super::super::vault_place().world,
-        );
-        let on_fake = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(fake_place),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
-                "on-fake",
-                parent_place,
-                &on_fake
-            )),
-            core_project::words::UNKNOWN_PROJECT
-        );
-
-        // Facet inside a Project is refused as a Project switch reach.
-        let facet_place = Place {
-            facet: Axis::One(id("facet-1")),
-            ..parent_place
-        };
-        let on_facet = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(facet_place),
-            desired: DesiredPower::On,
-            observed: Vec::new(),
-        };
-        assert_eq!(
-            word(run_at(
-                &bed,
-                "grant.set_power",
-                ann,
-                "on-facet",
-                parent_place,
-                &on_facet
-            )),
-            core_grant::words::PAYLOAD_UNREADABLE
-        );
+        for (place, expected) in [
+            (unknown, core_project::words::UNKNOWN_PROJECT),
+            (facet, words::PAYLOAD_UNREADABLE),
+        ] {
+            assert_eq!(
+                word(at(&bed, SET_POWER, ann, "invalid", parent, &enable(place))),
+                expected
+            );
+        }
     }
 
     #[test]
-    fn proposals_expired_paused_and_closed_shipped_defaults_after_rejoin_and_replay() {
-        let mut bed = test_bed_with_registered_verb();
+    fn proposals_expired_and_paused_grants_do_not_count_for_who_may() {
+        use core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+        let mut bed = catalogue(None);
         let ann = person("ann");
         let agent = person("agent");
         let bob = person("bob");
         bed.folded.people.admit(agent, PersonKind::Agent);
         bed.folded.people.admit(bob, PersonKind::Human);
-        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
-        let vp = super::super::vault_place();
-
-        // Proposal Grant is NEVER presented as permission.
-        give_grant(
-            &mut bed,
-            ann,
-            "agent-prop",
-            Give::new(
-                Holder::person(agent),
-                None,
-                [bp.clone()].into(),
-                Reach::Vault,
-                GrantKind::Proposal {
-                    end: core_decls::grant::EndChoice::Never,
-                },
-            ),
-        );
-        // Expired Grant is NEVER presented as permission.
-        let exp_at = Moment(bed.at + 5);
-        give_grant(
-            &mut bed,
-            ann,
-            "bob-exp",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [bp.clone()].into(),
-                Reach::Vault,
-                GrantKind::OrdinaryEnding {
-                    end: core_decls::grant::EndChoice::At(exp_at),
-                },
-            ),
-        );
+        let mut proposal = named(agent, Reach::Vault, [power()]);
+        proposal.kind = GrantKind::Proposal {
+            end: EndChoice::Never,
+        };
+        give(&mut bed, "proposal", proposal);
+        let mut expired = named(bob, Reach::Vault, [power()]);
+        expired.kind = GrantKind::OrdinaryEnding {
+            end: EndChoice::At(Moment(bed.at + 5)),
+        };
+        give(&mut bed, "expired", expired);
         bed.at += 20;
-        let who: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-none",
-                vp,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        assert_eq!(who.acts[0].holders.len(), 1);
-        assert_eq!(who.acts[0].holders[0].holder, Holder::person(ann));
-
-        // Paused agent Grant is NEVER presented as permission; ordinary eligibility is separate.
-        let agent_bp = give_grant(
-            &mut bed,
-            ann,
-            "agent-bp-active",
-            Give::new(
-                Holder::person(agent),
-                None,
-                [bp.clone()].into(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
-        );
-        let desc_now = bed.facts().act_power_descriptor(&TEST_VERB).unwrap();
-        let chain_vp = ParentChain::alone(vp);
-        let paused_reasons = holder_reasons_at(
-            &bed.folded,
-            &bed.tables.keys,
-            &desc_now,
-            Holder::person(agent),
-            &Reach::At(vp),
-            &chain_vp,
-            bed.machine,
-            Times {
-                recording: Moment(200),
-                authority: Moment(200),
-            },
-            &Value::Int(50),
-            &|id| (*id == agent_bp).then_some(Moment(100)),
-            None,
-        );
-        assert!(
-            paused_reasons.is_empty(),
-            "paused agent grant must not appear"
-        );
-        let active_reasons = holder_reasons_at(
-            &bed.folded,
-            &bed.tables.keys,
-            &desc_now,
-            Holder::person(agent),
-            &Reach::At(vp),
-            &chain_vp,
-            bed.machine,
-            Times {
-                recording: Moment(120),
-                authority: Moment(120),
-            },
-            &Value::Int(50),
-            &|id| (*id == agent_bp).then_some(Moment(100)),
-            None,
-        );
-        assert_eq!(active_reasons.len(), 1);
-        // Agent holds branch_power but NOT ordinary_power (grant.read) -> ordinary_eligible is false.
-        let who_sep: WhoMayAnswer = postcard::from_bytes(
-            &run_at(
-                &bed,
-                "grant.who_may",
-                ann,
-                "who-sep",
-                vp,
-                &WhoMayArgs {
-                    verb: Some(TEST_VERB),
-                },
-            )
-            .unwrap()
-            .output,
-        )
-        .unwrap();
-        let agent_row = who_sep.acts[0]
+        let vault = vault_place();
+        let owner_only = |bed: &Bed| {
+            let holders = who(bed, ann, vault).holders;
+            assert_eq!(holders.len(), 1);
+            assert_eq!(holders[0].holder, Holder::person(ann));
+        };
+        owner_only(&bed);
+        let grant = give(&mut bed, "active", named(agent, Reach::Vault, [power()]));
+        let interval = bed.owner_setting(&AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Int(50));
+        let used = bed.at;
+        bed.apply(interval.put(core_grant::access::last_use_row(
+            grant,
+            Moment(used),
+            &vault,
+        )));
+        bed.at = used + 20;
+        let current = who(&bed, ann, vault);
+        assert_eq!(current.ordinary_power, powers::READ);
+        let active = current
             .holders
             .iter()
             .find(|h| h.holder == Holder::person(agent))
-            .expect("agent holds branch power");
-        assert!(!agent_row.ordinary_eligible);
-        assert_eq!(who_sep.acts[0].ordinary_power, powers::READ);
-
-        // Shipped role default turned Off stays closed after member put-out + rejoin + replay from rows.
-        let desc_with_default = bed
-            .facts()
-            .act_power_descriptor(&TEST_VERB)
-            .unwrap()
-            .with_role_defaults([roles::MEMBER].into())
             .unwrap();
-        give_grant(
-            &mut bed,
-            ann,
-            "bob-mem-1",
-            Give::new(
-                Holder::person(bob),
-                Some(roles::MEMBER),
-                BTreeSet::new(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
-        );
-        let snap1 = bed.store.snapshot();
-        let facts1 = CoreFacts {
-            grant_basis: bed.grant_basis(ann),
-            ..bed.facts()
-        };
-        let mut cx = bed.cx(ann, "who-def");
-        cx.place = vp;
-        let chain = ParentChain::alone(vp);
-        let before = build_who_may_answer(
-            &cx,
-            &snap1,
-            &facts1,
-            &chain,
-            std::slice::from_ref(&desc_with_default),
-        );
-        assert_eq!(before.acts[0].roles.len(), 1);
-        assert!(before.acts[0].roles[0].from_default);
+        assert!(!active.ordinary_eligible);
+        assert_eq!(active.reasons.len(), 1);
+        for time in [used + 50, used + 100] {
+            bed.at = time;
+            owner_only(&bed);
+        }
+    }
+
+    #[test]
+    fn a_closed_role_default_stays_closed_across_rejoin_and_replay() {
+        let mut bed = catalogue(Some(roles::MEMBER));
+        let ann = person("ann");
+        let bob = person("bob");
+        bed.folded.people.admit(bob, PersonKind::Human);
+        give(&mut bed, "join", member(bob));
+        let vault = vault_place();
+        let before = who(&bed, ann, vault);
+        assert_eq!(before.roles.len(), 1);
+        assert!(before.roles[0].from_default);
         assert!(
-            before.acts[0]
+            before
                 .holders
                 .iter()
                 .any(|h| h.holder == Holder::person(bob))
         );
-
-        // Switch off the shipped default using its observed ref.
-        let off_def = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::Vault,
-            desired: DesiredPower::Off,
-            observed: vec![before.acts[0].roles[0].switch.source_ref.clone()],
-        };
-        let off_ans =
-            set_power_for_descriptor(&cx, &snap1, &facts1, ann, &desc_with_default, &off_def)
-                .unwrap();
-        apply_grant_batch(&mut bed, off_ans.batch);
-
-        // Simulate member put-out + rejoin + fresh role membership + replay from stored rows.
+        let source = before.roles[0].switch.source_ref.clone();
+        let close = off(Role(roles::MEMBER), Reach::Vault, vec![source]);
+        assert!(set(&mut bed, "close", vault, &close).changed);
         bed.folded.people.put_out(&bob);
         bed.folded.people.admit(bob, PersonKind::Human);
-        give_grant(
-            &mut bed,
-            ann,
-            "bob-mem-rejoin",
-            Give::new(
-                Holder::person(bob),
-                Some(roles::MEMBER),
-                BTreeSet::new(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
-        );
-        let (replayed, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-        bed.folded.grant = replayed.into();
-        bed.folded
-            .grant
-            .import_role_table(&core_grant::default_role_table());
-        let snap2 = bed.store.snapshot();
-        let facts2 = CoreFacts {
-            grant_basis: bed.grant_basis(ann),
-            ..bed.facts()
-        };
-        let after = build_who_may_answer(
-            &cx,
-            &snap2,
-            &facts2,
-            &chain,
-            std::slice::from_ref(&desc_with_default),
-        );
-        assert!(after.acts[0].roles.is_empty());
+        give(&mut bed, "rejoin", member(bob));
+        let after = who(&bed, ann, vault);
+        assert!(after.roles.is_empty());
         assert!(
-            !after.acts[0]
+            !after
                 .holders
                 .iter()
                 .any(|h| h.holder == Holder::person(bob))
@@ -3022,75 +2346,63 @@ mod tests {
 
     #[test]
     fn authority_clock_governs_expiring_take_back_on_mutating_and_noop_off_paths() {
-        let mut bed = test_bed_with_registered_verb();
-        let ann = person("ann");
-        let bob = person("bob");
-        let carol = person("carol");
-        let dave = person("dave");
-        bed.folded.people.admit(bob, PersonKind::Human);
-        bed.folded.people.admit(carol, PersonKind::Human);
-        bed.folded.people.admit(dave, PersonKind::Human);
-        let (parent_id, parent_place) = add_project(&mut bed, "clock-parent", Vec::new());
-        let (_, child_place) = add_project(&mut bed, "clock-child", vec![parent_id]);
-        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
-
-        let g_live = give_grant(
-            &mut bed,
-            ann,
-            "bob-live",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [bp.clone()].into(),
-                Reach::At(child_place),
-                GrantKind::Ordinary,
-            ),
-        );
-        let g_ended = give_grant(
-            &mut bed,
-            ann,
-            "bob-ended",
-            Give::new(
-                Holder::person(bob),
-                None,
-                [bp].into(),
-                Reach::At(child_place),
-                GrantKind::Ordinary,
-            ),
-        );
-        let tb_ended = run_at(
+        use core_grant::words::{GIVER_LACKS_POWER, NOT_YOURS_TO_TAKE_BACK};
+        let mut bed = catalogue(None);
+        let (bob, carol, dave) = (person("bob"), person("carol"), person("dave"));
+        for human in [bob, carol, dave] {
+            bed.folded.people.admit(human, PersonKind::Human);
+        }
+        let (pid, parent) = project(&mut bed, "parent", vec![]);
+        let (_, child) = project(&mut bed, "child", vec![pid]);
+        let grant = named(bob, Reach::At(child), [power()]);
+        let live = give(&mut bed, "live", grant.clone());
+        let ended = give(&mut bed, "ended", grant);
+        let end = at(
             &bed,
-            "grant.take_back",
-            ann,
-            "end-bob-ended",
-            child_place,
-            &TakeBack { grant: g_ended },
+            grant::TAKE_BACK,
+            person("ann"),
+            "end",
+            child,
+            &TakeBack { grant: ended },
         )
-        .expect("end g_ended");
-        apply_grant_batch(&mut bed, tb_ended.batch);
+        .unwrap();
+        apply(&mut bed, end.batch);
 
         let expiry = Moment(bed.at + 50);
-        let before_expiry = Moment(expiry.0 - 10);
-        let after_expiry = Moment(expiry.0 + 10);
-        give_grant(
-            &mut bed,
-            ann,
-            "carol-expiring-take-back",
-            Give::new(
-                Holder::person(carol),
-                None,
-                [powers::TAKE_BACK, powers::ASSIGN_ROLE].into(),
-                Reach::At(parent_place),
-                GrantKind::OrdinaryEnding {
-                    end: core_decls::grant::EndChoice::At(expiry),
-                },
+        let before = Moment(expiry.0 - 10);
+        let after = Moment(expiry.0 + 10);
+        let reach = Reach::At(parent);
+        let mut rights = named(carol, reach, [powers::TAKE_BACK, powers::ASSIGN_ROLE]);
+        rights.kind = GrantKind::OrdinaryEnding {
+            end: EndChoice::At(expiry),
+        };
+        give(&mut bed, "expiring", rights);
+        for (request, refusal, changes) in [
+            (
+                off(holder(dave), reach, vec![]),
+                NOT_YOURS_TO_TAKE_BACK,
+                false,
             ),
-        );
-
-        let run_with_clocks =
-            |bed: &Bed, act: &str, recording: Moment, authority: Moment, a: &SetPowerArgs| {
-                let v = verb("grant.set_power");
-                let snapshot = bed.store.snapshot();
+            (
+                off(holder(bob), reach, vec![Grant(ended)]),
+                NOT_YOURS_TO_TAKE_BACK,
+                false,
+            ),
+            (
+                off(Role(roles::MEMBER), reach, vec![]),
+                GIVER_LACKS_POWER,
+                false,
+            ),
+            (
+                off(holder(bob), reach, vec![Grant(live)]),
+                NOT_YOURS_TO_TAKE_BACK,
+                true,
+            ),
+        ] {
+            let run = |recording, authority| {
+                let mut cx = bed.cx(carol, &format!("{request:?}-{authority:?}"));
+                cx.at = recording;
+                cx.place = parent;
                 let facts = CoreFacts {
                     times: Times {
                         recording,
@@ -3099,135 +2411,24 @@ mod tests {
                     grant_basis: bed.grant_basis(carol),
                     ..bed.facts()
                 };
-                let mut cx = bed.cx(carol, act);
-                cx.place = parent_place;
-                cx.at = recording;
-                (v.run)(&cx, &snapshot, &frame(a), &facts)
+                (verb(SET_POWER.as_str()).run)(&cx, &bed.store.snapshot(), &frame(&request), &facts)
             };
-
-        let noop_empty = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(dave)),
-            reach: Reach::At(parent_place),
-            desired: DesiredPower::Off,
-            observed: Vec::new(),
-        };
-        let noop_ended = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(bob)),
-            reach: Reach::At(parent_place),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(g_ended)],
-        };
-        let mutating_live = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Holder(Holder::person(bob)),
-            reach: Reach::At(parent_place),
-            desired: DesiredPower::Off,
-            observed: vec![SourceRef::Grant(g_live)],
-        };
-        let noop_role = SetPowerArgs {
-            verb: TEST_VERB,
-            target: SwitchTarget::Role(roles::MEMBER),
-            reach: Reach::At(parent_place),
-            desired: DesiredPower::Off,
-            observed: Vec::new(),
-        };
-
-        // Recording clock before expiry, authority clock after expiry: all paths MUST refuse.
-        assert_eq!(
-            word(run_with_clocks(
-                &bed,
-                "exp-noop-empty",
-                before_expiry,
-                after_expiry,
-                &noop_empty
-            )),
-            core_grant::words::NOT_YOURS_TO_TAKE_BACK
-        );
-        assert_eq!(
-            word(run_with_clocks(
-                &bed,
-                "exp-noop-ended",
-                before_expiry,
-                after_expiry,
-                &noop_ended
-            )),
-            core_grant::words::NOT_YOURS_TO_TAKE_BACK
-        );
-        assert_eq!(
-            word(run_with_clocks(
-                &bed,
-                "exp-mut-live",
-                before_expiry,
-                after_expiry,
-                &mutating_live
-            )),
-            core_grant::words::NOT_YOURS_TO_TAKE_BACK
-        );
-        assert_eq!(
-            word(run_with_clocks(
-                &bed,
-                "exp-noop-role",
-                before_expiry,
-                after_expiry,
-                &noop_role
-            )),
-            core_grant::words::GIVER_LACKS_POWER
-        );
-        assert_eq!(
-            bed.folded.grant.grant(&g_live).unwrap().1,
-            GrantState::Standing
-        );
-
-        // Recording clock after expiry, authority clock before expiry: all paths MUST succeed.
-        let r_empty = run_with_clocks(
-            &bed,
-            "ok-noop-empty",
-            after_expiry,
-            before_expiry,
-            &noop_empty,
-        )
-        .expect("NoOp empty observed succeeds on authority clock");
-        let a_empty: SetPowerAnswer = postcard::from_bytes(&r_empty.output).unwrap();
-        assert!(!a_empty.changed && r_empty.batch.is_empty());
-
-        let r_ended = run_with_clocks(
-            &bed,
-            "ok-noop-ended",
-            after_expiry,
-            before_expiry,
-            &noop_ended,
-        )
-        .expect("NoOp ended Grant succeeds on authority clock");
-        let a_ended: SetPowerAnswer = postcard::from_bytes(&r_ended.output).unwrap();
-        assert!(!a_ended.changed && r_ended.batch.is_empty());
-
-        let r_role = run_with_clocks(
-            &bed,
-            "ok-noop-role",
-            after_expiry,
-            before_expiry,
-            &noop_role,
-        )
-        .expect("NoOp role Off succeeds on authority clock");
-        let a_role: SetPowerAnswer = postcard::from_bytes(&r_role.output).unwrap();
-        assert!(!a_role.changed && r_role.batch.is_empty());
-
-        let r_live = run_with_clocks(
-            &bed,
-            "ok-mut-live",
-            after_expiry,
-            before_expiry,
-            &mutating_live,
-        )
-        .expect("mutating child TakeBack from parent reach succeeds on authority clock");
-        let a_live: SetPowerAnswer = postcard::from_bytes(&r_live.output).unwrap();
-        assert!(a_live.changed && !a_live.effective);
-        apply_grant_batch(&mut bed, r_live.batch);
-        assert_eq!(
-            bed.folded.grant.grant(&g_live).unwrap().1,
-            GrantState::Ended
-        );
+            for now in [expiry, after] {
+                assert_eq!(word(run(before, now)), refusal, "{request:?}");
+                assert_eq!(
+                    bed.folded.grant.grant(&live).unwrap().1,
+                    GrantState::Standing
+                );
+            }
+            let reply = run(after, before).unwrap();
+            let answer: SetPowerAnswer = postcard::from_bytes(&reply.output).unwrap();
+            assert_eq!(answer.changed, changes);
+            assert_eq!(reply.batch.is_empty(), !changes);
+            if changes {
+                assert!(!answer.effective);
+                apply(&mut bed, reply.batch);
+            }
+        }
+        assert_eq!(bed.folded.grant.grant(&live).unwrap().1, GrantState::Ended);
     }
 }

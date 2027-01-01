@@ -1427,59 +1427,62 @@ fn read_invitations(
 mod tests {
     use super::super::testing::*;
     use super::*;
-    use core_people::invitation::read_invitation;
-    use core_people::{InvitationState, PersonKind};
-
     fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> T {
         postcard::from_bytes(bytes).expect("the output decodes")
     }
 
-    // The names, the keys and the row's form of the stand-in pack of the picture face's test below.
-    // The core holds none of them: it goes by what a pack declares (`Declaration::file_kinds`).
-    const ARTIFACTS_FILE: Name = Name::new("artifacts.file");
-    const ARTIFACTS_VERSION: Name = Name::new("artifacts.version");
-    const ARTIFACTS_READ: Name = Name::new("artifacts.read");
-
-    fn artifact_file_key(file: Id) -> RowKey {
-        RowKey::by_id(TABLE_ENTITY, file)
+    fn invite_bob(bed: &mut Bed) -> Invited {
+        let args = InviteArgs {
+            kind: PersonKind::Human,
+            label: "bob".into(),
+            lasts: 1_000,
+            by_link: false,
+            asks_account: false,
+        };
+        let answer = bed
+            .run(&verb("people.invite"), person("ann"), "inv", &args)
+            .unwrap();
+        bed.apply(answer.batch);
+        decode(&answer.output)
     }
 
-    fn artifact_version_key(file: Id, version: u64) -> RowKey {
-        file_version_key(ARTIFACTS_VERSION, file, version)
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct ArtifactVersionAsked {
-        artifact: RowKey,
-        version: u64,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct ArtifactVersionRow {
-        number: u64,
-        hash: BlobHash,
-        bytes: u64,
-        before: Option<u64>,
-        made_from: Option<ArtifactVersionAsked>,
-        name: String,
-        media_type: String,
-        archived: bool,
+    fn admit_bob(bed: &mut Bed) -> PersonId {
+        let Invited {
+            person, invitation, ..
+        } = invite_bob(bed);
+        let answer = bed
+            .run(
+                &verb("people.accept"),
+                person,
+                "acc",
+                &InvitationArgs { invitation },
+            )
+            .unwrap();
+        bed.apply(answer.batch);
+        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
+        person
     }
 
     #[test]
     fn a_withdrawn_invitation_is_not_accepted() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
-        let invited: Invited = decode(&a.output);
-        bed.apply(a.batch);
-        let w = bed.run(&verb("people.withdraw_invitation"), ann, "w", &InvitationArgs { invitation: invited.invitation }).unwrap();
+        let invited = invite_bob(&mut bed);
+        let w = bed
+            .run(
+                &verb("people.withdraw_invitation"),
+                ann,
+                "w",
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+            )
+            .unwrap();
         bed.apply(w.batch);
         let again = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation });
         assert_eq!(word(again), core_people::words::INVITATION_CLOSED);
     }
 
-    // The sole Owner being put out would leave no one who can ever sign for the vault.
     #[test]
     fn the_last_owner_cannot_be_put_out() {
         for rooted in [false, true] {
@@ -1511,9 +1514,6 @@ mod tests {
         assert!(a.batch.is_empty());
     }
 
-    /// Card T24: the recovery root is set with BOTH of its public keys (the authority key, which the
-    /// box also holds, and the kit's second key), and the way back in goes through People's
-    /// `open_hold`, which exists only for a person with a recovery root.
     #[test]
     fn the_recovery_root_is_set_with_both_keys_and_no_way_back_opens_without_one() {
         let mut bed = Bed::with_owner("ann");
@@ -1534,28 +1534,25 @@ mod tests {
         assert_eq!(word(bed.run(&verb("people.start_way_back"), person("ann"), "way", &way)), core_people::words::NO_RECOVERY_ROOT);
     }
 
-    /// On one machine with no root, the put-out ends the yeses over someone's
-    /// own data that the person held, as the rooted fold's `holder_went_out` does; let back in, they stay ended.
     #[test]
     fn with_no_root_a_put_out_ends_the_own_data_yeses_the_person_held() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
-        let invited: Invited = decode(&a.output);
-        bed.apply(a.batch);
-        let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
-        bed.apply(acc.batch);
-        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
-        let bob = invited.person;
-        let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::Holder::person(bob), powers: [core_decls::grant::powers::READ].into(), reach: core_grant::Reach::Vault };
-        let given = bed.run(&verb("grant.give_own_data"), ann, "yes", &yes).expect("ann's yes over her own data");
-        bed.apply(given.batch);
+        let bob = admit_bob(&mut bed);
+        let yes = core_grant::fold::OwnDataGive {
+            holder: core_decls::grant::Holder::person(bob),
+            powers: [core_decls::grant::powers::READ].into(),
+            reach: core_grant::Reach::Vault,
+        };
+        let given = bed
+            .run(&verb("grant.give_own_data"), ann, "yes", &yes)
+            .expect("ann's yes over her own data");
+        bed.apply_grants(given.batch);
         let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(ann, "yes")).to_stored()]);
-        let state = |bed: &Bed| core_grant::rows::part_from_rows(&bed.store.snapshot()).0.own_data_grant(&id).map(|(_, s)| s);
+        let state = |bed: &Bed| bed.folded.grant.own_data_grant(&id).map(|(_, s)| s);
         assert_eq!(state(&bed), Some(core_grant::GrantState::Standing));
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0.into();
         let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
-        bed.apply(out.batch);
+        bed.apply_grants(out.batch);
         assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");
     }
 
@@ -1563,22 +1560,7 @@ mod tests {
     fn an_unreadable_invitation_row_is_not_handed() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let a = bed
-            .run(
-                &verb("people.invite"),
-                ann,
-                "inv",
-                &InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "bob".into(),
-                    lasts: 1_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-            )
-            .unwrap();
-        let invited: Invited = decode(&a.output);
-        bed.apply(a.batch);
+        let invited = invite_bob(&mut bed);
         let corrupt = core_rows::store::Draft::new(
             core_rows::store::RowKey::by_id(
                 core_people::invitation::TABLE_INVITATION,
@@ -1601,292 +1583,183 @@ mod tests {
 
     #[test]
     fn picture_face_requires_standing_readable_version_and_omits_unreadable_in_people_read() {
+        use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
         use core_rows::memory::{EntityBody, EntityId, WriteContext, Writer, WriterClass};
-        use core_rows::scope::{Window, level};
+        use core_rows::scope::{ScopeValue, Window, level};
         use core_rows::store::{Draft, KindDecl, ReaderRule, Shape};
         use core_scope::Sight;
         use core_scope::reader::{Proved, reader_scope};
 
+        // The core finds fields by declaration even with unrelated pack-specific fields.
+        #[derive(Serialize)]
+        struct VersionRow {
+            number: u64,
+            name: &'static str,
+            hash: BlobHash,
+            archived: bool,
+        }
+
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
-        let bob = {
-            let a = bed
-                .run(
-                    &verb("people.invite"),
-                    ann,
-                    "inv-bob",
-                    &InviteArgs {
-                        kind: PersonKind::Human,
-                        label: "bob".into(),
-                        lasts: 1_000,
-                        by_link: false,
-                        asks_account: false,
-                    },
-                )
-                .unwrap();
-            let invited: Invited = decode(&a.output);
-            bed.apply(a.batch);
-            let acc = bed
-                .run(
-                    &verb("people.accept"),
-                    invited.person,
-                    "acc-bob",
-                    &InvitationArgs {
-                        invitation: invited.invitation,
-                    },
-                )
-                .unwrap();
-            bed.apply(acc.batch);
-            bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
-            invited.person
-        };
+        let bob = admit_bob(&mut bed);
 
-        // Declare artifacts.file, artifacts.version and artifacts.read in the bench tables.
-        let file_kind = KindDecl::new(
-            ARTIFACTS_FILE,
-            TABLE_ENTITY,
-            Shape::Entity { document: None },
-        );
-        let version_kind = KindDecl::new(ARTIFACTS_VERSION, ARTIFACTS_VERSION, Shape::Table)
-            .read_by(ReaderRule::ReadersOfSources);
-        let mut artifacts_decl = core_pack_api::Declaration::new(
-            Name::new("artifacts"),
-            core_pack_api::Version::new(0, 1, 0),
-        );
-        artifacts_decl.body = core_pack_api::BodyForm::Compiled;
-        artifacts_decl.kinds = vec![file_kind.clone(), version_kind.clone()];
-        artifacts_decl.verbs = vec![core_pack_api::VerbDecl::read(
-            ARTIFACTS_READ,
+        const KIND: Name = Name::new("artifacts.file");
+        const VERSION: Name = Name::new("artifacts.version");
+        const FETCH: Name = Name::new("artifacts.read");
+        let entity = KindDecl::new(KIND, TABLE_ENTITY, Shape::Entity { document: None });
+        let version =
+            KindDecl::new(VERSION, VERSION, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+        let mut pack = Declaration::new(Name::new("artifacts"), Version::new(0, 1, 0));
+        pack.body = BodyForm::Compiled;
+        pack.kinds = vec![entity.clone(), version.clone()];
+        pack.verbs.push(VerbDecl::read(
+            FETCH,
             Name::new("artifacts.in"),
             Name::new("artifacts.out"),
-        )];
-        artifacts_decl.file_kinds = vec![FileKindDecl {
-            kind: ARTIFACTS_FILE,
-            version_kind: ARTIFACTS_VERSION,
+        ));
+        pack.file_kinds.push(FileKindDecl {
+            kind: KIND,
+            version_kind: VERSION,
             number_field: "number".into(),
             bytes_field: "hash".into(),
             archived_field: "archived".into(),
-            read_verb: ARTIFACTS_READ,
-        }];
-        let mut core_decl = declaration();
-        core_decl.keys = core_machine::settings::setting_keys();
-        bed.tables = crate::core_body::part_a::testing::put_together(&core_decl, &[artifacts_decl])
-            .expect("core + artifacts declarations put together");
+            read_verb: FETCH,
+        });
+        let mut core = declaration();
+        core.keys = core_machine::settings::setting_keys();
+        bed.tables = crate::core_body::part_a::testing::put_together(&core, &[pack]).unwrap();
 
-        // Write an uploaded file and standing version 1 with bound bytes at `place()`.
-        let snap = bed.store.snapshot();
-        let wcx = WriteContext {
+        let writer = WriteContext {
             writer: Writer {
                 id: ann.0,
                 class: WriterClass::Human,
             },
             at: Moment(bed.at),
         };
-        let file_id = id("avatar-upload");
-        let file_body = EntityBody::new(ARTIFACTS_FILE, "ann.png");
-        let file_batch = core_memory::put_entity(
-            &snap,
-            &file_kind,
-            &wcx,
-            EntityId(file_id),
+        let file = id("avatar-upload");
+        let key = file_version_key(VERSION, file, 1);
+        let hash = BlobHash::of(b"png-bytes");
+        let body = EntityBody::new(KIND, "ann.png");
+        let rows = core_memory::put_entity(
+            &bed.store.snapshot(),
+            &entity,
+            &writer,
+            EntityId(file),
             place(),
-            &file_body,
+            &body,
             &[],
         )
         .unwrap();
-        bed.apply(file_batch);
-        let snap = bed.store.snapshot();
-        let blob_hash = BlobHash::of(b"png-bytes");
-        let vkey = artifact_version_key(file_id, 1);
-        let vrow = ArtifactVersionRow {
-            number: 1,
-            hash: blob_hash,
-            bytes: 9,
-            before: None,
-            made_from: None,
-            name: "ann.png".into(),
-            media_type: "image/png".into(),
-            archived: false,
+        bed.apply(rows);
+        let write_version = |bed: &mut Bed, archived| {
+            let row = VersionRow {
+                number: 1,
+                name: "ann.png",
+                hash,
+                archived,
+            };
+            let draft = Draft::in_form(key.clone(), VERSION, place(), &row).unwrap();
+            let view = bed.store.snapshot();
+            let source = RowKey::by_id(TABLE_ENTITY, file);
+            let rows = core_memory::put_table_row(
+                &view,
+                core_memory::SideRows(&view),
+                &|_| true,
+                &version,
+                &writer,
+                draft,
+                &[source],
+            )
+            .unwrap();
+            bed.apply(rows);
         };
-        let vdraft = Draft::in_form(vkey.clone(), ARTIFACTS_VERSION, place(), &vrow).unwrap();
-        let vbatch = core_memory::put_table_row(
-            &snap,
-            core_memory::SideRows(&snap),
-            &|_| true,
-            &version_kind,
-            &wcx,
-            vdraft,
-            &[artifact_file_key(file_id)],
-        )
-        .unwrap();
-        bed.apply(vbatch);
-
-        let owner_scope = reader_scope(
+        write_version(&mut bed, false);
+        let now = Moment(bed.at);
+        let owner = reader_scope(
             ann.0,
-            Moment(bed.at),
+            now,
             Proved::Owner {
                 worlds: &[place().world],
             },
         );
-        let no_scope = core_rows::scope::ScopeValue::nothing(bob.0, Moment(bed.at));
-        let other_world = Place::whole_world(id("other-world"));
-        let bob_other_scope = reader_scope(
+        let none = ScopeValue::nothing(bob.0, now);
+        let outside = reader_scope(
             bob.0,
-            Moment(bed.at),
+            now,
             Proved::Sights(&[Sight {
-                place: other_world,
+                place: Place::whole_world(id("other-world")),
                 window: Window::ALWAYS,
                 floor: level::RESTRICTED,
             }]),
         );
-
-        let run_set = |bed: &Bed,
-                       actor: PersonId,
-                       scope: core_rows::scope::ScopeValue,
-                       args: SetFaceArgs| {
-            let mut cx = bed.cx(actor, "set-face");
-            cx.scope = scope;
-            let snap = bed.store.snapshot();
-            let mut facts = bed.facts();
-            facts.grant_basis = bed.grant_basis(actor);
-            let blobs = |k: &RowKey| {
-                if *k == vkey {
-                    vec![blob_hash]
+        let call = |bed: &Bed, actor, scope: &ScopeValue, has_blob, face: Option<Face>| {
+            let (name, args) = match face {
+                Some(face) => (
+                    SET_OWN_FACE,
+                    frame(&SetFaceArgs {
+                        person: None,
+                        face: Some(face),
+                    }),
+                ),
+                None => (READ, frame(&())),
+            };
+            let mut cx = bed.cx(actor, name.as_str());
+            cx.scope = scope.clone();
+            let blobs = |row: &RowKey| {
+                if has_blob && *row == key {
+                    vec![hash]
                 } else {
                     Vec::new()
                 }
             };
-            facts.large_bytes_of = &blobs;
-            let bytes = frame(&args);
-            set_own_face(&cx, &snap, &bytes, &facts)
-        };
-
-        // Unreadable / missing file is refused with memory.no_such_row (no probing oracle).
-        let bogus = run_set(
-            &bed,
-            ann,
-            owner_scope.clone(),
-            SetFaceArgs {
-                person: None,
-                face: Some(Face::File {
-                    file: id("missing-file"),
-                    version: 1,
-                }),
-            },
-        );
-        assert_eq!(word(bogus), core_memory::words::NO_SUCH_ROW);
-
-        let withheld_set = run_set(
-            &bed,
-            bob,
-            bob_other_scope.clone(),
-            SetFaceArgs {
-                person: None,
-                face: Some(Face::File {
-                    file: file_id,
-                    version: 1,
-                }),
-            },
-        );
-        assert_eq!(word(withheld_set), core_memory::words::NO_SUCH_ROW);
-
-        // Owner sets her own picture face, and Bob keeps a numeric face beside it.
-        let set_ok = run_set(
-            &bed,
-            ann,
-            owner_scope.clone(),
-            SetFaceArgs {
-                person: None,
-                face: Some(Face::File {
-                    file: file_id,
-                    version: 1,
-                }),
-            },
-        )
-        .unwrap();
-        bed.apply(set_ok.batch);
-        let set_bob = run_set(
-            &bed,
-            bob,
-            owner_scope.clone(),
-            SetFaceArgs {
-                person: None,
-                face: Some(Face::Number(7)),
-            },
-        )
-        .unwrap();
-        bed.apply(set_bob.batch);
-
-        // Owner reads both faces (picture + number); legacy `WhoIsIn` still decodes Bob's face.
-        let read_output = |bed: &Bed,
-                           actor: PersonId,
-                           scope: core_rows::scope::ScopeValue,
-                           has_blob: bool| {
-            let mut cx = bed.cx(actor, "read-people");
-            cx.scope = scope;
-            let snap = bed.store.snapshot();
-            let mut facts = bed.facts();
-            facts.grant_basis = bed.grant_basis(actor);
-            let blobs = |k: &RowKey| {
-                if has_blob && *k == vkey {
-                    vec![blob_hash]
-                } else {
-                    Vec::new()
-                }
+            let facts = CoreFacts {
+                grant_basis: bed.grant_basis(actor),
+                large_bytes_of: &blobs,
+                ..bed.facts()
             };
-            facts.large_bytes_of = &blobs;
-            read_who_is_in(&cx, &snap, &[], &facts).unwrap().output
+            (verb(name.as_str()).run)(&cx, &bed.store.snapshot(), &args, &facts)
         };
-        let read_faces = |bed: &Bed,
-                          actor: PersonId,
-                          scope: core_rows::scope::ScopeValue,
-                          has_blob: bool| {
-            decode::<WhoIsInForm>(&read_output(bed, actor, scope, has_blob)).faces
-        };
-        let raw_ann = read_output(&bed, ann, owner_scope.clone(), true);
-        let legacy_ann: WhoIsIn = decode(&raw_ann);
-        assert_eq!(legacy_ann.faces, vec![(bob, 7)]);
-        let mut expected_both = vec![
+        let picture = |file| Some(Face::File { file, version: 1 });
+        let missing = call(&bed, ann, &owner, true, picture(id("missing"))).unwrap_err();
+        assert_eq!(missing.word, core_memory::words::NO_SUCH_ROW);
+        assert_eq!(
+            call(&bed, bob, &outside, true, picture(file)).unwrap_err(),
+            missing
+        );
+
+        let number = FaceSeen::Number(7);
+        let set = call(&bed, ann, &owner, true, picture(file)).unwrap();
+        bed.apply(set.batch);
+        let set = call(&bed, bob, &none, true, Some(Face::Number(7))).unwrap();
+        bed.apply(set.batch);
+
+        let raw = call(&bed, ann, &owner, true, None).unwrap().output;
+        assert_eq!(decode::<WhoIsIn>(&raw).faces, vec![(bob, 7)]);
+        let mut all = vec![
             (
                 ann,
                 FaceSeen::File {
-                    file: file_id,
+                    file,
                     version: 1,
                     place: place(),
                 },
             ),
-            (bob, FaceSeen::Number(7)),
+            (bob, number.clone()),
         ];
-        expected_both.sort_by_key(|(p, _)| *p);
-        assert_eq!(decode::<WhoIsInForm>(&raw_ann).faces, expected_both);
-        assert_eq!(read_faces(&bed, bob, no_scope, true), vec![(bob, FaceSeen::Number(7))]);
-        assert_eq!(read_faces(&bed, bob, bob_other_scope, true), vec![(bob, FaceSeen::Number(7))]);
-        // Missing blob omits Ann's picture face while leaving Bob's numeric face intact.
-        assert_eq!(
-            read_faces(&bed, ann, owner_scope.clone(), false),
-            vec![(bob, FaceSeen::Number(7))]
-        );
-
-        // Archiving the version omits Ann's picture face without refusing people.read.
-        let snap = bed.store.snapshot();
-        let archived_row = ArtifactVersionRow {
-            archived: true,
-            ..vrow
+        all.sort_by_key(|(person, _)| *person);
+        assert_eq!(decode::<WhoIsInForm>(&raw).faces, all);
+        let hidden = |bed: &Bed, who, scope, blob| {
+            let raw = call(bed, who, scope, blob, None).unwrap().output;
+            assert_eq!(
+                decode::<WhoIsInForm>(&raw).faces,
+                vec![(bob, number.clone())]
+            );
         };
-        let adraft =
-            Draft::in_form(vkey.clone(), ARTIFACTS_VERSION, place(), &archived_row).unwrap();
-        let abatch = core_memory::put_table_row(
-            &snap,
-            core_memory::SideRows(&snap),
-            &|_| true,
-            &version_kind,
-            &wcx,
-            adraft,
-            &[artifact_file_key(file_id)],
-        )
-        .unwrap();
-        bed.apply(abatch);
-        assert_eq!(read_faces(&bed, ann, owner_scope, true), vec![(bob, FaceSeen::Number(7))]);
+        hidden(&bed, bob, &none, true);
+        hidden(&bed, bob, &outside, true);
+        hidden(&bed, ann, &owner, false);
+        write_version(&mut bed, true);
+        hidden(&bed, ann, &owner, true);
     }
 }
 

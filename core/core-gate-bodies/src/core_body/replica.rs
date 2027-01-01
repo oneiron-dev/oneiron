@@ -588,9 +588,6 @@ mod tests {
         assert_eq!(w.vault, chain.vault());
     }
 
-    /// Card T26: the hand-over's image is sealed for the NEXT home's receiving key and for nothing else. A machine
-    /// whose signed profile names no receiving key is sealed nothing; what is sealed under a machine's receiving key
-    /// opens with that machine's keystore, for that hand-over only, and with no other machine's.
     #[test]
     fn the_image_of_a_hand_over_is_sealed_for_the_next_homes_receiving_key_alone() {
         const NO_RECORDS: CapsuleContext<'static> = CapsuleContext::between_machines(Protects::Payload);
@@ -624,10 +621,7 @@ mod tests {
         }
     }
 
-    /// The door before the Owner's own export (card T10: his own export takes no confirm): an export SAYS that it is
-    /// one. Both exports DECLARE the effect, so the door can hand Check-in the Owner's own export; no other verb of
-    /// the core names it. `reaches` answers nothing more for a call of either: by its contract it answers only a
-    /// guarded effect that the verb does not declare for every call, and the export's is neither.
+    // Export is declared unconditionally. No dynamic guarded effect is added.
     #[test]
     fn an_export_says_that_it_is_an_export_and_no_other_verb_does() {
         let bed = Bed::with_owner("ann");

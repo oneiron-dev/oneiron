@@ -1329,138 +1329,117 @@ pub(crate) fn mode_change_reaches(
 mod tests {
     use super::super::testing::*;
     use super::*;
-    use core_checkin::{Author, Mode, Subject, Whom};
-    use core_decls::grant::Holder;
-    use core_grant::Reach;
+    use core_checkin::words as refused;
+    use core_decls::grant::{EndChoice, GrantKind, Holder, roles};
+    use core_grant::{Reach, fold::Give};
 
-    fn loosening(at: Reach, effect: Name) -> ModeRow {
-        let about = Subject::Effect(effect);
-        let whom = Whom::Everyone;
-        let author = Author::OwnerLoosening(person("ann"));
+    fn mode_row(about: Subject, at: Reach, whom: Whom, mode: Mode, author: Author) -> ModeRow {
         ModeRow {
-            id: core_checkin::mode_row_id(&about, &at, &whom, &author),
+            id: mode_row_id(&about, &at, &whom, &author),
             about,
             at,
             whom,
-            mode: Mode::AskWhenUnsure,
+            mode,
             author,
         }
     }
 
-    // Guards against one Owner row loosening a guarded act for the whole vault.
-    #[test]
-    fn an_owner_loosening_for_one_project_never_the_vault() {
-        let mut bed = Bed::with_owner("ann");
-        let project = Reach::At(place());
-        let landed = bed
-            .run(
-                &verb("checkin.write_mode_row"),
-                person("ann"),
-                "row",
-                &ModeChange::Put(loosening(project, guarded::ERASE)),
-            )
-            .expect("a loosening at one project lands");
-        bed.apply(landed.batch);
+    fn loosening(who: PersonId, at: Reach) -> ModeRow {
+        mode_row(
+            Subject::Effect(guarded::ERASE),
+            at,
+            Whom::Everyone,
+            Mode::AskWhenUnsure,
+            Author::OwnerLoosening(who),
+        )
+    }
+
+    fn policy(who: PersonId, at: Reach) -> ModeRow {
+        mode_row(
+            Subject::Class(classes::OUTBOUND_SEND),
+            at,
+            Whom::Everyone,
+            Mode::AlwaysAsk,
+            Author::PolicyHolder(who),
+        )
+    }
+
+    fn change(bed: &mut Bed, who: PersonId, change: ModeChange) -> Result<(), Name> {
+        let result = bed
+            .run(&verb(WRITE_MODE_ROW.as_str()), who, "mode", &change)
+            .map_err(|r| r.word)?;
+        bed.apply(result.batch);
+        Ok(())
+    }
+
+    fn scoped_loosening(bed: &mut Bed, who: PersonId) {
+        let put = |at| ModeChange::Put(loosening(who, at));
+        change(bed, who, put(Reach::At(place()))).unwrap();
         assert_eq!(
             core_checkin::read_mode_rows(&bed.store.snapshot())
                 .rows
                 .len(),
             1
         );
-        let refused = bed.run(
-            &verb("checkin.write_mode_row"),
-            person("ann"),
-            "row2",
-            &ModeChange::Put(loosening(Reach::Vault, guarded::ERASE)),
+        assert_eq!(
+            change(bed, who, put(Reach::Vault)),
+            Err(refused::NEVER_THE_VAULT)
         );
-        assert_eq!(word(refused), core_checkin::words::NEVER_THE_VAULT);
+    }
+
+    #[test]
+    fn an_owner_loosening_for_one_project_never_the_vault() {
+        scoped_loosening(&mut Bed::with_owner("ann"), person("ann"));
     }
 
     #[test]
     fn a_member_writes_no_owners_loosening() {
         let mut bed = Bed::with_owner("ann");
-        bed.folded.people.admit(person("bob"), PersonKind::Human);
-        let mut row = loosening(Reach::At(place()), guarded::ERASE);
-        row.author = Author::OwnerLoosening(person("bob"));
-        let r = bed.run(
-            &verb("checkin.write_mode_row"),
-            person("bob"),
-            "row",
-            &ModeChange::Put(row),
+        let bob = person("bob");
+        bed.folded.people.admit(bob, PersonKind::Human);
+        assert_eq!(
+            change(
+                &mut bed,
+                bob,
+                ModeChange::Put(loosening(bob, Reach::At(place())))
+            ),
+            Err(refused::OWNER_ONLY)
         );
-        assert_eq!(word(r), core_checkin::words::OWNER_ONLY);
     }
 
-    /// The owner's ruling of 30 Dec 2026: the mode rows that were the Owner's alone are anyone's an Owner gives the
-    /// power to. An agent given `checkin.loosen_guard` writes a loosening row for one project in its own name (still
-    /// never the vault), and a person given `checkin.write_policy_row` writes a policy holder's row; without the
-    /// Grants both are refused, and the refusals name the power.
     #[test]
     fn a_holder_of_the_mode_row_powers_writes_what_was_the_owners_alone() {
         let mut bed = Bed::with_owner("ann");
-        let (ann, bob, cora) = (person("ann"), person("bob"), person("cora"));
-        bed.folded.people.admit(bob, PersonKind::Human);
+        let [ann, bob, cora] = ["ann", "bob", "cora"].map(person);
         bed.folded.people.admit(cora, PersonKind::Agent);
-        let mut row = loosening(Reach::At(place()), guarded::ERASE);
-        row.author = Author::OwnerLoosening(cora);
-        row.id = core_checkin::mode_row_id(&row.about, &row.at, &row.whom, &row.author);
-        let write = verb("checkin.write_mode_row");
-        let refused = bed.run(&write, cora, "row", &ModeChange::Put(row.clone()));
-        assert_eq!(word(refused), core_checkin::words::OWNER_ONLY);
+        bed.folded.people.admit(bob, PersonKind::Human);
+        let here = Reach::At(place());
+        assert_eq!(
+            change(&mut bed, cora, ModeChange::Put(loosening(cora, here))),
+            Err(refused::OWNER_ONLY)
+        );
         bed.give(
             ann,
             Holder::person(cora),
             &[core_checkin::powers::LOOSEN_GUARD],
             "give-cora",
         );
-        let landed = bed
-            .run(&write, cora, "row", &ModeChange::Put(row.clone()))
-            .expect("the holder of checkin.loosen_guard writes a loosening row for one project");
-        bed.apply(landed.batch);
-        assert_eq!(
-            core_checkin::read_mode_rows(&bed.store.snapshot())
-                .rows
-                .len(),
-            1
-        );
-        let mut vault_wide = row.clone();
-        vault_wide.at = Reach::Vault;
-        vault_wide.id = core_checkin::mode_row_id(
-            &vault_wide.about,
-            &vault_wide.at,
-            &vault_wide.whom,
-            &vault_wide.author,
-        );
-        let refused = bed.run(&write, cora, "row2", &ModeChange::Put(vault_wide));
-        assert_eq!(word(refused), core_checkin::words::NEVER_THE_VAULT);
+        scoped_loosening(&mut bed, cora);
 
-        let about = Subject::Class(classes::OUTBOUND_SEND);
-        let (at, whom, author) = (
-            Reach::At(place()),
-            Whom::Everyone,
-            Author::PolicyHolder(bob),
+        let put = || ModeChange::Put(policy(bob, here));
+        assert_eq!(
+            change(&mut bed, bob, put()),
+            Err(refused::NOT_A_POLICY_HOLDER)
         );
-        let policy = ModeRow {
-            id: core_checkin::mode_row_id(&about, &at, &whom, &author),
-            about,
-            at,
-            whom,
-            mode: Mode::AlwaysAsk,
-            author,
-        };
-        let refused = bed.run(&write, bob, "policy", &ModeChange::Put(policy.clone()));
-        assert_eq!(word(refused), core_checkin::words::NOT_A_POLICY_HOLDER);
         bed.give(
             ann,
             Holder::person(bob),
             &[core_checkin::powers::WRITE_POLICY_ROW],
             "give-bob",
         );
-        bed.run(&write, bob, "policy", &ModeChange::Put(policy))
-            .expect("the holder of checkin.write_policy_row writes a policy holder's row");
+        change(&mut bed, bob, put()).unwrap();
     }
 
-    /// An ask opened by the agent `scout` (as the Gate's `call` would), on one rung: the Owner ann.
     fn opened(bed: &mut Bed) -> AskId {
         bed.folded.people.admit(person("scout"), PersonKind::Agent);
         let act = core_checkin::Act {
@@ -1522,235 +1501,141 @@ mod tests {
         row.id
     }
 
-    #[test]
-    fn nobody_settles_their_own_ask_and_the_owners_answer_settles_it_once() {
-        let mut bed = Bed::with_owner("ann");
-        let ask = opened(&mut bed);
-        let listed = bed
+    fn listed_asks(bed: &Bed) -> Vec<AskId> {
+        let out = bed
             .run(&verb("checkin.open_asks"), person("ann"), "list", &())
             .unwrap();
-        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&listed.output).unwrap();
-        assert_eq!(
-            seen.iter().map(|a| a.ask).collect::<Vec<_>>(),
-            vec![ask],
-            "what a host shows with no notifier"
-        );
+        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&out.output).unwrap();
+        seen.into_iter().map(|a| a.ask).collect()
+    }
 
-        let mine = AnswerArgs {
+    fn approval(ask: AskId) -> AnswerArgs {
+        AnswerArgs {
             ask,
             reply: Reply::ApproveOnce,
             proof: ProofKind::ConfirmByHand,
             effect: id("the effect"),
-        };
+        }
+    }
+
+    #[test]
+    fn nobody_settles_their_own_ask_and_the_owners_answer_settles_it_once() {
+        use core_rows::store::Want;
+
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let ask = opened(&mut bed);
+        assert_eq!(listed_asks(&bed), [ask]);
+        let answer = verb("checkin.answer");
+        let mine = approval(ask);
         assert_eq!(
-            word(bed.run(&verb("checkin.answer"), person("scout"), "own", &mine)),
-            core_checkin::words::OWN_ASK
+            word(bed.run(&answer, person("scout"), "own", &mine)),
+            refused::OWN_ASK
         );
         let other = AnswerArgs {
             effect: id("another effect"),
-            ..mine.clone()
+            ..approval(ask)
         };
         assert_eq!(
-            word(bed.run(&verb("checkin.answer"), person("ann"), "other", &other)),
-            core_checkin::words::OTHER_EFFECT
-        );
-        // A holder's key counts only with the strength of a key, which the Gate hands in from the caller's proof.
-        let by_key = AnswerArgs {
-            proof: ProofKind::HolderKey,
-            ..mine.clone()
-        };
-        assert!(
-            bed.run(&verb("checkin.answer"), person("ann"), "key", &by_key)
-                .is_err(),
-            "the declared body is handed no proof"
-        );
-        let cx = bed.cx(person("ann"), "key");
-        let weak = answer_proved(
-            Strength::LimitedKey,
-            &cx,
-            &bed.store.snapshot(),
-            &frame(&by_key),
-            &bed.facts(),
-        );
-        assert!(weak.is_err(), "a weaker proof is never taken for a key");
-        let taken = answer_proved(
-            Strength::Key,
-            &cx,
-            &bed.store.snapshot(),
-            &frame(&by_key),
-            &bed.facts(),
-        )
-        .expect("the Owner's key is taken");
-        assert!(
-            postcard::from_bytes::<Option<core_checkin::Settlement>>(&taken.output)
-                .unwrap()
-                .is_some()
+            word(bed.run(&answer, ann, "other", &other)),
+            refused::OTHER_EFFECT
         );
 
-        let a = bed
-            .run(&verb("checkin.answer"), person("ann"), "yes", &mine)
-            .expect("the Owner's answer");
-        let settled: Option<core_checkin::Settlement> = postcard::from_bytes(&a.output).unwrap();
-        assert_eq!(settled.expect("settled").by, vec![person("ann")]);
-        assert!(a.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == core_checkin::WORK_SETTLED)));
-        bed.apply(a.batch);
+        let by_key = AnswerArgs {
+            proof: ProofKind::HolderKey,
+            ..approval(ask)
+        };
+        assert!(bed.run(&answer, ann, "key", &by_key).is_err());
+        let proved = |strength| {
+            answer_proved(
+                strength,
+                &bed.cx(ann, "key"),
+                &bed.store.snapshot(),
+                &frame(&by_key),
+                &bed.facts(),
+            )
+        };
+        assert!(proved(Strength::LimitedKey).is_err());
+        let confirmed = bed.run(&answer, ann, "yes", &mine).unwrap();
+        for response in [&proved(Strength::Key).unwrap(), &confirmed] {
+            let settled: Option<core_checkin::Settlement> =
+                postcard::from_bytes(&response.output).unwrap();
+            assert_eq!(settled.unwrap().by, [ann]);
+            assert!(
+                response
+                    .batch
+                    .wants
+                    .iter()
+                    .any(|w| matches!(w,Want::Owe{work,..} if *work==core_checkin::WORK_SETTLED))
+            );
+        }
+        bed.apply(confirmed.batch);
+        assert!(listed_asks(&bed).is_empty());
         let deny = AnswerArgs {
             reply: Reply::Deny,
             ..mine
         };
         assert_eq!(
-            word(bed.run(&verb("checkin.answer"), person("ann"), "no", &deny)),
-            core_checkin::words::ALREADY_SETTLED
+            word(bed.run(&answer, ann, "no", &deny)),
+            refused::ALREADY_SETTLED
         );
     }
 
     #[test]
     fn with_no_ask_there_is_nothing_to_answer_and_nothing_open() {
         let bed = Bed::with_owner("ann");
-        let ask = AskId(id("no such ask"));
+        let missing = approval(AskId(id("no such ask")));
         assert!(
-            bed.run(
-                &verb("checkin.answer"),
-                person("ann"),
-                "a",
-                &AnswerArgs {
-                    ask,
-                    reply: Reply::ApproveOnce,
-                    proof: ProofKind::ConfirmByHand,
-                    effect: id("e")
-                }
-            )
-            .is_err()
+            bed.run(&verb("checkin.answer"), person("ann"), "answer", &missing)
+                .is_err()
         );
-        let open = bed
-            .run(&verb("checkin.open_asks"), person("ann"), "o", &())
-            .unwrap();
-        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&open.output).unwrap();
-        assert!(seen.is_empty());
+        assert!(listed_asks(&bed).is_empty());
     }
 
-    /// Card T15 (checkin-20): the guarded effect is bound to the change. A row that makes a guarded
-    /// act looser than it stood reaches "a security control switched off"; the same row moved back
-    /// towards asking, and a clear, reach nothing. Until the Gate's door asks `reaches`, the verb's
-    /// declaration holds the guard as well, so that either door holds a loosening.
     #[test]
     fn a_mode_row_reaches_the_guard_only_when_it_is_looser_than_it_stood() {
         let mut bed = Bed::with_owner("ann");
-        assert!(
-            verb("checkin.write_mode_row")
-                .decl
-                .effects
-                .contains(&guarded::SECURITY_CONTROL_OFF),
-            "the door of declarations holds it"
-        );
-        let cx = bed.cx(person("ann"), "row");
-        let reaches = |bed: &Bed, change: &ModeChange| {
-            crate::core_body::reaches(
-                &WRITE_MODE_ROW,
-                &cx,
-                &bed.store.snapshot(),
-                &frame(change),
-                &bed.facts(),
-            )
-            .unwrap()
+        let ann = person("ann");
+        let guard = guarded::SECURITY_CONTROL_OFF;
+        assert!(verb(WRITE_MODE_ROW.as_str()).decl.effects.contains(&guard));
+        let cx = bed.cx(ann, "mode");
+        let reaches = |bed: &Bed, name: &Name, input: &[u8]| {
+            crate::core_body::reaches(name, &cx, &bed.store.snapshot(), input, &bed.facts())
+                .unwrap()
         };
-        let mut row = loosening(Reach::At(place()), guarded::ERASE);
+        let mut row = loosening(ann, Reach::At(place()));
         row.mode = Mode::NeverAsk;
         let looser = ModeChange::Put(row.clone());
         assert_eq!(
-            reaches(&bed, &looser).into_iter().collect::<Vec<_>>(),
-            vec![guarded::SECURITY_CONTROL_OFF]
+            reaches(&bed, &WRITE_MODE_ROW, &frame(&looser))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [guard]
         );
-        let landed = bed
-            .run(
-                &verb("checkin.write_mode_row"),
-                person("ann"),
-                "row",
-                &looser,
-            )
-            .expect("the Owner's row lands");
-        bed.apply(landed.batch);
+        change(&mut bed, ann, looser).unwrap();
         row.mode = Mode::AskWhenUnsure;
-        assert!(
-            reaches(&bed, &ModeChange::Put(row.clone())).is_empty(),
-            "back towards asking"
-        );
-        assert!(
-            reaches(&bed, &ModeChange::Clear(row.id)).is_empty(),
-            "a clear returns to the floor"
-        );
-        assert!(
-            crate::core_body::reaches(&ANSWER, &cx, &bed.store.snapshot(), &[], &bed.facts())
-                .unwrap()
-                .is_empty(),
-            "a verb with no such effect"
-        );
-    }
-
-    fn give_on_bed(
-        bed: &mut Bed,
-        giver: PersonId,
-        holder: PersonId,
-        role: Option<Name>,
-        powers: &[Name],
-        reach: Reach,
-        kind: core_grant::GrantKind,
-        tag: &str,
-    ) {
-        let give = core_grant::fold::Give::new(
-            core_decls::grant::Holder::person(holder),
-            role,
-            powers.iter().cloned().collect(),
-            reach,
-            kind,
-        );
-        let (part, rows) = core_grant::rows::apply_on_one_machine(
-            &bed.store.snapshot(),
-            &bed.folded.grant,
-            Some(giver),
-            &core_grant::fold::act_kinds::GIVE,
-            &core_grant::fold::payload(&give),
-            id(tag),
-            core_rows::scope::Moment(bed.at),
-            &bed.folded.people,
-            &core_grant::default_role_table(),
-            &core_scope::ParentChain::alone(place()),
-            &super::super::vault_place(),
-        )
-        .expect("give applies");
-        bed.folded.grant = part.into();
-        bed.apply(rows);
-    }
-
-    fn mode_row(about: Subject, at: Reach, whom: Whom, mode: Mode, author: Author) -> ModeRow {
-        ModeRow {
-            id: core_checkin::mode_row_id(&about, &at, &whom, &author),
-            about,
-            at,
-            whom,
-            mode,
-            author,
+        for next in [ModeChange::Clear(row.id), ModeChange::Put(row)] {
+            assert!(reaches(&bed, &WRITE_MODE_ROW, &frame(&next)).is_empty());
         }
+        assert!(reaches(&bed, &ANSWER, &[]).is_empty());
     }
 
     #[test]
     fn delegated_policy_holder_and_member_boundary() {
-        use core_decls::grant::{EndChoice, GrantKind, roles};
-
+        use ModeChange::{Clear, Put};
         let mut bed = Bed::with_owner("ann");
+        let project = |tag| {
+            Reach::At(core_rows::scope::Place {
+                project: core_rows::scope::Axis::One(id(tag)),
+                ..place()
+            })
+        };
+        let [here, there] = ["proj-a", "proj-b"].map(project);
         let ann = person("ann");
-        let proj_a = core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(id("proj-a")),
-            ..place()
-        };
-        let proj_b = core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(id("proj-b")),
-            ..place()
-        };
         for (name, role, reach) in [
             ("admin", roles::ADMIN, Reach::Vault),
             ("deputy", roles::DEPUTY, Reach::Vault),
-            ("proj_admin", roles::ADMIN, Reach::At(proj_a)),
+            ("proj_admin", roles::ADMIN, here),
             ("member", roles::MEMBER, Reach::Vault),
             ("steward", roles::STEWARD, Reach::Vault),
             ("delegate", roles::DELEGATE, Reach::Vault),
@@ -1758,16 +1643,14 @@ mod tests {
         ] {
             let who = person(name);
             bed.folded.people.admit(who, PersonKind::Human);
-            give_on_bed(
-                &mut bed,
-                ann,
-                who,
+            let give = Give::new(
+                Holder::person(who),
                 Some(role),
-                &[],
+                BTreeSet::new(),
                 reach,
                 GrantKind::Ordinary,
-                name,
             );
+            bed.give_as(ann, name, &give);
         }
         for (name, power) in [
             ("explicit_admin", powers::ASSIGN_ROLE),
@@ -1776,101 +1659,65 @@ mod tests {
         ] {
             let who = person(name);
             bed.folded.people.admit(who, PersonKind::Human);
-            give_on_bed(
-                &mut bed,
-                ann,
-                who,
+            let give = Give::new(
+                Holder::person(who),
                 None,
-                &[power],
-                Reach::At(proj_a),
+                BTreeSet::from([power]),
+                here,
                 GrantKind::Ordinary,
-                name,
             );
+            bed.give_as(ann, name, &give);
         }
-        bed.folded
-            .people
-            .admit(person("prop_agent"), PersonKind::Agent);
-        give_on_bed(
-            &mut bed,
-            ann,
-            person("prop_agent"),
+        let agent = person("prop_agent");
+        bed.folded.people.admit(agent, PersonKind::Agent);
+        let proposal = Give::new(
+            Holder::person(agent),
             None,
-            &[powers::GIVE, powers::WRITE_MODE_ROW],
+            BTreeSet::from([powers::GIVE, powers::WRITE_MODE_ROW]),
             Reach::Vault,
             GrantKind::Proposal {
                 end: EndChoice::Never,
             },
-            "g-prop",
         );
+        bed.give_as(ann, "g-prop", &proposal);
 
-        let w = verb("checkin.write_mode_row");
-
-        let policy = |who, at| {
-            mode_row(
-                Subject::Class(classes::OUTBOUND_SEND),
-                at,
-                Whom::Everyone,
-                Mode::AlwaysAsk,
-                Author::PolicyHolder(who),
-            )
-        };
-        let admin_row = policy(person("admin"), Reach::Vault);
-        let put = ModeChange::Put(admin_row.clone());
-        let landed = bed.run(&w, person("admin"), "put", &put).unwrap();
-        bed.apply(landed.batch);
-        let clear = ModeChange::Clear(admin_row.id);
-        let cleared = bed.run(&w, person("deputy"), "clear", &clear).unwrap();
-        bed.apply(cleared.batch);
+        let [admin, deputy, member] = ["admin", "deputy", "member"].map(person);
+        let row = policy(admin, Reach::Vault);
+        change(&mut bed, admin, Put(row.clone())).unwrap();
+        change(&mut bed, deputy, Clear(row.id)).unwrap();
         assert!(
             core_checkin::read_mode_rows(&bed.store.snapshot())
                 .rows
                 .is_empty()
         );
 
-        // Either explicit administration power suffices, but only at the granted reach.
-        for who in [
-            person("explicit_admin"),
-            person("giver"),
-            person("proj_admin"),
-        ] {
-            let here = ModeChange::Put(policy(who, Reach::At(proj_a)));
-            let landed = bed.run(&w, who, "here", &here).unwrap();
-            bed.apply(landed.batch);
-            for reach in [Reach::Vault, Reach::At(proj_b)] {
-                let outside = ModeChange::Put(policy(who, reach));
+        for who in ["explicit_admin", "giver", "proj_admin"].map(person) {
+            change(&mut bed, who, Put(policy(who, here))).unwrap();
+            for outside in [Reach::Vault, there] {
                 assert_eq!(
-                    word(bed.run(&w, who, "outside", &outside)),
-                    core_checkin::words::NOT_A_POLICY_HOLDER
+                    change(&mut bed, who, Put(policy(who, outside))),
+                    Err(refused::NOT_A_POLICY_HOLDER)
                 );
             }
         }
-
-        // Owner-only guards stay intact for Admin and Deputy.
-        let mut admin_loosen = loosening(Reach::At(proj_a), guarded::ERASE);
-        admin_loosen.author = Author::OwnerLoosening(person("admin"));
         assert_eq!(
-            word(bed.run(&w, person("admin"), "a-own", &ModeChange::Put(admin_loosen))),
-            core_checkin::words::OWNER_ONLY
+            change(&mut bed, admin, Put(loosening(admin, here))),
+            Err(refused::OWNER_ONLY)
         );
-        let deputy_guard = mode_row(
+        let guarded = mode_row(
             Subject::Effect(guarded::ERASE),
-            Reach::At(proj_a),
+            here,
             Whom::Everyone,
             Mode::AskWhenUnsure,
-            Author::PolicyHolder(person("deputy")),
+            Author::PolicyHolder(deputy),
         );
         assert_eq!(
-            word(bed.run(
-                &w,
-                person("deputy"),
-                "d-guard",
-                &ModeChange::Put(deputy_guard)
-            )),
-            core_checkin::words::FLOOR_NOT_LOOSENED
+            change(&mut bed, deputy, Put(guarded)),
+            Err(refused::FLOOR_NOT_LOOSENED)
         );
 
-        let exp_row = policy(person("explicit_admin"), Reach::At(proj_a));
-        for non_policy in [
+        let other = policy(person("explicit_admin"), here).id;
+        for name in [
             "member",
             "steward",
             "delegate",
@@ -1878,116 +1725,67 @@ mod tests {
             "write_only",
             "prop_agent",
         ] {
-            let p = person(non_policy);
-            let bad = policy(p, Reach::At(proj_a));
+            let who = person(name);
             assert_eq!(
-                word(bed.run(&w, p, non_policy, &ModeChange::Put(bad))),
-                core_checkin::words::NOT_A_POLICY_HOLDER,
-                "{non_policy} must stay policy_holder: false"
+                change(&mut bed, who, Put(policy(who, here))),
+                Err(refused::NOT_A_POLICY_HOLDER),
+                "{name}"
             );
             assert_eq!(
-                word(bed.run(&w, p, "clear", &ModeChange::Clear(exp_row.id))),
-                core_checkin::words::LOOSENING_OWN_ROW,
-                "{non_policy} must not clear another person's row"
+                change(&mut bed, who, Clear(other)),
+                Err(refused::LOOSENING_OWN_ROW),
+                "{name}"
             );
         }
-
-        // Plain Member can still tighten their own row with Author::Itself.
-        let self_row = mode_row(
+        let own = mode_row(
             Subject::Class(classes::REVERSIBLE_WORK),
             Reach::Vault,
-            Whom::Person(person("member")),
+            Whom::Person(member),
             Mode::AlwaysAsk,
-            Author::Itself(person("member")),
+            Author::Itself(member),
         );
-        bed.run(&w, person("member"), "m-own", &ModeChange::Put(self_row))
-            .expect("member tightens own row");
+        change(&mut bed, member, Put(own)).unwrap();
     }
 
     #[test]
     fn grantor_parent_narrows_child_mode_row_and_non_grantor_refused() {
-        use core_decls::grant::{EndChoice, GrantKind};
-
         let mut bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        let parent = person("parent");
-        let stranger = person("stranger");
-        let child = person("child");
-        bed.folded.people.admit(parent, PersonKind::Human);
-        bed.folded.people.admit(stranger, PersonKind::Human);
+        let [parent, stranger, child] = ["parent", "stranger", "child"].map(person);
+        for label in ["parent", "stranger"] {
+            bed.folded.people.admit(person(label), PersonKind::Human);
+            bed.give(
+                person("ann"),
+                Holder::person(person(label)),
+                &[powers::GIVE, powers::READ, powers::WRITE_MODE_ROW],
+                label,
+            );
+        }
         bed.folded.people.admit(child, PersonKind::Agent);
-
-        give_on_bed(
-            &mut bed,
-            ann,
-            parent,
+        let end = EndChoice::At(core_rows::scope::Moment(bed.at + 50));
+        let give = Give::new(
+            Holder::person(child),
             None,
-            &[powers::GIVE, powers::READ, powers::WRITE_MODE_ROW],
+            BTreeSet::from([powers::READ]),
             Reach::Vault,
-            GrantKind::Ordinary,
-            "g-parent",
+            GrantKind::OrdinaryEnding { end },
         );
-        give_on_bed(
-            &mut bed,
-            ann,
-            stranger,
-            None,
-            &[powers::GIVE, powers::READ, powers::WRITE_MODE_ROW],
-            Reach::Vault,
-            GrantKind::Ordinary,
-            "g-stranger",
-        );
-        let child_end = bed.at + 50;
-        give_on_bed(
-            &mut bed,
-            parent,
-            child,
-            None,
-            &[powers::READ],
-            Reach::Vault,
-            GrantKind::OrdinaryEnding {
-                end: EndChoice::At(core_rows::scope::Moment(child_end)),
-            },
-            "g-child",
-        );
+        bed.give_as(parent, "g-child", &give);
 
-        let w = verb("checkin.write_mode_row");
-        let narrow = mode_row(
-            Subject::Class(classes::REVERSIBLE_WORK),
-            Reach::Vault,
-            Whom::Person(child),
-            Mode::AlwaysAsk,
-            Author::Parent(parent),
-        );
-        let landed = bed
-            .run(&w, parent, "p-narrow", &ModeChange::Put(narrow.clone()))
-            .expect("parent narrows child");
-        bed.apply(landed.batch);
-
-        // Non-Owner parent cannot loosen child's row again.
-        let mut loosen = narrow.clone();
-        loosen.mode = Mode::NeverAsk;
-        assert_eq!(
-            word(bed.run(&w, parent, "p-loosen", &ModeChange::Put(loosen))),
-            core_checkin::words::LOOSENING_OWN_ROW
-        );
-
-        // Unrelated non-grantor is refused NOT_YOUR_ROW.
-        let stranger_row = mode_row(
-            Subject::Class(classes::REVERSIBLE_WORK),
-            Reach::Vault,
-            Whom::Person(child),
-            Mode::AlwaysAsk,
-            Author::Parent(stranger),
-        );
-        assert_eq!(
-            word(bed.run(&w, stranger, "s-bad", &ModeChange::Put(stranger_row))),
-            core_checkin::words::NOT_YOUR_ROW
-        );
-
-        // Once child's Grant expires, parent is no longer a live grantor.
+        let mut put = |who, mode| {
+            let row = mode_row(
+                Subject::Class(classes::REVERSIBLE_WORK),
+                Reach::Vault,
+                Whom::Person(child),
+                mode,
+                Author::Parent(who),
+            );
+            change(&mut bed, who, ModeChange::Put(row))
+        };
+        put(parent, Mode::AlwaysAsk).unwrap();
+        assert_eq!(put(parent, Mode::NeverAsk), Err(refused::LOOSENING_OWN_ROW));
+        assert_eq!(put(stranger, Mode::AlwaysAsk), Err(refused::NOT_YOUR_ROW));
         bed.at += 100;
-        let expired_attempt = mode_row(
+        let expired = mode_row(
             Subject::Class(classes::OUTBOUND_SEND),
             Reach::Vault,
             Whom::Person(child),
@@ -1995,120 +1793,55 @@ mod tests {
             Author::Parent(parent),
         );
         assert_eq!(
-            word(bed.run(&w, parent, "p-expired", &ModeChange::Put(expired_attempt))),
-            core_checkin::words::NOT_YOUR_ROW
+            change(&mut bed, parent, ModeChange::Put(expired)),
+            Err(refused::NOT_YOUR_ROW)
         );
     }
 
     #[test]
-    fn checkin_withdraw_refuses_other_members_ask_without_oracle() {
-        let mut bed = Bed::with_owner("ann");
-        bed.folded.people.admit(person("bob"), PersonKind::Human);
-        let ask = opened(&mut bed);
-
-        let on_other = bed
-            .run(
-                &verb("checkin.withdraw"),
-                person("bob"),
-                "withdraw-other",
-                &WithdrawArgs {
-                    ask,
-                    why: WithdrawReason::RunCancelled,
-                },
-            )
-            .expect_err("another non-owner member must be refused");
-        let on_missing = bed
-            .run(
-                &verb("checkin.withdraw"),
-                person("bob"),
-                "withdraw-missing",
-                &WithdrawArgs {
-                    ask: AskId(id("no such ask")),
-                    why: WithdrawReason::RunCancelled,
-                },
-            )
-            .expect_err("a missing ask must be refused");
-
-        assert_eq!(on_other.word, core_checkin::words::NO_SUCH_ASK);
-        assert_eq!(on_other, on_missing);
-        let (still_open, _) =
-            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
-        assert_eq!(still_open.state, core_checkin::AskState::Open);
-    }
-
-    #[test]
-    fn checkin_withdraw_allows_own_asker_and_owner_and_blocks_nested_non_owner() {
-        let mut bed = Bed::with_owner("ann");
-        bed.folded.people.admit(person("bob"), PersonKind::Human);
-        let ask = opened(&mut bed);
-        let withdraw_verb = verb("checkin.withdraw");
-        let withdraw_args = WithdrawArgs {
+    fn withdrawal_hides_other_asks_even_from_nested_or_delegated_callers() {
+        let withdraw = verb(WITHDRAW.as_str());
+        let [owner, scout, bob] = ["ann", "scout", "bob"].map(person);
+        let pack = Name::new("test.pack");
+        let args = |ask| WithdrawArgs {
             ask,
             why: WithdrawReason::RunCancelled,
         };
-        let args_bytes = frame(&withdraw_args);
-
-        let pack = Name::new("test.pack");
-        let nested_facts = CoreFacts {
-            called_by: Some(&pack),
-            ..bed.facts()
-        };
-        let nested = (withdraw_verb.run)(
-            &bed.cx(person("scout"), "withdraw-nested"),
-            &bed.store.snapshot(),
-            &args_bytes,
-            &nested_facts,
-        )
-        .expect_err("nested non-owner pack call must be refused");
-        assert_eq!(nested.word, core_checkin::words::NO_SUCH_ASK);
-        assert_eq!(nested, no_such_ask());
-
-        let mut delegated_cx = bed.cx(person("scout"), "withdraw-delegated");
-        delegated_cx.for_whom = core_decls::grant::Holder::person(person("bob"));
-        let delegated = (withdraw_verb.run)(
-            &delegated_cx,
-            &bed.store.snapshot(),
-            &args_bytes,
-            &bed.facts(),
-        )
-        .expect_err("delegated non-owner call must be refused");
-        assert_eq!(delegated.word, core_checkin::words::NO_SUCH_ASK);
-        assert_eq!(delegated, no_such_ask());
-
-        let (still_open, _) =
-            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
-        assert_eq!(still_open.state, core_checkin::AskState::Open);
-
-        let own = bed
-            .run(
-                &withdraw_verb,
-                person("scout"),
-                "withdraw-own",
-                &withdraw_args,
-            )
-            .expect("direct own asker may withdraw their ask");
-        bed.apply(own.batch);
-        let (withdrawn_own, _) =
-            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
-        assert_eq!(withdrawn_own.state, core_checkin::AskState::Withdrawn);
-
-        let mut owner_bed = Bed::with_owner("ann");
-        let other_ask = opened(&mut owner_bed);
-        let by_owner = owner_bed
-            .run(
-                &withdraw_verb,
-                person("ann"),
-                "withdraw-owner",
-                &WithdrawArgs {
-                    ask: other_ask,
-                    why: WithdrawReason::RunCancelled,
-                },
-            )
-            .expect("an Owner may withdraw another person's ask");
-        owner_bed.apply(by_owner.batch);
-        let (withdrawn_owner, _) = core_checkin::read_ask(&owner_bed.store.snapshot(), other_ask)
-            .expect("ask still present");
-        assert_eq!(withdrawn_owner.state, core_checkin::AskState::Withdrawn);
+        for allowed in [scout, owner] {
+            let mut bed = Bed::with_owner("ann");
+            bed.folded.people.admit(bob, PersonKind::Human);
+            let ask = opened(&mut bed);
+            let state = |bed: &Bed| {
+                core_checkin::read_ask(&bed.store.snapshot(), ask)
+                    .unwrap()
+                    .0
+                    .state
+            };
+            let missing = bed
+                .run(&withdraw, bob, "missing", &args(AskId(id("missing"))))
+                .unwrap_err();
+            assert_eq!(missing.word, refused::NO_SUCH_ASK);
+            for (actor, target, called_by) in [
+                (bob, bob, None),
+                (scout, scout, Some(&pack)),
+                (scout, bob, None),
+            ] {
+                let mut cx = bed.cx(actor, "withdraw");
+                cx.for_whom = Holder::person(target);
+                let facts = CoreFacts {
+                    called_by,
+                    ..bed.facts()
+                };
+                let failure =
+                    (withdraw.run)(&cx, &bed.store.snapshot(), &frame(&args(ask)), &facts)
+                        .unwrap_err();
+                assert_eq!(failure, missing);
+                assert_eq!(state(&bed), AskState::Open);
+            }
+            let taken = bed.run(&withdraw, allowed, "own", &args(ask)).unwrap();
+            bed.apply(taken.batch);
+            assert_eq!(state(&bed), AskState::Withdrawn);
+        }
     }
 }
 

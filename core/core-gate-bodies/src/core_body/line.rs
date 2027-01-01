@@ -282,9 +282,6 @@ mod tests {
         assert_eq!(seen.line.issuer, MachineId(bed.machine));
     }
 
-    /// A read door of the core (gate G1, the twin vaults): a line that the caller's reach does not cover is answered
-    /// EXACTLY as a line that is not there, the same word and the same bytes. Within reach it is read: at its own
-    /// place, and from anywhere by the Owner, whose Grant reaches the whole vault.
     #[test]
     fn a_line_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
         let mut bed = bed_with_this_machine();

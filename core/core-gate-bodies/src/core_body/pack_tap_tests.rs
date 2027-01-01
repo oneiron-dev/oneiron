@@ -1,7 +1,4 @@
-//! The door of the own-hand mark: the pack tap takes an installer
-//! only from an install no pack's body made. A rooted vault, the pack `scouts` in force with one agent; its install's
-//! give carried as made by a body (`by_own_hand == false`) names no installer, so the body's admission of that agent
-//! is refused `pack.agent_not_tapped`; the same give carried as made by a person's own hand admits it.
+//! Only a direct installation can name the installer who signs an agent admission.
 
 use super::super::testing::*;
 use super::tapped_admission;
@@ -19,7 +16,6 @@ fn scouts() -> Declaration {
     d
 }
 
-/// A rooted vault whose Owner is `ann`, with `scouts` in force: its install's give carried with `by_own_hand`.
 fn installed(by_own_hand: bool) -> Bed {
     let mut bed = Bed::with_owner("ann");
     bed.folded.rooted = true;
@@ -46,10 +42,7 @@ fn an_install_a_body_made_names_no_installer_and_its_agent_is_not_tapped() {
     assert_eq!(tapped.signer, person("ann"), "the installer signs the admission");
 }
 
-/// B3 (good defaults, 28 Dec 2026): an agent made from a definition inside a person's own act (`pack.admit_agent_of_act`)
-/// holds the engine's resident agent role, `delegate`, at the admission's place, beside its bound's own Grant (at the
-/// whole vault, with no role, as before). The role Grant names no power of its own: the role table and the packs'
-/// presets give them.
+// The delegate role takes its powers from presets. The bound is a separate vault grant.
 #[test]
 fn an_agent_admitted_in_a_persons_act_holds_the_delegate_role_at_its_place_beside_its_bound() {
     use core_decls::grant::{Give, Reach, powers, roles};

@@ -403,7 +403,6 @@ mod tests {
         m
     }
 
-    /// The machine's pairing Grant on the whole vault: given by hand to the part, as the fold would have.
     fn pairing_grant(bed: &mut Bed, m: MachineId, act: &str) {
         let payload = core_grant::fold::payload(&core_machine::pairing::pairing_give(m, Reach::Vault, None));
         let (next, _) = core_grant::rows::apply_on_one_machine(
@@ -437,11 +436,8 @@ mod tests {
         assert_eq!(kinds, vec![core_machine::acts::KIND_REMOVED, core_grant::act_kinds::TAKE_BACK]);
     }
 
-    /// A guard before a loss that cannot be undone (Machine's last full copy), asked as the fold of the log asks it:
-    /// the home does not leave, whatever level another machine is set to hold, and ALSO not when a machine that stays
-    /// has compared full with it and this machine kept the record (the fold reads no such record, so the body must not
-    /// let through what every machine's fold would make count for nothing). A machine that is not the home leaves
-    /// freely, and the home of before leaves after its hand-over.
+    // The log fold cannot see a local full-copy comparison. The body must wait
+    // for the home handover before admitting retirement, even with that comparison.
     #[test]
     fn the_home_leaves_only_when_a_machine_that_stays_has_compared_full_with_it() {
         use core_replica::copies::{compare_with_home, countersign_compare, keep_compare, point_at_home};
@@ -491,8 +487,6 @@ mod tests {
         assert_eq!(word(r), words::NEEDS_ROOT);
     }
 
-    /// RP-8 (the second reader's finding on this verb): the picked home keeps everything. The verb
-    /// goes through Machine's guard with a root (Machine's own draft) and without one.
     #[test]
     fn the_level_of_the_picked_home_is_not_lowered_by_the_verb() {
         let mut bed = Bed::with_owner("ann");
@@ -510,7 +504,6 @@ mod tests {
         assert_eq!(a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_setting::ACT_SET]);
     }
 
-    // A machine with no Grant on the whole vault must not be made a full copy.
     #[test]
     fn a_full_copy_needs_a_grant_on_the_whole_vault() {
         let mut bed = Bed::with_owner("ann");

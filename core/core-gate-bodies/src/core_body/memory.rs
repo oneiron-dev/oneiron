@@ -3134,9 +3134,10 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, KIND_NOTE, id, output, world};
+    use super::super::testing::{
+        Bench, entity_input, id, output, project, record_input, text_query, world,
+    };
     use super::*;
-    use core_grant::HolderPerson;
     use core_memory::shapes::KIND_CLAIM;
     use core_memory::{BeliefState, ClaimBody, PresenceState, presence};
     use core_people::PersonKind;
@@ -3144,78 +3145,39 @@ mod tests {
     use core_rows::scope::{Axis, Moment, Place};
     use core_rows::store::BlobHash;
 
-    fn record_input(text: &str, source: Source) -> PutRecordInput {
-        PutRecordInput {
-            kind: core_memory::shapes::KIND_RECORD,
-            text: text.into(),
-            fields: BTreeMap::new(),
-            source,
-            level: 0,
-            written_from: Vec::new(),
-            // An origin of its own, never the content (Memory's rule of ids): the text's bytes, each moved by one.
-            origin: text.bytes().map(|b| b.wrapping_add(1)).collect(),
-            occurred: None,
-        }
-    }
-
-    fn project(name: &str) -> Place {
-        Place {
-            project: Axis::One(id(name)),
-            ..world()
-        }
-    }
-
     #[test]
     fn a_record_is_kept_and_read_back_by_id_kind_place_time_and_search() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        // Ana is the Owner: the Gate hands her a scope over this world. A person with no Grant and no seat is handed nothing.
-        b.owner(ana);
-        let put = b
-            .call(
-                &PUT_RECORD,
-                ana,
-                project("garden"),
-                &record_input("tomatoes ripen in july", Source::UserStated),
-            )
-            .unwrap();
-        let key: RowKey = output(&put);
-        // The row as Memory's own tests expect it: the body, the writer from the actor, the place of the act.
+        let (mut b, ana) = Bench::new().with_owner();
+        let place = project("garden");
+        let entry = record_input("tomatoes ripen in july", Source::UserStated);
+        let key: RowKey = b.ask(&PUT_RECORD, ana, place, &entry);
         let row = b.view().get(&key).expect("the record is in the store");
         let body: RecordBody = row.read().unwrap();
         assert_eq!(body.writer.id, ana.id);
         assert_eq!(body.writer.class, core_rows::memory::WriterClass::Human);
-        assert_eq!(row.place, project("garden"));
+        assert_eq!(row.place, place);
         assert_eq!(
             row.stamp.who, ana.id,
             "the writer is the stamp's who (memory-1)"
         );
 
-        let by_id: Option<SeenRow> =
-            output(&b.call(&READ_ROW, ana, project("garden"), &key).unwrap());
-        assert_eq!(by_id.map(|s| s.key), Some(key.clone()));
+        let by_id: Option<SeenRow> = b.ask(&READ_ROW, ana, place, &key);
+        let shown = by_id.unwrap();
+        assert_eq!(shown.key, key);
+        assert_eq!(shown.row, row.with_readers(None));
         let kind = KindSelection {
             kind: core_memory::shapes::KIND_RECORD,
             limit: 0,
         };
-        let by_kind: Vec<SeenRow> = output(
-            &b.call(&READ_BY_KIND, ana, project("garden"), &kind)
-                .unwrap(),
-        );
-        assert_eq!(by_kind.len(), 1);
+        let by_kind: Vec<SeenRow> = b.ask(&READ_BY_KIND, ana, place, &kind);
+        assert_eq!(by_kind, [shown.clone()]);
         let table = TableSelection {
             table: core_rows::memory::TABLE_RECORD,
             limit: 0,
         };
-        let by_place: Vec<SeenRow> = output(
-            &b.call(&READ_BY_PLACE, ana, project("garden"), &table)
-                .unwrap(),
-        );
-        assert_eq!(by_place.len(), 1);
-        let elsewhere: Vec<SeenRow> = output(
-            &b.call(&READ_BY_PLACE, ana, project("kitchen"), &table)
-                .unwrap(),
-        );
+        let by_place: Vec<SeenRow> = b.ask(&READ_BY_PLACE, ana, place, &table);
+        assert_eq!(by_place, [shown]);
+        let elsewhere: Vec<SeenRow> = b.ask(&READ_BY_PLACE, ana, project("kitchen"), &table);
         assert!(
             elsewhere.is_empty(),
             "a read at another place sees nothing of this one"
@@ -3228,35 +3190,44 @@ mod tests {
             },
             limit: 0,
         };
-        let later: Vec<SeenRow> = output(
-            &b.call(&READ_BY_TIME, ana, project("garden"), &time)
-                .unwrap(),
-        );
+        let later: Vec<SeenRow> = b.ask(&READ_BY_TIME, ana, place, &time);
         assert!(later.is_empty(), "nothing was written after moment 100");
-        let query = SearchQuery {
-            words: Some("tomatoes".into()),
-            vector: None,
-            tables: Vec::new(),
-            limit: 5,
-            inside: Vec::new(),
-        };
-        let hits: Vec<SearchHit> =
-            output(&b.call(&SEARCH, ana, project("garden"), &query).unwrap());
+        let query = text_query("tomatoes", 5);
+        let old = (&query.words, &query.vector, &query.tables, query.limit);
+        let before = postcard::to_allocvec(&old).unwrap();
+        assert_eq!(postcard::to_allocvec(&query).unwrap(), before);
+        assert_eq!(postcard::from_bytes::<SearchQuery>(&before).unwrap(), query);
+        let outsider = b.person("outsider", PersonKind::Human);
+        let withheld = b.call(&SEARCH, outsider, place, &query).unwrap();
         assert_eq!(
-            hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(),
-            vec![key]
+            withheld.output,
+            postcard::to_allocvec(&Vec::<SearchHit>::new()).unwrap()
+        );
+        let legacy = b.call_raw(&SEARCH, ana, place, before).unwrap();
+        let hits: Vec<SearchHit> = output(&legacy);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].key, key);
+        let narrowed = SearchQuery {
+            inside: vec![place, project("kitchen")],
+            ..query
+        };
+        let bytes = postcard::to_allocvec(&narrowed).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<SearchQuery>(&bytes).unwrap(),
+            narrowed
+        );
+        assert_eq!(
+            b.call_raw(&SEARCH, ana, place, bytes).unwrap().output,
+            legacy.output
         );
     }
 
-    /// A caller says when what a record tells of occurred, and the stamp of the write says when the vault learned it. The
-    /// arguments of a caller from before the moment, seven fields and no byte after them, are the form of a record that
-    /// names none, and are read as it. A moment cut short is refused, not taken for none.
+    // Legacy callers send seven fields. A partial eighth field must be refused.
     #[test]
     fn a_record_is_put_with_when_it_occurred_and_a_caller_from_before_the_field_still_puts_one() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let undated = record_input("the kettle is on", Source::UserStated);
+        let (mut b, ana) = Bench::new().with_owner();
+        let mut undated = record_input("the kettle is on", Source::UserStated);
+        undated.origin = b"legacy-record".to_vec();
         let dated = PutRecordInput {
             occurred: Some(Moment(1_546_300_800_000)),
             ..record_input("we met in the snow", Source::UserStated)
@@ -3288,327 +3259,264 @@ mod tests {
         assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
     }
 
-    /// A question of four fields, as every caller wrote it before the places were there, reads as one that names none;
-    /// one that names none is still written as those bytes; and places that are named come through.
-    #[test]
-    fn a_search_that_names_no_place_is_the_bytes_it_was_before_there_were_places() {
-        let four: (Option<String>, Option<Vec<f32>>, Vec<Name>, u32) = (
-            Some("tomatoes".into()),
-            None,
-            vec![core_rows::memory::TABLE_RECORD],
-            5,
-        );
-        let everywhere = SearchQuery {
-            words: four.0.clone(),
-            vector: None,
-            tables: four.2.clone(),
-            limit: four.3,
-            inside: Vec::new(),
-        };
-        let read = |bytes: &[u8]| postcard::from_bytes::<SearchQuery>(bytes).unwrap();
-        assert_eq!(read(&encode(&four)), everywhere);
-        assert_eq!(encode(&everywhere), encode(&four));
-        let narrowed = SearchQuery {
-            inside: vec![project("garden"), project("kitchen")],
-            ..everywhere
-        };
-        assert_eq!(read(&encode(&narrowed)), narrowed);
+    fn splice(entity: EntityId, offset: usize, remove: usize, text: &str) -> EditDocumentInput {
+        EditDocumentInput {
+            entity,
+            offset,
+            remove,
+            insert: text.into(),
+            source: Source::UserStated,
+            written_from: vec![],
+        }
     }
 
     #[test]
     fn an_entity_and_its_document_are_kept_and_read_back() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        // The Owner, so the read of the document is under a scope the Gate hands.
-        b.owner(ana);
-        let new = PutEntityInput {
-            kind: KIND_NOTE,
-            origin: b"origin-1".to_vec(),
-            label: "plan".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
+        use core_rows::document::DocumentId;
+        let (mut b, writer) = Bench::new().with_owner();
+        let entity = b.note(writer, b"origin-1", "plan");
+        let key = entity_key(entity);
+        let stored = b.view().get(&key).unwrap();
+        let named = |row: &Row| row.read::<EntityBody>().unwrap().text_version;
+        assert!(named(&stored).is_none());
+        let edit = |b: &mut Bench, text: &str, pin| -> DocumentEdited {
+            let input =
+                DocumentEditForm::replace(entity, text.into(), pin, Source::UserStated, vec![]);
+            b.ask(&EDIT_DOCUMENT, writer, world(), &input)
         };
-        let key: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &new).unwrap());
-        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-1"]);
-        assert_eq!(key, entity_key(entity));
-        let edit = EditDocumentInput {
-            entity,
-            offset: 0,
-            remove: 0,
-            insert: "sow beans".into(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-        };
-        b.call(&EDIT_DOCUMENT, ana, world(), &edit).unwrap();
-        let text: Option<String> = output(&b.call(&READ_DOCUMENT, ana, world(), &entity).unwrap());
-        assert_eq!(text.as_deref(), Some("sow beans"));
-    }
-
-    /// Task tk1: `memory.read_row` and `memory.search` serve an entity with the version its document's head reads at
-    /// now, after each edit, as `memory.read_document_at` with no `at` gives it; the stored row keeps the version it
-    /// was put with, a pin of an older edit still reads its own text, and a row that is no entity is served as stored.
-    #[test]
-    fn a_read_row_and_a_search_hit_name_the_head_of_the_document_as_it_stands() {
-        use core_rows::document::{DocumentId, Version};
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let new = PutEntityInput {
-            kind: KIND_NOTE,
-            origin: b"origin-head".to_vec(),
-            label: "plan".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
-        };
-        let key: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &new).unwrap());
-        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-head"]);
-        let stored = b.view().get(&key).expect("the entity is kept");
-        let named = |row: &Row| {
-            row.read::<EntityBody>()
-                .expect("an entity body")
-                .text_version
-        };
-        assert_eq!(named(&stored), None, "the entity was put with no text");
-        let head = |b: &mut Bench, at: Option<Version>| -> DocumentSeen {
-            let asked = DocumentAt {
+        let read = |b: &mut Bench, at| -> DocumentSeen {
+            let ask = DocumentAt {
                 document: DocumentId::head(entity),
                 at,
             };
-            output::<Option<DocumentSeen>>(
-                &b.call(&READ_DOCUMENT_AT, ana, world(), &asked).unwrap(),
-            )
-            .expect("the document reads")
+            b.ask::<Option<DocumentSeen>>(&READ_DOCUMENT_AT, writer, world(), &ask)
+                .unwrap()
         };
-        let served = |b: &mut Bench| -> (Row, Row) {
-            let row: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &key).unwrap());
-            let query = SearchQuery {
-                words: Some("beans".into()),
-                vector: None,
-                tables: vec![core_rows::memory::TABLE_ENTITY],
-                limit: 0,
-                inside: Vec::new(),
-            };
-            let hits: Vec<SearchHit> = output(&b.call(&SEARCH, ana, world(), &query).unwrap());
-            let [hit] = &hits[..] else {
-                panic!("one hit: {hits:?}")
-            };
-            assert_eq!(hit.key, key);
-            (row.expect("the entity is shown").row, hit.row.clone())
+        let first = "sow beans";
+        let initial: DocumentEdited = b.ask(
+            &EDIT_DOCUMENT,
+            writer,
+            world(),
+            &splice(entity, 0, 0, first),
+        );
+        let text: Option<String> = b.ask(&READ_DOCUMENT, writer, world(), &entity);
+        assert_eq!(text.as_deref(), Some(first));
+        assert_eq!((initial.chars, initial.bytes), (Some(9), Some(9)));
+        let query = SearchQuery {
+            tables: vec![core_rows::memory::TABLE_ENTITY],
+            ..text_query("beans", 0)
         };
-        let mut pins = Vec::new();
-        for text in [
-            "sow beans",
-            "sow beans in rows",
-            "sow beans in rows, then water",
+        let mut pins = vec![];
+        let mut head = initial.version;
+        for (text, pinned) in [
+            ("sow beans in rows", false),
+            ("sow beans in rows, then water", false),
+            (
+                "when the first beans sprout, read each receipt, keep every line, ask when unclear",
+                false,
+            ),
+            ("beans", true),
+            (
+                "設計 for beans in rows, longer than the first by a good many words, and with two kanji in it",
+                true,
+            ),
         ] {
-            let edit = DocumentEditForm::replace(
-                entity,
-                text.into(),
-                None,
-                Source::UserStated,
-                Vec::new(),
-            );
-            let edited: DocumentEdited =
-                output(&b.call(&EDIT_DOCUMENT, ana, world(), &edit).unwrap());
-            let now = head(&mut b, None);
+            let edited = edit(&mut b, text, if pinned { head.clone() } else { None });
+            assert!(edited.pin.is_some() && edited.version != head);
+            let now = read(&mut b, None);
             assert_eq!(now.text, text);
-            assert_eq!(edited.version.as_ref(), Some(&now.version));
-            let (row, hit) = served(&mut b);
-            assert_eq!(row, hit, "a read of the row and a hit serve one copy");
             assert_eq!(
-                named(&row),
-                Some(now.version.clone()),
-                "the head as it stands, not the stored name"
-            );
-            assert!(row.readers.is_none());
-            assert_eq!(
-                b.view().get(&key),
-                Some(stored.clone()),
-                "an edit leaves the stored row as it was put"
-            );
-            pins.push((now.version, text));
-        }
-        for (pin, text) in pins {
-            assert_eq!(
-                head(&mut b, Some(pin)).text,
-                text,
-                "a cited pin reads its own text"
-            );
-        }
-        // A record is served as stored, its bytes unchanged.
-        let record: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("beans are up", Source::UserStated),
-            )
-            .unwrap(),
-        );
-        let seen: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &record).unwrap());
-        let kept = b.view().get(&record).expect("the record is kept");
-        assert_eq!(
-            seen.expect("the record is shown").row,
-            kept.with_readers(None)
-        );
-    }
-
-    /// Row hole-doc-replace: the whole text replaced in one call at the pin read, shorter and then longer, reads
-    /// exactly the new text, and the edit's answer and the read say the length of the whole text; the bytes of the old
-    /// form are the splice they were; a replace at an older pin keeps what was written after it.
-    #[test]
-    fn a_document_is_replaced_whole_at_its_pin_and_says_its_length() {
-        use core_rows::document::DocumentId;
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let new = PutEntityInput {
-            kind: KIND_NOTE,
-            origin: b"origin-replace".to_vec(),
-            label: "plan".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
-        };
-        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
-        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-replace"]);
-        let first =
-            "the first plan: read each receipt, keep every line, ask when a page is unclear";
-        let splice = EditDocumentInput {
-            entity,
-            offset: 0,
-            remove: 0,
-            insert: first.into(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-        };
-        let one: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &splice).unwrap());
-        assert_eq!(
-            (one.chars, one.bytes),
-            (Some(first.chars().count() as u64), Some(first.len() as u64)),
-            "the old form's answer says the length"
-        );
-        let read = |b: &mut Bench, at: Option<core_rows::document::Version>| -> DocumentSeen {
-            output::<Option<DocumentSeen>>(
-                &b.call(
-                    &READ_DOCUMENT_AT,
-                    ana,
-                    world(),
-                    &DocumentAt {
-                        document: DocumentId::head(entity),
-                        at,
-                    },
-                )
-                .unwrap(),
-            )
-            .expect("the document reads")
-        };
-        let mut pin = one.version.clone();
-        for text in [
-            "shorter",
-            "\u{8a2d}\u{8a08}: the plan, longer than the first by a good many words, and with two kanji in it",
-        ] {
-            let replace = DocumentEditForm::replace(
-                entity,
-                text.into(),
-                pin.clone(),
-                Source::UserStated,
-                Vec::new(),
-            );
-            let edited: DocumentEdited =
-                output(&b.call(&EDIT_DOCUMENT, ana, world(), &replace).unwrap());
-            assert!(
-                edited.pin.is_some() && edited.version != pin,
-                "a replace answers a pin of its own"
-            );
-            let seen = read(&mut b, edited.version.clone());
-            assert_eq!(
-                seen.text, text,
-                "the read at the replace's pin is the new text"
-            );
-            assert_eq!(
-                (seen.chars, seen.bytes),
+                (now.chars, now.bytes),
                 (text.chars().count() as u64, text.len() as u64)
             );
             assert_eq!(
                 (edited.chars, edited.bytes),
-                (Some(seen.chars), Some(seen.bytes))
+                (Some(now.chars), Some(now.bytes))
             );
-            pin = edited.version;
+            assert_eq!(edited.version.as_ref(), Some(&now.version));
+            head = edited.version;
+
+            let shown = b
+                .ask::<Option<SeenRow>>(&READ_ROW, writer, world(), &key)
+                .unwrap();
+            let hits: Vec<SearchHit> = b.ask(&SEARCH, writer, world(), &query);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].key, key);
+            assert_eq!(hits[0].row, shown.row);
+            assert_eq!(named(&shown.row), head);
+            assert!(shown.row.readers.is_none());
+            assert_eq!(b.view().get(&key).as_ref(), Some(&stored));
+            pins.push((now.version, text));
         }
-        // An edit after the pin, then a replace at that pin: what was written after it stays, by the document's rule.
-        let now = read(&mut b, None);
-        let tail = EditDocumentInput {
-            entity,
-            offset: now.chars as usize,
-            remove: 0,
-            insert: " (kept)".into(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-        };
-        b.call(&EDIT_DOCUMENT, ana, world(), &tail).unwrap();
-        let late = DocumentEditForm::replace(
-            entity,
-            "renewed".into(),
-            pin,
-            Source::UserStated,
-            Vec::new(),
-        );
-        let merged: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &late).unwrap());
-        assert_eq!(read(&mut b, merged.version).text, "renewed (kept)");
-        // At no pin, the text as it stands is replaced.
-        let whole = DocumentEditForm::replace(
-            entity,
-            "as it stands".into(),
-            None,
-            Source::UserStated,
-            Vec::new(),
-        );
-        let last: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &whole).unwrap());
+        for (pin, text) in pins {
+            assert_eq!(read(&mut b, Some(pin)).text, text);
+        }
+
+        let tail = splice(entity, read(&mut b, None).chars as usize, 0, " (kept)");
+        b.call(&EDIT_DOCUMENT, writer, world(), &tail).unwrap();
+        let late = edit(&mut b, "renewed", head);
+        assert_eq!(read(&mut b, late.version).text, "renewed (kept)");
+        let whole = edit(&mut b, "as it stands", None);
         assert_eq!(read(&mut b, None).text, "as it stands");
-        assert_eq!(last.chars, Some(12));
+        assert_eq!(whole.chars, Some(12));
     }
 
     #[test]
-    fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
-        b.owner(ana);
-        let new = PutEntityInput {
-            kind: KIND_NOTE,
-            origin: b"origin-2".to_vec(),
-            label: "bob".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
+    fn document_edits_accept_legacy_splices_but_never_a_partial_pin_or_replacement() {
+        let (mut b, who) = Bench::new().with_owner();
+        let entity = b.note(who, b"wire-edits", "plan");
+        let initial: DocumentEdited = b.ask(
+            &EDIT_DOCUMENT,
+            who,
+            world(),
+            &splice(entity, 0, 0, "1234567"),
+        );
+        let pin = initial.version.unwrap();
+        let legacy = postcard::to_allocvec(&splice(entity, 3, 2, "ab")).unwrap();
+        let prefix = postcard::to_allocvec(&splice(entity, 0, 0, "")).unwrap();
+        let decode = |bytes: &[u8]| postcard::from_bytes::<DocumentEditForm>(bytes);
+        let plain = DocumentEditForm::splice(entity, 3, 2, "ab".into(), Source::UserStated, vec![]);
+        assert_eq!(decode(&legacy).unwrap(), plain);
+        let pinned = DocumentEditForm {
+            at: Some(pin.clone()),
+            ..plain.clone()
         };
-        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
-        let bob = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-2"]);
-        let claim = |value: &str, origin: &str| StateClaimInput {
+        let replace = |text: &str, at| {
+            DocumentEditForm::replace(entity, text.into(), at, Source::UserStated, vec![])
+        };
+        let mut valid = vec![legacy.clone()];
+        let mut refuse = |bytes: &[u8]| {
+            assert!(decode(bytes).is_err());
+            let err = b
+                .call_raw(&EDIT_DOCUMENT, who, world(), bytes.to_vec())
+                .unwrap_err();
+            assert_eq!(err.word, super::super::words::INPUT_UNREADABLE);
+        };
+        for (form, base) in [
+            (plain, None),
+            (pinned, Some(&legacy)),
+            (replace("whole text", None), Some(&prefix)),
+            (replace("whole text", Some(pin)), Some(&prefix)),
+            (replace("", None), Some(&prefix)),
+        ] {
+            let encoded = postcard::to_allocvec(&form).unwrap();
+            assert_eq!(decode(&encoded).unwrap(), form);
+            if let Some(base) = base {
+                assert!(encoded.starts_with(base));
+                assert_eq!(encoded[base.len()], 1);
+                for cut in base.len() + 1..encoded.len() {
+                    refuse(&encoded[..cut]);
+                }
+            }
+            valid.push(encoded);
+        }
+        for tail in [
+            &[2u8][..],
+            &[0xFF],
+            &[1, 2, 0],
+            &[1, 1, 2, 0xFF, 0xFE, 0],
+            &[1, 1, 1, b'x', 2],
+        ] {
+            refuse(&[prefix.as_slice(), tail].concat());
+        }
+        for bytes in valid {
+            b.call_raw(&EDIT_DOCUMENT, who, world(), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn document_slices_count_characters_and_keep_the_old_whole_read_wire_form() {
+        use core_rows::document::DocumentId;
+        let (mut b, who) = Bench::new().with_owner();
+        let entity = b.note(who, b"wire-slice", "plan");
+        let text = "ab設計cd";
+        b.call(&EDIT_DOCUMENT, who, world(), &splice(entity, 0, 0, text))
+            .unwrap();
+        let document = DocumentId::head(entity);
+        let old = DocumentAt { document, at: None };
+        let bytes = postcard::to_allocvec(&old).unwrap();
+        let whole = DocumentReadForm::from(old);
+        assert_eq!(postcard::to_allocvec(&whole).unwrap(), bytes);
+        for extra in [&[][..], &[0]] {
+            let args = [bytes.as_slice(), extra].concat();
+            assert_eq!(
+                postcard::from_bytes::<DocumentReadForm>(&args).unwrap(),
+                whole
+            );
+        }
+        for tail in [&[2u8][..], &[1], &[1, 2], &[1, 0, 0]] {
+            let args = [bytes.as_slice(), tail].concat();
+            assert!(postcard::from_bytes::<DocumentReadForm>(&args).is_err());
+            let err = b
+                .call_raw(&READ_DOCUMENT_AT, who, world(), args)
+                .unwrap_err();
+            assert_eq!(err.word, super::super::words::INPUT_UNREADABLE);
+        }
+        for (offset, count, tail, shown, start, next) in [
+            (None, None, None, text, 0, None),
+            (Some(2), Some(2), None, "設計", 2, Some(4)),
+            (None, None, Some(3), "計cd", 3, None),
+            (None, None, Some(60), text, 0, None),
+            (Some(60), None, None, "", 6, None),
+            (Some(5), Some(9), None, "d", 5, None),
+            (Some(3000), Some(3000), None, "", 6, None),
+            (Some(5), Some(1), Some(3), "計", 3, Some(4)),
+        ] {
+            let slice = Slice {
+                offset,
+                count,
+                tail,
+            };
+            let ask = DocumentReadForm {
+                document,
+                at: None,
+                slice,
+            };
+            let bytes = postcard::to_allocvec(&ask).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<DocumentReadForm>(&bytes).unwrap(),
+                ask
+            );
+            let seen = b
+                .ask::<Option<DocumentSeen>>(&READ_DOCUMENT_AT, who, world(), &ask)
+                .unwrap();
+            assert_eq!(
+                (seen.text.as_str(), seen.offset, seen.next_offset),
+                (shown, start, next)
+            );
+            assert_eq!((seen.chars, seen.bytes), (6, 10));
+        }
+    }
+
+    const LIVES_IN: Name = Name::new("memory.trial_lives_in");
+
+    fn claim(subject: EntityId, value: &str, origin: &[u8]) -> StateClaimInput {
+        StateClaimInput {
             kind: KIND_CLAIM,
-            subject: bob,
-            predicate: Name::new("memory.trial_lives_in"),
+            subject,
+            predicate: LIVES_IN,
             value: value.into(),
             holds: Window::ALWAYS,
             source: Source::UserStated,
             stake: Stake::Ordinary,
             level: 0,
             written_from: Vec::new(),
-            origin: origin.as_bytes().to_vec(),
-        };
-        let old_key: RowKey = output(
-            &b.call(&STATE_CLAIM, ana, world(), &claim("lisbon", "first"))
-                .unwrap(),
-        );
-        let old_id = core_memory::claim_id(bob, &Name::new("memory.trial_lives_in"), b"first");
+            origin: origin.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
+        let (mut b, ana) = Bench::new().with_owner();
+        let bob = b.note(ana, b"origin-2", "bob");
+        let first = claim(bob, "lisbon", b"first");
+        let old_key: RowKey = b.ask(&STATE_CLAIM, ana, world(), &first);
+        let old_id = core_memory::claim_id(bob, &LIVES_IN, b"first");
         let newer = SupersedeClaimInput {
             old: old_id,
-            claim: claim("porto", "second"),
+            claim: claim(bob, "porto", b"second"),
         };
-        let new_key: RowKey = output(&b.call(&SUPERSEDE_CLAIM, ana, world(), &newer).unwrap());
+        let new_key: RowKey = b.ask(&SUPERSEDE_CLAIM, ana, world(), &newer);
         let old: ClaimBody = b.view().get(&old_key).unwrap().read().unwrap();
         let new: ClaimBody = b.view().get(&new_key).unwrap().read().unwrap();
         assert_eq!(
@@ -3620,36 +3528,28 @@ mod tests {
         assert_eq!(new.supersedes, Some(old_id));
         let withdraw = ClaimRef {
             subject: bob,
-            id: core_memory::claim_id(bob, &Name::new("memory.trial_lives_in"), b"second"),
+            id: core_memory::claim_id(bob, &LIVES_IN, b"second"),
         };
         b.call(&WITHDRAW_CLAIM, ana, world(), &withdraw).unwrap();
         let withdrawn: ClaimBody = b.view().get(&new_key).unwrap().read().unwrap();
         assert_eq!(withdrawn.belief, BeliefState::Withdrawn);
     }
 
+    fn observe(b: &mut Bench, writer: Holder, text: &str) -> RowKey {
+        b.ask(&PUT_RECORD, writer, world(), &record_input(text, Source::Observed))
+    }
+
     #[test]
     fn archive_restore_and_delete_move_a_row_as_memory_says() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
-        b.owner(ana);
+        let (mut b, ana) = Bench::new().with_owner();
         let dreamer = b.person("dreamer", PersonKind::Agent);
-        let key: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("a note", Source::Observed),
-            )
-            .unwrap(),
-        );
+        let key = observe(&mut b, ana, "a note");
         b.call(&ARCHIVE, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Archived));
-        let hidden: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &key).unwrap());
+        let hidden: Option<SeenRow> = b.ask(&READ_ROW, ana, world(), &key);
         assert!(hidden.is_none(), "an archived row is not shown");
         b.call(&RESTORE, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Shown));
-        // The dreamer is shown nothing of ana's row: its delete is answered as for a row that is not there.
         assert_eq!(
             b.call(&DELETE_OWN, dreamer, world(), &key)
                 .unwrap_err()
@@ -3661,167 +3561,85 @@ mod tests {
         assert!(b.view().get(&key).is_none());
     }
 
-    /// Join line B7: a person's delete of their own row takes what goes with it, and a row that goes with it
-    /// which someone else wrote refuses the whole delete: nothing of it lands.
     #[test]
     fn an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let ben = b.person("ben", PersonKind::Human);
-        let entity = |origin: &[u8]| PutEntityInput {
-            kind: KIND_NOTE,
-            origin: origin.to_vec(),
-            label: "plan".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
-        };
-        let claim = |subject: EntityId| StateClaimInput {
-            kind: KIND_CLAIM,
-            subject,
-            predicate: Name::new("memory.trial_lives_in"),
-            value: "porto".into(),
-            holds: Window::ALWAYS,
-            source: Source::UserStated,
-            stake: Stake::Ordinary,
-            level: 0,
-            written_from: Vec::new(),
-            origin: b"a claim".to_vec(),
-        };
-        let shared: RowKey = output(
-            &b.call(&PUT_ENTITY, ana, world(), &entity(b"shared"))
-                .unwrap(),
-        );
-        // A claim is a write on its subject: ben is shown the entity he states a claim about (the bench's Owner, then).
-        b.owner(ben);
-        let bens: RowKey = output(
-            &b.call(
-                &STATE_CLAIM,
-                ben,
-                world(),
-                &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"shared"])),
-            )
-            .unwrap(),
-        );
-        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
-        b.owner(ana);
-        assert_eq!(
-            b.call(&DELETE_OWN, ana, world(), &shared).unwrap_err().word,
-            super::super::words::NOT_OWN_ROW,
-            "the claim about it is another person's"
-        );
-        assert!(
-            b.view().get(&shared).is_some() && b.view().get(&bens).is_some(),
-            "nothing of the refused delete landed"
-        );
-
-        let alone: RowKey = output(
-            &b.call(&PUT_ENTITY, ana, world(), &entity(b"alone"))
-                .unwrap(),
-        );
-        let own: RowKey = output(
-            &b.call(
-                &STATE_CLAIM,
-                ana,
-                world(),
-                &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"alone"])),
-            )
-            .unwrap(),
-        );
-        b.call(&DELETE_OWN, ana, world(), &alone).unwrap();
-        assert!(
-            b.view().get(&alone).is_none() && b.view().get(&own).is_none(),
-            "her own row goes with her own claim about it"
-        );
+        for (origin, writer) in [(b"shared".as_slice(), ben), (b"alone", ana)] {
+            let entity = b.note(ana, origin, "plan");
+            let key = core_memory::entity_key(entity);
+            b.owner(writer);
+            let args = claim(entity, "porto", b"a claim");
+            let attached: RowKey = b.ask(&STATE_CLAIM, writer, world(), &args);
+            b.owner(ana);
+            let removed = b.call(&DELETE_OWN, ana, world(), &key);
+            if writer == ana {
+                removed.unwrap();
+            } else {
+                assert_eq!(removed.unwrap_err().word, super::super::words::NOT_OWN_ROW);
+            }
+            for row in [&key, &attached] {
+                assert_eq!(b.view().get(row).is_some(), writer != ana);
+            }
+        }
     }
 
     #[test]
     fn erase_gives_the_first_commit_and_the_statement() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
-        b.owner(ana);
-        let source: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("secret", Source::Observed),
-            )
-            .unwrap(),
-        );
+        let (mut b, ana) = Bench::new().with_owner();
+        let source = observe(&mut b, ana, "secret");
         let mut derived = record_input("summary of secret", Source::Inferred);
         derived.written_from = vec![source.clone()];
-        let derived: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &derived).unwrap());
-        // Join line B8: the statement names the large bytes the reached rows use, each once, and no other row's.
+        let derived: RowKey = b.ask(&PUT_RECORD, ana, world(), &derived);
         let (of_the_source, of_the_derived, of_another) = (
             BlobHash::of(b"a scan"),
             BlobHash::of(b"a summary's chart"),
             BlobHash::of(b"another row's"),
         );
-        let other: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("unrelated", Source::Observed),
-            )
-            .unwrap(),
-        );
-        b.uses_large_bytes(&source, of_the_source);
-        b.uses_large_bytes(&derived, of_the_derived);
-        b.uses_large_bytes(&other, of_another);
-        let answer = b.call(&ERASE, ana, world(), &source).unwrap();
+        let other = observe(&mut b, ana, "unrelated");
+        let held = std::collections::BTreeMap::from([
+            (source.clone(), vec![of_the_source]),
+            (derived.clone(), vec![of_the_derived]),
+            (other, vec![of_another]),
+        ]);
+        b.large_bytes_of = Box::new(move |key| held.get(key).cloned().unwrap_or_default());
         let Erased {
             statement,
             mut large_bytes,
-        } = output(&answer);
+        } = b.ask(&ERASE, ana, world(), &source);
         large_bytes.sort();
         let mut named = vec![of_the_source, of_the_derived];
         named.sort();
-        assert_eq!(
-            large_bytes, named,
-            "the large bytes of the rows the erase reaches, and no other row's"
-        );
+        assert_eq!(large_bytes, named);
         assert_eq!(statement.asked, source);
-        assert!(
-            statement.keys().contains(&derived),
-            "the row derived from it is in the reach"
-        );
-        // Card T11: the erase is taken in its one commit; nothing is left for a second one.
+        assert!(statement.keys().contains(&derived));
+        let view = b.view();
         assert_eq!(
-            presence(&b.view(), &source),
+            presence(&view, &source),
             Some(PresenceState::ErasedSweepOwed)
         );
-        assert!(
-            b.view().get(&source).is_none() && b.view().get(&derived).is_none(),
-            "no read gives a reached row after the commit"
-        );
+        assert!(view.get(&source).is_none() && view.get(&derived).is_none());
         assert!(
             b.store
                 .markers(&core_memory::words::WORK_ERASE_PURGE)
-                .is_empty(),
-            "no purge is owed: it was in the erase's commit"
+                .is_empty()
         );
         assert!(
             !b.store
                 .markers(&core_memory::words::WORK_ERASE_SWEEP)
-                .is_empty(),
-            "the sweep is owed by the same commit"
+                .is_empty()
         );
-        let report: Option<EraseReport> =
-            output(&b.call(&READ_ERASE, ana, world(), &source).unwrap());
+        let report: Option<EraseReport> = b.ask(&READ_ERASE, ana, world(), &source);
         let report = report.expect("the erase has a case");
         assert_eq!(report.stage, PresenceState::ErasedSweepOwed);
         assert!(!report.complete_in_vault, "taken is not complete");
         assert_eq!(report.case.reach, statement.keys());
     }
 
-    /// Cards T11, CK23 and SC5: the erase of a person's row is ONE commit that holds Memory's erase,
-    /// Check-in's batch for that person and Scope's line in every roster that names them.
     #[test]
     fn the_erase_of_a_person_joins_check_ins_batch_and_scopes_roster_lines_in_its_one_commit() {
-        use super::super::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
+        use super::super::scope::{ADD_TO_ROOM, RoomAdd};
         use core_checkin::{Author, Mode, ModeRow, RowChange, Subject, Whom};
         let mut b = Bench::new();
         let first = b.person("first", PersonKind::Human);
@@ -3832,8 +3650,7 @@ mod tests {
             core_people::person::first_person(gone, PersonKind::Human, "second", world()),
         )
         .unwrap();
-        let room: core_base::fingerprint::Id =
-            output(&b.call(&MAKE_ROOM, first, world(), &Nothing).unwrap());
+        let room = b.room(first, world());
         let add = RoomAdd {
             room,
             who: second.id,
@@ -3876,35 +3693,13 @@ mod tests {
         );
     }
 
-    /// A read door of the core (gate G1, the twin vaults): the report of an erase whose mark sits beyond the caller's
-    /// reach is, byte for byte, the answer for a row that was never erased. Within reach the case is reported: at the
-    /// row's place, and from anywhere to the Owner.
     #[test]
     fn an_erase_out_of_reach_is_reported_exactly_as_one_never_asked() {
-        let mut b = Bench::new();
+        let (mut b, owner) = Bench::new().with_owner();
         let ana = b.person("ana", PersonKind::Human);
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
         let reader = b.person("reader", PersonKind::Human);
-        let erased: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("secret", Source::Observed),
-            )
-            .unwrap(),
-        );
-        let kept: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("kept", Source::Observed),
-            )
-            .unwrap(),
-        );
-        // The Owner erases it: ana is shown nothing at the bench, and a row a caller is not shown is not the caller's to erase.
+        let erased = observe(&mut b, ana, "secret");
+        let kept = observe(&mut b, ana, "kept");
         b.call(&ERASE, owner, world(), &erased).unwrap();
         let elsewhere = Place::whole_world(id("another world"));
         let mut report =
@@ -3927,516 +3722,228 @@ mod tests {
         );
     }
 
+    use core_decls::grant::{Holder, Reach};
+    use core_rows::memory::{WriteContext, Writer, WriterClass};
+    use core_rows::store::{KindDecl, Shape, Want};
+
+    fn editor(b: &mut Bench, owner: Holder, place: Place) -> Holder {
+        let who = b.person("editor", PersonKind::Human);
+        use crate::core_body::part_b::grant::{GIVE_ROLE, RoleArgs};
+        let grant = RoleArgs {
+            holder: who,
+            role: core_decls::grant::roles::MEMBER,
+            reach: Reach::At(place),
+        };
+        b.change_grants(owner, &GIVE_ROLE, &grant);
+        who
+    }
+
+    fn contact(b: &mut Bench, owner: Holder, place: Place, label: &str) -> EntityId {
+        let input = entity_input(core_memory::KIND_CONTACT, label);
+        let key: RowKey = b.ask(&PUT_ENTITY, owner, place, &input);
+        EntityId(Id::from_stored(&key.key).unwrap())
+    }
+
+    fn link(from: EntityId, to: EntityId, weight: Option<f32>) -> PutEdgeInput {
+        PutEdgeInput {
+            from,
+            to,
+            relation: Name::new("garden.links"),
+            weight,
+            level: 0,
+            written_from: vec![],
+        }
+    }
+
     #[test]
     fn put_edge_indexes_in_graph_defaults_weight_and_set_edge_weight_updates_index() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let editor = b.person("editor", PersonKind::Human);
+        let (mut b, owner) = Bench::new().with_owner();
         let place = world();
-        let give = core_grant::fold::Give {
-            holder: editor,
-            role: Some(core_decls::grant::roles::MEMBER),
-            powers: Default::default(),
-            reach: core_grant::Reach::At(place),
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
+        let editor = editor(&mut b, owner, place);
+        let [a, beta, gamma] = ["alpha", "beta", "gamma"].map(|s| contact(&mut b, owner, place, s));
+        let mut put = |target, weight| {
+            let edge = link(a, target, weight);
+            let answer = b.call(&PUT_EDGE, owner, place, &edge).unwrap();
+            let key: RowKey = output(&answer);
+            assert_eq!(key, edge_key(a, target, &edge.relation));
+            assert!(answer.batch.wants.iter().any(
+                |w| matches!(w, Want::Put(d) if d.key.table == core_memory::index::TABLE_EDGE)
+            ));
+            key
         };
-        let (part, rows) = core_grant::rows::apply_on_one_machine(
-            &b.view(),
-            &b.folded.grant,
-            owner.as_person(),
-            &core_grant::fold::act_kinds::GIVE,
-            &core_grant::fold::payload(&give),
-            id("give-editor"),
-            b.now(),
-            &b.folded.people,
-            &core_grant::default_role_table(),
-            &core_scope::ParentChain::alone(place),
-            &place,
-        )
-        .expect("grant member to editor");
-        b.folded.grant = part.into();
-        b.apply(owner.id, rows).unwrap();
-
-        let put_ent = |b: &mut Bench, tag: &str| -> EntityId {
-            let input = PutEntityInput {
-                kind: core_memory::KIND_CONTACT,
-                origin: format!("id-{tag}").into_bytes(),
-                label: format!("entity {tag}"),
-                fields: BTreeMap::new(),
-                level: 0,
-                written_from: Vec::new(),
-            };
-            let key: RowKey = output(&b.call(&PUT_ENTITY, owner, place, &input).unwrap());
-            EntityId(core_base::fingerprint::Id::from_stored(&key.key).unwrap())
-        };
-        let a = put_ent(&mut b, "alpha");
-        let beta = put_ent(&mut b, "beta");
-        let gamma = put_ent(&mut b, "gamma");
-
-        // Omitted weight defaults to 1.0 and writes memory.edge + memory.index.graph.edge.
-        let ab_ans = b
-            .call(
-                &PUT_EDGE,
-                owner,
-                place,
-                &PutEdgeInput {
-                    from: a,
-                    to: beta,
-                    relation: Name::new("garden.links"),
-                    weight: None,
-                    level: 0,
-                    written_from: Vec::new(),
-                },
-            )
-            .unwrap();
-        let ab: RowKey = output(&ab_ans);
-        assert_eq!(ab, edge_key(a, beta, &Name::new("garden.links")));
-        assert!(
-            ab_ans
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, core_rows::store::Want::Put(d) if d.key.table == core_memory::index::TABLE_EDGE)),
-            "memory.put_edge writes memory.index.graph.edge entries"
-        );
-        let stored_ab: EdgeBody = b.view().get(&ab).unwrap().read().unwrap();
-        assert_eq!(stored_ab.weight, 1.0);
-        assert_eq!(stored_ab.writer.id, owner.id);
-        assert_eq!(
-            stored_ab.writer.class,
-            core_rows::memory::WriterClass::Human
-        );
-
-        // Second edge with explicit weight 4.0 ranks gamma above beta in a 1-hop walk from alpha.
-        let ag: RowKey = output(
-            &b.call(
-                &PUT_EDGE,
-                owner,
-                place,
-                &PutEdgeInput {
-                    from: a,
-                    to: gamma,
-                    relation: Name::new("garden.links"),
-                    weight: Some(4.0),
-                    level: 0,
-                    written_from: Vec::new(),
-                },
-            )
-            .unwrap(),
-        );
-        assert_eq!(ag, edge_key(a, gamma, &Name::new("garden.links")));
-
+        let ab = put(beta, None);
+        put(gamma, Some(4.0));
+        let stored = |b: &Bench| b.view().get(&ab).unwrap().read::<EdgeBody>().unwrap();
+        let original = stored(&b);
+        assert_eq!(original.weight, 1.0);
+        assert_eq!(original.writer.id, owner.id);
+        assert_eq!(original.writer.class, WriterClass::Human);
         let scope = b.scope_the_gate_hands(&owner, &place);
-        let walk_score = |b: &Bench, target: EntityId| -> f32 {
+        let score = |b: &Bench, target: EntityId| {
             core_memory::index::graph_walk(&b.view(), &scope, &[a.0], 1)
                 .into_iter()
-                .find(|(node, _)| *node == target.0)
+                .find(|(id, _)| *id == target.0)
                 .map_or(0.0, |(_, w)| w)
         };
-        assert!(
-            walk_score(&b, gamma) > walk_score(&b, beta),
-            "before reweighting, weight 4.0 outweighs default 1.0"
-        );
+        assert!(score(&b, gamma) > score(&b, beta));
 
-        // Non-finite weights are refused before touching the store.
+        let edit = |weight| SetEdgeWeightInput {
+            key: ab.clone(),
+            weight,
+        };
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let err = b
-                .call(
-                    &PUT_EDGE,
-                    owner,
-                    place,
-                    &PutEdgeInput {
-                        from: beta,
-                        to: gamma,
-                        relation: Name::new("garden.bad"),
-                        weight: Some(bad),
-                        level: 0,
-                        written_from: Vec::new(),
-                    },
-                )
-                .unwrap_err();
-            assert_eq!(err.word, core_memory::words::WEIGHT_NOT_FINITE);
-            let err = b
-                .call(
-                    &SET_EDGE_WEIGHT,
-                    owner,
-                    place,
-                    &SetEdgeWeightInput {
-                        key: ab.clone(),
-                        weight: bad,
-                    },
-                )
-                .unwrap_err();
-            assert_eq!(err.word, core_memory::words::WEIGHT_NOT_FINITE);
+            let put = b.call(&PUT_EDGE, owner, place, &link(beta, gamma, Some(bad)));
+            let set = b.call(&SET_EDGE_WEIGHT, owner, place, &edit(bad));
+            for result in [put, set] {
+                assert_eq!(
+                    result.unwrap_err().word,
+                    core_memory::words::WEIGHT_NOT_FINITE
+                );
+            }
         }
-
-        // Another authorized writer reweights alpha -> beta in place; original writer stays intact
-        // and the graph index reflects the new weight immediately.
-        let reweighted = b
-            .call(
-                &SET_EDGE_WEIGHT,
-                editor,
-                place,
-                &SetEdgeWeightInput {
-                    key: ab.clone(),
-                    weight: 16.0,
-                },
-            )
+        let updated = b
+            .call(&SET_EDGE_WEIGHT, editor, place, &edit(16.0))
             .unwrap();
-        assert_eq!(output::<RowKey>(&reweighted), ab);
-        let updated: EdgeBody = b.view().get(&ab).unwrap().read().unwrap();
-        assert_eq!(updated.weight, 16.0);
-        assert_eq!(updated.writer.id, owner.id);
-        assert!(
-            walk_score(&b, beta) > walk_score(&b, gamma),
-            "after reweighting to 16.0, beta outweighs gamma"
-        );
-
-        // Confirm memory.delete already takes an edge's RowKey and removes its graph index entries.
+        assert_eq!(output::<RowKey>(&updated), ab);
+        assert_eq!(stored(&b).weight, 16.0);
+        assert_eq!(stored(&b).writer.id, owner.id);
+        assert!(score(&b, beta) > score(&b, gamma));
         b.call(&DELETE, owner, place, &ab).unwrap();
         assert!(b.view().get(&ab).is_none());
-        assert_eq!(walk_score(&b, beta), 0.0);
+        assert_eq!(score(&b, beta), 0.0);
     }
 
     #[test]
     fn put_edge_and_set_edge_weight_hide_unshown_endpoints_and_pack_edge_kinds() {
-        let core = super::super::testing::core_declaration();
-        let pack_name = Name::new("graphpack");
-        let pack_edge_kind = Name::new("graphpack.edge");
-        let mut pack_decl = core_pack_api::Declaration::new(
-            pack_name.clone(),
+        use super::super::testing::{core_declaration, put_together};
+        let core = core_declaration();
+        let mut pack = core_pack_api::Declaration::new(
+            Name::new("graphpack"),
             core_pack_api::Version::new(0, 1, 0),
         );
-        let mut kd = core_rows::store::KindDecl::new(
-            pack_edge_kind.clone(),
-            TABLE_EDGE,
-            core_rows::store::Shape::Table,
-        );
-        kd.indexed.graph = true;
-        pack_decl.kinds.push(kd);
-
-        // Build bench with both core and pack_decl in tables.
-        let mut b = Bench::of(&core);
-        b.tables = crate::core_body::part_a::testing::put_together(&core, &[pack_decl]).unwrap();
-
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let member = b.person("member", PersonKind::Human);
-        let open_place = Place {
-            facet: Axis::One(id("garden-facet")),
+        let kind = Name::new("graphpack.edge");
+        let mut graph = KindDecl::new(kind.clone(), TABLE_EDGE, Shape::Table);
+        graph.indexed.graph = true;
+        pack.kinds.push(graph);
+        let (mut b, owner) = Bench::of(&core).with_owner();
+        b.tables = put_together(&core, &[pack]).unwrap();
+        let open = Place {
+            facet: Axis::One(id("garden")),
             ..world()
         };
-        let secret_place = Place {
-            facet: Axis::One(id("cellar-facet")),
+        let secret = Place {
+            facet: Axis::One(id("cellar")),
             ..world()
         };
-
-        // Give member access ONLY to garden, NOT cellar.
-        let give = core_grant::fold::Give {
-            holder: member,
-            role: Some(core_decls::grant::roles::MEMBER),
-            powers: Default::default(),
-            reach: core_grant::Reach::At(open_place),
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
+        let member = editor(&mut b, owner, open);
+        let a = contact(&mut b, owner, open, "alpha");
+        let beta = contact(&mut b, owner, open, "beta");
+        let hidden = contact(&mut b, owner, secret, "hidden");
+        let absent = core_memory::entity_id(&core_memory::KIND_CONTACT, b"never");
+        let input = record_input("cellar secret", Source::UserStated);
+        let source: RowKey = b.ask(&PUT_RECORD, owner, secret, &input);
+        let derived = |to| PutEdgeInput {
+            written_from: vec![source.clone()],
+            ..link(a, to, None)
         };
-        let (part, rows) = core_grant::rows::apply_on_one_machine(
-            &b.view(),
-            &b.folded.grant,
-            owner.as_person(),
-            &core_grant::fold::act_kinds::GIVE,
-            &core_grant::fold::payload(&give),
-            id("give-member-garden"),
-            b.now(),
-            &b.folded.people,
-            &core_grant::default_role_table(),
-            &core_scope::ParentChain::alone(open_place),
-            &open_place,
-        )
-        .unwrap();
-        b.folded.grant = part.into();
-        b.apply(owner.id, rows).unwrap();
-
-        let put_ent = |b: &mut Bench, place: Place, tag: &str| -> EntityId {
-            let input = PutEntityInput {
-                kind: core_memory::KIND_CONTACT,
-                origin: format!("id-{tag}").into_bytes(),
-                label: format!("entity {tag}"),
-                fields: BTreeMap::new(),
-                level: 0,
-                written_from: Vec::new(),
-            };
-            let key: RowKey = output(&b.call(&PUT_ENTITY, owner, place, &input).unwrap());
-            EntityId(core_base::fingerprint::Id::from_stored(&key.key).unwrap())
-        };
-        let visible_a = put_ent(&mut b, open_place, "visible-a");
-        let visible_b = put_ent(&mut b, open_place, "visible-b");
-        let hidden = put_ent(&mut b, secret_place, "hidden-cellar");
-        let absent = core_memory::entity_id(&core_memory::KIND_CONTACT, b"never-existed");
-        let hidden_rec: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                owner,
-                secret_place,
-                &record_input("cellar secret", Source::UserStated),
-            )
-            .unwrap(),
+        let mut refuse = |edge| b.call(&PUT_EDGE, member, open, &edge).unwrap_err();
+        let missing = refuse(derived(absent));
+        assert_eq!(missing.word, core_memory::words::NO_SUCH_ROW);
+        for edge in [
+            derived(hidden),
+            link(hidden, a, None),
+            link(a, hidden, None),
+            link(absent, a, None),
+        ] {
+            assert_eq!(refuse(edge), missing);
+        }
+        assert_eq!(
+            refuse(derived(beta)).word,
+            core_memory::words::SOURCE_NOT_SHOWN
         );
-
-        // Hidden `to` and absent `to` give the exact same refusal, even alongside a bad written_from.
-        let hidden_to_err = b
-            .call(
-                &PUT_EDGE,
-                member,
-                open_place,
-                &PutEdgeInput {
-                    from: visible_a,
-                    to: hidden,
-                    relation: Name::new("test.links"),
-                    weight: None,
-                    level: 0,
-                    written_from: vec![hidden_rec.clone()],
-                },
-            )
-            .unwrap_err();
-        let absent_to_err = b
-            .call(
-                &PUT_EDGE,
-                member,
-                open_place,
-                &PutEdgeInput {
-                    from: visible_a,
-                    to: absent,
-                    relation: Name::new("test.links"),
-                    weight: None,
-                    level: 0,
-                    written_from: vec![hidden_rec.clone()],
-                },
-            )
-            .unwrap_err();
-        assert_eq!(hidden_to_err.word, core_memory::words::NO_SUCH_ROW);
-        assert_eq!(hidden_to_err, absent_to_err);
         assert!(
             b.view()
-                .get(&edge_key(visible_a, hidden, &Name::new("test.links")))
+                .get(&edge_key(a, hidden, &derived(hidden).relation))
                 .is_none()
         );
 
-        // Hidden `from` gives the exact same refusal as absent `from`.
-        let hidden_from_err = b
-            .call(
-                &PUT_EDGE,
-                member,
-                open_place,
-                &PutEdgeInput {
-                    from: hidden,
-                    to: visible_a,
-                    relation: Name::new("test.links"),
-                    weight: None,
-                    level: 0,
-                    written_from: Vec::new(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(hidden_from_err, absent_to_err);
-
-        // Hidden source in written_from when both endpoints ARE shown refuses SOURCE_NOT_SHOWN.
-        let src_err = b
-            .call(
-                &PUT_EDGE,
-                member,
-                open_place,
-                &PutEdgeInput {
-                    from: visible_a,
-                    to: visible_b,
-                    relation: Name::new("test.links"),
-                    weight: None,
-                    level: 0,
-                    written_from: vec![hidden_rec],
-                },
-            )
-            .unwrap_err();
-        assert_eq!(src_err.word, core_memory::words::SOURCE_NOT_SHOWN);
-
-        // Owner puts a hidden edge in cellar and a cross-place edge in garden pointing to cellar.
-        let cellar_edge: RowKey = output(
-            &b.call(
-                &PUT_EDGE,
-                owner,
-                secret_place,
-                &PutEdgeInput {
-                    from: visible_a,
-                    to: hidden,
-                    relation: Name::new("test.secret"),
-                    weight: Some(2.0),
-                    level: 0,
-                    written_from: Vec::new(),
-                },
-            )
-            .unwrap(),
-        );
-        let cross_edge: RowKey = output(
-            &b.call(
-                &PUT_EDGE,
-                owner,
-                open_place,
-                &PutEdgeInput {
-                    from: visible_a,
-                    to: hidden,
-                    relation: Name::new("test.cross"),
-                    weight: Some(2.0),
-                    level: 0,
-                    written_from: Vec::new(),
-                },
-            )
-            .unwrap(),
-        );
-
-        // Member cannot reweight the hidden cellar edge, the cross-place edge whose endpoint is
-        // hidden, or a non-edge key; all give the exact same NO_SUCH_ROW refusal as an absent edge.
-        let absent_edge = edge_key(visible_a, visible_b, &Name::new("test.missing"));
-        let absent_edge_err = b
-            .call(
-                &SET_EDGE_WEIGHT,
-                member,
-                open_place,
-                &SetEdgeWeightInput {
-                    key: absent_edge,
-                    weight: 9.0,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(absent_edge_err.word, core_memory::words::NO_SUCH_ROW);
-        for target in [cellar_edge.clone(), cross_edge, entity_key(visible_a)] {
-            let err = b
-                .call(
-                    &SET_EDGE_WEIGHT,
-                    member,
-                    open_place,
-                    &SetEdgeWeightInput {
-                        key: target,
-                        weight: 9.0,
-                    },
-                )
-                .unwrap_err();
-            assert_eq!(err, absent_edge_err);
+        let mut connect = |place, relation| {
+            let edge = PutEdgeInput {
+                relation,
+                ..link(a, hidden, Some(2.0))
+            };
+            b.ask::<RowKey>(&PUT_EDGE, owner, place, &edge)
+        };
+        let cellar = connect(secret, Name::new("test.secret"));
+        let cross = connect(open, Name::new("test.cross"));
+        let update = |b: &mut Bench, who, key| {
+            let edit = SetEdgeWeightInput { key, weight: 9.0 };
+            b.call(&SET_EDGE_WEIGHT, who, open, &edit).unwrap_err()
+        };
+        let missing = update(&mut b, member, edge_key(a, beta, &Name::new("test.absent")));
+        assert_eq!(missing.word, core_memory::words::NO_SUCH_ROW);
+        for key in [cellar.clone(), cross, entity_key(a)] {
+            assert_eq!(update(&mut b, member, key), missing);
         }
+        assert_eq!(
+            update(&mut b, owner, cellar).word,
+            super::super::words::OUTSIDE_THE_PLACE
+        );
 
-        // Owner calling set_edge_weight at the wrong place gets OUTSIDE_THE_PLACE.
-        let wrong_place_err = b
-            .call(
-                &SET_EDGE_WEIGHT,
-                owner,
-                open_place,
-                &SetEdgeWeightInput {
-                    key: cellar_edge,
-                    weight: 3.0,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(wrong_place_err.word, super::super::words::OUTSIDE_THE_PLACE);
-
-        // A pack-declared edge kind in TABLE_EDGE cannot be reweighted by memory.set_edge_weight.
-        let pack_kind = b.tables.kinds.get(&pack_edge_kind).unwrap().clone();
-        let pack_edge_batch = core_memory::put_edge(
+        let relation = Name::new("graphpack.rel");
+        let context = WriteContext {
+            writer: Writer {
+                id: owner.id,
+                class: WriterClass::Human,
+            },
+            at: b.now(),
+        };
+        let edge = NewEdge {
+            from: a,
+            to: beta,
+            relation: relation.clone(),
+            weight: 1.0,
+            place: open,
+            level: 0,
+            written_from: vec![],
+        };
+        let put = core_memory::put_edge(
             &b.view(),
-            &pack_kind,
-            &core_rows::memory::WriteContext {
-                writer: core_rows::memory::Writer {
-                    id: owner.id,
-                    class: core_rows::memory::WriterClass::Human,
-                },
-                at: b.now(),
-            },
-            NewEdge {
-                from: visible_a,
-                to: visible_b,
-                relation: Name::new("graphpack.rel"),
-                weight: 1.0,
-                place: open_place,
-                level: 0,
-                written_from: Vec::new(),
-            },
+            b.tables.kinds.get(&kind).unwrap(),
+            &context,
+            edge,
         )
         .unwrap();
-        b.apply(owner.id, pack_edge_batch).unwrap();
-        let pack_edge_key = edge_key(visible_a, visible_b, &Name::new("graphpack.rel"));
-        let pack_err = b
-            .call(
-                &SET_EDGE_WEIGHT,
-                owner,
-                open_place,
-                &SetEdgeWeightInput {
-                    key: pack_edge_key,
-                    weight: 5.0,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(pack_err.word, super::super::words::ROW_OF_A_PACKS_KIND);
+        b.apply(owner.id, put).unwrap();
+        let err = update(&mut b, owner, edge_key(a, beta, &relation));
+        assert_eq!(err.word, super::super::words::ROW_OF_A_PACKS_KIND);
     }
 
-    // Guards against moving a row judged at one place from another place.
+    fn outside_place(verb: &Name) {
+        let (mut b, owner) = Bench::new().with_owner();
+        let note = record_input("a note", Source::Observed);
+        let key: RowKey = b.ask(&PUT_RECORD, owner, project("garden"), &note);
+        let refusal = b.call(verb, owner, project("kitchen"), &key).unwrap_err();
+        assert_eq!(refusal.word, super::super::words::OUTSIDE_THE_PLACE);
+        b.call(verb, owner, world(), &key).unwrap();
+    }
+
     #[test]
     fn a_move_on_a_row_outside_the_acts_place_is_refused() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let key: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                project("garden"),
-                &record_input("a note", Source::Observed),
-            )
-            .unwrap(),
-        );
-        let refused = b.call(&DELETE, ana, project("kitchen"), &key).unwrap_err();
-        assert_eq!(refused.word, super::super::words::OUTSIDE_THE_PLACE);
-        b.call(&DELETE, ana, world(), &key).unwrap();
+        outside_place(&DELETE);
     }
 
-    // Guards against erasing a shown row from a place the act was not judged at.
     #[test]
     fn an_erase_of_a_row_outside_the_acts_place_is_refused() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let key: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                project("garden"),
-                &record_input("a note", Source::Observed),
-            )
-            .unwrap(),
-        );
-        let refused = b.call(&ERASE, ana, project("kitchen"), &key).unwrap_err();
-        assert_eq!(refused.word, super::super::words::OUTSIDE_THE_PLACE);
-        b.call(&ERASE, ana, world(), &key).unwrap();
+        outside_place(&ERASE);
     }
 
-    // A write must not plant a lineage link to a row its caller is not shown.
     #[test]
     fn a_memory_write_may_not_hang_on_a_source_row_the_caller_is_not_shown() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let source: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                ana,
-                world(),
-                &record_input("secret", Source::Observed),
-            )
-            .unwrap(),
-        );
+        let (mut b, ana) = Bench::new().with_owner();
+        let source = observe(&mut b, ana, "secret");
         let bob = b.person("bob", PersonKind::Human);
-        let shown_to_bob: Option<SeenRow> =
-            output(&b.call(&READ_ROW, bob, world(), &source).unwrap());
+        let shown_to_bob: Option<SeenRow> = b.ask(&READ_ROW, bob, world(), &source);
         assert_eq!(shown_to_bob, None, "bob is not shown ana's row");
         let mut derived = record_input("summary of secret", Source::Inferred);
         derived.written_from = vec![source];
@@ -4445,2259 +3952,5 @@ mod tests {
             refused.unwrap_err().word,
             core_memory::words::SOURCE_NOT_SHOWN
         );
-    }
-
-    #[test]
-    fn third_judging_holder_withholds_restricted_document_edit_across_document_and_row_reads() {
-        use core_rows::document::DocumentId;
-        use core_rows::scope::ScopeValue;
-
-        struct ThirdJudgeDocView<'a> {
-            inner: &'a dyn View,
-            scope: ScopeValue,
-            denied_edit: RowKey,
-            deny_edit: bool,
-        }
-
-        impl View for ThirdJudgeDocView<'_> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-                if self.deny_edit && *key == self.denied_edit {
-                    Some(ScopeValue::nothing(self.scope.reader, self.scope.at))
-                } else {
-                    Some(self.scope.clone())
-                }
-            }
-            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-                self.inner.kind_of(kind)
-            }
-            fn weighs(&self, begins: bool) -> bool {
-                self.inner.weighs(begins)
-            }
-            fn returns(&self, key: &RowKey) {
-                self.inner.returns(key);
-            }
-            fn ahead(&self, keys: &[RowKey]) {
-                self.inner.ahead(keys);
-            }
-            fn past_deadline(&self) -> bool {
-                self.inner.past_deadline()
-            }
-        }
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        b.owner(alice);
-        let new = PutEntityInput {
-            kind: KIND_NOTE,
-            origin: b"origin-third-judge-doc".to_vec(),
-            label: "clover open entity".into(),
-            fields: BTreeMap::new(),
-            level: 0,
-            written_from: Vec::new(),
-        };
-        let ekey: RowKey = output(&b.call(&PUT_ENTITY, alice, world(), &new).unwrap());
-        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-third-judge-doc"]);
-        assert_eq!(ekey, entity_key(entity));
-        let edit = DocumentEditForm::replace(
-            entity,
-            "clover secret edit text".into(),
-            None,
-            Source::UserStated,
-            Vec::new(),
-        );
-        b.call(&EDIT_DOCUMENT, alice, world(), &edit).unwrap();
-
-        let snap = b.view();
-        let edits = snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored());
-        assert_eq!(edits.len(), 1, "one document edit exists");
-        let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, edits[0].0.clone());
-
-        let find_verb = |name: &Name| {
-            verbs()
-                .into_iter()
-                .find(|v| &v.decl.name == name)
-                .expect("memory verb exists")
-        };
-        let (doc_frame, cx_doc) = b.framed(
-            &find_verb(&READ_DOCUMENT),
-            alice,
-            world(),
-            postcard::to_allocvec(&entity).unwrap(),
-        );
-        assert_eq!(cx_doc.for_whom, cx_doc.actor);
-        let asked = DocumentAt {
-            document: DocumentId::head(entity),
-            at: None,
-        };
-        let (at_frame, cx_at) = b.framed(
-            &find_verb(&READ_DOCUMENT_AT),
-            alice,
-            world(),
-            postcard::to_allocvec(&asked).unwrap(),
-        );
-        let (row_frame, cx_row) = b.framed(
-            &find_verb(&READ_ROW),
-            alice,
-            world(),
-            postcard::to_allocvec(&ekey).unwrap(),
-        );
-        let query = SearchQuery {
-            words: Some("clover".into()),
-            vector: None,
-            tables: vec![core_rows::memory::TABLE_ENTITY],
-            limit: 10,
-            inside: Vec::new(),
-        };
-        let (search_frame, cx_search) = b.framed(
-            &find_verb(&SEARCH),
-            alice,
-            world(),
-            postcard::to_allocvec(&query).unwrap(),
-        );
-        let facts = b.facts();
-
-        // Baseline: when all 3 judges admit both the entity and the edit, reads succeed.
-        let allowed_view = ThirdJudgeDocView {
-            inner: &snap,
-            scope: cx_doc.scope.clone(),
-            denied_edit: edit_key.clone(),
-            deny_edit: false,
-        };
-        let allowed_doc: Option<String> =
-            output(&read_document(&cx_doc, &allowed_view, &doc_frame, &facts).unwrap());
-        assert_eq!(allowed_doc.as_deref(), Some("clover secret edit text"));
-        assert!(lookup_document(&cx_at, &allowed_view, &at_frame).is_ok());
-        let allowed_row: Option<SeenRow> =
-            output(&read_row(&cx_row, &allowed_view, &row_frame, &facts).unwrap());
-        assert!(
-            allowed_row
-                .expect("entity shown")
-                .row
-                .read::<EntityBody>()
-                .expect("entity body")
-                .text_version
-                .is_some()
-        );
-        let allowed_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_search, &allowed_view, &search_frame, |_| None).unwrap());
-        let allowed_hit = allowed_hits
-            .into_iter()
-            .find(|h| h.key == ekey)
-            .expect("entity found in search");
-        assert!(
-            allowed_hit
-                .row
-                .read::<EntityBody>()
-                .expect("entity body")
-                .text_version
-                .is_some()
-        );
-
-        // Restricted: 3rd judge admits open entity `ekey` but denies `edit_key` while `cx.for_whom == cx.actor`.
-        let denied_view = ThirdJudgeDocView {
-            inner: &snap,
-            scope: cx_doc.scope.clone(),
-            denied_edit: edit_key,
-            deny_edit: true,
-        };
-        let doc_text: Option<String> =
-            output(&read_document(&cx_doc, &denied_view, &doc_frame, &facts).unwrap());
-        assert_eq!(
-            doc_text, None,
-            "3rd judging holder denied on edit_key must withhold read_document"
-        );
-        let err = lookup_document(&cx_at, &denied_view, &at_frame)
-            .err()
-            .expect("3rd judging holder denied on edit_key must refuse lookup_document");
-        assert_eq!(err.word, core_memory::words::NOT_SHOWN);
-        let seen_row: Option<SeenRow> =
-            output(&read_row(&cx_row, &denied_view, &row_frame, &facts).unwrap());
-        let row_body: EntityBody = seen_row
-            .expect("open entity row itself remains readable")
-            .row
-            .read()
-            .expect("entity body");
-        assert_eq!(
-            row_body.text_version, None,
-            "3rd judging holder denied on edit_key must withhold EntityBody::text_version in read_row"
-        );
-        let search_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_search, &denied_view, &search_frame, |_| None).unwrap());
-        let hit = search_hits
-            .into_iter()
-            .find(|h| h.key == ekey)
-            .expect("open entity remains searchable");
-        let hit_body: EntityBody = hit.row.read().expect("entity body");
-        assert_eq!(
-            hit_body.text_version, None,
-            "3rd judging holder denied on edit_key must withhold EntityBody::text_version in search_by_meaning"
-        );
-    }
-
-    #[test]
-    fn memory_read_hold_large_limit_does_not_oom() {
-        use std::cell::Cell;
-
-        struct PageCapView<'a> {
-            inner: &'a dyn View,
-            max_asked: Cell<usize>,
-        }
-
-        impl View for PageCapView<'_> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                self.max_asked.set(self.max_asked.get().max(limit));
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn indexed_entries(
-                &self,
-                index: &core_rows::store::RowIndex,
-                from: (&[u8], &[u8]),
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
-                self.max_asked.set(self.max_asked.get().max(limit));
-                self.inner.indexed_entries(index, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-            fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
-                self.inner.callers_value(key)
-            }
-            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-                self.inner.kind_of(kind)
-            }
-        }
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        b.owner(alice);
-
-        let by_kind_req = KindSelection {
-            kind: core_memory::shapes::KIND_RECORD,
-            limit: u32::MAX,
-        };
-        let by_place_req = TableSelection {
-            table: core_rows::memory::TABLE_RECORD,
-            limit: u32::MAX,
-        };
-        let by_time_req = TimeSelection {
-            table: core_rows::memory::TABLE_RECORD,
-            written: Window::ALWAYS,
-            limit: u32::MAX,
-        };
-
-        // Empty store must return cleanly without OOM.
-        let empty_kind: Vec<SeenRow> =
-            output(&b.call(&READ_BY_KIND, alice, world(), &by_kind_req).unwrap());
-        let empty_place: Vec<SeenRow> = output(
-            &b.call(&READ_BY_PLACE, alice, world(), &by_place_req)
-                .unwrap(),
-        );
-        let empty_time: Vec<SeenRow> =
-            output(&b.call(&READ_BY_TIME, alice, world(), &by_time_req).unwrap());
-        assert!(empty_kind.is_empty());
-        assert!(empty_place.is_empty());
-        assert!(empty_time.is_empty());
-
-        // Small store must return all rows and cap per-page requests to ROWS_A_LOOK.
-        let k1: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                alice,
-                world(),
-                &record_input("granite first record", Source::Observed),
-            )
-            .unwrap(),
-        );
-        let k2: RowKey = output(
-            &b.call(
-                &PUT_RECORD,
-                alice,
-                world(),
-                &record_input("granite second record", Source::Observed),
-            )
-            .unwrap(),
-        );
-        let expected: std::collections::BTreeSet<RowKey> = [k1, k2].into_iter().collect();
-
-        let snap = b.view();
-        let capped = PageCapView {
-            inner: &snap,
-            max_asked: Cell::new(0),
-        };
-        let facts = b.facts();
-        let find_verb = |name: &Name| {
-            verbs()
-                .into_iter()
-                .find(|v| &v.decl.name == name)
-                .expect("memory verb exists")
-        };
-
-        let (kind_frame, cx_kind) = b.framed(
-            &find_verb(&READ_BY_KIND),
-            alice,
-            world(),
-            postcard::to_allocvec(&by_kind_req).unwrap(),
-        );
-        let kind_rows: Vec<SeenRow> =
-            output(&read_by_kind(&cx_kind, &capped, &kind_frame, &facts).unwrap());
-        assert_eq!(
-            kind_rows
-                .into_iter()
-                .map(|r| r.key)
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected
-        );
-
-        let (place_frame, cx_place) = b.framed(
-            &find_verb(&READ_BY_PLACE),
-            alice,
-            world(),
-            postcard::to_allocvec(&by_place_req).unwrap(),
-        );
-        let place_rows: Vec<SeenRow> =
-            output(&read_by_place(&cx_place, &capped, &place_frame, &facts).unwrap());
-        assert_eq!(
-            place_rows
-                .into_iter()
-                .map(|r| r.key)
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected
-        );
-
-        let (time_frame, cx_time) = b.framed(
-            &find_verb(&READ_BY_TIME),
-            alice,
-            world(),
-            postcard::to_allocvec(&by_time_req).unwrap(),
-        );
-        let time_rows: Vec<SeenRow> =
-            output(&read_by_time(&cx_time, &capped, &time_frame, &facts).unwrap());
-        assert_eq!(
-            time_rows
-                .into_iter()
-                .map(|r| r.key)
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected
-        );
-        assert!(
-            capped.max_asked.get() <= core_rows::store::ROWS_A_LOOK,
-            "page request {} exceeded ROWS_A_LOOK ({})",
-            capped.max_asked.get(),
-            core_rows::store::ROWS_A_LOOK
-        );
-    }
-
-    #[test]
-    fn memory_read_hold_search_same_actor_multi_holder_keeps_bm25_invariant() {
-        use core_gate_read::types::{ReadState, Times};
-        use core_gate_read::verbs::VerbTable;
-        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
-        use core_rows::scope::{ScopeValue, Sight, level};
-        use core_rows::store::{Change, Stamp};
-        use std::collections::BTreeSet;
-        use std::sync::Arc;
-
-        struct DeniedJudgeView<'a> {
-            inner: &'a dyn View,
-            denied: BTreeSet<RowKey>,
-        }
-
-        impl View for DeniedJudgeView<'_> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-                let checked = self.inner.callers_value(key)?;
-                if self.denied.contains(key) {
-                    Some(ScopeValue::nothing(checked.reader, checked.at))
-                } else {
-                    Some(checked)
-                }
-            }
-            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-                self.inner.kind_of(kind)
-            }
-            fn weighs(&self, begins: bool) -> bool {
-                self.inner.weighs(begins)
-            }
-            fn returns(&self, key: &RowKey) {
-                self.inner.returns(key);
-            }
-            fn ahead(&self, keys: &[RowKey]) {
-                self.inner.ahead(keys);
-            }
-            fn past_deadline(&self) -> bool {
-                self.inner.past_deadline()
-            }
-        }
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        b.owner(alice);
-
-        let (store, mut write) = core_store::Store::open_in_memory();
-        write.set_kinds(&b.tables.kinds).expect("kinds set");
-        let put_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == PUT_RECORD)
-            .expect("memory.put_record exists");
-        let search_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == SEARCH)
-            .expect("memory.search exists");
-
-        let seq = std::cell::Cell::new(1u64);
-        let mut put = |text: &str, lvl: u8| -> RowKey {
-            let n = seq.get() + 1;
-            seq.set(n);
-            let mut input = record_input(text, Source::Observed);
-            input.level = lvl;
-            let (frame, cx) = b.framed(
-                &put_verb,
-                alice,
-                world(),
-                postcard::to_allocvec(&input).unwrap(),
-            );
-            let snap = store.snapshot();
-            let facts = b.facts();
-            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
-            let key: RowKey = output(&ans);
-            let stamp = Stamp {
-                who: alice.id,
-                when: Moment(n),
-                basis: id(&format!("bm25-{n}")),
-                machine: b.machine,
-            };
-            write
-                .apply(Change::from_batch(ans.batch, &stamp))
-                .expect("put_record applies");
-            key
-        };
-        let build_multi_view = |now: Moment| -> NarrowedView {
-            let read = ReadState {
-                snapshot: store.snapshot(),
-                folded: Arc::new(b.folded.clone()),
-                tables: Arc::new(b.tables.clone()),
-                verbs: Arc::new(VerbTable::default()),
-                copy: core_rows::replica::CopyState {
-                    storage: b.copy,
-                    joined: true,
-                },
-                machine: b.machine,
-                times: Times {
-                    recording: now,
-                    authority: now,
-                },
-            };
-            let bob_scope = ScopeValue {
-                reader: bob.id,
-                at: now,
-                sights: vec![Sight {
-                    place: world(),
-                    window: Window::ALWAYS,
-                    floor: level::PUBLIC,
-                }],
-            };
-            NarrowedView::new(
-                &read,
-                BodyOf::Core,
-                Reader::Everything {
-                    reader: alice.id,
-                    at: now,
-                },
-                vec![Reader::Value(bob_scope)],
-            )
-            .judging_writes_by(&[true, true])
-        };
-
-        let rk_shared_1 = put("basalt alpha", level::PUBLIC);
-        let rk_shared_2 = put("basalt beta gamma delta", level::PUBLIC);
-
-        let query = SearchQuery {
-            words: Some("basalt".into()),
-            vector: None,
-            tables: vec![core_rows::memory::TABLE_RECORD],
-            limit: 2,
-            inside: Vec::new(),
-        };
-        let query_bytes = postcard::to_allocvec(&query).unwrap();
-
-        let now = Moment(seq.get() + 1);
-        let (frame_base, mut cx_base) = b.framed(&search_verb, alice, world(), query_bytes.clone());
-        cx_base.at = now;
-        cx_base.scope.at = now;
-        assert_eq!(cx_base.for_whom, cx_base.actor);
-        let base_view = build_multi_view(now);
-        let base_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_base, &base_view, &frame_base, |_| None).unwrap());
-        let base_scores: Vec<(RowKey, u32)> = base_hits
-            .iter()
-            .map(|h| (h.key.clone(), h.score.to_bits()))
-            .collect();
-        assert_eq!(base_scores.len(), 2);
-        assert_eq!(
-            base_scores
-                .iter()
-                .map(|(k, _)| k.clone())
-                .collect::<BTreeSet<_>>(),
-            BTreeSet::from([rk_shared_1, rk_shared_2])
-        );
-
-        // Add rows admitted by cx.scope (alice Owner) but denied by 2nd judge bob (PUBLIC only)
-        // that rank BELOW limit=2 or do not match the query term at all: they perturb N, df, avgdl
-        // unless filtered before BM25 scoring.
-        let _rk_withheld_below = put(
-            "basalt private long filler document one two three four five six seven eight nine ten",
-            level::PRIVATE,
-        );
-        let _rk_withheld_unmatched = put(
-            "unrelated private document with many words to shift corpus size and mean length",
-            level::PRIVATE,
-        );
-
-        let now_below = Moment(seq.get() + 1);
-        let (frame_below, mut cx_below) =
-            b.framed(&search_verb, alice, world(), query_bytes.clone());
-        cx_below.at = now_below;
-        cx_below.scope.at = now_below;
-        assert_eq!(cx_below.for_whom, cx_below.actor);
-        let below_view = build_multi_view(now_below);
-        let below_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_below, &below_view, &frame_below, |_| None).unwrap());
-        let below_scores: Vec<(RowKey, u32)> = below_hits
-            .iter()
-            .map(|h| (h.key.clone(), h.score.to_bits()))
-            .collect();
-        assert_eq!(
-            below_scores, base_scores,
-            "withheld below-limit and non-matching rows must not perturb BM25 scores (CHOICE[C71])"
-        );
-
-        // Also add a high-TF withheld row (would rank above shared hits) and a PUBLIC row denied
-        // via ScopeValue::nothing on callers_value; BM25 scores must remain bit-for-bit identical.
-        let _rk_withheld_above = put(
-            "basalt basalt basalt basalt basalt high frequency private",
-            level::PRIVATE,
-        );
-        let rk_denied_nothing = put(
-            "basalt denied via empty callers_value long filler words one two three four five",
-            level::PUBLIC,
-        );
-        let now_all = Moment(seq.get() + 1);
-        let (frame_all, mut cx_all) = b.framed(&search_verb, alice, world(), query_bytes);
-        cx_all.at = now_all;
-        cx_all.scope.at = now_all;
-        assert_eq!(cx_all.for_whom, cx_all.actor);
-        let inner_view = build_multi_view(now_all);
-        let all_view = DeniedJudgeView {
-            inner: &inner_view,
-            denied: BTreeSet::from([rk_denied_nothing]),
-        };
-        let all_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_all, &all_view, &frame_all, |_| None).unwrap());
-        let all_scores: Vec<(RowKey, u32)> = all_hits
-            .iter()
-            .map(|h| (h.key.clone(), h.score.to_bits()))
-            .collect();
-        assert_eq!(
-            all_scores, base_scores,
-            "withheld rows above and below limit must leave BM25 scores identical (CHOICE[C71])"
-        );
-    }
-
-    #[test]
-    fn memory_read_hold_search_same_actor_multi_holder_never_serves_withheld_rows() {
-        use core_gate_read::types::{ReadState, Times};
-        use core_gate_read::verbs::VerbTable;
-        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
-        use core_rows::scope::{ScopeValue, Sight, level};
-        use core_rows::store::{Change, Stamp};
-        use std::cell::RefCell;
-        use std::collections::BTreeSet;
-        use std::sync::Arc;
-
-        struct TrackingMultiJudgeView<'a> {
-            inner: &'a dyn View,
-            denied: BTreeSet<RowKey>,
-            got_content: RefCell<BTreeSet<RowKey>>,
-            returned: RefCell<BTreeSet<RowKey>>,
-        }
-
-        impl View for TrackingMultiJudgeView<'_> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                if core_memory::shapes::is_content_table(&key.table) {
-                    self.got_content.borrow_mut().insert(key.clone());
-                }
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-                let checked = self.inner.callers_value(key)?;
-                if self.denied.contains(key) {
-                    Some(ScopeValue::nothing(checked.reader, checked.at))
-                } else {
-                    Some(checked)
-                }
-            }
-            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-                self.inner.kind_of(kind)
-            }
-            fn weighs(&self, begins: bool) -> bool {
-                self.inner.weighs(begins)
-            }
-            fn returns(&self, key: &RowKey) {
-                self.returned.borrow_mut().insert(key.clone());
-                self.inner.returns(key);
-            }
-            fn ahead(&self, keys: &[RowKey]) {
-                self.inner.ahead(keys);
-            }
-            fn past_deadline(&self) -> bool {
-                self.inner.past_deadline()
-            }
-        }
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        b.owner(alice);
-
-        let (store, mut write) = core_store::Store::open_in_memory();
-        write.set_kinds(&b.tables.kinds).expect("kinds set");
-        let put_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == PUT_RECORD)
-            .expect("memory.put_record exists");
-        let search_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == SEARCH)
-            .expect("memory.search exists");
-
-        let seq = std::cell::Cell::new(1u64);
-        let mut put = |text: &str, lvl: u8| -> RowKey {
-            let n = seq.get() + 1;
-            seq.set(n);
-            let mut input = record_input(text, Source::Observed);
-            input.level = lvl;
-            let (frame, cx) = b.framed(
-                &put_verb,
-                alice,
-                world(),
-                postcard::to_allocvec(&input).unwrap(),
-            );
-            let snap = store.snapshot();
-            let facts = b.facts();
-            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
-            let key: RowKey = output(&ans);
-            let stamp = Stamp {
-                who: alice.id,
-                when: Moment(n),
-                basis: id(&format!("served-{n}")),
-                machine: b.machine,
-            };
-            write
-                .apply(Change::from_batch(ans.batch, &stamp))
-                .expect("put_record applies");
-            key
-        };
-        let build_multi_view = |now: Moment| -> NarrowedView {
-            let read = ReadState {
-                snapshot: store.snapshot(),
-                folded: Arc::new(b.folded.clone()),
-                tables: Arc::new(b.tables.clone()),
-                verbs: Arc::new(VerbTable::default()),
-                copy: core_rows::replica::CopyState {
-                    storage: b.copy,
-                    joined: true,
-                },
-                machine: b.machine,
-                times: Times {
-                    recording: now,
-                    authority: now,
-                },
-            };
-            let bob_scope = ScopeValue {
-                reader: bob.id,
-                at: now,
-                sights: vec![Sight {
-                    place: world(),
-                    window: Window::ALWAYS,
-                    floor: level::PUBLIC,
-                }],
-            };
-            NarrowedView::new(
-                &read,
-                BodyOf::Core,
-                Reader::Everything {
-                    reader: alice.id,
-                    at: now,
-                },
-                vec![Reader::Value(bob_scope)],
-            )
-            .judging_writes_by(&[true, true])
-        };
-
-        let rk_shared = put("obsidian shared alpha", level::PUBLIC);
-        // Would rank #1 inside limit=1 for alice alone, denied to 2nd judge bob (PRIVATE > PUBLIC).
-        let rk_withheld_in_limit = put(
-            "obsidian obsidian obsidian obsidian high private",
-            level::PRIVATE,
-        );
-        // Would rank outside limit=1, denied to 2nd judge bob (PRIVATE > PUBLIC).
-        let rk_withheld_out_of_limit = put(
-            "obsidian low private filler words one two three four five six seven eight nine ten",
-            level::PRIVATE,
-        );
-
-        let query_one = SearchQuery {
-            words: Some("obsidian".into()),
-            vector: None,
-            tables: vec![core_rows::memory::TABLE_RECORD],
-            limit: 1,
-            inside: Vec::new(),
-        };
-        let now_one = Moment(seq.get() + 1);
-        let (frame_one, mut cx_one) = b.framed(
-            &search_verb,
-            alice,
-            world(),
-            postcard::to_allocvec(&query_one).unwrap(),
-        );
-        cx_one.at = now_one;
-        cx_one.scope.at = now_one;
-        assert_eq!(cx_one.for_whom, cx_one.actor);
-
-        // Part A: real multi-holder NarrowedView under cx.for_whom == cx.actor.
-        let narrowed = build_multi_view(now_one);
-        let hits_narrowed: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_one, &narrowed, &frame_one, |_| None).unwrap());
-        assert_eq!(
-            hits_narrowed.iter().map(|h| &h.key).collect::<Vec<_>>(),
-            vec![&rk_shared],
-            "only the admitted shared row may be returned"
-        );
-        let served_narrowed: BTreeSet<RowKey> =
-            narrowed.served().into_iter().map(|s| s.key).collect();
-        assert!(
-            served_narrowed.contains(&rk_shared),
-            "admitted returned hit must be recorded as served"
-        );
-        assert!(
-            !served_narrowed.contains(&rk_withheld_in_limit),
-            "withheld row ranking inside limit must never be recorded as served"
-        );
-        assert!(
-            !served_narrowed.contains(&rk_withheld_out_of_limit),
-            "withheld row ranking outside limit must never be recorded as served"
-        );
-
-        // Part B: also verify ScopeValue::nothing denials (inside & outside limit) with both
-        // get()/returns() tracking and underlying NarrowedView::served().
-        let rk_nothing_in_limit = put(
-            "obsidian obsidian obsidian obsidian obsidian nothing high",
-            level::PUBLIC,
-        );
-        let rk_nothing_out_of_limit = put(
-            "obsidian nothing low filler words one two three four five six seven eight nine ten",
-            level::PUBLIC,
-        );
-        let all_withheld = [
-            &rk_withheld_in_limit,
-            &rk_withheld_out_of_limit,
-            &rk_nothing_in_limit,
-            &rk_nothing_out_of_limit,
-        ];
-        for limit in [1u32, 10u32] {
-            let q = SearchQuery {
-                words: Some("obsidian".into()),
-                vector: None,
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit,
-                inside: Vec::new(),
-            };
-            let now = Moment(seq.get() + 1);
-            let (frame, mut cx) = b.framed(
-                &search_verb,
-                alice,
-                world(),
-                postcard::to_allocvec(&q).unwrap(),
-            );
-            cx.at = now;
-            cx.scope.at = now;
-            assert_eq!(cx.for_whom, cx.actor);
-            let inner = build_multi_view(now);
-            let tracked = TrackingMultiJudgeView {
-                inner: &inner,
-                denied: BTreeSet::from([
-                    rk_nothing_in_limit.clone(),
-                    rk_nothing_out_of_limit.clone(),
-                ]),
-                got_content: RefCell::new(BTreeSet::new()),
-                returned: RefCell::new(BTreeSet::new()),
-            };
-            let hits: Vec<SearchHit> =
-                output(&search_by_meaning(&cx, &tracked, &frame, |_| None).unwrap());
-            assert_eq!(
-                hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
-                vec![&rk_shared],
-                "limit={limit}: only admitted shared row may be returned"
-            );
-            let served: BTreeSet<RowKey> = inner.served().into_iter().map(|s| s.key).collect();
-            assert!(tracked.got_content.borrow().contains(&rk_shared));
-            assert!(tracked.returned.borrow().contains(&rk_shared));
-            assert!(served.contains(&rk_shared));
-            for withheld in all_withheld {
-                assert!(
-                    !tracked.got_content.borrow().contains(withheld),
-                    "limit={limit}: withheld row {withheld:?} must never be fetched via get()"
-                );
-                assert!(
-                    !tracked.returned.borrow().contains(withheld),
-                    "limit={limit}: withheld row {withheld:?} must never be marked via returns()"
-                );
-                assert!(
-                    !served.contains(withheld),
-                    "limit={limit}: withheld row {withheld:?} must never appear in NarrowedView::served()"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn memory_search_multi_holder_uses_word_index_without_leaking_counts_or_served() {
-        use core_gate_read::types::{ReadState, Times};
-        use core_gate_read::verbs::VerbTable;
-        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
-        use core_memory::index::{TABLE_DOCUMENT, TABLE_POSTING, encode_row_key};
-        use core_rows::readers::Readers;
-        use core_rows::scope::{ScopeValue, Sight, Window, level};
-        use core_rows::store::{Batch, Change, Draft, Stamp};
-        use std::cell::Cell;
-        use std::collections::BTreeSet;
-        use std::sync::Arc;
-
-        struct SpyWordIndexView<'a> {
-            inner: &'a dyn View,
-            forward_word_index: bool,
-            find_words_hits: Cell<usize>,
-            word_index_calls: Cell<usize>,
-            index_scans: Cell<usize>,
-        }
-
-        impl SpyWordIndexView<'_> {
-            fn note_table(&self, table: &Name) {
-                if *table == TABLE_DOCUMENT || *table == TABLE_POSTING {
-                    self.index_scans.set(self.index_scans.get() + 1);
-                }
-            }
-        }
-
-        impl View for SpyWordIndexView<'_> {
-            fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
-                if !self.forward_word_index {
-                    return None;
-                }
-                self.word_index_calls.set(self.word_index_calls.get() + 1);
-                self.inner.word_index()
-            }
-
-            fn find_words(
-                &self,
-                query: &Query,
-                scope: Option<&ScopeValue>,
-                each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
-            ) -> Option<()> {
-                let res = self.inner.find_words(query, scope, each);
-                if res.is_some() {
-                    self.find_words_hits.set(self.find_words_hits.get() + 1);
-                }
-                res
-            }
-
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                self.inner.get(key)
-            }
-
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                self.note_table(table);
-                self.inner.scan(table, prefix)
-            }
-
-            fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
-                self.note_table(table);
-                self.inner.scan_in_time(table, prefix, each)
-            }
-
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                self.note_table(table);
-                self.inner.scan_range(table, from, to, limit)
-            }
-
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-
-            fn fault(&self) -> Option<Refusal> {
-                self.inner.fault()
-            }
-
-            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-                self.inner.callers_value(key)
-            }
-
-            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-                self.inner.kind_of(kind)
-            }
-
-            fn document_admitted(&self, entity: EntityId) -> bool {
-                self.inner.document_admitted(entity)
-            }
-
-            fn document_admitted_over(
-                &self,
-                staged: &dyn core_rows::store::StagedView,
-                entity: EntityId,
-            ) -> Option<bool> {
-                self.inner.document_admitted_over(staged, entity)
-            }
-
-            fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
-                self.inner.row_admitted_for_all_holders(key)
-            }
-
-            fn row_admitted_for_all_holders_over(
-                &self,
-                staged: &dyn core_rows::store::StagedView,
-                key: &RowKey,
-            ) -> Option<bool> {
-                self.inner.row_admitted_for_all_holders_over(staged, key)
-            }
-
-            fn weighs(&self, begins: bool) -> bool {
-                self.inner.weighs(begins)
-            }
-
-            fn returns(&self, key: &RowKey) {
-                self.inner.returns(key);
-            }
-
-            fn ahead(&self, keys: &[RowKey]) {
-                self.inner.ahead(keys);
-            }
-
-            fn past_deadline(&self) -> bool {
-                self.inner.past_deadline()
-            }
-
-            fn has_time_for(&self, looked: usize) -> bool {
-                self.inner.has_time_for(looked)
-            }
-        }
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        b.owner(alice);
-
-        let (store_with, mut write_with) = core_store::Store::open_in_memory();
-        let (store_without, mut write_without) = core_store::Store::open_in_memory();
-        write_with.set_kinds(&b.tables.kinds).expect("kinds set");
-        write_without.set_kinds(&b.tables.kinds).expect("kinds set");
-
-        let put_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == PUT_RECORD)
-            .expect("memory.put_record exists");
-        let search_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == SEARCH)
-            .expect("memory.search exists");
-
-        let put_into = |store: &core_store::Store,
-                        write: &mut core_store::WriteHandle,
-                        n: u64,
-                        text: &str,
-                        lvl: u8|
-         -> RowKey {
-            let mut input = record_input(text, Source::Observed);
-            input.level = lvl;
-            let (frame, cx) = b.framed(
-                &put_verb,
-                alice,
-                world(),
-                postcard::to_allocvec(&input).unwrap(),
-            );
-            let snap = store.snapshot();
-            let facts = b.facts();
-            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
-            let key: RowKey = output(&ans);
-            let stamp = Stamp {
-                who: alice.id,
-                when: Moment(n),
-                basis: id(&format!("word-idx-{n}")),
-                machine: b.machine,
-            };
-            write
-                .apply(Change::from_batch(ans.batch, &stamp))
-                .expect("put_record applies");
-            key
-        };
-
-        // Shared PUBLIC rows present identically in both stores.
-        let rk_shared_1 = put_into(
-            &store_with,
-            &mut write_with,
-            2,
-            "quartz quartz shared primary",
-            level::PUBLIC,
-        );
-        let rk_shared_1_ref = put_into(
-            &store_without,
-            &mut write_without,
-            2,
-            "quartz quartz shared primary",
-            level::PUBLIC,
-        );
-        assert_eq!(rk_shared_1, rk_shared_1_ref);
-
-        let rk_shared_2 = put_into(
-            &store_with,
-            &mut write_with,
-            3,
-            "quartz shared secondary longer text here",
-            level::PUBLIC,
-        );
-        let rk_shared_2_ref = put_into(
-            &store_without,
-            &mut write_without,
-            3,
-            "quartz shared secondary longer text here",
-            level::PUBLIC,
-        );
-        assert_eq!(rk_shared_2, rk_shared_2_ref);
-
-        // Rows visible only to holder A (alice): must never appear in holder B or A+B searches,
-        // must never perturb BM25 scores, and must never pollute NarrowedView::served().
-        let rk_private_high = put_into(
-            &store_with,
-            &mut write_with,
-            4,
-            "quartz quartz quartz quartz high private",
-            level::PRIVATE,
-        );
-        let rk_private_filler = put_into(
-            &store_with,
-            &mut write_with,
-            5,
-            "unrelated private filler one two three four five six seven eight nine ten",
-            level::PRIVATE,
-        );
-        let rk_readers_a = put_into(
-            &store_with,
-            &mut write_with,
-            6,
-            "quartz quartz quartz restricted readers",
-            level::PUBLIC,
-        );
-        let readers_row = store_with
-            .snapshot()
-            .get(&rk_readers_a)
-            .expect("readers row");
-        write_with
-            .apply(Change::from_batch(
-                Batch::new().put(
-                    Draft::new(
-                        rk_readers_a.clone(),
-                        readers_row.kind,
-                        readers_row.place,
-                        readers_row.body,
-                    )
-                    .with_readers(Some(Readers::named([alice.id]))),
-                ),
-                &Stamp {
-                    who: alice.id,
-                    when: Moment(7),
-                    basis: id("word-idx-readers-7"),
-                    machine: b.machine,
-                },
-            ))
-            .expect("rewrite with row.readers applies");
-
-        assert!(
-            store_with.snapshot().word_index().is_some(),
-            "packed word index must be active on store_with"
-        );
-        assert!(
-            store_without.snapshot().word_index().is_some(),
-            "packed word index must be active on store_without"
-        );
-
-        let now = Moment(10);
-        let make_read = |store: &core_store::Store| ReadState {
-            snapshot: store.snapshot(),
-            folded: Arc::new(b.folded.clone()),
-            tables: Arc::new(b.tables.clone()),
-            verbs: Arc::new(VerbTable::default()),
-            copy: core_rows::replica::CopyState {
-                storage: b.copy,
-                joined: true,
-            },
-            machine: b.machine,
-            times: Times {
-                recording: now,
-                authority: now,
-            },
-        };
-        let bob_scope = ScopeValue {
-            reader: bob.id,
-            at: now,
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::PUBLIC,
-            }],
-        };
-
-        let query = SearchQuery {
-            words: Some("quartz".into()),
-            vector: None,
-            tables: vec![core_rows::memory::TABLE_RECORD],
-            limit: 10,
-            inside: Vec::new(),
-        };
-        let query_bytes = postcard::to_allocvec(&query).unwrap();
-        let score_bits = |hits: &[SearchHit]| -> Vec<(RowKey, u32)> {
-            hits.iter()
-                .map(|h| (h.key.clone(), h.score.to_bits()))
-                .collect()
-        };
-        let withheld_keys = [&rk_private_high, &rk_private_filler, &rk_readers_a];
-        let withheld_encoded: Vec<Vec<u8>> =
-            withheld_keys.iter().map(|k| encode_row_key(k)).collect();
-
-        // 1a. Single-holder search as holder B (PUBLIC floor) over store_with vs store_without.
-        let (frame_bob, mut cx_bob) = b.framed(&search_verb, bob, world(), query_bytes.clone());
-        cx_bob.at = now;
-        cx_bob.scope = bob_scope.clone();
-        assert_eq!(cx_bob.actor, cx_bob.for_whom);
-
-        let read_with = make_read(&store_with);
-        let read_without = make_read(&store_without);
-        let single_bob_with = NarrowedView::new(
-            &read_with,
-            BodyOf::Core,
-            Reader::Value(bob_scope.clone()),
-            Vec::new(),
-        );
-        let single_bob_without = NarrowedView::new(
-            &read_without,
-            BodyOf::Core,
-            Reader::Value(bob_scope.clone()),
-            Vec::new(),
-        );
-        let spy_bob = SpyWordIndexView {
-            inner: &single_bob_with,
-            forward_word_index: false,
-            find_words_hits: Cell::new(0),
-            word_index_calls: Cell::new(0),
-            index_scans: Cell::new(0),
-        };
-        let bob_hits_with: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_bob, &spy_bob, &frame_bob, |_| None).unwrap());
-        let bob_hits_without: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_bob, &single_bob_without, &frame_bob, |_| None).unwrap());
-        assert_eq!(
-            spy_bob.find_words_hits.get(),
-            1,
-            "single-holder search must use packed word index via find_words"
-        );
-        assert_eq!(
-            spy_bob.index_scans.get(),
-            0,
-            "single-holder search must not fall back to linear index scan"
-        );
-        assert_eq!(
-            score_bits(&bob_hits_with),
-            score_bits(&bob_hits_without),
-            "single-holder BM25 scores and order must be unaffected by withheld rows"
-        );
-        assert_eq!(
-            bob_hits_with.iter().map(|h| &h.key).collect::<Vec<_>>(),
-            vec![&rk_shared_1, &rk_shared_2]
-        );
-        let bob_served: BTreeSet<RowKey> = single_bob_with
-            .served()
-            .into_iter()
-            .map(|s| s.key)
-            .collect();
-        assert_eq!(
-            bob_served,
-            BTreeSet::from([rk_shared_1.clone(), rk_shared_2.clone()]),
-            "single-holder search must record only admitted returned hits in served()"
-        );
-
-        // 1b. Single-holder search as Owner holder A over store_with.
-        let (frame_alice, mut cx_alice) =
-            b.framed(&search_verb, alice, world(), query_bytes.clone());
-        cx_alice.at = now;
-        cx_alice.scope.at = now;
-        assert_eq!(cx_alice.actor, cx_alice.for_whom);
-
-        let single_alice = NarrowedView::new(
-            &read_with,
-            BodyOf::Core,
-            Reader::Everything {
-                reader: alice.id,
-                at: now,
-            },
-            Vec::new(),
-        );
-        let spy_alice = SpyWordIndexView {
-            inner: &single_alice,
-            forward_word_index: false,
-            find_words_hits: Cell::new(0),
-            word_index_calls: Cell::new(0),
-            index_scans: Cell::new(0),
-        };
-        let alice_hits: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_alice, &spy_alice, &frame_alice, |_| None).unwrap());
-        assert_eq!(spy_alice.find_words_hits.get(), 1);
-        assert_eq!(spy_alice.index_scans.get(), 0);
-        let alice_hit_keys: BTreeSet<RowKey> = alice_hits.iter().map(|h| h.key.clone()).collect();
-        assert_eq!(
-            alice_hit_keys,
-            BTreeSet::from([
-                rk_shared_1.clone(),
-                rk_shared_2.clone(),
-                rk_private_high.clone(),
-            ])
-        );
-        let alice_served: BTreeSet<RowKey> =
-            single_alice.served().into_iter().map(|s| s.key).collect();
-        assert_eq!(
-            alice_served, alice_hit_keys,
-            "single-holder Owner search must record only returned hits in served()"
-        );
-
-        // 2. Two-holder search (actor = alice != for_whom = bob) over store_with vs store_without.
-        let (frame_two, mut cx_two) = b.framed(&search_verb, alice, world(), query_bytes.clone());
-        cx_two.for_whom = bob;
-        cx_two.at = now;
-        cx_two.scope.at = now;
-        assert_ne!(cx_two.actor, cx_two.for_whom);
-
-        let two_with = NarrowedView::new(
-            &read_with,
-            BodyOf::Core,
-            Reader::Everything {
-                reader: alice.id,
-                at: now,
-            },
-            vec![Reader::Value(bob_scope.clone())],
-        )
-        .judging_writes_by(&[true, true]);
-        let two_without = NarrowedView::new(
-            &read_without,
-            BodyOf::Core,
-            Reader::Everything {
-                reader: alice.id,
-                at: now,
-            },
-            vec![Reader::Value(bob_scope.clone())],
-        )
-        .judging_writes_by(&[true, true]);
-
-        let spy_two = SpyWordIndexView {
-            inner: &two_with,
-            forward_word_index: false,
-            find_words_hits: Cell::new(0),
-            word_index_calls: Cell::new(0),
-            index_scans: Cell::new(0),
-        };
-        let two_hits_with: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_two, &spy_two, &frame_two, |_| None).unwrap());
-        let two_hits_without: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_two, &two_without, &frame_two, |_| None).unwrap());
-        assert_eq!(
-            spy_two.find_words_hits.get(),
-            1,
-            "two-holder search must use packed word index via find_words"
-        );
-        assert_eq!(
-            spy_two.index_scans.get(),
-            0,
-            "two-holder search must not fall back to linear index scan"
-        );
-        assert_eq!(
-            two_hits_with.iter().map(|h| &h.key).collect::<Vec<_>>(),
-            vec![&rk_shared_1, &rk_shared_2],
-            "two-holder search must return only rows admitted by both holders"
-        );
-        assert_eq!(
-            score_bits(&two_hits_with),
-            score_bits(&two_hits_without),
-            "two-holder BM25 scores and order must match store without withheld rows bit-for-bit"
-        );
-        let two_served: BTreeSet<RowKey> = two_with.served().into_iter().map(|s| s.key).collect();
-        assert_eq!(
-            two_served,
-            BTreeSet::from([rk_shared_1.clone(), rk_shared_2.clone()]),
-            "two-holder search must record only admitted returned hits in served()"
-        );
-        for (withheld, encoded) in withheld_keys.iter().zip(&withheld_encoded) {
-            assert!(!two_served.contains(*withheld));
-            assert!(
-                !two_served.iter().any(|k| k.key.ends_with(encoded)),
-                "no index row for withheld row {withheld:?} may appear in served()"
-            );
-        }
-
-        // 3. Raw Snapshot fallback with actor != for_whom uses word_index() without scan fallback
-        // and omits rows withheld from the secondary holder.
-        let (frame_raw, mut cx_raw) = b.framed(&search_verb, alice, world(), query_bytes);
-        cx_raw.for_whom = bob;
-        cx_raw.at = now;
-        cx_raw.scope = ScopeValue {
-            reader: alice.id,
-            at: now,
-            sights: bob_scope.sights,
-        };
-        let snap_with = store_with.snapshot();
-        let snap_without = store_without.snapshot();
-        let spy_raw = SpyWordIndexView {
-            inner: &snap_with,
-            forward_word_index: true,
-            find_words_hits: Cell::new(0),
-            word_index_calls: Cell::new(0),
-            index_scans: Cell::new(0),
-        };
-        let raw_hits_with: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_raw, &spy_raw, &frame_raw, |_| None).unwrap());
-        let raw_hits_without: Vec<SearchHit> =
-            output(&search_by_meaning(&cx_raw, &snap_without, &frame_raw, |_| None).unwrap());
-        assert!(
-            spy_raw.word_index_calls.get() >= 1,
-            "raw Snapshot fallback must use packed word_index()"
-        );
-        assert_eq!(
-            spy_raw.index_scans.get(),
-            0,
-            "raw Snapshot fallback must not fall back to linear index scan"
-        );
-        assert_eq!(
-            score_bits(&raw_hits_with),
-            score_bits(&raw_hits_without),
-            "raw Snapshot fallback BM25 scores and order must match store without withheld rows"
-        );
-    }
-
-    struct ProbeSpyView<'a> {
-        inner: &'a dyn View,
-        vector_node_probes: std::cell::Cell<usize>,
-    }
-
-    impl<'a> ProbeSpyView<'a> {
-        fn new(inner: &'a dyn View) -> Self {
-            Self {
-                inner,
-                vector_node_probes: std::cell::Cell::new(0),
-            }
-        }
-
-        fn note_probe(&self, table: &Name) {
-            if *table == core_memory::index::TABLE_VECTOR_NODE {
-                self.vector_node_probes
-                    .set(self.vector_node_probes.get() + 1);
-            }
-        }
-    }
-
-    impl View for ProbeSpyView<'_> {
-        fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
-            self.inner.word_index()
-        }
-
-        fn find_words(
-            &self,
-            query: &Query,
-            scope: Option<&core_rows::scope::ScopeValue>,
-            each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
-        ) -> Option<()> {
-            self.inner.find_words(query, scope, each)
-        }
-
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.inner.get(key)
-        }
-
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.inner.scan(table, prefix)
-        }
-
-        fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
-            self.inner.scan_in_time(table, prefix, each)
-        }
-
-        fn scan_range(
-            &self,
-            table: &Name,
-            from: &[u8],
-            to: Option<&[u8]>,
-            limit: usize,
-        ) -> Vec<(Vec<u8>, Row)> {
-            self.inner.scan_range(table, from, to, limit)
-        }
-
-        fn seq(&self) -> u64 {
-            self.inner.seq()
-        }
-
-        fn fault(&self) -> Option<Refusal> {
-            self.inner.fault()
-        }
-
-        fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
-            self.inner.callers_value(key)
-        }
-
-        fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
-            self.inner.kind_of(kind)
-        }
-
-        fn document_admitted(&self, entity: EntityId) -> bool {
-            self.inner.document_admitted(entity)
-        }
-
-        fn document_admitted_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            entity: EntityId,
-        ) -> Option<bool> {
-            self.inner.document_admitted_over(staged, entity)
-        }
-
-        fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
-            self.inner.row_admitted_for_all_holders(key)
-        }
-
-        fn row_admitted_for_all_holders_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            key: &RowKey,
-        ) -> Option<bool> {
-            self.inner.row_admitted_for_all_holders_over(staged, key)
-        }
-
-        fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
-            self.note_probe(&key.table);
-            self.inner.probe_search_index_get(key)
-        }
-
-        fn probe_search_index_get_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            key: &RowKey,
-        ) -> Option<Option<Row>> {
-            self.note_probe(&key.table);
-            self.inner.probe_search_index_get_over(staged, key)
-        }
-
-        fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.note_probe(table);
-            self.inner.probe_search_index_scan(table, prefix)
-        }
-
-        fn probe_search_index_scan_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            table: &Name,
-            prefix: &[u8],
-        ) -> Option<Vec<(Vec<u8>, Row)>> {
-            self.note_probe(table);
-            self.inner
-                .probe_search_index_scan_over(staged, table, prefix)
-        }
-
-        fn probe_search_index_scan_in_time(
-            &self,
-            table: &Name,
-            prefix: &[u8],
-            each: &mut dyn FnMut(Row),
-        ) -> bool {
-            self.note_probe(table);
-            self.inner
-                .probe_search_index_scan_in_time(table, prefix, each)
-        }
-
-        fn probe_search_index_scan_in_time_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            table: &Name,
-            prefix: &[u8],
-            each: &mut dyn FnMut(Row),
-        ) -> Option<bool> {
-            self.note_probe(table);
-            self.inner
-                .probe_search_index_scan_in_time_over(staged, table, prefix, each)
-        }
-
-        fn probe_search_index_scan_range(
-            &self,
-            table: &Name,
-            from: &[u8],
-            to: Option<&[u8]>,
-            limit: usize,
-        ) -> Vec<(Vec<u8>, Row)> {
-            self.note_probe(table);
-            self.inner
-                .probe_search_index_scan_range(table, from, to, limit)
-        }
-
-        fn probe_search_index_scan_range_over(
-            &self,
-            staged: &dyn core_rows::store::StagedView,
-            table: &Name,
-            from: &[u8],
-            to: Option<&[u8]>,
-            limit: usize,
-        ) -> Option<Vec<(Vec<u8>, Row)>> {
-            self.note_probe(table);
-            self.inner
-                .probe_search_index_scan_range_over(staged, table, from, to, limit)
-        }
-
-        fn weighs(&self, begins: bool) -> bool {
-            self.inner.weighs(begins)
-        }
-
-        fn returns(&self, key: &RowKey) {
-            self.inner.returns(key);
-        }
-
-        fn ahead(&self, keys: &[RowKey]) {
-            self.inner.ahead(keys);
-        }
-
-        fn past_deadline(&self) -> bool {
-            self.inner.past_deadline()
-        }
-
-        fn has_time_for(&self, looked: usize) -> bool {
-            self.inner.has_time_for(looked)
-        }
-    }
-
-    #[test]
-    fn search_probe_limit_zero_returns_all_visible_hits() {
-        use core_gate_read::overlay::Overlay;
-        use core_gate_read::types::{ReadState, Times};
-        use core_gate_read::verbs::VerbTable;
-        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
-        use core_memory::index::{
-            IndexedRow, NodeEntry, TABLE_VECTOR, TABLE_VECTOR_NODE, VectorEntry, encode_row_key,
-            node_key, text_fingerprint, unnamed_space, vector_key,
-        };
-        use core_rows::scope::{ScopeValue, Sight, Window, level};
-        use core_rows::store::{Batch, Change, Stamp};
-        use std::collections::BTreeSet;
-        use std::sync::Arc;
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        b.owner(alice);
-
-        let (store, mut write) = core_store::Store::open_in_memory();
-        write.set_kinds(&b.tables.kinds).expect("kinds set");
-
-        let put_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == PUT_RECORD)
-            .expect("memory.put_record exists");
-        let search_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == SEARCH)
-            .expect("memory.search exists");
-
-        let write_when = Moment(2);
-        let space = unnamed_space();
-        let empty_snap = store.snapshot();
-        let facts = b.facts();
-        let mut batch = Batch::new();
-
-        let make_vec = |key: &RowKey, lvl: u8, text: &str| {
-            let entry = VectorEntry {
-                of: IndexedRow {
-                    row: key.clone(),
-                    place: world(),
-                    written: write_when,
-                    level: lvl,
-                    sources: Vec::new(),
-                },
-                vector: vec![1.0, 0.0],
-                text: text_fingerprint(text),
-                space,
-            };
-            core_memory::stored::draft(
-                vector_key(&encode_row_key(key)),
-                TABLE_VECTOR,
-                world(),
-                &entry,
-            )
-        };
-
-        let stage_record = |origin: &str, text: &str, lvl: u8| -> (RowKey, Batch) {
-            let mut input = record_input(text, Source::Observed);
-            input.level = lvl;
-            input.origin = origin.as_bytes().to_vec();
-            let (frame, mut cx) = b.framed(
-                &put_verb,
-                alice,
-                world(),
-                postcard::to_allocvec(&input).unwrap(),
-            );
-            cx.at = write_when;
-            cx.scope.at = write_when;
-            let ans = put_record(&cx, &empty_snap, &frame, &facts).unwrap();
-            let key: RowKey = output(&ans);
-            let rec_batch = ans.batch.put(make_vec(&key, lvl, text));
-            (key, rec_batch)
-        };
-
-        // 130 > 128 (BEAM_SEARCH) proves limit == 0 is neither empty nor truncated to HNSW.
-        let mut visible_keys = BTreeSet::new();
-        let mut visible_list = Vec::with_capacity(130);
-        for i in 0..130usize {
-            let (key, rec_batch) = stage_record(
-                &format!("limit-zero-vis-{i:03}"),
-                &format!("amber probe item {i:03}"),
-                level::PUBLIC,
-            );
-            batch = batch.and(rec_batch);
-            visible_keys.insert(key.clone());
-            visible_list.push(key);
-        }
-        let (rk_private, priv_batch) = stage_record(
-            "limit-zero-private",
-            "amber probe private secret",
-            level::PRIVATE,
-        );
-        batch = batch.and(priv_batch);
-        let (rk_sealed, sealed_batch) = stage_record(
-            "limit-zero-sealed",
-            "amber probe sealed secret",
-            level::SEALED,
-        );
-        batch = batch.and(sealed_batch);
-
-        let enc_0 = encode_row_key(&visible_list[0]);
-        let enc_1 = encode_row_key(&visible_list[1]);
-        batch = batch
-            .put(core_memory::stored::draft(
-                node_key(&space, &enc_0),
-                TABLE_VECTOR_NODE,
-                world(),
-                &NodeEntry {
-                    neighbours: vec![enc_1.clone()],
-                },
-            ))
-            .put(core_memory::stored::draft(
-                node_key(&space, &enc_1),
-                TABLE_VECTOR_NODE,
-                world(),
-                &NodeEntry {
-                    neighbours: vec![enc_0],
-                },
-            ));
-
-        write
-            .apply(Change::from_batch(
-                batch,
-                &Stamp {
-                    who: alice.id,
-                    when: write_when,
-                    basis: id("limit-zero-seed"),
-                    machine: b.machine,
-                },
-            ))
-            .expect("seed batch applies");
-
-        let now = Moment(10);
-        let read = ReadState {
-            snapshot: store.snapshot(),
-            folded: Arc::new(b.folded.clone()),
-            tables: Arc::new(b.tables.clone()),
-            verbs: Arc::new(VerbTable::default()),
-            copy: core_rows::replica::CopyState {
-                storage: b.copy,
-                joined: true,
-            },
-            machine: b.machine,
-            times: Times {
-                recording: now,
-                authority: now,
-            },
-        };
-        let bob_scope = ScopeValue {
-            reader: bob.id,
-            at: now,
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::PUBLIC,
-            }],
-        };
-
-        let make_narrowed = || {
-            NarrowedView::new(
-                &read,
-                BodyOf::Core,
-                Reader::Value(bob_scope.clone()),
-                Vec::new(),
-            )
-        };
-
-        // 1. Direct search_hits_over_probe and AllHoldersSearchView::find_words with Query.limit == 0
-        // over Overlay<NarrowedView> (no packed word index) with TABLE_VECTOR_NODE present.
-        let direct_narrowed = make_narrowed();
-        let direct_overlay = Overlay::new(&direct_narrowed);
-        let direct_spy = ProbeSpyView::new(&direct_overlay);
-        let (_, mut cx_direct) = b.framed(&search_verb, bob, world(), Vec::new());
-        cx_direct.at = now;
-        cx_direct.scope = bob_scope.clone();
-        let filtered = AllHoldersSearchView::new(&direct_spy, &cx_direct);
-        assert!(
-            filtered.has_narrowed_probe,
-            "Overlay over NarrowedView must expose the narrowed search-index probe seam"
-        );
-
-        let direct_queries = [
-            Query {
-                words: Some("amber".into()),
-                vector: None,
-                vector_space: None,
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-            Query {
-                words: None,
-                vector: Some(vec![1.0, 0.0]),
-                vector_space: None,
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-            Query {
-                words: Some("amber".into()),
-                vector: Some(vec![1.0, 0.0]),
-                vector_space: None,
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-        ];
-
-        for cut in &direct_queries {
-            direct_spy.vector_node_probes.set(0);
-            let hits = search_hits_over_probe(&filtered, &bob_scope, cut);
-            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.row).collect();
-            assert_eq!(
-                hit_keys, visible_keys,
-                "direct search_hits_over_probe(limit=0) must return all 130 visible rows and withhold private/sealed rows"
-            );
-            assert!(!hit_keys.contains(&rk_private));
-            assert!(!hit_keys.contains(&rk_sealed));
-            assert_eq!(
-                direct_spy.vector_node_probes.get(),
-                0,
-                "limit == 0 must never route into bounded HNSW"
-            );
-
-            let mut via_find_words = BTreeSet::new();
-            let ran = filtered.find_words(cut, Some(&bob_scope), &mut |hit| {
-                via_find_words.insert(hit.row);
-                true
-            });
-            assert!(
-                ran.is_some(),
-                "AllHoldersSearchView::find_words must answer via probe seam"
-            );
-            assert_eq!(
-                via_find_words, visible_keys,
-                "AllHoldersSearchView::find_words(limit=0) must return all 130 visible rows"
-            );
-            assert_eq!(
-                direct_spy.vector_node_probes.get(),
-                0,
-                "find_words with limit == 0 must never route into bounded HNSW"
-            );
-        }
-        assert!(
-            direct_narrowed.served().is_empty(),
-            "phase-1 probe calls must not record rows into served()"
-        );
-
-        // 2. End-to-end memory.search (search_by_meaning) with SearchQuery.limit == 0 over
-        // Overlay<NarrowedView> (no packed word index) for words-only, vector-only, and hybrid.
-        let e2e_queries = [
-            SearchQuery {
-                words: Some("amber".into()),
-                vector: None,
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-            SearchQuery {
-                words: None,
-                vector: Some(vec![1.0, 0.0]),
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-            SearchQuery {
-                words: Some("amber".into()),
-                vector: Some(vec![1.0, 0.0]),
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 0,
-                inside: Vec::new(),
-            },
-            SearchQuery {
-                words: Some("amber".into()),
-                vector: Some(vec![1.0, 0.0]),
-                tables: Vec::new(),
-                limit: 0,
-                inside: Vec::new(),
-            },
-        ];
-
-        for query in &e2e_queries {
-            let narrowed = make_narrowed();
-            let overlay = Overlay::new(&narrowed);
-            let spy = ProbeSpyView::new(&overlay);
-            let (frame, mut cx) = b.framed(
-                &search_verb,
-                bob,
-                world(),
-                postcard::to_allocvec(query).unwrap(),
-            );
-            cx.at = now;
-            cx.scope = bob_scope.clone();
-            let hits: Vec<SearchHit> =
-                output(&search_by_meaning(&cx, &spy, &frame, |_| None).unwrap());
-            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.key).collect();
-            assert_eq!(
-                hit_keys, visible_keys,
-                "memory.search(limit=0) must return all 130 visible rows and withhold private/sealed rows"
-            );
-            assert!(!hit_keys.contains(&rk_private));
-            assert!(!hit_keys.contains(&rk_sealed));
-            assert_eq!(
-                spy.vector_node_probes.get(),
-                0,
-                "memory.search(limit=0) must never route into bounded HNSW"
-            );
-            let served: BTreeSet<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
-            assert_eq!(
-                served, visible_keys,
-                "memory.search(limit=0) must record only returned visible hits in served()"
-            );
-        }
-    }
-
-    #[test]
-    fn search_probe_empty_tables_preserves_non_owner_kept_conversation_hits() {
-        use core_decls::grant::Holder;
-        use core_gate_read::types::{ReadState, Times};
-        use core_gate_read::verbs::VerbTable;
-        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
-        use core_memory::index::{
-            IndexDoc, IndexedRow, NodeEntry, TABLE_VECTOR, TABLE_VECTOR_NODE, VectorEntry,
-            encode_row_key, entries_for, node_key, text_fingerprint, unnamed_space, vector_key,
-        };
-        use core_rows::conversation::{
-            ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN, TurnBody,
-            TurnId, Within, conversation_key, turn_key,
-        };
-        use core_rows::scope::{ScopeValue, Sight, Window, level};
-        use core_rows::store::{Batch, Change, Draft, Indexed, Stamp};
-        use core_scope::log::History;
-        use core_scope::roles::RoomRoles;
-        use core_scope::room::RoomRoster;
-        use core_scope::{Actor, ActorKind, KIND_ROOM_ROSTER, TABLE_ROOM};
-        use std::collections::BTreeSet;
-        use std::sync::Arc;
-
-        let mut b = Bench::new();
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        let carol = b.person("carol", PersonKind::Human);
-        b.owner(alice);
-
-        let (store, mut write) = core_store::Store::open_in_memory();
-        write.set_kinds(&b.tables.kinds).expect("kinds set");
-
-        let put_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == PUT_RECORD)
-            .expect("memory.put_record exists");
-        let search_verb = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == SEARCH)
-            .expect("memory.search exists");
-
-        let room_place = project("studio");
-        let alice_actor = Actor {
-            who: alice.id,
-            kind: ActorKind::Human,
-        };
-        let room = RoomRoster::make_at(room_place, RoomRoles::shipped(), &alice_actor, Moment(1))
-            .expect("room created")
-            .roster;
-        let room = room
-            .add(&alice_actor, bob.id, History::Full, None, Moment(2))
-            .expect("bob admitted to room")
-            .roster;
-
-        let write_when = Moment(3);
-        let space = unnamed_space();
-        let conv_id = ConversationId::of(&[b"kept-probe-conv"]);
-        let session_id = SessionId::of(&[b"kept-probe-session"]);
-        let turn_id = TurnId::of(&[b"kept-probe-turn"]);
-        let conv_key = conversation_key(conv_id);
-        let turn_row_key = turn_key(conv_id, turn_id);
-        let conv_body = ConversationBody {
-            person: alice.id,
-            at: write_when,
-            level: level::PUBLIC,
-            within: Some(Within::Room(room.room())),
-            kept: Vec::new(),
-        };
-        let turn_text = "cobalt lantern room conversation";
-        let turn_body = TurnBody {
-            conversation: conv_id,
-            session: session_id,
-            author: alice.id,
-            at: write_when,
-            follows: None,
-            thread: None,
-            text: turn_text.into(),
-            level: level::PUBLIC,
-            kept: Vec::new(),
-        };
-
-        let rec_text = "cobalt lantern ordinary record";
-        let mut rec_input = record_input(rec_text, Source::Observed);
-        rec_input.level = level::PUBLIC;
-        rec_input.origin = b"kept-probe-ordinary-record".to_vec();
-        let (put_frame, mut put_cx) = b.framed(
-            &put_verb,
-            alice,
-            room_place,
-            postcard::to_allocvec(&rec_input).unwrap(),
-        );
-        put_cx.at = write_when;
-        put_cx.scope.at = write_when;
-        let empty_snap = store.snapshot();
-        let facts = b.facts();
-        let rec_ans = put_record(&put_cx, &empty_snap, &put_frame, &facts).unwrap();
-        let rk_record: RowKey = output(&rec_ans);
-
-        let turn_doc = IndexDoc {
-            text: Some(turn_text.into()),
-            ..IndexDoc::new(turn_row_key.clone(), room_place, write_when, level::PUBLIC)
-        };
-        let turn_word_idx = entries_for(
-            &empty_snap,
-            &turn_doc,
-            &Indexed {
-                words: true,
-                vector: false,
-                graph: false,
-            },
-        );
-
-        let make_vec = |key: &RowKey, text: &str| {
-            let entry = VectorEntry {
-                of: IndexedRow {
-                    row: key.clone(),
-                    place: room_place,
-                    written: write_when,
-                    level: level::PUBLIC,
-                    sources: Vec::new(),
-                },
-                vector: vec![1.0, 0.0],
-                text: text_fingerprint(text),
-                space,
-            };
-            core_memory::stored::draft(
-                vector_key(&encode_row_key(key)),
-                TABLE_VECTOR,
-                room_place,
-                &entry,
-            )
-        };
-
-        let enc_turn = encode_row_key(&turn_row_key);
-        let enc_record = encode_row_key(&rk_record);
-
-        let batch = Batch::new()
-            .put(Draft::new(
-                RowKey::by_id(TABLE_ROOM, room.room()),
-                KIND_ROOM_ROSTER,
-                room_place,
-                room.to_bytes(),
-            ))
-            .put(
-                Draft::in_form(conv_key.clone(), TABLE_CONVERSATION, room_place, &conv_body)
-                    .expect("conversation draft"),
-            )
-            .put(
-                Draft::in_form(turn_row_key.clone(), TABLE_TURN, room_place, &turn_body)
-                    .expect("turn draft"),
-            )
-            .and(rec_ans.batch)
-            .and(turn_word_idx)
-            .put(make_vec(&turn_row_key, turn_text))
-            .put(make_vec(&rk_record, rec_text))
-            .put(core_memory::stored::draft(
-                node_key(&space, &enc_turn),
-                TABLE_VECTOR_NODE,
-                room_place,
-                &NodeEntry {
-                    neighbours: vec![enc_record.clone()],
-                },
-            ))
-            .put(core_memory::stored::draft(
-                node_key(&space, &enc_record),
-                TABLE_VECTOR_NODE,
-                room_place,
-                &NodeEntry {
-                    neighbours: vec![enc_turn.clone()],
-                },
-            ));
-
-        write
-            .apply(Change::from_batch(
-                batch,
-                &Stamp {
-                    who: alice.id,
-                    when: write_when,
-                    basis: id("kept-probe-seed"),
-                    machine: b.machine,
-                },
-            ))
-            .expect("kept probe seed applies");
-
-        let now = Moment(10);
-        let read = ReadState {
-            snapshot: store.snapshot(),
-            folded: Arc::new(b.folded.clone()),
-            tables: Arc::new(b.tables.clone()),
-            verbs: Arc::new(VerbTable::default()),
-            copy: core_rows::replica::CopyState {
-                storage: b.copy,
-                joined: true,
-            },
-            machine: b.machine,
-            times: Times {
-                recording: now,
-                authority: now,
-            },
-        };
-
-        let bob_sights = room.sights_of(&bob.id);
-        assert!(
-            !bob_sights.is_empty(),
-            "admitted room member must hold room sights"
-        );
-        let bob_scope = ScopeValue {
-            reader: bob.id,
-            at: now,
-            sights: bob_sights,
-        };
-        let carol_scope = ScopeValue {
-            reader: carol.id,
-            at: now,
-            sights: vec![Sight {
-                place: room_place,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-
-        let run_search = |who: Holder,
-                          scope: &ScopeValue,
-                          query: &SearchQuery|
-         -> (BTreeSet<RowKey>, usize, BTreeSet<RowKey>) {
-            let narrowed = NarrowedView::new(
-                &read,
-                BodyOf::Core,
-                Reader::Value(scope.clone()),
-                Vec::new(),
-            );
-            let spy = ProbeSpyView::new(&narrowed);
-            let (frame, mut cx) = b.framed(
-                &search_verb,
-                who,
-                room_place,
-                postcard::to_allocvec(query).unwrap(),
-            );
-            cx.at = now;
-            cx.scope = scope.clone();
-            let hits: Vec<SearchHit> =
-                output(&search_by_meaning(&cx, &spy, &frame, |_| None).unwrap());
-            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.key).collect();
-            let served_keys: BTreeSet<RowKey> =
-                narrowed.served().into_iter().map(|s| s.key).collect();
-            (hit_keys, spy.vector_node_probes.get(), served_keys)
-        };
-
-        let both_expected = BTreeSet::from([turn_row_key.clone(), rk_record.clone()]);
-        let record_only = BTreeSet::from([rk_record.clone()]);
-
-        // 1. Vector-only and hybrid searches with empty tables (all tables, including KEPT_TABLES)
-        // and 1 <= limit <= 128 must return the conversation hit for admitted non-owner bob.
-        let empty_table_queries = [
-            SearchQuery {
-                words: None,
-                vector: Some(vec![1.0, 0.0]),
-                tables: Vec::new(),
-                limit: 10,
-                inside: Vec::new(),
-            },
-            SearchQuery {
-                words: Some("cobalt".into()),
-                vector: Some(vec![1.0, 0.0]),
-                tables: Vec::new(),
-                limit: 10,
-                inside: Vec::new(),
-            },
-        ];
-
-        for query in &empty_table_queries {
-            let (bob_hits, bob_probes, _) = run_search(bob, &bob_scope, query);
-            assert_eq!(
-                bob_hits, both_expected,
-                "admitted non-owner must see KEPT_TABLES conversation hit alongside TABLE_RECORD when tables is empty"
-            );
-            assert_eq!(
-                bob_probes, 0,
-                "empty tables includes KEPT_TABLES and must bypass HNSW in favor of search_narrowed"
-            );
-
-            // Unauthorized non-member carol (even with place sight) must never see the conversation row.
-            let (carol_hits, carol_probes, carol_served) = run_search(carol, &carol_scope, query);
-            assert_eq!(
-                carol_hits, record_only,
-                "unauthorized non-member must receive zero hits for KEPT_TABLES conversation row"
-            );
-            assert_eq!(carol_probes, 0);
-            assert!(!carol_served.contains(&turn_row_key));
-            assert!(!carol_served.contains(&conv_key));
-            assert!(
-                !carol_served.iter().any(|k| k.key.ends_with(&enc_turn)),
-                "no index row for withheld conversation turn may appear in non-member served()"
-            );
-        }
-
-        // 2. Explicit non-kept tables: vec![TABLE_RECORD] with 1 <= limit <= 128 still uses the
-        // HNSW path cleanly and returns the visible TABLE_RECORD hit.
-        let explicit_record_queries = [
-            SearchQuery {
-                words: None,
-                vector: Some(vec![1.0, 0.0]),
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 10,
-                inside: Vec::new(),
-            },
-            SearchQuery {
-                words: Some("cobalt".into()),
-                vector: Some(vec![1.0, 0.0]),
-                tables: vec![core_rows::memory::TABLE_RECORD],
-                limit: 10,
-                inside: Vec::new(),
-            },
-        ];
-
-        for query in &explicit_record_queries {
-            let (bob_hits, bob_probes, _) = run_search(bob, &bob_scope, query);
-            assert_eq!(
-                bob_hits, record_only,
-                "explicit TABLE_RECORD search must return the visible TABLE_RECORD hit"
-            );
-            assert!(
-                bob_probes >= 1,
-                "explicit non-kept TABLE_RECORD search with 1 <= limit <= 128 must still use the HNSW path"
-            );
-        }
     }
 }

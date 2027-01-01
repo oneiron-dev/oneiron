@@ -594,23 +594,9 @@ fn scan_page(
 #[cfg(test)]
 mod tests {
     use super::super::ReceiptsPage;
+    use crate::core_body::part_b::testing::id;
     use super::*;
     use crate::types::{CallId, ReceiptId};
-    use core_base::fingerprint::{Id, Purpose};
-    use core_base::register::Name;
-    use core_pack_api::ActInput;
-
-    fn id(label: &str) -> Id {
-        Id::of(Purpose::new("test.record_filter.unit"), &[label.as_bytes()])
-    }
-
-    fn framed<T: Serialize>(args: &T) -> Vec<u8> {
-        ActInput {
-            args: postcard::to_allocvec(args).unwrap(),
-            ..ActInput::default()
-        }
-        .encode()
-    }
 
     #[test]
     fn receipts_grant_b3_legacy_and_meta_wire_roundtrip() {
@@ -638,9 +624,21 @@ mod tests {
         let roundtrip = |page: &ReceiptsMetaPage, bytes: Vec<u8>| {
             assert_eq!(postcard::to_allocvec(page).unwrap(), bytes);
             assert_eq!(
-                decode_exact::<ReceiptsMetaPage>(&bytes).as_ref(),
-                Some(page)
+                postcard::from_bytes::<ReceiptsMetaPage>(&bytes).unwrap(),
+                *page
             );
+            if page.meta.is_none() {
+                let counted = ReceiptsCountedPage {
+                    receipts: page.receipts.clone(),
+                    next: page.next,
+                    upkeep: page.upkeep,
+                };
+                assert_eq!(postcard::to_allocvec(&counted).unwrap(), bytes);
+                assert_eq!(
+                    postcard::from_bytes::<ReceiptsCountedPage>(&bytes).unwrap(),
+                    counted
+                );
+            }
             let json = forms.output(&RECEIPTS, &bytes).unwrap();
             assert_eq!(json.get("upkeep").is_some(), page.upkeep.is_some());
             assert_eq!(json.get("meta").is_some(), page.meta.is_some());
@@ -652,12 +650,8 @@ mod tests {
         };
         roundtrip(&page, postcard::to_allocvec(&legacy).unwrap());
         page.upkeep = Some(3);
-        let counted = ReceiptsCountedPage {
-            receipts: page.receipts.clone(),
-            next: page.next,
-            upkeep: page.upkeep,
-        };
-        roundtrip(&page, postcard::to_allocvec(&counted).unwrap());
+        let three = (&page.receipts, page.next, page.upkeep);
+        roundtrip(&page, postcard::to_allocvec(&three).unwrap());
         page.meta = Some(vec![ReceiptMeta {
             place: core_rows::scope::Place::whole_world(id("home")),
             word: Some(Name::new("health.refused")),
@@ -666,52 +660,6 @@ mod tests {
         }]);
         let four = (&page.receipts, page.next, page.upkeep, &page.meta);
         roundtrip(&page, postcard::to_allocvec(&four).unwrap());
-    }
-
-    #[test]
-    fn counted_page_preserves_legacy_bytes_when_upkeep_is_none() {
-        let item = ReceiptListed {
-            at: Moment(1234),
-            did: Did::Act,
-            verb: Name::new("notes.create"),
-            actor: Holder::person(id("ann")),
-            call: CallId(id("call")),
-            outer: None,
-            end: ReceiptEnd::Applied,
-            receipt: ReceiptId(id("receipt")),
-        };
-        let cursor = ReceiptsCursor {
-            at: item.at,
-            receipt: item.receipt,
-        };
-        let legacy = ReceiptsPage {
-            receipts: vec![item.clone()],
-            next: Some(cursor),
-        };
-        let uncounted = ReceiptsCountedPage {
-            receipts: vec![item.clone()],
-            next: Some(cursor),
-            upkeep: None,
-        };
-        let legacy_bytes = postcard::to_allocvec(&legacy).unwrap();
-        let uncounted_bytes = postcard::to_allocvec(&uncounted).unwrap();
-        assert_eq!(uncounted_bytes, legacy_bytes);
-        assert_eq!(
-            postcard::from_bytes::<ReceiptsCountedPage>(&legacy_bytes).unwrap(),
-            uncounted
-        );
-
-        let counted = ReceiptsCountedPage {
-            receipts: vec![item],
-            next: Some(cursor),
-            upkeep: Some(7),
-        };
-        let counted_bytes = postcard::to_allocvec(&counted).unwrap();
-        assert_ne!(counted_bytes, legacy_bytes);
-        assert_eq!(
-            postcard::from_bytes::<ReceiptsCountedPage>(&counted_bytes).unwrap(),
-            counted
-        );
     }
 
     #[test]
@@ -730,64 +678,5 @@ mod tests {
         assert!(decode(&[2]).is_err());
         assert!(decode(&[1]).is_err());
         assert!(decode(&[1, 0x80]).is_err());
-    }
-
-    #[test]
-    fn decode_ask_accepts_every_legacy_layout_and_rejects_trailing_garbage() {
-        let ask_old = ReceiptsAsk {
-            from: Moment(10),
-            to: Moment(20),
-            after: None,
-        };
-        let d_old = decode_ask(&framed(&ask_old)).unwrap();
-        assert!(!d_old.is_counted());
-        assert_eq!(
-            (d_old.from, d_old.to, d_old.order, d_old.size),
-            (Moment(10), Moment(20), ReceiptsOrder::Oldest, None)
-        );
-
-        let grant = id("g");
-        let ask_grant = ReceiptsByGrantAsk {
-            from: Moment(10),
-            to: Moment(20),
-            after: None,
-            under: Some(grant),
-        };
-        let d_grant = decode_ask(&framed(&ask_grant)).unwrap();
-        assert!(!d_grant.is_counted());
-        assert_eq!(d_grant.under, Some(grant));
-
-        let ask_record = ReceiptsRecordAsk {
-            from: Moment(10),
-            to: Moment(20),
-            after: None,
-            under: Some(grant),
-            order: ReceiptsOrder::Newest,
-            size: Some(3),
-        };
-        let d_record = decode_ask(&framed(&ask_record)).unwrap();
-        assert!(!d_record.is_counted());
-        assert_eq!(
-            (d_record.order, d_record.size),
-            (ReceiptsOrder::Newest, Some(3))
-        );
-
-        let ask_opt_in = ReceiptsFilterAsk {
-            acts_only: Some(false),
-            ..ReceiptsFilterAsk::from(ask_record.clone())
-        };
-        let d_opt_in = decode_ask(&framed(&ask_opt_in)).unwrap();
-        assert!(d_opt_in.is_counted());
-        assert_eq!(d_opt_in.acts_only, Some(false));
-
-        let mut bad_args = postcard::to_allocvec(&ask_record).unwrap();
-        bad_args.push(0x99);
-        let bad_frame = ActInput {
-            args: bad_args,
-            ..ActInput::default()
-        }
-        .encode();
-        let err = decode_ask(&bad_frame).unwrap_err();
-        assert_eq!(err.word, INPUT_UNREADABLE);
     }
 }

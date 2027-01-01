@@ -1,5 +1,4 @@
-//! The door of `machine.retire_key_record` and the stored inventory (the second reading of the encryption switch's
-//! join, MED 4): one row that does not read as a registration stops no retirement.
+//! A corrupt registration must stay visible without blocking every retirement.
 
 use super::super::testing::*;
 use super::*;
@@ -11,10 +10,6 @@ use core_secret::{Keystore, PolicyRead};
 
 const PURPOSE_MADE_HERE: Purpose = Purpose::new("gate.made_in_a_retirement_test");
 
-/// The promise: a row of the inventory's table that does not read as a registration refuses no retirement (the
-/// fold's guard is the log's naming; one bad row from any copy must not stop every retirement for good), and it
-/// stays in the question's answer. The door: a registration that READS and names the record still refuses, with
-/// the word that says a live capsule names it.
 #[test]
 fn one_row_of_the_inventory_that_does_not_read_refuses_no_retirement() {
     let mut bed = Bed::with_owner("ann");

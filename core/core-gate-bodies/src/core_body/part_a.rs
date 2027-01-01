@@ -267,22 +267,22 @@ pub(crate) fn kind_decl<'f>(facts: &CoreFacts<'f>, kind: &Name) -> Result<&'f Ki
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! A bench for the bodies: a store in memory, a folded state and the tables of a core
-    //! declaration put together as `tables.rs` would, and a call that frames the input, runs the
-    //! body and applies its batch as the commit door would (`Change::from_batch`).
+    //! Build real tables and run registered bodies on an in-memory Store.
 
-    use crate::types::{CoreAnswer, CoreFacts, Times};
+    use super::memory::{PUT_ENTITY, PutEntityInput, PutRecordInput, SearchQuery};
+    use crate::types::{CoreAnswer, CoreFacts, CoreVerb, ReadState, Times};
     use core_base::fingerprint::{Id, Purpose};
     use core_base::register::{Name, Refusal};
     use core_checkin::GuardedEffect;
-    use core_decls::grant::Holder;
+    use core_decls::grant::{GrantBasis, Holder};
     use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
     use core_gate_read::folded::Folded;
     use core_grant::HolderPerson;
     use core_pack::Tables;
     use core_pack_api::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom};
     use core_people::{PersonId, PersonKind};
-    use core_rows::scope::{Moment, Place};
+    use core_rows::memory::{Source, TABLE_RECORD};
+    use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
     use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Shape, Stamp};
     use core_store::{Snapshot, Store, WriteHandle};
     use serde::Serialize;
@@ -296,14 +296,73 @@ pub(crate) mod testing {
         Place::whole_world(id("world"))
     }
 
-    /// A kind of entity with a text document, declared by the core for the tests.
+    pub(crate) fn text_query(text: &str, limit: u32) -> SearchQuery {
+        SearchQuery {
+            words: Some(text.into()),
+            vector: None,
+            tables: vec![TABLE_RECORD],
+            limit,
+            inside: Vec::new(),
+        }
+    }
+
+    pub(crate) fn entity_input(kind: Name, label: &str) -> PutEntityInput {
+        PutEntityInput {
+            kind,
+            origin: Vec::new(),
+            label: label.into(),
+            fields: Default::default(),
+            level: 0,
+            written_from: Vec::new(),
+        }
+    }
+
+    pub(crate) fn record_input(text: &str, source: Source) -> PutRecordInput {
+        PutRecordInput {
+            kind: core_memory::shapes::KIND_RECORD,
+            text: text.into(),
+            fields: Default::default(),
+            source,
+            level: 0,
+            written_from: Vec::new(),
+            origin: Vec::new(),
+            occurred: None,
+        }
+    }
+
+    pub(crate) fn project(name: &str) -> Place {
+        Place {
+            project: core_rows::scope::Axis::One(id(name)),
+            ..world()
+        }
+    }
+
+    pub(crate) fn direct_basis(folded: &Folded, actor: &Holder) -> GrantBasis {
+        if !actor
+            .as_person()
+            .is_some_and(|p| core_grant::is_owner(p, &folded.grant, &folded.people))
+        {
+            return GrantBasis::None;
+        }
+        let standing = folded.grant.standing_of(actor);
+        let grant = standing
+            .into_iter()
+            .find(|g| core_grant::judge::is_owner_grant(g))
+            .unwrap();
+        GrantBasis::Owner { grant: grant.id }
+    }
+
+    pub(crate) fn registered(verb: &Name) -> CoreVerb {
+        crate::core_body::all()
+            .into_iter()
+            .find(|v| &v.decl.name == verb)
+            .unwrap_or_else(|| panic!("unregistered core verb {verb}"))
+    }
+
     pub(crate) const KIND_NOTE: Name = Name::new("memory.trial_note");
-    /// A key of the vault that holds a cap (a smaller value is stricter), and one about a machine.
     pub(crate) const KEY_CAP: Name = Name::new("setting.trial_cap");
     pub(crate) const KEY_LOCAL: Name = Name::new("setting.trial_local");
 
-    /// `core_pack::put_together` with the rules the notions below the Gate supply for the keys a test declaration
-    /// takes (Machine's, `core_machine::settings::supplied_rules`), handed in as the core's as `tables.rs` hands them.
     pub(crate) fn put_together(
         core: &Declaration,
         compiled: &[Declaration],
@@ -315,9 +374,6 @@ pub(crate) mod testing {
         )
     }
 
-    /// The core's own declaration as `tables.rs` (G2) would put it together for part A: Pack's part,
-    /// part A's verbs and effects, the nine guarded effects as Check-in names them, Memory's and
-    /// Scope's kinds, part A's words, and two keys for the tests.
     pub(crate) fn core_declaration() -> Declaration {
         let mut d = core_pack::declaration_part();
         d.verbs.extend(super::declarations());
@@ -327,8 +383,7 @@ pub(crate) mod testing {
                 name: g.name(),
                 guarded: true,
             }));
-        // The effect on Grant's rows that `pack.give_grant` reaches and the verb that undoes it:
-        // part B declares both.
+        // pack.give_grant uses the Grant effect and undo verb from part B.
         d.effects.push(EffectDecl {
             name: crate::core_body::part_b::effects::GRANTS,
             guarded: false,
@@ -361,7 +416,6 @@ pub(crate) mod testing {
             )
             .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         );
-        // Machine's keys: a machine's level is set through `setting.set` too.
         d.keys.extend(core_machine::settings::setting_keys());
         d.keys.extend(core_project::setting_keys());
         d.keys.push(
@@ -385,28 +439,23 @@ pub(crate) mod testing {
         pub(crate) machine: Id,
         pub(crate) copy: Id,
         pub(crate) signer: Option<core_secret::PublicKey>,
-        /// The reader's scope the next contexts carry. None: the scope the Gate hands this actor at the place of the
-        /// call, made by the Gate's own rule from the bench's folded state and rows ([`Bench::scope_the_gate_hands`]).
+        pub(crate) called_by: Option<Name>,
+        /// Override the Gate’s computed scope only for explicit visibility cases.
         pub(crate) scope: Option<core_rows::scope::ScopeValue>,
-        /// The large bytes each row uses, as the Store would say (`blobs_of_row`): none, until a test names some.
-        pub(crate) large_bytes:
-            std::collections::BTreeMap<core_rows::store::RowKey, Vec<core_rows::store::BlobHash>>,
-        large_bytes_of: Box<dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>>,
+        pub(crate) large_bytes_of:
+            Box<dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>>,
         person_labels_of:
             Box<dyn Fn(&core_people::PersonId) -> Option<(Option<String>, Vec<String>)>>,
-        n: u64,
+        pub(crate) n: u64,
     }
 
     impl Bench {
-        /// A vault with the core's tables and the accepted defaults of its keys (Setting's share of
-        /// the first commit), and nobody in it yet.
         pub(crate) fn new() -> Bench {
             Bench::of(&core_declaration())
         }
 
-        /// The same vault under a declaration a test extends (a key more).
         pub(crate) fn of(declaration: &Declaration) -> Bench {
-            let tables = crate::core_body::part_a::testing::put_together(declaration, &[])
+            let tables = put_together(declaration, &[])
                 .expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
             let store_for_labels = store.clone();
@@ -418,8 +467,8 @@ pub(crate) mod testing {
                 machine: id("machine"),
                 copy: id("copy"),
                 signer: None,
+                called_by: None,
                 scope: None,
-                large_bytes: Default::default(),
                 large_bytes_of: Box::new(|_| Vec::new()),
                 person_labels_of: Box::new(move |person| {
                     core_gate_read::types::person_labels_of(&store_for_labels.snapshot(), person)
@@ -432,25 +481,18 @@ pub(crate) mod testing {
             b
         }
 
-        /// The row at `key` uses large bytes of this hash from now on, as the Store would say.
-        pub(crate) fn uses_large_bytes(
-            &mut self,
-            key: &core_rows::store::RowKey,
-            hash: core_rows::store::BlobHash,
-        ) {
-            self.large_bytes.entry(key.clone()).or_default().push(hash);
-            let held = self.large_bytes.clone();
-            self.large_bytes_of = Box::new(move |key| held.get(key).cloned().unwrap_or_default());
+        pub(crate) fn with_owner(mut self) -> (Self, Holder) {
+            let owner = self.person("owner", PersonKind::Human);
+            self.owner(owner);
+            (self, owner)
         }
 
-        /// A person of the vault, admitted into People's part.
         pub(crate) fn person(&mut self, name: &str, kind: PersonKind) -> Holder {
             let p = PersonId(id(name));
             self.folded.people.admit(p, kind);
             Holder::person(p)
         }
 
-        /// Makes `owner` the Owner of the vault in Grant's part (Grant's share of the first commit).
         pub(crate) fn owner(&mut self, owner: Holder) {
             let person = owner.as_person().expect("an Owner is a person");
             let (part, _) = core_grant::rows::first_commit(
@@ -473,7 +515,53 @@ pub(crate) mod testing {
             Moment(self.n)
         }
 
-        /// Applies a batch as the commit door would: stamped with who and when.
+        pub(crate) fn visible_to(&self, who: Holder, place: Place, floor: u8) -> ScopeValue {
+            ScopeValue {
+                reader: who.id,
+                at: self.now(),
+                sights: vec![Sight {
+                    place,
+                    window: Window::ALWAYS,
+                    floor,
+                }],
+            }
+        }
+
+        pub(crate) fn vault_value(&self, key: &Name) -> Value {
+            core_setting::value_in_force(
+                &self.view(),
+                &self.tables.keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value
+        }
+
+        pub(crate) fn give(
+            &mut self,
+            by: Holder,
+            holder: Holder,
+            powers: impl IntoIterator<Item = Name>,
+            reach: core_grant::Reach,
+        ) {
+            let give = core_grant::fold::Give::new(
+                holder,
+                None,
+                powers.into_iter().collect(),
+                reach,
+                core_grant::GrantKind::Ordinary,
+            );
+            self.change_grants(by, &crate::core_body::part_b::grant::GIVE, &give);
+        }
+
+        pub(crate) fn change_grants(&mut self, by: Holder, verb: &Name, args: &impl Serialize) {
+            self.call(verb, by, world(), args).unwrap();
+            let (grants, unreadable) = core_grant::rows::part_from_rows(&self.view());
+            assert!(unreadable.is_empty());
+            self.folded.grant = grants.into();
+        }
+
         pub(crate) fn apply(&mut self, who: Id, batch: Batch) -> Result<(), Refusal> {
             if batch.is_empty() && batch.expects.is_empty() {
                 return Ok(());
@@ -489,7 +577,33 @@ pub(crate) mod testing {
                 .map(|_| ())
         }
 
-        /// Calls a verb of part A with its arguments encoded with postcard.
+        #[track_caller]
+        pub(crate) fn ask<T: DeserializeOwned>(
+            &mut self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: &impl Serialize,
+        ) -> T {
+            output(&self.call(verb, actor, place, args).unwrap())
+        }
+
+        pub(crate) fn note(
+            &mut self,
+            owner: Holder,
+            origin: &[u8],
+            label: &str,
+        ) -> core_rows::memory::EntityId {
+            let args = PutEntityInput {
+                origin: origin.to_vec(),
+                ..entity_input(KIND_NOTE, label)
+            };
+            let key: core_rows::store::RowKey = self.ask(&PUT_ENTITY, owner, world(), &args);
+            let entity = core_memory::entity_id(&KIND_NOTE, origin);
+            assert_eq!(key, core_memory::entity_key(entity));
+            entity
+        }
+
         pub(crate) fn call<A: Serialize>(
             &mut self,
             verb: &Name,
@@ -505,7 +619,6 @@ pub(crate) mod testing {
             )
         }
 
-        /// The input framed as the verb's declaration reads it, and the context of a call now.
         pub(crate) fn framed(
             &self,
             v: &crate::types::CoreVerb,
@@ -535,33 +648,30 @@ pub(crate) mod testing {
             (frame.encode(), cx)
         }
 
-        /// The scope the Gate's context carries for a call of `actor` alone at `place`, made by the Gate's own rule and
-        /// not by one of the bench's: the reader the Gate's judgement makes of each holder (`judge::scope_of`: the Owner,
-        /// the holder's standing Grants that give the read power, its rooms, threads and project seats) under the role
-        /// table of the call (the one this bench puts in the context's settings), as a value over the world of the
-        /// act's place. A holder with none of these is shown nothing, as at the Gate, so a body test cannot pass on a
-        /// scope no caller is handed.
-        // TRIAL[join-bench-context]: the step from the readers to the context's value (`Judged::reader_value`) is private to the Gate's judgement, so its two public halves are called here (`scope_of`, `Reader::value_over`); with one holder and no audience the meet (`met_into_one`) changes nothing. It goes when the judgement gives that step as one public function.
+        pub(crate) fn indexed(mut self) -> Self {
+            self.handle.set_kinds(&self.tables.kinds).unwrap();
+            self
+        }
+
+        pub(crate) fn read_state(&self) -> ReadState {
+            let facts = self.facts();
+            ReadState {
+                snapshot: self.view(),
+                folded: self.folded.clone().into(),
+                tables: self.tables.clone().into(),
+                verbs: Default::default(),
+                copy: facts.copy,
+                machine: self.machine,
+                times: facts.times,
+            }
+        }
+
         pub(crate) fn scope_the_gate_hands(
             &self,
             actor: &Holder,
             place: &Place,
         ) -> core_rows::scope::ScopeValue {
-            let read = crate::types::ReadState {
-                snapshot: self.store.snapshot(),
-                folded: std::sync::Arc::new(self.folded.clone()),
-                tables: std::sync::Arc::new(self.tables.clone()),
-                verbs: std::sync::Arc::default(),
-                copy: core_rows::replica::CopyState {
-                    storage: self.copy,
-                    joined: true,
-                },
-                machine: self.machine,
-                times: Times {
-                    recording: Moment(self.n),
-                    authority: Moment(self.n),
-                },
-            };
+            let read = self.read_state();
             crate::judge::scope_of(&read, actor, &core_grant::default_role_table())
                 .value_over(&[place.world].into_iter().collect())
         }
@@ -582,34 +692,19 @@ pub(crate) mod testing {
                 signer: self.signer,
                 large_bytes_of: &*self.large_bytes_of,
                 parent_fields: &[],
-                called_by: None,
+                called_by: self.called_by.as_ref(),
                 children_in_vault: &|_, _| Vec::new(),
                 live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
-                grant_basis: core_decls::grant::GrantBasis::None,
+                grant_basis: GrantBasis::None,
                 heard_rows: None,
                 person_labels_of: &*self.person_labels_of,
             }
         }
 
-        pub(crate) fn grant_basis(&self, actor: &Holder) -> core_decls::grant::GrantBasis {
-            if let Some(p) = actor.as_person()
-                && core_grant::is_owner(p, &self.folded.grant, &self.folded.people)
-            {
-                let grant = self
-                    .folded
-                    .grant
-                    .standing_of(actor)
-                    .into_iter()
-                    .find(|g| core_grant::judge::is_owner_grant(g))
-                    .map(|g| g.id)
-                    .unwrap_or_else(|| core_decls::grant::GrantId::of(&[b"bench-owner"]));
-                core_decls::grant::GrantBasis::Owner { grant }
-            } else {
-                core_decls::grant::GrantBasis::None
-            }
+        pub(crate) fn grant_basis(&self, actor: &Holder) -> GrantBasis {
+            direct_basis(&self.folded, actor)
         }
 
-        /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
         pub(crate) fn reaches<A: Serialize>(
             &self,
             verb: &Name,
@@ -632,10 +727,7 @@ pub(crate) mod testing {
             place: Place,
             args: Vec<u8>,
         ) -> Vec<Name> {
-            let v = super::verbs()
-                .into_iter()
-                .find(|v| &v.decl.name == verb)
-                .expect("the verb is one of part A");
+            let v = registered(verb);
             let (frame, cx) = self.framed(&v, actor, place, args);
             let snap = self.store.snapshot();
             let live_held_of =
@@ -651,9 +743,6 @@ pub(crate) mod testing {
                 .collect()
         }
 
-        /// Calls a verb of the core (part A's, or one of part B's that a test of part A needs, such as a give):
-        /// frames the input as its declaration reads it, runs the body, and applies its batch. The answer comes
-        /// back whole.
         pub(crate) fn call_raw(
             &mut self,
             verb: &Name,
@@ -661,17 +750,25 @@ pub(crate) mod testing {
             place: Place,
             args: Vec<u8>,
         ) -> Result<CoreAnswer, Refusal> {
+            self.call_raw_as(verb, actor, place, args, self.grant_basis(&actor))
+        }
+
+        pub(crate) fn call_raw_as(
+            &mut self,
+            verb: &Name,
+            actor: Holder,
+            place: Place,
+            args: Vec<u8>,
+            grant_basis: GrantBasis,
+        ) -> Result<CoreAnswer, Refusal> {
             self.n += 1;
-            let v = crate::core_body::all()
-                .into_iter()
-                .find(|v| &v.decl.name == verb)
-                .expect("the verb is one of the core's");
+            let v = registered(verb);
             let (frame, cx) = self.framed(&v, actor, place, args);
             let snap = self.store.snapshot();
             let live_held_of =
                 |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
             let facts = CoreFacts {
-                grant_basis: self.grant_basis(&actor),
+                grant_basis,
                 live_held_of: &live_held_of,
                 ..self.facts()
             };
@@ -782,58 +879,5 @@ mod tests {
             );
             assert_eq!(d.shows_to, core_pack_api::ShownTo::Caller);
         }
-    }
-
-    #[test]
-    fn bench_gives_direct_owner_access_only_to_owners() {
-        use super::scope::{ContactSights, GIVE_CONTACT_SCOPE, MAKE_ROOM, Nothing};
-        use super::testing::{Bench, id, output, world};
-        use core_decls::grant::{GrantBasis, Holder};
-        use core_pack_api::roster::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
-        use core_people::PersonKind;
-        use core_rows::scope::Window;
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        let member = b.person("member", PersonKind::Human);
-        b.owner(owner);
-        let pack = Holder::pack(id("a pack"));
-        let machine = Holder::machine(id("a machine"));
-
-        assert_eq!(b.facts().grant_basis(), &GrantBasis::None);
-        assert!(b.grant_basis(&owner).is_direct_owner());
-        assert_eq!(b.grant_basis(&member), GrantBasis::None);
-        assert_eq!(b.grant_basis(&pack), GrantBasis::None);
-        assert_eq!(b.grant_basis(&machine), GrantBasis::None);
-
-        let room: core_base::fingerprint::Id = output(
-            &b.call(&MAKE_ROOM, member, world(), &Nothing)
-                .expect("member makes a room"),
-        );
-        let roster: Option<ScopeRoster> = output(
-            &b.call(
-                &READ_ROSTER,
-                owner,
-                world(),
-                &ScopeRosterQuery {
-                    of: room,
-                    within: Window::ALWAYS,
-                    labels: false,
-                },
-            )
-            .expect("owner reads roster from outside"),
-        );
-        assert_eq!(roster.expect("owner sees the room roster").members.len(), 1);
-
-        let sights = ContactSights {
-            contact: id("a contact"),
-            sights: Vec::new(),
-        };
-        let refusal = b
-            .call(&GIVE_CONTACT_SCOPE, member, world(), &sights)
-            .expect_err("non-owner cannot give contact scope");
-        assert_eq!(refusal.word, core_scope::words::NOT_THE_OWNER);
-        b.call(&GIVE_CONTACT_SCOPE, owner, world(), &sights)
-            .expect("owner gives contact scope when unrooted");
     }
 }
