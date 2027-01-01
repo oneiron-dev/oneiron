@@ -1,7 +1,5 @@
 //! The host's supervisor of processes (`host_node::child`), on this machine's own programs as pinned builds.
 
-use core_base::fingerprint::{Id, Purpose};
-use core_base::register::Name;
 use core_pack::words::ORGAN_FRAME;
 use core_pack::{OrganBuild, OrganRunner};
 use core_pack_api::ContentHash;
@@ -11,39 +9,14 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
+mod spec;
+use spec::{BUDGET_SETTING, organ, pinned};
 
-fn pinned(program: &str, args: &[&str]) -> PinnedBuild {
-    let bytes = std::fs::read(program).unwrap();
-    let args = args.iter().map(|arg| arg.to_string()).collect();
-    PinnedBuild {
-        hash: ContentHash::of(&bytes),
-        program: program.into(),
-        args,
-    }
+fn organ_process(build: PinnedBuild) -> (Supervisor, ChildSpec) {
+    let spec = organ(&build, 10_000, 1 << 20);
+    (Supervisor::new(vec![build], vec![Fence::process()]), spec)
 }
 
-fn organ(build: &PinnedBuild, step_ms: u64, answer_bytes: u64) -> ChildSpec {
-    let budget = ChildBudget {
-        step: Duration::from_millis(step_ms),
-        answer_bytes,
-        frame_bytes: 4096,
-        memory_bytes: 1 << 30,
-        processes: 64,
-        descriptors: 64,
-        setting: BUDGET_SETTING,
-    };
-    let grant = Id::of(Purpose::new("test.child"), &[]);
-    ChildSpec {
-        policy: ChildPolicy::Organ,
-        build: build.hash,
-        fence: PROCESS_FENCE,
-        grant,
-        budget,
-    }
-}
-
-/// Ended and reaped.
 fn gone(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
@@ -64,13 +37,12 @@ fn handles(pid: &str) -> BTreeSet<PathBuf> {
 /// lease.
 #[test]
 fn the_child_inherits_no_handle_and_no_environment_of_the_host() {
-    let cat = pinned("/bin/cat", &[]);
     let (_file, socket) = (
         std::fs::File::open("/bin/cat").unwrap(),
         TcpListener::bind("127.0.0.1:0").unwrap(),
     );
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let mut lease = supervisor.start(&organ(&cat, 10_000, 1 << 20)).unwrap();
+    let (supervisor, spec) = organ_process(pinned("/bin/cat", &[]));
+    let mut lease = supervisor.start(&spec).unwrap();
     assert_eq!(lease.step(b"ready").unwrap(), b"ready");
     let pid = lease.process_id();
     let hosts = handles("self");
@@ -120,30 +92,21 @@ fn a_step_past_its_time_or_its_bytes_ends_the_child() {
     }
 }
 
-/// The organ port starts a build the host declared and hands over its lease; a revoke of the Grant ends it.
 #[test]
 fn the_organ_port_starts_a_declared_build_and_hands_over_its_lease() {
-    let cat = pinned("/bin/cat", &[]);
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let judged = organ(&cat, 10_000, 1 << 20);
+    let (supervisor, judged) = organ_process(pinned("/bin/cat", &[]));
     let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget);
-    let platform = "x86_64-unknown-linux-gnu".to_owned();
-    let unknown = OrganBuild {
-        platform: platform.clone(),
-        hash: ContentHash::of(b"no such build"),
+    let build = |hash| OrganBuild {
+        platform: "x86_64-unknown-linux-gnu".into(),
+        hash,
         bytes: 0,
     };
+    let unknown = build(ContentHash::of(b"no such build"));
     assert_eq!(
         starter.start(&unknown).err().unwrap().word,
         CHILD_BUILD_NOT_DECLARED
     );
-    starter
-        .start(&OrganBuild {
-            platform,
-            hash: cat.hash,
-            bytes: 0,
-        })
-        .unwrap();
+    starter.start(&build(judged.build)).unwrap();
     let mut lease = starter.lease().unwrap();
     assert_eq!(lease.step(b"a request").unwrap(), b"a request");
     assert_eq!(supervisor.revoke(&judged.grant), 1);
@@ -234,25 +197,21 @@ fn a_child_behind_the_landlock_fence_reads_writes_and_reaches_nothing_outside_it
     }
 }
 
-// Guards against a replaced program file running as an organ when its bytes are not the pin.
 #[test]
 fn a_program_whose_bytes_are_not_its_pin_is_refused() {
     let mut tampered = pinned("/bin/cat", &[]);
     tampered.hash = ContentHash::of(b"the declared bytes");
-    let supervisor = Supervisor::new(vec![tampered.clone()], vec![Fence::process()]);
+    let (supervisor, spec) = organ_process(tampered);
     let refusal = supervisor
-        .start(&organ(&tampered, 10_000, 1 << 20))
+        .start(&spec)
         .err()
         .expect("bytes that are not the pin are refused");
     assert_eq!(refusal.word, CHILD_BUILD_NOT_PINNED);
 }
 
-/// A Grant taken back keeps this supervisor from starting a new child under it.
 #[test]
 fn a_revoked_grant_starts_no_new_child() {
-    let cat = pinned("/bin/cat", &[]);
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let spec = organ(&cat, 10_000, 1 << 20);
+    let (supervisor, spec) = organ_process(pinned("/bin/cat", &[]));
     assert_eq!(supervisor.revoke(&spec.grant), 0);
     let refusal = supervisor
         .start(&spec)
@@ -261,15 +220,10 @@ fn a_revoked_grant_starts_no_new_child() {
     assert_eq!(refusal.word, CHILD_REVOKED);
 }
 
-// Guards against a guest running unfenced as the host user behind the process fence.
 #[test]
 fn a_guest_is_never_started_behind_the_process_fence() {
-    let cat = pinned("/bin/cat", &[]);
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let spec = ChildSpec {
-        policy: ChildPolicy::Guest,
-        ..organ(&cat, 10_000, 1 << 20)
-    };
+    let (supervisor, mut spec) = organ_process(pinned("/bin/cat", &[]));
+    spec.policy = ChildPolicy::Guest;
     match supervisor.start(&spec) {
         Err(refusal) => assert_eq!(refusal.word, FENCE_NOT_PROVED),
         Ok(lease) => {
@@ -280,7 +234,6 @@ fn a_guest_is_never_started_behind_the_process_fence() {
     }
 }
 
-// Guards against a stale or forged answer being taken as the current step's result.
 #[test]
 fn an_answer_that_begins_with_no_fresh_tag_ends_the_child() {
     let script = format!(
@@ -288,8 +241,8 @@ fn an_answer_that_begins_with_no_fresh_tag_ends_the_child() {
         "s".repeat(16)
     );
     let early = pinned("/bin/sh", &["-c", &script]);
-    let supervisor = Supervisor::new(vec![early.clone()], vec![Fence::process()]);
-    let mut lease = supervisor.start(&organ(&early, 10_000, 1 << 20)).unwrap();
+    let (supervisor, spec) = organ_process(early);
+    let mut lease = supervisor.start(&spec).unwrap();
     let pid = lease.process_id();
     assert_eq!(
         lease.step(b"a request").unwrap_err().word,

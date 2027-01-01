@@ -1,6 +1,3 @@
-//! What the pool's worker does with a runtime that comes, drops its stream, falls silent or ends, and which files of a
-//! finished one come home.
-
 use core_base::fingerprint::file_hash;
 use host_node::pool_io::*;
 use std::collections::BTreeMap;
@@ -32,173 +29,203 @@ impl Runtime for Shown {
     }
 }
 
-/// What the runtime shows at `now`, by a word of the table below.
-fn shown(word: &str, now: u64) -> Status {
-    let card = match word {
-        "gone" | "lost" => Card::Gone,
-        "none" | "uncertain" => Card::Uncertain,
-        _ => Card::Present,
-    };
-    Status {
-        card,
-        ready: !matches!(word, "none" | "gone"),
-        gpu: !matches!(word, "none" | "no-gpu"),
-        stream: matches!(word, "well" | "silent"),
-        heartbeat: Some(if word == "silent" { 10 } else { now }),
-        end: word.strip_prefix("end").map(|code| code.parse().unwrap()),
-    }
-}
-
-/// A runtime starts once, when its card is ready; a broken stream is attached again a bounded number of times from where
-/// each output stood; a settled booking keeps its end, and only the time after the start is used.
 #[test]
 fn worker_reconnects() {
-    let (direct, held, gpu, cpu) = (Mode::Direct, Mode::Held, Device::Gpu, Device::CpuOnly);
-    // The turns (when, what is shown, what is answered); then the starts, the attachments, the replaced dispatchers and
-    // the seconds used.
-    let cases = [
-        // Not ready for longer than the bound: another one is asked for.
-        (
-            direct,
-            gpu,
-            "0 none Waiting, 180 gone Waiting, 181 gone Requeue",
-            (0, 0, 0, 0),
-        ),
-        (direct, gpu, "0 no-gpu NoGpu", (0, 0, 0, 0)),
-        (
-            direct,
-            cpu,
-            "5 no-gpu Running, 35 well Running, 45 end0 Ended(0)",
-            (1, 0, 0, 40),
-        ),
-        // Three attachments of a direct stream, and a healthy turn between them does not count anew.
-        (
-            direct,
-            gpu,
-            "0 up Running, 10 up Running, 20 uncertain Running, 25 well Running, 30 up Running, 40 up RunnerError",
-            (1, 3, 0, 40),
-        ),
-        // Four of a held one; its dispatcher is replaced after its end alone.
-        (
-            held,
-            gpu,
-            "0 up Running, 10 up Running, 20 up Running, 30 up Running, 40 up Running, 60 end7 Ended(7)",
-            (1, 4, 1, 60),
-        ),
-        (held, gpu, "0 up Running, 20 lost Lost", (1, 0, 0, 20)),
-        // An older heartbeat takes nothing back; a longer silence is the runner's fault.
-        (
-            direct,
-            gpu,
-            "0 up Running, 40 well Running, 100 silent Running, 340 silent Running, 341 silent RunnerError",
-            (1, 0, 0, 341),
-        ),
+    use Device::{CpuOnly, Gpu};
+    use Mode::{Direct, Held};
+    use Turn::*;
+    let up = Status {
+        card: Card::Present,
+        ready: true,
+        gpu: true,
+        ..Default::default()
+    };
+    let gone = Status {
+        card: Card::Gone,
+        ready: false,
+        ..up
+    };
+    let lost = Status {
+        ready: true,
+        ..gone
+    };
+    let uncertain = Status {
+        card: Card::Uncertain,
+        ..up
+    };
+    let cpu = Status { gpu: false, ..up };
+    let well = Status { stream: true, ..up };
+    let silent = Status {
+        heartbeat: Some(10),
+        ..well
+    };
+    let end = |code| Status {
+        end: Some(code),
+        ..up
+    };
+
+    let direct = (Direct, Gpu);
+    let held = (Held, Gpu);
+    let check =
+        |(mode, device), turns: &[(u64, Status, Turn)], effects: (usize, &[u64], usize, u64)| {
+            let (starts, offsets, replaced, used) = effects;
+            let mut booking = Booking::new("b", mode, device, 0);
+            let mut runtime = Shown::default();
+            let replay = (999, well, turns.last().unwrap().2);
+            for &(now, status, expected) in turns.iter().chain([&replay]) {
+                runtime.status = Status {
+                    heartbeat: status.heartbeat.or(Some(now)),
+                    ..status
+                };
+                booking.received(now, 500);
+                booking.received(1, 1);
+                assert_eq!(
+                    recover(&mut booking, &Settings::default(), now, &mut runtime),
+                    expected,
+                    "{mode:?}, {device:?} at {now}"
+                );
+            }
+            assert_eq!(runtime.starts, starts);
+            assert_eq!(
+                runtime.attached,
+                offsets.iter().map(|&n| (n, 500)).collect::<Vec<_>>()
+            );
+            assert_eq!(runtime.replaced, replaced);
+            assert_eq!(booking.usage_s(), used);
+        };
+    let none = Status::default();
+    let waiting = [
+        (0, none, Waiting),
+        (180, gone, Waiting),
+        (181, gone, Requeue),
     ];
-    for (mode, device, turns, did) in cases {
-        let mut booking = Booking::new("b", mode, device, 0);
-        let mut runtime = Shown::default();
-        let mut last = "";
-        // The last turn once more: a settled booking asks nothing and keeps its answer.
-        for turn in turns.split(", ").chain(["999 well "]) {
-            let [now, word, answer] = turn.splitn(3, ' ').collect::<Vec<_>>().try_into().unwrap();
-            let now = now.parse().unwrap();
-            runtime.status = shown(word, now);
-            booking.received(now, 500);
-            booking.received(1, 1);
-            last = if answer.is_empty() { last } else { answer };
-            let turn = recover(&mut booking, &Settings::default(), now, &mut runtime);
-            assert_eq!(format!("{turn:?}"), last, "{turns}: {now}");
-        }
-        let attached = &runtime.attached;
-        assert!(attached.iter().all(|(out, err)| *out > 1 && *err == 500));
+    check(direct, &waiting, (0, &[], 0, 0));
+    check(direct, &[(0, cpu, NoGpu)], (0, &[], 0, 0));
+    let no_gpu = [
+        (5, cpu, Running),
+        (35, well, Running),
+        (45, end(0), Ended(0)),
+    ];
+    check((Direct, CpuOnly), &no_gpu, (1, &[], 0, 40));
+    let reconnect = [
+        (0, up, Running),
+        (10, up, Running),
+        (20, uncertain, Running),
+        (25, well, Running),
+        (30, up, Running),
+        (40, up, RunnerError),
+    ];
+    check(direct, &reconnect, (1, &[10, 20, 30], 0, 40));
+    let dispatch = [
+        (0, up, Running),
+        (10, up, Running),
+        (20, up, Running),
+        (30, up, Running),
+        (40, up, Running),
+        (60, end(7), Ended(7)),
+    ];
+    check(held, &dispatch, (1, &[10, 20, 30, 40], 1, 60));
+    check(held, &[(0, up, Running), (20, lost, Lost)], (1, &[], 0, 20));
+    let stale = [
+        (0, up, Running),
+        (40, well, Running),
+        (100, silent, Running),
+        (340, silent, Running),
+        (341, silent, RunnerError),
+    ];
+    check(direct, &stale, (1, &[], 0, 341));
+
+    // Usage follows the job. Silence starts with the worker that took it up.
+    let (started, resumed) = (1_000, 5_000);
+    let settings = Settings::default();
+    let last = resumed + settings.heartbeat_silence_s;
+    let mut booking = Booking::resumed("b", Direct, Gpu, started, resumed);
+    let mut worker = Shown::default();
+    for (now, stream, turn) in [
+        (resumed, false, Running),
+        (last, true, Running),
+        (last + 1, true, RunnerError),
+    ] {
+        worker.status = Status { stream, ..none };
+        let result = recover(&mut booking, &settings, now, &mut worker);
         assert_eq!(
-            (
-                runtime.starts,
-                attached.len(),
-                runtime.replaced,
-                booking.usage_s()
-            ),
-            did
+            (result, booking.usage_s(), worker.starts),
+            (turn, now - started, 0),
+            "{now}"
         );
     }
 }
 
 #[derive(Default)]
-struct Files {
-    parts: BTreeMap<String, Vec<u8>>,
+struct Parts {
+    bytes: BTreeMap<String, Vec<u8>>,
     reads: Vec<String>,
-    written: Vec<String>,
-    room: u64,
 }
 
-struct Parts<'a>(&'a BTreeMap<String, Vec<u8>>, &'a mut Vec<String>);
-
-struct Home<'a>(&'a mut Vec<String>, Room);
-
-impl Bytes for Parts<'_> {
+impl Bytes for Parts {
     fn read(&mut self, part: &str) -> Result<Vec<u8>, PortError> {
-        self.1.push(part.to_owned());
-        self.0.get(part).cloned().ok_or(PortError)
+        self.reads.push(part.into());
+        self.bytes.get(part).cloned().ok_or(PortError)
     }
 }
 
-impl Storage for Home<'_> {
-    fn room(&self, _to: &str) -> Room {
-        self.1
+#[derive(Default)]
+struct Home {
+    written: Vec<String>,
+    quota: u64,
+}
+
+impl Storage for Home {
+    fn room(&self, _: &str) -> Room {
+        Room {
+            quota: self.quota,
+            free: 220,
+        }
     }
-    fn write(&mut self, to: &str, name: &str, _bytes: &[u8]) -> Result<(), PortError> {
+    fn write(&mut self, to: &str, name: &str, bytes: &[u8]) -> Result<(), PortError> {
         if name == "unwritable" {
             return Err(PortError);
         }
-        self.0.push(format!("{to}/{name}"));
+        assert!(bytes.iter().all(|&byte| byte == b'x'));
+        self.written.push(format!("{to}/{name}"));
         Ok(())
     }
 }
 
+#[derive(Default)]
+struct Files {
+    parts: Parts,
+    home: Home,
+}
+
 impl Files {
     fn member(&mut self, name: &str, len: usize) -> Member {
-        let data = vec![b'x'; len];
-        let member = Member {
-            part: format!("part of {name}"),
+        let bytes = vec![b'x'; len];
+        let hash = file_hash(&bytes);
+        let part = format!("part of {name}");
+        self.parts.bytes.insert(part.clone(), bytes);
+        Member {
+            part,
             name: name.into(),
             len: len as u64,
-            hash: file_hash(&data),
+            hash,
             link: None,
-        };
-        self.parts.insert(member.part.clone(), data);
-        member
+        }
     }
 
     fn come_home(&mut self, members: &[Member]) -> Result<Receipt, Refusal> {
         let settings = Settings {
             small_bytes: 64,
-            ..Settings::default()
+            ..Default::default()
         };
-        let mut home = Home(
-            &mut self.written,
-            Room {
-                quota: self.room,
-                free: 220,
-            },
-        );
-        return_files(
-            "run",
-            members,
-            &settings,
-            &mut Parts(&self.parts, &mut self.reads),
-            &mut home,
-        )
+        return_files("run", members, &settings, &mut self.parts, &mut self.home)
     }
 }
 
-/// Small files come first, as many as the room takes; what stays is named and never read. A name that could leave the
-/// folder, a link, a wrong length or hash stops everything before the first write.
 #[test]
 fn partial_return_names_remainder() {
-    let mut files = Files {
-        room: 300,
-        ..Files::default()
-    };
+    let mut files = Files::default();
+    files.home.quota = 300;
     let members = [
         ("big", 120),
         ("a", 50),
@@ -208,42 +235,35 @@ fn partial_return_names_remainder() {
         ("lost", 7),
     ]
     .map(|(name, len)| files.member(name, len));
-    files.parts.remove("part of lost");
+    files.parts.bytes.remove("part of lost");
     let receipt = files.come_home(&members).unwrap();
     assert_eq!((receipt.home, receipt.complete), (204, false));
-    let mut kept: Vec<_> = receipt
-        .retained
-        .iter()
-        .map(|(part, len)| (part.as_str(), *len))
-        .collect();
+
+    let mut kept = receipt.retained;
     kept.sort();
     assert_eq!(
         kept,
         [
-            ("part of big", 120),
-            ("part of lost", 7),
-            ("part of unwritable", 5)
+            ("part of big".into(), 120),
+            ("part of lost".into(), 7),
+            ("part of unwritable".into(), 5)
         ]
     );
-    assert_eq!(files.written, ["run/a", "run/b", "run/other"]);
-    assert!(!files.reads.contains(&"part of big".to_owned()));
-    files.room = 49;
-    assert_eq!(files.come_home(&members[1..2]).unwrap().home, 0);
-    files.room = 50;
-    assert!(files.come_home(&members[1..2]).unwrap().complete);
+    assert_eq!(files.home.written, ["run/a", "run/b", "run/other"]);
+    assert!(!files.parts.reads.iter().any(|name| name == "part of big"));
+    for (quota, returned) in [(49, 0), (50, 50)] {
+        files.home.quota = quota;
+        let receipt = files.come_home(&members[1..2]).unwrap();
+        assert_eq!((receipt.home, receipt.complete), (returned, returned == 50));
+    }
 
-    let mut files = Files {
-        room: 300,
-        ..Files::default()
-    };
-    let good = files.member(&"\u{20ac}".repeat(85), 4);
-    assert!(
-        files
-            .come_home(std::slice::from_ref(&good))
-            .unwrap()
-            .complete
-    );
-    (files.reads, files.written) = Default::default();
+    let mut files = Files::default();
+    files.home.quota = 300;
+    let good = files.member(&"€".repeat(85), 4);
+    let at_limit = files.come_home(std::slice::from_ref(&good)).unwrap();
+    assert!(at_limit.complete);
+    files.parts.reads.clear();
+    files.home.written.clear();
     let long = "x".repeat(256);
     for name in [
         "",
@@ -265,30 +285,24 @@ fn partial_return_names_remainder() {
             Err(Refusal::Name(name.to_owned()))
         );
     }
-    let link = Member {
-        link: Some("../outside".into()),
-        ..files.member("link", 4)
-    };
+
+    let mut link = files.member("link", 4);
+    link.link = Some("../outside".into());
     assert_eq!(
         files.come_home(&[good.clone(), link]),
         Err(Refusal::Link("link".into()))
     );
-    assert!(files.reads.is_empty());
-    let short = Member {
-        len: 5,
-        ..files.member("short", 4)
-    };
-    assert_eq!(
-        files.come_home(&[good.clone(), short]),
-        Err(Refusal::Length("short".into()))
-    );
-    let other = Member {
-        hash: file_hash(b"other"),
-        ..files.member("other", 4)
-    };
-    assert_eq!(
-        files.come_home(&[good, other]),
-        Err(Refusal::Hash("other".into()))
-    );
-    assert!(files.written.is_empty());
+    assert!(files.parts.reads.is_empty());
+
+    let mut short = files.member("short", 4);
+    short.len = 5;
+    let mut other = files.member("other", 4);
+    other.hash = file_hash(b"other");
+    for (bad, expected) in [
+        (short, Refusal::Length("short".into())),
+        (other, Refusal::Hash("other".into())),
+    ] {
+        assert_eq!(files.come_home(&[good.clone(), bad]), Err(expected));
+    }
+    assert!(files.home.written.is_empty());
 }

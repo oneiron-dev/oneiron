@@ -5,17 +5,13 @@
 mod update;
 
 use host_node::update::{OfferOutcome, VerifiedRelease, offer_release};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
-use std::net::Shutdown;
-use std::os::fd::OwnedFd;
+use std::io::pipe;
 use std::os::unix::fs::symlink;
-use std::os::unix::net::UnixStream;
 use std::process::Command;
 use update::{Home, chmod, refusal, text, told};
 
-/// On press a release waits until it is asked for, unrun; an automatic one is installed at once after one run of it, and
-/// what waited is gone. Each notice tells the version and the changes.
 #[test]
 fn an_automatic_update_offered_from_a_file_is_installed_at_once() {
     let home = Home::with_b_waiting();
@@ -45,25 +41,22 @@ fn an_automatic_update_offered_from_a_file_is_installed_at_once() {
     assert_eq!(home.status(), json!(["automatic", null, null]));
 }
 
-/// A record that does not read, or names no hash of the program, changes nothing.
 #[test]
 fn an_update_record_that_does_not_read_is_refused_and_changes_nothing() {
     let home = Home::new();
     let program = home.release("a", "");
     let hash = "0".repeat(64);
+    let denied = |record: &str, why: &str| {
+        let error = refusal(home.offer_with(&program, record).output().unwrap());
+        assert!(error.contains(why), "{record}: {error}");
+        assert!(home.all().is_empty(), "{record}");
+    };
+    denied("{ damaged", "invalid JSON");
     for (record, why) in [
         (json!("damaged"), "JSON object"),
         (json!({"sha256": hash}), "version"),
         (json!({"version": " ", "sha256": hash}), "version"),
         (json!({"version": 3, "sha256": hash}), "version"),
-        (
-            json!({"version": "a", "changes": "one", "sha256": hash}),
-            "changes",
-        ),
-        (
-            json!({"version": "a", "changes": [1], "sha256": hash}),
-            "changes",
-        ),
         (json!({"version": "a"}), "no executable_hash or sha256"),
         (
             json!({"version": "a", "sha256": hash[1..]}),
@@ -75,20 +68,50 @@ fn an_update_record_that_does_not_read_is_refused_and_changes_nothing() {
         ),
         (json!({"version": "a", "sha256": hash}), "sha256"),
     ] {
-        let refused = refusal(
+        denied(&record.to_string(), why);
+    }
+
+    // A release record, unlike older waiting metadata, may not name null changes.
+    let sha256 = ring::digest::digest(&ring::digest::SHA256, &fs::read(&program).unwrap());
+    let mut record = json!({"version":"a","sha256":core_base::hex::encode(sha256.as_ref())});
+    for damaged in [
+        json!(null),
+        json!("one"),
+        json!(1),
+        json!(false),
+        json!({"one":"two"}),
+        json!([1]),
+        json!([null]),
+        json!(["one", null]),
+        json!([["one"]]),
+    ] {
+        let why = match damaged {
+            Value::Null => "changes is null, not a JSON array",
+            Value::Array(_) => "changes entry is not a string",
+            _ => "changes is not a JSON array",
+        };
+        record["changes"] = damaged;
+        denied(&record.to_string(), why);
+    }
+
+    home.ok(&["--mode", "on-press"]);
+    for changes in [None, Some(json!([])), Some(json!(["one", "two"]))] {
+        record.as_object_mut().unwrap().remove("changes");
+        if let Some(list) = &changes {
+            record["changes"] = list.clone();
+        }
+        told(
             home.offer_with(&program, &record.to_string())
                 .output()
                 .unwrap(),
         );
-        assert!(refused.contains(why), "{record}: {refused}");
+        assert_eq!(
+            home.status(),
+            json!(["on-press", "a", changes.unwrap_or_else(|| json!([]))])
+        );
     }
-    assert!(
-        refusal(home.offer_with(&program, "{ damaged").output().unwrap()).contains("invalid JSON")
-    );
-    assert!(home.all().is_empty());
 }
 
-/// A release that cannot be read or placed leaves what is installed and what waits; no link in the engine home is followed.
 #[test]
 fn staging_and_waiting_writes_refuse_symlink_directories() {
     let home = Home::with_b_waiting();
@@ -118,7 +141,6 @@ fn staging_and_waiting_writes_refuse_symlink_directories() {
     }
 }
 
-/// The release that replaces another must end its first run well; one that fails is taken back and still waits.
 #[test]
 fn a_waiting_update_that_fails_its_first_run_is_rolled_back_and_still_waits() {
     let home = Home::with_b_waiting();
@@ -132,7 +154,6 @@ fn a_waiting_update_that_fails_its_first_run_is_rolled_back_and_still_waits() {
     assert_eq!(home.all(), before);
 }
 
-/// The same for one that never ends: it is killed after its bound.
 #[test]
 fn an_update_that_hangs_at_its_first_run_is_killed_and_rolled_back() {
     let home = Home::new();
@@ -153,20 +174,14 @@ fn an_update_that_hangs_at_its_first_run_is_killed_and_rolled_back() {
     assert!(!runs.status.success());
 }
 
-/// A notice that nobody can read goes to the other output and changes neither the placement nor the exit code; a status
-/// that nobody can read is an error.
 #[test]
 fn a_notice_that_cannot_be_written_changes_neither_the_placement_nor_the_exit_code() {
-    let takes_nothing = || -> OwnedFd {
-        let (end, _) = UnixStream::pair().unwrap();
-        end.shutdown(Shutdown::Write).unwrap();
-        end.into()
-    };
+    let takes_nothing = || pipe().unwrap().1;
     let home = Home::with_b_waiting();
     let unread = |mut command: Command| command.stdout(takes_nothing()).output().unwrap();
     for (command, code, error, installed) in [
         (home.offer("c", ""), 0, "waiting update: c", "a"),
-        (home.update(&["--status"]), 1, "", "a"),
+        (home.update(&["--status"]), 1, "update mode: on-press", "a"),
         (
             home.update(&["--now"]),
             0,
@@ -179,7 +194,11 @@ fn a_notice_that_cannot_be_written_changes_neither_the_placement_nor_the_exit_co
             (output.status.code(), home.installed().as_str()),
             (Some(code), installed)
         );
-        assert!(text(&output.stderr).contains(error), "{output:?}");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.starts_with("cannot write to stdout: ") && stderr.contains(error),
+            "{output:?}"
+        );
     }
     home.ok(&["--mode", "automatic"]);
     for (exit, code, installed) in [("exit 3", 1, "c"), ("", 0, "d")] {
@@ -192,14 +211,14 @@ fn a_notice_that_cannot_be_written_changes_neither_the_placement_nor_the_exit_co
     }
 }
 
-/// A host that offers a release itself, from a file or from bytes, is handed the notice the command prints. HOME is the
-/// whole process's, so a child of this program makes the offer.
 #[test]
 fn a_host_that_offers_a_release_itself_is_handed_the_same_notice() {
-    let test = format!(
-        "{}::a_host_that_offers_a_release_itself_is_handed_the_same_notice",
-        module_path!()
-    );
+    let (_, test) = concat!(
+        module_path!(),
+        "::a_host_that_offers_a_release_itself_is_handed_the_same_notice"
+    )
+    .split_once("::")
+    .unwrap();
     if let Some(program) = std::env::var_os("UPDATE_OFFERED_PROGRAM") {
         let changes = ["b is new"];
         let release = match std::env::var_os("UPDATE_OFFERED_AS_BYTES") {
@@ -217,9 +236,9 @@ fn a_host_that_offers_a_release_itself_is_handed_the_same_notice() {
         told(home.offer("a", "").output().unwrap());
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
-            .args(["--exact", test.split_once("::").unwrap().1])
-            .env("HOME", &home.home);
-        child
+            .args(["--exact", test])
+            .env("HOME", &home.home)
+            .env_remove("UPDATE_OFFERED_AS_BYTES")
             .env("UPDATE_OFFERED_PROGRAM", home.release("b", ""))
             .envs(as_bytes);
         assert!(told(child.output().unwrap()).contains("1 passed"));

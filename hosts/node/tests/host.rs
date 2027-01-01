@@ -4,6 +4,7 @@ use core_gate::tick::TickBudget;
 use core_secret::{KeyHandle, Keystore};
 use host_node::{Host, Opening};
 use proofs_host::{Machine, output_of, owner_call};
+use std::fs;
 use std::process::Command;
 
 #[path = "door/backup.rs"]
@@ -68,7 +69,10 @@ fn the_recovery_kit_goes_where_the_owner_said_and_its_keys_are_not_in_the_keysto
         std::fs::read_to_string(elsewhere.path().join("kit")).unwrap(),
         kit
     );
-    assert!(std::fs::read_dir(other.data()).map_or(true, |mut entries| entries.next().is_none()));
+    match fs::read_dir(other.data()) {
+        Ok(mut entries) => assert!(entries.next().is_none()),
+        Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
+    }
 }
 
 /// One writer on one folder: a second process is refused whichever keystore it brings, and opens it after the close. The
@@ -82,10 +86,7 @@ fn a_second_process_cannot_open_the_same_folder_as_a_writer() {
     let who = |host: &mut Host, name: &str| owner_call(host, name, "people.read", &()).0;
     let before = who(&mut host, "before");
     let copied = m.folder().join("keys copied");
-    std::fs::create_dir(&copied).unwrap();
-    for file in std::fs::read_dir(m.keys()).unwrap().flatten() {
-        std::fs::copy(file.path(), copied.join(file.file_name())).unwrap();
-    }
+    backup::copy_keys(&m.keys(), &copied);
     let program = |keys: &std::path::Path, turns: &str| {
         let mut second = Command::new(env!("CARGO_BIN_EXE_host-node"));
         let output = output_of(second.arg(m.data()).arg(keys).arg(turns));

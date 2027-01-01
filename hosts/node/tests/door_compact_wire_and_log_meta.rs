@@ -22,18 +22,15 @@ fn door_call_omit_raw_and_wire_compact_skip_output_raw_while_default_preserves_i
         assert_eq!(got["answer"], "done", "{answer}");
         assert_eq!(got["output"], result["output"]);
         assert!(got["receipt"].is_object());
-        if compact {
-            assert!(got.get("output_raw").is_none());
-        } else {
-            assert_eq!(got["output_raw"], result["output_raw"]);
-        }
+        let expected = (!compact).then_some(&result["output_raw"]);
+        assert_eq!(got.get("output_raw"), expected);
     };
-    for option in [
-        json!({}),
-        json!({"omit_raw": true}),
-        json!({"wire": "compact"}),
+    for (option, compact) in [
+        (json!({}), false),
+        (json!({"omit_raw": false}), false),
+        (json!({"omit_raw": true}), true),
+        (json!({"wire": "compact"}), true),
     ] {
-        let compact = option != json!({});
         check(&home.ask("call", with(&read, option.clone())), compact);
 
         // A run of two proved reads, then serial items. The option applies to a line or just one item.
@@ -77,7 +74,12 @@ fn door_answer_meta_matches_legacy_log_format_for_done_held_refused_and_calls_ba
         {"call": call, "as": proof, "verb": "people.read_own", "place": home.place, "args": null}
     ]}));
     let answers = &batch["result"]["answers"];
+    assert_eq!(answers.as_array().unwrap().len(), 4);
     assert!(answers[0]["error"].is_object());
+    assert!(
+        answers[2]["error"]["data"]["receipt"].is_object(),
+        "{batch}"
+    );
     assert_eq!(answers[1]["result"]["output"], *home.first_person());
     assert_eq!(answers[3]["result"]["output"], seat.id, "{batch}");
     let stop = home.ask("stop", json!({}));
@@ -103,6 +105,7 @@ fn door_answer_meta_matches_legacy_log_format_for_done_held_refused_and_calls_ba
         ),
         ("stop", vec![("-", &stop)]),
     ];
+    let owner = format!("person {}", text(home.first_person()));
     let count: usize = requests.iter().map(|(_, calls)| 1 + calls.len()).sum();
     let mut lines = log[log.len() - count..].iter();
     for (method, calls) in requests {
@@ -110,7 +113,6 @@ fn door_answer_meta_matches_legacy_log_format_for_done_held_refused_and_calls_ba
         let mut fields = open.split(' ').skip(1);
         let accepted: u128 = fields.next().unwrap().parse().unwrap();
         let number: u64 = fields.next().unwrap().parse().unwrap();
-        let owner = format!("person {}", text(home.first_person()));
         let by = if method == "stop" { "-" } else { &owner };
         assert_eq!(open, &format!("door.open: {accepted} {number} owners {by}"));
         let mut at = None;
@@ -122,29 +124,20 @@ fn door_answer_meta_matches_legacy_log_format_for_done_held_refused_and_calls_ba
                 .get("result")
                 .unwrap_or_else(|| &answer["error"]["data"]);
             let receipt = &data["receipt"];
-            let mut suffix = String::new();
-            let did = if receipt.is_null() {
-                "-"
+            let mut expected = format!("door.call: {at} {number} {method} {verb} ");
+            if receipt.is_null() {
+                expected.push('-');
             } else {
+                let no_changes = receipt["changed"] == json!([]) && receipt["acts"] == json!([]);
+                expected.push_str(if no_changes { "read" } else { "act" });
                 let actor = &receipt["actor"];
-                let actor = format!(
-                    "{} {}",
-                    text(&actor["kind"]).to_lowercase(),
-                    text(&actor["id"])
-                );
-                if actor != by {
-                    suffix = format!(" {actor}");
+                assert_eq!(actor["kind"], "Person");
+                if actor["id"] != *home.first_person() {
+                    assert_eq!(actor["id"], seat.id);
+                    expected.push_str(&format!(" person {}", text(&seat.id)));
                 }
-                if receipt["changed"] == json!([]) && receipt["acts"] == json!([]) {
-                    "read"
-                } else {
-                    "act"
-                }
-            };
-            assert_eq!(
-                line,
-                &format!("door.call: {at} {number} {method} {verb} {did}{suffix}")
-            );
+            }
+            assert_eq!(line, &expected);
         }
     }
 }

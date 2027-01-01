@@ -1,9 +1,5 @@
-//! Listing the view slots of a place (`lens.slots`) at the WebSocket door: each standing slot with
-//! its pack, view and newest standing version (newest first), isolation by place and Grant power,
-//! cursor pagination (`after`, `count`, `more`), and zero writes (L2).
-
+use super::socket::Session;
 use core_pack_api::base::register::Name;
-use host_node::door::ws_client::Wire;
 use host_node::program::Linked;
 use pack_lens::forms::{LensFile, Slot};
 use pack_lens::verbs;
@@ -12,78 +8,35 @@ use pack_lens::wire::atom::{
 };
 use pack_lens::wire::generated_ui::GeneratedLens;
 use pack_lens::wire::wire_ids::LensAtomId;
-use proofs_host::program::{Seat, output, program_is, word, world};
+use proofs_host::program::{output, program_is, word, world};
 use proofs_host::seats::Served;
 use serde_json::{Value, json};
-use std::net::TcpStream;
 use std::sync::Arc;
 
-const MINUTE: u64 = 60_000;
-
-/// One caller connected to the loopback WebSocket door.
-struct Client {
-    seat: Seat,
-    wire: Wire<TcpStream>,
-    asked: u64,
-}
-
-impl Client {
-    fn open(home: &Served, seat: Seat) -> Client {
-        let wire = home.connect_ws(&seat, &home.ws_door(), Some("https://app.example"));
-        Client {
-            seat,
-            wire,
-            asked: 0,
-        }
+impl Session<'_> {
+    fn reply(&mut self, place: &Value, verb: Name, args: Value) -> Value {
+        self.ask(&json!({"place":place,"verb":verb,"args":args})).1
     }
 
-    fn call_reply(&mut self, home: &Served, place: &Value, verb: Name, args: Value) -> Value {
-        home.machine.later(MINUTE);
-        self.asked += 1;
-        let call = json!({"verb": verb, "args": args, "place": place}).to_string();
-        let raw = self
-            .wire
-            .call_reply(&self.seat.key(), self.asked, call.as_bytes())
-            .expect("the WebSocket door answers");
-        serde_json::from_slice(&raw).expect("a line of JSON")
-    }
-
-    #[track_caller]
-    fn call(&mut self, home: &Served, place: &Value, verb: Name, args: Value) -> Value {
-        output(self.call_reply(home, place, verb, args))
-    }
-
-    #[track_caller]
-    fn propose(
-        &mut self,
-        home: &Served,
-        place: &Value,
-        pack: &str,
-        view: &str,
-        words: &str,
-    ) -> Value {
-        self.call(home, place, verbs::PROPOSE, lens_file(pack, view, words))["version"].take()
-    }
-
-    #[track_caller]
-    fn withdraw(&mut self, home: &Served, place: &Value, version: &Value) {
-        self.call(home, place, verbs::WITHDRAW, json!({"version": version}));
+    fn propose(&mut self, place: &Value, pack: &str, view: &str, words: &str) -> Value {
+        let file = lens_file(pack, view, words);
+        let version = output(self.reply(place, verbs::PROPOSE, file))["version"].take();
+        assert!(!version.is_null());
+        json!({"pack":pack,"view":view,"version":version})
     }
 
     #[track_caller]
     fn slots(
         &mut self,
-        home: &Served,
         place: &Value,
         after: Option<&Value>,
         count: Option<u32>,
-    ) -> Value {
-        self.call(
-            home,
-            place,
-            verbs::SLOTS,
-            json!({"after": after, "count": count}),
-        )
+        slots: &[&Value],
+        more: bool,
+    ) {
+        let args = json!({"after":after,"count":count});
+        let page = output(self.reply(place, verbs::SLOTS, args));
+        assert_eq!(page, json!({"slots":slots,"more":more}));
     }
 }
 
@@ -134,59 +87,27 @@ fn lens_file(pack: &str, view: &str, words: &str) -> Value {
 fn two_slots_proposed_at_a_place_and_one_withdrawn_list_the_other_with_its_names_and_newest_version()
  {
     let home = served_with_lens();
-    let owner = home.owner_key("owner");
-    let alice = home.person("alice");
-    let bob = home.person("bob");
-    home.member(&alice);
-    home.member(&bob);
-    // The Gate binds no key on a connection that was asked for no later than enrolment.
-    home.machine.later(MINUTE);
-
-    let mut owner = Client::open(&home, owner);
-    let mut alice = Client::open(&home, alice);
-    let mut bob = Client::open(&home, bob);
-    let place = home.place.clone();
-
-    let _a1 = alice.propose(&home, &place, "notes", "ledger", "alice v1");
-    let b1 = bob.propose(&home, &place, "tasks", "board", "bob v1");
-    let a2 = alice.propose(&home, &place, "notes", "ledger", "alice v2");
-    let b2 = bob.propose(&home, &place, "tasks", "board", "bob v2");
-
-    // Both slots stand, newest standing version first, each once with its newest version.
-    assert_eq!(
-        alice.slots(&home, &place, None, None),
-        json!({
-            "slots": [
-                {"pack": "tasks", "view": "board", "version": b2},
-                {"pack": "notes", "view": "ledger", "version": a2},
-            ],
-            "more": false,
-        })
-    );
-
-    // Withdrawing only the newest version of Bob's slot leaves it standing with its older version.
-    owner.withdraw(&home, &place, &b2);
-    assert_eq!(
-        alice.slots(&home, &place, None, None),
-        json!({
-            "slots": [
-                {"pack": "notes", "view": "ledger", "version": a2},
-                {"pack": "tasks", "view": "board", "version": b1},
-            ],
-            "more": false,
-        })
-    );
-
-    // Withdrawing every remaining version of Bob's slot removes it; Alice's slot stands with its newest version.
-    owner.withdraw(&home, &place, &b1);
-    let expected = json!({
-        "slots": [
-            {"pack": "notes", "view": "ledger", "version": a2},
-        ],
-        "more": false,
+    let place = &home.place;
+    let mut owner = Session::connect(&home, &home.owner_key("owner"));
+    let [mut alice, mut bob] = ["alice", "bob"].map(|name| {
+        let seat = home.person(name);
+        home.member(&seat);
+        Session::connect(&home, &seat)
     });
-    assert_eq!(alice.slots(&home, &place, None, None), expected);
-    assert_eq!(bob.slots(&home, &place, None, None), expected);
+
+    let _a1 = alice.propose(place, "notes", "ledger", "alice v1");
+    let b1 = bob.propose(place, "tasks", "board", "bob v1");
+    let a2 = alice.propose(place, "notes", "ledger", "alice v2");
+    let b2 = bob.propose(place, "tasks", "board", "bob v2");
+    alice.slots(place, None, None, &[&b2, &a2], false);
+    let mut withdraw = |entry: &Value| {
+        output(owner.reply(place, verbs::WITHDRAW, json!({"version":entry["version"]})));
+    };
+    withdraw(&b2);
+    alice.slots(place, None, None, &[&a2, &b1], false);
+    withdraw(&b1);
+    alice.slots(place, None, None, &[&a2], false);
+    bob.slots(place, None, None, &[&a2], false);
 }
 
 #[test]
@@ -203,135 +124,67 @@ fn a_slot_at_another_place_is_not_listed_and_a_caller_who_may_not_list_is_refuse
     // at `place` (not `lens.list`).
     home.member_at(&outsider, &elsewhere);
     home.give(narrow.holder(), &["lens.render", "memory.read"]);
-    home.machine.later(MINUTE);
 
-    let mut owner = Client::open(&home, owner);
-    let mut outsider = Client::open(&home, outsider);
-    let mut narrow = Client::open(&home, narrow);
+    let mut owner = Session::connect(&home, &owner);
+    let mut outsider = Session::connect(&home, &outsider);
+    let mut narrow = Session::connect(&home, &narrow);
+    let here = owner.propose(&place, "notes", "secret-ledger", "in place");
+    let there = owner.propose(&elsewhere, "tasks", "other-board", "at another place");
+    owner.slots(&place, None, None, &[&here], false);
+    owner.slots(&elsewhere, None, None, &[&there], false);
+    outsider.slots(&elsewhere, None, None, &[&there], false);
 
-    let v_here = owner.propose(&home, &place, "notes", "secret-ledger", "in place");
-    let v_there = owner.propose(
-        &home,
-        &elsewhere,
-        "tasks",
-        "other-board",
-        "at another place",
-    );
-
-    // Each place lists only its own slot, never a slot proposed at another place.
-    assert_eq!(
-        owner.slots(&home, &place, None, None),
-        json!({
-            "slots": [{"pack": "notes", "view": "secret-ledger", "version": v_here}],
-            "more": false,
-        })
-    );
-    assert_eq!(
-        owner.slots(&home, &elsewhere, None, None),
-        json!({
-            "slots": [{"pack": "tasks", "view": "other-board", "version": v_there}],
-            "more": false,
-        })
-    );
-    // `outsider` may read at `elsewhere` and sees only `elsewhere`'s slot.
-    assert_eq!(
-        outsider.slots(&home, &elsewhere, None, None),
-        json!({
-            "slots": [{"pack": "tasks", "view": "other-board", "version": v_there}],
-            "more": false,
-        })
-    );
-
-    // Neither `outsider` nor `narrow` may call `lens.list` at `place`; both are refused on
-    // `lens.slots` with the exact word `lens.list` refuses with, disclosing no slot name.
-    let list_args =
-        json!({"slot": {"pack": "notes", "view": "secret-ledger"}, "after": null, "count": null});
+    let args = json!({"slot":{"pack":"notes","view":"secret-ledger"},"after":null,"count":null});
     for caller in [&mut outsider, &mut narrow] {
-        let list_reply = caller.call_reply(&home, &place, verbs::LIST, list_args.clone());
-        let slots_reply = caller.call_reply(
-            &home,
-            &place,
-            verbs::SLOTS,
-            json!({"after": null, "count": null}),
-        );
-        let list_word = word(&list_reply);
-        let slots_word = word(&slots_reply);
-        assert_eq!(list_word, "grant.missing_power", "{list_reply}");
-        assert_eq!(slots_word, list_word, "{slots_reply}");
-        assert!(
-            !slots_reply.to_string().contains("secret-ledger"),
-            "{slots_reply}"
-        );
+        let list = caller.reply(&place, verbs::LIST, args.clone());
+        let slots = caller.reply(&place, verbs::SLOTS, json!({"after":null,"count":null}));
+        assert_eq!(word(&list), "grant.missing_power", "{list}");
+        assert_eq!(word(&slots), word(&list), "{slots}");
+        assert!(!slots.to_string().contains("secret-ledger"), "{slots}");
     }
 }
 
 #[test]
 fn a_count_of_one_over_two_slots_says_more_and_the_read_on_hands_the_second() {
     let home = served_with_lens();
-    let place = home.place.clone();
-    let owner = home.owner_key("owner");
-    let alice = home.person("alice");
-    home.member(&alice);
-    home.machine.later(MINUTE);
-
-    let mut owner = Client::open(&home, owner);
-    let mut alice = Client::open(&home, alice);
-
-    let v1 = alice.propose(&home, &place, "notes", "older", "first slot");
-    let v2 = owner.propose(&home, &place, "tasks", "newer", "second slot");
-
-    let page1 = alice.slots(&home, &place, None, Some(1));
-    assert_eq!(
-        page1,
-        json!({
-            "slots": [{"pack": "tasks", "view": "newer", "version": v2}],
-            "more": true,
-        })
-    );
-
-    let page2 = alice.slots(&home, &place, Some(&v2), Some(1));
-    assert_eq!(
-        page2,
-        json!({
-            "slots": [{"pack": "notes", "view": "older", "version": v1}],
-            "more": false,
-        })
-    );
-
-    let past = alice.slots(&home, &place, Some(&v1), Some(1));
-    assert_eq!(past, json!({"slots": [], "more": false}));
+    let place = &home.place;
+    let seat = home.person("alice");
+    home.member(&seat);
+    let mut owner = Session::connect(&home, &home.owner_key("owner"));
+    let mut alice = Session::connect(&home, &seat);
+    let first = alice.propose(place, "notes", "older", "first slot");
+    let last = owner.propose(place, "tasks", "newer", "second slot");
+    alice.slots(place, None, Some(1), &[&last], true);
+    alice.slots(place, Some(&last["version"]), Some(1), &[&first], false);
+    alice.slots(place, Some(&first["version"]), Some(1), &[], false);
 }
 
 #[test]
 fn the_slots_read_writes_nothing() {
     let mut home = served_with_lens();
-    let place = home.place.clone();
-    let empty_place = world();
-    let owner_seat = home.owner_key("owner");
-    let alice_seat = home.person("alice");
-    home.member(&alice_seat);
-    home.machine.later(MINUTE);
-
-    let mut owner = Client::open(&home, owner_seat.clone());
-    let mut alice = Client::open(&home, alice_seat.clone());
-
-    let v1 = alice.propose(&home, &place, "notes", "ledger", "first");
-    let v2 = owner.propose(&home, &place, "tasks", "board", "second");
+    let owner = home.owner_key("owner");
+    let alice = home.person("alice");
+    home.member(&alice);
+    let first = Session::connect(&home, &alice).propose(&home.place, "notes", "ledger", "first");
+    let last = Session::connect(&home, &owner).propose(&home.place, "tasks", "board", "second");
 
     // Let the tick acknowledge both proposals before measuring commits from reads.
-    drop(owner);
-    drop(alice);
     let host = home.stop();
+    let deadline = std::time::Instant::now() + proofs_host::program::PATIENCE;
     loop {
         let report = host.tick(core_gate::tick::TickBudget::default());
         if !report.more && !host.gate().owes_work() {
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "proposals did not settle"
+        );
     }
     home.serve();
-    let mut owner = Client::open(&home, owner_seat);
-    let mut alice = Client::open(&home, alice_seat);
-
+    let mut owner = Session::connect(&home, &owner);
+    let mut alice = Session::connect(&home, &alice);
+    let place = &home.place;
     let verbs_list = home.owner("pack.list_verbs", Value::Null);
     let slots_verb = verbs_list
         .as_array()
@@ -342,79 +195,27 @@ fn the_slots_read_writes_nothing() {
     assert_eq!(slots_verb["writes"], false);
     assert_eq!(slots_verb["power"], verbs::LIST.as_str());
 
-    let commit_before = home.ask("status", json!({}))["result"]["commit"].clone();
-    let list_notes_before = owner.call(
-        &home,
-        &place,
-        verbs::LIST,
-        json!({"slot": {"pack": "notes", "view": "ledger"}, "after": null, "count": null}),
-    );
-    let list_tasks_before = owner.call(
-        &home,
-        &place,
-        verbs::LIST,
-        json!({"slot": {"pack": "tasks", "view": "board"}, "after": null, "count": null}),
-    );
-    let render_before = owner.call(
-        &home,
-        &place,
-        verbs::RENDER,
-        json!({"what": {"Slot": {"pack": "notes", "view": "ledger"}}, "surface": ""}),
-    );
-
-    // Read across full page, paged cursor, empty place, and both Owner and Member callers.
-    assert_eq!(
-        owner.slots(&home, &place, None, None)["slots"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
-    assert_eq!(owner.slots(&home, &place, None, Some(1))["more"], true);
-    assert_eq!(
-        owner.slots(&home, &place, Some(&v2), Some(1))["slots"][0]["version"],
-        v1
-    );
-    assert_eq!(
-        owner.slots(&home, &empty_place, None, None),
-        json!({"slots": [], "more": false})
-    );
-    assert_eq!(
-        alice.slots(&home, &place, None, None)["slots"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
-
-    let commit_after = home.ask("status", json!({}))["result"]["commit"].clone();
-    assert_eq!(
-        commit_after, commit_before,
-        "lens.slots leaves no row and advances no commit"
-    );
-    assert_eq!(
-        owner.call(
-            &home,
-            &place,
-            verbs::LIST,
-            json!({"slot": {"pack": "notes", "view": "ledger"}, "after": null, "count": null}),
-        ),
-        list_notes_before
-    );
-    assert_eq!(
-        owner.call(
-            &home,
-            &place,
-            verbs::LIST,
-            json!({"slot": {"pack": "tasks", "view": "board"}, "after": null, "count": null}),
-        ),
-        list_tasks_before
-    );
-    assert_eq!(
-        owner.call(
-            &home,
-            &place,
-            verbs::RENDER,
-            json!({"what": {"Slot": {"pack": "notes", "view": "ledger"}}, "surface": ""}),
-        ),
-        render_before
-    );
+    let observed = |owner: &mut Session<'_>| {
+        let commit = home.ask("status", json!({}))["result"]["commit"].take();
+        assert!(!commit.is_null());
+        let notes = json!({"pack":"notes","view":"ledger"});
+        let tasks = json!({"pack":"tasks","view":"board"});
+        let lists = [&notes, &tasks].map(|slot| {
+            let args = json!({"slot":slot,"after":null,"count":null});
+            output(owner.reply(place, verbs::LIST, args))
+        });
+        let args = json!({"what":{"Slot":notes},"surface":""});
+        (
+            commit,
+            lists,
+            output(owner.reply(place, verbs::RENDER, args)),
+        )
+    };
+    let before = observed(&mut owner);
+    owner.slots(place, None, None, &[&last, &first], false);
+    owner.slots(place, None, Some(1), &[&last], true);
+    owner.slots(place, Some(&last["version"]), Some(1), &[&first], false);
+    owner.slots(&world(), None, None, &[], false);
+    alice.slots(place, None, None, &[&last, &first], false);
+    assert_eq!(observed(&mut owner), before);
 }

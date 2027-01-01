@@ -2,12 +2,34 @@
 
 #[path = "node_suite_e/code_run_answers.rs"]
 mod code_run_answers;
+#[path = "checker/diagnostics.rs"]
+mod diagnostics;
 
 use core_base::register::Name;
 use core_pack_api::runner::{GuestStep, ImportAnswer, InProgramGuest};
 use host_node::fenced_code::GUEST_TRAPPED;
 use proofs_host::javascript::guest;
+use proofs_host::program::with;
 use serde_json::{Value, json};
+
+const FUEL: u64 = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+
+#[track_caller]
+fn imported(step: GuestStep, verb: Name) -> Vec<u8> {
+    let GuestStep::Import { import, args } = step else {
+        panic!("expected {verb:?}, got {step:?}");
+    };
+    assert_eq!(import, verb);
+    args
+}
+
+#[track_caller]
+fn finished(step: GuestStep) -> Vec<u8> {
+    let GuestStep::Done { output } = step else {
+        panic!("expected completion, got {step:?}");
+    };
+    output
+}
 
 fn trapped(mut js: Box<dyn InProgramGuest>, answer: Option<ImportAnswer>) -> String {
     assert_eq!(
@@ -38,11 +60,8 @@ fn uncaught_denied_verb_reports_verb_name_and_refusal_word() {
     ] {
         let mut js = guest(call);
         assert_eq!(
-            js.step(None, &mut 0),
-            GuestStep::Import {
-                import: Name::new("notes.archive"),
-                args: b"{}".to_vec()
-            }
+            imported(js.step(None, &mut 0), Name::new("notes.archive")),
+            b"{}"
         );
         let refused = ImportAnswer::Refused {
             word: Name::new("grant.missing_power"),
@@ -60,10 +79,9 @@ fn uncaught_denied_verb_reports_verb_name_and_refusal_word() {
 #[test]
 fn syntax_error_reports_actionable_diagnostic_text() {
     let text = trapped(guest("const ok = 1;\nconst bad = ;"), None);
-    let message = text.strip_prefix("SyntaxError: ").unwrap_or_default();
     assert!(
-        message
-            .split_once(" (at line 2:")
+        text.strip_prefix("SyntaxError: ")
+            .and_then(|message| message.split_once(" (at line 2:"))
             .is_some_and(|(why, _)| !why.is_empty()),
         "{text}"
     );
@@ -104,28 +122,18 @@ fn pages_sdk_facade_forwards_verbs_through_gate_call_verb() {
     .into_iter()
     .enumerate()
     {
-        assert_eq!(
-            js.step(answer, &mut 0),
-            GuestStep::Import {
-                import: Name::new(verb),
-                args: format!(r#"{{"n":{n}}}"#).into_bytes(),
-            }
-        );
+        let args = imported(js.step(answer, &mut 0), Name::new(verb));
+        assert_eq!(args, format!(r#"{{"n":{n}}}"#).as_bytes());
         answer = Some(ImportAnswer::Answered {
             output: (n + 1).to_string().into_bytes(),
         });
     }
-    assert_eq!(
-        js.step(answer, &mut 0),
-        GuestStep::Done {
-            output: b"10".to_vec()
-        }
-    );
+    assert_eq!(finished(js.step(answer, &mut 0)), b"10");
 }
 
 #[test]
 fn verb_with_top_level_var_pages_parses_and_runs_cleanly() {
-    let fence = proofs_host::javascript::fence(core_machine::CODE_GUEST_BUDGET_DEFAULT as u64);
+    let fence = proofs_host::javascript::fence(FUEL);
     let load = |name, source: &[u8]| {
         // The Gate's sandboxed_input frame: pack tag, verb name, arguments.
         let input = postcard::to_allocvec(&(0xff_u8, Name::new(name), b"".as_slice())).unwrap();
@@ -135,37 +143,34 @@ fn verb_with_top_level_var_pages_parses_and_runs_cleanly() {
     // The loader takes output from finish, not the verb's return value.
     let source = b"finish(verb); var pages = 42; return pages;";
     let mut local = load("example.local", source);
-    assert_eq!(
-        local.step(None, &mut 0),
-        GuestStep::Done {
-            output: b"example.local".to_vec()
-        }
-    );
+    assert_eq!(finished(local.step(None, &mut 0)), b"example.local");
 
     let mut sdk = load("example.sdk", b"finish(await pages.preview({}));");
-    assert_eq!(
-        sdk.step(None, &mut 0),
-        GuestStep::Import {
-            import: Name::new("artifacts.page.read"),
-            args: b"{}".to_vec()
-        }
-    );
+    let args = imported(sdk.step(None, &mut 0), Name::new("artifacts.page.read"));
+    assert_eq!(args, b"{}");
     let answer = ImportAnswer::Answered {
         output: b"42".to_vec(),
     };
-    assert_eq!(
-        sdk.step(Some(answer), &mut 0),
-        GuestStep::Done {
-            output: b"42".to_vec()
-        }
-    );
+    assert_eq!(finished(sdk.step(Some(answer), &mut 0)), b"42");
 }
 
-/// The same single upload as the live failure, through the default-fuel guest.
-/// Check the bytes at the import, not just that the guest reached a call.
+// 318492 bytes reproduces the original failure at default fuel.
+#[track_caller]
+fn single_call<T: serde::de::DeserializeOwned>(code: &str, verb: &'static str, output: Value) -> T {
+    let mut js = guest(code);
+    let args = imported(js.step(None, &mut 0), Name::new(verb));
+    let answer = ImportAnswer::Answered {
+        output: serde_json::to_vec(&output).unwrap(),
+    };
+    assert_eq!(finished(js.step(Some(answer), &mut 0)), b"true");
+    serde_json::from_slice(&args).unwrap()
+}
+
 #[test]
 fn large_artifact_uploads_reach_the_gate_once_with_the_original_bytes() {
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    use pack_artifacts::forms::Upload;
 
     const SIZE: usize = 318_492;
     let cycle: Vec<u8> = (0..=255).collect();
@@ -203,16 +208,17 @@ fn large_artifact_uploads_reach_the_gate_once_with_the_original_bytes() {
             const result = await {call}(file);
             finish(result.version === 1 && file.bytes === bytes);"#
         );
-        let (result, calls) = ran(&code, |_, _| json!({"version": 1}));
-        assert_eq!(result, Ok(json!(true)), "{call} ({size} bytes)");
-        assert_eq!(calls.len(), 1);
-        let (verb, args) = &calls[0];
-        assert_eq!(verb, "artifacts.upload");
-        assert_eq!(args["name"], "file.bin");
-        assert_eq!(args["media_type"], "application/octet-stream");
-        let sent = args["bytes"].as_array().unwrap();
-        assert_eq!(sent.len(), size);
-        assert!(sent.iter().zip(pattern.iter().cycle()).all(|(n, b)| n == b));
+        let args: Upload = single_call(&code, "artifacts.upload", json!({"version":1}));
+        assert!(args.file.is_none() && args.made_from.is_none() && args.fork_from.is_none());
+        assert_eq!(args.name, "file.bin");
+        assert_eq!(args.media_type, "application/octet-stream");
+        assert_eq!(args.bytes.len(), size, "{call}");
+        assert!(
+            args.bytes
+                .iter()
+                .zip(pattern.iter().cycle())
+                .all(|(n, b)| n == b)
+        );
     }
 }
 
@@ -229,16 +235,13 @@ fn streaming_a_byte_array_never_truncates_invalid_entries() {
 
 #[test]
 fn large_revision_text_reaches_the_form_as_text() {
-    let (result, calls) = ran(
+    let args: Value = single_call(
         r#"const text = '雪'.repeat(400000);
         const blocks = [{id:'a', text}, {id:'b', text:'tail'}];
         finish(await pages.revise({blocks}));"#,
-        |_, _| json!(true),
+        "artifacts.revise",
+        json!(true),
     );
-    assert_eq!(result, Ok(json!(true)));
-    assert_eq!(calls.len(), 1);
-    let (verb, args) = &calls[0];
-    assert_eq!(verb, "artifacts.revise");
     let blocks = &args["blocks"];
     assert!(blocks[0]["text"] == "雪".repeat(400_000));
     assert_eq!(blocks[1]["text"], "tail");
@@ -246,7 +249,7 @@ fn large_revision_text_reaches_the_form_as_text() {
 
 #[test]
 fn oversize_javascript_input_reports_the_limit_and_how_to_avoid_it() {
-    let fence = proofs_host::javascript::fence(core_machine::CODE_GUEST_BUDGET_DEFAULT as u64);
+    let fence = proofs_host::javascript::fence(FUEL);
     let input = vec![b'x'; (1 << 20) + 1];
     let js = fence.load(b"finish(input)", &input, &mut 0).unwrap();
     let text = trapped(js, None);
@@ -269,8 +272,6 @@ fn cm3_fenced_js_eight_mib_bytes_roundtrip_via_handles_and_enforces_cap() {
     use core_gate_bodies::core_body::part_b::replica::{EXPORT, IMPORT, ImportArgs};
     use ring::digest::{SHA256, digest};
 
-    // Use the laboratory's real core forms: files are Vec<u8> fields and
-    // the archive is a raw byte answer. Neither import executes a body.
     let mut js = guest(
         r#"
         const size = 8 << 20;
@@ -311,41 +312,28 @@ fn cm3_fenced_js_eight_mib_bytes_roundtrip_via_handles_and_enforces_cap() {
             back:roundtrip.chunks[0].sha256, text, found:more.matches[0].start, count, error});
     "#,
     );
-    let GuestStep::Import { import, args } = js.step(None, &mut 0) else {
-        panic!("upload failed: {:?}", js.trap_text());
-    };
-    assert_eq!(import, IMPORT);
+    let args = imported(js.step(None, &mut 0), IMPORT);
     let mut files = postcard::from_bytes::<ImportArgs>(&args).unwrap().files;
-    assert_eq!(files["tiny"], [0, 128, 255]);
+    assert_eq!(files.remove("tiny").unwrap(), [0, 128, 255]);
     let data = files.remove("large").unwrap();
-    let mut expected = vec![0; 8 << 20];
-    expected[0] = 65;
-    *expected.last_mut().unwrap() = 255;
-    assert_eq!(data.len(), expected.len());
-    assert!(data == expected);
-    let checks: Vec<_> = expected
+    assert!(files.is_empty());
+    const SIZE: usize = 8 << 20;
+    assert_eq!(data.len(), SIZE);
+    assert_eq!((data[0], data[SIZE - 1]), (65, 255));
+    assert!(data[1..SIZE - 1].iter().all(|&b| b == 0));
+    let checks: Vec<_> = data
         .chunks(2 << 20)
         .map(|chunk| core_base::hex::encode(digest(&SHA256, chunk).as_ref()))
         .collect();
     let ack = ImportAnswer::Answered { output: Vec::new() };
-    assert_eq!(
-        js.step(Some(ack), &mut 0),
-        GuestStep::Import {
-            import: EXPORT,
-            args: Vec::new()
-        }
-    );
+    assert!(imported(js.step(Some(ack), &mut 0), EXPORT).is_empty());
     let answer = ImportAnswer::Answered { output: data };
-    let result = js.step(Some(answer), &mut 0);
-    let GuestStep::Done { output } = result else {
-        panic!("{result:?}: {:?}", js.trap_text());
-    };
-    let r: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(r["size"], expected.len());
-    assert_eq!(r["n"], expected.len());
-    assert_eq!(r["checks"], serde_json::json!(checks));
-    assert_eq!(r["head"], serde_json::json!([65, 0]));
-    assert_eq!(r["tail"], serde_json::json!([0, 255]));
+    let r: Value = serde_json::from_slice(&finished(js.step(Some(answer), &mut 0))).unwrap();
+    assert_eq!(r["size"], SIZE);
+    assert_eq!(r["n"], SIZE);
+    assert_eq!(r["checks"], json!(checks));
+    assert_eq!(r["head"], json!([65, 0]));
+    assert_eq!(r["tail"], json!([0, 255]));
     assert_eq!(r["back"], checks[0]);
     assert_eq!(r["text"], "雪🌱");
     assert_eq!(r["found"], 5);
@@ -371,10 +359,8 @@ fn cm3_fenced_js_deep_recursion_is_catchable_and_traps_always_have_text() {
     "#,
     );
     assert_eq!(
-        js.step(None, &mut 0),
-        GuestStep::Done {
-            output: b"InternalError: stack overflow".to_vec()
-        }
+        finished(js.step(None, &mut 0)),
+        b"InternalError: stack overflow"
     );
 
     let text = trapped(guest(&" ".repeat((1 << 20) + 1)), None);
@@ -386,7 +372,10 @@ fn cm3_fenced_js_deep_recursion_is_catchable_and_traps_always_have_text() {
     // A JSON string (not a byte array) larger than linear memory fails
     // in the Wasmtime bridge, outside the loader's JavaScript catch.
     let mut js = guest("await oneiron.example.text({});");
-    assert!(matches!(js.step(None, &mut 0), GuestStep::Import { .. }));
+    assert_eq!(
+        imported(js.step(None, &mut 0), Name::new("example.text")),
+        b"{}"
+    );
     let mut output = vec![b'x'; 33 << 20];
     output[0] = b'"';
     *output.last_mut().unwrap() = b'"';
@@ -396,14 +385,35 @@ fn cm3_fenced_js_deep_recursion_is_catchable_and_traps_always_have_text() {
     assert!(text.len() <= 64 * 1024);
 }
 
-#[test]
-fn cm3_fenced_js_deep_oneiron_proxy_and_consistent_id_view() {
+fn projected(code: &str, imports: &[(&'static str, &[u8])]) -> Vec<u8> {
     use host_node::fenced_js::QuickJs;
     use std::sync::Arc;
 
-    // Supply a distinguishable model projection at the fence's public seam.
     let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| Some("m1".into())));
-    for (view, expected) in [(r#", "model""#, "m1"), ("", "whole")] {
+    let mut fuel = FUEL;
+    let mut js = fence.load(code.as_bytes(), b"", &mut fuel).unwrap();
+    let mut answer = None;
+    for &(verb, args) in imports {
+        assert_eq!(
+            imported(js.step(answer, &mut fuel), Name::new(verb)),
+            args,
+            "{verb}"
+        );
+        answer = Some(ImportAnswer::Answered {
+            output: br#""whole""#.to_vec(),
+        });
+    }
+    finished(js.step(answer, &mut fuel))
+}
+
+const VIEWS: [(&str, &str); 2] = [(r#", "model""#, "m1"), ("", "whole")];
+
+#[test]
+fn cm3_fenced_js_deep_oneiron_proxy_and_consistent_id_view() {
+    let post = ("talk.turn.post", b"{}".as_slice());
+    let page = ("artifacts.page.read", b"{}".as_slice());
+    let calls = [post, page, post, post, post, page, post];
+    for (view, expected) in VIEWS {
         let code = r#"const post = async (x) => globalThis.__callVerb("talk.turn.post", xVIEW);
             var __codeModePreamble = 2; await (async () => {
                 for (const p of [oneiron, oneiron.talk.turn, oneiron.talk.turn.post]) {
@@ -418,223 +428,148 @@ fn cm3_fenced_js_deep_oneiron_proxy_and_consistent_id_view() {
                     await __callVerb("talk.turn.post", {}, "whole")]);
             })();"#
             .replace("VIEW", view);
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let mut js = fence.load(code.as_bytes(), b"", &mut fuel).unwrap();
-        let mut answer = None;
-        let post = "talk.turn.post";
-        let page = "artifacts.page.read";
-        for verb in [post, page, post, post, post, page, post] {
-            assert_eq!(
-                js.step(answer, &mut fuel),
-                GuestStep::Import {
-                    import: Name::new(verb),
-                    args: b"{}".to_vec()
-                }
-            );
-            answer = Some(ImportAnswer::Answered {
-                output: br#""whole""#.to_vec(),
-            });
-        }
         let ids = [
             expected, expected, expected, expected, "whole", "m1", "whole",
         ];
-        assert_eq!(
-            js.step(answer, &mut fuel),
-            GuestStep::Done {
-                output: serde_json::to_vec(&ids).unwrap()
-            }
-        );
+        assert_eq!(projected(&code, &calls), serde_json::to_vec(&ids).unwrap());
     }
 }
 
 #[test]
 fn cm3_fix_hold_callback_map_preserves_model_view_and_explicit_overrides() {
-    use host_node::fenced_js::QuickJs;
-    use std::sync::Arc;
-
-    let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| Some("m1".into())));
-    let run_case = |code: &str, expected_verbs: &[&'static str]| -> serde_json::Value {
-        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-        let mut js = fence.load(code.as_bytes(), b"", &mut fuel).unwrap();
-        let mut answer = None;
-        for &verb in expected_verbs {
-            match js.step(answer, &mut fuel) {
-                GuestStep::Import { import, .. } => assert_eq!(import, Name::new(verb)),
-                other => panic!(
-                    "expected import {verb}, got {other:?}: {:?}",
-                    js.trap_text()
-                ),
-            }
-            answer = Some(ImportAnswer::Answered {
-                output: br#""whole""#.to_vec(),
-            });
-        }
-        match js.step(answer, &mut fuel) {
-            GuestStep::Done { output } => serde_json::from_slice(&output).unwrap(),
-            other => panic!("expected done, got {other:?}: {:?}", js.trap_text()),
-        }
-    };
-
-    let find = "notes.find";
-    let page = "artifacts.page.read";
-
-    // model_ids: true run — Array.prototype.map passes numeric indices (0, 1) as the second
-    // argument `view`; non-view values must fall back to `__defaultView` ("model"), while
-    // explicit "whole" and "model" overrides stay honored.
-    let model_run = r#"const find = async (x) => globalThis.__callVerb("notes.find", x, "model");
-        var __codeModePreamble = 2; await (async () => {
-            const items = [{words: "a"}, {words: "b"}];
-            const direct = await oneiron.notes.find({words: "a"});
-            const mappedProxy = await Promise.all(items.map(oneiron.notes.find));
-            const mappedPages = await Promise.all(items.map(pages.preview));
-            const fallbackNonViews = [
-                await oneiron.notes.find({words: "a"}, 0),
-                await oneiron.notes.find({words: "a"}, null),
-                await oneiron.notes.find({words: "a"}, {}),
-                await oneiron.notes.find({words: "a"}, "other"),
-            ];
-            const explicitWhole = [
-                await oneiron.notes.find({words: "a"}, "whole"),
-                await pages.preview({words: "a"}, "whole"),
-                await oneiron.call("notes.find", {words: "a"}, "whole"),
-            ];
-            const explicitModel = await oneiron.notes.find({words: "a"}, "model");
-            finish({
-                direct, mappedProxy, mappedPages, fallbackNonViews, explicitWhole, explicitModel,
-            });
-        })();"#;
-    let model_result = run_case(
-        model_run,
-        &[
-            find, find, find, page, page, find, find, find, find, find, page, find, find,
-        ],
-    );
-    assert_eq!(model_result["direct"], "m1");
-    assert_eq!(model_result["mappedProxy"], serde_json::json!(["m1", "m1"]));
-    assert_eq!(model_result["mappedPages"], serde_json::json!(["m1", "m1"]));
-    assert_eq!(
-        model_result["fallbackNonViews"],
-        serde_json::json!(["m1", "m1", "m1", "m1"])
-    );
-    assert_eq!(
-        model_result["explicitWhole"],
-        serde_json::json!(["whole", "whole", "whole"])
-    );
-    assert_eq!(model_result["explicitModel"], "m1");
-
-    // model_ids: false (whole) run — map callbacks and invalid views stay "whole",
-    // while explicit "model" override returns short model IDs.
-    let whole_run = r#"const find = async (x) => globalThis.__callVerb("notes.find", x);
-        var __codeModePreamble = 2; await (async () => {
-            const items = [{words: "a"}, {words: "b"}];
-            const mappedProxy = await Promise.all(items.map(oneiron.notes.find));
-            const fallbackOther = await oneiron.notes.find({words: "a"}, "other");
-            const explicitModel = [
-                await oneiron.notes.find({words: "a"}, "model"),
-                await pages.preview({words: "a"}, "model"),
-                await oneiron.call("notes.find", {words: "a"}, "model"),
-            ];
-            finish({mappedProxy, fallbackOther, explicitModel});
-        })();"#;
-    let whole_result = run_case(whole_run, &[find, find, find, find, page, find]);
-    assert_eq!(
-        whole_result["mappedProxy"],
-        serde_json::json!(["whole", "whole"])
-    );
-    assert_eq!(whole_result["fallbackOther"], "whole");
-    assert_eq!(
-        whole_result["explicitModel"],
-        serde_json::json!(["m1", "m1", "m1"])
-    );
+    // Array.map supplies an index as the second argument. It must not override the default view.
+    let a = br#"{"words":"a"}"#.as_slice();
+    let b = br#"{"words":"b"}"#.as_slice();
+    let find = ("notes.find", a);
+    let page = ("artifacts.page.read", a);
+    let calls = [
+        find,
+        find,
+        ("notes.find", b),
+        page,
+        ("artifacts.page.read", b),
+        find,
+        find,
+        find,
+        find,
+        find,
+        page,
+        find,
+        find,
+        page,
+        find,
+    ];
+    for (view, expected) in VIEWS {
+        let code = r#"const find = async (x) => globalThis.__callVerb("notes.find", xVIEW);
+            var __codeModePreamble = 2; await (async () => {
+                const items = [{words:"a"}, {words:"b"}], first = items[0];
+                const direct = await oneiron.notes.find(first);
+                const mappedProxy = await Promise.all(items.map(oneiron.notes.find));
+                const mappedPages = await Promise.all(items.map(pages.preview));
+                const fallback = [];
+                for (const v of [0, null, {}, "other"]) fallback.push(await oneiron.notes.find(first, v));
+                const overrides = [];
+                for (const v of ["whole", "model"]) overrides.push([
+                    await oneiron.notes.find(first, v), await pages.preview(first, v),
+                    await oneiron.call("notes.find", first, v)
+                ]);
+                finish({direct, mappedProxy, mappedPages, fallback, overrides});
+            })();"#.replace("VIEW", view);
+        let result: Value = serde_json::from_slice(&projected(&code, &calls)).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "direct": expected,
+                "mappedProxy": [expected, expected],
+                "mappedPages": [expected, expected],
+                "fallback": [expected, expected, expected, expected],
+                "overrides": [["whole", "whole", "whole"], ["m1", "m1", "m1"]]
+            })
+        );
+    }
 }
 
 #[test]
 fn cm3_fix_hold_all_recursion_forms_are_catchable_and_recover() {
-    let mut js = guest(
-        r#"
-        function catchOverflow(fn) {
-            try {
-                fn();
-                return "no-throw";
-            } catch (e) {
-                return `${e.name}: ${e.message}`;
-            }
-        }
-        // 1. Direct self-recursion
-        function direct(n) { return 1 + direct(n + 1); }
-        // 2. Object method and class method recursion
-        const obj = { f(n) { return 1 + obj.f(n + 1); } };
-        class Walker { walk(n) { return 1 + this.walk(n + 1); } }
-        // 3. Mutual recursion (concise arrow bodies)
-        const a = n => b(n + 1), b = n => a(n + 1);
-        // 4. Post-declaration assigned function
-        let assigned;
-        assigned = n => 1 + assigned(n + 1);
-        // Nested concise arrows and bounded recursion after catching overflows
-        const add = x => y => x + y;
-        function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
-
-        const results = {
-            direct: catchOverflow(() => direct(0)),
-            method: catchOverflow(() => obj.f(0)),
-            classMethod: catchOverflow(() => new Walker().walk(0)),
-            mutual: catchOverflow(() => a(0)),
-            assigned: catchOverflow(() => assigned(0)),
-            recoveredSum: sum(200),
-            nestedArrow: add(19)(23),
-        };
-        finish(results);
-        "#,
-    );
-    let GuestStep::Done { output } = js.step(None, &mut 0) else {
-        panic!("recursion test failed: {:?}", js.trap_text());
-    };
-    let r: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    for form in ["direct", "method", "classMethod", "mutual", "assigned"] {
-        assert_eq!(
-            r[form], "InternalError: stack overflow",
-            "form {form} failed: {r}"
+    for (declarations, trigger) in [
+        ("function f(n){return 1 + f(n+1);}", "f(0)"),
+        ("const o={f(n){return 1 + o.f(n+1);}};", "o.f(0)"),
+        (
+            "class C { walk(n){return 1 + this.walk(n+1);} }",
+            "new C().walk(0)",
+        ),
+        ("const a=n=>b(n+1), b=n=>a(n+1);", "a(0)"),
+        ("let f; f=n=>1+f(n+1);", "f(0)"),
+        (
+            "class C { walk(n: number): number {return 1 + this.walk(n+1);} }",
+            "new C().walk(0)",
+        ),
+        ("async function f(){ return f() }", "await f()"),
+        ("async function f(){ await f() }", "await f()"),
+        ("const f = async () => f();", "await f()"),
+        ("function f(n){ function g(){} return f(n+1) }", "f(0)"),
+        (r#""use strict"; function f(n){ return f(n+1) }"#, "f(0)"),
+        ("function f(x=f()){return x}", "f()"),
+        ("function f(x=f()){}", "f()"),
+        ("const f = (x=f()) => x;", "f()"),
+        ("const f = (x=f()) => 1;", "f()"),
+        ("function f({a=f()}={}) {}", "f()"),
+        ("class C { m(x=this.m()){ return x } }", "new C().m()"),
+        ("class C { x = new C(); }", "new C()"),
+        ("class C { x = new C; }", "new C"),
+        ("class C { #x = new C(); }", "new C()"),
+        (
+            r#"const o = Object.create(null);
+                function g() { return o.x; }
+                Object.defineProperty(o,"x",Object.fromEntries([["get",g]]));"#,
+            "void o.x",
+        ),
+        (
+            r#"const g=()=>x;
+                Object.defineProperty(globalThis,"x",Object.fromEntries([["get",g]]));"#,
+            "void x",
+        ),
+        (
+            r#"const it=Object.create(null);
+                function iter(){ const [a]=it; return a; }
+                Object.defineProperty(it,Symbol.iterator,Object.fromEntries([["value",iter]]));"#,
+            "const [a] = it; void a",
+        ),
+    ] {
+        let script = format!(
+            r#"
+            {declarations}
+            function sum(n) {{ return n ? n + sum(n-1) : 0; }}
+            const add = x => y => x + y;
+            try {{ {trigger}; }} catch(e) {{
+                finish(JSON.stringify([e.name, e.message, sum(200), add(19)(23)]));
+            }}
+        "#
         );
+        let mut js = guest(&script);
+        let result = finished(js.step(None, &mut 0));
+        assert_eq!(
+            String::from_utf8(result).unwrap(),
+            r#"["InternalError","stack overflow",20100,42]"#,
+            "{script}"
+        );
+        assert!(js.trap_text().is_none(), "{script}");
     }
-    assert_eq!(r["recoveredSum"], 20100, "{r}");
-    assert_eq!(r["nestedArrow"], 42, "{r}");
 
-    // TypeScript typed class method recursion is caught cleanly after TS stripping.
-    let mut ts = guest(
-        r#"
-        class TypedWalker {
-            walk(n: number): number { return 1 + this.walk(n + 1); }
-        }
-        try {
-            new TypedWalker().walk(0);
-            finish("no-throw");
-        } catch (e) {
-            finish(String(e));
-        }
-        "#,
-    );
-    assert_eq!(
-        ts.step(None, &mut 0),
-        GuestStep::Done {
-            output: b"InternalError: stack overflow".to_vec()
-        }
-    );
-
-    // Line numbers in thrown errors and stack traces remain accurate (zero added newlines).
     let thrown = trapped(
-        guest(concat!(
-            "function helper(n) {\n",
-            "    return n > 0 ? helper(n - 1) : 0;\n",
-            "}\n",
-            "const inc = x => x + 1;\n",
-            "class Box {\n",
-            "    boom() {\n",
-            "        throw new RangeError('exact line');\n",
-            "    }\n",
-            "}\n",
-            "helper(inc(1));\n",
-            "new Box().boom();",
-        )),
+        guest(
+            r#"function helper(n) {
+    return n > 0 ? helper(n - 1) : 0;
+}
+const inc = x => x + 1;
+class Box {
+    boom() {
+        throw new RangeError('exact line');
+    }
+}
+helper(inc(1));
+new Box().boom();"#,
+        ),
         None,
     );
     assert!(
@@ -643,8 +578,6 @@ fn cm3_fix_hold_all_recursion_forms_are_catchable_and_recover() {
     );
 }
 
-/// Runs `code` to its end against `host`, which answers each call in JSON: what the program finished with, or the text
-/// of the error it ended on, and the calls it made.
 fn ran(
     code: &str,
     mut host: impl FnMut(&str, &Value) -> Value,
@@ -667,15 +600,17 @@ fn ran(
             GuestStep::Done { output } => {
                 return (Ok(serde_json::from_slice(&output).unwrap()), calls);
             }
-            other => {
-                let text = js.trap_text().unwrap_or_else(|| panic!("{other:?}"));
+            GuestStep::Trapped { word } => {
+                assert_eq!(word, GUEST_TRAPPED);
+                let text = js.trap_text().unwrap();
                 return (Err(String::from_utf8(text.into_bytes()).unwrap()), calls);
             }
+            other => panic!("unexpected guest step: {other:?}"),
         }
     }
 }
 
-/// The items 1 to 5, two to a page, as a verb of each cursor dialect answers them.
+// Pages of 1..=5, two at a time, for each cursor protocol.
 fn paged(verb: &str, args: &Value) -> Value {
     let on = |cursor: &Value| cursor.as_u64().unwrap_or(0);
     let (after, from, offset) = (on(&args["after"]), on(&args["from"]), on(&args["offset"]));
@@ -683,7 +618,6 @@ fn paged(verb: &str, args: &Value) -> Value {
     let entry = on(&args["page"]["after"]);
     let items = |from: u64| (from + 1..=5).take(2).collect::<Vec<_>>();
     let next = |from: u64| (from + 2 < 5).then_some(from + 2);
-    // Such a cursor stands still once nothing is left.
     let still = |from: u64| (from + 2).min(5);
     match verb {
         "tasks.list" => json!({"tasks": items(after), "next": next(after)}),
@@ -721,9 +655,6 @@ fn paged(verb: &str, args: &Value) -> Value {
     }
 }
 
-/// Every cursor dialect of the catalogue is walked to its end, by a verb's name, its `oneiron` path and a caller of the
-/// program's surface alike, with no change to the caller's arguments; `take` asks for no page past its last item, and
-/// a cursor that comes again ends the walk.
 #[test]
 fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
     const ALL: &str = "const all = async (read, args) => {
@@ -732,7 +663,7 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
         return items;
     };";
     let all = json!([1, 2, 3, 4, 5]);
-    // A verb, the caller's arguments, what each call says beside or over them, and the items.
+    // Each row specifies the verb, fixed input, per-page changes and expected items.
     let walks = json!([
         ["tasks.list", {"count": 2}, [{}, {"after": 2}, {"after": 4}], all],
         ["talk.read.room", {"room": "r"}, [{}, {"after": 2}, {"after": 4}], all],
@@ -773,31 +704,29 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
         let (told, made) = ran(&code, paged);
         let expected = json!({"args": args, "walked": [items, items, items]});
         assert_eq!(told.unwrap(), expected, "{verb}");
-        let calls = walk[2].as_array().unwrap().iter().map(|says| {
-            let mut args = args.clone();
-            let says = says.as_object().unwrap().clone();
-            args.as_object_mut().unwrap().extend(says);
-            (verb.to_owned(), args)
-        });
-        let calls = calls.collect::<Vec<_>>();
+        let calls: Vec<_> = walk[2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|page| (verb.to_owned(), with(args, page.clone())))
+            .collect();
         assert_eq!(made, vec![calls; 3].concat(), "{verb}");
     }
 
-    for (limit, pages) in [(-1, 0), (0, 0), (1, 1), (2, 1), (3, 2), (5, 3), (9, 3)] {
+    for limit in -1i32..=9 {
+        let expected = limit.clamp(0, 5) as usize;
         let code = format!(
             "const items = [];
             for await (const item of each(oneiron.tasks.list).take({limit})) items.push(item);
             finish(items);"
         );
         let (told, made) = ran(&code, paged);
-        let first = (1..=limit.min(5)).collect::<Vec<i32>>();
+        let first = (1..=expected).collect::<Vec<_>>();
         assert_eq!(told.unwrap(), json!(first), "take({limit})");
-        assert_eq!(made.len(), pages, "take({limit})");
-        // The caller said no size, and this verb must be told one.
+        assert_eq!(made.len(), expected.div_ceil(2), "take({limit})");
         assert!(made.iter().all(|(_, args)| args["count"] == 100));
     }
 
-    // A verb answers another list by another argument, and one that takes nothing is handed null.
     let code = r#"
         finish([await all("talk.read.room", { limit: 0 }), await all(oneiron.setting.list),
             await all("talk.read.session", { binding: "b" })]);"#;
@@ -820,7 +749,6 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
     ];
     assert_eq!(made, expected.map(|(verb, args)| (verb.to_owned(), args)));
 
-    // A function that is no verb goes on by what its replies and its arguments name.
     let code = r#"
         let asked = 0;
         const stuck = async () => {
@@ -866,7 +794,6 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
     });
     assert_eq!((told.unwrap(), made), (expected, vec![]));
 
-    // A path tells its verb to who asks by the symbol, and to no listing. Both names are the program's to use again.
     let code = r#"
         const list = oneiron.notes.list, verb = Symbol.for("oneiron.verb");
         const same = oneiron.each === each && oneiron.skill === globalThis.skill;
@@ -879,18 +806,20 @@ fn cm10_each_walks_all_cursor_dialects_and_stops_cleanly_with_take() {
     let code = "var each = 1, skill = 2; finish([each, skill]);";
     assert_eq!(ran(code, paged).0.unwrap(), json!([1, 2]));
 
-    // A page that is refused is told at the line that began the walk.
+    // A refused page belongs to the call site where iteration started.
     let mut js =
         guest("\nconst tasks = each(oneiron.tasks.list);\nfor await (const task of tasks) {}");
-    assert!(matches!(js.step(None, &mut 0), GuestStep::Import { .. }));
+    let args = imported(js.step(None, &mut 0), Name::new("tasks.list"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&args).unwrap()["count"],
+        100
+    );
     let word = Name::new("grant.missing_power");
     let text = trapped(js, Some(ImportAnswer::Refused { word }));
     let told = "Denied(grant.missing_power) on verb tasks.list: grant.missing_power (at line 2:";
     assert!(text.starts_with(told), "{text}");
 }
 
-/// The arguments a skill declares are checked before anything runs; then its verb is called or its file is run, and a
-/// skill that calls nothing gives its text.
 #[test]
 fn cm10_skill_validates_arguments_and_dispatches_verb_script_and_t0() {
     const VERB: &str = r#"role: callable
@@ -912,7 +841,6 @@ call: {"reference":"run.js","arguments":{"word":"string"},"returns":"object"}
         {"path": "lib.js", "bytes": [0]},
         {"path": "run.js", "bytes": b"finish({ count: 3 })".as_slice()}
     ]);
-    // The vault has one skill in use, whose file says `call`. Its program ends in `state` with this output.
     let run = |code: &str, call: &str, state: Value, output: &str| {
         ran(code, |verb, _| match verb {
             "skills.list" => json!([
@@ -946,7 +874,6 @@ call: {"reference":"run.js","arguments":{"word":"string"},"returns":"object"}
         ("tally.count_notes", json!({"word": "plan"})),
     ];
     assert_eq!(calls, expected.map(|(verb, args)| (verb.to_owned(), args)));
-    // The same two arguments as words, each with a schema of its own, and in the JSON Schema of an object.
     let declares =
         |arguments: &str| VERB.replace(r#"{"word":"string","limit":"integer?"}"#, arguments);
     let schema = r#"
@@ -1006,7 +933,6 @@ call: {"reference":"run.js","arguments":{"word":"string"},"returns":"object"}
         assert!(text.contains(&why), "{text}");
     }
 
-    // What the program put out is read as JSON where it is JSON; else it is the text, however long.
     let listed = r#"finish([await skill("count-notes", { word: "plan" })]);"#;
     let long = "雪".repeat(30_000);
     let dotted = SCRIPT.replace("run.js", "./run.js");
@@ -1060,28 +986,8 @@ call: {"reference":"run.js","arguments":{"word":"string"},"returns":"object"}
     }
 }
 
-/// A program that walks a read and calls a skill has no fault by the checker; one that misuses them is told where.
 #[test]
 fn cm10_typecheck_accepts_each_and_skill_with_zero_diagnostics() {
-    use host_node::typecheck::{
-        CheckerStatus, DEFAULT_TSRS_REL_PATH, FencedTsrs, TypecheckMode, default_tsrs_path,
-    };
-
-    let mut path = default_tsrs_path();
-    if !path.is_file() {
-        // A scratch home has no tools; they lie beside Cargo's.
-        let cargo = std::path::PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
-        path = cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH);
-    }
-    let checker = FencedTsrs::with_binary(path, std::time::Duration::from_secs(60));
-    let faults = |program: &str| {
-        let checked = checker.check_typescript(TypecheckMode::Feedback, "", program);
-        assert_eq!(checked.status, CheckerStatus::Checked);
-        let faults = checked.diagnostics.iter();
-        let faults = faults.map(|fault| format!("{}: {}", fault.line, fault.code));
-        faults.collect::<Vec<_>>().join("\n")
-    };
-
     let right = r#"const titles: string[] = [];
 for await (const row of each(oneiron.notes.list, {}).take(10)) titles.push(row.title);
 for await (const turn of each("talk.read.room", { room: "r", after: null })) finish(turn);
@@ -1091,10 +997,15 @@ const counted = await skill("count-notes", { word: "plan" });
 const { count } = await skill<{ count: number }>("count-notes", { word: "plan" });
 const found = await oneiron.notes.find({ words: "plan" });
 finish({ titles, counted, found, late: count + oneiron.clock.now_unix_ms() });"#;
-    assert_eq!(faults(right), "");
+    assert!(diagnostics::check("", right).is_empty());
     let wrong = r#"each(5);
 each("notes.list").take("ten");
 const at: string = oneiron.clock.now_unix_ms();
 await skill({ name: "count-notes" });"#;
-    assert_eq!(faults(wrong), "1: TS2345\n2: TS2345\n3: TS2322\n4: TS2345");
+    let faults = diagnostics::check("", wrong);
+    let found: Vec<_> = faults.iter().map(|d| (d.line, d.code.as_str())).collect();
+    assert_eq!(
+        found,
+        [(1, "TS2345"), (2, "TS2345"), (3, "TS2322"), (4, "TS2345")]
+    );
 }

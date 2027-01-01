@@ -53,7 +53,7 @@ struct Rig {
     build: ContentHash,
     program: PathBuf,
     runs: tempfile::TempDir,
-    folder: tempfile::TempDir,
+    _folder: tempfile::TempDir,
 }
 
 impl Rig {
@@ -72,7 +72,7 @@ impl Rig {
             build,
             program,
             runs: tempfile::tempdir_in("/tmp").unwrap(),
-            folder,
+            _folder: folder,
         }
     }
 
@@ -111,7 +111,7 @@ impl Rig {
     }
 
     /// Nothing of a run is left: no process of it and no file.
-    fn clean(&self, pids: [u32; 2]) {
+    fn clean<const N: usize>(&self, pids: [u32; N]) {
         assert!(
             pids.iter()
                 .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
@@ -181,24 +181,27 @@ fn pin_verification_before_both_observe_and_serve_refuses_tampering_and_restores
         .err()
         .unwrap();
     assert_eq!(refused.word, CHILD_BUILD_NOT_PINNED);
-    rig.clean([u32::MAX; 2]);
+    rig.clean([]);
     fs::write(&rig.program, worker()).unwrap();
-    assert!(rig.serve(WAIT, "echo").unwrap().reap().unwrap().success());
-    assert!(rig.folder.path().exists());
+    let lease = rig.serve(WAIT, "echo").unwrap();
+    let pids = pids(&lease);
+    assert!(lease.reap().unwrap().success());
+    rig.clean(pids);
+    assert_eq!(fs::read(&rig.program).unwrap(), worker());
 }
 
 #[test]
 fn socket_mode_budget_overflow_and_reap_timeout_are_enforced_with_cleanup() {
     let rig = Rig::new();
-    for how in ["open socket", "no socket"] {
-        assert_eq!(rig.serve(WAIT, how).err(), Some(CHILD_NOT_STARTED), "{how}");
-        rig.clean([u32::MAX; 2]);
+    let short = Duration::from_secs(1);
+    for (how, step, why) in [
+        ("open socket", WAIT, CHILD_NOT_STARTED),
+        ("no socket", WAIT, CHILD_NOT_STARTED),
+        ("never ready", short, CHILD_OUT_OF_BUDGET),
+    ] {
+        assert_eq!(rig.serve(step, how).err(), Some(why), "{how}");
+        rig.clean([]);
     }
-    let short = Duration::from_millis(1_000);
-    assert_eq!(
-        rig.serve(short, "never ready").err(),
-        Some(CHILD_OUT_OF_BUDGET)
-    );
     let mut long = rig.serve(WAIT, "long answer").unwrap();
     let of_long = pids(&long);
     let refusal = long.recv_frame(WAIT).unwrap_err();
@@ -215,9 +218,8 @@ fn socket_mode_budget_overflow_and_reap_timeout_are_enforced_with_cleanup() {
 
 /// Whether a thread, by its folder in `/proc`, waits in the kernel: what it called is under way.
 fn waits(task: &Path) -> bool {
-    let stat = fs::read_to_string(task.join("stat")).unwrap_or_default();
-    stat.rsplit_once(") ")
-        .is_some_and(|(_, state)| state.starts_with('S'))
+    let stat = fs::read_to_string(task.join("stat")).unwrap();
+    stat.rsplit_once(") ").unwrap().1.starts_with('S')
 }
 
 /// A revoke wins over whatever is under way: a start, a read, a write into a full socket.

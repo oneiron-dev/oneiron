@@ -3,9 +3,6 @@
 
 use super::*;
 
-/// What a commit passes over does not grow with the vault, nor after the other machine was away. The whole vault is passed
-/// over when the other machine's wants change, when it is new to this open, and when the feed no longer keeps what
-/// follows the commit it applied; it then holds all of it.
 #[test]
 fn a_commit_sends_the_other_machine_only_the_rows_it_changed() {
     let mut two = Two::paired(|opening| opening);
@@ -61,12 +58,8 @@ fn a_commit_sends_the_other_machine_only_the_rows_it_changed() {
     two.level(ResidenceLevel::FullCopy);
     assert!(whole_because(&two.settle(4).0, "wants changed"));
 
-    let path = SharedPath::new(two.line.clone());
     two.owners.close();
-    two.owners = proofs_host::open(Opening {
-        path: path.clone(),
-        ..two.a.opening()
-    });
+    two.owners = proofs_host::open(two.line.opening(&two.a, Start::OwnersKey));
     two.owners.meet(two.b_id());
     two.write("after the first machine opened again");
     let opened = two.settle(5).0;
@@ -75,11 +68,7 @@ fn a_commit_sends_the_other_machine_only_the_rows_it_changed() {
         "{opened:?}"
     );
     two.joining.close();
-    two.joining = proofs_host::open(Opening {
-        path,
-        start: Start::Joining,
-        ..two.b.opening()
-    });
+    two.joining = proofs_host::open(two.line.opening(&two.b, Start::Joining));
     two.write("after the second machine opened again");
     assert!(only_changes(&two.settle(5).0));
 

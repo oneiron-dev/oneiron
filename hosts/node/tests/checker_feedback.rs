@@ -1,5 +1,9 @@
 //! The native checker's word on a program, beside the run of its JavaScript.
 
+#[path = "checker/diagnostics.rs"]
+mod diagnostics;
+use diagnostics::check;
+
 use core_base::register::Name;
 use core_pack_api::{FormWalker, RunnerStep};
 use host_node::code_mode_guide;
@@ -10,19 +14,21 @@ use pack_notes::forms::names;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-/// The checker's feedback on `program`, whose JavaScript runs whatever the checker says.
+const FORMS: &str = concat!(
+    "declare namespace notes { namespace note { ",
+    "function find(input: unknown): Promise<unknown>; } }\n",
+    "declare const input: string; declare function finish(value: unknown): void;"
+);
+
 fn feedback(checker: &FencedTsrs, mode: TypecheckMode, program: &str) -> TypecheckFeedback {
-    let forms = "declare namespace notes { namespace note { function find(input: unknown): Promise<unknown>; } }
-        declare const input: string; declare function finish(value: unknown): void;";
     let mut runner = fenced_runner().unwrap();
     let (feedback, step) = check_and_run_js(
         checker,
         mode,
-        forms,
+        FORMS,
         program,
         "finish(input)",
         b"ran",
@@ -37,24 +43,18 @@ fn feedback(checker: &FencedTsrs, mode: TypecheckMode, program: &str) -> Typeche
     feedback
 }
 
-/// A mismatch and a fault of syntax are told at their line and column; a checker that is off or out of time tells nothing.
 #[test]
 fn native_checker_feedback() {
-    let path = default_tsrs_path();
-    if !path.is_file() && std::env::var_os(TSRS_BIN_ENV).is_none() {
-        // The offline build box gives cargo a scratch HOME; its tools lie beside its .cargo. The variable is the whole
-        // process's, so a child of this program is given it.
-        let cargo = PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
+    let path = diagnostics::binary();
+    if path != default_tsrs_path() {
+        // Only the re-executed child may override the process-wide checker setting.
         let test = concat!(module_path!(), "::native_checker_feedback")
             .split_once("::")
             .unwrap()
             .1;
         let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", test]).env(
-            TSRS_BIN_ENV,
-            cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH),
-        );
-        assert!(child.status().unwrap().success());
+        child.args(["--exact", test]).env(TSRS_BIN_ENV, path);
+        assert!(proofs_host::program::said(child.output().unwrap()).contains("1 passed"));
         return;
     }
     let native = FencedTsrs::default_native();
@@ -68,13 +68,10 @@ fn native_checker_feedback() {
         ("number ", Some((2, 7, "TS2322"))),
         ("", Some((2, 15, "TS1110"))),
     ] {
-        let checked = feedback(&native, TypecheckMode::Feedback, &program(kind));
-        assert_eq!(checked.status, CheckerStatus::Checked);
-        let first = checked
-            .diagnostics
-            .first()
-            .map(|first| (first.line, first.column, first.code.as_str()));
-        assert_eq!(first, told);
+        let source = program(kind);
+        let result = feedback(&native, TypecheckMode::Feedback, &source);
+        let found = diagnostics::checked(FORMS, &source, result);
+        assert_eq!(positions(&found), told.as_slice());
     }
     let off = feedback(&native, TypecheckMode::Off, &program("number "));
     assert!(off.status == CheckerStatus::Off && off.diagnostics.is_empty());
@@ -85,25 +82,13 @@ fn native_checker_feedback() {
     );
 }
 
-/// What the native checker tells of `program` beside `declarations`: the file, the place and the code of each fault, a
-/// line to each.
-fn faults(declarations: &str, program: &str) -> String {
-    let mut path = default_tsrs_path();
-    if !path.is_file() {
-        // A scratch home has no tools; they lie beside Cargo's.
-        let cargo = PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
-        path = cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH);
-    }
-    let checker = FencedTsrs::with_binary(path, Duration::from_secs(60));
-    let checked = checker.check_typescript(TypecheckMode::Feedback, declarations, program);
-    assert_eq!(checked.status, CheckerStatus::Checked);
-    let faults = checked.diagnostics.iter();
-    let faults = faults.map(|at| format!("{}({},{}): {}", at.file, at.line, at.column, at.code));
-    faults.collect::<Vec<_>>().join("\n")
+fn positions(diagnostics: &[TypeDiagnostic]) -> Vec<(u32, u32, &str)> {
+    diagnostics
+        .iter()
+        .map(|d| (d.line, d.column, d.code.as_str()))
+        .collect()
 }
 
-/// A program is the module that runs, with the SDK's globals in sight, also where its caller's surface declares some of
-/// them itself.
 #[test]
 fn cm4_real_ts_types_module_top_level_await_and_sdk_globals_produce_zero_diagnostics() {
     let verbs = "declare namespace notes { function find(input: unknown): Promise<unknown>; }\n";
@@ -121,12 +106,10 @@ try {
     finish(`${e.name} ${e.word}: ${e.message}`);
 }"#;
     for declarations in [verbs.to_owned(), own.concat() + verbs] {
-        assert_eq!(faults(&declarations, program), "");
+        assert!(check(&declarations, program).is_empty());
     }
 }
 
-/// The guide's own example and a whole call pass by the types of the verb's forms; a field that a form lacks is told
-/// where it stands, in the call and in the answer.
 #[test]
 fn cm4_real_ts_types_generated_forms_catch_wrong_field_and_pass_valid_call() {
     let forms = Forms::walked(&[pack_notes::forms]);
@@ -138,19 +121,18 @@ fn cm4_real_ts_types_generated_forms_catch_wrong_field_and_pass_valid_call() {
     let whole = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });
 finish(found);"#;
     for valid in [example, whole] {
-        assert_eq!(faults(&notes, valid), "");
+        assert!(check(&notes, valid).is_empty());
     }
     let wrong = r#"
 await notes.find({ query: "plan" });
 const [first] = await notes.find({ words: "plan" });
 finish(first.title);"#;
     assert_eq!(
-        faults(&notes, wrong),
-        "program.ts(2,20): TS2353\nprogram.ts(4,14): TS2339"
+        positions(&check(&notes, wrong)),
+        [(2, 20, "TS2353"), (4, 14, "TS2339")]
     );
 }
 
-/// The shapes that the JSON of a form is made of, one inside itself among them.
 #[derive(Serialize, Deserialize)]
 struct Shapes {
     words: Vec<Option<String>>,
@@ -168,11 +150,12 @@ enum Pick {
     Plain,
     Named(String),
     Pair(u8, bool),
-    Shaped { deep: i32 },
+    Shaped {
+        deep: i32,
+        inner: Option<Box<Shapes>>,
+    },
 }
 
-/// The type of a form takes the JSON that serde writes of it, and that without a field it may leave out; each value of
-/// another shape is told on its own line. A type inside itself is `unknown` there.
 #[test]
 fn cm4_real_ts_types_take_what_serde_writes_and_tell_each_wrong_value() {
     let shapes = |inside| Shapes {
@@ -182,7 +165,10 @@ fn cm4_real_ts_types_take_what_serde_writes_and_tell_each_wrong_value() {
             Pick::Plain,
             Pick::Named("n".into()),
             Pick::Pair(1, true),
-            Pick::Shaped { deep: -1 },
+            Pick::Shaped {
+                deep: -1,
+                inner: None,
+            },
         ],
         by_name: [("x".into(), 0.5)].into(),
         pair: ("p".into(), true),
@@ -203,31 +189,52 @@ fn cm4_real_ts_types_take_what_serde_writes_and_tell_each_wrong_value() {
         ("/pair/1", json!("p")),
         ("/in-full", json!(null)),
     ];
-    let wrong = wrong.map(|(at, value)| {
-        let mut wrong = written.clone();
-        *wrong.pointer_mut(at).unwrap() = value;
-        wrong
-    });
-    let values = [vec![written, short], wrong.into()].concat();
-    let calls = values
-        .iter()
-        .map(|value| format!("await test.shapes({value});\n"));
-    let program: String = calls.collect();
+    let mut program = format!("await test.shapes({written});\nawait test.shapes({short});\n");
+    for (at, value) in &wrong {
+        let mut bad = written.clone();
+        *bad.pointer_mut(at).unwrap() = value.clone();
+        program.push_str(&format!("await test.shapes({bad});\n"));
+    }
 
     let form = Name::new("test.shapes");
     let mut forms = Forms::default();
     forms.form::<Shapes>(form.clone());
+    let fields = &forms.type_schema(&form).unwrap()["properties"];
+    let choices = &fields["picks"]["items"]["oneOf"];
+    assert_eq!(choices[0], json!({"type":"string","enum":["Plain"]}));
+    assert_eq!(
+        choices[1],
+        json!({"type":"object","properties":{"Named":{"type":"string"}},"required":["Named"]})
+    );
+    assert_eq!(
+        choices[2]["properties"]["Pair"]["prefixItems"],
+        json!([{"type":"integer","minimum":0},{"type":"boolean"}])
+    );
+    let record = &choices[3]["properties"]["Shaped"];
+    assert_eq!(record["required"], json!(["deep"]));
+    for recursive in [
+        &fields["inside"]["items"],
+        &record["properties"]["inner"]["anyOf"][0],
+    ] {
+        assert!(
+            recursive["description"]
+                .as_str()
+                .unwrap()
+                .contains("Shapes")
+        );
+    }
     assert!(ts_type_for_form(&forms, &form).contains("readonly inside: unknown[]"));
     let test = declarations_for_verbs(&forms, &[(form.clone(), form.clone(), form)]);
-    let told = faults(&test, &program);
-    let told = told.lines().map(|fault| fault.split(',').next().unwrap());
-    let wrong = (3..=values.len()).map(|line| format!("program.ts({line}"));
-    assert_eq!(told.collect::<Vec<_>>(), wrong.collect::<Vec<_>>());
+    let faults = check(&test, &program);
+    let lines: Vec<_> = faults.iter().map(|d| d.line).collect();
+    assert_eq!(
+        lines,
+        (3..3 + wrong.len() as u32).collect::<Vec<_>>(),
+        "{faults:?}"
+    );
 }
 
-/// Every verb of the core is declared by its forms, the reserved `memory.delete` too, and a verb below a verb by a
-/// hyphenated name: a place is taken by its short reference, and a found row's body is read as its kind writes it. A
-/// first segment that no program can bind is left out.
+// The declarations must quote reserved segments and reject invalid top-level names.
 #[test]
 fn cm4_real_ts_types_declare_every_core_verb_and_quote_reserved_segments() {
     let core = core_gate::tables::core_decl().unwrap();
@@ -243,5 +250,5 @@ finish(hit.row.body.label);
 await memory.delete(await memory.search["re-read"](hit.key));
 await memory.delete("plan");"#;
     let declared = declarations_for_verbs(&Forms::walked(&[]), &verbs);
-    assert_eq!(faults(&declared, program), "program.ts(5,21): TS2345");
+    assert_eq!(positions(&check(&declared, program)), [(5, 21, "TS2345")]);
 }

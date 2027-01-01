@@ -9,10 +9,8 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 const MODEL: Option<&str> = Some("model");
-/// What the stand-in numbers, by the letters of a number.
 const KINDS: [&str; 8] = ["pr", "ro", "no", "tu", "as", "ta", "ve", "wo"];
 
-/// The full id of what the stand-in numbers `number`.
 fn id(number: &str) -> String {
     let (kind, n) = number.split_at(2);
     format!(
@@ -21,12 +19,13 @@ fn id(number: &str) -> String {
     )
 }
 
-/// The number of a full id; none for any other text.
 fn number(id: &str) -> Option<String> {
-    let kind = usize::from_str_radix(id.get(..2)?, 16)
-        .ok()?
-        .checked_sub(1)?;
-    (id.len() == 66).then(|| format!("{}{}", KINDS[kind], id[2..].trim_start_matches('0')))
+    if id.len() != 66 {
+        return None;
+    }
+    let code = usize::from_str_radix(id.get(..2)?, 16).ok()?;
+    let kind = KINDS.get(code.checked_sub(1)?)?;
+    Some(format!("{kind}{}", id[2..].trim_start_matches('0')))
 }
 
 fn place(n: u8) -> Value {
@@ -47,35 +46,25 @@ fn turn(number: &str, author: &str, at: u64, text: &str) -> Value {
     json!({"room": id("ro1"), "turn": id(number), "answered": null, "end": "Complete", "row": {"author": id(author), "at": at, "answers": null}, "messages": [{"text": text}]})
 }
 
-/// What the stand-in vault holds, each list newest first. The seat is always `pr1`.
 struct World {
-    /// Whether the board pack is active, which lays the start out by its byte cap.
     board: bool,
     numbers: bool,
-    settings: BTreeMap<&'static str, Value>,
+    cap: Option<usize>,
     notes: Vec<Value>,
     texts: BTreeMap<String, String>,
     asks: Vec<Value>,
     turns: Vec<Value>,
     people: Vec<(String, String)>,
-    /// The verbs it refuses this seat.
     refused: Vec<&'static str>,
-    /// The numbers it gives in place of its own, by full id.
     given: BTreeMap<String, String>,
 }
 
 impl Default for World {
     fn default() -> Self {
-        // No start here is to stop at a deadline, however loaded this machine is.
-        let long = json!({"value": {"Int": 60_000}});
         World {
             board: true,
             numbers: true,
-            settings: [
-                ("board.start.deadline_ms", long.clone()),
-                ("board.start.rank_ms", long),
-            ]
-            .into(),
+            cap: None,
             notes: vec![],
             texts: BTreeMap::new(),
             asks: vec![],
@@ -88,14 +77,6 @@ impl Default for World {
 }
 
 impl World {
-    /// The start's lines may take `most` bytes.
-    fn within(mut self, most: usize) -> Self {
-        self.settings
-            .insert("board.start.bytes", json!({"value": {"Int": most}}));
-        self
-    }
-
-    /// What the vault gives one call, with full ids; none when it refuses it.
     fn output(&self, verb: &str, args: &Value) -> Option<Value> {
         if self.refused.contains(&verb) {
             return None;
@@ -109,13 +90,12 @@ impl World {
                 json!({"packs": [{"name": "board", "state": if self.board { "Active" } else { "Off" }}]})
             }
             "setting.read" => {
-                let mut read = self
-                    .settings
-                    .get(args.as_str()?)
-                    .cloned()
-                    .unwrap_or(json!({"value": null}));
-                read["source"] = json!("Vault");
-                read
+                let value = match args.as_str()? {
+                    "board.start.deadline_ms" | "board.start.rank_ms" => Some(60_000),
+                    "board.start.bytes" => self.cap,
+                    _ => None,
+                };
+                json!({"source":"Vault","value":value.map(|n| json!({"Int":n}))})
             }
             "notes.list" => self.notes.iter().filter(listed).cloned().collect(),
             "notes.find" => {
@@ -169,8 +149,6 @@ impl World {
         })
     }
 
-    /// The same answer in the model view: a number for an id, one `spN` for a whole place. What a person wrote is no
-    /// id there, whatever it looks like.
     fn short(&self, field: &str, full: &Value) -> Value {
         match full {
             Value::Object(of) if of.contains_key("world") => json!(
@@ -228,7 +206,6 @@ impl World {
     }
 }
 
-/// One start: what it printed, the methods it asked the door, and every request of calls it made.
 struct Start {
     text: String,
     methods: Vec<String>,
@@ -246,7 +223,6 @@ impl Start {
     }
 }
 
-/// `hook start` at the first place.
 fn start(door: &StandInDoor, view: Option<&str>, more: &[&str]) -> Start {
     let mut command = Command::new(env!("CARGO_BIN_EXE_host-node"));
     command
@@ -262,15 +238,17 @@ fn start(door: &StandInDoor, view: Option<&str>, more: &[&str]) -> Start {
         &place(1).to_string(),
     ]);
     let text = said(command.args(more).output().unwrap());
-    let heard = door.heard();
-    let methods = heard.iter().map(|(method, _)| method.clone());
-    let methods = methods.filter(|method| method != "beat").collect();
-    let told = heard
-        .into_iter()
-        .filter(|(method, _)| method.starts_with("call"));
-    let asked = told
-        .map(|(_, params)| params["calls"].as_array().cloned().unwrap_or(vec![params]))
-        .collect();
+    let mut methods = Vec::new();
+    let mut asked = Vec::new();
+    for (method, mut params) in door.heard() {
+        match method.as_str() {
+            "beat" => continue,
+            "call" => asked.push(vec![params]),
+            "calls" => asked.push(serde_json::from_value(params["calls"].take()).unwrap()),
+            _ => {}
+        }
+        methods.push(method);
+    }
     Start {
         text,
         methods,
@@ -282,14 +260,12 @@ fn shown(world: World, more: &[&str]) -> Start {
     start(&world.opened(), MODEL, more)
 }
 
-/// A start with a plan, a decision and what most tests need of them.
 fn wall() -> World {
-    let notes = vec![
-        note("no1", "plan", "Raise the wall", "pr1"),
-        note("no2", "decision", "Use red brick", "pr1"),
-    ];
     World {
-        notes,
+        notes: vec![
+            note("no1", "plan", "Raise the wall", "pr1"),
+            note("no2", "decision", "Use red brick", "pr1"),
+        ],
         texts: [(id("no1"), "Begin at the gate.".into())].into(),
         ..World::default()
     }
@@ -311,8 +287,6 @@ const EMPTY_CONDUCT: &str = concat!(
 const WALL: &str = "- note no1: \"Raise the wall\" (a note of kind plan, written by Ann (pr1); your newest plan, at its version ve1): Begin at the gate.\n\
      - note no2: \"Use red brick\" (a note of kind decision, written by pr1; your newest decision)\n";
 
-/// The writer of two notes is `Name (prN)` where it first stands and `prN` after that, in both layouts; what the words
-/// find names another writer and the room once each, and an id a person wrote stands as it was written.
 #[test]
 fn a_writer_is_named_where_it_first_stands_and_a_number_after_that() {
     assert_eq!(shown(wall(), &[]).text, format!("{EMPTY_CONDUCT}{WALL}"));
@@ -356,7 +330,6 @@ fn a_writer_is_named_where_it_first_stands_and_a_number_after_that() {
     assert_eq!((start.name_requests(), start.text), (1, lines));
 }
 
-/// What the cap cuts names nobody: the next line that shows the asker does. The cap counts the name.
 #[test]
 fn the_next_mention_shown_is_named_when_the_first_is_cut() {
     let line = |who: &str| {
@@ -365,28 +338,21 @@ fn the_next_mention_shown_is_named_when_the_first_is_cut() {
         )
     };
     let asks = || vec![ask(1, &"Spend ".repeat(200), "pr2"), ask(2, "Send", "pr2")];
-    let whole = shown(
-        World {
+    let page = |cap| {
+        let world = World {
             asks: asks(),
+            cap,
             ..World::default()
-        },
-        &[],
-    )
-    .text;
+        };
+        shown(world, &[]).text
+    };
+    let whole = page(None);
     let ending = format!("{}{EMPTY_CONDUCT}", line("pr2"));
     assert!(
         whole.contains("asked by Bo (pr2)") && whole.ends_with(&ending),
         "{whole}"
     );
-    let cut = shown(
-        World {
-            asks: asks(),
-            ..World::default()
-        }
-        .within(300),
-        &[],
-    )
-    .text;
+    let cut = page(Some(300));
     let named = line("Bo (pr2)");
     let conduct = json!({
         "about": null, "approved_only": true, "count": null,
@@ -401,17 +367,13 @@ fn the_next_mention_shown_is_named_when_the_first_is_cut() {
     for (most, stands) in [(fits, true), (fits - 1, false)] {
         let one = World {
             asks: vec![ask(2, "Send", "pr2")],
+            cap: Some(most),
             ..World::default()
         };
-        assert_eq!(
-            shown(one.within(most), &[]).text.contains("open ask"),
-            stands,
-            "{most}"
-        );
+        assert_eq!(shown(one, &[]).text.contains("open ask"), stands, "{most}");
     }
 }
 
-/// A label that is no plain, short, public name leaves the bare number.
 #[test]
 fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
     let (longest, key) = ("n".repeat(200), format!("Fay AKIA{}", "B".repeat(16)));
@@ -437,17 +399,11 @@ fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
         ..World::default()
     };
     let text = shown(world, &[]).text;
-    let askers: Vec<&str> = text
-        .strip_suffix(EMPTY_CONDUCT)
-        .unwrap()
-        .lines()
-        .map(|l| {
-            l.split_once("asked by ")
-                .unwrap()
-                .1
-                .split_once(", on rung")
-                .unwrap()
-                .0
+    let lines = text.strip_suffix(EMPTY_CONDUCT).unwrap().lines();
+    let askers: Vec<_> = lines
+        .map(|line| {
+            let (_, rest) = line.split_once("asked by ").unwrap();
+            rest.split_once(", on rung").unwrap().0
         })
         .collect();
     assert_eq!(
@@ -460,8 +416,6 @@ fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
     );
 }
 
-/// A start that names no session has the names with its recall, in its request; what is refused shows bare numbers. A
-/// door that knows no numbers gives a name with the full id, and a number given to two things is neither's.
 #[test]
 fn names_are_read_in_the_recalls_one_request() {
     let more = ["--query", "gate", "--room", &id("ro1")];
@@ -472,53 +426,45 @@ fn names_are_read_in_the_recalls_one_request() {
         ..World::default()
     };
     let (ann, bo, yard) = (id("pr1"), id("pr2"), id("ro1"));
-    let given = [
-        (yard.clone(), "sp1".to_string()),
-        (bo.clone(), "pr1".to_string()),
-    ]
-    .into();
-    for (world, person, writer, turn, room) in [
-        (world(&[]), "Ann (pr1)", "Bo (pr2)", "tu1", "the yard (ro1)"),
-        (
-            world(&["people.read"]),
-            &*ann,
-            "pr2",
-            "tu1",
-            "the yard (ro1)",
-        ),
-        (
-            world(&["scope.read_rooms"]),
-            "Ann (pr1)",
-            "Bo (pr2)",
-            "tu1",
-            "ro1",
-        ),
-        (
-            World {
-                numbers: false,
-                ..world(&[])
-            },
-            &*format!("Ann ({ann})"),
-            &*format!("Bo ({bo})"),
-            &*id("tu1"),
-            &*format!("the yard ({yard})"),
-        ),
-        (
-            World {
-                given,
-                ..world(&[])
-            },
-            &format!("Ann ({ann})"),
-            &format!("Bo ({bo})"),
-            "tu1",
-            &format!("the yard ({yard})"),
-        ),
-    ] {
+    let check = |world: World, person: &str, writer: &str, turn: &str, room: &str| {
         let start = shown(world, &more);
         let lines = format!(
             "{EMPTY_CONDUCT}the vault recalls for {person} (1 lines):\n- turn {turn} in room {room}, kept by {writer} at 10: The gate\n"
         );
         assert_eq!((start.name_requests(), start.text), (1, lines));
+    };
+    check(world(&[]), "Ann (pr1)", "Bo (pr2)", "tu1", "the yard (ro1)");
+    check(
+        world(&["people.read"]),
+        &ann,
+        "pr2",
+        "tu1",
+        "the yard (ro1)",
+    );
+    check(
+        world(&["scope.read_rooms"]),
+        "Ann (pr1)",
+        "Bo (pr2)",
+        "tu1",
+        "ro1",
+    );
+
+    let unnumbered = World {
+        numbers: false,
+        ..world(&[])
+    };
+    let collision = World {
+        given: [(yard.clone(), "sp1".into()), (bo.clone(), "pr1".into())].into(),
+        ..world(&[])
+    };
+    for (world, turn) in [(unnumbered, id("tu1")), (collision, "tu1".into())] {
+        check(
+            world,
+            &format!("Ann ({ann})"),
+            &format!("Bo ({bo})"),
+            &turn,
+            &format!("the yard ({yard})"),
+        );
     }
     // So it asks the door no more often than one with full ids, whether it has anybody to name or not.
     for (world, more) in [(world(&[]), &more[..]), (World::default(), &[])] {
@@ -531,8 +477,6 @@ fn names_are_read_in_the_recalls_one_request() {
     assert_eq!(empty, EMPTY_CONDUCT);
 }
 
-/// A start asked for full ids gives them and no name, and asks nothing of the view. Any other has the model's: with
-/// nothing set, and with a word that names no view.
 #[test]
 fn only_the_model_view_asks_for_numbers_and_shows_them() {
     let door = wall().opened();

@@ -23,19 +23,18 @@ use host_node::outside::SharedPath;
 use host_node::{Host, Opening, Turn};
 use proofs_host::{Machine, decode, done, holds, owner_call};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod owes_left_out;
 mod sends_changes;
 
-/// The path between the machines, which can be taken down and counts the sends tried to each machine.
 #[derive(Default)]
 struct Wire {
     port: MemoryPort,
     down: bool,
     tried: BTreeMap<MachineId, usize>,
-    /// The units that hold these bytes are cut short in the next send that carries one.
+
     spoil: Option<Vec<u8>>,
 }
 
@@ -43,8 +42,16 @@ struct Wire {
 struct Line(Arc<Mutex<Wire>>);
 
 impl Line {
+    fn opening(&self, machine: &Machine, start: Start) -> Opening {
+        Opening {
+            start,
+            path: SharedPath::new(self.clone()),
+            ..machine.opening()
+        }
+    }
+
     fn wire(&self) -> MutexGuard<'_, Wire> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock().unwrap()
     }
 }
 
@@ -79,7 +86,6 @@ impl Port for Line {
     }
 }
 
-/// The Owner's machine `a` and a machine `b` paired with it, which holds a full copy, one clock for both.
 struct Two {
     a: Machine,
     b: Machine,
@@ -92,16 +98,8 @@ impl Two {
     fn paired(opening: impl Fn(Opening) -> Opening) -> Two {
         let (line, a) = (Line::default(), Machine::new());
         let b = Machine::beside(&a);
-        let path = SharedPath::new(line.clone());
-        let mut owners = proofs_host::open(opening(Opening {
-            path: path.clone(),
-            ..a.opening()
-        }));
-        let mut joining = proofs_host::open(opening(Opening {
-            path,
-            start: Start::Joining,
-            ..b.opening()
-        }));
+        let mut owners = proofs_host::open(opening(line.opening(&a, Start::OwnersKey)));
+        let mut joining = proofs_host::open(opening(line.opening(&b, Start::Joining)));
         let people: Vec<(PersonId, PersonKind)> =
             decode(&owner_call(&mut owners, "who", "people.read", &()).0);
         let answer = Some(LinkAnswer {
@@ -150,7 +148,6 @@ impl Two {
         }
     }
 
-    /// The Owner writes a record on `a`, 10 ms on.
     fn write(&mut self, text: &str) {
         self.a.later(10);
         let record = PutRecordInput {
@@ -180,7 +177,6 @@ impl Two {
         done(answer.unwrap(), &verb);
     }
 
-    /// One turn of `a`'s loop: its hand-overs to `b`.
     fn hand_over(&mut self) -> Vec<Pass> {
         let b = self.b_id();
         let passes = turn(&mut self.owners).passes.into_iter();
@@ -190,7 +186,6 @@ impl Two {
             .collect()
     }
 
-    /// Rounds of both loops: the hand-overs of `a` to `b`, and how many units `b` refused beside others it took.
     fn settle(&mut self, rounds: usize) -> (Vec<Pass>, usize) {
         let (mut passes, mut refused) = (Vec::new(), 0);
         for _ in 0..rounds {
@@ -204,7 +199,6 @@ impl Two {
         (passes, refused)
     }
 
-    /// Rounds until `a` hands `b` nothing, or only a few rows.
     fn rest(&mut self) {
         for _ in 0..40 {
             if self.settle(3).0.iter().all(|pass| pass.looked() < 60) {
@@ -215,7 +209,6 @@ impl Two {
     }
 }
 
-/// One turn of a host's own loop.
 fn turn(host: &mut Host) -> Turn {
     let mut last = None;
     host.run(TickBudget::default(), Duration::ZERO, |turn| {
@@ -241,7 +234,6 @@ fn whole_because(passes: &[Pass], because: &str) -> bool {
         .any(|pass| matches!(pass, Pass::Full { why, .. } if why.contains(because)))
 }
 
-/// `b` holds every row and every mark that the whole pass of `a` would send it now, as it would be sent: how many units.
 fn b_equals_the_full_pass(two: Two) -> usize {
     let units = two.owners.gate().units_for(two.b_id(), two.times());
     let (a, b) = (two.a, two.b);
@@ -268,13 +260,12 @@ fn b_equals_the_full_pass(two: Two) -> usize {
             .map(|(_, row)| row.clone())
             .collect::<Vec<_>>()
     };
-    assert!(!records(&at_a).is_empty() && records(&at_a) == records(&at_b));
+    let expected = records(&at_a);
+    assert!(!expected.is_empty());
+    assert_eq!(records(&at_b), expected);
     units.len()
 }
 
-/// The two loops alone carry what the Owner writes. Units that were lost before the other machine applied them are handed
-/// again when the wait for its word is over (1 s, not sooner), and none that it said it applied. A machine that is
-/// removed is handed nothing more.
 #[test]
 fn units_lost_before_the_other_machine_applied_them_are_handed_again_at_the_same_commit_until_it_says_so()
  {
@@ -290,6 +281,7 @@ fn units_lost_before_the_other_machine_applied_them_are_handed_again_at_the_same
     let stands = |two: &Two| (two.owners.gate().seq(), two.line.wire().tried[&b]);
     let (commit, tried) = stands(&two);
     assert!(lost > 0);
+    // An unacknowledged commit is sent again at 1 s, never sooner.
     for (later, more) in [(0, 0), (999, 0), (1, 1)] {
         two.a.later(later);
         (0..3).for_each(|_| drop(turn(&mut two.owners)));

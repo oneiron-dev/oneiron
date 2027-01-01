@@ -3,94 +3,19 @@
 
 use super::*;
 use core_pack::verbs::{ACCEPT_UPGRADE, INSTALL};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, Shape, View};
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome,
-    HookPoint, Pin, Undo, VerbDecl, Version,
-};
+use core_pack_api::Version;
+use core_pack_api::rows::store::BlobHash;
+use proofs_host::Steered;
+use proofs_host::large_files::{PUT, Put, TABLE_FILE, filing};
 
-const FILE: Name = Name::new("hostowes.file");
-const LOCAL: Name = Name::new("hostowes.local");
-const KEEP: Name = Name::new("hostowes.keep");
-const NOTE: Name = Name::new("hostowes.note");
-
-/// `keep` keeps a row that uses the large bytes it is handed; `note` a row of a kind that stays on one machine at version 1
-/// and travels at version 2.
-fn declaration(version: u32) -> Declaration {
-    let mut d = Declaration::new(Name::new("hostowes"), Version::new(version, 0, 0));
-    d.body = BodyForm::Compiled;
-    let local = KindDecl::new(LOCAL, LOCAL, Shape::Table);
-    let local = if version == 1 {
-        local.stays_on_one_machine("until the upgrade")
-    } else {
-        local
-    };
-    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), local];
-    d.effects = vec![EffectDecl {
-        name: KEEP,
-        guarded: false,
-    }];
-    let form = Name::new("hostowes.form");
-    d.verbs = [KEEP, NOTE]
-        .map(|verb| {
-            VerbDecl::write(
-                verb,
-                form.clone(),
-                form.clone(),
-                REVERSIBLE_WORK,
-                Undo::OneWay,
-                &[KEEP],
-            )
-        })
-        .into();
-    d.grant_asked.powers = [core_pack_api::decls::grant::powers::WORK, KEEP, NOTE].into();
-    d
+fn put(bytes: Vec<u8>) -> Vec<u8> {
+    postcard::to_allocvec(&Put {
+        name: "first".into(),
+        bytes,
+    })
+    .unwrap()
 }
 
-struct Keeper;
-
-impl CompiledBody for Keeper {
-    fn pin(&self) -> Pin {
-        declaration(1).pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let args = decode::<ActInput>(input).args;
-        let table = if *name == NOTE { LOCAL } else { FILE };
-        let key = RowKey::new(table.clone(), args[..8].to_vec());
-        let mut batch = Batch::new().put(Draft::of(
-            key.clone(),
-            table,
-            cx.place,
-            &(args.len() as u64),
-        ));
-        if *name == KEEP {
-            batch = batch.use_blob(key, core.stage_blob(&args)?);
-        }
-        Ok(Answer {
-            batch,
-            ..Answer::default()
-        })
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-/// Commits, each handed over, until the hand-overs are of changes only again: those on the way.
 fn until_steady(two: &mut Two) -> Vec<Pass> {
     let mut passes = Vec::new();
     for nth in 0..4 {
@@ -106,40 +31,41 @@ fn until_steady(two: &mut Two) -> Vec<Pass> {
     passes
 }
 
-/// The rows of `table` in the whole pass to the second machine.
-fn rows_of(two: &Two, table: &Name) -> usize {
+fn files(two: &Two) -> usize {
     let units = two
         .owners
         .gate()
         .units_for(two.b_id(), two.times())
         .into_iter();
-    let of_table = |unit: &Vec<u8>| matches!(core_replica::decode(unit), Ok(Unit::Row(sent)) if sent.key.table == *table);
+    let of_table = |unit: &Vec<u8>| matches!(core_replica::decode(unit), Ok(Unit::Row(sent)) if sent.key.table == TABLE_FILE);
     units.filter(of_table).count()
 }
 
-/// A row whose large bytes could not be read at its commit, a unit the other machine refused, and the old rows of a kind
-/// that starts to travel: each goes with the commits that follow, which then hand over changes only again.
 #[test]
 fn what_a_hand_over_of_changes_left_out_goes_again_with_no_restart() {
-    // Linked, the pack's kinds are the program's; else they are the catalogue's, which an upgrade moves with no restart.
+    // Only catalogue kinds can change their travel rule without reopening the host.
     let two_with = |linked: bool| {
-        let compiled = if linked {
-            vec![declaration(1)]
-        } else {
-            Vec::new()
-        };
+        let (mut first, _) = filing();
+        if !linked {
+            let file = &mut first.kinds[0];
+            *file = file.clone().stays_on_one_machine("until the upgrade");
+        }
         let mut two = Two::paired(|opening| Opening {
-            compiled: compiled.clone(),
-            bodies: vec![Arc::new(Keeper)],
+            compiled: linked.then(|| first.clone()).into_iter().collect(),
+            bodies: vec![Arc::new(Steered::pinned(
+                first.pin(),
+                filing().1,
+                Default::default(),
+            ))],
             ..opening
         });
-        two.act(INSTALL, declaration(1).encode(), false);
+        two.act(INSTALL, first.encode(), false);
         two.rest();
         two
     };
     let mut two = two_with(true);
     let scan = vec![7; 3_000];
-    two.act(KEEP, scan.clone(), false);
+    two.act(PUT, put(scan.clone()), false);
     let blob = two
         .a
         .data()
@@ -149,7 +75,7 @@ fn what_a_hand_over_of_changes_left_out_goes_again_with_no_restart() {
     assert!(only_changes(&two.settle(4).0));
     std::fs::rename(blob.with_extension("away"), &blob).unwrap();
     assert!(whole_because(&until_steady(&mut two), "left rows out"));
-    assert_eq!(rows_of(&two, &FILE), 1);
+    assert_eq!(files(&two), 1);
     let marker = "a record spoiled on the way";
     two.line.wire().spoil = Some(marker.into());
     two.write(marker);
@@ -161,15 +87,17 @@ fn what_a_hand_over_of_changes_left_out_goes_again_with_no_restart() {
     let units = b_equals_the_full_pass(two);
 
     let mut two = two_with(false);
-    two.act(NOTE, b"a note of before the upgrade".to_vec(), false);
+    two.act(PUT, put(b"a note of before the upgrade".to_vec()), false);
     two.settle(4);
-    assert_eq!(rows_of(&two, &LOCAL), 0);
-    two.act(ACCEPT_UPGRADE, declaration(2).encode(), false);
+    assert_eq!(files(&two), 0);
+    let mut upgrade = filing().0;
+    upgrade.version = Version::new(0, 2, 0);
+    two.act(ACCEPT_UPGRADE, upgrade.encode(), false);
     assert!(whole_because(
         &until_steady(&mut two),
         "kind started to travel"
     ));
-    assert_eq!(rows_of(&two, &LOCAL), 1);
+    assert_eq!(files(&two), 1);
     two.rest();
     println!(
         "steady: after each case; the second machine holds all {units} and {} units",

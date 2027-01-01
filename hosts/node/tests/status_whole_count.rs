@@ -9,27 +9,26 @@ use serde_json::{Value, json};
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-/// A vault behind this crate's own program.
 fn home() -> Home {
     program_is(env!("CARGO_BIN_EXE_host-node"));
     Home::with(&[])
 }
 
-/// A whole count at one of the vault's two doors.
 fn whole_count(door: &std::path::Path) -> Value {
     let mut answer = door::ask(door, "whole_count", &json!({})).expect("the door answers");
     assert_eq!(answer["result"]["whole"], true, "{}", shown(&answer));
     answer["result"].take()
 }
 
-fn tables(counted: &Value) -> &Vec<Value> {
+fn tables(counted: &Value) -> &[Value] {
     counted["tables"].as_array().expect("its tables")
 }
 
-/// The rows of all the tables that two machines are compared by.
 fn rows(counted: &Value) -> u64 {
-    let rows = tables(counted).iter().map(|table| table["rows"].as_u64());
-    rows.map(|rows| rows.expect("a number")).sum()
+    tables(counted)
+        .iter()
+        .map(|table| table["rows"].as_u64().unwrap())
+        .sum()
 }
 
 fn records(counted: &Value) -> u64 {
@@ -50,16 +49,15 @@ fn put_record(home: &Home, n: usize) {
 fn a_plain_status_tells_the_same_fields_and_reads_no_more_rows() {
     let home = home();
     let rows_read = || home.ask("rows_read", json!({}))["result"]["rows_read"].as_u64();
-    // What one status reads, by the store's own count of the rows that the lines at the door read.
     let read_by_one = || {
         let before = rows_read().expect("a number");
         let status = home.ask("status", json!({}))["result"].take();
         let after = rows_read().expect("a number");
         let mut fields: Vec<_> = status
             .as_object()
-            .expect("fields")
+            .unwrap()
             .keys()
-            .cloned()
+            .map(String::as_str)
             .collect();
         fields.sort();
         assert_eq!(
@@ -69,9 +67,30 @@ fn a_plain_status_tells_the_same_fields_and_reads_no_more_rows() {
         );
         after - before
     };
+    for params in [json!({}), json!({"whole_count": true}), json!({})] {
+        let status = home.ask("status", params);
+        assert!(status["result"]["tables"].is_null(), "{status}");
+    }
     let before = read_by_one();
     (0..20).for_each(|n| put_record(&home, n));
-    whole_count(&home.door);
+    let counted = whole_count(&home.door);
+    let walks = wait_for("the line of the walk", || {
+        Some(home.said_lines("host.whole_count:")).filter(|walks| !walks.is_empty())
+    });
+    let [walk] = walks.as_slice() else {
+        panic!("one walk: {walks:?}")
+    };
+    let said = format!(
+        "host.whole_count: commit={} tables={} not_counted=0 rows={} ms=",
+        counted["commit"],
+        tables(&counted).len(),
+        rows(&counted)
+    );
+    assert!(
+        walk.strip_prefix(&said)
+            .is_some_and(|ms| ms.parse::<u64>().is_ok()),
+        "{walk}"
+    );
     assert_eq!(
         read_by_one(),
         before,
@@ -102,32 +121,7 @@ fn the_digest_is_told_on_the_owners_side_only() {
     );
 }
 
-#[test]
-fn the_whole_count_is_asked_for_by_name() {
-    let home = home();
-    // A status passes over an argument it does not know, as it always did.
-    for params in [json!({}), json!({"whole_count": true}), json!({})] {
-        let status = home.ask("status", params);
-        assert!(status["result"]["tables"].is_null(), "{status}");
-    }
-    let counted = whole_count(&home.door);
-    let walks = wait_for("the line of the walk", || {
-        Some(home.said_lines("host.whole_count:")).filter(|walks| !walks.is_empty())
-    });
-    let [walk] = walks.as_slice() else {
-        panic!("one walk: {walks:?}")
-    };
-    let said = format!(
-        "host.whole_count: commit={} tables={} not_counted=0 rows={} ms=",
-        counted["commit"],
-        tables(&counted).len(),
-        rows(&counted)
-    );
-    assert!(walk.starts_with(&said), "{walk}");
-}
-
-/// The host's loop goes on with the other lines: a count is at the commit it names and says that others came in. A
-/// second one meanwhile is refused.
+// Concurrent writes must report a stale commit. Only one count can be in flight.
 #[test]
 fn a_commit_that_came_in_while_the_rows_were_counted_is_told_and_not_counted() {
     const ROUNDS: usize = 6;
@@ -138,7 +132,6 @@ fn a_commit_that_came_in_while_the_rows_were_counted_is_told_and_not_counted() {
     (PUTS..2 * PUTS).for_each(|n| put_record(&home, n));
     let before = whole_count(&home.door);
     let mut answers = Vec::new();
-    // Start together each round so no one thread can run through all its work ahead of the others.
     for round in 0..ROUNDS {
         let start = Barrier::new(3);
         let ask = || {
@@ -159,24 +152,37 @@ fn a_commit_that_came_in_while_the_rows_were_counted_is_told_and_not_counted() {
             answers.extend(another.join().expect("another asker"));
         });
     }
-    let (counted, refused): (Vec<_>, Vec<_>) =
-        answers.iter().partition(|answer| answer["error"].is_null());
-    let word = |answer: &&Value| answer["error"]["data"]["word"] == "host.whole_count_running";
+    let mut successful = Vec::new();
+    let mut busy = 0;
+    let mut overlapped = false;
+    for answer in answers {
+        if !answer["error"].is_null() {
+            assert_eq!(
+                answer["error"]["data"]["word"], "host.whole_count_running",
+                "{answer}"
+            );
+            busy += 1;
+            continue;
+        }
+        let count = &answer["result"];
+        assert_eq!(count["whole"], true);
+        let commit = count["commit"].as_u64().unwrap();
+        let end = count["commit_at_end"].as_u64().unwrap();
+        assert!(end >= commit);
+        overlapped |= end > commit;
+        successful.push((commit, records(count)));
+    }
     assert!(
-        !refused.is_empty() && refused.iter().all(word),
-        "{refused:?}"
+        busy > 0 && overlapped,
+        "busy: {busy}, counts: {successful:?}"
     );
-    let mut counted: Vec<&Value> = counted.iter().map(|answer| &answer["result"]).collect();
-    counted.sort_by_key(|counted| counted["commit"].as_u64());
-    let grew = |counted: &&Value| counted["commit_at_end"].as_u64() > counted["commit"].as_u64();
+    successful.sort_by_key(|&(commit, _)| commit);
     assert!(
-        counted.iter().any(grew),
-        "a commit came in while one walked"
-    );
-    let rows: Vec<u64> = counted.iter().map(|counted| records(counted)).collect();
-    assert!(
-        rows.is_sorted(),
-        "a later commit has as many records or more: {rows:?}"
+        successful.windows(2).all(|rows| {
+            let ((a, n), (b, m)) = (rows[0], rows[1]);
+            n <= m && (a != b || n == m)
+        }),
+        "{successful:?}"
     );
     assert_eq!(
         records(&whole_count(&home.door)),
@@ -184,8 +190,6 @@ fn a_commit_that_came_in_while_the_rows_were_counted_is_told_and_not_counted() {
     );
 }
 
-/// Two machines of one vault at rest: each has rows of its own that stay on it, and of every table whose rows all travel
-/// both tell one number and one digest.
 #[test]
 fn two_machines_of_one_vault_tell_the_same_of_every_table_that_travels() {
     let mut first = Vault::open(Build::default());
@@ -205,8 +209,7 @@ fn two_machines_of_one_vault_tell_the_same_of_every_table_that_travels() {
     assert_eq!(first, second);
 }
 
-/// THE BAR: while the rows of a vault of a million rows are counted, no other line waits a tenth of a second longer
-/// than it does without. It prints the numbers of both, and is run by hand in a release build:
+// Counting a million rows must add under 100 ms to a request. Run in release mode.
 ///
 /// ```text
 /// cargo test --release --locked --offline -p workspace-hack -p host-node --test status_whole_count -- \
@@ -264,8 +267,7 @@ fn the_bar_while_a_million_rows_are_counted() {
         });
     };
     let (mut without, mut with) = ([vec![], vec![], vec![]], [vec![], vec![], vec![]]);
-    // As many without a count as beside one: the host's own work between two lines, a write's sync of the disk first
-    // of all, makes one line in some hundreds slow either way.
+    // Match the sample sizes to include ordinary disk-sync stalls in both runs.
     (0..25).for_each(|_| one_of_each(&mut without));
     for _ in 0..4 {
         beside_a_count(&mut || one_of_each(&mut with));

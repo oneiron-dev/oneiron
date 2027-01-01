@@ -13,7 +13,9 @@ use core_secret::KeyHandle;
 use host_node::door::DOOR_VAR;
 use host_node::hook::{self, stream};
 use host_node::program::Linked;
+use pack_notes as notes;
 use pack_room_participation as room_pack;
+use pack_talk as talk;
 use pack_talk::forms::*;
 use pack_talk::{kinds, verbs};
 use proofs_host::between::{Between, unavailable};
@@ -21,39 +23,32 @@ use proofs_host::openings::at;
 use proofs_host::program::{Seat, program_is, said, text};
 use proofs_host::seats::Served;
 use proofs_host::{Build, Vault, decode, done, output_of};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, ExitCode, Output};
 
-/// The place of the room.
 fn home() -> Place {
     const TEST: Purpose = Purpose::new("host.start_turn_reactions_test");
     Place::whole_world(Id::of(TEST, &[b"home"]))
 }
 
-fn talk() -> Build {
-    Build::default().with_pack(pack_talk::declaration(), pack_talk::body())
+fn talked() -> Build {
+    Build::default().with_pack(talk::declaration(), talk::body())
 }
 
-/// A vault with the packs of `build` in force, where reversible work asks nobody.
-fn opened(build: Build) -> Vault {
+fn opened(build: Build) -> (Vault, proofs_host::LetIn, Id) {
     let packs = build.compiled.clone();
     let mut vault = Vault::open(build);
     for pack in &packs {
         vault.install(pack);
     }
     vault.never_ask_for_reversible_work();
-    vault
+    let bo = vault.let_in("Bo", Some(home()));
+    let room = vault.make_room(home(), &[bo.person]);
+    (vault, bo, room)
 }
 
-/// A write of talk's in the room, the Gate's answer as it is.
-fn act(v: &mut Vault, who: Option<KeyHandle>, verb: Name, args: &impl Serialize) -> CallAnswer {
-    v.call(who, verb, at(home(), args), home())
-}
-
-/// A finished turn after `head`.
 fn post(
     v: &mut Vault,
     who: Option<KeyHandle>,
@@ -81,10 +76,9 @@ fn post(
         end: End::Complete,
         level: None,
     };
-    act(v, who, verbs::TURN_POST, &turn)
+    v.call(who, verbs::TURN_POST, at(home(), &turn), home())
 }
 
-/// A mark on the one message of the turn that was posted.
 fn mark_on(room: Id, posted: CallAnswer) -> ReactionArgs {
     let posted: Posted = decode(&done(posted, &verbs::TURN_POST).0);
     ReactionArgs {
@@ -95,13 +89,11 @@ fn mark_on(room: Id, posted: CallAnswer) -> ReactionArgs {
     }
 }
 
-/// A put or a take-back that writes its entry.
 fn writes(v: &mut Vault, who: Option<KeyHandle>, verb: Name, mark: &ReactionArgs) {
-    let told: Reacted = decode(&done(act(v, who, verb.clone(), mark), &verb).0);
+    let told: Reacted = decode(&done(v.call(who, verb.clone(), at(home(), mark), home()), &verb).0);
     assert!(told.written, "{verb}");
 }
 
-/// Who put the marks that stand on that message, as `who` reads its turn on this machine.
 fn reactors(v: &mut Vault, who: Option<KeyHandle>, on: &ReactionArgs) -> Vec<Reactor> {
     let turn = ReadTurnArgs {
         room: on.room,
@@ -113,7 +105,6 @@ fn reactors(v: &mut Vault, who: Option<KeyHandle>, on: &ReactionArgs) -> Vec<Rea
     by.map(|put| put.reactor).collect()
 }
 
-/// The entries this machine stores.
 fn entries(v: &mut Vault) -> Vec<RowKey> {
     let stored = v.rows_and_reopen().into_iter();
     let of_marks = stored.filter(|(key, row)| {
@@ -122,57 +113,45 @@ fn entries(v: &mut Vault) -> Vec<RowKey> {
     of_marks.map(|(key, _)| key).collect()
 }
 
-/// One person puts a mark on one machine and takes it back on another while the two are apart. Every act is an entry
-/// of its own that no merge writes over: both machines hold them all, and the later act decides on both.
 #[test]
 fn a_put_and_a_take_back_made_apart_both_stand_and_the_later_decides_on_both_machines() {
-    let mut a = opened(talk());
-    let bo = a.let_in("Bo", Some(home()));
-    let (key, his) = (Some(bo.key), Reactor::Person(bo.person.0));
-    let room = a.make_room(home(), &[bo.person]);
+    let (mut a, bo, room) = opened(talked());
+    let key = Some(bo.key);
     let mark = mark_on(room, post(&mut a, None, (room, None), "Shall it ship?"));
     let mut b = a.pair_a_second_machine();
     a.give_a_full_copy(&mut b);
     // The joined copy takes up what a role may do as it opens.
     b.reopen();
 
-    writes(&mut b, key, verbs::REACTION_PUT, &mark);
-    writes(&mut a, key, verbs::REACTION_PUT, &mark);
-    writes(&mut b, key, verbs::REACTION_TAKE_BACK, &mark);
-    a.exchange_with(&mut b);
-    for machine in [&mut a, &mut b] {
-        assert_eq!(reactors(machine, key, &mark), []);
-        assert_eq!(entries(machine).len(), 3);
+    for (put_last, total) in [(false, 3), (true, 6)] {
+        writes(&mut b, key, verbs::REACTION_PUT, &mark);
+        if put_last {
+            writes(&mut b, key, verbs::REACTION_TAKE_BACK, &mark);
+            writes(&mut a, key, verbs::REACTION_PUT, &mark);
+        } else {
+            writes(&mut a, key, verbs::REACTION_PUT, &mark);
+            writes(&mut b, key, verbs::REACTION_TAKE_BACK, &mark);
+        }
+        a.exchange_with(&mut b);
+        let expected = put_last.then_some(Reactor::Person(bo.person.0));
+        for v in [&mut a, &mut b] {
+            assert_eq!(reactors(v, key, &mark), expected.as_slice());
+        }
+        let rows = entries(&mut a);
+        assert_eq!(rows.len(), total);
+        assert_eq!(entries(&mut b), rows);
     }
-
-    writes(&mut b, key, verbs::REACTION_PUT, &mark);
-    writes(&mut b, key, verbs::REACTION_TAKE_BACK, &mark);
-    writes(&mut a, key, verbs::REACTION_PUT, &mark);
-    a.exchange_with(&mut b);
-    for machine in [&mut a, &mut b] {
-        assert_eq!(reactors(machine, key, &mark), [his.clone()]);
-        assert_eq!(entries(machine).len(), 6);
-    }
-    assert_eq!(entries(&mut a), entries(&mut b));
 }
 
-/// Talk beside the pack that wakes the agents of a room: both packs as they are, with no stand-in kind.
-fn beside_the_pack_that_wakes() -> Build {
-    talk().with_pack(room_pack::declaration(), room_pack::body())
-}
-
-/// A mark is no turn and no answer. The pack that wakes a room's agents hears none of it, and it brings no wake of the
-/// lead whose turn it is on, as another's turn does; the ask that waits for the Owner's yes waits on.
 #[test]
 fn a_mark_and_its_take_back_wake_nobody_and_answer_no_held_ask() {
-    let mut v = opened(beside_the_pack_that_wakes());
+    let build = talked().with_pack(room_pack::declaration(), room_pack::body());
+    let (mut v, bo, room) = opened(build);
     let acts_of_packs = |v: &mut Vault| -> Vec<Name> {
         let landed = v.ticks(8).into_iter();
         let of_packs = landed.filter(|r| r.actor.kind == HolderKind::Pack);
         of_packs.map(|r| r.verb).collect()
     };
-    let bo = v.let_in("Bo", Some(home()));
-    let room = v.make_room(home(), &[bo.person]);
     let wake = |v: &mut Vault, verb| {
         let lead = WakeArgs {
             room,
@@ -218,20 +197,11 @@ fn a_mark_and_its_take_back_wake_nobody_and_answer_no_held_ask() {
 const CHILD: &str = "START_TURN_REACTIONS_CHILD";
 const START: &str = "a_start_shows_the_marks_on_a_turn_and_who_put_them";
 
-/// This program links no pack: the host of these starts links the three a start reads.
 fn linked() -> Linked {
     use pack_context_board as board;
     Linked::default()
-        .pack(
-            pack_notes::declaration(),
-            pack_notes::body(),
-            pack_notes::forms,
-        )
-        .pack(
-            pack_talk::declaration(),
-            pack_talk::body(),
-            pack_talk::forms,
-        )
+        .pack(notes::declaration(), notes::body(), notes::forms)
+        .pack(talk::declaration(), talk::body(), talk::forms)
         .pack(board::declaration(), board::body(), board::forms)
 }
 
@@ -252,17 +222,12 @@ fn ranked_output(start: &Command) -> Output {
     output_of(&mut child)
 }
 
-/// What the same start shows from a program that ranks what it recalls, as a host installs it: a run of this test's
-/// own program does.
 fn ranked(start: &Command) -> String {
     let shown = said(ranked_output(start));
     let (_, shown) = shown.split_once(&format!("{CHILD}\n")).unwrap();
     shown.to_owned()
 }
 
-/// Every line of a start that shows a turn of the room says which marks stand on it and who put each: the turn the
-/// words find, the seat's own last turn at a session's first start, and the turn a ranking brings. The rest of the
-/// line is what it was before there was a mark.
 #[test]
 fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     if let Ok(words) = std::env::var(CHILD) {
@@ -274,23 +239,14 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
         };
         println!("{CHILD}");
         let code = hook::main(Some(seat), event, rest);
-        if format!("{code:?}") == format!("{:?}", std::process::ExitCode::SUCCESS) {
+        if code == ExitCode::SUCCESS {
             std::io::stdout().flush().unwrap();
             std::process::exit(0);
         }
         eprintln!("hook {event} failed: {code:?}");
         std::process::exit(1);
     }
-    program_is(env!("CARGO_BIN_EXE_host-node"));
-    let home = Served::with(linked, "");
-    let install = |pack| {
-        home.install(pack);
-        home.passes(2);
-    };
-    install("notes");
-    install("talk");
-    home.never_ask();
-    home.plans();
+    let home = serving();
     let [ada, bo] = ["Ada", "Bo"].map(|label| home.seat(label));
     home.member(&ada);
     home.member(&bo);
@@ -333,10 +289,7 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     let first = format!("{marked}, before this session: {words}");
     assert_eq!(start("s3", ""), first);
 
-    install("board");
-    for key in ["board.start.rank_ms", "board.start.deadline_ms"] {
-        home.set(key, json!({"Int": 60_000}));
-    }
+    install_board(&home);
     let shown = ranked(&whole("s4", "stones gate"));
     assert_eq!(line(&shown), format!("{marked}: {words}"));
 
@@ -346,28 +299,35 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
 }
 
-/// A vault with the Board in force, an agent of it, and the room the agent is in.
-fn with_a_board() -> (Served, Seat, Value) {
+fn serving() -> Served {
     program_is(env!("CARGO_BIN_EXE_host-node"));
     let home = Served::with(linked, "");
-    for pack in ["notes", "talk", "board"] {
+    for pack in ["notes", "talk"] {
         home.install(pack);
         home.passes(2);
     }
     home.never_ask();
     home.plans();
+    home
+}
+
+fn install_board(home: &Served) {
+    home.install("board");
+    home.passes(2);
     for key in ["board.start.rank_ms", "board.start.deadline_ms"] {
         home.set(key, json!({"Int": 60_000}));
     }
+}
+
+fn with_a_board() -> (Served, Seat, Value) {
+    let home = serving();
+    install_board(&home);
     let ada = home.seat("Ada");
     home.member(&ada);
     let room = home.room(&[&ada]);
     (home, ada, room)
 }
 
-/// A session that was given the handover in ONE line hears no more of it at its next start, and is not told that it is
-/// gone once the wake before it is: it is the newest plan then, shown as any other. A session that was given it whole
-/// hears no more of it either.
 #[test]
 fn a_session_given_the_handovers_one_line_is_not_shown_it_whole_at_its_next_start() {
     let (home, ada, room) = with_a_board();
@@ -419,9 +379,6 @@ fn a_session_given_the_handovers_one_line_is_not_shown_it_whole_at_its_next_star
     assert!(one_line(&shown).contains("; your newest plan, "), "{shown}");
 }
 
-/// A Board's start that names no session finds a turn on a page of the room that cuts each message. All that the agent
-/// did in that turn stands in one message past the cut: an early text, a long result, then its answer. The line says
-/// the answer last; where the turn cannot be read whole, it says that what was said last is not known.
 #[test]
 fn a_boards_start_naming_no_session_says_last_the_text_said_last_even_past_the_page_cut() {
     let (home, ada, room) = with_a_board();

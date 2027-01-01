@@ -45,11 +45,11 @@ fn clock_kit_turn() {
     if std::env::var_os("CLOCK_SECRET").is_some() {
         return turns();
     }
-    let module = module_path!()
+    let (_, test) = concat!(module_path!(), "::clock_kit_turn")
         .split_once("::")
-        .map_or(String::new(), |(_, module)| format!("{module}::"));
+        .unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", &format!("{module}clock_kit_turn"), "--nocapture"]);
+    child.args(["--exact", test, "--nocapture"]);
     child
         .env("CLOCK_SECRET", "bait")
         .env("ONEIRON_DOOR", "/another/door")
@@ -89,8 +89,9 @@ fn turns() {
         answers: None,
     };
     let mode = |mode: &str| std::fs::write(company.file("mode"), mode).unwrap();
+    std::fs::write(company.file("seen"), "").unwrap();
     let seen = || -> Vec<Value> {
-        let seen = std::fs::read_to_string(company.file("seen")).unwrap_or_default();
+        let seen = std::fs::read_to_string(company.file("seen")).unwrap();
         seen.lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
@@ -160,7 +161,7 @@ fn turns() {
         ("empty", Some(0), None, "transcript_unread"),
         ("bytes", Some(0), None, "transcript_unread"),
         ("code", Some(17), None, "harness_nonzero"),
-        ("signal", None, Some(10), "harness_signaled"),
+        ("signal", None, Some(libc::SIGUSR1), "harness_signaled"),
         ("closed", Some(0), None, "completion_unverified"),
     ] {
         mode(how);
@@ -176,41 +177,18 @@ fn turns() {
             (None, Some(why))
         );
     };
-    refuses(
-        Turn {
-            seats: company.door.clone(),
-            ..base("other")
-        },
-        "invalid_seats",
-    );
-    refuses(
-        Turn {
-            resume: "other".into(),
-            ..base("other")
-        },
-        "invalid_session",
-    );
-    refuses(
-        Turn {
-            place: "not-json".into(),
-            ..base("other")
-        },
-        "invalid_place",
-    );
-    refuses(
-        Turn {
-            table: Some("{}".into()),
-            ..base("other")
-        },
-        "invalid_table",
-    );
-    refuses(
-        Turn {
-            lead_key: company.carrier.folder.clone(),
-            ..base("other")
-        },
-        "invalid_mcp_config",
-    );
+    let invalid = |why: &str, change: &dyn Fn(&mut Turn)| {
+        let mut turn = base("other");
+        change(&mut turn);
+        refuses(turn, why);
+    };
+    invalid("invalid_seats", &|t| t.seats = company.door.clone());
+    invalid("invalid_session", &|t| t.resume = "other".into());
+    invalid("invalid_place", &|t| t.place = "not-json".into());
+    invalid("invalid_table", &|t| t.table = Some("{}".into()));
+    invalid("invalid_mcp_config", &|t| {
+        t.lead_key = company.carrier.folder.clone()
+    });
     refuses(base("denied"), "session_already_open");
     for (pointer, value) in [
         ("/oneiron/env/ONEIRON_DOOR", json!(company.door)),

@@ -5,41 +5,24 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::core_body::part_b::machine::ResidenceArgs;
 use core_gate::tick::TickBudget;
-use core_gate::types::{Clock, Times};
 use core_machine::{MachineId, ResidenceLevel};
-use core_pack_api::ActInput;
 use core_replica::path::Port;
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use host_node::door;
 use host_node::outside::SharedPath;
-use proofs_host::{Vault, done, open, owner_call};
+use proofs_host::{Machine, Vault, open, output_of, owner_call};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 const APPLIED: u8 = 4;
 const PART: u8 = 6;
 const END: u8 = 7;
 
-struct Ticking(AtomicU64);
-
-impl Clock for Ticking {
-    fn now(&self) -> Times {
-        let now = Moment(self.0.load(Ordering::SeqCst));
-        Times {
-            authority: now,
-            recording: now,
-        }
-    }
-}
-
-/// The path: its second and third sends fail. Once the end of the copy came through it answers that it was applied,
-/// and stops the host.
 struct Link {
-    clock: Arc<Ticking>,
+    machine: Arc<Machine>,
     door: PathBuf,
     sends: mpsc::Sender<Vec<Vec<u8>>>,
     count: usize,
@@ -60,7 +43,7 @@ impl Port for Link {
         }
         self.sends.send(frames).unwrap();
         // Past the pause before the next try, without waiting for it.
-        self.clock.0.fetch_add(1, Ordering::SeqCst);
+        self.machine.later(1);
         if [2, 3].contains(&self.count) {
             Err(Refusal::new(Name::new("test.disconnected"), "link down"))
         } else {
@@ -78,30 +61,13 @@ impl Port for Link {
     }
 }
 
-/// A vault with more to hand over than one slice holds, closed, and its second machine.
 fn paired() -> (Vault, MachineId) {
     let mut a = Vault::open(Default::default());
     let mut b = a.pair_a_second_machine();
     a.give_a_full_copy(&mut b);
     let place = Place::whole_world(Id::of(Purpose::new("test.handover"), &[b"home"]));
-    let verb = Name::new("memory.put_record");
     for i in 0..36 {
-        let record = core_gate::core_body::part_a::memory::PutRecordInput {
-            kind: Name::new("memory.record"),
-            text: format!("record {i}"),
-            fields: Default::default(),
-            source: core_rows::memory::Source::UserStated,
-            level: 0,
-            written_from: vec![],
-            origin: a.now().to_le_bytes().to_vec(),
-            occurred: None,
-        };
-        let input = ActInput {
-            place: Some(place),
-            args: postcard::to_allocvec(&record).unwrap(),
-            ..Default::default()
-        };
-        done(a.owner_frame(verb.clone(), input, place), &verb);
+        a.keep_record(&format!("record {i}"), place);
     }
     a.close();
     (a, MachineId(b.host().gate().machine()))
@@ -110,16 +76,16 @@ fn paired() -> (Vault, MachineId) {
 fn hand_over() {
     let (a, peer) = paired();
     let door = a.machine.folder().join("door");
-    let clock = Arc::new(Ticking(AtomicU64::new(a.now())));
+    let machine = Arc::new(a.machine);
     let (sends, sent) = mpsc::channel();
-    let mut opening = a.machine.opening();
-    opening.clock = clock.clone();
+    let mut opening = machine.opening();
+    let clock = opening.clock.clone();
     (
         opening.carriage.first_pause_ms,
         opening.carriage.longest_pause_ms,
     ) = (1, 1);
     opening.path = SharedPath::new(Link {
-        clock: clock.clone(),
+        machine: machine.clone(),
         door: door.clone(),
         sends,
         count: 0,
@@ -171,7 +137,6 @@ fn hand_over() {
     host.serve(&door).unwrap();
 }
 
-/// The hand-over runs in a child whose log is on, which another test's environment must not be.
 #[test]
 fn disconnect_after_the_first_slice() {
     if std::env::var_os(door::TURN_TRACE_VAR).is_some() {
@@ -188,9 +153,12 @@ fn disconnect_after_the_first_slice() {
             "--nocapture",
         ])
         .env(door::TURN_TRACE_VAR, "1");
-    let ran = child.output().unwrap();
+    let ran = output_of(&mut child);
     let log = String::from_utf8(ran.stderr).unwrap();
-    assert!(ran.status.success(), "{log}");
+    assert!(
+        ran.status.success() && String::from_utf8_lossy(&ran.stdout).contains("1 passed"),
+        "{log}"
+    );
     let at = |line: &str| {
         log.find(line)
             .unwrap_or_else(|| panic!("no {line} in {log}"))

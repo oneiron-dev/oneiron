@@ -1,7 +1,7 @@
-//! The box's side of a retirement, against real folders and a real vault. Every file is a synthetic
-//! one, in a folder of the test's own.
+//! A retirement is durable across loss of a disk, a permit or the process itself.
+#[path = "node_service/jobs.rs"]
+mod jobs;
 use core_grant::Reach;
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
@@ -9,18 +9,18 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_node::forms::Forms;
 use host_node::outside::retire::{Mounted, Site, step};
+use jobs::frame;
+use pack_gpu_jobs::fleet;
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::retire::*;
 use pack_gpu_jobs::fleet::snapshot::{Load, Mount, Probe, Reading, Sample, Stamp};
-use pack_gpu_jobs::{body, declaration, fleet};
-use proofs_host::{Build, Vault, decode, done};
-use std::cell::Cell;
+use proofs_host::{Vault, decode, done};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
@@ -28,17 +28,6 @@ fn id(name: &str) -> Id {
     Id::of(Purpose::new("host.test_retire"), &[name.as_bytes()])
 }
 
-fn frame(forms: &Forms, verb: Name, value: &impl serde::Serialize) -> ActInput {
-    let text = serde_json::to_string(value).unwrap();
-    let args = forms.args(&verb, &text, None).unwrap().unwrap();
-    assert_eq!(args, postcard::to_allocvec(value).unwrap());
-    ActInput {
-        args,
-        ..ActInput::default()
-    }
-}
-
-/// Every file below, by its path, with its bytes.
 fn tree(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut all = BTreeMap::new();
     for entry in fs::read_dir(folder).unwrap() {
@@ -49,13 +38,13 @@ fn tree(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         } else if meta.is_file() {
             all.insert(path.clone(), fs::read(&path).unwrap());
         } else {
-            all.insert(path, b"no plain file".to_vec());
+            let link = fs::read_link(&path).unwrap();
+            all.insert(path, link.into_os_string().into_encoded_bytes());
         }
     }
     all
 }
 
-/// A lane and an archive on disk.
 struct Disk {
     _all: TempDir,
     lane: PathBuf,
@@ -63,26 +52,52 @@ struct Disk {
 }
 
 impl Disk {
-    fn new() -> Disk {
+    fn empty() -> Disk {
         let all = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(all.path()).unwrap();
         let (lane, archive) = (root.join("lane"), root.join("archive"));
-        for folder in [&lane, &lane.join("deep/er"), &lane.join("bare"), &archive] {
+        for folder in [&lane.join("bare"), &archive] {
             fs::create_dir_all(folder).unwrap();
-        }
-        for (name, bytes) in [
-            ("one", &b"synthetic one"[..]),
-            ("twin", b"synthetic one"),
-            ("deep/two", &[7; 5000]),
-            ("deep/er/none", b""),
-        ] {
-            fs::write(lane.join(name), bytes).unwrap();
         }
         Disk {
             _all: all,
             lane,
             archive,
         }
+    }
+
+    fn populated() -> Disk {
+        let disk = Self::empty();
+        fs::create_dir_all(disk.lane.join("deep/er")).unwrap();
+        for (name, bytes) in [
+            ("one", &b"synthetic one"[..]),
+            ("twin", b"synthetic one"),
+            ("deep/two", &[7; 5000]),
+            ("deep/er/none", b""),
+        ] {
+            fs::write(disk.lane.join(name), bytes).unwrap();
+        }
+        disk
+    }
+
+    // A Linux lease establishes that a file has no writers. macOS refuses
+    // when it can't inspect every process, so only an empty lane is portable.
+    fn removable() -> Disk {
+        if cfg!(target_os = "linux") {
+            Self::populated()
+        } else {
+            Self::empty()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn large_object(&self) -> PathBuf {
+        let mut files = tree(&self.archive)
+            .into_iter()
+            .filter(|(_, bytes)| bytes.len() == 5000);
+        let object = files.next().unwrap().0;
+        assert!(files.next().is_none(), "a second copy");
+        object
     }
 
     fn mounts(&self) -> BTreeMap<Id, Mounted> {
@@ -95,48 +110,42 @@ impl Disk {
     }
 }
 
-/// What a process of the box or one of its disks does, given the lane and the archive. It can leave
-/// a file open.
-type Happens = fn(&Path, &Path) -> Option<File>;
+// A simulated power loss can interrupt any Site call.
+type Event = Box<dyn FnOnce(&mut Fake)>;
 
-/// A box whose vault answers what the test says. It can fall over at any question.
 struct Fake {
     mounts: BTreeMap<Id, Mounted>,
     generation: Generation,
     work: Option<Vec<Work>>,
     now: Moment,
     asked: usize,
-    falls_at: usize,
-    /// From this question on another disk lies at this mount.
-    swapped_at: usize,
-    swapped: Id,
-    /// From this question on the vault gives nothing.
-    taken_at: usize,
-    /// At this question something happens on the disk, before the box has its answer.
-    happens_at: usize,
-    happens: Happens,
+    event: Option<(usize, Event)>,
+    #[cfg(target_os = "linux")]
     open: Option<File>,
 }
 
 impl Fake {
+    fn on(&mut self, at: usize, event: impl FnOnce(&mut Fake) + 'static) {
+        assert!(at > self.asked);
+        self.event = Some((at, Box::new(event)));
+    }
+
     fn asks(&mut self) {
         self.asked += 1;
-        assert!(self.asked != self.falls_at, "the box falls over");
-        if self.asked == self.happens_at {
-            let [lane, archive] = ["data", "kept"].map(|name| &self.mounts[&id(name)].folder);
-            self.open = (self.happens)(lane, archive);
+        if let Some((_, run)) = self.event.take_if(|(at, _)| *at == self.asked) {
+            run(self);
         }
+    }
+
+    fn swap(&mut self, name: &str) {
+        self.mounts.get_mut(&id(name)).unwrap().volume = id("another disk");
     }
 }
 
 impl Site for Fake {
     fn mounted(&mut self, mount: Id) -> Option<Mounted> {
         self.asks();
-        let mut there = self.mounts.get(&mount).cloned();
-        if mount == self.swapped && self.asked >= self.swapped_at {
-            there.as_mut().unwrap().volume = id("another disk");
-        }
-        there
+        self.mounts.get(&mount).cloned()
     }
     fn generation(&mut self) -> Option<Generation> {
         self.asks();
@@ -144,12 +153,7 @@ impl Site for Fake {
     }
     fn work(&mut self) -> Option<Vec<Work>> {
         self.asks();
-        let given = self.work.clone();
-        if self.asked < self.taken_at {
-            given
-        } else {
-            Some(vec![])
-        }
+        self.work.clone()
     }
     fn now(&mut self) -> Moment {
         self.now
@@ -161,11 +165,15 @@ const BOOT: Generation = Generation {
     boot: 3,
 };
 
+fn lane() -> Place {
+    Place::whole_world(id("world"))
+}
+
 fn order(files: Files) -> Order {
     let at = |name: &str| Mapped {
         mount: id(name),
         volume: id("disk"),
-        lane: Place::whole_world(id("world")),
+        lane: lane(),
     };
     Order {
         request: id("request"),
@@ -179,7 +187,6 @@ fn order(files: Files) -> Order {
     }
 }
 
-/// A box that is asked to copy the lane.
 fn fake(disk: &Disk, files: Files) -> Fake {
     Fake {
         mounts: disk.mounts(),
@@ -187,23 +194,20 @@ fn fake(disk: &Disk, files: Files) -> Fake {
         work: Some(vec![Work::Archive(order(files))]),
         now: Moment(500),
         asked: 0,
-        falls_at: usize::MAX,
-        swapped_at: usize::MAX,
-        swapped: id("kept"),
-        taken_at: usize::MAX,
-        happens_at: usize::MAX,
-        happens: |_, _| None,
+        event: None,
+        #[cfg(target_os = "linux")]
         open: None,
     }
 }
 
-/// The file as a process has it that writes its log there.
 fn log_of(path: &Path) -> File {
-    let mut options = OpenOptions::new();
-    options.append(true).create(true).open(path).unwrap()
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .unwrap()
 }
 
-/// The lane archived and permitted, at a box that is given exactly that permit.
 fn permitted(disk: &Disk, files: Files) -> (Fake, Permit) {
     let mut site = fake(disk, files);
     let word = step(&mut site, &Work::Archive(order(files))).expect("a word");
@@ -212,6 +216,7 @@ fn permitted(disk: &Disk, files: Files) -> (Fake, Permit) {
     };
     let permit = order(files).proved(proof, Moment(500)).expect("it holds");
     site.work = Some(vec![Work::Remove(permit.clone())]);
+    site.asked = 0;
     (site, permit)
 }
 
@@ -222,9 +227,12 @@ fn why_held(word: Option<Word>) -> Name {
     }
 }
 
-/// Every content of the lane can be read back from the archive.
 fn archive_holds(disk: &Disk, lane: &BTreeMap<PathBuf, Vec<u8>>) {
     let kept = tree(&disk.archive);
+    assert!(
+        kept.keys()
+            .any(|path| path.extension().is_some_and(|e| e == "files"))
+    );
     for (path, bytes) in lane {
         let held = kept
             .iter()
@@ -233,12 +241,26 @@ fn archive_holds(disk: &Disk, lane: &BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-/// The node as a box: its vault says what it may do, its folders are real.
+fn at_gate<T: serde::Serialize + serde::de::DeserializeOwned>(
+    vault: &mut Vault,
+    forms: &Forms,
+    verb: Name,
+    args: &impl serde::Serialize,
+) -> T {
+    let input = frame(forms, verb.clone(), args);
+    let (output, _) = done(vault.owner_frame(verb.clone(), input, lane()), &verb);
+    let decoded = decode(&output);
+    assert_eq!(
+        forms.output(&verb, &output),
+        Some(serde_json::json!(decoded))
+    );
+    decoded
+}
+
 struct Node<'a> {
     vault: &'a mut Vault,
     forms: &'a Forms,
     mounts: BTreeMap<Id, Mounted>,
-    lane: Place,
 }
 
 impl Site for Node<'_> {
@@ -249,12 +271,7 @@ impl Site for Node<'_> {
         Some(BOOT)
     }
     fn work(&mut self) -> Option<Vec<Work>> {
-        let asked = frame(self.forms, WORK, &());
-        let (output, _) = done(self.vault.owner_frame(WORK, asked, self.lane), &WORK);
-        let work: Vec<Work> = decode(&output);
-        let shown = self.forms.output(&WORK, &output);
-        assert_eq!(shown, Some(serde_json::json!(work)));
-        Some(work)
+        Some(at_gate(self.vault, self.forms, WORK, &()))
     }
     fn now(&mut self) -> Moment {
         Moment(self.vault.now())
@@ -265,20 +282,13 @@ struct Pair {
     forms: Forms,
     home: Vault,
     node: Vault,
-    lane: Place,
     seq: u64,
 }
 
 impl Pair {
     fn open() -> Pair {
-        let forms = Forms::of(
-            &core_gate::tables::core_decl().unwrap(),
-            &[declaration()],
-            &[pack_gpu_jobs::forms],
-        );
-        let mut home = Vault::open(Build::default().with_pack(declaration(), body()));
-        home.install(&declaration());
-        home.never_ask_for_reversible_work();
+        let forms = jobs::forms();
+        let mut home = jobs::home();
         let mut node = home.pair_a_second_machine();
         let powers = [fleet::REPORT, REPORT, WORK];
         home.give(node.this_machine(), None, &powers, Reach::Vault);
@@ -291,26 +301,22 @@ impl Pair {
             (id("data").to_hex(), list(&["read", "destroy"])),
             (id("kept").to_hex(), list(&["archive"])),
         ];
-        let change = home.set(None, MAY, Value::Map(may.into()));
-        home.done_or_confirmed(change, &Name::new("setting.set"));
-        let lane = Place::whole_world(id("world"));
+        home.put_setting(MAY, Value::Map(may.into()));
         Pair {
             forms,
             home,
             node,
-            lane,
             seq: 0,
         }
     }
 
-    /// The box says what it maps; the home machine hears it and runs what is due.
     fn beat(&mut self) {
         self.seq += 1;
         let mount = |name: &str, role| Mount {
             id: id(name),
             role,
             volume: id("disk"),
-            lane: self.lane,
+            lane: lane(),
             floor: 0,
             booked: 0,
             quota: None,
@@ -350,7 +356,7 @@ impl Pair {
             probes: mounts.into_iter().map(probe).collect(),
         };
         let sample = frame(&self.forms, fleet::REPORT, &sample);
-        let sent = self.node.owner_frame(fleet::REPORT, sample, self.lane);
+        let sent = self.node.owner_frame(fleet::REPORT, sample, lane());
         done(sent, &fleet::REPORT);
         self.home.exchange_with(&mut self.node);
         self.home.tick_after(31_000);
@@ -362,13 +368,12 @@ impl Pair {
             vault: &mut self.node,
             forms: &self.forms,
             mounts: disk.mounts(),
-            lane: self.lane,
         }
     }
 
     fn tell(&mut self, word: &Word) {
         let word = frame(&self.forms, REPORT, word);
-        let (_, receipt) = done(self.node.owner_frame(REPORT, word, self.lane), &REPORT);
+        let (_, receipt) = done(self.node.owner_frame(REPORT, word, lane()), &REPORT);
         assert_eq!(receipt.actor, self.node.this_machine());
         for _ in 0..3 {
             self.beat();
@@ -381,30 +386,21 @@ impl Pair {
             offset: 0,
             limit: 1,
         };
-        let page = frame(&self.forms, READ, &page);
-        let (output, _) = done(self.home.owner_frame(READ, page, self.lane), &READ);
-        let mut seen: Vec<Standing> = decode(&output);
-        let shown = self.forms.output(&READ, &output);
-        assert_eq!(shown, Some(serde_json::json!(seen)));
-        seen.pop().expect("the request stands")
+        let [seen]: [Standing; 1] = at_gate::<Vec<_>>(&mut self.home, &self.forms, READ, &page)
+            .try_into()
+            .expect("one standing");
+        seen
     }
 }
 
 #[test]
 fn adapter_round_trip() {
-    let (disk, mut pair) = (Disk::new(), Pair::open());
+    let (disk, mut pair) = (Disk::removable(), Pair::open());
     let lane = tree(&disk.lane);
     pair.beat();
-    let asked = frame(&pair.forms, RETIRE, &Ask::default());
-    let (output, _) = done(pair.home.owner_frame(RETIRE, asked, pair.lane), &RETIRE);
-    let request: Id = decode(&output);
-    assert_eq!(
-        pair.forms.output(&RETIRE, &output),
-        Some(serde_json::json!(request))
-    );
+    let request: Id = at_gate(&mut pair.home, &pair.forms, RETIRE, &Ask::default());
     pair.beat();
 
-    // The copy: both sides are proved, and the lane is as it was.
     let mut site = pair.node(&disk);
     let work = site.work().unwrap();
     let [Work::Archive(order)] = &work[..] else {
@@ -415,13 +411,17 @@ fn adapter_round_trip() {
     let Said::Archived(proof) = &word.said else {
         panic!("a proof: {word:?}");
     };
-    assert_eq!((proof.source.files, proof.source.bytes), (4, 5026));
+    let expected = if cfg!(target_os = "linux") {
+        (4, 5026)
+    } else {
+        (0, 0)
+    };
+    assert_eq!((proof.source.files, proof.source.bytes), expected);
     assert_eq!(proof.source, proof.archive);
     assert_eq!(tree(&disk.lane), lane);
     archive_holds(&disk, &lane);
     pair.tell(&word);
 
-    // The removal: exactly these files, and the empty folder that nobody proved stays.
     let mut site = pair.node(&disk);
     let work = site.work().unwrap();
     let [Work::Remove(permit)] = &work[..] else {
@@ -435,7 +435,6 @@ fn adapter_round_trip() {
     assert_eq!(tree(&disk.lane), BTreeMap::new());
     assert!(disk.lane.join("bare").is_dir() && !disk.lane.join("deep").exists());
     archive_holds(&disk, &lane);
-    // The word was lost on its way: the box says it again, and does nothing.
     assert_eq!(step(&mut site, &work[0]), Some(word.clone()));
     let permit = permit.clone();
     pair.tell(&word);
@@ -459,27 +458,28 @@ fn adapter_round_trip() {
 fn what_is_not_as_it_was_proved_stays() {
     type Fault = fn(&Disk, &mut Fake);
     let faults: Vec<(&str, Option<Name>, Fault)> = vec![
+        #[cfg(target_os = "linux")]
         ("other bytes", Some(why::CHANGED), |disk, _| {
             fs::write(disk.lane.join("one"), b"synthetic two").unwrap();
         }),
+        #[cfg(target_os = "linux")]
         ("a new file", Some(why::CHANGED), |disk, _| {
             fs::write(disk.lane.join("deep/new"), b"new").unwrap();
         }),
+        #[cfg(target_os = "linux")]
         ("a missing file", Some(why::CHANGED), |disk, _| {
             fs::remove_file(disk.lane.join("one")).unwrap();
         }),
         ("a link", Some(why::UNREADABLE), |disk, _| {
             std::os::unix::fs::symlink(&disk.archive, disk.lane.join("link")).unwrap();
         }),
+        #[cfg(target_os = "linux")]
         ("a spoiled copy", Some(why::PARTIAL), |disk, _| {
-            let kept = tree(&disk.archive);
-            let spoiled = kept.iter().find(|(_, bytes)| bytes.len() == 5000);
-            fs::write(spoiled.unwrap().0, [8; 5000]).unwrap();
+            fs::write(disk.large_object(), [8; 5000]).unwrap();
         }),
+        #[cfg(target_os = "linux")]
         ("a lost copy", Some(why::PARTIAL), |disk, _| {
-            let kept = tree(&disk.archive);
-            let lost = kept.iter().find(|(_, bytes)| bytes.len() == 5000);
-            fs::remove_file(lost.unwrap().0).unwrap();
+            fs::remove_file(disk.large_object()).unwrap();
         }),
         ("a lost list", Some(why::PARTIAL), |disk, _| {
             let kept = tree(&disk.archive).into_keys();
@@ -503,8 +503,7 @@ fn what_is_not_as_it_was_proved_stays() {
         ("a time that is over", Some(why::WITHDRAWN), |_, site| {
             site.now = Moment(1_000);
         }),
-        // What an earlier try left on a disk that is away can not be known: nothing is said.
-        ("another archive", None, |_, site| site.swapped_at = 0),
+        ("another archive", None, |_, site| site.swap("kept")),
         ("no archive", None, |_, site| {
             site.mounts.remove(&id("kept"));
         }),
@@ -513,7 +512,7 @@ fn what_is_not_as_it_was_proved_stays() {
         }),
     ];
     for (name, expected, fault) in faults {
-        let disk = Disk::new();
+        let disk = Disk::removable();
         let (mut site, permit) = permitted(&disk, Files::All);
         fault(&disk, &mut site);
         let lane = tree(&disk.lane);
@@ -526,68 +525,45 @@ fn what_is_not_as_it_was_proved_stays() {
     }
 }
 
-thread_local! {
-    static QUIET_PANIC: Cell<bool> = const { Cell::new(false) };
-}
+// A simulated fall must not suppress assertion failures or install a process-wide panic hook.
+struct PowerLoss;
 
-/// Silence the simulated fall on this thread, not the failures of other tests.
-struct QuietPanic(bool);
-
-impl QuietPanic {
-    fn enter() -> Self {
-        static INSTALL: Once = Once::new();
-        INSTALL.call_once(|| {
-            let previous = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                if !QUIET_PANIC.with(Cell::get) {
-                    previous(info);
-                }
-            }));
-        });
-        Self(QUIET_PANIC.replace(true))
-    }
-}
-
-impl Drop for QuietPanic {
-    fn drop(&mut self) {
-        QUIET_PANIC.set(self.0);
-    }
-}
-
-/// The box can fall over between any two questions, or one of its two disks go away: then it says
-/// nothing. Whatever it left, the next try ends with all files in place, or with all of them gone
-/// and the one receipt.
 #[test]
 fn a_fall_at_any_moment_leaves_all_or_nothing() {
-    let faults = [None, Some("kept"), Some("data")];
-    let ways = faults.map(|away| [(away, true), (away, false)]).concat();
     for at in 1.. {
-        let mut undisturbed = 0;
-        for (away, go) in &ways {
-            let disk = Disk::new();
+        let mut complete = true;
+        for (away, go) in [None, Some("kept"), Some("data")]
+            .into_iter()
+            .flat_map(|away| [(away, true), (away, false)])
+        {
+            let disk = Disk::removable();
             let lane = tree(&disk.lane);
             let (mut site, permit) = permitted(&disk, Files::All);
-            site.asked = 0;
-            match away {
-                None => site.falls_at = at,
-                Some(name) => (site.swapped, site.swapped_at) = (id(name), at),
-            }
+            site.on(at, move |site| match away {
+                Some(name) => site.swap(name),
+                None => resume_unwind(Box::new(PowerLoss)),
+            });
             let work = Work::Remove(permit.clone());
-            let first = {
-                let _quiet = QuietPanic::enter();
-                catch_unwind(AssertUnwindSafe(|| step(&mut site, &work)))
-            };
-            if let Ok(Some(word)) = &first {
-                assert!(matches!(word.said, Said::Removed(_)), "{away:?}: {word:?}");
-                undisturbed += 1;
+            match catch_unwind(AssertUnwindSafe(|| step(&mut site, &work))) {
+                Ok(Some(word)) => assert!(
+                    matches!(word.said, Said::Removed(_)),
+                    "{away:?} at {at}: {word:?}"
+                ),
+                Ok(None) => {
+                    assert!(away.is_some());
+                    complete = false;
+                }
+                Err(stop) if stop.is::<PowerLoss>() => complete = false,
+                Err(failure) => resume_unwind(failure),
             }
             archive_holds(&disk, &lane);
             let mut kept = tree(&disk.archive).into_keys();
             let decided = kept.any(|path| path.extension().is_some_and(|e| e == "done"));
-            (site.falls_at, site.swapped_at) = (usize::MAX, usize::MAX);
-            let next = if *go { work } else { Work::Stop(permit) };
+            site.event = None;
+            site.mounts = disk.mounts();
+            let next = if go { work } else { Work::Stop(permit) };
             let word = step(&mut site, &next).expect("a word");
-            if *go || decided {
+            if go || decided {
                 assert!(matches!(word.said, Said::Removed(_)), "{word:?}");
                 assert_eq!(tree(&disk.lane), BTreeMap::new());
             } else {
@@ -596,23 +572,25 @@ fn a_fall_at_any_moment_leaves_all_or_nothing() {
             }
             archive_holds(&disk, &lane);
         }
-        if undisturbed == ways.len() {
+        if complete {
             assert!(at > 16, "it was disturbed at every question: {at}");
             return;
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn aside(disk: &Disk, permit: &Permit) -> PathBuf {
     let folder = format!(".retire-{}", permit.id().to_hex());
     disk.lane.join(folder)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_decided_removal_is_finished_as_it_was_proved() {
-    // As after a fall between the decision and the last removal: one file still lies aside.
+    // Model a crash after the decision but before the last file was removed.
     let fallen = |left: &[u8]| {
-        let disk = Disk::new();
+        let disk = Disk::removable();
         let (mut site, permit) = permitted(&disk, Files::All);
         let work = Work::Remove(permit.clone());
         let word = step(&mut site, &work).expect("a word");
@@ -621,33 +599,29 @@ fn a_decided_removal_is_finished_as_it_was_proved() {
         fs::write(&at, left).unwrap();
         (disk, site, permit, word, at)
     };
-    // It is finished although the permit is not given any more: it was decided while it was.
     let (disk, mut site, permit, word, at) = fallen(b"synthetic one");
     site.work = Some(vec![]);
-    // Not while a disk is away: it went after the first look at both.
-    (site.asked, site.swapped_at) = (0, 3);
+    site.on(site.asked + 3, |site| site.swap("kept"));
     assert_eq!(step(&mut site, &Work::Stop(permit.clone())), None);
     assert!(at.is_file());
-    site.swapped_at = usize::MAX;
+    site.mounts = disk.mounts();
     assert_eq!(step(&mut site, &Work::Stop(permit)), Some(word));
     assert_eq!(tree(&disk.lane), BTreeMap::new());
 
-    // Not when it was written to since, nor when the archive has lost anything.
     let (_disk, mut site, permit, _, at) = fallen(b"synthetic, and more");
     assert_eq!(step(&mut site, &Work::Remove(permit)), None);
     assert!(at.is_file());
     let (disk, mut site, permit, _, at) = fallen(b"synthetic one");
-    let mut kept = tree(&disk.archive).into_iter();
-    let (object, _) = kept.find(|(_, bytes)| bytes.len() == 5000).unwrap();
-    fs::remove_file(object).unwrap();
+    fs::remove_file(disk.large_object()).unwrap();
     assert_eq!(step(&mut site, &Work::Remove(permit)), None);
     assert!(at.is_file());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_taken_name_is_not_written_over() {
-    // As after a fall before the decision, while new files took two of the names that lie aside.
-    let disk = Disk::new();
+    // New files claimed two names during a crash before the decision.
+    let disk = Disk::removable();
     let (mut site, permit) = permitted(&disk, Files::All);
     let aside = aside(&disk, &permit);
     for name in ["deep/er/none", "deep/two", "one", "twin"] {
@@ -671,7 +645,6 @@ fn a_taken_name_is_not_written_over() {
     assert_eq!(bytes(aside.join("deep/er/none")), Some(&b""[..]));
     assert_eq!(left.len(), 6);
 
-    // The next order takes them all, where they lie.
     let next = Order {
         round: 1,
         ..order(Files::All)
@@ -690,10 +663,10 @@ fn a_taken_name_is_not_written_over() {
     archive_holds(&disk, &left);
 }
 
-/// Builds leave files with two names. A move of one changes what the system says of the other too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_goes_with_both_its_names() {
-    let disk = Disk::new();
+    let disk = Disk::removable();
     let elsewhere = disk.lane.with_file_name("elsewhere");
     for (name, new) in [
         ("deep/two", disk.lane.join("too")),
@@ -703,12 +676,11 @@ fn a_file_goes_with_both_its_names() {
     }
     let lane = tree(&disk.lane);
     let (mut site, permit) = permitted(&disk, Files::All);
-    // The vault takes its permit back at the last question: both names come back.
     let work = Work::Remove(permit);
-    (site.asked, site.taken_at) = (0, 2 + 2 + 4 + 4 + 4);
+    site.on(2 + 2 + 4 + 4 + 4, |site| site.work = Some(vec![]));
     assert_eq!(why_held(step(&mut site, &work)), why::WITHDRAWN);
     assert_eq!(tree(&disk.lane), lane);
-    site.taken_at = usize::MAX;
+    site.work = Some(vec![work.clone()]);
     let word = step(&mut site, &work).expect("a word");
     assert!(matches!(word.said, Said::Removed(_)), "{word:?}");
     assert_eq!(tree(&disk.lane), BTreeMap::new());
@@ -716,31 +688,31 @@ fn a_file_goes_with_both_its_names() {
     archive_holds(&disk, &lane);
 }
 
-/// The disks and the vault are asked before each copy: once one of them says no, nothing more is
-/// written to the archive.
 #[test]
 fn a_copy_stops_where_the_archive_or_the_lane_can_not_be_told() {
     let files = Files::All;
     let work = Work::Archive(order(files));
+    let count = if cfg!(target_os = "linux") { 4 } else { 0 };
     // Two questions find the places, and a check asks four: the archive is the second of them, the
     // vault the last. One check goes before the lane is listed and one after.
     for (vault, last_before_a_write) in [(false, 2 + 4 + 2), (true, 2 + 4 + 4)] {
         for at in 1.. {
-            let disk = Disk::new();
+            let disk = Disk::removable();
             let mut site = fake(&disk, files);
-            *(if vault {
-                &mut site.taken_at
-            } else {
-                &mut site.swapped_at
-            }) = at;
+            site.on(at, move |site| {
+                if vault {
+                    site.work = Some(vec![])
+                } else {
+                    site.swap("kept")
+                }
+            });
             let word = step(&mut site, &work);
-            assert_eq!(tree(&disk.lane).len(), 4);
+            assert_eq!(tree(&disk.lane).len(), count);
             if let Said::Archived(proof) = &word.as_ref().expect("a word").said {
                 match order(files).proved(proof, Moment(500)) {
-                    // Swapped after the last look: the proof names the disk that was there.
                     Err(why) => assert_eq!((why, vault), (why::CHANGED, false)),
                     Ok(_) => {
-                        assert!(at > last_before_a_write + 16, "each copy asks again");
+                        assert!(at > last_before_a_write + 4 * count, "each copy asks again");
                         break;
                     }
                 }
@@ -754,22 +726,25 @@ fn a_copy_stops_where_the_archive_or_the_lane_can_not_be_told() {
             let copies = at.saturating_sub(last_before_a_write + 1) / 4;
             let kept = tree(&disk.archive).into_keys();
             let objects = kept.filter(|path| path.parent().unwrap().ends_with("objects"));
-            assert_eq!(objects.count(), copies.min(3), "from question {at} on");
+            assert_eq!(
+                objects.count(),
+                copies.min(3).min(count),
+                "from question {at} on"
+            );
         }
     }
-    let disk = Disk::new();
+    let disk = Disk::removable();
     std::os::unix::fs::symlink("one", disk.lane.join("link")).unwrap();
     let word = step(&mut fake(&disk, files), &work);
     assert_eq!(why_held(word), why::UNREADABLE);
     // An archive inside the lane would be removed with it.
-    let disk = Disk::new();
+    let disk = Disk::removable();
     let mut site = fake(&disk, files);
-    let inside = disk.lane.join("deep");
+    let inside = disk.lane.join("bare");
     site.mounts.get_mut(&id("kept")).unwrap().folder = inside;
     assert_eq!(why_held(step(&mut site, &work)), why::MOUNT_UNKNOWN);
 }
 
-/// A box that is to remove the lane, or else to copy it.
 fn at_work(disk: &Disk, removes: bool) -> (Fake, Work) {
     let files = Files::All;
     if !removes {
@@ -779,33 +754,34 @@ fn at_work(disk: &Disk, removes: bool) -> (Fake, Work) {
     (site, Work::Remove(permit))
 }
 
-/// A process puts a link in the place of a folder at any moment. What it leads to looks just like
-/// that folder, but it is not the lane's.
 #[test]
 fn a_link_in_the_way_leads_nowhere() {
-    let links: Happens = |lane, _| {
-        let [was, other] = ["was", "other"].map(|name| lane.with_file_name(name));
-        if fs::rename(lane.join("deep"), was).is_ok() {
-            std::os::unix::fs::symlink(other, lane.join("deep")).unwrap();
-        }
-        None
-    };
     for (removes, withdrawn) in [(false, false), (true, false), (true, true)] {
         let mut stopped = 0;
         for at in 1.. {
-            let disk = Disk::new();
+            let disk = Disk::removable();
             let other = disk.lane.with_file_name("other");
+            fs::create_dir_all(disk.lane.join("deep/er")).unwrap();
             fs::create_dir_all(other.join("er")).unwrap();
-            fs::copy(disk.lane.join("deep/two"), other.join("two")).unwrap();
+            fs::write(other.join("two"), [7; 5000]).unwrap();
             let lane = tree(&disk.lane);
             let (mut site, work) = at_work(&disk, removes);
-            (site.asked, site.happens_at, site.happens) = (0, at, links);
-            if withdrawn {
-                site.taken_at = at;
-            }
+            site.on(at, move |site| {
+                let lane = &site.mounts[&id("data")].folder;
+                let deep = lane.join("deep");
+                match fs::rename(&deep, lane.with_file_name("was")) {
+                    Ok(()) => {
+                        std::os::unix::fs::symlink(lane.with_file_name("other"), &deep).unwrap()
+                    }
+                    Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+                }
+                if withdrawn {
+                    site.work = Some(vec![]);
+                }
+            });
             let word = step(&mut site, &work).expect("a word");
             assert!(
-                other.join("two").is_file() && other.join("er").is_dir(),
+                fs::read(other.join("two")).unwrap() == [7; 5000] && other.join("er").is_dir(),
                 "{removes} at {at}: {word:?}"
             );
             if removes {
@@ -820,25 +796,23 @@ fn a_link_in_the_way_leads_nowhere() {
     }
 }
 
-/// A disk goes away right after the box was told that it is there. Its path leads to the empty
-/// folder then that it was mounted over: nothing is written there, and it passes for no lane that
-/// is removed.
 #[test]
 fn the_folder_below_a_mount_is_not_taken_for_it() {
-    fn away(folder: &Path) -> Option<File> {
-        fs::rename(folder, folder.with_extension("away")).unwrap();
-        fs::create_dir(folder).unwrap();
-        None
-    }
-    let lane_goes: Happens = |lane, _| away(lane);
-    let archive_goes: Happens = |_, archive| away(archive);
-    let ways = [("data", lane_goes), ("kept", archive_goes)];
-    for (name, goes, removes) in ways.map(|(n, g)| [(n, g, false), (n, g, true)]).concat() {
+    for (name, removes) in [
+        ("data", false),
+        ("data", true),
+        ("kept", false),
+        ("kept", true),
+    ] {
         for at in 1.. {
-            let disk = Disk::new();
+            let disk = Disk::removable();
             let (mut site, work) = at_work(&disk, removes);
-            (site.asked, site.happens_at, site.happens) = (0, at, goes);
-            (site.swapped, site.swapped_at) = (id(name), at + 1);
+            site.on(at, move |site| {
+                let folder = &site.mounts[&id(name)].folder;
+                fs::rename(folder, folder.with_extension("away")).unwrap();
+                fs::create_dir(folder).unwrap();
+                site.on(at + 1, move |site| site.swap(name));
+            });
             let word = step(&mut site, &work);
             if site.asked < at {
                 assert!(at > 16, "it was asked at every step: {at}");
@@ -856,33 +830,44 @@ fn the_folder_below_a_mount_is_not_taken_for_it() {
                 }
                 Some(Said::Removed(_)) => true,
             };
-            // Only after the last look at that disk.
             assert!(!ended || at + 2 > site.asked, "{name} at {at}, {removes}");
         }
     }
 }
 
-/// A process opens its log at any moment of a removal and writes to it when that is over.
 #[test]
 fn nothing_a_process_writes_is_lost() {
     let files = Files::All;
-    let disk = Disk::new();
+    let disk = Disk::empty();
     let log = disk.lane.join("one");
-    let (mut site, open) = (fake(&disk, files), log_of(&log));
-    let word = step(&mut site, &Work::Archive(order(files)));
-    assert_eq!(why_held(word), why::LEASED, "old and silent, and in use");
-    assert_eq!(tree(&disk.archive), BTreeMap::new());
-    drop(open);
+    let check = |open: File| {
+        let lane = tree(&disk.lane);
+        let word = step(&mut fake(&disk, files), &Work::Archive(order(files)));
+        assert_eq!(why_held(word), why::LEASED);
+        assert_eq!(tree(&disk.archive), BTreeMap::new());
+        assert_eq!(tree(&disk.lane), lane);
+        drop(open);
+    };
+    check(log_of(&log));
+    // The vnode probe cannot distinguish a reader from a writer.
+    #[cfg(target_os = "macos")]
+    check(File::open(&log).unwrap());
+}
 
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_a_writer_during_removal_preserves_every_append() {
+    let files = Files::All;
     let mut removed = 0;
     for opens_at in 1.. {
-        let disk = Disk::new();
+        let disk = Disk::removable();
         let log = disk.lane.join("one");
-        // Who only reads a file loses nothing with its name.
+        // Linux permits removal while a reader still has the file open.
         let _reader = File::open(&log).unwrap();
         let (mut site, permit) = permitted(&disk, files);
-        (site.asked, site.happens_at) = (0, opens_at);
-        site.happens = |lane, _| Some(log_of(&lane.join("one")));
+        site.on(opens_at, |site| {
+            site.open = Some(log_of(&site.mounts[&id("data")].folder.join("one")))
+        });
         let word = step(&mut site, &Work::Remove(permit)).expect("a word");
         match word.said {
             Said::Removed(_) => removed += 1,
@@ -906,14 +891,22 @@ fn nothing_a_process_writes_is_lost() {
 
 #[test]
 fn only_what_is_cold_goes_unasked() {
-    let disk = Disk::new();
-    let pause = || std::thread::sleep(Duration::from_millis(30));
-    pause();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let cold = Moment(now.as_millis() as u64);
-    pause();
-    fs::write(disk.lane.join("fresh"), b"a service still writes here").unwrap();
+    let disk = Disk::populated();
+    let cutoff = SystemTime::now() + Duration::from_secs(60);
+    let cold = Moment(cutoff.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
+    let fresh = disk.lane.join("fresh");
+    fs::write(&fresh, b"a service still writes here").unwrap();
+    File::options()
+        .write(true)
+        .open(&fresh)
+        .unwrap()
+        .set_modified(cutoff + Duration::from_secs(1))
+        .unwrap();
     let _silent = log_of(&disk.lane.join("twin"));
+    #[cfg(not(target_os = "linux"))]
+    let _readers =
+        ["one", "deep/two", "deep/er/none"].map(|name| File::open(disk.lane.join(name)).unwrap());
+    let prior = tree(&disk.lane);
 
     let files = Files::AllUnchangedSince(cold);
     let whole = Work::Archive(order(files));
@@ -922,16 +915,20 @@ fn only_what_is_cold_goes_unasked() {
     assert_eq!(why_held(Some(word)), why::WARM);
 
     let (mut site, permit) = permitted(&disk, Files::UnchangedSince(cold));
+    let files = if cfg!(target_os = "linux") { 3 } else { 0 };
     assert_eq!(
         permit.files().files,
-        3,
+        files,
         "what is fresh and what is open stay"
     );
     let word = step(&mut site, &Work::Remove(permit)).expect("a word");
     assert!(matches!(word.said, Said::Removed(_)), "{word:?}");
     assert!(word.warm.is_some_and(|warm| warm > cold));
-    let left: Vec<PathBuf> = tree(&disk.lane).into_keys().collect();
-    assert_eq!(left, ["fresh", "twin"].map(|name| disk.lane.join(name)));
+    let mut left = prior;
+    if cfg!(target_os = "linux") {
+        left.retain(|path, _| path.ends_with("fresh") || path.ends_with("twin"));
+    }
+    assert_eq!(tree(&disk.lane), left);
     assert!(
         disk.lane.join("deep/er").is_dir(),
         "the service's folders stay"

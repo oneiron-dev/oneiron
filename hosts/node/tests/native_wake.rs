@@ -3,22 +3,20 @@
 
 use host_node::clock::native::{Delivery, NativeHost, Outcome};
 use host_node::clock::{ClockError, main, main_with_native, read_profile};
-use proofs_host::native::{House, in_a_house, protected};
-use proofs_host::program::{PATIENCE, wait_for, with};
+use proofs_host::between::Between;
+use proofs_host::native::{House, delivered, in_a_house, protected};
+use proofs_host::program::{PATIENCE, Seat, wait_for, with};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+// An idle clock polls every four seconds.
 const A_BEAT: Duration = Duration::from_millis(4_300);
 const FREE: [&str; 5] = [
     "memory.read",
@@ -28,7 +26,6 @@ const FREE: [&str; 5] = [
     "notes.create",
 ];
 
-/// The files a native host runs by, in a folder of their own; `seats` is the door the clock uses.
 fn profile(h: &House, seats: &Path) -> PathBuf {
     let dir = h.file("native");
     fs::create_dir_all(&dir).unwrap();
@@ -57,29 +54,26 @@ fn profile(h: &House, seats: &Path) -> PathBuf {
     path
 }
 
-/// The Owner takes back what a person holds here, and gives these powers instead.
-fn holds_only(h: &House, person: &Value, powers: &[&str]) {
+fn holds_only(h: &House, seat: &Seat, powers: &[&str]) {
     let shown = h.vault.owner("grant.show", Value::Null);
     for pair in shown["grants"].as_array().unwrap() {
-        if pair[1] == "Standing" && &pair[0]["holder"]["id"] == person {
+        if pair[1] == "Standing" && pair[0]["holder"] == seat.holder() {
             h.vault.take_back(pair[0]["id"].as_str().unwrap());
         }
     }
     if !powers.is_empty() {
-        h.vault
-            .give(json!({"kind": "Person", "id": person}), powers);
+        h.vault.give(seat.holder(), powers);
     }
 }
 
-fn armed(module: &str, test: &str) -> Option<House> {
-    let h = in_a_house(module, test, &[])?;
-    holds_only(&h, &h.p.lead.id, &FREE);
+fn armed(test: &str) -> Option<House> {
+    let h = in_a_house(module_path!(), test, &[])?;
+    holds_only(&h, &h.p.lead, &FREE);
     h.limits(1, 20, 60);
     h.control("resumed");
     Some(h)
 }
 
-/// Sets the flag when it goes, also when a check failed: whoever runs until then ends.
 struct Until<'a>(&'a AtomicBool);
 
 impl Drop for Until<'_> {
@@ -88,56 +82,17 @@ impl Drop for Until<'_> {
     }
 }
 
-/// Runs the clock until it delivered once.
-fn deliver(profile: &Path, on: impl FnMut(&Delivery) -> Outcome) -> Delivery {
-    deliver_within(profile, PATIENCE, on)
+fn deliver(path: &Path, turn: impl FnOnce(&Delivery) -> Outcome) -> Delivery {
+    delivered(path, |d| (turn(&d), d))
 }
 
-/// The same, but a clock that delivered nothing within `patience` is stopped: one that gave up the wake it took looks on
-/// for ever. Once a wake came it is left alone: this stop ends the wake's permission too, and would hide a clock that
-/// does not.
-fn deliver_within(
-    profile: &Path,
-    patience: Duration,
-    mut on: impl FnMut(&Delivery) -> Outcome,
-) -> Delivery {
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut got = vec![];
-    let code = thread::scope(|scope| {
-        let (woken, no_wake) = channel::<()>();
-        let ends = stop.clone();
-        scope.spawn(move || {
-            if no_wake.recv_timeout(patience) == Err(RecvTimeoutError::Timeout) {
-                ends.store(true, Ordering::Release);
-            }
-        });
-        let mut host = |d: Delivery| {
-            let _ = woken.send(());
-            let outcome = on(&d);
-            stop.store(true, Ordering::Release);
-            got.push(d);
-            outcome
-        };
-        main_with_native(
-            &[profile.to_str().unwrap()],
-            Some(NativeHost::with_stop(&mut host, stop.clone())),
-        )
-    });
-    assert_eq!(
-        (code, got.len()),
-        (ExitCode::SUCCESS, 1),
-        "one wake is delivered within {patience:?}"
-    );
-    got.pop().unwrap()
-}
-
-/// Runs the clock while `body` runs: nothing may be delivered in that time.
 fn no_delivery(profile: &Path, body: impl FnOnce()) {
-    let (stop, calls) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut calls = 0;
     thread::scope(|scope| {
         let clock = scope.spawn(|| {
             let mut host = |_: Delivery| {
-                calls.fetch_add(1, Ordering::AcqRel);
+                calls += 1;
                 Outcome::Success
             };
             main_with_native(
@@ -150,7 +105,7 @@ fn no_delivery(profile: &Path, body: impl FnOnce()) {
         drop(until);
         assert_eq!(clock.join().unwrap(), ExitCode::SUCCESS);
     });
-    assert_eq!(calls.into_inner(), 0);
+    assert_eq!(calls, 0);
 }
 
 fn does_not_arm(profile: &Path) {
@@ -162,24 +117,17 @@ fn does_not_arm(profile: &Path) {
     assert_eq!(code, ExitCode::from(2));
 }
 
-/// How the `n`-th attempt that took a wake ended. One whose second ran out before its take took none and is told
-/// again.
-fn taken_end(h: &House, n: usize) -> Value {
-    wait_for("the end of an attempt that took a wake", || {
-        let mut ends = h.events("end");
-        ends.retain(|e| e["outcome"] != "no-take");
-        ends.into_iter().nth(n - 1)
-    })
-}
-
-/// The entry the wake names is delivered, or the first one with a notice why; the permission ends with the callback,
-/// and at once when the Owner pauses.
 #[test]
 fn native_wake() {
-    let Some(h) = armed(module_path!(), "native_wake") else {
+    let Some(h) = armed("native_wake") else {
         return;
     };
     let path = profile(&h, &h.vault.seats);
+    let began = Instant::now();
+    no_delivery(&path, || h.next_look());
+    assert!(began.elapsed() < PATIENCE);
+    assert!(h.events("intent").is_empty());
+
     let not_listed = |name: &str| {
         Some(format!(
             "Wake entry {name} is not on your list; running \"run\"."
@@ -248,7 +196,7 @@ fn native_wake() {
             ["Wake entry run: fast", "Wake entry plan: careful"]
         );
         assert!(got.permission.revoked() && !got.permission.is_live());
-        let end = taken_end(&h, n + 1);
+        let end = h.taken_end(n + 1);
         let (outcome, turn) = if n == 0 {
             ("complete", json!(kept))
         } else {
@@ -256,7 +204,6 @@ fn native_wake() {
         };
         assert_eq!((&end["outcome"], &end["turn"]), (&json!(outcome), &turn));
     }
-    // The cap holds the next one back, and the delivery after it says so.
     h.limits(1, 4, 60);
     h.post(None, &h.p, "talk.turn.post", "go on", "Complete");
     no_delivery(&path, || {
@@ -294,26 +241,6 @@ fn native_wake() {
     );
 }
 
-/// A clock that has nothing to deliver is stopped when the patience is over, and the failure says what it got.
-#[test]
-fn a_delivery_that_never_comes_fails_within_its_patience() {
-    let name = "a_delivery_that_never_comes_fails_within_its_patience";
-    let Some(h) = armed(module_path!(), name) else {
-        return;
-    };
-    let path = profile(&h, &h.vault.seats);
-    let began = Instant::now();
-    let failed = catch_unwind(AssertUnwindSafe(|| {
-        deliver_within(&path, A_BEAT, |_| panic!("no wake is due"))
-    }));
-    let took = began.elapsed();
-    let why = failed.expect_err("nothing is delivered");
-    let why = why.downcast_ref::<String>().expect("what it got");
-    let got = format!("{:?}", (ExitCode::SUCCESS, 0));
-    assert!(why.contains(&got) && took < PATIENCE, "{took:?}: {why}");
-}
-
-/// Whose files are not protected, or whose grants reach further than this place, gets no clock.
 #[test]
 fn preflight_and_contract_refusals() {
     let Some(h) = in_a_house(module_path!(), "preflight_and_contract_refusals", &[]) else {
@@ -361,14 +288,13 @@ fn preflight_and_contract_refusals() {
         "twice",
         "order",
     ];
-    let mut bad: Vec<Value> = tickets
-        .iter()
-        .map(|name| json!({"native": {"ticket": at(name), "resident": at("resident")}}))
-        .collect();
-    bad.push(json!({"native": null}));
-    bad.push(json!({"entries": null}));
-    bad.push(json!({"lead_key": good["carrier_key"], "carrier_key": good["lead_key"]}));
-    for change in bad {
+    let altered =
+        tickets.map(|name| json!({"native": {"ticket": at(name), "resident": at("resident")}}));
+    for change in altered.into_iter().chain([
+        json!({"native": null}),
+        json!({"entries": null}),
+        json!({"lead_key": good["carrier_key"], "carrier_key": good["lead_key"]}),
+    ]) {
         protected(&at("bad"), &with(&good, change.clone()).to_string());
         assert_eq!(
             read_profile(&at("bad")),
@@ -378,11 +304,11 @@ fn preflight_and_contract_refusals() {
     }
 
     // Grants: a role for the lead or the carrier, or a reach beyond the place.
-    let (lead, carrier) = (&h.p.lead.id, &h.carrier.id);
+    let (lead, carrier) = (&h.p.lead, &h.carrier);
     does_not_arm(&path);
     holds_only(&h, lead, &FREE);
-    let give = |who: &Value, role: Value, powers: Value, reach: Value| {
-        let give = json!({"holder": {"kind": "Person", "id": who}, "role": role, "powers": powers, "reach": reach, "kind": "Ordinary", "line_maxima": {}, "widens": null});
+    let give = |who: &Seat, role: Value, powers: Value, reach: Value| {
+        let give = json!({"holder": who.holder(), "role": role, "powers": powers, "reach": reach, "kind": "Ordinary", "line_maxima": {}, "widens": null});
         h.vault.owner_act(&Value::Null, "grant.give", give);
     };
     give(lead, Value::Null, json!(["memory.read"]), json!("Vault"));
@@ -409,8 +335,6 @@ fn preflight_and_contract_refusals() {
     );
 }
 
-/// What a lead's turns run on is one more protected file of the lead's own ticket: it says all of it, and a ticket that
-/// names one names no builder's order beside it.
 #[test]
 fn a_leads_ticket_names_what_its_turns_run_on() {
     let name = "a_leads_ticket_names_what_its_turns_run_on";
@@ -446,60 +370,57 @@ fn a_leads_ticket_names_what_its_turns_run_on() {
     assert_eq!(read_profile(&path), Err(ClockError::InvalidProfile));
 }
 
-/// Runs `body` with a door that carries every line to the seats' door. `on_take(false, request)` is told before the
-/// first take, `on_take(true, reply)` after it, and says whether the clock gets the reply.
-fn through_a_relay(
-    h: &House,
-    on_take: &(dyn Fn(bool, &Value) -> bool + Sync),
-    body: impl FnOnce(&Path),
-) {
-    let at = h.file("relay");
-    let _ = fs::remove_file(&at);
-    let door = UnixListener::bind(&at).unwrap();
-    door.set_nonblocking(true).unwrap();
-    let (stop, taken) = (AtomicBool::new(false), AtomicBool::new(false));
-    let carry = |client: UnixStream| -> std::io::Result<()> {
-        client.set_nonblocking(false)?;
-        client.set_read_timeout(Some(PATIENCE))?;
-        let mut line = String::new();
-        BufReader::new(&client).read_line(&mut line)?;
-        let request: Value = serde_json::from_str(&line)?;
-        let first =
-            request["params"]["verb"] == "talk.wake.take" && !taken.swap(true, Ordering::AcqRel);
-        if first {
-            on_take(false, &request["params"]);
+#[derive(Clone, Copy, Debug)]
+enum Interruption {
+    ChangeEntry,
+    LoseReply,
+    Pause,
+    Revoke,
+}
+
+fn interrupted(h: &House, at_take: Interruption, check: impl FnOnce()) {
+    // Change the entry before the first take lands. Every other interruption
+    // comes after it lands, while the clock is still waiting for its answer.
+    let (first, request) = mpsc::channel();
+    let once = Mutex::new(Some(first));
+    let interrupt = move |call: &Value| {
+        if call["verb"] == "talk.wake.take"
+            && let Some(first) = once.lock().unwrap().take()
+        {
+            let (resume, wait) = mpsc::channel();
+            first.send((call.clone(), resume)).unwrap();
+            wait.recv_timeout(PATIENCE).unwrap();
+            return matches!(at_take, Interruption::LoseReply);
         }
-        let mut vault = UnixStream::connect(&h.vault.seats)?;
-        vault.write_all(line.as_bytes())?;
-        line.clear();
-        BufReader::new(vault).read_line(&mut line)?;
-        if !first || on_take(true, &serde_json::from_str(&line)?) {
-            (&client).write_all(line.as_bytes())?;
-        }
-        Ok(())
+        false
     };
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stop.load(Ordering::Acquire) {
-                match door.accept() {
-                    Ok((client, _)) => drop(scope.spawn(|| carry(client))),
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("{e}"),
-                }
+    let real = &h.vault.seats;
+    let relay = match at_take {
+        Interruption::ChangeEntry => Between::stopping(real, interrupt),
+        _ => Between::losing(real, move |call, _| interrupt(call)),
+    };
+    no_delivery(&profile(h, &relay.door), || {
+        let (call, resume) = request.recv_timeout(PATIENCE).unwrap();
+        match at_take {
+            Interruption::ChangeEntry => {
+                assert_eq!(call["args"]["expect_entry"], "first");
+                h.timer(1, &["wake-entry:second"]);
             }
-        });
-        let _until = Until(&stop);
-        body(&at);
+            Interruption::Pause => {
+                h.control("paused");
+                h.control("resumed");
+            }
+            Interruption::Revoke => holds_only(h, &h.p.lead, &[]),
+            Interruption::LoseReply => {}
+        }
+        resume.send(()).unwrap();
+        check();
     });
 }
 
-/// What happens between the clock's look and its host: another wish of the lead, a lost reply, the Owner's pause, and
-/// his withdrawal. The host runs in none of them, and a spent take is not made up for.
 #[test]
 fn between_the_take_and_the_host() {
-    let Some(h) = armed(module_path!(), "between_the_take_and_the_host") else {
+    let Some(h) = armed("between_the_take_and_the_host") else {
         return;
     };
     let ended = |n: usize, outcome: &str| {
@@ -507,16 +428,7 @@ fn between_the_take_and_the_host() {
         assert!(h.events("start").is_empty());
     };
     h.timer(1, &["wake-entry:first"]);
-    let changed = |after: bool, seen: &Value| {
-        if !after {
-            assert_eq!(seen["args"]["expect_entry"], "first");
-            h.timer(1, &["wake-entry:second"]);
-        }
-        true
-    };
-    through_a_relay(&h, &changed, |door| {
-        no_delivery(&profile(&h, door), || ended(1, "no-take"))
-    });
+    interrupted(&h, Interruption::ChangeEntry, || ended(1, "no-take"));
     assert_eq!(
         (&h.wake()["takes"], &h.wake()["entry"]),
         (&json!(0), &json!("second"))
@@ -529,9 +441,7 @@ fn between_the_take_and_the_host() {
                 .find(|e| e["resolved"] == resolved)
         })
     };
-    through_a_relay(&h, &|after, _| !after, |door| {
-        no_delivery(&profile(&h, door), || drop(unsure(false)))
-    });
+    interrupted(&h, Interruption::LoseReply, || drop(unsure(false)));
     assert_eq!(
         (h.wake()["takes"].as_u64(), h.events("won").len()),
         (Some(1), 0)
@@ -540,31 +450,13 @@ fn between_the_take_and_the_host() {
         assert_eq!(unsure(true)["observed_takes"], 1)
     });
 
-    h.timer(1, &[]);
-    let paused = |after: bool, _: &Value| {
-        if after {
-            for word in ["paused", "resumed"] {
-                h.control(word);
-            }
-        }
-        true
-    };
-    through_a_relay(&h, &paused, |door| {
-        no_delivery(&profile(&h, door), || ended(2, "stopped-before-run"))
-    });
-    h.timer(1, &[]);
-    let withdrawn = |after: bool, _: &Value| {
-        if after {
-            holds_only(&h, &h.p.lead.id, &[]);
-        }
-        true
-    };
-    through_a_relay(&h, &withdrawn, |door| {
-        no_delivery(&profile(&h, door), || ended(3, "stopped-before-run"))
-    });
+    for (attempt, event) in [(2, Interruption::Pause), (3, Interruption::Revoke)] {
+        h.timer(1, &[]);
+        interrupted(&h, event, || ended(attempt, "stopped-before-run"));
+    }
     let path = profile(&h, &h.vault.seats);
     does_not_arm(&path);
-    holds_only(&h, &h.p.lead.id, &FREE);
+    holds_only(&h, &h.p.lead, &FREE);
     no_delivery(&path, || h.next_look());
     assert_eq!(h.wake()["takes"], 3);
     h.timer(1, &[]);

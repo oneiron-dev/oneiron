@@ -1,21 +1,20 @@
-//! Host-side integration tests for `fleet-change-who-takes-work`:
-//! Exercises the door `Forms` codec, `host_node::outside::machine_switch` adapter
-//! (on both paired and home machines, signing via `Gate::present_machine_key`), and
-//! `host_node::outside::local_scope::execution_on_authorized` under Rule A.
-
+//! A machine may run only under the person's switch request and the matching machine-signed setting.
+#[path = "jobs.rs"]
+mod jobs;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
-use core_gate::types::Times;
+use core_gate::types::{CallId, CallReq, Times};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SettingPlace, Value};
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::{ActInput, Declaration, Version};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::{Declaration, Version};
 use core_rows::store::View as _;
-use host_node::forms::Forms;
+use core_vault::log::log_place;
 use host_node::outside::local_scope;
 use host_node::outside::machine_switch::SwitchDriveOutcome;
+use jobs::frame;
 use pack_gpu_jobs::fleet::switch::incident::{
     ClearIncidentArgs, DrainedAsk, DrainedSeen, IncidentTarget, TargetDrainState,
 };
@@ -26,343 +25,8 @@ use pack_gpu_jobs::fleet::switch::{
 use pack_gpu_jobs::{body, declaration, keys};
 use proofs_host::{Build, Vault, decode, done, setting_key_power};
 
-fn vault_place() -> Place {
-    core_vault::log::log_place()
-}
-
 fn id(tag: &str) -> Id {
     Id::of(Purpose::new("test-switch-host.id"), &[tag.as_bytes()])
-}
-
-fn door_frame(forms: &Forms, verb: Name, value: &impl serde::Serialize) -> ActInput {
-    let text = serde_json::to_string(value).unwrap();
-    let args = forms.args(&verb, &text, None).unwrap().unwrap();
-    assert_eq!(args, postcard::to_allocvec(value).unwrap());
-    ActInput {
-        args,
-        ..ActInput::default()
-    }
-}
-
-#[test]
-fn adapter_round_trip() {
-    let forms = Forms::of(
-        &core_gate::tables::core_decl().unwrap(),
-        &[declaration()],
-        &[pack_gpu_jobs::forms],
-    );
-
-    let mut home = Vault::open(Build::default().with_pack(declaration(), body()));
-    home.install(&declaration());
-    home.never_ask_for_reversible_work();
-
-    let mut paired = home.pair_a_second_machine();
-    home.give_a_full_copy(&mut paired);
-    let home_holder = home.this_machine();
-    let home_id = home_holder.id;
-    let paired_holder = paired.this_machine();
-    let paired_id = paired_holder.id;
-
-    // Delegated operator Bob holds ONLY `setting.key.gpu.machine.execution` (no second power).
-    let bob = home.let_in("bob-host", None);
-    let exec_power = setting_key_power(&keys::MACHINE_EXECUTION).unwrap();
-    assert_eq!(exec_power, EXECUTION_KEY_POWER);
-    home.give(
-        Holder::person(bob.person),
-        None,
-        &[exec_power],
-        Reach::Vault,
-    );
-
-    // 1. Before the paired machine has `setting.set` / `setting.key.gpu.machine.execution`,
-    //    the host adapter refuses cleanly at normal Setting checks and does NOT ack.
-    let req_on_val = SwitchRequest {
-        machine: paired_id,
-        expected_revision: None,
-        mode: SwitchMode::On,
-        reason: Some("bring paired online".into()),
-    };
-    let req_frame = door_frame(&forms, SWITCH, &req_on_val);
-    let (out, req_receipt) = done(
-        home.call(Some(bob.key), SWITCH, req_frame, vault_place()),
-        &SWITCH,
-    );
-    assert_eq!(req_receipt.actor, Holder::person(bob.person));
-    let req_on: SwitchStatus = decode(&out);
-    assert_eq!(forms.output(&SWITCH, &out), Some(serde_json::json!(req_on)));
-    assert!(!req_on.acked);
-    assert_eq!(req_on.reason.as_deref(), Some("bring paired online"));
-
-    // Home machine's adapter MUST ignore requests targeting another machine (never forge foreign slot!).
-    assert_eq!(home.host().drive_machine_switch(), SwitchDriveOutcome::Idle);
-
-    // Sync to paired before granting it Setting powers -> SettingRefused, no ack, local_scope refuses!
-    home.exchange_with(&mut paired);
-    assert!(matches!(
-        paired.host().drive_machine_switch(),
-        SwitchDriveOutcome::SettingRefused(_)
-    ));
-    assert!(!local_scope::execution_on_authorized(
-        paired.host().gate(),
-        paired_id
-    ));
-
-    // 2. Grant paired machine `setting.set`, `setting.key.gpu.machine.execution`, `gpu.machine.switch_ack`.
-    home.give(
-        paired_holder,
-        None,
-        &[SET, EXECUTION_KEY_POWER, SWITCH_ACK],
-        Reach::Vault,
-    );
-    home.exchange_with(&mut paired);
-
-    // Paired adapter applies `setting.set` at its own slot and calls `gpu.machine.switch_ack`!
-    let acked_on = match paired.host().drive_machine_switch() {
-        SwitchDriveOutcome::Acked(status) => status,
-        other => panic!("expected Acked on paired machine, got {other:?}"),
-    };
-    assert!(acked_on.acked);
-    assert_eq!(acked_on.mode, SwitchMode::On);
-    assert_eq!(acked_on.reason.as_deref(), Some("bring paired online"));
-    let rev_on = acked_on.applied_revision.expect("setting act id");
-
-    // Re-running the adapter is idempotent (no duplicate setting.set or blind retry).
-    assert_eq!(
-        paired.host().drive_machine_switch(),
-        SwitchDriveOutcome::AlreadyAcked {
-            request: req_on.request,
-            setting_act: rev_on,
-        }
-    );
-
-    // Rule A in `local_scope`: paired machine's execution is now authorized!
-    assert!(local_scope::execution_on_authorized(
-        paired.host().gate(),
-        paired_id
-    ));
-
-    // Verify `gpu.machine.switch_ack` door form round-trips cleanly.
-    let sample_ack = SwitchAckArgs {
-        machine: paired_id,
-        request: req_on.request,
-        mode: SwitchMode::On,
-    };
-    let _ = door_frame(&forms, SWITCH_ACK, &sample_ack);
-
-    // 3. Pause via door frame -> paired adapter applies `paused` + acks -> local_scope returns false!
-    home.exchange_with(&mut paired);
-    let pause_frame = door_frame(
-        &forms,
-        SWITCH,
-        &SwitchRequest {
-            machine: paired_id,
-            expected_revision: Some(rev_on),
-            mode: SwitchMode::Paused,
-            reason: None,
-        },
-    );
-    let (pause_out, _) = done(
-        home.owner_frame(SWITCH, pause_frame, vault_place()),
-        &SWITCH,
-    );
-    let req_pause: SwitchStatus = decode(&pause_out);
-    assert_eq!(req_pause.reason, None);
-    home.exchange_with(&mut paired);
-    // Pending disable fences `local_scope` IMMEDIATELY even before paired applies `setting.set`!
-    assert!(
-        !local_scope::execution_on_authorized(paired.host().gate(), paired_id),
-        "pending Paused request must immediately fence local_scope before ack"
-    );
-    let acked_pause = match paired.host().drive_machine_switch() {
-        SwitchDriveOutcome::Acked(status) => status,
-        other => panic!("expected Acked pause on paired machine, got {other:?}"),
-    };
-    assert_eq!(acked_pause.mode, SwitchMode::Paused);
-    assert!(!local_scope::execution_on_authorized(
-        paired.host().gate(),
-        paired_id
-    ));
-
-    // 4. Home machine round-trip using `Gate::present_machine_key` (signing as machine, NOT Owner!).
-    home.give(
-        home_holder,
-        None,
-        &[SET, EXECUTION_KEY_POWER, SWITCH_ACK],
-        Reach::Vault,
-    );
-    let home_req_frame = door_frame(
-        &forms,
-        SWITCH,
-        &SwitchRequest {
-            machine: home_id,
-            expected_revision: None,
-            mode: SwitchMode::On,
-            reason: Some("home on".into()),
-        },
-    );
-    let (home_out, _) = done(
-        home.owner_frame(SWITCH, home_req_frame, vault_place()),
-        &SWITCH,
-    );
-    let home_req: SwitchStatus = decode(&home_out);
-    assert!(!home_req.acked);
-    assert!(!local_scope::execution_on_authorized(
-        home.host().gate(),
-        home_id
-    ));
-
-    let home_acked = match home.host().drive_machine_switch() {
-        SwitchDriveOutcome::Acked(status) => status,
-        other => panic!("expected Acked on home machine via present_machine_key, got {other:?}"),
-    };
-    assert!(home_acked.acked);
-    assert_eq!(home_acked.mode, SwitchMode::On);
-    // Verify the ack row on the home machine was signed by `Holder::machine(home_id)`, NOT Owner!
-    let ack_row = home
-        .host()
-        .gate()
-        .store_snapshot()
-        .get(&pack_gpu_jobs::fleet::switch::ack_key(home_id))
-        .expect("home ack row");
-    assert_eq!(ack_row.stamp.who, home_id);
-    assert!(local_scope::execution_on_authorized(
-        home.host().gate(),
-        home_id
-    ));
-
-    // 5. Machine acting alone (setting `on` directly without a matching person-signed switch request)
-    //    is REFUSED by `local_scope::execution_on_authorized` on BOTH paired and home machines!
-    //    (a) Paired machine is currently paused (`req_pause`); rogue `paired` sets `on` alone -> REFUSED!
-    done(
-        paired.as_this_machine(
-            SET,
-            &SlotValue {
-                key: keys::MACHINE_EXECUTION,
-                place: SettingPlace::Machine(paired_id),
-                value: Value::Name(Name::new("on")),
-            },
-            vault_place(),
-        ),
-        &SET,
-    );
-    assert!(
-        !local_scope::execution_on_authorized(paired.host().gate(), paired_id),
-        "paired machine acting alone must NEVER satisfy local_scope execution check"
-    );
-
-    //    (b) On home machine (which had acked `home_req` = On): Owner directly sets `paused`,
-    //        then rogue home machine sets `on` via `present_machine_key` (new setting act != ack.setting_act)
-    //        -> REFUSED by `local_scope::execution_on_authorized`!
-    let owner_pause_home = home.set_signed_at(
-        None,
-        keys::MACHINE_EXECUTION,
-        SettingPlace::Machine(home_id),
-        Value::Name(Name::new("paused")),
-    );
-    home.done_or_confirmed(owner_pause_home, &SET);
-    assert!(!local_scope::execution_on_authorized(
-        home.host().gate(),
-        home_id
-    ));
-    let rogue_now = Moment(home.now());
-    let rogue_times = Times {
-        recording: rogue_now,
-        authority: rogue_now,
-    };
-    let rogue_call = core_gate::types::CallId::of(&[b"rogue-home-on"]);
-    let rogue_presented = home
-        .host()
-        .gate()
-        .present_machine_key(rogue_call, rogue_times)
-        .unwrap();
-    let rogue_input = ActInput {
-        args: postcard::to_allocvec(&SlotValue {
-            key: keys::MACHINE_EXECUTION,
-            place: SettingPlace::Machine(home_id),
-            value: Value::Name(Name::new("on")),
-        })
-        .unwrap(),
-        ..ActInput::default()
-    }
-    .encode();
-    let rogue_ans = home.host().call(core_gate::types::CallReq {
-        call: rogue_call,
-        verb: SET,
-        input: rogue_input,
-        presented: rogue_presented,
-        for_whom: None,
-        place: vault_place(),
-    });
-    done(rogue_ans, &SET);
-    assert!(
-        !local_scope::execution_on_authorized(home.host().gate(), home_id),
-        "rogue machine replay after Owner direct pause must NEVER satisfy local_scope"
-    );
-
-    // 6. Verify `gpu.machine.drained` and `gpu.machine.clear_incident` door `Forms` codecs.
-    let drained_ask = DrainedAsk {
-        targets: vec![
-            IncidentTarget::machine(home_id),
-            IncidentTarget::machine(paired_id),
-            IncidentTarget::leased(id("missing-box")),
-        ],
-    };
-    let drained_frame = door_frame(&forms, DRAINED, &drained_ask);
-    let (drained_out, _) = done(
-        home.owner_frame(DRAINED, drained_frame, vault_place()),
-        &DRAINED,
-    );
-    let drained_seen: DrainedSeen = decode(&drained_out);
-    assert_eq!(
-        forms.output(&DRAINED, &drained_out),
-        Some(serde_json::json!(drained_seen))
-    );
-    assert_eq!(drained_seen.entries.len(), 3);
-    assert_eq!(
-        drained_seen.entries[0]
-            .switch
-            .as_ref()
-            .and_then(|s| s.reason.as_deref()),
-        Some("home on")
-    );
-    assert_eq!(drained_seen.entries[2].state, TargetDrainState::Missing);
-
-    // 7. Pending switch request superseded by a direct Owner pause: adapter MUST NOT overwrite Owner's pause!
-    let owner_rev_on = home_acked.applied_revision.unwrap();
-    let req_home_on2: SwitchStatus = home.owner(
-        SWITCH,
-        &SwitchRequest {
-            machine: home_id,
-            expected_revision: Some(owner_rev_on),
-            mode: SwitchMode::On,
-            reason: None,
-        },
-        vault_place(),
-    );
-    assert!(!req_home_on2.acked);
-    let direct_pause_2 = home.set_signed_at(
-        None,
-        keys::MACHINE_EXECUTION,
-        SettingPlace::Machine(home_id),
-        Value::Name(Name::new("paused")),
-    );
-    home.done_or_confirmed(direct_pause_2, &SET);
-    assert!(matches!(
-        home.host().drive_machine_switch(),
-        SwitchDriveOutcome::Superseded { .. }
-    ));
-    assert!(!local_scope::execution_on_authorized(
-        home.host().gate(),
-        home_id
-    ));
-
-    let clear_sample = ClearIncidentArgs {
-        target: IncidentTarget::machine(home_id),
-        incident: id("inc"),
-        tripped_at: Moment(100),
-        clear_at: Some(Moment(200)),
-    };
-    let _ = door_frame(&forms, CLEAR_INCIDENT, &clear_sample);
 }
 
 fn runs(vault: &mut Vault) -> bool {
@@ -374,35 +38,199 @@ fn state(word: &'static str) -> Value {
     Value::Name(Name::new(word))
 }
 
-/// A machine nobody set the key for runs work, and so does one whose key was cleared. An Owner's `off` stops it, and
-/// a pause stops it from the moment it is asked for, after a clear too.
+const SWITCH_POWERS: [Name; 3] = [SET, EXECUTION_KEY_POWER, SWITCH_ACK];
+
+fn apply(vault: &mut Vault, request: &SwitchStatus) -> Id {
+    assert!(!runs(vault), "pending change must fence work");
+    let ack = match vault.host().drive_machine_switch() {
+        SwitchDriveOutcome::Acked(ack) => ack,
+        other => panic!("expected acknowledgement, got {other:?}"),
+    };
+    assert!(ack.acked);
+    assert_eq!(ack.mode, request.mode);
+    assert_eq!(ack.request, request.request);
+    assert_eq!(ack.reason, request.reason);
+    assert_eq!(runs(vault), ack.mode == SwitchMode::On);
+    let key = pack_gpu_jobs::fleet::switch::ack_key(request.machine);
+    let row = vault.host().gate().store_snapshot().get(&key).unwrap();
+    assert_eq!(row.stamp.who, request.machine);
+    ack.applied_revision.expect("setting act id")
+}
+
+fn machine_on(id: Id) -> SlotValue {
+    SlotValue {
+        key: keys::MACHINE_EXECUTION,
+        place: SettingPlace::Machine(id),
+        value: state("on"),
+    }
+}
+
+fn pause(home: &mut Vault, id: Id) {
+    home.put_setting_at(
+        keys::MACHINE_EXECUTION,
+        SettingPlace::Machine(id),
+        state("paused"),
+    );
+    assert!(!runs(home));
+}
+
+#[test]
+fn adapter_round_trip() {
+    use SwitchMode::{On, Paused};
+    let forms = jobs::forms();
+    let mut home = jobs::home();
+    let mut paired = home.pair_a_second_machine();
+    home.give_a_full_copy(&mut paired);
+    let local = home.this_machine();
+    let peer = paired.this_machine();
+    let bob = home.let_in("bob-host", None);
+    let operator = Holder::person(bob.person);
+    assert_eq!(
+        setting_key_power(&keys::MACHINE_EXECUTION),
+        Some(EXECUTION_KEY_POWER)
+    );
+    home.give(operator, None, &[EXECUTION_KEY_POWER], Reach::Vault);
+
+    let request =
+        |home: &mut Vault, who, machine, mode, expected_revision, reason: Option<&str>| {
+            let args = SwitchRequest {
+                machine,
+                mode,
+                expected_revision,
+                reason: reason.map(Into::into),
+            };
+            let answer = home.call(who, SWITCH, frame(&forms, SWITCH, &args), log_place());
+            let (out, receipt) = done(answer, &SWITCH);
+            let status: SwitchStatus = decode(&out);
+            assert_eq!(forms.output(&SWITCH, &out), Some(serde_json::json!(status)));
+            assert!(!status.acked);
+            assert_eq!(status.machine, machine);
+            assert_eq!(status.mode, mode);
+            assert_eq!(status.reason, args.reason);
+            (status, receipt.actor)
+        };
+
+    let (on, actor) = request(
+        &mut home,
+        Some(bob.key),
+        peer.id,
+        On,
+        None,
+        Some("bring paired online"),
+    );
+    assert_eq!(actor, operator);
+    assert_eq!(home.host().drive_machine_switch(), SwitchDriveOutcome::Idle);
+    home.exchange_with(&mut paired);
+    assert!(matches!(
+        paired.host().drive_machine_switch(),
+        SwitchDriveOutcome::SettingRefused(_)
+    ));
+    assert!(!runs(&mut paired));
+
+    home.give(peer, None, &SWITCH_POWERS, Reach::Vault);
+    home.exchange_with(&mut paired);
+    let revision = apply(&mut paired, &on);
+    assert_eq!(
+        paired.host().drive_machine_switch(),
+        SwitchDriveOutcome::AlreadyAcked {
+            request: on.request,
+            setting_act: revision,
+        }
+    );
+    assert!(runs(&mut paired));
+    let ack = SwitchAckArgs {
+        machine: peer.id,
+        request: on.request,
+        mode: On,
+    };
+    frame(&forms, SWITCH_ACK, &ack);
+
+    home.exchange_with(&mut paired);
+    let (paused, _) = request(&mut home, None, peer.id, Paused, Some(revision), None);
+    home.exchange_with(&mut paired);
+    apply(&mut paired, &paused);
+
+    home.give(local, None, &SWITCH_POWERS, Reach::Vault);
+    let (on, _) = request(&mut home, None, local.id, On, None, Some("home on"));
+    let revision = apply(&mut home, &on);
+
+    let (_, receipt) = done(
+        paired.as_this_machine(SET, &machine_on(peer.id), log_place()),
+        &SET,
+    );
+    assert_eq!(receipt.actor, peer);
+    assert!(!runs(&mut paired));
+
+    // On the first machine, the normal call path uses the Owner's key.
+    pause(&mut home, local.id);
+    let call = CallId::of(&[b"rogue-home-on"]);
+    let now = Moment(home.now());
+    let times = Times {
+        recording: now,
+        authority: now,
+    };
+    let presented = home.host().gate().present_machine_key(call, times).unwrap();
+    let input = proofs_host::frame(postcard::to_allocvec(&machine_on(local.id)).unwrap());
+    let answer = home.host().call(CallReq {
+        call,
+        verb: SET,
+        input,
+        presented,
+        for_whom: None,
+        place: log_place(),
+    });
+    assert_eq!(done(answer, &SET).1.actor, local);
+    assert!(!runs(&mut home));
+
+    let targets = vec![
+        IncidentTarget::machine(local.id),
+        IncidentTarget::machine(peer.id),
+        IncidentTarget::leased(id("missing-box")),
+    ];
+    let page = frame(&forms, DRAINED, &DrainedAsk { targets });
+    let (out, _) = done(home.owner_frame(DRAINED, page, log_place()), &DRAINED);
+    let seen: DrainedSeen = decode(&out);
+    assert_eq!(forms.output(&DRAINED, &out), Some(serde_json::json!(seen)));
+    assert_eq!(seen.entries.len(), 3);
+    let status = seen.entries[0].switch.as_ref().unwrap();
+    assert_eq!(status.reason.as_deref(), Some("home on"));
+    assert_eq!(seen.entries[2].state, TargetDrainState::Missing);
+
+    let _ = request(&mut home, None, local.id, On, Some(revision), None);
+    pause(&mut home, local.id);
+    assert!(matches!(
+        home.host().drive_machine_switch(),
+        SwitchDriveOutcome::Superseded { .. }
+    ));
+    assert!(!runs(&mut home));
+    let clear = ClearIncidentArgs {
+        target: IncidentTarget::machine(local.id),
+        incident: id("inc"),
+        tripped_at: Moment(100),
+        clear_at: Some(Moment(200)),
+    };
+    frame(&forms, CLEAR_INCIDENT, &clear);
+}
+
 #[test]
 fn a_machine_nobody_set_runs_work_until_a_person_stops_it() {
-    let mut home = Vault::open(Build::default().with_pack(declaration(), body()));
-    home.install(&declaration());
-    home.never_ask_for_reversible_work();
+    let mut home = jobs::home();
     let me = home.this_machine();
-    let powers = [SET, EXECUTION_KEY_POWER, SWITCH_ACK];
-    home.give(me, None, &powers, Reach::Vault);
+    home.give(me, None, &SWITCH_POWERS, Reach::Vault);
     assert!(runs(&mut home));
     home.put_setting(keys::MACHINE_EXECUTION, state("off"));
     assert!(!runs(&mut home));
     home.clear_setting(keys::MACHINE_EXECUTION);
     assert!(runs(&mut home));
-
     let pause = SwitchRequest {
         machine: me.id,
         expected_revision: None,
         mode: SwitchMode::Paused,
         reason: None,
     };
-    let asked: SwitchStatus = home.owner(SWITCH, &pause, vault_place());
-    assert!(!asked.acked && !runs(&mut home));
-    let SwitchDriveOutcome::Acked(paused) = home.host().drive_machine_switch() else {
-        panic!("the machine takes the pause")
-    };
-    assert_eq!((paused.request, paused.mode), (asked.request, pause.mode));
-    assert!(!runs(&mut home));
+    let asked: SwitchStatus = home.owner(SWITCH, &pause, log_place());
+    assert!(!asked.acked);
+    apply(&mut home, &asked);
 }
 
 /// A vault goes on with the default it accepted: one made while that was `off` runs nothing under a build whose

@@ -8,6 +8,8 @@ mod laboratory;
 #[allow(dead_code)]
 mod seats;
 
+#[path = "support/limit.rs"]
+mod budget;
 use core_gate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome, WireRequest};
 use core_gate::types::{CallId, ReadState};
 use core_grant::{GrantId, Reach};
@@ -15,7 +17,6 @@ use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::{Value, place_key};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Moment;
@@ -39,21 +40,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::sync::{Arc, Mutex};
 
 const SECOND: u64 = 1_000;
-/// The most a run takes, far more than any test lets pass.
 const RUN: u64 = 1_800 * SECOND;
-/// More than every run and box of a test costs, on either line.
 const PLENTY: u64 = 10_000;
 const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
 const LAUNCH: Name = Name::new("linux-scope.host.launch");
 
-/// A launch the home is asked for out of turn, and what it said: to what the run may cost, and at its own door.
 #[derive(Default)]
 struct Question {
     launch: Option<ScopeLaunch>,
     answer: Option<(Result<(), Refusal>, SendOutcome)>,
 }
 
-/// Asks the home's own scope, at the next tick and with what the vault holds then, as the Gate asks it for a launch.
 struct Asker {
     scope: Arc<dyn OutsidePort + Send + Sync>,
     lead: Id,
@@ -113,14 +110,42 @@ impl OutsidePort for Asker {
     }
 }
 
-/// The seats' vault on a home whose scope is the real one. The lead may spend its seconds, and from the other line the
-/// carrier may rent a box for the lead.
 struct Home {
     s: Seats,
     here: Id,
     unit: Arc<Units>,
     question: Arc<Mutex<Question>>,
     cash: LineId,
+}
+
+fn limit(owner: Id, provider: Name, class: policy::Class, unit: Name) -> policy::Limit {
+    let line = policy::LineKey {
+        provider: provider.to_string(),
+        payer: owner,
+        class,
+        unit,
+    };
+    budget::authority(line, place(), PLENTY, id("the Owner's word"))
+}
+
+fn request(whole_machine: bool) -> Request {
+    Request {
+        threads: 1,
+        memory_mib: 64,
+        disk_mib: 128,
+        whole_machine,
+        ..Request::default()
+    }
+}
+
+fn worker() -> Vec<u8> {
+    bytes(&UnitSpec {
+        entry: "score".into(),
+        pin: ContentHash::of(WORKER),
+        inputs: vec![],
+        tasks: 16,
+        grace_ms: SECOND,
+    })
 }
 
 impl Home {
@@ -198,52 +223,33 @@ impl Home {
         home
     }
 
-    /// The Owner's limits of both lines, and his word that the work of the place goes on.
-    fn signs(&mut self, owner: Id) {
-        let limit = |provider: Name, class, unit| policy::Limit {
-            scope: policy::Scope {
-                line: policy::LineKey {
-                    provider: provider.to_string(),
-                    payer: owner,
-                    class,
-                    unit,
-                },
-                place: place(),
-                account: None,
-                person: None,
-                tree: None,
-                project: None,
-                purpose: None,
-            },
-            aliases: Vec::new(),
-            owner,
-            kind: policy::Kind::Authority,
-            from: Moment(0),
-            until: Moment(u64::MAX / 4),
-            zone: "UTC".into(),
-            windows: Vec::new(),
-            cap: PLENTY,
-            max_price: None,
-            slots: None,
-            permission: id("the Owner's word"),
-        };
-        let seconds = (policy::Class::ComputeSeconds, Name::new("second"));
-        let limits = vec![
-            limit(pack_linux_scope::PACK, seconds.0, seconds.1),
-            limit(STAND_IN, policy::Class::Cash, UNIT_OF_PAYER),
-        ];
+    fn signed(&mut self, source: &str, words: &str, limits: Vec<policy::Limit>) {
         let v = &mut self.s.v;
         let change = policy::Change {
-            source: "both lines".into(),
+            source: source.into(),
             place: place(),
             revision: 1,
             replaces: None,
-            words: "Enough for the home and for a box.".into(),
+            words: words.into(),
             spoken_at: Moment(v.now()),
             limits,
         };
         let verb = pack_budget_presets::verbs::LIMITS_CHANGE;
         let _: policy::Entry = v.owner(verb, &change, place());
+    }
+
+    fn signs(&mut self, owner: Id) {
+        let limits = vec![
+            limit(
+                owner,
+                pack_linux_scope::PACK,
+                policy::Class::ComputeSeconds,
+                Name::new("second"),
+            ),
+            limit(owner, STAND_IN, policy::Class::Cash, UNIT_OF_PAYER),
+        ];
+        self.signed("both lines", "Enough for the home and for a box.", limits);
+        let v = &mut self.s.v;
         let resumed = pack_notes::forms::CreateArgs {
             kind: "observation".into(),
             title: "resumed".into(),
@@ -259,20 +265,16 @@ impl Home {
         let _: pack_notes::forms::Created = v.owner(verb, &resumed, place());
     }
 
-    /// Both loops at every tick, a box after a minute with every home busy, and this home as its own scope.
     fn settles(&mut self) {
-        let every = Trigger::Every {
-            period_ms: SECOND / 2,
-            first: None,
-        };
+        let every = laboratory::every(SECOND / 2);
         let map = |entries: Vec<(String, Value)>| Value::Map(entries.into_iter().collect());
         let clock = ["gap_s", "per_hour", "deadline_s"];
         let clock = map(clock.map(|name| (name.to_string(), Value::Int(60))).into());
         let account = format!("{STAND_IN}/{}", id("the account").to_hex());
         let pays = Value::List(vec![Value::Text(self.cash.0.to_hex())]);
         let settings = [
-            (keys::LOOP_PLACE_EVERY, every.to_value()),
-            (keys::LOOP_SERVE_EVERY, every.to_value()),
+            (keys::LOOP_PLACE_EVERY, every.clone()),
+            (keys::LOOP_SERVE_EVERY, every),
             (keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(60)),
             (keys::RENT_ACCOUNTS, map(vec![(account, pays)])),
             (
@@ -286,13 +288,11 @@ impl Home {
         self.serves(pack_linux_scope::PACK);
     }
 
-    /// The scope that fills the serving loop's port from now on.
     fn serves(&mut self, filler: Name) {
         let filler = Value::Text(filler.to_string());
         self.s.v.put_setting(keys::SCOPE_FILLED_BY, filler);
     }
 
-    /// The loop serves another machine now, whose scope is the stand-in: it takes what this home takes.
     fn another_serves(&mut self, machine: Id) {
         let scope = &self.s.scope;
         scope.tell(machine, |facts| facts.scopes = vec![UNIT]);
@@ -301,14 +301,12 @@ impl Home {
         self.passes(2);
     }
 
-    /// So many seconds, with a pass of both loops in each.
     fn passes(&mut self, seconds: usize) {
         for _ in 0..seconds {
             self.s.v.tick_after(SECOND);
         }
     }
 
-    /// The passes until `there` finds something.
     fn until<T>(&mut self, what: &str, there: impl Fn(&mut Home) -> Option<T>) -> T {
         for _ in 0..200 {
             if let Some(found) = there(self) {
@@ -319,27 +317,13 @@ impl Home {
         panic!("{what} did not come")
     }
 
-    /// An order of the lead's that the carrier placed, and the key of its first attempt. One that may rent wants a
-    /// machine to itself: the home is busy for it while anything runs there.
     fn ordered(&mut self, tag: &str, rents: bool, machines: Vec<Id>) -> (BoundOrder, Id) {
         let s = &mut self.s;
         let (lead, grant, now) = (s.lead, s.grant, s.v.now());
         let mut job = s.job_with(lead, grant, tag, false, |pin| {
             pin.scope_form = UNIT;
-            pin.spec = bytes(&UnitSpec {
-                entry: "score".into(),
-                pin: ContentHash::of(WORKER),
-                inputs: Vec::new(),
-                tasks: 16,
-                grace_ms: SECOND,
-            });
-            pin.request = Request {
-                threads: 1,
-                memory_mib: 64,
-                disk_mib: 128,
-                whole_machine: rents,
-                ..Request::default()
-            };
+            pin.spec = worker();
+            pin.request = request(rents);
         });
         let ticket = &mut job.ticket;
         ticket.deadline = Moment(now + 4 * RUN);
@@ -357,8 +341,6 @@ impl Home {
         (bound, attempt_key_for(order, 1))
     }
 
-    /// The home runs something else when an order comes that may rent, until its provider's offer is in hand: what
-    /// the home runs, the order with its key, and the offer.
     fn offered(&mut self) -> (Id, (BoundOrder, Id), Offer) {
         let here = self.here;
         let running = self.ordered("what the home runs", false, vec![here]).1;
@@ -387,15 +369,13 @@ impl Home {
         rental::admit(v.host(), bound, 1, offer, &prove)
     }
 
-    /// Who has the first attempt of the order.
     fn claim(&mut self, bound: &BoundOrder) -> Option<ClaimState> {
         let view = self.s.v.host().gate().store_snapshot();
         let row = view.get(&ClaimRow::key(bound.order.order, 1))?;
-        let row: ClaimRow = row.read_in_form().ok()?;
+        let row: ClaimRow = row.read_in_form().expect("claim must decode");
         Some(row.state)
     }
 
-    /// How often this home's unit manager was handed the attempt, and how often another machine was.
     fn launches(&self, key: Id) -> (usize, usize) {
         let here = self.unit.launches();
         let here = here.iter().filter(|plan| plan.request.key == key);
@@ -410,7 +390,6 @@ impl Home {
         });
     }
 
-    /// The launch as the other machine was asked for it. The loop serves this home again after it.
     fn launched_elsewhere(&mut self, key: Id) -> ScopeLaunch {
         let launch = self.until("the launch on the other machine", |home| {
             let known = home.s.scope.known();
@@ -421,28 +400,31 @@ impl Home {
         launch
     }
 
-    /// What this home runs ends, and it has room for an order that wants it whole.
     fn ends(&mut self, key: Id) {
         self.unit.end(key, Cause::Exited, Some(0), SECOND);
     }
 
-    /// The word this home refuses the launch with. Its own door lets it in no more than its meter does.
-    fn refuses(&mut self, launch: ScopeLaunch) -> Name {
+    fn refusal(&mut self, launch: ScopeLaunch) -> (Refusal, SendOutcome) {
         self.question.lock().unwrap().launch = Some(launch);
         self.passes(1);
         let answer = self.question.lock().unwrap().answer.take();
         let (quoted, sent) = answer.expect("the home was asked");
-        assert!(matches!(sent, SendOutcome::Failed { .. }), "{sent:?}");
-        quoted.expect_err("the home refuses it").word
+        (quoted.expect_err("the home refuses it"), sent)
     }
 
-    /// The boxes that were asked for.
+    fn refused_here(&mut self, launch: ScopeLaunch) {
+        let key = launch.key;
+        let (why, sent) = self.refusal(launch);
+        assert!(matches!(sent, SendOutcome::Failed { .. }), "{sent:?}");
+        assert_eq!(why.word, words::INVALID_BINDING);
+        assert_eq!(self.launches(key), (0, 1));
+    }
+
     fn boxes(&self) -> usize {
         self.s.scope.known().boxes.len()
     }
 }
 
-/// The home is free when the order comes: it wins the attempt and launches it, and nobody asks for a box.
 #[test]
 fn a_home_launches_the_order_it_won_though_it_may_rent() {
     let mut home = Home::open();
@@ -454,7 +436,6 @@ fn a_home_launches_the_order_it_won_though_it_may_rent() {
     assert_eq!((home.launches(key), home.boxes()), ((1, 0), 0));
 }
 
-/// A box won the same order and runs it: the home refuses the attempt, though it has room for it by then.
 #[test]
 fn a_home_refuses_the_order_a_rented_box_won() {
     let mut home = Home::open();
@@ -477,11 +458,10 @@ fn a_home_refuses_the_order_a_rented_box_won() {
     let launch = home.launched_elsewhere(key);
     home.ends(running);
     home.passes(4);
-    assert_eq!(home.refuses(launch), words::INVALID_BINDING);
-    assert_eq!((home.launches(key), home.boxes()), ((0, 1), 1));
+    home.refused_here(launch);
+    assert_eq!(home.boxes(), 1);
 }
 
-/// An order for another machine alone is refused here, and one for this machine alone, which never rents, runs.
 #[test]
 fn a_home_takes_the_machines_of_an_order_as_they_are_written() {
     let mut home = Home::open();
@@ -489,15 +469,12 @@ fn a_home_takes_the_machines_of_an_order_as_they_are_written() {
     home.another_serves(other);
     let key = home.ordered("for the other one", false, vec![other]).1;
     let launch = home.launched_elsewhere(key);
-    assert_eq!(home.refuses(launch), words::INVALID_BINDING);
-    assert_eq!(home.launches(key), (0, 1));
+    home.refused_here(launch);
     let key = home.ordered("for this one", false, vec![here]).1;
     home.launched_here(key);
     assert_eq!(home.launches(key), (1, 0));
 }
 
-/// The home becomes free with the offer of a box in hand, and both go for the attempt: the home has launched it when the
-/// rent is tried, which gets nothing, and it is launched that one time.
 #[test]
 fn an_attempt_both_go_for_is_launched_once() {
     let mut home = Home::open();
@@ -514,7 +491,6 @@ fn an_attempt_both_go_for_is_launched_once() {
     assert_eq!((home.launches(key), home.boxes()), ((1, 0), 0));
 }
 
-/// A signed Pause limit over this launch refuses its quote, so no hold is taken while paused.
 #[test]
 fn a_signed_pause_limit_refuses_the_meter_quote() {
     let mut home = Home::open();
@@ -522,72 +498,27 @@ fn a_signed_pause_limit_refuses_the_meter_quote() {
     let (_, key) = home.ordered("paused at home", false, vec![here]);
     home.launched_here(key);
     let owner = home.s.v.owner_person().0;
-    let pause = policy::Limit {
-        scope: policy::Scope {
-            line: policy::LineKey {
-                provider: pack_linux_scope::PACK.to_string(),
-                payer: owner,
-                class: policy::Class::ComputeSeconds,
-                unit: Name::new("second"),
-            },
-            place: place(),
-            account: None,
-            person: None,
-            tree: None,
-            project: None,
-            purpose: None,
-        },
-        aliases: Vec::new(),
+    let mut pause = limit(
         owner,
-        kind: policy::Kind::Pause,
-        from: Moment(0),
-        until: Moment(u64::MAX / 4),
-        zone: "UTC".into(),
-        windows: Vec::new(),
-        cap: PLENTY,
-        max_price: None,
-        slots: None,
-        permission: id("the Owner's word"),
-    };
-    let change = policy::Change {
-        source: "pause the home".into(),
-        place: place(),
-        revision: 1,
-        replaces: None,
-        words: "Compute spend is paused.".into(),
-        spoken_at: Moment(home.s.v.now()),
-        limits: vec![pause],
-    };
-    let verb = pack_budget_presets::verbs::LIMITS_CHANGE;
-    let _: policy::Entry = home.s.v.owner(verb, &change, place());
+        pack_linux_scope::PACK,
+        policy::Class::ComputeSeconds,
+        Name::new("second"),
+    );
+    pause.kind = policy::Kind::Pause;
+    home.signed("pause the home", "Compute spend is paused.", vec![pause]);
     let launch = ScopeLaunch {
         key,
         scope_form: UNIT,
-        spec: bytes(&UnitSpec {
-            entry: "score".into(),
-            pin: ContentHash::of(WORKER),
-            inputs: Vec::new(),
-            tasks: 16,
-            grace_ms: SECOND,
-        }),
+        spec: worker(),
         args: Vec::new(),
-        request: Request {
-            threads: 1,
-            memory_mib: 64,
-            disk_mib: 128,
-            ..Request::default()
-        },
+        request: request(false),
         devices: Vec::new(),
         cutoff_at: Some(Moment(home.s.v.now() + RUN)),
         require: REQUIRE_DEFAULT.to_vec(),
         network: NETWORK_NONE,
         outputs: Vec::new(),
     };
-    home.question.lock().unwrap().launch = Some(launch);
-    home.passes(1);
-    let answer = home.question.lock().unwrap().answer.take();
-    let (quoted, _) = answer.expect("the home was asked");
-    let refused = quoted.expect_err("a signed pause limit refuses the quote");
+    let (refused, _) = home.refusal(launch);
     assert_eq!(
         refused.word,
         Name::new("gate.meter_unavailable"),

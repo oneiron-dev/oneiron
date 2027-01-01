@@ -1,7 +1,9 @@
 //! The trusted host owns both listeners across engine restarts.
 
-use super::WAIT;
+use super::{WAIT, linked};
+use core_pack_api::{BodyForm, Declaration, Version, base::register::Name};
 use host_node::door::{self, SILENT_AFTER, inherited};
+use host_node::program::{self, Linked};
 use serde_json::{Value, json};
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, Write};
@@ -16,6 +18,20 @@ pub(super) const NODE: &str = env!("CARGO_BIN_EXE_host-node");
 
 pub(super) fn until(note: &str, mut ready: impl FnMut() -> bool) {
     proofs_host::program::wait_within(WAIT, note, || ready().then_some(()));
+}
+
+pub(super) fn marker(name: &'static str) -> Linked {
+    let mut marker = Declaration::new(Name::new(name), Version::new(1, 0, 0));
+    marker.body = BodyForm::Compiled;
+    Linked::default().declaration(marker)
+}
+
+pub(super) fn serve(words: &[&str]) {
+    assert_eq!(
+        program::main_on("engine", linked, |_| {}, words),
+        std::process::ExitCode::SUCCESS
+    );
+    fs::write(format!("closed-{}", std::process::id()), "").unwrap();
 }
 
 pub(super) fn release(role: &str) -> String {
@@ -134,9 +150,13 @@ impl Home {
         }
     }
 
-    pub(super) fn drained(&mut self) {
-        let ended = finish(self.a.take().unwrap());
+    pub(super) fn reaped_a(&mut self) {
+        let ended = finish(self.a.take().expect("A was launched"));
         assert!(ended.status.success(), "{ended:?}");
+    }
+
+    pub(super) fn drained(&mut self) {
+        self.reaped_a();
         until("B has started but is not serving yet", || {
             self.at("starting").exists()
         });
@@ -180,9 +200,9 @@ impl Drop for Home {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // On a test failure, don't leave a successor serving in its temporary home.
-        let _ = door::ask_waiting(&self.owner, "stop", &json!({}), Duration::from_millis(200));
         if thread::panicking() {
+            // A successor may still serve after a failed assertion.
+            let _ = door::ask_waiting(&self.owner, "stop", &json!({}), Duration::from_millis(200));
             let log = fs::read_to_string(self.at("a.log"));
             eprintln!("A said:\n{}", log.unwrap_or_default());
         }
