@@ -159,14 +159,7 @@ pub struct Model {
     pub tokenizer_spans: Vec<Range<usize>>,
 }
 
-#[derive(Clone, Debug)]
 enum MetaValue {
-    U8(u8),
-    I8(i8),
-    U16(u16),
-    I16(i16),
-    U32(u32),
-    I32(i32),
     F32(f32),
     Bool(bool),
     Str(String),
@@ -238,16 +231,13 @@ impl<'a> Reader<'a> {
 
 fn read_meta_value(r: &mut Reader, ty: u32, depth: usize) -> Result<MetaValue> {
     match ty {
-        META_UINT8 => Ok(MetaValue::U8(r.u8()?)),
-        META_INT8 => Ok(MetaValue::I8(r.u8()? as i8)),
-        META_UINT16 => Ok(MetaValue::U16(r.u16()?)),
-        META_INT16 => Ok(MetaValue::I16(r.i16()?)),
-        META_UINT32 => Ok(MetaValue::U32(r.u32()?)),
-        META_INT32 => Ok(MetaValue::I32(r.i32()?)),
-        META_FLOAT32 => {
-            let b = r.take(4)?;
-            Ok(MetaValue::F32(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
-        }
+        META_UINT8 => Ok(MetaValue::I64(i64::from(r.u8()?))),
+        META_INT8 => Ok(MetaValue::I64(i64::from(r.u8()? as i8))),
+        META_UINT16 => Ok(MetaValue::I64(i64::from(r.u16()?))),
+        META_INT16 => Ok(MetaValue::I64(i64::from(r.i16()?))),
+        META_UINT32 => Ok(MetaValue::I64(i64::from(r.u32()?))),
+        META_INT32 => Ok(MetaValue::I64(i64::from(r.i32()?))),
+        META_FLOAT32 => Ok(MetaValue::F32(f32::from_bits(r.u32()?))),
         META_BOOL => match r.u8()? {
             0 => Ok(MetaValue::Bool(false)),
             1 => Ok(MetaValue::Bool(true)),
@@ -273,12 +263,7 @@ fn read_meta_value(r: &mut Reader, ty: u32, depth: usize) -> Result<MetaValue> {
         }
         META_UINT64 => Ok(MetaValue::U64(r.u64()?)),
         META_INT64 => Ok(MetaValue::I64(r.u64()? as i64)),
-        META_FLOAT64 => {
-            let b = r.take(8)?;
-            Ok(MetaValue::F64(f64::from_le_bytes([
-                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-            ])))
-        }
+        META_FLOAT64 => Ok(MetaValue::F64(f64::from_bits(r.u64()?))),
         _ => Err(format!("unsupported GGUF metadata type {ty}")),
     }
 }
@@ -295,12 +280,6 @@ fn align_up(v: usize, alignment: usize) -> Result<usize> {
 
 fn value_as_i64(v: &MetaValue) -> Result<i64> {
     match v {
-        MetaValue::U8(x) => Ok(*x as i64),
-        MetaValue::I8(x) => Ok(*x as i64),
-        MetaValue::U16(x) => Ok(*x as i64),
-        MetaValue::I16(x) => Ok(*x as i64),
-        MetaValue::U32(x) => Ok(*x as i64),
-        MetaValue::I32(x) => Ok(*x as i64),
         MetaValue::U64(x) => {
             i64::try_from(*x).map_err(|_| "GGUF integer out of i64 range".to_string())
         }
@@ -319,25 +298,19 @@ fn value_as_u32(v: &MetaValue) -> Result<u32> {
 
 type MetaMap = HashMap<String, MetaValue>;
 
-fn meta_string(m: &MetaMap, key: &str) -> Result<String> {
+fn meta_string<'a>(m: &'a MetaMap, key: &str) -> Result<&'a str> {
     match m.get(key) {
         None => Err(format!("missing GGUF metadata {key}")),
-        Some(MetaValue::Str(s)) => Ok(s.clone()),
+        Some(MetaValue::Str(s)) => Ok(s),
         Some(_) => Err(format!("GGUF metadata {key} is not a string")),
     }
 }
 
-fn meta_usize(m: &MetaMap, key: &str) -> Result<usize> {
+fn meta_usize(m: &MetaMap, key: &str, default: Option<usize>) -> Result<usize> {
     match m.get(key) {
-        None => Err(format!("missing GGUF metadata {key}")),
-        Some(v) => value_as_usize(v).map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
-    }
-}
-
-fn meta_usize_opt(m: &MetaMap, key: &str, default: usize) -> Result<usize> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(v) => value_as_usize(v).map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
+        None => default.ok_or_else(|| format!("missing GGUF metadata {key}")),
+        Some(v) => value_as_usize(v)
+            .map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
     }
 }
 
@@ -419,120 +392,94 @@ impl Block {
     }
 }
 
+fn take_string(m: &mut MetaMap, key: &str) -> Result<Option<String>> {
+    match m.remove(key) {
+        Some(MetaValue::Str(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{key} is not a string")),
+        None => Ok(None),
+    }
+}
+
+fn tokenizer_strings(key: &str, values: Vec<MetaValue>) -> Result<Vec<String>> {
+    values
+        .into_iter()
+        .map(|v| match v {
+            MetaValue::Str(s) => Ok(s),
+            _ => Err(format!("{key} is not a string array")),
+        })
+        .collect()
+}
+
 fn parse_tokenizer_meta(
-    m: &MetaMap,
+    mut m: MetaMap,
     vocab: usize,
 ) -> Result<(Vec<String>, Vec<i32>, Vec<String>, String, Option<u32>)> {
     // When present, the tokenizer must be the qwen35 GPT-2-style BPE.
-    if let Some(v) = m.get("tokenizer.ggml.model") {
-        match v {
-            MetaValue::Str(s) if s == "gpt2" => {}
-            MetaValue::Str(s) => {
-                return Err(format!("tokenizer.ggml.model is {s:?}, expected \"gpt2\""))
+    for (key, expected) in [
+        ("tokenizer.ggml.model", "gpt2"),
+        ("tokenizer.ggml.pre", "qwen35"),
+    ] {
+        if let Some(value) = take_string(&mut m, key)? {
+            if value != expected {
+                return Err(format!("{key} is {value:?}, expected {expected:?}"));
             }
-            _ => return Err("tokenizer.ggml.model is not a string".to_string()),
-        }
-    }
-    if let Some(v) = m.get("tokenizer.ggml.pre") {
-        match v {
-            MetaValue::Str(s) if s == "qwen35" => {}
-            MetaValue::Str(s) => {
-                return Err(format!("tokenizer.ggml.pre is {s:?}, expected \"qwen35\""))
-            }
-            _ => return Err("tokenizer.ggml.pre is not a string".to_string()),
         }
     }
 
-    let tokens: Vec<String> = match m.get("tokenizer.ggml.tokens") {
-        None => Vec::new(),
+    let check_vocab = |key: &str, count: usize| -> Result<()> {
+        if count != vocab {
+            return Err(format!("{key} has {count} entries, vocabulary is {vocab}"));
+        }
+        Ok(())
+    };
+    let tokens = match m.remove("tokenizer.ggml.tokens") {
+        None => None,
         Some(MetaValue::Array(META_STRING, values)) => {
-            if values.len() != vocab {
-                return Err(format!(
-                    "tokenizer.ggml.tokens has {} entries, vocabulary is {vocab}",
-                    values.len()
-                ));
-            }
-            let mut out = Vec::new();
-            for v in values {
-                match v {
-                    MetaValue::Str(s) => out.push(s.clone()),
-                    _ => return Err("tokenizer.ggml.tokens is not a string array".to_string()),
-                }
-            }
-            out
+            check_vocab("tokenizer.ggml.tokens", values.len())?;
+            Some(tokenizer_strings("tokenizer.ggml.tokens", values)?)
         }
         Some(_) => return Err("tokenizer.ggml.tokens is not an array".to_string()),
     };
-    let has_tokens = m.contains_key("tokenizer.ggml.tokens");
 
-    if let Some(v) = m.get("tokenizer.ggml.scores") {
-        match v {
-            MetaValue::Array(_, values) => {
-                if values.len() != vocab {
-                    return Err(format!(
-                        "tokenizer.ggml.scores has {} entries, vocabulary is {vocab}",
-                        values.len()
-                    ));
-                }
-            }
-            _ => return Err("tokenizer.ggml.scores is not an array".to_string()),
-        }
+    if let Some(scores) = m.remove("tokenizer.ggml.scores") {
+        let MetaValue::Array(_, values) = scores else {
+            return Err("tokenizer.ggml.scores is not an array".to_string());
+        };
+        check_vocab("tokenizer.ggml.scores", values.len())?;
     }
 
-    let token_types: Vec<i32> = match m.get("tokenizer.ggml.token_type") {
-        None => Vec::new(),
-        Some(MetaValue::Array(_, values)) => {
-            if !has_tokens {
-                return Err("tokenizer.ggml.token_type without tokenizer.ggml.tokens".to_string());
+    let mut dependent_array = |key: &str| -> Result<Option<Vec<MetaValue>>> {
+        match m.remove(key) {
+            None => Ok(None),
+            Some(MetaValue::Array(_, _)) if tokens.is_none() => {
+                Err(format!("{key} without tokenizer.ggml.tokens"))
             }
-            if values.len() != vocab {
-                return Err(format!(
-                    "tokenizer.ggml.token_type has {} entries, vocabulary is {vocab}",
-                    values.len()
-                ));
-            }
-            let mut out = Vec::new();
-            for v in values {
-                let raw = value_as_i64(v)
-                    .map_err(|_| "tokenizer.ggml.token_type is not an integer array".to_string())?;
-                let ty = i32::try_from(raw)
-                    .map_err(|_| "tokenizer.ggml.token_type out of i32 range".to_string())?;
-                if !(0..=6).contains(&ty) {
-                    return Err(format!("invalid tokenizer token_type {ty}"));
-                }
-                out.push(ty);
-            }
-            out
+            Some(MetaValue::Array(_, values)) => Ok(Some(values)),
+            Some(_) => Err(format!("{key} is not an array")),
         }
-        Some(_) => return Err("tokenizer.ggml.token_type is not an array".to_string()),
+    };
+    let mut token_types = Vec::new();
+    if let Some(values) = dependent_array("tokenizer.ggml.token_type")? {
+        check_vocab("tokenizer.ggml.token_type", values.len())?;
+        for v in values {
+            let raw = value_as_i64(&v)
+                .map_err(|_| "tokenizer.ggml.token_type is not an integer array".to_string())?;
+            let ty = i32::try_from(raw)
+                .map_err(|_| "tokenizer.ggml.token_type out of i32 range".to_string())?;
+            if !(0..=6).contains(&ty) {
+                return Err(format!("invalid tokenizer token_type {ty}"));
+            }
+            token_types.push(ty);
+        }
+    }
+    let merges = match dependent_array("tokenizer.ggml.merges")? {
+        Some(values) => tokenizer_strings("tokenizer.ggml.merges", values)?,
+        None => Vec::new(),
     };
 
-    let merges: Vec<String> = match m.get("tokenizer.ggml.merges") {
-        None => Vec::new(),
-        Some(MetaValue::Array(_, values)) => {
-            if !has_tokens {
-                return Err("tokenizer.ggml.merges without tokenizer.ggml.tokens".to_string());
-            }
-            let mut out = Vec::new();
-            for v in values {
-                match v {
-                    MetaValue::Str(s) => out.push(s.clone()),
-                    _ => return Err("tokenizer.ggml.merges is not a string array".to_string()),
-                }
-            }
-            out
-        }
-        Some(_) => return Err("tokenizer.ggml.merges is not an array".to_string()),
-    };
-
-    let template = match m.get("tokenizer.chat_template") {
-        Some(MetaValue::Str(s)) => s.clone(),
-        Some(_) => return Err("tokenizer.chat_template is not a string".to_string()),
-        None => match m.get("chat_template") {
-            Some(MetaValue::Str(s)) => s.clone(),
-            Some(_) => return Err("chat_template is not a string".to_string()),
-            None => String::new(),
-        },
+    let template = match take_string(&mut m, "tokenizer.chat_template")? {
+        Some(template) => template,
+        None => take_string(&mut m, "chat_template")?.unwrap_or_default(),
     };
 
     let eos = match m
@@ -550,7 +497,13 @@ fn parse_tokenizer_meta(
         }
     };
 
-    Ok((tokens, token_types, merges, template, eos))
+    Ok((
+        tokens.unwrap_or_default(),
+        token_types,
+        merges,
+        template,
+        eos,
+    ))
 }
 
 impl Model {
@@ -698,53 +651,25 @@ impl Model {
             return Err("general.architecture is not qwen35".to_string());
         }
 
-        // ---- Hyperparameters -------------------------------------------
-        let layers = bounded(
-            "qwen35.block_count",
-            meta_usize(&metadata, "qwen35.block_count")?,
-            MAX_LAYERS,
-        )?;
-        let embd = bounded(
-            "qwen35.embedding_length",
-            meta_usize(&metadata, "qwen35.embedding_length")?,
-            MAX_EMBD,
-        )?;
-        let ff = bounded(
-            "qwen35.feed_forward_length",
-            meta_usize(&metadata, "qwen35.feed_forward_length")?,
-            MAX_FF,
-        )?;
-        let heads = bounded(
-            "qwen35.attention.head_count",
-            meta_usize(&metadata, "qwen35.attention.head_count")?,
-            MAX_HEADS,
-        )?;
-        let kv_heads = bounded(
-            "qwen35.attention.head_count_kv",
-            meta_usize(&metadata, "qwen35.attention.head_count_kv")?,
-            MAX_HEADS,
-        )?;
+        let dimension = |key, max, default| bounded(key, meta_usize(&metadata, key, default)?, max);
+        let layers = dimension("qwen35.block_count", MAX_LAYERS, None)?;
+        let embd = dimension("qwen35.embedding_length", MAX_EMBD, None)?;
+        let ff = dimension("qwen35.feed_forward_length", MAX_FF, None)?;
+        let heads = dimension("qwen35.attention.head_count", MAX_HEADS, None)?;
+        let kv_heads = dimension("qwen35.attention.head_count_kv", MAX_HEADS, None)?;
         if kv_heads > heads || heads % kv_heads != 0 {
             return Err("qwen35 head_count_kv must divide head_count".to_string());
         }
-        let head_dim = bounded(
-            "qwen35.attention.key_length",
-            meta_usize(&metadata, "qwen35.attention.key_length")?,
-            MAX_HEAD_DIM,
-        )?;
-        let value_dim = bounded(
-            "qwen35.attention.value_length",
-            meta_usize(&metadata, "qwen35.attention.value_length")?,
-            MAX_HEAD_DIM,
-        )?;
+        let head_dim = dimension("qwen35.attention.key_length", MAX_HEAD_DIM, None)?;
+        let value_dim = dimension("qwen35.attention.value_length", MAX_HEAD_DIM, None)?;
         if head_dim != value_dim || head_dim % 32 != 0 {
             return Err("qwen35 Q8_0 needs equal key/value lengths in 32-value blocks".into());
         }
-        let interval = meta_usize_opt(&metadata, "qwen35.full_attention_interval", 4)?;
+        let interval = meta_usize(&metadata, "qwen35.full_attention_interval", Some(4))?;
         if interval == 0 || interval > MAX_INTERVAL {
             return Err(format!("qwen35.full_attention_interval {interval} out of range"));
         }
-        let rope_dim = meta_usize_opt(&metadata, "qwen35.rope.dimension_count", head_dim)?;
+        let rope_dim = meta_usize(&metadata, "qwen35.rope.dimension_count", Some(head_dim))?;
         if rope_dim == 0 || rope_dim > head_dim || rope_dim % 2 != 0 {
             return Err(format!(
                 "qwen35.rope.dimension_count {rope_dim} is not an even value in 2..={head_dim}"
@@ -789,40 +714,18 @@ impl Model {
         if !freq_base.is_finite() || freq_base <= 0.0 {
             return Err(format!("qwen35.rope.freq_base {freq_base} out of range"));
         }
-        let context = bounded(
-            "qwen35.context_length",
-            meta_usize(&metadata, "qwen35.context_length")?,
-            MAX_CONTEXT,
-        )?;
-        let conv = bounded(
-            "qwen35.ssm.conv_kernel",
-            meta_usize_opt(&metadata, "qwen35.ssm.conv_kernel", 4)?,
-            MAX_CONV,
-        )?;
-        let state = bounded(
-            "qwen35.ssm.state_size",
-            meta_usize_opt(&metadata, "qwen35.ssm.state_size", 128)?,
-            MAX_STATE,
-        )?;
-        let rank = bounded(
-            "qwen35.ssm.time_step_rank",
-            meta_usize_opt(&metadata, "qwen35.ssm.time_step_rank", 32)?,
-            MAX_RANK,
-        )?;
-        let groups = bounded(
-            "qwen35.ssm.group_count",
-            meta_usize_opt(&metadata, "qwen35.ssm.group_count", 16)?,
-            MAX_GROUPS,
-        )?;
-        if rank % groups != 0 { return Err("qwen35 ssm.group_count must divide time_step_rank".into()); }
+        let context = dimension("qwen35.context_length", MAX_CONTEXT, None)?;
+        let conv = dimension("qwen35.ssm.conv_kernel", MAX_CONV, Some(4))?;
+        let state = dimension("qwen35.ssm.state_size", MAX_STATE, Some(128))?;
+        let rank = dimension("qwen35.ssm.time_step_rank", MAX_RANK, Some(32))?;
+        let groups = dimension("qwen35.ssm.group_count", MAX_GROUPS, Some(16))?;
+        if rank % groups != 0 {
+            return Err("qwen35 ssm.group_count must divide time_step_rank".into());
+        }
         let inner_default = rank
             .checked_mul(state)
             .ok_or_else(|| "qwen35 ssm inner size overflow".to_string())?;
-        let inner = bounded(
-            "qwen35.ssm.inner_size",
-            meta_usize_opt(&metadata, "qwen35.ssm.inner_size", inner_default)?,
-            MAX_INNER,
-        )?;
+        let inner = dimension("qwen35.ssm.inner_size", MAX_INNER, Some(inner_default))?;
         if inner != inner_default {
             return Err(format!(
                 "qwen35.ssm.inner_size {inner} != time_step_rank * state_size ({inner_default})"
@@ -905,8 +808,7 @@ impl Model {
             freq_base,
         };
 
-        let (tokens, token_types, merges, template, eos) =
-            parse_tokenizer_meta(&metadata, vocab)?;
+        let (tokens, token_types, merges, template, eos) = parse_tokenizer_meta(metadata, vocab)?;
 
         let model = Model {
             hp,
