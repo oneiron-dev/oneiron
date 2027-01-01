@@ -17,6 +17,7 @@ pub mod forms;
 pub mod cache_usage;
 pub mod cache_warmth;
 pub mod call_deadline;
+#[path = "../../continuation.rs"]
 pub mod continuation;
 pub mod cooldown;
 pub mod job_offer;

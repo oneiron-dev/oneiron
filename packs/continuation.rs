@@ -1,4 +1,4 @@
-//! Internal forms of `model.slot.continue`, separate from ordinary routed calls.
+// The `model.slot.continue` wire contract. Each pack compiles its own types.
 
 use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
