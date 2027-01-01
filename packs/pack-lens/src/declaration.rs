@@ -14,7 +14,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 7, 0);
+pub const VERSION: Version = Version::new(0, 8, 0);
 
 /// The text for models that says what the pack is for and describes the atom kit.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
