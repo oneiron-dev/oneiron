@@ -473,47 +473,16 @@ fn every_core_kind_at_the_logs_place_but_the_four_leaves_as_the_same_unit_as_bef
         let key = RowKey::new(decl.table.clone(), decl.name.as_str().as_bytes().to_vec());
         planted.push((decl.name.clone(), key));
     }
-    for expected_name in [
-        "vault.end",
-        "replica.holding",
-        "replica.follows",
-        "replica.retained_row",
-        "replica.home_handover",
-        "grant.pass",
-        "grant.guest",
-        "grant.last_use",
-        "checkin.answer_given",
-        "checkin.mode_row",
-        "checkin.erase_entry",
-        "secret.capsule_registration",
-        "setting.default",
-        "setting.accepted",
-        "setting.proposed",
-        "setting.change",
-        "pack.version_hash",
-        "pack.auto_landed",
-        "people.person",
-        "people.invitation",
-        "project.project",
-        "project.revision",
-        "project.card",
-        "project.root",
-        "gate.receipt",
-        "gate.receipt_signature",
-        "gate.receipt_place_opening",
-        "gate.receipt_line",
-        "gate.budget",
-        "gate.relay.source",
-        "gate.intent",
-        "gate.heard",
-        "gate.carry_session",
-        "gate.run_cut",
-        "gate.run_layout",
-        "gate.run_fork",
-        "gate.model_number",
-        "gate.model_long",
-        "gate.model_short",
-    ] {
+    let expected = "vault.end replica.holding replica.follows replica.retained_row \
+        replica.home_handover grant.pass grant.guest grant.last_use checkin.answer_given \
+        checkin.mode_row checkin.erase_entry secret.capsule_registration setting.default \
+        setting.accepted setting.proposed setting.change pack.version_hash \
+        pack.auto_landed people.person people.invitation project.project \
+        project.revision project.card project.root gate.receipt gate.receipt_signature \
+        gate.receipt_place_opening gate.receipt_line gate.budget gate.relay.source \
+        gate.intent gate.heard gate.carry_session gate.run_cut gate.run_layout \
+        gate.run_fork gate.model_number gate.model_long gate.model_short";
+    for expected_name in expected.split_whitespace() {
         assert!(
             planted
                 .iter()

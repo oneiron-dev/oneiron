@@ -147,18 +147,10 @@ impl TwoMachines {
         self.two.gate.receive(one, units.iter().map(core_replica::encode).collect(), at(ms))
     }
 
-    fn b_on_two(&mut self, ms: u64) -> Peek {
-        peek(&mut self.two.gate, &self.b, ms)
-    }
-
-    fn a_on_two(&mut self, ms: u64) -> Peek {
-        peek(&mut self.two.gate, &self.a, ms)
-    }
-
+    fn b_on_two(&mut self, ms: u64) -> Peek { peek(&mut self.two.gate, &self.b, ms) }
+    fn a_on_two(&mut self, ms: u64) -> Peek { peek(&mut self.two.gate, &self.a, ms) }
     /// Every holders list machine 2 holds, as (the row it is about, its holders).
-    fn lists_on_two(&self) -> Vec<(RowKey, Holders)> {
-        lists_on(&self.two.gate)
-    }
+    fn lists_on_two(&self) -> Vec<(RowKey, Holders)> { lists_on(&self.two.gate) }
 
     /// The Owner erases `key` on machine 1: the held erase, his confirm, and the tick that runs it.
     fn owner_erases_on_one(&mut self, key: &RowKey, place: core_rows::scope::Place, ms: u64) {
@@ -171,14 +163,8 @@ impl TwoMachines {
 }
 
 fn lists_on(gate: &Gate) -> Vec<(RowKey, Holders)> {
-    let view = gate.store.snapshot();
-    view.scan(&TABLE_HOLDERS, b"")
-        .into_iter()
-        .map(|(key, row)| {
-            let named = core_memory::row_of_holders_key(&RowKey::new(TABLE_HOLDERS, key)).expect("holder key");
-            (named, row.body::<Holders>().expect("holders"))
-        })
-        .collect()
+    let holders_of = |key: Vec<u8>| core_memory::row_of_holders_key(&RowKey::new(TABLE_HOLDERS, key)).expect("holder key");
+    gate.store.snapshot().scan(&TABLE_HOLDERS, b"").into_iter().map(|(key, row)| (holders_of(key), row.body::<Holders>().expect("holders"))).collect()
 }
 
 #[test]
@@ -223,10 +209,7 @@ fn a_holders_list_that_memorys_move_does_not_make_is_refused_on_machine_2() {
     let elsewhere = vault_place();
     assert_ne!(elsewhere, true_list.place, "the vault's place is not the page's");
     let later = core_rows::store::Stamp { when: core_rows::scope::Moment(true_list.stamp.when.0 + 1_000), ..true_list.stamp };
-    let note = units.iter().find_map(|u| match u {
-        Unit::Row(c) if c.row.kind == NOTE_KIND => Some((c.key.clone(), c.row.clone())),
-        _ => None,
-    });
+    let note = units.iter().find_map(|u| match u { Unit::Row(c) if c.row.kind == NOTE_KIND => Some((c.key.clone(), c.row.clone())), _ => None });
     let (note_key, note_row) = note.expect("machine 1 sends B's note");
     let forged = [
         ("names B under A's stamp", unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), vec![b.clone()], true_list.place, true_list.stamp)))),
@@ -234,17 +217,16 @@ fn a_holders_list_that_memorys_move_does_not_make_is_refused_on_machine_2() {
         ("beside a row whose kind is not held", unit_with_list(&units, &note_key, Some(forged_list(&note_key, vec![b.clone()], note_row.place, note_row.stamp)))),
         ("at another place", unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), vec![a.clone()], elsewhere, true_list.stamp)))),
     ];
+    let words_of = |report: crate::receive::ReceiveReport| report.refused.iter().map(|r| r.word.clone()).collect::<Vec<Name>>();
     for (what, unit) in &forged {
-        let report = both.two_receives(std::slice::from_ref(unit), 5_100);
-        let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+        let words = words_of(both.two_receives(std::slice::from_ref(unit), 5_100));
         assert_eq!(words, [core_replica::words::HOLDERS_NOT_AS_MEMORY_MADE], "a list that {what} is refused by word");
         assert_eq!(both.lists_on_two(), Vec::new(), "no list stands on machine 2 after a list that {what}");
     }
     in_step(&mut both.one, &mut both.two.gate, 5_200);
     let held = both.lists_on_two();
     let drops_a = unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), Vec::new(), true_list.place, later)));
-    let report = both.two_receives(&[drops_a], 5_300);
-    let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+    let words = words_of(both.two_receives(&[drops_a], 5_300));
     assert_eq!(words, [core_replica::words::HOLDERS_NOT_AS_MEMORY_MADE], "a later list that drops A, whose erase does not stand here, is refused");
     assert_eq!(both.lists_on_two(), held, "machine 2 keeps the list it held");
     assert_eq!((both.b_on_two(5_400), both.a_on_two(5_410).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "B is given nothing and A reads on machine 2");

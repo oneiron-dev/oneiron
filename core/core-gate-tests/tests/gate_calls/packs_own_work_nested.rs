@@ -8,9 +8,10 @@ use core_checkin::{
 };
 use core_decls::grant::powers;
 use core_decls::schedule::{JobDecl, When};
+use core_gate::Receipt;
+use core_gate::ReceiptEnd::{self, Applied, Held, Refused};
 use core_gate::commit::every_receipt;
 use core_gate::judge::pack_holder;
-use core_gate::{Receipt, ReceiptEnd};
 use core_pack_api::{
     Access, ActInput, Answer, EffectDecl, HeardChanges, HeardHow, InnerCall, Undo,
 };
@@ -181,10 +182,10 @@ fn run_work(lab: &mut Lab, entry: Name, verb: Name, tag: &str, expected: Receipt
         .unwrap();
     assert_eq!(receipt.actor, pack_holder(&WORKER), "{tag}");
     assert_eq!(receipt.end, expected, "{tag}");
-    assert_eq!(recorded(lab, tag), expected == ReceiptEnd::Applied, "{tag}");
+    assert_eq!(recorded(lab, tag), expected == Applied, "{tag}");
     assert_eq!(
         lab.footprint()[0],
-        asks + usize::from(expected == ReceiptEnd::Held),
+        asks + usize::from(expected == Held),
         "{tag}"
     );
     receipt
@@ -194,16 +195,10 @@ fn run_work(lab: &mut Lab, entry: Name, verb: Name, tag: &str, expected: Receipt
 fn the_same_nested_act_inside_a_persons_call_is_judged_as_today() {
     let mut lab = bare_lab();
     for (entry, tag) in [(WORKER_FIRE, "heard_ok"), (WORKER_SET_ORDER, "job_ok")] {
-        let receipt = run_work(&mut lab, entry, TARGET_RECORD, tag, ReceiptEnd::Applied);
+        let receipt = run_work(&mut lab, entry, TARGET_RECORD, tag, Applied);
         assert_eq!(receipt.under.len(), 1);
     }
-    let denied = run_work(
-        &mut lab,
-        WORKER_FIRE,
-        TARGET_UNHELD,
-        "no_power",
-        ReceiptEnd::Refused,
-    );
+    let denied = run_work(&mut lab, WORKER_FIRE, TARGET_UNHELD, "no_power", Refused);
     assert_eq!(denied.word, Some(core_grant::words::MISSING_POWER));
 
     let bea = lab.let_in("Bea", &[WORKER_PROXY]);
@@ -225,7 +220,7 @@ fn the_same_nested_act_inside_a_persons_call_is_judged_as_today() {
         WORKER_FIRE,
         TARGET_RECORD,
         "heard_still_ok",
-        ReceiptEnd::Applied,
+        Applied,
     );
 
     let cal = lab.let_in("Cal", &[WORKER_PROXY, TARGET_RECORD]);
@@ -234,7 +229,7 @@ fn the_same_nested_act_inside_a_persons_call_is_judged_as_today() {
     assert!(recorded(&lab, "cal_ok"));
     let inner = receipts_of(&lab, TARGET_RECORD)
         .into_iter()
-        .find(|r| r.actor == cal.holder() && r.end == ReceiptEnd::Applied)
+        .find(|r| r.actor == cal.holder() && r.end == Applied)
         .unwrap();
     assert_eq!(inner.under.len(), 2);
 }
@@ -250,11 +245,11 @@ fn a_nested_act_with_a_guarded_effect_from_inside_own_work_is_not_let_go() {
     ] {
         for entry in [WORKER_FIRE, WORKER_SET_ORDER] {
             let tag = format!("{entry}:{verb}");
-            run_work(&mut lab, entry, verb.clone(), &tag, ReceiptEnd::Held);
+            run_work(&mut lab, entry, verb.clone(), &tag, Held);
         }
         let receipts = receipts_of(&lab, verb);
         assert_eq!(receipts.len(), 2);
-        assert!(receipts.iter().all(|r| r.end == ReceiptEnd::Held));
+        assert!(receipts.iter().all(|r| r.end == Held));
     }
 }
 
@@ -310,24 +305,16 @@ fn mixed_scope_memory_read_and_search_hide_sealed_and_vault_doc_ops() {
     let local = lab.let_in("local_h6", &[]);
     lab.give_at(local.holder(), &[powers::READ, H6_READ, H6_SEARCH], project);
     let room: Id = lab.read_at(OWNER, MAKE_ROOM, &Nothing, project);
-    done(lab.call_at(
-        OWNER,
-        ADD_TO_ROOM,
-        &RoomAdd {
-            room,
-            who: local.person.0,
-            history: History::Full,
-            role: None,
-        },
-        project,
-    ));
+    let add = RoomAdd {
+        room,
+        who: local.person.0,
+        history: History::Full,
+        role: None,
+    };
+    done(lab.call_at(OWNER, ADD_TO_ROOM, &add, project));
 
-    let sealed_source: RowKey = lab.read_at(
-        OWNER,
-        PUT_ENTITY,
-        &entity_input(H6_DOC, b"h6-sealed-src", "sealed source", level::SEALED),
-        project,
-    );
+    let input = entity_input(H6_DOC, b"h6-sealed-src", "sealed source", level::SEALED);
+    let sealed_source: RowKey = lab.read_at(OWNER, PUT_ENTITY, &input, project);
 
     let edit = |lab: &mut Lab, key: &RowKey, at, text: &str, sources| {
         let edit = DocumentEditForm::splice(

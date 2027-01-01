@@ -93,12 +93,7 @@ fn open(dir: &tempfile::TempDir, t: Times, job: &JobDecl) -> Gate {
         Ok(Answer { batch: Batch::new().put(row), ..Answer::default() })
     });
     // Clock supplies keys but has no compiled body.
-    in_folder(dir, t)
-        .compiled(vec![receiver.0, clock_with(job.clone())])
-        .bodies(vec![receiver.1])
-        .start(Start::OwnersKey)
-        .first_person("Ann")
-        .open().unwrap()
+    in_folder(dir, t).compiled(vec![receiver.0, clock_with(job.clone())]).bodies(vec![receiver.1]).start(Start::OwnersKey).first_person("Ann").open().unwrap()
 }
 
 struct Vault {
@@ -113,9 +108,7 @@ fn installed(job: JobDecl) -> Vault {
     let mut gate = open(&dir, at(1_000), &job);
     assert!(gate.folded.rooted);
     let bob = invite_member(&mut gate, "bob", home(), 1_200);
-    let market = crate::laboratory::entity_input(
-        core_memory::contact::KIND_CONTACT, b"the market", "a market", core_rows::scope::level::PRIVATE,
-    );
+    let market = crate::laboratory::entity_input(core_memory::contact::KIND_CONTACT, b"the market", "a market", core_rows::scope::level::PRIVATE);
     done(call(&mut gate, "the market", "memory.put_entity", &market, home(), at(1_450)));
     install_pack(&mut gate, &bell(), 1_500);
     install_pack(&mut gate, &clock_with(job.clone()), 1_501);
@@ -230,25 +223,12 @@ const FIRST_SHARE: u32 = 250;
 type Wake = (Id, RowKey, RowKey, Moment, u32);
 
 fn wake_sources() -> Vec<ArgSource> {
-    vec![
-        ArgSource::Agent(AGENT),
-        ArgSource::FiringRow,
-        ArgSource::FilePinRow { table: RECIPES, path: RECIPE.into() },
-        ArgSource::FiringMomentPlusSetting(WRAP_MS),
-        ArgSource::SettingU32(SHARE),
-    ]
+    vec![ArgSource::Agent(AGENT), ArgSource::FiringRow, ArgSource::FilePinRow { table: RECIPES, path: RECIPE.into() }, ArgSource::FiringMomentPlusSetting(WRAP_MS), ArgSource::SettingU32(SHARE)]
 }
 
 #[test]
 fn job_agent_b1_postcard_source_tags_extend_the_original_six() {
-    let old = [
-        ArgSource::Literal(vec![1]),
-        ArgSource::Subject,
-        ArgSource::Place,
-        ArgSource::FilePin(RECIPE.into()),
-        ArgSource::Setting(MODEL),
-        ArgSource::Agent(AGENT),
-    ];
+    let old = [ArgSource::Literal(vec![1]), ArgSource::Subject, ArgSource::Place, ArgSource::FilePin(RECIPE.into()), ArgSource::Setting(MODEL), ArgSource::Agent(AGENT)];
     let sources = old.into_iter().chain(wake_sources().into_iter().skip(1));
     for (tag, source) in sources.enumerate() {
         assert_eq!(postcard::to_allocvec(&source).unwrap()[0], tag as u8);
@@ -256,12 +236,7 @@ fn job_agent_b1_postcard_source_tags_extend_the_original_six() {
 }
 
 fn watcher() -> AgentBrought {
-    AgentBrought {
-        name: AGENT,
-        label: "The watcher".into(),
-        definition: "Listen for the daily chime".into(),
-        grant: Default::default(),
-    }
+    AgentBrought { name: AGENT, label: "The watcher".into(), definition: "Listen for the daily chime".into(), grant: Default::default() }
 }
 
 /// Only the bell has a body. Leave the first firing, due at install, to the test.
@@ -280,13 +255,11 @@ fn daily_wake() -> (Lab, Arc<Mutex<Vec<Wake>>>) {
     let mut clock = clock_with(job);
     clock.agents.push(watcher());
     for (key, n) in [(WRAP_MS, OFFSET as i64), (SHARE, i64::from(FIRST_SHARE))] {
-        let rule = CompareRule::SmallerIsStricter;
-        clock.keys.push(KeyDecl::new(key, Value::Int(n), Value::Int(0), rule));
+        clock.keys.push(KeyDecl::new(key, Value::Int(n), Value::Int(0), CompareRule::SmallerIsStricter));
     }
     // The build must carry the clock's keys, but no body for it reaches the Gate.
     let build = pack_of(clock.clone(), |_| unreachable!("the clock has no body"));
-    let mut lab = Lab::with_packs(vec![receiver.clone()])
-        .reopen_without_bodies(vec![receiver, build], &[CLOCK]);
+    let mut lab = Lab::with_packs(vec![receiver.clone()]).reopen_without_bodies(vec![receiver, build], &[CLOCK]);
     lab.install_without_tick(&clock);
     (lab, calls)
 }
@@ -296,20 +269,8 @@ fn daily_wake() -> (Lab, Arc<Mutex<Vec<Wake>>>) {
 fn admit_watcher(lab: &mut Lab) -> core_people::PersonId {
     let agent = watcher();
     let owner = CLOCK;
-    let seed: [&[u8]; 3] = [
-        owner.as_str().as_bytes(),
-        agent.name.as_str().as_bytes(),
-        &agent.digest().0,
-    ];
-    let admitted = core_people::invitation::admit_brought(
-        &lab.gate.folded.people,
-        lab.owner,
-        &agent.label,
-        &seed,
-        vault_place(),
-        true,
-    )
-    .unwrap();
+    let seed: [&[u8]; 3] = [owner.as_str().as_bytes(), agent.name.as_str().as_bytes(), &agent.digest().0];
+    let admitted = core_people::invitation::admit_brought(&lab.gate.folded.people, lab.owner, &agent.label, &seed, vault_place(), true).unwrap();
     let act = admitted.admission.unwrap();
     lab.plant(admitted.batch);
     lab.this_machine_signs(act.kind, act.payload);
@@ -326,13 +287,7 @@ fn next_cause(lab: &Lab) -> RowKey {
 
 fn refused_wake(lab: &mut Lab, source: Name) {
     let report = lab.tick();
-    assert!(
-        report.refused.iter().any(|r| {
-            r.word == core_schedule::words::CALL_NOT_DECLARED
-                && r.to_string().contains(source.as_str())
-        }),
-        "{:?}", report.refused
-    );
+    assert!(report.refused.iter().any(|r| r.word == core_schedule::words::CALL_NOT_DECLARED && r.to_string().contains(source.as_str())), "{:?}", report.refused);
 }
 
 #[test]

@@ -177,17 +177,11 @@ impl Desks {
         for (desk, who) in [(Here, OWNER), (There, there)] {
             let receipt = self.read_note(desk, who, id, place, expected);
             assert!(receipt.versions_beside.is_empty());
-            assert!(
-                !serde_json::to_string(&receipt)
-                    .unwrap()
-                    .contains("versions_beside")
-            );
+            let json = serde_json::to_string(&receipt).unwrap();
+            assert!(!json.contains("versions_beside"));
         }
-        assert!(
-            self.same_versions([OWNER, there], Some(&note_key(id)), place)
-                .rows
-                .is_empty()
-        );
+        let same = self.same_versions([OWNER, there], Some(&note_key(id)), place);
+        assert!(same.rows.is_empty());
     }
 
     fn settle(
@@ -261,12 +255,8 @@ fn versions_beside_stand() {
     assert!(earlier.moment < later.moment);
 
     let choice = keep(&key, earlier.id, vec![later.id]);
-    assert_eq!(
-        desks
-            .settle(There, Some(&bob), choice, place)
-            .remaining_beside,
-        0
-    );
+    let settle = desks.settle(There, Some(&bob), choice, place);
+    assert_eq!(settle.remaining_beside, 0);
     let t = desks.lab.next();
     assert!(exchange_until_quiet(&mut desks.there, &mut desks.lab.gate, t, 12).quiet);
     desks.settled_note(Some(&bob), "note", place, Some("owner-earlier"));
@@ -295,12 +285,8 @@ fn versions_beside_stand() {
         assert!(receipt.versions_beside.is_empty());
     }
     let plain = RowKey::new(KIND_PLAIN, b"plain".to_vec());
-    assert!(
-        desks
-            .same_versions([OWNER; 2], Some(&plain), place)
-            .rows
-            .is_empty()
-    );
+    let same = desks.same_versions([OWNER; 2], Some(&plain), place);
+    assert!(same.rows.is_empty());
 }
 
 #[derive(Clone, Copy)]
@@ -519,12 +505,8 @@ fn reader_visibility_unauthorized_settle_and_never_waits() {
     let alice = Some(&alice);
     let receipt = desks.read_note(Here, alice, "split", open, Some("open-words"));
     assert!(receipt.versions_beside.is_empty());
-    assert!(
-        desks
-            .versions(Here, alice, Some(&key), open)
-            .rows
-            .is_empty()
-    );
+    let same = desks.versions(Here, alice, Some(&key), open);
+    assert!(same.rows.is_empty());
     let choice = keep(&key, shown.id, vec![hidden.id]);
     let refusal = refused(desks.lab.call_at(alice, SETTLE_VERSIONS, &choice, open));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER);
@@ -534,12 +516,8 @@ fn reader_visibility_unauthorized_settle_and_never_waits() {
     desks.meet();
     let [later, earlier] = versions::<2>(desks.versions(There, OWNER, Some(&key), open));
     let choice = keep(&key, earlier.id, vec![later.id]);
-    assert_eq!(
-        desks
-            .settle(There, Some(&bob), choice, open)
-            .remaining_beside,
-        0
-    );
+    let settle = desks.settle(There, Some(&bob), choice, open);
+    assert_eq!(settle.remaining_beside, 0);
 }
 
 fn entity(kind: Name, origin: &str, label: &str, source: Option<&RowKey>) -> PutEntityInput {
@@ -571,12 +549,8 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
     let erase = desks.lab.call_at(OWNER, ERASE, &key, place);
     desks.lab.applied_offline(erase);
     desks.meet();
-    assert!(
-        desks
-            .same_versions([OWNER; 2], Some(&key), place)
-            .rows
-            .is_empty()
-    );
+    let same = desks.same_versions([OWNER; 2], Some(&key), place);
+    assert!(same.rows.is_empty());
     for gate in [&desks.lab.gate, &desks.there] {
         let rows = gate.store.snapshot();
         assert!(rows.get(&seen_key(&key)).is_none());
@@ -604,12 +578,8 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
         let lineage = core_memory::lineage_of(&gate.store.snapshot(), &beside).unwrap();
         assert_eq!(lineage.sealed, Some(core_memory::SealCause::SourceRedacted));
     }
-    assert!(
-        desks
-            .same_versions([Some(&member); 2], Some(&key), place)
-            .rows
-            .is_empty()
-    );
+    let same = desks.same_versions([Some(&member); 2], Some(&key), place);
+    assert!(same.rows.is_empty());
 }
 
 #[test]

@@ -61,6 +61,13 @@ fn both(lab: &mut Lab, peer: &mut Gate, act: SignedAct, expected: Verdict) {
     assert_eq!(receive_on(peer, act, lab.next().recording.0), expected);
 }
 
+#[track_caller]
+fn no_member_line(lab: &mut Lab, peer: &mut Gate, agent: &Device, room: Id, who: &Device) {
+    let line = add_line(lab, agent, room, who);
+    let act = lab.sign(agent, ACT_ROOM_LINE, line, None);
+    both(lab, peer, act, Verdict::CountsForNothing(NOT_A_MEMBER));
+}
+
 fn member(room: Id, who: &Device) -> RoomAdd {
     RoomAdd {
         room,
@@ -450,18 +457,14 @@ fn signed_once_yes_rejects_unauthorized_signers_widening_reuse_and_demoted_appro
     };
     done(lab.call_at(&hana, REMOVE_FROM_ROOM, &remove, place));
     lab.exchange(&mut peer);
-    let replay = add_line(&mut lab, &agent, room, &kael);
-    let act = lab.sign(&agent, ACT_ROOM_LINE, replay, None);
-    both(&mut lab, &mut peer, act, CountsForNothing(NOT_A_MEMBER));
+    no_member_line(&mut lab, &mut peer, &agent, room, &kael);
 
     let once = approval("before-demotion", agent.person, &milo);
     let act = lab.sign(&bea, ACT_ONCE_YES, encode(&once), None);
     assert_eq!(lab.receive(act), Counted);
     lab.take_back(lab.owner_grant_of(bea.holder()));
     lab.exchange(&mut peer);
-    let line = add_line(&mut lab, &agent, room, &milo);
-    let act = lab.sign(&agent, ACT_ROOM_LINE, line, None);
-    both(&mut lab, &mut peer, act, CountsForNothing(NOT_A_MEMBER));
+    no_member_line(&mut lab, &mut peer, &agent, room, &milo);
     for gate in [&lab.gate, &peer] {
         assert_member(gate, room, &milo, RoomState::NotIn);
     }
@@ -582,14 +585,7 @@ fn closed_owner_open_gate_cannot_be_bypassed_by_ordinary_approve_once() {
     }
     lab.exchange(&mut peer);
     for who in [&kael, &milo] {
-        let line = add_line(&mut lab, &agent, room, who);
-        let act = lab.sign(&agent, ACT_ROOM_LINE, line, None);
-        both(
-            &mut lab,
-            &mut peer,
-            act,
-            Verdict::CountsForNothing(NOT_A_MEMBER),
-        );
+        no_member_line(&mut lab, &mut peer, &agent, room, who);
         for gate in [&lab.gate, &peer] {
             assert_member(gate, room, who, RoomState::NotIn);
         }
@@ -674,24 +670,23 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         let args = invitation(label, PersonKind::Human, false, 86_400_000);
         lab.read(&hana, INVITE, &args)
     };
+    macro_rules! no_power {
+        ($verb:expr, $args:expr) => {
+            assert_eq!(refused(lab.call(&agent, $verb, $args)).word, MISSING_POWER)
+        };
+    }
     let invited = invite(&mut lab, "Carol");
     let carol = invited.person;
     let accept = InvitationArgs {
         invitation: invited.invitation,
     };
-    assert_eq!(
-        refused(lab.call(&agent, ACCEPT, &accept)).word,
-        MISSING_POWER
-    );
+    no_power!(ACCEPT, &accept);
     direct(&mut lab, ACCEPT, encode(&accept));
     assert!(lab.gate.folded.people.is_in(&carol));
     let again = InvitationArgs {
         invitation: invite(&mut lab, "Dina").invitation,
     };
-    assert_eq!(
-        refused(lab.call(&agent, ACCEPT, &again)).word,
-        MISSING_POWER
-    );
+    no_power!(ACCEPT, &again);
 
     let device = Device::new(carol);
     let key = device.public();
@@ -721,10 +716,7 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         machine: peer_machine,
         moved_from: None,
     };
-    assert_eq!(
-        refused(lab.call(&agent, NAME_AGENT, &name)).word,
-        MISSING_POWER
-    );
+    no_power!(NAME_AGENT, &name);
     direct(&mut lab, NAME_AGENT, encode(&name));
     let check_reach = |gate: &Gate| {
         let reach = agent_reach(
@@ -738,20 +730,14 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         assert_eq!(reach, AgentReach::Acts);
     };
     check_reach(&lab.gate);
-    assert_eq!(
-        refused(lab.call(&agent, NAME_AGENT, &name)).word,
-        MISSING_POWER
-    );
+    no_power!(NAME_AGENT, &name);
 
     let setting = SlotValue {
         key: HOLD_OUTSIDE_CLAIMS,
         place: SettingPlace::Vault,
         value: Value::Bool(true),
     };
-    assert_eq!(
-        refused(lab.call(&agent, SETTING_SET, &setting)).word,
-        MISSING_POWER
-    );
+    no_power!(SETTING_SET, &setting);
     direct(&mut lab, SETTING_SET, encode(&setting));
     let check_setting = |gate: &Gate| {
         let slot = SlotId {
@@ -769,24 +755,13 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         );
     };
     check_setting(&lab.gate);
-    assert_eq!(
-        refused(lab.call(&agent, SETTING_SET, &setting)).word,
-        MISSING_POWER
-    );
+    no_power!(SETTING_SET, &setting);
 
     let mut spark = Declaration::new(Name::new("spark"), Version::new(1, 0, 0));
     spark.body = BodyForm::None;
     let pin = spark.pin();
     direct(&mut lab, PACK_INSTALL, spark.encode());
-    let check_pin = |gate: &Gate| {
-        assert!(
-            gate.folded
-                .pins
-                .get(&pin.name)
-                .unwrap()
-                .contains(&pin.hash.0)
-        )
-    };
+    let check_pin = |gate: &Gate| assert!(pinned(gate, &pin));
     check_pin(&lab.gate);
 
     let (req, _) = lab.hold_request(&agent, PACT_DISCONNECT, &pact_open, vault_place());
@@ -911,14 +886,7 @@ fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
     assert!(lab.gate.folded.once_yes.for_ask(&ask_id).is_none());
     lab.exchange(&mut peer);
     assert!(peer.folded.once_yes.for_ask(&ask_id).is_none());
-    let line = add_line(&mut lab, &agent, room, &kael);
-    let early = lab.sign(&agent, ACT_ROOM_LINE, line, None);
-    both(
-        &mut lab,
-        &mut peer,
-        early,
-        Verdict::CountsForNothing(NOT_A_MEMBER),
-    );
+    no_member_line(&mut lab, &mut peer, &agent, room, &kael);
     assert_member(&lab.gate, room, &kael, RoomState::NotIn);
 
     let (out, receipt) = done(lab.answer(&nora, pending, Reply::ApproveOnce));
@@ -1104,6 +1072,12 @@ fn receive_yes(lab: &mut Lab, who: &Device, once: &OnceYes, expected: Verdict) -
     id
 }
 
+fn refuse_yes(lab: &mut Lab, who: &Device, once: &OnceYes) -> ActId {
+    let act = receive_yes(lab, who, once, CountsForNothing(ANSWERER_WOULD_ASK));
+    rejected(&lab.gate, once.ask, act);
+    act
+}
+
 struct Project {
     lead: Device,
     builder: Device,
@@ -1162,9 +1136,7 @@ impl Project {
         let held = self.skipped(lab);
         cannot_answer(lab, &self.lead, held);
         let once = ledger_once(lab, held, self.builder.person);
-        let act = receive_yes(lab, &self.lead, &once, CountsForNothing(ANSWERER_WOULD_ASK));
-        rejected(&lab.gate, once.ask, act);
-        (once.ask, act)
+        (once.ask, refuse_yes(lab, &self.lead, &once))
     }
 }
 
@@ -1189,13 +1161,7 @@ fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_
     let project = Project::new(&mut lab, &[LEDGER_WRITE], &[]);
     let held = project.request(&mut lab);
     let once = ledger_once(&lab, held, project.builder.person);
-    let denied = receive_yes(
-        &mut lab,
-        &preset,
-        &once,
-        CountsForNothing(ANSWERER_WOULD_ASK),
-    );
-    rejected(&lab.gate, once.ask, denied);
+    let denied = refuse_yes(&mut lab, &preset, &once);
     let held = project.request(&mut lab);
     let granted = project.approve(&mut lab, held);
     for next in [ledger(1, Absent), ledger(2, Write)] {
@@ -1429,25 +1395,13 @@ fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
 
     let widened = [wider_power, wider_role].map(|presets| {
         let act = install(&mut lab, &presets, CountsForNothing(NOT_PROVED));
-        assert!(
-            !lab.gate
-                .folded
-                .pins
-                .get(&LEDGER)
-                .is_some_and(|ps| ps.contains(&pin.hash.0))
-        );
+        assert!(!pinned(&lab.gate, &pin));
         assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&original));
         act
     });
     let held = project.request(&mut lab);
     let once = ledger_once(&lab, held, project.builder.person);
-    let denied = receive_yes(
-        &mut lab,
-        &project.lead,
-        &once,
-        CountsForNothing(ANSWERER_WOULD_ASK),
-    );
-    rejected(&lab.gate, once.ask, denied);
+    let denied = refuse_yes(&mut lab, &project.lead, &once);
     let narrowed = install(&mut lab, &Presets::new(), Counted);
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
     let peer = packless_peer(&mut lab);
@@ -1460,6 +1414,11 @@ fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
         verdict(gate, narrowed, Counted);
         assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
     }
+}
+
+fn pinned(gate: &Gate, pin: &Pin) -> bool {
+    let pins = gate.folded.pins.get(&pin.name);
+    pins.is_some_and(|hashes| hashes.contains(&pin.hash.0))
 }
 
 fn malformed_presets(pin: Pin, bad: &[u8]) -> Vec<u8> {
@@ -1484,14 +1443,7 @@ fn an_install_act_written_before_this_row_carries_no_preset_and_counts_for_nothi
         encode(&core_pack::InstallAct { pin: pin.clone() })
     );
     verdict(&lab.gate, install.id(), Counted);
-    assert!(
-        lab.gate
-            .folded
-            .pins
-            .get(&LEDGER)
-            .unwrap()
-            .contains(&pin.hash.0)
-    );
+    assert!(pinned(&lab.gate, &pin));
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
     let project = Project::new(&mut lab, &[], &[]);
     let (ask, act) = project.reject_new(&mut lab);
@@ -1638,10 +1590,8 @@ fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_o
         let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
         lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
         assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
-        assert_eq!(
-            lab.gate.folded.install_presets_of(&LEDGER),
-            Some(&member_presets(LEDGER_WRITE))
-        );
+        let presets = member_presets(LEDGER_WRITE);
+        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&presets));
         let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
         let held = project.request(&mut lab);
         let past = project.approve(&mut lab, held);
@@ -1691,11 +1641,9 @@ fn a_replace_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
     let next = ledger(1, Write);
     submit(&mut lab, verbs::REPLACE, &next);
-    assert_install(&lab, &next, Some(&member_presets(LEDGER_WRITE)));
-    assert_eq!(
-        lab.gate.folded.install_presets_of(&LEDGER),
-        Some(&member_presets(LEDGER_WRITE))
-    );
+    let presets = member_presets(LEDGER_WRITE);
+    assert_install(&lab, &next, Some(&presets));
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&presets));
     done(lab.call(OWNER, verbs::LIFT_HOLD, &LEDGER));
     lab.tick_ok();
     assert_eq!(state(&lab), Active);

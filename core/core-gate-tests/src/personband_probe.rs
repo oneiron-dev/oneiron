@@ -100,20 +100,11 @@ fn two_members() -> (Lab, [Device; 2]) {
 
 fn assert_original(lab: &mut Lab, author: &Device) {
     let seen: Peek = lab.read_at(author, PEEK, &"a-diary", home());
-    assert_eq!(seen, Peek {
-        get: true,
-        scan: 1,
-        scan_range: 1,
-        read_at: Some(WORDS.into()),
-        read_many_at: Some(WORDS.into()),
-    });
+    assert_eq!(seen, Peek { get: true, scan: 1, scan_range: 1, read_at: Some(WORDS.into()), read_many_at: Some(WORDS.into()) });
 }
 
 fn edit(named: &str, insert: &str) -> EditDocumentInput {
-    EditDocumentInput {
-        entity: page(named), offset: 0, remove: 0, insert: insert.into(),
-        source: Source::UserStated, written_from: Vec::new(),
-    }
+    EditDocumentInput { entity: page(named), offset: 0, remove: 0, insert: insert.into(), source: Source::UserStated, written_from: Vec::new() }
 }
 
 // Pre-migration stores can still contain audit rows for the Owner's reads and edits.

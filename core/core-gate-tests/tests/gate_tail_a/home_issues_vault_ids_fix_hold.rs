@@ -149,13 +149,8 @@ fn give_up_to(home: &mut Lab, last: u64) {
 impl PutBack {
     fn again(mut self) -> PutBack {
         self.home = model_ids::restore_home(self.home, &self.that_day);
-        assert_eq!(
-            (
-                high_water(&self.home.gate, "rc"),
-                high_water(&self.peer, "rc")
-            ),
-            (3, 5)
-        );
+        let rc = |gate: &Gate| high_water(gate, "rc");
+        assert_eq!((rc(&self.home.gate), rc(&self.peer)), (3, 5));
         assert_eq!(
             pass_is_through(&self.home.gate),
             self.known == Known::ByMarkers

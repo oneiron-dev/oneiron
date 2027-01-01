@@ -570,15 +570,10 @@ fn evidence_survives_text_removal() {
         desk.lab.tick();
         let report = excess("the bill", 8);
         let adjusted = desk.reconcile(&a, &report).unwrap();
-        assert_eq!(
-            desk.reconcile(&b, &report),
-            Err(CONFLICT),
-            "one bill, one order"
-        );
-        assert_eq!(
-            desk.reconcile(&b, &excess("no excess", 4)),
-            Err(Name::new("gate.meter_invalid_end"))
-        );
+        let twice = desk.reconcile(&b, &report);
+        assert_eq!(twice, Err(CONFLICT), "one bill, one order");
+        let no_excess = desk.reconcile(&b, &excess("no excess", 4));
+        assert_eq!(no_excess, Err(Name::new("gate.meter_invalid_end")));
 
         let own = Reconciliation::Excess {
             evidence: a.receipt.0,

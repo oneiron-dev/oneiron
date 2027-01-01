@@ -402,10 +402,8 @@ fn switch_off_and_remove_after_auto_land_replicate_to_peer() {
         assert_eq!(upgrade.pin, v3.0.pin());
         assert_eq!(upgrade.verdict, Some(passed(&v3)));
     }
-    assert_eq!(
-        lantern_entry(&mut b, Some(&mina)).pin_in_force,
-        Some(v2.0.pin())
-    );
+    let b_pin = lantern_entry(&mut b, Some(&mina)).pin_in_force;
+    assert_eq!(b_pin, Some(v2.0.pin()));
     first.owner(SWITCH_ON, &LANTERN);
     for (peer, version) in [(&mut a, 1), (&mut b, 2)] {
         first.exchange(&mut peer.gate);
@@ -525,11 +523,8 @@ fn deliver_one_way(from: &mut Lab, to: &mut Lab) {
 fn auto_landed_tick_verdict_does_not_revert_peer_switch_off_or_remove() {
     let (mut first, mina) = lantern_with_reader();
     let mut peer = first.pair_in_folder();
-    assert!(
-        row(&first)
-            .gives
-            .contains_key(&lantern(1, &[]).0.content_hash())
-    );
+    let first_hash = lantern(1, &[]).0.content_hash();
+    assert!(row(&first).gives.contains_key(&first_hash));
     let staged = lantern(5, &[powers::WORK]);
     stage(&mut first, &staged);
     first.exchange(&mut peer.gate);
@@ -597,10 +592,8 @@ fn local_owner_mutation_on_auto_landed_peer_advances_stamp_past_peer_winner() {
     assert!(after > winner);
     first.exchange(&mut peer.gate);
     assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Active);
-    assert_eq!(
-        lantern_entry(&mut peer, Some(&mina)).state,
-        PackState::Active
-    );
+    let state = lantern_entry(&mut peer, Some(&mina)).state;
+    assert_eq!(state, PackState::Active);
     assert_eq!(lit(&mut first, &mina), Some(1));
     assert_eq!(lit(&mut peer, &mina), Some(2));
     let next = lantern(3, &[powers::WORK]);
@@ -664,7 +657,8 @@ fn auto_landed_peer_enters_same_split_pin_on_concurrent_proved_pin() {
     assert!(saved(&b).is_none());
 }
 
-fn commit(lab: &mut Lab, verb: Name, who: Holder, end: ReceiptEnd, batch: Batch) {
+fn commit(lab: &mut Lab, verb: &'static str, who: Holder, end: ReceiptEnd, batch: Batch) {
+    let verb = Name::new(verb);
     let t = lab.next();
     let call = CallId::of(&[verb.as_str().as_bytes(), &lab.clock.to_le_bytes()]);
     let plan = plan_of(call, verb, who, Origin::Host, end, batch);
@@ -673,6 +667,7 @@ fn commit(lab: &mut Lab, verb: Name, who: Holder, end: ReceiptEnd, batch: Batch)
 
 #[test]
 fn reinstall_after_forget_cleans_stale_proved_catalogue_and_allows_auto_land() {
+    use ReceiptEnd::Applied;
     let (mut first, mina) = lantern_with_reader();
     let mut peer = first.pair_in_folder().reopen_with(vec![lantern(2, &[])]);
     let old = raw_row(&first);
@@ -680,34 +675,26 @@ fn reinstall_after_forget_cleans_stale_proved_catalogue_and_allows_auto_land() {
     assert!(saved(&peer).is_some());
     first.owner(REMOVE, &LANTERN);
     first.exchange(&mut peer.gate);
-    assert_eq!(
-        lantern_entry(&mut peer, Some(&mina)).state,
-        PackState::Removed
-    );
+    let state = lantern_entry(&mut peer, Some(&mina)).state;
+    assert_eq!(state, PackState::Removed);
 
     let source = Holder::machine(first.gate.machine());
     for (lab, verb, end) in [
-        (&mut first, Name::new("pack.forget"), ReceiptEnd::Applied),
-        (&mut peer, Name::new("gate.receive"), ReceiptEnd::Received),
+        (&mut first, "pack.forget", Applied),
+        (&mut peer, "gate.receive", ReceiptEnd::Received),
     ] {
         let forget = core_pack::forget(&lab.rows(), &LANTERN).unwrap();
         commit(lab, verb, source, end, forget);
     }
     assert!(saved(&peer).is_none());
-    let stale = Draft::new(
+    let stale = Batch::new().put(Draft::new(
         proved_catalogue_key(&LANTERN),
         core_gate::kinds::KIND_LOCAL,
         vault_place(),
         old.to_stored(),
-    );
+    ));
     let local = Holder::machine(peer.gate.machine());
-    commit(
-        &mut peer,
-        Name::new("test.seed"),
-        local,
-        ReceiptEnd::Applied,
-        Batch::new().put(stale),
-    );
+    commit(&mut peer, "test.seed", local, Applied, stale);
     assert!(saved(&peer).is_some());
     let v3 = lantern(3, &[powers::WORK]);
     let mut first = first.reopen_with(vec![v3.clone()]);
@@ -724,6 +711,7 @@ fn reinstall_after_forget_cleans_stale_proved_catalogue_and_allows_auto_land() {
 
 #[test]
 fn drop_upgrade_on_auto_landed_peer_replicates_for_lower_version_staged_upgrade() {
+    use ReceiptEnd::Applied;
     let v1 = lantern(0, &[]);
     let staged = lantern(1, &[powers::WORK]);
     let v2 = lantern(2, &[]);
@@ -741,13 +729,7 @@ fn drop_upgrade_on_auto_landed_peer_replicates_for_lower_version_staged_upgrade(
     let before = saved(&peer).unwrap().stamp.when;
     let batch = core_pack::drop_upgrade(&peer.rows(), &LANTERN, vault_place()).unwrap();
     let owner = Holder::person(peer.owner);
-    commit(
-        &mut peer,
-        Name::new("pack.drop_upgrade"),
-        owner,
-        ReceiptEnd::Applied,
-        batch,
-    );
+    commit(&mut peer, "pack.drop_upgrade", owner, Applied, batch);
     assert!(proved(&peer).upgrade.is_none());
     assert!(saved(&peer).unwrap().stamp.when > before);
     deliver_one_way(&mut peer, &mut first);
@@ -794,10 +776,8 @@ fn auto_landed_peer_preserves_choice_saw_union_in_both_stamp_directions() {
         deliver_one_way(early, &mut b);
         let mut b = b.reopen_with(vec![v4.clone()]);
         assert_eq!(lit(&mut b, &mina), Some(4));
-        assert_eq!(
-            saved(&b).unwrap().stamp,
-            if newer_last { older } else { newer }
-        );
+        let expected = if newer_last { older } else { newer };
+        assert_eq!(saved(&b).unwrap().stamp, expected);
         assert_eq!(proved(&b).choice.saw.contains(&v2.0.pin()), newer_last);
         deliver_one_way(late, &mut b);
         assert_eq!(saved(&b).unwrap().stamp, newer);
@@ -1161,10 +1141,8 @@ fn batch_accept_authorization_matches_accept_upgrade_identically() {
     lab.deny_ask(ask);
     assert_eq!(lit(&mut lab, &mina), None);
     assert_nested_waits(&mut lab, OWNER, &v2);
-    assert_eq!(
-        lab.through_a_pack(OWNER, verb.clone(), &args),
-        Inner::Refused(UPGRADE_WAITS)
-    );
+    let nested = lab.through_a_pack(OWNER, verb.clone(), &args);
+    assert_eq!(nested, Inner::Refused(UPGRADE_WAITS));
     assert_eq!(lit(&mut lab, &mina), None);
     let other = lab.call_for(&mina, Holder::person(lab.owner), verb.clone(), &args);
     assert_eq!(refused(other).word, core_grant::words::MISSING_POWER);
@@ -1251,12 +1229,8 @@ fn list_catalogue_and_changed_packs_honour_proved_catalogue() {
             .put(bad),
     );
     assert!(!lab.gate.changed_packs()[0].can_auto_land);
-    assert!(
-        !lantern_entry(&mut lab, OWNER)
-            .waiting_compiled_upgrade
-            .unwrap()
-            .can_auto_land
-    );
+    let entry = lantern_entry(&mut lab, OWNER);
+    assert!(!entry.waiting_compiled_upgrade.unwrap().can_auto_land);
     let result = owner_batch(&mut lab, vec![next.0.pin()], 0, 1);
     assert_eq!(result.skipped[0].reason, UpgradeSkipReason::RowUnreadable);
 }
@@ -1341,11 +1315,8 @@ fn proposed(lab: &mut Lab, label: &str, verbs: &[Name]) -> Device {
 }
 
 fn assert_pinned(gate: &Gate, pin: &Pin, expected: bool) {
-    let known = gate
-        .folded
-        .pins
-        .get(&pin.name)
-        .is_some_and(|hashes| hashes.contains(&pin.hash.0));
+    let hashes = gate.folded.pins.get(&pin.name);
+    let known = hashes.is_some_and(|hashes| hashes.contains(&pin.hash.0));
     assert_eq!(known, expected, "{pin:?}");
 }
 
@@ -1367,10 +1338,8 @@ fn approve(lab: &mut Lab, who: &Device, pins: Vec<Pin>) -> Approval {
     done(lab.choose(OWNER, &ask, Reply::ApproveOnce));
     let approval = lab.gate.folded.once_yes.for_ask(&ask.ask).unwrap();
     assert_eq!(approval.yes.held_act, held.0);
-    Approval {
-        req,
-        once: approval.act,
-    }
+    let once = approval.act;
+    Approval { req, once }
 }
 
 fn approve_proposal(lab: &mut Lab, who: &Device, pins: Vec<Pin>) -> Approval {
@@ -1383,11 +1352,8 @@ fn approve_proposal(lab: &mut Lab, who: &Device, pins: Vec<Pin>) -> Approval {
 
 impl Approval {
     fn assert_spent(&self, gate: &Gate) {
-        let once = gate
-            .folded
-            .once_yes
-            .get(&self.once)
-            .expect("recorded approval");
+        let once_yes = &gate.folded.once_yes;
+        let once = once_yes.get(&self.once).expect("recorded approval");
         assert!(once.spent_by.is_some(), "unspent approval {:?}", self.once);
     }
     fn finish(&self, lab: &mut Lab, who: &Device, counts: (usize, usize, usize)) -> BatchAnswer {
@@ -1403,6 +1369,12 @@ fn unproved(lab: &mut Lab, who: &Device, kind: Name, payload: Vec<u8>) {
     let act = lab.sign(who, kind, payload, None);
     let denied = core_vault::Verdict::CountsForNothing(core_pack::words::NOT_PROVED);
     assert_eq!(lab.receive(act), denied);
+}
+
+#[track_caller]
+fn unproved_install(lab: &mut Lab, who: &Device, pin: &Pin) {
+    let payload = encode_pack_install_payload(pin.clone(), None);
+    unproved(lab, who, ACT_INSTALL, payload);
 }
 
 // Every nonempty subset of the named pins is a distinct possible witness.
@@ -1438,12 +1410,7 @@ fn reject_installs(lab: &mut Lab, who: &Device, targets: &[&Pin], ids: &[Id], se
                 }
             }
         }
-        unproved(
-            lab,
-            who,
-            ACT_INSTALL,
-            encode_pack_install_payload(target.clone(), None),
-        );
+        unproved_install(lab, who, target);
     }
 }
 
@@ -1457,12 +1424,8 @@ fn reject_replay(lab: &mut Lab, who: &Device, pins: &[Pin], ids: &[Id]) {
                 once_id,
                 pins: pins.clone(),
             };
-            unproved(
-                lab,
-                who,
-                ACT_BATCH_ONCE_CLOSE,
-                encode_pack_batch_once_close_payload(&close),
-            );
+            let payload = encode_pack_batch_once_close_payload(&close);
+            unproved(lab, who, ACT_BATCH_ONCE_CLOSE, payload);
         }
     }
 }
@@ -1518,6 +1481,7 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
 
 #[test]
 fn a_mixed_batch_only_authorizes_eligible_named_pins() {
+    use UpgradeSkipReason::{NotInstalled, Widening};
     let mut lab = Lab::with_packs(series(3, 1));
     let mina = lab.let_in("Mina", &VERBS[..3]);
     lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
@@ -1544,26 +1508,15 @@ fn a_mixed_batch_only_authorizes_eligible_named_pins() {
     }
     let result = approval.finish(&mut lab, &mina, (1, 2, 1));
     assert_eq!(result.landed[0].pack, BEACON);
-    assert!(matches!(
-        reason(&result, COMPASS),
-        UpgradeSkipReason::Widening { .. }
-    ));
-    assert_eq!(
-        reason(&result, absent.name.clone()),
-        &UpgradeSkipReason::NotInstalled
-    );
-    reject_installs(
-        &mut lab,
-        &mina,
-        &[&a, &b, &absent, &c],
-        &[approval.once],
-        &sets,
-    );
+    assert!(matches!(reason(&result, COMPASS), Widening { .. }));
+    assert_eq!(reason(&result, absent.name.clone()), &NotInstalled);
+    let all = [&a, &b, &absent, &c];
+    reject_installs(&mut lab, &mina, &all, &[approval.once], &sets);
     lab.exchange(&mut peer);
     for gate in [&lab.gate, &peer] {
         approval.assert_spent(gate);
         assert_pinned(gate, &a, true);
-        for pin in [&b, &absent, &c] {
+        for pin in &all[1..] {
             assert_pinned(gate, pin, false);
         }
     }
@@ -1576,12 +1529,7 @@ fn a_mixed_batch_only_authorizes_eligible_named_pins() {
     refused(lab.answer(OWNER, pending, Reply::ApproveOnce));
     assert!(lab.gate.folded.once_yes.for_ask(&ask.ask).is_none());
     for pin in bad {
-        unproved(
-            &mut lab,
-            &mina,
-            ACT_INSTALL,
-            encode_pack_install_payload(pin.clone(), None),
-        );
+        unproved_install(&mut lab, &mina, pin);
     }
     done(lab.choose(OWNER, &ask, Reply::Deny));
 
@@ -1732,11 +1680,8 @@ fn a_holder_of_pack_power_accept_upgrade_takes_a_changed_text_kept_for_the_owner
         let (answer, acts) = accepted(lab.tell(&holder, &req));
         assert_eq!((answer.waits.len(), acts), (0, 1), "agent {as_agent}");
         assert_eq!(pin(&lab), Some(v2.0.pin()), "agent {as_agent}");
-        assert_eq!(
-            read_u32(&mut lab, &holder, RULES_V),
-            Some(2),
-            "agent {as_agent}"
-        );
+        let read = read_u32(&mut lab, &holder, RULES_V);
+        assert_eq!(read, Some(2), "agent {as_agent}");
         assert!(lab.gate.changed_packs().is_empty(), "agent {as_agent}");
     }
 }

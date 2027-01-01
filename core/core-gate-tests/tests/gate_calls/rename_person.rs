@@ -6,7 +6,8 @@ use core_base::register::Name;
 use core_checkin::{
     Author, Mode, ModeRow, Reply, Subject, Whom, classes, effects,
     powers::{LOOSEN_GUARD, WRITE_POLICY_ROW},
-    read_mode_rows, words as checkin_words,
+    read_mode_rows,
+    words::{LOOSENING_OWN_ROW, NEVER_THE_VAULT, NOT_A_POLICY_HOLDER, OWNER_ONLY},
 };
 use core_decls::grant::{GrantKind, Reach, powers, roles};
 use core_gate::CallAnswer;
@@ -225,17 +226,13 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     done(lab.rename(OWNER, pip.person, "Scout"));
     let room: Id = lab.read_at(OWNER, MAKE_ROOM, &Nothing, vault_place());
     for person in [pip.person, vera.person] {
-        done(lab.call_at(
-            OWNER,
-            ADD_TO_ROOM,
-            &RoomAdd {
-                room,
-                who: person.0,
-                history: History::Full,
-                role: None,
-            },
-            vault_place(),
-        ));
+        let add = RoomAdd {
+            room,
+            who: person.0,
+            history: History::Full,
+            role: None,
+        };
+        done(lab.call_at(OWNER, ADD_TO_ROOM, &add, vault_place()));
     }
     let before = lab.people();
 
@@ -246,16 +243,12 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     assert!(after.labels.contains(&(vera.person, "Vera".to_string())));
     assert_eq!(after.aliases, vec![(pip.person, "Pip".to_string())]);
 
-    let roster: Option<ScopeRoster> = lab.read_at(
-        &vera,
-        READ_ROSTER,
-        &ScopeRosterQuery {
-            of: room,
-            within: Window::ALWAYS,
-            labels: true,
-        },
-        vault_place(),
-    );
+    let query = ScopeRosterQuery {
+        of: room,
+        within: Window::ALWAYS,
+        labels: true,
+    };
+    let roster: Option<ScopeRoster> = lab.read_at(&vera, READ_ROSTER, &query, vault_place());
     let roster = roster.expect("room roster seen");
     assert_eq!(
         roster.member(&pip.person.0).unwrap().label.as_deref(),
@@ -379,17 +372,12 @@ fn a_holder_of_the_mode_row_powers_writes_what_was_the_owners_alone() {
     let bob = lab.let_in("Bob", &[powers::WRITE_MODE_ROW]);
     let cora = lab.let_in_agent("Cora", &[powers::WRITE_MODE_ROW]);
     for (who, row, power, denied) in [
-        (
-            &cora,
-            loosen(cora.person, at),
-            LOOSEN_GUARD,
-            checkin_words::OWNER_ONLY,
-        ),
+        (&cora, loosen(cora.person, at), LOOSEN_GUARD, OWNER_ONLY),
         (
             &bob,
             policy(bob.person, at),
             WRITE_POLICY_ROW,
-            checkin_words::NOT_A_POLICY_HOLDER,
+            NOT_A_POLICY_HOLDER,
         ),
     ] {
         write_row(&mut lab, who, &row, Err(denied));
@@ -401,7 +389,7 @@ fn a_holder_of_the_mode_row_powers_writes_what_was_the_owners_alone() {
         &mut lab,
         &cora,
         &loosen(cora.person, Reach::Vault),
-        Err(checkin_words::NEVER_THE_VAULT),
+        Err(NEVER_THE_VAULT),
     );
 }
 
@@ -539,8 +527,8 @@ fn grant_fix_hold_paused_non_act_grant_and_delegate_parent_are_refused() {
 
         let at = Reach::At(proj_place);
         for (row, denied) in [
-            (loosen(who.person, at), checkin_words::OWNER_ONLY),
-            (policy(who.person, at), checkin_words::NOT_A_POLICY_HOLDER),
+            (loosen(who.person, at), OWNER_ONLY),
+            (policy(who.person, at), NOT_A_POLICY_HOLDER),
         ] {
             write_row(lab, who, &row, live.then_some(()).ok_or(denied));
             if live {
@@ -624,20 +612,17 @@ fn grant_fix_hold_loosen_guard_cannot_write_policy_holder_or_clear_other_mode_ro
     lab.take_back(temp);
     let send = Subject::Class(classes::OUTBOUND_SEND);
     let owner = policy(lab.owner, Reach::Vault);
-    let parent = mode_row(
-        send.clone(),
-        Reach::Vault,
-        Whom::Person(child.person),
-        Mode::AlwaysAsk,
-        Author::Parent(loosener.person),
-    );
-    let itself = mode_row(
-        send.clone(),
-        Reach::Vault,
-        Whom::Person(member.person),
-        Mode::AlwaysAsk,
-        Author::Itself(member.person),
-    );
+    let asks = |whom: PersonId, by| {
+        mode_row(
+            send.clone(),
+            Reach::Vault,
+            Whom::Person(whom),
+            Mode::AlwaysAsk,
+            by,
+        )
+    };
+    let parent = asks(child.person, Author::Parent(loosener.person));
+    let itself = asks(member.person, Author::Itself(member.person));
     write_row(&mut lab, OWNER, &owner, Ok(()));
     write_row(&mut lab, &loosener, &parent, Ok(()));
     write_row(&mut lab, &member, &itself, Ok(()));
@@ -671,33 +656,18 @@ fn grant_fix_hold_loosen_guard_cannot_write_policy_holder_or_clear_other_mode_ro
                     mode,
                     Author::PolicyHolder(who.person),
                 );
-                write_row(
-                    &mut lab,
-                    who,
-                    &proposed,
-                    Err(checkin_words::NOT_A_POLICY_HOLDER),
-                );
+                write_row(&mut lab, who, &proposed, Err(NOT_A_POLICY_HOLDER));
             }
         }
         for protected in [&owner, &parent, &itself, &stop] {
-            clear_row(
-                &mut lab,
-                who,
-                protected,
-                Err(checkin_words::LOOSENING_OWN_ROW),
-            );
+            clear_row(&mut lab, who, protected, Err(LOOSENING_OWN_ROW));
         }
     }
     let looser = ModeRow {
         mode: Mode::NeverAsk,
         ..parent
     };
-    write_row(
-        &mut lab,
-        &loosener,
-        &looser,
-        Err(checkin_words::LOOSENING_OWN_ROW),
-    );
+    write_row(&mut lab, &loosener, &looser, Err(LOOSENING_OWN_ROW));
     let policy = ModeRow {
         mode: Mode::NeverAsk,
         ..policy(holder.person, Reach::Vault)
@@ -710,7 +680,7 @@ fn grant_fix_hold_loosen_guard_cannot_write_policy_holder_or_clear_other_mode_ro
         &mut lab,
         &holder,
         &loosen(holder.person, at),
-        Err(checkin_words::OWNER_ONLY),
+        Err(OWNER_ONLY),
     );
 }
 
@@ -980,17 +950,13 @@ fn grant_fix_hold_decides_owners_texts_checks_for_whom_on_direct_host_call() {
     let active =
         |lab: &mut Lab, path: &str| lab.read::<_, Option<DocumentId>>(OWNER, ACTIVE_VERB, &path);
     assert_eq!(active(&mut lab, "rules.txt"), Some(branch));
+    let unselect = (entity, None::<DocumentId>);
     for (actor, subject) in [
         (Some(&holder_a), &unpriv),
         (OWNER, &unpriv),
         (Some(&holder_a), &paused_agent),
     ] {
-        let answer = lab.call_for(
-            actor,
-            subject.holder(),
-            SELECT_VERB,
-            &(entity, None::<DocumentId>),
-        );
+        let answer = lab.call_for(actor, subject.holder(), SELECT_VERB, &unselect);
         assert_eq!(refused(answer).word, TEXT_OWNER_ONLY);
         assert_eq!(active(&mut lab, "rules.txt"), Some(branch));
     }

@@ -54,15 +54,7 @@ fn declaration() -> Declaration {
     send_draft.on_outcome = Some(OUTCOME);
     send_draft.reads_recipients = true;
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..VerbDecl::write(OUTCOME, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[KEEP]) };
-    d.verbs = vec![
-        write(WRITE, Undo::ByVerb { verb: WRITE }),
-        write(SET_KEY, Undo::ByVerb { verb: SET_KEY }),
-        buy,
-        fetch,
-        draft,
-        send_draft,
-        outcome,
-    ];
+    d.verbs = vec![write(WRITE, Undo::ByVerb { verb: WRITE }), write(SET_KEY, Undo::ByVerb { verb: SET_KEY }), buy, fetch, draft, send_draft, outcome];
     d.requests.shapes = vec![core_pack_api::decls::secret::RequestShape { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), class: core_pack_api::decls::secret::RequestClass::Read }];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
@@ -258,9 +250,7 @@ fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
     done(lab.call(OWNER, crate::core_body::part_b::grant::GIVE, &give));
 
     let mut buy = |payer, amount| {
-        let input = ActInput {
-            payer: Some(payer), amount: Some(amount), ..plain_input(&"a purchase")
-        };
+        let input = ActInput { payer: Some(payer), amount: Some(amount), ..plain_input(&"a purchase") };
         let request = lab.request(BUY, input.encode(), home());
         lab.tell(&bob, &request)
     };
@@ -331,10 +321,7 @@ fn a_packs_nested_set_of_a_risky_key_needs_the_owners_grant_for_every_holder_on_
     let key = core_grant::judge::setting_key_power(&risky).expect("key power");
     lab.give(bob.holder(), &[SET_KEY, SET]);
     lab.give(pack, &[SET]);
-    let set = SlotValue {
-        key: risky, place: core_setting::SettingPlace::Machine(lab.gate.machine),
-        value: core_decls::setting::Value::Bool(false),
-    };
+    let set = SlotValue { key: risky, place: core_setting::SettingPlace::Machine(lab.gate.machine), value: core_decls::setting::Value::Bool(false) };
     let asks_before = lab.footprint()[0];
     let blocked = |answer| assert_eq!(refused(answer).word, RISKY_NEEDS_OWNER);
     let key = std::slice::from_ref(&key);

@@ -78,6 +78,10 @@ fn owner_req(call: &str, verb: Name, input: Vec<u8>) -> CallReq {
     CallReq { call: CallId::of(&[call.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: place() }
 }
 
+fn owner_done<T: Serialize>(g: &mut Gate, call: &str, verb: Name, args: &T, t: u64) {
+    done(g.call(owner_req(call, verb, frame(args)), at(t)));
+}
+
 fn key_req(g: &Gate, key: &KeyHandle, call: &str, verb: Name, input: Vec<u8>, t: Times) -> CallReq {
     let mut request = owner_req(call, verb, input);
     request.presented = key_proof(&g.keystore, key, g, request.call, t);
@@ -140,7 +144,7 @@ fn install_trial(g: &mut Gate, t: u64) {
     let decl = trial_pack();
     done(g.call(owner_req(&format!("install {}", decl.name), core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
     let verdict = crate::core_body::part_a::pack::VerdictArgs { pack: decl.name.clone(), hash: decl.content_hash(), passed: true };
-    done(g.call(owner_req(&format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t)));
+    owner_done(g, &format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, &verdict, t);
 }
 
 // Installation commits the first due row before the tick rebuilds its tables (T17).
@@ -150,7 +154,7 @@ const FIRST_OCCURRENCE: Moment = Moment(1_200);
 fn give_trial(g: &mut Gate, t: u64) {
     // Jobs without a subject require vault-wide reach.
     let give = grant_of(pack_holder(&TRIAL), &[TRIAL_SWEEP]);
-    done(g.call(owner_req("give trial", Name::new("grant.give"), frame(&give)), at(t)));
+    owner_done(g, "give trial", Name::new("grant.give"), &give, t);
 }
 
 fn held_on_disk(d: &TempDir) -> (Gate, AskId, DueKey, Moment) {
@@ -349,8 +353,7 @@ fn a_try_parked_before_a_reopen_and_woken_from_the_feed_is_this_processs_and_the
 
     let mut g = reopen(&d, true);
     core_write(&mut g, Batch::new().put(Draft::of(signal, TRIAL_RAN, place(), &1u64)), 1_300);
-    let report = g.tick(at(1_310), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    crate::g1::quiet_tick(&mut g, 1_310);
     let woken = core_run::read_try(&g.store.snapshot(), at_try.try_id).expect("the try");
     let worker = super::due::worker(&g);
     assert_ne!(worker, holder, "another process, another worker");
@@ -371,7 +374,7 @@ fn held_firing_under_a_grant(d: &TempDir) -> (Gate, core_grant::GrantId, DueKey,
     let holder = Holder::person(who);
     let mut give = grant_of(holder, &[core_decls::grant::powers::WORK]);
     give.reach = Reach::At(place());
-    done(g.call(owner_req("give the armer", Name::new("grant.give"), frame(&give)), at(1_180)));
+    owner_done(&mut g, "give the armer", Name::new("grant.give"), &give, 1_180);
     let grant = core_grant::grants_of_holder(&g.folded.grant, &holder)[0];
     install_trial(&mut g, 1_200);
     g.tick(at(1_210), TickBudget::default());
@@ -408,8 +411,8 @@ fn held_firing_under_a_grant(d: &TempDir) -> (Gate, core_grant::GrantId, DueKey,
 fn a_go_does_not_resume_a_parked_firing_whose_armers_grant_was_taken_back_before_the_tick() {
     let d = tempfile::tempdir().unwrap();
     let (mut g, grant, key, work, held_id, go) = held_firing_under_a_grant(&d);
-    done(g.call(owner_req("the owner approves", Name::new("checkin.answer"), frame(&go)), at(1_240)));
-    done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_250)));
+    owner_done(&mut g, "the owner approves", Name::new("checkin.answer"), &go, 1_240);
+    owner_done(&mut g, "the owner takes the grant back", Name::new("grant.take_back"), &core_grant::fold::TakeBack { grant }, 1_250);
     let report = g.tick(at(1_260), TickBudget::default());
     assert_eq!(ran(&g), 0, "the held act did not land");
     assert!(crate::call::read_held(&g.store.snapshot(), &held_id).is_none(), "the held act is dropped");
@@ -432,21 +435,8 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
     let (mut g, grant, _, work, held_id, _) = held_firing_under_a_grant(&d);
     let (row, _) = crate::call::read_held(&g.store.snapshot(), &held_id).expect("the firing's act");
     let inner = HeldId(Id::of(PURPOSE_TICK, &[b"a held inner act"]));
-    let waiting = crate::call::WaitingAct {
-        call: row.call,
-        verb: row.verb.clone(),
-        input: row.input.clone(),
-        place: row.place,
-        at: row.place,
-        actor: row.actor.clone(),
-        for_whom: row.for_whom,
-        origin: row.origin.clone(),
-        request: row.request,
-        inner,
-        inner_dropped: None,
-        handed: None,
-        random: None,
-    };
+    let waiting = crate::call::WaitingAct { call: row.call, verb: row.verb.clone(), input: row.input.clone(), place: row.place, at: row.place, actor: row.actor.clone(),
+        for_whom: row.for_whom, origin: row.origin.clone(), request: row.request, inner, inner_dropped: None, handed: None, random: None };
     let call_key = RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0);
     assert!(g.store.snapshot().get(&call_key).is_some(), "the key of the firing's call");
     let batch = Batch::new()
@@ -460,7 +450,7 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
     let served = core_run::record_served(&g.store.snapshot(), &super::due::run_here(&g, Moment(1_245)), tr.reference(), &[one_served]).expect("served");
     core_write(&mut g, served, 1_245);
     assert_eq!(core_run::served(&g.store.snapshot(), tr.id()).len(), 1, "the try was served a row");
-    done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_250)));
+    owner_done(&mut g, "the owner takes the grant back", Name::new("grant.take_back"), &core_grant::fold::TakeBack { grant }, 1_250);
     let report = g.tick(at(1_260), TickBudget::default());
     assert_eq!(ran(&g), 0, "the body did not run again: {:?}", report.refused);
     assert_eq!(latest_try(&g, work).closed_as(), Some(&core_run::ClosedAs::Revoked), "the try ended as revoked");
@@ -482,21 +472,17 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
 fn a_hold_still_held_whose_try_ended_done_is_settled_whole_at_the_tick_and_only_once() {
     let d = tempfile::tempdir().unwrap();
     let mut g = start_c_on_disk(&d);
-    let me = core_machine::MachineId(g.machine);
     let act = Id::of(PURPOSE_TICK, &[b"a paid act"]);
     // A line this machine issues, and the act's one hold on it.
     let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("usd"));
     let spec = core_line::LineSpec { payer: Id::of(PURPOSE_TICK, &[b"a payer"]), unit: unit.clone(), place: place(), issuer: None };
-    let (line, batch) = {
-        let here = core_line::ThisMachine { machine: me, machines: &g.folded.machine };
-        core_line::open_line(&g.store.snapshot(), &here, &spec, Id::of(PURPOSE_TICK, &[b"a line"])).expect("a line opens")
-    };
+    fn here(g: &Gate) -> core_line::ThisMachine<'_> {
+        core_line::ThisMachine { machine: core_machine::MachineId(g.machine), machines: &g.folded.machine }
+    }
+    let (line, batch) = core_line::open_line(&g.store.snapshot(), &here(&g), &spec, Id::of(PURPOSE_TICK, &[b"a line"])).expect("a line opens");
     core_write(&mut g, batch, 1_200);
     let request = core_line::HoldRequest { line, amount: 500, unit, held_for: core_line::HeldFor::Act(act) };
-    let answer = {
-        let here = core_line::ThisMachine { machine: me, machines: &g.folded.machine };
-        core_line::hold(&g.store.snapshot(), &here, &request, core_line::Cap::AtMost(10_000), None).expect("a hold")
-    };
+    let answer = core_line::hold(&g.store.snapshot(), &here(&g), &request, core_line::Cap::AtMost(10_000), None).expect("a hold");
     let core_line::HoldAnswer::Held { batch, hold } = answer else { panic!("this machine is the issuer, so the hold is written here") };
     core_write(&mut g, batch, 1_201);
     // Paid work of this machine whose try carries the hold and ends done, through Run's own moves.
@@ -511,12 +497,10 @@ fn a_hold_still_held_whose_try_ended_done_is_settled_whole_at_the_tick_and_only_
     let hold_row = |g: &Gate| core_line::read_hold_row(&g.store.snapshot(), &hold.hold).expect("the hold");
     assert_eq!(hold_row(&g).stage, core_line::HoldStage::Held, "nothing settled it yet");
 
-    let report = g.tick(at(1_300), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    crate::g1::quiet_tick(&mut g, 1_300);
     let settled = hold_row(&g);
     assert_eq!((settled.stage, settled.charged), (core_line::HoldStage::Spent, 500), "settled at the tick, the whole hold");
-    let report = g.tick(at(1_310), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    crate::g1::quiet_tick(&mut g, 1_310);
     assert_eq!(hold_row(&g), settled, "settled once");
 }
 
@@ -536,9 +520,8 @@ fn a_held_firing_that_reads_its_source_at_the_resume_leaves_its_row_of_read_cove
     let (row, _) = crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(held_receipt.call)).expect("the held act");
     assert!(core_run::read_coverage_of(&g.store.snapshot(), &trial_source()).is_empty(), "the body has not run: nothing is known yet");
     let answer = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
-    done(g.call(owner_req("the owner approves the sweep", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
-    let report = g.tick(at(1_320), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    owner_done(&mut g, "the owner approves the sweep", Name::new("checkin.answer"), &answer, 1_310);
+    crate::g1::quiet_tick(&mut g, 1_320);
     let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), FIRST_OCCURRENCE));
     assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
     let view = g.store.snapshot();

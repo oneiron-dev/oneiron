@@ -297,10 +297,8 @@ impl Seat {
     }
     fn reject(self, lab: &mut Lab, who: &Carrier, seen: Vec<Id>, word: Name) {
         let before = log::heads(&lab.rows());
-        assert_eq!(
-            refused(self.replace(lab, who, "chat", &["blocked"], Some(seen))).word,
-            word
-        );
+        let answer = self.replace(lab, who, "chat", &["blocked"], Some(seen));
+        assert_eq!(refused(answer).word, word);
         assert_eq!(log::heads(&lab.rows()), before);
     }
 }
@@ -313,21 +311,20 @@ fn signed(ans: CallAnswer) -> SeatSlotDone {
     write
 }
 
+fn owner_public(lab: &Lab) -> Option<PublicKey> {
+    lab.gate
+        .signing_key
+        .and_then(|k| lab.gate.keystore.public(&k))
+}
+
 fn check_act(lab: &Lab, who: &Carrier, write: &SeatSlotDone, expected: SlotWrite) {
     let act = log::act(&lab.rows(), &ActId(write.heads[0])).unwrap();
     assert_eq!(act.body.kind, ACT_SET);
     assert_eq!(act.body.signer, who.public);
-    assert_ne!(
-        Some(act.body.signer),
-        lab.gate
-            .signing_key
-            .and_then(|k| lab.gate.keystore.public(&k))
-    );
+    assert_ne!(Some(act.body.signer), owner_public(lab));
     assert_eq!(act.body.actor, None);
-    assert_eq!(
-        SettingActPayload::decode(&act.body.payload).unwrap().writes,
-        vec![expected]
-    );
+    let payload = SettingActPayload::decode(&act.body.payload).unwrap();
+    assert_eq!(payload.writes, vec![expected]);
 }
 
 fn risky(lab: &mut Lab) {
@@ -377,22 +374,13 @@ fn signed_seat_slot() {
     let _: setting::Change = decode(&out);
     assert_eq!(receipt.acts.len(), 1);
     let original = receipt.acts[0].0;
-    let owner_key = lab
-        .gate
-        .keystore
-        .public(&lab.gate.signing_key.unwrap())
-        .unwrap();
+    let owner_key = owner_public(&lab).unwrap();
     let bob = Carrier::local(&mut lab, "Bob");
     lab.give(bob.holder(), &[setting::SET, powers::READ]);
     lab.give_at(bob.holder(), &TRAIN, project.place);
     assert_ne!(bob.public, owner_key);
     assert!(!lab.gate.is_owner_person(bob.person.0));
-    assert_eq!(
-        lab.gate
-            .signing_key
-            .and_then(|k| lab.gate.keystore.public(&k)),
-        Some(owner_key)
-    );
+    assert_eq!(owner_public(&lab), Some(owner_key));
 
     let inherited = |lab: &mut Lab| {
         let read = bob.in_force(lab, project.place);
@@ -410,12 +398,8 @@ fn signed_seat_slot() {
     assert_eq!(changed.place, project.slot);
     assert_eq!(changed.role, "chat");
     assert_eq!(changed.previous, SlotAbsent);
-    check_act(
-        &lab,
-        &bob,
-        &changed,
-        SlotWrite::set(KEY_MODEL_ROLES, project.slot, &edited, vec![]),
-    );
+    let want = SlotWrite::set(KEY_MODEL_ROLES, project.slot, &edited, vec![]);
+    check_act(&lab, &bob, &changed, want);
     let read = bob.in_force(&mut lab, project.place);
     assert_eq!(read.value, edited);
     assert_eq!(read.source, Source::Row(project.slot));
@@ -437,12 +421,8 @@ fn signed_seat_slot() {
         undone.previous,
         Offers(vec![Value::Text("trained-chat-v2".into())])
     );
-    check_act(
-        &lab,
-        &bob,
-        &undone,
-        SlotWrite::clear(KEY_MODEL_ROLES, project.slot, changed.heads),
-    );
+    let want = SlotWrite::clear(KEY_MODEL_ROLES, project.slot, changed.heads);
+    check_act(&lab, &bob, &undone, want);
     let mut lab = lab.reopen();
     assert!(lab.gate.folded.rooted);
     let row = core_setting::value_row_key(&KEY_MODEL_ROLES, &project.slot);
@@ -466,12 +446,8 @@ fn signed_seat_slot() {
         Offers(vec![Value::Text("vault-chat-v1".into())])
     );
     let merged = map_of(&[("chat", &offers), ("code", &["vault-code-v1"])]);
-    check_act(
-        &lab,
-        &bob,
-        &changed,
-        SlotWrite::set(KEY_MODEL_ROLES, vault.slot, &merged, rev.heads),
-    );
+    let want = SlotWrite::set(KEY_MODEL_ROLES, vault.slot, &merged, rev.heads);
+    check_act(&lab, &bob, &changed, want);
     let rev = vault.revision(&mut lab, &bob);
     assert_eq!(rev.value, Some(merged));
     assert_eq!(rev.heads, changed.heads);
@@ -537,24 +513,15 @@ fn signed_seat_slot() {
         key: KEY_MODEL_ROLES,
         place: project.slot,
     };
-    assert_eq!(
-        refused(bob.call(&mut lab, project.place, RAW_SET, &raw)).word,
-        NO_KEY_HERE
-    );
-    assert_eq!(
-        refused(bob.call(&mut lab, project.place, RAW_CLEAR, &slot)).word,
-        NO_KEY_HERE
-    );
+    let raw_set = refused(bob.call(&mut lab, project.place, RAW_SET, &raw));
+    let raw_clear = refused(bob.call(&mut lab, project.place, RAW_CLEAR, &slot));
+    assert_eq!([raw_set.word, raw_clear.word], [NO_KEY_HERE; 2]);
     let wrong = Seat {
         slot: vault.slot,
         place: project.place,
     };
-    wrong.reject(
-        &mut lab,
-        &bob,
-        vault_undo.heads,
-        core_gate::core_body::part_a::words::OUTSIDE_THE_PLACE,
-    );
+    let outside = core_gate::core_body::part_a::words::OUTSIDE_THE_PLACE;
+    wrong.reject(&mut lab, &bob, vault_undo.heads, outside);
     let carol = Carrier::local(&mut lab, "Carol");
     lab.give(carol.holder(), &[powers::READ, REPLACE]);
     let dave = Carrier::local(&mut lab, "Dave");
@@ -697,16 +664,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
     authorized.land(&mut lab, a);
     for reach in reaches {
         for writer in [authorized, direct] {
-            check_limit(
-                &mut lab,
-                writer,
-                [a, b],
-                reach,
-                key_only.clone(),
-                RISKY_NEEDS_OWNER,
-            );
-            for kind in [deny.clone(), act.clone()] {
-                check_limit(&mut lab, writer, [a, b], reach, kind, MISSING_POWER);
+            let kinds = [
+                (key_only.clone(), RISKY_NEEDS_OWNER),
+                (deny.clone(), MISSING_POWER),
+                (act.clone(), MISSING_POWER),
+            ];
+            for (kind, word) in kinds {
+                check_limit(&mut lab, writer, [a, b], reach, kind, word);
             }
         }
     }

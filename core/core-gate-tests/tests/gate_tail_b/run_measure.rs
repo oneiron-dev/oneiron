@@ -693,11 +693,8 @@ impl Lab {
 
     fn assert_visible(&self, receipts: &[ReceiptId], visible: bool) {
         for receipt in receipts {
-            assert_eq!(
-                self.gate.measure_for_receipt(receipt).is_some(),
-                visible,
-                "{receipt:?}"
-            );
+            let shown = self.gate.measure_for_receipt(receipt).is_some();
+            assert_eq!(shown, visible, "{receipt:?}");
         }
     }
 }
@@ -795,11 +792,8 @@ fn test_1_stand_in_producers_task_start_finish_anti_spoof_place_isolation_and_cl
     };
     let end = lab.produce(VERB_RUN_FINISH, &finish, here);
     assert!(end.settlement.is_none());
-    assert_eq!(
-        end.call_measure.as_ref().unwrap().spent,
-        None,
-        "a producer cannot set paid spend"
-    );
+    let spent = &end.call_measure.as_ref().unwrap().spent;
+    assert_eq!(spent, &None, "a producer cannot set paid spend");
     finish.assert_joined(&end, &start, request);
     for (text, result) in [
         ("REOPENED_TEXT", None),
@@ -1055,12 +1049,8 @@ fn test_4_plain_read_leaves_nothing_non_interference_replay_and_same_call_distin
     assert!(read.proof.signed);
     assert_eq!(read.call_measure.unwrap().call_kind, CallKind::Read);
     for table in [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE] {
-        assert!(
-            lab.rows()
-                .scan(&table, &read.receipt.0.to_stored())
-                .is_empty(),
-            "read added {table}"
-        );
+        let scanned = lab.rows().scan(&table, &read.receipt.0.to_stored());
+        assert!(scanned.is_empty(), "read added {table}");
     }
     for acts_only in [false, true] {
         let seen = lab
@@ -1080,11 +1070,8 @@ fn test_4_plain_read_leaves_nothing_non_interference_replay_and_same_call_distin
     let cm = m.call_measure.unwrap();
     assert_eq!(cm.call_kind, CallKind::Read);
     assert!(cm.is_read);
-    assert!(
-        lab.rows()
-            .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, rec.id.0))
-            .is_some()
-    );
+    let sig = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, rec.id.0);
+    assert!(lab.rows().get(&sig).is_some());
 
     let seq = lab.gate.seq();
     let plain = CallId::of(&[b"agent-second-read"]);
@@ -1306,11 +1293,8 @@ fn test_6_disjoint_hold_takes_zero_vs_none_spend_and_intent_outcome_chain() {
     assert_eq!(outcome.end, ReceiptEnd::Applied);
     assert!(recorded_measure.supporting_receipts.contains(&receipt.id));
     assert!(outcome.supporting_receipts.contains(&receipt.id));
-    assert!(
-        outcome
-            .supporting_receipts
-            .contains(&recorded_measure.receipt)
-    );
+    let supporting = &outcome.supporting_receipts;
+    assert!(supporting.contains(&recorded_measure.receipt));
     assert!(outcome.settlement.is_none());
     assert!(matches!(
         outcome.producer_facts.as_slice(),
