@@ -90,7 +90,7 @@ fn run() -> SeatRun {
 fn child() -> SeatRun {
     let start = ChildStart {
         definition: id("helper"), version: 1, need: Name::new("review.code"),
-        prompt: RowKey::new(Name::new("chat.message"), vec![1]), narrowing: None, parent: None,
+        prompt: RowKey::new(Name::new("chat.message"), vec![1]), narrowing: None, parent: None, fork_spec: None,
     };
     SeatRun {
         run: RunRef::Child { asker: id("asker"), child: id("child") },

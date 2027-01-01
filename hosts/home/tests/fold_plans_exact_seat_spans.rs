@@ -166,6 +166,7 @@ impl Log {
             kind,
             note: note.map(str::to_owned),
             step: self.turns.len() as u64 - 1,
+            fence_generation: None,
         }
     }
 
@@ -182,6 +183,7 @@ impl Log {
             fold: marked.fold,
             turns: self.turns.clone(),
             outputs,
+            fence_generation: None,
         };
         let put: StubPut = self.owner(door, fold::STUB_PUT, args);
         (marked.fold, put.key)
@@ -192,6 +194,7 @@ impl Log {
             run: self.run,
             fold,
             step,
+            fence_generation: None,
         };
         let u: Unfolded = self.owner(door, fold::UNFOLD, args);
         assert_eq!((u.fold, u.at), (fold, step + 1));
@@ -203,6 +206,7 @@ impl Log {
             run: self.run,
             turns: self.turns.clone(),
             note: note.map(str::to_owned),
+            fence_generation: None,
         }
     }
 
