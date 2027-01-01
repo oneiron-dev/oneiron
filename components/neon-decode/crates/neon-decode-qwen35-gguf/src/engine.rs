@@ -20,9 +20,9 @@
 
 use crate::cpu::{
     attn_kv_head, derived, fingerprint, gdn_decay, gdn_k_head, hadamard_apply, hadamard_chunk_k,
-    hadamard_chunk_v, has_tensor, l2_norm, sigmoid, vec_weight, vec_weight_dims, Dims,
+    hadamard_chunk_v, l2_norm, sigmoid, vec_weight, vec_weight_dims, Dims,
 };
-use crate::gguf::{Hp, Model};
+use crate::gguf::{Block, Hp, Model};
 use crate::quant::{dequant, f16_to_f32, f32_to_f16, row_bytes};
 use crate::Result;
 use neon_decode_keepsake_math::multiversion;
@@ -71,14 +71,8 @@ struct MulScratch {
 
 impl Matrix {
     fn find(model: &Model, data: &[u8], candidates: &[String], cols: usize, rows: usize, what: &str) -> Result<Self> {
-        let name = candidates
-            .iter()
-            .find(|n| has_tensor(model, n))
-            .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-        let t = &model.tensors[name.as_str()];
-        if t.dims.len() != 2 || t.dims[0] != cols || t.dims[1] != rows {
-            return Err(format!("tensor {name} dims {:?}, expected [{cols}, {rows}]", t.dims));
-        }
+        let (name, t) = model.tensor(candidates, what)?;
+        t.check_dims(name, &[cols, rows])?;
         let row_bytes = row_bytes(t.kind, cols)?;
         let expected = row_bytes.checked_mul(rows).ok_or_else(|| "tensor byte size overflow".to_string())?;
         let found = t.bytes(data)?.len();
@@ -223,12 +217,15 @@ impl Matrix {
 fn interleave(rows: &[f32], out: &mut [Column]) {
     let n = out.len();
     assert_eq!(rows.len(), PANEL * n);
-    let mut done = 0;
     #[cfg(target_arch = "x86_64")]
-    if wide() {
+    let done = if wide() {
         // SAFETY: AVX2 was detected; the length was just checked.
-        done = unsafe { x86::interleave(rows, out) };
-    }
+        unsafe { x86::interleave(rows, out) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     if done == n {
         return;
     }
@@ -405,6 +402,7 @@ pub struct CpuPlan {
     rope_ratio: f32,
     /// Bytes allocated in packed weight panels (`0` when packing is disabled or skipped).
     packed_bytes: usize,
+    packed_bytes_needed: usize,
 }
 
 impl CpuPlan {
@@ -424,17 +422,17 @@ impl CpuPlan {
         packed_bytes_at_most: usize,
     ) -> Result<Self> {
         let mut plan = Self::unpacked(model, data)?;
-        let mut matrices = plan.matrices();
+        let matrices = plan.matrices();
         let bytes = matrices
             .iter()
             .fold(0usize, |sum, m| sum.saturating_add(m.packed_bytes()));
         if bytes > 0 && bytes <= packed_bytes_at_most {
-            for matrix in &mut matrices {
+            for matrix in matrices {
                 matrix.pack(data)?;
             }
-            drop(matrices);
             plan.packed_bytes = bytes;
         }
+        plan.packed_bytes_needed = bytes;
         Ok(plan)
     }
 
@@ -447,7 +445,7 @@ impl CpuPlan {
     /// this plan holds one: the number compared with the packing limit.
     /// Equal to [`Self::total_matrix_packed_bytes`].
     pub fn packed_bytes_needed(&self) -> usize {
-        self.total_matrix_packed_bytes()
+        self.packed_bytes_needed
     }
 
     /// True when this plan holds the panel copy (`packed_bytes() > 0`); false
@@ -458,33 +456,7 @@ impl CpuPlan {
 
     /// Total bytes a full panel copy of all weight matrices would require.
     pub fn total_matrix_packed_bytes(&self) -> usize {
-        let mut sum = self.head.packed_bytes();
-        for layer in &self.layers {
-            match &layer.mixer {
-                Mixer::Gdn(p) => {
-                    for m in [&p.qkv, &p.gate, &p.beta, &p.alpha, &p.out] {
-                        sum = sum.saturating_add(m.packed_bytes());
-                    }
-                }
-                Mixer::Attention(p) => {
-                    match &p.query_gate {
-                        QueryGate::Interleaved(m) => sum = sum.saturating_add(m.packed_bytes()),
-                        QueryGate::Split(q, g) => {
-                            sum = sum
-                                .saturating_add(q.packed_bytes())
-                                .saturating_add(g.packed_bytes());
-                        }
-                    }
-                    for m in [&p.key, &p.value, &p.out] {
-                        sum = sum.saturating_add(m.packed_bytes());
-                    }
-                }
-            }
-            for m in [&layer.ffn_gate, &layer.ffn_up, &layer.ffn_down] {
-                sum = sum.saturating_add(m.packed_bytes());
-            }
-        }
-        sum
+        self.packed_bytes_needed
     }
 
     fn unpacked(model: &Model, data: &[u8]) -> Result<Self> {
@@ -494,68 +466,74 @@ impl CpuPlan {
         let vector = |names: &[String], len, what: &str| vec_weight(model, data, names, len, what);
         let mut layers = Vec::with_capacity(hp.layers);
         for il in 0..hp.layers {
-            let name = |suffix: &str| format!("blk.{il}.{suffix}");
+            let block = Block(il);
             let mixer = if hp.recurrent(il) {
-                let fused = [name("attn_qkv_gate.weight"), name("attn_qkvz.weight")];
-                let (qkv, gate) = if fused.iter().any(|n| has_tensor(model, n)) {
+                let fused = block.qkvz();
+                let (qkv, gate) = if model.has_any(&fused) {
                     let all = find(&fused, hp.embd, dims.conv_dim + hp.inner, "gdn fused qkvz")?;
                     (all.part(0..dims.conv_dim), all.part(dims.conv_dim..all.rows))
                 } else {
-                    (find(&[name("attn_qkv.weight")], hp.embd, dims.conv_dim, "gdn qkv")?,
-                     find(&[name("attn_gate.weight"), name("attn_z.weight")], hp.embd, hp.inner, "gdn z (attn_gate)")?)
+                    (find(&[block.name("attn_qkv.weight")], hp.embd, dims.conv_dim, "gdn qkv")?,
+                     find(&block.gate(), hp.embd, hp.inner, "gdn z (attn_gate)")?)
                 };
-                let fused = [name("ssm_beta_alpha.weight"), name("ssm_beta_alpha_cat.weight")];
-                let (beta, alpha) = if fused.iter().any(|n| has_tensor(model, n)) {
+                let fused = block.beta_alpha();
+                let (beta, alpha) = if model.has_any(&fused) {
                     let all = find(&fused, hp.embd, 2 * hp.rank, "gdn fused beta_alpha")?;
                     (all.part(0..hp.rank), all.part(hp.rank..all.rows))
                 } else {
-                    (find(&[name("ssm_beta.weight")], hp.embd, hp.rank, "gdn beta")?,
-                     find(&[name("ssm_alpha.weight")], hp.embd, hp.rank, "gdn alpha")?)
+                    (find(&[block.name("ssm_beta.weight")], hp.embd, hp.rank, "gdn beta")?,
+                     find(&[block.name("ssm_alpha.weight")], hp.embd, hp.rank, "gdn alpha")?)
                 };
-                let by_channel = vec_weight_dims(model, data, &[name("ssm_conv1d.weight")], &[hp.conv, dims.conv_dim], "gdn ssm_conv1d")?;
+                let by_channel = vec_weight_dims(
+                    model,
+                    data,
+                    &[block.name("ssm_conv1d.weight")],
+                    &[hp.conv, dims.conv_dim],
+                    "gdn ssm_conv1d",
+                )?;
                 let conv = (0..hp.conv)
                     .flat_map(|tap| by_channel[tap..].iter().step_by(hp.conv).copied())
                     .collect();
                 Mixer::Gdn(GdnPlan {
                     qkv, gate, beta, alpha, conv,
-                    out: find(&[name("ssm_out.weight")], hp.inner, hp.embd, "gdn ssm_out")?,
-                    dt: vector(&[name("ssm_dt.bias")], hp.rank, "gdn ssm_dt bias")?,
-                    a: vector(&[name("ssm_a"), name("ssm_a.weight")], hp.rank, "gdn ssm_a")?,
-                    norm: vector(&[name("ssm_norm.weight")], hp.state, "gdn ssm_norm")?,
+                    out: find(&[block.name("ssm_out.weight")], hp.inner, hp.embd, "gdn ssm_out")?,
+                    dt: vector(&[block.name("ssm_dt.bias")], hp.rank, "gdn ssm_dt bias")?,
+                    a: vector(&block.ssm_a(), hp.rank, "gdn ssm_a")?,
+                    norm: vector(&[block.name("ssm_norm.weight")], hp.state, "gdn ssm_norm")?,
                 })
             } else {
-                let gates = [name("attn_gate.weight"), name("attn_z.weight")];
+                let gates = block.gate();
                 let both = 2 * dims.q_dim;
-                let fused = [name("attn_qkv.weight")];
-                let (query_gate, key, value) = if has_tensor(model, &fused[0]) {
+                let fused = [block.name("attn_qkv.weight")];
+                let (query_gate, key, value) = if model.tensors.contains_key(&fused[0]) {
                     let all = find(&fused, hp.embd, both + 2 * dims.kv_dim, "attention fused qkv")?;
                     (QueryGate::Interleaved(all.part(0..both)), all.part(both..both + dims.kv_dim),
                      all.part(both + dims.kv_dim..all.rows))
                 } else {
-                    let query = [name("attn_q.weight")];
-                    let query_gate = if gates.iter().any(|n| has_tensor(model, n)) {
+                    let query = [block.name("attn_q.weight")];
+                    let query_gate = if model.has_any(&gates) {
                         QueryGate::Split(find(&query, hp.embd, dims.q_dim, "attention q")?,
                                          find(&gates, hp.embd, dims.q_dim, "attention gate")?)
                     } else {
                         QueryGate::Interleaved(find(&query, hp.embd, both, "attention q (with fused gate)")?)
                     };
-                    (query_gate, find(&[name("attn_k.weight")], hp.embd, dims.kv_dim, "attention k")?,
-                     find(&[name("attn_v.weight")], hp.embd, dims.kv_dim, "attention v")?)
+                    (query_gate, find(&[block.name("attn_k.weight")], hp.embd, dims.kv_dim, "attention k")?,
+                     find(&[block.name("attn_v.weight")], hp.embd, dims.kv_dim, "attention v")?)
                 };
                 Mixer::Attention(AttentionPlan {
                     query_gate, key, value,
-                    out: find(&[name("attn_output.weight"), name("attn_out.weight")], dims.q_dim, hp.embd, "attention output")?,
-                    query_norm: vector(&[name("attn_q_norm.weight")], hp.head_dim, "attention q norm")?,
-                    key_norm: vector(&[name("attn_k_norm.weight")], hp.head_dim, "attention k norm")?,
+                    out: find(&block.attn_output(), dims.q_dim, hp.embd, "attention output")?,
+                    query_norm: vector(&[block.name("attn_q_norm.weight")], hp.head_dim, "attention q norm")?,
+                    key_norm: vector(&[block.name("attn_k_norm.weight")], hp.head_dim, "attention k norm")?,
                 })
             };
             layers.push(LayerPlan {
-                norm: vector(&[name("attn_norm.weight")], hp.embd, "attn norm")?,
+                norm: vector(&[block.name("attn_norm.weight")], hp.embd, "attn norm")?,
                 mixer,
-                post_norm: vector(&[name("post_attention_norm.weight"), name("attn_post_norm.weight")], hp.embd, "post-attention norm")?,
-                ffn_gate: find(&[name("ffn_gate.weight")], hp.embd, hp.ff, "ffn gate")?,
-                ffn_up: find(&[name("ffn_up.weight")], hp.embd, hp.ff, "ffn up")?,
-                ffn_down: find(&[name("ffn_down.weight")], hp.ff, hp.embd, "ffn down")?,
+                post_norm: vector(&block.post_norm(), hp.embd, "post-attention norm")?,
+                ffn_gate: find(&[block.name("ffn_gate.weight")], hp.embd, hp.ff, "ffn gate")?,
+                ffn_up: find(&[block.name("ffn_up.weight")], hp.embd, hp.ff, "ffn up")?,
+                ffn_down: find(&[block.name("ffn_down.weight")], hp.ff, hp.embd, "ffn down")?,
             });
         }
         let embedded = "token_embd.weight".to_string();
@@ -563,7 +541,7 @@ impl CpuPlan {
             .ok_or_else(|| format!("missing tensor {embedded}"))?;
         let embedding = find(&[embedded.clone()], hp.embd, table_rows, "token embedding")?;
         let output = "output.weight".to_string();
-        let head = if has_tensor(model, &output) { output } else { embedded };
+        let head = if model.tensors.contains_key(&output) { output } else { embedded };
         let vocab = if hp.vocab > 0 { hp.vocab } else {
             model.tensors[&head].dims.get(1).copied()
                 .ok_or("cannot determine vocabulary size for output projection")?
@@ -576,6 +554,7 @@ impl CpuPlan {
             fingerprint: fingerprint(hp),
             hp: hp.clone(),
             packed_bytes: 0,
+            packed_bytes_needed: 0,
         })
     }
 
@@ -968,13 +947,16 @@ fn softmax(scores: &mut [f32]) {
 /// First half of a GDN step: `state *= decay`, `sums[j] = state[..][j] . k`.
 fn decay_and_read(state: &mut [f32], decay: f32, k: &[f32], sums: &mut [f64]) {
     let dv = sums.len();
-    assert_eq!(state.len(), dv * k.len());
-    let mut done = 0;
+    assert_eq!(dv.checked_mul(k.len()), Some(state.len()));
     #[cfg(target_arch = "x86_64")]
-    if wide() {
+    let done = if wide() {
         // SAFETY: AVX2 and FMA were detected; the shape was just checked.
-        done = unsafe { x86::decay_and_read(state, decay, k, sums) };
-    }
+        unsafe { x86::decay_and_read(state, decay, k, sums) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     sums[done..].fill(0.0);
     for (row, &k) in state.chunks_exact_mut(dv).zip(k) {
         for (s, sum) in row[done..].iter_mut().zip(&mut sums[done..]) {
@@ -987,13 +969,17 @@ fn decay_and_read(state: &mut [f32], decay: f32, k: &[f32], sums: &mut [f64]) {
 /// Second half: `state[i][j] += delta[j] * k[i]`, `sums[j] = state[..][j] . q`.
 fn write_and_read(state: &mut [f32], delta: &[f32], k: &[f32], q: &[f32], sums: &mut [f64]) {
     let dv = sums.len();
-    assert!(state.len() == dv * k.len() && k.len() == q.len() && delta.len() == dv);
-    let mut done = 0;
+    assert_eq!(dv.checked_mul(k.len()), Some(state.len()));
+    assert!(k.len() == q.len() && delta.len() == dv);
     #[cfg(target_arch = "x86_64")]
-    if wide() {
+    let done = if wide() {
         // SAFETY: AVX2 and FMA were detected; the shape was just checked.
-        done = unsafe { x86::write_and_read(state, delta, k, q, sums) };
-    }
+        unsafe { x86::write_and_read(state, delta, k, q, sums) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     sums[done..].fill(0.0);
     for ((row, &k), &q) in state.chunks_exact_mut(dv).zip(k).zip(q) {
         for ((s, &d), sum) in row[done..].iter_mut().zip(&delta[done..]).zip(&mut sums[done..]) {
@@ -1092,7 +1078,8 @@ impl ValueRows {
 }
 
 fn blend_block(codes: &[[i8; 32]], scales: &[f32], blocks: usize, b: usize, weights: &[f32], out: &mut [f32]) {
-    assert!(b < blocks && codes.len() >= weights.len() * blocks && scales.len() >= weights.len() * blocks);
+    let needed = weights.len().checked_mul(blocks);
+    assert!(b < blocks && needed.is_some_and(|n| n <= codes.len() && n <= scales.len()));
     let mut sums = [0.0f32; 32];
     #[cfg(target_arch = "x86_64")]
     if wide() {

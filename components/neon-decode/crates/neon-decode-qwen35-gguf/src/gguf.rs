@@ -84,6 +84,16 @@ pub struct Tensor {
 }
 
 impl Tensor {
+    pub(crate) fn check_dims(&self, name: &str, dims: &[usize]) -> Result<()> {
+        if self.dims != dims {
+            return Err(format!(
+                "tensor {name} dims {:?}, expected {dims:?}",
+                self.dims
+            ));
+        }
+        Ok(())
+    }
+
     /// Borrow the original packed bytes from a complete GGUF mapping. `offset`
     /// already includes the aligned data base; there is no second alignment.
     pub fn bytes<'a>(&self, data: &'a [u8]) -> Result<&'a [u8]> {
@@ -369,55 +379,44 @@ struct TensorInfo {
     offset: u64,
 }
 
-fn has(tensors: &BTreeMap<String, Tensor>, name: &str) -> bool {
-    tensors.contains_key(name)
-}
+/// GGUF aliases in lookup order. Parsing rejects ambiguity. Execution also
+/// accepts hand-built models and uses the first available name.
+pub(crate) struct Block(pub usize);
 
-fn expect_dims<'a>(
-    tensors: &'a BTreeMap<String, Tensor>,
-    name: &str,
-    expected: &[usize],
-) -> Result<&'a Tensor> {
-    let t = tensors
-        .get(name)
-        .ok_or_else(|| format!("missing tensor {name}"))?;
-    if t.dims.as_slice() != expected {
-        return Err(format!(
-            "tensor {name} has dims {:?}, expected {expected:?}",
-            t.dims
-        ));
+impl Block {
+    pub(crate) fn name(&self, leaf: &str) -> String {
+        format!("blk.{}.{leaf}", self.0)
     }
-    Ok(t)
-}
-
-/// Resolve exactly one of several alias names for a single tensor role.
-fn resolve_one<'a>(
-    tensors: &'a BTreeMap<String, Tensor>,
-    candidates: &[String],
-    expected: &[usize],
-    role: &str,
-) -> Result<&'a Tensor> {
-    let present: Vec<&String> = candidates.iter().filter(|c| has(tensors, c.as_str())).collect();
-    match present.len() {
-        0 => Err(format!("missing tensor for {role} ({})", candidates.join(", "))),
-        1 => expect_dims(tensors, present[0], expected),
-        _ => Err(format!(
-            "ambiguous tensors for {role}: {}",
-            present
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+    pub(crate) fn qkvz(&self) -> [String; 2] {
+        [
+            self.name("attn_qkv_gate.weight"),
+            self.name("attn_qkvz.weight"),
+        ]
     }
-}
-
-fn any_present(tensors: &BTreeMap<String, Tensor>, candidates: &[String]) -> bool {
-    candidates.iter().any(|c| has(tensors, c.as_str()))
-}
-
-fn prefixed(prefix: &str, leaf: &str) -> String {
-    format!("{prefix}.{leaf}")
+    pub(crate) fn gate(&self) -> [String; 2] {
+        [self.name("attn_gate.weight"), self.name("attn_z.weight")]
+    }
+    pub(crate) fn ssm_a(&self) -> [String; 2] {
+        [self.name("ssm_a"), self.name("ssm_a.weight")]
+    }
+    pub(crate) fn beta_alpha(&self) -> [String; 2] {
+        [
+            self.name("ssm_beta_alpha.weight"),
+            self.name("ssm_beta_alpha_cat.weight"),
+        ]
+    }
+    pub(crate) fn attn_output(&self) -> [String; 2] {
+        [
+            self.name("attn_output.weight"),
+            self.name("attn_out.weight"),
+        ]
+    }
+    pub(crate) fn post_norm(&self) -> [String; 2] {
+        [
+            self.name("post_attention_norm.weight"),
+            self.name("attn_post_norm.weight"),
+        ]
+    }
 }
 
 fn parse_tokenizer_meta(
@@ -909,142 +908,7 @@ impl Model {
         let (tokens, token_types, merges, template, eos) =
             parse_tokenizer_meta(&metadata, vocab)?;
 
-        // ---- Required tensor shapes ------------------------------------
-        expect_dims(&tensors, "token_embd.weight", &[embd, vocab])?;
-        expect_dims(&tensors, "output_norm.weight", &[embd])?;
-        if has(&tensors, "output.weight") {
-            expect_dims(&tensors, "output.weight", &[embd, vocab])?;
-        }
-
-        for i in 0..layers {
-            let p = format!("blk.{i}");
-            expect_dims(&tensors, &prefixed(&p, "attn_norm.weight"), &[embd])?;
-            resolve_one(
-                &tensors,
-                &[
-                    prefixed(&p, "post_attention_norm.weight"),
-                    prefixed(&p, "attn_post_norm.weight"),
-                ],
-                &[embd],
-                "post-attention norm",
-            )?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_gate.weight"), &[embd, ff])?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_up.weight"), &[embd, ff])?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_down.weight"), &[ff, embd])?;
-
-            if hp.recurrent(i) {
-                // GDN: fused (qkv+z, beta+alpha) xor split forms.
-                let qkvz_candidates = [
-                    prefixed(&p, "attn_qkv_gate.weight"),
-                    prefixed(&p, "attn_qkvz.weight"),
-                ];
-                let gate_candidates = [
-                    prefixed(&p, "attn_gate.weight"),
-                    prefixed(&p, "attn_z.weight"),
-                ];
-                let fused = any_present(&tensors, &qkvz_candidates);
-                let split_qkv = has(&tensors, &prefixed(&p, "attn_qkv.weight"));
-                let split_gate = any_present(&tensors, &gate_candidates);
-                if fused && (split_qkv || split_gate) {
-                    return Err(format!(
-                        "layer {i} mixes fused and split GDN qkvz tensors"
-                    ));
-                }
-                if fused {
-                    let fused_rows = conv_dim
-                        .checked_add(inner)
-                        .ok_or_else(|| "gdn fused dimension overflow".to_string())?;
-                    resolve_one(&tensors, &qkvz_candidates, &[embd, fused_rows], "attn_qkv_gate")?;
-                } else {
-                    expect_dims(&tensors, &prefixed(&p, "attn_qkv.weight"), &[embd, conv_dim])?;
-                    resolve_one(&tensors, &gate_candidates, &[embd, inner], "attn_gate")?;
-                }
-
-                expect_dims(&tensors, &prefixed(&p, "ssm_conv1d.weight"), &[conv, conv_dim])?;
-                expect_dims(&tensors, &prefixed(&p, "ssm_dt.bias"), &[rank])?;
-                resolve_one(
-                    &tensors,
-                    &[prefixed(&p, "ssm_a"), prefixed(&p, "ssm_a.weight")],
-                    &[rank],
-                    "ssm_a",
-                )?;
-
-                let ba_candidates = [
-                    prefixed(&p, "ssm_beta_alpha.weight"),
-                    prefixed(&p, "ssm_beta_alpha_cat.weight"),
-                ];
-                let ba_fused = any_present(&tensors, &ba_candidates);
-                let beta_present = has(&tensors, &prefixed(&p, "ssm_beta.weight"));
-                let alpha_present = has(&tensors, &prefixed(&p, "ssm_alpha.weight"));
-                if ba_fused && (beta_present || alpha_present) {
-                    return Err(format!(
-                        "layer {i} mixes fused and split ssm beta/alpha tensors"
-                    ));
-                }
-                if ba_fused {
-                    let rows = 2usize
-                        .checked_mul(rank)
-                        .ok_or_else(|| "ssm beta/alpha dimension overflow".to_string())?;
-                    resolve_one(&tensors, &ba_candidates, &[embd, rows], "ssm_beta_alpha")?;
-                } else {
-                    expect_dims(&tensors, &prefixed(&p, "ssm_beta.weight"), &[embd, rank])?;
-                    expect_dims(&tensors, &prefixed(&p, "ssm_alpha.weight"), &[embd, rank])?;
-                }
-                expect_dims(&tensors, &prefixed(&p, "ssm_norm.weight"), &[state])?;
-                expect_dims(&tensors, &prefixed(&p, "ssm_out.weight"), &[inner, embd])?;
-            } else {
-                // Full attention: fused qkv xor split q/k/v (with the
-                // gate either fused into attn_q per head or separate).
-                let q_name = prefixed(&p, "attn_q.weight");
-                let k_name = prefixed(&p, "attn_k.weight");
-                let v_name = prefixed(&p, "attn_v.weight");
-                let gate_candidates = [
-                    prefixed(&p, "attn_gate.weight"),
-                    prefixed(&p, "attn_z.weight"),
-                ];
-                let fused_qkv = has(&tensors, &prefixed(&p, "attn_qkv.weight"));
-                let gate_present = any_present(&tensors, &gate_candidates);
-                if fused_qkv {
-                    if has(&tensors, &q_name)
-                        || has(&tensors, &k_name)
-                        || has(&tensors, &v_name)
-                        || gate_present
-                    {
-                        return Err(format!(
-                            "layer {i} mixes fused and split attention qkv tensors"
-                        ));
-                    }
-                    let rows = qgate_dim
-                        .checked_add(2usize.checked_mul(kv_dim).ok_or_else(|| {
-                            "attention kv dimension overflow".to_string()
-                        })?)
-                        .ok_or_else(|| "attention fused dimension overflow".to_string())?;
-                    expect_dims(&tensors, &prefixed(&p, "attn_qkv.weight"), &[embd, rows])?;
-                } else if gate_present {
-                    expect_dims(&tensors, &q_name, &[embd, q_dim])?;
-                    resolve_one(&tensors, &gate_candidates, &[embd, q_dim], "attn_gate")?;
-                    expect_dims(&tensors, &k_name, &[embd, kv_dim])?;
-                    expect_dims(&tensors, &v_name, &[embd, kv_dim])?;
-                } else {
-                    expect_dims(&tensors, &q_name, &[embd, qgate_dim])?;
-                    expect_dims(&tensors, &k_name, &[embd, kv_dim])?;
-                    expect_dims(&tensors, &v_name, &[embd, kv_dim])?;
-                }
-                resolve_one(
-                    &tensors,
-                    &[
-                        prefixed(&p, "attn_output.weight"),
-                        prefixed(&p, "attn_out.weight"),
-                    ],
-                    &[q_dim, embd],
-                    "attn_output",
-                )?;
-                expect_dims(&tensors, &prefixed(&p, "attn_q_norm.weight"), &[head_dim])?;
-                expect_dims(&tensors, &prefixed(&p, "attn_k_norm.weight"), &[head_dim])?;
-            }
-        }
-
-        Ok(Model {
+        let model = Model {
             hp,
             tensors,
             tokens,
@@ -1053,7 +917,162 @@ impl Model {
             template,
             eos,
             tokenizer_spans,
-        })
+        };
+        model.validate_shapes(q_dim, kv_dim, qgate_dim, conv_dim)?;
+        Ok(model)
+    }
+
+    pub(crate) fn has_any(&self, names: &[String]) -> bool {
+        names.iter().any(|n| self.tensors.contains_key(n))
+    }
+
+    pub(crate) fn tensor(&self, names: &[String], role: &str) -> Result<(&str, &Tensor)> {
+        names
+            .iter()
+            .find_map(|n| self.tensors.get_key_value(n))
+            .map(|(name, t)| (name.as_str(), t))
+            .ok_or_else(|| format!("missing tensor for {role}: {}", names.join(", ")))
+    }
+
+    fn expect_dims(&self, name: &str, expected: &[usize]) -> Result<()> {
+        let t = self
+            .tensors
+            .get(name)
+            .ok_or_else(|| format!("missing tensor {name}"))?;
+        if t.dims != expected {
+            return Err(format!(
+                "tensor {name} has dims {:?}, expected {expected:?}",
+                t.dims
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_one(&self, [a, b]: &[String; 2], expected: &[usize], role: &str) -> Result<()> {
+        match (self.tensors.contains_key(a), self.tensors.contains_key(b)) {
+            (true, false) => self.expect_dims(a, expected),
+            (false, true) => self.expect_dims(b, expected),
+            (true, true) => Err(format!("ambiguous tensors for {role}: {a}, {b}")),
+            (false, false) => Err(format!("missing tensor for {role} ({a}, {b})")),
+        }
+    }
+
+    fn validate_shapes(
+        &self,
+        q_dim: usize,
+        kv_dim: usize,
+        qgate_dim: usize,
+        conv_dim: usize,
+    ) -> Result<()> {
+        let Hp {
+            layers,
+            embd,
+            ff,
+            head_dim,
+            state,
+            rank,
+            conv,
+            inner,
+            vocab,
+            ..
+        } = self.hp;
+        self.expect_dims("output_norm.weight", &[embd])?;
+        if self.tensors.contains_key("output.weight") {
+            self.expect_dims("output.weight", &[embd, vocab])?;
+        }
+
+        for i in 0..layers {
+            let block = Block(i);
+            self.expect_dims(&block.name("attn_norm.weight"), &[embd])?;
+            self.expect_one(&block.post_norm(), &[embd], "post-attention norm")?;
+            self.expect_dims(&block.name("ffn_gate.weight"), &[embd, ff])?;
+            self.expect_dims(&block.name("ffn_up.weight"), &[embd, ff])?;
+            self.expect_dims(&block.name("ffn_down.weight"), &[ff, embd])?;
+
+            if self.hp.recurrent(i) {
+                // GDN: fused (qkv+z, beta+alpha) xor split forms.
+                let qkvz_candidates = block.qkvz();
+                let gate_candidates = block.gate();
+                let qkv = block.name("attn_qkv.weight");
+                if self.has_any(&qkvz_candidates) {
+                    if self.tensors.contains_key(&qkv) || self.has_any(&gate_candidates) {
+                        return Err(format!("layer {i} mixes fused and split GDN qkvz tensors"));
+                    }
+                    let fused_rows = conv_dim
+                        .checked_add(inner)
+                        .ok_or_else(|| "gdn fused dimension overflow".to_string())?;
+                    self.expect_one(&qkvz_candidates, &[embd, fused_rows], "attn_qkv_gate")?;
+                } else {
+                    self.expect_dims(&qkv, &[embd, conv_dim])?;
+                    self.expect_one(&gate_candidates, &[embd, inner], "attn_gate")?;
+                }
+
+                self.expect_dims(&block.name("ssm_conv1d.weight"), &[conv, conv_dim])?;
+                self.expect_dims(&block.name("ssm_dt.bias"), &[rank])?;
+                self.expect_one(&block.ssm_a(), &[rank], "ssm_a")?;
+
+                let ba_candidates = block.beta_alpha();
+                let beta = block.name("ssm_beta.weight");
+                let alpha = block.name("ssm_alpha.weight");
+                if self.has_any(&ba_candidates) {
+                    if self.tensors.contains_key(&beta) || self.tensors.contains_key(&alpha) {
+                        return Err(format!(
+                            "layer {i} mixes fused and split ssm beta/alpha tensors"
+                        ));
+                    }
+                    let rows = 2usize
+                        .checked_mul(rank)
+                        .ok_or_else(|| "ssm beta/alpha dimension overflow".to_string())?;
+                    self.expect_one(&ba_candidates, &[embd, rows], "ssm_beta_alpha")?;
+                } else {
+                    self.expect_dims(&beta, &[embd, rank])?;
+                    self.expect_dims(&alpha, &[embd, rank])?;
+                }
+                self.expect_dims(&block.name("ssm_norm.weight"), &[state])?;
+                self.expect_dims(&block.name("ssm_out.weight"), &[inner, embd])?;
+            } else {
+                // Full attention: fused qkv xor split q/k/v (with the
+                // gate either fused into attn_q per head or separate).
+                let q_name = block.name("attn_q.weight");
+                let k_name = block.name("attn_k.weight");
+                let v_name = block.name("attn_v.weight");
+                let gate_candidates = block.gate();
+                let qkv = block.name("attn_qkv.weight");
+                let gate_present = self.has_any(&gate_candidates);
+                if self.tensors.contains_key(&qkv) {
+                    if self.tensors.contains_key(&q_name)
+                        || self.tensors.contains_key(&k_name)
+                        || self.tensors.contains_key(&v_name)
+                        || gate_present
+                    {
+                        return Err(format!(
+                            "layer {i} mixes fused and split attention qkv tensors"
+                        ));
+                    }
+                    let rows = qgate_dim
+                        .checked_add(
+                            2usize
+                                .checked_mul(kv_dim)
+                                .ok_or_else(|| "attention kv dimension overflow".to_string())?,
+                        )
+                        .ok_or_else(|| "attention fused dimension overflow".to_string())?;
+                    self.expect_dims(&qkv, &[embd, rows])?;
+                } else {
+                    let width = if gate_present { q_dim } else { qgate_dim };
+                    self.expect_dims(&q_name, &[embd, width])?;
+                    if gate_present {
+                        self.expect_one(&gate_candidates, &[embd, q_dim], "attn_gate")?;
+                    }
+                    self.expect_dims(&k_name, &[embd, kv_dim])?;
+                    self.expect_dims(&v_name, &[embd, kv_dim])?;
+                }
+                self.expect_one(&block.attn_output(), &[q_dim, embd], "attn_output")?;
+                self.expect_dims(&block.name("attn_q_norm.weight"), &[head_dim])?;
+                self.expect_dims(&block.name("attn_k_norm.weight"), &[head_dim])?;
+            }
+        }
+
+        Ok(())
     }
 }
 

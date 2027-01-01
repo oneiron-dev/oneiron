@@ -96,8 +96,8 @@
 //! `crate::engine`, which the tests hold to the bits of this file. `CpuCache` state is only
 //! mutated through `forward`; cloning it snapshots a continuation.
 
-use crate::gguf::{Hp, Model};
-use crate::quant::{dequant, f16_to_f32, f32_to_f16, row_bytes};
+use crate::gguf::{Block, Hp, Model};
+use crate::quant::{dequant, f16_to_f32, f32_to_f16, row_bytes, Q8_0_BLOCK_BYTES};
 use crate::Result;
 
 /// Per-sequence recurrent + KV state for [`forward`].
@@ -489,9 +489,6 @@ pub(crate) fn conv1d_hist_push(hist: &mut [f32], in_c: &[f32], channels: usize, 
     hist[(slots - 1) * channels..slots * channels].copy_from_slice(&in_c[..channels]);
 }
 
-/// Bytes per packed Q8_0 block: `u16` LE scale + 32 `i8` codes.
-pub(crate) const Q8_0_BLOCK_BYTES: usize = 34;
-
 /// Quantise one head row (`n % 32 == 0`) into packed Q8_0 bytes, per
 /// 32-element block: `d = amax/127`, stored `f16(d)` scale (LE), codes
 /// `round-half-away(x / d)` clamped to `[-128, 127]`. Mirrors
@@ -620,25 +617,14 @@ pub(crate) fn attn_decode_head(q: &[f32], k_cache: &[u8], v_cache: &[u8], seq_le
     out
 }
 
-
-pub(crate) fn has_tensor(model: &Model, name: &str) -> bool {
-    model.tensors.contains_key(name)
-}
-
 /// `y[r] = dot(dequant(row r of W), x)`, dequantising one GGML row at a
 /// time. `W` must have GGML dims `[expect_in, expect_out]`.
 fn linear(model: &Model, data: &[u8], candidates: &[String], x: &[f32], expect_in: usize, expect_out: usize, what: &str) -> Result<Vec<f32>> {
     if x.len() != expect_in {
         return Err(format!("{what}: input length {} != {expect_in}", x.len()));
     }
-    let name = candidates
-        .iter()
-        .find(|n| model.tensors.contains_key(n.as_str()))
-        .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-    let t = &model.tensors[name.as_str()];
-    if t.dims.len() != 2 || t.dims[0] != expect_in || t.dims[1] != expect_out {
-        return Err(format!("tensor {name} dims {:?}, expected [{expect_in}, {expect_out}]", t.dims));
-    }
+    let (name, t) = model.tensor(candidates, what)?;
+    t.check_dims(name, &[expect_in, expect_out])?;
     let rb = row_bytes(t.kind, expect_in)?;
     let bytes = t.bytes(data)?;
     let expected = rb.checked_mul(expect_out).ok_or_else(|| "tensor byte size overflow".to_string())?;
@@ -661,14 +647,8 @@ pub(crate) fn vec_weight(model: &Model, data: &[u8], candidates: &[String], expe
 
 /// Dequantise a tensor with expected GGML dims, flattened in storage order.
 pub(crate) fn vec_weight_dims(model: &Model, data: &[u8], candidates: &[String], expect_dims: &[usize], what: &str) -> Result<Vec<f32>> {
-    let name = candidates
-        .iter()
-        .find(|n| model.tensors.contains_key(n.as_str()))
-        .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-    let t = &model.tensors[name.as_str()];
-    if t.dims.as_slice() != expect_dims {
-        return Err(format!("tensor {name} dims {:?}, expected {:?}", t.dims, expect_dims));
-    }
+    let (name, t) = model.tensor(candidates, what)?;
+    t.check_dims(name, expect_dims)?;
     let mut len = 1usize;
     for &d in expect_dims {
         len = len.checked_mul(d).ok_or_else(|| "tensor element count overflow".to_string())?;
@@ -701,7 +681,7 @@ fn embedding(model: &Model, data: &[u8], id: u32, hp: &Hp) -> Result<Vec<f32>> {
 }
 
 fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, il: usize, normed: &[f32]) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
+    let block = Block(il);
     let embd = hp.embd;
     let inner = hp.inner;
     let rank = hp.rank;
@@ -709,32 +689,32 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
     let dv = dims.head_v;
 
     let (qkv_mixed, z) = {
-        let fused_candidates = vec![format!("{p}attn_qkv_gate.weight"), format!("{p}attn_qkvz.weight")];
-        if fused_candidates.iter().any(|n| has_tensor(model, n)) {
+        let fused_candidates = block.qkvz();
+        if model.has_any(&fused_candidates) {
             let fused = linear(model, data, &fused_candidates, normed, embd, dims.conv_dim + inner, "gdn fused qkvz")?;
             (fused[..dims.conv_dim].to_vec(), fused[dims.conv_dim..].to_vec())
         } else {
-            let qkv = linear(model, data, &[format!("{p}attn_qkv.weight")], normed, embd, dims.conv_dim, "gdn qkv")?;
-            let gate_c = vec![format!("{p}attn_gate.weight"), format!("{p}attn_z.weight")];
+            let qkv = linear(model, data, &[block.name("attn_qkv.weight")], normed, embd, dims.conv_dim, "gdn qkv")?;
+            let gate_c = block.gate();
             let z = linear(model, data, &gate_c, normed, embd, inner, "gdn z (attn_gate)")?;
             (qkv, z)
         }
     };
 
     let (beta_raw, alpha_raw) = {
-        let fused_candidates = vec![format!("{p}ssm_beta_alpha.weight"), format!("{p}ssm_beta_alpha_cat.weight")];
-        if fused_candidates.iter().any(|n| has_tensor(model, n)) {
+        let fused_candidates = block.beta_alpha();
+        if model.has_any(&fused_candidates) {
             let ba = linear(model, data, &fused_candidates, normed, embd, 2 * rank, "gdn fused beta_alpha")?;
             (ba[..rank].to_vec(), ba[rank..].to_vec())
         } else {
-            let beta = linear(model, data, &[format!("{p}ssm_beta.weight")], normed, embd, rank, "gdn beta")?;
-            let alpha = linear(model, data, &[format!("{p}ssm_alpha.weight")], normed, embd, rank, "gdn alpha")?;
+            let beta = linear(model, data, &[block.name("ssm_beta.weight")], normed, embd, rank, "gdn beta")?;
+            let alpha = linear(model, data, &[block.name("ssm_alpha.weight")], normed, embd, rank, "gdn alpha")?;
             (beta, alpha)
         }
     };
 
-    let dt = vec_weight(model, data, &[format!("{p}ssm_dt.bias")], rank, "gdn ssm_dt bias")?;
-    let a_w = vec_weight(model, data, &[format!("{p}ssm_a"), format!("{p}ssm_a.weight")], rank, "gdn ssm_a")?;
+    let dt = vec_weight(model, data, &[block.name("ssm_dt.bias")], rank, "gdn ssm_dt bias")?;
+    let a_w = vec_weight(model, data, &block.ssm_a(), rank, "gdn ssm_a")?;
     let beta: Vec<f32> = beta_raw.iter().map(|&b| sigmoid(b)).collect();
     let decay: Vec<f32> = alpha_raw
         .iter()
@@ -743,8 +723,14 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
         .map(|((&al, &db), &av)| gdn_decay(al, db, av))
         .collect();
 
-    let conv_w = vec_weight_dims(model, data, &[format!("{p}ssm_conv1d.weight")], &[hp.conv, dims.conv_dim], "gdn ssm_conv1d")?;
-    let ssm_norm_w = vec_weight(model, data, &[format!("{p}ssm_norm.weight")], hp.state, "gdn ssm_norm")?;
+    let conv_w = vec_weight_dims(
+        model,
+        data,
+        &[block.name("ssm_conv1d.weight")],
+        &[hp.conv, dims.conv_dim],
+        "gdn ssm_conv1d",
+    )?;
+    let ssm_norm_w = vec_weight(model, data, &[block.name("ssm_norm.weight")], hp.state, "gdn ssm_norm")?;
 
     let hist = &mut cache.conv_hist[il];
     let state = &mut cache.gdn_state[il];
@@ -769,51 +755,49 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
         gated[hv * dv..(hv + 1) * dv].copy_from_slice(&g);
     }
 
-    linear(model, data, &[format!("{p}ssm_out.weight")], &gated, inner, embd, "gdn ssm_out")
+    linear(model, data, &[block.name("ssm_out.weight")], &gated, inner, embd, "gdn ssm_out")
 }
 
 fn attention_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, il: usize, normed: &[f32], pos: usize) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
+    let block = Block(il);
     let embd = hp.embd;
     let hd = hp.head_dim;
     let vd = hp.value_dim;
     let qgate_rows = 2 * dims.q_dim;
 
-    let gate_candidates = vec![format!("{p}attn_gate.weight"), format!("{p}attn_z.weight")];
-    let (q_heads_raw, gate_heads, k_raw, v_raw) = if has_tensor(model, &format!("{p}attn_qkv.weight")) {
-        let fused = linear(model, data, &[format!("{p}attn_qkv.weight")], normed, embd, qgate_rows + 2 * dims.kv_dim, "attention fused qkv")?;
-        let mut q = vec![0.0f32; dims.q_dim];
-        let mut g = vec![0.0f32; dims.q_dim];
-        for h in 0..hp.heads {
-            let base = h * 2 * hd;
-            q[h * hd..(h + 1) * hd].copy_from_slice(&fused[base..base + hd]);
-            g[h * hd..(h + 1) * hd].copy_from_slice(&fused[base + hd..base + 2 * hd]);
+    let split_query = |packed: &[f32]| {
+        let mut q = Vec::with_capacity(dims.q_dim);
+        let mut gate = Vec::with_capacity(dims.q_dim);
+        for head in packed.chunks_exact(2 * hd) {
+            q.extend_from_slice(&head[..hd]);
+            gate.extend_from_slice(&head[hd..]);
         }
-        let k = fused[qgate_rows..qgate_rows + dims.kv_dim].to_vec();
-        let v = fused[qgate_rows + dims.kv_dim..].to_vec();
-        (q, g, k, v)
-    } else if gate_candidates.iter().any(|n| has_tensor(model, n)) {
-        let q = linear(model, data, &[format!("{p}attn_q.weight")], normed, embd, dims.q_dim, "attention q")?;
-        let g = linear(model, data, &gate_candidates, normed, embd, dims.q_dim, "attention gate")?;
-        let k = linear(model, data, &[format!("{p}attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
-        let v = linear(model, data, &[format!("{p}attn_v.weight")], normed, embd, hp.kv_heads * vd, "attention v")?;
-        (q, g, k, v)
+        (q, gate)
+    };
+    let qkv = block.name("attn_qkv.weight");
+    let (q_heads_raw, gate_heads, k_raw, v_raw) = if model.tensors.contains_key(&qkv) {
+        let fused = linear(model, data, &[qkv], normed, embd, qgate_rows + 2 * dims.kv_dim, "attention fused qkv")?;
+        let (q, gate) = split_query(&fused[..qgate_rows]);
+        let (k, v) = fused[qgate_rows..].split_at(dims.kv_dim);
+        (q, gate, k.to_vec(), v.to_vec())
     } else {
-        let qfull = linear(model, data, &[format!("{p}attn_q.weight")], normed, embd, qgate_rows, "attention q (with fused gate)")?;
-        let mut q = vec![0.0f32; dims.q_dim];
-        let mut g = vec![0.0f32; dims.q_dim];
-        for h in 0..hp.heads {
-            let base = h * 2 * hd;
-            q[h * hd..(h + 1) * hd].copy_from_slice(&qfull[base..base + hd]);
-            g[h * hd..(h + 1) * hd].copy_from_slice(&qfull[base + hd..base + 2 * hd]);
-        }
-        let k = linear(model, data, &[format!("{p}attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
-        let v = linear(model, data, &[format!("{p}attn_v.weight")], normed, embd, hp.kv_heads * vd, "attention v")?;
-        (q, g, k, v)
+        let gates = block.gate();
+        let query = [block.name("attn_q.weight")];
+        let (q, gate) = if model.has_any(&gates) {
+            let q = linear(model, data, &query, normed, embd, dims.q_dim, "attention q")?;
+            let gate = linear(model, data, &gates, normed, embd, dims.q_dim, "attention gate")?;
+            (q, gate)
+        } else {
+            let packed = linear(model, data, &query, normed, embd, qgate_rows, "attention q (with fused gate)")?;
+            split_query(&packed)
+        };
+        let k = linear(model, data, &[block.name("attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
+        let v = linear(model, data, &[block.name("attn_v.weight")], normed, embd, dims.kv_dim, "attention v")?;
+        (q, gate, k, v)
     };
 
-    let q_norm_w = vec_weight(model, data, &[format!("{p}attn_q_norm.weight")], hd, "attention q norm")?;
-    let k_norm_w = vec_weight(model, data, &[format!("{p}attn_k_norm.weight")], hd, "attention k norm")?;
+    let q_norm_w = vec_weight(model, data, &[block.name("attn_q_norm.weight")], hd, "attention q norm")?;
+    let k_norm_w = vec_weight(model, data, &[block.name("attn_k_norm.weight")], hd, "attention k norm")?;
     let pos4 = [pos as f32; 4];
     let chunk_k = hadamard_chunk_k(hd);
     let chunk_v = hadamard_chunk_v(vd);
@@ -864,23 +848,23 @@ fn attention_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, di
         attn_flat[h * vd..(h + 1) * vd].copy_from_slice(&out_h);
     }
 
-    let wo_candidates = vec![format!("{p}attn_output.weight"), format!("{p}attn_out.weight")];
+    let wo_candidates = block.attn_output();
     linear(model, data, &wo_candidates, &attn_flat, hp.heads * vd, embd, "attention output")
 }
 
 fn ffn_layer(model: &Model, data: &[u8], hp: &Hp, il: usize, x: &[f32]) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
-    let gate = linear(model, data, &[format!("{p}ffn_gate.weight")], x, hp.embd, hp.ff, "ffn gate")?;
-    let up = linear(model, data, &[format!("{p}ffn_up.weight")], x, hp.embd, hp.ff, "ffn up")?;
+    let block = Block(il);
+    let gate = linear(model, data, &[block.name("ffn_gate.weight")], x, hp.embd, hp.ff, "ffn gate")?;
+    let up = linear(model, data, &[block.name("ffn_up.weight")], x, hp.embd, hp.ff, "ffn up")?;
     let hidden: Vec<f32> = gate.iter().zip(up.iter()).map(|(&g, &u)| silu(g) * u).collect();
-    linear(model, data, &[format!("{p}ffn_down.weight")], &hidden, hp.ff, hp.embd, "ffn down")
+    linear(model, data, &[block.name("ffn_down.weight")], &hidden, hp.ff, hp.embd, "ffn down")
 }
 
 fn step_hidden(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, id: u32, pos: usize) -> Result<Vec<f32>> {
     let mut x = embedding(model, data, id, hp)?;
     for il in 0..hp.layers {
-        let p = format!("blk.{il}.");
-        let attn_norm_w = vec_weight(model, data, &[format!("{p}attn_norm.weight")], hp.embd, "attn norm")?;
+        let block = Block(il);
+        let attn_norm_w = vec_weight(model, data, &[block.name("attn_norm.weight")], hp.embd, "attn norm")?;
         let normed = rms_norm(&x, &attn_norm_w, hp.eps);
         let attn_out = if hp.recurrent(il) {
             gdn_layer(model, data, cache, hp, dims, il, &normed)?
@@ -891,7 +875,7 @@ fn step_hidden(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: 
             *a += *b;
         }
 
-        let post_candidates = vec![format!("{p}post_attention_norm.weight"), format!("{p}attn_post_norm.weight")];
+        let post_candidates = block.post_norm();
         let post_w = vec_weight(model, data, &post_candidates, hp.embd, "post-attention norm")?;
         let post = rms_norm(&x, &post_w, hp.eps);
         let ffn_out = ffn_layer(model, data, hp, il, &post)?;
@@ -926,7 +910,7 @@ pub fn forward(model: &Model, data: &[u8], cache: &mut CpuCache, ids: &[u32]) ->
         cache.pos += 1;
     }
 
-    let out_name = if has_tensor(model, "output.weight") {
+    let out_name = if model.tensors.contains_key("output.weight") {
         "output.weight"
     } else {
         "token_embd.weight"

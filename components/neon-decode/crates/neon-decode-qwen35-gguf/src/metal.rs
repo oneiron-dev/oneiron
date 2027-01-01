@@ -27,9 +27,12 @@
 //! reported by [`Device::startup_check`] and [`startup_check`]. No error
 //! this module returns names a filesystem path: they reach the wire.
 
-use crate::quant::row_bytes;
+use crate::gguf::Block;
+use crate::quant::{
+    row_bytes, GGML_BF16, GGML_F16, GGML_F32, GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_Q8_0,
+};
 use crate::startup_check::{Candidate, StartupCheck};
-use crate::{Model, Tensor, Result};
+use crate::{Model, Result, Tensor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -41,14 +44,6 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 /// did not run the Metal toolchain, e.g. on Linux).
 pub const METALLIB_SHA256: &str =
     env!("NEON_QWEN35_METALLIB_SHA256");
-
-const KIND_F32: u32 = 0;
-const KIND_F16: u32 = 1;
-const KIND_Q8_0: u32 = 8;
-const KIND_Q4_K: u32 = 12;
-const KIND_Q5_K: u32 = 13;
-const KIND_Q6_K: u32 = 14;
-const KIND_BF16: u32 = 30;
 
 // ---- C ABI (metal/qwen35_metal_abi.h) ---------------------------------------
 
@@ -75,7 +70,7 @@ struct MetalConfig {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct MetalTensor {
     data: *const u8,
     len: u64,
@@ -84,13 +79,8 @@ struct MetalTensor {
     rows: u32,
 }
 
-impl MetalTensor {
-    fn empty() -> Self {
-        Self { data: std::ptr::null(), len: 0, kind: 0, cols: 0, rows: 0 }
-    }
-}
-
 #[repr(C)]
+#[derive(Default)]
 struct MetalLayer {
     attn_norm: MetalTensor,
     post_norm: MetalTensor,
@@ -310,16 +300,22 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn tensor(&mut self, candidates: &[String], what: &str) -> Result<&'a Tensor> {
-        let name = candidates
-            .iter()
-            .find(|n| self.model.tensors.contains_key(n.as_str()))
-            .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-        Ok(&self.model.tensors[name.as_str()])
+    /// A complete, shape-checked vector or matrix.
+    fn weight(&mut self, name: String, dims: &[usize], role: &str) -> Result<MetalTensor> {
+        let (name, tensor) = self.model.tensor(&[name], role)?;
+        tensor.check_dims(name, dims)?;
+        self.desc(tensor, name, dims[0], 0, dims.get(1).copied().unwrap_or(1))
     }
 
-    fn has(&self, name: &str) -> bool {
-        self.model.tensors.contains_key(name)
+    fn rows(
+        &mut self,
+        names: &[String],
+        cols: usize,
+        rows: usize,
+        role: &str,
+    ) -> Result<MetalTensor> {
+        let (name, tensor) = self.model.tensor(names, role)?;
+        self.desc(tensor, name, cols, 0, rows)
     }
 
     /// Descriptor for rows [row_off, row_off + rows) of a tensor with
@@ -334,7 +330,7 @@ impl<'a> Resolver<'a> {
         rows: usize,
     ) -> Result<MetalTensor> {
         match t.kind {
-            KIND_F32 | KIND_F16 | KIND_Q8_0 | KIND_Q4_K | KIND_Q5_K | KIND_Q6_K | KIND_BF16 => {}
+            GGML_F32 | GGML_F16 | GGML_Q8_0 | GGML_Q4_K | GGML_Q5_K | GGML_Q6_K | GGML_BF16 => {}
             other => {
                 return Err(format!(
                     "tensor {name} has unsupported GGML kind {other} for the Metal backend"
@@ -372,30 +368,6 @@ impl<'a> Resolver<'a> {
         })
     }
 
-    fn desc_named(
-        &mut self,
-        candidates: &[String],
-        what: &str,
-        cols: usize,
-        row_off: usize,
-        rows: usize,
-    ) -> Result<MetalTensor> {
-        let t = self.tensor(candidates, what)?;
-        let name = candidates
-            .iter()
-            .find(|n| self.model.tensors.contains_key(n.as_str()))
-            .unwrap()
-            .clone();
-        self.desc(t, &name, cols, row_off, rows)
-    }
-}
-
-fn prefixed(layer: usize, name: &str) -> String {
-    format!("blk.{layer}.{name}")
-}
-
-fn names(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| s.to_string()).collect()
 }
 
 /// Derived dimensions, mirroring `cpu::derived` (the shared contract).
@@ -470,176 +442,134 @@ fn derived(model: &Model) -> Result<Dims> {
     })
 }
 
-fn expect_dims(t: &Tensor, name: &str, dims: &[usize]) -> Result<()> {
-    if t.dims.as_slice() != dims {
-        return Err(format!("tensor {name} dims {:?}, expected {dims:?}", t.dims));
-    }
-    Ok(())
-}
-
 fn resolve(model: &Model, data: &[u8]) -> Result<(MetalConfig, Vec<MetalLayer>, MetalModelDesc, u64, Dims)> {
     let hp = &model.hp;
     let dims = derived(model)?;
     let vocab = dims.vocab;
     let mut r = Resolver { model, data, spans: BTreeSet::new() };
 
-    // Global tensors (dims checked here; the parser checks them too,
-    // but a hand-built Model must not smuggle bad shapes past us).
-    let embd_t = r.tensor(&names(&["token_embd.weight"]), "token_embd")?.clone();
-    expect_dims(&embd_t, "token_embd.weight", &[hp.embd, vocab])?;
-    let token_embd = r.desc(&embd_t, "token_embd.weight", hp.embd, 0, vocab)?;
-    let output = if r.has("output.weight") {
-        let t = r.tensor(&names(&["output.weight"]), "output")?.clone();
-        expect_dims(&t, "output.weight", &[hp.embd, vocab])?;
-        r.desc(&t, "output.weight", hp.embd, 0, vocab)?
+    // Hand-built models can reach this boundary without passing through the parser.
+    let token_embd = r.weight("token_embd.weight".into(), &[hp.embd, vocab], "token_embd")?;
+    let output = if model.tensors.contains_key("output.weight") {
+        r.weight("output.weight".into(), &[hp.embd, vocab], "output")?
     } else {
         token_embd
     };
-    let on_t = r.tensor(&names(&["output_norm.weight"]), "output_norm")?.clone();
-    expect_dims(&on_t, "output_norm.weight", &[hp.embd])?;
-    let output_norm = r.desc(&on_t, "output_norm.weight", hp.embd, 0, 1)?;
+    let output_norm = r.weight("output_norm.weight".into(), &[hp.embd], "output_norm")?;
 
-    let mut layers: Vec<MetalLayer> = Vec::with_capacity(hp.layers);
+    let mut layers = Vec::with_capacity(hp.layers);
     for il in 0..hp.layers {
+        let block = Block(il);
         let rec = hp.recurrent(il);
+        let attn_norm = r.weight(block.name("attn_norm.weight"), &[hp.embd], "attn_norm")?;
+        let (_, post) = model.tensor(&block.post_norm(), "post-attention norm")?;
         let mut layer = MetalLayer {
-            attn_norm: MetalTensor::empty(),
-            post_norm: MetalTensor::empty(),
-            qkv: MetalTensor::empty(),
-            z: MetalTensor::empty(),
-            conv1d: MetalTensor::empty(),
-            dt: MetalTensor::empty(),
-            a: MetalTensor::empty(),
-            beta: MetalTensor::empty(),
-            alpha: MetalTensor::empty(),
-            ssm_norm: MetalTensor::empty(),
-            ssm_out: MetalTensor::empty(),
-            q: MetalTensor::empty(),
-            k: MetalTensor::empty(),
-            v: MetalTensor::empty(),
-            wo: MetalTensor::empty(),
-            q_norm: MetalTensor::empty(),
-            k_norm: MetalTensor::empty(),
-            ffn_gate: MetalTensor::empty(),
-            ffn_up: MetalTensor::empty(),
-            ffn_down: MetalTensor::empty(),
+            attn_norm,
+            post_norm: r.desc(post, "post_attention_norm", hp.embd, 0, 1)?,
+            ffn_gate: r.weight(block.name("ffn_gate.weight"), &[hp.embd, hp.ff], "ffn_gate")?,
+            ffn_up: r.weight(block.name("ffn_up.weight"), &[hp.embd, hp.ff], "ffn_up")?,
+            ffn_down: r.weight(block.name("ffn_down.weight"), &[hp.ff, hp.embd], "ffn_down")?,
             recurrent: u32::from(rec),
-            qkv_form: 0,
-            _pad: [0; 2],
+            ..MetalLayer::default()
         };
-        let t = r.tensor(&names(&[&prefixed(il, "attn_norm.weight")]), "attn_norm")?.clone();
-        expect_dims(&t, &prefixed(il, "attn_norm.weight"), &[hp.embd])?;
-        layer.attn_norm = r.desc(&t, &prefixed(il, "attn_norm.weight"), hp.embd, 0, 1)?;
-        let t = r.tensor(
-            &names(&[&prefixed(il, "post_attention_norm.weight"), &prefixed(il, "attn_post_norm.weight")]),
-            "post-attention norm",
-        )?.clone();
-        layer.post_norm = r.desc(&t, "post_attention_norm", hp.embd, 0, 1)?;
-        let t = r.tensor(&names(&[&prefixed(il, "ffn_gate.weight")]), "ffn_gate")?.clone();
-        expect_dims(&t, &prefixed(il, "ffn_gate.weight"), &[hp.embd, hp.ff])?;
-        layer.ffn_gate = r.desc(&t, &prefixed(il, "ffn_gate.weight"), hp.embd, 0, hp.ff)?;
-        let t = r.tensor(&names(&[&prefixed(il, "ffn_up.weight")]), "ffn_up")?.clone();
-        expect_dims(&t, &prefixed(il, "ffn_up.weight"), &[hp.embd, hp.ff])?;
-        layer.ffn_up = r.desc(&t, &prefixed(il, "ffn_up.weight"), hp.embd, 0, hp.ff)?;
-        let t = r.tensor(&names(&[&prefixed(il, "ffn_down.weight")]), "ffn_down")?.clone();
-        expect_dims(&t, &prefixed(il, "ffn_down.weight"), &[hp.ff, hp.embd])?;
-        layer.ffn_down = r.desc(&t, &prefixed(il, "ffn_down.weight"), hp.ff, 0, hp.embd)?;
 
         if rec {
-            // qkv + z, fused or split (candidate order mirrors cpu.rs).
-            let fused = names(&[&prefixed(il, "attn_qkv_gate.weight"), &prefixed(il, "attn_qkvz.weight")]);
-            if fused.iter().any(|n| r.has(n)) {
-                let t = r.tensor(&fused, "gdn fused qkvz")?.clone();
-                expect_dims(&t, "attn_qkv_gate", &[hp.embd, dims.conv_dim + hp.inner])?;
-                layer.qkv = r.desc(&t, "attn_qkv_gate", hp.embd, 0, dims.conv_dim)?;
-                layer.z = r.desc(&t, "attn_qkv_gate (z rows)", hp.embd, dims.conv_dim, hp.inner)?;
-            } else {
-                let t = r.tensor(&names(&[&prefixed(il, "attn_qkv.weight")]), "gdn qkv")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_qkv.weight"), &[hp.embd, dims.conv_dim])?;
-                layer.qkv = r.desc(&t, &prefixed(il, "attn_qkv.weight"), hp.embd, 0, dims.conv_dim)?;
-                layer.z = r.desc_named(
-                    &names(&[&prefixed(il, "attn_gate.weight"), &prefixed(il, "attn_z.weight")]),
-                    "gdn z",
+            let fused = block.qkvz();
+            if model.has_any(&fused) {
+                let (_, t) = model.tensor(&fused, "gdn fused qkvz")?;
+                t.check_dims("attn_qkv_gate", &[hp.embd, dims.conv_dim + hp.inner])?;
+                layer.qkv = r.desc(t, "attn_qkv_gate", hp.embd, 0, dims.conv_dim)?;
+                layer.z = r.desc(
+                    t,
+                    "attn_qkv_gate (z rows)",
                     hp.embd,
-                    0,
+                    dims.conv_dim,
                     hp.inner,
                 )?;
+            } else {
+                layer.qkv = r.weight(
+                    block.name("attn_qkv.weight"),
+                    &[hp.embd, dims.conv_dim],
+                    "gdn qkv",
+                )?;
+                layer.z = r.rows(&block.gate(), hp.embd, hp.inner, "gdn z")?;
             }
-            let t = r.tensor(&names(&[&prefixed(il, "ssm_conv1d.weight")]), "ssm_conv1d")?.clone();
-            expect_dims(&t, &prefixed(il, "ssm_conv1d.weight"), &[hp.conv, dims.conv_dim])?;
-            layer.conv1d = r.desc(&t, &prefixed(il, "ssm_conv1d.weight"), hp.conv, 0, dims.conv_dim)?;
-            let t = r.tensor(&names(&[&prefixed(il, "ssm_dt.bias")]), "ssm_dt")?.clone();
-            expect_dims(&t, &prefixed(il, "ssm_dt.bias"), &[hp.rank])?;
-            layer.dt = r.desc(&t, &prefixed(il, "ssm_dt.bias"), hp.rank, 0, 1)?;
-            layer.a = r.desc_named(
-                &names(&[&prefixed(il, "ssm_a"), &prefixed(il, "ssm_a.weight")]),
-                "ssm_a",
-                hp.rank,
-                0,
-                1,
+            layer.conv1d = r.weight(
+                block.name("ssm_conv1d.weight"),
+                &[hp.conv, dims.conv_dim],
+                "ssm_conv1d",
             )?;
-            let ba = names(&[&prefixed(il, "ssm_beta_alpha.weight"), &prefixed(il, "ssm_beta_alpha_cat.weight")]);
-            if ba.iter().any(|n| r.has(n)) {
-                let t = r.tensor(&ba, "gdn fused beta_alpha")?.clone();
-                expect_dims(&t, "ssm_beta_alpha", &[hp.embd, 2 * hp.rank])?;
-                layer.beta = r.desc(&t, "ssm_beta_alpha (beta)", hp.embd, 0, hp.rank)?;
-                layer.alpha = r.desc(&t, "ssm_beta_alpha (alpha)", hp.embd, hp.rank, hp.rank)?;
+            layer.dt = r.weight(block.name("ssm_dt.bias"), &[hp.rank], "ssm_dt")?;
+            layer.a = r.rows(&block.ssm_a(), hp.rank, 1, "ssm_a")?;
+            let ba = block.beta_alpha();
+            if model.has_any(&ba) {
+                let (_, t) = model.tensor(&ba, "gdn fused beta_alpha")?;
+                t.check_dims("ssm_beta_alpha", &[hp.embd, 2 * hp.rank])?;
+                layer.beta = r.desc(t, "ssm_beta_alpha (beta)", hp.embd, 0, hp.rank)?;
+                layer.alpha = r.desc(t, "ssm_beta_alpha (alpha)", hp.embd, hp.rank, hp.rank)?;
             } else {
-                layer.beta = r.desc_named(&names(&[&prefixed(il, "ssm_beta.weight")]), "ssm_beta", hp.embd, 0, hp.rank)?;
-                layer.alpha = r.desc_named(&names(&[&prefixed(il, "ssm_alpha.weight")]), "ssm_alpha", hp.embd, 0, hp.rank)?;
+                layer.beta = r.rows(
+                    &[block.name("ssm_beta.weight")],
+                    hp.embd,
+                    hp.rank,
+                    "ssm_beta",
+                )?;
+                layer.alpha = r.rows(
+                    &[block.name("ssm_alpha.weight")],
+                    hp.embd,
+                    hp.rank,
+                    "ssm_alpha",
+                )?;
             }
-            let t = r.tensor(&names(&[&prefixed(il, "ssm_norm.weight")]), "ssm_norm")?.clone();
-            expect_dims(&t, &prefixed(il, "ssm_norm.weight"), &[hp.state])?;
-            layer.ssm_norm = r.desc(&t, &prefixed(il, "ssm_norm.weight"), hp.state, 0, 1)?;
-            let t = r.tensor(&names(&[&prefixed(il, "ssm_out.weight")]), "ssm_out")?.clone();
-            expect_dims(&t, &prefixed(il, "ssm_out.weight"), &[hp.inner, hp.embd])?;
-            layer.ssm_out = r.desc(&t, &prefixed(il, "ssm_out.weight"), hp.inner, 0, hp.embd)?;
+            layer.ssm_norm = r.weight(block.name("ssm_norm.weight"), &[hp.state], "ssm_norm")?;
+            layer.ssm_out = r.weight(
+                block.name("ssm_out.weight"),
+                &[hp.inner, hp.embd],
+                "ssm_out",
+            )?;
         } else {
-            let gate_c = names(&[&prefixed(il, "attn_gate.weight"), &prefixed(il, "attn_z.weight")]);
-            if r.has(&prefixed(il, "attn_qkv.weight")) {
-                let rows = 2 * dims.q_dim + 2 * dims.kv_dim;
-                let t = r.tensor(&names(&[&prefixed(il, "attn_qkv.weight")]), "attention fused qkv")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_qkv.weight"), &[hp.embd, rows])?;
-                layer.q = r.desc(&t, "attn_qkv (q+gate)", hp.embd, 0, 2 * dims.q_dim)?;
-                layer.k = r.desc(&t, "attn_qkv (k)", hp.embd, 2 * dims.q_dim, dims.kv_dim)?;
-                layer.v = r.desc(&t, "attn_qkv (v)", hp.embd, 2 * dims.q_dim + dims.kv_dim, hp.kv_heads * hp.value_dim)?;
+            let qkv = block.name("attn_qkv.weight");
+            let both = 2 * dims.q_dim;
+            if let Some(t) = model.tensors.get(&qkv) {
+                t.check_dims(&qkv, &[hp.embd, both + 2 * dims.kv_dim])?;
+                layer.q = r.desc(t, "attn_qkv (q+gate)", hp.embd, 0, both)?;
+                layer.k = r.desc(t, "attn_qkv (k)", hp.embd, both, dims.kv_dim)?;
+                layer.v = r.desc(t, "attn_qkv (v)", hp.embd, both + dims.kv_dim, dims.kv_dim)?;
                 layer.qkv_form = 2;
-            } else if gate_c.iter().any(|n| r.has(n)) {
-                let t = r.tensor(&names(&[&prefixed(il, "attn_q.weight")]), "attention q")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_q.weight"), &[hp.embd, dims.q_dim])?;
-                layer.q = r.desc(&t, &prefixed(il, "attn_q.weight"), hp.embd, 0, dims.q_dim)?;
-                layer.z = r.desc_named(&gate_c, "attention gate", hp.embd, 0, dims.q_dim)?;
-                let t = r.tensor(&names(&[&prefixed(il, "attn_k.weight")]), "attention k")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_k.weight"), &[hp.embd, dims.kv_dim])?;
-                layer.k = r.desc(&t, &prefixed(il, "attn_k.weight"), hp.embd, 0, dims.kv_dim)?;
-                let t = r.tensor(&names(&[&prefixed(il, "attn_v.weight")]), "attention v")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_v.weight"), &[hp.embd, hp.kv_heads * hp.value_dim])?;
-                layer.v = r.desc(&t, &prefixed(il, "attn_v.weight"), hp.embd, 0, hp.kv_heads * hp.value_dim)?;
-                layer.qkv_form = 1;
             } else {
-                let t = r.tensor(&names(&[&prefixed(il, "attn_q.weight")]), "attention q (with fused gate)")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_q.weight"), &[hp.embd, 2 * dims.q_dim])?;
-                layer.q = r.desc(&t, &prefixed(il, "attn_q.weight"), hp.embd, 0, 2 * dims.q_dim)?;
-                let t = r.tensor(&names(&[&prefixed(il, "attn_k.weight")]), "attention k")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_k.weight"), &[hp.embd, dims.kv_dim])?;
-                layer.k = r.desc(&t, &prefixed(il, "attn_k.weight"), hp.embd, 0, dims.kv_dim)?;
-                let t = r.tensor(&names(&[&prefixed(il, "attn_v.weight")]), "attention v")?.clone();
-                expect_dims(&t, &prefixed(il, "attn_v.weight"), &[hp.embd, hp.kv_heads * hp.value_dim])?;
-                layer.v = r.desc(&t, &prefixed(il, "attn_v.weight"), hp.embd, 0, hp.kv_heads * hp.value_dim)?;
-                layer.qkv_form = 0;
+                let gates = block.gate();
+                let query = block.name("attn_q.weight");
+                if model.has_any(&gates) {
+                    layer.q = r.weight(query, &[hp.embd, dims.q_dim], "attention q")?;
+                    layer.z = r.rows(&gates, hp.embd, dims.q_dim, "attention gate")?;
+                    layer.qkv_form = 1;
+                } else {
+                    layer.q = r.weight(query, &[hp.embd, both], "attention q (with fused gate)")?;
+                }
+                layer.k = r.weight(
+                    block.name("attn_k.weight"),
+                    &[hp.embd, dims.kv_dim],
+                    "attention k",
+                )?;
+                layer.v = r.weight(
+                    block.name("attn_v.weight"),
+                    &[hp.embd, dims.kv_dim],
+                    "attention v",
+                )?;
             }
-            let t = r.tensor(
-                &names(&[&prefixed(il, "attn_output.weight"), &prefixed(il, "attn_out.weight")]),
-                "attn_output",
-            )?.clone();
-            expect_dims(&t, "attn_output", &[dims.q_dim, hp.embd])?;
-            layer.wo = r.desc(&t, "attn_output", dims.q_dim, 0, hp.embd)?;
-            let t = r.tensor(&names(&[&prefixed(il, "attn_q_norm.weight")]), "attn_q_norm")?.clone();
-            expect_dims(&t, &prefixed(il, "attn_q_norm.weight"), &[hp.head_dim])?;
-            layer.q_norm = r.desc(&t, &prefixed(il, "attn_q_norm.weight"), hp.head_dim, 0, 1)?;
-            let t = r.tensor(&names(&[&prefixed(il, "attn_k_norm.weight")]), "attn_k_norm")?.clone();
-            expect_dims(&t, &prefixed(il, "attn_k_norm.weight"), &[hp.head_dim])?;
-            layer.k_norm = r.desc(&t, &prefixed(il, "attn_k_norm.weight"), hp.head_dim, 0, 1)?;
+            let (_, t) = model.tensor(&block.attn_output(), "attn_output")?;
+            t.check_dims("attn_output", &[dims.q_dim, hp.embd])?;
+            layer.wo = r.desc(t, "attn_output", dims.q_dim, 0, hp.embd)?;
+            layer.q_norm = r.weight(
+                block.name("attn_q_norm.weight"),
+                &[hp.head_dim],
+                "attn_q_norm",
+            )?;
+            layer.k_norm = r.weight(
+                block.name("attn_k_norm.weight"),
+                &[hp.head_dim],
+                "attn_k_norm",
+            )?;
         }
         layers.push(layer);
     }

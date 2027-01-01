@@ -30,39 +30,36 @@ pub(crate) const GGML_Q5_K: u32 = 13;
 pub(crate) const GGML_Q6_K: u32 = 14;
 pub(crate) const GGML_BF16: u32 = 30;
 
+pub(crate) const Q8_0_BLOCK_BYTES: usize = 34;
+const Q4_K_BLOCK_BYTES: usize = 144;
+const Q5_K_BLOCK_BYTES: usize = 176;
+const Q6_K_BLOCK_BYTES: usize = 210;
+
 /// Bytes in one GGML row of `n` elements of `kind`.
 ///
 /// Block types require `n` to be a whole number of blocks (32 for
 /// Q8_0, 256 for the K types). Unknown kinds are rejected.
 pub fn row_bytes(kind: u32, n: usize) -> Result<usize> {
-    match kind {
-        GGML_F32 => n
-            .checked_mul(4)
-            .ok_or_else(|| format!("row size overflow for kind {kind}")),
-        GGML_F16 | GGML_BF16 => n
-            .checked_mul(2)
-            .ok_or_else(|| format!("row size overflow for kind {kind}")),
-        GGML_Q8_0 => {
-            if n % 32 != 0 {
-                return Err(format!("Q8_0 row length {n} is not a multiple of 32"));
-            }
-            (n / 32)
-                .checked_mul(34)
-                .ok_or_else(|| "row size overflow for Q8_0".to_string())
+    let (values, bytes, name) = match kind {
+        GGML_F32 | GGML_F16 | GGML_BF16 => {
+            let size = if kind == GGML_F32 { 4 } else { 2 };
+            return n
+                .checked_mul(size)
+                .ok_or_else(|| format!("row size overflow for kind {kind}"));
         }
-        GGML_Q4_K => k_row_bytes(n, 144, "Q4_K"),
-        GGML_Q5_K => k_row_bytes(n, 176, "Q5_K"),
-        GGML_Q6_K => k_row_bytes(n, 210, "Q6_K"),
-        _ => Err(format!("unsupported GGML tensor type {kind}")),
+        GGML_Q8_0 => (32, Q8_0_BLOCK_BYTES, "Q8_0"),
+        GGML_Q4_K => (256, Q4_K_BLOCK_BYTES, "Q4_K"),
+        GGML_Q5_K => (256, Q5_K_BLOCK_BYTES, "Q5_K"),
+        GGML_Q6_K => (256, Q6_K_BLOCK_BYTES, "Q6_K"),
+        _ => return Err(format!("unsupported GGML tensor type {kind}")),
+    };
+    if n % values != 0 {
+        return Err(format!(
+            "{name} row length {n} is not a multiple of {values}"
+        ));
     }
-}
-
-fn k_row_bytes(n: usize, block: usize, name: &str) -> Result<usize> {
-    if n % 256 != 0 {
-        return Err(format!("{name} row length {n} is not a multiple of 256"));
-    }
-    (n / 256)
-        .checked_mul(block)
+    (n / values)
+        .checked_mul(bytes)
         .ok_or_else(|| format!("row size overflow for {name}"))
 }
 
@@ -93,20 +90,7 @@ fn dequant_values(kind: u32, bytes: &[u8], dst: &mut [f32]) {
         }
         GGML_F16 => {
             for (d, s) in dst.iter_mut().zip(bytes.chunks_exact(2)) {
-                // Widen independent lanes without the scalar subnormal shift loop.
-                let h = u16::from_le_bytes([s[0], s[1]]) as u32;
-                let sign = (h & 0x8000) << 16;
-                let mag = h & 0x7fff;
-                let bits = if mag < 0x0400 {
-                    // Each fraction unit is exactly 2^-24, including signed zero.
-                    (mag as f32 * (1.0 / 16_777_216.0)).to_bits()
-                } else {
-                    // Rebase normal exponents by 127-15. Map 31 to 255 for
-                    // infinities and NaNs, preserving every payload bit.
-                    let bias = if mag < 0x7c00 { 127 - 15 } else { 255 - 31 };
-                    (mag << 13) + (bias << 23)
-                };
-                *d = f32::from_bits(sign | bits);
+                *d = f16_to_f32(u16::from_le_bytes([s[0], s[1]]));
             }
         }
         GGML_BF16 => {
@@ -116,7 +100,7 @@ fn dequant_values(kind: u32, bytes: &[u8], dst: &mut [f32]) {
             }
         }
         GGML_Q8_0 => {
-            for (out, block) in dst.chunks_exact_mut(32).zip(bytes.chunks_exact(34)) {
+            for (out, block) in dst.chunks_exact_mut(32).zip(bytes.chunks_exact(Q8_0_BLOCK_BYTES)) {
                 let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
                 for i in 0..32 {
                     out[i] = d * (block[2 + i] as i8 as f32);
@@ -124,17 +108,17 @@ fn dequant_values(kind: u32, bytes: &[u8], dst: &mut [f32]) {
             }
         }
         GGML_Q4_K => {
-            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(144)) {
-                dequant_q4_k_block(block, out);
+            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(Q4_K_BLOCK_BYTES)) {
+                dequant_q4_q5_k_block::<false>(block, out);
             }
         }
         GGML_Q5_K => {
-            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(176)) {
-                dequant_q5_k_block(block, out);
+            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(Q5_K_BLOCK_BYTES)) {
+                dequant_q4_q5_k_block::<true>(block, out);
             }
         }
         GGML_Q6_K => {
-            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(210)) {
+            for (out, block) in dst.chunks_exact_mut(256).zip(bytes.chunks_exact(Q6_K_BLOCK_BYTES)) {
                 dequant_q6_k_block(block, out);
             }
         }
@@ -144,49 +128,29 @@ fn dequant_values(kind: u32, bytes: &[u8], dst: &mut [f32]) {
 }
 
 #[inline(always)]
-fn dequant_q4_k_block(block: &[u8], out: &mut [f32]) {
+fn dequant_q4_q5_k_block<const Q5: bool>(block: &[u8], out: &mut [f32]) {
     let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
     let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
     let (scales, mins) = unpack_k_scales(&block[4..16]);
-    let qs = &block[16..144];
+    // Q5 inserts a 32-byte plane of high bits before the same packed nibbles.
+    let qs = if Q5 { &block[48..] } else { &block[16..] };
     for c in 0..4 {
         let dj = 2 * c;
         let d0 = d * scales[dj] as f32;
         let m0 = dmin * mins[dj] as f32;
         let d1 = d * scales[dj + 1] as f32;
         let m1 = dmin * mins[dj + 1] as f32;
-        let base = c * 32;
         for l in 0..32 {
-            let q = qs[base + l];
-            out[c * 64 + l] = d0 * (q & 0x0F) as f32 - m0;
-            out[c * 64 + 32 + l] = d1 * (q >> 4) as f32 - m1;
-        }
-    }
-}
-
-#[inline(always)]
-fn dequant_q5_k_block(block: &[u8], out: &mut [f32]) {
-    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-    let dmin = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
-    let (scales, mins) = unpack_k_scales(&block[4..16]);
-    let qh = &block[16..48];
-    let qs = &block[48..176];
-    for c in 0..4 {
-        let dj = 2 * c;
-        let d0 = d * scales[dj] as f32;
-        let m0 = dmin * mins[dj] as f32;
-        let d1 = d * scales[dj + 1] as f32;
-        let m1 = dmin * mins[dj + 1] as f32;
-        let base = c * 32;
-        let even_bit = 1u16 << (2 * c);
-        let odd_bit = 1u16 << (2 * c + 1);
-        for l in 0..32 {
-            let q = qs[base + l];
-            let h = qh[l] as u16;
-            let code0 = (q & 0x0F) as u16 + if h & even_bit != 0 { 16 } else { 0 };
-            let code1 = (q >> 4) as u16 + if h & odd_bit != 0 { 16 } else { 0 };
-            out[c * 64 + l] = d0 * code0 as f32 - m0;
-            out[c * 64 + 32 + l] = d1 * code1 as f32 - m1;
+            let q = qs[c * 32 + l];
+            let mut low = q & 0x0F;
+            let mut high = q >> 4;
+            if Q5 {
+                let extra = block[16 + l] >> dj;
+                low |= (extra & 1) << 4;
+                high |= ((extra >> 1) & 1) << 4;
+            }
+            out[c * 64 + l] = d0 * low as f32 - m0;
+            out[c * 64 + 32 + l] = d1 * high as f32 - m1;
         }
     }
 }
@@ -238,32 +202,19 @@ fn unpack_k_scales(s: &[u8]) -> ([u8; 8], [u8; 8]) {
 
 /// Exact IEEE-754 binary16 to binary32 conversion (subnormals, infinities
 /// and NaN payloads preserved by widening).
+#[inline]
 pub fn f16_to_f32(h: u16) -> f32 {
-    let sign = ((h as u32) & 0x8000) << 16;
-    let exp = ((h >> 10) & 0x1F) as u32;
-    let frac = (h & 0x03FF) as u32;
-    let bits = if exp == 0x1F {
-        sign | 0x7F80_0000 | (frac << 13)
-    } else if exp == 0 {
-        if frac == 0 {
-            sign
-        } else {
-            // Subnormal: normalise the mantissa. `shift` counts the
-            // doublings needed to bring the implicit leading bit to
-            // position 10; the unbiased exponent drops by the same.
-            let mut f = frac;
-            let mut shift = 0u32;
-            while f & 0x0400 == 0 {
-                f <<= 1;
-                shift += 1;
-            }
-            let e = 127 - 14 - shift;
-            sign | (e << 23) | ((f & 0x03FF) << 13)
-        }
+    let sign = u32::from(h & 0x8000) << 16;
+    let mag = u32::from(h & 0x7fff);
+    let bits = if mag < 0x0400 {
+        // Each binary16 subnormal unit is exactly 2^-24 in binary32.
+        (mag as f32 * (1.0 / 16_777_216.0)).to_bits()
     } else {
-        sign | ((exp + 112) << 23) | (frac << 13)
+        // Rebase normal exponents. Map 31 to 255 without quieting NaN payloads.
+        let bias = if mag < 0x7c00 { 127 - 15 } else { 255 - 31 };
+        (mag << 13) + (bias << 23)
     };
-    f32::from_bits(bits)
+    f32::from_bits(sign | bits)
 }
 
 /// IEEE-754 binary32 to binary16 with round-to-nearest-even, including
