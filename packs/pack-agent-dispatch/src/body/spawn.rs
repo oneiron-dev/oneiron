@@ -3,7 +3,7 @@
 
 use super::{decode_exact, encode};
 use crate::fork_forms::{ForkSeal, SpawnInput};
-use crate::forms::{ChildRecord, SpawnArgs, Spawned, StepWork};
+use crate::forms::{ChildRecord, ForkSpec, SpawnArgs, Spawned, StepWork};
 use crate::{child_id, kinds, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -28,7 +28,7 @@ struct SavedDefinition {
 pub(super) fn decode(bytes: &[u8]) -> Result<SpawnInput, Refusal> {
     let what = "the arguments of dispatch.spawn";
     match bytes.first() {
-        Some(2..=5) => decode_exact(bytes, what),
+        Some(2..=7) => decode_exact(bytes, what),
         _ => decode_exact(bytes, what).map(SpawnInput::Legacy),
     }
 }
@@ -47,22 +47,36 @@ pub(crate) fn run_spawn(
     args_bytes: &[u8],
 ) -> Result<Answer, Refusal> {
     let request = ContentHash::of(args_bytes);
-    let args = match decode(args_bytes)? {
-        SpawnInput::Legacy(args) => args,
-        SpawnInput::Fork { anchor, args } => {
-            return forks::launch(cx, view, core, anchor, args, None, request);
+    let (anchor, args, context, spec) = match decode(args_bytes)? {
+        SpawnInput::Legacy(args) => {
+            let (seen, agent) = resident(core, &args)?;
+            let seat = resolve_seat(core, &args, &seen, agent)?;
+            return enqueue(cx, view, core, args, seen, agent, seat, None, None);
         }
+        SpawnInput::Fork { anchor, args } => (anchor, args, None, None),
         SpawnInput::InContext {
             anchor,
             args,
             context,
-        } => {
-            return forks::launch(cx, view, core, anchor, args, Some(&context), request);
-        }
+        } => (anchor, args, Some(context), None),
+        SpawnInput::WithSpec {
+            anchor,
+            args,
+            context,
+            spec,
+        } => (anchor, args, context, Some(*spec)),
     };
-    let (seen, agent) = resident(core, &args)?;
-    let seat = resolve_seat(core, &args, &seen, agent)?;
-    enqueue(cx, view, core, args, seen, agent, seat, None)
+    super::lanes::check(spec.as_ref())?;
+    forks::launch(
+        cx,
+        view,
+        core,
+        anchor,
+        args,
+        context.as_deref(),
+        spec,
+        request,
+    )
 }
 
 pub(super) fn resident(
@@ -84,6 +98,7 @@ pub(super) fn enqueue(
     agent: Id,
     seat: Name,
     fork: Option<ForkSeal>,
+    fork_spec: Option<ForkSpec>,
 ) -> Result<Answer, Refusal> {
     let asker = cx.actor.id;
     let child = child_id(&asker, &args.id.unwrap_or(cx.act));
@@ -103,6 +118,7 @@ pub(super) fn enqueue(
         need: args.need.clone(),
         prompt: args.prompt.clone(),
         narrowing: args.narrowing.clone(),
+        fork_spec,
     };
     let key = RowKey::by_id(kinds::CHILD, child);
     if let Some(existing_row) = view.get(&key) {
@@ -138,11 +154,9 @@ pub(super) fn enqueue(
         prompt: args.prompt,
         narrowing: args.narrowing,
         parent,
+        fork_spec: record.fork_spec,
     };
-    let bytes = match record.fork {
-        Some(seal) => encode(&(work_payload, seal)),
-        None => encode(&work_payload),
-    };
+    let bytes = work_payload.queued(record.fork.as_ref());
     let batch = Batch::new().expect(key, Expected::Absent).put(draft);
     Ok(Answer {
         output: encode(&Spawned { child }),

@@ -151,6 +151,7 @@ fn select(
     Ok(selected)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn launch(
     cx: &ActContext,
     view: &dyn View,
@@ -158,6 +159,7 @@ pub(super) fn launch(
     anchor: Option<(Id, Option<u32>)>,
     fork: ForkArgs,
     context: Option<&ContextPatch>,
+    spec: Option<ForkSpec>,
     request: ContentHash,
 ) -> Result<Answer, Refusal> {
     let child = child_id(&cx.actor.id, &fork.id.unwrap_or(cx.act));
@@ -205,5 +207,8 @@ pub(super) fn launch(
         Some(_) => return Err(unavailable()),
         None => resolve_seat(core, &args, &saved.seen, agent)?,
     };
-    enqueue(cx, view, core, args, saved.seen, agent, seat, Some(seal))
+    let seal = Some(seal);
+    enqueue(
+        cx, view, core, args, saved.seen, agent, seat, seal, spec,
+    )
 }

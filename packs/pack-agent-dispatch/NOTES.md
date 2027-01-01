@@ -24,6 +24,17 @@
     kept by every commit; a row that reads as no row of `dispatch.cursor` is filed under a key every page reads, so it
     still refuses the page. Where a view keeps no such index, the page scans every row as before. An agent's TAKEN
     wakes still cost its page: the index has no cursor in it.
+- The forks of a being (`dispatch.fork`, `src/body/lanes.rs`): one row a lane, keyed by the principal and the lane.
+  - A body is told no id of its vault, so the pack keys every fork by `forms_dispatch::this_vault()`. A caller may name
+    an id of its own: with a spec the lane it means is found and the fence answers the kept one.
+  - A claim is one write that expects the version it read. Nobody waits: a lane another run drives answers `Queued`.
+  - `dispatch.spawn` writes no row of `dispatch.fork`: the Gate takes one row from a start, the child's. The first try
+    of the child writes it. A start with a spec (the tags 6 and 7) needs a Gate that reads them (`run_cut/forks.rs`
+    and `run_cut/spawn.rs` of core-gate); until then it is refused `gate.run_narrowed`, and a claim of the child's lane
+    with the spec before a plain start gives the same fork.
+  - A spec is what a seat is asked for. Dispatch hands it on and does not check what the seat ran on.
+  - A row is erased with its principal. A takeaway is not taken back when the prompt is erased later, as the streams of
+    `dispatch.exhaust` are not.
 - The Grant the pack asks for itself names `codemode.view` (row a-leg-is-any-read-a-step-is-a-program):
   the window of a run is asked for by the agent, this pack and `loop`, and a plan of recall's that
   holds a program runs it as all three. An update that asks for one more power waits for the Owner's

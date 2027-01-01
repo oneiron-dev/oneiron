@@ -8,7 +8,7 @@ use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, RowKey, View
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeSet;
 
-fn key(attempt: ExhaustArgs) -> RowKey {
+pub(super) fn key(attempt: ExhaustArgs) -> RowKey {
     let mut key = attempt.agent.to_stored().to_vec();
     key.extend_from_slice(&attempt.run.to_stored());
     key.extend_from_slice(format!("/{}", attempt.landed).as_bytes());

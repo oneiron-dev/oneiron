@@ -34,6 +34,25 @@ configured seat one try at a time (`dispatch.advance`) through the `dispatch.sea
   record to `agentdef.resolve` and `agentdef.save` alone, for the child itself or for whoever launched it.
 - The same launch under the same `id` is the child that was started, whatever the Setting, the dial or the template
   says by then. Other terms under that `id` are `dispatch.spawn_conflict`.
+- `fork_spec`, beside any of these, says what kind of fork the child is: its archetype, what it hangs on, what it would
+  like to run on, and how it settles. It gives no power, makes no task, and is handed to the seat with the child.
+- `dispatch.forks.list` shows a being's forks here: those that have not ended, or all with `include_ended`, by archetype
+  or anchor where one is named. The being reads its own, an Owner any, and anybody else needs `loop.steps`, as for an
+  inbox. A fork is listed from the first claim of its lane or the first try of its child. Only a fork whose start or
+  claim said a spec is listed, beside the lanes `Main` and `NamedGroup` somebody claimed.
+- `dispatch.lane.claim` asks to drive one lane (a fork's, a child's, the main line, a named group) as `run_id` for
+  `ttl_ms`, at least a second and at most an hour. The answer is a fence, or that another run drives it. An arrival
+  while a run drives the lane leaves that run's fence good, and its `dispatch.lane.settle` answers `claim_due`. Each
+  time a lane changes hands its `generation` goes up, and an earlier fence is refused `dispatch.lane_stale`. So is a
+  fence from before a stop or of an earlier home. `dispatch.lane.renew` lengthens a claim that has not lapsed. Only
+  the being itself and an Owner drive its lanes.
+- `dispatch.fork.transition` parks a fork (with its native thread's reference and cursor), resumes it (`W1` goes on
+  with what changed, `W2` goes on from a keyframe, `W3` starts a fresh session), folds it, opens it again, or stops
+  whoever drives it. A claim of a folded fork opens it too.
+- When the child of a fork ends, a fork that goes with its attempt ends: its row keeps where its streams are
+  (`dispatch.exhaust`) and a takeaway of at most 4096 bytes, the stream labelled `.takeaway` or else the last text,
+  never one that used a secret, and none once the prompt is not shown. Another fork sleeps. The parent's wake is a
+  digest, a follow-up or a steer, as the spec says.
 - `dispatch.step` is a CoreOnly work entry that hands each try to the resolved seat filler over
   `dispatch.seat.run` and advances or ends the work according to `SeatEnded`.
 - `dispatch.wake` records a wake once per `(agent, cause)` in `dispatch.cursor` and starts nothing.
