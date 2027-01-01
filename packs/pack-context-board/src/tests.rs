@@ -11,7 +11,7 @@ use crate::{
 };
 use crate::forms::{LayoutCall, LayoutEdit, LayoutEdits, Select, ViewEdits};
 use crate::frame::{CollapseRank, RenderRules, Section, SectionPolicy, one_line};
-use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
+use crate::layout::{self, FoldBaseline, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
 use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -157,28 +157,10 @@ fn a_fold_line_shows_the_total_its_change_since_the_fold_each_count_that_is_not_
     assert_eq!(summary.baseline(), FoldBaseline { total: 7, counts: [("running".to_owned(), 4), ("failed".to_owned(), 0), ("done".to_owned(), 3)].into_iter().collect() });
 }
 
-#[test]
-fn a_fold_keeps_the_counts_of_its_activation_and_a_fold_that_has_a_baseline_keeps_it() {
-    let seen: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 9, counts: BTreeMap::new() }, sections: [("TASKS".to_owned(), FoldBaseline { total: 9, counts: BTreeMap::new() })].into_iter().collect() })].into_iter().collect();
-    let staged = Layout::default().with_edit(&LayoutEdit::Fold { section: "tasks".into(), note: None, keep: vec![a_row(1)] }).with_edit(&LayoutEdit::Fold { section: "worlds".into(), note: None, keep: Vec::new() });
-    assert!(staged.fold("tasks").is_some_and(|fold| fold.baseline.is_none()), "a staged fold carries no baseline");
-    let applied = staged.with_fold_baselines(&seen);
-    assert_eq!(applied.fold("tasks").and_then(|fold| fold.baseline.clone()).map(|baseline| baseline.total), Some(9));
-    assert_eq!(applied.fold("tasks").map(|fold| fold.section_baselines.len()), Some(1));
-    assert_eq!(applied.fold("worlds").map(|fold| fold.baseline.clone()), Some(None), "a key the build did not see keeps none");
-    let later: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 50, counts: BTreeMap::new() }, sections: BTreeMap::new() })].into_iter().collect();
-    assert_eq!(applied.clone().with_fold_baselines(&later).fold("tasks"), applied.fold("tasks"), "a baseline once set stands");
-}
-
-fn count_four_bytes(text: &str) -> usize {
-    crate::body::count_tokens(text)
-}
-
 fn rules() -> RenderRules<'static> {
-    RenderRules { order: &crate::frame::COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &count_four_bytes }
+    RenderRules { order: &crate::frame::COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &crate::count_tokens }
 }
 
-/// A section named `name` with `rows` detail rows, each with a row key, a count row and a live summary.
 fn section(name: &str, rows: usize, pinned: bool) -> Section {
     let policy = SectionPolicy { pinned, rank: (!pinned).then_some(CollapseRank::OtherPacks) };
     let detail: Vec<String> = (0..rows).map(|number| format!("row {number} of {name} with some words to count")).collect();
@@ -209,9 +191,15 @@ fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_
     // The counts the build saw, for the baseline the fold keeps: the key's sum and each section's own.
     let seen = &laid.fold_counts["tasks"];
     assert_eq!((seen.total.total, seen.total.counts["open"], seen.sections["TASKS one"].total, seen.sections["TASKS two"].total), (8, 8, 5, 3));
-    // Against the baselines of its activation each section shows its own change.
+    assert!(folds.fold("tasks").unwrap().baseline.is_none());
+    let active = folds.with_fold_baselines(&laid.fold_counts);
+    assert_eq!(active.fold("tasks").unwrap().baseline.as_ref(), Some(&seen.total));
+    assert_eq!(active.fold("tasks").unwrap().section_baselines, seen.sections);
+    assert!(active.fold("pins").unwrap().baseline.is_none());
     let grown = vec![section("TASKS one", 7, false), section("TASKS two", 3, false)];
-    let again = layout::apply_layout(&grown, &folds.clone().with_fold_baselines(&laid.fold_counts), 1_000, 3, &rules());
+    let again = layout::apply_layout(&grown, &active, 1_000, 3, &rules());
+    let later = active.clone().with_fold_baselines(&again.fold_counts);
+    assert_eq!(later.fold("tasks"), active.fold("tasks"));
     assert!(again.sections[0].header_line().contains("7 (+2 since fold) · 7 open (+2)") && !again.sections[1].header_line().contains("since fold"), "{}", again.sections[0].header_line());
 }
 

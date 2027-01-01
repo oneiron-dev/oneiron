@@ -309,18 +309,11 @@ impl World {
     }
 }
 
-fn two_turns(w: &mut World) -> (RowKey, RowKey) {
-    (
-        note(&mut w.vault, "the first turn", home()),
-        note(&mut w.vault, "the second turn", home()),
-    )
-}
-
 /// The seat that reads the board for the child acts as a pack, not as the agent: it is shown the child's layout.
 #[test]
 fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
     let mut w = World::open();
-    let (first, _) = two_turns(&mut w);
+    let first = note(&mut w.vault, "the first turn", home());
     let layout = LayoutEdits {
         edits: vec![
             LayoutEdit::Fold {

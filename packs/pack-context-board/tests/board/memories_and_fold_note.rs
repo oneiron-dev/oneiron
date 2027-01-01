@@ -1,6 +1,6 @@
 //! The query and the layout through the Gate, and an agent building for a project room.
 
-use crate::set_up::{Fills, SHELF, home, note, step, vault};
+use crate::set_up::{Fills, SHELF, drop_frame, home, kept, note, rows_in, section, step, vault};
 use core_grant::Reach;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -12,7 +12,7 @@ use pack_context_board::forms::{
     RoomPin, RoomPinPutArgs, SectionView, ViewAsked, WhyOmitted,
 };
 use pack_context_board::layout::FOLD_NOTE_MAX_BYTES;
-use pack_context_board::{verbs, words};
+use pack_context_board::{kinds, verbs, words};
 use proofs_host::program::{Home, read};
 use proofs_host::refused;
 use serde_json::json;
@@ -161,12 +161,22 @@ fn board_layout_set_accepts_and_renders_fold_note() {
     let query = step("after reopen", Part::Query, Some(SHELF));
     let peek: Frame = vault.owner(verbs::FRAME_PEEK, &query, home());
     assert_eq!(peek.cut.sections_left_out, ["memories"]);
-    for frame in [built, peek] {
-        let shelf = frame.sections.iter().find(|s| s.key == "shelf").unwrap();
+    for frame in [&built, &peek] {
+        let shelf = section(frame, "shelf");
         assert_eq!(shelf.view, SectionView::Folded);
         assert!(shelf.heading.contains("note: short summary"));
         assert!(frame.state_text.contains("note: short summary"));
         assert!(!frame.state_text.contains("plant the bulbs"));
+    }
+
+    drop_frame(&mut vault, &kept(&built));
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0);
+    for (verb, expected) in [
+        (verbs::FRAME_PEEK, SectionView::Full),
+        (verbs::FRAME_BUILD, SectionView::Folded),
+    ] {
+        let next: Frame = vault.owner(verb, &step("after drop", Part::State, Some(SHELF)), home());
+        assert_eq!(section(&next, "shelf").view, expected);
     }
 }
 

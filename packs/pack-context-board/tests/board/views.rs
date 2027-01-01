@@ -2,15 +2,15 @@
 //! of why it was as it was. (A block of tasks, a program and the record of a model call are read with the packs that
 //! hold them, in `hosts/home/tests/context_definition.rs`.)
 
-use crate::set_up::{elsewhere, home, note, drop_frame, run, step, vault};
+use crate::set_up::{drop_frame, elsewhere, home, kept, note, pin, step, vault};
 use core_gate::core_body::part_a::setting;
 use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::definition::{Block, BlockKind, Edit, Field, FieldValue, Placement, Size};
 use core_pack_api::rows::scope::{Axis, Location};
 use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{
-    BlockState, BuildArgs, BuildCall, Explain, FrameAnswer, FrameReadCall, FrameRef,
-    LayoutCall, LayoutEdits, LayoutStaged, Part, PinArgs, Pinned, Select, ViewAsked, ViewEdits,
+    BlockState, BuildArgs, BuildCall, Explain, FrameAnswer, FrameReadCall,
+    LayoutCall, LayoutEdits, LayoutStaged, Part, Select, ViewAsked, ViewEdits,
 };
 use pack_context_board::{keys, verbs};
 use proofs_host::{Vault, refused};
@@ -67,11 +67,7 @@ fn an_edit_of_a_view_is_shown_at_the_next_turn_and_neither_in_a_repeat_nor_in_a_
     let mut vault = vault(&[]);
     let one = note(&mut vault, "the first turn", home());
     let two = note(&mut vault, "the second turn", home());
-    let pin = PinArgs {
-        row: one.clone(),
-        reason: "so that there is a board to keep".into(),
-    };
-    let _: Pinned = vault.owner(verbs::PIN_PUT, &pin, home());
+    pin(&mut vault, &one, "so that there is a board to keep", home());
     let shown = |answer: &FrameAnswer| answer.plain.state_text.contains("water the beds");
     let before = frame(&mut vault, true, "one", &one);
     assert!(edited(&mut vault, vec![first(words("mine", "water the beds"))]) >= 1);
@@ -89,12 +85,7 @@ fn an_edit_of_a_view_is_shown_at_the_next_turn_and_neither_in_a_repeat_nor_in_a_
     assert!(shown(&next), "the next turn: {}", next.plain.state_text);
     assert!(shown(&frame(&mut vault, false, "another look", &two)));
 
-    // A drop of the frame that applied it lets the edit wait again.
-    let frame_ref = FrameRef {
-        run: run(),
-        frame: next.plain.frame.expect("kept"),
-    };
-    drop_frame(&mut vault, &frame_ref);
+    drop_frame(&mut vault, &kept(&next.plain));
     assert!(!shown(&frame(&mut vault, false, "after the drop", &two)));
     assert!(shown(&frame(&mut vault, true, "three", &two)));
 }
@@ -109,47 +100,20 @@ fn a_block_of_the_prefix_stands_first_and_apart_for_a_caller_that_asks_of_the_vi
         vec![first(manner), first(words("mine", "water the beds"))],
     );
     let apart = frame(&mut vault, true, "one", &one);
-    let prefix = apart.view.expect("asked of the view").prefix_text;
+    let prefix = apart.view.unwrap().prefix_text;
     let state = apart.plain.state_text;
-    assert!(
-        prefix.contains("answer briefly") && !prefix.contains("water the beds"),
-        "{prefix}"
-    );
-    assert!(
-        state.contains("water the beds") && !state.contains("answer briefly"),
-        "{state}"
-    );
-    let plain: FrameAnswer = vault.owner(verbs::FRAME_PEEK, &asked("a look", &one), home());
-    assert_eq!(plain.view, None);
-    let text = plain.plain.state_text;
-    let (manner, mine) = (text.find("answer briefly"), text.find("water the beds"));
-    assert!(
-        manner.is_some() && manner < mine,
-        "one who does not know of a prefix has it first: {text}"
-    );
-}
+    assert!(prefix.contains("answer briefly") && !prefix.contains("water the beds"));
+    assert!(state.contains("water the beds") && !state.contains("answer briefly"));
 
-#[test]
-fn a_plain_read_of_a_kept_frame_answers_what_its_build_did_the_prefix_with_it() {
-    let mut vault = vault(&[]);
-    let one = note(&mut vault, "the first turn", home());
-    let manner = words("manner", "answer briefly").with(FieldValue::Placement(Placement::Prefix));
-    edited(
-        &mut vault,
-        vec![first(manner), first(words("mine", "water the beds"))],
-    );
-    let built: FrameAnswer = vault.owner(verbs::FRAME_BUILD, &asked("one", &one), home());
-    let kept = FrameRef {
-        run: run(),
-        frame: built.plain.frame.expect("kept"),
-    };
-    let read: FrameAnswer = vault.owner(verbs::FRAME_READ, &kept, home());
-    let text = &read.plain.state_text;
-    let (manner, mine) = (text.find("answer briefly"), text.find("water the beds"));
-    assert!(manner.is_some() && manner < mine, "{text}");
+    let plain = asked("plain", &one);
+    let built: FrameAnswer = vault.owner(verbs::FRAME_BUILD, &plain, home());
+    let peek: FrameAnswer = vault.owner(verbs::FRAME_PEEK, &plain, home());
+    assert_eq!(peek.view, None);
+    let text = &peek.plain.state_text;
+    assert!(text.find("answer briefly").unwrap() < text.find("water the beds").unwrap());
+    assert_eq!(built.plain.state_text, *text);
+    let read: FrameAnswer = vault.owner(verbs::FRAME_READ, &kept(&built.plain), home());
     assert_eq!(read, built);
-    let peeked: FrameAnswer = vault.owner(verbs::FRAME_PEEK, &asked("one", &one), home());
-    assert_eq!(*text, peeked.plain.state_text);
 }
 
 #[test]
@@ -199,11 +163,7 @@ fn a_kept_frame_says_why_it_was_so_after_the_settings_moved_and_to_nobody_once_a
     let mut vault = vault(&[]);
     let pinned = note(&mut vault, "the pinned bed", home());
     let one = note(&mut vault, "the first turn", home());
-    let pin = PinArgs {
-        row: pinned.clone(),
-        reason: "read it first".into(),
-    };
-    let _: Pinned = vault.owner(verbs::PIN_PUT, &pin, home());
+    pin(&mut vault, &pinned, "read it first", home());
     // Longer than a board had room for: 1,500 tokens asked, and some 1,300 of them used.
     let long = "a row of beans. ".repeat(330);
     let sized = words("mine", &long).with(FieldValue::Size(Size::Tokens(1500)));
@@ -242,10 +202,7 @@ fn a_kept_frame_says_why_it_was_so_after_the_settings_moved_and_to_nobody_once_a
     assert!(cut.plain.rendered_tokens <= 400);
 
     let explain = FrameReadCall {
-        plain: FrameRef {
-            run: run(),
-            frame: built.plain.frame.expect("kept"),
-        },
+        plain: kept(&built.plain),
         explain: Some(Explain::Frame),
     };
     let read: FrameAnswer = vault.owner(verbs::FRAME_READ, &explain, home());

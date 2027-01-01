@@ -15,7 +15,8 @@ use core_pack_api::rows::scope::{Place, Window};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, RowKey, Shape};
 use core_pack_api::{BodyForm, CompiledBody, Declaration, VerbDecl, Version};
 use pack_context_board::forms::{
-    Cell, CellValue, Count, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form,
+    Cell, CellValue, Count, Frame, FrameRef, FrameSection, Part, SectionAnswer, SectionRequest,
+    TypedRow, names as form,
 };
 use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::port;
@@ -205,7 +206,23 @@ pub fn pin(vault: &mut Vault, row: &RowKey, reason: &str, place: Place) {
     let _: Pinned = vault.owner(pack_context_board::verbs::PIN_PUT, &pin, place);
 }
 
-pub fn drop_frame(vault: &mut Vault, frame: &pack_context_board::forms::FrameRef) {
+pub fn kept(frame: &Frame) -> FrameRef {
+    FrameRef {
+        run: run(),
+        frame: frame.frame.expect("a kept frame"),
+    }
+}
+
+#[track_caller]
+pub fn section<'a>(frame: &'a Frame, key: &str) -> &'a FrameSection {
+    frame
+        .sections
+        .iter()
+        .find(|s| s.key == key)
+        .unwrap_or_else(|| panic!("missing {key} in {frame:?}"))
+}
+
+pub fn drop_frame(vault: &mut Vault, frame: &FrameRef) {
     use pack_context_board::verbs::FRAME_DROP;
     let answer = vault.owner_answer(FRAME_DROP, frame, home());
     vault.done_or_confirmed(answer, &FRAME_DROP);

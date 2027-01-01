@@ -1,14 +1,14 @@
 //! A real board through the Gate. The shelf reads only the caller's notes.
 
 use crate::fixtures::TEST;
-use crate::set_up::{Fills, LEDGE, SHELF, drop_frame, home, lines, note, pin, rows_in, run, step, vault};
+use crate::set_up::{Fills, LEDGE, SHELF, home, kept, lines, note, pin, rows_in, run, section, step, vault};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{
-    BuildArgs, Frame, FrameRef, FrameSection, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, Pinned,
+    BuildArgs, Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, Pinned,
     RowsCut, SectionView,
 };
 use pack_context_board::verbs::{FRAME_BUILD, FRAME_PEEK};
@@ -17,15 +17,6 @@ use proofs_host::{Vault, refused};
 
 fn state(v: &mut Vault, verb: Name, label: &str) -> Frame {
     v.owner(verb, &step(label, Part::State, Some(SHELF)), home())
-}
-
-fn kept(frame: &Frame) -> FrameRef {
-    FrameRef { run: run(), frame: frame.frame.expect("a kept frame") }
-}
-
-#[track_caller]
-fn section<'a>(frame: &'a Frame, key: &str) -> &'a FrameSection {
-    frame.sections.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing {key} in {frame:?}"))
 }
 
 fn fold_shelf(v: &mut Vault) {
@@ -172,21 +163,6 @@ fn a_long_text_cell_is_cut_to_a_preview_and_a_section_with_a_row_over_the_ceilin
     assert_eq!(rows_in(&mut v, &kinds::FRAME), 1);
     v.erase(&seeds, home());
     assert_eq!(rows_in(&mut v, &kinds::FRAME), 0);
-}
-
-#[test]
-fn a_drop_of_a_frame_takes_its_row_and_makes_the_layout_edits_its_build_applied_wait_again() {
-    let mut v = vault(&[(SHELF, Fills::Notes)]);
-    note(&mut v, "buy seeds for the tomatoes", home());
-    fold_shelf(&mut v);
-    let built = state(&mut v, FRAME_BUILD, "one");
-    let view = |frame: &Frame| section(frame, "shelf").view;
-    assert_eq!(view(&built), SectionView::Folded);
-    assert_eq!(view(&state(&mut v, FRAME_PEEK, "peek")), SectionView::Folded);
-    drop_frame(&mut v, &kept(&built));
-    assert_eq!(rows_in(&mut v, &kinds::FRAME), 0);
-    assert_eq!(view(&state(&mut v, FRAME_PEEK, "after")), SectionView::Full);
-    assert_eq!(view(&state(&mut v, FRAME_BUILD, "two")), SectionView::Folded);
 }
 
 #[test]

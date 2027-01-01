@@ -1,12 +1,10 @@
 //! Read a JSON layout edit through the live door and compare its JSON and postcard answers.
 use crate::fixtures::home;
-use host_node::door::{ask, door_in};
+use host_node::door::{ask, bind_door, door_in};
 use pack_context_board::forms::{LayoutStaged, names};
 use pack_context_board::verbs;
-use proofs_host::{Build, program::wait_within};
+use proofs_host::Build;
 use serde_json::json;
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
 
 #[test]
 fn the_door_reads_a_layout_edit_as_json_and_answers_the_staged_count() {
@@ -26,12 +24,10 @@ fn the_door_reads_a_layout_edit_as_json_and_answers_the_staged_count() {
         });
     let mut vault = crate::support::installed(build);
     let door = door_in(&vault.machine.keys());
+    let listener = bind_door(&door).unwrap();
     let client = std::thread::spawn({
         let door = door.clone();
         move || {
-            wait_within(Duration::from_secs(30), "board door", || {
-                UnixStream::connect(&door).ok()
-            });
             let params = json!({
                 "verb":verbs::LAYOUT_SET.as_str(),
                 "args":{"edits":[{"Share":{"section":"tasks","percent":10}}]},
@@ -43,7 +39,10 @@ fn the_door_reads_a_layout_edit_as_json_and_answers_the_staged_count() {
             answer.expect("the door answers the call")
         }
     });
-    vault.host().serve(&door).expect("serve until stop");
+    vault
+        .host()
+        .serve_with_prebound_door(&door, listener, None)
+        .expect("serve until stop");
     let answer = client.join().unwrap();
     let result = &answer["result"];
     assert_eq!(result["answer"], "done", "{answer}");
