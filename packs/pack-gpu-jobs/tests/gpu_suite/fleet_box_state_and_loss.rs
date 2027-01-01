@@ -1,7 +1,7 @@
 //! Rental history and cooldowns through the pack's own verbs.
 use crate::laboratory::{
-    BOX as RENTAL, Backend, STAND_IN as PROVIDER, bytes, end as ended, facts, frame, id, named,
-    order_of, passes, pin as workload_pin, rent, seen_at, serving, switch,
+    BOX as RENTAL, Backend, STAND_IN as PROVIDER, bytes, cancel_at, end as ended, facts, frame, id,
+    named, order_of, passes, pin as workload_pin, rent, seen_at, serving, switch,
 };
 use crate::seats::{Seats, denied, place};
 use core_gate::types::CallAnswer;
@@ -281,13 +281,16 @@ fn rented(answer: CallAnswer) -> Id {
     made.box_id
 }
 
-fn page(v: &mut Vault, since: Option<Moment>) -> BoxPage {
-    let ask = HistoryAsk {
+fn history(since: Option<Moment>) -> HistoryAsk {
+    HistoryAsk {
         since,
         offset: 0,
         limit: 100,
-    };
-    let page: BoxPage = v.owner(HISTORY, &ask, place());
+    }
+}
+
+fn page(v: &mut Vault, since: Option<Moment>) -> BoxPage {
+    let page: BoxPage = v.owner(HISTORY, &history(since), place());
     assert_eq!(page.next, None);
     page
 }
@@ -386,11 +389,7 @@ fn account_page_and_loss() {
 
     // Account status crosses facets, individual boxes do not.
     rent::accounts(&mut v, &[line], &[near, far]);
-    let ask = HistoryAsk {
-        limit: 100,
-        ..Default::default()
-    };
-    let told: BoxPage = v.owner(HISTORY, &ask, inside());
+    let told: BoxPage = v.owner(HISTORY, &history(None), inside());
     assert!(told.accounts.iter().all(|seen| seen.boxes.is_empty()));
     assert!(account(&told, near).last_success >= Some(whole_at));
     assert_eq!(account(&told, far).operation_error, Some(failed.clone()));
@@ -412,12 +411,7 @@ fn account_page_and_loss() {
         p.seen(mine[5].0).state = Err(LINE_DOWN);
         p.sweeps[0].2.truncate(1);
     }
-    let cancel = CancelArgs {
-        order: mine[1].1,
-        why: words::STOPPED,
-        key: None,
-    };
-    let _: OrderOutcome = v.owner(verbs::ORDER_CANCEL, &cancel, place());
+    cancel_at(&mut v, mine[1].1, place());
     passes(&mut v, 2);
 
     let after = page(&mut v, Some(since));
@@ -482,11 +476,7 @@ fn account_page_and_loss() {
     let guest = v.let_in("Guest", None);
     let holder = Holder::person(guest.person);
     v.give(holder, None, &[HISTORY], Reach::At(elsewhere));
-    let ask = HistoryAsk {
-        limit: 100,
-        ..Default::default()
-    };
-    let told: BoxPage = v.done_by(Some(guest.key), HISTORY, &ask, elsewhere);
+    let told: BoxPage = v.done_by(Some(guest.key), HISTORY, &history(None), elsewhere);
     assert!(told.accounts.is_empty());
 
     for (_, order) in &mine {

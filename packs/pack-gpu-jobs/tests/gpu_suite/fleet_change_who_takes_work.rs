@@ -317,6 +317,12 @@ impl Rig {
         seen.entries
     }
 
+    #[track_caller]
+    fn reject_stale_clear(&mut self, args: &ClearIncidentArgs) {
+        let answer = self.home.owner_answer(CLEAR_INCIDENT, args, world());
+        assert_eq!(refused(answer).word, INCIDENT_STALE);
+    }
+
     fn clear(&mut self, args: &ClearIncidentArgs) -> ClearIncidentOutcome {
         let cleared: ClearIncidentOutcome = self.home.owner(CLEAR_INCIDENT, args, world());
         assert_eq!(cleared.target, args.target);
@@ -409,23 +415,15 @@ fn clear_matches_incident() {
         Moment(first.0.saturating_sub(1)),
         Moment(r.home.now() + 60_000),
     ] {
-        let stale = ClearIncidentArgs {
+        r.reject_stale_clear(&ClearIncidentArgs {
             clear_at: Some(at),
             ..clear.clone()
-        };
-        assert_eq!(
-            refused(r.home.owner_answer(CLEAR_INCIDENT, &stale, world())).word,
-            INCIDENT_STALE
-        );
+        });
     }
-    let wrong = ClearIncidentArgs {
+    r.reject_stale_clear(&ClearIncidentArgs {
         incident: id("wrong"),
         ..clear.clone()
-    };
-    assert_eq!(
-        refused(r.home.owner_answer(CLEAR_INCIDENT, &wrong, world())).word,
-        INCIDENT_STALE
-    );
+    });
     r.advance(5_000);
     let cleared = r.clear(&clear);
     assert_eq!(r.serve_and_launch().len(), 1);
@@ -436,10 +434,7 @@ fn clear_matches_incident() {
     let latest = observed(&r.incidents(&[], log_place())[0], second);
     assert_ne!(latest.incident, clear.incident);
     r.advance(10_000);
-    assert_eq!(
-        refused(r.home.owner_answer(CLEAR_INCIDENT, &clear, world())).word,
-        INCIDENT_STALE
-    );
+    r.reject_stale_clear(&clear);
     r.clear(&latest);
 
     let leased = r.rent_node();
@@ -524,10 +519,7 @@ fn machine_acting_alone_and_foreign_slot_refused() {
     };
     let answer = r.node.as_this_machine(SWITCH_ACK, &stale, log_place());
     assert_eq!(refused(answer).word, SWITCH_STALE);
-    r.serve_node();
-    r.place();
-    r.serve_node();
-    assert!(r.scope.asked("launch", node).is_empty());
+    assert!(r.serve_and_launch().is_empty());
 }
 
 fn incident(target: IncidentTarget, at: u64, salt: &[u8]) -> IncidentRecord {
@@ -590,15 +582,19 @@ fn requested(mode: SwitchMode) -> (SwitchRequestRow, SwitchAckRow) {
     (request, ack)
 }
 
+fn proof_of_clear(incident: Id, cleared_at: Moment) -> IncidentClear {
+    IncidentClear {
+        incident,
+        cleared_at,
+        clear_act: id("clear"),
+        cleared_by: id("owner"),
+    }
+}
+
 #[test]
 fn record_trip_preserves_prior_clear_on_duplicate_incident_id() {
     let trip = incident(IncidentTarget::machine(id("node")), 100, b"one");
-    let proof = IncidentClear {
-        incident: trip.incident,
-        cleared_at: Moment(200),
-        clear_act: id("clear"),
-        cleared_by: id("owner"),
-    };
+    let proof = proof_of_clear(trip.incident, Moment(200));
     let cleared = apply_clear(&trip, trip.tripped_at, proof, Moment(250)).unwrap();
     assert!(!is_active(&cleared));
     let duplicate = record_trip(Some(&cleared), trip);
@@ -626,12 +622,7 @@ proptest! {
             prop_assert_eq!(action, Err(INCIDENT_STALE));
         } else {
             prop_assert_eq!(action, Ok(()));
-            let proof = IncidentClear {
-                incident: expected,
-                cleared_at: Moment(stamp),
-                clear_act: id("clear"),
-                cleared_by: id("owner"),
-            };
+            let proof = proof_of_clear(expected, Moment(stamp));
             let cleared = apply_clear(&trip, observed, proof, Moment(now)).unwrap();
             prop_assert!(!is_active(&cleared));
             let newer = record_trip(Some(&cleared), incident(target, t1 + 1, b"two"));

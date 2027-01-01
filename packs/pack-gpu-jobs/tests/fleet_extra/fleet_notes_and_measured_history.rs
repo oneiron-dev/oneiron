@@ -23,35 +23,31 @@ fn rows(rig: &mut Rig) -> Vec<(RowKey, Row)> {
 }
 
 fn note(order: Id, attempt: Option<u16>, about: NoteAbout, text: &str, replay: &str) -> NoteArgs {
-    let (text, replay) = (text.into(), id(replay));
     NoteArgs {
         order,
         attempt,
         about,
-        text,
-        replay,
+        text: text.into(),
+        replay: id(replay),
     }
 }
 
-fn peaks(ram_mib: u64, power_mw: Option<u64>, temperature_c: Option<u32>) -> Peaks {
-    let (ram_mib, vram_mib) = (Some(ram_mib), None);
+fn peaks(ram_mib: u64, power_mw: Option<u64>, temperature_c: Option<u64>) -> Peaks {
     Peaks {
-        ram_mib,
-        vram_mib,
-        power_mw: power_mw.map(|n| n as _),
-        temperature_c: temperature_c.map(|n| n as _),
+        ram_mib: Some(ram_mib),
+        vram_mib: None,
+        power_mw,
+        temperature_c,
     }
 }
 
 fn sampled(key: Id, peaks: Peaks, samples: u32, first: u64, last: u64) -> Sampled {
-    let samples = NonZeroU32::new(samples).unwrap();
-    let (first, last) = (Moment(first), Moment(last));
     Sampled {
         key,
         peaks,
-        samples,
-        first,
-        last,
+        samples: NonZeroU32::new(samples).unwrap(),
+        first: Moment(first),
+        last: Moment(last),
     }
 }
 
@@ -136,32 +132,28 @@ fn progress_and_outcome() {
     );
 }
 
-fn ats(pages: &[HistoryPage]) -> Vec<HistoryAt> {
-    let entries = pages.iter().flat_map(|page| &page.entries);
-    entries.map(|entry| entry.at).collect()
-}
-
 fn pages(
-    ask: &HistoryAsk,
+    mut ask: HistoryAsk,
     mut read: impl FnMut(&HistoryAsk) -> HistoryPage,
 ) -> (Vec<HistoryAt>, Vec<usize>) {
-    let mut pages = vec![read(ask)];
-    while let Some(next) = pages.last().and_then(|page| page.next) {
-        let after = Some(next);
-        pages.push(read(&HistoryAsk {
-            after,
-            ..ask.clone()
-        }));
+    let mut events = Vec::new();
+    let mut sizes = Vec::new();
+    loop {
+        let page = read(&ask);
+        sizes.push(page.entries.len());
+        events.extend(page.entries.into_iter().map(|entry| entry.at));
+        let Some(next) = page.next else {
+            return (events, sizes);
+        };
+        ask.after = Some(next);
     }
-    (
-        ats(&pages),
-        pages.iter().map(|page| page.entries.len()).collect(),
-    )
 }
 
 fn counted(ask: HistoryAsk, count: u32) -> HistoryAsk {
-    let count = Some(count);
-    HistoryAsk { count, ..ask }
+    HistoryAsk {
+        count: Some(count),
+        ..ask
+    }
 }
 
 /// Runs of one moment on two machines, three of them where Bea is no member: whole pages in one order, the filters
@@ -191,7 +183,7 @@ fn measured_log_pages() {
     rig.place();
     rig.serve();
 
-    let (all, sizes) = pages(&merged(), |ask| rig.history(ask));
+    let (all, sizes) = pages(merged(), |ask| rig.history(ask));
     assert_eq!(sizes, [30, 6], "thirty merged by default");
     assert!(all.is_sorted_by_key(|at| (
         Reverse(at.at),
@@ -200,10 +192,10 @@ fn measured_log_pages() {
         at.attempt,
         at.event
     )));
-    let small = pages(&counted(merged(), 7), |ask| rig.history(ask));
+    let small = pages(counted(merged(), 7), |ask| rig.history(ask));
     assert_eq!(small, (all.clone(), vec![7, 7, 7, 7, 7, 1]));
     let local = HistoryAsk::default();
-    let (at_home, sizes) = pages(&local, |ask| rig.history(ask));
+    let (at_home, sizes) = pages(local.clone(), |ask| rig.history(ask));
     assert_eq!(sizes, [20, 5], "twenty local by default");
     assert!(at_home.iter().all(|at| at.machine == Some(home)));
     let on_node = rig.node.as_this_machine(HISTORY, &local, world());
@@ -212,16 +204,19 @@ fn measured_log_pages() {
     assert_eq!(machines.collect::<Vec<_>>(), [Some(node); 11]);
 
     // Bea's pages are as full as if the others' runs were not there, and a cursor laid on one of those tells nothing.
-    let (shown, sizes) = pages(&merged(), |ask| rig.history_of(&bea, ask, a));
+    let (shown, sizes) = pages(merged(), |ask| rig.history_of(&bea, ask, a));
     assert_eq!(sizes, [30, 3]);
     let hidden = all.iter().position(|at| !shown.contains(at)).unwrap();
     let before = all[..hidden].last().copied();
     let [laid, own] = [Some(all[hidden]), before].map(|after| {
         let ask = HistoryAsk { after, ..merged() };
         let page = rig.history_of(&bea, &counted(ask, 2), a);
-        (ats(&[page]), after.is_some())
+        page.entries
+            .into_iter()
+            .map(|entry| entry.at)
+            .collect::<Vec<_>>()
     });
-    assert_eq!(laid.0, own.0);
+    assert_eq!(laid, own);
     let his = rig.history_of(&cid, &merged(), b);
     let sources = his.sources.iter().map(|one| one.machine);
     assert_eq!(
@@ -231,7 +226,7 @@ fn measured_log_pages() {
 
     let who = Some(bea.person.0);
     let by_her = HistoryAsk { who, ..merged() };
-    assert_eq!(pages(&counted(by_her, 1), |ask| rig.history(ask)).1, [1, 1]);
+    assert_eq!(pages(counted(by_her, 1), |ask| rig.history(ask)).1, [1, 1]);
     let by_key = HistoryAsk { key, ..merged() };
     let of_her_key = HistoryAsk {
         who,
@@ -258,8 +253,18 @@ fn measured_log_pages() {
     }
     let none = refused(rig.home.owner_answer(HISTORY, &counted(merged(), 0), a));
     assert_eq!(none.word, words::INPUT_UNREADABLE);
-    let whole = pages(&counted(merged(), 257), |ask| rig.history(ask));
+    let whole = pages(counted(merged(), 257), |ask| rig.history(ask));
     assert_eq!(whole, (all, vec![36]), "a page is as long as it is asked");
+}
+
+fn finish_run(rig: &mut Rig, order: Id, attempt: u16, occupied_ms: u64) {
+    rig.place();
+    rig.serve();
+    let key = rig.key(order, attempt);
+    rig.scope
+        .end(rig.node_id, key, words::EXITED, Some(0), occupied_ms);
+    rig.serve();
+    rig.place();
 }
 
 #[test]
@@ -306,12 +311,7 @@ fn a_run_is_told_with_all_that_is_kept_of_it() {
     rig.later(31_000);
     rig.report(&[], Vec::new());
     rig.publish();
-    rig.place();
-    rig.serve();
-    let again = rig.key(order, 2);
-    rig.scope.end(node, again, words::EXITED, Some(0), 7_000);
-    rig.serve();
-    rig.place();
+    finish_run(&mut rig, order, 2, 7_000);
     let (one, two) = (rig.run(order, 1), rig.run(order, 2));
     assert_eq!(one.end, Some(end(words::EXITED, Some(3), 100_000)));
     assert_eq!(two.end, Some(end(words::EXITED, Some(0), 7_000)));
@@ -357,12 +357,7 @@ fn a_late_an_absent_and_a_lost_part_differ() {
     rig.serve();
     let keyed = (rig.asked("done", node, a), b"run-1".to_vec());
     let OrderOutcome { order, .. } = rig.home.owner(verbs::ORDER_PLACE, &keyed, a);
-    rig.place();
-    rig.serve();
-    let key = rig.key(order, 1);
-    rig.scope.end(node, key, words::EXITED, Some(0), 5_000);
-    rig.serve();
-    rig.place();
+    finish_run(&mut rig, order, 1, 5_000);
     let key = Some(keyed.1);
     let by_key = HistoryAsk { key, ..merged() };
     let state = |page: &HistoryPage, machine: Id| {

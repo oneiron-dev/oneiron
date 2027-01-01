@@ -177,10 +177,9 @@ impl Rig {
     }
 }
 
-fn fate_of(trees: &[Listed], name: &str) -> Fate {
-    let key = cache::key(name);
+fn fate_of(trees: &[Listed], key: Id) -> Fate {
     let listed: Vec<_> = trees.iter().filter(|t| t.tree.key == key).collect();
-    assert_eq!(listed.len(), 1, "{name} is listed once");
+    assert_eq!(listed.len(), 1, "{key:?} is listed once");
     listed[0].fate
 }
 
@@ -257,7 +256,10 @@ fn cache_plan_and_prune() {
         (tied[1], Why::Pressure),
     ];
     assert_eq!(picks_on(&dry.plan, "one"), first);
-    assert_eq!(fate_of(&list.trees, "mid"), Fate::Stays(Keep::Room));
+    assert_eq!(
+        fate_of(&list.trees, cache::key("mid")),
+        Fate::Stays(Keep::Room)
+    );
     let one = volume(&list.volumes, "one");
     assert_eq!((one.charge, one.goes), (170 * MIB, 80 * MIB));
     assert_eq!((one.cap, one.shortfall), (100 * MIB, 0));
@@ -296,7 +298,10 @@ fn cache_plan_and_prune() {
     assert!(hers.scoped && hers.count == 5 && hers.request.is_none());
     let one = volume(&hers.volumes, "one");
     assert_eq!((one.charge, one.goes), (90 * MIB, 10 * MIB));
-    assert_eq!(fate_of(&hers.trees, "old"), Fate::Stays(Keep::Room));
+    assert_eq!(
+        fate_of(&hers.trees, cache::key("old")),
+        Fate::Stays(Keep::Room)
+    );
     let prune = |ask| Prune {
         machine: whole.0,
         ask,
@@ -380,58 +385,72 @@ fn live_cache_survives() {
     let (a, b) = (lane("a"), lane("b"));
     let mut rig = Rig::open(0);
     let now = rig.home.now();
-    let old = |name| tree(name, 10, now - 2 * DAY);
     let (first, second) = (
         rig.order(a, "wanted here", true),
         rig.order(b, "wanted there", true),
     );
-    let trees = vec![
-        Tree {
-            live: 1,
-            ..old("live")
-        },
-        Tree {
-            bookings: 1,
-            ..old("booked")
-        },
-        Tree {
-            stage: Stage::Filling,
-            ..old("filling")
-        },
-        tree("used lately", 10, now - HOUR),
-        Tree {
-            made_at: Moment(now - HOUR),
-            ..old("made lately")
-        },
-        Tree {
-            kept: true,
-            ..old("model")
-        },
-        Tree {
-            charge: None,
-            ..old("unmeasured")
-        },
-        old("wanted here"),
-        old("wanted there"),
-        old("free"),
+    let old = |name| tree(name, 10, now - 2 * DAY);
+    let protected = [
+        (
+            Tree {
+                live: 1,
+                ..old("live")
+            },
+            Keep::Live,
+        ),
+        (
+            Tree {
+                bookings: 1,
+                ..old("booked")
+            },
+            Keep::Booked,
+        ),
+        (
+            Tree {
+                stage: Stage::Filling,
+                ..old("filling")
+            },
+            Keep::Filling,
+        ),
+        (tree("used lately", 10, now - HOUR), Keep::Protected),
+        (
+            Tree {
+                made_at: Moment(now - HOUR),
+                ..old("made lately")
+            },
+            Keep::Protected,
+        ),
+        (
+            Tree {
+                kept: true,
+                ..old("model")
+            },
+            Keep::Protected,
+        ),
+        (
+            Tree {
+                charge: None,
+                ..old("unmeasured")
+            },
+            Keep::Unmeasured,
+        ),
+        (old("wanted here"), Keep::Wanted),
+        (old("wanted there"), Keep::Wanted),
     ];
-    let roots = |trees: &[Tree]| vec![root("a1", "one", a, trees.to_vec())];
-    rig.report(roots(&trees));
+    let trees = protected
+        .iter()
+        .map(|(tree, _)| tree.clone())
+        .chain([old("free")])
+        .collect();
+    rig.report(vec![root("a1", "one", a, trees)]);
 
-    // No room at all is allowed, and still nothing goes that anyone holds, in this lane or another.
     let plan = rig.ask(Ask::MakeRoom).unwrap().plan;
-    for (name, keep) in [
-        ("live", Keep::Live),
-        ("booked", Keep::Booked),
-        ("filling", Keep::Filling),
-        ("used lately", Keep::Protected),
-        ("made lately", Keep::Protected),
-        ("model", Keep::Protected),
-        ("unmeasured", Keep::Unmeasured),
-        ("wanted here", Keep::Wanted),
-        ("wanted there", Keep::Wanted),
-    ] {
-        assert_eq!(fate_of(&plan.trees, name), Fate::Stays(keep), "{name}");
+    for (tree, keep) in protected {
+        assert_eq!(
+            fate_of(&plan.trees, tree.key),
+            Fate::Stays(keep),
+            "{tree:?}"
+        );
     }
     let [free] = plan.picks.as_slice() else {
         panic!("one tree is free: {:?}", plan.picks);
@@ -483,9 +502,9 @@ fn a_request_is_checked_again_at_service() {
     let a = lane("a");
     let mut rig = Rig::open(0);
     let long_ago = rig.home.now() - 2 * DAY;
+    let free = || tree("free", 10, long_ago);
     let roots = |tree: Tree| vec![root("a1", "one", a, vec![tree])];
-    let free = tree("free", 10, long_ago);
-    rig.report(roots(free.clone()));
+    rig.report(roots(free()));
     let ask = |rig: &mut Rig| {
         let picks = rig.ask(Ask::MakeRoom).unwrap().plan.picks;
         rig.sync();
@@ -505,17 +524,17 @@ fn a_request_is_checked_again_at_service() {
 
     let used = Tree {
         last_use: Moment(long_ago + 1),
-        ..free.clone()
+        ..free()
     };
     let made_again = Tree {
         generation: 2,
-        ..free.clone()
+        ..free()
     };
     for other in [used, made_again] {
         rig.report(roots(other));
         assert_eq!(rig.check(&again), Err(Skip::Changed));
     }
-    rig.report(roots(free.clone()));
+    rig.report(roots(free()));
     assert_eq!(rig.check(&again), Ok(()));
 
     // The Owner's Settings of now hold, not those of the request.
@@ -532,38 +551,36 @@ fn a_request_is_checked_again_at_service() {
         execution(&mut rig, value);
         assert_eq!(rig.check(&again), Err(Skip::Paused), "{value}");
     }
-    rig.report(roots(free.clone()));
+    rig.report(roots(free()));
     assert_eq!(rig.ask_refused(Ask::MakeRoom), words::EXECUTION_OFF);
     execution(&mut rig, "on");
     assert_eq!(rig.check(&again), Ok(()));
 
     let before = rig.stamp.clone();
     rig.stamp.membership += 1;
-    rig.report(roots(free.clone()));
+    rig.report(roots(free()));
     assert_eq!(rig.check(&again), Err(Skip::Withdrawn));
     let last = ask(&mut rig);
     // A request does not outlive two cadences, however fresh the report.
     rig.home.machine.later(2 * HOUR);
     assert_eq!(rig.check(&last), Err(Skip::Stale));
-    rig.report(roots(free.clone()));
+    rig.report(roots(free()));
     assert_eq!(rig.check(&last), Err(Skip::Withdrawn));
 
     // Only the machine reports, forwards, and nothing twice. Only the Schedule maintains.
-    let sample = rig.next_sample(roots(free.clone()));
+    let sample = rig.next_sample(roots(free()));
     let forged = refused(rig.home.owner_answer(REPORT, &sample, vault_place()));
     assert_eq!(forged.word, WRONG_MACHINE);
     let mut tell = |sample: &Sample| {
         let told = rig.node.as_this_machine(REPORT, sample, vault_place());
         refused(told).word
     };
-    let twice = Sample {
-        roots: [roots(free.clone()), roots(free.clone())].concat(),
-        ..sample.clone()
-    };
-    assert_eq!(tell(&twice), words::INPUT_UNREADABLE);
+    let mut invalid = sample.clone();
+    invalid.roots.extend(sample.roots.clone());
+    assert_eq!(tell(&invalid), words::INPUT_UNREADABLE);
     let back = Sample {
         stamp: before,
-        ..sample.clone()
+        ..sample
     };
     assert_eq!(tell(&back), OLD_SAMPLE);
     let maintain = refused(rig.home.owner_answer(MAINTAIN, &(), vault_place()));

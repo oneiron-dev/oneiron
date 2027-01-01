@@ -14,7 +14,7 @@ use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, pack_holder};
-use core_pack_api::decls::setting::{Value, place_key};
+use core_pack_api::decls::setting::{SettingPlace, Value, place_key};
 use core_pack_api::gate_facts::{
     self, CallOutcomeAnswer, CallOutcomeRequest, EffectMoneyRequest, HoldsPowerAnswer,
     HoldsPowerRequest, MeterBookingAnswer, MeterBookingRequest, MeterSettlementRequest,
@@ -186,48 +186,50 @@ const PLAN_ROLE_KEY: &str = "detached.easy";
 const CEILING_MS: u64 = 120_000;
 
 fn set_carry(v: &mut Vault, room: Id, lead: Id) -> Id {
-    let job = Value::Map(
-        [
-            ("via".into(), Value::Text("ticket".into())),
-            ("accepts".into(), texts(&["job"])),
-        ]
-        .into(),
-    );
+    let job = Value::Map(BTreeMap::from([
+        ("via".into(), Value::Text("ticket".into())),
+        ("accepts".into(), texts(&["job"])),
+    ]));
     let handlers = Value::Map([("job".into(), job)].into());
-    let entry = Value::Map(
-        [
-            ("room".into(), Value::Text(room.to_hex())),
-            ("lead".into(), Value::Text(lead.to_hex())),
-            ("handlers".into(), handlers),
-        ]
-        .into(),
-    );
+    let entry = Value::Map(BTreeMap::from([
+        ("room".into(), Value::Text(room.to_hex())),
+        ("lead".into(), Value::Text(lead.to_hex())),
+        ("handlers".into(), handlers),
+    ]));
     let carry = Value::Map([(place_key(&place()), entry)].into());
     let ans = v.set_signed(None, talk::keys::CARRY, carry);
     let (_, receipt) = done(ans, &setting::SET);
     receipt.acts[0].id()
 }
 
-fn make_plan_v1_job(s: &mut Seats, tag: &str, catalogue: &Catalogue) -> Job {
-    let selection = catalogue.select(s, PLAN_ROLE, PLAN_ROLE_KEY.into(), CEILING_MS);
-    let input_hash = file_hash(tag.as_bytes());
-    let entry = "bin/run";
-    let input = "data.bin";
-    let machine = s.v.this_machine().id;
-    let hash = file_hash(entry.as_bytes());
-    let mut job = s.job_with(s.lead, s.grant, tag, false, |pin| {
-        *pin = unit(entry, hash, (input, input_hash), 5_000);
-    });
-    selection.put_in(&mut job.ticket);
-    job.ticket.deliverable = "RESULT".into();
-    job.ticket.verdict_file = "VERDICT".into();
-    job.ticket.budget = CEILING_MS.div_ceil(1_000);
-    job.ticket.entry = entry.into();
-    job.ticket.inputs = vec![(input.into(), input_hash)];
-    job.ticket.order.cutoff_ms = Some(CEILING_MS);
-    job.ticket.order.limits.machines = vec![machine];
-    job.ticket.order.wishes.machine = Some(machine);
-    job
+impl Catalogue {
+    fn plan_job(&self, s: &mut Seats, tag: &str) -> Job {
+        let selection = self.select(s, PLAN_ROLE, PLAN_ROLE_KEY.into(), CEILING_MS);
+        let input_hash = file_hash(tag.as_bytes());
+        let entry = "bin/run";
+        let input = "data.bin";
+        let machine = s.v.this_machine().id;
+        let hash = file_hash(entry.as_bytes());
+        let mut job = s.job_with(s.lead, s.grant, tag, false, |pin| {
+            *pin = unit(entry, hash, (input, input_hash), 5_000);
+        });
+        selection.put_in(&mut job.ticket);
+        job.ticket.deliverable = "RESULT".into();
+        job.ticket.verdict_file = "VERDICT".into();
+        job.ticket.budget = CEILING_MS.div_ceil(1_000);
+        job.ticket.entry = entry.into();
+        job.ticket.inputs = vec![(input.into(), input_hash)];
+        job.ticket.order.cutoff_ms = Some(CEILING_MS);
+        job.ticket.order.limits.machines = vec![machine];
+        job.ticket.order.wishes.machine = Some(machine);
+        job
+    }
+
+    fn authorized_plan(&self, s: &mut Seats, tag: &str) -> Job {
+        let job = self.plan_job(s, tag);
+        s.authorize(s.lead, &job);
+        job
+    }
 }
 
 fn scope_launch_body(key: Id) -> Vec<u8> {
@@ -355,33 +357,46 @@ fn launch_meter(
     quote_calls
 }
 
-fn write_ticket(s: &mut Seats, verb: Name, at: Place, tag: &str) -> RowKey {
-    s.v.done_by(Some(s.lead.key), verb, &id(tag), at)
-}
+impl Seats {
+    fn write_ticket(&mut self, verb: Name, at: Place, tag: &str) -> RowKey {
+        self.v.done_by(Some(self.lead.key), verb, &id(tag), at)
+    }
 
-fn shortage(
-    s: &mut Seats,
-    verb: Name,
-    at: Place,
-    ticket_key: &RowKey,
-    effect: Id,
-    body: Vec<u8>,
-) -> bool {
-    let ask = MeterShortageRequest {
-        effect,
-        ticket_key: ticket_key.clone(),
-        operation: LAUNCH,
-        frame: RequestFrame {
-            host: "linux-scope.host".into(),
-            method: "POST".into(),
-            path: "/scope/launch".into(),
-            body,
-            ..Default::default()
-        },
-    };
-    let fact = Question::Fact(gate_facts::METER_SHORTAGE, ask.encode());
-    let raw: Vec<u8> = s.v.done_by(Some(s.lead.key), verb, &fact, at);
-    MeterShortageAnswer::read(&raw).unwrap().short
+    fn status(&mut self, order: Id) -> OrderStatusSeen {
+        self.call(self.lead, verbs::ORDER_STATUS, &OrderRef { order })
+    }
+
+    #[track_caller]
+    fn porch_cannot_quote(&mut self, key: &RowKey, effect: Id, calls: &AtomicUsize) {
+        let body = scope_launch_body(effect);
+        assert!(!self.shortage(PORCH_GUARDS, place(), key, effect, body));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn shortage(
+        &mut self,
+        verb: Name,
+        at: Place,
+        ticket_key: &RowKey,
+        effect: Id,
+        body: Vec<u8>,
+    ) -> bool {
+        let ask = MeterShortageRequest {
+            effect,
+            ticket_key: ticket_key.clone(),
+            operation: LAUNCH,
+            frame: RequestFrame {
+                host: "linux-scope.host".into(),
+                method: "POST".into(),
+                path: "/scope/launch".into(),
+                body,
+                ..Default::default()
+            },
+        };
+        let fact = Question::Fact(gate_facts::METER_SHORTAGE, ask.encode());
+        let raw: Vec<u8> = self.v.done_by(Some(self.lead.key), verb, &fact, at);
+        MeterShortageAnswer::read(&raw).unwrap().short
+    }
 }
 
 fn no_room(s: &mut Seats, line: LineId, verb: Name, effect: Id) {
@@ -390,7 +405,7 @@ fn no_room(s: &mut Seats, line: LineId, verb: Name, effect: Id) {
 }
 
 fn assert_full(s: &mut Seats, order: Id) {
-    let status: OrderStatusSeen = s.call(s.lead, verbs::ORDER_STATUS, &OrderRef { order });
+    let status = s.status(order);
     assert_eq!(status.reason, Some(words::CAP_FULL));
     assert_eq!(status.blocker.unwrap().word, words::CAP_FULL);
 }
@@ -418,8 +433,9 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
     s.v.install(&routing::declaration());
     s.v.install(&porch);
 
+    let holder = Holder::person(s.lead.person);
     let porch_grant = s.v.grant(
-        Holder::person(s.lead.person),
+        holder,
         None,
         &[
             verbs::ORDER_STATUS,
@@ -439,38 +455,35 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         .tell(machine.id, |facts| facts.scopes.push(UNIT_FORM));
 
     let catalogue = Catalogue::stock(&mut s.v, [PLAN_ROLE_KEY.into()]);
+    let lead = s.lead.person.0;
+    let key = routing::keys::AGENT_MODELS;
+    let power = proofs_host::setting_key_power(&key).expect("key power");
     s.v.give(
-        Holder::person(s.lead.person),
+        holder,
         None,
-        &[
-            setting::SET,
-            proofs_host::setting_key_power(&routing::keys::AGENT_MODELS).expect("key power"),
-            routing::verbs::OFFERS,
-        ],
+        &[setting::SET, power, routing::verbs::OFFERS],
         Reach::Vault,
     );
     let agent_models_set = s.v.set_signed_at(
         Some(s.lead.key),
-        routing::keys::AGENT_MODELS,
-        core_pack_api::decls::setting::SettingPlace::Person(s.lead.person.0),
+        key,
+        SettingPlace::Person(lead),
         texts(&["house/primary"]),
     );
     done(agent_models_set, &setting::SET);
 
-    let carry_act = set_carry(&mut s.v, s.room, s.lead.person.0);
+    let carry_act = set_carry(&mut s.v, s.room, lead);
 
     let line = lead_line(&mut s, place(), 100);
-    let (_, order, placement_key) = placed(&mut s, "porch same order");
-    let admission = metered(&mut s, line, placement_key, 42);
+    let (_, order, effect) = placed(&mut s, "porch same order");
+    let admission = metered(&mut s, line, effect, 42);
     s.pass();
 
-    let gpu_status: OrderStatusSeen = s.call(s.lead, verbs::ORDER_STATUS, &OrderRef { order });
+    let gpu_status = s.status(order);
     assert_eq!(gpu_status.reservation, Some(admission.lease.hold.0));
     assert_eq!(gpu_status.maximum, Some(42));
 
-    let lead = s.lead.person.0;
     let grant = porch_grant.0;
-    let effect = placement_key;
     let model = |power| Question::Catalogue(CatalogueForLeadAsk { lead, grant, power });
     let talk = Question::Standing(RoomStandingAsk {
         room: s.room,
@@ -500,7 +513,7 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         rules: facts.rule_revision.unwrap(),
         offers: seen_offers,
     };
-    let gpu_plan_job = make_plan_v1_job(&mut s, "porch-gpu-same-catalogue", &from_porch);
+    let gpu_plan_job = from_porch.plan_job(&mut s, "porch-gpu-same-catalogue");
     for (rule, why) in [
         (
             "plan-v1:0A".to_owned(),
@@ -528,7 +541,7 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         CarryStanding::Good {
             act: carry_act,
             room: s.room,
-            lead: s.lead.person.0,
+            lead,
         }
     );
 
@@ -545,7 +558,6 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         s.no(s.lead, PORCH_INTERNAL, &(lead, grant, place())),
         hidden
     );
-    let holder = Holder::person(s.lead.person);
     let intake = OpeningIntakeRequest {
         conversation: id("conv"),
         turn: id("turn"),
@@ -611,14 +623,14 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
         &[PORCH_GUARDS, PORCH_WRITE],
         Reach::At(elsewhere()),
     );
-    let own = write_ticket(&mut s, PORCH_WRITE, place(), "porch-own-row-here");
-    let other = write_ticket(&mut s, PORCH_WRITE, elsewhere(), "porch-own-row-elsewhere");
+    let own = s.write_ticket(PORCH_WRITE, place(), "porch-own-row-here");
+    let other = s.write_ticket(PORCH_WRITE, elsewhere(), "porch-own-row-elsewhere");
     let dummy = RowKey::by_id(kinds::TICKET, id("dummy-ticket"));
     let concealed = |s: &mut Seats, tickets: &[RowKey; 2], effect, body: Vec<u8>| {
         for (at, key) in [(place(), &own), (elsewhere(), &other)] {
             for ticket in tickets.iter().chain([&dummy, key]) {
                 for body in [body.clone(), vec![]] {
-                    let short = shortage(s, PORCH_GUARDS, at, ticket, effect, body);
+                    let short = s.shortage(PORCH_GUARDS, at, ticket, effect, body);
                     assert!(!short, "{at:?} {ticket:?} {effect:?}");
                 }
             }
@@ -631,15 +643,7 @@ fn must_prove_1_porch_gets_same_answers_as_gpu_undeclared_stops_and_gate_interna
     assert!(calls.swap(0, Ordering::SeqCst) > 0);
     concealed(&mut s, &tickets, live, scope_launch_body(live));
 
-    assert!(!shortage(
-        &mut s,
-        PORCH_GUARDS,
-        place(),
-        &own,
-        persisted,
-        scope_launch_body(persisted)
-    ));
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    s.porch_cannot_quote(&own, persisted, &calls);
 }
 
 #[test]
@@ -647,11 +651,9 @@ fn meter_shortage_fails_closed_when_no_pack_declares_outside_launch() {
     let mut s = Seats::open_without_launch_host();
     let linked = link_caller(&mut s.v, PORCH);
     s.v.install(&linked);
-    s.v.give(
+    s.may(
         Holder::person(s.lead.person),
-        None,
         &[verbs::ORDER_STATUS, PORCH_GUARDS, PORCH_WRITE],
-        Reach::At(place()),
     );
     set_carry(&mut s.v, s.room, s.lead.person.0);
     let machine = s.v.this_machine();
@@ -663,19 +665,10 @@ fn meter_shortage_fails_closed_when_no_pack_declares_outside_launch() {
     let (_, order_live, placement_live) = placed(&mut s, "undeclared-live-cap");
     quote_calls.store(0, Ordering::SeqCst);
 
-    let own = write_ticket(&mut s, PORCH_WRITE, place(), "porch-undeclared-here");
+    let own = s.write_ticket(PORCH_WRITE, place(), "porch-undeclared-here");
 
-    assert!(!shortage(
-        &mut s,
-        PORCH_GUARDS,
-        place(),
-        &own,
-        placement_live,
-        scope_launch_body(placement_live)
-    ));
-    assert_eq!(quote_calls.load(Ordering::SeqCst), 0);
-    let gpu_status: OrderStatusSeen =
-        s.call(s.lead, verbs::ORDER_STATUS, &OrderRef { order: order_live });
+    s.porch_cannot_quote(&own, placement_live, &quote_calls);
+    let gpu_status = s.status(order_live);
     assert_ne!(gpu_status.reason, Some(words::CAP_FULL));
     assert_eq!(quote_calls.load(Ordering::SeqCst), 0);
 }
@@ -721,10 +714,10 @@ fn meter_shortage_has_no_cross_pack_or_cross_place_oracle_and_enforces_quote_eff
         .unwrap();
         no_room(&mut s, line_here, verb, denied);
     }
-    let here = write_ticket(&mut s, RIVAL_WRITE, place(), "rival-ticket-here");
-    let there = write_ticket(&mut s, RIVAL_WRITE, elsewhere(), "rival-ticket-elsewhere");
+    let here = s.write_ticket(RIVAL_WRITE, place(), "rival-ticket-here");
+    let there = s.write_ticket(RIVAL_WRITE, elsewhere(), "rival-ticket-elsewhere");
     let mut rival =
-        |at, key: &RowKey, effect, body| shortage(&mut s, RIVAL_GUARDS, at, key, effect, body);
+        |at, key: &RowKey, effect, body| s.shortage(RIVAL_GUARDS, at, key, effect, body);
     assert!(!rival(place(), &here, booked, scope_launch_body(booked)));
     assert!(rival(place(), &here, full, vec![]));
     // Other packs' or places' rows are indistinguishable from an unrecorded effect.
@@ -856,21 +849,18 @@ fn must_prove_2_old_vault_accept_upgrade_asks_no_power_or_class_and_runs_plan_v1
     });
 
     // No grant or setting changes after the upgrade.
-    let job = make_plan_v1_job(&mut s, "plan-v1-ok", &catalogue);
-    s.authorize(s.lead, &job);
+    let job = catalogue.authorized_plan(&mut s, "plan-v1-ok");
     let (placed_order, _) = s.redeemed(&job);
     assert_eq!(s.seen(placed_order).order, placed_order);
 
-    let job_changed_offer = make_plan_v1_job(&mut s, "plan-v1-offer-change", &catalogue);
-    s.authorize(s.lead, &job_changed_offer);
+    let job_changed_offer = catalogue.authorized_plan(&mut s, "plan-v1-offer-change");
     catalogue.revise(&mut s.v, "primary", "primary-v2");
     assert_eq!(
         denied(s.redeem(&job_changed_offer, |_| {})),
         words::INVALID_BINDING
     );
 
-    let job_revoked = make_plan_v1_job(&mut s, "plan-v1-revoked-grant", &catalogue);
-    s.authorize(s.lead, &job_revoked);
+    let job_revoked = catalogue.authorized_plan(&mut s, "plan-v1-revoked-grant");
     s.v.take_back(GrantId(s.grant));
     assert_eq!(
         denied(s.redeem(&job_revoked, |_| {})),
@@ -1002,8 +992,7 @@ fn when_port_does_not_answer_talk_off_refuses_no_talk_allows_and_model_off_refus
 
     let (mut s, catalogue) = Catalogue::open([PLAN_ROLE_KEY.into()]);
     s.pass();
-    let job = make_plan_v1_job(&mut s, "model-off", &catalogue);
-    s.authorize(s.lead, &job);
+    let job = catalogue.authorized_plan(&mut s, "model-off");
     disable(&mut s, routing::PACK);
     assert_eq!(denied(s.redeem(&job, |_| {})), words::INVALID_BINDING);
 

@@ -10,10 +10,9 @@ mod results;
 pub mod seats;
 use results::*;
 
-use core_gate::core_body::part_b::{grant, line};
+use core_gate::core_body::part_b::line;
 use core_gate::meter::Admission;
 use core_gate::types::CallAnswer;
-use core_grant::fold::TakeBack;
 use core_line::LineId;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
@@ -55,13 +54,19 @@ fn read(s: &mut Seats, order: Id) -> ResultSeen {
     s.call(s.lead, verbs::RESULT_READ, &OrderRef { order })
 }
 
-fn ran(s: &mut Seats, tag: &str, how: End, files: &[(&str, &[u8])]) -> (Job, Id, EndEvidence) {
+fn ran(s: &mut Seats, tag: &str, how: End, files: &[(&str, &[u8])]) -> (Job, Id) {
     let (job, order) = s.ordered(tag);
     s.pass();
     let told = evidence(s, &job, order, how, files);
     s.pass();
     observed(s, &told);
-    (job, order, told)
+    (job, order)
+}
+
+#[track_caller]
+fn invalid_verdict(s: &mut Seats, order: Id, last: Option<u16>, verdict: &str) {
+    let word = denied(finish(s, order, last, verdict));
+    assert_eq!(word, words::RESULT_INVALID, "{verdict:?}");
 }
 
 fn metered_run(s: &mut Seats, tag: &str) -> (Job, Id, LineId, Admission) {
@@ -137,14 +142,10 @@ fn cost_before_return() {
 fn one_terminal_result() {
     let mut s = results();
     let ended = |exit| end(words::EXITED, Some(exit), 1_001);
-    let (job, order, _) = ran(&mut s, "a verdict", ended(0), &[("verdict.txt", b"good\n")]);
+    let (job, order) = ran(&mut s, "a verdict", ended(0), &[("verdict.txt", b"good\n")]);
     let long = "x".repeat(257);
     for bad in ["forged", "good\nextra", &long, ""] {
-        assert_eq!(
-            denied(finish(&mut s, order, Some(1), bad)),
-            words::RESULT_INVALID,
-            "{bad}"
-        );
+        invalid_verdict(&mut s, order, Some(1), bad);
     }
     let record = finished(&mut s, order, Some(1), "good");
     assert_eq!((record.costs[0].seconds, record.costs[0].cash), (2, 0));
@@ -183,11 +184,8 @@ fn one_terminal_result() {
         (task::TaskState::Assigned, None)
     );
 
-    let (_, order, _) = ran(&mut s, "no verdict", ended(0), &[]);
-    assert_eq!(
-        denied(finish(&mut s, order, Some(1), "good")),
-        words::RESULT_INVALID
-    );
+    let (_, order) = ran(&mut s, "no verdict", ended(0), &[]);
+    invalid_verdict(&mut s, order, Some(1), "good");
     let (job, order) = s.ordered("corrupt");
     s.pass();
     let told = evidence(&mut s, &job, order, ended(0), &[("verdict.txt", b"good")]);
@@ -197,10 +195,7 @@ fn one_terminal_result() {
         .insert((told.key, "verdict.txt".into()), b"evil".to_vec());
     s.pass();
     observed(&mut s, &told);
-    assert_eq!(
-        denied(finish(&mut s, order, Some(1), "good")),
-        words::RESULT_INVALID
-    );
+    invalid_verdict(&mut s, order, Some(1), "good");
 
     let cancel = |s: &mut Seats, order, why| {
         let args = CancelArgs {
@@ -212,27 +207,18 @@ fn one_terminal_result() {
     };
     let (_, order) = s.ordered("cancelled");
     cancel(&mut s, order, words::CANCELLED);
-    assert_eq!(
-        denied(finish(&mut s, order, None, "aborted")),
-        words::RESULT_INVALID
-    );
+    invalid_verdict(&mut s, order, None, "aborted");
     let record = finished(&mut s, order, None, words::CANCELLED.as_str());
     assert!(record.state == OrderState::Cancelled && record.costs.is_empty());
     let (job, order) = s.ordered("stopped");
     s.pass();
     cancel(&mut s, order, words::STOPPED);
-    assert_eq!(
-        denied(finish(&mut s, order, Some(1), "gpu.stopped")),
-        words::RESULT_INVALID
-    );
+    invalid_verdict(&mut s, order, Some(1), "gpu.stopped");
     s.pass();
     let how = s.seen(order).attempts[0].1.end.clone().unwrap();
     let told = evidence(&mut s, &job, order, how, &[]);
     observed(&mut s, &told);
-    assert_eq!(
-        denied(finish(&mut s, order, Some(1), "killed")),
-        words::RESULT_INVALID
-    );
+    invalid_verdict(&mut s, order, Some(1), "killed");
     let record = finished(&mut s, order, Some(1), words::STOPPED.as_str());
     assert_eq!(record.state, OrderState::Cancelled);
 }
@@ -254,10 +240,7 @@ fn nonzero_exit_counts() {
     told.charge = Some(charge.clone());
     let cost = observed(&mut s, &told);
     assert_eq!(cost.seconds, 5);
-    assert_eq!(
-        denied(finish(&mut s, order, Some(1), "pass")),
-        words::RESULT_INVALID
-    );
+    invalid_verdict(&mut s, order, Some(1), "pass");
     let record = finished(&mut s, order, Some(1), words::EXITED.as_str());
     assert_eq!(record.state, OrderState::GivenUp { why: words::EXITED });
     assert_eq!(record.costs, [cost]);
@@ -307,12 +290,9 @@ fn turns(s: &mut Seats) -> usize {
 fn post_replay_one_turn() {
     let mut s = results();
     let how = end(words::EXITED, Some(0), 1_200);
-    let (job, order, _) = ran(&mut s, "told once", how, &[("verdict.txt", b"win: +3")]);
+    let (job, order) = ran(&mut s, "told once", how, &[("verdict.txt", b"win: +3")]);
     let record = finished(&mut s, order, Some(1), "win: +3");
-    let intake = TakeBack { grant: s.intake };
-    let taken =
-        s.v.owner_answer(grant::TAKE_BACK, &intake, core_vault::log::log_place());
-    s.v.done_or_confirmed(taken, &grant::TAKE_BACK);
+    s.v.take_back(s.intake);
     let of = OrderRef { order };
     let report: Option<Report> = s.call(s.carrier, verbs::RESULT_DELIVERY, &of);
     let report = report.unwrap();
