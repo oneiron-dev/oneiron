@@ -93,9 +93,18 @@ pub fn ask_the_payer(payer: PersonId, class: Option<&ActClassDecl>) -> AskPlan {
 /// An ask that no mode, row or wait moves: `to` is asked for one answer with the class's proofs, and
 /// silence holds.
 pub(crate) fn always_ask(to: AskTo, class: Option<&ActClassDecl>) -> AskPlan {
+    required_answer(to, proofs_of(class, false), None, None)
+}
+
+fn required_answer(
+    to: AskTo,
+    proofs: BTreeSet<ProofKind>,
+    quorum: Option<u32>,
+    window_ms: Option<u64>,
+) -> AskPlan {
     AskPlan {
         to,
-        proof: ProofWanted { answer: Some(proofs_of(class, false)), quorum: None, window_ms: None },
+        proof: ProofWanted { answer: Some(proofs), quorum, window_ms },
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
@@ -182,11 +191,41 @@ fn proofs_of(class: Option<&ActClassDecl>, guarded: bool) -> BTreeSet<ProofKind>
     kinds
 }
 
-fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) -> bool {
-    let by_effect = guarded.contains(&GuardedEffect::VaultDelete) || guarded.contains(&GuardedEffect::Erase);
-    let by_class = input.class.is_some_and(|c| c.veto_window_with_two_owners);
-    let skipped = input.act.statutory_request && (guarded.contains(&GuardedEffect::Erase) || input.class.is_some_and(|c| c.statutory_request_skips_window));
-    (by_effect || by_class) && input.live_owners >= 2 && !skipped && input.veto_window_ms > 0
+impl DecideIn<'_> {
+    fn quorum(&self) -> Option<u32> {
+        self.quorum_holders.filter(|&q| q > 1)
+    }
+
+    fn veto_window(&self, guarded: &BTreeSet<GuardedEffect>) -> Option<u64> {
+        let erase = guarded.contains(&GuardedEffect::Erase);
+        let required = erase
+            || guarded.contains(&GuardedEffect::VaultDelete)
+            || self.class.is_some_and(|c| c.veto_window_with_two_owners);
+        let skipped = self.act.statutory_request
+            && (erase || self.class.is_some_and(|c| c.statutory_request_skips_window));
+        (required && self.live_owners >= 2 && !skipped && self.veto_window_ms > 0)
+            .then_some(self.veto_window_ms)
+    }
+
+    fn composed_mode(&self, guards: &Guards, guarded: &BTreeSet<GuardedEffect>) -> (Mode, &[ModeRowId]) {
+        let widening = GuardedEffect::WorldWideningByAgent;
+        if !self.actor.is_owner
+            && guards.off.contains(&widening)
+            && guarded.contains(&widening)
+            && let Some(without) = &self.mode.without_widening
+        {
+            return (without.mode, &without.bypassed_by);
+        }
+        (self.mode.mode, &self.mode.bypassed_by)
+    }
+
+    fn model_sure(&self, bypassed_by: &[ModeRowId]) -> bool {
+        self.model == Some(Sureness::Sure) && match self.class.map_or(ModelUse::UnsureTest, |c| c.model) {
+            ModelUse::UnsureTest => true,
+            ModelUse::OnlyAfterOwnerRow => !bypassed_by.is_empty(),
+            ModelUse::SampledAuditAfter | ModelUse::Never => false,
+        }
+    }
 }
 
 /// The trial decision without Settings: keep erase and an agent's widening on, and read the
@@ -224,8 +263,6 @@ fn window_only(ms: u64, mode: Mode, bypassed_by: Vec<ModeRowId>) -> Decision {
 /// then the mode with rung 0 and rung 1 of the ladder.
 pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     // CHOICE[C17]: the power is judged by Grant apart from the ask; Check-in takes the verdict as a value.
-    // CK-7: "A missing power is a missing verb": an ask never supplies it; asking for a Grant is
-    // another act.
     if let Verdict::No(refusal) = input.power {
         return Decision::Refuse(refusal.clone());
     }
@@ -235,8 +272,8 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return Decision::Go(GoBasis::Read);
     }
     let mut guarded = act.guarded(actor.kind);
-    let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
-    let quorum = input.quorum_holders.filter(|&q| q > 1);
+    let window = input.veto_window(&guarded);
+    let quorum = input.quorum();
 
     if let Some(own) = act.own_data {
         if own.about == actor.person {
@@ -253,46 +290,33 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     // Owner's class row does not.
     let widening = GuardedEffect::WorldWideningByAgent;
     let ungranted = guarded.contains(&widening) && !guards.granted.contains(&widening);
-    let widening_off = ungranted && guards.off.contains(&widening);
+    let widening_off = guards.off.contains(&widening);
     let loosened_by_row = !actor.is_owner
         && !input.mode.bypassed_by.is_empty()
         && input.mode.mode != Mode::AlwaysAsk;
     if ungranted && !widening_off && !loosened_by_row {
-        return Decision::Ask(AskPlan {
-            to: AskTo::Affected,
-            proof: ProofWanted {
-                answer: Some(proofs_of(input.class, true)),
-                quorum,
-                window_ms: None,
-            },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        });
+        return Decision::Ask(required_answer(
+            AskTo::Affected,
+            proofs_of(input.class, true),
+            quorum,
+            None,
+        ));
     }
 
-    // Card T10: the Owner's two own acts take no confirm, and his export is held back by no row of
-    // his (step 3, 1.13: "never"), so both go here, before the guards and before the mode is read.
-    // Only for the proved Owner, and only when the act reaches no guarded effect beyond the one its
-    // kind names; an act about another person's data was decided above, by that person.
     // TRIAL[checkin-29]: "The ask stays for everyone else and for agents" may mean an AI Owner's own two acts ask; built: any Owner's skip, since "The table and the ladder do not change" for an AI Owner.
     if let Some(own) = act.owner_own.filter(|own| actor.is_owner && owner_own_skips(*own, &guarded)) {
         return Decision::Go(GoBasis::OwnerOwnAct(own));
     }
 
-    // CHOICE[T10]: one rule for the nine. The Owner's own act is held for one confirm on his own
-    // proof under the plain warning; each guard is a risky Setting he may switch off, and a Grant of
-    // his that names a guard covers another actor. The veto window with two or more Owners is a
-    // Setting of its own: neither a switch nor a Grant skips it.
+    // CHOICE[T10]: the veto window survives both a switched-off guard and a covering Grant.
     if actor.is_owner && !guarded.is_empty() {
         if !guarded.is_subset(&guards.off) {
-            return Decision::Ask(AskPlan {
-                to: AskTo::OwnProof(actor.person),
-                proof: ProofWanted { answer: Some(own_proofs(actor.kind)), quorum: None, window_ms: window },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            });
+            return Decision::Ask(required_answer(
+                AskTo::OwnProof(actor.person),
+                own_proofs(actor.kind),
+                None,
+                window,
+            ));
         }
         if let Some(ms) = window {
             return window_only(ms, Mode::AlwaysAsk, Vec::new());
@@ -300,9 +324,10 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return Decision::Go(GoBasis::GuardOff(guarded.into_iter().collect()));
     }
 
-    // F30: for a non-Owner the widening switch lifts just that floor. Keep a named
-    // Grant as the basis where present, and judge every other guard as usual.
-    if widening_off {
+    // A named Grant covering every effect takes precedence over a disabled widening
+    // switch. Otherwise, lifting widening must leave all other guards and rows in force.
+    let (mut mode, bypassed_by) = input.composed_mode(guards, &guarded);
+    if widening_off && !guarded.is_subset(&guards.granted) {
         guarded.remove(&widening);
     }
     if !guarded.is_empty() && guarded.is_subset(&guards.granted) {
@@ -312,34 +337,10 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return Decision::Go(GoBasis::GuardGranted(guarded.into_iter().collect()));
     }
 
-    // F30: when the widening switch is off for a non-Owner (including when widening was also
-    // granted while another guarded effect remains ungranted), drop only the widening guard and
-    // use the mode composed without its floor, preserving defaults, vault rows, narrowing rows,
-    // class loosening rows, unreadable rows, and any other active guarded effect.
-    let lift_widening = !actor.is_owner
-        && guards.off.contains(&widening)
-        && act.guarded(actor.kind).contains(&widening);
-    if lift_widening {
-        guarded.remove(&widening);
-    }
-    let (mut mode, bypassed_by) = if lift_widening {
-        if let Some(without) = &input.mode.without_widening {
-            (without.mode, without.bypassed_by.as_slice())
-        } else {
-            (input.mode.mode, input.mode.bypassed_by.as_slice())
-        }
-    } else {
-        (input.mode.mode, input.mode.bypassed_by.as_slice())
-    };
-    if input.mode.unreadable {
+    // The Gate may pass a mode that did not go through mode_in_force.
+    if input.mode.unreadable || (!guarded.is_empty() && !actor.is_owner && bypassed_by.is_empty()) {
         mode = Mode::AlwaysAsk;
     }
-    // The floor, held here as well as in the composition: a mode handed in that did not pass
-    // `mode_in_force` cannot loosen a guarded act.
-    if !guarded.is_empty() && !actor.is_owner && bypassed_by.is_empty() {
-        mode = Mode::AlwaysAsk;
-    }
-    let model_use = input.class.map_or(ModelUse::UnsureTest, |c| c.model);
     let plan = |mode: Mode, silence: Silence| {
         Decision::Ask(AskPlan {
             to: AskTo::Ladder,
@@ -363,8 +364,6 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }
     match mode {
-        // The reason is named: a loosening row of the Owner's the act went under, else the rows at the vault that
-        // took the default's place, else the default itself.
         Mode::NeverAsk => Decision::Go(match &input.mode.start {
             Start::StandingGrant if bypassed_by.is_empty() => GoBasis::StandingGrant,
             Start::VaultRow(rows) if bypassed_by.is_empty() => GoBasis::NeverAskByRow(rows.clone()),
@@ -377,15 +376,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
             if mode == Mode::AlwaysAsk {
                 return plan(mode, Silence::Hold);
             }
-            let model_counts = match model_use {
-                ModelUse::UnsureTest => true,
-                ModelUse::OnlyAfterOwnerRow => !bypassed_by.is_empty(),
-                // "sampled audit after the fact" is for reversible work, NeverAsk by default; a row
-                // that makes it AskWhenUnsure gets no go from the model.
-                ModelUse::SampledAuditAfter | ModelUse::Never => false,
-            };
-            // No answer from the model is unsure, which asks (ARCH-0082 `#modes-title`).
-            if model_counts && input.model == Some(Sureness::Sure) {
+            if input.model_sure(bypassed_by) {
                 return Decision::Go(GoBasis::ModelSure);
             }
             let silence = if act.undo.can_be_undone() { Silence::GoAheadWithUndo } else { Silence::Hold };
@@ -394,90 +385,40 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     }
 }
 
-/// Strengthens a Check-in [`Decision`] for a write whose cited Grant basis includes a
-/// `GrantKind::Proposal`:
-/// - Reads (`act.reads_only`) and stricter refusals (`Decision::Refuse`) are unchanged.
-/// - Any automatic go (`Decision::Go`) becomes an explicit `AlwaysAsk` with `Silence::Hold`
-///   (asking `AskTo::OwnData(about)` for another person's own data, else `AskTo::Ladder`),
-///   retaining guarded floor proofs and any two-Owner veto window.
-/// - Any existing `Decision::Ask(plan)` keeps its stricter target, quorum, and veto window,
-///   while ensuring an explicit answer proof is required (`proof.answer` is `Some`, upgrading
-///   window-only `AskTo::OtherOwners` to `AskTo::Ladder`), silence holds (`Silence::Hold`),
-///   mode is `Mode::AlwaysAsk`, and loosening rows (`bypassed_by`) are cleared.
+/// A proposal Grant cannot authorize a write on its own. Keep stronger requirements,
+/// including the original recipient, quorum and veto window. A window alone is insufficient.
 pub fn require_proposal_ask(input: &DecideIn<'_>, decision: Decision) -> Decision {
     if input.act.reads_only {
         return decision;
     }
     let guarded = input.act.guarded(input.actor.kind);
-    let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
-    let quorum = input.quorum_holders.filter(|&q| q > 1);
-    let required_proofs = proofs_of(input.class, !guarded.is_empty());
-    match decision {
-        Decision::Refuse(r) => Decision::Refuse(r),
+    let required_proofs = || proofs_of(input.class, !guarded.is_empty());
+    let (to, proofs, mut quorum, window) = match decision {
+        Decision::Refuse(_) => return decision,
         Decision::Go(_) => {
-            let to = input
-                .act
-                .own_data
+            let to = input.act.own_data
                 .filter(|o| o.about != input.actor.person)
                 .map_or(AskTo::Ladder, |o| AskTo::OwnData(o.about));
-            let plan_quorum = matches!(to, AskTo::Ladder | AskTo::Affected)
-                .then_some(quorum)
-                .flatten();
-            Decision::Ask(proposal_plan(to, required_proofs, plan_quorum, window))
+            (to, required_proofs(), None, None)
         }
-        Decision::Ask(plan) => Decision::Ask(strengthen_proposal_plan(
-            plan,
-            required_proofs,
-            !guarded.is_empty(),
-            quorum,
-            window,
-        )),
-    }
-}
-
-fn proposal_plan(
-    to: AskTo,
-    proofs: BTreeSet<ProofKind>,
-    quorum: Option<u32>,
-    window_ms: Option<u64>,
-) -> AskPlan {
-    AskPlan {
-        to,
-        proof: ProofWanted { answer: Some(proofs), quorum, window_ms },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    }
-}
-
-fn strengthen_proposal_plan(
-    mut plan: AskPlan,
-    required_proofs: BTreeSet<ProofKind>,
-    is_guarded: bool,
-    quorum: Option<u32>,
-    window_ms: Option<u64>,
-) -> AskPlan {
-    if plan.to == AskTo::OtherOwners || plan.proof.answer.is_none() {
-        plan.to = AskTo::Ladder;
-        plan.proof.answer = Some(required_proofs);
-        plan.proof.quorum = plan.proof.quorum.or(quorum);
-    } else {
-        if let Some(answer) = &mut plan.proof.answer
-            && (answer.is_empty() || is_guarded)
-        {
-            answer.extend(floor_answer_proofs());
+        Decision::Ask(plan) => {
+            let (to, proofs) = match plan.proof.answer {
+                Some(mut answer) if plan.to != AskTo::OtherOwners => {
+                    if answer.is_empty() || !guarded.is_empty() {
+                        answer.extend(floor_answer_proofs());
+                    }
+                    (plan.to, answer)
+                }
+                _ => (AskTo::Ladder, required_proofs()),
+            };
+            (to, proofs, plan.proof.quorum, plan.proof.window_ms)
         }
-        if matches!(plan.to, AskTo::Ladder | AskTo::Affected) {
-            plan.proof.quorum = plan.proof.quorum.or(quorum);
-        }
+    };
+    if matches!(to, AskTo::Ladder | AskTo::Affected) {
+        quorum = quorum.or(input.quorum());
     }
-    if plan.proof.window_ms.is_none() {
-        plan.proof.window_ms = window_ms;
-    }
-    plan.silence = Silence::Hold;
-    plan.mode = Mode::AlwaysAsk;
-    plan.bypassed_by.clear();
-    plan
+    let window = window.or_else(|| input.veto_window(&guarded));
+    Decision::Ask(required_answer(to, proofs, quorum, window))
 }
 
 /// Per-contributor check-in policy inputs evaluated when `scope.contributor_basis = "contributors"`.
@@ -517,42 +458,8 @@ pub struct ContributorEvaluation {
     pub triggered_by_spend: bool,
 }
 
-/// Evaluates Check-in with contributor-aware external ask, rate, and spend checks governed by
-/// `scope.contributor_basis`.
-///
-/// - Seed default (`ContributorBasis::Contributors`): checks every admissible contributor on the
-///   run cut. A guest-authored input steering a trusted runner triggers the configured contributor
-///   ask (or rate/spend hold), even if the acting runner's own mode is `Mode::NeverAsk`.
-/// - Authorized override (`ContributorBasis::ActingOnly` with `basis_override_authorized == true`):
-///   evaluates against the acting caller only while preserving truthful evidence of recorded
-///   contributors and override provenance.
-/// - Unauthorized `ActingOnly` (`basis_override_authorized == false`): fails closed to
-///   `ContributorBasis::Contributors`.
-/// Whether `Some(Sureness::Sure)` from the model may satisfy `Mode::AskWhenUnsure` under
-/// `input.class`'s [`ModelUse`] rule (matching [`decide_with_guards`] exactly).
-fn model_may_satisfy_unsure(input: &DecideIn<'_>, guards: &Guards) -> bool {
-    let widening = GuardedEffect::WorldWideningByAgent;
-    let lift_widening = !input.actor.is_owner
-        && guards.off.contains(&widening)
-        && input.act.guarded(input.actor.kind).contains(&widening);
-    let bypassed_by = if lift_widening {
-        input
-            .mode
-            .without_widening
-            .as_ref()
-            .map_or(input.mode.bypassed_by.as_slice(), |w| w.bypassed_by.as_slice())
-    } else {
-        input.mode.bypassed_by.as_slice()
-    };
-    let model_use = input.class.map_or(ModelUse::UnsureTest, |c| c.model);
-    let model_counts = match model_use {
-        ModelUse::UnsureTest => true,
-        ModelUse::OnlyAfterOwnerRow => !bypassed_by.is_empty(),
-        ModelUse::SampledAuditAfter | ModelUse::Never => false,
-    };
-    model_counts && input.model == Some(Sureness::Sure)
-}
-
+/// An authorized ActingOnly override or direct human Owner call checks only the
+/// acting person's limits. Keep all recorded contributors in the receipt either way.
 pub fn decide_with_contributors(
     input: &DecideIn<'_>,
     guards: &Guards,
@@ -561,152 +468,105 @@ pub fn decide_with_contributors(
     contributors: &[ContributorSubject],
 ) -> (Decision, ContributorEvaluation) {
     let base = decide_with_guards(input, guards);
-    let effective_basis = match requested_basis {
-        ContributorBasis::Contributors => ContributorBasis::Contributors,
-        ContributorBasis::ActingOnly if basis_override_authorized => ContributorBasis::ActingOnly,
-        ContributorBasis::ActingOnly => ContributorBasis::Contributors,
+    let effective_basis = if basis_override_authorized {
+        requested_basis
+    } else {
+        ContributorBasis::Contributors
     };
-
-    let recorded_set: BTreeSet<PersonId> = contributors.iter().map(|c| c.person).collect();
-    let recorded_contributors: Vec<PersonId> = recorded_set.iter().copied().collect();
-
+    let actor = input.actor.person;
+    let mut recorded: BTreeSet<_> = contributors.iter().map(|c| c.person).collect();
+    let mut evidence = ContributorEvaluation {
+        effective_basis,
+        requested_basis,
+        basis_override_authorized: effective_basis == ContributorBasis::ActingOnly,
+        recorded_contributors: recorded.iter().copied().collect(),
+        evaluated_subjects: vec![actor],
+        triggering_contributors: Vec::new(),
+        triggered_by_ask: false,
+        triggered_by_rate: false,
+        triggered_by_spend: false,
+    };
     if input.act.reads_only || matches!(base, Decision::Refuse(_)) {
-        return (
-            base,
-            ContributorEvaluation {
-                effective_basis,
-                requested_basis,
-                basis_override_authorized: effective_basis == ContributorBasis::ActingOnly,
-                recorded_contributors,
-                evaluated_subjects: vec![input.actor.person],
-                triggering_contributors: Vec::new(),
-                triggered_by_ask: false,
-                triggered_by_rate: false,
-                triggered_by_spend: false,
-            },
-        );
+        return (base, evidence);
     }
 
-    let human_owner_direct = input.actor.is_owner && input.actor.kind == PersonKind::Human;
-    let ignore_non_actor = effective_basis == ContributorBasis::ActingOnly || human_owner_direct;
-
-    let evaluated_subjects: Vec<PersonId> = if ignore_non_actor {
-        vec![input.actor.person]
-    } else {
-        let mut evaluated_set = recorded_set;
-        evaluated_set.insert(input.actor.person);
-        evaluated_set.into_iter().collect()
-    };
-
-    let model_satisfies_unsure = model_may_satisfy_unsure(input, guards);
-
-    let mut triggering_set = BTreeSet::new();
-    let mut triggered_by_ask = false;
-    let mut triggered_by_rate = false;
-    let mut triggered_by_spend = false;
-    let mut requires_always_ask = false;
-
+    let actor_only = evidence.basis_override_authorized
+        || (input.actor.is_owner && input.actor.kind == PersonKind::Human);
+    if !actor_only {
+        recorded.insert(actor);
+        evidence.evaluated_subjects = recorded.into_iter().collect();
+    }
+    let guarded = input.act.guarded(input.actor.kind);
+    let (_, bypassed) = input.composed_mode(guards, &guarded);
+    let sure = input.model_sure(bypassed);
+    let mut triggering = BTreeSet::new();
+    let mut mode = Mode::AskWhenUnsure;
     for subject in contributors {
-        if ignore_non_actor && subject.person != input.actor.person {
+        if actor_only && subject.person != actor {
             continue;
         }
-        let ask_trigger = if ignore_non_actor {
-            false
-        } else {
-            match subject.mode {
-                Mode::AlwaysAsk => {
-                    requires_always_ask = true;
-                    true
-                }
-                Mode::AskWhenUnsure => !model_satisfies_unsure,
-                Mode::NeverAsk => false,
-            }
+        let ask = !actor_only && match subject.mode {
+            Mode::AlwaysAsk => true,
+            Mode::AskWhenUnsure => !sure,
+            Mode::NeverAsk => false,
         };
-        if ask_trigger {
-            triggered_by_ask = true;
-        }
-        if subject.rate_exceeded {
-            triggered_by_rate = true;
-            requires_always_ask = true;
-        }
-        if subject.spend_exceeded {
-            triggered_by_spend = true;
-            requires_always_ask = true;
-        }
-        if ask_trigger || subject.rate_exceeded || subject.spend_exceeded {
-            triggering_set.insert(subject.person);
+        if ask || subject.rate_exceeded || subject.spend_exceeded {
+            triggering.insert(subject.person);
+            evidence.triggered_by_ask |= ask;
+            evidence.triggered_by_rate |= subject.rate_exceeded;
+            evidence.triggered_by_spend |= subject.spend_exceeded;
+            if subject.mode == Mode::AlwaysAsk || subject.rate_exceeded || subject.spend_exceeded {
+                mode = Mode::AlwaysAsk;
+            }
         }
     }
+    if triggering.is_empty() {
+        return (base, evidence);
+    }
+    evidence.triggering_contributors = triggering.into_iter().collect();
+    (contributor_ask(input, &guarded, base, mode), evidence)
+}
 
-    let triggering_contributors: Vec<PersonId> = triggering_set.into_iter().collect();
-    let decision = if triggering_contributors.is_empty() {
-        base
+fn contributor_ask(
+    input: &DecideIn<'_>,
+    guarded: &BTreeSet<GuardedEffect>,
+    base: Decision,
+    mode: Mode,
+) -> Decision {
+    let silence = if mode == Mode::AlwaysAsk || !input.act.undo.can_be_undone() {
+        Silence::Hold
     } else {
-        let guarded = input.act.guarded(input.actor.kind);
-        let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
-        let quorum = input.quorum_holders.filter(|&q| q > 1);
-        let required_proofs = proofs_of(input.class, !guarded.is_empty());
-        let target_mode = if requires_always_ask {
-            Mode::AlwaysAsk
-        } else {
-            Mode::AskWhenUnsure
-        };
-        let target_silence = if requires_always_ask || !input.act.undo.can_be_undone() {
-            Silence::Hold
-        } else {
-            Silence::GoAheadWithUndo
-        };
-        match base {
-            Decision::Refuse(r) => Decision::Refuse(r),
-            Decision::Go(_) => Decision::Ask(AskPlan {
-                to: AskTo::Ladder,
-                proof: ProofWanted {
-                    answer: Some(required_proofs),
-                    quorum,
-                    window_ms: window,
-                },
-                silence: target_silence,
-                mode: target_mode,
-                bypassed_by: Vec::new(),
-            }),
-            Decision::Ask(mut plan) => {
-                if target_mode == Mode::AlwaysAsk {
-                    plan.mode = Mode::AlwaysAsk;
-                    plan.silence = Silence::Hold;
-                    plan.bypassed_by.clear();
-                } else {
-                    if plan.mode == Mode::NeverAsk {
-                        plan.mode = Mode::AskWhenUnsure;
-                        plan.bypassed_by.clear();
-                    }
-                    if target_silence == Silence::Hold {
-                        plan.silence = Silence::Hold;
-                    }
-                }
-                if plan.proof.answer.is_none() {
-                    plan.to = AskTo::Ladder;
-                    plan.proof.answer = Some(required_proofs);
-                    plan.proof.quorum = plan.proof.quorum.or(quorum);
-                }
-                Decision::Ask(plan)
-            }
-        }
+        Silence::GoAheadWithUndo
     };
-
-    (
-        decision,
-        ContributorEvaluation {
-            effective_basis,
-            requested_basis,
-            basis_override_authorized: effective_basis == ContributorBasis::ActingOnly,
-            recorded_contributors,
-            evaluated_subjects,
-            triggering_contributors,
-            triggered_by_ask,
-            triggered_by_rate,
-            triggered_by_spend,
-        },
-    )
+    let proofs = || proofs_of(input.class, !guarded.is_empty());
+    let mut plan = match base {
+        Decision::Refuse(_) => return base,
+        Decision::Go(_) => return Decision::Ask(AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some(proofs()),
+                quorum: input.quorum(),
+                window_ms: input.veto_window(guarded),
+            },
+            silence,
+            mode,
+            bypassed_by: Vec::new(),
+        }),
+        Decision::Ask(plan) => plan,
+    };
+    if mode == Mode::AlwaysAsk || plan.mode == Mode::NeverAsk {
+        plan.mode = mode;
+        plan.bypassed_by.clear();
+    }
+    if silence == Silence::Hold {
+        plan.silence = Silence::Hold;
+    }
+    if plan.proof.answer.is_none() {
+        plan.to = AskTo::Ladder;
+        plan.proof.answer = Some(proofs());
+        plan.proof.quorum = plan.proof.quorum.or(input.quorum());
+    }
+    Decision::Ask(plan)
 }
 
 #[cfg(test)]
