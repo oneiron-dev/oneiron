@@ -1,5 +1,7 @@
+use core_base::register::Name;
+use core_gate_bodies::core_body::part_b::vault::ReceiptsScopedAsk;
 use core_gate_bodies::{core_body, forms};
-use core_pack_api::forms::FormNames;
+use core_pack_api::forms::{FormNames, Walked};
 use std::collections::BTreeSet;
 
 // The landed names must stay in this relative order. New slices can add names between them.
@@ -71,4 +73,6 @@ fn grant_pact_groups() {
         walked.twice()
     );
     assert_eq!(walked.names(), named);
+    let ask = Walked::Form(std::any::type_name::<ReceiptsScopedAsk>());
+    assert!(walked.0.contains(&(Name::new("vault.receipts_ask"), ask)));
 }

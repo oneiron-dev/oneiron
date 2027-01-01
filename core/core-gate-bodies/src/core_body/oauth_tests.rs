@@ -62,12 +62,8 @@ impl Fixture {
         request
     }
     fn finish(&mut self, ticket: &str, consent: Option<Browser>) -> Result<Reply, Refusal> {
-        let change = Change::Finish {
-            ticket: ticket.into(),
-            deny: false,
-            consent,
-        };
-        self.call(BRIDGE, change).map(|a| decode(&a))
+        self.call(BRIDGE, finish(ticket, consent))
+            .map(|answer| decode(&answer))
     }
 
     fn version(&self) -> Id {
@@ -87,25 +83,14 @@ impl Fixture {
     }
 
     fn approve(&mut self, request: &Request, person: Id, project: Id) -> Result<Link, Refusal> {
-        let approval = Approve {
-            request: request.request.clone(),
-            person,
-            projects: vec![project],
-            length: Length::Week,
-        };
+        let mut approval = approval(request, person, vec![project]);
+        approval.length = Length::Week;
         self.call(APPROVE, approval).map(|a| decode(&a))
     }
 
     fn event(&mut self, connection: &str, event: Event) -> Result<Reply, Refusal> {
-        self.call(
-            BRIDGE,
-            Change::Token {
-                connection: connection.into(),
-                seat: self.seat.clone(),
-                event,
-            },
-        )
-        .map(|a| decode(&a))
+        self.call(BRIDGE, token(connection, &self.seat, event))
+            .map(|a| decode(&a))
     }
 }
 
@@ -139,21 +124,21 @@ fn owner_actions_change_the_subscribed_row_and_close_the_ask_once() {
     let row = &f.list().connections[0];
     assert!(row.refreshed_at.is_some() && row.last_used_at.is_some());
     assert!(row.expires_at > previous);
-    let edit = |project, length| Edit {
-        connection: link.connection.clone(),
-        projects: vec![project],
-        length,
-    };
-    assert!(f.call(UPDATE, edit(f.root, Length::Week)).is_err());
-    f.call(UPDATE, edit(f.project, Length::Unlimited)).unwrap();
+    assert!(
+        f.call(UPDATE, edit(&link.connection, f.root, Length::Week))
+            .is_err()
+    );
+    f.call(UPDATE, edit(&link.connection, f.project, Length::Unlimited))
+        .unwrap();
     assert_eq!(f.list().connections[0].expires_at, None);
     f.call(ROTATE, &link).unwrap();
     let signed_out = &f.list().connections[0];
     assert_eq!(signed_out.state, State::SignedOut);
     assert_eq!(signed_out.length, Length::Unlimited);
     assert_eq!(signed_out.projects, vec![f.project]);
-    assert!(f.event(&link.connection, Event::Use).is_err());
-    assert!(f.event(&link.connection, Event::Refresh).is_err());
+    for event in [Event::Use, Event::Refresh] {
+        assert!(f.event(&link.connection, event).is_err());
+    }
     let denied = f.begin("second");
     f.call(
         DENY,
@@ -180,10 +165,8 @@ fn code_is_single_use_selection_bound_and_revocation_blocks_all_resource_workers
     assert_eq!(issued.ends_at, f.bench.now().0 + WAIT_MS);
     let browser = |length| {
         Some(Browser {
-            subject: "seat".into(),
-            projects: selection.projects.clone(),
             length,
-            digest: Some(digest.clone()),
+            ..voucher("seat", selection.projects.clone(), Some(&digest))
         })
     };
     assert!(f.finish("browser", browser(Length::Unlimited)).is_err());
@@ -261,12 +244,11 @@ fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
             place,
             ..f.seat.clone()
         };
-        f.call(BRIDGE, Change::Register(registration(&[seat])))
-            .unwrap();
+        f.call(BRIDGE, register(&[seat])).unwrap();
         assert!(f.list().locked.contains(&f.project));
     }
-    let restored = Change::Register(registration(std::slice::from_ref(&f.seat)));
-    f.call(BRIDGE, restored).unwrap();
+    f.call(BRIDGE, register(std::slice::from_ref(&f.seat)))
+        .unwrap();
     assert!(!f.list().locked.contains(&f.project));
     let (row, mut body) = read_entity(&f.bench.view(), &EntityId(f.project)).unwrap();
     body.level = level::PRIVATE;
@@ -341,25 +323,45 @@ fn approval(request: &Request, person: Id, projects: Vec<Id>) -> Approve {
     }
 }
 
-fn poll(ticket: &str) -> Change {
+fn finish(ticket: &str, consent: Option<Browser>) -> Change {
     Change::Finish {
         ticket: ticket.into(),
         deny: false,
-        consent: None,
+        consent,
+    }
+}
+
+fn voucher(subject: &str, projects: Vec<Id>, digest: Option<&str>) -> Browser {
+    Browser {
+        subject: subject.into(),
+        projects,
+        length: Length::default(),
+        digest: digest.map(str::to_owned),
     }
 }
 
 fn consent(ticket: &str, subject: &str, projects: Vec<Id>, digest: Option<&str>) -> Change {
-    Change::Finish {
-        ticket: ticket.into(),
-        deny: false,
-        consent: Some(Browser {
-            subject: subject.into(),
-            projects,
-            length: Length::default(),
-            digest: digest.map(str::to_owned),
-        }),
+    finish(ticket, Some(voucher(subject, projects, digest)))
+}
+
+fn edit(connection: &str, project: Id, length: Length) -> Edit {
+    Edit {
+        connection: connection.into(),
+        projects: vec![project],
+        length,
     }
+}
+
+fn token(connection: &str, seat: &Seat, event: Event) -> Change {
+    Change::Token {
+        connection: connection.into(),
+        seat: seat.clone(),
+        event,
+    }
+}
+
+fn register(seats: &[Seat]) -> Change {
+    Change::Register(registration(seats))
 }
 
 fn bridge(vault: &mut Vault, change: Change) -> Reply {
@@ -394,7 +396,10 @@ fn begin_offers_each_seat_but_approval_selects_one_by_project() {
             assert_refused(&mut vault, APPROVE, approval(invalid));
         }
         let _: Link = vault.owner(APPROVE, &approval(vec![project]), vault_place());
-        assert_eq!(bridge(&mut vault, poll(ticket)).seat.as_ref(), Some(seat));
+        assert_eq!(
+            bridge(&mut vault, finish(ticket, None)).seat.as_ref(),
+            Some(seat)
+        );
     }
 }
 
@@ -429,17 +434,8 @@ fn sessions_follow_the_exact_live_binding_not_other_seats_of_the_person() {
     bridge(&mut vault, begin("first", std::slice::from_ref(&seat_a)));
     let approved = bridge(&mut vault, consent("first", "seat-a", vec![a], None));
     let connection = approved.connection.unwrap();
-    let token = |event| Change::Token {
-        connection: connection.clone(),
-        seat: seat_a.clone(),
-        event,
-    };
-    let edit = |project| Edit {
-        connection: connection.clone(),
-        projects: vec![project],
-        length: Length::Week,
-    };
-    let register = |seats: &[Seat]| Change::Register(registration(seats));
+    let token = |event| token(&connection, &seat_a, event);
+    let edit = |project| edit(&connection, project, Length::Week);
     bridge(&mut vault, register(&[seat_a.clone(), seat_b.clone()]));
     for event in [Event::Use, Event::Refresh] {
         assert_eq!(bridge(&mut vault, token(event)).places, [seat_a.place]);
@@ -495,17 +491,8 @@ fn overlapping_seats_require_explicit_consent_but_do_not_block_a_bound_session()
     let reply = bridge(&mut vault, consent("overlap", "seat-a", vec![a], None));
     assert_eq!(reply.seat.as_ref(), Some(&seat_a));
     let connection = reply.connection.unwrap();
-    let edit = Edit {
-        connection: connection.clone(),
-        projects: vec![a],
-        length: Length::Week,
-    };
-    vault.owner::<_, ()>(UPDATE, &edit, vault_place());
-    let token = Change::Token {
-        connection,
-        seat: seat_a,
-        event: Event::Refresh,
-    };
+    vault.owner::<_, ()>(UPDATE, &edit(&connection, a, Length::Week), vault_place());
+    let token = token(&connection, &seat_a, Event::Refresh);
     assert_eq!(bridge(&mut vault, token).length, Some(Length::Week));
 
     // Only the whole-world seat covers both. The browser may order them differently.
@@ -527,7 +514,7 @@ fn duplicate_subjects_disable_both_seats_even_when_their_projects_differ() {
     let live: Link = vault.owner(APPROVE, &first_approval, vault_place());
     bridge(&mut vault, begin("pending", std::slice::from_ref(&first)));
     let seats = [first.clone(), second];
-    bridge(&mut vault, Change::Register(registration(&seats)));
+    bridge(&mut vault, register(&seats));
     let listing: Listing = vault.owner(LIST, &(), vault_place());
     let request = &listing.requests[0];
     assert!(request.residents.is_empty());
@@ -542,11 +529,7 @@ fn duplicate_subjects_disable_both_seats_even_when_their_projects_differ() {
         let legacy = consent("pending", "dup", vec![project], None);
         assert_refused(&mut vault, BRIDGE, legacy);
     }
-    assert!(bridge(&mut vault, poll("live")).seat.is_none());
-    let token = Change::Token {
-        connection: live.connection,
-        seat: first,
-        event: Event::Use,
-    };
+    assert!(bridge(&mut vault, finish("live", None)).seat.is_none());
+    let token = token(&live.connection, &first, Event::Use);
     assert_refused(&mut vault, BRIDGE, token);
 }
