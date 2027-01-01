@@ -5,19 +5,26 @@ use core_gate::kinds::TABLE_RECEIPT;
 use core_gate::types::Receipt;
 use core_memory::lineage::{Lineage, lineage_key};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use pack_app_runtime::forms::*;
 use pack_app_runtime::{body, declaration, keys, kinds, row_key, verbs::*, words};
 use proofs_host::linking_pack::{held_node, linking, node};
 use proofs_host::{Build, Vault, decode, done, refused};
+use serde::{Serialize, de::DeserializeOwned};
 
 fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("app.tests"), &[b"home"]))
 }
 
-fn contacts() -> (Vault, RowKey) {
+struct Book {
+    v: Vault,
+    artifact: RowKey,
+}
+
+fn contacts() -> Book {
     let (links, link_body) = linking();
     let build = Build::default()
         .with_pack(links.clone(), link_body)
@@ -46,52 +53,83 @@ fn contacts() -> (Vault, RowKey) {
         artifact: artifact.clone(),
         collections: vec![contacts, private],
     };
-    let reply: Reply<()> = v.owner(SCHEMA_PUT, &schema, place());
-    assert_eq!(reply.status, QueryStatus::Complete);
-    (v, artifact)
+    let mut book = Book { v, artifact };
+    book.complete::<()>(SCHEMA_PUT, &schema);
+    book
 }
 
-fn put(artifact: &RowKey, id: &str, age: u32) -> RowPut {
-    RowPut {
-        artifact: artifact.clone(),
-        collection: "people".into(),
-        row_id: id.into(),
-        doc_json: format!(r#"{{"email":"{id}@example.org","age":{age}}}"#),
-        expect_rev: None,
-        audience: None,
-        caller_key: None,
-        read_sources: vec![],
+fn stored(rows: &[(RowKey, Row)], key: RowKey) -> &Row {
+    &rows.iter().find(|(k, _)| *k == key).unwrap().1
+}
+
+impl Book {
+    fn complete<T: DeserializeOwned>(&mut self, verb: Name, args: &impl Serialize) -> T {
+        let reply: Reply<T> = self.v.owner(verb, args, place());
+        assert_eq!(reply.status, QueryStatus::Complete);
+        reply.value
+    }
+
+    fn apply(&mut self, verb: Name, args: &impl Serialize) -> Applied {
+        let [result]: [Applied; 1] = self
+            .complete::<Vec<Applied>>(verb, args)
+            .try_into()
+            .unwrap();
+        result
+    }
+
+    fn rejects(&mut self, verb: Name, args: &impl Serialize, word: Name) {
+        assert_eq!(refused(self.v.owner_answer(verb, args, place())).word, word);
+    }
+
+    fn load(&mut self, id: &str) -> Option<AppRow> {
+        self.complete(ROW_GET, &self.get(id))
+    }
+
+    fn by_age(&mut self, age: &str) -> Vec<AppRow> {
+        self.complete(ROW_QUERY, &self.query(age))
+    }
+
+    fn put(&self, id: &str, age: u32) -> RowPut {
+        RowPut {
+            artifact: self.artifact.clone(),
+            collection: "people".into(),
+            row_id: id.into(),
+            doc_json: format!(r#"{{"email":"{id}@example.org","age":{age}}}"#),
+            expect_rev: None,
+            audience: None,
+            caller_key: None,
+            read_sources: vec![],
+        }
+    }
+
+    fn get(&self, id: &str) -> RowGet {
+        RowGet {
+            artifact: self.artifact.clone(),
+            collection: "people".into(),
+            row_id: id.into(),
+        }
+    }
+
+    fn query(&self, age: &str) -> RowQuery {
+        RowQuery {
+            artifact: self.artifact.clone(),
+            collection: "people".into(),
+            index: Some("age".into()),
+            eq_value: Some(age.into()),
+            limit: None,
+            resume_cursor: None,
+        }
     }
 }
 
-fn get(artifact: &RowKey, id: &str) -> RowGet {
-    RowGet {
-        artifact: artifact.clone(),
-        collection: "people".into(),
-        row_id: id.into(),
-    }
-}
-
-fn query(artifact: &RowKey, age: &str) -> RowQuery {
-    RowQuery {
-        artifact: artifact.clone(),
-        collection: "people".into(),
-        index: Some("age".into()),
-        eq_value: Some(age.into()),
-        limit: None,
-        resume_cursor: None,
-    }
-}
-
-fn op(artifact: &RowKey, id: &str, age: u32) -> Mutation {
-    let row = put(artifact, id, age);
+fn op(row: RowPut) -> Mutation {
     Mutation::Put {
         collection: row.collection,
-        row_id: row.row_id,
+        row_id: row.row_id.clone(),
         doc_json: row.doc_json,
         expect_rev: Some(0),
-        audience: None,
-        caller_key: Some(id.into()),
+        audience: row.audience,
+        caller_key: Some(row.row_id),
     }
 }
 
@@ -100,79 +138,59 @@ fn schema_crud_unique_index_and_cas_conflict() {
     let mut names = core_pack_api::FormNames::default();
     pack_app_runtime::forms(&mut names);
     names.against(&declaration()).unwrap();
-    let (mut v, artifact) = contacts();
-    let schema: Reply<Option<SchemaInfo>> = v.owner(
-        SCHEMA_GET,
-        &SchemaGet {
-            artifact: artifact.clone(),
-        },
-        place(),
-    );
-    let info = schema.value.unwrap();
+    let mut book = contacts();
+    let schema = SchemaGet {
+        artifact: book.artifact.clone(),
+    };
+    let info = book
+        .complete::<Option<SchemaInfo>>(SCHEMA_GET, &schema)
+        .unwrap();
     assert_eq!(info.collections.len(), 2);
     assert_eq!(info.commit_window_ms, 250);
-    let mut row = put(&artifact, "a", 33);
-    let bad = RowPut {
-        doc_json: r#"{"email":"a@example.org","age":"33"}"#.into(),
-        ..row.clone()
-    };
-    assert_eq!(
-        refused(v.owner_answer(ROW_PUT, &bad, place())).word,
-        words::SCHEMA_VIOLATION
-    );
-    let duplicate = RowPut {
-        doc_json: r#"{"email":"a@example.org","age":8,"age":33}"#.into(),
-        ..row.clone()
-    };
-    assert_eq!(
-        refused(v.owner_answer(ROW_PUT, &duplicate, place())).word,
-        words::SCHEMA_VIOLATION
-    );
+    let mut row = book.put("a", 33);
+    for bad in [
+        r#"{"email":"a@example.org","age":"33"}"#,
+        r#"{"email":"a@example.org","age":8,"age":33}"#,
+    ] {
+        let malformed = RowPut {
+            doc_json: bad.into(),
+            ..row.clone()
+        };
+        book.rejects(ROW_PUT, &malformed, words::SCHEMA_VIOLATION);
+    }
     row.caller_key = Some("first".into());
     row.expect_rev = Some(0);
-    let applied: Reply<Vec<Applied>> = v.owner(ROW_PUT, &row, place());
-    let retry: Reply<Vec<Applied>> = v.owner(ROW_PUT, &row, place());
-    assert_eq!(retry.value, applied.value);
-    let clash = RowPut {
-        row_id: "b".into(),
-        caller_key: None,
-        ..row.clone()
-    };
-    assert_eq!(
-        refused(v.owner_answer(ROW_PUT, &clash, place())).word,
-        words::UNIQUE_CONFLICT
-    );
-    let mut update = put(&artifact, "a", 34);
+    let applied = book.apply(ROW_PUT, &row);
+    assert_eq!(book.apply(ROW_PUT, &row), applied);
+    row.row_id = "b".into();
+    row.caller_key = None;
+    book.rejects(ROW_PUT, &row, words::UNIQUE_CONFLICT);
+
+    let mut update = book.put("a", 34);
     update.expect_rev = Some(0);
-    assert_eq!(
-        refused(v.owner_answer(ROW_PUT, &update, place())).word,
-        words::ROW_CONFLICT
-    );
+    book.rejects(ROW_PUT, &update, words::ROW_CONFLICT);
     update.expect_rev = Some(1);
-    let updated: Reply<Vec<Applied>> = v.owner(ROW_PUT, &update, place());
-    assert_eq!(updated.value[0].rev, 2);
-    let old: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &query(&artifact, "33"), place());
-    assert!(old.value.is_empty());
-    let current: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &query(&artifact, "34"), place());
-    let got: Reply<Option<AppRow>> = v.owner(ROW_GET, &get(&artifact, "a"), place());
-    assert_eq!(current.value, vec![got.value.unwrap()]);
+    assert_eq!(book.apply(ROW_PUT, &update).rev, 2);
+    assert!(book.by_age("33").is_empty());
+    let got = book.load("a").unwrap();
     assert_eq!(
-        current.value[0].state,
+        got.state,
         RowState::Live {
             doc_json: update.doc_json
         }
     );
+    assert_eq!(book.by_age("34"), [got]);
 }
 
 #[test]
 fn group_commit_batch_writes_one_receipt_with_per_intent_undo() {
-    let (mut v, artifact) = contacts();
-    let original = put(&artifact, "old", 7);
-    let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &original, place());
+    let mut book = contacts();
+    let original = book.put("old", 7);
+    book.apply(ROW_PUT, &original);
     let mut group = RowBatch {
-        artifact: artifact.clone(),
+        artifact: book.artifact.clone(),
         operations: vec![
-            op(&artifact, "a", 8),
+            op(book.put("a", 8)),
             Mutation::Delete {
                 collection: "people".into(),
                 row_id: "old".into(),
@@ -183,11 +201,13 @@ fn group_commit_batch_writes_one_receipt_with_per_intent_undo() {
         read_sources: vec![],
         window_ms: Some(50),
     };
-    v.put_setting(keys::COMMIT_WINDOW_MS, Value::Int(50));
-    let (output, receipt) = done(v.owner_answer(ROW_BATCH, &group, place()), &ROW_BATCH);
-    let applied: Reply<Vec<Applied>> = decode(&output);
-    assert_eq!(applied.value.len(), 2);
-    let rows = v.rows_and_reopen();
+    book.v.put_setting(keys::COMMIT_WINDOW_MS, Value::Int(50));
+    let (output, receipt) = done(book.v.owner_answer(ROW_BATCH, &group, place()), &ROW_BATCH);
+    let reply: Reply<Vec<Applied>> = decode(&output);
+    assert_eq!(reply.status, QueryStatus::Complete);
+    let applied = reply.value;
+    assert_eq!(applied.len(), 2);
+    let rows = book.v.rows_and_reopen();
     assert_eq!(
         rows.iter()
             .filter(|(key, row)| key.table == TABLE_RECEIPT
@@ -196,8 +216,7 @@ fn group_commit_batch_writes_one_receipt_with_per_intent_undo() {
         1
     );
     let signature = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0);
-    let signed = rows.iter().find(|(key, _)| *key == signature).unwrap();
-    match decode_stored_receipt_proof(&signed.1.body).unwrap() {
+    match decode_stored_receipt_proof(&stored(&rows, signature).body).unwrap() {
         StoredReceiptProof::DirectV1(sig) => assert!(
             sig.parts_named()
                 .contains(&core_secret::SignaturePart::Lattice)
@@ -215,15 +234,14 @@ fn group_commit_batch_writes_one_receipt_with_per_intent_undo() {
             2
         );
     }
-    let retry: Reply<Vec<Applied>> = v.owner(ROW_BATCH, &group, place());
-    assert_eq!(retry.value, applied.value);
+    assert_eq!(book.complete::<Vec<Applied>>(ROW_BATCH, &group), applied);
+    let artifact = book.artifact.clone();
     let undo = |i: usize| IntentUndo {
         artifact: artifact.clone(),
-        intent_id: applied.value[i].intent_id,
+        intent_id: applied[i].intent_id,
     };
-    let _: Reply<Vec<Applied>> = v.owner(INTENT_UNDO, &undo(1), place());
-    let restored: Reply<Option<AppRow>> = v.owner(ROW_GET, &get(&artifact, "old"), place());
-    let restored = restored.value.unwrap();
+    book.apply(INTENT_UNDO, &undo(1));
+    let restored = book.load("old").unwrap();
     assert_eq!(restored.rev, 3);
     assert_eq!(
         restored.state,
@@ -231,170 +249,135 @@ fn group_commit_batch_writes_one_receipt_with_per_intent_undo() {
             doc_json: original.doc_json
         }
     );
-    let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &put(&artifact, "a", 9), place());
-    assert_eq!(
-        refused(v.owner_answer(INTENT_UNDO, &undo(0), place())).word,
-        words::UNDO_CONFLICT
-    );
+    book.apply(ROW_PUT, &book.put("a", 9));
+    book.rejects(INTENT_UNDO, &undo(0), words::UNDO_CONFLICT);
     group.window_ms = Some(51);
-    assert_eq!(
-        refused(v.owner_answer(ROW_BATCH, &group, place())).word,
-        words::SCHEMA_VIOLATION
-    );
+    book.rejects(ROW_BATCH, &group, words::SCHEMA_VIOLATION);
     group.window_ms = None;
-    let mut clash = op(&artifact, "c", 7);
-    if let Mutation::Put { doc_json, .. } = &mut clash {
-        *doc_json = put(&artifact, "b", 7).doc_json;
-    }
-    group.operations = vec![op(&artifact, "b", 6), clash];
-    assert_eq!(
-        refused(v.owner_answer(ROW_BATCH, &group, place())).word,
-        words::UNIQUE_CONFLICT
-    );
-    let rolled_back: Reply<Option<AppRow>> = v.owner(ROW_GET, &get(&artifact, "b"), place());
-    assert!(rolled_back.value.is_none());
+    let mut clash = book.put("b", 7);
+    clash.row_id = "c".into();
+    group.operations = vec![op(book.put("b", 6)), op(clash)];
+    book.rejects(ROW_BATCH, &group, words::UNIQUE_CONFLICT);
+    assert!(book.load("b").is_none());
 }
 
 #[test]
 fn per_row_audience_and_read_taint_barrier_prevent_laundering() {
-    let (mut v, artifact) = contacts();
-    let member = v.let_in("reader", Some(place()));
-    let owner = v.owner_person().0;
-    let only = RowAudience::WriterOnly { writer: owner };
-    let mut private = put(&artifact, "personal", 12);
+    let mut book = contacts();
+    let member = book.v.let_in("reader", Some(place()));
+    let only = RowAudience::WriterOnly {
+        writer: book.v.owner_person().0,
+    };
+    let mut private = book.put("personal", 12);
     private.audience = Some(only.clone());
-    let written: Reply<Vec<Applied>> = v.owner(ROW_PUT, &private, place());
-    let source = written.value[0].key.clone();
-    let mut named = put(&artifact, "shared", 12);
+    let source = book.apply(ROW_PUT, &private).key;
+    let mut named = book.put("shared", 12);
     named.audience = Some(RowAudience::Named {
         readers: vec![member.person.0],
     });
-    let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &named, place());
-    let hidden: Reply<Option<AppRow>> = v.done_by(
-        Some(member.key),
-        ROW_GET,
-        &get(&artifact, "personal"),
-        place(),
-    );
+    book.apply(ROW_PUT, &named);
+    let hidden: Reply<Option<AppRow>> =
+        book.v
+            .done_by(Some(member.key), ROW_GET, &book.get("personal"), place());
     assert!(hidden.value.is_none());
-    let page: Reply<Vec<AppRow>> = v.done_by(
-        Some(member.key),
-        ROW_QUERY,
-        &query(&artifact, "12"),
-        place(),
-    );
-    assert_eq!(
-        page.value
-            .iter()
-            .map(|r| r.row_id.as_str())
-            .collect::<Vec<_>>(),
-        ["shared"]
-    );
-    let all: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &query(&artifact, "12"), place());
-    assert_eq!(all.value.len(), 2);
-    let mut copy = put(&artifact, "copy", 14);
+    let page: Reply<Vec<AppRow>> =
+        book.v
+            .done_by(Some(member.key), ROW_QUERY, &book.query("12"), place());
+    assert_eq!(page.value.len(), 1);
+    assert_eq!(page.value[0].row_id, "shared");
+    assert_eq!(book.by_age("12").len(), 2);
+
+    let mut copy = book.put("copy", 14);
     copy.read_sources.push(source.clone());
-    assert_eq!(
-        refused(v.owner_answer(ROW_PUT, &copy, place())).word,
-        words::READ_TAINT_WIDENING
-    );
+    book.rejects(ROW_PUT, &copy, words::READ_TAINT_WIDENING);
     let batch = RowBatch {
-        artifact: artifact.clone(),
-        operations: vec![op(&artifact, "copy", 14)],
+        artifact: book.artifact.clone(),
+        operations: vec![op(book.put("copy", 14))],
         read_sources: vec![source.clone()],
         window_ms: None,
     };
-    assert_eq!(
-        refused(v.owner_answer(ROW_BATCH, &batch, place())).word,
-        words::READ_TAINT_WIDENING
-    );
+    book.rejects(ROW_BATCH, &batch, words::READ_TAINT_WIDENING);
     copy.audience = Some(only);
-    let result: Reply<Vec<Applied>> = v.owner(ROW_PUT, &copy, place());
-    let lineage = lineage_key(&result.value[0].key);
-    let rows = v.rows_and_reopen();
-    let from = rows
-        .iter()
-        .find(|(key, _)| *key == lineage)
-        .unwrap()
-        .1
-        .read::<Lineage>()
-        .unwrap();
-    assert_eq!(from.written_from, [artifact.clone(), source].into());
-    let held = held_node(&mut v, "held", "Only the holder", place());
+    let lineage = lineage_key(&book.apply(ROW_PUT, &copy).key);
+    let rows = book.v.rows_and_reopen();
+    let from = stored(&rows, lineage).read::<Lineage>().unwrap();
+    assert_eq!(from.written_from, [book.artifact, source].into());
+
+    let held = held_node(&mut book.v, "held", "Only the holder", place());
     let unseen = SchemaGet {
         artifact: held.clone(),
     };
     assert_eq!(
-        refused(v.call_as(&member.key, SCHEMA_GET, &unseen, place())).word,
+        refused(book.v.call_as(&member.key, SCHEMA_GET, &unseen, place())).word,
         words::NOT_SHOWN
     );
     copy.audience = None;
     copy.row_id = "new".into();
     copy.read_sources = vec![held];
     assert_eq!(
-        refused(v.call_as(&member.key, ROW_PUT, &copy, place())).word,
+        refused(book.v.call_as(&member.key, ROW_PUT, &copy, place())).word,
         words::NOT_SHOWN
     );
 }
 
 #[test]
 fn traveling_delete_tombstone_prevents_resurrection_and_clears_indexes() {
-    let (mut v, artifact) = contacts();
-    let mut peer = v.pair_a_second_machine();
-    v.give_a_full_copy(&mut peer);
-    let initial = put(&artifact, "a", 17);
-    let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &initial, place());
-    v.exchange_with(&mut peer);
-    let key = row_key(&artifact, "people", "a");
-    let peer_row = |peer: &mut Vault| {
-        peer.rows_and_reopen()
-            .into_iter()
-            .find(|(k, _)| *k == key)
-            .unwrap()
-            .1
+    let mut book = contacts();
+    let mut peer = book.v.pair_a_second_machine();
+    book.v.give_a_full_copy(&mut peer);
+    let mut initial = book.put("a", 17);
+    book.apply(ROW_PUT, &initial);
+    let key = row_key(&book.artifact, "people", "a");
+    let mut sync = |v: &mut Vault| {
+        v.exchange_with(&mut peer);
+        stored(&peer.rows_and_reopen(), key.clone())
             .read_in_form::<AppRow>()
             .unwrap()
     };
-    assert_eq!(peer_row(&mut peer).rev, 1);
+    assert_eq!(sync(&mut book.v).rev, 1);
     let deletion = RowDelete {
-        artifact: artifact.clone(),
+        artifact: book.artifact.clone(),
         collection: "people".into(),
         row_id: "a".into(),
         expect_rev: Some(1),
     };
-    let _: Reply<Vec<Applied>> = v.owner(ROW_DELETE, &deletion, place());
-    v.exchange_with(&mut peer);
-    let tombstone = peer_row(&mut peer);
+    book.apply(ROW_DELETE, &deletion);
+    let tombstone = sync(&mut book.v);
     assert_eq!(tombstone.state, RowState::Deleted);
     assert_eq!(tombstone.rev, 2);
-    v.exchange_with(&mut peer);
-    let missing: Reply<Option<AppRow>> = v.owner(ROW_GET, &get(&artifact, "a"), place());
-    assert!(missing.value.is_none());
-    let by_age: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &query(&artifact, "17"), place());
-    assert!(by_age.value.is_empty());
-    let moved = RowPut {
-        row_id: "b".into(),
-        ..initial
-    };
-    let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &moved, place());
-    let reused: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &query(&artifact, "17"), place());
-    assert_eq!(reused.value.len(), 1);
-    assert_eq!(reused.value[0].row_id, "b");
+    book.v.exchange_with(&mut peer);
+    assert!(book.load("a").is_none());
+    assert!(book.by_age("17").is_empty());
+    initial.row_id = "b".into();
+    book.apply(ROW_PUT, &initial);
+    let reused = book.by_age("17");
+    assert_eq!(reused.len(), 1);
+    assert_eq!(reused[0].row_id, "b");
 }
 
 #[test]
 fn query_over_fuel_returns_explicit_paused_status_never_truncates() {
-    let (mut v, artifact) = contacts();
+    let mut book = contacts();
     for id in ["a", "b", "c"] {
-        let _: Reply<Vec<Applied>> = v.owner(ROW_PUT, &put(&artifact, id, 25), place());
+        book.apply(ROW_PUT, &book.put(id, 25));
     }
-    v.put_setting(keys::FUEL, Value::Int(2));
-    let paused: Reply<Vec<Applied>> = v.owner(ROW_PUT, &put(&artifact, "d", 25), place());
+    let mut q = book.query("25");
+    book.v.put_setting(keys::FUEL, Value::Int(1));
+    let empty: Reply<Vec<AppRow>> = book.v.owner(ROW_QUERY, &q, place());
+    assert!(empty.value.is_empty());
+    assert_eq!(
+        empty.status,
+        QueryStatus::PausedOverFuel {
+            fuel_used: 1,
+            resume_cursor: vec![]
+        }
+    );
+    book.v.put_setting(keys::FUEL, Value::Int(2));
+    let paused: Reply<Vec<Applied>> = book.v.owner(ROW_PUT, &book.put("d", 25), place());
     assert!(matches!(paused.status, QueryStatus::PausedOverFuel { .. }));
-    let mut q = query(&artifact, "25");
     let mut found = std::collections::BTreeSet::new();
     for i in 0..3 {
-        let page: Reply<Vec<AppRow>> = v.owner(ROW_QUERY, &q, place());
+        let page: Reply<Vec<AppRow>> = book.v.owner(ROW_QUERY, &q, place());
         assert_eq!(page.value.len(), 1);
         assert!(found.insert(page.value[0].row_id.clone()));
         match page.status {
@@ -414,7 +397,7 @@ fn query_over_fuel_returns_explicit_paused_status_never_truncates() {
 
 #[test]
 fn stream_push_signs_once_and_reads_only_the_audience_after_the_cursor() {
-    let (mut v, artifact) = contacts();
+    let Book { mut v, artifact } = contacts();
     let member = v.let_in("observer", Some(place()));
     let push = StreamPush {
         artifact: artifact.clone(),
@@ -424,10 +407,7 @@ fn stream_push_signs_once_and_reads_only_the_audience_after_the_cursor() {
     let (answer, receipt) = done(v.owner_answer(STREAM_PUSH, &push, place()), &STREAM_PUSH);
     assert_eq!(decode::<Reply<u64>>(&answer).value, 3);
     let rows = v.rows_and_reopen();
-    assert!(
-        rows.iter()
-            .any(|(key, _)| *key == RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0))
-    );
+    stored(&rows, RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0));
     let items = rows
         .iter()
         .filter(|(key, _)| key.table == kinds::STREAM)
