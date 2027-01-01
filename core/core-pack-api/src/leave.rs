@@ -140,17 +140,33 @@ impl Report {
         plan: &'p Plan,
         rejected: &[(usize, Reason)],
     ) -> Option<Selection<'p>> {
-        let group_count = plan.groups.len();
-        if rejected.iter().any(|&(idx, _)| idx >= group_count) {
-            return None;
+        let mut omitted = vec![false; plan.groups.len()];
+        let mut by_part = BTreeMap::<&Name, BTreeMap<RootKey<'_>, Reason>>::new();
+        for &(index, reason) in rejected {
+            let group = plan.groups.get(index)?;
+            omitted[index] = true;
+            if let Some(key) = root_key(&group.root) {
+                by_part
+                    .entry(&group.part)
+                    .or_default()
+                    .entry(key)
+                    .and_modify(|current| *current = stronger_reason(*current, reason))
+                    .or_insert(reason);
+            }
         }
-        let mut rejected_mask = vec![false; group_count];
-        for &(idx, _) in rejected {
-            rejected_mask[idx] = true;
+
+        let mut totals = Vec::new();
+        let mut indices = Vec::new();
+        for (index, group) in plan.groups.iter().enumerate() {
+            if !omitted[index] && !is_fixed_input(&group.root) {
+                indices.push(index);
+            }
+            // A part appears where it first occurs in the plan, even if that group survives.
+            if let Some(roots) = by_part.remove(&group.part) {
+                append_totals(&mut totals, &group.part, roots.into_values());
+            }
         }
-        let rung = build_rung_totals(plan, rejected);
-        self.rungs.push(rung);
-        let indices = surviving_payload_indices(plan, &rejected_mask);
+        self.rungs.push(totals);
         Some(Selection { plan, indices })
     }
 }
@@ -190,8 +206,12 @@ impl<'p> Selection<'p> {
     }
 
     fn all_payload(plan: &'p Plan) -> Option<Selection<'p>> {
-        let mask = vec![false; plan.groups.len()];
-        let indices = surviving_payload_indices(plan, &mask);
+        let indices: Vec<_> = plan
+            .groups
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| (!is_fixed_input(&group.root)).then_some(index))
+            .collect();
         (!indices.is_empty()).then_some(Selection { plan, indices })
     }
 }
@@ -245,12 +265,12 @@ pub trait WindowCodec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum RootKey {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum RootKey<'a> {
     Ingress(u32),
-    Source(Source),
+    Source(&'a Source),
     Nested { call: u32, from: u64, len: u64 },
-    Joint(Vec<RootKey>),
+    Joint(Vec<RootKey<'a>>),
 }
 
 fn row_served<'a>(source: &Source, shown: &'a [(RowKey, Row)]) -> Option<&'a Row> {
@@ -284,7 +304,7 @@ fn is_fixed_input(input: &Input) -> bool {
     }
 }
 
-fn collect_joint_keys(items: &[Input], out: &mut Vec<RootKey>) {
+fn collect_joint_keys<'a>(items: &'a [Input], out: &mut Vec<RootKey<'a>>) {
     for item in items {
         match item {
             Input::Joint(nested) => collect_joint_keys(nested, out),
@@ -293,7 +313,7 @@ fn collect_joint_keys(items: &[Input], out: &mut Vec<RootKey>) {
     }
 }
 
-fn joint_root_key(items: &[Input]) -> Option<RootKey> {
+fn joint_root_key(items: &[Input]) -> Option<RootKey<'_>> {
     let mut keys = Vec::new();
     collect_joint_keys(items, &mut keys);
     match keys.len() {
@@ -303,12 +323,10 @@ fn joint_root_key(items: &[Input]) -> Option<RootKey> {
     }
 }
 
-fn root_key(input: &Input) -> Option<RootKey> {
+fn root_key(input: &Input) -> Option<RootKey<'_>> {
     match input {
         Input::Ingress(id) => Some(RootKey::Ingress(*id)),
-        Input::Row(source) | Input::Blob { owner: source, .. } => {
-            Some(RootKey::Source(source.clone()))
-        }
+        Input::Row(source) | Input::Blob { owner: source, .. } => Some(RootKey::Source(source)),
         Input::Nested { call, range } => Some(RootKey::Nested {
             call: *call,
             from: range.from,
@@ -326,71 +344,23 @@ fn stronger_reason(current: Reason, incoming: Reason) -> Reason {
     }
 }
 
-fn surviving_payload_indices(plan: &Plan, rejected_mask: &[bool]) -> Vec<usize> {
-    plan.groups
-        .iter()
-        .enumerate()
-        .filter(|&(idx, group)| !rejected_mask[idx] && !is_fixed_input(&group.root))
-        .map(|(idx, _)| idx)
-        .collect()
-}
-
-fn ordered_parts(plan: &Plan) -> Vec<Name> {
-    let mut parts: Vec<Name> = Vec::new();
-    for group in &plan.groups {
-        if !parts.contains(&group.part) {
-            parts.push(group.part.clone());
+fn append_totals(totals: &mut Vec<Total>, part: &Name, reasons: impl Iterator<Item = Reason>) {
+    let (mut outside, mut level) = (0, 0);
+    for reason in reasons {
+        match reason {
+            Reason::Outside => outside += 1,
+            Reason::Level => level += 1,
         }
     }
-    parts
-}
-
-fn build_rung_totals(plan: &Plan, rejected: &[(usize, Reason)]) -> Vec<Total> {
-    let parts = ordered_parts(plan);
-    let mut per_part: Vec<BTreeMap<RootKey, Reason>> = vec![BTreeMap::new(); parts.len()];
-    for &(idx, reason) in rejected {
-        let group = &plan.groups[idx];
-        let Some(key) = root_key(&group.root) else {
-            continue;
-        };
-        let Some(slot) = parts.iter().position(|part| part == &group.part) else {
-            continue;
-        };
-        per_part[slot]
-            .entry(key)
-            .and_modify(|existing| *existing = stronger_reason(*existing, reason))
-            .or_insert(reason);
-    }
-    collect_part_totals(&parts, &per_part)
-}
-
-fn collect_part_totals(parts: &[Name], per_part: &[BTreeMap<RootKey, Reason>]) -> Vec<Total> {
-    let mut totals = Vec::new();
-    for (part, reasons) in parts.iter().zip(per_part) {
-        let outside = reasons
-            .values()
-            .filter(|&&reason| reason == Reason::Outside)
-            .count() as u64;
-        let level = reasons
-            .values()
-            .filter(|&&reason| reason == Reason::Level)
-            .count() as u64;
-        if outside > 0 {
+    for (reason, count) in [(Reason::Outside, outside), (Reason::Level, level)] {
+        if count > 0 {
             totals.push(Total {
                 part: part.clone(),
-                reason: Reason::Outside,
-                count: outside,
-            });
-        }
-        if level > 0 {
-            totals.push(Total {
-                part: part.clone(),
-                reason: Reason::Level,
-                count: level,
+                reason,
+                count,
             });
         }
     }
-    totals
 }
 
 fn has_conflicting_values(values: &[(Input, Vec<u8>)]) -> bool {
