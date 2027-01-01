@@ -80,68 +80,52 @@ mod tests {
     use super::*;
     use core_base::fingerprint::{Id, Purpose};
 
-    fn id(name: &str) -> Id {
-        Id::of(Purpose::new("setting.by_place_test"), &[name.as_bytes()])
-    }
-
-    /// Every map of one key or two, over places that hold, border or have nothing to do with each
-    /// other, each spelled every way, and over keys that name no place: each place is told what the
-    /// keys that name IT hold, whatever stands beside them.
     #[test]
     fn a_map_by_place_is_judged_for_each_place_alone() {
+        let id = |name: &str| Id::of(Purpose::new("setting.by_place_test"), &[name.as_bytes()]);
         let world = Place::whole_world(id("world"));
-        let project = |name| Place {
-            project: Axis::One(id(name)),
-            ..world
-        };
-        let inside_a = Place {
-            facet: Axis::One(id("facet")),
-            ..project("a")
-        };
-        let other = Place::whole_world(id("other world"));
-        let places = [world, project("a"), project("b"), inside_a, other];
+        let project = |name| Place { project: Axis::One(id(name)), ..world };
+        let inside = Place { facet: Axis::One(id("facet")), ..project("a") };
+        let places = [world, project("a"), project("b"), inside, Place::whole_world(id("other"))];
+        let hex = world.world.to_hex();
+        assert_eq!(place_key(&inside), format!("{hex}:{}:*:{}", id("facet").to_hex(), id("a").to_hex()));
 
-        // A key, the place it names, and whether that spelling is read.
-        let mut keys: Vec<(String, Option<Place>, bool)> = Vec::new();
+        let mut keys = Vec::new();
         for place in places {
             let exact = place_key(&place);
-            let bare = place.world.to_hex();
-            let whole = place == Place::whole_world(place.world);
-            keys.push((exact.clone(), Some(place), true));
-            keys.push((exact.replace('*', "Whole"), Some(place), false));
-            keys.push((exact.to_uppercase(), Some(place), false));
-            keys.push((exact.replace(':', " : "), Some(place), false));
-            if whole {
-                keys.push((bare.clone(), Some(place), true));
+            for alias in [exact.replace('*', "Whole"), exact.to_uppercase(), exact.replace(':', " : ")] {
+                keys.push((alias, Some(place), false));
+            }
+            keys.push((exact, Some(place), true));
+            if place == Place::whole_world(place.world) {
+                let bare = place.world.to_hex();
                 keys.push((bare.to_uppercase(), Some(place), false));
                 keys.push((format!(" {bare}"), Some(place), false));
+                keys.push((bare, Some(place), true));
             }
         }
-        let hex = world.world.to_hex();
         for nowhere in ["", ":", "*", "*:*:*:*", "whole"] {
             keys.push((nowhere.to_owned(), None, false));
         }
-        for more in [":", ":*", ":*:*", ":*:*:*:*", ":::"] {
-            keys.push((format!("{hex}{more}"), None, false));
+        for suffix in [":", ":*", ":*:*", ":*:*:*:*", ":::"] {
+            keys.push((format!("{hex}{suffix}"), None, false));
         }
         keys.push((id("a").to_hex(), None, false));
 
-        for (n, first) in keys.iter().enumerate() {
-            for second in &keys[n..] {
-                let map: BTreeMap<String, Value> = [first, second]
-                    .map(|(key, ..)| (key.clone(), Value::Text(format!("the entry of {key}"))))
-                    .into();
+        for (i, first) in keys.iter().enumerate() {
+            for second in &keys[i..] {
+                let mut pair = vec![first, second];
+                pair.dedup();
+                let map = pair.iter().map(|(k, ..)| (k.clone(), Value::Text(k.clone()))).collect::<BTreeMap<_, _>>();
                 for place in places {
-                    let mut naming = vec![first, second];
-                    naming.dedup_by_key(|(key, ..)| key.clone());
-                    naming.retain(|(_, named, _)| *named == Some(place));
-                    let held = match naming[..] {
-                        [] => AtPlace::Nothing,
-                        [(key, _, true)] => AtPlace::One(key, &map[key]),
-                        [_] => AtPlace::Misspelled,
-                        _ => AtPlace::Twice,
+                    let mut matches = pair.iter().copied().filter(|(_, at, _)| *at == Some(place));
+                    let expected = match (matches.next(), matches.next()) {
+                        (None, _) => AtPlace::Nothing,
+                        (Some(_), Some(_)) => AtPlace::Twice,
+                        (Some((key, _, true)), _) => AtPlace::One(key, &map[key]),
+                        _ => AtPlace::Misspelled,
                     };
-                    assert_eq!(AtPlace::of(&map, &place), held, "{map:?} at {place:?}");
+                    assert_eq!(AtPlace::of(&map, &place), expected, "{map:?} at {place:?}");
                 }
             }
         }

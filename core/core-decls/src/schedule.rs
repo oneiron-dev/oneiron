@@ -449,82 +449,55 @@ mod tests {
     }
 
     #[test]
-    fn t17_a_job_declares_a_power_a_place_and_that_it_is_paid() {
+    fn older_jobs_omit_new_terms_and_explicit_terms_round_trip() {
         let plain = JobDecl::new(DIGEST, When::Every { period_ms: 60_000 });
-        assert_eq!((plain.power.clone(), plain.place, plain.paid), (None, JobPlace::Vault, false));
         let declared = plain.clone().under_power(POWER).at_its_subject().paid();
-        assert_eq!((declared.power.clone(), declared.place, declared.paid), (Some(POWER), JobPlace::Subject, true));
-        let stored = form::encode(&declared).unwrap();
-        assert_eq!(form::decode::<JobDecl>(&stored), Ok(declared));
-        // A job that says none of the three is stored without them: bytes written before the three fields read
-        // back, and are written again unchanged.
+        assert_eq!((&plain.power, plain.place, plain.paid), (&None, JobPlace::Vault, false));
+        assert_eq!((&declared.power, declared.place, declared.paid), (&Some(POWER), JobPlace::Subject, true));
         let old = form::encode(&plain).unwrap();
-        for field in ["power", "place", "paid"] {
-            assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes");
-        }
-        assert_eq!(form::decode::<JobDecl>(&old), Ok(plain));
-    }
-
-    /// Need G22: a declarative job with every source, its switch and the cadence lapse reads back from its stored
-    /// form (a literal is one binary), and a job without them keeps the bytes it had.
-    #[test]
-    fn g22_a_job_that_declares_its_call_reads_back_and_an_old_job_keeps_its_bytes() {
-        let sources = vec![
-            ArgSource::Literal(vec![1, 0, 7]),
-            ArgSource::Subject,
-            ArgSource::Place,
-            ArgSource::FilePin("recipes/issues.md".into()),
-            ArgSource::Setting(Name::new("notes.model")),
-            ArgSource::Agent(Name::new("notes.coach")),
-        ];
-        let declared = JobDecl::new(DIGEST, When::PerArming).calls(Name::new("dispatch.wake"), sources).switched_by(Name::new("notes.digest.on")).lapse_after(LapseAfter::Cadence);
-        assert_eq!(form::decode::<JobDecl>(&form::encode(&declared).unwrap()), Ok(declared.clone()));
-        assert_eq!(declared.verb_called(), &Name::new("dispatch.wake"));
-        assert_eq!(declared.keys(), [Name::new("notes.digest.on"), Name::new("notes.model")]);
-        let old = form::encode(&JobDecl::new(DIGEST, When::Every { period_ms: 60_000 })).unwrap();
-        for field in ["action", "switch", "runs_armers_program"] {
-            assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes of an old job");
+        for field in ["power", "place", "paid", "action", "switch", "runs_armers_program"] {
+            assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field}");
         }
         let watch = JobDecl::new(DIGEST, When::PerArming).at_its_subject().runs_armers_program();
         assert!(watch.runs_armers_program);
-        assert_eq!(form::decode::<JobDecl>(&form::encode(&watch).unwrap()), Ok(watch));
+        for job in [plain, declared, watch] {
+            assert_eq!(form::decode::<JobDecl>(&form::encode(&job).unwrap()), Ok(job));
+        }
     }
 
     #[test]
-    fn job_agent_b1_wake_sources_round_trip_and_name_their_setting_keys() {
+    fn wake_jobs_keep_all_source_variants_and_their_setting_keys_in_order() {
+        use ArgSource::*;
         const MODEL: Name = Name::new("notes.model");
         const WRAP: Name = Name::new("notes.wrap_ms");
         const SHARE: Name = Name::new("notes.share");
-        let args = vec![
-            ArgSource::FiringRow,
-            ArgSource::FilePinRow {
-                table: Name::new("notes.recipe"),
-                path: "recipes/issues.md".into(),
-            },
-            ArgSource::FiringMomentPlusSetting(WRAP),
-            ArgSource::Setting(MODEL),
-            ArgSource::SettingU32(SHARE),
+        const ON: Name = Name::new("notes.digest.on");
+        const WAKE: Name = Name::new("dispatch.wake");
+        let job = JobDecl::new(DIGEST, When::PerArming);
+        let simple = vec![
+            Literal(vec![1, 0, 7]), Subject, Place, FilePin("recipes/issues.md".into()),
+            Setting(MODEL), Agent(Name::new("notes.coach")),
         ];
-        for source in &args {
-            let stored = form::encode(source).unwrap();
-            assert_eq!(form::decode::<ArgSource>(&stored).unwrap(), *source);
+        let firing = vec![
+            FiringRow, FilePinRow { table: Name::new("notes.recipe"), path: "recipes/issues.md".into() },
+            FiringMomentPlusSetting(WRAP), Setting(MODEL), SettingU32(SHARE),
+        ];
+        for source in simple.iter().chain(&firing) {
+            assert_eq!(form::decode::<ArgSource>(&form::encode(source).unwrap()).unwrap(), *source);
         }
-        let job = JobDecl::new(DIGEST, When::PerArming).calls(Name::new("dispatch.wake"), args);
-        assert_eq!(job.keys(), [WRAP, MODEL, SHARE]);
+        let switched = job.clone().calls(WAKE, simple).switched_by(ON).lapse_after(LapseAfter::Cadence);
+        assert_eq!(switched.verb_called(), &WAKE);
+        assert_eq!(switched.keys(), [ON, MODEL]);
+        assert_eq!(form::decode::<JobDecl>(&form::encode(&switched).unwrap()), Ok(switched));
+        assert_eq!(job.calls(WAKE, firing).keys(), [WRAP, MODEL, SHARE]);
     }
 
     #[test]
     fn stored_jobs_and_their_individual_fields_agree() {
         for n in 0..5_000u64 {
             // Cover both sides of MessagePack integer widths, including the full u64 range.
-            let period = match n / 5 {
-                0 => u64::MAX,
-                1 => u64::from(u32::MAX),
-                2 => u64::from(u32::MAX) + 1,
-                3 => 65_535,
-                4 => 65_536,
-                n => n - 4,
-            };
+            let widths = [u64::MAX, u32::MAX as u64, 1 << 32, 65_535, 65_536];
+            let period = widths.get((n / 5) as usize).copied().unwrap_or_else(|| n / 5 - 4);
             let mut job = match n % 5 {
                 0 => JobDecl::new(DIGEST, When::Every { period_ms: period }),
                 1 => JobDecl::new(DIGEST, When::Deadline),
@@ -557,13 +530,12 @@ mod tests {
     fn a_wall_time_trigger_is_added_last_so_no_stored_byte_of_an_older_trigger_moves() {
         use core_rows::scope::Place;
         use core_rows::store::{Draft, RowKey};
-        let positional = |t: &Trigger| Draft::of(RowKey::new(DIGEST, Vec::new()), DIGEST, Place::whole_world(core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("test.decls"), &[])), t).body;
-        // The positional form tags a variant by its number: the two older triggers keep 0 and 1.
+        let world = Place::whole_world(core_base::Id::default());
+        let positional = |t: &Trigger| Draft::of(RowKey::new(DIGEST, []), DIGEST, world, t).body;
         assert_eq!(positional(&Trigger::At(Moment(5))), [0, 5]);
         assert_eq!(positional(&Trigger::Every { period_ms: 7, first: None }), [1, 7, 0]);
         let civil = Trigger::Civil { hour: 9, minute: 30, zone: "Asia/Tokyo".to_string(), days: vec![Weekday::Monday, Weekday::Friday] };
         assert_eq!(positional(&civil)[0], 2);
-        // The stored form names it, and reads it back.
         let stored = form::encode(&civil).unwrap();
         assert_eq!(form::decode::<Trigger>(&stored), Ok(civil.clone()));
         assert_eq!(civil.period_ms(), Some(DAY_MS));
