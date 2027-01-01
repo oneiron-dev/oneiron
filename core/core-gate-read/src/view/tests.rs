@@ -26,11 +26,6 @@ use core_scope::{
     disclosure::DisclosureProfile, placement::ReleaseRecord,
 };
 
-fn narrowed_world_reader(name: &str, parent: Place, excluded: Vec<Place>) -> Reader {
-    let grant = NarrowedGrantSight::new(core_decls::grant::Reach::At(parent), excluded).unwrap();
-    NarrowedReader::into_reader(ScopeValue::nothing(id(name), Moment(100)), vec![grant])
-}
-
 impl Vault {
     fn write_note(&mut self, caller: Reader, when: u64, new: NewRecord) -> RowKey {
         let kind = self.tables.kinds.get(&NOTE).unwrap();
@@ -113,13 +108,16 @@ fn raw(key: &RowKey, kind: Name, place: Place) -> Draft {
     Draft::new(key.clone(), kind, place, b"payload".to_vec())
 }
 
-fn projects() -> (Place, Place, Place) {
+fn projects_with_b_excluded() -> (Place, Place, Place, Reader) {
     let w = world("a");
     let project = |name| Place {
         project: Axis::One(id(name)),
         ..w
     };
-    (w, project("proj-a"), project("proj-b"))
+    let b = project("proj-b");
+    let grant = NarrowedGrantSight::new(core_decls::grant::Reach::At(w), vec![b]).unwrap();
+    let bob = NarrowedReader::into_reader(ScopeValue::nothing(id("bob"), Moment(100)), vec![grant]);
+    (w, project("proj-a"), b, bob)
 }
 
 fn run_sight(reader: &Reader, place: Option<Place>) -> run_sight::RunSight {
@@ -270,7 +268,7 @@ fn assert_doc(view: &dyn View, scope: &ScopeValue, entity: EntityId, text: Optio
 #[test]
 fn withheld_edits_hide_the_document_but_a_truly_empty_page_reads_as_empty() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let other = world("b");
     let source = v.record(b, level::PUBLIC, "secret b");
     let cited = v.page("cited", a, Some("alpha"), 10);
@@ -279,7 +277,6 @@ fn withheld_edits_hide_the_document_but_a_truly_empty_page_reads_as_empty() {
     v.apply(v.edit_at(remote, 5, " + wb", other).0, 20);
     let empty = v.page("empty", a, None, 30);
 
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let scope = owner().value_over(&BTreeSet::from([w.world, other.world]));
     for (cv, hidden) in [
         (v.run(&bob, None), cited),
@@ -296,7 +293,7 @@ fn withheld_edits_hide_the_document_but_a_truly_empty_page_reads_as_empty() {
 #[test]
 fn staged_pages_and_edits_must_clear_the_existing_prefix_and_their_own_sources() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, reader) = projects_with_b_excluded();
     let source = v.record(b, level::PUBLIC, "secret b");
     let live = v.page("existing", a, Some("base text"), 10);
     let withheld = v.page("withheld", a, Some("public"), 15);
@@ -314,7 +311,6 @@ fn staged_pages_and_edits_must_clear_the_existing_prefix_and_their_own_sources()
         vec![source.clone()],
     );
 
-    let reader = narrowed_world_reader("bob", w, vec![b]);
     let scope = reader.value_for_core_context(&w);
     let cv = v.core(reader);
     let run = v.run(&owner(), Some(a));
@@ -336,14 +332,13 @@ fn staged_pages_and_edits_must_clear_the_existing_prefix_and_their_own_sources()
 #[test]
 fn input_only_runs_can_read_their_new_pages_but_cannot_edit_around_a_missing_input() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let input = v.page("input", a, Some("allowed existing"), 10);
     let old = v.page("old", a, Some("hidden existing"), 11);
     let text = "staged under inputs-only";
     let (new, open) = v.stage_page("new", a, Some(text), level::PUBLIC, vec![]);
     let (excluded, hidden) = v.stage_page("excluded", b, Some("secret"), level::PUBLIC, vec![]);
     let inputs = inputs::InputsOnly::default().given([entity_key(input)]);
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let scope = bob.value_for_core_context(&w);
     let restricted = v.core(bob).with_inputs_only(inputs.clone());
     let own = v.core(owner()).with_inputs_only(inputs);
@@ -378,7 +373,7 @@ fn input_only_runs_can_read_their_new_pages_but_cannot_edit_around_a_missing_inp
 #[test]
 fn restoring_an_archived_and_deleted_page_requires_both_tombstones() {
     let mut v = vault();
-    let (w, a, _) = projects();
+    let (w, a, ..) = projects_with_b_excluded();
     let text = "restored document body";
     let page = v.page("archived", a, Some(text), 10);
     let (archive, carried) = v.archive_page(page, 20);
@@ -412,7 +407,7 @@ fn restoring_an_archived_and_deleted_page_requires_both_tombstones() {
 #[test]
 fn deleting_an_excluded_edit_or_its_lineage_restores_the_remaining_text() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, reader) = projects_with_b_excluded();
     let source = v.record(b, level::PUBLIC, "secret b");
     let page = v.page("excluded edit", a, Some("alpha"), 10);
     let original = v.edits(page);
@@ -430,7 +425,6 @@ fn deleting_an_excluded_edit_or_its_lineage_restores_the_remaining_text() {
     }
     assert!(!drop_lineage.is_empty());
     v.apply(edit, 40);
-    let reader = narrowed_world_reader("bob", w, vec![b]);
     let scope = reader.value_for_core_context(&w);
     let cv = v.core(reader);
     for (entity, carry, drop, text) in [
@@ -451,7 +445,7 @@ fn deleting_an_excluded_edit_or_its_lineage_restores_the_remaining_text() {
 #[test]
 fn nested_overlays_preserve_inner_restores_and_outer_puts_and_deletes_win() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, reader) = projects_with_b_excluded();
     let live = v.page("live", a, Some("base text"), 10);
     let archived = v.page("archived", a, Some("archived text"), 11);
     let (archive, carried) = v.archive_page(archived, 12);
@@ -460,7 +454,6 @@ fn nested_overlays_preserve_inner_restores_and_outer_puts_and_deletes_win() {
     v.apply(edit, 14);
     let (staged, bad) = v.edit_at(live, 9, " + bad", b);
     let (new, put) = v.stage_page("new", a, Some("nested new body"), level::PUBLIC, vec![]);
-    let reader = narrowed_world_reader("bob", w, vec![b]);
     let scope = reader.value_for_core_context(&w);
     let cv = v.core(reader);
     let all = owner().value_over(&BTreeSet::from([w.world]));
@@ -506,6 +499,12 @@ impl Vault {
         self.draft(key)
             .with_readers(Some(Readers::named(names.iter().map(|name| id(name)))))
     }
+}
+
+#[track_caller]
+fn assert_caller_sight(view: &NarrowedView, key: &RowKey, allowed: bool) {
+    let scope = view.callers_value(key).expect("known row has a scope");
+    assert_eq!(!scope.sights.is_empty(), allowed, "{key:?}");
 }
 
 #[track_caller]
@@ -1527,54 +1526,44 @@ fn an_act_no_human_made_never_writes_as_human_through_the_memory_door() {
     assert_eq!(row.read::<RecordBody>().unwrap().writer, agent);
 }
 
+fn posting(word: &str, row: &RowKey) -> RowKey {
+    ix::posting_key(&ix::term_id(word), &ix::encode_row_key(row))
+}
+
+#[track_caller]
+fn assert_only_posting(v: &Vault, word: &str, kept: &RowKey, hidden: &[(&str, &RowKey)]) {
+    let after = view(v, owner());
+    for (reason, row) in hidden {
+        assert_eq!(after.get(&posting(word, row)), None, "{reason}");
+    }
+    assert!(after.get(&posting(word, kept)).is_some());
+    let hits = search(&after, word);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(&hits[0].0, kept);
+}
+
 #[test]
 fn no_index_entry_is_given_for_a_row_whose_lineage_no_longer_reads_or_that_is_held() {
     let mut v = vault();
-    let stale = v.record(
-        world("a"),
-        level::PRIVATE,
-        "harbour with a lineage that broke",
-    );
-    let restricted = v.record(world("a"), level::PRIVATE, "harbour held by its writer");
-    let kept = v.record(world("a"), level::PRIVATE, "harbour that still reads");
-    let posting = |key: &RowKey| ix::posting_key(&ix::term_id("harbour"), &ix::encode_row_key(key));
+    let w = world("a");
+    let stale = v.record(w, level::PRIVATE, "harbour with a lineage that broke");
+    let restricted = v.record(w, level::PRIVATE, "harbour held by its writer");
+    let kept = v.record(w, level::PRIVATE, "harbour that still reads");
+    let hidden = [("broken lineage", &stale), ("holder list", &restricted)];
     let before = view(&v, owner());
-    assert!(
-        before.get(&posting(&stale)).is_some(),
-        "given while its lineage reads"
-    );
-    assert!(
-        before.get(&posting(&restricted)).is_some(),
-        "given while no holders term holds it"
-    );
+    for (reason, row) in hidden {
+        let key = posting("harbour", row);
+        assert!(before.get(&key).is_some(), "before {reason}");
+    }
     let unreadable = Draft::new(
         core_memory::lineage_key(&stale),
         core_rows::memory::KIND_LINEAGE,
-        world("a"),
+        w,
         vec![0xff; 3],
     );
-
-    let holders = held(&restricted, world("a"), &["owner"]);
+    let holders = held(&restricted, w, &["owner"]);
     v.apply(Batch::new().put(unreadable).put(holders), 60);
-    let after = view(&v, owner());
-    assert_eq!(
-        after.get(&posting(&stale)),
-        None,
-        "no posting of a row whose lineage no longer reads"
-    );
-    assert_eq!(
-        after.get(&posting(&restricted)),
-        None,
-        "no posting of a held row"
-    );
-    assert_eq!(
-        search(&after, "harbour")
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect::<Vec<_>>(),
-        vec![kept],
-        "only the row that reads and is not held is found"
-    );
+    assert_only_posting(&v, "harbour", &kept, &hidden);
 }
 
 #[test]
@@ -1642,7 +1631,7 @@ fn reader_lists_on_index_entries_follow_the_target_pack_and_its_caller() {
 #[test]
 fn plain_rows_postings_and_inventory_entries_require_every_source() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let elsewhere = world("b");
     let source = |v: &mut Vault, p, text| (v.record(p, level::PUBLIC, text), seen(p));
     let local = source(&mut v, a, "local");
@@ -1697,9 +1686,8 @@ fn plain_rows_postings_and_inventory_entries_require_every_source() {
             .put(Draft::of(index.clone(), ix::TABLE_ROW, place, &entries))
             .put(Draft::of(posting.clone(), ix::TABLE_POSTING, place, &post));
         v.apply(batch, 50);
-        let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
-        let caller = cv.callers_value(&held_key).unwrap();
-        assert_eq!(!caller.sights.is_empty(), allowed, "{name}");
+        let cv = v.core(bob.clone());
+        assert_caller_sight(&cv, &held_key, allowed);
         for key in [plain, index, posting, held_key] {
             assert_eq!(cv.get(&key).is_some(), allowed, "{name} {key:?}");
         }
@@ -1709,7 +1697,7 @@ fn plain_rows_postings_and_inventory_entries_require_every_source() {
 #[test]
 fn a_narrowed_core_view_keeps_the_entity_but_withholds_the_whole_document() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let hidden = v.record(b, level::PUBLIC, "bravo");
     let sealed = v.record(a, level::SEALED, "sealed");
     let cited = v.page("cited", a, Some("public intro"), 10);
@@ -1723,7 +1711,6 @@ fn a_narrowed_core_view_keeps_the_entity_but_withholds_the_whole_document() {
         );
     }
 
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let scope = bob.value_for_core_context(&w);
     let cv = v.core(bob.clone());
     for entity in [cited, private] {
@@ -1740,13 +1727,8 @@ fn a_narrowed_core_view_keeps_the_entity_but_withholds_the_whole_document() {
     assert!(!Overlay::new(&cv).document_admitted(cited));
     assert!(cv.scan(&TABLE_DOCUMENT, &cited.0.to_stored()).is_empty());
     assert_doc(&cv, &scope, open, Some("visible text"));
-    assert!(cv.callers_value(&hidden).unwrap().sights.is_empty());
-    assert!(
-        !cv.callers_value(&entity_key(open))
-            .unwrap()
-            .sights
-            .is_empty()
-    );
+    assert_caller_sight(&cv, &hidden, false);
+    assert_caller_sight(&cv, &entity_key(open), true);
 
     let snap = v.store.snapshot();
     let text = |entity, readers: &[Reader]| {
@@ -1776,7 +1758,7 @@ fn a_narrowed_core_view_keeps_the_entity_but_withholds_the_whole_document() {
 #[test]
 fn narrowing_applies_to_core_writes_releases_and_source_counts_without_hiding_shared_indexes() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let source = v.record(a, level::PUBLIC, "alpha");
     let hidden = v.record(b, level::PUBLIC, "bravo");
     let sealed = v.record(a, level::SEALED, "sealed");
@@ -1814,7 +1796,6 @@ fn narrowing_applies_to_core_writes_releases_and_source_counts_without_hiding_sh
         30,
     );
 
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let pack = view(&v, bob.clone());
     assert!(pack.get(&key).is_none());
     assert_eq!(
@@ -1845,7 +1826,7 @@ fn narrowing_applies_to_core_writes_releases_and_source_counts_without_hiding_sh
 #[test]
 fn a_claim_requires_its_subject_even_when_the_claim_and_its_sources_are_public() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let c = Place {
         project: Axis::One(id("proj-c")),
         ..w
@@ -1869,6 +1850,7 @@ fn a_claim_requires_its_subject_even_when_the_claim_and_its_sources_are_public()
         ("sibling", a, level::PUBLIC, None),
     ];
     let kind = v.tables.kinds.get(&CLAIM_KIND).unwrap().clone();
+    let scope = bob.value_for_core_context(&w);
     let mut visible = BTreeSet::new();
     for (name, place, band, changed) in cases {
         let origins = if name == "remote" {
@@ -1908,10 +1890,8 @@ fn a_claim_requires_its_subject_even_when_the_claim_and_its_sources_are_public()
             );
         }
         let key = core_memory::claim_key(subject, cid);
-        let bob = narrowed_world_reader("bob", w, vec![b]);
         let pack = view(&v, bob.clone());
-        let scope = bob.value_for_core_context(&w);
-        let cv = v.core(bob);
+        let cv = v.core(bob.clone());
         let allowed = matches!(name, "open" | "sibling");
         assert_eq!(pack.get(&key).is_some(), allowed, "{name}");
         assert_eq!(cv.get(&key).is_some(), allowed, "{name}");
@@ -1931,7 +1911,7 @@ fn a_claim_requires_its_subject_even_when_the_claim_and_its_sources_are_public()
             "{name}"
         );
         if name == "excluded" {
-            assert!(cv.callers_value(&key).unwrap().sights.is_empty());
+            assert_caller_sight(&cv, &key, false);
             assert_eq!(pack.memory().sources_seen(&v.store.snapshot(), &key), None);
         }
         if allowed {
@@ -1955,7 +1935,7 @@ fn a_claim_requires_its_subject_even_when_the_claim_and_its_sources_are_public()
 #[test]
 fn a_second_grant_restores_its_own_project_without_removing_the_first_grant() {
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let keys = [w, a, b].map(|place| v.record(place, level::PUBLIC, &format!("{place:?}")));
     let grant = NarrowedGrantSight::new(core_decls::grant::Reach::At(w), vec![b]).unwrap();
     let base = person("bob", &[b], level::RESTRICTED).value_for_core_context(&b);
@@ -1976,7 +1956,7 @@ fn a_second_grant_restores_its_own_project_without_removing_the_first_grant() {
             .put(raw(&room, KIND_ROOM_ROSTER, b)),
         30,
     );
-    let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
+    let cv = v.core(bob);
     assert!(cv.get(&plain_a).is_some());
     assert!(cv.get(&plain_b).is_none());
     assert!(cv.get(&room).is_some());
@@ -1985,8 +1965,7 @@ fn a_second_grant_restores_its_own_project_without_removing_the_first_grant() {
 #[test]
 fn only_an_own_sealed_row_outside_the_exclusion_gets_the_writers_sight() {
     let mut v = vault();
-    let (w, a, b) = projects();
-    let bob = narrowed_world_reader("bob", w, vec![b]);
+    let (_, a, b, bob) = projects_with_b_excluded();
     for (who, place, allowed) in [("bob", a, true), ("owner", a, false), ("bob", b, false)] {
         let writer = Reader::Everything {
             reader: id(who),
@@ -2007,7 +1986,7 @@ fn only_an_own_sealed_row_outside_the_exclusion_gets_the_writers_sight() {
 fn frozen_readers_follow_live_ancestry_for_content_and_erase_words() {
     use core_project::ProjectId;
     let mut v = vault();
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let parent = ProjectId(id("proj-b"));
     let child = ProjectId(id("child"));
     let place = Place {
@@ -2020,7 +1999,6 @@ fn frozen_readers_follow_live_ancestry_for_content_and_erase_words() {
             .put(project_draft(child, place, vec![])),
         20,
     );
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let sight = run_sight(&bob, None);
     let check = |v: &Vault, allowed| {
         let snap = v.store.snapshot();
@@ -2173,10 +2151,6 @@ fn every_judging_holder_must_see_the_row_regardless_of_reader_order() {
         let flags = vec![true; others.len() + 1];
         NarrowedView::new(&read(&v), BodyOf::Core, primary, others).judging_writes_by(&flags)
     };
-    let check = |view: &NarrowedView, key: &RowKey, allowed| {
-        let scope = view.callers_value(key).expect("known row has a scope");
-        assert_eq!(!scope.sights.is_empty(), allowed, "{key:?}");
-    };
     for (others, allowed) in [
         (vec![], true),
         (vec![carol.clone()], true),
@@ -2186,24 +2160,24 @@ fn every_judging_holder_must_see_the_row_regardless_of_reader_order() {
     ] {
         let view = judges(alice.clone(), others);
         for key in [&readers, &holders, &turn] {
-            check(&view, key, allowed);
+            assert_caller_sight(&view, key, allowed);
         }
     }
     let alice_bob = judges(alice.clone(), vec![bob.clone()]);
     let alice_owner = judges(alice.clone(), vec![owner()]);
-    check(&alice_bob, &derived, false);
-    check(&alice_bob, &sealed, false);
-    check(&judges(owner(), vec![bob]), &derived, false);
-    check(&judges(owner(), vec![]), &derived, true);
-    check(&alice_owner, &holders, true);
-    check(&alice_owner, &sealed, true);
+    assert_caller_sight(&alice_bob, &derived, false);
+    assert_caller_sight(&alice_bob, &sealed, false);
+    assert_caller_sight(&judges(owner(), vec![bob]), &derived, false);
+    assert_caller_sight(&judges(owner(), vec![]), &derived, true);
+    assert_caller_sight(&alice_owner, &holders, true);
+    assert_caller_sight(&alice_owner, &sealed, true);
     let cut = judges(alice, vec![]).with_run_sight(run_sight::RunSight {
         places: Some(BTreeSet::from([world("b")])),
         frozen_readers: vec![],
         incarnation: id("cut"),
         case_sources: None,
     });
-    check(&cut, &readers, false);
+    assert_caller_sight(&cut, &readers, false);
 }
 
 #[test]
@@ -2331,12 +2305,7 @@ fn audience(guest: Reader) -> ViewerDisclosure {
 }
 
 fn viewer(v: &Vault, vd: ViewerDisclosure) -> NarrowedView {
-    let guests = vd
-        .proved_audience
-        .iter()
-        .chain(&vd.narrowing_audience)
-        .cloned()
-        .collect();
+    let guests = vd.all_audience_readers().cloned().collect();
     NarrowedView::new(&read(v), BodyOf::Pack(NOTES), owner(), guests).with_viewer_disclosure(vd)
 }
 
@@ -2401,39 +2370,29 @@ fn p10_viewer_disclosure_narrowing_audience_owner_never_widens_clamp() {
 
 #[test]
 fn a_proved_owner_can_relax_only_the_tier_b_part_of_a_mixed_target() {
-    let (w, a, b) = projects();
+    let (w, a, b, bob) = projects_with_b_excluded();
     let worlds = BTreeSet::from([w.world]);
     let at = Moment(10);
-    let bob = narrowed_world_reader("bob", w, vec![b]);
     let with = audience(bob.clone());
     let without = ViewerDisclosure {
         proved_audience: vec![bob],
         ..with.clone()
     };
+    let permitted = (a, at, level::RESTRICTED);
     let public = (b, at, level::PUBLIC);
-    let mixed = with.clamp_for_target(None, &worlds, &[(a, at, level::RESTRICTED), public]);
-    assert!(
-        mixed
-            .admits_row(ViewerRead, Tier::A, &a, at, level::RESTRICTED)
-            .admitted
-    );
-    assert!(
-        mixed
-            .admits_row(ViewerRead, Tier::B, &b, at, level::PUBLIC)
-            .admitted
-    );
-    let limited = with.clamp_for_target(None, &worlds, &[(b, at, level::RESTRICTED)]);
-    assert!(
-        !limited
-            .admits_row(ViewerRead, Tier::A, &b, at, level::RESTRICTED)
-            .admitted
-    );
+    let restricted = (b, at, level::RESTRICTED);
+    let mixed = with.clamp_for_target(None, &worlds, &[permitted, public]);
+    let limited = with.clamp_for_target(None, &worlds, &[restricted]);
     let absent = without.clamp_for_target(None, &worlds, &[(w, at, level::RESTRICTED), public]);
-    assert!(
-        !absent
-            .admits_row(ViewerRead, Tier::B, &b, at, level::PUBLIC)
-            .admitted
-    );
+    for (clamp, tier, (place, when, band), allowed) in [
+        (&mixed, Tier::A, permitted, true),
+        (&mixed, Tier::B, public, true),
+        (&limited, Tier::A, restricted, false),
+        (&absent, Tier::B, public, false),
+    ] {
+        let verdict = clamp.admits_row(ViewerRead, tier, &place, when, band);
+        assert_eq!(verdict.admitted, allowed, "{tier:?} {place:?}");
+    }
 }
 
 #[test]
@@ -2512,20 +2471,11 @@ fn adding_a_reader_list_withdraws_the_existing_shared_posting_even_for_an_owner(
     let w = world("a");
     let protected = v.record(w, level::PRIVATE, "quartz restricted");
     let plain = v.record(w, level::PRIVATE, "quartz public");
-    let posting = |key| ix::posting_key(&ix::term_id("quartz"), &ix::encode_row_key(key));
-    assert!(view(&v, owner()).get(&posting(&protected)).is_some());
+    let before = view(&v, owner());
+    assert!(before.get(&posting("quartz", &protected)).is_some());
     v.apply(
         Batch::new().put(v.readers(&protected, &["owner", "alice"])),
         70,
     );
-    let pack = view(&v, owner());
-    assert_eq!(pack.get(&posting(&protected)), None);
-    assert!(pack.get(&posting(&plain)).is_some());
-    assert_eq!(
-        search(&pack, "quartz")
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect::<Vec<_>>(),
-        [plain]
-    );
+    assert_only_posting(&v, "quartz", &plain, &[("reader list", &protected)]);
 }
