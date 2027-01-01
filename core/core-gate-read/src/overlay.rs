@@ -569,4 +569,81 @@ mod tests {
         }
         assert_eq!(FILINGS.get(), 1_000);
     }
+
+    #[test]
+    fn nested_index_probes_match_the_final_rows_before_range_and_limit() {
+        use core_rows::words::TABLE_POSTING;
+        let changes = || vec((0..16u8, any::<Option<u8>>()), 0..32);
+        let cases = (
+            changes(),
+            changes(),
+            0..17u8,
+            any::<Option<u8>>(),
+            0..18usize,
+        );
+        let draft = |k: u8, body: u8| {
+            Draft::new(
+                RowKey::new(TABLE_POSTING, [k]),
+                T,
+                Place::whole_world(stamp().who),
+                vec![body],
+            )
+        };
+        let seed = BTreeMap::from([(3, 61), (10, 72)]);
+        let before = stored(
+            seed.iter()
+                .fold(Batch::new(), |b, (&k, &v)| b.put(draft(k, v))),
+        );
+        hold(
+            "nested index scans",
+            cases,
+            |(first, last, from, to, limit)| {
+                let mut model = seed.clone();
+                let mut inner = Overlay::new(&before);
+                let mut apply = |view: &mut Overlay<'_>, changes: Vec<(u8, Option<u8>)>| {
+                    for (k, change) in changes {
+                        let batch = match change {
+                            Some(body) => {
+                                model.insert(k, body);
+                                Batch::new().put(draft(k, body))
+                            }
+                            None => {
+                                model.remove(&k);
+                                Batch::new().delete(RowKey::new(TABLE_POSTING, [k]))
+                            }
+                        };
+                        view.take_in(batch);
+                    }
+                };
+                apply(&mut inner, first);
+                let mut outer = Overlay::new(&inner);
+                apply(&mut outer, last);
+                let rows = outer.probe_search_index_scan(&TABLE_POSTING, b"");
+                let expected: Vec<_> = model.iter().map(|(&k, &v)| (vec![k], vec![v])).collect();
+                let bodies = |rows: Vec<(Vec<u8>, Row)>| {
+                    rows.into_iter()
+                        .map(|(k, r)| (k, r.body))
+                        .collect::<Vec<_>>()
+                };
+                claim(bodies(rows) == expected, "nested put or tombstone lost")?;
+                let to = to.map(|n| [n % 17]);
+                let range = outer.probe_search_index_scan_range(
+                    &TABLE_POSTING,
+                    &[from],
+                    to.as_ref().map(|x| x.as_slice()),
+                    limit,
+                );
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .filter(|(k, _)| k[0] >= from && to.is_none_or(|hi| k[0] < hi[0]))
+                    .take(limit)
+                    .collect();
+                claim(
+                    bodies(range) == expected,
+                    "filtered page differs from the materialized rows",
+                )
+            },
+        )
+        .unwrap();
+    }
 }

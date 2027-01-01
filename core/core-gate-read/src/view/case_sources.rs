@@ -558,315 +558,192 @@ pub fn scan_candidate_writers(base: &dyn View) -> CandidateScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::Purpose;
-    use core_rows::scope::Place;
-    use core_rows::store::{Batch, Change, Draft, Stamp};
-    use core_store::Store;
+    use crate::test_vault::{id, read, stamp, vault, world};
+    use CasePurpose::*;
+    use core_rows::store::{Batch, Change, Draft};
+    use core_store::{Store, WriteHandle};
 
-    const P: Purpose = Purpose::new("test.case_sources");
-
-    fn id(tag: &[u8]) -> Id {
-        Id::of(P, &[tag])
+    fn apply(writer: &mut WriteHandle, drafts: impl IntoIterator<Item = Draft>) {
+        let batch = drafts.into_iter().fold(Batch::new(), Batch::put);
+        writer.apply(Change::from_batch(batch, &stamp(10))).unwrap();
     }
 
-    fn place() -> Place {
-        Place::whole_world(id(b"world"))
+    fn snapshot(drafts: impl IntoIterator<Item = Draft>) -> Snapshot {
+        let (store, mut writer) = Store::open_in_memory();
+        apply(&mut writer, drafts);
+        store.snapshot()
     }
 
-    fn stamp() -> Stamp {
-        Stamp {
-            who: id(b"who"),
-            when: Moment(10),
-            basis: id(b"basis"),
-            machine: id(b"machine"),
-        }
+    fn plain(label: &str) -> RowKey {
+        RowKey::new(Name::new("holder.item"), label.as_bytes().to_vec())
     }
 
-    fn case_key(cohort: Id, source_tag: &[u8]) -> RowKey {
-        let mut k = cohort.to_stored().to_vec();
-        k.extend_from_slice(CASES_PART);
-        k.extend_from_slice(&id(source_tag).to_stored());
-        RowKey::new(TABLE_CASE, k)
-    }
-
-    fn cohort_draft(
-        cohort: Id,
-        purpose: CasePurpose,
-        sealed: bool,
-        retired: bool,
-        cases: u32,
-    ) -> Draft {
+    fn cohort(label: &str, purpose: CasePurpose, sealed: bool, retired: bool, cases: u32) -> Draft {
         let row = CohortMirror {
-            thing: RowKey::by_id(Name::new("memory.entity"), id(b"thing")),
+            thing: RowKey::by_id(TABLE_ENTITY, id("thing")),
             purpose,
             sealed,
             retired,
             cases,
             servings: u32::from(retired),
             cut_at: Moment(1),
-            cut_by: id(b"owner"),
+            cut_by: id("owner"),
             audit: CutAuditMirror::default(),
             retired_at: retired.then_some(Moment(5)),
-            retired_by: retired.then_some(id(b"owner")),
+            retired_by: retired.then_some(id("owner")),
         };
-        Draft::in_form(
-            RowKey::by_id(TABLE_CASES, cohort),
-            TABLE_CASES,
-            place(),
-            &row,
-        )
-        .expect("cohort encodes")
+        let key = RowKey::by_id(TABLE_CASES, id(label));
+        Draft::in_form(key, TABLE_CASES, world("world"), &row).unwrap()
     }
 
-    fn case_draft(cohort: Id, tag: &[u8], source: RowKey) -> Draft {
+    fn case_key(cohort: &str, member: &str) -> RowKey {
+        let mut bytes = id(cohort).to_stored().to_vec();
+        bytes.extend_from_slice(b"/case/");
+        bytes.extend_from_slice(&id(member).to_stored());
+        RowKey::new(TABLE_CASE, bytes)
+    }
+
+    fn case(label: &str, source: &RowKey) -> Draft {
         let row = CaseMirror {
-            source,
-            family: id(tag),
+            source: source.clone(),
+            family: id("member"),
             label: None,
         };
-        Draft::in_form(case_key(cohort, tag), TABLE_CASE, place(), &row).expect("case encodes")
+        Draft::in_form(case_key(label, "member"), TABLE_CASE, world("world"), &row).unwrap()
+    }
+
+    fn cut(label: &str, source: &RowKey) -> [Draft; 2] {
+        [cohort(label, HeldOut, true, false, 1), case(label, source)]
     }
 
     #[test]
     fn covers_pre_seal_sealed_retired_held_out_and_reference_but_not_development() {
-        let (store, mut w) = Store::open_in_memory();
-        let dev_src = RowKey::by_id(Name::new("memory.record"), id(b"dev"));
-        let pre_seal_src = RowKey::by_id(Name::new("memory.record"), id(b"pre-seal"));
-        let sealed_src = RowKey::by_id(Name::new("memory.entity"), id(b"sealed"));
-        let retired_src = RowKey::new(Name::new("holder.item"), b"retired-plain".to_vec());
-        let ref_src = RowKey::new(Name::new("holder.item"), b"ref-plain".to_vec());
-
-        let c_dev = id(b"c-dev");
-        let c_pre = id(b"c-pre");
-        let c_sealed = id(b"c-sealed");
-        let c_ret = id(b"c-ret");
-        let c_ref = id(b"c-ref");
-
-        let batch = Batch::new()
-            .put(cohort_draft(
-                c_dev,
-                CasePurpose::Development,
+        let record = |tag| RowKey::by_id(Name::new("memory.record"), id(tag));
+        let mut rows = vec![];
+        for (label, purpose, sealed, retired, source) in [
+            ("dev", Development, false, false, record("dev")),
+            ("sealed-dev", Development, true, false, plain("also-sealed")),
+            ("early", HeldOut, false, false, record("pre")),
+            (
+                "sealed",
+                HeldOut,
+                true,
                 false,
-                false,
-                1,
-            ))
-            .put(case_draft(c_dev, b"dev", dev_src.clone()))
-            .put(cohort_draft(c_pre, CasePurpose::HeldOut, false, false, 1))
-            .put(case_draft(c_pre, b"pre", pre_seal_src.clone()))
-            .put(cohort_draft(c_sealed, CasePurpose::HeldOut, true, false, 1))
-            .put(case_draft(c_sealed, b"sealed", sealed_src.clone()))
-            .put(cohort_draft(c_ret, CasePurpose::HeldOut, true, true, 1))
-            .put(case_draft(c_ret, b"ret", retired_src.clone()))
-            .put(cohort_draft(c_ref, CasePurpose::Reference, false, false, 1))
-            .put(case_draft(c_ref, b"ref", ref_src.clone()));
-        w.apply(Change::from_batch(batch, &stamp())).expect("apply");
-
-        let scan = scan_snapshot(&store.snapshot());
-        assert!(!scan.incomplete, "complete cohorts must not fail closed");
-        assert!(!scan.excluded.contains(&dev_src));
-        assert!(scan.excluded.contains(&pre_seal_src));
-        assert!(scan.excluded.contains(&sealed_src));
-        assert!(scan.excluded.contains(&retired_src));
-        assert!(scan.excluded.contains(&ref_src));
+                RowKey::by_id(TABLE_ENTITY, id("secret")),
+            ),
+            ("old", HeldOut, true, true, plain("retired")),
+            ("ref", Reference, false, false, plain("ref")),
+        ] {
+            rows.push(cohort(label, purpose, sealed, retired, 1));
+            rows.push(case(label, &source));
+        }
+        let scan = scan_snapshot(&snapshot(rows));
+        assert!(!scan.incomplete);
+        assert_eq!(
+            scan.excluded,
+            [
+                record("pre"),
+                RowKey::by_id(TABLE_ENTITY, id("secret")),
+                plain("retired"),
+                plain("ref"),
+                plain("also-sealed")
+            ]
+            .into()
+        );
     }
 
     #[test]
     fn missing_cohort_or_undecodable_membership_fails_closed() {
-        // Case 1: orphan case row with missing cohort row.
-        let (store, mut w) = Store::open_in_memory();
-        let orphan_src = RowKey::by_id(Name::new("memory.record"), id(b"orphan"));
-        w.apply(Change::from_batch(
-            Batch::new().put(case_draft(id(b"missing-cohort"), b"o", orphan_src.clone())),
-            &stamp(),
-        ))
-        .expect("apply");
-        let scan = scan_snapshot(&store.snapshot());
-        assert!(scan.incomplete, "missing cohort must fail closed");
-        assert!(scan.excluded.contains(&orphan_src));
-
-        // Case 2: undecodable cohort row.
-        let (store, mut w) = Store::open_in_memory();
-        w.apply(Change::from_batch(
-            Batch::new().put(Draft::new(
-                RowKey::by_id(TABLE_CASES, id(b"corrupt")),
-                TABLE_CASES,
-                place(),
-                vec![0xff, 0x00, 0x01],
-            )),
-            &stamp(),
-        ))
-        .expect("apply");
-        assert!(scan_snapshot(&store.snapshot()).incomplete);
-
-        // Case 3: undecodable case row.
-        let (store, mut w) = Store::open_in_memory();
-        let c = id(b"c-bad-case");
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c, CasePurpose::HeldOut, true, false, 1))
-                .put(Draft::new(
-                    case_key(c, b"corrupt-case"),
-                    TABLE_CASE,
-                    place(),
-                    vec![0x01, 0xde, 0xad],
-                )),
-            &stamp(),
-        ))
-        .expect("apply");
-        assert!(scan_snapshot(&store.snapshot()).incomplete);
-
-        // Case 4: protected cohort declaring 2 cases with only 1 live case and no erase mark.
-        let (store, mut w) = Store::open_in_memory();
-        let c2 = id(b"c-missing-member");
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c2, CasePurpose::HeldOut, true, false, 2))
-                .put(case_draft(
-                    c2,
-                    b"only-one",
-                    RowKey::by_id(Name::new("memory.record"), id(b"s1")),
-                )),
-            &stamp(),
-        ))
-        .expect("apply");
-        assert!(scan_snapshot(&store.snapshot()).incomplete);
+        let source = RowKey::by_id(Name::new("memory.record"), id("orphan"));
+        let member = case("unknown", &source);
+        let mut header = cohort("unknown", HeldOut, true, false, 1);
+        let mut bad = member.clone();
+        bad.body = vec![1, 0xde, 0xad];
+        let invalid = snapshot([header.clone(), bad]);
+        assert!(scan_snapshot(&invalid).incomplete);
+        header.body = vec![0xff, 0, 1];
+        assert!(scan_snapshot(&snapshot([header])).incomplete);
+        let orphan = scan_snapshot(&snapshot([member]));
+        assert!(orphan.incomplete);
+        assert_eq!(orphan.excluded, [source].into());
     }
 
     #[test]
     fn sticky_exclusions_persist_after_row_deletion() {
-        let (store, mut w) = Store::open_in_memory();
-        let src = RowKey::new(Name::new("holder.item"), b"secret-1".to_vec());
-        let c = id(b"c-sticky");
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c, CasePurpose::HeldOut, true, false, 1))
-                .put(case_draft(c, b"s1", src.clone())),
-            &stamp(),
-        ))
-        .expect("apply");
-        let initial = scan_snapshot(&store.snapshot());
+        let source = plain("sticky");
+        let initial = scan_snapshot(&snapshot(cut("cut", &source)));
         assert!(!initial.incomplete);
         let filter = CaseSourcesFilter {
             sticky_excluded: initial.excluded,
-            fail_closed: initial.incomplete,
+            fail_closed: false,
         };
-        // Even if the cohort and case rows vanish later, sticky exclusions remain in force.
-        let (empty_store, _) = Store::open_in_memory();
-        let eff = evaluate(&filter, &empty_store.snapshot());
-        assert!(eff.blocks_row(&BodyOf::Pack(Name::new("holder")), &src, None));
+        let (empty, _) = Store::open_in_memory();
+        let eff = evaluate(&filter, &empty.snapshot());
+        assert!(eff.blocks_row(&BodyOf::Pack(Name::new("holder")), &source, None));
     }
 
     #[test]
     fn erased_case_with_mark_is_complete_while_absent_case_without_mark_fails_closed() {
-        let (store, mut w) = Store::open_in_memory();
-        let c = id(b"c-erased");
-        let kept_src = RowKey::by_id(Name::new("memory.record"), id(b"kept"));
-        let erased_case_key = case_key(c, b"gone");
-        let mark_key = core_memory::marks::mark_key_of(&erased_case_key);
+        let source = RowKey::by_id(Name::new("memory.record"), id("kept"));
+        let rows = [cohort("cut", HeldOut, true, false, 2), case("cut", &source)];
+        assert!(scan_snapshot(&snapshot(rows.clone())).incomplete);
+        let key = case_key("cut", "gone");
+        let mark_key = core_memory::marks::mark_key_of(&key);
         let mark = Mark::Erased {
             at: Moment(12),
-            case: erased_case_key.clone(),
+            case: key,
             stage: core_memory::life::PresenceState::ErasedCompleteOnMachine,
             detail: None,
             kind: Some(TABLE_CASE),
         };
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c, CasePurpose::HeldOut, true, false, 2))
-                .put(case_draft(c, b"kept", kept_src.clone()))
-                .put(Draft::of(mark_key, TABLE_MARK, place(), &mark)),
-            &stamp(),
-        ))
-        .expect("apply");
-        let scan = scan_snapshot(&store.snapshot());
-        assert!(
-            !scan.incomplete,
-            "legitimately erased case with Mark::Erased must not trigger false incompleteness"
-        );
-        assert!(scan.excluded.contains(&kept_src));
+        let erased = Draft::of(mark_key, TABLE_MARK, world("world"), &mark);
+        let scan = scan_snapshot(&snapshot(rows.into_iter().chain([erased])));
+        assert!(!scan.incomplete);
+        assert_eq!(scan.excluded, [source].into());
     }
 
     #[test]
     fn evaluate_is_monotonic_across_cut_retire_and_corruption() {
-        let (store, mut w) = Store::open_in_memory();
-        let s1 = RowKey::new(Name::new("holder.item"), b"s1".to_vec());
-        let s2 = RowKey::new(Name::new("holder.item"), b"s2".to_vec());
-        let c1 = id(b"c1");
-        let c2 = id(b"c2");
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c1, CasePurpose::HeldOut, true, false, 1))
-                .put(case_draft(c1, b"s1", s1.clone())),
-            &stamp(),
-        ))
-        .expect("apply c1");
-
+        use EffectiveCaseExclusion::{Excluded, FailClosed};
+        let (a, b) = (plain("first"), plain("next"));
+        let (store, mut writer) = Store::open_in_memory();
+        apply(&mut writer, cut("old", &a));
+        let first = scan_snapshot(&store.snapshot());
+        assert!(!first.incomplete);
+        assert_eq!(first.excluded, [a.clone()].into());
         let mut sticky = CaseSourcesFilter {
-            sticky_excluded: scan_snapshot(&store.snapshot()).excluded,
+            sticky_excluded: first.excluded,
             fail_closed: false,
         };
-        assert!(sticky.sticky_excluded.contains(&s1));
-
-        // Cut a second held-out cohort and retire the first during the run.
-        w.apply(Change::from_batch(
-            Batch::new()
-                .put(cohort_draft(c1, CasePurpose::HeldOut, true, true, 1))
-                .put(cohort_draft(c2, CasePurpose::HeldOut, true, false, 1))
-                .put(case_draft(c2, b"s2", s2.clone())),
-            &stamp(),
-        ))
-        .expect("apply c2");
-
-        let eff = evaluate(&sticky, &store.snapshot());
-        match &eff {
-            EffectiveCaseExclusion::Excluded(set) => {
-                assert!(set.contains(&s1), "retired initial source stays excluded");
-                assert!(set.contains(&s2), "mid-run cut source is newly excluded");
-                sticky.sticky_excluded.extend(set.iter().cloned());
-            }
-            EffectiveCaseExclusion::FailClosed { .. } => panic!("unexpected fail closed"),
-        }
-
-        // Introduce an undecodable case row -> fails closed while preserving explicit keys.
-        w.apply(Change::from_batch(
-            Batch::new().put(Draft::new(
-                case_key(c2, b"bad"),
-                TABLE_CASE,
-                place(),
-                vec![0xff, 0x00],
-            )),
-            &stamp(),
-        ))
-        .expect("apply corrupt");
-        let eff_corrupt = evaluate(&sticky, &store.snapshot());
-        assert!(matches!(
-            eff_corrupt,
-            EffectiveCaseExclusion::FailClosed { ref explicit }
-                if explicit.contains(&s1) && explicit.contains(&s2)
-        ));
+        let [header, member] = cut("new", &b);
+        apply(
+            &mut writer,
+            [cohort("old", HeldOut, true, true, 1), header, member],
+        );
+        let expected = BTreeSet::from([a, b]);
+        assert_eq!(
+            evaluate(&sticky, &store.snapshot()),
+            Excluded(expected.clone())
+        );
+        sticky.sticky_excluded = expected.clone();
+        let bad = Draft::new(
+            case_key("new", "bad"),
+            TABLE_CASE,
+            world("world"),
+            vec![0xff, 0],
+        );
+        apply(&mut writer, [bad]);
+        assert_eq!(
+            evaluate(&sticky, &store.snapshot()),
+            FailClosed { explicit: expected }
+        );
     }
 
     #[test]
     fn unjoined_replica_is_not_complete() {
-        let (store, _) = Store::open_in_memory();
-        let make_read = |joined: bool| ReadState {
-            snapshot: store.snapshot(),
-            folded: std::sync::Arc::new(crate::folded::Folded::empty()),
-            tables: std::sync::Arc::new(
-                core_pack::put_together(&core_pack::declaration_part(), &[]).expect("tables"),
-            ),
-            verbs: std::sync::Arc::new(crate::verbs::VerbTable::default()),
-            copy: core_rows::replica::CopyState {
-                storage: id(b"copy"),
-                joined,
-            },
-            machine: id(b"machine"),
-            times: crate::types::Times {
-                recording: Moment(10),
-                authority: Moment(10),
-            },
-        };
-        assert!(!replica_is_complete(&make_read(false)));
-        assert!(replica_is_complete(&make_read(true)));
+        let mut state = read(&vault());
+        assert!(replica_is_complete(&state));
+        state.copy.joined = false;
+        assert!(!replica_is_complete(&state));
     }
 }

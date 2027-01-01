@@ -1,183 +1,66 @@
 //! A full document/posting read and the impact walk must give the same answer
 //! after changes that do not rewrite a single word entry.
-use crate::folded::Folded;
-use crate::types::{ReadState, Times};
-use crate::verbs::VerbTable;
+use crate::test_vault::*;
 use crate::view::{BodyOf, NarrowedView, Reader};
-use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::{DeleteCause, Lineage, SourceMark, index as ix, narrowed};
-use core_pack::Tables;
-use core_pack_api::{BodyForm, Declaration, Version};
 use core_rows::memory::{
-    Hit, KIND_LINEAGE, MemoryCalls, NewRecord, Query, Source, TABLE_RECORD, WriteContext, Writer,
-    WriterClass,
+    Hit, KIND_LINEAGE, MemoryCalls, NewRecord, Query, TABLE_RECORD, WordCorpusStats,
 };
-use core_rows::replica::CopyState;
-use core_rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
-use core_rows::store::{Batch, Change, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View};
+use core_rows::scope::{Axis, Moment, Place, Window, level};
+use core_rows::store::{Batch, Draft, RowKey, View};
 use core_rows::words::Corpus;
-use core_store::{Store, WriteHandle};
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
-const NOTES: Name = Name::new("notes");
-const NOTE: Name = Name::new("notes.note");
-const OTHER: Name = Name::new("notes.other");
+const RECORD_CORPUS: &[u8] = b"memory.index.words.corpus\0memory.record";
 
-fn id(s: &str) -> Id {
-    Id::of(Purpose::new("test.gate.word_counts"), &[s.as_bytes()])
+fn outside(window: Window) -> Reader {
+    let mut scope = scope_for("outside", &[place()], level::PRIVATE);
+    scope.sights[0].window = window;
+    Reader::Value(scope)
 }
 
 fn place() -> Place {
-    Place::whole_world(id("a"))
-}
-
-fn tables(held: bool) -> Arc<Tables> {
-    let mut core = core_pack::declaration_part();
-    core.kinds.extend(core_memory::kinds());
-    let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
-    notes.body = BodyForm::Compiled;
-    for name in [NOTE, OTHER] {
-        let mut kind = KindDecl::new(name.clone(), TABLE_RECORD, Shape::Record);
-        if held && name == OTHER {
-            kind.readers = ReaderRule::Holders;
-        } else {
-            kind.indexed.words = true;
-        }
-        notes.kinds.push(kind);
-    }
-    Arc::new(core_pack::put_together(&core, &[notes]).unwrap())
-}
-
-struct Vault {
-    store: Store,
-    writer: WriteHandle,
-    tables: Arc<Tables>,
+    world("a")
 }
 
 impl Vault {
-    fn new() -> Self {
-        let (store, mut writer) = Store::open_in_memory();
-        let tables = tables(false);
-        writer.set_kinds(&tables.kinds).unwrap();
-        Self {
-            store,
-            writer,
-            tables,
-        }
-    }
-
-    fn read(&self) -> ReadState {
-        ReadState {
-            snapshot: self.store.snapshot(),
-            folded: std::sync::Arc::new(Folded::empty()),
-            tables: self.tables.clone(),
-            verbs: Arc::new(VerbTable::default()),
-            copy: CopyState {
-                storage: id("copy"),
-                joined: true,
-            },
-            machine: id("machine"),
-            times: Times {
-                recording: Moment(100),
-                authority: Moment(100),
-            },
-        }
-    }
-
-    fn view(&self, window: Window) -> NarrowedView {
-        let read = self.read();
-        let scope = ScopeValue {
-            reader: id("outside"),
-            at: Moment(100),
-            sights: vec![Sight {
-                place: place(),
-                window,
-                floor: 1,
-            }],
-        };
-        NarrowedView::new(&read, BodyOf::Pack(NOTES), Reader::Value(scope), vec![])
-    }
-
-    fn apply(&mut self, at: u64, batch: Batch) {
-        let stamp = Stamp {
-            who: id("author"),
-            when: Moment(at),
-            basis: id("receipt"),
-            machine: id("machine"),
-        };
-        self.writer
-            .apply(Change::from_batch(batch, &stamp))
-            .unwrap();
-    }
-
-    fn put(&mut self, kind: Name, at: u64, text: &str) -> RowKey {
-        self.put_at(kind, at, text, place())
-    }
-
-    fn put_at(&mut self, kind: Name, at: u64, text: &str, place: Place) -> RowKey {
-        let kind = self.tables.kinds.get(&kind).unwrap();
-        let cx = WriteContext {
-            writer: Writer {
-                id: id("author"),
-                class: WriterClass::Human,
-            },
-            at: Moment(at),
-        };
-        let new = NewRecord {
-            place,
-            text: text.into(),
-            fields: Default::default(),
-            source: Source::UserStated,
-            level: 0,
-            written_from: vec![],
-            origin: at.to_string().into_bytes(),
-            occurred: None,
-        };
-        let (rid, batch) = core_memory::put_record(&self.store.snapshot(), kind, &cx, new).unwrap();
-        self.apply(at, batch);
+    fn put_word(&mut self, kind: Name, at: u64, record: NewRecord) -> RowKey {
+        let mut cx = context(at);
+        cx.writer.id = id("author");
+        let decl = self.tables.kinds.get(&kind).unwrap();
+        let (rid, batch) =
+            core_memory::put_record(&self.store.snapshot(), decl, &cx, record).unwrap();
+        self.apply_as(cx.writer.id, batch, at);
         RowKey::by_id(TABLE_RECORD, rid.0)
     }
 }
 
-fn owner() -> Reader {
-    Reader::Everything {
-        reader: id("owner"),
-        at: Moment(100),
-    }
-}
+const RECENT: Window = Window {
+    from: Some(Moment(20)),
+    until: None,
+};
 
 #[test]
 fn corpus_stats_use_packed_postings_for_the_owner_and_a_restricted_reader() {
-    let mut v = Vault::new();
+    let mut v = vault();
     let project = Place {
         project: Axis::One(id("orchard")),
         ..place()
     };
-    v.put(NOTE, 10, "alder secret");
-    v.put_at(NOTE, 30, "alder tree", project);
-    v.put_at(NOTE, 40, "cedar", project);
-    let recent = Window {
-        from: Some(Moment(20)),
-        until: None,
-    };
-    let restricted = Reader::Value(ScopeValue {
-        reader: id("outside"),
-        at: Moment(100),
-        sights: vec![Sight {
-            place: place(),
-            window: recent,
-            floor: 1,
-        }],
-    });
+    for (at, p, text) in [
+        (10, place(), "alder secret"),
+        (30, project, "alder tree"),
+        (40, project, "cedar"),
+    ] {
+        v.put_word(NOTE, at, v.note(p, level::PUBLIC, text));
+    }
     let terms = ["alder", "alder tree", "secret"].map(String::from);
     for (reader, inside, documents, secret) in [
         (owner(), vec![], 3, 1),
         (owner(), vec![project], 2, 0),
-        (restricted, vec![], 2, 0),
+        (outside(RECENT), vec![], 2, 0),
     ] {
-        let act = || NarrowedView::new(&v.read(), BodyOf::Pack(NOTES), reader.clone(), vec![]);
+        let act = || view(&v, reader.clone());
         let view = act();
         assert!(view.whole().word_index().is_some());
         let got = view
@@ -199,26 +82,21 @@ fn corpus_stats_use_packed_postings_for_the_owner_and_a_restricted_reader() {
 
 #[test]
 fn corpus_stats_for_multiple_judges_exclude_held_rows_without_serving_candidates() {
-    use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
-
-    let mut v = Vault::new();
-    v.put(NOTE, 10, "alder tree");
-    let row = v.put(OTHER, 20, "alder secret");
-    let mut named = vec![Holder::Person(id("author")), Holder::Person(id("owner"))];
-    named.sort();
-    let holders = Draft::of(
-        core_memory::holders_key(&row),
-        KIND_HOLDERS,
-        place(),
-        &Holders { named },
+    let mut v = vault();
+    v.put_word(NOTE, 10, v.note(place(), level::PUBLIC, "alder tree"));
+    let row = v.put_word(
+        SECOND_NOTE,
+        20,
+        v.note(place(), level::PUBLIC, "alder secret"),
     );
-    v.apply(30, Batch::new().put(holders));
+    let holders = held(&row, place(), &["author", "owner"]);
+    v.apply_as(id("author"), Batch::new().put(holders), 30);
     let act = || {
         let other = Reader::EveryWorld {
             reader: id("outside"),
             at: Moment(100),
         };
-        NarrowedView::new(&v.read(), BodyOf::Core, owner(), vec![other])
+        NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![other])
             .judging_writes_by(&[true, true])
             .core_rows_seen_by_every_reader()
     };
@@ -238,13 +116,10 @@ fn corpus_stats_for_multiple_judges_exclude_held_rows_without_serving_candidates
 
 #[test]
 fn corpus_stats_with_another_view_cannot_use_the_doors_wider_index() {
-    let mut v = Vault::new();
-    v.put(NOTE, 10, "alder secret");
-    let door = v.view(Window::ALWAYS);
-    let later = v.view(Window {
-        from: Some(Moment(20)),
-        until: None,
-    });
+    let mut v = vault();
+    v.put_word(NOTE, 10, v.note(place(), level::PUBLIC, "alder secret"));
+    let door = view(&v, outside(Window::ALWAYS));
+    let later = view(&v, outside(RECENT));
     let got = door
         .memory()
         .word_corpus_stats(&later, &[], &[], &["secret".into()])
@@ -253,13 +128,26 @@ fn corpus_stats_with_another_view_cannot_use_the_doors_wider_index() {
     assert_eq!(got.term_df["secret"], 0);
 }
 
-fn check(view: &NarrowedView, documents: usize, df: usize) -> Vec<Hit> {
-    let query = Query {
+fn query() -> Query {
+    Query {
         words: Some("alder".into()),
         tables: vec![TABLE_RECORD],
         limit: 20,
         ..Query::default()
-    };
+    }
+}
+
+fn hits(view: &NarrowedView, query: &Query) -> Vec<Hit> {
+    let mut result = vec![];
+    view.memory().search_each(view, query, &mut |found| {
+        result.push(found.hit);
+        true
+    });
+    result
+}
+
+fn check(view: &NarrowedView, documents: usize, df: usize) -> Vec<Hit> {
+    let query = query();
     let prefix = ix::partition_key(&TABLE_RECORD, &place(), 0);
     let term = ix::term_id("alder").to_stored();
     assert_eq!(view.scan(&ix::TABLE_DOCUMENT, &prefix).len(), documents);
@@ -267,11 +155,7 @@ fn check(view: &NarrowedView, documents: usize, df: usize) -> Vec<Hit> {
     assert!(view.whole().word_index().is_some());
     assert!(view.word_index().is_none());
     let full = narrowed::plain_search(view, &query);
-    let mut hits = Vec::new();
-    view.memory().search_each(view, &query, &mut |found| {
-        hits.push(found.hit);
-        true
-    });
+    let hits = hits(view, &query);
     assert_eq!(hits.len(), df);
     let scope = view.callers_value(&full[0].hit.row).unwrap();
     assert_eq!(ix::search(&view.whole(), &scope, &query), hits);
@@ -280,12 +164,16 @@ fn check(view: &NarrowedView, documents: usize, df: usize) -> Vec<Hit> {
 }
 
 fn sample() -> (Vault, RowKey, Vec<Hit>) {
-    let mut v = Vault::new();
-    v.put(NOTE, 30, "alder tree");
-    v.put(NOTE, 40, "cedar");
-    let baseline = check(&v.view(Window::ALWAYS), 2, 1);
-    let row = v.put(OTHER, 10, "alder alder and more words");
-    check(&v.view(Window::ALWAYS), 3, 2);
+    let mut v = vault();
+    v.put_word(NOTE, 30, v.note(place(), level::PUBLIC, "alder tree"));
+    v.put_word(NOTE, 40, v.note(place(), level::PUBLIC, "cedar"));
+    let baseline = check(&view(&v, outside(Window::ALWAYS)), 2, 1);
+    let row = v.put_word(
+        SECOND_NOTE,
+        10,
+        v.note(place(), level::PUBLIC, "alder alder and more words"),
+    );
+    check(&view(&v, outside(Window::ALWAYS)), 3, 2);
     (v, row, baseline)
 }
 
@@ -304,65 +192,54 @@ fn a_lineage_naming_a_missing_kept_source_needs_the_roster() {
         },
     );
     let draft = Draft::of(key, KIND_LINEAGE, place(), &lineage);
-    v.apply(50, Batch::new().put(draft));
-    assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
+    v.apply_as(id("author"), Batch::new().put(draft), 50);
+    assert_eq!(check(&view(&v, outside(Window::ALWAYS)), 2, 1), baseline);
 }
 
-/// A pack's search by words and a vector together, which reads the index rows through its view, and the corpus that view
-/// keeps of them for its next one.
 fn found_by_scan(v: &Vault) -> (Vec<Hit>, Corpus) {
     let query = Query {
-        words: Some("alder".into()),
         vector: Some(vec![1.0]),
-        tables: vec![TABLE_RECORD],
-        limit: 20,
-        ..Query::default()
+        ..query()
     };
-    let view = v.view(Window::ALWAYS);
-    let mut hits = Vec::new();
-    view.memory().search_each(&view, &query, &mut |found| {
-        hits.push(found.hit);
-        true
-    });
-    let corpus = view.kept(b"memory.index.words.corpus\0memory.record");
-    let corpus = corpus.expect("the search kept its corpus");
+    let view = view(v, outside(Window::ALWAYS));
+    let hits = hits(&view, &query);
+    let corpus = view
+        .kept(RECORD_CORPUS)
+        .expect("the search kept its corpus");
     (hits, postcard::from_bytes(&corpus).unwrap())
 }
 
-/// The words of two records as they come and go, `each` called before the first commit and after every one.
 fn history(each: &mut dyn FnMut(&Vault)) {
-    let writer = Writer {
-        id: id("author"),
-        class: WriterClass::Human,
-    };
-    let at = Moment(50);
-    let cx = WriteContext { writer, at };
-    let mut v = Vault::new();
+    let mut cx = context(50);
+    cx.writer.id = id("author");
+    let mut v = vault();
     each(&v);
-    let first = v.put(NOTE, 30, "alder tree");
+    let first = v.put_word(NOTE, 30, v.note(place(), level::PUBLIC, "alder tree"));
     each(&v);
-    let second = v.put(OTHER, 10, "alder alder and more words");
+    let second = v.put_word(
+        SECOND_NOTE,
+        10,
+        v.note(place(), level::PUBLIC, "alder alder and more words"),
+    );
     each(&v);
     let batch = core_memory::archive(&v.store.snapshot(), &cx, &second);
-    v.apply(50, batch.unwrap());
+    v.apply_as(id("author"), batch.unwrap(), 50);
     each(&v);
     let batch = core_memory::restore(&v.store.snapshot(), &second);
-    v.apply(60, batch.unwrap());
+    v.apply_as(id("author"), batch.unwrap(), 60);
     each(&v);
     // What the restore owes the index (`memory.index.owed`), as a tick pays it: a commit of index rows alone.
     let owed = v.store.markers(&ix::WORK_INDEX_OWED).pop().unwrap();
     let row = ix::decode_row_key(&owed.key).unwrap();
     let batch = core_memory::index_arrived(&v.store.snapshot(), &row, &v.tables.kinds);
-    v.apply(70, batch);
+    v.apply_as(id("author"), batch, 70);
     each(&v);
     let batch = core_memory::delete(&v.store.snapshot(), &cx, &first, DeleteCause::Asked);
-    v.apply(80, batch.unwrap());
+    v.apply_as(id("author"), batch.unwrap(), 80);
     each(&v);
 }
 
-/// Memory writes the words of a row as one list, and a view keeps the corpus it summed from the rows that follow from
-/// lists: it ends with every list put or deleted. A vault searched after every commit answers, to the bit, as one of
-/// the same history that was never searched before.
+// Search after every commit and compare with the first-ever search of each prefix.
 #[test]
 fn a_kept_corpus_ends_with_every_change_of_a_list() {
     let mut kept = Vec::new();
@@ -385,151 +262,59 @@ fn a_kept_corpus_ends_with_every_change_of_a_list() {
 
 #[test]
 fn act_memory_word_corpus_stats_narrows_caches_and_weighs() {
-    let mut v = Vault::new();
-    let world = place().world;
-    let proj_a = Place {
-        world,
-        facet: Axis::Whole,
-        relationship: Axis::Whole,
-        project: Axis::One(id("proj-a")),
+    let mut v = vault();
+    let project = |name| Place {
+        project: Axis::One(id(name)),
+        ..place()
     };
-    let proj_b = Place {
-        world,
-        facet: Axis::Whole,
-        relationship: Axis::Whole,
-        project: Axis::One(id("proj-b")),
+    let a = project("proj-a");
+    let b = project("proj-b");
+    let remote = world("hidden-world");
+    let with_field = |v: &Vault, p, text, k: &str, value: &str| NewRecord {
+        fields: [(k.to_owned(), value.to_owned())].into(),
+        ..v.note(p, level::PUBLIC, text)
     };
-    let hidden_place = Place::whole_world(id("hidden-world"));
-
-    let put_with = |v: &mut Vault,
-                    at: u64,
-                    at_place: Place,
-                    text: &str,
-                    fields: &[(&str, &str)],
-                    band: u8,
-                    from: Vec<RowKey>| {
-        let kind = v.tables.kinds.get(&NOTE).unwrap().clone();
-        let cx = WriteContext {
-            writer: Writer {
-                id: id("author"),
-                class: WriterClass::Human,
-            },
-            at: Moment(at),
-        };
-        let fields: BTreeMap<String, String> = fields
-            .iter()
-            .map(|(k, val)| ((*k).to_string(), (*val).to_string()))
-            .collect();
-        let new = NewRecord {
-            place: at_place,
-            text: text.into(),
-            fields,
-            source: Source::UserStated,
-            level: band,
-            written_from: from,
-            origin: format!("stats-{at}").into_bytes(),
-            occurred: None,
-        };
-        let (rid, batch) = core_memory::put_record(&v.store.snapshot(), &kind, &cx, new).unwrap();
-        v.apply(at, batch);
-        RowKey::by_id(TABLE_RECORD, rid.0)
-    };
-
-    put_with(
-        &mut v,
-        10,
-        proj_a,
-        "alder note",
-        &[("doc_id", "H2")],
-        0,
-        vec![],
-    );
-    put_with(
-        &mut v,
+    v.put_word(NOTE, 10, with_field(&v, a, "alder note", "doc_id", "H2"));
+    v.put_word(
+        NOTE,
         20,
-        proj_b,
-        "alder cedar",
-        &[("project", "Atlas")],
-        0,
-        vec![],
+        with_field(&v, b, "alder cedar", "project", "Atlas"),
     );
-    let terms = vec![
-        "alder".to_string(),
-        "H2".to_string(),
-        "atlas".to_string(),
-        "secret".to_string(),
-    ];
+    let terms = ["alder", "H2", "atlas", "secret"].map(str::to_owned);
+    let stats = |view: &NarrowedView, inside: &[Place]| {
+        view.memory()
+            .word_corpus_stats(view, &[TABLE_RECORD], inside, &terms)
+            .unwrap()
+    };
+    let counts =
+        |s: &WordCorpusStats| ["alder", "h2", "atlas", "secret"].map(|term| s.term_df[term]);
+    let act = view(&v, outside(Window::ALWAYS));
+    let inside_a = stats(&act, &[a]);
+    assert!(act.was_searched());
+    let weighed = act.weighed();
+    assert!(!weighed.is_empty());
+    assert!(act.served().iter().all(|s| weighed.contains(&s.key)));
+    assert_eq!((inside_a.documents, counts(&inside_a)), (1, [1, 1, 0, 0]));
+    assert!(act.kept(RECORD_CORPUS).is_none());
+    let baseline = stats(&act, &[]);
+    assert_eq!((baseline.documents, counts(&baseline)), (2, [2, 1, 1, 0]));
+    assert!(act.kept(RECORD_CORPUS).is_some());
 
-    // Inside-narrowed call first must not populate View::kept and must record weighed + searched.
-    let view = v.view(Window::ALWAYS);
-    let inside_a = view
-        .memory()
-        .word_corpus_stats(&view, &[TABLE_RECORD], &[proj_a], &terms)
-        .expect("ActMemory implements word_corpus_stats");
-    assert!(view.was_searched());
-    assert!(!view.weighed().is_empty());
-    assert!(
-        view.served()
-            .iter()
-            .all(|s| view.weighed().contains(&s.key)),
-        "every index row read by word_corpus_stats is weighed, not handed whole"
-    );
-    assert_eq!(inside_a.documents, 1);
-    assert_eq!(inside_a.term_df.get("alder"), Some(&1));
-    assert_eq!(inside_a.term_df.get("h2"), Some(&1));
-    assert_eq!(inside_a.term_df.get("atlas"), Some(&0));
-    assert_eq!(inside_a.term_df.get("secret"), Some(&0));
-    assert!(
-        view.kept(b"memory.index.words.corpus\0memory.record")
-            .is_none(),
-        "inside-narrowed call must not populate View::kept"
-    );
-
-    // Un-narrowed call sees both visible rows and populates View::kept.
-    let baseline = view
-        .memory()
-        .word_corpus_stats(&view, &[TABLE_RECORD], &[], &terms)
-        .unwrap();
-    assert_eq!(baseline.documents, 2);
-    assert_eq!(baseline.term_df.get("alder"), Some(&2));
-    assert_eq!(baseline.term_df.get("h2"), Some(&1));
-    assert_eq!(baseline.term_df.get("atlas"), Some(&1));
-    assert_eq!(baseline.term_df.get("secret"), Some(&0));
-    assert!(
-        view.kept(b"memory.index.words.corpus\0memory.record")
-            .is_some()
-    );
-
-    // Hidden, sealed, and derived-from-hidden rows leave NarrowedView stats bit-for-bit identical.
-    let hidden = put_with(
-        &mut v,
+    let hidden = v.put_word(
+        NOTE,
         30,
-        hidden_place,
-        "alder secret",
-        &[("doc_id", "H2")],
-        0,
-        vec![],
+        with_field(&v, remote, "alder secret", "doc_id", "H2"),
     );
-    put_with(
-        &mut v,
-        31,
-        proj_a,
-        "alder secret",
-        &[],
-        level::SEALED,
-        vec![],
+    v.put_word(NOTE, 31, v.note(a, level::SEALED, "alder secret"));
+    v.put_word(
+        NOTE,
+        32,
+        NewRecord {
+            written_from: vec![hidden],
+            ..v.note(a, level::PUBLIC, "alder secret")
+        },
     );
-    put_with(&mut v, 32, proj_a, "alder secret", &[], 0, vec![hidden]);
-
-    let after_view = v.view(Window::ALWAYS);
-    let after = after_view
-        .memory()
-        .word_corpus_stats(&after_view, &[TABLE_RECORD], &[], &terms)
-        .unwrap();
-    assert_eq!(after, baseline);
-    let after_a = after_view
-        .memory()
-        .word_corpus_stats(&after_view, &[TABLE_RECORD], &[proj_a], &terms)
-        .unwrap();
-    assert_eq!(after_a, inside_a);
+    let after = view(&v, outside(Window::ALWAYS));
+    assert_eq!(stats(&after, &[]), baseline);
+    assert_eq!(stats(&after, &[a]), inside_a);
 }

@@ -75,6 +75,8 @@ pub(super) fn fold_checkin(
             || sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)
             || sudo_mark_stands_in(f, cx, act, approver)
             || core_people::asks_more_than_a_sign_in(&f.rooting(), proves.how()).is_ok());
+    // A joining peer can fold the log before its pack catalogue arrives.
+    // Until the verb is known only the shape of its power can be checked.
     let desc = f.act_power_descriptor(cx.tables, &once.verb);
     let matches_branch = desc
         .as_ref()

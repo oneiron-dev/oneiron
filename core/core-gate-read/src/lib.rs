@@ -21,4 +21,6 @@ pub mod view;
 pub mod words;
 
 #[cfg(test)]
+mod test_vault;
+#[cfg(test)]
 mod word_tests;

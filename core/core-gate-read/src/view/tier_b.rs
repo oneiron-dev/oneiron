@@ -74,11 +74,6 @@ impl NarrowedView {
         }
         .row(key, row, 0)
     }
-
-    #[cfg(test)]
-    pub(super) fn row_is_proved_tier_b(&self, key: &RowKey, row: &Row) -> bool {
-        self.proved_tier_b(&self.base.borrow(), key, row)
-    }
 }
 
 const MAX_DEPTH: u8 = 16;

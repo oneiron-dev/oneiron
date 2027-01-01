@@ -37,7 +37,7 @@ Measured by hand (`tools/crate_seconds.sh` is not there yet): the builders' host
 
 What this crate is: the Gate's read side, cut out of the trial's `core-gate` with no line of behaviour changed. Files as they were: `types.rs`, `verbs.rs`, `view.rs`, `judge.rs`, `fold.rs`, `folded.rs`, `words.rs`; new: `lib.rs`, `jobs.rs`. It names neither `core-gate-bodies` nor `core-gate`. Tests: 30 pass, 1 ignored (the 15 of `fold`, 11 of `judge`, 5 of `view`, names kept).
 
-Where a meter would hang (not built): a judgement at `judge::judge_call` and its steps (`prove_actor` to `money`); a fold at `fold::fold_one` and `fold::fold_run`; a read at `view::NarrowedView` (the rows it served); a decode at `judge::args`; the table of verbs at `verbs::build_verb_table`.
+Future metering can track judgments in `judge::judge_call_with_contributors` (from `prove_actor` through `money`), folds in `fold::fold_run`, and rows served by `view::NarrowedView`. Measure decoding in `judge::args` and verb table construction in `verbs::build_verb_table`.
 
 bgc-r2 | TYPE-GAP | medium | `Judged`, `Power`, `Audience`, `WaitFacts`, `ProvedActor`, `Waits`, `Money` are `pub` with the `pub` fields the trial gave them (only the types were `pub(crate)`); Astra's step 5 asked for read accessors on `Judged`; `core-gate` builds a `Judged` itself (`call.rs`, from the steps) and reads its fields on 42 lines, so accessors would not have closed the fields and were not written.
 bgc-r3 | CROSS-NOTION | medium | `types.rs` still holds `CommitPlan`, `CommitDone`, `ActHeader`, `Receipt`, `ReceiptEnd`, which only `core-gate` uses; the cut did not force them out, so they stayed (Astra keeps "receipt values" here).
