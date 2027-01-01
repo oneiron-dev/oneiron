@@ -29,7 +29,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -141,10 +143,7 @@ pub mod words {
     pub const WRONG_KEYS: Name = Name::new("provider.aws.wrong_keys");
     /// `provider.aws.boot_image` is not set: no machine is asked for.
     pub const NO_BOOT_IMAGE: Name = Name::new("provider.aws.no_boot_image");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.aws.not_built");
-    pub const ALL: [Name; 12] = [
-        NOT_BUILT,
+    pub const ALL: [Name; 11] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,

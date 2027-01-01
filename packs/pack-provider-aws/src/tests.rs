@@ -17,7 +17,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.1.0 cfcb88727c6dbf464077317818886501e46e2e72209f4cfed13e44785dca4c31",
+        "0.1.0 99ab3fee2e60a5908ad203fbff48e017d5c9a354fe4b400cf268b6ed7c4931e6",
     );
 }
 
