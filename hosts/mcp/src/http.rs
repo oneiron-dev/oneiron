@@ -14,8 +14,9 @@ mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
 pub use media::{
-    MEDIA_ARTIFACTS_PREFIX, MediaError, MediaFormat, MediaRequest, MediaResolver, MediaVariant,
-    ResolvedMedia, canonical_etag, canonical_etag_parts,
+    DEFAULT_MEDIA_CACHE_VERSION, MEDIA_ARTIFACTS_PREFIX, MediaError, MediaFormat, MediaRequest,
+    MediaResolver, MediaVariant, ResolvedMedia, canonical_etag, canonical_etag_parts,
+    canonical_etag_parts_versioned,
 };
 pub use post::{
     DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, DEFAULT_HTTP_IO_TIMEOUT, Limits,
@@ -304,7 +305,8 @@ mod tests {
         }
     }
 
-    struct SpyAccess {
+    pub(super) struct SpyAccess {
+        resolver: Option<std::sync::Arc<dyn MediaResolver>>,
         lookups: usize,
         seat_calls: usize,
         lookup_args: Vec<(String, String)>,
@@ -316,6 +318,7 @@ mod tests {
     impl SpyAccess {
         fn with_token_and_seat(token: Option<Token>, seat: Option<Seat>) -> Self {
             Self {
+                resolver: None,
                 lookups: 0,
                 seat_calls: 0,
                 lookup_args: Vec::new(),
@@ -327,6 +330,10 @@ mod tests {
     }
 
     impl Access for SpyAccess {
+        fn media_resolver(&self) -> Option<std::sync::Arc<dyn MediaResolver>> {
+            self.resolver.clone()
+        }
+
         fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token> {
             self.lookups += 1;
             self.lookup_args
@@ -2428,7 +2435,7 @@ mod tests {
 
     pub(super) fn media_reader(
         home: &proofs_host::program::Home,
-    ) -> (Resource, proofs_host::program::Seat, impl Access) {
+    ) -> (Resource, proofs_host::program::Seat, SpyAccess) {
         let reader = home.person("viewer");
         home.member(&reader);
         let host = resource();
@@ -2495,6 +2502,88 @@ mod tests {
         assert_eq!(get(&absent, "*").status, 404);
         home.revoke(&reader);
         assert!(matches!(get(&target, etag).status, 403 | 404));
+    }
+
+    #[test]
+    fn media_auto_fallback_keeps_safe_headers_and_ignores_stale_webp_validators() {
+        struct Fallback;
+        impl MediaResolver for Fallback {
+            fn resolve(
+                &self,
+                req: &MediaRequest,
+                fetch_source: &mut dyn FnMut() -> Result<Vec<u8>, MediaError>,
+            ) -> Result<ResolvedMedia, MediaError> {
+                assert_eq!(req.format, MediaFormat::Webp);
+                assert!(!req.explicit_format && req.accept_original);
+                assert_eq!(req.source_mime, "image/png");
+                Ok(ResolvedMedia {
+                    bytes: fetch_source()?,
+                    content_type: "application/octet-stream".into(),
+                    etag: canonical_etag_parts(
+                        &req.blob_hash_hex,
+                        MediaVariant::Full,
+                        MediaFormat::Original,
+                        None,
+                        None,
+                        0,
+                    ),
+                    format: MediaFormat::Original,
+                    cache_hit: false,
+                    width: None,
+                    height: None,
+                })
+            }
+        }
+
+        let home = proofs_host::program::Home::with(&["artifacts"]);
+        let (host, _, mut access) = media_reader(&home);
+        access.resolver = Some(std::sync::Arc::new(Fallback));
+        for (name, bytes) in [
+            ("html.png", b"<html><script>1</script></html>".as_slice()),
+            ("svg.png", b"<svg onload='alert(1)'/>".as_slice()),
+        ] {
+            home.owner(
+                "artifacts.upload",
+                json!({"file": null, "name": name, "media_type": "image/png",
+                       "bytes": bytes, "fork_from": null, "made_from": null}),
+            );
+            let hex = blake3::hash(bytes).to_hex();
+            let stale = format!("\"blake3:{hex}:full:webp:w0:h0:q90\"");
+            let response = handle_wire(
+                &host,
+                Request {
+                    method: "GET",
+                    target: &format!("/media/v1/artifacts/{hex}?format=auto"),
+                    headers: &[
+                        ("Host", "mcp.example.test"),
+                        ("Authorization", "Bearer reader"),
+                        ("Accept", "image/webp, image/png;q=0.8"),
+                        ("If-None-Match", &stale),
+                    ],
+                    body: "",
+                },
+                NOW,
+                &mut access,
+            );
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.as_bytes(), bytes);
+            let header = |name: &str| {
+                response
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .unwrap()
+                    .1
+                    .as_str()
+            };
+            assert_eq!(header("Content-Type"), "image/png");
+            assert_eq!(header("X-Content-Type-Options"), "nosniff");
+            assert_eq!(
+                header("Content-Security-Policy"),
+                "default-src 'none'; sandbox"
+            );
+            assert_eq!(header("ETag"), format!("\"blake3:{hex}:full:original\""));
+        }
     }
 
     #[test]

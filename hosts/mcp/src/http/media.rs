@@ -19,6 +19,9 @@ use std::collections::BTreeSet;
 /// Path prefix for content-addressed binary artifact media delivery.
 pub const MEDIA_ARTIFACTS_PREFIX: &str = "/media/v1/artifacts/";
 
+/// Derivative cache version used by the default media resolver.
+pub const DEFAULT_MEDIA_CACHE_VERSION: u32 = 2;
+
 const MAX_DIM_QUERY: u32 = 8_192;
 const MAX_SOURCE_BLOB_BYTES: u64 = 32 * 1024 * 1024;
 const SOURCE_READ_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
@@ -196,6 +199,27 @@ pub fn canonical_etag_parts(
     max_height: Option<u32>,
     quality: u8,
 ) -> String {
+    canonical_etag_parts_versioned(
+        blob_hash_hex,
+        variant,
+        format,
+        max_width,
+        max_height,
+        quality,
+        DEFAULT_MEDIA_CACHE_VERSION,
+    )
+}
+
+/// Derivatives vary by encoder version. Unmodified originals do not.
+pub fn canonical_etag_parts_versioned(
+    blob_hash_hex: &str,
+    variant: MediaVariant,
+    format: MediaFormat,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    quality: u8,
+    cache_version: u32,
+) -> String {
     if variant == MediaVariant::Full
         && format == MediaFormat::Original
         && max_width.is_none()
@@ -206,7 +230,7 @@ pub fn canonical_etag_parts(
         let w = max_width.unwrap_or(0);
         let h = max_height.unwrap_or(0);
         format!(
-            "\"blake3:{blob_hash_hex}:{}:{}:w{w}:h{h}:q{quality}\"",
+            "\"blake3:{blob_hash_hex}:{}:{}:w{w}:h{h}:q{quality}:v{cache_version}\"",
             variant.as_str(),
             format.as_str(),
         )
@@ -356,7 +380,11 @@ pub(super) fn route_media(
     if if_none_match_matches(&headers.if_none_match, &resolved.etag) {
         return Ok(not_modified_response(&resolved.etag));
     }
-    Ok(binary_media_response(resolved, is_head))
+    Ok(binary_media_response(
+        resolved,
+        media_req.source_mime,
+        is_head,
+    ))
 }
 
 fn passthrough_metadata(req: &MediaRequest) -> Result<ResolvedMedia, Denied> {
@@ -400,9 +428,18 @@ fn map_media_error(err: MediaError) -> Denied {
     }
 }
 
-fn binary_media_response(resolved: ResolvedMedia, is_head: bool) -> WireResponse {
+fn binary_media_response(
+    resolved: ResolvedMedia,
+    source_mime: String,
+    is_head: bool,
+) -> WireResponse {
     let content_len = resolved.bytes.len();
-    let content_type = sanitize_mime(&resolved.content_type);
+    // Original bytes always carry this artifact's sanitized label, not a shared resolver's guess.
+    let content_type = if resolved.format == MediaFormat::Original {
+        source_mime
+    } else {
+        sanitize_mime(&resolved.content_type)
+    };
     let headers = vec![
         ("Content-Type".to_string(), content_type),
         ("Content-Length".to_string(), content_len.to_string()),
@@ -1327,7 +1364,36 @@ mod tests {
                 Some(320),
                 75,
             ),
-            format!("\"blake3:{hex}:thumb:webp:w320:h320:q75\"")
+            format!("\"blake3:{hex}:thumb:webp:w320:h320:q75:v2\"")
+        );
+    }
+
+    #[test]
+    fn pre_version_derivative_validators_cannot_return_not_modified() {
+        let hex = "01".repeat(32);
+        let variant = MediaVariant::Thumb;
+        let format = MediaFormat::Webp;
+        let current =
+            canonical_etag_parts_versioned(&hex, variant, format, Some(320), Some(320), 75, 2);
+        assert_eq!(
+            current,
+            canonical_etag_parts(&hex, variant, format, Some(320), Some(320), 75)
+        );
+        let stale = format!("\"blake3:{hex}:thumb:webp:w320:h320:q75\"");
+        assert!(!if_none_match_matches(&[&stale], &current));
+        assert!(!if_none_match_matches(&[&format!("W/{stale}")], &current));
+        assert!(if_none_match_matches(&[&current], &current));
+        assert_eq!(
+            canonical_etag_parts_versioned(
+                &hex,
+                MediaVariant::Full,
+                MediaFormat::Original,
+                None,
+                None,
+                90,
+                2
+            ),
+            format!("\"blake3:{hex}:full:original\"")
         );
     }
 }

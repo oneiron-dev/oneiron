@@ -18,8 +18,13 @@
 
 use flate2::read::ZlibDecoder;
 use host_mcp::http::{
-    MediaError, MediaFormat, MediaRequest, MediaResolver, MediaVariant, ResolvedMedia,
-    canonical_etag_parts,
+    DEFAULT_MEDIA_CACHE_VERSION, MediaError, MediaFormat, MediaRequest, MediaResolver,
+    MediaVariant, ResolvedMedia, canonical_etag_parts_versioned,
+};
+use pack_artifacts::forms::MediaFormat as SpecFormat;
+use pack_artifacts::media::{
+    BUILTIN_MAX_DECODE_DIM, BUILTIN_MAX_DECODE_PIXELS, BUILTIN_MAX_SOURCE_BYTES,
+    builtin_can_produce_mime, builtin_can_resize_mime, probe_image_header,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -34,11 +39,9 @@ pub const DEFAULT_MAX_MEM_BYTES: usize = 64 * 1024 * 1024;
 /// Default on-disk content-addressed derivative cache budget (512 MiB).
 pub const DEFAULT_MAX_DISK_BYTES: u64 = 512 * 1024 * 1024;
 /// Default source artifact byte cap eligible for in-process decoding/transcoding (32 MiB).
-pub const DEFAULT_MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub const DEFAULT_MAX_SOURCE_BYTES: usize = BUILTIN_MAX_SOURCE_BYTES as usize;
 /// Maximum decoded pixel dimension along either axis (bounds memory against image bombs).
-pub const DEFAULT_MAX_DECODE_DIM: u32 = 8_192;
-/// Maximum decoded pixel count (32 megapixels = 128 MiB RGBA8 ceiling).
-const MAX_DECODE_PIXELS: usize = 33_554_432;
+pub const DEFAULT_MAX_DECODE_DIM: u32 = BUILTIN_MAX_DECODE_DIM;
 
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -142,6 +145,11 @@ pub struct TranscodedImage {
 
 /// Pluggable image transcoder seam (pure-Rust VP8L default + optional AVIF/lossy encoder hooks).
 pub trait MediaTranscoder: Send + Sync {
+    /// Change when the same source and parameters can produce different bytes.
+    fn cache_version(&self) -> u32 {
+        DEFAULT_MEDIA_CACHE_VERSION
+    }
+
     /// Whether this transcoder can produce `target` from `source_mime` (either via encoding or
     /// zero-loss container passthrough).
     fn can_produce(&self, source_mime: &str, target: MediaFormat) -> bool;
@@ -167,20 +175,21 @@ pub trait MediaTranscoder: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuiltInPureRustTranscoder;
 
+fn spec_format(target: MediaFormat) -> SpecFormat {
+    match target {
+        MediaFormat::Webp => SpecFormat::Webp,
+        MediaFormat::Avif => SpecFormat::Avif,
+        MediaFormat::Original => SpecFormat::Original,
+    }
+}
+
 impl MediaTranscoder for BuiltInPureRustTranscoder {
     fn can_produce(&self, source_mime: &str, target: MediaFormat) -> bool {
-        match target {
-            MediaFormat::Original => true,
-            MediaFormat::Webp => {
-                source_mime.eq_ignore_ascii_case("image/png")
-                    || source_mime.eq_ignore_ascii_case("image/webp")
-            }
-            MediaFormat::Avif => source_mime.eq_ignore_ascii_case("image/avif"),
-        }
+        builtin_can_produce_mime(source_mime, spec_format(target))
     }
 
     fn can_resize(&self, source_mime: &str, target: MediaFormat) -> bool {
-        target == MediaFormat::Webp && source_mime.eq_ignore_ascii_case("image/png")
+        builtin_can_resize_mime(source_mime, spec_format(target))
     }
 
     fn transcode(
@@ -190,60 +199,39 @@ impl MediaTranscoder for BuiltInPureRustTranscoder {
         target: MediaFormat,
         max_decode_dim: u32,
     ) -> Result<TranscodedImage, MediaError> {
-        let meta = sniff_image_meta(source);
-        let source_is_png =
-            req.source_mime.eq_ignore_ascii_case("image/png") || meta.mime == Some("image/png");
-        let source_is_webp =
-            req.source_mime.eq_ignore_ascii_case("image/webp") || meta.mime == Some("image/webp");
-        let source_is_avif =
-            req.source_mime.eq_ignore_ascii_case("image/avif") || meta.mime == Some("image/avif");
-
+        let probe = probe_image_header(source);
         match target {
-            MediaFormat::Webp => {
-                if source_is_png {
-                    let decoded =
-                        decode_png(source, max_decode_dim)?.ok_or(MediaError::UnsupportedFormat)?;
-                    let scaled = downscale_rgba(&decoded, req.max_width, req.max_height);
-                    return Ok(TranscodedImage {
-                        bytes: encode_webp_vp8l(&scaled)?,
-                        content_type: "image/webp".to_string(),
-                        format: MediaFormat::Webp,
-                        width: Some(scaled.width),
-                        height: Some(scaled.height),
-                        transcoded: true,
-                    });
-                }
-                if source_is_webp {
-                    return Ok(TranscodedImage {
-                        bytes: source.to_vec(),
-                        content_type: "image/webp".to_string(),
-                        format: MediaFormat::Webp,
-                        width: meta.width,
-                        height: meta.height,
-                        transcoded: false,
-                    });
-                }
-                Err(MediaError::UnsupportedFormat)
+            MediaFormat::Webp
+                if source.starts_with(b"\x89PNG\r\n\x1a\n") || probe.mime == Some("image/png") =>
+            {
+                let decoded =
+                    decode_png(source, max_decode_dim)?.ok_or(MediaError::UnsupportedFormat)?;
+                let scaled = if req.max_width.is_none() && req.max_height.is_none() {
+                    decoded
+                } else {
+                    downscale_rgba(&decoded, req.max_width, req.max_height)
+                };
+                Ok(TranscodedImage {
+                    bytes: encode_webp_vp8l(&scaled)?,
+                    content_type: "image/webp".into(),
+                    format: target,
+                    width: Some(scaled.width),
+                    height: Some(scaled.height),
+                    transcoded: true,
+                })
             }
-            MediaFormat::Avif => {
-                if source_is_avif {
-                    return Ok(TranscodedImage {
-                        bytes: source.to_vec(),
-                        content_type: "image/avif".to_string(),
-                        format: MediaFormat::Avif,
-                        width: meta.width,
-                        height: meta.height,
-                        transcoded: false,
-                    });
-                }
-                Err(MediaError::UnsupportedFormat)
+            MediaFormat::Webp if probe.mime != Some("image/webp") => Err(MediaError::InvalidMedia(
+                "source bytes are neither PNG nor WebP".into(),
+            )),
+            MediaFormat::Avif if probe.mime != Some("image/avif") => {
+                Err(MediaError::InvalidMedia("source bytes are not AVIF".into()))
             }
-            MediaFormat::Original => Ok(TranscodedImage {
+            _ => Ok(TranscodedImage {
                 bytes: source.to_vec(),
-                content_type: req.source_mime.clone(),
-                format: MediaFormat::Original,
-                width: meta.width,
-                height: meta.height,
+                content_type: target.mime_type("application/octet-stream").into(),
+                format: target,
+                width: probe.width,
+                height: probe.height,
                 transcoded: false,
             }),
         }
@@ -258,30 +246,66 @@ struct CacheKey {
     max_width: u32,
     max_height: u32,
     quality: u8,
+    cache_version: u32,
 }
 
 impl CacheKey {
+    fn original(blob_hash: [u8; 32]) -> Self {
+        Self {
+            blob_hash,
+            variant: MediaVariant::Full,
+            format: MediaFormat::Original,
+            max_width: 0,
+            max_height: 0,
+            quality: 0,
+            cache_version: 0,
+        }
+    }
+
+    fn full_size(mut self) -> Self {
+        self.variant = MediaVariant::Full;
+        self.max_width = 0;
+        self.max_height = 0;
+        self
+    }
+
+    fn width_bound(&self) -> Option<u32> {
+        (self.max_width > 0).then_some(self.max_width)
+    }
+
+    fn height_bound(&self) -> Option<u32> {
+        (self.max_height > 0).then_some(self.max_height)
+    }
+
     fn blob_hex(&self) -> String {
         encode_lower_hex(&self.blob_hash)
     }
 
     fn etag(&self) -> String {
         let hex = self.blob_hex();
-        canonical_etag_parts(
+        canonical_etag_parts_versioned(
             &hex,
             self.variant,
             self.format,
-            (self.max_width > 0).then_some(self.max_width),
-            (self.max_height > 0).then_some(self.max_height),
+            self.width_bound(),
+            self.height_bound(),
             self.quality,
+            self.cache_version,
         )
     }
 
     fn disk_path(&self, root: &Path) -> PathBuf {
         let hex = self.blob_hex();
         let prefix = &hex[..2];
+        if self.format == MediaFormat::Original {
+            return root
+                .join("original")
+                .join(prefix)
+                .join(format!("{hex}.full.original.bin"));
+        }
+        let version = self.cache_version;
         let name = format!(
-            "{hex}.{}.{}.w{}.h{}.q{}.{}",
+            "{hex}.{}.{}.w{}.h{}.q{}.v{version}.{}",
             self.variant.as_str(),
             self.format.as_str(),
             self.max_width,
@@ -289,7 +313,7 @@ impl CacheKey {
             self.quality,
             self.format.extension(),
         );
-        root.join(prefix).join(name)
+        root.join(format!("v{version}")).join(prefix).join(name)
     }
 }
 
@@ -399,42 +423,36 @@ impl DiskIndex {
             return;
         }
         self.scanned = true;
-        let Ok(top) = fs::read_dir(root) else {
+        self.scan_dir(root, 0, clock);
+    }
+
+    // Include legacy <prefix>/ files for eviction only, and <namespace>/<prefix>/ files.
+    fn scan_dir(&mut self, dir: &Path, depth: u8, clock: &AtomicU64) {
+        let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
-        for sub in top.flatten() {
-            let sub_path = sub.path();
-            if !sub.file_type().is_ok_and(|ty| ty.is_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
-            let Ok(files) = fs::read_dir(&sub_path) else {
+            // DirEntry::metadata does not follow symlinks.
+            let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            for file in files.flatten() {
-                let path = file.path();
-                if path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'))
-                {
-                    // A concurrent writer may still be filling its private temporary file.
-                    continue;
-                }
-                if let Ok(meta) = fs::symlink_metadata(&path)
-                    && meta.file_type().is_file()
-                {
-                    let byte_len = meta.len();
-                    let tick = clock.fetch_add(1, Ordering::Relaxed);
-                    self.total_bytes = self.total_bytes.saturating_add(byte_len);
-                    self.entries.insert(
-                        path.clone(),
-                        DiskEntry {
-                            path,
-                            byte_len,
-                            last_used: tick,
-                        },
-                    );
-                }
+            if meta.is_dir() && depth < 2 {
+                self.scan_dir(&entry.path(), depth + 1, clock);
+            } else if meta.is_file() && depth > 0 {
+                let path = entry.path();
+                let byte_len = meta.len();
+                self.total_bytes = self.total_bytes.saturating_add(byte_len);
+                self.entries.insert(
+                    path.clone(),
+                    DiskEntry {
+                        path,
+                        byte_len,
+                        last_used: clock.fetch_add(1, Ordering::Relaxed),
+                    },
+                );
             }
         }
     }
@@ -477,7 +495,7 @@ impl DiskIndex {
     }
 }
 
-/// A PNG conversion refusal and its verified source travel together. Only the
+/// A conversion refusal and its verified source travel together. Only the
 /// caller can decide whether the original is an acceptable representation.
 #[derive(Clone)]
 enum FlightOutcome {
@@ -613,27 +631,26 @@ impl MediaCache {
     }
 
     fn cache_key_for(&self, req: &MediaRequest, eff_format: MediaFormat) -> CacheKey {
-        if !self.transcoder.can_resize(&req.source_mime, eff_format) {
-            return CacheKey {
-                blob_hash: req.blob_hash,
-                variant: MediaVariant::Full,
-                format: eff_format,
-                max_width: 0,
-                max_height: 0,
-                quality: req.quality,
-            };
+        if eff_format == MediaFormat::Original {
+            return CacheKey::original(req.blob_hash);
         }
-        CacheKey {
+        let key = CacheKey {
             blob_hash: req.blob_hash,
             variant: req.variant,
             format: eff_format,
             max_width: req.max_width.unwrap_or(0),
             max_height: req.max_height.unwrap_or(0),
             quality: req.quality,
+            cache_version: self.transcoder.cache_version(),
+        };
+        if self.transcoder.can_resize(&req.source_mime, eff_format) {
+            key
+        } else {
+            key.full_size()
         }
     }
 
-    fn read_disk_hit(&self, key: &CacheKey, req: &MediaRequest) -> Option<Arc<CachedDerivative>> {
+    fn read_disk_hit(&self, key: &CacheKey) -> Option<Arc<CachedDerivative>> {
         let path = key.disk_path(&self.config.cache_dir);
         let meta = fs::symlink_metadata(&path).ok()?;
         if !meta.is_file()
@@ -643,11 +660,16 @@ impl MediaCache {
             return None;
         }
         let bytes = fs::read(&path).ok()?;
-        if !validate_cached_bytes(&bytes, key.format, &req.blob_hash) {
+        let probed = sniff_image_meta(&bytes);
+        let valid = match key.format {
+            MediaFormat::Original => ct_eq_32(blake3::hash(&bytes).as_bytes(), &key.blob_hash),
+            MediaFormat::Webp => probed.mime == Some("image/webp"),
+            MediaFormat::Avif => probed.mime == Some("image/avif"),
+        };
+        if !valid {
             let _ = fs::remove_file(&path);
             return None;
         }
-        let probed = sniff_image_meta(&bytes);
         let tick = {
             let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
             disk.ensure_scanned(&self.config.cache_dir, &self.clock);
@@ -656,7 +678,7 @@ impl MediaCache {
             tick
         };
         let entry = Arc::new(CachedDerivative {
-            content_type: key.format.mime_type(&req.source_mime).to_string(),
+            content_type: key.format.mime_type("application/octet-stream").into(),
             etag: key.etag(),
             format: key.format,
             width: probed.width,
@@ -725,7 +747,7 @@ impl MediaCache {
         Some(hit)
     }
 
-    fn store(&self, req: &MediaRequest, image: TranscodedImage) -> Arc<CachedDerivative> {
+    fn store(&self, mut key: CacheKey, image: TranscodedImage) -> Arc<CachedDerivative> {
         let counter = match (image.transcoded, image.format) {
             (true, MediaFormat::Webp) => &self.stats.transcodes_webp,
             (true, MediaFormat::Avif) => &self.stats.transcodes_avif,
@@ -734,7 +756,14 @@ impl MediaCache {
         counter.fetch_add(1, Ordering::Relaxed);
 
         // Key both tiers by the bytes actually produced, never the requested fallback target.
-        let key = self.cache_key_for(req, image.format);
+        if image.format == MediaFormat::Original {
+            key = CacheKey::original(key.blob_hash);
+        } else {
+            key.format = image.format;
+            if !image.transcoded {
+                key = key.full_size();
+            }
+        }
         self.write_disk_atomic(&key, &image.bytes);
         let entry = Arc::new(CachedDerivative {
             bytes: image.bytes,
@@ -753,7 +782,7 @@ impl MediaCache {
     fn fill_flight(
         &self,
         req: &MediaRequest,
-        target: MediaFormat,
+        key: CacheKey,
         fetch_source: &mut dyn FnMut() -> Result<Vec<u8>, MediaError>,
     ) -> Result<FlightOutcome, MediaError> {
         let source = fetch_source()?;
@@ -764,29 +793,37 @@ impl MediaCache {
             return Err(MediaError::NotFound);
         }
 
+        // A label may rule out resizing even when the verified bytes turn out to be PNG.
+        let target = key.format;
+        let effective = MediaRequest {
+            format: target,
+            variant: key.variant,
+            max_width: key.width_bound(),
+            max_height: key.height_bound(),
+            quality: key.quality,
+            ..req.clone()
+        };
         match self
             .transcoder
-            .transcode(&source, req, target, self.config.max_decode_dim)
+            .transcode(&source, &effective, target, self.config.max_decode_dim)
         {
-            Ok(image) => Ok(FlightOutcome::Ready(self.store(req, image))),
+            Ok(image) => Ok(FlightOutcome::Ready(self.store(key, image))),
             Err(
                 reason @ (MediaError::UnsupportedFormat
                 | MediaError::InvalidMedia(_)
                 | MediaError::SourceTooLarge(_)),
-            ) if target == MediaFormat::Webp
-                && req.source_mime.eq_ignore_ascii_case("image/png") =>
-            {
+            ) if target != MediaFormat::Original => {
                 let meta = sniff_image_meta(&source);
                 let image = TranscodedImage {
                     bytes: source,
-                    content_type: req.source_mime.clone(),
+                    content_type: "application/octet-stream".into(),
                     format: MediaFormat::Original,
                     width: meta.width,
                     height: meta.height,
                     transcoded: false,
                 };
                 Ok(FlightOutcome::FallbackOriginal {
-                    original: self.store(req, image),
+                    original: self.store(key, image),
                     reason,
                 })
             }
@@ -891,7 +928,7 @@ impl MediaResolver for MediaCache {
         // Only the leader reads disk. The preceding flight may have filled either tier
         // between this caller's memory miss and taking the in-flight lock.
         let hit = self.mem_hit(&key).or_else(|| {
-            let hit = self.read_disk_hit(&key, req)?;
+            let hit = self.read_disk_hit(&key)?;
             self.stats.disk_hits.fetch_add(1, Ordering::Relaxed);
             Some(hit)
         });
@@ -900,20 +937,10 @@ impl MediaResolver for MediaCache {
             Ok(FlightOutcome::Ready(hit))
         } else {
             self.stats.misses.fetch_add(1, Ordering::Relaxed);
-            self.fill_flight(req, eff_format, fetch_source)
+            self.fill_flight(req, key, fetch_source)
         };
         guard.finish(outcome.clone());
         self.resolve_flight(req, outcome?, cache_hit)
-    }
-}
-
-fn validate_cached_bytes(bytes: &[u8], format: MediaFormat, expected_hash: &[u8; 32]) -> bool {
-    match format {
-        MediaFormat::Webp => {
-            bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
-        }
-        MediaFormat::Avif => bytes.len() >= 16 && bytes.get(4..8) == Some(b"ftyp".as_slice()),
-        MediaFormat::Original => ct_eq_32(blake3::hash(bytes).as_bytes(), expected_hash),
     }
 }
 
@@ -935,214 +962,14 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-// ------------------------------------------------------------------------------------------------
-// Pure-Rust container sniffer (PNG, WebP VP8/VP8L/VP8X, AVIF ISOBMFF, JPEG SOF, GIF)
-// ------------------------------------------------------------------------------------------------
-
+/// Use the same container probe as the artifact's advertised derivatives.
 pub fn sniff_image_meta(bytes: &[u8]) -> ImageMeta {
-    // PNG
-    if bytes.len() >= 24
-        && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
-        && bytes.get(12..16) == Some(b"IHDR".as_slice())
-    {
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        return ImageMeta {
-            mime: Some("image/png"),
-            width: (w > 0).then_some(w),
-            height: (h > 0).then_some(h),
-        };
+    let probe = probe_image_header(bytes);
+    ImageMeta {
+        mime: probe.mime,
+        width: probe.width,
+        height: probe.height,
     }
-    // WebP
-    if bytes.len() >= 16 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        let chunk = &bytes[12..16];
-        if chunk == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2f {
-            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
-            return ImageMeta {
-                mime: Some("image/webp"),
-                width: Some((bits & 0x3fff) + 1),
-                height: Some(((bits >> 14) & 0x3fff) + 1),
-            };
-        }
-        if chunk == b"VP8 "
-            && bytes.len() >= 30
-            && bytes.get(23..26) == Some([0x9d, 0x01, 0x2a].as_slice())
-        {
-            let w = u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff;
-            let h = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
-            return ImageMeta {
-                mime: Some("image/webp"),
-                width: (w > 0).then_some(u32::from(w)),
-                height: (h > 0).then_some(u32::from(h)),
-            };
-        }
-        if chunk == b"VP8X" && bytes.len() >= 30 {
-            let w =
-                (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16))
-                    + 1;
-            let h =
-                (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16))
-                    + 1;
-            return ImageMeta {
-                mime: Some("image/webp"),
-                width: Some(w),
-                height: Some(h),
-            };
-        }
-        return ImageMeta {
-            mime: Some("image/webp"),
-            width: None,
-            height: None,
-        };
-    }
-    // AVIF (ISOBMFF ftyp + optional meta/iprp/ipco/ispe)
-    if bytes.len() >= 16 && bytes.get(4..8) == Some(b"ftyp".as_slice()) {
-        let ftyp_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        if ftyp_size >= 16 && ftyp_size <= bytes.len() {
-            let mut is_avif = &bytes[8..12] == b"avif" || &bytes[8..12] == b"avis";
-            let mut off = 16usize;
-            while off + 4 <= ftyp_size {
-                if &bytes[off..off + 4] == b"avif" || &bytes[off..off + 4] == b"avis" {
-                    is_avif = true;
-                }
-                off += 4;
-            }
-            if is_avif {
-                let (w, h) = find_ispe(bytes, ftyp_size, bytes.len(), 0).unwrap_or((None, None));
-                return ImageMeta {
-                    mime: Some("image/avif"),
-                    width: w,
-                    height: h,
-                };
-            }
-        }
-    }
-    // GIF
-    if bytes.len() >= 10 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
-        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
-        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
-        return ImageMeta {
-            mime: Some("image/gif"),
-            width: (w > 0).then_some(w),
-            height: (h > 0).then_some(h),
-        };
-    }
-    // JPEG
-    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
-        let mut pos = 2usize;
-        while pos + 1 < bytes.len() {
-            while pos < bytes.len() && bytes[pos] != 0xff {
-                pos += 1;
-            }
-            while pos < bytes.len() && bytes[pos] == 0xff {
-                pos += 1;
-            }
-            if pos >= bytes.len() {
-                break;
-            }
-            let marker = bytes[pos];
-            pos += 1;
-            if marker == 0xd9 || marker == 0xda {
-                break;
-            }
-            if matches!(marker, 0x01 | 0xd0..=0xd8) {
-                continue;
-            }
-            if pos + 2 > bytes.len() {
-                break;
-            }
-            let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-            if seg_len < 2 || pos + seg_len > bytes.len() {
-                break;
-            }
-            if matches!(
-                marker,
-                0xc0 | 0xc1
-                    | 0xc2
-                    | 0xc3
-                    | 0xc5
-                    | 0xc6
-                    | 0xc7
-                    | 0xc9
-                    | 0xca
-                    | 0xcb
-                    | 0xcd
-                    | 0xce
-                    | 0xcf
-            ) && seg_len >= 7
-            {
-                let h = u32::from(u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]));
-                let w = u32::from(u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]));
-                return ImageMeta {
-                    mime: Some("image/jpeg"),
-                    width: (w > 0).then_some(w),
-                    height: (h > 0).then_some(h),
-                };
-            }
-            pos += seg_len;
-        }
-        return ImageMeta {
-            mime: Some("image/jpeg"),
-            width: None,
-            height: None,
-        };
-    }
-    ImageMeta::default()
-}
-
-fn find_ispe(
-    bytes: &[u8],
-    mut pos: usize,
-    end: usize,
-    depth: u8,
-) -> Option<(Option<u32>, Option<u32>)> {
-    if depth > 6 {
-        return None;
-    }
-    while pos + 8 <= end {
-        let raw_size =
-            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
-        let ty = &bytes[pos + 4..pos + 8];
-        let (hdr, box_end) = if raw_size == 0 {
-            (8usize, end)
-        } else if raw_size >= 8 {
-            (8usize, pos.saturating_add(raw_size).min(end))
-        } else {
-            break;
-        };
-        let body = pos + hdr;
-        if ty == b"ispe" && body + 12 <= box_end {
-            let w = u32::from_be_bytes([
-                bytes[body + 4],
-                bytes[body + 5],
-                bytes[body + 6],
-                bytes[body + 7],
-            ]);
-            let h = u32::from_be_bytes([
-                bytes[body + 8],
-                bytes[body + 9],
-                bytes[body + 10],
-                bytes[body + 11],
-            ]);
-            if w > 0 && h > 0 {
-                return Some((Some(w), Some(h)));
-            }
-        } else if ty == b"meta" && body + 4 <= box_end {
-            if let Some(found) = find_ispe(bytes, body + 4, box_end, depth + 1) {
-                return Some(found);
-            }
-        } else if (ty == b"iprp" || ty == b"ipco") && body < box_end {
-            if let Some(found) = find_ispe(bytes, body, box_end, depth + 1) {
-                return Some(found);
-            }
-        }
-        if box_end <= pos {
-            break;
-        }
-        pos = box_end;
-    }
-    None
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1196,7 +1023,7 @@ pub fn decode_png(data: &[u8], max_dim: u32) -> Result<Option<RgbaImage>, MediaE
             }
             if width > max_dim
                 || height > max_dim
-                || (width as usize).saturating_mul(height as usize) > MAX_DECODE_PIXELS
+                || u64::from(width) * u64::from(height) > BUILTIN_MAX_DECODE_PIXELS
             {
                 return Err(MediaError::SourceTooLarge(
                     (width as u64)
@@ -2447,9 +2274,13 @@ mod tests {
     }
 
     fn check_png_fallback(bytes: &[u8]) -> MediaError {
+        check_fallback(bytes, "image/png", MediaFormat::Webp)
+    }
+
+    fn check_fallback(bytes: &[u8], mime: &str, target: MediaFormat) -> MediaError {
         let machine = proofs_host::Machine::new();
         let cache = MediaCache::in_keys_dir(&machine.keys());
-        let mut req = media_request_for(bytes, "image/png", MediaVariant::Full, MediaFormat::Webp);
+        let mut req = media_request_for(bytes, mime, MediaVariant::Full, target);
         let mut fetch = || Ok(bytes.to_vec());
         let result = cache.resolve(&req, &mut fetch).unwrap();
         assert_eq!(result.format, MediaFormat::Original);
@@ -2572,6 +2403,221 @@ mod tests {
     }
 
     #[test]
+    fn mislabeled_webp_and_avif_fall_back_only_when_original_is_acceptable() {
+        for png in [interlaced_png(), animated_png()] {
+            assert_eq!(
+                check_fallback(&png, "image/webp", MediaFormat::Webp),
+                MediaError::UnsupportedFormat
+            );
+        }
+        assert_eq!(
+            check_fallback(&png_header(1280, 9000, 0), "image/webp", MediaFormat::Webp),
+            MediaError::SourceTooLarge(1280 * 9000 * 4)
+        );
+        for bytes in [grayscale_jpeg(), b"<html></html>".to_vec()] {
+            assert_eq!(
+                check_fallback(&bytes, "image/webp", MediaFormat::Webp),
+                MediaError::InvalidMedia("source bytes are neither PNG nor WebP".into())
+            );
+            assert_eq!(
+                check_fallback(&bytes, "image/avif", MediaFormat::Avif),
+                MediaError::InvalidMedia("source bytes are not AVIF".into())
+            );
+        }
+    }
+
+    #[test]
+    fn png_labeled_webp_cannot_fill_a_full_size_slot_with_a_thumbnail() {
+        let machine = proofs_host::Machine::new();
+        let cache = MediaCache::in_keys_dir(&machine.keys());
+        let png = make_png(640, 1, &[255; 640 * 4]);
+        let thumb = media_request_for(&png, "image/webp", MediaVariant::Thumb, MediaFormat::Webp);
+        let result = cache.resolve(&thumb, &mut || Ok(png.clone())).unwrap();
+        assert_eq!(result.etag, cache.peek_etag(&thumb).unwrap());
+        assert_eq!(decode_vp8l(&result.bytes).width, 640);
+        let mut full = media_request_for(&png, "image/png", MediaVariant::Full, MediaFormat::Webp);
+        full.quality = thumb.quality;
+        let shared = cache
+            .resolve(&full, &mut || panic!("full slot missed"))
+            .unwrap();
+        assert_eq!(shared.width, Some(640));
+        assert_eq!(shared.bytes, result.bytes);
+    }
+
+    #[test]
+    fn native_webp_labeled_png_is_cached_only_as_full_size() {
+        let machine = proofs_host::Machine::new();
+        let cache = MediaCache::in_keys_dir(&machine.keys());
+        let webp = encode_webp_vp8l(&RgbaImage {
+            width: 640,
+            height: 1,
+            pixels: vec![255; 640 * 4],
+        })
+        .unwrap();
+        let thumb = media_request_for(&webp, "image/png", MediaVariant::Thumb, MediaFormat::Webp);
+        let result = cache.resolve(&thumb, &mut || Ok(webp.clone())).unwrap();
+        assert_eq!(result.bytes, webp);
+        let mut full =
+            media_request_for(&webp, "image/webp", MediaVariant::Full, MediaFormat::Webp);
+        full.quality = thumb.quality;
+        assert_eq!(result.etag, cache.peek_etag(&full).unwrap());
+        let hit = cache
+            .resolve(&full, &mut || panic!("passthrough not cached"))
+            .unwrap();
+        assert_eq!(hit.bytes, webp);
+        assert_eq!(hit.width, Some(640));
+        assert_eq!(cache.stats().transcodes_webp, 0);
+    }
+
+    #[test]
+    fn cross_label_singleflight_shares_the_refusal_not_the_callers_policy() {
+        use std::sync::mpsc;
+
+        for (bytes, reason) in [
+            (interlaced_png(), MediaError::UnsupportedFormat),
+            (animated_png(), MediaError::UnsupportedFormat),
+            (
+                png_header(1280, 9000, 0),
+                MediaError::SourceTooLarge(1280 * 9000 * 4),
+            ),
+            (
+                grayscale_jpeg(),
+                MediaError::InvalidMedia("source bytes are neither PNG nor WebP".into()),
+            ),
+        ] {
+            let auto =
+                media_request_for(&bytes, "image/png", MediaVariant::Full, MediaFormat::Webp);
+            let explicit = MediaRequest {
+                source_mime: "image/webp".into(),
+                explicit_format: true,
+                ..auto.clone()
+            };
+            for explicit_leads in [true, false] {
+                let machine = proofs_host::Machine::new();
+                let cache = &MediaCache::in_keys_dir(&machine.keys());
+                let (lead, wait) = if explicit_leads {
+                    (&explicit, &auto)
+                } else {
+                    (&auto, &explicit)
+                };
+                let (started, fetching) = mpsc::channel();
+                let (release, resume) = mpsc::channel();
+                let source = &bytes;
+                let (leader, waiter) = thread::scope(|scope| {
+                    let leader = scope.spawn(move || {
+                        cache.resolve(lead, &mut || {
+                            started.send(()).unwrap();
+                            resume.recv().unwrap();
+                            Ok(source.clone())
+                        })
+                    });
+                    fetching.recv().unwrap();
+                    let waiter =
+                        scope.spawn(|| cache.resolve(wait, &mut || panic!("second fetch")));
+                    while cache.stats().singleflight_waits == 0 && !waiter.is_finished() {
+                        thread::yield_now();
+                    }
+                    release.send(()).unwrap();
+                    (leader.join().unwrap(), waiter.join().unwrap())
+                });
+                let (refused, accepted) = if explicit_leads {
+                    (leader, waiter)
+                } else {
+                    (waiter, leader)
+                };
+                assert_eq!(cache.stats().singleflight_waits, 1);
+                assert_eq!(refused, Err(reason.clone()));
+                let original = accepted.unwrap();
+                assert_eq!(original.format, MediaFormat::Original);
+                assert_eq!(original.bytes, bytes);
+                assert_eq!(original.content_type, "image/png");
+                assert_eq!(
+                    original.etag,
+                    format!("\"blake3:{}:full:original\"", auto.blob_hash_hex)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_flattened_apng_is_evicted_but_never_served_or_revalidated() {
+        let machine = proofs_host::Machine::new();
+        let root = machine.keys().join("media-cache");
+        let apng = animated_png();
+        let mut req = media_request_for(&apng, "image/png", MediaVariant::Full, MediaFormat::Webp);
+        let hex = &req.blob_hash_hex;
+        let prefix = &hex[..2];
+        let flattened = encode_webp_vp8l(&RgbaImage {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 0, 0, 255],
+        })
+        .unwrap();
+        let legacy = root
+            .join(prefix)
+            .join(format!("{hex}.full.webp.w0.h0.q90.webp"));
+        fs::create_dir_all(root.join(prefix)).unwrap();
+        fs::write(&legacy, &flattened).unwrap();
+
+        let mut config = MediaCacheConfig::in_dir(root.clone());
+        config.max_disk_bytes = (apng.len() + flattened.len()) as u64;
+        let cache = MediaCache::new(config.clone());
+        let peek = cache.peek_etag(&req).unwrap();
+        assert_eq!(peek, format!("\"blake3:{hex}:full:webp:w0:h0:q90:v2\""));
+        assert_ne!(peek, format!("\"blake3:{hex}:full:webp:w0:h0:q90\""));
+        let original = cache.resolve(&req, &mut || Ok(apng.clone())).unwrap();
+        assert_eq!(original.format, MediaFormat::Original);
+        assert_eq!(original.bytes, apng);
+        req.explicit_format = true;
+        assert_eq!(
+            cache.resolve(&req, &mut || Ok(apng.clone())),
+            Err(MediaError::UnsupportedFormat)
+        );
+        let original_path = root
+            .join("original")
+            .join(prefix)
+            .join(format!("{hex}.full.original.bin"));
+        assert!(legacy.exists() && original_path.exists());
+
+        // A current derivative fits alongside the original only if the legacy file is evicted.
+        let native = media_request_for(
+            &flattened,
+            "image/webp",
+            MediaVariant::Full,
+            MediaFormat::Webp,
+        );
+        cache
+            .resolve(&native, &mut || Ok(flattened.clone()))
+            .unwrap();
+        let hash = &native.blob_hash_hex;
+        let current = root
+            .join("v2")
+            .join(&hash[..2])
+            .join(format!("{hash}.full.webp.w0.h0.q90.v2.webp"));
+        assert!(current.exists() && original_path.exists());
+        assert!(!legacy.exists());
+        assert_eq!(cache.stats().evictions_disk, 1);
+
+        // On restart both namespaces must count. Touching the original makes v2 the victim.
+        config.max_disk_bytes = apng.len() as u64;
+        let restarted = MediaCache::new(config);
+        let thumb = media_request_for(
+            &apng,
+            "image/png",
+            MediaVariant::Thumb,
+            MediaFormat::Original,
+        );
+        let hit = restarted
+            .resolve(&thumb, &mut || panic!("original not shared"))
+            .unwrap();
+        assert_eq!(hit.bytes, apng);
+        assert_eq!(hit.etag, original.etag);
+        assert!(original_path.exists());
+        assert!(!current.exists());
+        assert_eq!(restarted.stats().evictions_disk, 1);
+    }
+
+    #[test]
     fn every_advertised_derivative_resolves_with_its_explicit_parameters() {
         use core_pack_api::base::fingerprint::Id;
         use core_pack_api::rows::store::BlobHash;
@@ -2585,16 +2631,23 @@ mod tests {
             height: 1,
             pixels: vec![255; 1281 * 4],
         };
+        let valid_png = make_png(image.width, image.height, &image.pixels);
+        let valid_webp = encode_webp_vp8l(&image).unwrap();
         let cases = [
-            (
-                "image/png",
-                make_png(image.width, image.height, &image.pixels),
-            ),
+            ("image/png", valid_png.clone()),
             ("image/png", animated_png()),
             ("image/png", interlaced_png()),
             ("image/png", png_header(1280, 9000, 0)),
             ("image/png", grayscale_jpeg()),
-            ("image/webp", encode_webp_vp8l(&image).unwrap()),
+            ("image/webp", valid_webp.clone()),
+            ("image/webp", animated_png()),
+            ("image/webp", interlaced_png()),
+            ("image/webp", png_header(1280, 9000, 0)),
+            ("image/webp", valid_png.clone()),
+            ("image/webp", grayscale_jpeg()),
+            ("image/avif", grayscale_jpeg()),
+            ("image/png", valid_webp),
+            ("image/jpeg", valid_png),
             ("image/avif", b"\0\0\0\x14ftypavif\0\0\0\0mif1".to_vec()),
             ("image/jpeg", grayscale_jpeg()),
         ];
@@ -2626,6 +2679,18 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{mime} {}: {e:?}", spec.query_params()));
                 assert_eq!(resolved.format, format);
                 assert_eq!(resolved.etag, spec.etag(&mref.blob_hash));
+                assert_eq!(
+                    cache.peek_etag(&req).as_deref(),
+                    Some(resolved.etag.as_str())
+                );
+                if format == MediaFormat::Original {
+                    assert_eq!(
+                        resolved.etag,
+                        format!("\"blake3:{}:full:original\"", req.blob_hash_hex)
+                    );
+                } else {
+                    assert!(resolved.etag.ends_with(":v2\""));
+                }
             }
         }
     }

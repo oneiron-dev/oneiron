@@ -15,10 +15,20 @@ use forms_artifacts::{
 /// Upper bound of leading blob bytes read to probe container dimensions and alpha/animation flags.
 pub const MEDIA_PROBE_MAX_BYTES: u64 = 65_536;
 
-// Eligibility limits of the built-in host PNG decoder.
-const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_DECODE_DIM: u32 = 8_192;
-const MAX_DECODE_PIXELS: u64 = 33_554_432;
+/// Default source and decode limits shared with the built-in media cache.
+pub const BUILTIN_MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+pub const BUILTIN_MAX_DECODE_DIM: u32 = 8_192;
+pub const BUILTIN_MAX_DECODE_PIXELS: u64 = 33_554_432;
+
+/// What the built-in codecs can do with the probed container, independent of its label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltInContainer {
+    DecodablePng,
+    PassthroughPng,
+    Webp,
+    Avif,
+    Other,
+}
 
 /// Metadata probed from the leading bytes of a binary artifact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,35 +78,89 @@ pub fn is_raster_image_mime(mime: &str) -> bool {
         || base.eq_ignore_ascii_case("image/bmp")
 }
 
-/// Standard derivative specs advertised in [`ArtifactMediaRef`] for a given MIME and dimensions.
-pub fn default_derivatives(
-    mime: &str,
-    width: Option<u32>,
-    height: Option<u32>,
-) -> Vec<MediaDerivativeSpec> {
+fn builtin_mime(mime: &str) -> Option<&'static str> {
     let mime = base_mime(mime);
-    let mut specs = Vec::new();
-    if mime.eq_ignore_ascii_case("image/png") {
-        let max_dim = width.max(height);
-        let pixels = u64::from(width.unwrap_or(0)) * u64::from(height.unwrap_or(0));
-        if max_dim.is_some_and(|d| d > MAX_DECODE_DIM) || pixels > MAX_DECODE_PIXELS {
-            return vec![MediaDerivativeSpec::original()];
-        }
-        for variant in [
-            MediaVariant::Thumb,
-            MediaVariant::Preview,
-            MediaVariant::Full,
-        ] {
-            if max_dim.is_none() || max_dim > variant.default_max_width() {
-                specs.push(MediaDerivativeSpec::for_variant(variant, MediaFormat::Webp));
+    ["image/png", "image/webp", "image/avif"]
+        .into_iter()
+        .find(|candidate| mime.eq_ignore_ascii_case(candidate))
+}
+
+/// MIME labels constrain negotiation, but never establish the source container.
+pub fn builtin_can_produce_mime(source_mime: &str, target: MediaFormat) -> bool {
+    match target {
+        MediaFormat::Original => true,
+        MediaFormat::Webp => matches!(builtin_mime(source_mime), Some("image/png" | "image/webp")),
+        MediaFormat::Avif => builtin_mime(source_mime) == Some("image/avif"),
+    }
+}
+
+pub fn builtin_can_resize_mime(source_mime: &str, target: MediaFormat) -> bool {
+    target == MediaFormat::Webp && builtin_mime(source_mime) == Some("image/png")
+}
+
+pub fn builtin_container(
+    probe: MediaProbe,
+    byte_len: u64,
+    max_source_bytes: u64,
+    max_decode_dim: u32,
+) -> BuiltInContainer {
+    if byte_len > max_source_bytes {
+        return BuiltInContainer::Other;
+    }
+    match probe.mime {
+        Some("image/png") => {
+            let pixels = u64::from(probe.width.unwrap_or(0)) * u64::from(probe.height.unwrap_or(0));
+            if probe.animated
+                || probe.interlaced
+                || probe.width.max(probe.height) > Some(max_decode_dim)
+                || pixels > BUILTIN_MAX_DECODE_PIXELS
+            {
+                BuiltInContainer::PassthroughPng
+            } else {
+                BuiltInContainer::DecodablePng
             }
         }
-    } else if mime.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp") => BuiltInContainer::Webp,
+        Some("image/avif") => BuiltInContainer::Avif,
+        _ => BuiltInContainer::Other,
+    }
+}
+
+/// Advertise only the intersection of negotiable and physically supported outputs.
+pub fn builtin_derivatives_for_probe(
+    mime: &str,
+    probe: MediaProbe,
+    byte_len: u64,
+) -> Vec<MediaDerivativeSpec> {
+    let container = builtin_container(
+        probe,
+        byte_len,
+        BUILTIN_MAX_SOURCE_BYTES,
+        BUILTIN_MAX_DECODE_DIM,
+    );
+    let mut specs = Vec::new();
+    if matches!(
+        container,
+        BuiltInContainer::DecodablePng | BuiltInContainer::Webp
+    ) && builtin_can_produce_mime(mime, MediaFormat::Webp)
+    {
+        if container == BuiltInContainer::DecodablePng
+            && builtin_can_resize_mime(mime, MediaFormat::Webp)
+        {
+            let max_dim = probe.width.max(probe.height);
+            for variant in [MediaVariant::Thumb, MediaVariant::Preview] {
+                if max_dim.is_none() || max_dim > variant.default_max_width() {
+                    specs.push(MediaDerivativeSpec::for_variant(variant, MediaFormat::Webp));
+                }
+            }
+        }
         specs.push(MediaDerivativeSpec::for_variant(
             MediaVariant::Full,
             MediaFormat::Webp,
         ));
-    } else if mime.eq_ignore_ascii_case("image/avif") {
+    } else if container == BuiltInContainer::Avif
+        && builtin_can_produce_mime(mime, MediaFormat::Avif)
+    {
         specs.push(MediaDerivativeSpec::for_variant(
             MediaVariant::Full,
             MediaFormat::Avif,
@@ -104,6 +168,21 @@ pub fn default_derivatives(
     }
     specs.push(MediaDerivativeSpec::original());
     specs
+}
+
+/// Defaults for a known, static container when only MIME and dimensions are available.
+pub fn default_derivatives(
+    mime: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Vec<MediaDerivativeSpec> {
+    let probe = MediaProbe {
+        mime: builtin_mime(mime),
+        width,
+        height,
+        ..MediaProbe::default()
+    };
+    builtin_derivatives_for_probe(mime, probe, 0)
 }
 
 /// Construct a lightweight [`ArtifactMediaRef`] for one Gate-visible artifact version.
@@ -124,16 +203,7 @@ pub fn build_media_ref(
     };
     let etag = artifact_media_etag(&blob_hash, None);
     let media_path = artifact_media_path(&artifact, version, &blob_hash);
-    let derivatives = if base_mime(&mime).eq_ignore_ascii_case("image/png")
-        && (probe.mime != Some("image/png")
-            || probe.animated
-            || probe.interlaced
-            || byte_len > MAX_SOURCE_BYTES)
-    {
-        vec![MediaDerivativeSpec::original()]
-    } else {
-        default_derivatives(&mime, probe.width, probe.height)
-    };
+    let derivatives = builtin_derivatives_for_probe(&mime, probe, byte_len);
     ArtifactMediaRef {
         artifact,
         version,
@@ -580,6 +650,61 @@ mod tests {
         ] {
             assert_eq!(
                 default_derivatives(mime, None, None),
+                [MediaDerivativeSpec::original()]
+            );
+        }
+    }
+
+    #[test]
+    fn labels_cannot_advertise_a_refused_container() {
+        let mut interlaced = PNG_HEADER.to_vec();
+        interlaced[28] = 1;
+        let animated = [PNG_HEADER, b"\0\0\0\x08acTL"].concat();
+        let mut oversized = PNG_HEADER.to_vec();
+        oversized[20..24].copy_from_slice(&9000u32.to_be_bytes());
+        let jpeg = b"\xff\xd8\xff\xd9";
+        for (mime, bytes) in [
+            ("image/webp", interlaced.as_slice()),
+            ("image/webp", &animated),
+            ("image/webp", &oversized),
+            ("image/webp", jpeg),
+            ("image/webp", b"<html>"),
+            ("image/webp", b"garbage"),
+            ("image/avif", jpeg),
+            ("image/avif", PNG_HEADER),
+            ("image/jpeg", PNG_HEADER),
+        ] {
+            let media = build_media_ref(
+                RowKey::by_id(TABLE_ENTITY, Id::default()),
+                1,
+                BlobHash::of(bytes),
+                "photo".into(),
+                mime.into(),
+                bytes.len() as u64,
+                bytes,
+            );
+            assert_eq!(
+                media.derivatives,
+                [MediaDerivativeSpec::original()],
+                "{mime}"
+            );
+        }
+    }
+
+    #[test]
+    fn swapped_png_and_webp_labels_allow_full_webp_but_not_resize() {
+        let webp = b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0\x2f\xff\x04\0\0\0";
+        for (mime, bytes) in [("image/png", webp.as_slice()), ("image/webp", PNG_HEADER)] {
+            let probe = probe_image_header(bytes);
+            assert_eq!(
+                builtin_derivatives_for_probe(mime, probe, bytes.len() as u64),
+                [
+                    MediaDerivativeSpec::for_variant(MediaVariant::Full, MediaFormat::Webp),
+                    MediaDerivativeSpec::original(),
+                ]
+            );
+            assert_eq!(
+                builtin_derivatives_for_probe(mime, probe, BUILTIN_MAX_SOURCE_BYTES + 1),
                 [MediaDerivativeSpec::original()]
             );
         }

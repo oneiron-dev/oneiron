@@ -606,6 +606,9 @@ pub struct ReviewBatchDelivery {
 /// Relative HTTP prefix for content-addressed binary artifact media delivery.
 pub const MEDIA_ENDPOINT_PREFIX: &str = "/media/v1/artifacts";
 
+/// Version of derivative bytes and their validators. Originals are content-addressed directly.
+pub const MEDIA_DERIVATIVE_CACHE_VERSION: u32 = 2;
+
 /// Output image format for a media derivative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum MediaFormat {
@@ -753,6 +756,11 @@ impl MediaDerivativeSpec {
 
     /// Strong immutable ETag for `blob_hash` under this derivative specification.
     pub fn etag(&self, blob_hash: &BlobHash) -> String {
+        self.etag_with_version(blob_hash, MEDIA_DERIVATIVE_CACHE_VERSION)
+    }
+
+    /// Strong ETag for a specific transcoder cache version.
+    pub fn etag_with_version(&self, blob_hash: &BlobHash, version: u32) -> String {
         let hex = blob_hash.to_hex();
         let w = self.effective_max_width();
         let h = self.effective_max_height();
@@ -764,7 +772,7 @@ impl MediaDerivativeSpec {
             format!("\"blake3:{hex}:full:original\"")
         } else {
             format!(
-                "\"blake3:{hex}:{}:{}:w{}:h{}:q{}\"",
+                "\"blake3:{hex}:{}:{}:w{}:h{}:q{}:v{version}\"",
                 self.variant.as_str(),
                 self.format.as_str(),
                 w.unwrap_or(0),
@@ -829,4 +837,30 @@ pub fn artifact_media_path(artifact: &RowKey, version: u64, blob_hash: &BlobHash
         blob_hash.to_hex(),
         artifact.table.as_str(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_derivative_etags_change_with_the_transcoder_version() {
+        let hash = BlobHash::of(b"photo");
+        let hex = hash.to_hex();
+        let original = MediaDerivativeSpec::original();
+        let thumb = MediaDerivativeSpec::for_variant(MediaVariant::Thumb, MediaFormat::Webp);
+        assert_eq!(
+            original.etag(&hash),
+            format!("\"blake3:{hex}:full:original\"")
+        );
+        assert_eq!(original.etag_with_version(&hash, 3), original.etag(&hash));
+        assert_eq!(
+            thumb.etag(&hash),
+            format!("\"blake3:{hex}:thumb:webp:w320:h320:q75:v2\"")
+        );
+        assert_eq!(
+            thumb.etag_with_version(&hash, 3),
+            format!("\"blake3:{hex}:thumb:webp:w320:h320:q75:v3\"")
+        );
+    }
 }
