@@ -3,6 +3,9 @@
 //! turn whose answer is cut off, that is stopped, whose Grant is taken back, that another ends, or whose last answer
 //! is lost: nothing of it is made up, and nothing is done twice.
 
+// The installed clock runs turns only on Linux. See clock_unavailable on macOS.
+#![cfg(target_os = "linux")]
+
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use host_node::hook::utc_text;

@@ -55,7 +55,9 @@ use pack_program::{forms as program_forms, verbs as program};
 use pack_talk::forms::{End, ReadRoomArgs, RoomPage, TurnMark, TurnSeen};
 use pack_talk::verbs as talk;
 use pack_tasks::{forms as task_forms, verbs as tasks};
+#[cfg(target_os = "linux")]
 use proofs_host::native::StandInDoor;
+#[cfg(target_os = "linux")]
 use proofs_host::program::with;
 use proofs_outside_service::{Answer, Mode, Route, Seen, Service};
 use serde::Serialize;
@@ -458,6 +460,7 @@ struct Seat {
 type Applied = BTreeMap<(Name, Id), usize>;
 
 /// What a step of a turn meets at the door in place of its answer.
+#[cfg(target_os = "linux")]
 enum Trouble {
     /// The serving host, this process, is lost before it hears of the step.
     HostLost(u32),
@@ -468,6 +471,7 @@ enum Trouble {
 }
 
 /// The one step that meets trouble next, by a part of its name.
+#[cfg(target_os = "linux")]
 type Next = Arc<Mutex<Option<(&'static str, Trouble)>>>;
 
 /// Three worlds of one vault: the ordering lead's, where the tasks, the routes and the orders are, the resident's own,
@@ -575,6 +579,7 @@ impl Lab {
 
     /// A way of its own to the seats' side of the door, for the lab and each clock from here on: what is asked of it is
     /// asked of the vault, but for the step that is `next` to meet trouble.
+    #[cfg(target_os = "linux")]
     fn led_through(&mut self, next: &Next) -> StandInDoor {
         let (vault, next) = (self.seats_door.clone(), next.clone());
         let way = StandInDoor::new(move |method, params| {
@@ -1355,6 +1360,7 @@ impl Clock {
         fs::read_to_string(&self.log).unwrap_or_default()
     }
 
+    #[cfg(target_os = "linux")]
     fn is_up(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -1870,6 +1876,7 @@ impl Lab {
 
     /// The turn of `run` ends as `outcome` in the journal of its clock, its unit stopped with it, having asked its model
     /// for `phases`; and the clock is still there.
+    #[cfg(target_os = "linux")]
     fn ends_as(&self, run: &mut Running, outcome: &str, phases: &[&str]) {
         assert_eq!(self.ended(run), None, "the unit was stopped");
         let mut end = Value::Null;
@@ -1884,6 +1891,7 @@ impl Lab {
 
     /// The clock of `run` takes the next wake and starts its turn. Its order had its one unit, so that turn asks
     /// nothing.
+    #[cfg(target_os = "linux")]
     fn serves_on(&self, mut run: Running) {
         let (turns, asks) = (self.started().len(), self.asked(&run));
         self.wake(&self.builder, self.own, Some("build"));
@@ -2316,12 +2324,29 @@ fn native_pair() {
     if let Some(root) = std::env::var_os(SERVES) {
         return serve(Path::new(&root));
     }
-    without_the_board();
-    under_the_board();
+    if cfg!(target_os = "macos") {
+        let lab = Lab::new(false);
+        let order = lab.order("unavailable");
+        lab.wake(&lab.builder, lab.own, Some("build"));
+        let before = lab.applied();
+        let mut clock = lab.clock(&order.profile, "unavailable.log");
+        assert_eq!(clock.child.wait().unwrap().code(), Some(1));
+        assert_eq!(clock.said().trim(), "clock.unavailable");
+        assert_eq!(
+            lab.applied_since(&before, talk::WAKE_TAKE, order.work.carrier),
+            0
+        );
+        assert_eq!(lab.units(), 0);
+        assert!(lab.far.phases().is_empty());
+    } else {
+        without_the_board();
+        under_the_board();
+    }
 }
 
 /// A builder whose check failed mends its edit and checks again in the same turn, and hands in the one commit that the
 /// second check is of.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_check_is_mended_and_checked_again() {
     let lab = Lab::new(false);
@@ -2340,6 +2365,7 @@ fn a_failed_check_is_mended_and_checked_again() {
 
 /// A turn ends with a step that nobody answers and with words that do not stand, and its clock does not: it says of the
 /// turn what is known of that last step, and serves the next wake.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_clock_outlives_a_step_that_meets_trouble() {
     let mut lab = Lab::new(false);

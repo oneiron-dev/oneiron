@@ -1,6 +1,9 @@
 //! One armed house clock runs the shipped boxed lead kit, and Claude's as before. Only the harness is a
 //! stand-in. A finished turn is one opening completed with the words of both; what a harness left undone is
 //! not tried again, but a refusal for capacity is, once, from its reset on; and a stop ends all it started.
+// The installed clock runs turns only on Linux. See clock_unavailable on macOS.
+#![cfg(target_os = "linux")]
+
 use proofs_host::kit::Company;
 use proofs_host::program::{note, now_ms, said, script, text, wait_for, with};
 use serde_json::{Value, json};

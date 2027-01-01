@@ -875,7 +875,7 @@ impl Lab {
     }
 
     /// The shipped house clock for the lane `oak`, with a stand-in for the lead's own session.
-    fn clock(&self) -> Clock {
+    fn clock(&self) -> Command {
         let root = self.machine.folder();
         let oak = &self.oak;
         for seat in [&oak.lead, &self.carrier] {
@@ -907,15 +907,12 @@ impl Lab {
         let file = root.join("clock.json");
         fs::write(&file, profile.to_string()).unwrap();
         fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
-        Clock(
-            Command::new(program())
-                .env("HOME", root.join("home"))
-                .args(["host", "clock"])
-                .arg(file)
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap(),
-        )
+        let mut clock = Command::new(program());
+        clock
+            .env("HOME", root.join("home"))
+            .args(["host", "clock"])
+            .arg(file);
+        clock
     }
 }
 
@@ -1189,11 +1186,25 @@ impl Lab {
         )
     }
 
-    /// The house clock runs until it has placed these tickets of `oak`, and stops. These are their orders.
-    fn redeem<const N: usize>(&self, tickets: [&Value; N]) -> [Value; N] {
-        let _clock = self.clock();
+    fn redeem<const N: usize>(&self, names: [&str; N], tickets: [&Value; N]) -> [Value; N] {
+        let mut clock = self.clock();
+        let _running = if cfg!(target_os = "macos") {
+            let output = clock.output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.stderr, b"clock.unavailable\n");
+            // macOS has no house runner. Redeem the same handles at the carrier's door.
+            for (name, ticket) in names.into_iter().zip(tickets) {
+                assert!(self.ticket(&self.oak, ticket)["order"].is_null());
+                let request = self.dispatch(&self.oak, name)["target"]["request"].take();
+                let args = json!({"ticket": ticket, "request": request, "expected": null});
+                self.done(&self.carrier, &self.oak, "gpu.order.place_bound", args);
+            }
+            None
+        } else {
+            Some(Clock(clock.stdout(Stdio::null()).spawn().unwrap()))
+        };
         tickets.map(|ticket| {
-            until("the house clock to place a job", || {
+            until("the carrier to place a job", || {
                 let mut told = self.ticket(&self.oak, ticket);
                 told["order"].is_string().then(|| told["order"].take())
             })
@@ -1530,7 +1541,7 @@ fn the_house_clock_redeems(lab: &Lab, withdrawn: &Value) {
         model: model_of(PLAN),
         verdict: "PASS",
     });
-    let [order, running] = lab.redeem([ticket, other]);
+    let [order, running] = lab.redeem(["oak-1", "oak-2"], [ticket, other]);
     lab.over(&order);
     let step = lab.step(oak);
     assert_eq!(stands(line(&step, "oak-2")), ("running", "running"));
@@ -1659,7 +1670,7 @@ fn reviews_wait_for_an_approved_credit(lab: &Lab, worker: &Value) {
             verdict,
         });
     }
-    let orders = lab.redeem(tickets);
+    let orders = lab.redeem(["older", "newer"], tickets);
     for order in &orders {
         lab.over(order);
     }
