@@ -1,5 +1,4 @@
-//! `people.let_back_in` by a person the Owner opened it to: the one who went out is in again with their own key, in
-//! the role the caller may give and no Grant of before; and the fold judges the signed act by what its signer knew.
+//! Readmission restores the person’s key. The new grant inherits the giver’s limits.
 
 use crate::laboratory::*;
 use core_decls::grant::{EndChoice, GrantKind, powers, roles};
@@ -27,13 +26,10 @@ fn is_in(lab: &Lab, who: &Device) -> bool {
     lab.gate.folded.people.is_in(&who.person)
 }
 
-/// Mina, who holds a member's role with the powers to let people back in, and Tessa, who was put out.
-fn two(lab: &mut Lab) -> (Device, Device) {
+fn remove_tessa(lab: &mut Lab) -> (Device, Device) {
     lab.people_move_without_an_ask();
     let mina = lab.let_in("Mina", &[MAKE_OWNER, powers::ASSIGN_ROLE]);
-    let mut member = grant_of(mina.holder(), &[]);
-    member.role = Some(roles::MEMBER);
-    lab.owner(GIVE, &member);
+    lab.give_role(mina.holder(), roles::MEMBER);
     let tessa = lab.let_in("Tessa", &[powers::READ]);
     put_out(lab, tessa.person);
     (mina, tessa)
@@ -42,7 +38,7 @@ fn two(lab: &mut Lab) -> (Device, Device) {
 #[test]
 fn owner_key_readmit() {
     let mut lab = Lab::rooted();
-    let (mina, tessa) = two(&mut lab);
+    let (mina, tessa) = remove_tessa(&mut lab);
     let as_a = |role| LetBackInArgs {
         person: tessa.person,
         role,
@@ -52,7 +48,7 @@ fn owner_key_readmit() {
     });
     lab.open_to(&mina, &LET_BACK_IN);
 
-    // no role beyond the caller's own, and none that they may not assign: the person stays out
+    // Mina cannot grant a higher role. Nora cannot assign even Guest.
     let nora = lab.let_in("Nora", &[MAKE_OWNER, powers::READ]);
     lab.open_to(&nora, &LET_BACK_IN);
     for (who, role) in [(&mina, roles::ADMIN), (&nora, roles::GUEST)] {
@@ -75,7 +71,7 @@ fn owner_key_readmit() {
         refused(lab.call(&mina, LET_BACK_IN, &LetBackInArgs { person, role }));
     }
 
-    // the signed act counts when the opening stood in what its signer knew, and it opens this kind alone
+    // Lark can sign only readmissions whose history includes the opening.
     put_out(&mut lab, tessa.person);
     let lark = lab.let_in("Lark", &[MAKE_OWNER]);
     let before = log::heads(&lab.rows());
@@ -95,11 +91,10 @@ fn owner_key_readmit() {
     assert!(is_in(&lab.reopen(), &tessa));
 }
 
-/// The role that comes back ends when the Grant it is given from does.
 #[test]
 fn a_role_given_back_ends_with_its_givers() {
     let mut lab = Lab::rooted();
-    let (_, tessa) = two(&mut lab);
+    let (_, tessa) = remove_tessa(&mut lab);
     let veda = lab.let_in("Veda", &[]);
     let end = EndChoice::At(Moment(lab.clock + 50_000));
     let mut ending = grant_of(veda.holder(), &[MAKE_OWNER, powers::ASSIGN_ROLE]);
@@ -118,7 +113,7 @@ fn a_role_given_back_ends_with_its_givers() {
 #[test]
 fn opening_signal_readmit() {
     for mut lab in [Lab::rooted(), Lab::unrooted()] {
-        let (mina, tessa) = two(&mut lab);
+        let (mina, tessa) = remove_tessa(&mut lab);
         let calls = [tessa.person, PersonId(id("never here"))].map(|person| LetBackInArgs {
             person,
             role: roles::MEMBER,

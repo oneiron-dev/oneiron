@@ -1,5 +1,6 @@
-//! Proofs through the Gate for row `a-row-at-the-logs-place-leaves-as-the-row-it-is`.
+//! Lineage, erasure and concurrent writes at the log place must survive replication.
 
+use crate::laboratory::Desk::{Here, There};
 use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::Reach;
@@ -12,7 +13,8 @@ use core_gate::tables::keys::COMPACTION_THRESHOLD_BYTES;
 use core_machine::{
     MachineId, MachinePart, MachineRecord, MachineStanding, Residence, ResidenceLevel,
 };
-use core_memory::shapes::{KIND_CLAIM, KIND_DOCUMENT_EDIT, KIND_RECORD, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::shapes::{KIND_CLAIM, KIND_DOCUMENT_EDIT, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::words::WORK_ERASE_SWEEP_ARRIVED as SWEEP;
 use core_memory::{
     KIND_CONTACT, Mark, PresenceState, erase_case, erase_statement, index, lineage_key, lineage_of,
     mark_key_of, mark_of,
@@ -23,7 +25,7 @@ use core_replica::copies::rows::{
     LegalCopyRecord, RetainedState, TABLE_ARCHIVE_TAKEN, TABLE_BROUGHT_BACK, TABLE_LEGAL_COPY,
 };
 use core_replica::holding::{
-    Carriage, EraseConfirmation, HolderAnswer, Holding, confirmations, record_holding,
+    Carriage, HolderAnswer, Holding, confirm_here, confirmations, record_holding,
 };
 use core_replica::versions_beside::{read_beside, read_seen};
 use core_replica::{
@@ -31,631 +33,417 @@ use core_replica::{
     TABLE_ERASE_CONFIRMATION, TABLE_THIN_INDEX, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, Unit,
     decode as decode_unit, encode as encode_unit, rule_for, units_for_peer, who_else_holds,
 };
-use core_rows::memory::{EntityBody, Source, TABLE_HOLDERS};
+use core_rows::memory::{EntityBody, TABLE_HOLDERS};
 use core_rows::scope::{Moment, level};
-use core_rows::store::{Batch, Change, Draft, Row, RowKey, Stamp, View};
+use core_rows::store::{Batch, Change, Draft, RowKey, Stamp, View};
 use core_secret::Keystore;
+use core_store::Snapshot;
 use core_store::Store;
 use core_vault::log::{TABLE_ACT, log_place};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-fn put_record_at_log(
-    a: &mut Lab,
-    peer: Option<&mut core_gate::Gate>,
-    origin: &[u8],
-    text: &str,
-    row_level: u8,
-    written_from: Vec<RowKey>,
-) -> RowKey {
-    let input = PutRecordInput {
-        kind: KIND_RECORD,
-        text: text.into(),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
-        level: row_level,
-        written_from,
-        origin: origin.to_vec(),
-        occurred: None,
-    };
-    let ans = match peer {
-        Some(g) => a.call_on_peer_at(g, OWNER, PUT_RECORD, &input, log_place()),
-        None => a.call_at(OWNER, PUT_RECORD, &input, log_place()),
-    };
-    decode(&done(ans).0)
+struct Copies {
+    home: Lab,
+    peer: Lab,
 }
 
-fn put_contact_at_log(
-    a: &mut Lab,
-    peer: Option<&mut core_gate::Gate>,
-    origin: &[u8],
-    label: &str,
-    written_from: Vec<RowKey>,
-) -> RowKey {
-    let input = PutEntityInput {
-        kind: KIND_CONTACT,
-        origin: origin.to_vec(),
-        label: label.into(),
-        fields: BTreeMap::new(),
-        level: level::PRIVATE,
-        written_from,
-    };
-    let ans = match peer {
-        Some(g) => a.call_on_peer_at(g, OWNER, PUT_ENTITY, &input, log_place()),
-        None => a.call_at(OWNER, PUT_ENTITY, &input, log_place()),
-    };
-    decode(&done(ans).0)
+impl Copies {
+    fn new() -> Self {
+        let mut home = Lab::rooted();
+        let peer = home.pair_in_folder();
+        Self { home, peer }
+    }
+
+    fn put(&mut self, desk: Desk, verb: Name, args: &impl serde::Serialize) -> RowKey {
+        let answer = match desk {
+            Here => self.home.call_at(OWNER, verb, args, log_place()),
+            There => self
+                .home
+                .call_on_peer_at(&mut self.peer.gate, OWNER, verb, args, log_place()),
+        };
+        done_as(answer)
+    }
+
+    fn record(
+        &mut self,
+        desk: Desk,
+        origin: &str,
+        text: &str,
+        level: u8,
+        source: Option<&RowKey>,
+    ) -> RowKey {
+        self.put(
+            desk,
+            PUT_RECORD,
+            &PutRecordInput {
+                level,
+                written_from: source.cloned().into_iter().collect(),
+                ..stated_record(text, origin)
+            },
+        )
+    }
+
+    fn contact(&mut self, desk: Desk, label: &str, source: Option<&RowKey>) -> RowKey {
+        self.put(
+            desk,
+            PUT_ENTITY,
+            &PutEntityInput {
+                written_from: source.cloned().into_iter().collect(),
+                ..entity_input(KIND_CONTACT, "shared-contact", label, level::PRIVATE)
+            },
+        )
+    }
+
+    fn exchange(&mut self) {
+        self.home.exchange(&mut self.peer.gate);
+    }
+
+    fn before_erase(&mut self, source: &RowKey, words: &[&str]) {
+        self.exchange();
+        self.home.rest();
+        self.peer.rest();
+        assert!(self.peer.rows().get(source).is_some());
+        self.peer.assert_on_disk(words, true);
+    }
+
+    fn finish_sweep(&mut self, keys: &[&RowKey], words: &[&str]) {
+        assert!(!self.peer.gate.store.markers(&SWEEP).is_empty());
+        self.peer.rest();
+        self.exchange();
+        self.peer.rest();
+        self.home.rest();
+        assert!(self.peer.gate.store.markers(&SWEEP).is_empty());
+        self.assert_absent(keys, words);
+    }
+
+    fn assert_absent(&mut self, keys: &[&RowKey], words: &[&str]) {
+        let rows = self.peer.rows();
+        for &key in keys {
+            assert!(rows.get(key).is_none(), "{key:?}");
+            let index = RowKey::new(index::TABLE_ROW, index::encode_row_key(key));
+            assert!(rows.get(&index).is_none(), "{key:?}");
+            assert!(
+                matches!(mark_of(&rows, key), Some(Mark::Erased { .. })),
+                "{key:?}"
+            );
+        }
+        assert_wiped(&mut self.home, words);
+        assert_wiped(&mut self.peer, words);
+    }
 }
 
-/// Seeds A and B on disk in the exact state left by the old program:
-/// A holds a restricted source, a derived `memory.record` (`LaterStamp`) with lineage, and a
-/// derived `memory.contact` (`BothStand`) with lineage, all at `log_place()`.
-/// B holds the exact same rows WITHOUT their lineages (delivered as the old `behind.rs` early
-/// return emitted them: `MergeRule::LaterStamp` with empty `with`), plus an unrelated local row.
-fn seed_old_program_state() -> (Lab, Lab, RowKey, RowKey, RowKey, RowKey) {
-    let mut a = Lab::rooted();
-    let mut b = a.pair_in_folder();
+fn assert_wiped(machine: &mut Lab, words: &[&str]) {
+    machine.assert_on_disk(words, false);
+    let rows = machine.rows();
+    for word in words {
+        let needle = word.as_bytes();
+        assert!(
+            !rows
+                .raw_rows()
+                .any(|(_, r)| r.body.windows(needle.len()).any(|w| w == needle)),
+            "live row still contains {word}"
+        );
+    }
+}
 
-    let src = put_record_at_log(
-        &mut a,
-        None,
-        b"repair/src",
-        "restricted source at log",
-        level::RESTRICTED,
-        Vec::new(),
-    );
-    let rec = put_record_at_log(
-        &mut a,
-        None,
-        b"repair/rec",
-        "derived record at log",
-        level::PRIVATE,
-        vec![src.clone()],
-    );
-    let ent = put_contact_at_log(
-        &mut a,
-        None,
-        b"repair/ent",
-        "derived contact at log",
-        vec![src.clone()],
-    );
+fn legacy(key: RowKey, row: core_rows::store::Row) -> Unit {
+    Unit::Row(CarriedRow::new(key, row, MergeRule::LaterStamp, vec![]))
+}
 
-    // An unrelated row on B that must remain untouched across the repair exchange.
-    let b_only = put_record_at_log(
-        &mut a,
-        Some(&mut b.gate),
-        b"repair/b-only",
-        "stays untouched on B",
-        level::PRIVATE,
-        Vec::new(),
-    );
-
-    // Deliver A's rows to B as the old program emitted them: empty `with` and `LaterStamp` for
-    // the derived rows at `log_place()`.
-    let t = a.next();
-    let old_units: Vec<Vec<u8>> = a
+// A previous sender omitted the lineage on log-place records and contacts.
+fn old_peer() -> (Copies, RowKey, [RowKey; 2]) {
+    let mut pair = Copies::new();
+    let src = pair.record(Here, "src", "restricted", level::RESTRICTED, None);
+    let rows = [
+        pair.record(Here, "rec", "derived", level::PRIVATE, Some(&src)),
+        pair.contact(Here, "derived contact", Some(&src)),
+    ];
+    let only = pair.record(There, "peer-only", "untouched", level::PRIVATE, None);
+    let Copies { mut home, mut peer } = pair;
+    let t = home.next();
+    let units = home
         .gate
-        .units_for(b.machine(), t)
+        .units_for(peer.machine(), t)
         .into_iter()
-        .map(|bytes| {
-            let unit = decode_unit(&bytes).expect("valid unit");
-            match unit {
-                Unit::Row(c) if c.key == rec || c.key == ent => encode_unit(&Unit::Row(
-                    CarriedRow::new(c.key, c.row, MergeRule::LaterStamp, Vec::new()),
-                )),
-                other => encode_unit(&other),
-            }
+        .map(|bytes| match decode_unit(&bytes).unwrap() {
+            Unit::Row(c) if rows.contains(&c.key) => encode_unit(&legacy(c.key, c.row)),
+            _ => bytes,
         })
         .collect();
-    let t2 = a.next();
-    let recv = b.gate.receive(a.machine(), old_units, t2);
-    assert!(recv.refused.is_empty(), "{:?}", recv.refused);
-
-    // Preconditions: A holds both rows and their lineages; B holds the rows with NO lineages.
-    assert!(lineage_of(&a.rows(), &rec).is_some());
-    assert!(lineage_of(&a.rows(), &ent).is_some());
-    assert_eq!(b.rows().get(&rec), a.rows().get(&rec));
-    assert_eq!(b.rows().get(&ent), a.rows().get(&ent));
-    assert!(lineage_of(&b.rows(), &rec).is_none());
-    assert!(lineage_of(&b.rows(), &ent).is_none());
-    assert!(b.rows().get(&b_only).is_some());
-
-    (a, b, src, rec, ent, b_only)
+    let report = peer.gate.receive(home.machine(), units, home.next());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let pair = Copies {
+        home: home.reopen(),
+        peer: peer.reopen(),
+    };
+    for key in &rows {
+        assert!(lineage_of(&pair.home.rows(), key).is_some());
+        let original = pair.home.rows().get(key).unwrap();
+        assert_eq!(pair.peer.rows().get(key), Some(original));
+        assert!(lineage_of(&pair.peer.rows(), key).is_none());
+    }
+    assert!(pair.peer.rows().get(&only).is_some());
+    (pair, src, rows)
 }
 
-fn is_arrival_or_index_key(key: &RowKey) -> bool {
-    key.table.is_under(&Name::new("memory.index"))
-        || key.table == core_gate::kinds::TABLE_RECEIPT_OF_ARRIVAL
-        || key.table == core_gate::kinds::TABLE_RECEIPT_LINE_HERE
-        || (key.table == core_gate::kinds::TABLE_LOCAL
-            && key.key.starts_with(b"index.text_witness:"))
+fn first_pass(sender: &mut Lab, receiver: &Lab) -> Vec<Vec<u8>> {
+    let t = sender.next();
+    let handing = sender.gate.units_owed(receiver.machine(), t, None, None);
+    assert!(
+        matches!(handing.pass, Pass::Full { .. }),
+        "{:?}",
+        handing.pass
+    );
+    handing.units
 }
 
-fn live_rows_hold_word(view: &core_store::Snapshot, word: &str) -> bool {
-    let needle = word.as_bytes();
-    view.raw_rows()
-        .any(|(_, r)| r.body.windows(needle.len()).any(|w| w == needle))
+fn assert_preserved(before: Snapshot, after: &Snapshot) {
+    use core_gate::kinds::{TABLE_LOCAL, TABLE_RECEIPT_LINE_HERE, TABLE_RECEIPT_OF_ARRIVAL};
+    for (key, row) in before.raw_rows() {
+        if key.table.is_under(&Name::new("memory.index"))
+            || key.table == TABLE_RECEIPT_OF_ARRIVAL
+            || key.table == TABLE_RECEIPT_LINE_HERE
+            || (key.table == TABLE_LOCAL && key.key.starts_with(b"index.text_witness:"))
+        {
+            continue;
+        }
+        assert_eq!(after.get(&key), Some(row), "{key:?}");
+    }
+}
+
+fn derived_from(view: &Snapshot, key: &RowKey, src: &RowKey) {
+    let lineage = lineage_of(view, key).unwrap();
+    assert!(lineage.sources.contains_key(src), "{key:?}");
 }
 
 #[test]
 fn a_row_at_the_logs_place_without_its_lineage_gets_it_at_the_first_exchange() {
-    let (a, b, src, rec, ent, b_only) = seed_old_program_state();
-
-    // Open both Gates anew from disk so the first exchange starts fresh (base = None).
-    let mut a = a.reopen();
-    let mut b = b.reopen();
-
-    let b_before: BTreeMap<RowKey, Row> = b.rows().raw_rows().collect();
-    let rec_before = b_before.get(&rec).cloned().expect("rec on B");
-    let ent_before = b_before.get(&ent).cloned().expect("ent on B");
-    let b_only_before = b_before.get(&b_only).cloned().expect("b_only on B");
-
-    // First exchange after fresh open: `units_owed` with `base = None` runs a whole pass.
-    let t1 = a.next();
-    let handing = a.gate.units_owed(b.machine(), t1, None, None);
-    assert!(
-        matches!(handing.pass, Pass::Full { .. }),
-        "first exchange of a fresh open must be a whole pass: {:?}",
-        handing.pass
-    );
-    let t2 = a.next();
-    let report = b.gate.receive(a.machine(), handing.units, t2);
+    let (Copies { mut home, mut peer }, src, rows) = old_peer();
+    let before = peer.rows();
+    let all = first_pass(&mut home, &peer);
+    let report = peer.gate.receive(home.machine(), all, home.next());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-
-    // After the first exchange, B holds both lineages and erase reaches both derived rows.
-    let b_after_view = b.rows();
-    let rec_lin = lineage_of(&b_after_view, &rec)
-        .expect("after the first exchange B holds the lineage of memory.record at log_place()");
-    assert!(rec_lin.sources.contains_key(&src));
-    let ent_lin = lineage_of(&b_after_view, &ent)
-        .expect("after the first exchange B holds the lineage of memory.contact at log_place()");
-    assert!(ent_lin.sources.contains_key(&src));
-    let reached = erase_statement(&b_after_view, &src);
-    assert!(reached.keys().contains(&rec));
-    assert!(reached.keys().contains(&ent));
-
-    // The rows themselves and everything else previously held on B are unchanged.
-    assert_eq!(b_after_view.get(&rec).as_ref(), Some(&rec_before));
-    assert_eq!(b_after_view.get(&ent).as_ref(), Some(&ent_before));
-    assert_eq!(b_after_view.get(&b_only).as_ref(), Some(&b_only_before));
-    for (k, before_row) in &b_before {
-        if is_arrival_or_index_key(k) {
-            continue;
-        }
-        assert_eq!(
-            b_after_view.get(k).as_ref(),
-            Some(before_row),
-            "existing row {k:?} on B must remain unchanged by lineage repair"
-        );
+    let after = peer.rows();
+    let reached = erase_statement(&after, &src);
+    for key in rows {
+        derived_from(&after, &key, &src);
+        assert!(reached.keys().contains(&key));
     }
+    assert_preserved(before, &after);
 }
 
 #[test]
 fn a_unit_without_a_lineage_arriving_removes_nothing_a_machine_holds() {
-    let (a, b, src, rec, ent, _b_only) = seed_old_program_state();
-
-    // Open both Gates anew from disk.
-    let mut a = a.reopen();
-    let mut b = b.reopen();
-
-    let a_seq_before = a.rows().seq();
-    let a_before: BTreeMap<RowKey, Row> = a.rows().raw_rows().collect();
-    let rec_lin_before = a_before
-        .get(&lineage_key(&rec))
+    let (Copies { mut home, mut peer }, src, rows) = old_peer();
+    let before = home.rows();
+    let all = first_pass(&mut peer, &home);
+    let offered: Vec<_> = all
+        .iter()
+        .filter(|raw| match decode_unit(raw).unwrap() {
+            Unit::Row(c) if rows.contains(&c.key) => {
+                assert!(c.with.iter().all(|(key, _)| key.table != TABLE_LINEAGE));
+                true
+            }
+            _ => false,
+        })
         .cloned()
-        .expect("A holds rec lineage");
-    let ent_lin_before = a_before
-        .get(&lineage_key(&ent))
-        .cloned()
-        .expect("A holds ent lineage");
+        .collect();
+    assert_eq!(offered.len(), 2);
+    let t = home.next();
+    let report = home.gate.receive(peer.machine(), offered, t);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!((report.taken, report.known), (0, 2));
+    assert!(report.receipts.is_empty());
+    assert_eq!(home.rows().seq(), before.seq());
 
-    // B's first-exchange pass carries `rec` and `ent` with NO lineage in `with`.
-    let t1 = b.next();
-    let handing = b.gate.units_owed(a.machine(), t1, None, None);
-    assert!(
-        matches!(handing.pass, Pass::Full { .. }),
-        "first exchange of a fresh open must be a whole pass"
-    );
-    let mut lineage_less_units = Vec::new();
-    for raw in &handing.units {
-        if let Ok(Unit::Row(c)) = decode_unit(raw)
-            && (c.key == rec || c.key == ent)
-        {
-            assert!(
-                !c.with.iter().any(|(k, _)| k.table == TABLE_LINEAGE),
-                "B holds no lineage for {:?}",
-                c.key
-            );
-            lineage_less_units.push(raw.clone());
-        }
-    }
-    assert_eq!(
-        lineage_less_units.len(),
-        2,
-        "B must offer both rec and ent without lineages"
-    );
-
-    // 1. Delivering B's lineage-less units for `rec` and `ent` to A writes nothing at all.
-    let t2 = a.next();
-    let r_pair = a.gate.receive(b.machine(), lineage_less_units, t2);
-    assert!(r_pair.refused.is_empty(), "{:?}", r_pair.refused);
-    assert_eq!(
-        r_pair.taken, 0,
-        "lineage-less arrival must change nothing on A"
-    );
-    assert_eq!(r_pair.known, 2);
-    assert!(r_pair.receipts.is_empty());
-    assert_eq!(a.rows().seq(), a_seq_before);
-
-    // 2. Delivering B's entire pass to A removes and changes nothing A previously held.
-    let t3 = a.next();
-    let r_all = a.gate.receive(b.machine(), handing.units, t3);
-    assert!(r_all.refused.is_empty(), "{:?}", r_all.refused);
-    let a_after = a.rows();
-    assert_eq!(
-        a_after.get(&lineage_key(&rec)).as_ref(),
-        Some(&rec_lin_before)
-    );
-    assert_eq!(
-        a_after.get(&lineage_key(&ent)).as_ref(),
-        Some(&ent_lin_before)
-    );
-    assert!(
-        lineage_of(&a_after, &rec).is_some_and(|l| l.sources.contains_key(&src)),
-        "A keeps rec lineage"
-    );
-    assert!(
-        lineage_of(&a_after, &ent).is_some_and(|l| l.sources.contains_key(&src)),
-        "A keeps ent lineage"
-    );
-    for (k, before_row) in &a_before {
-        if is_arrival_or_index_key(k) {
-            continue;
-        }
+    let t = home.next();
+    let report = home.gate.receive(peer.machine(), all, t);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let after = home.rows();
+    for key in rows {
+        derived_from(&after, &key, &src);
         assert_eq!(
-            a_after.get(k).as_ref(),
-            Some(before_row),
-            "existing row {k:?} on A must not be removed or changed"
+            after.get(&lineage_key(&key)),
+            before.get(&lineage_key(&key))
         );
     }
+    assert_preserved(before, &after);
+}
+
+fn erase_copies() -> Copies {
+    let mut home = Lab::rooted();
+    home.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
+    let peer = home.pair_in_folder();
+    Copies { home, peer }
+}
+
+fn erase_mark(pair: &mut Copies, key: &RowKey) -> Vec<u8> {
+    let t = pair.home.next();
+    let units = pair.home.gate.units_for(pair.peer.machine(), t);
+    let mut marks = units
+        .into_iter()
+        .filter(|raw| match decode_unit(raw).unwrap() {
+            Unit::Row(c) => {
+                assert_ne!(c.key, *key, "erased row cannot leave");
+                assert_ne!(c.key, mark_key_of(key), "a mark is not a plain row");
+                false
+            }
+            Unit::EraseMark(m) => m.marked().as_ref() == Some(key),
+            _ => false,
+        });
+    let mark = marks.next().expect("outgoing erase mark");
+    assert!(marks.next().is_none());
+    mark
 }
 
 #[test]
 fn an_erase_on_one_machine_reaches_the_others_copy_of_a_row_at_the_logs_place() {
-    const WORDS: [&str; 3] = ["zylphorn", "kestrelvik", "bramquell"];
-    let mut a = Lab::rooted();
-    a.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
-    let mut b = a.pair_in_folder();
+    let words = ["zylphorn", "kestrelvik", "bramquell"];
+    let mut pair = erase_copies();
+    let key = pair.record(Here, "direct", &words.join(" "), level::PRIVATE, None);
+    pair.before_erase(&key, &words);
+    let late = encode_unit(&legacy(key.clone(), pair.peer.rows().get(&key).unwrap()));
+    confirm_erase_at_log(&mut pair.home, &key);
+    erase_mark(&mut pair, &key);
+    pair.home.rest();
+    erase_mark(&mut pair, &key);
+    pair.exchange();
+    let peer = pair.peer.machine();
+    assert!(
+        pair.peer
+            .rows()
+            .owes_for(&SWEEP, &core_memory::erase_marker_key(&key))
+    );
+    assert!(!confirmations(&pair.peer.rows(), &key).contains(&peer));
+    pair.peer.rest();
+    assert!(pair.peer.gate.store.markers(&SWEEP).is_empty());
+    assert!(confirmations(&pair.peer.rows(), &key).contains(&peer));
+    assert_wiped(&mut pair.peer, &words);
+    pair.exchange();
+    pair.home.rest();
+    pair.assert_absent(&[&key], &words);
 
-    let row = put_record_at_log(
-        &mut a,
-        None,
-        b"erase/direct",
-        &WORDS.join(" "),
-        level::PRIVATE,
-        Vec::new(),
-    );
-    a.exchange(&mut b.gate);
-    a.rest();
-    b.rest();
-
-    assert!(b.rows().get(&row).is_some(), "B holds the row before erase");
-    let before_b = b.unpacked();
-    for word in WORDS {
-        assert!(
-            before_b.holds(word.as_bytes()),
-            "{word} must be present on B's disk before erase"
-        );
-    }
-    let old_copy_unit = encode_unit(&Unit::Row(CarriedRow::new(
-        row.clone(),
-        b.rows().get(&row).unwrap(),
-        MergeRule::LaterStamp,
-        Vec::new(),
-    )));
-
-    // Begin erase on A (after Owner confirmation).
-    confirm_erase_at_log(&mut a, &row);
-
-    // Before purge completes, RP-4 forbids sending the row itself, and its mark must leave as
-    // `Unit::EraseMark` (not as a plain `Unit::Row`).
-    let t_mid = a.next();
-    let mid_units: Vec<Unit> = a
-        .gate
-        .units_for(b.machine(), t_mid)
-        .into_iter()
-        .map(|bytes| decode_unit(&bytes).expect("unit"))
-        .collect();
+    let t = pair.peer.next();
+    let report = pair.peer.gate.receive(pair.home.machine(), vec![late], t);
     assert!(
-        !mid_units
-            .iter()
-            .any(|u| matches!(u, Unit::Row(c) if c.key == row)),
-        "row kept out by an erase mark at log_place() must never leave A"
-    );
-    assert!(
-        mid_units
-            .iter()
-            .any(|u| matches!(u, Unit::EraseMark(m) if m.marked().as_ref() == Some(&row))),
-        "erase mark at log_place() must leave A as Unit::EraseMark"
-    );
-
-    // Finish purge and sweep on A; verify the outgoing mark unit stays `Unit::EraseMark`.
-    a.rest();
-    let t_post = a.next();
-    let post_units: Vec<Unit> = a
-        .gate
-        .units_for(b.machine(), t_post)
-        .into_iter()
-        .map(|bytes| decode_unit(&bytes).expect("unit"))
-        .collect();
-    assert!(
-        post_units
-            .iter()
-            .any(|u| matches!(u, Unit::EraseMark(m) if m.marked().as_ref() == Some(&row))),
-        "after purge, erase mark at log_place() leaves A as Unit::EraseMark"
-    );
-    assert!(
-        !post_units
-            .iter()
-            .any(|u| matches!(u, Unit::Row(c) if c.key == mark_key_of(&row))),
-        "erase mark at log_place() must not leave as a plain Unit::Row"
-    );
-
-    // The mark takes out live bytes. Only the sweep earns B's confirmation.
-    a.exchange(&mut b.gate);
-    let sweep = core_memory::words::WORK_ERASE_SWEEP_ARRIVED;
-    assert!(
-        b.rows()
-            .owes_for(&sweep, &core_memory::erase_marker_key(&row))
-    );
-    assert!(!confirmations(&b.rows(), &row).contains(&b.machine()));
-    b.rest();
-    assert!(b.gate.store.markers(&sweep).is_empty());
-    assert!(confirmations(&b.rows(), &row).contains(&b.machine()));
-    let after_b = b.unpacked();
-    assert_eq!((after_b.unopened, &after_b.unlisted), (0, &Vec::new()));
-    a.exchange(&mut b.gate);
-    a.rest();
-
-    assert!(b.rows().get(&row).is_none(), "the bytes are destroyed on B");
-    assert!(
-        b.rows()
-            .get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(&row)))
-            .is_none(),
-        "ME-8: index entries gone on B"
-    );
-    assert!(
-        matches!(mark_of(&b.rows(), &row), Some(Mark::Erased { .. })),
-        "RP-3: erase mark kept on B"
-    );
-    let b_snap = b.rows();
-    let after_a = a.unpacked();
-    assert_eq!((after_a.unopened, &after_a.unlisted), (0, &Vec::new()));
-    for word in WORDS {
-        assert!(
-            !after_b.holds(word.as_bytes()),
-            "{word} must be gone from every file on B"
-        );
-        assert!(
-            !live_rows_hold_word(&b_snap, word),
-            "{word} must be in no live row on B"
-        );
-        assert!(
-            !after_a.holds(word.as_bytes()),
-            "{word} must be gone from every file on A"
-        );
-    }
-    let t_late = b.next();
-    let late = b.gate.receive(a.machine(), vec![old_copy_unit], t_late);
-    assert!(
-        late.refused
+        report
+            .refused
             .iter()
             .any(|r| r.word == core_memory::words::ROW_ERASED),
-        "late arrival must be refused with ROW_ERASED: {:?}",
-        late.refused
+        "{:?}",
+        report.refused
     );
-    assert!(b.rows().get(&row).is_none());
-
-    let (stage, _) = erase_case(&a.rows(), &row).expect("erase case on A");
-    assert_eq!(stage, PresenceState::ErasedCompleteInVault);
-    assert!(!a.rows().owes(&core_memory::words::WORK_ERASE_CARRY));
+    assert!(pair.peer.rows().get(&key).is_none());
+    let home = pair.home.rows();
+    assert_eq!(
+        erase_case(&home, &key).unwrap().0,
+        PresenceState::ErasedCompleteInVault
+    );
+    assert!(!home.owes(&core_memory::words::WORK_ERASE_CARRY));
 }
 
 #[test]
 fn an_erase_of_a_source_reaches_the_others_copy_of_a_row_at_the_logs_place_written_from_it() {
-    const SRC_WORD: &str = "vornthal";
-    const DA_WORD: &str = "quendril";
-    const DB_WORD: &str = "melvorak";
-
-    let mut a = Lab::rooted();
-    a.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
-    let mut b = a.pair_in_folder();
-
-    let src = put_record_at_log(
-        &mut a,
-        None,
-        b"erase-src/s",
-        SRC_WORD,
-        level::PRIVATE,
-        Vec::new(),
-    );
-    a.exchange(&mut b.gate);
-
-    // A derives `derived_a` from `src` at `log_place()`; B derives `derived_b` from `src` at `log_place()`.
-    let derived_a = put_record_at_log(
-        &mut a,
-        None,
-        b"erase-src/da",
-        DA_WORD,
-        level::PRIVATE,
-        vec![src.clone()],
-    );
-    let derived_b = put_record_at_log(
-        &mut a,
-        Some(&mut b.gate),
-        b"erase-src/db",
-        DB_WORD,
-        level::PRIVATE,
-        vec![src.clone()],
-    );
-
-    a.exchange(&mut b.gate);
-    a.rest();
-    b.rest();
-
-    assert!(
-        lineage_of(&b.rows(), &derived_a).is_some_and(|l| l.sources.contains_key(&src)),
-        "B holds lineage of derived_a naming src"
-    );
-    assert!(
-        lineage_of(&a.rows(), &derived_b).is_some_and(|l| l.sources.contains_key(&src)),
-        "A holds lineage of derived_b naming src"
-    );
-    let before_b = b.unpacked();
-    assert!(before_b.holds(SRC_WORD.as_bytes()));
-    assert!(before_b.holds(DA_WORD.as_bytes()));
-    assert!(before_b.holds(DB_WORD.as_bytes()));
-
-    // Erase the source on A.
-    confirm_erase_at_log(&mut a, &src);
-    a.rest();
-
-    // A's own erase must already have reached `derived_b` (which arrived from B with its lineage).
-    assert!(a.rows().get(&src).is_none());
-    assert!(a.rows().get(&derived_a).is_none());
-    assert!(a.rows().get(&derived_b).is_none());
-
-    // Deliver ONLY `src`'s own `Unit::EraseMark` to B first so B's own lineage reach must destroy
-    // `derived_a` (which arrived from A) on B!
-    let t = a.next();
-    let src_erase_mark: Vec<Vec<u8>> = a
-        .gate
-        .units_for(b.machine(), t)
-        .into_iter()
-        .filter(|bytes| {
-            matches!(
-                decode_unit(bytes),
-                Ok(Unit::EraseMark(m)) if m.marked().as_ref() == Some(&src)
-            )
-        })
-        .collect();
-    assert_eq!(src_erase_mark.len(), 1, "one EraseMark for src");
-    let t2 = b.next();
-    let r = b.gate.receive(a.machine(), src_erase_mark, t2);
-    assert!(r.refused.is_empty(), "{:?}", r.refused);
-    assert!(
-        !b.gate
-            .store
-            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
-            .is_empty(),
-        "B owes arrived-erase carrier sweep"
-    );
-
-    // Complete sweeps and exchange confirmations.
-    b.rest();
-    a.exchange(&mut b.gate);
-    b.rest();
-    a.rest();
-
-    for (label, key) in [
-        ("src", &src),
-        ("derived_a", &derived_a),
-        ("derived_b", &derived_b),
-    ] {
-        assert!(b.rows().get(key).is_none(), "{label} must be gone on B");
-        assert!(
-            b.rows()
-                .get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(key)))
-                .is_none(),
-            "index of {label} must be gone on B"
-        );
-        assert!(
-            matches!(mark_of(&b.rows(), key), Some(Mark::Erased { .. })),
-            "erase mark of {label} stands on B"
-        );
+    let words = ["vornthal", "quendril", "melvorak"];
+    let mut pair = erase_copies();
+    let src = pair.record(Here, "src", words[0], level::PRIVATE, None);
+    pair.exchange();
+    let a = pair.record(Here, "a", words[1], level::PRIVATE, Some(&src));
+    let b = pair.record(There, "b", words[2], level::PRIVATE, Some(&src));
+    pair.before_erase(&src, &words);
+    derived_from(&pair.peer.rows(), &a, &src);
+    derived_from(&pair.home.rows(), &b, &src);
+    confirm_erase_at_log(&mut pair.home, &src);
+    pair.home.rest();
+    let rows = [&src, &a, &b];
+    for key in rows {
+        assert!(pair.home.rows().get(key).is_none());
     }
-    assert!(
-        b.gate
-            .store
-            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
-            .is_empty(),
-        "B drained arrived-erase carrier sweep on rest"
+    let mark = erase_mark(&mut pair, &src);
+    let t = pair.peer.next();
+    let report = pair.peer.gate.receive(pair.home.machine(), vec![mark], t);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    pair.finish_sweep(&rows, &words);
+}
+
+#[test]
+fn an_erase_reaches_the_copy_of_a_narrow_carriage_machine_at_the_logs_place() {
+    let mut home = Lab::rooted();
+    home.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
+    let other = world("narrow-only");
+    let peer = home.pair_in_folder_with_reach(Reach::At(other), ResidenceLevel::FollowWorlds);
+    let machine = peer.machine();
+    let carriage = Carriage::of(&home.gate.folded.grant, machine);
+    assert!(!carriage.is_nothing());
+    assert!(!carriage.admits(&log_place()));
+    assert!(carriage.admits(&other));
+    let holding = Holding {
+        machine,
+        level: Residence(3),
+        carriage,
+        compared_at: Some(Moment(50)),
+    };
+    home.plant(record_holding(&home.rows(), &holding));
+    let who = who_else_holds(
+        &home.rows(),
+        home.machine(),
+        &home.gate.folded.machine,
+        &log_place(),
+        &BTreeSet::from([machine]),
+        0,
     );
-    let b_snap = b.rows();
-    let after_a = a.unpacked();
-    assert_eq!((after_a.unopened, &after_a.unlisted), (0, &Vec::new()));
-    for word in [SRC_WORD, DA_WORD, DB_WORD] {
-        assert!(
-            !live_rows_hold_word(&b_snap, word),
-            "{word} must be in no live row on B"
-        );
-        assert!(
-            !after_a.holds(word.as_bytes()),
-            "{word} must be gone from every file on A"
-        );
-    }
+    assert_ne!(who.machines.get(&machine), Some(&HolderAnswer::DoesNotHold));
+
+    let mut pair = Copies { home, peer };
+    let words = ["frelmwick", "thornvale"];
+    let src = pair.record(Here, "src", words[0], level::PRIVATE, None);
+    let derived = pair.record(Here, "derived", words[1], level::PRIVATE, Some(&src));
+    pair.before_erase(&src, &words);
+    assert!(pair.peer.rows().get(&derived).is_some());
+    derived_from(&pair.peer.rows(), &derived, &src);
+    confirm_erase_at_log(&mut pair.home, &src);
+    pair.home.rest();
+    pair.exchange();
+    pair.finish_sweep(&[&src, &derived], &words);
+    let (stage, _) = erase_case(&pair.home.rows(), &src).unwrap();
+    assert!(matches!(
+        stage,
+        PresenceState::ErasedCompleteOnMachine | PresenceState::ErasedCompleteInVault
+    ));
 }
 
 #[test]
 fn two_machines_writing_one_key_of_a_both_stand_kind_at_the_logs_place_keep_both_versions() {
-    let mut a = Lab::rooted();
-    let mut b = a.pair_in_folder();
-
-    let origin = b"both-stand-at-log/shared";
-    let key_a = put_contact_at_log(&mut a, None, origin, "from-machine-A", Vec::new());
-    let key_b = put_contact_at_log(
-        &mut a,
-        Some(&mut b.gate),
-        origin,
-        "from-machine-B",
-        Vec::new(),
-    );
-    assert_eq!(key_a, key_b, "both machines wrote the same BothStand key");
-
-    a.exchange(&mut b.gate);
-
-    for (machine_name, view) in [("A", a.rows()), ("B", b.rows())] {
-        let live = view
-            .get(&key_a)
-            .unwrap_or_else(|| panic!("{machine_name}: winning version stands at key"));
-        let beside = read_beside(&view, &key_a);
+    let mut pair = Copies::new();
+    let key = pair.contact(Here, "from-A", None);
+    assert_eq!(pair.contact(There, "from-B", None), key);
+    pair.exchange();
+    for view in [pair.home.rows(), pair.peer.rows()] {
+        let live = view.get(&key).unwrap();
+        let beside = read_beside(&view, &key);
+        assert_eq!(beside.len(), 1);
+        assert!(read_seen(&view, &key).is_some());
+        let labels = [&live, &beside[0].2].map(|row| row.read::<EntityBody>().unwrap().label);
         assert_eq!(
-            beside.len(),
-            1,
-            "{machine_name}: concurrent version stands beside at log_place()"
-        );
-        assert!(
-            read_seen(&view, &key_a).is_some(),
-            "{machine_name}: versions_seen recorded"
-        );
-        let live_label = live.read::<EntityBody>().expect("live entity").label;
-        let beside_label = beside[0]
-            .2
-            .read::<EntityBody>()
-            .expect("beside entity")
-            .label;
-        let labels: BTreeSet<String> = [live_label, beside_label].into_iter().collect();
-        assert_eq!(
-            labels,
-            BTreeSet::from(["from-machine-A".to_string(), "from-machine-B".to_string()]),
-            "{machine_name}: both concurrent versions are kept intact"
+            BTreeSet::from(labels),
+            BTreeSet::from(["from-A".to_string(), "from-B".to_string()])
         );
     }
 }
 
+const IDENTITY: [Name; 4] = [
+    KIND_ERASE_CONFIRMATION,
+    KIND_ARCHIVE_TAKEN,
+    KIND_BROUGHT_BACK,
+    KIND_LEGAL_COPY,
+];
+
 #[test]
 fn every_core_kind_at_the_logs_place_but_the_four_leaves_as_the_same_unit_as_before() {
     let lab = Lab::rooted();
-    let core_kinds = &lab.gate.tables.kinds;
-
-    let the_four: BTreeSet<Name> = BTreeSet::from([
-        KIND_ERASE_CONFIRMATION,
-        KIND_ARCHIVE_TAKEN,
-        KIND_BROUGHT_BACK,
-        KIND_LEGAL_COPY,
-    ]);
-    let content_both_stand: BTreeSet<Name> =
-        BTreeSet::from([KIND_CLAIM, KIND_CONTACT, KIND_DOCUMENT_EDIT]);
-    let pre_return_or_mark_tables: BTreeSet<Name> = BTreeSet::from([
+    let core = &lab.gate.tables.kinds;
+    let content = [KIND_CLAIM, KIND_CONTACT, KIND_DOCUMENT_EDIT];
+    let separate = [
         TABLE_ACT,
         core_pack::TABLE_CATALOGUE,
         TABLE_LINEAGE,
@@ -665,29 +453,26 @@ fn every_core_kind_at_the_logs_place_but_the_four_leaves_as_the_same_unit_as_bef
         TABLE_MARK,
         TABLE_DELETE_MARK,
         TABLE_THIN_INDEX,
-    ]);
-
-    // Verify no fifth core kind exists whose rule diverges from LaterStamp at log_place().
-    let mut kinds_to_check = Vec::new();
-    for entry in core_kinds.iter() {
+    ];
+    let mut planted = Vec::new();
+    for entry in core.iter() {
         let decl = &entry.what;
-        if !decl.travels() || pre_return_or_mark_tables.contains(&decl.table) {
-            continue;
-        }
-        if the_four.contains(&decl.name) || content_both_stand.contains(&decl.name) {
+        if !decl.travels()
+            || separate.contains(&decl.table)
+            || IDENTITY.contains(&decl.name)
+            || content.contains(&decl.name)
+        {
             continue;
         }
         assert_eq!(
             rule_for(Some(decl), &decl.table, MergeRule::LaterStamp),
             MergeRule::LaterStamp,
-            "unexpected fifth core kind changing merge rule at log_place(): {}",
+            "{}",
             decl.name
         );
-        kinds_to_check.push(decl.clone());
+        let key = RowKey::new(decl.table.clone(), decl.name.as_str().as_bytes().to_vec());
+        planted.push((decl.name.clone(), key));
     }
-
-    // Confirm every travelling core kind found by grep at `log_place()` / `copies_place()` /
-    // `vault_place()` is covered by `kinds_to_check`.
     for expected_name in [
         "vault.end",
         "replica.holding",
@@ -730,445 +515,169 @@ fn every_core_kind_at_the_logs_place_but_the_four_leaves_as_the_same_unit_as_bef
         "gate.model_short",
     ] {
         assert!(
-            kinds_to_check
+            planted
                 .iter()
-                .any(|k| k.name.as_str() == expected_name),
-            "expected core kind missing from checked set: {expected_name}"
+                .any(|(name, _)| name.as_str() == expected_name),
+            "missing {expected_name}"
         );
     }
+    let unknown = Name::new("unreadable.unknown_kind");
+    planted.push((unknown.clone(), RowKey::new(unknown, b"unknown".to_vec())));
 
-    // Seed one row at log_place() for EVERY checked core kind, plus one unknown/unreadable kind
-    // (CONDITION NOT READ).
+    // Opaque payloads isolate the carriage rule from each core kind's body format.
     let (store, mut handle) = Store::open_in_memory();
-    handle.set_kinds(core_kinds).expect("core kinds set");
+    handle.set_kinds(core).unwrap();
     let stamp = Stamp {
         who: id("owner"),
         when: Moment(10),
         basis: id("act"),
-        machine: id("m-a"),
+        machine: id("home"),
     };
     let mut batch = Batch::new().put(core_rows::store::storage_id_draft(
         id("storage-a"),
         world("w1"),
     ));
-    let mut planted: Vec<(Name, RowKey)> = Vec::new();
-    for (idx, decl) in kinds_to_check.iter().enumerate() {
-        let key = RowKey::new(
-            decl.table.clone(),
-            format!("e1/{idx}/{}", decl.name).into_bytes(),
-        );
-        let payload = format!("body-{idx}");
+    for (name, key) in &planted {
         batch = batch.put(Draft::of(
             key.clone(),
-            decl.name.clone(),
+            name.clone(),
             log_place(),
-            &payload,
+            &name.as_str(),
         ));
-        planted.push((decl.name.clone(), key));
     }
-    let unknown_kind = Name::new("unreadable.unknown_kind");
-    let unknown_key = RowKey::new(unknown_kind.clone(), b"e1/unknown".to_vec());
-    batch = batch.put(Draft::of(
-        unknown_key.clone(),
-        unknown_kind.clone(),
-        log_place(),
-        &"opaque".to_string(),
-    ));
-    planted.push((unknown_kind, unknown_key));
-
-    handle
-        .apply(Change::from_batch(batch, &stamp))
-        .expect("core rows apply");
+    handle.apply(Change::from_batch(batch, &stamp)).unwrap();
     let view = store.snapshot();
 
+    let peers = [
+        ("full", Level::FullCopy, Carriage::whole_vault()),
+        ("narrow", Level::FullCopy, Carriage::at(&[world("w1")])),
+        ("shallow", Level::Shallow, Carriage::whole_vault()),
+    ];
     let mut machines = MachinePart::default();
-    let mut ks = Keystore::in_memory();
-    for (name, res) in [
-        ("m-a", 6u8),
-        ("m-full", 6),
-        ("m-narrow", 6),
-        ("m-shallow", 2),
-    ] {
-        let h = ks.generate();
+    let mut keys = Keystore::in_memory();
+    let levels = peers.iter().map(|(name, level, _)| (*name, *level));
+    for (name, level) in levels.chain([("home", Level::FullCopy)]) {
+        let key = keys.generate();
         machines.admit(MachineRecord {
             id: MachineId(id(name)),
-            key: ks.public(&h).unwrap(),
+            key: keys.public(&key).unwrap(),
             class: core_machine::MachineClass::Yours,
-            residence: Residence(res),
+            residence: level.residence(),
             standing: MachineStanding::In,
         });
     }
-
-    let peers = [
-        (
-            "full",
-            PeerWants {
-                machine: MachineId(id("m-full")),
-                level: Level::FullCopy,
-                carriage: Carriage::whole_vault(),
-                follows: BTreeSet::new(),
-                places: BTreeSet::new(),
-                since: None,
-                predicted: BTreeSet::new(),
-            },
-        ),
-        (
-            "narrow",
-            PeerWants {
-                machine: MachineId(id("m-narrow")),
-                level: Level::FullCopy,
-                carriage: Carriage::at(&[world("w1")]),
-                follows: BTreeSet::new(),
-                places: BTreeSet::new(),
-                since: None,
-                predicted: BTreeSet::new(),
-            },
-        ),
-        (
-            "shallow",
-            PeerWants {
-                machine: MachineId(id("m-shallow")),
-                level: Level::Shallow,
-                carriage: Carriage::whole_vault(),
-                follows: BTreeSet::new(),
-                places: BTreeSet::new(),
-                since: None,
-                predicted: BTreeSet::new(),
-            },
-        ),
-    ];
-
-    for (peer_label, wants) in &peers {
-        let units = units_for_peer(&view, &machines, wants, Some(&core_pack::TABLE_CATALOGUE));
-        for (kind_name, key) in &planted {
-            let row = view.get(key).expect("planted row");
-            let expected = Unit::Row(CarriedRow::new(
-                key.clone(),
-                row,
-                MergeRule::LaterStamp,
-                Vec::new(),
-            ));
+    for (peer, level, carriage) in peers {
+        let wants = PeerWants {
+            machine: MachineId(id(peer)),
+            level,
+            carriage,
+            follows: BTreeSet::new(),
+            places: BTreeSet::new(),
+            since: None,
+            predicted: BTreeSet::new(),
+        };
+        let units = units_for_peer(&view, &machines, &wants, Some(&core_pack::TABLE_CATALOGUE));
+        for (kind, key) in &planted {
             let actual = units
                 .iter()
-                .find(|u| matches!(u, Unit::Row(c) if c.key == *key))
-                .unwrap_or_else(|| {
-                    panic!("{peer_label}: missing unit for {kind_name} at log_place()")
-                });
-            assert_eq!(
-                actual, &expected,
-                "{peer_label}: unit for {kind_name} at log_place() must equal the unit before"
-            );
+                .find(|unit| matches!(unit, Unit::Row(c) if c.key == *key));
+            let expected = legacy(key.clone(), view.get(key).unwrap());
+            assert_eq!(actual, Some(&expected), "{peer} {kind}");
         }
     }
 }
 
 #[test]
 fn the_four_replica_records_at_the_logs_place_leave_by_identity_and_a_repeat_changes_nothing() {
-    let mut a = Lab::rooted();
-    let mut b = a.pair_in_full();
-    a.exchange(&mut b);
+    let mut home = Lab::rooted();
+    let mut peer = home.joined_peer();
+    let asked = RowKey::new(core_rows::memory::TABLE_RECORD, b"asked".to_vec());
+    let batch = confirm_here(&home.rows(), &asked, home.machine(), Moment(100));
 
-    // Plant one valid row of each of the four Shape::Record replica kinds at log_place().
-    let asked = RowKey::new(core_rows::memory::TABLE_RECORD, b"e2/asked".to_vec());
-    let mut conf_key_bytes = postcard::to_allocvec(&asked).unwrap();
-    conf_key_bytes.extend_from_slice(&a.machine().0.to_stored());
-    let k_conf = RowKey::new(TABLE_ERASE_CONFIRMATION, conf_key_bytes);
-    let d_conf = Draft::in_form(
-        k_conf.clone(),
-        KIND_ERASE_CONFIRMATION,
-        log_place(),
-        &EraseConfirmation {
-            asked,
-            machine: a.machine(),
-            at: Moment(100),
-        },
-    )
-    .unwrap();
-
-    let manifest = id("e2/manifest");
-    let k_arc = RowKey::by_id(TABLE_ARCHIVE_TAKEN, manifest);
-    let d_arc = Draft::in_form(
-        k_arc.clone(),
-        KIND_ARCHIVE_TAKEN,
-        log_place(),
-        &ArchiveTaken {
-            manifest,
-            at: Moment(101),
-            by: a.owner.0,
-            files: 1,
-            rows: 2,
-            missing: 0,
-        },
-    )
-    .unwrap();
-
-    let bb_id = id("e2/brought-back");
-    let k_bb = RowKey::by_id(TABLE_BROUGHT_BACK, bb_id);
-    let d_bb = Draft::in_form(
-        k_bb.clone(),
-        KIND_BROUGHT_BACK,
-        log_place(),
-        &BroughtBack {
-            id: bb_id,
-            from: KindOfCopy::VaultArchive,
-            own: true,
-            source_storage: id("e2/source"),
-            content: id("e2/content"),
-            at: Moment(102),
-            by: a.owner.0,
-            came_back: 2,
-            retained: 0,
-            retained_state: RetainedState::Nothing,
-        },
-    )
-    .unwrap();
-
-    let order = id("e2/order");
-    let k_legal = RowKey::by_id(TABLE_LEGAL_COPY, order);
-    let d_legal = Draft::in_form(
-        k_legal.clone(),
-        KIND_LEGAL_COPY,
-        log_place(),
-        &LegalCopyRecord {
-            order,
-            made: Moment(103),
-            rows: 3,
-            content: id("e2/legal-content"),
-        },
-    )
-    .unwrap();
-
-    a.plant(Batch::new().put(d_conf).put(d_arc).put(d_bb).put(d_legal));
-
-    let four = [
-        (KIND_ERASE_CONFIRMATION, k_conf),
-        (KIND_ARCHIVE_TAKEN, k_arc),
-        (KIND_BROUGHT_BACK, k_bb),
-        (KIND_LEGAL_COPY, k_legal),
+    let manifest = id("manifest");
+    let archived = ArchiveTaken {
+        manifest,
+        at: Moment(101),
+        by: home.owner.0,
+        files: 1,
+        rows: 2,
+        missing: 0,
+    };
+    let restored = BroughtBack {
+        id: id("back"),
+        from: KindOfCopy::VaultArchive,
+        own: true,
+        source_storage: id("source"),
+        content: id("content"),
+        at: Moment(102),
+        by: home.owner.0,
+        came_back: 2,
+        retained: 0,
+        retained_state: RetainedState::Nothing,
+    };
+    let legal = LegalCopyRecord {
+        order: id("order"),
+        made: Moment(103),
+        rows: 3,
+        content: id("legal-content"),
+    };
+    let archive = RowKey::by_id(TABLE_ARCHIVE_TAKEN, manifest);
+    let back = RowKey::by_id(TABLE_BROUGHT_BACK, restored.id);
+    let copy = RowKey::by_id(TABLE_LEGAL_COPY, legal.order);
+    home.plant(
+        batch
+            .put(
+                Draft::in_form(archive.clone(), KIND_ARCHIVE_TAKEN, log_place(), &archived)
+                    .unwrap(),
+            )
+            .put(Draft::in_form(back.clone(), KIND_BROUGHT_BACK, log_place(), &restored).unwrap())
+            .put(Draft::in_form(copy.clone(), KIND_LEGAL_COPY, log_place(), &legal).unwrap()),
+    );
+    assert!(confirmations(&home.rows(), &asked).contains(&home.machine()));
+    let rows = home.rows();
+    let confirmations = rows.scan(&TABLE_ERASE_CONFIRMATION, b"");
+    let [(confirmation, _)] = confirmations.as_slice() else {
+        panic!("one erase confirmation")
+    };
+    let keys = [
+        RowKey::new(TABLE_ERASE_CONFIRMATION, confirmation.clone()),
+        archive,
+        back,
+        copy,
     ];
-
-    let t = a.next();
-    let encoded_all = a.gate.units_for(MachineId(b.machine()), t);
-    let mut encoded_four = Vec::new();
-    for (kind, key) in &four {
-        let expected_rule = rule_for(
-            a.gate.tables.kinds.get(kind),
-            &key.table,
-            MergeRule::LaterStamp,
-        );
-        assert_eq!(expected_rule, MergeRule::ByIdentity);
-        let raw = encoded_all
-            .iter()
-            .find(|bytes| matches!(decode_unit(bytes), Ok(Unit::Row(c)) if c.key == *key))
-            .unwrap_or_else(|| panic!("missing outgoing unit for {kind}"));
-        let Unit::Row(c) = decode_unit(raw).unwrap() else {
-            unreachable!()
+    let t = home.next();
+    let mut selected = Vec::new();
+    for raw in home.gate.units_for(MachineId(peer.machine()), t) {
+        let Unit::Row(row) = decode_unit(&raw).unwrap() else {
+            continue;
         };
+        if !keys.contains(&row.key) {
+            continue;
+        }
+        let decl = home.gate.tables.kinds.get(&row.row.kind);
+        assert!(IDENTITY.contains(&row.row.kind));
         assert_eq!(
-            c.merge,
-            MergeRule::ByIdentity,
-            "{kind} at log_place() must leave with MergeRule::ByIdentity"
+            rule_for(decl, &row.key.table, MergeRule::LaterStamp),
+            MergeRule::ByIdentity
         );
-        assert!(
-            c.with.is_empty(),
-            "{kind} at log_place() must carry no companion"
-        );
-        assert!(c.digest_holds(), "{kind} digest holds");
-        encoded_four.push(raw.clone());
+        assert_eq!(row.merge, MergeRule::ByIdentity);
+        assert!(row.with.is_empty());
+        assert!(row.digest_holds());
+        assert_eq!(row.row, rows.get(&row.key).unwrap());
+        selected.push(raw);
     }
-
-    // First arrival through the Gate's own receive: all four land cleanly.
-    let t1 = a.next();
-    let first = b.receive(a.machine(), encoded_four.clone(), t1);
+    assert_eq!(selected.len(), 4);
+    let first = peer.receive(home.machine(), selected.clone(), home.next());
     assert!(first.refused.is_empty(), "{:?}", first.refused);
     assert_eq!(first.taken, 4);
-    let snap_after_first = b.store.snapshot();
-    let seq_after_first = snap_after_first.seq();
-    let rows_after_first: Vec<Row> = four
-        .iter()
-        .map(|(kind, key)| {
-            snap_after_first
-                .get(key)
-                .unwrap_or_else(|| panic!("{kind} landed on B"))
-        })
-        .collect();
-
-    // Exact repeat through the Gate's own receive: changes nothing (zero writes, zero receipts).
-    let t2 = a.next();
-    let repeat = b.receive(a.machine(), encoded_four, t2);
-    assert!(repeat.refused.is_empty(), "{:?}", repeat.refused);
-    assert_eq!(repeat.taken, 0, "exact repeat of the four changes nothing");
-    assert_eq!(repeat.known, 4);
-    assert!(repeat.receipts.is_empty());
-    let snap_after_repeat = b.store.snapshot();
-    assert_eq!(snap_after_repeat.seq(), seq_after_first);
-    for ((kind, key), before_row) in four.iter().zip(&rows_after_first) {
-        assert_eq!(
-            snap_after_repeat.get(key).as_ref(),
-            Some(before_row),
-            "{kind} unchanged on repeat"
-        );
+    let before = peer.store.snapshot();
+    let again = peer.receive(home.machine(), selected, home.next());
+    assert!(again.refused.is_empty(), "{:?}", again.refused);
+    assert_eq!((again.taken, again.known), (0, 4));
+    assert!(again.receipts.is_empty());
+    let after = peer.store.snapshot();
+    assert_eq!(after.seq(), before.seq());
+    for key in keys {
+        assert_eq!(after.get(&key), Some(before.get(&key).unwrap()));
     }
-}
-
-#[test]
-fn an_erase_reaches_the_copy_of_a_narrow_carriage_machine_at_the_logs_place() {
-    const SRC_WORD: &str = "frelmwick";
-    const DERIVED_WORD: &str = "thornvale";
-
-    let mut a = Lab::rooted();
-    a.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
-    let other_world = world("narrow-only");
-    let mut narrow =
-        a.pair_in_folder_with_reach(Reach::At(other_world), ResidenceLevel::FollowWorlds);
-
-    let narrow_carriage = Carriage::of(&a.gate.folded.grant, narrow.machine());
-    assert!(
-        !narrow_carriage.is_nothing(),
-        "narrow machine has a standing Grant"
-    );
-    assert!(
-        !narrow_carriage.admits(&log_place()),
-        "narrow machine's Grant does NOT admit log_place() directly"
-    );
-    assert!(
-        narrow_carriage.admits(&other_world),
-        "narrow machine's Grant admits its own world"
-    );
-
-    // Record `narrow`'s holding on A and verify `who_else_holds` recognizes `narrow` as a holder
-    // of `log_place()` (not `DoesNotHold`).
-    let holding_batch = record_holding(
-        &a.rows(),
-        &Holding {
-            machine: narrow.machine(),
-            level: Residence(3),
-            carriage: narrow_carriage,
-            compared_at: Some(Moment(50)),
-        },
-    );
-    a.plant(holding_batch);
-    let who = who_else_holds(
-        &a.rows(),
-        a.machine(),
-        &a.gate.folded.machine,
-        &log_place(),
-        &BTreeSet::from([narrow.machine()]),
-        0,
-    );
-    assert_ne!(
-        who.machines.get(&narrow.machine()),
-        Some(&HolderAnswer::DoesNotHold),
-        "narrow-carriage machine must not be reported DoesNotHold for log_place()"
-    );
-
-    // Write source and derived rows at log_place() on A and sync to narrow.
-    let src = put_record_at_log(
-        &mut a,
-        None,
-        b"f3/src",
-        SRC_WORD,
-        level::PRIVATE,
-        Vec::new(),
-    );
-    let derived = put_record_at_log(
-        &mut a,
-        None,
-        b"f3/derived",
-        DERIVED_WORD,
-        level::PRIVATE,
-        vec![src.clone()],
-    );
-    a.exchange(&mut narrow.gate);
-    a.rest();
-    narrow.rest();
-
-    assert!(
-        narrow.rows().get(&src).is_some(),
-        "narrow holds src at log_place()"
-    );
-    assert!(
-        narrow.rows().get(&derived).is_some(),
-        "narrow holds derived row at log_place()"
-    );
-    assert!(
-        lineage_of(&narrow.rows(), &derived).is_some_and(|l| l.sources.contains_key(&src)),
-        "narrow holds derived row's lineage at log_place()"
-    );
-    let before = narrow.unpacked();
-    assert!(before.holds(SRC_WORD.as_bytes()));
-    assert!(before.holds(DERIVED_WORD.as_bytes()));
-
-    // Erase the source on A and sync to narrow; narrow sweeps and confirms.
-    confirm_erase_at_log(&mut a, &src);
-    a.rest();
-    a.exchange(&mut narrow.gate);
-    assert!(
-        !narrow
-            .gate
-            .store
-            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
-            .is_empty(),
-        "narrow-carriage machine owes arrived-erase carrier sweep"
-    );
-    narrow.rest();
-    a.exchange(&mut narrow.gate);
-    a.rest();
-
-    assert!(narrow.rows().get(&src).is_none(), "src gone on narrow");
-    assert!(
-        narrow.rows().get(&derived).is_none(),
-        "derived gone on narrow"
-    );
-    assert!(
-        narrow
-            .rows()
-            .get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(&src)))
-            .is_none()
-    );
-    assert!(
-        narrow
-            .rows()
-            .get(&RowKey::new(
-                index::TABLE_ROW,
-                index::encode_row_key(&derived)
-            ))
-            .is_none()
-    );
-    assert!(matches!(
-        mark_of(&narrow.rows(), &src),
-        Some(Mark::Erased { .. })
-    ));
-    assert!(matches!(
-        mark_of(&narrow.rows(), &derived),
-        Some(Mark::Erased { .. })
-    ));
-
-    assert!(
-        narrow
-            .gate
-            .store
-            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
-            .is_empty(),
-        "narrow-carriage machine drained arrived-erase carrier sweep on rest"
-    );
-    let narrow_snap = narrow.rows();
-    assert!(
-        !live_rows_hold_word(&narrow_snap, SRC_WORD),
-        "source bytes must be gone on narrow-carriage machine"
-    );
-    assert!(
-        !live_rows_hold_word(&narrow_snap, DERIVED_WORD),
-        "derived bytes must be gone on narrow-carriage machine"
-    );
-    let after_a = a.unpacked();
-    assert_eq!((after_a.unopened, &after_a.unlisted), (0, &Vec::new()));
-    assert!(!after_a.holds(SRC_WORD.as_bytes()));
-    assert!(!after_a.holds(DERIVED_WORD.as_bytes()));
-
-    let (stage, _) = erase_case(&a.rows(), &src).expect("erase case on A");
-    assert!(matches!(
-        stage,
-        PresenceState::ErasedCompleteOnMachine | PresenceState::ErasedCompleteInVault
-    ));
 }

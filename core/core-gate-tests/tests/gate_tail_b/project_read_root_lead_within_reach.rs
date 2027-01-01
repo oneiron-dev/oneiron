@@ -1,17 +1,16 @@
-//! `project.read_root_lead`: who leads the vault's root project, read without naming a project. Within the caller's
-//! reach it is the root's own lead, never a sub-project's; beyond it, the bytes of a root with no lead.
+//! A root lead beyond the caller's reach looks like an unassigned lead.
 
 use crate::laboratory::*;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::project::*;
 use core_gate::open::vault_place;
-use core_pack_api::forms::FormNames;
+use core_pack_api::forms::{FormNames, Walked};
 use core_people::PersonId;
 use core_project::Revision;
 use std::collections::BTreeSet;
 
 fn root_lead(lab: &mut Lab, who: &Device, at: core_rows::scope::Place) -> Option<PersonId> {
-    decode(&done(lab.call_at(who, READ_ROOT_LEAD, &Nothing, at)).0)
+    lab.read_at(who, READ_ROOT_LEAD, &Nothing, at)
 }
 
 #[test]
@@ -36,7 +35,6 @@ fn a_reader_in_reach_reads_the_roots_own_lead_never_a_child_projects() {
     assert_eq!(root_lead(&mut lab, &far, world("elsewhere")), None);
 }
 
-/// Every form a core verb names is walked once, and no other: what an app reads a verb's bytes by.
 #[test]
 fn the_forms_are_walked_once_and_the_root_lead_round_trips() {
     let mut walked = FormNames::default();
@@ -45,4 +43,10 @@ fn the_forms_are_walked_once_and_the_root_lead_round_trips() {
     let forms = verbs.iter().flat_map(|v| [&v.decl.input, &v.decl.output]);
     assert_eq!(walked.names(), forms.cloned().collect::<BTreeSet<_>>());
     assert!(walked.twice().is_empty());
+    let read = verbs
+        .iter()
+        .find(|v| v.decl.name == READ_ROOT_LEAD)
+        .unwrap();
+    let wire = Walked::Form(std::any::type_name::<Option<PersonId>>());
+    assert!(walked.0.contains(&(read.decl.output.clone(), wire)));
 }

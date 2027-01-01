@@ -1,4 +1,6 @@
-//! Compare the Gate's scope and actual Memory reads to the original full-table rule.
+//! A reader sees only moments shared by every private thread at the same place.
+//! Check the Gate's indexes against both a full scan and the membership intervals.
+
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_decls::grant::Holder;
@@ -16,6 +18,7 @@ use core_scope::thread::{PrivateThread, sights_of_every_thread};
 use core_scope::{Actor, ActorKind, KIND_THREAD_AUDIENCE, Moment, Place, TABLE_THREAD};
 use core_secret::{FileKey, Keystore};
 use core_store::{Snapshot, Store, WriteHandle};
+use proofs_harness::proptest::prelude::*;
 use std::sync::Arc;
 
 fn id(n: u64) -> Id {
@@ -59,15 +62,13 @@ const NOW: Times = Times {
 
 fn check(gate: &Gate, snapshot: Snapshot, expected: &[u64]) {
     let mut read = gate.read_state(NOW);
-    read.folded =
-        std::sync::Arc::new(Folded::from_rows(&snapshot, &FoldContext::of(&read)).unwrap());
+    read.folded = Arc::new(Folded::from_rows(&snapshot, &FoldContext::of(&read)).unwrap());
     let guest = id(2);
-    std::sync::Arc::make_mut(&mut read.folded)
+    Arc::make_mut(&mut read.folded)
         .people
         .admit(PersonId(guest), PersonKind::Human);
     read.snapshot = snapshot;
     let view = &read.snapshot;
-    // No other sights: no grants, rooms or projects in these stores.
     let threads: Vec<_> = view
         .scan(&TABLE_THREAD, b"")
         .into_iter()
@@ -95,7 +96,11 @@ fn check(gate: &Gate, snapshot: Snapshot, expected: &[u64]) {
     assert_eq!(visible, expected);
 }
 
-fn sequence(gate: &Gate, member: bool, place: bool) {
+fn sequence(
+    gate: &Gate,
+    [member, place]: [bool; 2],
+    [join, leave, rejoin, quit, remove, second]: [u64; 6],
+) {
     let folder = tempfile::tempdir().unwrap();
     let key = Arc::new(FileKey::generate());
     let open = || {
@@ -133,17 +138,18 @@ fn sequence(gate: &Gate, member: bool, place: bool) {
     };
     let a = start(5);
     step(put(&a), &[]);
-    let a = add(&a, 5);
-    step(put(&a), &[5, 6, 7, 8, 9, 10, 11, 12]);
-    let a = a.leave(&guest, Moment(7)).unwrap().roster;
-    step(put(&a), &[5, 6]);
+    let a = add(&a, join);
+    step(put(&a), &(join..13).collect::<Vec<_>>());
+    let a = a.leave(&guest, Moment(leave)).unwrap().roster;
+    let first: Vec<_> = (join..leave).collect();
+    step(put(&a), &first);
     let held = store.snapshot();
-    let a = add(&a, 9);
-    let both = &[5, 6, 9, 10, 11, 12];
-    step(put(&a), both);
-    // A second thread of the same place, whose later start narrows what the first shows.
-    let b = add(&start(6), 6);
-    step(put(&b), &[6, 9, 10, 11, 12]);
+    let a = add(&a, rejoin);
+    let both: Vec<_> = (join..leave).chain(rejoin..13).collect();
+    step(put(&a), &both);
+    let b = add(&start(6), second);
+    let common: Vec<_> = both.iter().copied().filter(|t| *t >= second).collect();
+    step(put(&b), &common);
     drop((store, writer));
 
     let (store, mut writer) = open();
@@ -151,26 +157,54 @@ fn sequence(gate: &Gate, member: bool, place: bool) {
         apply(&mut writer, 21, batch);
         check(gate, store.snapshot(), expected);
     };
-    let delete = |t: &PrivateThread| Batch::new().delete(RowKey::by_id(TABLE_THREAD, t.thread()));
-    step(delete(&b), both);
-    // Left on one machine and removed on another: the merge takes the earlier end, either way round.
-    let left = a.leave(&guest, Moment(11)).unwrap().roster;
-    let right = a.remove(&maker, guest.who, Moment(10)).unwrap().roster;
+    step(
+        Batch::new().delete(RowKey::by_id(TABLE_THREAD, b.thread())),
+        &both,
+    );
+    let left = a.leave(&guest, Moment(quit)).unwrap().roster;
+    let right = a.remove(&maker, guest.who, Moment(remove)).unwrap().roster;
+    let end = quit.min(remove);
+    let visible: Vec<_> = both.into_iter().filter(|t| *t < end).collect();
     let merged = left.merge(&right).unwrap();
-    step(put(&merged), &[5, 6, 9]);
-    step(put(&right.merge(&left).unwrap()), &[5, 6, 9]);
-    let erased = merged.erase(guest.who, maker.who, Moment(10)).roster;
+    step(put(&merged), &visible);
+    step(put(&right.merge(&left).unwrap()), &visible);
+    let erased = merged.erase(guest.who, maker.who, Moment(end)).roster;
     step(put(&erased), &[]);
-    check(gate, held, &[5, 6]);
+    check(gate, held, &first);
+}
+
+fn gate() -> Gate {
+    OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), NOW)
+        .first_person("Founder")
+        .open()
+        .unwrap()
 }
 
 #[test]
 fn scope_and_visible_rows_match_a_scan_with_both_either_or_neither_index() {
-    let gate = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), NOW)
-        .first_person("Founder")
-        .open()
-        .unwrap();
-    for (member, place) in [(true, true), (true, false), (false, true), (false, false)] {
-        sequence(&gate, member, place);
+    let gate = gate();
+    for indexes in [[true, true], [true, false], [false, true], [false, false]] {
+        sequence(&gate, indexes, [5, 7, 9, 11, 10, 6]);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn overlapping_threads_narrow_both_periods_of_membership(
+        indexes in any::<[bool; 2]>(),
+        join in 4u64..=5,
+        leave in 6u64..=7,
+        rejoin in 8u64..=9,
+        quit in 10u64..=13,
+        remove in 10u64..=13,
+        second in 4u64..=13,
+    ) {
+        sequence(&gate(), indexes, [join, leave, rejoin, quit, remove, second]);
     }
 }

@@ -1,7 +1,5 @@
-//! For every row of every receipt that came in from another machine, a machine wrote a line of its own that named it
-//! (`gate.receipt_line_here`): rows for good, for each act of the other machine, that say nothing the receipt does not.
-//! No arrival names a row of a receipt any more, and the lines that stand leave the store on the tick, a page a tick;
-//! the tick that takes the last of them compacts it.
+//! Legacy arrival lines point at receipts that already describe themselves.
+//! The sweep removes those lines in bounded pages, even across reopen.
 
 use crate::laboratory::*;
 use core_base::register::Name;
@@ -24,10 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// No tick takes out more lines than this.
 const PAGE: usize = 4_096;
-/// The tables of the Gate's own receipts, written out: the list the Gate goes by is what is proved here. A kind has
-/// the name of its table.
+// This list is independent of the production filter.
 const RECEIPTS: [Name; 6] = [
     Name::new("gate.receipt"),
     Name::new("gate.receipt_of_arrival"),
@@ -38,46 +34,47 @@ const RECEIPTS: [Name; 6] = [
 ];
 
 fn lines(gate: &Gate, table: &Name) -> Vec<ReceiptLine> {
-    let lines = gate.store.snapshot().scan(table, b"").into_iter();
-    lines.map(|(_, row)| row.read().unwrap()).collect()
+    gate.store_snapshot()
+        .scan(table, b"")
+        .into_iter()
+        .map(|(_, row)| row.read().unwrap())
+        .collect()
 }
 
 fn names_a_receipt(line: &ReceiptLine) -> bool {
     RECEIPTS.contains(&line.key.table) || RECEIPTS.contains(&line.kind)
 }
 
-/// How many of the lines that stay on this machine name a row of a receipt.
 fn left_over(gate: &Gate) -> usize {
-    let lines = lines(gate, &TABLE_RECEIPT_LINE_HERE);
-    lines.iter().filter(|line| names_a_receipt(line)).count()
+    lines(gate, &TABLE_RECEIPT_LINE_HERE)
+        .into_iter()
+        .filter(names_a_receipt)
+        .count()
 }
 
-/// Every row but those lines.
 fn others(gate: &Gate) -> BTreeMap<RowKey, Row> {
     let is_left_over = |key: &RowKey, row: &Row| {
         key.table == TABLE_RECEIPT_LINE_HERE && names_a_receipt(&row.read().unwrap())
     };
     let rows = gate.store.snapshot();
-    let others = rows.raw_rows().filter(|(key, row)| !is_left_over(key, row));
-    others.map(|(k, row)| (k.clone(), row.clone())).collect()
+    rows.raw_rows()
+        .filter(|(key, row)| !is_left_over(key, row))
+        .collect()
 }
 
 fn owes_the_compaction(lab: &Lab) -> bool {
     !lab.gate.store.markers(&WORK_PEER_RECEIPT_LINES).is_empty()
 }
 
-/// Nothing is left to do: further ticks write no commit and no image.
 #[track_caller]
 fn stays_at_rest(lab: &mut Lab) {
     let stood = (lab.gate.seq(), lab.pages());
     for _ in 0..3 {
-        assert!(!lab.tick().more);
+        assert!(!lab.tick_ok().more);
         assert_eq!((lab.gate.seq(), lab.pages()), stood);
     }
 }
 
-/// A vault with a pack that hears of each record, and a second machine that holds all of it, with a device of the
-/// Owner's beside it.
 struct Pair {
     lab: Lab,
     peer: Gate,
@@ -85,20 +82,17 @@ struct Pair {
 }
 
 impl Pair {
-    /// At rest after a record of the second machine's came in.
     fn new() -> Pair {
         let hears = hears(Name::new("ear"), &[KIND_RECORD]);
         let mut lab = Lab::with_packs(vec![pack_of(hears, |_| Ok(Default::default()))]);
         let owner = lab.next_owner_device();
-        let mut peer = lab.pair_in_full();
-        lab.exchange(&mut peer);
+        let peer = lab.joined_peer();
         let mut pair = Pair { lab, peer, owner };
         pair.comes_in("the first");
         pair.lab.rest();
         pair
     }
 
-    /// The Owner keeps a record on the second machine, and it comes in: its key.
     fn comes_in(&mut self, text: &str) -> RowKey {
         let ms = self.lab.next().recording.0;
         let record = keep_on(&mut self.peer, &self.owner, KIND_RECORD, text, ms);
@@ -106,8 +100,7 @@ impl Pair {
         record
     }
 
-    /// With so many lines as the builds before this one wrote them, each of the receipt of an arrival and for a row of
-    /// a receipt the vault holds, of all six tables. Opened again: lines are looked for once after an open.
+    // Simulate the six kinds of line written by older builds. Reopen to trigger discovery.
     fn with_lines(mut self, most: usize) -> Pair {
         let rows = self.lab.rows();
         let of_receipts = |(key, _): &(RowKey, Row)| RECEIPTS.contains(&key.table);
@@ -139,9 +132,6 @@ impl Pair {
     }
 }
 
-/// Each of the two machines takes in what the other wrote. The lines of its arrivals name every row that came in but
-/// those of the other's receipts, and a refused read, which leaves its receipt and nothing else, comes in without a
-/// line.
 #[test]
 fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
     let mut pair = Pair::new();
@@ -177,16 +167,13 @@ fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
     assert_eq!(counts(&pair.peer), (receipts + 1, stood));
 }
 
-/// The lines leave a page a tick, each page in one commit though two read the feed, and the tick that takes the last
-/// one compacts the store. Every other row stands as it was, the lines of the rows that came in and the receipts the
-/// lines named among them.
 #[test]
 fn the_lines_that_stand_leave_a_page_a_tick_and_the_last_tick_compacts() {
-    let Pair { mut lab, .. } = Pair::new().with_lines(9_000);
+    let mut lab = Pair::new().with_lines(9_000).lab;
     let (before, seq, image) = (others(&lab.gate), lab.gate.seq(), lab.pages());
     let (mut left, mut ticks) = (9_000, 0);
     while left > 0 {
-        let more = lab.tick().more;
+        let more = lab.tick_ok().more;
         ticks += 1;
         let now = left_over(&lab.gate);
         let taken_out = left - now;
@@ -210,12 +197,10 @@ fn the_lines_that_stand_leave_a_page_a_tick_and_the_last_tick_compacts() {
     stays_at_rest(&mut lab);
 }
 
-/// A stop loses no line and no work: the next open goes on with what is left, and one that comes between the last line
-/// and the compaction behind it leaves that compaction to the next open.
 #[test]
 fn a_vault_stopped_on_the_way_goes_on_after_the_next_open() {
-    let Pair { mut lab, .. } = Pair::new().with_lines(5_000);
-    lab.tick();
+    let mut lab = Pair::new().with_lines(5_000).lab;
+    lab.tick_ok();
     let left = left_over(&lab.gate);
     assert!(0 < left && left < 5_000, "{left} left");
     let mut lab = lab.reopen();
@@ -227,24 +212,22 @@ fn a_vault_stopped_on_the_way_goes_on_after_the_next_open() {
     lab.plant(Batch::new().owe(WORK_PEER_RECEIPT_LINES, Vec::new()));
     let mut lab = lab.reopen();
     let image = lab.pages();
-    lab.tick();
+    lab.tick_ok();
     assert_ne!(lab.pages(), image, "it compacted");
     assert!(!owes_the_compaction(&lab));
     stays_at_rest(&mut lab);
 }
 
-/// The second machine goes on while the lines leave. The commits of the pages move the place of the pack that hears
-/// along in the feed, and it is told all the same of a record that comes in between two of them.
 #[test]
 fn a_record_that_comes_in_between_two_pages_is_named_and_told() {
     let mut pair = Pair::new().with_lines(5_000);
     let told = |lab: &Lab| lab.rows().scan(&TABLE_HEARD, b"").len();
     let before = told(&pair.lab);
-    pair.lab.tick();
+    pair.lab.tick_ok();
     let left = left_over(&pair.lab.gate);
+    assert!((1..5_000).contains(&left));
     let record = pair.comes_in("between two pages");
     assert_eq!(left_over(&pair.lab.gate), left, "its receipts are unnamed");
-    assert_ne!(left, 0, "a page is still to leave");
     pair.lab.rest();
     assert_eq!(left_over(&pair.lab.gate), 0);
     let lines = lines(&pair.lab.gate, &TABLE_RECEIPT_LINE_HERE);
@@ -252,24 +235,21 @@ fn a_record_that_comes_in_between_two_pages_is_named_and_told() {
     assert_eq!(told(&pair.lab), before + 1, "and told");
 }
 
-/// No call waits for a page: while a line waits at the door, none leaves.
 #[test]
 fn a_line_that_waits_at_the_door_is_answered_first() {
-    let Pair { mut lab, .. } = Pair::new().with_lines(100);
+    let mut lab = Pair::new().with_lines(100).lab;
     let door = Arc::new(AtomicBool::new(true));
     lab.gate.yield_to_door(Some(door.clone()));
     let seq = lab.gate.seq();
     for _ in 0..3 {
-        assert!(lab.tick().more, "the work is still owed");
+        assert!(lab.tick_ok().more, "the work is still owed");
     }
     assert_eq!((lab.gate.seq(), left_over(&lab.gate)), (seq, 100));
     door.store(false, Ordering::SeqCst);
-    lab.tick();
+    lab.tick_ok();
     assert_eq!(left_over(&lab.gate), 0);
 }
 
-/// The access records of the Owner's reads leave in the same way (`standing_access_rows_cleanup`). A tick takes out a
-/// page of one of the two: a reader of the feed would pass a second page by a commit of its own.
 #[test]
 fn a_tick_takes_out_access_records_or_these_lines_and_not_both() {
     let mut pair = Pair::new();
@@ -284,24 +264,22 @@ fn a_tick_takes_out_access_records_or_these_lines_and_not_both() {
         batch.and(core_memory::owner_access_step(&read, vault_place()))
     });
     pair.lab.plant(records);
-    let Pair { mut lab, .. } = pair.with_lines(100);
+    let mut lab = pair.with_lines(100).lab;
     let stand = |lab: &Lab| {
         let records = lab.rows().scan(&TABLE_OWNER_ACCESS, b"").len();
         (records, left_over(&lab.gate))
     };
     assert_eq!(stand(&lab), (100, 100));
-    assert!(lab.tick().more, "the lines are still to leave");
+    assert!(lab.tick_ok().more, "the lines are still to leave");
     assert_eq!(stand(&lab), (0, 100));
-    lab.tick();
+    lab.tick_ok();
     assert_eq!(stand(&lab), (0, 0));
     stays_at_rest(&mut lab);
 }
 
-/// A paired machine that is behind holds the feed, which names every line that left. The image is written at once all
-/// the same, with that feed in it, and once more when the machine caught up: not at the ticks between, and not after.
 #[test]
 fn a_machine_that_is_behind_has_the_image_written_once_more_when_it_caught_up() {
-    let Pair { mut lab, .. } = Pair::new().with_lines(100);
+    let mut lab = Pair::new().with_lines(100).lab;
     let caught_up = |lab: &mut Lab| {
         let (seq, now) = (lab.gate.seq(), lab.next().recording);
         let behind = MachineId(id("a machine that is behind"));
@@ -309,7 +287,7 @@ fn a_machine_that_is_behind_has_the_image_written_once_more_when_it_caught_up() 
     };
     let first = lab.pages();
     caught_up(&mut lab);
-    lab.tick();
+    lab.tick_ok();
     assert_eq!(left_over(&lab.gate), 0);
     let with_the_feed = lab.pages();
     assert_ne!(with_the_feed, first);
@@ -317,14 +295,12 @@ fn a_machine_that_is_behind_has_the_image_written_once_more_when_it_caught_up() 
     stays_at_rest(&mut lab);
 
     caught_up(&mut lab);
-    lab.tick();
+    lab.tick_ok();
     assert_ne!(lab.pages(), with_the_feed);
     assert!(!owes_the_compaction(&lab));
     stays_at_rest(&mut lab);
 }
 
-/// The Owner's archive carries the lines that stand, and they leave the copy it is brought into as well. The act that
-/// brings it in, which is no arrival, names no row of the receipts it brings either.
 #[test]
 fn the_lines_that_come_in_with_an_archive_leave_too() {
     let mut pair = Pair::new().with_lines(100);
@@ -337,7 +313,8 @@ fn the_lines_that_come_in_with_an_archive_leave_too() {
     let real: Vec<ReceiptLine> = stay.filter(|line| !names_a_receipt(line)).collect();
     assert!(real.iter().any(|line| line.kind == KIND_RECORD));
     for _ in 0..3 {
-        copy.tick(pair.lab.next(), TickBudget::default());
+        let report = copy.tick(pair.lab.next(), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
     }
     assert_eq!(left_over(&copy), 0);
     let still = lines(&copy, &TABLE_RECEIPT_LINE_HERE);

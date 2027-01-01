@@ -1,6 +1,5 @@
-//! A vault from before the Owner's reads stopped being recorded holds a record, and a line of a receipt that names it,
-//! for every held row each of those reads gave. Its ticks let them go, a page a tick, and the tick that takes the last
-//! one compacts the store, whose size is what this is about.
+//! Older vaults keep a record and a receipt line for each owner read.
+//! Compaction must wait until the last page of both tables is clean.
 
 use crate::laboratory::*;
 use core_gate::commit::ReceiptLine;
@@ -11,7 +10,6 @@ use core_rows::scope::Moment;
 use core_rows::store::{Batch, Row, RowKey};
 use std::collections::BTreeMap;
 
-/// No tick takes out more rows than this.
 const PAGE: usize = 4_096;
 const RECORDS: usize = 5_000;
 
@@ -21,25 +19,23 @@ fn is_left_over(key: &RowKey, row: &Row) -> bool {
         || line && row.read::<ReceiptLine>().unwrap().key.table == TABLE_OWNER_ACCESS
 }
 
-/// How many rows are left over, and every other row.
-fn rows(lab: &Lab) -> (usize, BTreeMap<RowKey, Row>) {
-    let rows = lab.rows();
-    let all = rows.raw_rows().map(|(key, row)| (key.clone(), row.clone()));
-    let (left, others): (Vec<_>, BTreeMap<_, _>) = all.fold(
-        (Vec::new(), BTreeMap::new()),
-        |(mut left, mut others), (key, row)| {
-            match is_left_over(&key, &row) {
-                true => left.push(key),
-                false => drop(others.insert(key, row)),
-            }
-            (left, others)
-        },
-    );
-    (left.len(), others)
+fn obsolete(lab: &Lab) -> usize {
+    lab.rows()
+        .raw_rows()
+        .filter(|(key, row)| is_left_over(key, row))
+        .count()
+}
+
+fn retained(lab: &Lab) -> BTreeMap<RowKey, Row> {
+    lab.rows()
+        .raw_rows()
+        .filter(|(key, row)| !is_left_over(key, row))
+        .collect()
 }
 
 fn lived_in() -> Lab {
     let mut lab = Lab::rooted();
+    lab.tick_ok();
     for day in 0..5 {
         let mut batch = Batch::new();
         for n in 0..RECORDS / 5 {
@@ -59,18 +55,19 @@ fn lived_in() -> Lab {
 #[test]
 fn fifty_thousand_records_and_their_lines_leave_a_page_a_tick_and_the_last_tick_compacts() {
     let mut lab = lived_in();
-    let (stood, others) = rows(&lab);
+    let stood = obsolete(&lab);
+    let others = retained(&lab);
     assert_eq!(stood, 2 * RECORDS, "a record and a line for each");
     lab = lab.reopen();
     let (mut left, mut ticks, before) = (stood, 0, lab.pages());
     while left > 0 {
-        // Stopped halfway, the next open goes on with what is left.
         if ticks == 1 {
             lab = lab.reopen();
+            assert_eq!(obsolete(&lab), left);
         }
-        let more = lab.tick().more;
+        let more = lab.tick_ok().more;
         ticks += 1;
-        let now = rows(&lab).0;
+        let now = obsolete(&lab);
         assert!(left - now <= PAGE, "{} rows in one tick", left - now);
         assert!(more || now == 0, "the host is told to tick again at once");
         assert!(now == 0 || lab.pages() == before, "none while a row stands");
@@ -80,12 +77,11 @@ fn fifty_thousand_records_and_their_lines_leave_a_page_a_tick_and_the_last_tick_
     assert!(ticks > 1);
     let after = lab.pages();
     assert_ne!(after, before, "the tick that took the last row compacted");
-    let still = rows(&lab).1;
+    let still = retained(&lab);
     let as_it_was = |(key, row): (&RowKey, &Row)| still.get(key) == Some(row);
     assert!(others.iter().all(as_it_was), "every other row is as it was");
-    // At rest a tick writes nothing.
-    while lab.tick().more {}
+    lab.rest();
     let (seq, rest) = (lab.gate.seq(), lab.pages());
-    lab.tick();
+    lab.tick_ok();
     assert_eq!((lab.gate.seq(), lab.pages()), (seq, rest));
 }

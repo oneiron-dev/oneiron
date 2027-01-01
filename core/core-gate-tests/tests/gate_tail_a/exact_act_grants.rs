@@ -1,5 +1,5 @@
-//! A body may insist on the exact Grants its act stands on (`CoreCalls::expect_grants`): asked for and not met, at the
-//! entry or at the write, nothing lands; not asked for, another Grant that gives the power is as good.
+//! A pack can bind an act to its original grant IDs. Without that request, a replacement
+//! grant with the same power suffices, including when the act resumes after a hold.
 
 use crate::laboratory::*;
 use core_base::fingerprint::Id;
@@ -9,17 +9,15 @@ use core_gate::call::{call_across_change, read_held, resume_held};
 use core_gate::core_body::part_b::grant::{GIVE, TAKE_BACK};
 use core_gate::open::vault_place;
 use core_gate::words::POWER_ENDED;
-use core_gate::{CallAnswer, CallReq, Gate};
+use core_gate::{CallAnswer, Gate};
 use core_grant::fold::TakeBack;
 use core_rows::store::{Row, View};
-use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
 const PROBE: Name = Name::new("probe");
 const WRITE: Name = Name::new("probe.write");
 const ITEM: Name = Name::new("probe.item");
 
-/// The Grants the body asks for, in order; `None`: it does not ask.
 type Expected = Arc<Mutex<Option<Vec<Id>>>>;
 
 fn vault() -> (Lab, Expected) {
@@ -38,7 +36,6 @@ fn vault() -> (Lab, Expected) {
     (Lab::with_packs(vec![pack]), expected)
 }
 
-/// The act landed under exactly these Grants (`Some`), or was refused and left the row as it was.
 #[track_caller]
 fn check(lab: &Lab, answer: CallAnswer, before: &Option<Row>, under: Option<&[Id]>) {
     let now = lab.rows().get(&item(&ITEM));
@@ -52,12 +49,6 @@ fn check(lab: &Lab, answer: CallAnswer, before: &Option<Row>, under: Option<&[Id
             assert_eq!(now, *before);
         }
     }
-}
-
-/// The Owner's call, not proved yet.
-fn ready(lab: &mut Lab, verb: Name, args: &impl Serialize) -> CallReq {
-    let frame = lab.frame(&verb, encode(args), vault_place());
-    lab.request(verb, frame, vault_place())
 }
 
 #[test]
@@ -86,9 +77,9 @@ fn basis_is_opt_in() {
         let both = [owner, standing.0];
         ask(insists.then_some(&both));
         let before = lab.rows().get(&item(&ITEM));
-        let mut take = ready(&mut lab, TAKE_BACK, &TakeBack { grant: standing });
-        let mut give = ready(&mut lab, GIVE, &grant_of(member, &[WRITE]));
-        let mut req = ready(&mut lab, WRITE, &());
+        let mut take = lab.request_at(TAKE_BACK, &TakeBack { grant: standing }, vault_place());
+        let mut give = lab.request_at(GIVE, &grant_of(member, &[WRITE]), vault_place());
+        let mut req = lab.request_at(WRITE, &(), vault_place());
         req.for_whom = Some(member);
         let t = lab.next();
         for req in [&mut take, &mut give, &mut req] {
@@ -114,7 +105,7 @@ fn held_basis_is_not_exchangeable() {
         let before = lab.rows().get(&item(&ITEM));
         *expected.lock().unwrap() = None;
         let held = held(lab.call(&mina, WRITE, &())).0;
-        assert_eq!(read_held(&lab.rows(), &held).unwrap().0.under, [grant.0]);
+        assert_eq!(lab.pending(held).under, [grant.0]);
         if replaced {
             lab.take_back(grant);
             grant = lab.give(mina.holder(), &[WRITE]);

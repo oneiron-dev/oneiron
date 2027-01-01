@@ -1,11 +1,10 @@
-//! A device hand-over: a sign-in (or a device) of the Owner's asks for one more key, and the first other device of
-//! his that approves performs it with its own signature. What is asked stays as it was filed, and settles once.
+//! Only one other owner device can approve a handover, using its own signature.
 
 use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::ask::{KIND_HANDOVER, handover_key, read_handover};
 use core_checkin::words::*;
-use core_checkin::{AskId, AskState, ProofKind, Reply, Settlement, read_ask};
+use core_checkin::{AskId, AskState, ProofKind, Reply, Settlement};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, HANDOVER, HandoverTarget};
 use core_gate::core_body::part_b::people::REMOVE_KEY;
 use core_gate::open::vault_place;
@@ -13,8 +12,7 @@ use core_people::acts::{KIND_KEY_ENROLLED, KeyClass, KeyEnrolment};
 use core_rows::store::{Batch, Draft};
 use core_vault::log;
 
-/// A hand-over to `new` asked for by `by`: the approval of it.
-fn file(lab: &mut Lab, by: Option<&Device>, new: &Device) -> AnswerArgs {
+fn request_handover(lab: &mut Lab, by: Option<&Device>, new: &Device) -> AnswerArgs {
     let args = new.handover(&lab.gate);
     let ask: AskId = lab.read(by, HANDOVER, &args);
     AnswerArgs {
@@ -30,7 +28,6 @@ fn not_taken(lab: &mut Lab, by: Option<&Device>, answer: &AnswerArgs, word: Name
     assert_eq!(refused(lab.call(by, ANSWER, answer)).word, word);
 }
 
-/// The devices whose signature enrolled this one.
 fn enrolled_by(lab: &Lab, new: &Device) -> Vec<core_secret::PublicKey> {
     let acts = log::acts(&lab.rows()).into_iter();
     let of_new = |act: &core_vault::SignedAct| {
@@ -46,7 +43,7 @@ fn owner_does_handover() {
     let a = lab.first_owner_key();
     let [b, c, d, e] = [(); 4].map(|_| Device::new(lab.owner));
 
-    let approve = file(&mut lab, OWNER, &b);
+    let approve = request_handover(&mut lab, OWNER, &b);
     assert!(lab.asks(OWNER).is_empty(), "a sign-in may not confirm it");
     let target = HandoverTarget {
         person: lab.owner,
@@ -67,34 +64,28 @@ fn owner_does_handover() {
     let other = with(|x| x.effect = id("another effect"));
     not_taken(&mut lab, Some(&a), &other, OTHER_EFFECT);
 
-    let frame = lab.frame(&ANSWER, encode(&approve), vault_place());
-    let req = lab.request(ANSWER, frame, vault_place());
-    let settled: Option<Settlement> = decode(&done(lab.tell(&a, &req)).0);
+    let req = lab.request_at(ANSWER, &approve, vault_place());
+    let settled: Option<Settlement> = done_as(lab.tell(&a, &req));
     assert_eq!(settled.as_ref().unwrap().by, [lab.owner]);
-    assert_eq!(
-        decode::<Option<Settlement>>(&done(lab.tell(&a, &req)).0),
-        settled
-    );
+    assert_eq!(done_as::<Option<Settlement>>(lab.tell(&a, &req)), settled);
     assert_eq!(enrolled_by(&lab, &b), [a.public()]);
     assert_eq!(lab.key_stands(&b), Some(true));
 
-    // Two devices race: the first that commits wins, not the first that was asked to sign.
-    let approve = file(&mut lab, OWNER, &c);
-    let frame = lab.frame(&ANSWER, encode(&approve), vault_place());
-    let req = lab.request(ANSWER, frame, vault_place());
+    // B commits while A is still signing.
+    let approve = request_handover(&mut lab, OWNER, &c);
+    let req = lab.request_at(ANSWER, &approve, vault_place());
     let signed = lab.signed_in_advance(&a, &req);
     done(lab.call(&b, ANSWER, &approve));
     lab.gate.hand_signed_acts(req.call, signed);
     assert_eq!(refused(lab.tell(&a, &req)).word, ALREADY_SETTLED);
     assert_eq!(enrolled_by(&lab, &c), [b.public()]);
 
-    // The device that asks does not answer itself.
-    let approve = file(&mut lab, Some(&a), &d);
+    let approve = request_handover(&mut lab, Some(&a), &d);
     not_taken(&mut lab, Some(&a), &approve, OWN_ASK);
     done(lab.call(&b, ANSWER, &approve));
     assert_eq!(enrolled_by(&lab, &d), [b.public()]);
 
-    let mut deny = file(&mut lab, OWNER, &e);
+    let mut deny = request_handover(&mut lab, OWNER, &e);
     deny.reply = Reply::Deny;
     done(lab.call(&b, ANSWER, &deny));
     deny.reply = Reply::ApproveOnce;
@@ -102,12 +93,14 @@ fn owner_does_handover() {
     assert_eq!(lab.key_stands(&e), None);
 
     lab = lab.reopen();
-    assert!(lab.tick().refused.is_empty());
+    lab.tick_ok();
     not_taken(&mut lab, Some(&b), &approve, ALREADY_SETTLED);
-    let row = read_ask(&lab.rows(), approve.ask).unwrap().0;
-    assert_eq!(row.state, AskState::Spent);
-    assert!(read_handover(&lab.rows(), approve.ask).is_err());
-    assert_eq!(enrolled_by(&lab, &d).len(), 1);
+    assert_eq!(lab.ask_row(approve.ask).state, AskState::Spent);
+    assert_eq!(
+        read_handover(&lab.rows(), approve.ask).unwrap_err().word,
+        NO_SUCH_ASK
+    );
+    assert_eq!(enrolled_by(&lab, &d), [b.public()]);
 }
 
 #[test]
@@ -115,9 +108,9 @@ fn tampered_stored_handover_request_is_refused_without_enrolling() {
     let mut lab = Lab::hosted();
     let a = lab.first_owner_key();
     let [new, attacker] = [(); 2].map(|_| Device::new(lab.owner));
-    let approve = file(&mut lab, OWNER, &new);
+    let approve = request_handover(&mut lab, OWNER, &new);
     let filed = read_handover(&lab.rows(), approve.ask).unwrap().0;
-    let other = file(&mut lab, OWNER, &attacker);
+    let other = request_handover(&mut lab, OWNER, &attacker);
     let other = read_handover(&lab.rows(), other.ask).unwrap().0;
     let mut bad = [filed.clone(), filed.clone(), filed];
     bad[0].frame = other.frame;
