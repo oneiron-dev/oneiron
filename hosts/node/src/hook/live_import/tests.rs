@@ -1,5 +1,3 @@
-//! What holds of every log, whoever wrote it: its pieces make it again to the byte, whatever the door says of how far
-//! it came, and it is told whose it is by the rules the import of a folder has.
 use super::*;
 use proofs_host::native::StandInDoor;
 use proptest::prelude::*;
@@ -55,17 +53,6 @@ fn recovery_can_only_wait_until_the_original_start_deadline() {
 }
 
 #[test]
-fn live_import_limit_reuses_hooks_resolved_start_deadline() {
-    let door = StandInDoor::new(|_, _| Value::Null);
-    let hook = Hook::for_test(door.door.clone());
-    let resolved = Duration::from_millis(180_000);
-    hook.known_deadline.set(Some(resolved));
-
-    assert_eq!(limit(&hook), resolved);
-    assert!(door.heard().is_empty());
-}
-
-#[test]
 fn without_a_start_deadline_the_setting_read_gets_the_full_usual_wait() {
     let clock = host_door_client::ManualClock::default();
     let _entered = clock.enter();
@@ -75,10 +62,13 @@ fn without_a_start_deadline_the_setting_read_gets_the_full_usual_wait() {
         }
         json!({"result": {"answer": "done", "output": {"value": {"Int": 60_000}}}})
     });
-    assert_eq!(
-        limit(&Hook::for_test(door.door.clone())),
-        Duration::from_secs(60)
-    );
+    let hook = Hook::for_test(door.door.clone());
+    let resolved = Duration::from_secs(180);
+    hook.known_deadline.set(Some(resolved));
+    assert_eq!(limit(&hook), resolved);
+    assert!(door.heard().is_empty());
+    hook.known_deadline.set(None);
+    assert_eq!(limit(&hook), Duration::from_secs(60));
 }
 
 proptest! {
@@ -123,7 +113,6 @@ proptest! {
     }
 }
 
-/// An answer that goes no further acknowledges nothing, though it names a session, and is not asked for ever.
 #[test]
 fn a_door_that_stays_at_a_byte_has_not_taken_the_log() {
     for (stays, asks) in [(0, 1), (4, 2)] {
@@ -201,7 +190,6 @@ fn a_log_says_whose_it_is() {
     }
 }
 
-/// A log that the vault does not take is tried less and less often, and never left.
 #[test]
 fn a_log_that_is_not_taken_waits_longer_each_time() {
     let waits = |misses: u32, seconds: u64| {
@@ -219,22 +207,6 @@ fn a_log_that_is_not_taken_waits_longer_each_time() {
     assert!(waits(u32::MAX, 4 * 3_600) && !waits(u32::MAX, 5 * 3_600));
 }
 
-/// A turn is owed until the session names it, once, and what names it is not owed again by a later hook.
-#[test]
-fn a_turn_is_owed_once() {
-    let mut mark = Mark::default();
-    mark.owe("r", "t1");
-    mark.owe("r", "t1");
-    mark.owe("r", "");
-    assert_eq!(mark.links.len(), 1);
-    mark.bound.push(mark.links.remove(0));
-    mark.owe("r", "t1");
-    assert!(!mark.owes());
-    mark.owe("r", "t2");
-    assert!(mark.owes());
-}
-
-/// The project a seat's work is joined by is its place's own, and a place in no one project gives none.
 #[test]
 fn the_project_is_the_places_own() {
     let one = json!({"world": "01", "project": {"One": "02"}}).to_string();
@@ -330,22 +302,35 @@ fn a_carried_log_acknowledgement_names_a_session_or_a_valid_offset() {
         );
     }
 }
-/// Turn digests match concatenated parts byte-for-byte regardless of how Talk splits messages.
 #[test]
-fn turn_digest_matches_concatenated_parts() {
-    let parts = vec![
-        "[oneiron.exchange/1]\nexternal text 3:ask".to_string(),
-        "\nlead text 4:said\nend 15:\nseat end: c / m".to_string(),
+fn a_turn_is_owed_once() {
+    let parts = [
+        "[oneiron.exchange/1]\nexternal text 3:ask".to_owned(),
+        "\nlead text 4:said\nend 15:\nseat end: c / m".to_owned(),
     ];
-    let joined = parts.concat();
-    assert_eq!(turn_digest(&parts), turn_digest_str(&joined));
-    assert_ne!(turn_digest(&parts), turn_digest_str(&format!("{joined}!")));
+    let entry = UnsureTurn {
+        room: "r".into(),
+        digest: Some(turn_digest(&parts)),
+    };
+    let turn = |id: &str, text: String| json!({"turn": id, "messages": [{"text": text}]});
+    let page = json!({"output": {"turns": [
+        turn("different", format!("{}!", parts.concat())), turn("t1", parts.concat()),
+    ]}});
+    let mut work = Work::default();
+    work.mark.owe("r", "");
+    for _ in 0..2 {
+        work.match_unsure_page(&entry, &page, None);
+    }
+    assert_eq!(work.mark.links.len(), 1);
+    assert_eq!(work.mark.links[0].turn, "t1");
+    work.mark.bound.push(work.mark.links.remove(0));
+    work.match_unsure_page(&entry, &page, None);
+    assert!(!work.mark.owes());
+    work.mark.owe("r", "t2");
+    assert!(work.mark.owes());
 }
 
 proptest! {
-    /// Every mark state obeys back-off, 7-day expiry, settled cleanup, and A3 gating: no carried
-    /// or absent mark lives past WAITED_DAYS, no backed-off mark is due, and no open-turn mark is
-    /// removed by session-log expiry.
     #[test]
     fn every_mark_state_obeys_expiry_backoff_and_exit_rules(
         location in 0_u8..3,        // 0 = carried, 1 = local absent, 2 = local present

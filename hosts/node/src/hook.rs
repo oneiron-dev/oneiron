@@ -8214,7 +8214,6 @@ mod tests {
         json!({"turn": "t", "end": "Complete", "row": {"author": "me", "at": 1}, "messages": messages.collect::<Vec<_>>()})
     }
 
-    /// A key folder whose sessions noted these writes.
     fn noted(sessions: &[(&str, &str)]) -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(folder.path().join(SESSIONS)).unwrap();
@@ -8224,8 +8223,6 @@ mod tests {
         folder
     }
 
-    /// The seat's runner and model are safe for one line each; a swap is told once, at the first start of another session
-    /// whose opening before it names another pair.
     #[test]
     fn seat_swap_only_on_the_first_start_with_a_changed_pair() {
         for (runner, model, pair) in [
@@ -8270,8 +8267,6 @@ mod tests {
         );
     }
 
-    /// An end goes on with the turn its own session opened, or with one that no session opened and that names its asks; it
-    /// adds what was said, what it wrote and its seat, and does not ask again.
     #[test]
     fn an_end_goes_on_only_with_a_turn_of_its_own_session() {
         let opened = |session| opening_text(0, &[], session, "r / m", "", "read page 3");
@@ -8316,56 +8311,44 @@ mod tests {
     }
 
     #[test]
-    fn a_handovers_one_line_ends_with_the_call_that_reads_it() {
-        let note = json!({"note": "h1", "title": "carried HANDOVER.md\n(of the quay)"});
-        let (part, named) = Handover::line(&note);
+    fn a_handovers_one_line_holds_its_number_alone_in_the_model_view() {
+        let id = "ab".repeat(33);
+        let listed =
+            |note: &str| json!([{"note": note, "title": "carried HANDOVER.md\n(of the quay)"}]);
+        let note = listed(&id);
+        view::open(Some("model"));
+        let answer = json!({"result": {"output": note, "model_output": listed("no7")}});
+        view::heard("notes.list", &answer);
+        let (part, named) = Handover::line(&note[0]);
+        let read = r#"memory.read_document_at {"document":{"entity":"no7","fork":null},"at":null}"#;
+        let full = read.replace("no7", &id);
         assert_eq!((part.lines, part.first.lines().count()), (1, 1));
-        let head = "- note h1: \"carried HANDOVER.md (of the quay)\" (";
-        assert!(part.first.starts_with(head), "{}", part.first);
-        let read = r#"memory.read_document_at {"document":{"entity":"h1","fork":null},"at":null}"#;
-        assert!(part.first.ends_with(&format!(": {read}")), "{}", part.first);
-        assert_eq!(part.call, format!("{READ_AGAIN}{read}"));
-        // The same read a part shown whole names, whatever the order its fields are printed in.
-        let asked = |call: &str| {
+        assert!(part.first.starts_with(&format!("- note {id}: ")));
+        assert!(part.first.ends_with(&format!(": {full}")));
+        assert_eq!(part.call, format!("{READ_AGAIN}{full}"));
+        let whole = Part::document("", 1, String::new(), &note[0]["note"], None);
+        let args = |call: &str| {
             let (_, args) = call.rsplit_once("memory.read_document_at ").unwrap();
             serde_json::from_str::<Value>(args).unwrap()
         };
-        let whole = Part::document("", 1, String::new(), &note["note"], None);
-        assert_eq!(asked(&part.call), asked(&whole.call));
-        assert!(!named.contains(" lines"), "{named}");
-    }
+        assert_eq!(args(&whole.call), args(&part.call));
+        assert!(named.contains(&id) && !named.contains(" lines"), "{named}");
 
-    /// In the model view the line gives the note's number in both of its places and the title once, so the call is run
-    /// as it stands there too; the opening the start posts names the note by its full id in every view.
-    #[test]
-    fn a_handovers_one_line_holds_its_number_alone_in_the_model_view() {
-        view::open(Some("model"));
-        let id = "ab".repeat(33);
-        let listed = |note: &str| json!([{"note": note, "title": "carried HANDOVER.md"}]);
-        let (full, shown) = (listed(&id), listed("no7"));
-        let answer = json!({"result": {"output": &full, "model_output": shown}});
-        view::heard("notes.list", &answer);
-        let (part, named) = Handover::line(&full[0]);
         let mut opening = view::Opening::default();
         let line = opening.line(&part.first);
         assert!(
-            line.starts_with("- note no7: \"carried HANDOVER.md\" ("),
+            line.starts_with("- note no7: \"carried HANDOVER.md (of the quay)\" ("),
             "{line}"
         );
-        let read = r#"memory.read_document_at {"document":{"entity":"no7","fork":null},"at":null}"#;
         assert!(line.ends_with(&format!(": {read}")), "{line}");
         assert!(!line.contains(&id), "{line}");
-        // The line has given the title: a head that comes after it says the number alone, and the same call.
         assert_eq!(
             opening.part(&part.name, &part.call),
             format!("the one line of the handover carried for you, note no7{READ_AGAIN}{read}")
         );
-        assert!(part.first.contains(&id) && named.contains(&id), "{named}");
         view::open(None);
     }
 
-    /// The newest ask and the last words of a transcript are kept; one that could not be read is said to be unread, and is
-    /// no empty answer.
     #[test]
     fn a_transcript_that_could_not_be_read_is_no_empty_answer() {
         assert_eq!(
@@ -8417,8 +8400,6 @@ mod tests {
         assert_eq!(unkept(&turn(&[&asks_so])), None);
     }
 
-    /// The turns the move carried from outside are counted by kind, the asks to the seat named newest first within the
-    /// block's characters, and one call reads exactly them.
     #[test]
     fn carried_outside_turns_are_counted_and_capped() {
         let carried = |first: String| {
@@ -8467,8 +8448,6 @@ mod tests {
         assert!(outside_block("r1", &json!({"turns": [turns[0], turns[10]]})).is_none());
     }
 
-    /// The answers since the person's newest kept turn that ended, newest first, each shown whole with what it answers; what
-    /// one start read back is kept for the next, of one person.
     #[test]
     fn answers_stand_until_a_kept_turn_of_the_person_ends() {
         let said = |id: &str, author: &str, end: &str, text: &str| json!({"turn": id, "row": {"author": author, "at": 1, "addressed_to": ["me"]}, "end": end, "messages": [{"text": text}]});
@@ -8539,8 +8518,6 @@ mod tests {
         assert!(answer_shown(folder, "01ab") && answer_file(folder, "../x").is_none());
     }
 
-    /// Of a task tried before, a start shows the kept result whole with its check and the reason it was set aside; `none`
-    /// shows nothing and `history` every try's words too. With no kept result it shows the state the newest try left.
     #[test]
     fn the_state_an_earlier_try_left_is_shown_whole_or_the_kept_result_with_its_check() {
         let mut seen = json!({"output": {
@@ -8592,44 +8569,31 @@ mod tests {
         assert!(left_lines(&json!({"output": {"tries": [{"attempt": "t1", "number": 1, "by": "p-a", "ended": null}]}})).is_empty());
     }
 
-    /// A create and an edit in place are writes of the session that made them; a read and a refused call are none.
     #[test]
-    fn a_session_notes_its_edit_and_not_its_read() {
+    fn an_end_whose_session_noted_writes_books_those_alone() {
+        let door = format!("{DOOR_SESSION}42-abcdef");
+        let folder = noted(&[(&door, "n-door\n")]);
         let done = json!({"result": {"answer": "done", "output": {"note": "n-made"}}});
         let refused = json!({"result": {"answer": "refused"}});
         let edit = Some(r#"{"entity":"n-p","offset":0,"remove":0,"insert":"x"}"#);
         let read = Some(r#"{"document":{"entity":"n-p","fork":null},"at":null}"#);
-        for (verb, args, answer, written) in [
-            ("notes.create", None, &done, Some("n-made")),
-            ("memory.edit_document", edit, &done, Some("n-p")),
-            ("memory.edit_document", edit, &refused, None),
-            ("memory.read_document_at", read, &done, None),
+        for (session, verb, args, answer) in [
+            ("alpha", "notes.create", None, &done),
+            ("beta", "memory.edit_document", edit, &done),
+            ("gamma", "memory.edit_document", edit, &refused),
+            ("gamma", "memory.read_document_at", read, &done),
         ] {
-            assert_eq!(session_written(verb, args, answer).as_deref(), written);
+            note_write_of(folder.path(), session, verb, args, answer);
         }
-        let folder = noted(&[]);
-        note_write_of(folder.path(), "delta", "memory.edit_document", edit, &done);
-        assert!(bookable_taking(Some(folder.path()), Some("delta"), &[]).books("n-p"));
-    }
-
-    /// An end books the writes its session noted, and none of another named session's; a session that noted none, or no
-    /// session, books what nobody noted and what the door noted for it.
-    #[test]
-    fn an_end_whose_session_noted_writes_books_those_alone() {
-        let door = format!("{DOOR_SESSION}42-abcdef");
-        let folder = noted(&[
-            ("alpha", "n-alpha\n"),
-            ("beta", "n-beta\n"),
-            (&door, "n-door\n"),
-        ]);
         for (session, books) in [
-            (Some("alpha"), "n-alpha"),
+            (Some("alpha"), "n-made"),
+            (Some("beta"), "n-p"),
             (Some("gamma"), "n-door n-unnoted"),
             (None, "n-door n-unnoted"),
             (Some(door.as_str()), "n-door"),
         ] {
             let end = bookable_taking(Some(folder.path()), session, &[]);
-            let booked = ["n-alpha", "n-beta", "n-door", "n-unnoted"]
+            let booked = ["n-made", "n-p", "n-door", "n-unnoted"]
                 .into_iter()
                 .filter(|note| end.books(note));
             assert_eq!(booked.collect::<Vec<_>>().join(" "), books, "{session:?}");
@@ -8637,8 +8601,6 @@ mod tests {
         assert!(bookable_taking(None, Some("alpha"), &[]).books("n-anything"));
     }
 
-    /// An end with no open turn names the writes of its own session; with no session, those of its asks' starts and of the
-    /// door's starts that are no longer open.
     #[test]
     fn an_end_without_a_start_names_its_sessions_writes() {
         let (gone, live) = (
@@ -8679,8 +8641,6 @@ mod tests {
         assert!(opened_at_door(&door) && !opened_at_door(&wrote));
     }
 
-    /// The room is read as headers: an opening and an end that was not kept are told by the header alone, and a turn whose
-    /// text was cut is read whole only where the cut text holds a word of the task.
     #[test]
     fn a_page_of_headers_tells_what_a_start_may_show_without_the_bodies() {
         let header = |turn: &str, at: u64, end: &str, first: &str| json!({"room": "r", "turn": turn, "at": at, "seat": "me", "end": end, "follows": null, "messages": [{"order": 0, "bytes": 70000, "shown": first.len(), "text": first}]});
@@ -8713,7 +8673,6 @@ mod tests {
         );
         assert_eq!(newest_headers_args("r", 64), format!("{args}:0}}"));
         assert_eq!(turn_args("r", &json!("t1")), r#"{"room":"r","turn":"t1"}"#);
-        // A slice of a plan shows what the whole plan would.
         for plan in [
             "mile ".repeat(400),
             " \n".repeat(900) + &"word ".repeat(300),
@@ -8776,7 +8735,6 @@ mod tests {
         }
     }
 
-    /// Where a person stands: every note of the kind that its newest turn wrote.
     #[test]
     fn where_a_person_stands_is_every_note_of_the_kind_its_newest_turn_wrote() {
         let own = [400, 390, 200].map(|written| json!({"note": written, "written": written}));
@@ -8878,8 +8836,6 @@ mod tests {
         assert_eq!(plain.parts[0].text, prose);
     }
 
-    /// A start that names no session leaves a mark of its asks, under which the kit's server finds it and notes its writes;
-    /// the end of the same asks takes it away. A mark alone opened no turn.
     #[test]
     fn a_start_with_no_session_is_marked_and_its_end_takes_the_mark() {
         let folder = noted(&[("beta", "n-beta\n"), ("w", "n-1\n")]);
@@ -9035,7 +8991,6 @@ mod tests {
         mark_line(folder, "gamma", &format!("{TOOK}{door}"));
         mark_closed(folder, &door);
         assert!(!still_open(folder, &door));
-        // A later start may have taken the mark to close it.
         let gamma = open_file(folder, "gamma");
         for rename in [false, true] {
             if rename {
@@ -9054,8 +9009,6 @@ mod tests {
         assert!(doors_taken(folder, None, Some("another task")).is_empty());
     }
 
-    /// A long start names its whole length and each of its parts, with the call that reads it again, inside the characters a
-    /// harness shows, and ends with its length; its parts tile it. A short one stands as it is.
     #[test]
     fn a_long_start_names_its_length_and_parts_and_ends_with_the_mark() {
         let short = vec![
@@ -9337,10 +9290,8 @@ mod tests {
             "12/1"
         );
         assert_eq!(harness_in(&processes, kinds(&[Harness])), "11/1");
-        // Runners alone: none read.
         let runners: &[Ancestor] = &[Runner, Runner, Runner, Runner, Runner];
         assert_eq!(harness_in(&processes, kinds(runners)), "-");
-        // This test's own process is no sshd.
         if cfg!(target_os = "linux") {
             assert!(!sshd(&lineage().remove(0)));
         } else {
@@ -9423,7 +9374,6 @@ mod tests {
         }
     }
 
-    /// The lines a mark names its harness and its scope by: a named harness says so; a scope stands when named.
     #[test]
     fn a_marks_harness_and_scope_lines_say_how_it_was_named() {
         let processes = vec!["123/4".to_owned()];
@@ -9435,7 +9385,6 @@ mod tests {
             named.lines("s1", &processes),
             format!("{HARNESS}4242/7\n{HARNESS_SOURCE}{EXPLICIT}\n{SCOPE_LINE}work\n")
         );
-        // A door's own start names no harness, but its scope.
         assert_eq!(
             named.lines(&format!("{DOOR_SESSION}x"), &processes),
             format!("{SCOPE_LINE}work\n")
@@ -9476,7 +9425,6 @@ mod tests {
         assert_eq!(mark_scope(&mark(0, "")), DEFAULT_SCOPE);
         assert_eq!(mark_scope(&mark(0, &format!("{SCOPE_LINE}work\n"))), "work");
         assert_eq!(own_scope(), DEFAULT_SCOPE);
-        // The parse of a mark is the same with the new lines as without.
         let old = resumed::OpenMark::parse(&mark(0, "room r\n")).unwrap();
         let new = resumed::OpenMark::parse(&mark(
             0,
@@ -9484,7 +9432,6 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(old, new);
-        // Inferred: in the grace until its moment is HARNESS_GONE_GRACE_SECONDS old.
         assert!(in_grace(&mark(0, ""), now));
         assert!(in_grace(&mark(HARNESS_GONE_GRACE_SECONDS - 5, ""), now));
         assert!(!in_grace(&mark(HARNESS_GONE_GRACE_SECONDS + 1, ""), now));
@@ -9494,12 +9441,10 @@ mod tests {
         for line in ["far sshd", "far 10.0.0.7 4001", "-"] {
             assert!(!in_grace(&far(line), now), "{line}");
         }
-        // Named: never in the grace; its harness is gone, and so is its turn.
         let named = mark(0, &format!("{HARNESS_SOURCE}{EXPLICIT}\n"));
         assert!(!in_grace(&named, now));
         assert!(harness_gone_on(&named, Some(0), here).is_some());
         assert!(harness_named(&named) && !harness_named(&mark(0, "")));
-        // The lines the start writes are no processes of it and stand among a mark's other lines.
         assert!(resumed::is_mark_meta(&format!("{SCOPE_LINE}work")));
         assert!(resumed::is_mark_meta(&format!(
             "{HARNESS_SOURCE}{EXPLICIT}"
@@ -9756,17 +9701,12 @@ mod tests {
         );
     }
 
-    /// How long the recall of a late start takes: longer than the start has for it.
     const LATE: Duration = Duration::from_millis(stream::DEFAULT_MS + 1_000);
-    /// How long the door takes to refuse a post that another's turn came before.
     const REFUSES: Duration = Duration::from_secs(4);
 
-    /// A start of the session `s2` in the room `r1`, and what it asked its door after the recall.
     struct Started {
         hook: Hook,
-        /// It holds the key folder.
         _door: StandInDoor,
-        /// Each request: its verbs, and how long the start would have waited for its answer.
         asked: Vec<(String, Option<Duration>)>,
     }
 
@@ -9791,7 +9731,6 @@ mod tests {
                     let args = &call["args"];
                     let kind = args["kind"].as_str().unwrap_or_default();
                     let output = match call["verb"].as_str().unwrap() {
-                        // The recall alone asks for it.
                         "pack.list_catalogue" => {
                             clock.advance(recall);
                             json!({"packs": [{"name": "codemode", "state": "Active"}]})
@@ -9887,7 +9826,6 @@ mod tests {
                     }
                 }
 
-                // A subsequent start can post beside its plan until recall runs out of time.
                 let beside_plan = format!("memory.read_document_at {POST}");
                 for (recall, request) in [(Duration::ZERO, &*beside_plan), (LATE, POST)] {
                     let later = Started::after(recall, Value::Null, |hook| {

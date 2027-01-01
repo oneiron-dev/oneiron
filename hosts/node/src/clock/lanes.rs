@@ -1061,11 +1061,19 @@ mod tests {
         };
         let other = Place::whole_world(id("other"));
         let set: RoomSet = serde_json::from_value(json!({
+            "member": true,
             "worlds": [other.world],
-            "rooms": [{"room": id("local"), "place": project}, {"room": id("away"), "place": other}]
+            "rooms": [
+                {"room": id("local"), "place": project},
+                {"room": id("away"), "place": other, "gate":"mentions-and-owner"}
+            ]
         }))
         .unwrap();
         assert_eq!(set.worlds, [other.world.to_hex()]);
+        assert!(set.member && set.rooms[0].gate.is_none());
+        let gate = set.rooms[1].gate.unwrap();
+        assert_eq!(gate, LaneGate::MentionsAndOwner);
+        assert_eq!(gate.wire(), "mentions_and_owner");
         let local = lane_profile(p, &set.rooms[0], None).lane_of.unwrap();
         assert!(!local.all_worlds);
         assert!(json!(local).get("all_worlds").is_none());
@@ -1081,19 +1089,30 @@ mod tests {
         let room = Place::whole_world(id("away"));
         let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
         let mut p = lane_profile(&seat.profile, &lane, None);
-        let decide = serde_json::from_value(json!({})).unwrap();
+        let decide: Decide = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(decide.fallback, DecideFallback::OwnerWakes);
+        assert!(serde_json::from_value::<Decide>(json!({"rolle": "x"})).is_err());
         let ping = serde_json::from_value(json!({"turn": id("turn")})).unwrap();
         let answer =
             |word: &str| json!({"answer": "done", "output": {"parts": [{"Text": {"text": word}}]}});
+        let refused = json!({"answer": "refused", "output": answer("WAKE")["output"]});
+        let empty = json!({"answer": "done", "output": {}});
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        };
         let cases = [
-            (answer("WAKE"), Word::Wake),
-            (
-                json!({"answer": "refused", "output": answer("WAKE")["output"]}),
-                Word::Quiet,
-            ),
-            (json!({"answer": "done", "output": {}}), Word::Quiet),
+            (answer("WAKE"), Some(Word::Wake), false),
+            (answer("**Wake** - the owner asks"), Some(Word::Wake), false),
+            (answer("  quiet."), Some(Word::Quiet), false),
+            (answer("I think WAKE"), None, false),
+            (answer(""), None, false),
+            (answer("wakeful"), None, false),
+            (refused, Some(Word::Quiet), true),
+            (empty, Some(Word::Quiet), true),
         ];
-        for (i, (first, expected)) in cases.into_iter().enumerate() {
+        for (i, (first, expected, fallback)) in cases.into_iter().enumerate() {
             p.seats = p.seats.with_file_name(format!("decide-{i}"));
             let door = TestDoor::open(&p.seats, move |verb, call| {
                 let result = match verb {
@@ -1106,27 +1125,24 @@ mod tests {
                 };
                 Some(json!({"result": result}))
             });
-            assert_eq!(
-                ask(&p, &decide, std::slice::from_ref(&ping)),
-                Some(expected)
-            );
+            let earliest = now() + DECIDE_WITHIN;
+            assert_eq!(ask(&p, &decide, std::slice::from_ref(&ping)), expected);
             let turns = door.told("talk.read.turn");
             assert_eq!(turns.len(), 1);
             assert_eq!(turns[0]["place"], json!(room));
             assert_eq!(turns[0]["args"]["room"], p.room);
             let calls = door.told("model.generate.unkept");
             assert_eq!(calls[0]["place"], json!(home));
-            assert!(
-                calls[0]["args"]["messages"]
-                    .to_string()
-                    .contains("room words")
-            );
-            if expected == Word::Wake {
-                assert_eq!(calls.len(), 1);
-            } else {
-                assert_eq!(calls.len(), 2);
+            let args = &calls[0]["args"];
+            assert_eq!(args["bind"]["Role"], "choose");
+            assert!(args["messages"].to_string().contains("room words"));
+            let deadline = Duration::from_millis(args["deadline"].as_u64().unwrap());
+            assert!(deadline.as_millis() >= earliest.as_millis());
+            assert!(deadline <= now() + DECIDE_WITHIN);
+            assert_eq!(calls.len(), if fallback { 2 } else { 1 });
+            if fallback {
                 assert_eq!(calls[1]["place"], json!(room));
-                assert_eq!(calls[1]["args"], calls[0]["args"]);
+                assert_eq!(&calls[1]["args"], args);
             }
         }
     }
@@ -1143,7 +1159,11 @@ mod tests {
             ..other
         };
         let lead = p.lead.clone();
+        let offline = Place::whole_world(id("unavailable"));
         let door = TestDoor::open(&p.seats, move |verb, call| {
+            if call["place"] == json!(offline) {
+                return Some(json!({"error": {"data": {"word": "unavailable"}}}));
+            }
             let output = match verb {
                 "scope.read_rooms" if call["place"] == json!(home) => json!([
                     {"room": id("a"), "place": home, "in_now": true, "kind": "direct"},
@@ -1187,49 +1207,13 @@ mod tests {
         );
         assert_eq!(read(true, &[]), rooms[..1]);
         assert_eq!(read(false, &worlds), rooms[..1]);
+        assert_eq!(read(true, &[offline.world, home.world]), rooms[..1]);
+        p.place = offline;
+        assert_eq!(standing(&p), None);
         let calls = door.told("scope.read_rooms");
         let places: Vec<_> = calls.iter().map(|call| call["place"].clone()).collect();
-        assert_eq!(places, [home, other, home, home].map(|place| json!(place)));
-    }
-
-    #[test]
-    fn only_failure_of_the_primary_world_loses_the_membership_read() {
-        let seat = Seat::new("");
-        let mut p = seat.profile.clone();
-        let home = p.place;
-        let other = Place::whole_world(id("unavailable"));
-        p.seats = p.seats.with_file_name("membership");
-        p.rooms = Some(
-            serde_json::from_value(json!({
-                "member": true, "worlds": [other.world, home.world]
-            }))
-            .unwrap(),
-        );
-        let door = TestDoor::open(&p.seats, move |_, call| {
-            if call["place"] != json!(home) {
-                return Some(json!({"error": {"data": {"word": "unavailable"}}}));
-            }
-            let room = json!({"room": id("room"), "in_now": true, "place": home});
-            Some(json!({"result": {"answer": "done", "output": [room]}}))
-        });
-        assert_eq!(standing(&p).unwrap()[0].place, Some(home));
-        p.place = other;
-        assert_eq!(standing(&p), None);
-        assert_eq!(door.told("scope.read_rooms").len(), 3);
-    }
-
-    #[test]
-    fn the_first_word_decides() {
-        for (text, expected) in [
-            ("WAKE", Some(true)),
-            ("  quiet.", Some(false)),
-            ("**Wake** - the owner asks", Some(true)),
-            ("I think WAKE", None),
-            ("", None),
-            ("wakeful", None),
-        ] {
-            assert_eq!(word_of(text), expected, "{text:?}");
-        }
+        let order = [home, other, home, home, home, offline, offline];
+        assert_eq!(places, order.map(|place| json!(place)));
     }
 
     #[test]
@@ -1237,24 +1221,6 @@ mod tests {
         for (exits, seconds) in [(0, 5), (1, 10), (5, 160), (6, 300), (40, 300)] {
             assert_eq!(pause(exits), Duration::from_secs(seconds));
         }
-    }
-
-    #[test]
-    fn gates_read_and_write_their_words() {
-        let gate: LaneGate = serde_json::from_value(json!("mentions-and-owner")).unwrap();
-        assert_eq!(
-            (gate, gate.wire()),
-            (LaneGate::MentionsAndOwner, "mentions_and_owner")
-        );
-        let decide: Decide = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(
-            (decide.role.as_str(), decide.fallback),
-            ("choose", DecideFallback::OwnerWakes)
-        );
-        assert!(serde_json::from_value::<Decide>(json!({"rolle": "x"})).is_err());
-        let set: RoomSet =
-            serde_json::from_value(json!({"member": true, "rooms": [{"room": "ab"}]})).unwrap();
-        assert!(set.member && set.rooms[0].gate.is_none());
     }
 
     #[test]
@@ -1271,16 +1237,6 @@ mod tests {
         assert_eq!(admitted.len(), MAX_ADMITTED);
         assert!(!admitted.contains_key("turn-000"));
         assert!(admitted.contains_key(&format!("turn-{:03}", MAX_ADMITTED + 4)));
-    }
-
-    #[test]
-    fn the_decision_deadline_is_absolute_unix_time() {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let earliest = now() + DECIDE_WITHIN;
-        let deadline = Duration::from_millis(decide_deadline_ms());
-        assert!(deadline.as_millis() >= earliest.as_millis());
-        assert!(deadline <= now() + DECIDE_WITHIN);
     }
 
     #[test]

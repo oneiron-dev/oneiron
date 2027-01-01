@@ -660,52 +660,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sealed_image_cli_restore_over_live_blobs_respects_erase_and_missing_blob_fails_closed() {
-        let mut vault = Vault::open(Default::default());
-        let lost = vault.keep_record("lost", log_place());
-        let erased = vault.keep_record("erased", log_place());
-        vault.close();
-        let (data, keys) = (vault.machine.data(), vault.machine.keys());
-        let file = vault.machine.folder().join("saved");
-        bind_bytes(
-            &vault.machine,
-            &[(Some(&lost), b"return"), (Some(&erased), b"forget")],
-        );
-        let kept = BlobHash::of(b"return");
-        let gone = BlobHash::of(b"forget");
-        write_backup(&data, &keys, &file, false, &[]).unwrap();
-        vault.reopen();
-        vault.erase(&erased, log_place());
-        vault.close();
-        {
-            let (store, mut writer) = vault.machine.closed_store_with_writer();
-            writer
-                .apply(Change {
-                    expects: vec![],
-                    ops: vec![Op::Delete { key: lost.clone() }],
-                })
-                .unwrap();
-            assert_eq!(store.blob(&kept).unwrap(), None);
-            assert_eq!(store.blob(&gone).unwrap(), None);
-        }
-        let taken = restore_backup(&data, &keys, &file, true, &[]).unwrap();
-        assert_eq!(taken["blobs_taken"], 1);
-        {
-            let store = vault.machine.closed_store();
-            assert!(store.snapshot().get(&lost).is_some());
-            assert_eq!(store.blobs_of_row(&lost), vec![kept]);
-            assert_eq!(store.blob(&kept).unwrap(), Some(b"return".to_vec()));
-            assert!(store.snapshot().get(&erased).is_none());
-            assert_eq!(store.blob(&gone).unwrap(), None);
-            assert_eq!(store.blob_uses(&gone), 0);
-        }
-        fs::remove_file(data.join("blobs").join(kept.to_hex())).unwrap();
-        let missing = vault.machine.folder().join("missing");
-        assert!(write_backup(&data, &keys, &missing, false, &[]).is_err());
-        assert!(!missing.exists());
-    }
-
     fn copy_folder_files(from: &Path, to: &Path) {
         fs::create_dir(to).unwrap();
         for entry in fs::read_dir(from).unwrap() {
@@ -729,8 +683,19 @@ mod tests {
             let mut vault = Vault::open(Default::default());
             let lost = vault.keep_record("orchard", log_place());
             let erased = vault.keep_record("harvest", log_place());
+            vault.close();
+            bind_bytes(
+                &vault.machine,
+                &[(Some(&lost), b"return"), (Some(&erased), b"forget")],
+            );
+            let kept = BlobHash::of(b"return");
+            let gone = BlobHash::of(b"forget");
+            vault.reopen();
             let original = vault.host().gate().standing().vault;
             let before = vault.host().gate().store_snapshot();
+            let prior_acts = log::acts(&before).len();
+            let [orchard, harvest] = [&lost, &erased].map(|key| before.get(key).unwrap());
+            drop(before);
             let (data, keys) = (vault.machine.data(), vault.machine.keys());
             let folder = vault.machine.folder().to_owned();
             let file = folder.join("saved");
@@ -753,6 +718,7 @@ mod tests {
             }
             let saved = write_backup(&data, &keys, &file, !served, &[]).unwrap();
             assert_eq!(saved["form"], "Backup");
+            assert_eq!(saved["blobs"], 2);
             assert!(saved["seq"].as_u64().unwrap() > 0);
             assert_eq!(
                 fs::metadata(&file).unwrap().permissions().mode() & 0o777,
@@ -776,7 +742,7 @@ mod tests {
             vault.let_in("Jo", None);
             vault.erase(&erased, log_place());
             let acts = log::acts(&vault.host().gate().store_snapshot());
-            assert!(acts.len() > log::acts(&before).len());
+            assert!(acts.len() > prior_acts);
             for (with, word) in [
                 (&keys, "secret.keystore_locked"),
                 (&copied, "store.writer_locked"),
@@ -790,27 +756,34 @@ mod tests {
             opening.keys = copied.clone();
             let empty = restore_backup(&opening.data, &copied, &file, false, &[]).unwrap();
             assert_eq!(empty["mode"], "empty");
+            assert_eq!(empty["blobs_taken"], 2);
             assert_eq!(sealed(), prior);
             let host = proofs_host::open(opening);
             assert!(host.gate().standing().rooted);
             assert_eq!(host.gate().standing().vault, original);
             let restored = host.gate().store_snapshot();
-            for (key, text) in [(&lost, "orchard"), (&erased, "harvest")] {
-                let row = restored.get(key);
-                assert_eq!(row, before.get(key));
-                assert_eq!(row.unwrap().read::<RecordBody>().unwrap().text, text);
+            for (key, expected, text) in
+                [(&lost, &orchard, "orchard"), (&erased, &harvest, "harvest")]
+            {
+                let row = restored.get(key).unwrap();
+                assert_eq!(&row, expected);
+                assert_eq!(row.read::<RecordBody>().unwrap().text, text);
             }
+            assert_eq!(restored.blobs_of_row(&lost), vec![kept]);
+            assert_eq!(restored.blobs_of_row(&erased), vec![gone]);
             assert!(restored.get(&later).is_none());
             host.close();
 
             {
-                let (_, mut writer) = vault.machine.closed_store_with_writer();
+                let (store, mut writer) = vault.machine.closed_store_with_writer();
                 writer
                     .apply(Change {
                         expects: vec![],
                         ops: vec![Op::Delete { key: lost.clone() }],
                     })
                     .unwrap();
+                assert_eq!(store.blob(&kept).unwrap(), None);
+                assert_eq!(store.blob(&gone).unwrap(), None);
                 refused(
                     restore_backup(&data, &keys, &file, true, &[]),
                     "store.writer_locked",
@@ -858,13 +831,25 @@ mod tests {
             let with = if served { &keys } else { &copied };
             let over = restore_backup(&data, with, &file, true, &[]).unwrap();
             assert_eq!(over["mode"], "over_live");
+            assert_eq!(over["blobs_taken"], 1);
             assert_eq!(sealed(), prior);
             vault.reopen();
             let view = vault.host().gate().store_snapshot();
-            assert_eq!(view.get(&lost), before.get(&lost));
+            assert_eq!(view.get(&lost), Some(orchard));
             assert!(view.get(&erased).is_none());
             assert!(view.get(&later).is_some());
             assert!(acts.iter().all(|a| log::in_log(&view, &a.id())));
+            assert_eq!(view.blobs_of_row(&lost), vec![kept]);
+            vault.close();
+            {
+                let store = vault.machine.closed_store();
+                assert_eq!(store.blob(&kept).unwrap(), Some(b"return".to_vec()));
+                assert_eq!(store.blob(&gone).unwrap(), None);
+                assert_eq!(store.blob_uses(&gone), 0);
+            }
+            fs::remove_file(data.join("blobs").join(kept.to_hex())).unwrap();
+            assert!(write_backup(&data, &keys, &missing, false, &[]).is_err());
+            assert!(!missing.exists());
         }
     }
 }
