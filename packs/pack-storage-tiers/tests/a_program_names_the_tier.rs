@@ -1,799 +1,656 @@
-//! A program names the tier of a thing, and the thing MOVES (objective 52, piece A1 of the cut: a large file moves).
-//! The Gate's mover, a step of its tick, walks the rows that use large files, asks the port `store.tier_of` of each
-//! page, and the Store moves each file it is told of: packed in pieces before the seal, each copy an entry of the
-//! journal's list, written, read back and hashed, switched in the list, and only then the old bytes removed. The
-//! files are real ones of a small pack of the laboratory (`proofs_host::large_files`), in a real, rooted vault.
+mod common;
 
-use core_gate::core_body::part_a::memory::{
-    PUT_RECORD, PutRecordInput, READ_ROW, SEARCH, SearchHit, SearchQuery, SeenRow,
-};
+use common::*;
+use core_gate::core_body::part_a::memory::{READ_ROW, SEARCH, SearchHit, SearchQuery, SeenRow};
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{Source, TABLE_RECORD};
-use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::memory::TABLE_RECORD;
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{BlobHash, Change, Op, RowKey, View};
 use core_pack_api::tier_of::{Pair, Spot};
-use pack_storage_tiers::forms::{Pin, PinDropped, PinOn, PinPut, Rule};
-use pack_storage_tiers::tiers::{COOL, Tier, Tiers, WARM, zstd};
+use pack_storage_tiers::forms::{PinDropped, PinOn, Rule};
+use pack_storage_tiers::tiers::{COLD, COOL, Tier, Tiers, WARM, zstd};
 use pack_storage_tiers::{keys, verbs, words};
-use proofs_host::large_files::{StopAfter, copies, filing};
+use proofs_host::copies::CopySeen;
+use proofs_host::large_files::{FolderSeen, StopAfter, copies, filing};
 use proofs_host::texts::{SEEK, Seek, seeking};
-use proofs_host::{Build, MovedByHand, Vault, decode, done, log_place};
-use std::collections::{BTreeMap, BTreeSet};
+use proofs_host::{Build, MovedByHand, Vault, decode, done, log_place, refused};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// The fuel of one step of a guest: a policy over a page of these tests ends in a few million units, and a program
-/// that never ends is stopped here.
-const FUEL: u64 = 100_000_000;
-const KIB: u64 = 1024;
-const HOUR: u64 = 60 * 60 * 1000;
+const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
+const OLD: u64 = 91 * DAY;
+const COMMON: &str = "fenwillow";
+const TWINS: u64 = 40;
 
-/// A vault with Code Mode and its JavaScript, the pack, and the laboratory's pack of large files, installed;
-/// reversible work asks nobody.
-fn vault() -> Vault {
-    vault_with(Build::default())
-}
-
-/// The vault of [`vault()`], built from `build` with those packs: a pack `build` holds already is the caller's to
-/// install.
 fn vault_with(build: Build) -> Vault {
-    let (code_mode, storage) = (
-        pack_code_mode::declaration(),
-        pack_storage_tiers::declaration(),
-    );
-    let (files, files_body) = filing();
-    let build = build
-        .with_pack(code_mode.clone(), pack_code_mode::body())
-        .with_pack(storage.clone(), pack_storage_tiers::body())
-        .with_pack(files.clone(), files_body)
-        .with_javascript(FUEL);
-    let mut v = Vault::open(build);
-    v.install(&code_mode);
-    v.install(&storage);
+    let (files, body) = filing();
+    let mut v = storage(build.with_pack(files.clone(), body));
     v.install(&files);
     v.never_ask_for_reversible_work();
     v
 }
-
-/// The pairs a file at `tier` is kept at, as the shipped tiers say.
-fn at(tier: &str) -> Vec<Pair> {
-    Tiers::shipped().pairs(tier, false)
+fn vault() -> Vault {
+    vault_with(Build::default())
 }
 
-/// The bytes of a large file, a megabyte and a half: a block of 200 KiB that no packing makes smaller, again and
-/// again. A piece of 64 KiB (warm) holds no part of it twice and is kept as long as it is; a piece of a megabyte
-/// (cool) holds the block five times and packs to little more than one. `seed` tells one file from another.
-fn film(seed: u64) -> Vec<u8> {
+// Long repeated blocks reward larger compression windows.
+fn sequence(seed: u64) -> impl Iterator<Item = u64> {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut next = || {
+    std::iter::repeat_with(move || {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        (state >> 24) as u8
-    };
-    let block: Vec<u8> = (0..200 * KIB).map(|_| next()).collect();
+        state >> 24
+    })
+}
+
+fn film(seed: u64) -> Vec<u8> {
+    let block: Vec<_> = sequence(seed)
+        .take(200 * KIB as usize)
+        .map(|n| n as u8)
+        .collect();
     block
-        .iter()
-        .copied()
+        .into_iter()
         .cycle()
         .take(1536 * KIB as usize)
         .collect()
 }
 
-/// The mover's walk goes round once: a round begins an hour after the open and an hour after the round before
-/// it, on the vault's clock, and a round of these tests is one page.
-fn round(v: &mut Vault) {
-    v.tick_after(HOUR);
-    v.tick_after(HOUR);
-    v.tick_after(1000);
-}
-
-/// The pairs the open vault's Store keeps the file at, and the bytes its copies take in the folder.
-fn kept(v: &mut Vault, hash: &BlobHash) -> (Vec<Pair>, u64) {
-    v.file_kept(hash).expect("a row uses the file")
-}
-
-fn pin(v: &mut Vault, on: PinOn, rule: Rule) -> PinPut {
-    v.owner(verbs::PIN_PUT, &Pin { on, rule }, log_place())
-}
-
-/// Keeps `text` as a `memory.record` at `place`, as a board block's program is kept, and makes it the Owner's
-/// policy (the Setting `storage.policy`).
-fn policy(v: &mut Vault, text: &str, place: Place) {
-    let put = PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: text.to_owned(),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: Vec::new(),
-        occurred: None,
-    };
-    let frame = ActInput {
-        place: Some(place),
-        args: postcard::to_allocvec(&put).expect("put record encodes"),
-        ..ActInput::default()
-    };
-    let (bytes, _) = done(v.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD);
-    let key: RowKey = decode(&bytes);
-    let record = Id::from_stored(&key.key).expect("a record's key is its id");
-    v.put_setting(keys::POLICY, Value::Text(record.to_hex()));
-}
-
-#[test]
-fn a_large_file_goes_cool_takes_less_disk_and_opens_the_same_bytes() {
-    let mut v = vault();
-    let bytes = film(1);
-    let (_, hash) = v.file("film", &bytes, log_place());
-    // As it was staged: one file under its hash, sealed whole, at no tier.
-    let seen = v.folder_seen();
-    assert_eq!(seen.staged, [hash.to_hex()]);
-    assert!(seen.files_of_pieces().is_empty());
-
-    // A thing at no tier is told warm: the mover packs it in pieces of 64 KiB, an entry of the journal's list, and
-    // the staged file goes.
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    let (pairs, warm_bytes) = kept(&mut v, &hash);
-    assert_eq!(pairs, at(WARM));
-    let seen = v.folder_seen();
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    let warm_files = seen.files_of_pieces();
-    assert_eq!(warm_files.len(), 1);
-    assert_eq!(seen.large_bytes(&v.machine.data()), warm_bytes);
-    assert!(seen.nothing_left_over());
-    assert_eq!(v.open_file("film", log_place()), bytes);
-
-    // Unused past the 90 days of `storage.cool_after_days`, the shipped policy names it cool: packed harder in
-    // pieces of a megabyte, it takes less of the disk, the warm file is gone, and it opens to the same bytes.
-    v.machine.later(91 * DAY);
-    round(&mut v);
-    let (pairs, cool_bytes) = kept(&mut v, &hash);
-    assert_eq!(pairs, at(COOL));
-    assert!(
-        cool_bytes * 2 < warm_bytes,
-        "cool {cool_bytes}, warm {warm_bytes}"
-    );
-    let seen = v.folder_seen();
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    let cool_files = seen.files_of_pieces();
-    assert_eq!(cool_files.len(), 1);
-    assert_ne!(cool_files, warm_files);
-    assert_eq!(seen.large_bytes(&v.machine.data()), cool_bytes);
-    assert!(seen.nothing_left_over());
-    assert_eq!(v.open_file("film", log_place()), bytes);
-
-    // At the tier it is told, nothing moves again.
-    round(&mut v);
-    assert_eq!(v.folder_seen().files_of_pieces(), cool_files);
-}
-
-#[test]
-fn the_owners_own_tier_and_a_pin_warm_work_with_no_change_of_code() {
-    let mut v = vault();
-    let (shelved, pinned, left) = (film(2), film(3), film(4));
-    let (shelf_key, shelf_hash) = v.file("shelved", &shelved, log_place());
-    let (pin_key, pin_hash) = v.file("pinned", &pinned, log_place());
-    let (_, left_hash) = v.file("left", &left, log_place());
-
-    // The Owner adds a tier of his own name to the Setting, a packing no shipped tier has, and pins one file to it
-    // and one to warm.
-    let shelf = Tier {
-        name: "shelf".into(),
-        pairs: vec![Pair {
-            packing: zstd(12, 256 * KIB, false),
-            spot: Spot::Folder,
-        }],
-    };
-    let mut tiers = Tiers::shipped();
-    tiers.list.push(shelf.clone());
-    v.put_setting(keys::TIERS, tiers.to_value());
-    pin(
-        &mut v,
-        PinOn::Thing(shelf_key),
-        Rule::At(shelf.name.clone()),
-    );
-    pin(&mut v, PinOn::Thing(pin_key), Rule::At(WARM.into()));
-
-    // All three unused past the age: the policy names each cool, and the pins stand over it.
-    v.machine.later(91 * DAY);
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &shelf_hash).0, shelf.pairs);
-    assert_eq!(kept(&mut v, &pin_hash).0, at(WARM));
-    assert_eq!(kept(&mut v, &left_hash).0, at(COOL));
-    // The same after the vault is opened again and the walk went round again: each file as its list entry says.
-    v.reopen();
-    round(&mut v);
-    assert_eq!(kept(&mut v, &shelf_hash).0, shelf.pairs);
-    assert_eq!(kept(&mut v, &pin_hash).0, at(WARM));
-    assert_eq!(kept(&mut v, &left_hash).0, at(COOL));
-    assert_eq!(v.open_file("shelved", log_place()), shelved);
-    assert_eq!(v.open_file("pinned", log_place()), pinned);
-    assert_eq!(v.open_file("left", log_place()), left);
-    let seen = v.folder_seen();
-    assert_eq!(seen.files_of_pieces().len(), 3);
-    assert!(seen.staged.is_empty() && seen.nothing_left_over());
-}
-
-#[test]
-fn a_policy_that_fails_or_never_ends_moves_nothing_and_loses_nothing() {
-    let mut v = vault();
-    let (moved, staged) = (film(5), film(6));
-    let (_, moved_hash) = v.file("moved", &moved, log_place());
-    round(&mut v);
-    assert_eq!(kept(&mut v, &moved_hash).0, at(WARM));
-    // A second file, still as it was staged, when the Owner's policy begins to fail.
-    let (_, staged_hash) = v.file("staged", &staged, log_place());
-    let before = (kept(&mut v, &moved_hash), kept(&mut v, &staged_hash));
-    let files_before = v.folder_seen();
-
-    for program in ["throw new Error('no tier today');", "while (true) {}"] {
-        policy(&mut v, program, log_place());
-        // Both files unused past the age: a policy that ran would name them cool.
-        v.machine.later(91 * DAY);
-        round(&mut v);
-        let refused = v.tiers_last_refused().expect(program);
-        assert_eq!(refused.word, words::POLICY_FAILED, "{program}: {refused:?}");
-        let now = (kept(&mut v, &moved_hash), kept(&mut v, &staged_hash));
-        assert_eq!(now, before, "{program}");
-        assert_eq!(v.open_file("moved", log_place()), moved, "{program}");
-        assert_eq!(v.open_file("staged", log_place()), staged, "{program}");
-        let files = v.folder_seen();
-        assert_eq!(files.files_of_pieces(), files_before.files_of_pieces());
-        assert_eq!(files.staged, files_before.staged, "{program}");
-        assert!(files.nothing_left_over(), "{program}");
-    }
-
-    // A policy that ends is asked at the next round, and the files move as it says.
-    let all_cool = "const asked = JSON.parse(input); \
-                    finish(JSON.stringify(asked.things.map((thing) => [thing.n, 'cool'])));";
-    policy(&mut v, all_cool, log_place());
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &moved_hash).0, at(COOL));
-    assert_eq!(kept(&mut v, &staged_hash).0, at(COOL));
-    assert_eq!(v.open_file("moved", log_place()), moved);
-    assert_eq!(v.open_file("staged", log_place()), staged);
-}
-
-#[test]
-fn a_move_stopped_at_any_step_still_has_all_it_had_before_the_switch() {
-    let mut v = vault();
-    let bytes = film(7);
-    let (_, hash) = v.file("film", &bytes, log_place());
-    round(&mut v);
-    assert_eq!(kept(&mut v, &hash).0, at(WARM));
-    let now = Moment(v.now());
-    v.close();
-
-    // The Store's one way to move, at the Store's own door, on files that stop it after a named step: 1 the move
-    // begun, 2 and 3 the new copy written under a temporary name, 4 in place under its name and read back, 5 the
-    // journal with the new list written beside the old, 6 THE SWITCH (the new journal in place), 7 the old bytes
-    // removed.
-    let (cool, warm) = (copies(&at(COOL)), copies(&at(WARM)));
-    for step in 1..=7 {
-        let (store, mut w) = v.machine.closed_store_writing();
-        let before = store.large_kept(&hash).expect("the file is kept");
-        assert!(w.stop_after_compaction_step(step), "step {step}");
-        let stopped = w.move_large(&hash, &cool, now);
-        assert!(stopped.is_err(), "step {step}: {stopped:?}");
-        drop((store, w));
-
-        // The machine starts again: every byte is there, at the pairs before the switch or at those after it.
-        let (store, mut w) = v.machine.closed_store_writing();
-        let read = store.blob(&hash).expect("the file reads");
-        assert!(read.as_deref() == Some(&bytes[..]), "step {step}");
-        let after = store.large_kept(&hash).expect("the file is kept");
-        let pairs: Vec<_> = after.copies.iter().map(|copy| copy.pair).collect();
-        if step < 6 {
-            assert_eq!(after, before, "step {step}");
-        } else {
-            assert_eq!(pairs, cool, "step {step}");
-            // Back to warm for the next step, by the same way, not stopped.
-            w.move_large(&hash, &warm, now).expect("the move back");
-        }
-        drop((store, w));
-        // Nothing of the move cut short lies in the folder: one file of pieces, and no other.
-        let seen = v.machine.folder_seen();
-        assert_eq!(seen.files_of_pieces().len(), 1, "step {step}");
-        assert!(seen.staged.is_empty(), "step {step}: {:?}", seen.staged);
-        assert!(seen.nothing_left_over(), "step {step}");
-    }
-    v.reopen();
-    assert_eq!(kept(&mut v, &hash).0, at(WARM));
-    assert_eq!(v.open_file("film", log_place()), bytes);
-}
-
-#[test]
-fn an_erase_of_a_cool_large_file_leaves_it_in_no_piece_and_no_file() {
-    let mut v = vault();
-    let (bytes, other) = (film(8), film(9));
-    let (key, hash) = v.file("film", &bytes, log_place());
-    let (_, other_hash) = v.file("other", &other, log_place());
-    v.machine.later(91 * DAY);
-    round(&mut v);
-    assert_eq!(kept(&mut v, &hash).0, at(COOL));
-    assert_eq!(kept(&mut v, &other_hash).0, at(COOL));
-    let (needle, other_needle) = (&bytes[..64], &other[..64]);
-    let seen = v.folder_seen();
-    assert_eq!(seen.files_of_pieces().len(), 2);
-    assert!(seen.unpacked.holds(needle) && seen.unpacked.holds(other_needle));
-
-    // The Store's part of an erase, at the Store's own door: the row is deleted, its use of the bytes goes with
-    // it, and the files that held a version of it are written again without it.
-    v.close();
-    let (store, mut w) = v.machine.closed_store_writing();
-    let since = store.snapshot().seq();
-    let delete = Change {
-        expects: Vec::new(),
-        ops: vec![Op::Delete { key }],
-    };
-    w.apply(delete).expect("the row is deleted");
-    w.compact_erasing(since).expect("the erase is done");
-    assert_eq!(store.blob(&hash).expect("the Store reads"), None);
-    assert_eq!(store.large_kept(&hash), None);
-    drop((store, w));
-
-    // No file of pieces of it, no file under its hash, and no piece of the folder holds a run of its bytes; the
-    // other file is as it was.
-    let seen = v.machine.folder_seen();
-    assert_eq!(seen.files_of_pieces().len(), 1);
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    assert!(!seen.unpacked.holds(needle));
-    assert!(seen.unpacked.holds(other_needle));
-    assert!(seen.nothing_left_over());
-    v.reopen();
-    assert_eq!(v.file_kept(&hash), None);
-    assert_eq!(v.open_file("other", log_place()), other);
-    assert!(!v.folder_seen().unpacked.holds(needle));
-}
-
-#[test]
-fn a_file_an_act_opened_within_the_age_stays_and_a_file_only_the_mover_read_goes_cool() {
-    let mut v = vault();
-    let (opened, left) = (film(10), film(11));
-    let (_, opened_hash) = v.file("opened", &opened, log_place());
-    let (_, left_hash) = v.file("left", &left, log_place());
-
-    // Sixty days on the mover reads both to pack them warm, and the Owner opens one: an act that is handed it.
-    v.machine.later(60 * DAY);
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &opened_hash).0, at(WARM));
-    assert_eq!(kept(&mut v, &left_hash).0, at(WARM));
-    assert_eq!(v.open_file("opened", log_place()), opened);
-
-    // Past the 90 days since both were filed. The file only the mover read is unused for all of them and goes
-    // cool; the one the Owner opened 31 days ago stays.
-    v.machine.later(31 * DAY);
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &left_hash).0, at(COOL));
-    assert_eq!(kept(&mut v, &opened_hash).0, at(WARM));
-
-    // Its age counts from that opening, also after a close and an open: past 90 days from it, it goes cool too.
-    v.reopen();
-    v.machine.later(60 * DAY);
-    round(&mut v);
-    assert_eq!(kept(&mut v, &opened_hash).0, at(COOL));
-    assert_eq!(v.open_file("opened", log_place()), opened);
-    assert_eq!(v.open_file("left", log_place()), left);
-}
-
-/// Which of the two files of one row the Store keeps at warm.
-fn at_warm(v: &mut Vault, files: [BlobHash; 2]) -> [bool; 2] {
-    files.map(|hash| kept(v, &hash).0 == at(WARM))
-}
-
-#[test]
-fn every_large_file_of_a_row_moves_though_the_first_moved_before_the_pass_was_cut() {
-    let mut v = vault();
-    let (one, two) = (film(12), film(13));
-    // One row with two large files, both as they were staged: a thing at no tier, which is told warm.
-    let (_, one_hash) = v.file("album", &one, log_place());
-    let (_, two_hash) = v.file("album", &two, log_place());
-    let files = [one_hash, two_hash];
-    assert_eq!(at_warm(&mut v, files), [false, false]);
-
-    // The round is due, and a tick may take ONE step of its budget: the pass is cut after the first file it moves.
-    v.machine.later(2 * HOUR);
-    let mut ticks = 0;
-    while at_warm(&mut v, files) == [false, false] {
-        ticks += 1;
-        assert!(ticks <= 256, "no tick of one step reached the mover");
-        v.tick_of_steps(1000, 1);
-    }
-    assert_ne!(at_warm(&mut v, files), [true, true], "the pass was cut");
-
-    // The page is asked again: the row is not at warm while a file of it is not, and the rest of it moves.
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(at_warm(&mut v, files), [true, true]);
-    assert_eq!(v.file_bytes(&one_hash).as_deref(), Some(&one[..]));
-    assert_eq!(v.file_bytes(&two_hash).as_deref(), Some(&two[..]));
-    let seen = v.folder_seen();
-    assert_eq!(seen.files_of_pieces().len(), 2);
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    assert!(seen.nothing_left_over());
-}
-
-#[test]
-fn a_second_large_file_added_to_a_row_already_at_its_tier_moves_too() {
-    let mut v = vault();
-    // The file that is there first is also the first of the row's files in the Store's order, that of their
-    // hashes: the one a look at the row's first file alone would take for the whole row.
-    let (mut first, mut second) = (film(14), film(15));
-    if BlobHash::of(&second) < BlobHash::of(&first) {
-        std::mem::swap(&mut first, &mut second);
-    }
-    let (_, first_hash) = v.file("album", &first, log_place());
-    round(&mut v);
-    assert_eq!(kept(&mut v, &first_hash).0, at(WARM));
-    let first_files = v.folder_seen().files_of_pieces();
-    assert_eq!(first_files.len(), 1);
-
-    // A second file of the same row, as it was staged, while the first is at the tier the row is told.
-    let (_, second_hash) = v.file("album", &second, log_place());
-    assert_ne!(kept(&mut v, &second_hash).0, at(WARM));
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &second_hash).0, at(WARM));
-    assert_eq!(kept(&mut v, &first_hash).0, at(WARM));
-    assert_eq!(v.file_bytes(&first_hash).as_deref(), Some(&first[..]));
-    assert_eq!(v.file_bytes(&second_hash).as_deref(), Some(&second[..]));
-    // The first file did not move again: its file of pieces is the one it had, beside the second's.
-    let seen = v.folder_seen();
-    let files = seen.files_of_pieces();
-    assert_eq!(files.len(), 2);
-    assert!(files.contains(&first_files[0]), "{files:?}");
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    assert!(seen.nothing_left_over());
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Piece A2 of the cut: A LONG TEXT MOVES, and the word index is made again. The texts are records the Owner keeps
-// through the Gate; the mover's second walk goes over every row (`proofs_host::texts`).
-
-/// How many of the long texts of these tests hold one block of letters: the text `n` and the text `n + TWINS`.
-const TWINS: u64 = 40;
-/// A word every long text of these tests holds, and no other row of their vaults.
-const COMMON: &str = "fenwillow";
-
-/// A long text: the common word, a word of its own, and a block of `block` letters that no packing makes much
-/// smaller and that the text `TWINS` further on holds too. A page of rows holds a few texts and no block twice; a
-/// piece of a megabyte (cool) holds every text of these tests, and each block twice.
-fn long_text(n: u64, block: usize) -> String {
-    let mut state = (n % TWINS + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        char::from(b'a' + ((state >> 24) % 26) as u8)
-    };
-    let letters: String = (0..block).map(|_| next()).collect();
+fn tale(n: u64, kib: usize) -> String {
+    let letters: String = sequence(n % TWINS + 1)
+        .take(kib * KIB as usize)
+        .map(|n| char::from(b'a' + (n % 26) as u8))
+        .collect();
     format!("{COMMON} tale{n} {letters}")
 }
 
-/// The one pair a cool text is kept at, as the shipped tiers say.
-fn cool_pair() -> Pair {
-    at(COOL)[0]
+fn texts(v: &mut Vault, place: Place, count: u64) -> Vec<RowKey> {
+    (0..count)
+        .map(|n| v.keep_record(&tale(n, 6), place))
+        .collect()
 }
 
-/// The tick's compaction writes what the journal holds as files of rows.
-fn into_files(v: &mut Vault) {
+fn round(v: &mut Vault) {
+    for ms in [HOUR, HOUR, 1000] {
+        v.tick_after(ms);
+    }
+}
+
+fn move_all(v: &mut Vault) {
+    round(v);
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+}
+
+fn kept(v: &mut Vault, hash: &BlobHash) -> (Vec<Pair>, u64) {
+    v.file_kept(hash).expect("file is kept")
+}
+
+fn text(v: &mut Vault, key: &RowKey) -> (u64, Option<Pair>) {
+    v.text_kept(key).expect("text is kept")
+}
+
+fn folder(v: &mut Vault, count: usize) -> FolderSeen {
+    let seen = v.folder_seen();
+    assert_eq!(seen.files_of_pieces().len(), count);
+    assert!(seen.staged.is_empty() && seen.nothing_left_over());
+    assert_eq!(seen.unpacked.unopened, 0);
+    seen
+}
+
+fn change_tier(v: &mut Vault, name: &str, pairs: Vec<Pair>) {
+    let mut tiers = Tiers::shipped();
+    tiers
+        .list
+        .iter_mut()
+        .find(|t| t.name == name)
+        .unwrap()
+        .pairs = pairs;
+    v.put_setting(keys::TIERS, tiers.to_value());
+}
+
+fn pair(level: i32, piece: u64, one_unit: bool) -> Pair {
+    Pair {
+        packing: zstd(level, piece, one_unit),
+        spot: Spot::Folder,
+    }
+}
+
+fn two_pairs() -> Vec<Pair> {
+    vec![pair(3, 128 * KIB, false), pair(9, MIB, false)]
+}
+
+fn opened(v: &mut Vault, key: &RowKey, place: Place) -> Vec<u8> {
+    let seen: Option<SeenRow> = v.owner(READ_ROW, key, place);
+    seen.unwrap().row.body
+}
+
+fn query(words: &str, limit: u32) -> SearchQuery {
+    SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![],
+        limit,
+        inside: vec![],
+    }
+}
+
+type Hits = Vec<(RowKey, u32, Vec<u8>)>;
+
+fn found(v: &mut Vault, words: &str, limit: u32, place: Place) -> Hits {
+    let hits: Vec<SearchHit> = v.owner(SEARCH, &query(words, limit), place);
+    hits.into_iter()
+        .map(|h| (h.key, h.score.to_bits(), h.row.body))
+        .collect()
+}
+
+#[test]
+fn aging_a_file_replaces_its_pieces_once_and_preserves_every_byte() {
+    let mut v = vault();
+    let bytes = film(1);
+    let (_, hash) = v.file("film", &bytes, log_place());
+    let seen = v.folder_seen();
+    assert_eq!(seen.staged, [hash.to_hex()]);
+    assert!(seen.files_of_pieces().is_empty());
+    let mut sizes = vec![];
+    let mut files = vec![];
+    for (age, tier) in [(0, WARM), (OLD, COOL)] {
+        v.machine.later(age);
+        round(&mut v);
+        assert_eq!(v.tiers_last_refused(), None);
+        let (pairs, size) = kept(&mut v, &hash);
+        assert_eq!(pairs, at(tier));
+        let seen = folder(&mut v, 1);
+        assert_eq!(seen.large_bytes(&v.machine.data()), size);
+        assert!(v.open_file("film", log_place()) == bytes);
+        files.push(seen.files_of_pieces());
+        sizes.push(size);
+    }
+    assert!(sizes[1] * 2 < sizes[0]);
+    assert_ne!(files[0], files[1]);
+    round(&mut v);
+    assert_eq!(folder(&mut v, 1).files_of_pieces(), files[1]);
+}
+
+#[test]
+fn owner_tiers_and_pins_survive_reopen() {
+    let mut v = vault();
+    let shelf = vec![pair(12, 256 * KIB, false)];
+    let files = [
+        ("shelved", 2, shelf.clone()),
+        ("pinned", 3, at(WARM)),
+        ("left", 4, at(COOL)),
+    ]
+    .map(|(name, seed, pairs)| {
+        let bytes = film(seed);
+        let (key, hash) = v.file(name, &bytes, log_place());
+        (key, hash, name, bytes, pairs)
+    });
+    let mut tiers = Tiers::shipped();
+    tiers.list.push(Tier {
+        name: "shelf".into(),
+        pairs: shelf,
+    });
+    v.put_setting(keys::TIERS, tiers.to_value());
+    for (i, tier) in [(0, "shelf"), (1, WARM)] {
+        pin(
+            &mut v,
+            PinOn::Thing(files[i].0.clone()),
+            Rule::At(tier.into()),
+        );
+    }
+    v.machine.later(OLD);
+    for reopen in [false, true] {
+        if reopen {
+            v.reopen();
+        }
+        round(&mut v);
+        assert_eq!(v.tiers_last_refused(), None);
+        for (_, hash, name, bytes, pairs) in &files {
+            assert_eq!(&kept(&mut v, hash).0, pairs);
+            if reopen {
+                assert!(&v.open_file(name, log_place()) == bytes);
+            }
+        }
+    }
+    folder(&mut v, 3);
+}
+
+#[test]
+fn a_failed_policy_preserves_moved_and_staged_files_until_recovery() {
+    let mut v = vault();
+    let (moved, staged) = (film(5), film(6));
+    let (_, a) = v.file("moved", &moved, log_place());
+    round(&mut v);
+    assert_eq!(kept(&mut v, &a).0, at(WARM));
+    let (_, b) = v.file("staged", &staged, log_place());
+    let state = |v: &mut Vault| {
+        let files = v.folder_seen();
+        assert!(files.nothing_left_over());
+        (
+            kept(v, &a),
+            kept(v, &b),
+            files.files_of_pieces(),
+            files.staged,
+        )
+    };
+    let before = state(&mut v);
+    let check = |v: &mut Vault| {
+        assert!(v.open_file("moved", log_place()) == moved);
+        assert!(v.open_file("staged", log_place()) == staged);
+    };
+    for code in ["throw new Error('no tier today');", "while (true) {}"] {
+        policy(&mut v, code, log_place());
+        v.machine.later(OLD);
+        round(&mut v);
+        assert_eq!(v.tiers_last_refused().unwrap().word, words::POLICY_FAILED);
+        assert_eq!(state(&mut v), before);
+        check(&mut v);
+    }
+    let cool = "finish(JSON.stringify(JSON.parse(input).things.map(t=>[t.n,'cool'])))";
+    policy(&mut v, cool, log_place());
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    for hash in [a, b] {
+        assert_eq!(kept(&mut v, &hash).0, at(COOL));
+    }
+    check(&mut v);
+}
+
+#[test]
+fn only_a_read_by_an_act_resets_the_cooling_clock() {
+    let mut v = vault();
+    let (opened, left) = (film(10), film(11));
+    let (_, a) = v.file("opened", &opened, log_place());
+    let (_, b) = v.file("left", &left, log_place());
+    for (days, tiers) in [(60, [WARM, WARM]), (31, [WARM, COOL]), (60, [COOL, COOL])] {
+        v.machine.later(days * DAY);
+        round(&mut v);
+        assert_eq!(v.tiers_last_refused(), None);
+        assert_eq!([a, b].map(|hash| kept(&mut v, &hash).0), tiers.map(at));
+        if tiers == [WARM, WARM] {
+            assert!(v.open_file("opened", log_place()) == opened);
+        }
+        if days == 31 {
+            v.reopen();
+        }
+    }
+    assert!(v.open_file("opened", log_place()) == opened);
+    assert!(v.open_file("left", log_place()) == left);
+}
+
+fn interrupt_after_first(v: &mut Vault, files: [BlobHash; 2], destination: Vec<Pair>) {
+    let moved = |v: &mut Vault| files.map(|hash| kept(v, &hash).0 == destination);
+    assert_eq!(moved(v), [false, false]);
+    v.machine.later(2 * HOUR);
+    for _ in 0..256 {
+        v.tick_of_steps(1000, 1);
+        let [a, b] = moved(v);
+        if a || b {
+            assert_ne!(a, b);
+            return;
+        }
+    }
+    panic!("no tick reached the mover");
+}
+
+fn album(seed: u64) -> [Vec<u8>; 2] {
+    let mut bytes = [film(seed), film(seed + 1)];
+    bytes.sort_by_key(|b| BlobHash::of(b));
+    bytes
+}
+
+#[test]
+fn a_shared_rows_remaining_files_move_after_an_interruption_or_a_late_upload() {
+    for (seed, late) in [(12, false), (14, true)] {
+        let mut v = vault();
+        let [first, second] = album(seed);
+        let (_, a) = v.file("album", &first, log_place());
+        let initial = if late {
+            round(&mut v);
+            assert_eq!(kept(&mut v, &a).0, at(WARM));
+            folder(&mut v, 1).files_of_pieces()
+        } else {
+            vec![]
+        };
+        let (_, b) = v.file("album", &second, log_place());
+        assert_ne!(kept(&mut v, &b).0, at(WARM));
+        if !late {
+            interrupt_after_first(&mut v, [a, b], at(WARM));
+        }
+        round(&mut v);
+        assert_eq!(v.tiers_last_refused(), None);
+        for (hash, bytes) in [(a, first), (b, second)] {
+            assert_eq!(kept(&mut v, &hash).0, at(WARM));
+            assert!(v.file_bytes(&hash) == Some(bytes));
+        }
+        let files = folder(&mut v, 2).files_of_pieces();
+        assert!(initial.iter().all(|f| files.contains(f)));
+    }
+}
+
+// Journal step 6 publishes the new list. Before that point, the old
+// metadata must survive exactly, even for a sequence of interrupted moves.
+#[test]
+fn a_move_into_two_copies_stopped_at_any_step_still_has_all_it_had_before_the_switch() {
+    for (seed, pairs) in [(7, at(COOL)), (42, two_pairs())] {
+        let mut v = vault();
+        let bytes = film(seed);
+        let (_, hash) = v.file("film", &bytes, log_place());
+        let keys = texts(&mut v, log_place(), 3);
+        round(&mut v);
+        assert_eq!(kept(&mut v, &hash).0, at(WARM));
+        let now = Moment(v.now());
+        v.close();
+        let target = copies(&pairs);
+        let packings: Vec<_> = target.iter().map(|copy| copy.packing).collect();
+        for step in 1..=7 {
+            let (store, mut w) = v.machine.closed_store_writing();
+            w.compact().unwrap();
+            let before = store.large_kept(&hash).unwrap();
+            let rows: Vec<_> = keys
+                .iter()
+                .map(|key| store.snapshot().get(key).unwrap())
+                .collect();
+            let old: Vec<_> = keys
+                .iter()
+                .map(|key| store.text_kept(key).unwrap())
+                .collect();
+            assert!(old.iter().all(|t| t.away.is_none()));
+            assert!(w.stop_after_compaction_step(step));
+            assert!(w.move_large(&hash, &target, now).is_err());
+            drop((store, w));
+
+            let restart = || {
+                let (store, w) = v.machine.closed_store_writing();
+                assert!(store.blob(&hash).unwrap().as_deref() == Some(bytes.as_slice()));
+                let after = store.large_kept(&hash).unwrap();
+                if step < 6 {
+                    assert_eq!(after, before);
+                } else {
+                    assert_eq!(
+                        after.copies.iter().map(|c| c.pair).collect::<Vec<_>>(),
+                        target
+                    );
+                }
+                (store, w)
+            };
+            let (store, mut w) = restart();
+            assert!(w.stop_after_compaction_step(step));
+            let stopped = if packings.len() == 1 {
+                w.move_texts(&keys, Some(packings[0]), now)
+            } else {
+                w.move_texts_to(&keys, &packings, now)
+            };
+            assert!(stopped.is_err());
+            drop((store, w));
+
+            let (store, mut w) = restart();
+            for ((key, row), prior) in keys.iter().zip(rows).zip(old) {
+                assert_eq!(store.snapshot().get(key), Some(row), "step {step}");
+                let kept = store.text_kept(key).unwrap();
+                if step < 6 {
+                    assert_eq!(kept, prior);
+                } else {
+                    assert_eq!(
+                        kept.copies.iter().map(|c| c.pair).collect::<Vec<_>>(),
+                        target
+                    );
+                    assert_eq!(kept.files.len(), target.len());
+                    assert_eq!(kept.away.unwrap().pair, target[0]);
+                }
+            }
+            assert_eq!(store.unread_since(0), None);
+            if step >= 6 {
+                w.move_large(&hash, &copies(&at(WARM)), now).unwrap();
+                assert_eq!(w.move_texts(&keys, None, now).unwrap().moved, 3);
+            }
+            drop((store, w));
+            let seen = v.machine.folder_seen();
+            assert_eq!(seen.files_of_pieces().len(), 1);
+            assert!(seen.staged.is_empty() && seen.nothing_left_over());
+        }
+        v.reopen();
+        assert_eq!(kept(&mut v, &hash).0, at(WARM));
+        assert!(v.open_file("film", log_place()) == bytes);
+        for key in keys {
+            assert_eq!(text(&mut v, &key).1, None);
+        }
+    }
+}
+
+// Piece A2. Capture complete bodies and hit scores before changing packing.
+struct Bodies {
+    keys: Vec<RowKey>,
+    bytes: Vec<Vec<u8>>,
+    place: Place,
+}
+impl Bodies {
+    fn new(v: &mut Vault, place: Place, n: u64) -> Self {
+        let keys = texts(v, place, n);
+        let bytes = keys.iter().map(|key| opened(v, key, place)).collect();
+        Self { keys, bytes, place }
+    }
+    fn check(&self, v: &mut Vault) {
+        for (key, bytes) in self.keys.iter().zip(&self.bytes) {
+            assert_eq!(&opened(v, key, self.place), bytes);
+        }
+    }
+    fn unit(&self, v: &mut Vault) -> CopySeen {
+        let unit = v.text_copies(&self.keys[0]);
+        assert_eq!(unit.len(), 1);
+        assert!(unit[0].pair.packing.one_unit);
+        for key in &self.keys {
+            assert_eq!(v.text_copies(key), unit);
+        }
+        unit.into_iter().next().unwrap()
+    }
+}
+
+fn flush(v: &mut Vault) {
+    v.memory_of(Some(1));
+    v.memory_of(None);
+}
+
+#[test]
+fn cooled_text_uses_less_disk_and_preserves_hits_and_scores() {
+    let mut v = vault();
+    let place = log_place();
+    let keys: Vec<_> = (0..2 * TWINS)
+        .map(|n| v.keep_record(&tale(n, 5), place))
+        .collect();
+    let sample = |v: &mut Vault| [COMMON, "tale7"].map(|word| found(v, word, 100, place));
+    let before = sample(&mut v);
+    assert_eq!((before[0].len(), before[1].len()), (keys.len(), 1));
     v.put_setting(Name::new("store.compaction_threshold_bytes"), Value::Int(1));
     v.ticks(8);
-}
-
-#[test]
-fn a_long_old_text_goes_cool_takes_less_disk_and_is_found_with_the_same_hits_and_scores() {
-    let mut v = vault();
-    let texts: Vec<String> = (0..2 * TWINS)
-        .map(|n| long_text(n, 5 * KIB as usize))
-        .collect();
-    let keys: Vec<RowKey> = texts
-        .iter()
-        .map(|text| v.keep_record(text, log_place()))
-        .collect();
-    let asked = found_in(&mut v, COMMON, 100, log_place());
-    assert_eq!(asked.len(), texts.len());
-    let one = found_in(&mut v, "tale7", 100, log_place());
-    assert_eq!(one.len(), 1);
-
-    // Young, each lies in the page of its row, whatever the walk asks.
-    into_files(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        let (bytes, pair) = v.text_kept(key).expect("the text is kept");
-        assert!(bytes > 5 * KIB && pair.is_none(), "{bytes} {pair:?}");
-    }
-    // Unused past the age, each body leaves its page for the cool pieces: a megabyte a piece, zstd at level 9.
-    v.machine.later(91 * DAY);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        let (_, pair) = v.text_kept(key).expect("the text is kept");
-        assert_eq!(pair, Some(cool_pair()));
-    }
+    let check = |v: &mut Vault, expected: Option<Pair>| {
+        v.round_of_texts();
+        assert_eq!(v.tiers_last_refused(), None);
+        for key in &keys {
+            let (size, pair) = text(v, key);
+            assert!(size > 5 * KIB);
+            assert_eq!(pair, expected);
+        }
+    };
+    check(&mut v, None);
+    v.machine.later(OLD);
+    check(&mut v, Some(at(COOL)[0]));
     let cool = v.folder_seen().rows_bytes();
-
-    // The key, the place, the stamp, the kind and the words stayed: the same hits, the same scores, the same rows,
-    // also where no page and no piece is at hand (the one number of memory was a byte for a moment).
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    let cool_time = std::time::Instant::now();
-    assert_eq!(found_in(&mut v, COMMON, 100, log_place()), asked);
-    let cool_time = cool_time.elapsed();
-    assert_eq!(found_in(&mut v, "tale7", 100, log_place()), one);
-
-    // The Owner pins their kind warm: each body lies in the page of its row again, and there the same texts of
-    // the same vault take more of the disk than they took cool.
-    let seen: Option<SeenRow> = v.owner(READ_ROW, &keys[0], log_place());
-    let kind = seen.expect("the row is there").row.kind;
-    pin(&mut v, PinOn::Kind(kind), Rule::At(WARM.into()));
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        assert_eq!(v.text_kept(key).and_then(|kept| kept.1), None);
-    }
-    let warm = v.folder_seen().rows_bytes();
-    assert!(
-        cool < warm,
-        "the texts take {cool} bytes cool and {warm} in their pages"
+    flush(&mut v);
+    assert_eq!(sample(&mut v), before);
+    let row: Option<SeenRow> = v.owner(READ_ROW, &keys[0], place);
+    pin(
+        &mut v,
+        PinOn::Kind(row.unwrap().row.kind),
+        Rule::At(WARM.into()),
     );
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    let warm_time = std::time::Instant::now();
-    assert_eq!(found_in(&mut v, COMMON, 100, log_place()), asked);
-    let warm_time = warm_time.elapsed();
-    // The two measures of the hand-in, for whoever runs this test with its output shown.
-    println!("the files of rows and bodies take {cool} bytes with the texts cool, {warm} in pages");
-    println!(
-        "one question's 80 hits read back from the disk: {cool_time:?} cool, {warm_time:?} in pages"
-    );
+    check(&mut v, None);
+    assert!(cool < v.folder_seen().rows_bytes());
+    flush(&mut v);
+    assert_eq!(sample(&mut v), before);
 }
 
 #[test]
-fn opening_a_cool_text_gives_the_same_bytes_and_the_core_knows_its_tier_place_and_packing() {
+fn text_packing_and_small_body_threshold_survive_reopen() {
     let mut v = vault();
-    let keys: Vec<RowKey> = (0..3)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    let bodies: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|key| opened_in(&mut v, key, log_place()))
-        .collect();
-    v.machine.later(91 * DAY);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-
-    // By the core's own facts (no verb of the pack reports where a thing is): the pair of the file of bodies the
-    // text left its page for is the one pair of the cool tier, in the folder, zstd at level 9 in pieces of a
-    // megabyte; and the bytes of the body are those of before.
-    for (key, body) in keys.iter().zip(&bodies) {
-        let (bytes, pair) = v.text_kept(key).expect("the text is kept");
-        assert_eq!(bytes, body.len() as u64);
-        let pair = pair.expect("the body left its page");
-        assert_eq!(Tiers::shipped().at(&[pair], false).as_deref(), Some(COOL));
-        assert_eq!(pair.spot, Spot::Folder);
-        assert_eq!(pair.packing, zstd(9, 1024 * KIB, false));
-    }
-    // Opened, each gives the same bytes; and after a close and an open, where no page is at hand.
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
-    }
-    v.reopen();
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(v.text_kept(key).and_then(|kept| kept.1), Some(cool_pair()));
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
-    }
-}
-
-#[test]
-fn a_body_at_or_below_the_smallest_bytes_stays_in_its_page_and_a_pin_on_the_one_thing_moves_it() {
-    let mut v = vault();
-    let long = v.keep_record(&long_text(1, 6 * KIB as usize), log_place());
-    let at_them = v.keep_record(&long_text(2, 2 * KIB as usize), log_place());
-    let below = v.keep_record(&long_text(3, KIB as usize), log_place());
-    // The smallest bytes are the very bytes of the second text's body: at them, not above.
-    let (bytes, _) = v.text_kept(&at_them).expect("the text is kept");
+    let place = log_place();
+    let bodies = Bodies::new(&mut v, place, 3);
+    let [threshold, below] = [2, 1].map(|size| v.keep_record(&tale(size as u64 + 10, size), place));
+    let bytes = text(&mut v, &threshold).0;
     v.put_setting(keys::SMALLEST_BYTES, Value::Int(bytes as i64));
-    let bodies = [
-        opened_in(&mut v, &at_them, log_place()),
-        opened_in(&mut v, &below, log_place()),
-    ];
-
-    v.machine.later(91 * DAY);
+    let small = |v: &mut Vault| [&threshold, &below].map(|key| opened(v, key, place));
+    let before = small(&mut v);
+    v.machine.later(OLD);
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(
-        v.text_kept(&long).and_then(|kept| kept.1),
-        Some(cool_pair())
-    );
-    assert_eq!(v.text_kept(&at_them), Some((bytes, None)));
-    assert_eq!(v.text_kept(&below).and_then(|kept| kept.1), None);
-
-    // A pin on the one thing goes below the smallest bytes: that body leaves its page, the other stays.
+    let cool = pair(9, MIB, false);
+    assert_eq!(Tiers::shipped().at(&[cool], false).as_deref(), Some(COOL));
+    assert_eq!(text(&mut v, &threshold), (bytes, None));
+    assert_eq!(text(&mut v, &below).1, None);
+    for reopen in [false, true] {
+        if reopen {
+            v.reopen();
+        }
+        for (key, body) in bodies.keys.iter().zip(&bodies.bytes) {
+            assert_eq!(text(&mut v, key), (body.len() as u64, Some(cool)));
+        }
+        bodies.check(&mut v);
+    }
     pin(&mut v, PinOn::Thing(below.clone()), Rule::At(COOL.into()));
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(
-        v.text_kept(&below).and_then(|kept| kept.1),
-        Some(cool_pair())
-    );
-    assert_eq!(v.text_kept(&at_them), Some((bytes, None)));
-    assert_eq!(
-        [
-            opened_in(&mut v, &at_them, log_place()),
-            opened_in(&mut v, &below, log_place())
-        ],
-        bodies
-    );
+    assert_eq!(text(&mut v, &below).1, Some(cool));
+    assert_eq!(text(&mut v, &threshold), (bytes, None));
+    assert_eq!(small(&mut v), before);
 }
 
-#[test]
-fn the_bodies_of_a_questions_hits_are_opened_eight_at_a_time() {
-    let mut v = vault();
-    // The Owner's cool tier packs in pieces of four kibibytes: a body of six lies alone in its piece.
-    let mut tiers = Tiers::shipped();
-    for tier in tiers.list.iter_mut().filter(|tier| tier.name == COOL) {
-        tier.pairs = vec![Pair {
-            packing: zstd(9, 4 * KIB, false),
-            spot: Spot::Folder,
-        }];
-    }
-    v.put_setting(keys::TIERS, tiers.to_value());
-    let keys: Vec<RowKey> = (0..24)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    let asked = found_in(&mut v, COMMON, 24, log_place());
-    assert_eq!(asked.len(), 24);
-    // A pin on their kind: these texts go cool now, and no other row of the vault does.
-    let seen: Option<SeenRow> = v.owner(READ_ROW, &keys[0], log_place());
-    let kind = seen.expect("the row is there").row.kind;
-    pin(&mut v, PinOn::Kind(kind), Rule::At(COOL.into()));
+fn pack_separately(v: &mut Vault, keys: &[RowKey]) {
+    let packing = pair(9, 4 * KIB, false);
+    change_tier(v, COOL, vec![packing]);
+    let row: Option<SeenRow> = v.owner(READ_ROW, &keys[0], log_place());
+    pin(v, PinOn::Kind(row.unwrap().row.kind), Rule::At(COOL.into()));
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        let pair = v.text_kept(key).and_then(|kept| kept.1);
-        assert_eq!(pair.map(|pair| pair.packing), Some(zstd(9, 4 * KIB, false)));
+    for key in keys {
+        assert_eq!(text(v, key).1, Some(packing));
     }
+}
 
-    // No page and no piece is at hand (the one number of memory was a byte for a moment). One question with 24
-    // hits: their 24 pieces are asked of the disk in three asks, eight together, and the hits are those of before.
-    v.reopen();
-    v.memory_of(Some(1));
-    v.memory_of(None);
+fn disk_reads(v: &mut Vault, operation: impl FnOnce(&mut Vault)) -> (u64, u64) {
+    flush(v);
     let (pieces, asks) = v.body_pieces_asked();
-    assert_eq!(found_in(&mut v, COMMON, 24, log_place()), asked);
-    let (pieces_after, asks_after) = v.body_pieces_asked();
-    assert_eq!(
-        (pieces_after - pieces, asks_after - asks),
-        (24, 3),
-        "after the open {pieces} pieces in {asks} asks"
-    );
+    operation(v);
+    let (new_pieces, new_asks) = v.body_pieces_asked();
+    (new_pieces - pieces, new_asks - asks)
 }
 
 #[test]
-fn a_text_move_stopped_at_any_step_still_has_all_it_had_before_the_switch() {
-    let mut v = vault();
-    let keys: Vec<RowKey> = (0..3)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    let now = Moment(v.now());
-    v.close();
-    let cool = copies(&at(COOL))[0];
-
-    // The Store's one way to move a text, at the Store's own door, on files that stop it after a named step: 1 the
-    // move begun, 2 and 3 the files written under temporary names, 4 in place under their names and the new file
-    // of bodies read back, 5 the journal with the new list written beside the old, 6 THE SWITCH (the new journal
-    // in place), 7 the old files let go.
-    for step in 1..=7 {
-        let (store, mut w) = v.machine.closed_store_writing();
-        // The journal's records become a file first, not stopped: the steps that follow are the move's own.
-        w.compact().expect("the compaction");
-        let rows: Vec<_> = keys.iter().map(|key| store.snapshot().get(key)).collect();
-        let before: Vec<_> = keys.iter().map(|key| store.text_kept(key)).collect();
-        assert!(rows.iter().all(Option::is_some), "step {step}");
-        assert!(
-            before.iter().flatten().all(|kept| kept.away.is_none()),
-            "step {step}"
-        );
-        assert!(w.stop_after_compaction_step(step), "step {step}");
-        let stopped = w.move_texts(&keys, Some(cool.packing), now);
-        assert!(stopped.is_err(), "step {step}: {stopped:?}");
-        drop((store, w));
-
-        // The machine starts again: every row reads the same bytes, in its page as before the switch or in the
-        // cool file of bodies after it; never nothing.
-        let (store, mut w) = v.machine.closed_store_writing();
-        let read: Vec<_> = keys.iter().map(|key| store.snapshot().get(key)).collect();
-        assert_eq!(read, rows, "step {step}");
-        assert_eq!(store.unread_since(0), None, "step {step}");
-        let after: Vec<_> = keys.iter().map(|key| store.text_kept(key)).collect();
-        if step < 6 {
-            assert_eq!(after, before, "step {step}");
-        } else {
-            let pairs = after
-                .iter()
-                .flatten()
-                .map(|kept| kept.away.map(|copy| copy.pair));
-            assert_eq!(pairs.collect::<Vec<_>>(), [Some(cool); 3], "step {step}");
-            // Back into their pages for the next step, by the same way, not stopped.
-            let back = w.move_texts(&keys, None, now).expect("the move back");
-            assert_eq!(back.moved, 3, "step {step}");
+fn search_batches_bodies_eight_at_a_time_across_the_sixty_four_hit_boundary() {
+    for (n, limits) in [(24, &[24][..]), (160, &[80, 400][..])] {
+        let mut v = vault();
+        let keys = texts(&mut v, log_place(), n);
+        let samples: Vec<_> = limits
+            .iter()
+            .map(|&limit| found(&mut v, COMMON, limit, log_place()))
+            .collect();
+        pack_separately(&mut v, &keys);
+        v.reopen();
+        for (&limit, expected) in limits.iter().zip(samples) {
+            assert_eq!(expected.len() as u64, n.min(limit as u64));
+            let reads = disk_reads(&mut v, |v| {
+                assert_eq!(found(v, COMMON, limit, log_place()), expected)
+            });
+            let hits = expected.len() as u64;
+            assert_eq!(reads, (hits, hits.div_ceil(8)));
         }
-        drop((store, w));
-        // Nothing of the move cut short lies in the folder.
-        assert!(v.machine.folder_seen().nothing_left_over(), "step {step}");
     }
-    v.reopen();
-    for key in &keys {
-        assert_eq!(v.text_kept(key).and_then(|kept| kept.1), None);
+}
+
+fn seek(limit: u32, by_vector: bool, hit_by_hit: bool) -> Seek {
+    Seek {
+        words: COMMON.into(),
+        tables: vec![TABLE_RECORD],
+        limit,
+        by_vector,
+        hit_by_hit,
     }
 }
 
 #[test]
-fn an_erase_of_a_cool_text_leaves_it_in_no_piece_and_no_file() {
-    let mut v = vault();
-    let (text, other) = (
-        long_text(1, 6 * KIB as usize),
-        long_text(2, 6 * KIB as usize),
-    );
-    let key = v.keep_record(&text, log_place());
-    let other_key = v.keep_record(&other, log_place());
-    let other_body = opened_in(&mut v, &other_key, log_place());
-    v.machine.later(91 * DAY);
-    v.round_of_texts();
-    assert_eq!(v.text_kept(&key).and_then(|kept| kept.1), Some(cool_pair()));
-    assert_eq!(
-        v.text_kept(&other_key).and_then(|kept| kept.1),
-        Some(cool_pair())
-    );
-    let (needle, other_needle) = (
-        &text.as_bytes()[KIB as usize..][..64],
-        &other.as_bytes()[KIB as usize..][..64],
-    );
-    let seen = v.folder_seen();
-    assert!(seen.unpacked.holds(needle) && seen.unpacked.holds(other_needle));
-
-    // The Owner erases the one text, through the Gate: the row goes, and its body with it.
-    v.erase(&key, log_place());
-    assert_eq!(v.text_kept(&key), None);
-    assert!(found_in(&mut v, "tale1", 10, log_place()).is_empty());
-
-    // No piece of the folder holds a run of its bytes, in no file of rows and in no file of bodies; the other
-    // text is as it was, cool, and opens the same bytes.
-    let seen = v.folder_seen();
-    assert!(!seen.unpacked.holds(needle));
-    assert!(seen.unpacked.holds(other_needle));
-    assert!(seen.nothing_left_over());
-    assert_eq!(
-        v.text_kept(&other_key).and_then(|kept| kept.1),
-        Some(cool_pair())
-    );
-    assert_eq!(opened_in(&mut v, &other_key, log_place()), other_body);
+fn core_and_pack_readers_prefetch_the_same_eighty_hits() {
+    let (decl, body) = seeking();
+    let mut v = vault_with(Build::default().with_pack(decl.clone(), body));
+    v.install(&decl);
+    let keys = texts(&mut v, log_place(), 80);
+    pack_separately(&mut v, &keys);
+    let keys: BTreeSet<_> = keys.into_iter().collect();
+    v.reopen();
+    for vector in [false, true] {
+        for mode in [None, Some(false), Some(true)] {
+            let (pieces, asks) = disk_reads(&mut v, |v| {
+                let rows: Vec<RowKey> = if let Some(each) = mode {
+                    v.owner(SEEK, &seek(80, vector, each), log_place())
+                } else {
+                    let mut q = query(COMMON, 80);
+                    q.tables = vec![TABLE_RECORD];
+                    q.vector = vector.then(|| vec![1.0]);
+                    let hits: Vec<SearchHit> = v.owner(SEARCH, &q, log_place());
+                    hits.into_iter().map(|hit| hit.key).collect()
+                };
+                assert_eq!(rows.len(), keys.len());
+                assert_eq!(rows.into_iter().collect::<BTreeSet<_>>(), keys);
+            });
+            assert_eq!(pieces, 80);
+            assert!(asks <= 11, "vector={vector}, each={mode:?}: {asks}");
+        }
+    }
 }
 
-/// The Owner's policy of the two tests below: at a FULL place (the memory of this machine is bounded, and a bound
-/// is set there only where the place is full) it lets go of the word index, which the shipped policy never does;
-/// with room it names the word index hot again. It names nothing else.
+#[test]
+fn a_deadline_on_the_last_hit_leaves_the_result_whole() {
+    let clock = MovedByHand::default();
+    let steady = Arc::new(clock.clone());
+    let (decl, body) = seeking();
+    let build = Build::default()
+        .with_pack(decl.clone(), body.handling(move || clock.later(1)))
+        .opening_with(move |opening| opening.ports.steady = Some(steady.clone()));
+    let mut v = vault_with(build);
+    v.install(&decl);
+    for n in 0..128 {
+        v.keep_record(&format!("{COMMON} tale{n}"), log_place());
+    }
+    for (limit, hits, mid) in [(40, 40, 30), (0, 128, 70)] {
+        let mut read = |deadline_ms| {
+            let frame = ActInput {
+                args: postcard::to_allocvec(&seek(limit, false, true)).unwrap(),
+                deadline_ms,
+                ..Default::default()
+            };
+            let (bytes, receipt) = done(v.owner_frame(SEEK, frame, log_place()), &SEEK);
+            let rows: Vec<RowKey> = decode(&bytes);
+            (rows, receipt.partial)
+        };
+        let (whole, partial) = read(None);
+        assert!(!partial);
+        assert_eq!(whole.len(), hits);
+        for ms in [mid, 63, 64, 65, hits, hits + 1] {
+            let (prefix, partial) = read(Some(ms as u64));
+            assert_eq!(prefix, whole[..ms.min(hits)]);
+            assert_eq!(partial, ms < hits, "limit={limit}, ms={ms}");
+        }
+    }
+}
 const LETS_GO_OF_THE_WORDS: &str = "const asked = JSON.parse(input); \
     const full = asked.spaces.some((space) => space.place === 'memory' && space.size > 0); \
     const words = asked.things.filter((thing) => thing.kind.startsWith('memory.index.words')); \
     finish(JSON.stringify(words.map((thing) => [thing.n, full ? 'warm' : 'hot'])));";
 
-/// A vault of some three hundred documents, each holding the word `marshwren`: fewer than the mover lets an ask read
-/// one by one while the word index is away (65,536), so a test that needs more lets the index go with a limit of its
-/// own (`Vault::let_go_of_word_index`). The Owner's policy in force, the shipped pin of the word index dropped, and
-/// every thing large enough for a policy.
 fn vault_of_words() -> Vault {
     let mut v = vault();
     for n in 0..300 {
@@ -806,1330 +663,580 @@ fn vault_of_words() -> Vault {
     policy(&mut v, LETS_GO_OF_THE_WORDS, log_place());
     v
 }
-
-#[test]
-fn the_word_index_dropped_and_made_again_answers_the_same_and_never_nothing_found() {
-    let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 10, log_place());
-    let one = found_in(&mut v, "tale123", 10, log_place());
-    assert_eq!((asked.len(), one.len()), (10, 1));
-
-    // With room the Owner's policy keeps it.
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert!(v.word_index_here());
-
-    // The place is full: the word index is let go. The same question finds the same rows with the same scores.
+fn drop_index(v: &mut Vault) {
     v.memory_of(Some(256 * KIB));
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
     assert!(!v.word_index_here());
-    assert_eq!(found_in(&mut v, "marshwren", 10, log_place()), asked);
-    assert_eq!(found_in(&mut v, "tale123", 10, log_place()), one);
+}
 
-    // Still full, the next round tells the same and nothing is made: the two do not chase each other.
+fn being_made(v: &mut Vault, word: &str) {
+    let error = refused(v.owner_answer(SEARCH, &query(word, 400), log_place()));
+    assert_eq!(
+        error.word,
+        core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE
+    );
+}
+
+fn index_answers(v: &mut Vault, limit: u32) -> [Hits; 3] {
+    let samples =
+        ["marshwren", "tale123", "nightjar"].map(|word| found(v, word, limit, log_place()));
+    assert_eq!(
+        samples.each_ref().map(Vec::len),
+        [300.min(limit as usize), 1, 0]
+    );
+    samples
+}
+
+#[test]
+fn word_search_without_an_index_respects_the_scan_bound() {
+    let mut v = vault_of_words();
+    let top = index_answers(&mut v, 10);
+    let all = index_answers(&mut v, 400);
+    v.round_of_texts();
+    assert!(v.word_index_here());
+    drop_index(&mut v);
+    let moves = v.word_index_moves();
+    for _ in 0..3 {
+        assert_eq!(index_answers(&mut v, 10), top);
+        assert_eq!(index_answers(&mut v, 400), all);
+        v.tick_after(1000);
+    }
     v.round_of_texts();
     assert!(!v.word_index_here());
-
-    // With room again it is made again from the list rows, and answers the same.
+    assert_eq!(v.word_index_moves(), moves);
+    assert_eq!(v.let_go_of_word_index(100), 0);
+    for word in ["marshwren", "tale123", "nightjar"] {
+        being_made(&mut v, word);
+    }
+    assert!(!v.word_index_here());
+    v.let_go_of_word_index(1000);
+    assert_eq!(index_answers(&mut v, 400), all);
     v.memory_of(None);
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
     assert!(v.word_index_here());
-    assert_eq!(found_in(&mut v, "marshwren", 10, log_place()), asked);
-    assert_eq!(found_in(&mut v, "tale123", 10, log_place()), one);
+    assert_eq!(index_answers(&mut v, 10), top);
+    assert_eq!(index_answers(&mut v, 400), all);
 }
 
 #[test]
-fn an_ask_that_needs_the_word_index_while_it_is_made_again_answers_from_the_rows_or_says_it_is_being_made()
- {
+fn scans_and_rebuilding_include_writes_made_without_an_index() {
     let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    assert_eq!(asked.len(), 300);
-    v.memory_of(Some(256 * KIB));
-    v.round_of_texts();
-    assert!(!v.word_index_here());
-
-    // A text kept while the index is away is found too: the answer comes from the rows.
+    let before = found(&mut v, "marshwren", 400, log_place());
+    assert_eq!(before.len(), 300);
+    drop_index(&mut v);
     let late = v.keep_record("marshwren lantern latecomer", log_place());
-    let query = |words: &str| SearchQuery {
-        words: Some(words.to_owned()),
-        vector: None,
-        tables: Vec::new(),
-        limit: 400,
-        inside: Vec::new(),
-    };
-    for (words, most) in [("marshwren", 301), ("latecomer", 1)] {
-        // Either the rows answer, with every row the words stand for, or the Store says the index is being made:
-        // never an answer that found nothing.
-        match v.owner_answer(SEARCH, &query(words), log_place()) {
-            CallAnswer::Refused { refusal, .. } => {
-                let being_made = core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE;
-                assert_eq!(refusal.word, being_made, "{refusal:?}");
-            }
+    for (word, count) in [("marshwren", 301), ("latecomer", 1)] {
+        match v.owner_answer(SEARCH, &query(word, 400), log_place()) {
+            CallAnswer::Refused { refusal, .. } => assert_eq!(
+                refusal.word,
+                core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE
+            ),
             answer => {
                 let hits: Vec<SearchHit> = decode(&done(answer, &SEARCH).0);
-                assert_eq!(hits.len(), most, "{words}");
-                assert!(hits.iter().any(|hit| hit.key == late), "{words}");
+                assert_eq!(hits.len(), count);
+                assert!(hits.iter().any(|h| h.key == late));
             }
         }
     }
     assert!(!v.word_index_here());
-
-    // Made again, the index answers with the same rows.
     v.memory_of(None);
     v.round_of_texts();
     assert!(v.word_index_here());
-    let again = found_in(&mut v, "marshwren", 400, log_place());
-    assert_eq!(again.len(), 301);
-    // A document more changes every score; the rows of before are all found, each with its body.
-    let found_again = |(key, _, body): &(RowKey, u32, Vec<u8>)| {
-        again.iter().any(|(k, _, b)| (k, b) == (key, body))
-    };
-    assert!(asked.iter().all(found_again));
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The fix-hold of piece A2: the answer of an ask over more documents than are read one by one while the word index
-// is away, reached in a test's vault; and the hits of a question past the first 64 asked for ahead too, eight pieces
-// together, by every reader of a question's bodies.
-
-#[test]
-fn an_ask_over_more_documents_than_the_limit_while_the_word_index_is_away_says_it_is_being_made() {
-    let mut v = vault_of_words();
-    // With the index: every row the words stand for, one row, and none for a word no row holds.
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    let one = found_in(&mut v, "tale123", 400, log_place());
-    assert_eq!((asked.len(), one.len()), (300, 1));
-    assert!(found_in(&mut v, "nightjar", 400, log_place()).is_empty());
-
-    // Above the bound, no query gets a partial answer, even one that would find no rows.
-    words_let_go_above_the_bound(&mut v);
-    for words in ["marshwren", "tale123", "nightjar"] {
-        told_being_made(&mut v, words);
+    let after = found(&mut v, "marshwren", 400, log_place());
+    assert_eq!(after.len(), 301);
+    for (key, _, body) in before {
+        assert!(after.iter().any(|(k, _, b)| *k == key && *b == body));
     }
-    assert!(!v.word_index_here());
-
-    // The same asks with the limit above the documents: the rows answer them as the index did.
-    v.let_go_of_word_index(1000);
-    assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-    assert_eq!(found_in(&mut v, "tale123", 400, log_place()), one);
-    assert!(found_in(&mut v, "nightjar", 400, log_place()).is_empty());
-
-    // With room again the mover makes it again: the same answers.
-    v.memory_of(None);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert!(v.word_index_here());
-    assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-    assert_eq!(found_in(&mut v, "tale123", 400, log_place()), one);
-}
-
-/// The Owner's cool tier packs in pieces of four kibibytes, and `n` long texts of six are kept and pinned cool by
-/// their kind: each body leaves its page and lies alone in a piece of its own. Their keys.
-fn texts_each_in_a_piece_of_its_own(v: &mut Vault, n: u64) -> Vec<RowKey> {
-    let mut tiers = Tiers::shipped();
-    for tier in tiers.list.iter_mut().filter(|tier| tier.name == COOL) {
-        tier.pairs = vec![Pair {
-            packing: zstd(9, 4 * KIB, false),
-            spot: Spot::Folder,
-        }];
-    }
-    v.put_setting(keys::TIERS, tiers.to_value());
-    let keys: Vec<RowKey> = (0..n)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    let seen: Option<SeenRow> = v.owner(READ_ROW, &keys[0], log_place());
-    let kind = seen.expect("the row is there").row.kind;
-    pin(v, PinOn::Kind(kind), Rule::At(COOL.into()));
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        let pair = v.text_kept(key).and_then(|kept| kept.1);
-        assert_eq!(pair.map(|pair| pair.packing), Some(zstd(9, 4 * KIB, false)));
-    }
-    keys
+    assert_eq!(found(&mut v, "latecomer", 400, log_place())[0].0, late);
 }
 
 #[test]
-fn the_bodies_of_a_questions_hits_past_sixty_four_are_opened_eight_at_a_time() {
-    let mut v = vault();
-    let keys = texts_each_in_a_piece_of_its_own(&mut v, 160);
-    let asked = found_in(&mut v, COMMON, 80, log_place());
-    let all = found_in(&mut v, COMMON, 400, log_place());
-    assert_eq!((asked.len(), all.len()), (80, keys.len()));
-
-    // No page and no piece is at hand (the one number of memory was a byte for a moment). One question of 80 hits:
-    // the rows of the first 64 are asked for together and read, then those of the 16 after them, eight pieces an
-    // ask: 10 asks, where the 16 read alone made 24.
-    v.reopen();
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    let (pieces, asks) = v.body_pieces_asked();
-    let time = std::time::Instant::now();
-    assert_eq!(found_in(&mut v, COMMON, 80, log_place()), asked);
-    let time = time.elapsed();
-    let (pieces_after, asks_after) = v.body_pieces_asked();
-    assert_eq!(
-        (pieces_after - pieces, asks_after - asks),
-        (80, 10),
-        "after the open {pieces} pieces in {asks} asks"
-    );
-
-    // A question of a larger limit: its 160 hits in turns of 64, 64 and 32, each ask eight pieces together, and no
-    // hit read alone.
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    let (pieces, asks) = v.body_pieces_asked();
-    assert_eq!(found_in(&mut v, COMMON, 400, log_place()), all);
-    let (pieces_after, asks_after) = v.body_pieces_asked();
-    assert_eq!((pieces_after - pieces, asks_after - asks), (160, 20));
-    // The measure of the hand-in, for whoever runs this test with its output shown.
-    println!(
-        "one question's 80 hits, each body in a piece of its own, read back from the disk: 10 asks, {time:?}"
-    );
-}
-
-/// [`vault()`] with the laboratory's pack that asks Memory one question through each door a pack's body has
-/// (`proofs_host::texts::seeking`), installed.
-fn vault_that_seeks() -> Vault {
-    let (seeking, seeking_body) = seeking();
-    let mut v = vault_with(Build::default().with_pack(seeking.clone(), seeking_body));
-    v.install(&seeking);
-    v
-}
-
-#[test]
-fn every_reader_of_a_questions_bodies_asks_ahead_by_one_function() {
-    let mut v = vault_that_seeks();
-    let keys = texts_each_in_a_piece_of_its_own(&mut v, 80);
-    let keys: BTreeSet<RowKey> = keys.into_iter().collect();
-    v.reopen();
-    // Every reader of a question's bodies reads them by `core_memory::read::read_back`, which asks for the rows of
-    // each turn together, and so does every judgement of an entry that reads the row it is of whole. Each door below
-    // reaches some of them: the core's search by words (the walk over the counts kept beside the rows,
-    // `index::impact`, then `read::narrow_hits`) and by words and a vector (`index::words`, judged by the caller's
-    // scope, then `read::narrow_hits`); a pack's search by words over its act's own view, whole or hit by hit
-    // (`index::impact`, then `ActMemory::find_each`); and a pack's search by words and a vector, which no count kept
-    // beside the rows answers (the view's judgement of the index rows, `NarrowedView::given`, then
-    // `narrowed::plain_search` or `narrowed::search_each`). Each asks of the texts' table alone.
-    enum Question {
-        Core(SearchQuery),
-        Pack(Seek),
+fn a_refused_query_rebuilds_in_memory_on_the_next_tick_even_without_the_filler() {
+    enum Policy {
+        DropIndex,
+        NoMoves,
+        Removed,
     }
-    let core = |vector: Option<Vec<f32>>| {
-        let (words, tables) = (Some(COMMON.to_owned()), vec![TABLE_RECORD]);
-        Question::Core(SearchQuery {
-            words,
-            vector,
-            tables,
-            limit: 80,
-            inside: Vec::new(),
-        })
-    };
-    let pack = |by_vector: bool, hit_by_hit: bool| {
-        let (words, tables) = (COMMON.to_owned(), vec![TABLE_RECORD]);
-        Question::Pack(Seek {
-            words,
-            tables,
-            limit: 80,
-            by_vector,
-            hit_by_hit,
-        })
-    };
-    let readers = [
-        ("core: words", core(None)),
-        ("core: words and a vector", core(Some(vec![1.0]))),
-        ("pack: words, whole", pack(false, false)),
-        ("pack: words, hit by hit", pack(false, true)),
-        ("pack: words and a vector, whole", pack(true, false)),
-        ("pack: words and a vector, hit by hit", pack(true, true)),
-    ];
-    for (reader, question) in readers {
-        // No page and no piece is at hand. The 80 hits, each body in a piece of its own, are opened in turns of 64
-        // rows and 16, eight pieces an ask: 10 asks, or 11 where the first turn held rows of the table's other
-        // documents too, whose bodies lie in their pages (a question that no count kept beside the rows answers
-        // judges every document of its table). Read alone they took 80 asks, and with only the first 64 asked for
-        // ahead 24.
-        v.memory_of(Some(1));
-        v.memory_of(None);
-        let (pieces, asks) = v.body_pieces_asked();
-        let rows: BTreeSet<RowKey> = match question {
-            Question::Core(query) => {
-                let hits: Vec<SearchHit> = v.owner(SEARCH, &query, log_place());
-                hits.into_iter().map(|hit| hit.key).collect()
-            }
-            Question::Pack(seek) => {
-                let rows: Vec<RowKey> = v.owner(SEEK, &seek, log_place());
-                rows.into_iter().collect()
-            }
-        };
-        let (pieces_after, asks_after) = v.body_pieces_asked();
-        let (pieces, asks) = (pieces_after - pieces, asks_after - asks);
-        assert_eq!(rows, keys, "{reader}");
-        assert_eq!(pieces, 80, "{reader}");
-        assert!(asks <= 11, "{reader}: 80 pieces in {asks} asks");
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The second fix of piece A2: the hits a pack is handed one by one are read while its act has time, and no longer.
-
-/// The records of the two tests below, each a hit of their one question: two turns of the reader of a question's hits,
-/// each of the 64 it reads together at most.
-const HITS: usize = 128;
-
-/// The vault of [`vault_that_seeks()`] with [`HITS`] records, on a steady clock that moves by a millisecond as the
-/// pack's `each` handles a hit, and at no other time.
-fn vault_where_a_hit_takes_a_millisecond() -> Vault {
-    let clock = MovedByHand::default();
-    let steady = Arc::new(clock.clone());
-    let (seeking, seeking_body) = seeking();
-    let build = Build::default()
-        .with_pack(
-            seeking.clone(),
-            seeking_body.handling(move || clock.later(1)),
-        )
-        .opening_with(move |opening| opening.ports.steady = Some(steady.clone()));
-    let mut v = vault_with(build);
-    v.install(&seeking);
-    for n in 0..HITS {
-        v.keep_record(&format!("{COMMON} tale{n}"), log_place());
-    }
-    v
-}
-
-/// The hits the pack's `each` is handed of one question of `limit` (0: none), in their order, by an act that has
-/// `deadline_ms`; and whether its receipt says that the answer is of a part.
-fn handed(v: &mut Vault, limit: usize, deadline_ms: Option<u64>) -> (Vec<RowKey>, bool) {
-    let seek = Seek {
-        words: COMMON.to_owned(),
-        tables: vec![TABLE_RECORD],
-        limit: limit as u32,
-        by_vector: false,
-        hit_by_hit: true,
-    };
-    let frame = ActInput {
-        args: postcard::to_allocvec(&seek).expect("plain data"),
-        deadline_ms,
-        ..ActInput::default()
-    };
-    let (output, receipt) = done(v.owner_frame(SEEK, frame, log_place()), &SEEK);
-    (decode(&output), receipt.partial)
-}
-
-#[test]
-fn a_packs_find_each_stops_at_a_deadline_passed_inside_its_each() {
-    let mut v = vault_where_a_hit_takes_a_millisecond();
-    // The act's time is over as its `each` handles a hit of the first turn, and of the second: no hit after that one is
-    // read, and the receipt says that the answer is of a part.
-    for (limit, last) in [(40, 30), (0, 70)] {
-        let (whole, _) = handed(&mut v, limit, None);
-        let (given, partial) = handed(&mut v, limit, Some(last as u64));
-        assert_eq!((given.len(), partial), (last, true), "limit {limit}");
-        assert_eq!(given, whole[..last], "limit {limit}");
-    }
-}
-
-#[test]
-fn a_packs_find_each_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
-    let mut v = vault_where_a_hit_takes_a_millisecond();
-    for (limit, hits) in [(40, 40), (0, HITS)] {
-        let (whole, _) = handed(&mut v, limit, None);
-        assert_eq!(whole.len(), hits, "limit {limit}");
-        // The act's time is over as its `each` handles the last hit: nothing is left to read, so nothing was cut.
-        let given = handed(&mut v, limit, Some(hits as u64));
-        assert_eq!(given, (whole, false), "limit {limit}");
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The word index is made again when an ask needs it (objective 52, after piece A2 and its fix-hold): the ask that is
-// told `store.word_index_being_made` leaves the mark "needed" in the open Gate's memory, and the mover's next step
-// with budget makes the index again, with no round waited for and the port not asked.
-
-/// A policy that names nothing: a thing nobody names stays where it is.
-const NAMES_NOTHING: &str = "finish(JSON.stringify([]));";
-
-/// The Owner's search for `words`, every row it stands for: refused at once with `store.word_index_being_made`,
-/// never answered and never waited for.
-fn told_being_made(v: &mut Vault, words: &str) {
-    let query = SearchQuery {
-        words: Some(words.to_owned()),
-        vector: None,
-        tables: Vec::new(),
-        limit: 400,
-        inside: Vec::new(),
-    };
-    match v.owner_answer(SEARCH, &query, log_place()) {
-        CallAnswer::Refused { refusal, .. } => {
-            let being_made = core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE;
-            assert_eq!(refusal.word, being_made, "{words}: {refusal:?}");
-        }
-        answer => panic!("{words}: answered while the index is being made: {answer:?}"),
-    }
-}
-
-/// The word index of [`vault_of_words`] let go at a full place by the round's end, and an ask then reads a hundred
-/// documents one by one at most: every ask that needs the index is above that bound.
-fn words_let_go_above_the_bound(v: &mut Vault) {
-    v.memory_of(Some(256 * KIB));
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert!(!v.word_index_here());
-    assert_eq!(v.let_go_of_word_index(100), 0);
-}
-
-#[test]
-fn an_ask_told_being_made_makes_the_word_index_again_at_the_movers_next_step() {
-    let mut v = vault_of_words();
-    // The program that names nothing is kept before the asks are answered, so every answer is over one set of
-    // documents.
-    let names_nothing = v.keep_record(NAMES_NOTHING, log_place());
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    let one = found_in(&mut v, "tale123", 400, log_place());
-    assert_eq!((asked.len(), one.len()), (300, 1));
-
-    // Let go above the bound; then the Owner's policy names nothing, and no answer of the port makes it again.
-    words_let_go_above_the_bound(&mut v);
-    let record = Id::from_stored(&names_nothing.key).expect("a record's key is its id");
-    v.put_setting(keys::POLICY, Value::Text(record.to_hex()));
-    let rounds = v.host().gate().text_rounds();
-    let (let_go, made) = v.word_index_moves();
-
-    // The ask is told the word at once, and nothing is made while it is answered.
-    told_being_made(&mut v, "marshwren");
-    assert!(!v.word_index_here());
-
-    // The mover's next step makes it: no round ended, so the port was not asked again.
-    let step = std::time::Instant::now();
-    v.tick_after(1000);
-    let step = step.elapsed();
-    assert!(v.word_index_here());
-    assert_eq!(v.host().gate().text_rounds(), rounds);
-    assert_eq!(v.word_index_moves(), (let_go, made + 1));
-
-    // The same asks answer with the hits and scores of before the letting go.
-    assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-    assert_eq!(found_in(&mut v, "tale123", 400, log_place()), one);
-    // The measure of the hand-in, for whoever runs this test with its output shown.
-    println!(
-        "the word index over some three hundred documents stood again at the mover's next step after the refused ask: that step took {step:?}"
-    );
-}
-
-#[test]
-fn with_no_ask_above_the_bound_steps_pass_and_nothing_is_made() {
-    let mut v = vault_of_words();
-    words_let_go_above_the_bound(&mut v);
-    let moves = v.word_index_moves();
-    // Steps a second apart, then a whole round: no ask was told the word, so none of them makes the index.
-    for _ in 0..8 {
-        v.tick_after(1000);
-    }
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert!(!v.word_index_here());
-    assert_eq!(v.word_index_moves(), moves);
-}
-
-#[test]
-fn an_ask_at_or_below_the_bound_while_the_index_is_away_is_answered_from_the_documents_and_makes_nothing()
- {
-    let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    let one = found_in(&mut v, "tale123", 400, log_place());
-    // Let go at a full place with the mover's own bound, far above the three hundred documents.
-    v.memory_of(Some(256 * KIB));
-    v.round_of_texts();
-    assert!(!v.word_index_here());
-    let moves = v.word_index_moves();
-
-    // Each ask is answered from the documents one by one, with the hits and scores of the index: none is told the
-    // word, none leaves the mark, and the steps after them make nothing.
-    for _ in 0..3 {
-        assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-        assert_eq!(found_in(&mut v, "tale123", 400, log_place()), one);
-        v.tick_after(1000);
-    }
-    assert!(!v.word_index_here());
-    assert_eq!(v.word_index_moves(), moves);
-}
-
-#[test]
-fn a_policy_that_lets_the_index_go_every_round_meets_at_most_one_making_by_need_a_round() {
-    let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    // A place that stays near its end: the Owner's policy lets the word index go at every round's end.
-    v.memory_of(Some(256 * KIB));
-    let (let_go, made) = v.word_index_moves();
-    for round in 1..=3 {
-        v.round_of_texts();
-        assert_eq!(v.tiers_last_refused(), None);
-        assert!(!v.word_index_here(), "round {round}");
-        assert_eq!(v.word_index_moves(), (let_go + round, made + round - 1));
-
-        // Every ask is above the bound: the first after the letting go is told the word, once, and the mover's next
-        // step makes the index again.
+    for policy in [Policy::DropIndex, Policy::NoMoves, Policy::Removed] {
+        let mut v = vault_of_words();
+        let empty = v.keep_record("finish(JSON.stringify([]));", log_place());
+        let before = index_answers(&mut v, 400);
+        drop_index(&mut v);
         assert_eq!(v.let_go_of_word_index(100), 0);
-        told_being_made(&mut v, "marshwren");
-        v.tick_after(1000);
-        assert!(v.word_index_here(), "round {round}");
-        assert_eq!(v.word_index_moves(), (let_go + round, made + round));
-
-        // Between the making and the round's end every ask is answered by the index, and no step makes it again.
-        for _ in 0..3 {
-            assert_eq!(
-                found_in(&mut v, "marshwren", 400, log_place()),
-                asked,
-                "round {round}"
-            );
+        let moves = v.word_index_moves();
+        for _ in 0..8 {
             v.tick_after(1000);
         }
-        assert!(v.word_index_here(), "round {round}");
-        assert_eq!(v.word_index_moves(), (let_go + round, made + round));
+        v.round_of_texts();
+        assert_eq!(v.tiers_last_refused(), None);
+        assert!(!v.word_index_here());
+        assert_eq!(v.word_index_moves(), moves);
+        match policy {
+            Policy::Removed => {
+                v.remove_pack(&pack_storage_tiers::PACK);
+            }
+            Policy::NoMoves => {
+                let record = Id::from_stored(&empty.key).unwrap();
+                v.put_setting(keys::POLICY, Value::Text(record.to_hex()));
+            }
+            Policy::DropIndex => {}
+        }
+        v.ticks(8);
+        let rounds = v.host().gate().text_rounds();
+        being_made(&mut v, "marshwren");
+        assert!(!v.word_index_here());
+        let commit = v.host().gate().seq();
+        let files = v.files_now();
+        v.tick_after(1000);
+        assert!(v.word_index_here());
+        assert_eq!(v.host().gate().text_rounds(), rounds);
+        assert_eq!(v.word_index_moves(), (moves.0, moves.1 + 1));
+        assert_eq!(v.host().gate().seq(), commit);
+        assert!(files == v.files_now());
+        assert_eq!(index_answers(&mut v, 400), before);
     }
 }
 
 #[test]
-fn with_the_port_filler_out_of_force_an_ask_told_being_made_still_makes_the_index_again() {
+fn a_policy_that_drops_the_word_index_rebuilds_at_most_once_per_round() {
     let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    words_let_go_above_the_bound(&mut v);
-    // The pack that fills the port is taken out of force: no answer of the port can make the index again.
-    v.remove_pack(&pack_storage_tiers::PACK);
-    let rounds = v.host().gate().text_rounds();
-    let (let_go, made) = v.word_index_moves();
-
-    told_being_made(&mut v, "marshwren");
-    v.tick_after(1000);
-    assert!(v.word_index_here());
-    assert_eq!(v.host().gate().text_rounds(), rounds);
-    assert_eq!(v.word_index_moves(), (let_go, made + 1));
-    assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-}
-
-#[test]
-fn the_making_by_need_writes_no_row_and_no_file() {
-    let mut v = vault_of_words();
-    let asked = found_in(&mut v, "marshwren", 400, log_place());
-    words_let_go_above_the_bound(&mut v);
-    v.ticks(8);
-    told_being_made(&mut v, "marshwren");
-
-    // The store's last commit and its folder as it lies, before the mover's next step and after it.
-    let commit = v.host().gate().seq();
-    let files = v.files_now();
-    v.tick_after(1000);
-    assert!(v.word_index_here());
-    assert_eq!(v.host().gate().seq(), commit, "no row: no commit");
-    let after = v.files_now();
-    assert!(
-        after == files,
-        "no file: every file of the folder holds the bytes it held"
-    );
-
-    // The search finds the same.
-    assert_eq!(found_in(&mut v, "marshwren", 400, log_place()), asked);
-}
-
-// Objective 52, piece A3 of the cut: COPIES AND THE COLD UNIT of a moved thing. A tier of several pairs keeps one
-// copy of a thing for each pair, each a file of its own; a copy that does not open counts as missing, the next good
-// one answers, and the mover writes it again; each copy keeps when it was last read good; a project pinned cold is
-// one unit, packed hardest, of which the first thing opened comes at once and the rest wakes.
-
-use core_pack_api::rows::scope::Axis;
-use pack_storage_tiers::tiers::COLD;
-use std::time::Instant;
-
-/// The Owner's cool tier of the tests below: TWO PAIRS, both in the folder of this disk. A light one, read first
-/// (zstd at level 3 in pieces of 128 KiB), and a heavy one (zstd at level 9 in pieces of a megabyte).
-fn two_pairs() -> Vec<Pair> {
-    let folder = |packing| Pair {
-        packing,
-        spot: Spot::Folder,
-    };
-    vec![
-        folder(zstd(3, 128 * KIB, false)),
-        folder(zstd(9, 1024 * KIB, false)),
-    ]
-}
-
-/// The Owner changes the Setting `storage.tiers`: cool is [`two_pairs`] from here on.
-fn cool_in_two_pairs(v: &mut Vault) {
-    let mut tiers = Tiers::shipped();
-    for tier in tiers.list.iter_mut().filter(|tier| tier.name == COOL) {
-        tier.pairs = two_pairs();
+    let before = index_answers(&mut v, 400);
+    let (dropped, made) = v.word_index_moves();
+    for i in 1..=3 {
+        drop_index(&mut v);
+        assert_eq!(v.word_index_moves(), (dropped + i, made + i - 1));
+        assert_eq!(v.let_go_of_word_index(100), 0);
+        being_made(&mut v, "marshwren");
+        v.tick_after(1000);
+        for _ in 0..3 {
+            assert!(v.word_index_here());
+            assert_eq!(v.word_index_moves(), (dropped + i, made + i));
+            assert_eq!(index_answers(&mut v, 400), before);
+            v.tick_after(1000);
+        }
+        assert!(v.word_index_here());
+        assert_eq!(v.word_index_moves(), (dropped + i, made + i));
     }
-    v.put_setting(keys::TIERS, tiers.to_value());
 }
 
-/// A vault with a large file and four long texts, each pinned cool by the Owner: whatever opens them later, the
-/// mover is told cool of each.
-struct Things {
-    v: Vault,
+// Piece A3. A pinned file and four records share the same placement policy.
+struct Samples {
     film: RowKey,
     hash: BlobHash,
     bytes: Vec<u8>,
-    keys: Vec<RowKey>,
-    texts: Vec<String>,
-    bodies: Vec<Vec<u8>>,
+    rows: Bodies,
 }
 
-fn things(seed: u64) -> Things {
+impl Samples {
+    fn pinned(v: &mut Vault, seed: u64) -> Self {
+        let bytes = film(seed);
+        let (film, hash) = v.file("film", &bytes, log_place());
+        let rows = Bodies::new(v, log_place(), 4);
+        for key in std::iter::once(&film).chain(&rows.keys) {
+            pin(v, PinOn::Thing(key.clone()), Rule::At(COOL.into()));
+        }
+        Self {
+            film,
+            hash,
+            bytes,
+            rows,
+        }
+    }
+
+    fn check(&self, v: &mut Vault) {
+        assert!(v.open_file("film", log_place()) == self.bytes);
+        self.rows.check(v);
+    }
+
+    fn copies(&self, v: &mut Vault) -> [Vec<CopySeen>; 2] {
+        [v.file_copies(&self.hash), v.text_copies(&self.rows.keys[0])]
+    }
+
+    fn files(&self, v: &mut Vault) -> [Vec<String>; 2] {
+        self.copies(v).map(|copies| files(&copies))
+    }
+
+    fn last_use(&self, v: &mut Vault) -> [Option<Moment>; 2] {
+        [v.last_use_of(&self.film), v.last_use_of(&self.rows.keys[0])]
+    }
+}
+
+fn mirrored(seed: u64) -> (Vault, Samples) {
     let mut v = vault();
-    let bytes = film(seed);
-    let (film_key, hash) = v.file("film", &bytes, log_place());
-    let texts: Vec<String> = (0..4).map(|n| long_text(n, 6 * KIB as usize)).collect();
-    let keys: Vec<RowKey> = texts
-        .iter()
-        .map(|text| v.keep_record(text, log_place()))
-        .collect();
-    let bodies = keys
-        .iter()
-        .map(|key| opened_in(&mut v, key, log_place()))
-        .collect();
-    for thing in std::iter::once(&film_key).chain(&keys) {
-        pin(&mut v, PinOn::Thing(thing.clone()), Rule::At(COOL.into()));
-    }
-    Things {
-        v,
-        film: film_key,
-        hash,
-        bytes,
-        keys,
-        texts,
-        bodies,
-    }
+    let samples = Samples::pinned(&mut v, seed);
+    change_tier(&mut v, COOL, two_pairs());
+    move_all(&mut v);
+    assert_eq!(kept(&mut v, &samples.hash).0, two_pairs());
+    (v, samples)
 }
 
-/// [`things`] with the Owner's cool tier of two pairs, after the mover went round: each thing in two copies.
-fn kept_twice(seed: u64) -> Things {
-    let mut all = things(seed);
-    cool_in_two_pairs(&mut all.v);
-    round(&mut all.v);
-    all.v.round_of_texts();
-    assert_eq!(all.v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut all.v, &all.hash).0, two_pairs());
-    all
-}
-
-/// The names of the files of `copies`, in their order.
-fn files_of(copies: &[proofs_host::copies::CopySeen]) -> Vec<String> {
-    let files = copies.iter().map(|copy| copy.file.clone());
-    files
-        .map(|file| file.expect("a copy in the folder is a file"))
+fn files(copies: &[CopySeen]) -> Vec<String> {
+    copies
+        .iter()
+        .map(|c| c.file.clone().expect("copy in folder"))
         .collect()
 }
 
-/// The Owner's hits at `place`, best first: each key, exact score bits and row body.
-fn found_in(v: &mut Vault, words: &str, limit: u32, place: Place) -> Vec<(RowKey, u32, Vec<u8>)> {
-    let query = SearchQuery {
-        words: Some(words.to_owned()),
-        vector: None,
-        tables: Vec::new(),
-        limit,
-        inside: Vec::new(),
-    };
-    let hits: Vec<SearchHit> = v.owner(SEARCH, &query, place);
-    let hit = |hit: SearchHit| (hit.key, hit.score.to_bits(), hit.row.body);
-    hits.into_iter().map(hit).collect()
-}
-
-/// The row at `key`, as the Owner's act at `place` is handed it.
-fn opened_in(v: &mut Vault, key: &RowKey, place: Place) -> Vec<u8> {
-    let seen: Option<SeenRow> = v.owner(READ_ROW, key, place);
-    seen.expect("the row is there").row.body
-}
-
-/// The Owner starts the project "garden" in the world of the log's place: its place, and its id.
-fn garden(v: &mut Vault) -> (Place, Id) {
-    let place = v.start_project("garden", log_place().world);
-    let Axis::One(project) = place.project else {
-        panic!("the place of a project names it");
-    };
-    (place, project)
+fn check_copies(copies: &[CopySeen], missing: [bool; 2]) {
+    assert_eq!(
+        copies.iter().map(|c| c.pair).collect::<Vec<_>>(),
+        two_pairs()
+    );
+    assert_eq!(
+        copies.iter().map(|c| c.missing).collect::<Vec<_>>(),
+        missing
+    );
 }
 
 #[test]
 fn a_tier_of_two_pairs_keeps_two_good_copies_of_each_thing() {
-    let Things {
-        mut v,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = things(41);
-    // Cool as the pack ships it, ONE pair: what the things take of the disk there.
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &hash).0, at(COOL));
-    let one_pair = (kept(&mut v, &hash).1, v.folder_seen().rows_bytes());
-
-    // The Owner's cool tier is two pairs: the mover keeps one copy for each, a file of its own each.
-    cool_in_two_pairs(&mut v);
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    let film_copies = v.file_copies(&hash);
-    let pairs: Vec<Pair> = film_copies.iter().map(|copy| copy.pair).collect();
-    assert_eq!(pairs, two_pairs());
-    let good = |copies: &[proofs_host::copies::CopySeen]| {
-        let read_good =
-            |copy: &proofs_host::copies::CopySeen| !copy.missing && copy.last_read_good > 0;
-        copies.iter().all(read_good)
-    };
-    assert!(good(&film_copies), "{film_copies:?}");
-    let film_files = files_of(&film_copies);
-    assert_ne!(film_files[0], film_files[1]);
-    // The four texts lie together, in two files of bodies: a light one and a heavy one.
-    let text_copies = v.text_copies(&keys[0]);
-    let pairs: Vec<Pair> = text_copies.iter().map(|copy| copy.pair).collect();
-    assert_eq!(pairs, two_pairs());
-    assert!(good(&text_copies), "{text_copies:?}");
-    for key in &keys {
-        assert_eq!(v.text_copies(key), text_copies);
-    }
-    let text_files = files_of(&text_copies);
-    assert_ne!(text_files[0], text_files[1]);
-    let two = (kept(&mut v, &hash).1, v.folder_seen().rows_bytes());
-    assert!(
-        two.0 > one_pair.0 && two.1 > one_pair.1,
-        "{one_pair:?} {two:?}"
-    );
-    println!(
-        "MEASURED disk of a thing in one pair and in two: a large file of {} bytes takes {} bytes in one pair \
-         (cool, zstd 9 in pieces of 1 MiB) and {} in two (with zstd 3 in pieces of 128 KiB), and the files of rows \
-         and of bodies of a vault with four texts of 6 KiB take {} bytes with the texts in one pair and {} in two",
-        bytes.len(),
-        one_pair.0,
-        two.0,
-        one_pair.1,
-        two.1
-    );
-
-    // EACH copy is good: with the first set aside every thing opens from the second, and with the second set
-    // aside from the first.
-    for which in 0..2 {
-        v.close();
-        v.machine.set_aside(&film_files[which]);
-        v.machine.set_aside(&text_files[which]);
-        v.reopen();
-        assert!(v.open_file("film", log_place()) == bytes, "copy {which}");
-        for (key, body) in keys.iter().zip(&bodies) {
-            assert_eq!(&opened_in(&mut v, key, log_place()), body, "copy {which}");
-        }
-        v.close();
-        v.machine.put_back(&film_files[which]);
-        v.machine.put_back(&text_files[which]);
-    }
-    v.reopen();
-    assert_eq!(files_of(&v.file_copies(&hash)), film_files);
-    assert_eq!(files_of(&v.text_copies(&keys[0])), text_files);
-    let seen = v.folder_seen();
-    assert!(seen.nothing_left_over());
-    assert_eq!(seen.files_of_pieces().len(), 2);
-    assert_eq!(seen.unpacked.unopened, 0);
-}
-
-#[test]
-fn a_move_into_two_copies_stopped_at_any_step_still_has_all_it_had_before_the_switch() {
     let mut v = vault();
-    let bytes = film(42);
-    let (_, hash) = v.file("film", &bytes, log_place());
-    let keys: Vec<RowKey> = (0..3)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    round(&mut v);
-    assert_eq!(kept(&mut v, &hash).0, at(WARM));
-    let now = Moment(v.now());
-    v.close();
-
-    // The Store's one way to move, at the Store's own door, into TWO copies, on files that stop it after a named
-    // step: 1 the move begun, 2 and 3 both copies written under temporary names, 4 both in place under their names
-    // and read back, 5 the journal with the new list written beside the old, 6 THE SWITCH, 7 the old files gone.
-    let (two, warm) = (copies(&two_pairs()), copies(&at(WARM)));
-    let packings: Vec<_> = two.iter().map(|copy| copy.packing).collect();
-    for step in 1..=7 {
-        let (store, mut w) = v.machine.closed_store_writing();
-        // The journal's records become a file first, not stopped: the steps that follow are the moves' own.
-        w.compact().expect("the compaction");
-        let before = store.large_kept(&hash).expect("the file is kept");
-        let rows: Vec<_> = keys.iter().map(|key| store.snapshot().get(key)).collect();
-        let texts_before: Vec<_> = keys.iter().map(|key| store.text_kept(key)).collect();
-        assert!(rows.iter().all(Option::is_some), "step {step}");
-        assert!(w.stop_after_compaction_step(step), "step {step}");
-        let stopped = w.move_large(&hash, &two, now);
-        assert!(stopped.is_err(), "step {step}: {stopped:?}");
-        drop((store, w));
-        let (store, mut w) = v.machine.closed_store_writing();
-        assert!(w.stop_after_compaction_step(step), "step {step}");
-        let stopped = w.move_texts_to(&keys, &packings, now);
-        assert!(stopped.is_err(), "step {step}: {stopped:?}");
-        drop((store, w));
-
-        // The machine starts again: every byte is there, as it was kept before the switch or in two copies after
-        // it; never nothing.
-        let (store, mut w) = v.machine.closed_store_writing();
-        let read = store.blob(&hash).expect("the file reads");
-        assert!(read.as_deref() == Some(&bytes[..]), "step {step}");
-        let read: Vec<_> = keys.iter().map(|key| store.snapshot().get(key)).collect();
-        assert_eq!(read, rows, "step {step}");
-        assert_eq!(store.unread_since(0), None, "step {step}");
-        let after = store.large_kept(&hash).expect("the file is kept");
-        let texts_after: Vec<_> = keys.iter().map(|key| store.text_kept(key)).collect();
-        if step < 6 {
-            assert_eq!(after, before, "step {step}");
-            assert_eq!(texts_after, texts_before, "step {step}");
-        } else {
-            let pairs: Vec<_> = after.copies.iter().map(|copy| copy.pair).collect();
-            assert_eq!(pairs, two, "step {step}");
-            for kept in texts_after.iter().flatten() {
-                let pairs: Vec<_> = kept.copies.iter().map(|copy| copy.pair).collect();
-                assert_eq!(pairs, two, "step {step}");
-                assert_eq!(kept.files.len(), 2, "step {step}");
-            }
-            // Back for the next step, by the same way, not stopped.
-            w.move_large(&hash, &warm, now).expect("the move back");
-            let back = w.move_texts(&keys, None, now).expect("the move back");
-            assert_eq!(back.moved, 3, "step {step}");
+    let s = Samples::pinned(&mut v, 41);
+    move_all(&mut v);
+    assert_eq!(kept(&mut v, &s.hash).0, at(COOL));
+    let size = |v: &mut Vault| (kept(v, &s.hash).1, v.folder_seen().rows_bytes());
+    let one = size(&mut v);
+    change_tier(&mut v, COOL, two_pairs());
+    move_all(&mut v);
+    let copies = s.copies(&mut v);
+    for set in &copies {
+        check_copies(set, [false, false]);
+        assert!(set.iter().all(|c| c.last_read_good > 0));
+        assert_ne!(set[0].file, set[1].file);
+    }
+    for key in &s.rows.keys {
+        assert_eq!(v.text_copies(key), copies[1]);
+    }
+    let names = s.files(&mut v);
+    let two = size(&mut v);
+    assert!(two.0 > one.0 && two.1 > one.1);
+    for i in 0..2 {
+        v.close();
+        for pair in &names {
+            v.machine.set_aside(&pair[i]);
         }
-        drop((store, w));
-        // Nothing of the moves cut short lies in the folder: the one file of pieces, and no other.
-        let seen = v.machine.folder_seen();
-        assert_eq!(seen.files_of_pieces().len(), 1, "step {step}");
-        assert!(seen.staged.is_empty(), "step {step}: {:?}", seen.staged);
-        assert!(seen.nothing_left_over(), "step {step}");
+        v.reopen();
+        s.check(&mut v);
+        v.close();
+        for pair in &names {
+            v.machine.put_back(&pair[i]);
+        }
+        v.reopen();
     }
-    v.reopen();
-    assert_eq!(kept(&mut v, &hash).0, at(WARM));
-    assert!(v.open_file("film", log_place()) == bytes);
-    for key in &keys {
-        assert_eq!(v.text_kept(key).and_then(|kept| kept.1), None);
-    }
+    assert_eq!(s.files(&mut v), names);
+    folder(&mut v, 2);
 }
 
 #[test]
 fn one_byte_changed_in_the_first_copy_opens_the_thing_from_the_second() {
-    let Things {
-        mut v,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = kept_twice(43);
-    let asked = found_in(&mut v, COMMON, 10, log_place());
-    assert_eq!(asked.len(), keys.len());
-    let (film_files, text_files) = (
-        files_of(&v.file_copies(&hash)),
-        files_of(&v.text_copies(&keys[0])),
-    );
-    // The disk went bad under the first copy of each: one byte of its file is another.
+    let (mut v, s) = mirrored(43);
+    let before = found(&mut v, COMMON, 10, log_place());
+    assert_eq!(before.len(), s.rows.keys.len());
+    let names = s.files(&mut v);
     v.close();
-    v.machine.change_one_byte_of(&film_files[0]);
-    v.machine.change_one_byte_of(&text_files[0]);
+    for pair in &names {
+        v.machine.change_one_byte_of(&pair[0]);
+    }
     v.reopen();
-
-    // Every thing opens the same bytes, and the search gives the same hits with the same scores and rows.
-    assert!(v.open_file("film", log_place()) == bytes);
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
+    s.check(&mut v);
+    assert_eq!(found(&mut v, COMMON, 10, log_place()), before);
+    assert_eq!(s.files(&mut v), names);
+    check_copies(&v.file_copies(&s.hash), [true, false]);
+    for key in &s.rows.keys {
+        let copies = v.text_copies(key);
+        check_copies(&copies, [true, false]);
+        assert_eq!(files(&copies), names[1]);
     }
-    assert_eq!(found_in(&mut v, COMMON, 10, log_place()), asked);
-    // It was the second copy that answered: the first counts as missing, and the list names both as before.
-    let film_copies = v.file_copies(&hash);
-    assert_eq!(files_of(&film_copies), film_files);
-    let missing: Vec<bool> = film_copies.iter().map(|copy| copy.missing).collect();
-    assert_eq!(missing, [true, false]);
-    for key in &keys {
-        let text_copies = v.text_copies(key);
-        assert_eq!(files_of(&text_copies), text_files);
-        let missing: Vec<bool> = text_copies.iter().map(|copy| copy.missing).collect();
-        assert_eq!(missing, [true, false]);
-    }
-    // Nothing was removed for it: both files of each lie in the folder.
     v.close();
     let seen = v.machine.folder_seen();
-    for file in film_files.iter().chain(&text_files) {
-        assert!(seen.names.contains(file), "{file}");
+    for file in names.iter().flatten() {
+        assert!(seen.names.contains(file));
     }
     assert!(seen.nothing_left_over());
 }
 
 #[test]
 fn a_copy_that_does_not_open_counts_as_missing_and_the_mover_writes_it_again_and_removes_nothing() {
-    let Things {
-        mut v,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = kept_twice(44);
-    let asked = found_in(&mut v, COMMON, 10, log_place());
-    let (film_files, text_files) = (
-        files_of(&v.file_copies(&hash)),
-        files_of(&v.text_copies(&keys[0])),
-    );
-    // The first copy of the large file is not there any more, and the first copy of the texts does not open.
+    let (mut v, s) = mirrored(44);
+    let before = found(&mut v, COMMON, 10, log_place());
+    let [film, text] = s.files(&mut v);
     v.close();
-    v.machine.take_away(&film_files[0]);
-    v.machine.change_one_byte_of(&text_files[0]);
+    v.machine.take_away(&film[0]);
+    v.machine.change_one_byte_of(&text[0]);
     v.reopen();
-    assert!(v.open_file("film", log_place()) == bytes);
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
+    s.check(&mut v);
+    assert_eq!(s.files(&mut v), [film, text]);
+    for set in s.copies(&mut v) {
+        check_copies(&set, [true, false]);
     }
-    // Each counts as missing; the entry of the list and the other copy stay as they are.
-    let film_copies = v.file_copies(&hash);
-    assert_eq!(files_of(&film_copies), film_files);
-    assert!(
-        film_copies[0].missing && !film_copies[1].missing,
-        "{film_copies:?}"
-    );
-    let text_copies = v.text_copies(&keys[0]);
-    assert_eq!(files_of(&text_copies), text_files);
-    assert!(
-        text_copies[0].missing && !text_copies[1].missing,
-        "{text_copies:?}"
-    );
-
-    // The mover writes the missing copy as it writes any other: by the one way to move.
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    let film_copies = v.file_copies(&hash);
-    let pairs: Vec<Pair> = film_copies.iter().map(|copy| copy.pair).collect();
-    assert_eq!(pairs, two_pairs());
-    assert!(
-        film_copies.iter().all(|copy| !copy.missing),
-        "{film_copies:?}"
-    );
-    for key in &keys {
-        let text_copies = v.text_copies(key);
-        let pairs: Vec<Pair> = text_copies.iter().map(|copy| copy.pair).collect();
-        assert_eq!(pairs, two_pairs());
-        assert!(
-            text_copies.iter().all(|copy| !copy.missing),
-            "{text_copies:?}"
-        );
+    move_all(&mut v);
+    check_copies(&v.file_copies(&s.hash), [false, false]);
+    for key in &s.rows.keys {
+        check_copies(&v.text_copies(key), [false, false]);
     }
-    // Nothing was removed or dropped: every thing is there and opens the same bytes, the search gives what it
-    // gave, and every piece of the folder opens again.
-    assert!(v.open_file("film", log_place()) == bytes);
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
-    }
-    assert_eq!(found_in(&mut v, COMMON, 10, log_place()), asked);
-    let seen = v.folder_seen();
-    assert_eq!(seen.unpacked.unopened, 0);
-    assert_eq!(seen.files_of_pieces().len(), 2);
-    assert!(seen.nothing_left_over());
-    // Each of the two copies written is good alone.
-    let (film_files, text_files) = (
-        files_of(&v.file_copies(&hash)),
-        files_of(&v.text_copies(&keys[0])),
-    );
+    s.check(&mut v);
+    assert_eq!(found(&mut v, COMMON, 10, log_place()), before);
+    folder(&mut v, 2);
+    let names = s.files(&mut v);
     v.close();
-    v.machine.set_aside(&film_files[1]);
-    v.machine.set_aside(&text_files[1]);
+    for pair in names {
+        v.machine.set_aside(&pair[1]);
+    }
     v.reopen();
-    assert!(v.open_file("film", log_place()) == bytes);
-    assert_eq!(opened_in(&mut v, &keys[0], log_place()), bodies[0]);
+    s.check(&mut v);
 }
 
 #[test]
 fn each_copy_keeps_when_it_was_last_read_good_and_a_check_of_a_copy_is_no_use() {
-    let Things {
-        mut v,
-        film,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = things(45);
-    cool_in_two_pairs(&mut v);
-    let used = (v.last_use_of(&film), v.last_use_of(&keys[0]));
-    // The mover writes both copies of each and reads each back, hashed: every copy says when. Its reading is a
-    // check, and no use of the thing.
+    let mut v = vault();
+    let s = Samples::pinned(&mut v, 45);
+    change_tier(&mut v, COOL, two_pairs());
+    let used = s.last_use(&mut v);
     v.machine.later(DAY);
-    round(&mut v);
-    v.round_of_texts();
-    let moved = v.file_copies(&hash);
-    let text_moved = v.text_copies(&keys[0]);
-    assert_eq!((moved.len(), text_moved.len()), (2, 2));
-    let read_good = |copy: &proofs_host::copies::CopySeen| copy.last_read_good > 0;
-    assert!(moved.iter().chain(&text_moved).all(read_good));
-    assert_eq!((v.last_use_of(&film), v.last_use_of(&keys[0])), used);
-
-    // Three days on the Owner opens each: the copy that answered was hashed at that read and says so; the other
-    // copy keeps its own moment. FOR EACH COPY.
+    move_all(&mut v);
+    let moved = s.copies(&mut v);
+    for set in &moved {
+        assert_eq!(set.len(), 2);
+        assert!(set.iter().all(|c| c.last_read_good > 0));
+    }
+    assert_eq!(s.last_use(&mut v), used);
     v.machine.later(3 * DAY);
     let at = v.now();
-    assert!(v.open_file("film", log_place()) == bytes);
-    assert_eq!(opened_in(&mut v, &keys[0], log_place()), bodies[0]);
-    let read = v.file_copies(&hash);
-    assert!(read[0].last_read_good >= at, "{read:?}");
-    assert_eq!(read[1], moved[1]);
-    let text_read = v.text_copies(&keys[0]);
-    assert!(text_read[0].last_read_good >= at, "{text_read:?}");
-    assert_eq!(text_read[1], text_moved[1]);
-    // That opening was a use of the thing.
-    let used = (v.last_use_of(&film), v.last_use_of(&keys[0]));
-    assert!(used.0.is_some_and(|used| used.0 >= at), "{used:?}");
-    assert!(used.1.is_some_and(|used| used.0 >= at), "{used:?}");
-
-    // IN BATCHES, with the marks of last use: they are written as the vault closes, and stand after an open.
+    assert!(v.open_file("film", log_place()) == s.bytes);
+    assert_eq!(
+        opened(&mut v, &s.rows.keys[0], log_place()),
+        s.rows.bytes[0]
+    );
+    let read = s.copies(&mut v);
+    for (before, after) in moved.iter().zip(&read) {
+        assert!(after[0].last_read_good >= at);
+        assert_eq!(after[1], before[1]);
+    }
+    let used = s.last_use(&mut v);
+    assert!(used.iter().all(|t| t.is_some_and(|m| m.0 >= at)));
     v.reopen();
-    assert_eq!(v.file_copies(&hash), read);
-    assert_eq!(v.text_copies(&keys[0]), text_read);
-
-    // A CHECK OF A COPY IS NO USE: a day on the Store reads the file by its door for large bytes and hashes it.
-    // The copy read says when; the thing's last use is where the Owner's opening left it.
+    assert_eq!(s.copies(&mut v), read);
     v.tick_after(DAY);
     let checked_at = v.now();
-    let whole = Instant::now();
-    assert!(v.file_bytes(&hash).as_deref() == Some(&bytes[..]));
-    let whole = whole.elapsed();
-    let checked = v.file_copies(&hash);
-    assert!(checked[0].last_read_good >= checked_at, "{checked:?}");
-    assert_eq!(checked[1], moved[1]);
-    assert_eq!(v.last_use_of(&film), used.0);
-    let hashing = Instant::now();
-    let hashed = BlobHash::of(&bytes);
-    let hashing = hashing.elapsed();
-    assert!(hashed == hash);
-    println!(
-        "MEASURED cost of a check of a copy at a read: the check is the hash of the plain bytes, {hashing:?} for \
-         {} bytes, within a read of the whole file (unsealed and unpacked) of {whole:?}",
-        bytes.len()
-    );
+    assert!(v.file_bytes(&s.hash).as_deref() == Some(s.bytes.as_slice()));
+    let checked = v.file_copies(&s.hash);
+    assert!(checked[0].last_read_good >= checked_at);
+    assert_eq!(checked[1], moved[0][1]);
+    assert_eq!(v.last_use_of(&s.film), used[0]);
+    assert_eq!(BlobHash::of(&s.bytes), s.hash);
+}
+
+fn erase_file(v: &mut Vault, key: RowKey, hash: BlobHash, needle: &[u8]) {
+    v.close();
+    let (store, mut writer) = v.machine.closed_store_writing();
+    let since = store.snapshot().seq();
+    writer
+        .apply(Change {
+            expects: vec![],
+            ops: vec![Op::Delete { key }],
+        })
+        .unwrap();
+    writer.compact_erasing(since).unwrap();
+    assert_eq!(store.blob(&hash).unwrap(), None);
+    assert_eq!(store.large_kept(&hash), None);
+    drop((store, writer));
+    let disk = v.machine.folder_seen();
+    assert!(disk.staged.is_empty() && disk.nothing_left_over());
+    assert!(!disk.unpacked.holds(needle));
+    v.reopen();
+    assert_eq!(v.file_kept(&hash), None);
+}
+
+fn needle(text: &str) -> &[u8] {
+    &text.as_bytes()[KIB as usize..][..64]
 }
 
 #[test]
 fn an_erase_takes_every_copy() {
-    let Things {
-        mut v,
-        film,
-        hash,
-        bytes,
-        keys,
-        texts,
-        bodies,
-    } = kept_twice(46);
-    let (needle, other_needle, film_needle) = (
-        &texts[0].as_bytes()[KIB as usize..][..64],
-        &texts[1].as_bytes()[KIB as usize..][..64],
-        &bytes[..64],
-    );
-    let seen = v.folder_seen();
-    assert!(seen.unpacked.holds(needle) && seen.unpacked.holds(other_needle));
-    assert!(seen.unpacked.holds(film_needle));
-    assert_eq!(seen.files_of_pieces().len(), 2);
-
-    // The Owner erases one text, through the Gate: no piece of the folder holds a run of its bytes, in neither
-    // file of bodies; the others are as they were, in two copies, and open the same bytes.
-    v.erase(&keys[0], log_place());
-    assert_eq!(v.text_kept(&keys[0]), None);
-    let seen = v.folder_seen();
-    assert!(!seen.unpacked.holds(needle));
-    assert!(seen.unpacked.holds(other_needle));
-    assert!(seen.nothing_left_over());
-    assert_eq!(seen.unpacked.unopened, 0);
-    let left = v.text_copies(&keys[1]);
-    let pairs: Vec<Pair> = left.iter().map(|copy| copy.pair).collect();
-    assert_eq!(pairs, two_pairs());
-    assert!(left.iter().all(|copy| !copy.missing), "{left:?}");
-    assert_eq!(opened_in(&mut v, &keys[1], log_place()), bodies[1]);
-
-    // The Store's part of an erase of the large file, at the Store's own door: both copies go.
-    v.close();
-    let (store, mut w) = v.machine.closed_store_writing();
-    let since = store.snapshot().seq();
-    let delete = Change {
-        expects: Vec::new(),
-        ops: vec![Op::Delete { key: film }],
-    };
-    w.apply(delete).expect("the row is deleted");
-    w.compact_erasing(since).expect("the erase is done");
-    assert_eq!(store.blob(&hash).expect("the Store reads"), None);
-    assert_eq!(store.large_kept(&hash), None);
-    drop((store, w));
-    let seen = v.machine.folder_seen();
-    assert!(seen.files_of_pieces().is_empty());
-    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
-    assert!(!seen.unpacked.holds(film_needle));
-    assert!(!seen.unpacked.holds(needle));
-    assert!(seen.unpacked.holds(other_needle));
-    assert!(seen.nothing_left_over());
-    v.reopen();
-    assert_eq!(v.file_kept(&hash), None);
-    assert_eq!(opened_in(&mut v, &keys[1], log_place()), bodies[1]);
+    for pairs in [at(COOL), two_pairs()] {
+        let mut v = vault();
+        let (bytes, other) = (film(8), film(9));
+        let (file, hash) = v.file("film", &bytes, log_place());
+        let (other_key, spare) = v.file("other", &other, log_place());
+        let [a, b] = [1, 2].map(|n| tale(n, 6));
+        let first = v.keep_record(&a, log_place());
+        let second = v.keep_record(&b, log_place());
+        let body = opened(&mut v, &second, log_place());
+        change_tier(&mut v, COOL, pairs.clone());
+        v.machine.later(OLD);
+        move_all(&mut v);
+        for h in [hash, spare] {
+            assert_eq!(kept(&mut v, &h).0, pairs);
+        }
+        let check = |v: &mut Vault, k: &RowKey| {
+            let copies = v.text_copies(k);
+            assert_eq!(copies.iter().map(|c| c.pair).collect::<Vec<_>>(), pairs);
+            assert!(copies.iter().all(|c| !c.missing));
+        };
+        check(&mut v, &first);
+        check(&mut v, &second);
+        let needles = [needle(&a), needle(&b), &bytes[..64], &other[..64]];
+        let present = |v: &mut Vault, n| {
+            let seen = folder(v, n);
+            needles.map(|slice| seen.unpacked.holds(slice))
+        };
+        assert_eq!(present(&mut v, 2 * pairs.len()), [true; 4]);
+        v.erase(&first, log_place());
+        assert_eq!(v.text_kept(&first), None);
+        assert!(found(&mut v, "tale1", 10, log_place()).is_empty());
+        assert_eq!(present(&mut v, 2 * pairs.len()), [false, true, true, true]);
+        check(&mut v, &second);
+        assert_eq!(opened(&mut v, &second, log_place()), body);
+        erase_file(&mut v, file, hash, &bytes[..64]);
+        assert_eq!(present(&mut v, pairs.len()), [false, true, false, true]);
+        assert!(v.open_file("other", log_place()) == other);
+        erase_file(&mut v, other_key, spare, &other[..64]);
+        assert_eq!(present(&mut v, 0), [false, true, false, false]);
+        assert_eq!(opened(&mut v, &second, log_place()), body);
+    }
 }
 
 #[test]
 fn an_owners_change_of_a_tier_is_carried_out_in_the_background_and_no_answer_changes_meanwhile() {
-    let Things {
-        mut v,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = things(47);
+    let mut v = vault();
+    let s = Samples::pinned(&mut v, 47);
     let other = film(48);
-    let (other_key, other_hash) = v.file("other", &other, log_place());
-    pin(&mut v, PinOn::Thing(other_key), Rule::At(COOL.into()));
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(kept(&mut v, &hash).0, at(COOL));
-    assert_eq!(kept(&mut v, &other_hash).0, at(COOL));
-    let asked = found_in(&mut v, COMMON, 10, log_place());
-    let one = found_in(&mut v, "tale2", 10, log_place());
-    let answers = |v: &mut Vault| {
-        assert!(v.open_file("film", log_place()) == bytes);
+    let (key, hash) = v.file("other", &other, log_place());
+    pin(&mut v, PinOn::Thing(key), Rule::At(COOL.into()));
+    let hashes = [s.hash, hash];
+    move_all(&mut v);
+    for hash in hashes {
+        assert_eq!(kept(&mut v, &hash).0, at(COOL));
+    }
+    let query = |v: &mut Vault| [COMMON, "tale2"].map(|w| found(v, w, 10, log_place()));
+    let before = query(&mut v);
+    let check = |v: &mut Vault| {
+        s.check(v);
         assert!(v.open_file("other", log_place()) == other);
-        for (key, body) in keys.iter().zip(&bodies) {
-            assert_eq!(&opened_in(v, key, log_place()), body);
-        }
-        assert_eq!(found_in(v, COMMON, 10, log_place()), asked);
-        assert_eq!(found_in(v, "tale2", 10, log_place()), one);
+        assert_eq!(query(v), before);
     };
-
-    // The Owner changes the tier: cool is two pairs from here on. His act moves nothing, and every answer is as
-    // it was.
-    cool_in_two_pairs(&mut v);
-    assert_eq!(kept(&mut v, &hash).0, at(COOL));
-    assert_eq!(kept(&mut v, &other_hash).0, at(COOL));
-    for key in &keys {
-        assert_eq!(v.text_kept(key).and_then(|kept| kept.1), Some(cool_pair()));
+    change_tier(&mut v, COOL, two_pairs());
+    for hash in hashes {
+        assert_eq!(kept(&mut v, &hash).0, at(COOL));
     }
-    answers(&mut v);
-
-    // The mover carries it out, in the background: a tick that may take ONE step of its budget moves one file,
-    // and the pass is cut. Half done, every answer is as it was.
-    let in_two = |v: &mut Vault| [hash, other_hash].map(|hash| kept(v, &hash).0 == two_pairs());
-    v.machine.later(2 * HOUR);
-    let mut ticks = 0;
-    while in_two(&mut v) == [false, false] {
-        ticks += 1;
-        assert!(ticks <= 256, "no tick of one step reached the mover");
-        v.tick_of_steps(1000, 1);
+    for key in &s.rows.keys {
+        assert_eq!(text(&mut v, key).1, Some(at(COOL)[0]));
     }
-    assert_ne!(in_two(&mut v), [true, true], "the pass was cut");
-    answers(&mut v);
-
-    // The rounds go on, and the change is carried out whole: each thing in two copies, every answer as it was,
-    // also after a close and an open.
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(in_two(&mut v), [true, true]);
-    for key in &keys {
-        let pairs: Vec<Pair> = v.text_copies(key).iter().map(|copy| copy.pair).collect();
-        assert_eq!(pairs, two_pairs());
+    check(&mut v);
+    interrupt_after_first(&mut v, hashes, two_pairs());
+    check(&mut v);
+    move_all(&mut v);
+    for hash in hashes {
+        assert_eq!(kept(&mut v, &hash).0, two_pairs());
     }
-    answers(&mut v);
+    for key in &s.rows.keys {
+        check_copies(&v.text_copies(key), [false, false]);
+    }
+    check(&mut v);
     v.reopen();
-    answers(&mut v);
+    check(&mut v);
     assert!(v.folder_seen().nothing_left_over());
 }
 
 #[test]
 fn taking_out_every_shipped_pin_changes_no_answer() {
-    let Things {
-        mut v,
-        hash,
-        bytes,
-        keys,
-        bodies,
-        ..
-    } = kept_twice(49);
-    let asked = found_in(&mut v, COMMON, 10, log_place());
-    let one = found_in(&mut v, "tale1", 10, log_place());
-    let how = |v: &mut Vault| {
-        let texts: Vec<_> = keys.iter().map(|key| v.text_kept(key)).collect();
-        (kept(v, &hash), texts)
+    let (mut v, s) = mirrored(49);
+    let state = |v: &mut Vault| {
+        let hits = [COMMON, "tale1"].map(|word| found(v, word, 10, log_place()));
+        let rows: Vec<_> = s.rows.keys.iter().map(|key| text(v, key)).collect();
+        (kept(v, &s.hash), rows, hits)
     };
-    let kept_before = how(&mut v);
-
-    // The Owner takes out every pin the pack ships (all hot: grants, people, Settings, the lists of words).
+    let before = state(&mut v);
     let shipped = pack_storage_tiers::pins::shipped();
     assert!(!shipped.is_empty());
     for pin in shipped {
-        let dropped: PinDropped = v.owner(verbs::PIN_DROP, &pin.on, log_place());
-        let was = PinDropped {
-            was: pin.rule,
-            shipped: true,
-        };
-        assert_eq!(dropped, was);
+        let drop: PinDropped = v.owner(verbs::PIN_DROP, &pin.on, log_place());
+        assert!(drop.shipped);
+        assert_eq!(drop.was, pin.rule);
     }
-    // The mover goes round with none of them in force: nothing is refused, every thing is kept as it was, opens
-    // the same bytes, and the search gives the same hits with the same scores and rows, also after an open.
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(how(&mut v), kept_before);
-    for again in 0..2 {
-        assert!(v.open_file("film", log_place()) == bytes, "{again}");
-        for (key, body) in keys.iter().zip(&bodies) {
-            assert_eq!(&opened_in(&mut v, key, log_place()), body, "{again}");
-        }
-        assert_eq!(found_in(&mut v, COMMON, 10, log_place()), asked, "{again}");
-        assert_eq!(found_in(&mut v, "tale1", 10, log_place()), one, "{again}");
+    move_all(&mut v);
+    for _ in 0..2 {
+        assert_eq!(state(&mut v), before);
+        s.check(&mut v);
         v.reopen();
     }
+}
+
+fn garden(v: &mut Vault) -> (Place, Id) {
+    let place = v.start_project("garden", log_place().world);
+    let Axis::One(project) = place.project else {
+        panic!("not a project")
+    };
+    (place, project)
 }
 
 #[test]
 fn a_project_pinned_cold_becomes_one_unit_hardest_packed_and_search_finds_its_things_as_before() {
     let mut v = vault();
     let (place, project) = garden(&mut v);
-    let keys: Vec<RowKey> = (0..6)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), place))
-        .collect();
-    let outside = v.keep_record(&long_text(9, 6 * KIB as usize), log_place());
+    let rows = Bodies::new(&mut v, place, 6);
+    let outside = v.keep_record(&tale(9, 6), log_place());
     let bytes = film(50);
     let (_, hash) = v.file("film", &bytes, place);
-    let bodies: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|key| opened_in(&mut v, key, place))
-        .collect();
-    let asked = found_in(&mut v, COMMON, 20, place);
-    assert!(asked.len() >= keys.len(), "{}", asked.len());
-    let one = found_in(&mut v, "tale3", 20, place);
-    assert_eq!(one.len(), 1);
-
-    // A person's act: the Owner pins the project cold. The mover gathers the bodies of its rows into ONE UNIT.
+    let query = |v: &mut Vault| [COMMON, "tale3"].map(|w| found(v, w, 20, place));
+    let before = query(&mut v);
+    assert!(before[0].len() >= rows.keys.len());
+    assert_eq!(before[1].len(), 1);
     pin(&mut v, PinOn::Project(project), Rule::At(COLD.into()));
-    round(&mut v);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    let cold = at(COLD);
-    let unit = v.text_copies(&keys[0]);
-    assert_eq!(unit.len(), 1, "{unit:?}");
-    assert_eq!(unit[0].pair, cold[0]);
-    assert!(unit[0].pair.packing.one_unit);
-    for key in &keys {
-        assert_eq!(v.text_copies(key), unit, "one file holds the unit");
-    }
-    // Hardest packed: no tier the pack ships packs at a higher level.
-    let shipped = Tiers::shipped();
-    let levels = shipped.list.iter().flat_map(|tier| tier.pairs.iter());
-    let hardest = levels.map(|pair| pair.packing.level).max();
-    assert_eq!(Some(unit[0].pair.packing.level), hardest);
-    // A text outside the project is no thing of the unit, and the project's large file is a unit of its own.
+    move_all(&mut v);
+    let unit = rows.unit(&mut v);
+    assert_eq!(unit.pair, at(COLD)[0]);
+    let levels = Tiers::shipped()
+        .list
+        .into_iter()
+        .flat_map(|tier| tier.pairs);
+    assert_eq!(
+        Some(unit.pair.packing.level),
+        levels.map(|p| p.packing.level).max()
+    );
     assert!(v.text_copies(&outside).is_empty());
-    assert_eq!(kept(&mut v, &hash).0, cold);
-
-    // The key, the place, the stamp, the kind and the words stayed: the search finds the project's things as
-    // before, the same hits, scores and rows, also where no page and no piece is at hand.
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    assert_eq!(found_in(&mut v, COMMON, 20, place), asked);
-    assert_eq!(found_in(&mut v, "tale3", 20, place), one);
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, place), body);
-    }
+    assert_eq!(kept(&mut v, &hash).0, at(COLD));
+    flush(&mut v);
+    assert_eq!(query(&mut v), before);
+    rows.check(&mut v);
     assert!(v.open_file("film", place) == bytes);
-
-    // A text that comes to the project later joins the unit: one file holds them all again, and a round after
-    // that moves nothing.
-    let late = v.keep_record(&long_text(7, 6 * KIB as usize), place);
+    let late = v.keep_record(&tale(7, 6), place);
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    let unit = v.text_copies(&late);
-    assert_eq!(unit.len(), 1, "{unit:?}");
-    for key in &keys {
-        assert_eq!(files_of(&v.text_copies(key)), files_of(&unit));
+    let unit = files(&v.text_copies(&late));
+    assert_eq!(unit.len(), 1);
+    for key in &rows.keys {
+        assert_eq!(files(&v.text_copies(key)), unit);
     }
     v.round_of_texts();
-    assert_eq!(files_of(&v.text_copies(&late)), files_of(&unit));
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, place), body);
-    }
-    let seen = v.folder_seen();
-    assert!(seen.nothing_left_over());
-    assert_eq!(seen.unpacked.unopened, 0);
+    assert_eq!(files(&v.text_copies(&late)), unit);
+    rows.check(&mut v);
+    folder(&mut v, 1);
 }
 
 #[test]
 fn the_first_thing_opened_of_a_cold_unit_comes_at_once_and_the_whole_unit_wakes() {
     let mut v = vault();
-    // The Owner's cold tier packs in pieces of four kibibytes: a body of six lies alone in its piece, so the unit
-    // of these texts is as many pieces as it has things.
-    let mut tiers = Tiers::shipped();
-    for tier in tiers.list.iter_mut().filter(|tier| tier.name == COLD) {
-        tier.pairs = vec![Pair {
-            packing: zstd(19, 4 * KIB, true),
-            spot: Spot::Folder,
-        }];
-    }
-    v.put_setting(keys::TIERS, tiers.to_value());
+    change_tier(&mut v, COLD, vec![pair(19, 4 * KIB, true)]);
     let (place, project) = garden(&mut v);
-    let keys: Vec<RowKey> = (0..24)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), place))
-        .collect();
-    let bodies: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|key| opened_in(&mut v, key, place))
-        .collect();
+    let rows = Bodies::new(&mut v, place, 24);
     pin(&mut v, PinOn::Project(project), Rule::At(COLD.into()));
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    let unit = v.text_copies(&keys[0]);
-    assert_eq!(unit.len(), 1, "{unit:?}");
-    assert!(unit[0].pair.packing.one_unit);
-    for key in &keys {
-        assert_eq!(v.text_copies(key), unit);
-    }
-
-    // The unit sleeps: no piece of it is at hand (after an open with memory free the pieces are, so the one number
-    // of memory was a byte for a moment, as in piece A2's proofs). The first thing opened comes AT ONCE, with its
-    // one piece and no other.
+    rows.unit(&mut v);
     v.reopen();
-    v.memory_of(Some(1));
-    v.memory_of(None);
-    let (asleep, _) = v.body_pieces_asked();
-    let first = Instant::now();
-    assert_eq!(opened_in(&mut v, &keys[5], place), bodies[5]);
-    let first = first.elapsed();
-    let (after_first, _) = v.body_pieces_asked();
-    assert_eq!(
-        after_first - asleep,
-        1,
-        "the first thing came with its one piece"
-    );
-
-    // THE WHOLE UNIT WAKES at the next tick: its other pieces are read, and from then on no thing of it asks the
-    // disk for a piece.
-    let wake = Instant::now();
+    flush(&mut v);
+    let asleep = v.body_pieces_asked().0;
+    assert_eq!(opened(&mut v, &rows.keys[5], place), rows.bytes[5]);
+    let first = v.body_pieces_asked().0;
+    assert_eq!(first - asleep, 1);
     v.tick_after(1000);
-    let wake = wake.elapsed();
-    let (awake, _) = v.body_pieces_asked();
-    assert!(awake - after_first >= 20, "{}", awake - after_first);
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, place), body);
-    }
-    assert_eq!(
-        v.body_pieces_asked().0,
-        awake,
-        "a thing of a unit awake asked the disk"
-    );
-    println!(
-        "MEASURED first open of a cold unit's thing and the whole unit's wake: a unit of {} texts of 6 KiB, {} \
-         bytes on the disk in {} pieces (zstd 19, pieces of 4 KiB), in a temporary folder of this machine with \
-         nothing else running in the vault: the first thing opened in {first:?} through the Gate (one piece), and \
-         the wake, one tick, read the other {} pieces in {wake:?}",
-        keys.len(),
-        unit[0].bytes,
-        awake - asleep,
-        awake - after_first
-    );
+    let awake = v.body_pieces_asked().0;
+    assert!(awake - first >= 20);
+    rows.check(&mut v);
+    assert_eq!(v.body_pieces_asked().0, awake);
 }
 
 #[test]
@@ -2137,116 +1244,76 @@ fn a_thing_erased_while_cool_or_cold_is_in_no_file_of_the_folder_and_a_sleeping_
  {
     let mut v = vault();
     let (place, project) = garden(&mut v);
-    let texts = [1, 2, 3].map(|n| long_text(n, 6 * KIB as usize));
-    let cool_key = v.keep_record(&texts[0], log_place());
-    let cold_key = v.keep_record(&texts[1], place);
-    let stays_key = v.keep_record(&texts[2], place);
-    let stays_body = opened_in(&mut v, &stays_key, place);
-    pin(
-        &mut v,
-        PinOn::Thing(cool_key.clone()),
-        Rule::At(COOL.into()),
-    );
+    let texts = [1, 2, 3].map(|n| tale(n, 6));
+    let cool = v.keep_record(&texts[0], log_place());
+    let cold = v.keep_record(&texts[1], place);
+    let stays = v.keep_record(&texts[2], place);
+    let body = opened(&mut v, &stays, place);
+    pin(&mut v, PinOn::Thing(cool.clone()), Rule::At(COOL.into()));
     pin(&mut v, PinOn::Project(project), Rule::At(COLD.into()));
     v.round_of_texts();
     assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(
-        v.text_kept(&cool_key).and_then(|kept| kept.1),
-        Some(cool_pair())
-    );
-    let unit = v.text_copies(&cold_key);
-    assert_eq!(unit.len(), 1, "{unit:?}");
+    assert_eq!(text(&mut v, &cool).1, Some(at(COOL)[0]));
+    let unit = v.text_copies(&cold);
+    assert_eq!(unit.len(), 1);
     assert!(unit[0].pair.packing.one_unit);
-    assert_eq!(v.text_copies(&stays_key), unit);
-    let needles = [0, 1, 2].map(|n| &texts[n].as_bytes()[KIB as usize..][..64]);
-    // The folder is looked at closed and the vault opened again: the unit sleeps, no piece of it at hand.
-    let seen = v.folder_seen();
-    assert!(needles.iter().all(|needle| seen.unpacked.holds(needle)));
-
-    // The Owner erases the cool text and one thing of the sleeping unit, through the Gate.
-    v.erase(&cool_key, log_place());
-    v.erase(&cold_key, place);
-    assert_eq!(v.text_kept(&cool_key), None);
-    assert_eq!(v.text_kept(&cold_key), None);
-
-    // No piece of any file of the folder holds a run of the bytes of either; the unit's other thing is in it as
-    // it was, cold, one unit, and opens the same bytes.
-    let seen = v.folder_seen();
-    assert!(!seen.unpacked.holds(needles[0]), "the cool text");
-    assert!(
-        !seen.unpacked.holds(needles[1]),
-        "the thing of the sleeping unit"
-    );
-    assert!(seen.unpacked.holds(needles[2]));
-    assert!(seen.nothing_left_over());
-    assert_eq!(seen.unpacked.unopened, 0);
-    let left = v.text_copies(&stays_key);
-    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(v.text_copies(&stays), unit);
+    let present = |v: &mut Vault| {
+        let seen = folder(v, 0);
+        texts.each_ref().map(|t| seen.unpacked.holds(needle(t)))
+    };
+    assert_eq!(present(&mut v), [true; 3]);
+    v.erase(&cool, log_place());
+    v.erase(&cold, place);
+    for key in [cool, cold] {
+        assert_eq!(v.text_kept(&key), None);
+    }
+    assert_eq!(present(&mut v), [false, false, true]);
+    let left = v.text_copies(&stays);
+    assert_eq!(left.len(), 1);
     assert!(left[0].pair.packing.one_unit && !left[0].missing);
-    assert_eq!(opened_in(&mut v, &stays_key, place), stays_body);
+    assert_eq!(opened(&mut v, &stays, place), body);
 }
 
-// The fix-hold of piece A3: A MISSING COPY IS A REASON TO MOVE A THING, whichever of a row's files it is in and
-// however the thing came to its tier, by a pin or by the policy. The port is told the pairs the list names, and the
-// mover writes a thing that lacks a copy again at those pairs unless it is told others.
+// Keep the second copy out of reach to prove the replacement can stand alone.
+fn repaired(v: &mut Vault, copies: &[CopySeen], old: &str) {
+    check_copies(copies, [false, false]);
+    let names = files(copies);
+    assert!(!names.iter().any(|file| file == old));
+    v.close();
+    v.machine.set_aside(&names[1]);
+    v.reopen();
+}
 
 #[test]
 fn a_missing_copy_of_the_first_of_two_files_of_a_row_is_written_again() {
     let mut v = vault();
-    // One row with two large files, pinned cool, cool in two pairs. The mover takes a row's files in the Store's
-    // order, that of their hashes: `first` is the first of them there. It is filed last, so the row names it and
-    // the Owner's opening of the row reads it.
-    let (mut first, mut second) = (film(61), film(62));
-    if BlobHash::of(&second) < BlobHash::of(&first) {
-        std::mem::swap(&mut first, &mut second);
-    }
-    let (_, second_hash) = v.file("album", &second, log_place());
-    let (album, first_hash) = v.file("album", &first, log_place());
+    let [first, second] = album(61);
+    let (_, b) = v.file("album", &second, log_place());
+    let (album, a) = v.file("album", &first, log_place());
     pin(&mut v, PinOn::Thing(album), Rule::At(COOL.into()));
-    cool_in_two_pairs(&mut v);
+    change_tier(&mut v, COOL, two_pairs());
     round(&mut v);
     assert_eq!(v.tiers_last_refused(), None);
-    assert_eq!(kept(&mut v, &first_hash).0, two_pairs());
-    assert_eq!(kept(&mut v, &second_hash).0, two_pairs());
-    let first_files = files_of(&v.file_copies(&first_hash));
-    let second_files = files_of(&v.file_copies(&second_hash));
-
-    // The disk went bad under the first copy of the FIRST file, and the Owner opens it: the second copy answers,
-    // and the first counts as missing. The row's last file has both its copies good.
-    v.close();
-    v.machine.change_one_byte_of(&first_files[0]);
-    v.reopen();
-    assert!(v.open_file("album", log_place()) == first);
-    let missing = |v: &mut Vault, hash: &BlobHash| -> Vec<bool> {
-        let copies = v.file_copies(hash);
-        copies.iter().map(|copy| copy.missing).collect()
-    };
-    assert_eq!(missing(&mut v, &first_hash), [true, false]);
-    assert_eq!(missing(&mut v, &second_hash), [false, false]);
-
-    // A round: the first file is written again, both copies of it; the last, kept as the row is told, lies in
-    // the files it had.
-    round(&mut v);
-    assert_eq!(v.tiers_last_refused(), None);
-    for hash in [first_hash, second_hash] {
+    for hash in [a, b] {
         assert_eq!(kept(&mut v, &hash).0, two_pairs());
-        assert_eq!(missing(&mut v, &hash), [false, false]);
     }
-    let first_again = files_of(&v.file_copies(&first_hash));
-    assert!(!first_again.contains(&first_files[0]), "{first_again:?}");
-    assert_eq!(files_of(&v.file_copies(&second_hash)), second_files);
-    // Nothing was removed: both files of the row are there and open the same bytes, and every piece of the four
-    // files of pieces in the folder opens.
-    assert!(v.open_file("album", log_place()) == first);
-    assert!(v.file_bytes(&second_hash).as_deref() == Some(&second[..]));
-    let seen = v.folder_seen();
-    assert_eq!(seen.unpacked.unopened, 0);
-    assert_eq!(seen.files_of_pieces().len(), 4);
-    assert!(seen.nothing_left_over());
-    // The copy written again is good alone.
+    let [damaged, spare] = [a, b].map(|h| files(&v.file_copies(&h)));
     v.close();
-    v.machine.set_aside(&first_again[1]);
+    v.machine.change_one_byte_of(&damaged[0]);
     v.reopen();
+    assert!(v.open_file("album", log_place()) == first);
+    check_copies(&v.file_copies(&a), [true, false]);
+    check_copies(&v.file_copies(&b), [false, false]);
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    check_copies(&v.file_copies(&b), [false, false]);
+    assert_eq!(files(&v.file_copies(&b)), spare);
+    assert!(v.open_file("album", log_place()) == first);
+    assert!(v.file_bytes(&b) == Some(second));
+    folder(&mut v, 4);
+    let copies = v.file_copies(&a);
+    repaired(&mut v, &copies, &damaged[0]);
     assert!(v.open_file("album", log_place()) == first);
 }
 
@@ -2255,101 +1322,54 @@ fn a_thing_the_policy_cooled_with_no_pin_gets_its_missing_copy_back() {
     let mut v = vault();
     let bytes = film(63);
     let (_, hash) = v.file("film", &bytes, log_place());
-    cool_in_two_pairs(&mut v);
-    // No pin is on it. Unused past the 90 days of `storage.cool_after_days`, the shipped policy names it cool: a
-    // copy for each of the two pairs.
-    v.machine.later(91 * DAY);
+    change_tier(&mut v, COOL, two_pairs());
+    v.machine.later(OLD);
     round(&mut v);
     assert_eq!(v.tiers_last_refused(), None);
     assert_eq!(kept(&mut v, &hash).0, two_pairs());
-    let files = files_of(&v.file_copies(&hash));
-
-    // The first copy goes bad and the Owner opens the file: the second copy answers. That opening is a use of the
-    // thing, so the policy names it nothing in the round that follows.
+    let names = files(&v.file_copies(&hash));
     v.close();
-    v.machine.change_one_byte_of(&files[0]);
+    v.machine.change_one_byte_of(&names[0]);
     v.reopen();
     assert!(v.open_file("film", log_place()) == bytes);
-    let copies = v.file_copies(&hash);
-    assert!(copies[0].missing && !copies[1].missing, "{copies:?}");
-
-    // The round, tick by tick: after each the thing is kept at cool's two pairs, never at warm's one.
+    check_copies(&v.file_copies(&hash), [true, false]);
     for ms in [HOUR, HOUR, 1000] {
         v.tick_after(ms);
         assert_eq!(kept(&mut v, &hash).0, two_pairs());
     }
     assert_eq!(v.tiers_last_refused(), None);
-    // The missing copy was written again: two good copies, the first in a file of its own name.
     let copies = v.file_copies(&hash);
-    assert!(copies.iter().all(|copy| !copy.missing), "{copies:?}");
-    let again = files_of(&copies);
-    assert!(!again.contains(&files[0]), "{again:?}");
     assert!(v.open_file("film", log_place()) == bytes);
-    let seen = v.folder_seen();
-    assert_eq!(seen.unpacked.unopened, 0);
-    assert_eq!(seen.files_of_pieces().len(), 2);
-    assert!(seen.nothing_left_over());
-    // The copy written again is good alone.
-    v.close();
-    v.machine.set_aside(&again[1]);
-    v.reopen();
+    folder(&mut v, 2);
+    repaired(&mut v, &copies, &names[0]);
     assert!(v.open_file("film", log_place()) == bytes);
 }
 
 #[test]
 fn a_missing_body_copy_is_written_again_as_a_large_files_is() {
     let mut v = vault();
-    let keys: Vec<RowKey> = (0..4)
-        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
-        .collect();
-    let bodies: Vec<Vec<u8>> = keys
-        .iter()
-        .map(|key| opened_in(&mut v, key, log_place()))
-        .collect();
-    cool_in_two_pairs(&mut v);
-    // No pin is on them. Unused past the age, the shipped policy names each cool: each body lies in two files of
-    // bodies, a copy for each pair.
-    v.machine.later(91 * DAY);
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    let pairs_of = |v: &mut Vault, key: &RowKey| -> Vec<Pair> {
-        let copies = v.text_copies(key);
-        copies.iter().map(|copy| copy.pair).collect()
+    let rows = Bodies::new(&mut v, log_place(), 4);
+    change_tier(&mut v, COOL, two_pairs());
+    v.machine.later(OLD);
+    let check = |v: &mut Vault| {
+        v.round_of_texts();
+        assert_eq!(v.tiers_last_refused(), None);
+        for key in &rows.keys {
+            check_copies(&v.text_copies(key), [false, false]);
+        }
     };
-    for key in &keys {
-        assert_eq!(pairs_of(&mut v, key), two_pairs());
-    }
-    let files = files_of(&v.text_copies(&keys[0]));
-
-    // The first copy is not there any more, and the Owner opens each text: the second copy answers, and that
-    // opening is a use, so the policy names the texts nothing in the round that follows.
+    check(&mut v);
+    let names = files(&v.text_copies(&rows.keys[0]));
     v.close();
-    v.machine.take_away(&files[0]);
+    v.machine.take_away(&names[0]);
     v.reopen();
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
-        let copies = v.text_copies(key);
-        assert!(copies[0].missing && !copies[1].missing, "{copies:?}");
+    rows.check(&mut v);
+    for key in &rows.keys {
+        check_copies(&v.text_copies(key), [true, false]);
     }
-
-    // A round: each body is cool as it was, in two good copies, the missing one written again from the other.
-    v.round_of_texts();
-    assert_eq!(v.tiers_last_refused(), None);
-    for key in &keys {
-        assert_eq!(pairs_of(&mut v, key), two_pairs());
-        let copies = v.text_copies(key);
-        assert!(copies.iter().all(|copy| !copy.missing), "{copies:?}");
-    }
-    let again = files_of(&v.text_copies(&keys[0]));
-    assert!(!again.contains(&files[0]), "{again:?}");
-    let seen = v.folder_seen();
-    assert_eq!(seen.unpacked.unopened, 0);
-    assert!(seen.nothing_left_over());
-    // Nothing was removed, and the copy written again is good alone: every text opens the same bytes from it.
-    v.close();
-    v.machine.set_aside(&again[1]);
-    v.reopen();
-    for (key, body) in keys.iter().zip(&bodies) {
-        assert_eq!(&opened_in(&mut v, key, log_place()), body);
-    }
+    check(&mut v);
+    folder(&mut v, 0);
+    let copies = v.text_copies(&rows.keys[0]);
+    repaired(&mut v, &copies, &names[0]);
+    rows.check(&mut v);
 }
