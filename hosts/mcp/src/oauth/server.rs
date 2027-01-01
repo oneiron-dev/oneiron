@@ -924,13 +924,13 @@ impl OAuthService {
                 return error_json(500, "server_error", "failed to load OAuth seat catalog");
             }
         };
-        if !self.config.managed {
-            let html = render_standalone_consent_page(&self.config.public_issuer, &auth, &seats);
-            return standalone_html_response(200, html);
-        }
         let Ok(nonce) = mint_opaque_token() else {
             return error_json(500, "server_error", "consent unavailable");
         };
+        if !self.config.managed {
+            let html = render_consent_page(&self.config.public_issuer, &auth, &seats, None, &nonce);
+            return standalone_html_response(200, html, Some(&nonce));
+        }
         let pending = match self.begin(&auth, &seats, &params) {
             Ok(page) => page,
             Err(_) => {
@@ -2169,311 +2169,7 @@ fn build_redirect_location(
     loc
 }
 
-/// Standalone consent-page stylesheet. A place JSON, an ID or a URI is one run with no break point,
-/// and a browser makes a `<fieldset>` at least as wide as its longest run. So every box gives up
-/// that minimum and its text may break anywhere: a long value wraps inside the card.
-const STANDALONE_CONSENT_PAGE_CSS: &str = r#":root {
-  color-scheme: light dark;
-  --bg: #F6F2EB;
-  --card: #FBF9F5;
-  --ink: #1C1B19;
-  --muted: #5A564F;
-  --accent: #C26D4A;
-  --border: #E2DBD0;
-  --code-bg: #EFE9DF;
-  --btn-ink: #FBF9F5;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #151311;
-    --card: #1E1B18;
-    --ink: #EFECE6;
-    --muted: #A7A096;
-    --accent: #D68562;
-    --border: #302B26;
-    --code-bg: #27231F;
-    --btn-ink: #151311;
-  }
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  min-height: 100vh;
-  padding: 2rem 1rem;
-  background: var(--bg);
-  color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  line-height: 1.5;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-}
-main {
-  width: 100%;
-  min-width: 0;
-  max-width: 40rem;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 1.75rem 1.75rem 2rem;
-}
-h1 {
-  margin: 0 0 0.35rem;
-  font-family: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
-  font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-.subtitle {
-  margin: 0 0 1.25rem;
-  color: var(--muted);
-  font-size: 0.94rem;
-}
-dl.meta {
-  margin: 0 0 1.35rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-}
-dl.meta dt {
-  font-size: 0.78rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  margin-top: 0.65rem;
-}
-dl.meta dt:first-child { margin-top: 0; }
-dl.meta dd {
-  margin: 0.15rem 0 0;
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.88em;
-  background: var(--code-bg);
-  padding: 0.12rem 0.35rem;
-  border-radius: 4px;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  max-width: 100%;
-}
-fieldset {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.9rem 1rem;
-  margin: 0 0 1.25rem;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-}
-legend {
-  padding: 0 0.4rem;
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-.seat-option {
-  display: block;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  margin-bottom: 0.65rem;
-  cursor: pointer;
-}
-.seat-option:last-child { margin-bottom: 0; }
-.seat-header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-weight: 600;
-}
-.seat-perms {
-  margin: 0.45rem 0 0 1.45rem;
-  font-size: 0.88rem;
-  color: var(--muted);
-}
-.seat-perms div { margin-top: 0.2rem; }
-.seat-option, .seat-perms, .seat-perms div {
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.field {
-  margin-bottom: 1.15rem;
-}
-.field label {
-  display: block;
-  font-size: 0.9rem;
-  font-weight: 600;
-  margin-bottom: 0.35rem;
-}
-.field .hint {
-  display: block;
-  font-size: 0.82rem;
-  font-weight: 400;
-  color: var(--muted);
-  margin-bottom: 0.35rem;
-}
-input[type="password"], select {
-  width: 100%;
-  padding: 0.58rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-}
-input[type="password"]:focus, select:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.actions {
-  display: flex;
-  gap: 0.75rem;
-  margin-top: 1.35rem;
-}
-button {
-  flex: 1;
-  padding: 0.68rem 1rem;
-  border-radius: 8px;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn-allow {
-  background: var(--accent);
-  color: var(--btn-ink);
-  border: 1px solid var(--accent);
-}
-.btn-deny {
-  background: transparent;
-  color: var(--ink);
-  border: 1px solid var(--border);
-}
-.empty {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.92rem;
-}"#;
-
-fn render_standalone_consent_page(
-    issuer: &PublicIssuer,
-    auth: &AuthorizeParams,
-    seats: &OAuthSeats,
-) -> String {
-    let action = html_escape(&issuer.route_path("/authorize"));
-    let client_id = html_escape(&auth.client.client_id);
-    let redirect_uri = html_escape(&auth.redirect_uri);
-    let resource = html_escape(&auth.resource);
-    let scope = html_escape(&auth.scope);
-    let challenge = html_escape(&auth.code_challenge);
-    let state_input = match &auth.state {
-        Some(s) => format!(
-            r#"<input type="hidden" name="state" value="{}">"#,
-            html_escape(s)
-        ),
-        None => String::new(),
-    };
-    let mut seat_options = String::new();
-    for (i, seat) in seats.seats.values().enumerate() {
-        let checked = if i == 0 { " checked" } else { "" };
-        let subj = html_escape(&seat.subject);
-        let place = html_escape(&seat.place);
-        let tools = match &seat.tools {
-            Some(list) => html_escape(&list.join(", ")),
-            None => "(default granted tools)".to_string(),
-        };
-        let reply_budget = match seat.reply_budget {
-            Some(bytes) => format!("{bytes} bytes"),
-            None => "default".to_string(),
-        };
-        let reply_view = match &seat.reply_view {
-            Some(view) => html_escape(view),
-            None => "default".to_string(),
-        };
-        seat_options.push_str(&format!(
-            concat!(
-                r#"<label class="seat-option">"#,
-                r#"<span class="seat-header"><input type="radio" name="subject" value="{subj}"{checked}> <strong>{subj}</strong></span>"#,
-                r#"<div class="seat-perms">"#,
-                r#"<div>Place: <code>{place}</code></div>"#,
-                r#"<div>Tools: <code>{tools}</code></div>"#,
-                r#"<div>Reply budget: <code>{reply_budget}</code> &middot; Reply view: <code>{reply_view}</code></div>"#,
-                r#"</div></label>"#
-            ),
-            subj = subj,
-            checked = checked,
-            place = place,
-            tools = tools,
-            reply_budget = reply_budget,
-            reply_view = reply_view,
-        ));
-    }
-    if seat_options.is_empty() {
-        seat_options.push_str(
-            r#"<p class="empty">No OAuth seats are registered. Run <code>oneiron mcp-oauth seat add</code> first.</p>"#,
-        );
-    }
-    format!(
-        concat!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-            "<meta name=\"color-scheme\" content=\"light dark\">",
-            "<title>Oneiron OAuth Owner Consent</title>",
-            "<style>{css}</style></head><body><main>",
-            "<h1>Authorize MCP Remote Client</h1>",
-            "<p class=\"subtitle\">Review the client identity, seat permissions, and sliding session length before approving.</p>",
-            "<dl class=\"meta\">",
-            "<dt>Client ID</dt><dd><code>{client_id}</code></dd>",
-            "<dt>Redirect URI</dt><dd><code>{redirect_uri}</code></dd>",
-            "<dt>Resource (RFC 8707)</dt><dd><code>{resource}</code></dd>",
-            "<dt>Scope</dt><dd><code>{scope}</code></dd>",
-            "</dl>",
-            "<form method=\"post\" action=\"{action}\">",
-            "<input type=\"hidden\" name=\"response_type\" value=\"code\">",
-            "<input type=\"hidden\" name=\"client_id\" value=\"{client_id}\">",
-            "<input type=\"hidden\" name=\"redirect_uri\" value=\"{redirect_uri}\">",
-            "<input type=\"hidden\" name=\"code_challenge\" value=\"{challenge}\">",
-            "<input type=\"hidden\" name=\"code_challenge_method\" value=\"S256\">",
-            "<input type=\"hidden\" name=\"resource\" value=\"{resource}\">",
-            "<input type=\"hidden\" name=\"scope\" value=\"{scope}\">",
-            "{state_input}",
-            "<fieldset><legend>Seat Permission Summary</legend>{seat_options}</fieldset>",
-            "<div class=\"field\">",
-            "<label for=\"session_length\">Session Length</label>",
-            "<span class=\"hint\">Slides forward on each refresh rotation; revoke anytime.</span>",
-            "<select id=\"session_length\" name=\"session_length\">",
-            "<option value=\"7d\">7 days (7d)</option>",
-            "<option value=\"30d\" selected>30 days (30d, default)</option>",
-            "<option value=\"90d\">90 days (90d)</option>",
-            "<option value=\"until_revoked\">Until revoked (until_revoked)</option>",
-            "</select></div>",
-            "<div class=\"field\">",
-            "<label for=\"consent_code\">One-time Owner consent code</label>",
-            "<span class=\"hint\">Mint with <code>oneiron mcp-oauth consent-code</code>.</span>",
-            "<input id=\"consent_code\" type=\"password\" name=\"consent_code\" autocomplete=\"off\">",
-            "</div>",
-            "<div class=\"actions\">",
-            "<button type=\"submit\" class=\"btn-allow\" name=\"decision\" value=\"approve\">Allow</button>",
-            "<button type=\"submit\" class=\"btn-deny\" name=\"decision\" value=\"deny\">Deny</button>",
-            "</div>",
-            "</form></main></body></html>"
-        ),
-        css = STANDALONE_CONSENT_PAGE_CSS,
-        client_id = client_id,
-        redirect_uri = redirect_uri,
-        resource = resource,
-        scope = scope,
-        action = action,
-        challenge = challenge,
-        state_input = state_input,
-        seat_options = seat_options,
-    )
-}
-
-/// Managed consent-page stylesheet. Inline only: the page loads nothing from outside,
+/// Shared consent-page stylesheet. Inline only: the page loads nothing from outside,
 /// so the serif stack falls back to Georgia. Day is Tea paper, night is
 /// Safelight via `prefers-color-scheme`. No rule draws a box edge anywhere;
 /// the card lift is shadow only, controls are flattened with a zero width.
@@ -2533,7 +2229,13 @@ body{
   box-shadow:var(--shadow);
   margin:0 auto;
   max-width:480px;
+  min-width:0;
   padding:16px;
+}
+.option,.option>span,.technical dd,code{
+  min-width:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
 }
 .title{
   color:var(--ink);
@@ -2610,7 +2312,6 @@ strong{
 code{
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   font-size:12.5px;
-  word-break:break-all;
 }
 .field-label{display:block}
 .code-input{
@@ -2653,7 +2354,8 @@ code{
 @media (pointer:coarse){
 .key,.btn,.code-input{height:44px}
 }
-.technical summary{cursor:pointer}
+summary{cursor:pointer}
+.seat-tools{margin:0 10px 8px 32px}
 .technical dl{margin:8px 0 0}
 .technical dl>div{
   display:flex;
@@ -2665,10 +2367,7 @@ code{
   flex:0 0 110px;
   font-size:12.5px;
 }
-.technical dd{
-  margin:0;
-  min-width:0;
-}
+.technical dd{margin:0}
 "#;
 
 /// JSON-encodes `raw` as a JavaScript string literal for the inline poll
@@ -2706,13 +2405,177 @@ fn consent_length_keys_html() -> String {
     out
 }
 
+fn compact_place_text(text: &str) -> String {
+    let len = text.chars().count();
+    if len > 16 && !text.contains(char::is_whitespace) {
+        let start: String = text.chars().take(8).collect();
+        let end: String = text.chars().skip(len - 4).collect();
+        format!("{start}…{end}")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn place_dimension_value(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) if text == "Any" => String::new(),
+        Value::String(text) => compact_place_text(text.trim()),
+        Value::Object(tag) if tag.len() == 1 => tag
+            .values()
+            .next()
+            .map(place_dimension_value)
+            .unwrap_or_default(),
+        Value::Object(fields) => place_dimensions(fields),
+        Value::Array(items) => items
+            .iter()
+            .map(place_dimension_value)
+            .filter(|item| !item.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Number(_) | Value::Bool(_) => compact_place_text(&value.to_string()),
+    }
+}
+
+fn place_dimensions(fields: &Map<String, Value>) -> String {
+    const ORDER: [&str; 5] = ["world", "project", "person", "domain", "device"];
+    let mut dimensions: Vec<_> = fields.iter().collect();
+    dimensions.sort_unstable_by_key(|&(key, _)| {
+        let rank = ORDER
+            .iter()
+            .position(|&name| name == key.as_str())
+            .unwrap_or(ORDER.len());
+        (rank, key)
+    });
+    let mut labels = Vec::new();
+    for (key, value) in dimensions {
+        let value = place_dimension_value(value);
+        if !value.is_empty() {
+            let mut label = key.clone();
+            if let Some(first) = label.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            labels.push(format!("{label}: {value}"));
+        }
+    }
+    labels.join(" · ")
+}
+
+/// Plain text only. Escape the complete label at the HTML boundary, including unknown keys.
+fn format_seat_place_label(raw: &str) -> String {
+    let place = parse_json_unique(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+    let label = if let Value::Object(fields) = &place {
+        place_dimensions(fields)
+    } else {
+        let text = place_dimension_value(&place);
+        if text.chars().count() > 80 {
+            return format!("{}…", text.chars().take(80).collect::<String>());
+        }
+        text
+    };
+    if label.is_empty() {
+        "All places".into()
+    } else {
+        label
+    }
+}
+
+fn extra_seat_base<'a>(subject: &'a str, seats: &OAuthSeats) -> Option<&'a str> {
+    let (base, suffix) = subject.rsplit_once(['-', '_'])?;
+    let is_extra = ["research", "review", "build", "test", "work"]
+        .iter()
+        .any(|kind| suffix.eq_ignore_ascii_case(kind));
+    (is_extra && seats.seats.contains_key(base)).then_some(base)
+}
+
+fn standalone_seat_html(seat: &OAuthSeat, extra_of: Option<&str>, must_choose: bool) -> String {
+    let selection = match (must_choose, extra_of) {
+        (true, _) => " required",
+        (false, None) => " checked",
+        (false, Some(_)) => "",
+    };
+    let subject = html_escape(&seat.subject);
+    let note = match extra_of {
+        Some(base) => format!(
+            r#" <span class="quiet">Extra seat of {} · optional</span>"#,
+            html_escape(base)
+        ),
+        None => String::new(),
+    };
+    let place = html_escape(&format_seat_place_label(&seat.place));
+    let budget = match seat.reply_budget {
+        Some(bytes) => format!("{bytes} bytes"),
+        None => "default".into(),
+    };
+    let view = html_escape(seat.reply_view.as_deref().unwrap_or("default"));
+    let (tools, count) = match &seat.tools {
+        Some(list) => (html_escape(&list.join(", ")), list.len()),
+        None => ("(default granted tools)".into(), 0),
+    };
+    // A disclosure for a long tool list must sit outside the radio label.
+    let (summary, details) = if count > 3 {
+        let details = format!(
+            r#"<details class="seat-tools quiet"><summary>Tools ({count})</summary><code>{tools}</code></details>"#
+        );
+        (String::new(), details)
+    } else {
+        let summary = format!(r#"<br><span class="quiet">Tools: <code>{tools}</code></span>"#);
+        (summary, String::new())
+    };
+    format!(
+        "<label class=\"option\"><input type=\"radio\" name=\"subject\" value=\"{subject}\"{selection}> \
+         <span><strong>{subject}</strong>{note}<br>{place}{summary}\
+         <br><span class=\"quiet\">Reply budget: {budget} · Reply view: {view}</span>\
+         </span></label>{details}"
+    )
+}
+
+fn standalone_resident_rows_html(seats: &OAuthSeats) -> String {
+    if seats.seats.is_empty() {
+        return "<p>No OAuth seats are registered. Run \
+                <code>oneiron mcp-oauth seat add</code> first.</p>"
+            .into();
+    }
+    let mut primary = Vec::new();
+    let mut extras = Vec::new();
+    for seat in seats.seats.values() {
+        match extra_seat_base(&seat.subject, seats) {
+            Some(base) => extras.push((seat, base)),
+            None => primary.push(seat),
+        }
+    }
+    if primary.is_empty() {
+        primary.extend(seats.seats.values());
+        extras.clear();
+    }
+    let mut out = String::new();
+    let must_choose = primary.len() > 1;
+    if must_choose {
+        out.push_str(r#"<p class="quiet">Choose the resident this app may act as.</p>"#);
+    }
+    for seat in primary {
+        out.push_str(&standalone_seat_html(seat, None, must_choose));
+    }
+    if !extras.is_empty() {
+        out.push_str(&format!(
+            r#"<details class="extra-seats"><summary class="quiet">Extra seats ({})</summary>"#,
+            extras.len()
+        ));
+        for (seat, base) in extras {
+            out.push_str(&standalone_seat_html(seat, Some(base), must_choose));
+        }
+        out.push_str("</details>");
+    }
+    out
+}
+
 /// Renders the resident radios. With a pending request the engine-supplied
 /// residents are authoritative and the seat catalog is not consulted; without
 /// one the seat-catalog list is rendered with subject, place and tools.
 fn consent_resident_rows_html(seats: &OAuthSeats, pending: Option<&Value>) -> String {
-    let mut out = String::new();
     match pending {
         Some(p) => {
+            let mut out = String::new();
             let mut first = true;
             if let Some(list) = p.get("residents").and_then(Value::as_array) {
                 for resident in list {
@@ -2745,30 +2608,10 @@ fn consent_resident_rows_html(seats: &OAuthSeats, pending: Option<&Value>) -> St
             if first {
                 out.push_str(r#"<p class="quiet">No resident is available for this request.</p>"#);
             }
+            out
         }
-        None => {
-            let mut first = true;
-            for seat in seats.seats.values() {
-                let checked = if first { " checked" } else { "" };
-                first = false;
-                let subj = html_escape(&seat.subject);
-                let place = html_escape(&seat.place);
-                let tools = match &seat.tools {
-                    Some(list) => html_escape(&list.join(", ")),
-                    None => "(default granted tools)".to_string(),
-                };
-                out.push_str(&format!(
-                    r#"<label class="option"><input type="radio" name="subject" value="{subj}"{checked}> <span><strong>{subj}</strong> <span class="quiet">place:</span> <code>{place}</code> <span class="quiet">tools:</span> <code>{tools}</code></span></label>"#
-                ));
-            }
-            if first {
-                out.push_str(
-                    "<p>No OAuth seats are registered. Run <code>oneiron mcp-oauth seat add</code> first.</p>",
-                );
-            }
-        }
+        None => standalone_resident_rows_html(seats),
     }
-    out
 }
 
 /// Renders the projects section for a pending request, unlocked projects
@@ -2877,7 +2720,7 @@ timer = window.setInterval(poll, 1000);
     out
 }
 
-/// Renders the managed browser Owner-consent page with per-response CSP nonces
+/// Renders the browser Owner-consent page with per-response CSP nonces
 /// and optional 1,000 ms in-app Check-in poll script.
 fn render_consent_page(
     issuer: &PublicIssuer,
@@ -2931,6 +2774,15 @@ fn render_consent_page(
     let resident_rows = consent_resident_rows_html(seats, pending);
     let project_section = consent_project_section_html(pending);
     let length_keys = consent_length_keys_html();
+    let (code_label, code_hint, deny_attr) = if pending.is_some() {
+        ("One-time Owner consent code from Connections", "", "")
+    } else {
+        (
+            "One-time Owner consent code",
+            r#"<span class="quiet">Mint with oneiron mcp-oauth consent-code</span>"#,
+            " formnovalidate",
+        )
+    };
     let poll_script = if ticket.is_some() {
         consent_poll_script_html(&nonce_escaped, &action_raw)
     } else {
@@ -2966,11 +2818,11 @@ fn render_consent_page(
             "<div class=\"keys\">{length_keys}</div>",
             "<p class=\"quiet\">Refresh starts the length again.</p></section>",
             "<section class=\"group\">",
-            "<label class=\"quiet field-label\" for=\"consent_code\">One-time Owner consent code from Connections</label>",
+            "<label class=\"quiet field-label\" for=\"consent_code\">{code_label}</label>{code_hint}",
             "<input class=\"code-input\" type=\"password\" id=\"consent_code\" name=\"consent_code\" autocomplete=\"off\">",
             "</section>",
             "<div class=\"group actions\">",
-            "<button class=\"btn deny\" type=\"submit\" name=\"decision\" value=\"deny\">Deny</button>",
+            "<button class=\"btn deny\" type=\"submit\" name=\"decision\" value=\"deny\"{deny_attr}>Deny</button>",
             "<button class=\"btn approve\" type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>",
             "</div>",
             "</form>",
@@ -3003,14 +2855,21 @@ fn render_consent_page(
         project_section = project_section,
         length_keys = length_keys,
         noscript_note = noscript_note,
+        code_label = code_label,
+        code_hint = code_hint,
+        deny_attr = deny_attr,
         state_row = state_row,
         poll_script = poll_script,
     )
 }
 
+// Keep the oauth::consent_tests suite filterable while it uses private rendering types.
 #[cfg(test)]
-#[path = "consent_tests.rs"]
-mod consent_tests;
+#[path = "."]
+mod oauth {
+    use super::*;
+    mod consent_tests;
+}
 
 fn no_store_headers() -> Vec<(String, String)> {
     vec![
@@ -3036,33 +2895,29 @@ fn error_json(status: u16, error: &str, description: &str) -> Response {
     )
 }
 
-fn standalone_html_response(status: u16, html: String) -> Response {
-    let mut headers = no_store_headers();
-    headers.push(("Content-Type".into(), "text/html; charset=utf-8".into()));
-    headers.push(("X-Frame-Options".into(), "DENY".into()));
-    headers.push((
-        "Content-Security-Policy".into(),
-        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"
-            .into(),
-    ));
-    Response {
-        status,
-        headers,
-        body: html,
+fn standalone_html_response(status: u16, html: String, nonce: Option<&str>) -> Response {
+    let mut policy = String::from(
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    );
+    if let Some(nonce) = nonce {
+        policy.push_str(&format!("; style-src 'nonce-{nonce}'"));
     }
+    html_response(status, html, policy)
 }
 
 fn managed_html_response(status: u16, html: String, nonce: &str, origin: &str) -> Response {
+    let policy = format!(
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' {origin}; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
+    );
+    html_response(status, html, policy)
+}
+
+fn html_response(status: u16, html: String, policy: String) -> Response {
     let mut headers = no_store_headers();
     headers.push(("Content-Type".into(), "text/html; charset=utf-8".into()));
     headers.push(("X-Frame-Options".into(), "DENY".into()));
     headers.push(("Referrer-Policy".into(), "no-referrer".into()));
-    headers.push((
-        "Content-Security-Policy".into(),
-        format!(
-            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' {origin}; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
-        ),
-    ));
+    headers.push(("Content-Security-Policy".into(), policy));
     Response {
         status,
         headers,
@@ -3077,6 +2932,7 @@ fn bad_authorize_html(reason: &str) -> Response {
         format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>Invalid Authorization Request</title></head><body><h1>400 Bad Request</h1><p>{escaped}</p></body></html>"
         ),
+        None,
     )
 }
 

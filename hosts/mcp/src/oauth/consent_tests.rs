@@ -153,10 +153,13 @@ fn consent_page_standalone_none_uses_seats_and_never_polls() {
     let seats = consent_page_test_seats();
     let html = render_consent_page(&issuer, &auth, &seats, None, "standalone-nonce");
 
-    // Standalone flow: seat catalog with place/tools, first picked.
+    // The single resident is an unambiguous default.
     assert!(html.contains(r#"name="subject" value="alice" checked"#));
     assert!(html.contains("notes.list"));
-    assert!(html.contains("w1"));
+    assert!(html.contains("World: w1"));
+    assert!(!html.contains("{&quot;"));
+    assert!(html.contains("One-time Owner consent code</label>"));
+    assert!(html.contains("Mint with oneiron mcp-oauth consent-code"));
     assert!(html.contains(r#"value="30d" checked"#));
 
     // No ticket, no project checkboxes and no polling script at all; the
@@ -164,7 +167,111 @@ fn consent_page_standalone_none_uses_seats_and_never_polls() {
     assert!(!html.contains(r#"name="ticket""#));
     assert!(!html.contains(r#"name="project_"#));
     assert!(!html.contains("<script"));
+    assert!(html.contains(r#"<style nonce="standalone-nonce">"#));
     assert_eq!(consent_page_count(&html, r#"nonce="standalone-nonce""#), 1);
+}
+
+fn standalone_with_other_seats(others: &[&str]) -> String {
+    let mut seats = consent_page_test_seats();
+    for &subject in others {
+        let mut seat = seats.get("alice").unwrap().clone();
+        seat.subject = subject.into();
+        seats.seats.insert(subject.into(), seat);
+    }
+    render_consent_page(
+        &consent_page_test_issuer(),
+        &consent_page_test_auth("ChatGPT", "chatgpt.com"),
+        &seats,
+        None,
+        "standalone-nonce",
+    )
+}
+
+#[test]
+fn standalone_requires_a_resident_but_never_for_denial() {
+    // A suffix without a registered base and an unknown suffix both stay primary.
+    for other in ["bob", "bob-work", "alice-admin"] {
+        let html = standalone_with_other_seats(&[other, "alice-research"]);
+        let (_, residents) = html.split_once(">Resident</h2>").unwrap();
+        let (residents, _) = residents.split_once("</section>").unwrap();
+        let (main, extras) = residents
+            .split_once(r#"<details class="extra-seats">"#)
+            .unwrap();
+        let (extras, _) = extras.split_once("</details>").unwrap();
+        assert!(
+            main.starts_with(r#"<p class="quiet">Choose the resident this app may act as.</p>"#)
+        );
+        assert_eq!(consent_page_count(residents, r#"name="subject""#), 3);
+        assert!(!residents.contains("checked"));
+        for subject in ["alice", other] {
+            assert!(main.contains(&format!(r#"name="subject" value="{subject}" required>"#)));
+        }
+        assert!(extras.contains(r#"name="subject" value="alice-research" required>"#));
+        assert!(extras.contains("Extra seat of alice · optional"));
+        assert!(html.contains(r#"value="deny" formnovalidate>Deny</button>"#));
+    }
+}
+
+#[test]
+fn standalone_selects_only_the_single_primary_even_with_an_extra_seat() {
+    for suffix in ["-research", "_Review", "-BUILD", "_test", "-work"] {
+        let extra = format!("alice{suffix}");
+        let html = standalone_with_other_seats(&[&extra]);
+        let (main, extras) = html.split_once(r#"<details class="extra-seats">"#).unwrap();
+        let (extras, _) = extras.split_once("</details>").unwrap();
+        assert!(main.contains(r#"name="subject" value="alice" checked>"#));
+        assert!(extras.starts_with(r#"<summary class="quiet">Extra seats (1)</summary>"#));
+        assert!(extras.contains(&format!(r#"name="subject" value="{extra}""#)));
+        assert!(!extras.contains("checked"));
+    }
+}
+
+#[test]
+fn seat_place_labels_order_dimensions_and_shorten_only_opaque_values() {
+    assert_eq!(format_seat_place_label(r#"{"world":"w1"}"#), "World: w1");
+    assert_eq!(
+        format_seat_place_label(
+            r#"{"person":"Any","project":"Any","domain":"Any","device":"Any"}"#
+        ),
+        "All places"
+    );
+    let place = json!({
+        "person": "Any", "project": {"One": "0123456789abcdef".repeat(4)},
+        "domain": "Any", "device": "Any"
+    });
+    assert_eq!(
+        format_seat_place_label(&place.to_string()),
+        "Project: 01234567…cdef"
+    );
+    let place = json!({
+        "zone": "z", "domain": "notes", "project": {"Named": "A long project name"},
+        "world": "w", "area": "a", "device": "phone", "person": "alice",
+        "empty": "", "unknown": null
+    });
+    assert_eq!(
+        format_seat_place_label(&place.to_string()),
+        "World: w · Project: A long project name · Person: alice · Domain: notes · Device: phone · Area: a · Zone: z"
+    );
+    assert_eq!(
+        format_seat_place_label("αβγδεζηθ0123456789"),
+        "αβγδεζηθ…6789"
+    );
+}
+
+#[test]
+fn standalone_escapes_seat_subject_place_and_tools() {
+    let mut seats = consent_page_test_seats();
+    let mut seat = seats.seats.remove("alice").unwrap();
+    seat.subject = r#"a<&>"'"#.into();
+    seat.place = json!({"world": r#"w<&>"'"#}).to_string();
+    seat.tools = Some(vec![r#"t<&>"'"#.into()]);
+    seats.seats.insert(seat.subject.clone(), seat);
+    let rows = consent_resident_rows_html(&seats, None);
+    assert!(rows.contains("value=\"a&lt;&amp;&gt;&quot;&#x27;\""));
+    assert!(rows.contains("<strong>a&lt;&amp;&gt;&quot;&#x27;</strong>"));
+    assert!(rows.contains("World: w&lt;&amp;&gt;&quot;&#x27;"));
+    assert!(rows.contains("t&lt;&amp;&gt;&quot;&#x27;"));
+    assert!(!rows.contains(r#"<&>"'"#));
 }
 
 #[test]

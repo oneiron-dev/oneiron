@@ -2150,6 +2150,13 @@ fn post_refresh_req(
     )
 }
 
+fn consent_style(html: &str) -> (&str, &str) {
+    let (_, style) = html.split_once(r#"<style nonce=""#).expect("nonced style");
+    let (nonce, after) = style.split_once(r#"">"#).unwrap();
+    let (css, _) = after.split_once("</style>").expect("closing </style>");
+    (nonce, css)
+}
+
 #[test]
 fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
     let bx = TestBox::new("consent-tea-paper");
@@ -2160,34 +2167,48 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
 
     // State with HTML metacharacters must be fully escaped, never injecting raw tags.
     let xss_state = r#"<script>alert("xss")</script>&'test'"#;
-    let resp = svc.handle(
-        Request {
-            method: "GET",
-            target: &format!(
-                "/oauth/authorize?{}",
-                form_encode(&[
-                    ("response_type", "code"),
-                    ("client_id", &client_id),
-                    ("redirect_uri", REDIRECT_URI),
-                    ("code_challenge", RFC7636_CHALLENGE),
-                    ("code_challenge_method", "S256"),
-                    ("resource", PUBLIC_RESOURCE),
-                    ("scope", DEFAULT_SCOPE),
-                    ("state", xss_state),
-                ])
-            ),
-            headers: &[("Host", PUBLIC_HOST)],
-            body: "",
-        },
-        now,
-    );
+    let query = form_encode(&[
+        ("response_type", "code"),
+        ("client_id", &client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("code_challenge", RFC7636_CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("resource", PUBLIC_RESOURCE),
+        ("scope", DEFAULT_SCOPE),
+        ("state", xss_state),
+    ]);
+    let get = || {
+        svc.handle(
+            Request {
+                method: "GET",
+                target: &format!("/oauth/authorize?{query}"),
+                headers: &[("Host", PUBLIC_HOST)],
+                body: "",
+            },
+            now,
+        )
+    };
+    let resp = get();
     assert_eq!(resp.status, 200, "{}", resp.body);
     assert_eq!(header_of(&resp, "Cache-Control"), Some("no-store"));
+    assert_eq!(header_of(&resp, "Pragma"), Some("no-cache"));
+    assert_eq!(
+        header_of(&resp, "Content-Type"),
+        Some("text/html; charset=utf-8")
+    );
     assert_eq!(header_of(&resp, "X-Frame-Options"), Some("DENY"));
+    assert_eq!(header_of(&resp, "Referrer-Policy"), Some("no-referrer"));
+    let html = &resp.body;
+    let (nonce, css) = consent_style(html);
+    assert!(!nonce.is_empty());
+    assert_ne!(nonce, consent_style(&get().body).0);
     let csp = header_of(&resp, "Content-Security-Policy").expect("CSP header");
-    assert!(csp.contains("default-src 'none'"), "CSP={csp}");
-    assert!(csp.contains("frame-ancestors 'none'"), "CSP={csp}");
-    assert!(csp.contains("form-action 'self'"), "CSP={csp}");
+    assert_eq!(
+        csp,
+        format!(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'nonce-{nonce}'"
+        )
+    );
     assert!(
         !csp.contains("script-src"),
         "CSP must allow no scripts: {csp}"
@@ -2197,14 +2218,7 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
         "CSP must allow no external origins: {csp}"
     );
 
-    let html = &resp.body;
     // Inline CSS only: zero external fonts, CDN links, remote images, or <script> tags.
-    let style_start = html.find("<style>").expect("inline <style> tag");
-    let style_end = html[style_start..]
-        .find("</style>")
-        .expect("closing </style>")
-        + style_start;
-    let css = &html[style_start + "<style>".len()..style_end];
     assert!(
         !css.contains("@import"),
         "CSS must not @import external fonts"
@@ -2235,9 +2249,7 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
     );
 
     // Tea-Paper light palette tokens.
-    for token in [
-        "#F6F2EB", "#FBF9F5", "#1C1B19", "#5A564F", "#C26D4A", "#E2DBD0",
-    ] {
+    for token in ["#fffef9", "#FEFEFE", "#1e2433", "#383e49", "#4E5862"] {
         assert!(css.contains(token), "missing Tea-Paper color {token}");
     }
     // Safelight dark palette tokens under prefers-color-scheme: dark.
@@ -2246,7 +2258,7 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
         "missing dark-mode media query"
     );
     for token in [
-        "#151311", "#1E1B18", "#EFECE6", "#A7A096", "#D68562", "#302B26",
+        "#1B1815", "#272421", "#E8E1D5", "#D6CEC1", "#BAB3A4", "#131110",
     ] {
         assert!(css.contains(token), "missing Safelight color {token}");
     }
@@ -2257,22 +2269,43 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
     assert!(html.contains(PUBLIC_RESOURCE));
     assert!(html.contains(DEFAULT_SCOPE));
     assert!(html.contains("alice"));
-    assert!(html.contains("{&quot;world&quot;:&quot;w1&quot;}"));
+    assert!(html.contains("World: w1"));
+    assert!(!html.contains("{&quot;"));
     assert!(html.contains("notes.list, notes.create"));
     assert!(html.contains("16000 bytes"));
     assert!(html.contains("model"));
     assert!(html.contains(r#"name="consent_code""#));
     assert!(html.contains(r#"name="decision" value="approve""#));
-    assert!(html.contains(">Allow</button>"));
+    assert!(html.contains(">Approve</button>"));
     assert!(html.contains(r#"name="decision" value="deny""#));
     assert!(html.contains(">Deny</button>"));
 
-    // Session Length selector (7d, 30d default, 90d, until_revoked).
-    assert!(html.contains(r#"name="session_length""#));
-    assert!(html.contains(r#"value="7d""#));
-    assert!(html.contains(r#"value="30d" selected"#));
-    assert!(html.contains(r#"value="90d""#));
-    assert!(html.contains(r#"value="until_revoked""#));
+    assert_eq!(html.matches(r#"name="length""#).count(), 4);
+    for length in ["7d", "30d", "90d", "until_revoked"] {
+        let checked = if length == "30d" { " checked" } else { "" };
+        assert!(html.contains(&format!(
+            r#"type="radio" name="length" value="{length}"{checked}>"#
+        )));
+    }
+
+    let missing = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/authorize",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &format!("{query}&length=30d&decision=approve"),
+        },
+        now,
+    );
+    assert_eq!(missing.status, 400);
+    assert!(missing.body.contains("missing seat subject"));
+    assert_eq!(
+        header_of(&missing, "Content-Security-Policy"),
+        Some("default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    );
 
     // POST /authorize rejects unknown or empty session_length with 400 invalid_request WITHOUT
     // consuming the one-time consent code.
@@ -2340,8 +2373,7 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
     assert_eq!(ok.status, 302, "{}", ok.body);
 }
 
-/// A place JSON is one run with no break point, and a browser makes a `<fieldset>` at least as wide
-/// as its longest run. The page shows long values whole, so its style has to let them wrap.
+/// The project label is compact, but even full tool names and URIs must fit the card.
 #[test]
 fn standalone_consent_page_css_prevents_long_place_json_overflow() {
     let bx = TestBox::new("consent-long-place");
@@ -2401,16 +2433,20 @@ fn standalone_consent_page_css_prevents_long_place_json_overflow() {
         now,
     );
     assert_eq!(resp.status, 200, "{}", resp.body);
-    for shown in [
-        format!("Place: <code>{}</code>", place.replace('"', "&quot;")),
-        format!("Tools: <code>{}</code>", tools.join(", ")),
-        format!("<dd><code>{resource}</code></dd>"),
-    ] {
-        assert!(resp.body.contains(&shown), "the page must show {shown}");
+    let html = &resp.body;
+    assert!(html.contains(r#"<main class="card">"#));
+    assert!(html.contains("Project: 01234567…cdef"));
+    assert!(!html.contains("{&quot;"));
+    assert!(!html.contains(&place));
+    assert!(!html.contains(&"0123456789abcdef".repeat(4)));
+    assert!(html.contains("Tools (12)"));
+    assert!(html.contains(&format!("<code>{}</code>", tools.join(", "))));
+    assert!(html.contains(&format!("<dd><code>{resource}</code></dd>")));
+    for outside in ["<script", "<link", "<img", "src=", "href="] {
+        assert!(!html.to_ascii_lowercase().contains(outside));
     }
 
-    let (_, after) = resp.body.split_once("<style>").expect("inline <style>");
-    let (css, _) = after.split_once("</style>").expect("closing </style>");
+    let (_, css) = consent_style(html);
     // The declarations of every rule whose selector list names `selector`.
     let declared = |selector: &str| -> String {
         css.split('}')
@@ -2419,15 +2455,16 @@ fn standalone_consent_page_css_prevents_long_place_json_overflow() {
             .map(|(_, declarations)| declarations)
             .collect()
     };
-    let shrinks_and_wraps = "min-width: 0; max-width: 100%; overflow-wrap: anywhere;";
+    let shrinks_and_wraps = "min-width:0; max-width:100%; overflow-wrap:anywhere;";
     for (selector, wanted) in [
-        ("main", "min-width: 0;"),
-        ("dl.meta dd", "overflow-wrap: anywhere;"),
-        ("code", "max-width: 100%; overflow-wrap: anywhere;"),
-        ("fieldset", "min-width: 0; max-width: 100%;"),
-        (".seat-option", shrinks_and_wraps),
-        (".seat-perms", shrinks_and_wraps),
-        (".seat-perms div", shrinks_and_wraps),
+        (
+            ".card",
+            "min-width:0; max-width:480px; box-shadow:var(--shadow);",
+        ),
+        (".option", shrinks_and_wraps),
+        (".option>span", shrinks_and_wraps),
+        (".technical dd", shrinks_and_wraps),
+        ("code", shrinks_and_wraps),
     ] {
         let rules = declared(selector);
         for declaration in wanted.split_inclusive(';').map(str::trim) {
@@ -3146,5 +3183,9 @@ fn oauth_revoke_connection_and_remove_client_purge_books_immediately() {
     }
 }
 
-#[path = "lifecycle_tests.rs"]
-mod lifecycle_tests;
+// Keep the oauth::lifecycle_tests suite filterable while it shares these fixtures.
+#[path = "."]
+mod oauth {
+    use super::*;
+    mod lifecycle_tests;
+}
