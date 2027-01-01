@@ -5,20 +5,20 @@ use super::{named::Script, test_slot};
 use crate::caller::{self, ATTEMPT, Attempt, home};
 use core_gate::core_body::part_a::setting::{Change, READ, SET, ValueInForce};
 use core_grant::Reach;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SetBy, Source, Value};
 use core_pack_api::outside::named::{Frame, Outcome, Transport};
-use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, FileDecl, HeldAct, HookOutcome, HookPoint, Pin, PortCall,
-};
+use core_pack_api::{CompiledBody, FileDecl, HeldAct, PortCall};
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
 use pack_model_wire::forms::{CallKind, Role, SlotAnswer, limits_not_stated};
 use pack_model_wire::keys::RESPONSES_STORE_AT_PROVIDER as STORE;
-use pack_model_wire::{Wire, WireBody, body};
-use proofs_host::{Route as PeerRoute, Service, SettingPlace, Vault, decode, done, refused, setting_key_power};
+use pack_model_wire::{Wire, WireBody, body, declaration};
+use proofs_host::openings::overlaid;
+use proofs_host::{
+    Route as PeerRoute, Service, SettingPlace, Vault, decode, done, refused, setting_key_power,
+};
 use serde_json::{Value as Json, json};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -35,85 +35,58 @@ fn peer() -> Service {
     })])
 }
 
-struct Loopback {
-    wire: WireBody,
-    address: SocketAddr,
-}
-
-impl Loopback {
-    fn exchange(&self, frame: &Frame) -> Outcome {
-        assert_eq!(frame.transport, Transport::Sse);
-        let req = &frame.request;
-        assert_eq!(req.host, self.address.to_string());
-        assert!(req.query.is_empty() && req.login.is_none());
-        let mut socket = TcpStream::connect(self.address).unwrap();
-        write!(
-            socket,
-            "{} {} HTTP/1.1\r\nHost: {}\r\n",
-            req.method, req.path, req.host
-        )
+fn exchange(wire: &WireBody, address: SocketAddr, frame: &Frame) -> Outcome {
+    assert_eq!(frame.transport, Transport::Sse);
+    let req = &frame.request;
+    assert_eq!(req.host, address.to_string());
+    assert!(req.query.is_empty() && req.login.is_none());
+    let mut socket = TcpStream::connect(address).unwrap();
+    write!(
+        socket,
+        "{} {} HTTP/1.1\r\nHost: {}\r\n",
+        req.method, req.path, req.host
+    )
+    .unwrap();
+    for (name, value) in &req.headers {
+        write!(socket, "{name}: {value}\r\n").unwrap();
+    }
+    write!(socket, "Content-Length: {}\r\n\r\n", req.body.len()).unwrap();
+    socket.write_all(&req.body).unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    let events = reply.strip_prefix(HEAD).expect("SSE response");
+    let mut reader = wire.named_reader(frame).unwrap();
+    reader
+        .head(200, &[("content-type".into(), "text/event-stream".into())])
         .unwrap();
-        for (name, value) in &req.headers {
-            write!(socket, "{name}: {value}\r\n").unwrap();
-        }
-        write!(socket, "Content-Length: {}\r\n\r\n", req.body.len()).unwrap();
-        socket.write_all(&req.body).unwrap();
-        let mut reply = String::new();
-        socket.read_to_string(&mut reply).unwrap();
-        let events = reply.strip_prefix(HEAD).expect("SSE response");
-        let mut reader = self.wire.named_reader(frame).unwrap();
-        reader
-            .head(200, &[("content-type".into(), "text/event-stream".into())])
-            .unwrap();
-        reader.body(events.as_bytes()).unwrap();
-        Outcome::Finished(reader.end().unwrap().1)
-    }
-}
-
-impl CompiledBody for Loopback {
-    fn pin(&self) -> Pin {
-        self.wire.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        if *name != WIRE.serve() {
-            return self.wire.call(name, cx, view, input, core);
-        }
-        let mut send = Script::new(HeldAct(cx.act));
-        let first = self.wire.call(name, cx, view, input, &send)?;
-        assert_eq!(first.waits_on, Some(send.held));
-        let [(call, frame)]: [_; 1] = send.sent.take().try_into().unwrap();
-        assert_eq!(call, PortCall::new(WIRE.provider_port(), WIRE.name("provider.named_send")));
-        send.outcome = Some(self.exchange(&frame));
-        let answer = self.wire.call(name, cx, view, input, &send)?;
-        assert!(send.sent.borrow().is_empty());
-        Ok(answer)
-    }
-
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.wire.hook(hook, cx, view, point)
-    }
+    reader.body(events.as_bytes()).unwrap();
+    Outcome::Finished(reader.end().unwrap().1)
 }
 
 fn installed(peer: &Service) -> Vault {
     let mut vault = caller::vault_reaching(peer, &[]);
-    let driver = Loopback {
-        wire: body(WIRE),
-        address: peer.address(),
-    };
+    let address = peer.address();
+    let driver = overlaid(
+        &declaration(WIRE),
+        body(WIRE),
+        move |wire, name, cx, view, input, _| {
+            if *name != WIRE.serve() {
+                return None;
+            }
+            let mut send = Script::new(HeldAct(cx.act));
+            let first = wire.call(name, cx, view, input, &send).unwrap();
+            assert_eq!(first.waits_on, Some(send.held));
+            let [(call, frame)]: [_; 1] = send.sent.take().try_into().unwrap();
+            assert_eq!(
+                call,
+                PortCall::new(WIRE.provider_port(), WIRE.name("provider.named_send"))
+            );
+            send.outcome = Some(exchange(wire, address, &frame));
+            let answer = wire.call(name, cx, view, input, &send);
+            assert!(send.sent.borrow().is_empty());
+            Some(answer)
+        },
+    );
     let linked = vault
         .build
         .bodies
@@ -157,8 +130,13 @@ fn attempt(store: bool) -> Attempt {
         ("temperature".into(), "0.5".into()),
     ]
     .into();
-    request.provider_options.insert("openai".into(), options.to_string());
-    Attempt { filler: WIRE.pack(), request: postcard::to_allocvec(&request).unwrap() }
+    request
+        .provider_options
+        .insert("openai".into(), options.to_string());
+    Attempt {
+        filler: WIRE.pack(),
+        request: postcard::to_allocvec(&request).unwrap(),
+    }
 }
 
 fn observe(vault: &mut Vault, peer: &Service, caller: &KeyHandle, expected: bool) {

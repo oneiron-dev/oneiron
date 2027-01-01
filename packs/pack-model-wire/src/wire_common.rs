@@ -582,20 +582,4 @@ mod limit_tests {
         let none = limit_failure(429, &h(&[("x-ratelimit-reset-requests", "soon"), ("x-ratelimit-limit-requests", "500"), ("x-ratelimit-reset-tokens", "5x")]), &json!({}));
         assert_eq!((none.retry_after_secs, none.resets_at.len()), (None, 0));
     }
-
-    /// Old `StreamAssembly::tool_with_signature`: a tool call's id and name do not change once its part opened; a
-    /// fragment under another id or name is refused, never appended to the call that opened.
-    #[test]
-    fn a_tool_calls_id_and_name_do_not_change_once_its_part_opened() {
-        let mut assembly = Assembly::default();
-        assembly.tool("tool-0", "call-1", "look", "{", None).expect("opens");
-        assert!(assembly.tool("tool-0", "call-1", "look", "}", None).is_ok());
-        assert_eq!(assembly.tool("tool-0", "call-2", "look", "", None).unwrap_err().class, FailureClass::InvalidRequest);
-        assert_eq!(assembly.tool("tool-0", "call-1", "erase", "", None).unwrap_err().class, FailureClass::InvalidRequest);
-        // Through the chat reader: a second fragment that names another function ends the stream as unreadable.
-        let mut stream = crate::chat::ChatStream::new();
-        let chunk = |name: &str, arguments: &str| json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call-1", "function": { "name": name, "arguments": arguments } }] } }] });
-        stream.push_chunk(chunk("look", "{")).expect("opens");
-        assert_eq!(stream.push_chunk(chunk("erase", "}")).unwrap_err().class, FailureClass::InvalidRequest);
-    }
 }

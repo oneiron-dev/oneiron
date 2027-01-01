@@ -214,6 +214,13 @@ fn wire_embed_named_server_sends_parses_vectors_and_rejects_unlisted_host() {
             )
         };
         assert_eq!(frame.request.path, path);
+        if *codec == "cohere.embed" {
+            let empty = embedding(&frame, 200, json!({"embeddings":{"float":[[0.5],[]]}}));
+            assert!(matches!(answer(&empty), SlotAnswer::Failed(_)));
+            let unmetered = embedding(&frame, 200, json!({"embeddings":{"float":[[0.5],[1.0]]}}));
+            assert!(matches!(answer(&unmetered), SlotAnswer::Served { .. }));
+            assert_eq!(unmetered.reported.usage, None);
+        }
         let done = embedding(&frame, 200, reply);
         assert_eq!(done.reported.usage.unwrap().input_tokens, 4);
         core.outcome = Some(Outcome::Finished(done));
@@ -255,6 +262,7 @@ fn named_embeddings_require_success_and_a_complete_finite_batch_of_the_requested
     for (status, reply) in [
         (401, batch(json!([1]))),
         (200, json!({"data":[{"index":0,"embedding":[1]}]})),
+        (200, json!({"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]})),
         (200, batch(json!([]))),
         (200, batch(json!([1e100]))),
         (200, batch(json!([2, 3]))),

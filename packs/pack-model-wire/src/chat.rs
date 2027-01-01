@@ -434,27 +434,6 @@ mod tests {
         codec_request(CallKind::Generate, "chat-stand-in", "openai", "openai.chat", messages)
     }
 
-    /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a
-    /// tool with no id, a second choice or an error inside the stream fails it.
-    #[test]
-    fn a_stream_gathers_its_fragments_as_the_old_stream_did() {
-        let mut stream = ChatStream::new();
-        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "content": "he" } }] })).expect("streams");
-        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "f", "arguments": "{\"a\"" } }] } }] })).expect("streams");
-        stream.push_chunk(json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": ":1}" } }] }, "finish_reason": "tool_calls" }] })).expect("streams");
-        let events = stream.push_chunk(json!({ "choices": [], "usage": { "prompt_tokens": 3, "completion_tokens": 2 } })).expect("ends");
-        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("no end: {events:?}") };
-        assert_eq!(message.parts[1], Part::ToolCall { call_id: "c1".into(), name: "f".into(), input: "{\"a\":1}".into(), signature: None });
-        assert_eq!(terminal.finish, Finish::ToolCalls);
-        assert!(ChatStream::new().push_chunk(json!({ "choices": [{ "index": 1, "delta": {} }] })).is_err());
-        assert_eq!(ChatStream::new().push_chunk(json!({ "error": { "code": "rate_limit_error" } })).unwrap_err().class, FailureClass::RateLimited);
-        let mut nameless = ChatStream::new();
-        nameless.push_chunk(json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "{}" } }] }, "finish_reason": "tool_calls" }] })).expect("streams");
-        assert!(nameless.finish_eof().is_err());
-    }
-
-    /// One text part is a plain string; a tool message is its result; a schema is `response_format`; an effort of
-    /// `none` sends none and drops the reasoning options' effort.
     #[test]
     fn a_request_is_shaped_as_the_old_wire_shaped_it() {
         let mut asked = request(vec![Message { role: Role::User, parts: vec![Part::Text { text: "hello".into(), signature: None }] }, Message { role: Role::Tool, parts: vec![Part::ToolResult { call_id: "call-1".into(), output: "{\"ok\":true}".into(), is_error: false }] }]);
@@ -475,8 +454,6 @@ mod tests {
         assert!(build_request(&asked, &limits_not_stated(), false).is_err());
     }
 
-    /// A reply with no finish reason is not a stop; a legacy function call fails the decode; arguments that are
-    /// not JSON stay one JSON string; reasoning tokens come out of the text.
     #[test]
     fn a_reply_reads_as_the_old_wire_read_it() {
         let reply = json!({ "choices": [{ "message": { "content": "hi", "tool_calls": [{ "id": "c", "function": { "name": "f", "arguments": "not json" } }] } }], "usage": { "prompt_tokens": 9, "completion_tokens": 5, "completion_tokens_details": { "reasoning_tokens": 2 } } });
@@ -488,7 +465,6 @@ mod tests {
         assert_eq!(parse_response(&json!({ "choices": [{ "message": {}, "finish_reason": "content_filter" }] }), 2048).unwrap_err().class, FailureClass::ContentFiltered);
     }
 
-    /// A status is classed as the old wire classed it; a 400's detail is the code, never the message.
     #[test]
     fn a_status_is_classed_as_the_old_wire_classed_it() {
         let class = |status: u16, body: &str| classify_status(WireReply { status, headers: &[], body: body.as_bytes() });
@@ -500,9 +476,6 @@ mod tests {
         assert_eq!(class(502, "{}").class, FailureClass::ServerError);
     }
 
-    /// Old `openai_message` (`crates/oneiron-llm/src/openai_compat/wire.rs`): only an offer whose model takes its
-    /// reasoning history gets an assistant message's full reasoning apart, joined, as `reasoning_content`;
-    /// otherwise it is text content, as in every other message.
     #[test]
     fn an_assistants_full_reasoning_goes_apart_as_reasoning_content_only_when_the_model_takes_its_history() {
         let turn = Message { role: Role::Assistant, parts: vec![

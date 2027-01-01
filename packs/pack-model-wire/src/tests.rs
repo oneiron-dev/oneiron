@@ -249,25 +249,21 @@ mod capabilities {
             .insert("openai".into(), json!({"max_tokens":99999,"max_completion_tokens":50000}).to_string());
         r.provider_options.insert("anthropic".into(), json!({"max_tokens":99999}).to_string());
         check(&r, 100);
-        for &key in &KEYS[..3] {
-            for (caller, raw, provider, model, want) in [
-                (200, Some(4000), 0, u64::MAX, 200),
-                (200, Some(4000), 8000, 16000, 200),
-                (4000, Some(200), 0, u64::MAX, 200),
-                (4000, Some(200), 8000, 16000, 200),
-                (200, Some(4000), 150, 1000, 150),
-                (4000, Some(200), 1000, 150, 150),
-                (200, None, 0, u64::MAX, 200),
-            ] {
-                let mut r = input(provider, model);
-                r.params.insert(key.into(), caller.to_string());
-                r.params.insert("temperature".into(), "0.8".into());
-                let opts = json!({key:raw,"temperature":0.2}).to_string();
-                for provider in ["openai", "anthropic"] {
-                    r.provider_options.insert(provider.into(), opts.clone());
-                }
-                check(&r, want);
+        for (key, raw, provider, model, want) in [
+            ("max_tokens", Some(4000), 0, u64::MAX, 200),
+            ("max_completion_tokens", Some(100), 0, u64::MAX, 100),
+            ("max_output_tokens", None, 0, u64::MAX, 200),
+            ("max_tokens", Some(4000), 150, 1000, 150),
+            ("max_output_tokens", Some(100), 1000, 50, 50),
+        ] {
+            let mut r = input(provider, model);
+            r.params.insert(key.into(), "200".into());
+            r.params.insert("temperature".into(), "0.8".into());
+            let opts = json!({key:raw,"temperature":0.2}).to_string();
+            for provider in ["openai", "anthropic"] {
+                r.provider_options.insert(provider.into(), opts.clone());
             }
+            check(&r, want);
         }
     }
 

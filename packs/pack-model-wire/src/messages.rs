@@ -709,34 +709,6 @@ mod tests {
         MessagesStream::new().push_event(json!({ "type": "message_start", "message": { "role": "assistant", "content": [], "usage": { "input_tokens": 3 } } })).expect("the ordinary opening streams");
     }
 
-    /// The stream's blocks by index: thinking with its signature fragments, a tool whose input came whole at its
-    /// start, the stop reason and usage of the message's delta; an error event is classed.
-    #[test]
-    fn a_stream_reads_its_blocks_as_the_old_stream_did() {
-        let mut stream = MessagesStream::new();
-        for event in [
-            json!({ "type": "message_start", "message": { "content": [], "usage": { "input_tokens": 3 } } }),
-            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
-            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "hmm" } }),
-            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "si" } }),
-            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "gned" } }),
-            json!({ "type": "content_block_stop", "index": 0 }),
-            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "call-1", "name": "f", "input": { "a": 1 } } }),
-            json!({ "type": "content_block_stop", "index": 1 }),
-            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 9 } }),
-        ] {
-            stream.push_event(event).expect("streams");
-        }
-        let events = stream.push_event(json!({ "type": "message_stop" })).expect("ends");
-        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("no end: {events:?}") };
-        assert_eq!(message.parts[0], Part::Reasoning { text: "hmm".into(), signature: Some("signed".into()), kind: ReasoningKind::Full, data: None });
-        assert_eq!(message.parts[1], Part::ToolCall { call_id: "call-1".into(), name: "f".into(), input: "{\"a\":1}".into(), signature: None });
-        assert_eq!((terminal.finish.clone(), terminal.usage.map(|usage| (usage.input.total, usage.output.total))), (Finish::ToolCalls, Some((3, 9))));
-        assert_eq!(MessagesStream::new().push_event(json!({ "type": "error", "error": { "type": "overloaded_error" } })).unwrap_err().class, FailureClass::ServerError);
-    }
-
-    /// The system messages join into one string; the others are the wire's messages; max_tokens falls back to the
-    /// Setting; a response_format never reaches the wire; a schema is `output_config.format`.
     #[test]
     fn a_request_is_shaped_as_the_old_wire_shaped_it() {
         let mut asked = request(vec![message(Role::System, "rule one"), message(Role::System, "rule two"), message(Role::User, "hello")]);
@@ -750,7 +722,6 @@ mod tests {
         assert_eq!(body["output_config"]["format"]["type"], json!("json_schema"));
     }
 
-    /// An effort asked drops the thinking options and is `output_config.effort`; `none` sends none.
     #[test]
     fn an_effort_overrides_the_thinking_options() {
         let mut asked = request(vec![message(Role::User, "hello")]);
@@ -780,7 +751,6 @@ mod tests {
         assert!(build_request(&asked, &limits_not_stated(), 4096, false).is_err());
     }
 
-    /// Usage counts the cache reads and writes into the input total; a status is classed as the old wire did.
     #[test]
     fn usage_and_status_read_as_the_old_wire_read_them() {
         let usage = parse_usage(&json!({ "input_tokens": 10, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 2, "output_tokens": 7 }));

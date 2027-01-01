@@ -1,18 +1,7 @@
-use pack_model_wire::forms::{
-    CallKind, Message, Part, Role, Route, SlotRequest, ToolSpec, limits_not_stated,
-};
+use crate::test_slot::{self, message};
+use pack_model_wire::forms::{CallKind, ChainRow, Role, SlotRequest, ToolSpec, limits_not_stated};
 use pack_model_wire::responses::{ResponsesChain, ResponsesTurn, build_turn};
 use serde_json::{Value, json};
-
-fn message(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        parts: vec![Part::Text {
-            text: text.into(),
-            signature: None,
-        }],
-    }
-}
 
 fn request() -> SlotRequest {
     let options = json!({
@@ -21,30 +10,20 @@ fn request() -> SlotRequest {
         "conversation": "elsewhere", "generate": false, "response": {"model": "wrong"},
         "instructions": "Be brief."
     });
-    SlotRequest {
-        kind: CallKind::Generate,
-        model: "gpt-5".into(),
-        route: Route {
-            provider: "openai".into(),
-            codec: "openai.responses".into(),
-            host: None,
-            base_path: "/v1".into(),
-            login: None,
-        },
-        messages: vec![message(Role::User, "Hi")],
-        tools: vec![ToolSpec {
-            name: "look".into(),
-            description: "Look up a word".into(),
-            input_schema: r#"{"type":"object"}"#.into(),
-        }],
-        params: [("max_tokens".into(), "100".into())].into(),
-        provider_options: [("openai".into(), options.to_string())].into(),
-        schema: None,
-        deadline: None,
-        limits: limits_not_stated(),
-        voice: None,
-        raw_controls: vec![],
-    }
+    let mut request = test_slot::request(CallKind::Generate, "gpt-5", "openai", "openai.responses");
+    request.route.base_path = "/v1".into();
+    request.limits = limits_not_stated();
+    request.messages.push(message(Role::User, "Hi"));
+    request.tools.push(ToolSpec {
+        name: "look".into(),
+        description: "Look up a word".into(),
+        input_schema: r#"{"type":"object"}"#.into(),
+    });
+    request.params.insert("max_tokens".into(), "100".into());
+    request
+        .provider_options
+        .insert("openai".into(), options.to_string());
+    request
 }
 
 fn create(turn: &ResponsesTurn, full: bool) -> Value {
@@ -68,6 +47,10 @@ fn turn_messages() {
 
     let turn = build_turn(&request, &request.limits, &chain, false, true).unwrap();
     assert_eq!(turn.items.len(), 4);
+    let row = ChainRow { provider_answer_id: "resp_9".into(), answered_at: Default::default() };
+    let resumed = ResponsesChain::resumed(&first.items, &row);
+    assert!(resumed.extended_by(&turn.items));
+    assert_eq!(chain.plan(&turn.items[..2]).0, None, "no new input");
     let mut expected = json!({
         "type": "response.create", "model": "gpt-5", "store": false,
         "instructions": "Be brief.", "max_output_tokens": 100,
@@ -102,4 +85,11 @@ fn turn_messages() {
     expected["store"] = json!(true);
     expected["input"] = json!(edited.items);
     assert_eq!(create(&edited, false), expected);
+
+    chain.record(&turn.items, &json!({"id": "resp_2"}));
+    assert_eq!(
+        chain.response_id(),
+        None,
+        "an unreadable reply breaks the chain"
+    );
 }

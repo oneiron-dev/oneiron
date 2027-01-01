@@ -519,21 +519,4 @@ mod tests {
         assert_eq!(EmbedShape::of_codec("jina.embed"), Some(Jina));
         assert_eq!(EmbedShape::of_codec("openai.chat"), None);
     }
-
-    #[test]
-    fn a_batch_requires_exactly_one_nonempty_finite_vector_per_index() {
-        let reply = json!({
-            "data": [{"index":1,"embedding":[2.0]}, {"index":0,"embedding":[1.0]}],
-            "usage":{"total_tokens":4}
-        });
-        assert_eq!(OpenAi.vectors(&reply, 2), Some(vec![vec![1.0], vec![2.0]]));
-        assert_eq!(OpenAi.tokens(&reply), Some(4));
-        assert_eq!(OpenAi.vectors(&reply, 3), None);
-        let mut duplicate = reply;
-        duplicate["data"][0]["index"] = json!(0);
-        assert_eq!(OpenAi.vectors(&duplicate, 2), None);
-        assert_eq!(OpenAi.vectors(&json!({"data":[{"index":0,"embedding":[1e50]}]}), 1), None);
-        assert_eq!(Cohere.vectors(&json!({"embeddings":{"float":[[]]}}), 1), None);
-        assert_eq!(Cohere.tokens(&json!({})), None);
-    }
 }
