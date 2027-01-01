@@ -1,7 +1,9 @@
 use super::*;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue, ValueInForce};
 use core_pack_api::decls::grant::powers;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, SettingPlace, Source, Value};
+use core_pack_api::decls::setting::{
+    CompareRule, KeyDecl, PlaceKind, SetBy, SettingPlace, Source, Value,
+};
 use core_pack_api::rows::scope::Axis;
 use pack_code_mode::forms::RunState::{AwaitingReview, Failed, Finished};
 use pack_code_mode::{keys, words};
@@ -29,9 +31,17 @@ fn the_review_key_is_off_by_default_and_on_is_still_its_strictest() {
     )
     .at(&[PlaceKind::Vault, PlaceKind::Project])
     .risky();
-    let mut declared = pack_code_mode::declaration().keys;
-    declared.retain(|key| key.name == keys::OUTSIDE_CODE_REVIEW);
-    assert_eq!(declared, [expected]);
+    let pack = pack_code_mode::declaration();
+    let openings: std::collections::BTreeSet<_> = pack
+        .verbs
+        .iter()
+        .filter_map(|verb| core_pack_api::decls::grant::owner_open_key(verb.name.as_str()))
+        .collect();
+    let mut own = pack.keys;
+    own.retain(|key| !openings.contains(&key.name));
+    assert_eq!(own.len(), 6);
+    own.retain(|key| key.set_by == SetBy::Risky || key.name == keys::OUTSIDE_CODE_REVIEW);
+    assert_eq!(own, [expected]);
 
     let mut vault = vault_with_the_key_never_set(Arc::new(Script::default()));
     let mut listed: Vec<ValueInForce> =

@@ -5,32 +5,9 @@ use core_pack_api::rows::memory::{Source, Writer, WriterClass};
 use crate::{call_key, declaration, end_key, keys};
 use core_pack_api::base::Id;
 use core_pack_api::base::fingerprint::Purpose;
-use core_pack_api::decls::setting::SetBy;
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("codemode.unit_tests");
-
-#[test]
-fn the_outside_code_review_key_is_the_one_risky_key() {
-    let d = declaration();
-    let verb_openings: std::collections::BTreeSet<_> = d
-        .verbs
-        .iter()
-        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
-        .collect();
-    let own_keys: Vec<_> = d
-        .keys
-        .iter()
-        .filter(|key| !verb_openings.contains(&key.name))
-        .collect();
-    let risky: Vec<_> = own_keys
-        .iter()
-        .filter(|key| key.set_by == SetBy::Risky)
-        .map(|key| key.name.clone())
-        .collect();
-    assert_eq!(risky, vec![keys::OUTSIDE_CODE_REVIEW]);
-    assert_eq!(own_keys.len(), 6);
-}
 
 proptest! {
     #[test]

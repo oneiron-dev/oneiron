@@ -94,25 +94,19 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn a_script_cannot_push_the_prelude_out_of_the_budget() {
-        assert_eq!(ProgramBudget::new(10, 11), Err(ProgramFault::ReservationOverBudget));
-        let budget = ProgramBudget::new(100, 40).unwrap();
-        assert_eq!(budget.qualify_source(60), Ok(()));
-        assert_eq!(budget.qualify_source(61), Err(ProgramFault::NoRoomForPrelude));
-        assert_eq!(budget.assemble(60, 41), Err(ProgramFault::ProgramOverBudget));
-        assert_eq!(budget.assemble(60, 40), Ok(()));
-    }
-
     proptest! {
-        // No script and prelude together pass the budget, and none within it is refused.
         #[test]
         fn assembly_holds_the_budget(max in 0usize..2000, reserved in 0usize..2000, source in 0usize..3000, prelude in 0usize..3000) {
-            if let Ok(budget) = ProgramBudget::new(max, reserved) {
-                let fits = source + reserved <= max && prelude <= reserved;
-                prop_assert_eq!(budget.assemble(source, prelude).is_ok(), fits);
+            let budget = ProgramBudget::new(max, reserved);
+            if reserved > max {
+                prop_assert_eq!(budget, Err(ProgramFault::ReservationOverBudget));
             } else {
-                prop_assert!(reserved > max);
+                let budget = budget.unwrap();
+                let room = max - reserved;
+                prop_assert_eq!(budget.assemble(room, reserved), Ok(()));
+                prop_assert_eq!(budget.qualify_source(room + 1), Err(ProgramFault::NoRoomForPrelude));
+                prop_assert_eq!(budget.assemble(room, reserved + 1), Err(ProgramFault::ProgramOverBudget));
+                prop_assert_eq!(budget.assemble(source, prelude).is_ok(), source <= room && prelude <= reserved);
             }
         }
     }
