@@ -5,7 +5,6 @@ use super::{
     error, log_name, not_the_owners_side, refused, rpc_answer, unquoted_text,
 };
 use crate::Host;
-use core_rows::time::StepHandle;
 use host_door_client::connection::{DOOR_BATCH_LIMIT, MAX_DOOR_BATCH_BYTES, MAX_DOOR_BATCH_ITEMS};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -40,7 +39,6 @@ impl Host {
         line: &str,
         side: Side,
         meta: &mut AnswerMeta,
-        _steps: Option<&StepHandle>,
     ) -> (String, Option<Stop>) {
         meta.method = "batch".into();
         if line.len() > MAX_DOOR_BATCH_BYTES {

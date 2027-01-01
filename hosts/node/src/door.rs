@@ -1768,7 +1768,7 @@ impl Host {
         let mut unlogged = AnswerMeta::default();
         let (meta, steps) = context.unwrap_or((&mut unlogged, None));
         if line.trim_start().starts_with('[') {
-            return self.answer_batch_line(line, side, meta, steps);
+            return self.answer_batch_line(line, side, meta);
         }
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
