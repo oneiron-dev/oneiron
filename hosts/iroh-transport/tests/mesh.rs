@@ -268,14 +268,29 @@ fn a_mixed_ticket_installs_only_the_dialable_loopback_route() {
         .into_iter()
         .find(|a| a.ip().is_loopback())
         .unwrap();
-    ticket.direct = vec![
-        "169.254.1.2:4242".parse().unwrap(),
-        "224.0.0.1:4242".parse().unwrap(),
-        local,
-        "[fe80::1]:4242".parse().unwrap(),
-        "[::ffff:255.255.255.255]:4242".parse().unwrap(),
-        local,
-    ];
+    ticket.direct = [
+        "169.254.1.2:4242",
+        "224.0.0.1:4242",
+        "0.1.2.3:1",
+        "169.254.1.2:1",
+        "224.0.0.1:1",
+        "239.255.255.255:1",
+        "240.0.0.1:1",
+        "255.255.255.255:1",
+        "[fe80::1]:1",
+        "[febf::1]:1",
+        "[ff02::1]:1",
+        "[::ffff:0.1.2.3]:1",
+        "[::ffff:169.254.1.2]:1",
+        "[::ffff:224.0.0.1]:1",
+        "[::ffff:255.255.255.255]:1",
+        "[fe80::1]:4242",
+        "[::ffff:255.255.255.255]:4242",
+    ]
+    .map(|addr| addr.parse().unwrap())
+    .to_vec();
+    ticket.direct.insert(2, local);
+    ticket.direct.push(local);
     a.mesh.add_peer(ticket).unwrap();
     assert_eq!(a.mesh.direct_route_count(mb), 1);
     assert_eq!(a.mesh.peer_tickets()[0].direct, [local]);

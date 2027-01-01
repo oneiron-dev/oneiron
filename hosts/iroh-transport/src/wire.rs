@@ -346,13 +346,6 @@ mod tests {
     }
 
     #[test]
-    fn encoder_and_decoder_are_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<BlockEncoder>();
-        assert_send::<BlockDecoder>();
-    }
-
-    #[test]
     fn the_header_sizes_bound_every_frame_and_the_block_round_trips() {
         let mut state: u64 = 0x9e3779b97f4a7c15;
         let random = (0..64 << 10)

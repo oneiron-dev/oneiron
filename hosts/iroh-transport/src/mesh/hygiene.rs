@@ -65,29 +65,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unroutable_and_mapped_bogons_are_not_dial_candidates() {
-        let rejected = [
-            "127.0.0.1:0",
-            "0.0.0.0:1",
-            "0.1.2.3:1",
-            "169.254.1.2:1",
-            "224.0.0.1:1",
-            "239.255.255.255:1",
-            "240.0.0.1:1",
-            "255.255.255.255:1",
-            "[::]:1",
-            "[fe80::1]:1",
-            "[febf::1]:1",
-            "[ff02::1]:1",
-            "[::ffff:0.1.2.3]:1",
-            "[::ffff:169.254.1.2]:1",
-            "[::ffff:224.0.0.1]:1",
-            "[::ffff:255.255.255.255]:1",
-        ];
-        assert!(sanitize_direct_addrs(rejected.map(|s| s.parse().unwrap())).is_empty());
-    }
-
-    #[test]
     fn unicast_lan_tailnet_and_loopback_keep_their_ticket_order() {
         use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -110,11 +87,14 @@ mod tests {
     fn only_distinct_admissible_candidates_consume_the_probe_budget() {
         let first = SocketAddr::from(([127, 0, 0, 1], 99));
         let rest = (1..=32).map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let invalid = ["127.0.0.1:0", "0.0.0.0:1", "[::]:1"];
+        assert!(sanitize_direct_addrs(invalid.map(|addr| addr.parse().unwrap())).is_empty());
         let prefix = [first, "224.0.0.1:1".parse().unwrap(), first];
-        let direct = sanitize_direct_addrs(prefix.into_iter().chain(rest));
+        let direct = sanitize_direct_addrs(prefix.into_iter().chain(rest.clone()));
         assert_eq!(direct.len(), MAX_PEER_DIRECT_ADDRS);
-        assert_eq!(direct[0], first);
-        assert_eq!(direct.last().unwrap().port(), 15);
+        let mut expected = vec![first];
+        expected.extend(rest.take(15));
+        assert_eq!(direct, expected);
     }
 
     #[test]
