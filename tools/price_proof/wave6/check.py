@@ -47,6 +47,8 @@ FAULTS = [
     ("seeded", "time read takes seeds", "Own::Walk |", "Own::Time | Own::Walk |"),
     ("writer", "nonperson treated as statement", "else { ProcessClass::Concluded }", "else { ProcessClass::Stated }"),
     ("writer", "person treated as inference", "{ ProcessClass::Stated }", "{ ProcessClass::Concluded }"),
+    ("stamp", "live taint allowed", "=> Err(TaintRefused::TaintedLive)", "=> Ok(false)"),
+    ("stamp", "live taint reported as stale", "=> Err(TaintRefused::TaintedLive)", "=> Err(TaintRefused::TaintedStale)"),
     ("stamp", "stale stamp omitted", "=> Ok(true)", "=> Ok(false)"),
     ("stamp", "refusal replaced by permission", "=> Err(TaintRefused::TaintedStale)", "=> Ok(true)"),
     ("hours", "midnight endpoint rejected", "to <= HOURS_A_DAY", "to < HOURS_A_DAY"),
@@ -162,7 +164,7 @@ def copy_items(tree, module):
     elif module == "stamp":
         lines = read("packs/pack-artifacts/src/serve_check.rs")
         parts = [tags(lines, "pub enum TaintState", "Clean TaintedLive TaintedStale"),
-                 tags(lines, "pub enum TaintRefused", "TaintedStale"),
+                 tags(lines, "pub enum TaintRefused", "TaintedLive TaintedStale"),
                  block(lines, "pub fn publish_taint_stamp(state: TaintState, stale_publish_allowed: bool) -> Result<bool, TaintRefused>")]
     elif module == "hours":
         lines = read("packs/pack-model-routing/src/call_deadline.rs")
