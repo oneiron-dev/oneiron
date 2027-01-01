@@ -1,9 +1,12 @@
 //! In-memory codec peer for a pinned, text-only launch.
 
 use pack_local_inference::{
-    exl3_frame::{CHAT_JSON, IncomingFrame, TEXT_JSON, encode_frame, read_frame, text_generate},
+    exl3_frame::{
+        CHAT_JSON, FRAME_PAYLOAD_AT_MOST, FrameRefusal, IncomingFrame, OutgoingFrame,
+        SCHEMA_VERSION, TEXT_JSON, encode_frame, read_frame, text_generate,
+    },
     launch_identity::neon,
-    runtime_probe::{Readiness, judge_text, qualification_frame, qualification_request},
+    runtime_probe::{Readiness, judge_text, qualification_frame},
 };
 use serde_json::{Value, json};
 
@@ -49,6 +52,31 @@ fn reply(envelope: &Value) -> IncomingFrame {
 }
 
 #[test]
+fn a_short_frame_waits_and_a_long_prefix_is_refused_before_its_payload() {
+    let hello = OutgoingFrame {
+        v: SCHEMA_VERSION,
+        op: "hello",
+        request_id: PROBE,
+        epoch: None,
+        body: json!({}),
+    };
+    let expected = framed(br#"{"v":1,"op":"hello","request_id":7,"body":{}}"#);
+    assert_eq!(encode_frame(&hello).unwrap(), expected);
+
+    let bytes = framed(br#"{"v":1,"op":"token","request_id":3,"body":{"t":"x"}}"#);
+    assert_eq!(read_frame(&bytes[..5]), Ok(None));
+    assert_eq!(read_frame(&bytes[..bytes.len() - 1]), Ok(None));
+    assert_eq!(read(&bytes).request_id, 3);
+    let length = FRAME_PAYLOAD_AT_MOST + 1;
+    assert_eq!(
+        read_frame(&length.to_be_bytes()),
+        Err(FrameRefusal::TooLong { length })
+    );
+    let junk = framed(br#"["not","an","envelope"]"#);
+    assert_eq!(read_frame(&junk), Err(FrameRefusal::NotThisCodec));
+}
+
+#[test]
 fn only_text_rides_in_the_region_and_scheduling_stays_on_the_body() {
     let schedule = json!({"work_class":"live"});
     let request = r#"{"text":" 月\n<s>","model":"m","temperature":2,"top_k":5,"top_p":1,"max_tokens":12,"seed":35,"return_token_ids":true}"#;
@@ -69,18 +97,20 @@ fn only_text_rides_in_the_region_and_scheduling_stays_on_the_body() {
 fn chat_and_text_require_distinct_encodings() {
     let mut chat = specimen()["hello"].clone();
     chat["epoch"] = json!("process-1");
-    chat["model"] = json!("m");
     chat["capabilities"]["input_encodings"] = json!(["chat_json"]);
-    let (probe, input) = qualification_frame(&chat, None, PROBE, 3).unwrap();
-    let messages = qualification_request("m")["messages"].clone();
-    assert_eq!(input, serde_json::to_vec(&json!({"messages":messages})).unwrap());
-    let body = json!({
-        "input":{"buffer_id":3,"fd_index":0,"offset":0,"length":input.len(),"encoding":"chat_json"},
-        "params":{"model":"m","temperature":0,"max_tokens":1,"chat_template_kwargs":{"enable_thinking":false}},
-        "stream":false
-    });
-    let payload = format!(r#"{{"v":1,"op":"generate","request_id":7,"epoch":"process-1","body":{body}}}"#);
-    assert_eq!(encode_frame(&probe).unwrap(), framed(payload.as_bytes()));
+    for model in ["example-model", "m"] {
+        chat["model"] = json!(model);
+        let (probe, input) = qualification_frame(&chat, None, PROBE, 3).unwrap();
+        let conversation = json!({"messages":[{"role":"user","content":"Reply with one word."}]});
+        assert_eq!(input, serde_json::to_vec(&conversation).unwrap());
+        let body = json!({
+            "input":{"buffer_id":3,"fd_index":0,"offset":0,"length":input.len(),"encoding":"chat_json"},
+            "params":{"model":model,"temperature":0,"max_tokens":1,"chat_template_kwargs":{"enable_thinking":false}},
+            "stream":false
+        });
+        let payload = format!(r#"{{"v":1,"op":"generate","request_id":7,"epoch":"process-1","body":{body}}}"#);
+        assert_eq!(encode_frame(&probe).unwrap(), framed(payload.as_bytes()));
+    }
     assert!(qualification_frame(&chat, Some(CHAT_JSON), PROBE, 3).is_some());
     assert!(qualification_frame(&chat, Some(TEXT_JSON), PROBE, 3).is_none());
 }

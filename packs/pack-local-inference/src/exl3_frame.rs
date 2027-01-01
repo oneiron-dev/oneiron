@@ -244,51 +244,16 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn worker_frame(payload: &JsonValue) -> Vec<u8> {
-        let payload = serde_json::to_vec(payload).unwrap();
-        let mut bytes = (payload.len() as u64).to_be_bytes().to_vec();
-        bytes.extend_from_slice(&payload);
-        bytes
-    }
-
     #[test]
-    fn a_frame_is_a_big_endian_length_then_the_json_envelope() {
-        let frame = OutgoingFrame { v: SCHEMA_VERSION, op: "hello", request_id: 7, epoch: None, body: json!({}) };
-        let bytes = encode_frame(&frame).unwrap();
-        let length = u64::from_be_bytes(bytes[..8].try_into().unwrap()) as usize;
-        assert_eq!(length, bytes.len() - HEADER_BYTES);
-        let envelope: JsonValue = serde_json::from_slice(&bytes[8..]).unwrap();
-        assert_eq!(envelope, json!({"v": 1, "op": "hello", "request_id": 7, "body": {}}));
-    }
-
-    #[test]
-    fn a_short_frame_waits_and_a_long_prefix_is_refused_before_its_payload() {
-        let bytes = worker_frame(&json!({"v": 1, "op": "token", "request_id": 3, "body": {"t": "x"}}));
-        assert_eq!(read_frame(&bytes[..5]), Ok(None));
-        assert_eq!(read_frame(&bytes[..bytes.len() - 1]), Ok(None));
-        let (frame, used) = read_frame(&bytes).unwrap().unwrap();
-        assert_eq!((frame.request_id, used), (3, bytes.len()));
-        let huge = (FRAME_PAYLOAD_AT_MOST + 1).to_be_bytes();
-        assert_eq!(read_frame(&huge), Err(FrameRefusal::TooLong { length: FRAME_PAYLOAD_AT_MOST + 1 }));
-        let junk = worker_frame(&json!(["not", "an", "envelope"]));
-        assert_eq!(read_frame(&junk), Err(FrameRefusal::NotThisCodec));
-    }
-
-    #[test]
-    fn a_chat_request_splits_into_the_conversation_and_params_less_the_route_fields() {
+    fn codec_1_3_puts_scheduling_at_the_top_level_never_in_params() {
         let (conversation, params) = split_chat_request(&json!({
             "messages": [{"role": "user", "content": "hi"}], "tools": [], "stream": true,
             "stream_options": {}, "temperature": 0.2
         }));
         assert_eq!(conversation, json!({"messages": [{"role": "user", "content": "hi"}], "tools": []}));
-        assert_eq!(params, json!({"temperature": 0.2}));
-    }
-
-    #[test]
-    fn codec_1_3_puts_scheduling_at_the_top_level_never_in_params() {
         let mut schedule = Map::new();
         schedule.insert("work_class".into(), json!("live"));
-        let body = generate_body(4, 10, json!({"temperature": 0.2}), true, Some(schedule));
+        let body = generate_body(4, 10, params, true, Some(schedule));
         assert_eq!(body["work_class"], json!("live"));
         assert_eq!(body["params"], json!({"temperature": 0.2}));
         assert_eq!(body["input"]["encoding"], json!(CHAT_JSON));

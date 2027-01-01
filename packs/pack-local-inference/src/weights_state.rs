@@ -91,33 +91,27 @@ mod tests {
     use super::*;
     use crate::weights_pin::tests::{DIGEST_A, DIGEST_B, pin};
 
-    fn digest(hex: &str) -> [u8; 32] {
-        sha256_bytes(hex).unwrap()
-    }
-
-    fn fetched_whole(run: &FetchRun) -> FetchRun {
-        let row = file_held(run, "LICENSE", 11, &digest(DIGEST_A));
-        file_held(&row, "model.safetensors", 1024, &digest(DIGEST_B))
-    }
-
     #[test]
     fn a_new_fetch_run_after_a_cut_one_checks_every_file_again_from_the_first() {
-        let half = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &digest(DIGEST_A));
+        let requested = wanted(pin(), "d".into(), None);
+        assert_eq!(want_again(&requested), Some(requested.clone()));
+        let run = fetch_begins(&requested);
+        let first = sha256_bytes(DIGEST_A).unwrap();
+        let second = sha256_bytes(DIGEST_B).unwrap();
+        let failed = file_held(&run, "LICENSE", 1, &first);
+        assert!(matches!(failed.state, WeightsState::Failed { .. }));
+        assert_eq!(want_again(&failed), Some(requested));
+
+        let half = file_held(&run, "LICENSE", 11, &first);
         assert_eq!(half.state, WeightsState::Wanted);
-        assert!(!loadable(&half), "half of the pin is not loaded");
+        assert!(!loadable(&half));
         let again = fetch_begins(&half);
         assert_eq!(next_file(&again).map(|f| f.path.as_str()), Some("LICENSE"));
-        // The second file alone does not make it present: the first is asked again.
-        assert!(matches!(file_held(&again, "model.safetensors", 1024, &digest(DIGEST_B)).state, WeightsState::Failed { .. }));
-        assert!(loadable(&fetched_whole(&again)));
-    }
-
-    #[test]
-    fn a_want_of_a_failed_or_wanted_pin_arms_it_again_and_of_a_present_one_changes_nothing() {
-        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 1, &digest(DIGEST_A));
-        assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
-        assert_eq!(want_again(&fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), None)))), None);
-        let still_wanted = wanted(pin(), "d".into(), None);
-        assert_eq!(want_again(&still_wanted), Some(still_wanted.clone()), "a wanted row is armed again, never stuck");
+        let skipped = file_held(&again, "model.safetensors", 1024, &second);
+        assert!(matches!(skipped.state, WeightsState::Failed { .. }));
+        let checked = file_held(&again, "LICENSE", 11, &first);
+        let present = file_held(&checked, "model.safetensors", 1024, &second);
+        assert!(loadable(&present));
+        assert_eq!(want_again(&present), None);
     }
 }

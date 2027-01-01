@@ -306,16 +306,10 @@ mod tests {
         #[test]
         fn only_one_matched_pair_of_quotes_is_taken_off(index in 0..LICENCE_CLASSES.len(), open in "['\"]{0,2}", close in "['\"]{0,2}") {
             let (id, class) = LICENCE_CLASSES[index];
+            prop_assert_eq!(classify(&id.to_ascii_uppercase()), class);
             let read = card_licence(format!("---\nlicense: {open}{id}{close}\n---\n").as_bytes());
             let bare_or_one_pair = (open.is_empty() && close.is_empty()) || (open.len() == 1 && open == close);
             prop_assert_eq!(classify(read.as_deref().unwrap_or("")), if bare_or_one_pair { class } else { LicenceClass::Unknown });
-        }
-
-        /// Case never changes the class (the old `eq_ignore_ascii_case`).
-        #[test]
-        fn case_never_changes_the_class(index in 0..LICENCE_CLASSES.len()) {
-            let (id, class) = LICENCE_CLASSES[index];
-            prop_assert_eq!(classify(&id.to_ascii_uppercase()), class);
         }
     }
 }

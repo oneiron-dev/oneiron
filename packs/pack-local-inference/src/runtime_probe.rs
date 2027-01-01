@@ -268,17 +268,8 @@ mod tests {
     }
 
     #[test]
-    fn the_qualification_asks_one_token_with_thinking_off() {
-        let request = qualification_request("example-model");
-        assert_eq!(request["max_tokens"], 1);
-        assert_eq!(request["temperature"], 0);
-        assert_eq!(request["chat_template_kwargs"]["enable_thinking"], false);
-        assert_eq!(request["model"], "example-model");
-        assert!(rerank_qualification_request().get("model").is_none(), "the reranker's input names no model");
-    }
-
-    #[test]
     fn a_pinned_template_still_binds_a_socket_reranker() {
+        assert!(rerank_qualification_request().get("model").is_none(), "the reranker's input names no model");
         assert_eq!(judge_reranker(&answered(digest('c')), &pinned(digest('c')), None), Readiness::Ready);
         assert_eq!(judge_reranker(&answered(digest('d')), &pinned(digest('c')), None), Readiness::Failed(ProbeFailure::TemplateMismatch));
         assert_eq!(judge_reranker(&answered(None), &pinned(None), Some(&pinned(digest('c')))), Readiness::Unverified);
