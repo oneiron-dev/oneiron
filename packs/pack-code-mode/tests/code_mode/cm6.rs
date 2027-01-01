@@ -8,8 +8,7 @@ use pack_code_mode::words;
 
 #[test]
 fn cm6_codemode_resume_replays_read_live_and_never_reexecutes_write() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, script) = scripted();
     script.stopping.store(true, Ordering::SeqCst);
     let args = program("list\nput heron\nfuel", &[]);
     let stopped: RunAnswer = vault.owner(verbs::EXECUTE, &args, home());
@@ -42,23 +41,10 @@ fn cm6_codemode_resume_replays_read_live_and_never_reexecutes_write() {
 
 #[test]
 fn cm6_codemode_empty_imports_binds_all_granted_and_nonempty_still_narrows() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, _) = scripted();
     vault.never_ask_for_reversible_work();
-    let member = vault.let_in("named-imports-0001", None);
-    let powers = [
-        verbs::EXECUTE,
-        verbs::VIEW,
-        powers::READ,
-        notes::LIST,
-        notes::FIND,
-    ];
-    vault.give(
-        Holder::person(member.person),
-        None,
-        &powers,
-        Reach::At(home()),
-    );
+    let powers = [verbs::EXECUTE, verbs::VIEW, powers::READ, notes::LIST, notes::FIND];
+    let member = runner_with(&mut vault, &powers);
     give_the_pack(&mut vault, &[notes::PUT]);
     let who = Some(member.key);
     let allowed = program("list\nfind heron", &[]);
@@ -109,19 +95,10 @@ fn cm6_codemode_empty_imports_binds_all_granted_and_nonempty_still_narrows() {
 
 #[test]
 fn cm6_codemode_rechecks_a_read_after_its_grant_is_taken_back() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, script) = scripted();
     vault.never_ask_for_reversible_work();
-    let member = vault.let_in("resume-reader-0001", None);
-    let holder = Holder::person(member.person);
-    let at = Reach::At(home());
-    vault.give(
-        holder,
-        None,
-        &[verbs::EXECUTE, verbs::RESUME, powers::READ],
-        at,
-    );
-    let grant = vault.grant(holder, None, &[notes::LIST], at);
+    let member = runner_with(&mut vault, &[verbs::EXECUTE, verbs::RESUME, powers::READ]);
+    let grant = vault.grant(Holder::person(member.person), None, &[notes::LIST], Reach::At(home()));
     script.stopping.store(true, Ordering::SeqCst);
     let args = program("list\nstop", &[notes::LIST]);
     let who = Some(member.key);
@@ -140,8 +117,7 @@ fn cm6_codemode_rechecks_a_read_after_its_grant_is_taken_back() {
 
 #[test]
 fn cm6_codemode_divergence_stops_before_a_new_write() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, script) = scripted();
     script.stopping.store(true, Ordering::SeqCst);
     let args = program("list\nput first\nstop\nput later", &reads_and_write());
     let run: RunAnswer = vault.owner(verbs::EXECUTE, &args, home());

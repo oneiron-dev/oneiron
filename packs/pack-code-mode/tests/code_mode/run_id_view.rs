@@ -1,29 +1,10 @@
 //! The view of ids a run is opened with: an option beside the ordinary input, kept with the run, read back by its
 //! resume, and told to the guest by its generated calls alone.
 
-use core_gate::core_body::part_a::setting;
-use core_pack_api::base::register::Name;
-use core_pack_api::base::{Id, Purpose};
-use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
-use core_pack_api::rows::scope::Place;
-use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
-use pack_code_mode::forms::{
-    self, CodeSource, Execute, ExecuteInput, RunAnswer, RunNamed, RunState,
-};
-use pack_code_mode::typed_prepare::ProgramLanguage;
-use pack_code_mode::{keys, verbs};
-use proofs_host::{Build, Vault, done};
-use proofs_test_client::verbs as notes;
+use super::*;
+use pack_code_mode::forms::{ExecuteInput, RunState};
 use proptest::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-
-const TEST: Purpose = Purpose::new("codemode.run_id_view");
-
-fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home"]))
-}
+use std::sync::Mutex;
 
 /// Keeps every program and input it is handed. While `closed` it starts none of them.
 #[derive(Default)]
@@ -64,71 +45,9 @@ impl InProgramGuest for Guest {
     }
 }
 
-fn vault(fence: &Arc<Fence>) -> Vault {
-    let (code_mode, notes) = (
-        pack_code_mode::declaration(),
-        proofs_test_client::declaration(),
-    );
-    let mut build = Build::default()
-        .with_pack(code_mode.clone(), pack_code_mode::body())
-        .with_pack(notes.clone(), proofs_test_client::body());
-    for name in [runner::FENCE_IN_PROGRAM, runner::FENCE_JS_IN_PROGRAM] {
-        build = build.with_in_program_runner(name, fence.clone());
-    }
-    let mut v = Vault::open(build);
-    v.install(&code_mode);
-    v.install(&notes);
-    let review = v.set(None, keys::OUTSIDE_CODE_REVIEW, Value::Bool(false));
-    done(review, &setting::SET);
-    v
-}
-
-fn program(language: ProgramLanguage, code: &str) -> Execute {
-    Execute {
-        code: code.into(),
-        input: b"41".to_vec(),
-        imports: vec![notes::LIST],
-        source: CodeSource::Vault,
-        framed: vec![],
-        language,
-    }
-}
-
-/// The same input with the option beside it.
 fn beside(ordinary: &Execute, model_ids: bool) -> ExecuteInput {
-    let Execute {
-        code,
-        input,
-        imports,
-        source,
-        framed,
-        language,
-    } = ordinary.clone();
-    ExecuteInput {
-        code,
-        input,
-        imports,
-        source,
-        framed,
-        language,
-        model_ids,
-    }
-}
-
-/// One run of a caller that knows no option, then one that asks.
-fn both(v: &mut Vault, program: &Execute) -> [RunAnswer; 2] {
-    [
-        v.owner(verbs::EXECUTE, program, home()),
-        v.owner(verbs::EXECUTE, &beside(program, true), home()),
-    ]
-}
-
-fn record(v: &mut Vault, run: Id) -> RecordBody {
-    let key = record_key(RecordId(run));
-    let rows = v.stored_rows();
-    v.reopen();
-    let (_, row) = rows.into_iter().find(|(stored, _)| *stored == key).unwrap();
-    row.read().unwrap()
+    let Execute { code, input, imports, source, framed, language } = ordinary.clone();
+    ExecuteInput { code, input, imports, source, framed, language, model_ids }
 }
 
 const CALL: &str = r#"globalThis.__callVerb("notes.note.list", input)"#;
@@ -137,10 +56,18 @@ const MODEL_CALL: &str = r#"globalThis.__callVerb("notes.note.list", input, "mod
 #[test]
 fn a_resume_stages_the_view_its_run_was_opened_with() {
     let fence = Arc::new(Fence::default());
-    let mut v = vault(&fence);
+    let mut v = vault_with(&fence);
     fence.closed.store(true, Ordering::SeqCst);
-    let code = "finish(await notes.note.list({}));";
-    let stopped = both(&mut v, &program(ProgramLanguage::TypeScript, code));
+    let args = Execute {
+        code: "finish(await notes.note.list({}));".into(),
+        input: b"41".to_vec(),
+        language: ProgramLanguage::TypeScript,
+        ..program("", &[notes::LIST])
+    };
+    let stopped = [
+        v.owner(verbs::EXECUTE, &args, home()),
+        v.owner(verbs::EXECUTE, &beside(&args, true), home()),
+    ];
     fence.closed.store(false, Ordering::SeqCst);
     v.reopen();
     for RunAnswer { run, state, .. } in stopped {
@@ -183,7 +110,7 @@ fn cm6_codemode_view_honors_model_ids_and_keeps_legacy_block_bytes_compatible() 
     assert_eq!(forms::encode(&args), old);
     args.sources.insert(1, ViewSource::Code(model));
     let fence = Arc::new(Fence::default());
-    let mut v = vault(&fence);
+    let mut v = vault_with(&fence);
     let seen: Viewed = v.owner(verbs::VIEW, &args, home());
     assert_eq!(seen.sources.len(), 3);
     let [first, middle, last]: [_; 3] = fence.take().try_into().unwrap();
@@ -210,17 +137,10 @@ fn ordinary_inputs() -> impl Strategy<Value = Execute> {
         Just(ProgramLanguage::JavaScript),
         Just(ProgramLanguage::TypeScript),
     ];
-    let texts = (any::<String>(), any::<Vec<u8>>());
-    (texts, names(), source, names(), language).prop_map(
-        |((code, input), imports, source, framed, language)| Execute {
-            code,
-            input,
-            imports,
-            source,
-            framed,
-            language,
-        },
-    )
+    (any::<String>(), any::<Vec<u8>>(), names(), source, names(), language)
+        .prop_map(|(code, input, imports, source, framed, language)| Execute {
+            code, input, imports, source, framed, language,
+        })
 }
 
 proptest! {

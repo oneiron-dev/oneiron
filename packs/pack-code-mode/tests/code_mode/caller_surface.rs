@@ -1,40 +1,13 @@
 //! Only the Gate decides authority. Generate surfaces from its actual answers, not
 //! from the installed packs' declarations or the powers the test asked to give.
 
-use core_gate::core_body::{part_a::pack, part_b::grant};
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
+use core_gate::core_body::part_a::pack;
+use super::*;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
-use core_pack_api::rows::scope::Place;
 use pack_code_mode::caller_surface::{
     CallerSurface, build_caller_surface_from_list_verbs, decode_list_verbs,
 };
-use proofs_host::{Build, LetIn, Vault, done, refused};
-use proofs_test_client::forms::PutArgs;
-use proofs_test_client::verbs as notes;
-
-fn home() -> Place {
-    Place::whole_world(Id::of(Purpose::new("codemode.caller_surface"), &[b"home"]))
-}
-
-fn vault() -> Vault {
-    let notes = proofs_test_client::declaration();
-    let build = Build::default().with_pack(notes.clone(), proofs_test_client::body());
-    let mut vault = Vault::open(build);
-    vault.install(&notes);
-    vault
-}
-
-fn reader(vault: &mut Vault, label: &str) -> LetIn {
-    let caller = vault.let_in(label, None);
-    vault.give(
-        Holder::person(caller.person),
-        None,
-        &[powers::READ, notes::FIND],
-        Reach::At(home()),
-    );
-    caller
-}
+use proofs_host::{LetIn, done, refused};
 
 fn list(vault: &mut Vault, caller: LetIn) -> Vec<u8> {
     let answer = vault.call_as(&caller.key, pack::LIST_VERBS, &pack::Nothing, home());
@@ -132,32 +105,20 @@ fn cm5_bind_and_defaults_setup_detail_default_is_empty_and_reserved_members_bind
 
 #[test]
 fn a_retained_name_gives_no_authority_after_the_write_grant_is_taken_back() {
-    let mut vault = vault();
-    let caller = reader(&mut vault, "surface-revoked-0001");
+    let (mut vault, _) = scripted();
+    let caller = vault.let_in("surface-revoked-0001", None);
     let holder = Holder::person(caller.person);
-    vault.give(holder, None, &[notes::PUT], Reach::At(home()));
+    vault.give(holder, None, &[powers::READ, notes::FIND], Reach::At(home()));
+    let write = vault.grant(holder, None, &[notes::PUT], Reach::At(home()));
     let retained = surface(&list(&mut vault, caller));
     check_note(&retained, notes::PUT, true);
 
-    let place = core_vault::log::log_place();
-    let shown: grant::Shown = vault.owner(grant::SHOW, &(), place);
-    let (write, _) = shown
-        .grants
-        .iter()
-        .find(|(g, _)| g.holder == holder && g.powers.contains(&notes::PUT))
-        .unwrap();
-    // The postcard input of grant.take_back is a single field: the Grant id.
-    let taken = vault.owner_answer(grant::TAKE_BACK, &write.id, place);
-    vault.done_or_confirmed(taken, &grant::TAKE_BACK);
+    vault.take_back(write);
     let current = surface(&list(&mut vault, caller));
     check_note(&current, notes::PUT, false);
     check_note(&current, notes::FIND, true);
 
-    let old = retained
-        .paths
-        .into_iter()
-        .find(|n| *n == notes::PUT)
-        .unwrap();
+    let old = retained.paths.into_iter().find(|n| *n == notes::PUT).unwrap();
     let args = PutArgs {
         text: "no longer allowed".into(),
     };
