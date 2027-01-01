@@ -31,10 +31,23 @@ const MAX_STDERR_CAPTURE: usize = 64 * 1024;
 /// Maximum buffered response bytes for `info/refs` and `git-receive-pack`.
 pub(crate) const MAX_BUFFERED_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Pinned `-c` config overrides always passed to `git` to disable background,
-/// fsmonitor, and GPG side effects and disallow unadvertised upload-pack wants.
+/// Pinned `-c` overrides disable background, fsmonitor, and GPG side effects,
+/// disallow unadvertised upload-pack wants, and check incoming objects on receive
+/// and fetch. Receive checks the pack before `pre-receive` and its secret scan.
+/// Promote Git's dot-entry warnings and informational `.gitmodules` parse failures
+/// to errors on both paths.
 pub const PINNED_GIT_CONFIG_ARGS: &[&str] = &[
     "receive.autogc=false",
+    "receive.fsckObjects=true",
+    "fetch.fsckObjects=true",
+    "receive.fsck.hasDot=error",
+    "receive.fsck.hasDotdot=error",
+    "receive.fsck.hasDotgit=error",
+    "receive.fsck.gitmodulesParse=error",
+    "fetch.fsck.hasDot=error",
+    "fetch.fsck.hasDotdot=error",
+    "fetch.fsck.hasDotgit=error",
+    "fetch.fsck.gitmodulesParse=error",
     "gc.auto=0",
     "maintenance.auto=false",
     "core.fsmonitor=false",
@@ -1031,4 +1044,161 @@ where
         let _ = stderr_handle.join();
         Ok(status)
     })
+}
+
+#[cfg(test)]
+mod fsck_tests {
+    use super::*;
+    use crate::git_organ::{
+        GitCaller, GitOrganConfig, GitOrganServer, RefFilter, RepoRegistration, ZERO_OID,
+    };
+    use proofs_host::program::{fed, said, script};
+    use proofs_host::{Machine, output_of};
+
+    #[test]
+    fn pinned_git_config_enables_receive_and_fetch_fsck_objects() {
+        let args = build_backend_args(&BackendMode::WritableReceivePack {
+            hooks_dir: Path::new("hooks"),
+            door_sock: Path::new("door.sock"),
+            door_token: "test",
+        });
+        let backend: Vec<_> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .map(|pair| pair[1].to_str().unwrap())
+            .collect();
+        for settings in [PINNED_GIT_CONFIG_ARGS, backend.as_slice()] {
+            assert!(settings.contains(&"receive.fsckObjects=true"));
+            assert!(settings.contains(&"fetch.fsckObjects=true"));
+            for check in ["hasDot", "hasDotdot", "hasDotgit", "gitmodulesParse"] {
+                for side in ["receive", "fetch"] {
+                    let required = format!("{side}.fsck.{check}=error");
+                    assert!(settings.contains(&required.as_str()), "missing {required}");
+                }
+            }
+            for setting in settings {
+                let (key, value) = setting.split_once('=').unwrap();
+                let key = key.to_ascii_lowercase();
+                if key.ends_with(".fsckobjects") {
+                    assert_eq!(value, "true", "{setting}");
+                } else if key.contains("fsck.") {
+                    assert_eq!(value, "error", "{setting}");
+                }
+            }
+        }
+    }
+
+    fn git(dir: &Path) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir)
+            .env_clear()
+            .env("PATH", host_path_env())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Writer"])
+            .args(["-c", "user.email=writer@example.com"]);
+        cmd
+    }
+
+    fn run(dir: &Path, args: &[&str]) -> String {
+        said(output_of(git(dir).args(args))).trim().to_owned()
+    }
+
+    fn repositories(root: &Path) -> (PathBuf, PathBuf) {
+        let work = root.join("work");
+        run(root, &["init", "-q", "-b", "main", "work"]);
+        run(&work, &["commit", "--allow-empty", "-qm", "base"]);
+        run(root, &["clone", "-q", "--bare", "work", "remote.git"]);
+        (work, root.join("remote.git"))
+    }
+
+    #[test]
+    fn receive_pack_rejects_malformed_commit_as_tree_object_before_hooks() {
+        let machine = Machine::new();
+        let (work, bare) = repositories(machine.folder());
+        let before = run(&bare, &["for-each-ref"]);
+        let commit = run(&bare, &["rev-parse", "HEAD"]);
+        let who = "Writer <writer@example.com> 1700000000 +0000";
+        let raw = format!("tree {commit}\nauthor {who}\ncommitter {who}\n\nbad tree\n");
+        let oid = said(fed(
+            git(&work).args([
+                "hash-object",
+                "-w",
+                "--literally",
+                "-t",
+                "commit",
+                "--stdin",
+            ]),
+            raw.as_bytes(),
+        ));
+
+        // Pack by OID without a client-side walk. The receiver already has the
+        // referenced object, but it is a commit, not a tree.
+        let pack = fed(
+            git(&work).args(["pack-objects", "--stdout"]),
+            oid.as_bytes(),
+        );
+        assert!(pack.status.success(), "{pack:?}");
+        let update = format!("{ZERO_OID} {} refs/heads/bad\0report-status\n", oid.trim());
+        let mut request = format!("{:04x}{update}0000", update.len() + 4).into_bytes();
+        request.extend(pack.stdout);
+
+        script(&bare, "pre-receive", "#!/bin/sh\n: >hook-ran\n");
+        let mut receive = git(&bare);
+        for setting in PINNED_GIT_CONFIG_ARGS {
+            receive.arg("-c").arg(setting);
+        }
+        receive.args(["-c", "core.hooksPath=."]);
+        let out = fed(
+            receive.args(["receive-pack", "--stateless-rpc", "."]),
+            &request,
+        );
+        // receive-pack reports per-ref failures on the wire, not via its exit code.
+        let report = String::from_utf8_lossy(&out.stdout);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            report.contains("ng refs/heads/bad unpacker error"),
+            "{out:?}"
+        );
+        assert!(error.contains("type") || error.contains("tree"), "{error}");
+        assert!(!bare.join("hook-ran").exists());
+        assert_eq!(run(&bare, &["for-each-ref"]), before);
+    }
+
+    #[test]
+    fn normal_clean_push_still_succeeds_with_fsck_objects_enabled() {
+        let machine = Machine::new();
+        let (work, bare) = repositories(machine.folder());
+        let mut config = GitOrganConfig::default();
+        config
+            .register_repo("demo", RepoRegistration::writable(&bare))
+            .unwrap();
+        let writer = GitCaller {
+            principal: "writer".into(),
+            can_read: true,
+            can_push: true,
+            can_force_push: false,
+            allowed_refs: RefFilter::All,
+        };
+        config.policy.add_grant("demo", "writer", writer).unwrap();
+        let server = GitOrganServer::bind("127.0.0.1:0", config).unwrap();
+        let url = server.repo_url("demo").unwrap();
+        fs::write(work.join("README"), "clean content\n").unwrap();
+        run(&work, &["add", "README"]);
+        run(&work, &["commit", "-qm", "add readme"]);
+        run(
+            &work,
+            &[
+                "-c",
+                "http.extraHeader=Authorization: Bearer writer",
+                "push",
+                &url,
+                "main",
+            ],
+        );
+        assert_eq!(
+            run(&bare, &["rev-parse", "refs/heads/main"]),
+            run(&work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(server.push_audit_log().len(), 1);
+    }
 }
