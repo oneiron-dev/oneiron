@@ -2480,59 +2480,27 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
         Dispatch, Error as DetachedError, difficulty_str, dispatch_matches_ticket, prepare,
         validate_dispatch_shape,
     };
-    use core_pack_api::decls::setting::Value as SettingValue;
-    use core_rows::scope::{Moment, Place};
+    use core_rows::scope::Place;
     use pack_gpu_jobs::forms::JobTicket;
-    use pack_model_routing::forms::{OffersAsked, OffersShownOnRoutes};
-    use pack_model_routing::job_offer::{
-        AccountTime, Catalogue, LiveFacts, OfferFacts, PlanRefusal,
-    };
-    use serde::Deserialize;
-    use std::collections::BTreeMap;
 
-    let mut place_text: Option<&str> = None;
-    let mut args_stdin = false;
-    let mut i = 0;
-    while i < rest.len() {
-        match (rest[i], rest.get(i + 1)) {
-            ("--args-stdin", _) if !args_stdin => {
-                args_stdin = true;
-                i += 1;
-            }
-            ("--place", Some(val)) if place_text.is_none() => {
-                place_text = Some(*val);
-                i += 2;
-            }
-            _ => {
-                return bad("usage: --as <folder> job authorize --place <place-json> --args-stdin");
-            }
-        }
-    }
-    if !args_stdin {
-        return bad("job authorize requires --args-stdin");
-    }
-    let Some(place_text) = place_text else {
-        return bad("job authorize requires --place <place-json>");
+    let place_text = match rest {
+        ["--place", text, "--args-stdin"] | ["--args-stdin", "--place", text] => *text,
+        [] | ["--place", _] => return bad("job authorize requires --args-stdin"),
+        ["--args-stdin"] => return bad("job authorize requires --place <place-json>"),
+        _ => return bad("usage: --as <folder> job authorize --place <place-json> --args-stdin"),
     };
-
-    let place: Place = {
-        let mut de = serde_json::Deserializer::from_str(place_text);
-        match Place::deserialize(&mut de).and_then(|v| de.end().map(|()| v)) {
-            Ok(p) => p,
-            Err(e) => return bad(&format!("the place is no valid Place JSON: {e}")),
-        }
+    let place: Place = match serde_json::from_str(place_text) {
+        Ok(place) => place,
+        Err(e) => return bad(&format!("the place is no valid Place JSON: {e}")),
     };
 
     let mut stdin_text = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut stdin_text) {
         return bad(&format!("the standard input does not read: {e}"));
     }
-    let dispatch: Dispatch = {
-        let mut de = serde_json::Deserializer::from_str(&stdin_text);
-        match Dispatch::deserialize(&mut de).and_then(|v| de.end().map(|()| v)) {
-            Ok(d) => d,
-            Err(e) => return bad(&format!("stdin is not one valid Dispatch JSON: {e}")),
-        }
+    let dispatch: Dispatch = match serde_json::from_str(&stdin_text) {
+        Ok(dispatch) => dispatch,
+        Err(e) => return bad(&format!("stdin is not one valid Dispatch JSON: {e}")),
     };
 
     let folder = as_folder.map(str::to_string).or_else(|| {
@@ -2615,11 +2583,7 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
             .pointer("/error/data/word")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if word.starts_with("host.door_not_the_owners_side")
-            || word.starts_with("grant.")
-            || word.starts_with("scope.")
-            || word.starts_with("people.")
-        {
+        if detached_denied(word) {
             return emit_detached_error(DetachedError::Denied);
         }
         return emit_detached_error(DetachedError::NoAnswer);
@@ -2643,132 +2607,10 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
             Err(err) => emit_detached_error(err),
             Ok(_) => emit_detached_error(DetachedError::NoAnswer),
         },
-        Some("held") | Some("no_answer") => emit_detached_error(DetachedError::NoAnswer),
         Some("denied") => emit_detached_error(DetachedError::Denied),
         Some("facts") => {
-            let decode_hex = |field: &str| -> Option<Vec<u8>> {
-                res.get(field)
-                    .and_then(Value::as_str)
-                    .and_then(core_base::hex::decode_vec)
-            };
-            let decode_id = |field: &str| -> Option<Id> {
-                let bytes = decode_hex(field)?;
-                Id::from_stored(&bytes)
-            };
-            let (
-                Some(at_ms),
-                Some(person),
-                Some(rule_revision),
-                Some(roles_bytes),
-                Some(shown_bytes),
-                Some(offers_bytes),
-            ) = (
-                res.get("at").and_then(Value::as_u64),
-                decode_id("person"),
-                decode_id("rule_revision"),
-                decode_hex("roles_raw"),
-                decode_hex("shown_raw"),
-                decode_hex("offers_raw"),
-            )
-            else {
+            let Some(live) = crate::detached::catalogue::DoorCatalogue::decode(res) else {
                 return emit_detached_error(DetachedError::NoAnswer);
-            };
-            let Ok((roles, [])) = postcard::take_from_bytes::<SettingValue>(&roles_bytes) else {
-                return emit_detached_error(DetachedError::NoAnswer);
-            };
-            let Ok((shown, [])) = postcard::take_from_bytes::<OffersShownOnRoutes>(&shown_bytes)
-            else {
-                return emit_detached_error(DetachedError::NoAnswer);
-            };
-            type OfferWire = (
-                String,
-                String,
-                Id,
-                bool,
-                Vec<String>,
-                u64,
-                u32,
-                String,
-                Option<String>,
-                Option<(u64, u32, u32)>,
-                u64,
-            );
-            let Ok((offers_wire, [])) = postcard::take_from_bytes::<Vec<OfferWire>>(&offers_bytes)
-            else {
-                return emit_detached_error(DetachedError::NoAnswer);
-            };
-            let offers: BTreeMap<String, OfferFacts> = offers_wire
-                .into_iter()
-                .map(
-                    |(
-                        k,
-                        account,
-                        revision,
-                        gate_open,
-                        allowed_needs,
-                        quota_left,
-                        model_room,
-                        family,
-                        reviewer,
-                        sub,
-                        cost_micro_usd,
-                    )| {
-                        (
-                            k,
-                            OfferFacts {
-                                account,
-                                revision,
-                                gate_open,
-                                allowed_needs,
-                                quota_left,
-                                model_room,
-                                family,
-                                reviewer,
-                                subscription: sub.map(|(seconds_left, in_use, concurrent_cap)| {
-                                    AccountTime {
-                                        seconds_left,
-                                        in_use,
-                                        concurrent_cap,
-                                    }
-                                }),
-                                cost_micro_usd,
-                            },
-                        )
-                    },
-                )
-                .collect();
-
-            struct DoorCatalogue {
-                facts: LiveFacts,
-                shown: OffersShownOnRoutes,
-            }
-            impl Catalogue for DoorCatalogue {
-                fn facts(&self) -> Result<LiveFacts, PlanRefusal> {
-                    Ok(self.facts.clone())
-                }
-                fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-                    match &asked.bind {
-                        pack_model_routing::forms::Bind::Role(r)
-                            if *r == self.shown.offers.role =>
-                        {
-                            Ok(self.shown.clone())
-                        }
-                        _ => Err(PlanRefusal::NoAnswer),
-                    }
-                }
-            }
-
-            let live = DoorCatalogue {
-                facts: LiveFacts {
-                    at: Moment(at_ms),
-                    person,
-                    roles,
-                    rule_revision,
-                    total_room: 16,
-                    reviewers: BTreeMap::new(),
-                    offers,
-                },
-                shown,
             };
             let ticket = match prepare(&dispatch, &live) {
                 Ok(t) => t,
@@ -2778,6 +2620,17 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
         }
         _ => emit_detached_error(DetachedError::NoAnswer),
     }
+}
+
+fn detached_denied(word: &str) -> bool {
+    [
+        "host.door_not_the_owners_side",
+        "grant.",
+        "scope.",
+        "people.",
+    ]
+    .into_iter()
+    .any(|prefix| word.starts_with(prefix))
 }
 
 fn submit_job_authorize(
@@ -2839,7 +2692,6 @@ fn submit_job_authorize(
                     emit_detached_error(DetachedError::Denied)
                 }
             }
-            Some("held") => emit_detached_error(DetachedError::NoAnswer),
             _ => emit_detached_error(DetachedError::NoAnswer),
         }
     } else if let Some(error) = reply.get("error") {
@@ -2847,14 +2699,8 @@ fn submit_job_authorize(
             Some("gpu.key_of_another_order" | "gate.call_id_reused") => {
                 emit_detached_error(DetachedError::Conflict)
             }
-            Some("model.no_offer") => emit_detached_error(DetachedError::NoAnswer),
             Some(w)
-                if w == "gpu.invalid_binding"
-                    || w.starts_with("grant.")
-                    || w.starts_with("scope.")
-                    || w.starts_with("people.")
-                    || w.starts_with("gate.")
-                    || w.starts_with("host.door_not_the_owners_side") =>
+                if w == "gpu.invalid_binding" || w.starts_with("gate.") || detached_denied(w) =>
             {
                 emit_detached_error(DetachedError::Denied)
             }

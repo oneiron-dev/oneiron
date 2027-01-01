@@ -22,6 +22,19 @@ use pack_model_routing::{keys as model_keys, kinds as model_kinds, role_binding}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../../detached_catalogue.rs"]
+pub(crate) mod catalogue;
+
+#[path = "../../../packs/detached_output.rs"]
+mod output_wire;
+#[path = "../../../packs/detached_plan.rs"]
+mod plan_wire;
+
+pub(crate) use output_wire::{
+    COMPLETE_FILE, COMPLETE_MAX_BYTES, PRODUCT_MAX_BYTES, validate_verdict_line,
+};
+pub(crate) use plan_wire::{PLAN_V1_PREFIX, VERDICT_FILE, is_plain_rel};
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Product {
     Result,
@@ -96,13 +109,6 @@ pub struct Completion {
     pub reported_model: String,
 }
 
-pub(crate) const PLAN_V1_PREFIX: &str = "plan-v1:";
-pub(crate) const VERDICT_FILE: &str = "VERDICT";
-pub(crate) const COMPLETE_FILE: &str = "COMPLETE";
-pub(crate) const PRODUCT_MAX_BYTES: usize = 65_536;
-pub(crate) const COMPLETE_MAX_BYTES: usize = 4_096;
-pub(crate) const VERDICT_MAX_BYTES: usize = 256;
-
 pub(crate) fn product_filename(product: &Product) -> &'static str {
     match product {
         Product::Result => "RESULT",
@@ -175,37 +181,8 @@ fn map_skip(skip: Skip) -> Exclusion {
     }
 }
 
-pub(crate) fn is_plain_rel(path: &str) -> bool {
-    if path.is_empty()
-        || path.trim().is_empty()
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return false;
-    }
-    path.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-}
-
 pub(crate) fn decode_plan_v1(rule: &str) -> Option<Selection> {
-    let hex_str = route_of(rule).strip_prefix(PLAN_V1_PREFIX)?;
-    if hex_str.is_empty()
-        || !hex_str.len().is_multiple_of(2)
-        || !hex_str
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let bytes = core_base::hex::decode_vec(hex_str)?;
-    let (selection, rest) = postcard::take_from_bytes::<Selection>(&bytes).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let canonical = postcard::to_allocvec(&selection).ok()?;
-    (canonical == bytes).then_some(selection)
+    plan_wire::decode_plan_v1(route_of(rule)).ok()
 }
 
 pub(crate) fn validate_dispatch_shape(
@@ -420,20 +397,6 @@ pub(crate) fn dispatch_matches_ticket(dispatch: &Dispatch, stored: &JobTicket) -
         && dispatch.order == stored.order
         && dispatch.deadline == stored.deadline
         && dispatch.unit == stored.unit
-}
-
-pub(crate) fn validate_verdict_line(text: &str) -> Option<&str> {
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty()
-        || line.trim().is_empty()
-        || line.len() > VERDICT_MAX_BYTES
-        || line.contains('\n')
-        || line.contains('\r')
-        || line.bytes().any(|b| b == 0)
-    {
-        return None;
-    }
-    Some(line)
 }
 
 pub(crate) fn parse_completion_strict(bytes: &[u8]) -> Option<Completion> {
