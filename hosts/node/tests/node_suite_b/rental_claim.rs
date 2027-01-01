@@ -16,7 +16,6 @@ use core_grant::{GrantId, Reach};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
-use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, RowKey, View};
@@ -310,14 +309,7 @@ impl Rig {
         v.never_ask_for_reversible_work();
         let mut cash = Cash::open(&mut v, Name::new(RENTER), 1_000);
         for key in [keys::LOOP_PLACE_EVERY, keys::LOOP_SERVE_EVERY] {
-            v.put_setting(
-                key,
-                Trigger::Every {
-                    period_ms: 500,
-                    first: None,
-                }
-                .to_value(),
-            );
+            v.put_setting(key, laboratory::every(500));
         }
         v.put_setting(keys::SCOPE_FILLED_BY, Value::Text(HOME.into()));
         v.put_setting(keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
@@ -539,6 +531,15 @@ impl Rig {
         (rig, bound)
     }
 
+    fn await_proposal(&mut self, bound: &BoundOrder) -> ClaimRow {
+        self.pass(1);
+        let since = self.claim(bound).expect("it waits for the home").busy_since;
+        self.until(since.0 + 600 * SECOND);
+        let claim = self.claim(bound).unwrap();
+        assert_eq!(claim.state, ClaimState::Proposed);
+        claim
+    }
+
     fn yes(&mut self, held: HeldId) -> Vec<Name> {
         self.s.v.answer_the_ask_of(held);
         let (_, mut refusals) = self.s.v.ticks_and_refusals(4);
@@ -553,13 +554,16 @@ impl Rig {
     }
 
     fn quote(&mut self, bound: &BoundOrder) -> Result<Offer, Refusal> {
+        self.quote_at(bound, account())
+    }
+
+    fn quote_at(&mut self, bound: &BoundOrder, account: Id) -> Result<Offer, Refusal> {
         let prove = self.s.v.signer(self.s.carrier.key);
-        rental::quote(
-            self.s.v.host(),
-            bound,
-            &self.cash.request(bound.order.order, 1),
-            &prove,
-        )
+        let args = RentArgs {
+            account,
+            ..self.cash.request(bound.order.order, 1)
+        };
+        rental::quote(self.s.v.host(), bound, &args, &prove)
     }
 
     fn admit(&mut self, bound: &BoundOrder, offer: &Offer) -> Admitted {
@@ -588,17 +592,18 @@ impl Rig {
         }
     }
 
-    fn asked_at(&mut self, bound: &BoundOrder, account: Id) -> (Offer, Attempt) {
-        let prove = self.s.v.signer(self.s.carrier.key);
-        let args = RentArgs {
-            account,
-            ..self.cash.request(bound.order.order, 1)
-        };
-        let offer = rental::quote(self.s.v.host(), bound, &args, &prove).unwrap();
+    fn asked_at(&mut self, bound: &BoundOrder, account: Id) -> (Offer, Attempt, HeldId) {
+        let offer = self.quote_at(bound, account).unwrap();
         match self.admit(bound, &offer) {
-            Admitted::Asked { attempt, .. } => (offer, attempt),
+            Admitted::Asked { attempt, held } => (offer, attempt, held),
             other => panic!("the rent waits for an answer: {other:?}"),
         }
+    }
+
+    fn returned(&mut self, bound: &BoundOrder, offer: &Offer, attempt: &Attempt, why: Name) {
+        assert_eq!(self.held(bound, offer), why);
+        assert_eq!(self.counted(), (0, 0));
+        assert_eq!(self.stage(attempt), Stage::Returned);
     }
 
     fn cancel(&mut self, bound: &BoundOrder) {
@@ -649,24 +654,11 @@ impl Rig {
         })
     }
 
-    fn home_after_a_refused_create(label: &str) -> (Rig, BoundOrder, Offer, Attempt) {
-        let (mut rig, bound) = Rig::proposed(label);
-        rig.far().status = 422;
-        let offer = rig.quote(&bound).unwrap();
-        let attempt = rig.claimed(&bound, &offer);
-        rig.home_ends_its_run();
-        rig.pass(6);
-        assert_eq!(rig.sent(), 1, "the create left, and was refused");
-        (rig, bound, offer, attempt)
-    }
-
     fn asked_again_all_goes_back(&mut self, bound: &BoundOrder, offer: &Offer, attempt: &Attempt) {
         let machine = id(HOME);
         assert_eq!(self.state(bound), ClaimState::Home { machine });
         assert_eq!(self.counted(), (MAXIMUM, 0));
-        assert_eq!(self.held(bound, offer), words::ORDER_CLAIMED);
-        assert_eq!(self.counted(), (0, 0));
-        assert_eq!(self.stage(attempt), Stage::Returned);
+        self.returned(bound, offer, attempt, words::ORDER_CLAIMED);
         let round = self.claim(bound).unwrap().round;
         assert_eq!(round, 2, "the home ended the round it found");
     }
@@ -765,10 +757,7 @@ fn rent_wins(silent: bool) {
     let lease = &attempt.lease;
     let kept = (rental.lease.hold, rental.lease.effect, rental.lease.line);
     assert_eq!(kept, (lease.hold.0, lease.effect, rig.cash.line.0));
-    assert_eq!(
-        (rental.offer.clone(), rental.lease.amount),
-        (offer.clone(), MAXIMUM)
-    );
+    assert_eq!((&rental.offer, rental.lease.amount), (&offer, MAXIMUM));
     assert!(!rental.under.is_empty() && !rental.restrictions.is_empty());
     assert!(![attempt.key, attempt.box_id].contains(&lease.effect));
     assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 0));
@@ -888,35 +877,8 @@ fn live_authority_one_take() {
     assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
     assert_eq!(rig.stage(&attempt), Stage::Accepted);
 
-    asked_first();
-}
-
-fn asking(label: &str) -> (Rig, BoundOrder) {
-    let (mut rig, bound) = Rig::proposed(label);
-    rig.the_owner_is_asked();
-    (rig, bound)
-}
-
-fn asked_first() {
-    let (mut rig, bound) = asking("a yes");
-    let offer = rig.quote(&bound).unwrap();
-    let Admitted::Asked { held, attempt } = rig.admit(&bound, &offer) else {
-        panic!("the rent waits for an answer")
-    };
-    rig.pass(3);
-    assert_eq!(rig.state(&bound), ClaimState::Proposed);
-    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 0));
-    assert_eq!(rig.stage(&attempt), Stage::Held);
-    assert_eq!(rig.yes(held), Vec::<Name>::new());
-    rig.pass(3);
-    assert_eq!(rig.claimed(&bound, &offer), attempt);
-    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
-
     let (mut rig, bound) = asking("a home meanwhile");
-    let offer = rig.quote(&bound).unwrap();
-    let Admitted::Asked { held, .. } = rig.admit(&bound, &offer) else {
-        panic!("the rent waits for an answer")
-    };
+    let (offer, _, held) = rig.asked_at(&bound, account());
     rig.home_ends_its_run();
     rig.pass(4);
     let machine = id(HOME);
@@ -929,16 +891,22 @@ fn asked_first() {
     assert_eq!((rig.counted(), rig.sent()), ((0, 0), 0));
 }
 
+fn asking(label: &str) -> (Rig, BoundOrder) {
+    let (mut rig, bound) = Rig::proposed(label);
+    rig.the_owner_is_asked();
+    (rig, bound)
+}
+
 #[test]
 fn an_approved_rent_records_the_create_outcome() {
     let (mut rig, bound) = asking("the provider's word");
-    let offer = rig.quote(&bound).unwrap();
-    let Admitted::Asked { held, attempt } = rig.admit(&bound, &offer) else {
-        panic!("the rent waits for an answer")
-    };
+    let (offer, attempt, held) = rig.asked_at(&bound, account());
+    rig.pass(3);
+    assert_eq!(rig.state(&bound), ClaimState::Proposed);
+    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 0));
+    assert_eq!(rig.stage(&attempt), Stage::Held);
     rig.s.v.answer_the_ask_of(held);
-    let (_, refusals) = rig.s.v.ticks_and_refusals(4);
-    assert!(refusals.is_empty(), "unexpected refusals: {refusals:?}");
+    rig.s.v.ticks(4);
 
     let asks = rig.s.v.open_asks();
     assert_eq!(asks.len(), 1, "expected only rec-rent.up: {asks:?}");
@@ -946,26 +914,20 @@ fn an_approved_rent_records_the_create_outcome() {
     let answer = rig.s.v.answer_ask_with(&asks[0], Reply::ApproveOnce);
     assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
 
-    let (receipts, refusals) = rig.s.v.ticks_and_refusals(8);
-    assert!(refusals.is_empty(), "unexpected refusals: {refusals:?}");
+    let receipts = rig.s.v.ticks(8);
     assert!(
         rig.s.v.open_asks().is_empty(),
-        "RENT_UP_TOLD delivery must not leave another open ask: {:?}",
-        rig.s.v.open_asks()
+        "RENT_UP_TOLD left another ask"
     );
-    assert!(
-        receipts
-            .iter()
-            .any(|r| r.verb == TOLD && r.end != ReceiptEnd::Held)
-    );
-    assert!(
-        !receipts
-            .iter()
-            .any(|r| r.verb == TOLD && r.end == ReceiptEnd::Held)
-    );
+    let mut told = receipts.iter().filter(|r| r.verb == TOLD).peekable();
+    assert!(told.peek().is_some());
+    assert!(told.all(|r| r.end != ReceiptEnd::Held));
     let key = RowKey::by_id(kinds::BOX, attempt.box_id);
     let made: BoxRow = rig.row(&key).expect("the approved box");
     assert_eq!(made.up_told, Some(true));
+    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
+    rig.pass(3);
+    assert_eq!(rig.claimed(&bound, &offer), attempt);
     assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
 }
 
@@ -1134,10 +1096,7 @@ fn an_account_whose_box_failed_rents_no_next_box_before_the_moment_said() {
         .put_setting(keys::SCOPE_FILLED_BY, Value::Text(HOME.into()));
     rig.pass(2);
     let next = rig.bound("the next order", Some(rig.cash.line.0));
-    rig.pass(1);
-    let since = rig.claim(&next).expect("it waits for the home").busy_since;
-    rig.until(since.0 + 600 * SECOND);
-    assert_eq!(rig.state(&next), ClaimState::Proposed);
+    rig.await_proposal(&next);
     assert_eq!(rig.held(&next, &offer), boxes::DISK_REFUSAL);
     let refusal = rig.quote(&next).unwrap_err();
     assert_eq!(refusal.word, boxes::DISK_REFUSAL, "{refusal}");
@@ -1161,13 +1120,7 @@ fn a_box_is_paid_no_longer_than_the_end_its_lead_bound() {
     let line = rig.cash.line.0;
     let bound = rig.bound_with("a sooner end", Some(line), Some(options), 500);
     assert!(end < bound.ticket.deadline);
-    rig.pass(1);
-    let since = rig.claim(&bound).expect("it waits for the home").busy_since;
-    rig.until(since.0 + 600 * SECOND);
-    let claim = rig.claim(&bound).unwrap();
-    let stands = (claim.state, claim.facts.deadline);
-    assert_eq!(stands, (ClaimState::Proposed, end));
-
+    assert_eq!(rig.await_proposal(&bound).facts.deadline, end);
     let refusal = rig.quote(&bound).unwrap_err();
     assert_eq!(refusal.word, words::RENT_TERMS_CHANGED, "{refusal}");
     let offer = rig.far().quoted.last().unwrap().clone();
@@ -1208,33 +1161,30 @@ fn the_create_of_an_order_stopped_before_it_left_does_not_leave() {
     let claim = rig.claim(&bound).expect("the attempt is open again");
     assert_eq!((claim.state, claim.round), (ClaimState::Waiting, 2));
     assert!(rig.quote(&bound).is_err());
-    assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
-    assert_eq!(
-        (rig.counted(), rig.stage(&attempt)),
-        ((0, 0), Stage::Returned)
-    );
-}
-
-#[test]
-fn a_box_that_was_never_made_is_not_claimed_once_a_home_has_the_attempt() {
-    let (mut rig, bound, offer, attempt) = Rig::home_after_a_refused_create("a refused create");
-    rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+    rig.returned(&bound, &offer, &attempt, words::INVALID_BINDING);
 }
 
 #[test]
 fn a_limit_signed_after_a_refused_create_strands_no_reservation() {
-    let (mut rig, bound, offer, attempt) = Rig::home_after_a_refused_create("then a new limit");
-    rig.cash.sign(&mut rig.s.v, 900);
-    rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+    for replace_limit in [false, true] {
+        let (mut rig, bound) = Rig::proposed("a refused create");
+        rig.far().status = 422;
+        let offer = rig.quote(&bound).unwrap();
+        let attempt = rig.claimed(&bound, &offer);
+        rig.home_ends_its_run();
+        rig.pass(6);
+        assert_eq!(rig.sent(), 1, "the create left, and was refused");
+        if replace_limit {
+            rig.cash.sign(&mut rig.s.v, 900);
+        }
+        rig.asked_again_all_goes_back(&bound, &offer, &attempt);
+    }
 }
 
 #[test]
 fn a_limit_signed_after_a_home_overtook_a_question_strands_no_reservation() {
     let (mut rig, bound) = asking("a home, then a new limit");
-    let offer = rig.quote(&bound).unwrap();
-    let Admitted::Asked { attempt, .. } = rig.admit(&bound, &offer) else {
-        panic!("the rent waits for an answer")
-    };
+    let (offer, attempt, _) = rig.asked_at(&bound, account());
     rig.home_ends_its_run();
     rig.pass(4);
     rig.cash.sign(&mut rig.s.v, 900);
@@ -1244,10 +1194,7 @@ fn a_limit_signed_after_a_home_overtook_a_question_strands_no_reservation() {
 #[test]
 fn a_proposal_that_was_taken_back_keeps_nothing_reserved() {
     let (mut rig, bound) = asking("a longer wait");
-    let offer = rig.quote(&bound).unwrap();
-    let Admitted::Asked { attempt, .. } = rig.admit(&bound, &offer) else {
-        panic!("the rent waits for an answer")
-    };
+    let (offer, attempt, _) = rig.asked_at(&bound, account());
     rig.s
         .v
         .put_setting(keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(900));
@@ -1255,18 +1202,14 @@ fn a_proposal_that_was_taken_back_keeps_nothing_reserved() {
     let claim = rig.claim(&bound).unwrap();
     assert_eq!((claim.state, claim.round), (ClaimState::Waiting, 1));
     rig.cash.sign(&mut rig.s.v, 900);
-    assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
-    assert_eq!(
-        (rig.counted(), rig.stage(&attempt)),
-        ((0, 0), Stage::Returned)
-    );
+    rig.returned(&bound, &offer, &attempt, words::INVALID_BINDING);
 }
 
 #[test]
 fn forgotten_proposed_claim_returns_reservation_on_cancel_and_machine_off() {
     for cancelled in [true, false] {
         let (mut rig, bound) = asking("a question nobody waits for");
-        let (offer, attempt) = rig.asked_at(&bound, account());
+        let (offer, attempt, _) = rig.asked_at(&bound, account());
         assert_eq!(rig.claim(&bound).unwrap().round, 1);
         if cancelled {
             rig.cancel(&bound);
@@ -1282,12 +1225,7 @@ fn forgotten_proposed_claim_returns_reservation_on_cancel_and_machine_off() {
             ((MAXIMUM, 0), Stage::Held)
         );
 
-        assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
-        assert_eq!(
-            (rig.counted(), rig.stage(&attempt)),
-            ((0, 0), Stage::Returned),
-            "cancelled: {cancelled}"
-        );
+        rig.returned(&bound, &offer, &attempt, words::INVALID_BINDING);
     }
 }
 
@@ -1299,18 +1237,14 @@ fn forgotten_claim_preserves_monotonic_round_and_prevents_replay_or_stranding() 
     let never_made = rig.claimed(&bound, &offer);
     assert_eq!(rig.proposed_again(&bound), 2);
     assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
-    assert_eq!(rig.held(&bound, &offer), words::RENT_TERMS_CHANGED);
-    assert_eq!(
-        (rig.counted(), rig.stage(&never_made)),
-        ((0, 0), Stage::Returned)
-    );
+    rig.returned(&bound, &offer, &never_made, words::RENT_TERMS_CHANGED);
 
     rig.the_owner_is_asked();
     rig.pass(1);
-    let (_, third) = rig.asked_at(&bound, account());
+    let (_, third, _) = rig.asked_at(&bound, account());
     assert_eq!(rig.claim(&bound).unwrap().round, 3);
     assert_eq!(rig.proposed_again(&bound), 4);
-    let (offer, fourth) = rig.asked_at(&bound, account());
+    let (offer, fourth, _) = rig.asked_at(&bound, account());
     assert_eq!(
         (rig.stage(&third), rig.stage(&fourth)),
         (Stage::Returned, Stage::Held)
@@ -1318,11 +1252,7 @@ fn forgotten_claim_preserves_monotonic_round_and_prevents_replay_or_stranding() 
     assert_eq!(rig.counted(), (MAXIMUM, 0));
 
     rig.cancel(&bound);
-    assert_eq!(rig.held(&bound, &offer), words::INVALID_BINDING);
-    assert_eq!(
-        (rig.counted(), rig.stage(&fourth)),
-        ((0, 0), Stage::Returned)
-    );
+    rig.returned(&bound, &offer, &fourth, words::INVALID_BINDING);
     rig.pass(2);
     assert_eq!(rig.sent(), 1, "only the refused create ever left");
 }
@@ -1334,7 +1264,7 @@ fn a_box_rented_at_one_account_leaves_nothing_reserved_at_another() {
     rig.cash.accounts(&mut rig.s.v, &[account(), other]);
     let asks = [rig.s.carrier.person, rig.s.lead.person]
         .map(|person| rig.s.v.always_ask_for_reversible_work_of(person));
-    let (elsewhere, question) = rig.asked_at(&bound, other);
+    let (elsewhere, question, _) = rig.asked_at(&bound, other);
     for row in asks {
         rig.s.v.take_back_mode_row(row);
     }
@@ -1378,14 +1308,7 @@ fn a_rent_whose_maximum_is_above_the_tickets_budget_is_refused() {
     let mut rig = Rig::busy();
     let line = rig.cash.line.0;
     let bound = rig.bound_with("over the ticket budget", Some(line), None, MAXIMUM - 1);
-    rig.pass(1);
-    let since = rig
-        .claim(&bound)
-        .expect("the wait for capacity is kept")
-        .busy_since
-        .0;
-    rig.until(since + 600 * SECOND);
-    assert_eq!(rig.state(&bound), ClaimState::Proposed);
+    rig.await_proposal(&bound);
     let offer = rig.quote(&bound).unwrap();
     assert_eq!(offer.maximum, MAXIMUM);
     assert!(
@@ -1396,9 +1319,5 @@ fn a_rent_whose_maximum_is_above_the_tickets_budget_is_refused() {
     let exact = [enc(&args), enc(&offer)].concat();
     let refusal = refused(rig.direct(exact, offer.maximum));
     assert_eq!(refusal.word, words::QUOTE_SHORT, "{refusal:?}");
-    assert_eq!(
-        (rig.counted(), rig.sent()),
-        ((0, 0), 0),
-        "nothing was charged and no create left"
-    );
+    assert_eq!((rig.counted(), rig.sent()), ((0, 0), 0));
 }

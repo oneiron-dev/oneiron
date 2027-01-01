@@ -26,7 +26,7 @@ use pack_gpu_jobs::scope_bounds::MINIMUM_CONTRACT;
 use pack_gpu_jobs::{verbs, words};
 use pack_notes as notes;
 use pack_tasks::{self as tasks, forms as task};
-use proofs_host::{Build, LetIn, Vault, done, refused};
+use proofs_host::{Build, LetIn, Vault, refused};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -64,7 +64,6 @@ fn facts() -> Facts {
     }
 }
 
-/// Where the files of the jobs come home: a room of so many bytes, and what was written.
 #[derive(Clone, Default)]
 struct Folder(Arc<Mutex<(u64, BTreeMap<String, Vec<u8>>)>>);
 
@@ -114,8 +113,6 @@ struct Home {
 }
 
 impl Home {
-    /// A vault whose machine is enrolled and registered to carry the pool of these accounts, and one company whose
-    /// line may pay at each. No data may go anywhere yet.
     fn new(accounts: &[&str]) -> (Home, Company) {
         let provider = Arc::new(Recording::default());
         let workers = Arc::new(Workers::default());
@@ -257,7 +254,6 @@ impl Home {
         let now = self.vault.now();
         let mut draft = Draft {
             pin: WorkloadPin {
-                spec: format!("the scope's own form of {name}").into_bytes(),
                 scope_form: Name::new("local"),
                 args: [&args[..], &[hex::encode(&input)]].concat(),
                 request: Request {
@@ -269,7 +265,7 @@ impl Home {
                 },
                 outputs: vec![VERDICT.into()],
                 retry_safe: false,
-                ..crate::orders::pin("")
+                ..crate::orders::pin(&format!("the scope's own form of {name}"))
             },
             order: PlaceArgs {
                 cutoff_ms: Some(20 * MINUTE),
@@ -314,9 +310,8 @@ impl Home {
             None => Authorisation::Ticket(ticket),
             Some(options) => Authorisation::Job { ticket, options },
         };
-        let verb = verbs::ORDER_AUTHORIZE;
-        let told = self.vault.call_as(&lead.key, verb.clone(), &asked, place);
-        done(told, &verb);
+        let accepted: Id = self.call(lead, verbs::ORDER_AUTHORIZE, &asked, place);
+        assert_eq!(accepted, job.ticket);
         job
     }
 
@@ -355,6 +350,31 @@ impl Home {
             runtime: runtime.into(),
             at: Moment(self.vault.now()),
         });
+    }
+
+    fn no_gpu(
+        &mut self,
+        us: Company,
+        runtime: &str,
+        wait_hours: u64,
+        after_minutes: u64,
+    ) -> BookingSeen {
+        self.assign(runtime);
+        let mut worker = facts();
+        worker.devices.clear();
+        self.workers.show(runtime, worker);
+        let order = self.run(us, "no gpu", wait_hours, direct("one"));
+        self.pass(after_minutes);
+        let seen = self.booked(order);
+        assert!(matches!(
+            seen.standing.stage,
+            Stage::Over {
+                outcome: Outcome::DidNotStart(NotStarted::NoRuntime),
+                ..
+            }
+        ));
+        assert_eq!(seen.standing.missed[0].why, Missed::NoGpu);
+        seen
     }
 
     fn seen(&mut self, history: u32) -> Pool {
@@ -488,30 +508,23 @@ fn whole(bytes: &[u8]) -> Option<Files> {
     })
 }
 
-fn ran(stage: &Stage) -> (Exit, u64, u64, Option<Files>) {
+fn outcome(stage: Stage) -> Outcome {
     match stage {
-        Stage::Over {
-            outcome:
-                Outcome::Ran {
-                    exit,
-                    held_ms,
-                    units,
-                    files,
-                    ..
-                },
-            ..
-        } => (*exit, *held_ms, *units, files.clone()),
-        other => panic!("it did not run to an end: {other:?}"),
+        Stage::Over { outcome, .. } => outcome,
+        other => panic!("expected a finished booking: {other:?}"),
     }
 }
 
-fn never_started(stage: &Stage) -> NotStarted {
-    match stage {
-        Stage::Over {
-            outcome: Outcome::DidNotStart(why),
+fn ran(stage: Stage) -> (Exit, u64, u64, Option<Files>) {
+    match outcome(stage) {
+        Outcome::Ran {
+            exit,
+            held_ms,
+            units,
+            files,
             ..
-        } => *why,
-        other => panic!("it is not over unstarted: {other:?}"),
+        } => (exit, held_ms, units, files),
+        other => panic!("expected a run: {other:?}"),
     }
 }
 
@@ -521,7 +534,6 @@ fn direct_uses_bound_account() {
     home.provider.show(grant("one", 100));
     home.provider.show(grant("two", 5_000));
 
-    // The booking is the ticket's own: neither its lead nor a wrong request books it, and one order has one.
     let job = home.job(us, "compare", 8);
     let wrong = Book {
         request: id("another request"),
@@ -563,7 +575,6 @@ fn direct_uses_bound_account() {
         card::BOOKED
     );
 
-    // Nothing is asked for a job whose order is not placed or whose files may not go there.
     home.pass(1);
     assert_eq!(home.blocked(order), [card::NOT_PLACED, card::NO_DATA_GRANT]);
     assert_eq!(home.redeem(us, &job), order);
@@ -622,14 +633,12 @@ fn direct_uses_bound_account() {
         (held, &SMALL, 1)
     );
 
-    // Another process of the host watches the job and does not start it again.
     home.pass(5);
     home.vault.reopen();
     home.pass(5);
     assert_eq!(home.started(), [("r1".to_owned(), order)]);
     assert!(matches!(home.stage(order), Stage::Started(_)));
 
-    // Its runtime is kept until every file is home. A file the workload does not name stays away.
     home.folder.has_room_for(2);
     let left: [(&str, &[u8]); 2] = [(VERDICT, b"yes"), ("stray.txt", b"no")];
     home.workers.end(order, 0, &left);
@@ -642,7 +651,7 @@ fn direct_uses_bound_account() {
     assert_eq!(home.workers.let_go(), Vec::<String>::new());
     home.folder.has_room_for(1 << 20);
     home.pass(1);
-    let (exit, held_ms, units, files) = ran(&home.stage(order));
+    let (exit, held_ms, units, files) = ran(home.stage(order));
     assert_eq!((exit, files), (Exit::Code(0), whole(b"yes")));
     assert_eq!(units, held_ms.div_ceil(MINUTE));
     let came = BTreeMap::from([(format!("{}/{VERDICT}", order.to_hex()), b"yes".to_vec())]);
@@ -653,7 +662,6 @@ fn direct_uses_bound_account() {
     home.pass(1);
     assert_eq!(home.state(us, order), OrderState::Done);
 
-    // The provider confirms the end, and the issuer's own settlement is written beside the job.
     let end = |runtime: &str, at: u64| Reading {
         ended: vec![Ended {
             key: runtime.into(),
@@ -676,19 +684,7 @@ fn direct_uses_bound_account() {
     );
     assert_eq!(charged, charges[0].held_ms.div_ceil(MINUTE));
 
-    home.assign("r2");
-    home.workers.show(
-        "r2",
-        Facts {
-            devices: vec![],
-            ..facts()
-        },
-    );
-    let idle = home.run(us, "no gpu", 0, direct("one"));
-    home.pass(2);
-    let seen = home.booked(idle).standing;
-    assert_eq!(never_started(&seen.stage), NotStarted::NoRuntime);
-    assert_eq!(seen.missed[0].why, Missed::NoGpu);
+    let idle = home.no_gpu(us, "r2", 0, 2).order;
     assert_eq!(home.workers.let_go().last().map(String::as_str), Some("r2"));
     home.pass(3);
     let gone = end("r2", home.vault.now());
@@ -712,8 +708,10 @@ fn direct_uses_bound_account() {
     assert_eq!(home.blocked(capped), [words::BOUND_MISSING]);
     assert_eq!(home.provider.asks().len(), 4);
     home.pass(30);
-    let stage = home.stage(capped);
-    assert_eq!(never_started(&stage), NotStarted::NoRuntime);
+    assert_eq!(
+        outcome(home.stage(capped)),
+        Outcome::DidNotStart(NotStarted::NoRuntime)
+    );
     assert!(held_for(&[words::BOUND_MISSING], &home.missed(capped)));
     assert_eq!(home.workers.let_go().last().map(String::as_str), Some("r3"));
     let asks = home.provider.asks();
@@ -729,8 +727,6 @@ fn held_claim_and_wait() {
     home.data_may_go("one", &[us, them, gone]);
     home.provider.show(grant("one", 5_000));
 
-    // Jobs wait for their company's turn, and none of them makes the pool ask for a runtime. The two oldest cannot
-    // start: the booker of one may book no more, and the worker here lacks a bound that the other requires.
     let barred = home.run(gone, "barred", 8, shared(None));
     home.vault.take_back(intake);
     home.pass(1);
@@ -774,8 +770,6 @@ fn held_claim_and_wait() {
     }
     assert_eq!(home.provider.asks(), []);
 
-    // The pool holds one card for ten hours. The job that waited longest of those that can start has it, and nobody
-    // claims it from there. The others gave it back.
     let keep = pool::Ask {
         kinds: vec![BIG],
         run_ms: 10 * HOUR,
@@ -803,12 +797,11 @@ fn held_claim_and_wait() {
         card::BUSY
     );
 
-    // Fairness is per company, even when our second job is older.
     home.pass(3);
     let yes: [(&str, &[u8]); 1] = [(VERDICT, b"yes")];
     home.workers.end(ours, 0, &yes);
     home.pass(2);
-    let (exit, _, units, files) = ran(&home.stage(ours));
+    let (exit, _, units, files) = ran(home.stage(ours));
     assert_eq!((exit, files), (Exit::Code(0), whole(b"yes")));
     assert!(
         units >= 9 && units % 3 == 0,
@@ -843,8 +836,10 @@ fn held_claim_and_wait() {
     }
     assert_eq!(home.withdraw(us, us.lead, &back), Stage::Waiting);
     home.pass(2);
-    let stage = home.stage(ours_later);
-    assert_eq!(never_started(&stage), NotStarted::Withdrawn);
+    assert_eq!(
+        outcome(home.stage(ours_later)),
+        Outcome::DidNotStart(NotStarted::Withdrawn)
+    );
     assert_eq!(home.state(us, ours_later), OrderState::Cancelled);
 
     home.workers.end(theirs, 0, &yes);
@@ -875,8 +870,10 @@ fn held_claim_and_wait() {
     let stood = home.withdraw(us, us.carrier, &back);
     assert_eq!(stood, Stage::Queued { card });
     home.pass(1);
-    let stage = home.stage(held);
-    assert_eq!(never_started(&stage), NotStarted::Withdrawn);
+    assert_eq!(
+        outcome(home.stage(held)),
+        Outcome::DidNotStart(NotStarted::Withdrawn)
+    );
     assert_eq!(home.stage(second), Stage::Queued { card });
 
     let back = named.withdraw(first, "a mistake");
@@ -887,15 +884,17 @@ fn held_claim_and_wait() {
     assert!(matches!(home.stage(first), Stage::Started(_)));
     home.workers.end(first, 143, &[]);
     home.pass(2);
-    let (exit, _, units, _) = ran(&home.stage(first));
+    let (exit, _, units, _) = ran(home.stage(first));
     assert!(exit == Exit::Code(143) && units > 0);
     assert_eq!(home.state(us, first), OrderState::Cancelled);
     assert_eq!(home.started()[2..], [on(first), on(second)]);
 
     home.workers.end(second, 0, &yes);
     home.pass(30);
-    let stage = home.stage(shut_out);
-    assert_eq!(never_started(&stage), NotStarted::TimeOver);
+    assert_eq!(
+        outcome(home.stage(shut_out)),
+        Outcome::DidNotStart(NotStarted::TimeOver)
+    );
     let state = home.state(them, shut_out);
     assert!(matches!(state, OrderState::GivenUp { why } if why == words::WAIT_OVER));
     assert_eq!(home.started().len(), 4);
@@ -927,8 +926,6 @@ fn a_pooled_job_keeps_its_leads_terms() {
     let five_minutes = Value::Int(5 * MINUTE as i64);
     home.vault.put_setting(waits::AFTER_MS, five_minutes);
 
-    // One job waits for the evening's hours, and no runtime is asked for meanwhile. It is over twelve minutes after
-    // they open, though its workload may run for twenty.
     let opening = Moment(DAWN + 20 * MINUTE);
     let end = Moment(opening.0 + 12 * MINUTE);
     let evening = home.job_of(us, "in the evening", 8, |job| {
@@ -997,8 +994,10 @@ fn a_pooled_job_keeps_its_leads_terms() {
     let unwanted = home.run(us, "unwanted", 8, shared(None));
     home.cancel(us, unwanted, None);
     home.pass(5);
-    let stage = home.stage(unwanted);
-    assert_eq!(never_started(&stage), NotStarted::Withdrawn);
+    assert_eq!(
+        outcome(home.stage(unwanted)),
+        Outcome::DidNotStart(NotStarted::Withdrawn)
+    );
     let asked = Some(StopKind::Graceful);
     assert_eq!(home.cancelled(us, unwanted), (None, asked));
     for (order, how, why) in [
@@ -1009,11 +1008,10 @@ fn a_pooled_job_keeps_its_leads_terms() {
         ),
         (short, NotStarted::TimeOver, words::END_PASSED),
     ] {
-        assert_eq!(never_started(&home.stage(order)), how);
+        assert_eq!(outcome(home.stage(order)), Outcome::DidNotStart(how));
         assert_eq!(home.state(us, order), OrderState::GivenUp { why });
     }
 
-    // At the opening it asks and starts, and its worker is told of its end. A job that runs waits in no queue.
     assert_eq!(home.provider.asks(), []);
     while home.vault.now() < opening.0 + 7 * MINUTE {
         home.pass(1);
@@ -1030,8 +1028,6 @@ fn a_pooled_job_keeps_its_leads_terms() {
         (StatusPhase::Running, None, Some(left))
     );
 
-    // Its lead stops it, gracefully and then by force. The next process of the host still knows how, and the order
-    // tells what ended it.
     for (kind, stops) in [
         (None, &[StopKind::Graceful][..]),
         (
@@ -1045,23 +1041,21 @@ fn a_pooled_job_keeps_its_leads_terms() {
         assert_eq!(home.stops(order), stops);
     }
     let rows = home.vault.rows_and_reopen().into_iter();
-    let told = rows.filter(|(key, _)| key.table == window::FACTS);
-    let told: Vec<_> = told.map(|(_, row)| row.read_in_form().ok()).collect();
+    let told: Vec<_> = rows
+        .filter(|(key, _)| key.table == window::FACTS)
+        .map(|(_, row)| row.read_in_form().unwrap())
+        .collect();
     assert!(
         matches!(
             told[..],
-            [Some(WindowFact::Deferred { until, .. }), Some(WindowFact::Opened { .. })]
+            [WindowFact::Deferred { until, .. }, WindowFact::Opened { .. }]
                 if until == opening
         ),
         "{told:?}"
     );
     home.workers.end(order, 137, &[]);
     home.pass(2);
-    let Stage::Over {
-        outcome: Outcome::Ran { exit, stopped, .. },
-        ..
-    } = home.stage(order)
-    else {
+    let Outcome::Ran { exit, stopped, .. } = outcome(home.stage(order)) else {
         panic!("it ran and is over");
     };
     let force = Some(StopKind::Force);
@@ -1071,24 +1065,20 @@ fn a_pooled_job_keeps_its_leads_terms() {
     home.assign("r2");
     home.workers.show("r2", facts());
     let long = home.run(us, "too long", 8, direct("one"));
+    let target = ("r2".to_owned(), long);
     for _ in 0..64 {
-        if home.started().contains(&("r2".to_owned(), long)) {
+        if home.started().contains(&target) {
             break;
         }
         home.pass(1);
     }
-    assert!(
-        home.started().contains(&("r2".to_owned(), long)),
-        "the long job did not start on r2 within 64 ticks"
-    );
+    assert!(home.started().contains(&target), "long job did not start");
     home.pass(19);
     assert_eq!(home.stops(long), []);
     home.pass(2);
     assert_eq!(home.stops(long), [StopKind::Graceful]);
 }
 
-/// The next process of the host takes up a job that has run for longer than a runner may be silent, and its worker does
-/// not answer at first. The job runs on, and the time it held its card still counts from its start.
 #[test]
 fn reopened_old_job_survives_empty_status_read() {
     let (mut home, us) = Home::funded();
@@ -1106,7 +1096,6 @@ fn reopened_old_job_survives_empty_status_read() {
     home.vault.reopen();
     home.pass(1);
     assert_eq!(home.stage(order), Stage::Started(run));
-    // The new process saw nothing there. It asked the worker to follow the job again, and not to stop it.
     let last = home.workers.exchanges().pop();
     assert!(matches!(last, Some(Exchange::Attached(_, job)) if job == order));
     assert_eq!(home.stops(order), []);
@@ -1114,7 +1103,7 @@ fn reopened_old_job_survives_empty_status_read() {
     home.workers.show("r1", facts());
     home.workers.end(order, 0, &[]);
     home.pass(2);
-    let (exit, held_ms, ..) = ran(&home.stage(order));
+    let (exit, held_ms, ..) = ran(home.stage(order));
     assert_eq!(exit, Exit::Code(0));
     assert!(held_ms > age_ms, "{held_ms} ms of more than {age_ms}");
 }
@@ -1122,22 +1111,9 @@ fn reopened_old_job_survives_empty_status_read() {
 #[test]
 fn waiting_direct_order_stops_asking_after_no_gpu() {
     let (mut home, us) = Home::funded();
-    home.assign("r1");
-    home.workers.show(
-        "r1",
-        Facts {
-            devices: vec![],
-            ..facts()
-        },
-    );
-    let order = home.run(us, "no gpu", 8, direct("one"));
-
-    // The pool asks an account once in ten minutes, so a second ask would have left by now.
-    home.pass(30);
-    let seen = home.booked(order);
+    // The pool can ask again after ten minutes.
+    let seen = home.no_gpu(us, "r1", 8, 30);
     assert!(seen.booking.waits);
-    assert_eq!(never_started(&seen.standing.stage), NotStarted::NoRuntime);
-    assert_eq!(seen.standing.missed[0].why, Missed::NoGpu);
     let asks = home.provider.asks().len();
     assert_eq!((seen.standing.asks, asks), (1, 1));
 }

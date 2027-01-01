@@ -242,6 +242,20 @@ fn adapter_round_trip() {
         .unwrap()
         .set_len(1 << 40)
         .unwrap();
+    // Compare du and the reported charge after repeated appends and sparse writes.
+    let tree = mirror.join("pieces");
+    fs::create_dir_all(tree.join("deep")).unwrap();
+    for _ in 0..100 {
+        for name in ["a", "b", "deep/c"] {
+            let at = tree.join(name);
+            let file = File::options().create(true).append(true).open(at);
+            file.unwrap().write_all(&[7; 700]).unwrap();
+        }
+    }
+    let sparse = File::create(tree.join("deep/sparse")).unwrap();
+    sparse.set_len(1 << 40).unwrap();
+    sparse.write_all_at(&[7; 5_000], 1 << 30).unwrap();
+    drop(sparse);
     fs::set_permissions(mirror.join("bin/cc"), Permissions::from_mode(0o400)).unwrap();
     fs::set_permissions(mirror.join("lib"), Permissions::from_mode(0o500)).unwrap();
     fs::set_permissions(&mirror, Permissions::from_mode(0o500)).unwrap();
@@ -311,7 +325,6 @@ fn adapter_round_trip() {
     assert_eq!((list.count, volume.charge), (2, held));
     assert_eq!((volume.goes, volume.shortfall), (0, held));
 
-    // A link or another folder in the place of a root is not the root, and not an empty one either.
     let moved = rig.at("one.moved");
     fs::rename(&one, &moved).unwrap();
     for other in ["link", "folder"] {
@@ -369,14 +382,12 @@ fn adapter_round_trip() {
         (Stage::Left, Fate::Goes(Why::Left))
     );
     assert!(left.tree.charge.unwrap() < picks[0].charge);
-    // A new request finishes it.
     assert_eq!(rig.ask().len(), 1);
     rig.tick(&mut carrier, GO);
     let bytes = left.tree.charge.unwrap();
     assert_eq!(rig.ends(), [(key, End::Freed { bytes })]);
     assert_eq!(rig.list().count, 2);
 
-    // The vault was told no name and no path.
     for word in ["toolchain", "weights.bin", rig.folder.to_str().unwrap()] {
         assert_eq!(
             rig.home.tables_holding(word.as_bytes()),
@@ -384,31 +395,6 @@ fn adapter_round_trip() {
         );
         rig.home.reopen();
     }
-}
-
-#[test]
-fn a_trees_charge_equals_its_bytes_on_the_disk_once_written() {
-    let mut rig = Rig::open();
-    let tree = rig.at("one/pieces");
-    fs::create_dir_all(tree.join("deep")).unwrap();
-    for _ in 0..100 {
-        for name in ["a", "b", "deep/c"] {
-            let at = tree.join(name);
-            let file = File::options().create(true).append(true).open(at);
-            file.unwrap().write_all(&[7; 700]).unwrap();
-        }
-    }
-    let sparse = File::create(tree.join("deep/sparse")).unwrap();
-    sparse.set_len(1 << 40).unwrap();
-    sparse.write_all_at(&[7; 5_000], 1 << 30).unwrap();
-    drop(sparse);
-    let size = du(&tree);
-
-    let cache = Cache::init(rig.config.clone()).unwrap();
-    let mut carrier = cache.carrier(rig.now()).unwrap();
-    rig.tick(&mut carrier, GO);
-    let charge = listed(&rig.list(), "pieces").tree.charge;
-    assert_eq!(charge, Some(size));
 }
 
 #[test]

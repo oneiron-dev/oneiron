@@ -233,10 +233,17 @@ impl Lab {
         self.vault.tick_after(10);
     }
 
-    fn prefix(&mut self, question: &str, document: &str) {
-        let mut stated = json!({});
+    fn role_format(&mut self, question: &str, document: &str, fields: bool) {
+        let mut stated = if fields {
+            json!({
+                "question_fields": { "input_type": "\"query\"" },
+                "document_fields": { "input_type": "\"passage\"", "truncate": "true" },
+            })
+        } else {
+            json!({})
+        };
         for (field, prefix) in [("question_prefix", question), ("document_prefix", document)] {
-            if !prefix.is_empty() {
+            if fields || !prefix.is_empty() {
                 stated[field] = prefix.into();
             }
         }
@@ -293,6 +300,13 @@ impl Lab {
         TcpStream::connect(("127.0.0.1", self.server.port)).is_ok()
     }
 
+    fn assert_unbound(&mut self) {
+        assert_eq!(self.counts(), None);
+        wait_for("its process ends", || {
+            (!self.answers_at_the_address()).then_some(())
+        });
+    }
+
     fn process(&self) -> String {
         std::fs::read_to_string(self.server.folder.path().join("pid")).unwrap()
     }
@@ -322,30 +336,28 @@ fn read_by_meaning(reply: &Reply) -> bool {
 #[test]
 fn owner_binds_and_unbinds_supervised_loopback_home_embedder() {
     let mut lab = Lab::open();
-    lab.row(BOAT);
+    let boat = lab.row(BOAT);
     lab.vault.ticks(3);
-    assert_eq!(
-        lab.counts(),
-        None,
-        "no embedder is bound before the role names one"
-    );
-    assert!(!lab.answers_at_the_address(), "and no program runs");
+    assert_eq!(lab.counts(), None);
+    assert!(!lab.answers_at_the_address());
 
     lab.name("one");
     let filled = lab.filled();
-    assert_eq!((filled.owed, filled.standing), (0, 1));
-    assert!(
-        lab.answers_at_the_address(),
-        "its server runs on this machine's loopback"
-    );
+    assert_eq!(filled.standing, 1);
+    assert!(lab.answers_at_the_address());
+
+    let tight = ActInput {
+        deadline_ms: Some(8),
+        ..plain(&words("harbour"))
+    };
+    lab.call(SEARCH, tight);
+    assert!(!lab.asked().contains(&"harbour".into()));
+    assert_eq!(lab.search(&words("harbour")), [boat]);
+    assert!(lab.asked().contains(&"harbour".into()), "with no deadline");
 
     lab.unname();
-    assert_eq!(lab.counts(), None, "a cleared role leaves none bound");
-    wait_for("its process ends", || {
-        (!lab.answers_at_the_address()).then_some(())
-    });
+    lab.assert_unbound();
 
-    // The role may be named by the season in force as well, and ends with it.
     let roles = BTreeMap::from([(ROLE.to_string(), vec!["one".to_string()])]);
     let season = Season {
         name: "latest".into(),
@@ -356,10 +368,7 @@ fn owner_binds_and_unbinds_supervised_loopback_home_embedder() {
     assert_eq!(lab.filled(), filled, "the vectors of the model stand");
     lab.put(verbs::SEASON_REMOVE, &Named { name: season.name });
     lab.vault.tick_after(10);
-    assert_eq!(lab.counts(), None);
-    wait_for("its process ends", || {
-        (!lab.answers_at_the_address()).then_some(())
-    });
+    lab.assert_unbound();
 }
 
 #[test]
@@ -367,45 +376,27 @@ fn pre_and_post_binding_rows_fill_on_ticks_and_writes_never_block_when_silent() 
     let mut lab = Lab::open();
     lab.row(BOAT);
     lab.name("one");
-    assert_eq!(
-        lab.filled().standing,
-        1,
-        "a row from before the binding has its vector"
-    );
+    assert_eq!(lab.filled().standing, 1);
 
-    // Silent: it takes what it is handed and answers nothing.
     lab.flag("silent", "");
     let since = Instant::now();
     let bread = lab.row(BREAD);
     lab.vault.tick_after(10);
-    assert_eq!(
-        lab.search(&words("oven")),
-        [bread],
-        "the write stands, and its words are found"
-    );
+    assert_eq!(lab.search(&words("oven")), [bread]);
     assert!(
         since.elapsed() < Duration::from_secs(5),
-        "nothing waited: {:?}",
+        "{:?}",
         since.elapsed()
     );
     wait_for("the silent server holds the text", || {
         lab.asked().contains(&BREAD.into()).then_some(())
     });
     lab.vault.tick_after(10);
-    let counts = lab.counts().expect("one is bound");
-    assert_eq!(
-        (counts.owed, counts.standing),
-        (1, 1),
-        "the vector stays owed"
-    );
+    let counts = lab.counts().unwrap();
+    assert_eq!((counts.owed, counts.standing), (1, 1));
     lab.lift("silent");
-    assert_eq!(
-        lab.filled().standing,
-        2,
-        "a row from after the binding has its vector"
-    );
+    assert_eq!(lab.filled().standing, 2);
 
-    // Gone: a write lands all the same, and the host starts the program again.
     let before = lab.process();
     let killed = std::process::Command::new("kill")
         .args(["-9", &before])
@@ -430,40 +421,42 @@ fn memory_search_and_recall_ask_find_zero_word_overlap_by_meaning_and_caller_vec
     };
     let now = lab.vault.now();
     let unbound = |lab: &mut Lab| {
-        let searches = [words(WHICH_VESSEL), words("oven"), handed.clone()];
-        let asks = [question(WHICH_VESSEL), question("oven")];
-        let mut answers: Vec<Vec<u8>> = searches
-            .iter()
-            .map(|query| lab.call(SEARCH, plain(query)))
-            .collect();
-        answers.extend(asks.iter().map(|args| {
-            // A row's age is part of its score: both times are asked at one moment.
+        let searches = [&words(WHICH_VESSEL), &words("oven"), &handed]
+            .map(|query| lab.call(SEARCH, plain(query)));
+        let asks = [WHICH_VESSEL, "oven"].map(|text| {
+            // A row's age contributes to its score.
             lab.vault.machine.at(now);
-            lab.call(ASK, at(home(), args))
-        }));
-        answers
+            lab.call(ASK, at(home(), &question(text)))
+        });
+        (searches, asks)
     };
     let before = unbound(&mut lab);
-    assert!(
-        lab.search(&words(WHICH_VESSEL)).is_empty(),
-        "no row has a word of the question"
-    );
+    let ([vessel, _, given], [recall, _]) = &before;
+    assert!(decode::<Vec<SearchHit>>(vessel).is_empty());
+    assert!(!read_by_meaning(&decode(recall)));
 
+    lab.flag("holds", "harbour oven");
     lab.name("one");
-    let space = lab.filled().space;
+    wait_for("the server holds a row", || {
+        lab.vault.tick_after(10);
+        lab.asked()
+            .iter()
+            .any(|text| text == BOAT || text == BREAD)
+            .then_some(())
+    });
+    let held = lab.counts().unwrap();
+    assert_eq!((held.owed, held.standing), (2, 0));
+    lab.lift("holds");
+    let space = held.space;
+    let filled = lab.filled();
+    assert_eq!((filled.space, filled.standing), (space, 2));
     lab.assert_meaning(&boat);
 
-    // The caller's own vector stands before the words' meaning: the embedder is not asked.
     let asked = lab.asked();
-    assert_eq!(
-        lab.call(SEARCH, plain(&handed)),
-        before[2],
-        "it is of the caller's own space"
-    );
-    let (vector, vector_space) = (handed.vector.clone(), Some(space));
+    assert_eq!(&lab.call(SEARCH, plain(&handed)), given);
     let reply = lab.ask(&AskArgs {
-        vector,
-        vector_space,
+        vector: handed.vector.clone(),
+        vector_space: Some(space),
         ..question(WHICH_VESSEL)
     });
     assert_eq!(
@@ -474,65 +467,7 @@ fn memory_search_and_recall_ask_find_zero_word_overlap_by_meaning_and_caller_vec
     assert_eq!(lab.asked(), asked);
 
     lab.unname();
-    assert_eq!(
-        unbound(&mut lab),
-        before,
-        "with none bound, every answer is what it was"
-    );
-}
-
-/// A search waits for the embedder no longer than half of the deadline its frame carries: one that leaves less than a
-/// question takes asks it nothing.
-#[test]
-fn a_search_by_a_tight_deadline_does_not_wait_for_the_embedder() {
-    let mut lab = Lab::open();
-    let boat = lab.row(BOAT);
-    lab.name("one");
-    lab.filled();
-    let tight = ActInput {
-        deadline_ms: Some(8),
-        ..plain(&words("harbour"))
-    };
-    lab.call(SEARCH, tight);
-    assert!(!lab.asked().contains(&"harbour".into()));
-    assert_eq!(lab.search(&words("harbour")), [boat]);
-    assert!(lab.asked().contains(&"harbour".into()), "with no deadline");
-}
-
-#[test]
-fn vector_status_read_reports_owed_and_standing_counts_and_receipt_names_vector_read() {
-    let mut lab = Lab::open();
-    for text in [BOAT, BREAD] {
-        lab.row(text);
-    }
-    assert!(!read_by_meaning(&lab.ask(&question(WHICH_VESSEL))));
-    lab.flag("holds", "harbour oven");
-    lab.name("one");
-    wait_for("the server holds the text of a row", || {
-        lab.vault.tick_after(10);
-        let asked = lab.asked();
-        let rows = |text: &String| text == BOAT || text == BREAD;
-        asked.iter().any(rows).then_some(())
-    });
-    let held = lab.counts().expect("one is bound");
-    assert_eq!(
-        (held.owed, held.standing),
-        (2, 0),
-        "it counts and waits for nothing"
-    );
-    lab.lift("holds");
-    let filled = lab.filled();
-    assert_eq!(
-        filled,
-        VectorCounts {
-            space: held.space,
-            owed: 0,
-            standing: 2
-        }
-    );
-    wait_for("the reply names the read by meaning", || {
-        read_by_meaning(&lab.ask(&question(WHICH_VESSEL))).then_some(())
-    });
+    assert_eq!(unbound(&mut lab), before);
 }
 
 #[test]
@@ -589,7 +524,7 @@ fn changing_either_prefix_of_the_bound_offer_leaves_its_space_and_fills_the_inde
     let mut spaces = BTreeSet::from([unprefixed]);
     for (question, document) in [("", "passage: "), ("query: ", "passage: ")] {
         lab.flag("holds", "harbour oven");
-        lab.prefix(question, document);
+        lab.role_format(question, document, false);
         let owed = lab.counts().expect("one is bound");
         assert!(spaces.insert(owed.space), "{question:?} {document:?}");
         assert_eq!((owed.owed, owed.standing), (2, 0), "all are owed again");
@@ -598,17 +533,8 @@ fn changing_either_prefix_of_the_bound_offer_leaves_its_space_and_fills_the_inde
         assert_eq!((filled.space, filled.standing), (owed.space, 2));
         assert_eq!(lab.meant_by(WHICH_VESSEL), [boat.clone()]);
     }
-    lab.prefix("", "");
+    lab.role_format("", "", false);
     assert_eq!(lab.counts().expect("one is bound").space, unprefixed);
-}
-
-fn told_by_a_field(question_prefix: &str, document_prefix: &str) -> serde_json::Value {
-    json!({
-        "question_prefix": question_prefix,
-        "document_prefix": document_prefix,
-        "question_fields": { "input_type": "\"query\"" },
-        "document_fields": { "input_type": "\"passage\"", "truncate": "true" },
-    })
 }
 
 fn body(role: &str, prefix: &str, text: &str, fields: bool) -> String {
@@ -640,11 +566,7 @@ fn requests_preserve_the_role_prefix_and_fields_on_both_codecs() {
                 seen = lab.noted("bodies").len();
             }
             for (query, passage) in [("", ""), ("query: ", "passage: ")] {
-                if fields {
-                    lab.state(&told_by_a_field(query, passage));
-                } else {
-                    lab.prefix(query, passage);
-                }
+                lab.role_format(query, passage, fields);
                 lab.filled();
                 assert_eq!(lab.meant_by(WHICH_VESSEL), [boat.clone()]);
                 let bodies = lab.noted("bodies");
@@ -669,11 +591,7 @@ fn shorter_requests_keep_the_whole_prefix_and_role_fields() {
     for fields in [false, true] {
         let mut lab = Lab::open();
         lab.flag("most", "150");
-        if fields {
-            lab.state(&told_by_a_field("query: ", "passage: "));
-        } else {
-            lab.prefix("query: ", "passage: ");
-        }
+        lab.role_format("query: ", "passage: ", fields);
         let boat = lab.row(&row);
         lab.name("one");
         lab.filled();

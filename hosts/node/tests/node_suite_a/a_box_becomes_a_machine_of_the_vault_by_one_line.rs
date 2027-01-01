@@ -167,6 +167,16 @@ fn a_fresh_folder_becomes_a_machine_of_the_vault_by_the_line_and_one_command() {
     let b = Joined::start(&a, folder, &join, &[]);
     assert_ne!(b.id, a.status["machine"]);
     only_peer(&a, &b.id);
+    for existing in [false, true] {
+        let folder = Machine::new();
+        if existing {
+            std::fs::create_dir(folder.data()).unwrap();
+            std::fs::create_dir(folder.keys()).unwrap();
+        }
+        no_join(&folder, &join, &[], "machine.link_used");
+    }
+    only_peer(&a, &b.id);
+
     let key = mia.key();
     expect_replica(
         &b.door,
@@ -242,24 +252,6 @@ fn a_fresh_folder_becomes_a_machine_of_the_vault_by_the_line_and_one_command() {
         }),
     );
     assert_ne!(denied["result"]["answer"], "done", "{denied}");
-    b.stop();
-}
-
-#[test]
-fn the_same_line_on_a_second_fresh_folder_is_refused_as_a_used_link_and_nothing_is_written() {
-    let a = showing();
-    let link = line(&a);
-    let b = Joined::start(&a, Machine::new(), &link, &[]);
-    only_peer(&a, &b.id);
-    for existing in [false, true] {
-        let folder = Machine::new();
-        if existing {
-            std::fs::create_dir(folder.data()).unwrap();
-            std::fs::create_dir(folder.keys()).unwrap();
-        }
-        no_join(&folder, &link, &[], "machine.link_used");
-    }
-    only_peer(&a, &b.id);
     b.stop();
 }
 

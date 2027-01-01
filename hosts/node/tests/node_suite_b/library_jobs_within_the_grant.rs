@@ -29,7 +29,6 @@ const HOUR: u64 = 3_600_000;
 const GPU: job::Preset = job::Preset::Gpu { gpus: 1 };
 const SCOPE: Name = Name::new("testscope");
 const DEVICE: &str = "gpu-0";
-/// The words of the research. They stand where they are kept, and never in a library job.
 const GOAL: &str = "Find out whether the smaller build forgets the harbour names";
 const VERDICT: &str = "worse by two points on the harbour names";
 
@@ -155,9 +154,8 @@ impl House {
             &both(&of_the_carrier),
             here,
         );
-        let grant = v
-            .grant(Holder::person(lead.person), None, &both(&of_the_lead), here)
-            .0;
+        let lead_holder = Holder::person(lead.person);
+        let grant = v.grant(lead_holder, None, &both(&of_the_lead), here).0;
         let room = v.make_room(place(), &[lead.person]);
         let team = Team {
             place: place(),
@@ -183,8 +181,6 @@ impl House {
         }
     }
 
-    /// The Owner's own figures: 6 GPU-hours a day, one active, 4 hours a job, 10 facts a day and
-    /// this one machine.
     fn with_limits() -> House {
         let mut house = House::new();
         let machine = Value::List(vec![Value::Text(house.machine.to_hex())]);
@@ -213,8 +209,6 @@ impl House {
         library_job::request_revision(&self.v.host().gate().store_snapshot(), path)
     }
 
-    /// Everything the lead makes before asking the library: the dispatched goal, the pinned
-    /// workload and the request note. All of it is ordinary work of the packs that own it.
     fn preset(&mut self, name: &str, takes: job::Preset, run_ms: u64) -> Preset {
         let mut create = task::CreateArgs::line("Judge a library choice");
         create.brief.objective = format!("{GOAL} ({name})");
@@ -304,7 +298,6 @@ impl House {
         Moment(self.v.now() + HOUR)
     }
 
-    /// The lead authorises the prepared ticket at the queue, and the carrier redeems it there.
     fn order(&mut self, ticket: &JobTicket) -> Id {
         let named: Id = self.lead(verbs::ORDER_AUTHORIZE, ticket);
         assert_eq!(named, ticket.ticket);
@@ -321,11 +314,11 @@ impl House {
         first.order
     }
 
-    fn queue_rows(&mut self) -> Vec<Name> {
+    fn assert_no_order(&mut self) {
         let view = self.v.host().gate().store_snapshot();
-        let tables = [kinds::ORDER, kinds::TICKET, kinds::BINDING];
-        let stands = |table: &Name| !view.scan(table, &[]).is_empty();
-        tables.into_iter().filter(stands).collect()
+        for table in [kinds::ORDER, kinds::TICKET, kinds::BINDING] {
+            assert!(view.scan(&table, &[]).is_empty(), "{table:?}");
+        }
     }
 
     fn as_machine<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T) -> O {
@@ -345,7 +338,6 @@ impl House {
         report
     }
 
-    /// The queue's own loops run the order to its end, and the machine publishes what it measured.
     fn run(&mut self, order: Id, ticket: &JobTicket, occupied_ms: u64) -> ResultRecord {
         self.pass(jobs::LOOP_SERVE);
         let placed = self.pass(jobs::LOOP_PLACE).placed;
@@ -354,14 +346,13 @@ impl House {
         let seen: OrderSeen = self.lead(verbs::ORDER_READ, &OrderRef { order });
         let (placement, attempt) = (&seen.placements[0].1, &seen.attempts[0].1);
         self.v.machine.later(occupied_ms);
-        let outputs = [
-            ("verdict.txt", format!("{VERDICT}\n")),
-            ("report.md", format!("# {GOAL}\n{VERDICT}\n")),
+        let verdict = format!("{VERDICT}\n");
+        let report = format!("# {GOAL}\n{VERDICT}\n");
+        let files = [
+            ("verdict.txt", verdict.as_bytes()),
+            ("report.md", report.as_bytes()),
         ];
         let end = laboratory::end(words::EXITED, Some(0), occupied_ms);
-        let files = outputs
-            .each_ref()
-            .map(|(file, text)| (*file, text.as_bytes()));
         let outputs = self
             .scope
             .ended(self.machine, placement.key, end.clone(), &files);
@@ -402,13 +393,10 @@ fn over(answer: CallAnswer, key: &Name) {
     assert!(refusal.why.contains(key.as_str()), "{refusal}");
 }
 
-// ---- library_preset_scoped ----
-
 #[test]
 fn library_preset_scoped() {
     a_limit_nobody_set_is_no_limit();
     a_request_holds_and_the_owner_s_limits_count_it();
-    a_facts_job_has_its_own_limit_and_claims_no_gpu();
     an_approved_job_runs_only_as_it_was_approved();
 }
 
@@ -421,8 +409,6 @@ fn a_limit_nobody_set_is_no_limit() {
         facts_per_day: Limit::NotSet,
         gpu_machines: Machines::NotSet,
     };
-    // Ninety hours of eight GPUs, twice, and a thousand facts: nobody set a limit, and none is
-    // made up.
     for (name, takes) in [
         ("first", job::Preset::Gpu { gpus: 8 }),
         ("second", job::Preset::Gpu { gpus: 8 }),
@@ -443,9 +429,7 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
     let long = house.preset("long", GPU, 4 * HOUR);
     let held = house.request(&long);
 
-    // Asking is no leave to run: nothing stands at the queue, no ticket can be made of the job, the
-    // carrier has nothing to redeem, and the lead cannot approve for themself.
-    assert!(house.queue_rows().is_empty());
+    house.assert_no_order();
     let (seen, start_by) = (house.job(long.ticket), house.start_by());
     assert_eq!(prepare(&long, &seen, start_by), Err(Error::Held));
     let redemption = Redemption {
@@ -466,9 +450,8 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
     };
     let word = refused(house.lead_asks(library::JOB_APPROVE, &yes)).word;
     assert_eq!(word.as_str(), "grant.missing_power");
-    assert!(house.queue_rows().is_empty());
+    house.assert_no_order();
 
-    // The same call again is the same job, after a restart too.
     house.v.reopen();
     assert_eq!(house.request(&long), held);
     assert_eq!(house.jobs().counted.held, 1);
@@ -486,28 +469,22 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
         (6 * HOUR, 0)
     );
 
-    // One job may not run longer than its own limit, nor name a machine the Owner did not.
-    let mut other = more.clone();
+    let mut other = more;
     other.run_ms = 4 * HOUR + 1;
     let answer = house.lead_asks(library::JOB_REQUEST, &other);
     over(answer, &library::RUN_MS_PER_JOB);
-    let mut away = more;
-    (away.run_ms, away.machine) = (1, id("a rented machine"));
-    let answer = house.lead_asks(library::JOB_REQUEST, &away);
+    (other.run_ms, other.machine) = (1, id("a rented machine"));
+    let answer = house.lead_asks(library::JOB_REQUEST, &other);
     over(answer, &library::GPU_MACHINES);
 
-    // A limit drawn tighter while the job waits is the one that is judged.
     house.v.put_setting(library::RUN_MS_PER_JOB, hours(3));
-    let answer = house.approve(&long);
-    over(answer, &library::RUN_MS_PER_JOB);
+    over(house.approve(&long), &library::RUN_MS_PER_JOB);
     house.v.put_setting(library::RUN_MS_PER_JOB, hours(4));
     house.approved(&long);
-    let answer = house.approve(&short);
-    over(answer, &library::ACTIVE_JOBS);
+    over(house.approve(&short), &library::ACTIVE_JOBS);
     let approved = house.approved(&long);
     assert_eq!(house.jobs().counted.active, 1);
 
-    // Another place shows none of it, and its lead has no power there.
     let there: Jobs = house
         .v
         .owner(library::JOB_READ, &Query::default(), other_place());
@@ -520,7 +497,8 @@ fn a_request_holds_and_the_owner_s_limits_count_it() {
     refused(away);
 }
 
-fn a_facts_job_has_its_own_limit_and_claims_no_gpu() {
+#[test]
+fn a_facts_run_is_told_the_limit_its_day_is_charged() {
     let mut house = House::with_limits();
     let facts = |facts| job::Preset::Facts { facts };
     let many = freeze(&house.preset("many", facts(11), HOUR)).unwrap();
@@ -528,18 +506,24 @@ fn a_facts_job_has_its_own_limit_and_claims_no_gpu() {
     over(answer, &library::FACTS_PER_DAY);
     let six = house.preset("six", facts(6), HOUR);
     house.request(&six);
-    let five = freeze(&house.preset("five", facts(5), HOUR)).unwrap();
-    let answer = house.lead_asks(library::JOB_REQUEST, &five);
-    over(answer, &library::FACTS_PER_DAY);
-
+    let refuse_five = |house: &mut House, label: &str| {
+        let five = freeze(&house.preset(label, facts(5), HOUR)).unwrap();
+        let answer = house.lead_asks(library::JOB_REQUEST, &five);
+        over(answer, &library::FACTS_PER_DAY);
+    };
+    refuse_five(&mut house, "five while held");
     let approved = house.approved(&six);
     let read = house.jobs().counted;
     assert_eq!((read.day_facts, read.day_gpu_ms), (6, 0));
+    refuse_five(&mut house, "five");
     let ticket = prepare(&six, &approved, house.start_by()).unwrap();
     assert_eq!(ticket.budget, HOUR / 1_000);
+    let order = house.order(&ticket);
+    house.run(order, &ticket, 60_000);
+    let [launch] = house.scope.known().launches.clone().try_into().unwrap();
+    assert!(launch.devices.is_empty());
+    assert_eq!(launch.args[launch.args.len() - 2..], ["facts", "6"]);
 
-    // A pin with a GPU under a facts job is not what was estimated, and the other way round. An
-    // entry without weights has nothing to load on a GPU, and still facts to take.
     for (name, made, said) in [("a", GPU, facts(1)), ("b", facts(1), GPU)] {
         let mut preset = house.preset(name, made, HOUR);
         let mut bare = preset.clone();
@@ -559,42 +543,37 @@ fn an_approved_job_runs_only_as_it_was_approved() {
     let start_by = house.start_by();
     let other = house.preset("another", GPU, 4 * HOUR);
 
-    let changed = |change: &dyn Fn(&mut Preset)| {
-        let mut preset = preset.clone();
-        change(&mut preset);
-        prepare(&preset, &seen, start_by)
-    };
-    let cases: [(Error, &dyn Fn(&mut Preset)); 16] = [
-        (Error::Pin, &|p| p.workload = id("another pin")),
-        (Error::Pin, &|p| p.pin.network = Name::new("open")),
-        (Error::Pin, &|p| p.pin.spec = b"another program".to_vec()),
-        (Error::Design, &|p| p.rule = [0; 32]),
-        (Error::Design, &|p| p.choice = "nowhere".into()),
-        (Error::Design, &|p| p.plan.digest = id("another plan")),
-        (Error::Design, &|p| p.plan.entries[0].protected = true),
-        (Error::Design, &|p| p.evidence[0].digest = [0; 32]),
-        (Error::Design, &|p| p.evidence[0].role = "training".into()),
-        (Error::Revision, &|p| p.revision = id("an edited note")),
-        (Error::Host, &|p| p.machine = id("another machine")),
-        (Error::Who, &|p| p.target.lead = id("another lead")),
-        (Error::Goal, &|p| p.assignment.digest = [0; 32]),
-        (Error::Estimate, &|p| p.run_ms += 1),
-        (Error::Return, &|p| p.target.room = id("another room")),
-        (Error::Return, &|p| p.ticket = id("another ticket")),
+    let cases: [(Error, fn(&mut Preset)); 16] = [
+        (Error::Pin, |p| p.workload = id("another pin")),
+        (Error::Pin, |p| p.pin.network = Name::new("open")),
+        (Error::Pin, |p| p.pin.spec = b"another program".to_vec()),
+        (Error::Design, |p| p.rule = [0; 32]),
+        (Error::Design, |p| p.choice = "nowhere".into()),
+        (Error::Design, |p| p.plan.digest = id("another plan")),
+        (Error::Design, |p| p.plan.entries[0].protected = true),
+        (Error::Design, |p| p.evidence[0].digest = [0; 32]),
+        (Error::Design, |p| p.evidence[0].role = "training".into()),
+        (Error::Revision, |p| p.revision = id("an edited note")),
+        (Error::Host, |p| p.machine = id("another machine")),
+        (Error::Who, |p| p.target.lead = id("another lead")),
+        (Error::Goal, |p| p.assignment.digest = [0; 32]),
+        (Error::Estimate, |p| p.run_ms += 1),
+        (Error::Return, |p| p.target.room = id("another room")),
+        (Error::Return, |p| p.ticket = id("another ticket")),
     ];
     for (n, (error, change)) in cases.into_iter().enumerate() {
-        assert_eq!(changed(change), Err(error), "case {n}");
+        let mut changed = preset.clone();
+        change(&mut changed);
+        assert_eq!(prepare(&changed, &seen, start_by), Err(error), "case {n}");
     }
-    // A job approved for one dispatch is no leave for another one like it.
     assert_eq!(prepare(&other, &seen, start_by), Err(Error::Revision));
 
-    // A yes that was given at another place is none here.
     let mut there = seen.clone();
     there.snapshot = job::snapshot(&other_place(), &seen.job);
     let away = prepare(&preset, &there, start_by);
     assert_eq!(away, Err(Error::Return));
 
-    let ticket = changed(&|_| {}).unwrap();
+    let ticket = prepare(&preset, &seen, start_by).unwrap();
     assert_eq!(ticket.order.limits.machines, [house.machine]);
     assert_eq!(ticket.order.cutoff_ms, Some(4 * HOUR));
     assert!(ticket.order.retry_on.is_empty() && ticket.order.rent_from.is_none());
@@ -603,8 +582,6 @@ fn an_approved_job_runs_only_as_it_was_approved() {
         (4 * 3_600, "example/chat-small")
     );
 
-    // What was frozen is read again, not taken from the asking: the note is the lead's own, and an
-    // edit of its words or a revised goal after the yes stops the job.
     let mut path = preset.target.clone();
     path.lead = house.team.carrier.person.0;
     assert_eq!(house.revision(&path), Err(Error::Revision));
@@ -626,8 +603,6 @@ fn an_approved_job_runs_only_as_it_was_approved() {
     assert_eq!(prepare(&now, &seen, start_by), Err(Error::Goal));
 }
 
-// ---- frozen_run_report ----
-
 #[test]
 fn frozen_run_report() {
     a_frozen_job_runs_once_and_its_result_returns_once();
@@ -636,12 +611,10 @@ fn frozen_run_report() {
 
 fn a_frozen_job_runs_once_and_its_result_returns_once() {
     let mut house = House::with_limits();
-    let preset = house.preset("frozen", GPU, 4 * HOUR);
+    let mut preset = house.preset("frozen", GPU, 4 * HOUR);
     house.request(&preset);
     let approved = house.approved(&preset);
 
-    // The plan moves on after the yes. The job keeps the design it was approved with, and the
-    // plan's own revision still shows it.
     let next = Put {
         expected: Some(house.plan.digest),
         source: "a later catalogue".into(),
@@ -655,7 +628,6 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
         revision: Some(frozen.job.ask.design.plan),
     };
     let kept: List = house.lead(library::READ, &query);
-    let mut preset = preset;
     preset.plan = kept.plan.unwrap();
     let ticket = prepare(&preset, &frozen, house.start_by()).unwrap();
 
@@ -668,7 +640,6 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
     assert_eq!(launch.args, preset.pin.args);
     assert_eq!(launch.devices, [DEVICE]);
 
-    // Until it is returned the job is active; the return carries a reference and nothing it says.
     assert_eq!(house.jobs().counted.active, 1);
     let mut elsewhere = record.clone();
     elsewhere.order = id("another order");
@@ -676,13 +647,12 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
     let mut running = record.clone();
     running.state = OrderState::Placed { n: 1 };
     assert_eq!(filing(&frozen, &ticket, &running), Err(Error::Open));
-    // A lead can bind another order to the same note: what it gives is not this job's result.
-    let others: [&dyn Fn(&mut JobTicket); 5] = [
-        &|t| t.ticket = id("another ticket"),
-        &|t| t.order.workload = id("another pin"),
-        &|t| t.order.limits.machines.clear(),
-        &|t| t.order.cutoff_ms = None,
-        &|t| t.order.retry_on = vec![words::STOPPED],
+    let others: [fn(&mut JobTicket); 5] = [
+        |t| t.ticket = id("another ticket"),
+        |t| t.order.workload = id("another pin"),
+        |t| t.order.limits.machines.clear(),
+        |t| t.order.cutoff_ms = None,
+        |t| t.order.retry_on = vec![words::STOPPED],
     ];
     for change in others {
         let mut other = ticket.clone();
@@ -708,8 +678,6 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
     let changed = refused(house.lead_asks(library::JOB_RETURN, &other));
     assert_eq!(changed.word, library::JOB_CONFLICT);
 
-    // The design stands as it was approved, the day's hours stay counted, and no second run can be
-    // made of the job.
     let ended = house.job(preset.ticket);
     assert_eq!(ended.job.ask, approved.job.ask);
     assert_eq!(ended.snapshot, approved.snapshot);
@@ -720,7 +688,6 @@ fn a_frozen_job_runs_once_and_its_result_returns_once() {
     let again = house.approve(&preset);
     assert_eq!(refused(again).word, library::JOB_CONFLICT);
 
-    // The words of the goal and of the result stand where they are kept, and in no library row.
     for text in [GOAL, VERDICT] {
         let tables = house.v.tables_holding(text.as_bytes());
         assert!(!tables.is_empty(), "the test's own words are stored");
@@ -764,8 +731,6 @@ fn an_order_that_never_ran_returns_as_a_negative_filing() {
     assert_eq!(house.jobs().counted.active, 0);
 }
 
-// ---- the limit in a facts job's pin ----
-
 #[test]
 fn a_facts_pin_with_another_limit_or_none_is_refused() {
     let mut house = House::with_limits();
@@ -792,24 +757,4 @@ fn a_facts_pin_with_another_limit_or_none_is_refused() {
         let ticket = prepare(preset, &seen, house.start_by());
         assert_eq!(ticket, Err(Error::Design));
     }
-}
-
-#[test]
-fn a_facts_run_is_told_the_limit_its_day_is_charged() {
-    let mut house = House::with_limits();
-    let facts = |facts| job::Preset::Facts { facts };
-    let six = house.preset("six", facts(6), HOUR);
-    house.request(&six);
-    let seen = house.approved(&six);
-    assert_eq!(house.jobs().counted.day_facts, 6);
-    let five = freeze(&house.preset("five", facts(5), HOUR)).unwrap();
-    let answer = house.lead_asks(library::JOB_REQUEST, &five);
-    over(answer, &library::FACTS_PER_DAY);
-
-    let ticket = prepare(&six, &seen, house.start_by()).unwrap();
-    let order = house.order(&ticket);
-    house.run(order, &ticket, 60_000);
-    let [launch] = house.scope.known().launches.clone().try_into().unwrap();
-    assert!(launch.devices.is_empty());
-    assert_eq!(launch.args[launch.args.len() - 2..], ["facts", "6"]);
 }

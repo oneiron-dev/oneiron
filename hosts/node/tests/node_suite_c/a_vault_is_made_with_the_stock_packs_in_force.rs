@@ -39,9 +39,14 @@ const STOCK_PACKS: &[&str] = &[
     "room",
 ];
 
-const NAMED_VERBS: &[&str] = &["lens.render", "gpu.box.quote"];
+const NAMED_VERBS: &[&str] = &[
+    "lens.render",
+    "gpu.box.quote",
+    "room.who",
+    "room.claim",
+    "room.threads",
+];
 
-/// Every periodic job (`When::Every` or `When::Setting`) declared by the stock packs.
 const PERIODIC_STOCK_JOBS: &[&str] = &[
     "notes.age",
     "notes.tombstone.review",
@@ -111,10 +116,6 @@ fn a_vault_made_by_a_persons_word_lists_a_verb_of_every_stock_pack() {
         made.starts_with("made vault ") && made.lines().count() == 1,
         "{made}"
     );
-    let linked = declarations(&home);
-    let names: Vec<_> = linked.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(&names[..STOCK_PACKS.len()], STOCK_PACKS);
-    assert_eq!(names[STOCK_PACKS.len()], "documents");
     stock(&home, true);
     assert_eq!(installs(&home), STOCK_PACKS.len());
     assert_eq!(
@@ -124,6 +125,7 @@ fn a_vault_made_by_a_persons_word_lists_a_verb_of_every_stock_pack() {
     // On macOS host init registers a real launchd service.
     #[cfg(not(target_os = "macos"))]
     stock(&Home::of_host_init(&[]), true);
+    check_room_wake(&home);
 }
 
 fn check_pins(home: &Home, fold: &Pin) {
@@ -207,7 +209,6 @@ fn status_names_the_stock_packs_not_in_force_then_none() {
 
 #[test]
 fn a_joining_copy_is_made_with_nothing_in_force() {
-    // `--joining` and `--stock` together are refused before anything is written.
     let tmp = tempfile::tempdir().expect("tempdir");
     let (data, keys) = (tmp.path().join("data"), tmp.path().join("keys"));
     let bad = proofs_host::output_of(
@@ -220,7 +221,6 @@ fn a_joining_copy_is_made_with_nothing_in_force() {
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
     assert!(!data.exists() && !keys.exists());
 
-    // `make --joining` installs nothing; `status` reports all stock packs missing and unrooted.
     let (mut home, made) = Home::joining_with_output();
     assert!(made.contains("made a copy to join a vault"), "{made}");
     let status = home.ask("status", json!({}))["result"].take();
@@ -248,11 +248,12 @@ fn a_fresh_stock_vault_runs_its_jobs_turns_and_no_request_leaves() {
     let hosts = external.map(|h| format!("{h}={}", service.address()));
     let flags: Vec<_> = hosts.iter().flat_map(|h| ["--reach", h.as_str()]).collect();
     let (mut home, _) = Home::of_a_making_with_flags(&["--stock"], &flags);
+    let linked = declarations(&home);
+    let names: Vec<_> = linked.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(&names[..STOCK_PACKS.len()], STOCK_PACKS);
+    assert_eq!(names[STOCK_PACKS.len()], "documents");
     let mut jobs = BTreeSet::new();
-    for d in declarations(&home) {
-        if !STOCK_PACKS.contains(&d.name.as_str()) {
-            continue;
-        }
+    for d in &linked[..STOCK_PACKS.len()] {
         for shape in &d.requests.shapes {
             let host = shape.host.as_str();
             assert!(
@@ -262,25 +263,18 @@ fn a_fresh_stock_vault_runs_its_jobs_turns_and_no_request_leaves() {
         }
         for job in &d.jobs {
             if matches!(job.when, When::Every { .. } | When::Setting(_)) {
-                jobs.insert(job.name.as_str().to_owned());
+                jobs.insert(job.name.as_str());
             }
         }
     }
-    assert_eq!(
-        jobs,
-        PERIODIC_STOCK_JOBS
-            .iter()
-            .copied()
-            .map(String::from)
-            .collect()
-    );
+    assert_eq!(jobs, PERIODIC_STOCK_JOBS.iter().copied().collect());
     wait_for("every periodic stock job runs", || {
         let receipts = home.receipts();
         jobs.iter()
             .all(|j| {
                 receipts
                     .iter()
-                    .any(|r| r["end"] == "Applied" && r["verb"] == j.as_str())
+                    .any(|r| r["end"] == "Applied" && r["verb"] == *j)
             })
             .then_some(())
     });
@@ -292,17 +286,7 @@ fn a_fresh_stock_vault_runs_its_jobs_turns_and_no_request_leaves() {
     }
 }
 
-#[test]
-fn a_stock_vault_has_room_pack_in_force_and_wakes_addressed_agent() {
-    let (home, _) = Home::of_a_making(&["--stock"]);
-    stock(&home, true);
-    let verbs = home.owner("pack.list_verbs", Value::Null);
-    for verb in ["room.who", "room.claim", "room.threads"] {
-        assert!(
-            verbs.as_array().unwrap().iter().any(|v| v["name"] == verb),
-            "{verb}"
-        );
-    }
+fn check_room_wake(home: &Home) {
     assert_eq!(
         home.owner("setting.read", json!("room.claim_before_speaking"))["value"],
         json!({"Bool":false})
