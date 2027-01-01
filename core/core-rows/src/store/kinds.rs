@@ -140,7 +140,7 @@ pub enum BirthTerm {
 /// The subject a row of a plain table names: the first stored id (33 bytes) of its key, the same
 /// layout by which a claim names its subject. `None` for a key that starts with no stored id.
 pub fn subject_of_key(key: &[u8]) -> Option<core_base::fingerprint::Id> {
-    key.get(..33).and_then(core_base::fingerprint::Id::from_stored)
+    key.get(..crate::STORED_ID_BYTES).and_then(core_base::fingerprint::Id::from_stored)
 }
 
 /// The byte that begins a free part of a key: after the stored ids a key starts with, each further part of it
@@ -153,7 +153,7 @@ pub const KEY_PART: u8 = b'/';
 pub fn key_in_parts(key: &[u8]) -> bool {
     let mut ids = 0;
     while subject_of_key(&key[ids..]).is_some() {
-        ids += 33;
+        ids += crate::STORED_ID_BYTES;
     }
     ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
 }

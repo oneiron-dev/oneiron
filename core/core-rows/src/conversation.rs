@@ -6,7 +6,7 @@
 //!
 //! Each row is stored in the stored form with names ([`crate::form`], version 1: `Draft::in_form`,
 //! `Row::read_in_form`), so a form grows by a defaulted field and not by a new version. Every form carries the band
-//! its keeper stamped (`level`, as a record's), and the Gate's view reads it ([`level_of_kept`]); the commit takes a
+//! its keeper stamped (`level`, as a record's), and the Gate's view reads it ([`stamped_level`]); the commit takes a
 //! put only when its body reads as its kind's form at the key that form names ([`fits_its_form`]), and a row that
 //! does not read is SEALED. The four tables are Memory content tables, so a row written from turns (a fold's stub,
 //! an epoch, a summary, a claim) names them as its sources, at their bands, and goes with their erase.
@@ -52,8 +52,9 @@ pub const TABLE_CONVERSATION: Name = Name::new("memory.conversation");
 pub const TABLE_SESSION: Name = Name::new("memory.session");
 pub const TABLE_TURN: Name = Name::new("memory.turn");
 pub const TABLE_MESSAGE: Name = Name::new("memory.message");
+const KEPT_TABLE_COUNT: usize = 4;
 /// The four tables of the keeper's kinds.
-pub const KEPT_TABLES: [Name; 4] = [TABLE_CONVERSATION, TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE];
+pub const KEPT_TABLES: [Name; KEPT_TABLE_COUNT] = [TABLE_CONVERSATION, TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE];
 
 /// A conversation: one person's thread of turns, with its forks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,21 +139,16 @@ pub struct MessageBody {
     pub kept: Vec<u8>,
 }
 
-/// The band stamped on a body of one of the four tables (a row's, or a put's: the commit holds it at or above what its
-/// act read): `None` for another table; SEALED (`u8::MAX`) for a body whose form does not read. THE one read of it.
-///
-/// Row m3-year-old-vault-answers-in-time: every read of a room asks it for each row it gives, once in the pack's view
-/// and once a reader in Memory's rule, and the strict read of the whole form is most of what a read of a room costs. The
-/// band is a function of the table and the bytes alone, so each body's answer is kept on this thread, by its exact
-/// bytes (never a digest of them), and asked again only for bytes not seen; the memory is let go whole past
-/// [`STAMPED_LEVELS_KEPT_BYTES`]. The answer is the strict read's, every time.
+/// The stamped level, `None` for another table, SEALED (`u8::MAX`) for an unreadable body.
+/// The Gate and Memory both check each row. Cache the strict decode by table and exact bytes,
+/// since a digest collision must never lower a level.
 pub fn stamped_level(table: &Name, body: &[u8]) -> Option<u8> {
     let at = KEPT_TABLES.iter().position(|kept| kept == table)?;
     STAMPED_LEVELS.with(|memo| {
         if let Some(level) = memo.borrow().by_table[at].get(body) {
             return Some(*level);
         }
-        let level = decode_kept(table, body).map(|kept| kept.map_or(u8::MAX, |kept| kept.level()))?;
+        let level = decode_kept(table, body).map_or(u8::MAX, |kept| kept.level());
         let mut memo = memo.borrow_mut();
         if memo.bytes.saturating_add(body.len()) > STAMPED_LEVELS_KEPT_BYTES {
             *memo = StampedLevels::default();
@@ -169,7 +165,7 @@ pub const STAMPED_LEVELS_KEPT_BYTES: usize = 16 << 20;
 /// The bands [`stamped_level`] read, a map for each of the four tables, by the body's exact bytes.
 #[derive(Default)]
 struct StampedLevels {
-    by_table: [std::collections::HashMap<Vec<u8>, u8>; 4],
+    by_table: [std::collections::HashMap<Vec<u8>, u8>; KEPT_TABLE_COUNT],
     bytes: usize,
 }
 
@@ -196,11 +192,9 @@ impl Kept {
     }
 }
 
-/// `body` read as the form of `table`'s kind: `None` for another table, `Some(None)` when it does not read. The one
-/// dispatch over the four tables.
-fn decode_kept(table: &Name, body: &[u8]) -> Option<Option<Kept>> {
+fn decode_kept(table: &Name, body: &[u8]) -> Option<Kept> {
     use crate::form::decode;
-    Some(if *table == TABLE_CONVERSATION {
+    if *table == TABLE_CONVERSATION {
         decode(body).ok().map(Kept::Conversation)
     } else if *table == TABLE_SESSION {
         decode(body).ok().map(Kept::Session)
@@ -209,14 +203,14 @@ fn decode_kept(table: &Name, body: &[u8]) -> Option<Option<Kept>> {
     } else if *table == TABLE_MESSAGE {
         decode(body).ok().map(Kept::Message)
     } else {
-        return None;
-    })
+        None
+    }
 }
 
 /// The key of the conversation a row of the four tables at `key` hangs on (its own for a conversation): the first id of
 /// its key. `None` for another table or a key too short to name one.
 pub fn conversation_of(key: &RowKey) -> Option<RowKey> {
-    let first = key.key.get(..33).filter(|_| KEPT_TABLES.contains(&key.table))?;
+    let first = key.key.get(..crate::STORED_ID_BYTES).filter(|_| KEPT_TABLES.contains(&key.table))?;
     Some(RowKey::new(TABLE_CONVERSATION, first.to_vec()))
 }
 
@@ -249,13 +243,19 @@ pub fn message_key(conversation: ConversationId, turn: TurnId, message: MessageI
 /// True when `body` reads as the stored form of the kind of `key`'s table, one of the four, and `key` is the key
 /// that form names: its own id after the ids its form says it hangs on (false for another table).
 pub fn fits_its_form(key: &RowKey, body: &[u8]) -> bool {
-    let own = |n: usize| key.key.len() == 33 * n && Id::from_stored(&key.key[33 * (n - 1)..]).is_some();
-    let starts = |ids: &[Id]| key.key.starts_with(&ids.iter().flat_map(|id| id.to_stored()).collect::<Vec<u8>>());
-    match decode_kept(&key.table, body).flatten() {
-        Some(Kept::Conversation(_)) => own(1),
-        Some(Kept::Session(b)) => own(2) && starts(&[b.conversation.0]),
-        Some(Kept::Turn(b)) => own(2) && starts(&[b.conversation.0]),
-        Some(Kept::Message(b)) => own(3) && starts(&[b.conversation.0, b.turn.0]),
+    let under = |parents: &[Id]| {
+        let mut suffix = key.key.as_slice();
+        for parent in parents {
+            let Some(rest) = suffix.strip_prefix(&parent.to_stored()) else { return false };
+            suffix = rest;
+        }
+        Id::from_stored(suffix).is_some()
+    };
+    match decode_kept(&key.table, body) {
+        Some(Kept::Conversation(_)) => under(&[]),
+        Some(Kept::Session(b)) => under(&[b.conversation.0]),
+        Some(Kept::Turn(b)) => under(&[b.conversation.0]),
+        Some(Kept::Message(b)) => under(&[b.conversation.0, b.turn.0]),
         None => false,
     }
 }
@@ -265,7 +265,7 @@ pub fn fits_its_form(key: &RowKey, body: &[u8]) -> bool {
 /// the turn it follows and the trunk turn of its thread; a message's turn. The commit asks that each stands or is put
 /// in the same batch, so no row hangs on a session or turn of another conversation or of none.
 pub fn names_under_its_conversation(key: &RowKey, body: &[u8]) -> Vec<RowKey> {
-    match decode_kept(&key.table, body).flatten() {
+    match decode_kept(&key.table, body) {
         Some(Kept::Session(b)) => {
             let turns = b.anchor.into_iter().chain(b.seated.map(|seat| seat.from));
             std::iter::once(conversation_key(b.conversation)).chain(turns.map(|t| turn_key(b.conversation, t))).collect()

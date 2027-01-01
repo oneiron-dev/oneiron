@@ -5,6 +5,7 @@
 //! what is indexed, what an erase takes, what a reader is shown) stays in `core-memory`; a pack's body reaches
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
+use crate::STORED_ID_BYTES;
 use crate::document::{DocumentId, DocumentRead, TextChange, Version};
 use crate::layout::{
     ContainerId, CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead,
@@ -28,29 +29,24 @@ pub const MEMORY: Name = Name::new("memory");
 /// The table entities live in.
 pub const TABLE_ENTITY: Name = Name::new("memory.entity");
 
-/// The entities by the ids their field `about` names, one id a line in its stored form as hex text (a note's `about`):
-/// each entity row filed under the stored form of every such id (job oneiron-engine-perf-build-opus-20261229), kept
-/// beside the rows by the store the Gate opens, so that a list of what is about one thing reads the entities that name
-/// it and not every entity. A line that does not read as an id files nothing. No row, stored form or peer's copy
-/// carries it.
+/// Index an entity under each valid stored id in its `about` field, one lowercase hex id per line.
+/// The index is local to the store and never travels with a row.
 pub const ENTITY_BY_ABOUT: crate::store::RowIndex =
     crate::store::RowIndex { name: Name::new("memory.entity_by_about"), table: TABLE_ENTITY, keys: filed_by_about };
 
 /// The field of an entity body whose lines [`ENTITY_BY_ABOUT`] files the entity under.
 pub const ABOUT_FIELD: &str = "about";
 
-/// The bytes of a stored id.
-const STORED_ID_BYTES: usize = 33;
-
 fn filed_by_about(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
     let Some(body) = row.read::<EntityBody>() else {
         return std::collections::BTreeSet::new();
     };
-    let lines = body.fields.get(ABOUT_FIELD).map(|text| text.lines().collect::<Vec<_>>()).unwrap_or_default();
-    lines
+    body.fields.get(ABOUT_FIELD)
         .into_iter()
-        .filter_map(|line| Id::from_stored(&core_base::hex::decode::<STORED_ID_BYTES>(line)?))
-        .map(|id| id.to_stored().to_vec())
+        .flat_map(|text| text.lines())
+        .filter_map(core_base::hex::decode::<STORED_ID_BYTES>)
+        .filter(|bytes| Id::from_stored(bytes).is_some())
+        .map(Vec::from)
         .collect()
 }
 
@@ -110,7 +106,11 @@ pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
 /// under it, and it reaches no row; who reads such a claim is said by [`MemoryCalls::state_claim_about_record`].
 /// Three parts, so it never meets an [`entity_id`] (two parts), whatever a kind is named.
 pub fn record_subject(record: RecordId) -> EntityId {
-    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
+    subject(&TABLE_RECORD, &record.0.to_stored())
+}
+
+fn subject(table: &Name, key: &[u8]) -> EntityId {
+    EntityId::of(&[table.as_str().as_bytes(), key, b"subject"])
 }
 
 /// The subject a claim about the row at `key` is stated under ([`MemoryCalls::state_claim_about_record`]): a record's
@@ -121,15 +121,11 @@ pub fn record_subject(record: RecordId) -> EntityId {
 pub fn claim_subject_of(key: &RowKey) -> Option<EntityId> {
     use crate::conversation::{TABLE_MESSAGE, TABLE_TURN};
     if key.table == TABLE_RECORD {
-        return Id::from_stored(&key.key).map(|id| record_subject(RecordId(id)));
+        Id::from_stored(&key.key)?;
+    } else if key.table != TABLE_TURN && key.table != TABLE_MESSAGE {
+        return None;
     }
-    [TABLE_TURN, TABLE_MESSAGE].contains(&key.table).then(|| {
-        EntityId::of(&[
-            key.table.as_str().as_bytes(),
-            key.key.as_slice(),
-            b"subject".as_slice(),
-        ])
-    })
+    Some(subject(&key.table, &key.key))
 }
 
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
@@ -466,25 +462,22 @@ impl ClaimBody {
 /// kin). The key Memory writes the operation under (`core_memory::text_ops::op_key`). It can NOT reach anything: a
 /// key is a name, and a source the act's reader is not given refuses the move that names it.
 pub fn document_op_key(entity: EntityId, op: crate::document::OpId) -> RowKey {
-    let mut k = entity.0.to_stored().to_vec();
-    k.extend_from_slice(&op.0.to_stored());
-    RowKey::new(Name::new("memory.document"), k)
+    RowKey::new(Name::new("memory.document"), [entity.0.to_stored(), op.0.to_stored()].concat())
 }
 
 /// The key of a claim: its subject first, so the claims about an entity are one prefix.
 pub fn claim_key(subject: EntityId, id: ClaimId) -> RowKey {
-    let mut k = subject.0.to_stored().to_vec();
-    k.extend_from_slice(&id.0.to_stored());
-    RowKey::new(TABLE_CLAIM, k)
+    RowKey::new(TABLE_CLAIM, [subject.0.to_stored(), id.0.to_stored()].concat())
 }
 
 /// The subject and the id of the claim at `key`, the other way round from [`claim_key`]; `None` for a key
 /// that is not a claim's. It reads the key alone: whether the claim is there is the view's to say.
 pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
-    if key.table != TABLE_CLAIM || key.key.len() != 66 {
+    if key.table != TABLE_CLAIM {
         return None;
     }
-    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
+    let (subject, id) = key.key.split_at_checked(STORED_ID_BYTES)?;
+    Some((EntityId(Id::from_stored(subject)?), ClaimId(Id::from_stored(id)?)))
 }
 
 /// One claim named by its subject and its id: the input of the core's verbs on a claim that stands
