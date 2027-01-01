@@ -608,7 +608,7 @@ pub struct ReadState {
 #[cfg(test)]
 mod person_labels_tests {
     use super::person_labels_of;
-    use crate::test_vault::{delete_mark, id, stamp, world};
+    use core_base::fingerprint::{Id, Purpose};
     use core_base::register::Name;
     use core_memory::life::PresenceState;
     use core_memory::lineage::{Lineage, SealCause, lineage_key};
@@ -619,9 +619,17 @@ mod person_labels_tests {
         EntityBody, EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, entity_draft,
     };
     use core_rows::readers::Readers;
-    use core_rows::scope::{Moment, level};
-    use core_rows::store::{Batch, Change, Draft, RowKey};
+    use core_rows::scope::{Moment, Place, level};
+    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
     use core_store::Store;
+
+    fn pid(tag: &str) -> PersonId {
+        PersonId(Id::of(Purpose::new("test.person_labels"), &[tag.as_bytes()]))
+    }
+
+    fn world() -> Place {
+        Place::whole_world(Id::of(Purpose::new("test.person_labels"), &[b"world"]))
+    }
 
     fn person_row(person: PersonId, label: &str) -> PersonRow {
         PersonRow {
@@ -636,116 +644,171 @@ mod person_labels_tests {
 
     #[test]
     fn person_labels_of_returns_only_shown_unsealed_label_and_aliases() {
-        let (store, mut writer) = Store::open_in_memory();
-        let mut apply = |batch| {
-            writer.apply(Change::from_batch(batch, &stamp(10))).unwrap();
+        let (store, mut handle) = Store::open_in_memory();
+        let stamp = Stamp {
+            who: pid("owner").0,
+            when: Moment(10),
+            basis: Id::of(Purpose::new("test.person_labels"), &[b"act"]),
+            machine: Id::of(Purpose::new("test.person_labels"), &[b"machine"]),
         };
-        let here = world("home");
-        let live = PersonId(id("live"));
-        let empty = PersonId(id("empty"));
-        let key = |tag: &str| RowKey::by_id(TABLE_ENTITY, id(tag));
-        let mut people = PeoplePart::default();
-        let mut batch = Batch::new();
-        for label in [
-            "deleted",
-            "erased",
-            "archived",
-            "sealed_lineage",
-            "bad_lineage",
+        let apply = |handle: &mut core_store::WriteHandle, batch: Batch| {
+            handle.apply(Change::from_batch(batch, &stamp)).unwrap();
+        };
+
+        let live = pid("live");
+        let empty_label = pid("empty_label");
+        let missing = pid("missing");
+        let corrupt_bytes = pid("corrupt_bytes");
+        let wrong_kind = pid("wrong_kind");
+        let deleted = pid("deleted");
+        let erased = pid("erased");
+        let archived = pid("archived");
+        let sealed_level = pid("sealed_level");
+        let sealed_lineage = pid("sealed_lineage");
+        let bad_lineage = pid("bad_lineage");
+        let held_readers = pid("held_readers");
+
+        let mut part = PeoplePart::default();
+        for p in [
+            live,
+            empty_label,
+            deleted,
+            erased,
+            archived,
+            sealed_level,
+            sealed_lineage,
+            bad_lineage,
+            held_readers,
         ] {
-            let row = person_row(PersonId(id(label)), label);
-            batch = batch.put(person_draft(&row, here));
-        }
-        for (person, label) in [(live, "Ariadne"), (empty, "")] {
-            people.admit(person, PersonKind::Human);
-            batch = batch.put(person_draft(&person_row(person, label), here));
+            part.admit(p, PersonKind::Human);
         }
 
-        let mut sealed = EntityBody::new(KIND_PERSON, "SealedLevel")
+        let mut batch = Batch::new()
+            .put(person_draft(&person_row(live, "Ariadne"), world()))
+            .put(person_draft(&person_row(empty_label, ""), world()))
+            .put(Draft::new(
+                RowKey::by_id(TABLE_ENTITY, corrupt_bytes.0),
+                KIND_PERSON,
+                world(),
+                b"not-an-entity".to_vec(),
+            ))
+            .put(entity_draft(
+                EntityId(wrong_kind.0),
+                world(),
+                &EntityBody::new(Name::new("test.other"), "WrongKind"),
+            ))
+            .put(person_draft(&person_row(deleted, "Deleted"), world()))
+            .put(person_draft(&person_row(erased, "Erased"), world()))
+            .put(person_draft(&person_row(archived, "Archived"), world()))
+            .put(person_draft(
+                &person_row(sealed_lineage, "LineageSealed"),
+                world(),
+            ))
+            .put(person_draft(&person_row(bad_lineage, "BadLineage"), world()));
+
+        // Sealed by EntityBody::level == level::SEALED.
+        let mut sealed_body = EntityBody::new(KIND_PERSON, "SealedLevel")
             .with("kind", "human")
             .with("standing", "in");
-        sealed.level = level::SEALED;
-        let other = EntityBody::new(Name::new("test.other"), "WrongKind");
-        let held = person_row(PersonId(id("held_readers")), "Held");
-        let erased = key("erased");
+        sealed_body.level = level::SEALED;
+        batch = batch.put(entity_draft(EntityId(sealed_level.0), world(), &sealed_body));
+
+        // Restricted by a `readers` field.
+        batch = batch.put(
+            person_draft(&person_row(held_readers, "Held"), world())
+                .with_readers(Some(Readers::named([live.0]))),
+        );
+
+        // Marks, archive, sealed lineage, and unreadable lineage.
+        let deleted_key = RowKey::by_id(TABLE_ENTITY, deleted.0);
+        let erased_key = RowKey::by_id(TABLE_ENTITY, erased.0);
+        let archived_key = RowKey::by_id(TABLE_ENTITY, archived.0);
+        let sealed_lineage_key = RowKey::by_id(TABLE_ENTITY, sealed_lineage.0);
+        let bad_lineage_key = RowKey::by_id(TABLE_ENTITY, bad_lineage.0);
+
         let sealed_lin = Lineage {
             sealed: Some(SealCause::SourceRedacted),
             ..Lineage::default()
         };
 
         batch = batch
-            .put(Draft::new(
-                key("corrupt_bytes"),
-                KIND_PERSON,
-                here,
-                b"not-an-entity".to_vec(),
-            ))
-            .put(entity_draft(EntityId(id("wrong_kind")), here, &other))
-            .put(entity_draft(EntityId(id("sealed_level")), here, &sealed))
-            .put(person_draft(&held, here).with_readers(Some(Readers::named([live.0]))))
-            .put(delete_mark(&key("deleted"), KIND_PERSON, here, 11))
             .put(core_memory::stored::draft(
-                mark_key_of(&erased),
+                mark_key_of(&deleted_key),
+                core_memory::shapes::KIND_DELETE_MARK,
+                world(),
+                &Mark::Deleted {
+                    at: Moment(11),
+                    by_retention: false,
+                    parts: Vec::new(),
+                    kind: Some(KIND_PERSON),
+                },
+            ))
+            .put(core_memory::stored::draft(
+                mark_key_of(&erased_key),
                 core_memory::shapes::KIND_ERASE_MARK,
-                here,
+                world(),
                 &Mark::Erased {
                     at: Moment(11),
-                    case: erased.clone(),
+                    case: erased_key.clone(),
                     stage: PresenceState::EraseBegun,
                     detail: None,
                     kind: Some(KIND_PERSON),
                 },
             ))
             .put(core_memory::stored::draft(
-                archive_key_of(&key("archived")),
+                archive_key_of(&archived_key),
                 KIND_ARCHIVE_MARK,
-                here,
+                world(),
                 &ArchiveMark { at: Moment(11) },
             ))
             .put(core_memory::stored::draft(
-                lineage_key(&key("sealed_lineage")),
+                lineage_key(&sealed_lineage_key),
                 KIND_LINEAGE,
-                here,
+                world(),
                 &sealed_lin,
             ))
             .put(Draft::new(
-                lineage_key(&key("bad_lineage")),
+                lineage_key(&bad_lineage_key),
                 KIND_LINEAGE,
-                here,
+                world(),
                 b"corrupt-lineage".to_vec(),
             ));
 
-        apply(batch);
+        apply(&mut handle, batch);
+
         let snap = store.snapshot();
-        for (person, alias) in [(live, "Ari"), (empty, "Blank")] {
-            let edit = edit_aliases(&snap, &people, person, &[alias.into()], &[], here).unwrap();
-            apply(edit);
-        }
+        let add_live_alias =
+            edit_aliases(&snap, &part, live, &["Ari".into()], &[], world()).unwrap();
+        let add_empty_alias =
+            edit_aliases(&snap, &part, empty_label, &["Blank".into()], &[], world()).unwrap();
+        apply(&mut handle, add_live_alias);
+        apply(&mut handle, add_empty_alias);
+
         let snap = store.snapshot();
         assert_eq!(
             person_labels_of(&snap, &live),
             Some((Some("Ariadne".to_string()), vec!["Ari".to_string()]))
         );
         assert_eq!(
-            person_labels_of(&snap, &empty),
+            person_labels_of(&snap, &empty_label),
             Some((None, vec!["Blank".to_string()]))
         );
-        for label in [
-            "missing",
-            "corrupt_bytes",
-            "wrong_kind",
-            "deleted",
-            "erased",
-            "archived",
-            "sealed_level",
-            "sealed_lineage",
-            "bad_lineage",
-            "held_readers",
+        for rejected in [
+            missing,
+            corrupt_bytes,
+            wrong_kind,
+            deleted,
+            erased,
+            archived,
+            sealed_level,
+            sealed_lineage,
+            bad_lineage,
+            held_readers,
         ] {
             assert_eq!(
-                person_labels_of(&snap, &PersonId(id(label))),
+                person_labels_of(&snap, &rejected),
                 None,
-                "{label}"
+                "expected None for rejected person row {rejected:?}"
             );
         }
     }
