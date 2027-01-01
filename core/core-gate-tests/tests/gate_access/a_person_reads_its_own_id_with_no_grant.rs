@@ -4,11 +4,10 @@
 
 use crate::laboratory::*;
 use core_decls::grant::{Holder, powers};
-use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs, READ, READ_INVITATIONS, READ_OWN};
+use core_gate::core_body::part_b::people::{READ, READ_INVITATIONS, READ_OWN};
 use core_gate::core_body::part_b::words::ACTOR_NOT_A_PERSON;
 use core_gate::open::vault_place;
 use core_grant::words::MISSING_POWER;
-use core_people::acts::PutOutHow;
 use core_people::words::KEY_NOT_BOUND;
 use core_people::{PersonId, PersonKind};
 
@@ -71,11 +70,7 @@ fn a_key_that_speaks_for_nobody_is_refused_as_today() {
     let (pending, _) = lab.invite("Pending", PersonKind::Human);
     let invitee = Device::new(pending.person);
     let departed = lab.let_in("Departed", &[]);
-    let out = PutOutArgs {
-        person: departed.person,
-        how: PutOutHow::Remove,
-    };
-    lab.owner(PUT_OUT, &out);
+    lab.put_out(departed.person);
     for who in [&stranger, &invitee, &departed] {
         assert_eq!(refused(lab.call(who, READ_OWN, &())).word, KEY_NOT_BOUND);
     }

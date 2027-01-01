@@ -8,10 +8,8 @@ use core_decls::grant::{powers, roles};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::scope::*;
 use core_gate::core_body::part_b::grant::GIVE;
-use core_gate::core_body::part_b::people::{LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs};
 use core_gate::open::vault_place;
 use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
-use core_people::acts::PutOutHow;
 use core_rows::scope::{Axis, Moment, Place, Window};
 use core_rows::store::{RowKey, View};
 use core_scope::acts::*;
@@ -297,20 +295,8 @@ fn who_was_let_back_in_is_added_again() {
         r.lab
             .call_at(&hana, REMOVE_FROM_THREAD, &out, place("thread")),
     );
-    r.lab.owner(
-        PUT_OUT,
-        &PutOutArgs {
-            person,
-            how: PutOutHow::Remove,
-        },
-    );
-    r.lab.owner(
-        LET_BACK_IN,
-        &LetBackInArgs {
-            person,
-            role: roles::MEMBER,
-        },
-    );
+    r.lab.put_out(person);
+    r.lab.let_back_in_as_member(person);
     let ans = r.add(&nora, person.0, FROM_NOW);
     r.lab.assert_held_for_power(ans, &ADD_TO_ROOM);
     let ans = r.add_to_thread(&nora, person.0, FROM_NOW);

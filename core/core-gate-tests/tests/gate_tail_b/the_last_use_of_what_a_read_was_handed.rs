@@ -119,49 +119,47 @@ fn a_read_the_recall_door_answers_is_a_use_of_what_it_handed() {
     );
 }
 
-fn searched_from_a_phone(home_of_before: bool) -> ([Moment; 2], [Moment; 2], Moment) {
-    let mut lab = Lab::with_packs(vec![marsh()]);
-    let owner = lab.next_owner_device();
-    let labels = ["heron reed", "water mint", "heron moss"];
-    let [found, walked, at_home] = labels.map(|label| lab.keep_entity(OWNER, PLANT, label, bank()));
-    lab.link(&found, &walked, bank());
-    let mut phone = lab.phone();
-    phone.home_of_before = home_of_before;
-    let kept = [found, walked];
-    for plant in &kept {
-        done(lab.call_on_phone(&mut phone, &owner, READ_ROW, plant, bank()));
-    }
-    let last_uses = |phone: &Phone| {
-        kept.each_ref()
-            .map(|plant| phone.gate.last_use_of(plant).unwrap())
-    };
-    let before = last_uses(&phone);
-
-    lab.later(2 * DAY);
-    let answer = lab.call_on_phone(&mut phone, &owner, FIND, &"heron", bank());
-    let (output, receipt) = done(answer);
-    let finding: Finding = decode(&output);
-    // The phone keeps no row of the third plant, so the hits are the home's.
-    assert_eq!(phone.gate.last_use_of(&at_home), None);
-    assert!(
-        !receipt.partial && finding.0.contains(&at_home),
-        "{finding:?}"
-    );
-    assert!(finding.0.contains(&kept[0]), "{finding:?}");
-    assert!(stood_on(&finding, &kept[1]), "{finding:?}");
-    (before, last_uses(&phone), Moment(lab.clock))
-}
-
 #[test]
 fn a_forwarded_search_feeds_only_what_the_asking_machine_was_handed() {
-    let ([_, written], after, now) = searched_from_a_phone(false);
-    assert_eq!(after, [now, written]);
-}
+    for home_of_before in [false, true] {
+        let mut lab = Lab::with_packs(vec![marsh()]);
+        let owner = lab.next_owner_device();
+        let labels = ["heron reed", "water mint", "heron moss"];
+        let [found, walked, at_home] =
+            labels.map(|label| lab.keep_entity(OWNER, PLANT, label, bank()));
+        lab.link(&found, &walked, bank());
+        let mut phone = lab.phone();
+        phone.home_of_before = home_of_before;
+        let kept = [found, walked];
+        for plant in &kept {
+            done(lab.call_on_phone(&mut phone, &owner, READ_ROW, plant, bank()));
+        }
+        let last_uses = |phone: &Phone| {
+            kept.each_ref()
+                .map(|plant| phone.gate.last_use_of(plant).unwrap())
+        };
+        let before = last_uses(&phone);
 
-#[test]
-fn a_forwarded_search_from_a_peer_that_cannot_say_what_it_weighed_feeds_nothing() {
-    let (before, after, _) = searched_from_a_phone(true);
-    assert_eq!(after, before);
+        lab.later(2 * DAY);
+        let answer = lab.call_on_phone(&mut phone, &owner, FIND, &"heron", bank());
+        let (output, receipt) = done(answer);
+        let finding: Finding = decode(&output);
+        // The phone keeps no row of the third plant, so the hits are the home's.
+        assert_eq!(phone.gate.last_use_of(&at_home), None);
+        assert!(
+            !receipt.partial && finding.0.contains(&at_home),
+            "{finding:?}"
+        );
+        assert!(finding.0.contains(&kept[0]), "{finding:?}");
+        assert!(stood_on(&finding, &kept[1]), "{finding:?}");
+        // An older home gives no evidence of which hits it weighed.
+        let expected = if home_of_before {
+            before
+        } else {
+            [Moment(lab.clock), before[1]]
+        };
+        assert_eq!(last_uses(&phone), expected, "legacy home: {home_of_before}");
+    }
 }
 
 #[test]

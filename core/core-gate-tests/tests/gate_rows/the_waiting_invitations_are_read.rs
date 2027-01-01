@@ -7,10 +7,9 @@ use core_checkin::classes::MEMBER_ADD;
 use core_checkin::{Mode, Subject, Whom};
 use core_decls::grant::powers;
 use core_gate::core_body::part_b::people::{
-    DECLINE, INVITE, InvitationArgs, Invited, PUT_OUT, PutOutArgs, READ, READ_INVITATIONS,
-    WITHDRAW, WaitingInvitation, WaitingInvitations,
+    DECLINE, INVITE, InvitationArgs, Invited, READ, READ_INVITATIONS, WITHDRAW, WaitingInvitation,
+    WaitingInvitations,
 };
-use core_people::acts::PutOutHow;
 use core_people::invitation::{InvitationState, read_invitation};
 use core_people::{PersonId, PersonKind};
 use core_rows::store::View;
@@ -158,13 +157,7 @@ fn a_caller_people_read_refuses_is_refused_the_invitations_by_the_same_word() {
     lab.take_back(grant);
 
     let put_out = lab.let_in("PutOut", &[powers::READ]);
-    lab.owner(
-        PUT_OUT,
-        &PutOutArgs {
-            person: put_out.person,
-            how: PutOutHow::Remove,
-        },
-    );
+    lab.put_out(put_out.person);
 
     let stranger = Device::new(PersonId::of(&[b"stranger"]));
 

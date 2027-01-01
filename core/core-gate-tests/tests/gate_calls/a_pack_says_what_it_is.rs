@@ -264,48 +264,36 @@ fn a_marked_verb_alone_is_told_who_is_a_live_agent() {
     d.act_powers = [WIND, TURN].map(ActPowerDecl::open).to_vec();
     d.verb_marks = vec![(WIND, VerbMark::AsksLiveAgent)];
     let run = |run: Run| Ok(says(&run.core.person_is_live_agent(run.args())));
-    let select = move |_verb: &Name,
-                       _cx: &core_pack_api::ActContext,
-                       _view: &dyn core_rows::store::View,
-                       input: &[u8],
-                       pick: &dyn core_pack_api::PowerSelect| {
+    let pack = pack_with_select_power(d, run, |_, _, _, input, pick| {
         let frame: core_pack_api::ActInput = decode(input);
-        let who = decode(&frame.args);
-        if pick.person_is_live_agent(who) {
-            Ok(PowerRequirement::act_power())
+        Ok(if pick.person_is_live_agent(decode(&frame.args)) {
+            PowerRequirement::act_power()
         } else {
-            Ok(PowerRequirement::ordinary())
-        }
-    };
-    let mut lab = Lab::with_packs(vec![pack_with_select_power(d, run, select)]);
+            PowerRequirement::ordinary()
+        })
+    });
+    let mut lab = Lab::with_packs(vec![pack]);
     let scout = lab.let_in_agent("Scout", &[]).person.0;
     let mina = lab.let_in("Mina", &[WIND, TURN]);
-    let asked = [(WIND, scout), (WIND, mina.person.0), (TURN, scout)];
-    let told = asked.map(|(verb, who)| lab.read::<_, bool>(OWNER, verb, &who));
-    assert_eq!(told, [true, false, false]);
+    let cases = [
+        (WIND, scout, true),
+        (WIND, mina.person.0, false),
+        (TURN, scout, false),
+    ];
+    for (verb, who, expected) in &cases {
+        let live: bool = lab.read(OWNER, verb.clone(), who);
+        assert_eq!(live, *expected, "{verb} on {who}");
+    }
 
     lab.asks_first(mina.person, true);
     let mut seen = std::collections::BTreeSet::new();
-    let mut next_is_power = |lab: &mut Lab, verb: Name, arg: &core_base::fingerprint::Id| {
-        held(lab.call(&mina, verb, arg));
+    for (verb, who, expected) in cases {
+        held(lab.call(&mina, verb.clone(), &who));
         let ask = lab
             .asks(OWNER)
             .into_iter()
-            .find(|a| !seen.contains(&a.ask))
+            .find(|ask| seen.insert(ask.ask))
             .expect("new open ask");
-        seen.insert(ask.ask);
-        ask.opening.is_some()
-    };
-    assert!(
-        next_is_power(&mut lab, WIND, &scout),
-        "marked WIND on live agent must trigger act-power hold"
-    );
-    assert!(
-        !next_is_power(&mut lab, WIND, &mina.person.0),
-        "marked WIND on non-agent must stay on ordinary hold"
-    );
-    assert!(
-        !next_is_power(&mut lab, TURN, &scout),
-        "unmarked TURN on live agent must not see live-agent fact"
-    );
+        assert_eq!(ask.opening.is_some(), expected, "{verb} on {who}");
+    }
 }

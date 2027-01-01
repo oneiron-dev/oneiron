@@ -4,12 +4,9 @@ use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::MEMBER_ADD;
 use core_checkin::{Mode, Subject, Whom};
-use core_decls::grant::{powers, roles};
-use core_gate::core_body::part_b::people::{
-    ACCEPT, LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs,
-};
+use core_decls::grant::powers;
+use core_gate::core_body::part_b::people::ACCEPT;
 use core_pack_api::{ADMIT_AGENT, AdmitAgentArgs, AgentBrought, GrantAsked};
-use core_people::acts::PutOutHow;
 use core_people::{PersonId, PersonKind};
 
 const SCOUTS: Name = Name::new("scouts");
@@ -58,20 +55,12 @@ fn people_read_brought_by() {
     let mut all = vec![(agent, first), (remy.person, first), (sora, remy.person)];
     all.sort();
     assert_eq!(brought(&mut lab), all);
-    let put_out = |lab: &mut Lab, person| {
-        let how = PutOutHow::Remove;
-        lab.owner(PUT_OUT, &PutOutArgs { person, how });
-    };
-    put_out(&mut lab, sora);
+    lab.put_out(sora);
     assert!(!brought(&mut lab).iter().any(|(p, _)| *p == sora));
-    let back = LetBackInArgs {
-        person: sora,
-        role: roles::MEMBER,
-    };
-    lab.owner(LET_BACK_IN, &back);
+    lab.let_back_in_as_member(sora);
     assert_eq!(brought(&mut lab), all);
     // The inviter is put out: who they brought was still brought by them.
-    put_out(&mut lab, remy.person);
+    lab.put_out(remy.person);
     all.retain(|(p, _)| *p != remy.person);
     assert_eq!(brought(&mut lab), all);
 }

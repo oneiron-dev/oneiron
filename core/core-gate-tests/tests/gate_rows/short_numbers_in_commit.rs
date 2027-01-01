@@ -163,6 +163,12 @@ fn ten_posts_issue_short_numbers_in_ten_commits() {
         let put_by = [&token, &key_of(&name)].map(|key| rows.get(key).unwrap().stamp.basis);
         assert_eq!(put_by, [receipt.id.0; 2], "the turn's own commit gave it");
         assert!(receipt.changed.contains(&token));
+
+        // The receipt includes numbering work, but only the post's own rows inform its measure.
+        let measure = lab.gate.measure_for_receipt(&receipt.id).unwrap();
+        let sources: BTreeSet<_> = measure.dependencies.into_iter().map(|s| s.key).collect();
+        assert!(sources.contains(&key_of(&name)));
+        assert!(numbers(&lab.gate).keys().all(|key| !sources.contains(key)));
     }
     assert_eq!((lab.gate.seq(), given.len()), (before + 10, 10));
 
@@ -196,21 +202,6 @@ fn one_commit_numbers_all_that_its_rows_name() {
     let high = lab.rows().get(&RowKey::new(NUMBER, "tn")).unwrap();
     assert_eq!(high.read_in_form::<u64>().unwrap(), last + 3);
     assert_eq!(owed(&lab.gate).next(), None);
-}
-
-/// The numbers are the machine's own upkeep, in the commit of a post as at a tick. The receipt names them, for they
-/// changed; the measure of the post is taken over what the post wrote.
-#[test]
-fn a_posts_measure_is_taken_over_its_own_rows() {
-    let mut lab = talk();
-    let receipt = post(&mut lab, SAY, &["measured"]);
-    let measure = lab.gate.measure_for_receipt(&receipt.id).unwrap();
-    let sources = measure.dependencies.into_iter().map(|source| source.key);
-    let sources: BTreeSet<RowKey> = sources.collect();
-    let numbers: BTreeSet<RowKey> = numbers(&lab.gate).into_keys().collect();
-    assert!(receipt.changed.iter().any(|key| numbers.contains(key)));
-    assert!(sources.contains(&key_of("measured")));
-    assert!(sources.is_disjoint(&numbers));
 }
 
 /// A post whose commit the store refuses takes no number with it: the next one gets the number it would have had.

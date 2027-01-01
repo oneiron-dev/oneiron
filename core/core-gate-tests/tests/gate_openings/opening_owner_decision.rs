@@ -9,7 +9,6 @@ use core_decls::setting::Value;
 use core_gate::open::vault_place;
 use core_gate_read::opening::OpeningChoice::{ApproveAlways, ApproveOnce, Deny};
 use core_people::PersonKind;
-use core_people::acts::PutOutHow;
 use core_rows::store::{Batch, Draft, RowKey};
 use core_run::{SpawnParent, TABLE_SPAWN};
 
@@ -112,14 +111,11 @@ fn a_fork_of_the_asker_does_not_answer() {
 
 #[test]
 fn nothing_is_opened_for_a_person_who_was_put_out() {
-    use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs};
     let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     lab.asks_opening(&eve, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
     assert_eq!(asked.reach, Reach::Vault);
-    let how = PutOutHow::Remove;
-    let person = eve.person;
-    lab.owner(PUT_OUT, &PutOutArgs { person, how });
+    lab.put_out(eve.person);
     refused(lab.choose(OWNER, &asked, ApproveAlways));
     assert!(lab.gate.folded.grant.standing_of(&eve.holder()).is_empty());
 }

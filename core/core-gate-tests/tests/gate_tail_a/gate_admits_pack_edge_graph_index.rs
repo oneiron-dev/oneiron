@@ -340,25 +340,6 @@ fn assert_index(lab: &Lab, key: &RowKey, present: bool) {
     assert_eq!(rows.get(&reverse).is_some(), present, "{key:?}");
 }
 
-#[test]
-fn pack_edge_graph_index_traverses_one_and_two_hops() {
-    let mut lab = Lab::with_packs(vec![graph_pack()]);
-    let place = world("repo");
-    let chain: Chain = lab.read_at(OWNER, PUT_CHAIN, &(), place);
-    for key in [&chain.ab, &chain.bc] {
-        assert_index(&lab, key, true);
-    }
-    let [a, b, c] = [chain.a.0, chain.b.0, chain.c.0];
-    assert_eq!(
-        ids(&walk(&mut lab, OWNER, place, chain.a, 1)),
-        BTreeSet::from([a, b])
-    );
-    assert_eq!(
-        ids(&walk(&mut lab, OWNER, place, chain.a, 2)),
-        BTreeSet::from([a, b, c])
-    );
-}
-
 fn linked(lab: &mut Lab, place: Place) -> (EntityId, EntityId, RowKey) {
     let a: EntityId = lab.read_at(OWNER, PUT_NODE, &"A", place);
     let (b, edge) = lab.read_at(OWNER, PUT_NODE_AND_EDGE, &(a, "B", 1f32), place);
@@ -472,6 +453,10 @@ fn archiving_deleting_and_erasing_edges_removes_graph_index_entries() {
     let Chain { a, b, c, ab, bc } = lab.read_at(OWNER, PUT_CHAIN, &(), place);
     let all = BTreeSet::from([a.0, b.0, c.0]);
     let first = BTreeSet::from([a.0, b.0]);
+    for edge in [&ab, &bc] {
+        assert_index(&lab, edge, true);
+    }
+    assert_eq!(ids(&walk(&mut lab, OWNER, place, a, 1)), first);
     assert_eq!(ids(&walk(&mut lab, OWNER, place, a, 2)), all);
     for (verb, present, expected) in [
         (ARCHIVE_EDGE, false, &first),

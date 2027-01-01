@@ -29,6 +29,14 @@ struct Recording {
     seen: Mutex<Vec<String>>,
 }
 
+fn recording(space: Id) -> Arc<Recording> {
+    Arc::new(Recording {
+        space,
+        vector: Mutex::new(Some(vec![1.0, 0.0])),
+        seen: Mutex::default(),
+    })
+}
+
 impl Embedder for Recording {
     fn embed(&self, text: &str) -> Option<Vec<f32>> {
         self.seen.lock().unwrap().push(text.into());
@@ -92,11 +100,7 @@ struct Indexed {
 
 impl Indexed {
     fn new(space: Id) -> Indexed {
-        let embedder = Arc::new(Recording {
-            space,
-            vector: Mutex::new(Some(vec![1.0, 0.0])),
-            seen: Mutex::default(),
-        });
+        let embedder = recording(space);
         let installed = embedder.clone();
         let ports = move || Ports {
             embedder: Some(installed.clone()),
@@ -164,7 +168,7 @@ fn index_uses_only_a_bound_embedder() {
 
     // Not bound: another embedder than the installed one, another port, a path that reaches outside, another place.
     let home = vault.at_home();
-    let another = Indexed::new(unnamed_space()).embedder;
+    let another = recording(unnamed_space());
     let link = vault.lab.model_link(home.clone(), ChannelKind::InProcess);
     assert!(!vault.lab.gate.bind_index_embedder(another, link));
     let mut other_port = home.clone();

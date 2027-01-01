@@ -35,7 +35,10 @@ use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER, TAKE_BACK};
 use core_gate::core_body::part_b::machine::{
     NAME_AGENT, REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
 };
-use core_gate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
+use core_gate::core_body::part_b::people::{
+    ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited, LET_BACK_IN, LetBackInArgs, PUT_OUT,
+    PutOutArgs,
+};
 use core_gate::core_body::part_b::replica::EXPORT;
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::{TickBudget, TickReport};
@@ -722,6 +725,16 @@ impl Lab {
         let invitation = invited.invitation;
         done(self.call(who, ACCEPT, &InvitationArgs { invitation }));
         invited.person
+    }
+
+    pub(crate) fn put_out(&mut self, person: PersonId) {
+        let how = core_people::acts::PutOutHow::Remove;
+        self.owner(PUT_OUT, &PutOutArgs { person, how });
+    }
+
+    pub(crate) fn let_back_in_as_member(&mut self, person: PersonId) {
+        let role = core_decls::grant::roles::MEMBER;
+        self.owner(LET_BACK_IN, &LetBackInArgs { person, role });
     }
 
     /// The Owner's Grant of these powers over the whole vault.

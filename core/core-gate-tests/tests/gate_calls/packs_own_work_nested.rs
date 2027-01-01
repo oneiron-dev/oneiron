@@ -274,7 +274,6 @@ fn mixed_scope_memory_read_and_search_hide_sealed_and_vault_doc_ops() {
     use core_pack_api::ShownTo;
     use core_rows::memory::{EntityBody, Source, TABLE_ENTITY};
     use core_rows::scope::level;
-    use core_rows::store::{DocumentForm, KindDecl, Shape};
 
     const H6_PACK: Name = Name::new("h6_reader");
     const H6_DOC: Name = Name::new("h6_reader.doc");
@@ -282,15 +281,7 @@ fn mixed_scope_memory_read_and_search_hide_sealed_and_vault_doc_ops() {
     const H6_SEARCH: Name = Name::new("h6_reader.nested_search");
 
     let mut decl = declared(H6_PACK, &[H6_READ, H6_SEARCH]);
-    let mut doc = KindDecl::new(
-        H6_DOC,
-        TABLE_ENTITY,
-        Shape::Entity {
-            document: Some(DocumentForm::Text),
-        },
-    );
-    doc.indexed.words = true;
-    decl.kinds.push(doc);
+    decl.kinds.push(text_kind(H6_DOC));
     for verb in &mut decl.verbs {
         verb.shows_to = ShownTo::Input {
             people: true,
@@ -313,22 +304,12 @@ fn mixed_scope_memory_read_and_search_hide_sealed_and_vault_doc_ops() {
     });
     let mut lab = Lab::with_packs(vec![pack]);
     let vault_world = core_gate::open::vault_place();
-    let (_project_id, project) = lab.start_project("H6 Project", None);
+    let (_, project) = lab.start_project("H6 Project", None);
 
     // Project-only member: holds READ and the two pack read verbs at `project` alone (not vault-wide, not sealed).
     let local = lab.let_in("local_h6", &[]);
     lab.give_at(local.holder(), &[powers::READ, H6_READ, H6_SEARCH], project);
-    let room: Id = lab
-        .rows()
-        .scan(&core_scope::TABLE_ROOM, b"")
-        .into_iter()
-        .find_map(|(_, row)| {
-            core_scope::room::RoomRoster::from_bytes(&row.body)
-                .ok()
-                .filter(|r| *r.place() == project)
-                .map(|r| r.room())
-        })
-        .unwrap_or_else(|| lab.read_at(OWNER, MAKE_ROOM, &Nothing, project));
+    let room: Id = lab.read_at(OWNER, MAKE_ROOM, &Nothing, project);
     done(lab.call_at(
         OWNER,
         ADD_TO_ROOM,
