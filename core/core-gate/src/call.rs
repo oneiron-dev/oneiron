@@ -248,18 +248,6 @@ pub mod words {
     }
 }
 
-/// The words of this module, for `tables::gate_word_lists` (see `NOTES-J1.md`, "For the owners").
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"
-    )
-)]
-pub(crate) fn words() -> Vec<Name> {
-    words::words()
-}
-
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
