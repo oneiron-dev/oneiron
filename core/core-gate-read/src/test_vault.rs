@@ -210,6 +210,21 @@ pub(crate) fn project_draft(project: ProjectId, place: Place, parents: Vec<Proje
     )
 }
 
+pub(crate) fn delete_mark(row: &RowKey, kind: Name, place: Place, at: u64) -> Draft {
+    let mark = core_memory::Mark::Deleted {
+        at: Moment(at),
+        by_retention: false,
+        parts: vec![],
+        kind: Some(kind),
+    };
+    Draft::of(
+        core_memory::mark_key_of(row),
+        core_memory::shapes::KIND_DELETE_MARK,
+        place,
+        &mark,
+    )
+}
+
 pub(crate) fn held(key: &RowKey, place: Place, names: &[&str]) -> Draft {
     let mut named: Vec<_> = names.iter().map(|name| Holder::Person(id(name))).collect();
     named.sort();
@@ -222,6 +237,28 @@ pub(crate) fn held(key: &RowKey, place: Place, names: &[&str]) -> Draft {
 }
 
 impl Vault {
+    pub(crate) fn put_word(&mut self, kind: Name, at: u64, record: NewRecord) -> RowKey {
+        let mut cx = context(at);
+        cx.writer.id = id("author");
+        let decl = self.tables.kinds.get(&kind).unwrap();
+        let (rid, batch) =
+            core_memory::put_record(&self.store.snapshot(), decl, &cx, record).unwrap();
+        self.apply_as(cx.writer.id, batch, at);
+        RowKey::by_id(TABLE_RECORD, rid.0)
+    }
+
+    pub(crate) fn notes_view(&self, caller: Option<&str>, floor: u8) -> NarrowedView {
+        let reader = |name| person(name, &[world("a")], floor);
+        let pack = reader("notes-pack");
+        match caller {
+            None => view(self, pack).with_packs_on_the_way(&[true]),
+            Some(who) => {
+                NarrowedView::new(&read(self), BodyOf::Pack(NOTES), reader(who), vec![pack])
+                    .with_packs_on_the_way(&[false, true])
+            }
+        }
+    }
+
     pub(crate) fn note(&self, place: Place, level: u8, text: &str) -> NewRecord {
         NewRecord {
             place,

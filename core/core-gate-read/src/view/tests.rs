@@ -382,22 +382,9 @@ fn restoring_an_archived_and_deleted_page_requires_both_tombstones() {
     let text = "restored document body";
     let page = v.page("archived", a, Some(text), 10);
     let (archive, carried) = v.archive_page(page, 20);
-    let mark = core_memory::mark_key_of(&entity_key(page));
-    let deleted = core_memory::Mark::Deleted {
-        at: Moment(21),
-        by_retention: false,
-        parts: vec![],
-        kind: Some(PAGE),
-    };
-    v.apply(
-        Batch::new().put(Draft::of(
-            mark.clone(),
-            core_memory::shapes::KIND_DELETE_MARK,
-            w,
-            &deleted,
-        )),
-        21,
-    );
+    let deleted = delete_mark(&entity_key(page), PAGE, w, 21);
+    let mark = deleted.key.clone();
+    v.apply(Batch::new().put(deleted), 21);
     for key in [&archive, &mark] {
         assert!(v.store.snapshot().get(key).is_some());
     }
@@ -541,22 +528,9 @@ fn nested_probes_apply_tombstones_restores_and_reader_changes_without_serving_a_
         core_memory::archive(&v.store.snapshot(), &context(10), &archived).unwrap(),
         20,
     );
-    let mark = core_memory::mark_key_of(&marked);
-    let deleted = core_memory::Mark::Deleted {
-        at: Moment(21),
-        by_retention: false,
-        parts: vec![],
-        kind: Some(NOTE),
-    };
-    v.apply(
-        Batch::new().put(Draft::of(
-            mark.clone(),
-            core_memory::shapes::KIND_DELETE_MARK,
-            w,
-            &deleted,
-        )),
-        21,
-    );
+    let deleted = delete_mark(&marked, NOTE, w, 21);
+    let mark = deleted.key.clone();
+    v.apply(Batch::new().put(deleted), 21);
     let restore = Batch::new()
         .delete(core_memory::archive_key_of(&archived))
         .delete(mark);
@@ -881,22 +855,6 @@ fn kept_sum_key_separates_core_every_reader_and_packs_on_the_way() {
     }
 }
 
-#[test]
-fn nested_weighs_preserve_outer_depth_and_recover_after_an_extra_end() {
-    let mut v = vault();
-    let key = v.record(world("a"), level::PUBLIC, "weighed");
-    let view = v.core(owner());
-    assert!(!view.weighs(true));
-    assert!(view.weighs(true));
-    assert!(view.weighs(false));
-    view.get(&key).unwrap();
-    assert!(view.weighed().contains(&key));
-    assert!(view.weighs(false));
-    assert!(!view.weighs(false));
-    view.get(&key).unwrap();
-    assert!(view.weighed().is_empty());
-}
-
 fn clock_rows(v: &mut Vault, origin: Vec<u8>, when: u64) -> (RowKey, RowKey) {
     let home = world("home");
     let entity = core_memory::entity_id(&PAGE, &origin);
@@ -1083,17 +1041,27 @@ fn a_reverse_lineage_walk_records_the_scan_but_only_a_direct_read_uses_the_side_
     let source = v.record(here, level::PRIVATE, "report");
     let note = v.record(here, level::PRIVATE, "summary");
     let base = v.store.snapshot();
-    let lineage = core_memory::lineage_for(&base, &[source]).unwrap();
+    let lineage = core_memory::lineage_for(&base, std::slice::from_ref(&source)).unwrap();
     let side = lineage_draft(&note, here, &lineage);
     let key = side.key.clone();
 
     v.apply(Batch::new().put(side), 50);
     let act = v.core(owner());
+    assert!(!act.weighs(true));
+    assert!(act.weighs(true));
+    assert!(act.weighs(false));
+    act.get(&source).unwrap();
+    assert!(act.weighed().contains(&source));
+    assert!(act.weighs(false));
+    assert!(!act.weighs(false));
+    act.get(&source).unwrap();
+    assert!(act.weighed().is_empty());
+
     let walk = || core_memory::lineage::written_from(&act, &note);
     assert!(walk().is_empty());
     assert!(act.served().iter().any(|row| row.key == key));
     assert!(act.weighed().contains(&key));
-    assert!(act.get(&key).is_some());
+    act.get(&key).unwrap();
     assert!(walk().is_empty());
     assert!(!act.weighed().contains(&key));
 }
@@ -1602,27 +1570,21 @@ fn no_index_entry_is_given_for_a_row_whose_lineage_no_longer_reads_or_that_is_he
 #[test]
 fn get_as_pack_if_denies_another_packs_own_job_on_held_rows() {
     let mut v = vault();
-    let key = v.record(world("a"), level::PRIVATE, "secret");
+    let here = world("a");
+    let key = v.record(here, level::PRIVATE, "secret");
 
     v.apply(Batch::new().put(v.readers(&key, &["ada"])), 50);
     let readers = Readers::named([id("ada")]);
-    let other_job = NarrowedView::new(
-        &read(&v),
-        BodyOf::Pack(OTHER_PACK),
-        person("other-pack", &[world("a")], level::PRIVATE),
-        Vec::new(),
-    )
-    .with_packs_on_the_way(&[true]);
+    let other = |name| {
+        let reader = person(name, &[here], level::PRIVATE);
+        NarrowedView::new(&read(&v), BodyOf::Pack(OTHER_PACK), reader, vec![])
+    };
+    let other_job = other("other-pack").with_packs_on_the_way(&[true]);
     assert!(other_job.get_as_pack_if(&NOTES, &key, |_| true).is_none());
     assert!(other_job.served().is_empty());
     assert!(!other_job.held_from_helper());
 
-    let ada = NarrowedView::new(
-        &read(&v),
-        BodyOf::Pack(OTHER_PACK),
-        person("ada", &[world("a")], level::PRIVATE),
-        Vec::new(),
-    );
+    let ada = other("ada");
     assert!(ada.get_as_pack_if(&NOTES, &key, |_| true).is_some());
     assert_eq!(ada.served_floor(), Some(readers));
     assert!(ada.held_from_helper());
@@ -1633,73 +1595,37 @@ fn reader_lists_on_index_entries_follow_the_target_pack_and_its_caller() {
     let mut v = vault();
     let w = world("a");
     let own = v.record(w, level::PUBLIC, "notes row");
-    let other_kind = v.tables.kinds.get(&OTHER_NOTE).unwrap();
-    let mut cx = context(20);
-    cx.writer.id = id("alice");
-    let (other, batch) = core_memory::put_record(
-        &v.store.snapshot(),
-        other_kind,
-        &cx,
-        v.note(w, level::PUBLIC, "other row"),
-    )
-    .unwrap();
-    v.apply_as(id("alice"), batch, 20);
-    let other = RowKey::by_id(TABLE_RECORD, other.0);
+    let other = v.put_word(OTHER_NOTE, 20, v.note(w, level::PUBLIC, "other row"));
     let index = |row| RowKey::new(ix::TABLE_ROW, ix::encode_row_key(row));
     let ours = index(&own);
     let theirs = index(&other);
     v.apply(
         Batch::new()
-            .put(v.readers(&ours, &["alice"]))
-            .put(v.readers(&theirs, &["alice"])),
+            .put(v.readers(&ours, &["author"]))
+            .put(v.readers(&theirs, &["author"])),
         30,
     );
 
-    let reader = |name| person(name, &[w], level::RESTRICTED);
-    let own_job = |v: &Vault| view(v, reader("notes-pack")).with_packs_on_the_way(&[true]);
-    let caller = |v: &Vault, name| {
-        NarrowedView::new(
-            &read(v),
-            BodyOf::Pack(NOTES),
-            reader(name),
-            vec![reader("notes-pack")],
-        )
-        .with_packs_on_the_way(&[false, true])
-    };
-    assert!(own_job(&v).get(&ours).is_some());
-    assert!(own_job(&v).get(&theirs).is_none());
-    assert!(caller(&v, "alice").get(&ours).is_some());
-    assert!(caller(&v, "bob").get(&ours).is_none());
-    assert!(view(&v, reader("bob")).get(&ours).is_none());
+    let bob = || person("bob", &[w], level::RESTRICTED);
+    for (caller, key, allowed) in [
+        (None, &ours, true),
+        (None, &theirs, false),
+        (Some("author"), &ours, true),
+        (Some("bob"), &ours, false),
+    ] {
+        let act = v.notes_view(caller, level::RESTRICTED);
+        assert_eq!(act.get(key).is_some(), allowed, "{caller:?} {key:?}");
+    }
+    assert!(view(&v, bob()).get(&ours).is_none());
 
-    v.apply(Batch::new().put(v.readers(&own, &["alice"])), 40);
+    v.apply(Batch::new().put(v.readers(&own, &["author"])), 40);
     for cv in [
-        own_job(&v),
-        caller(&v, "alice"),
+        v.notes_view(None, level::RESTRICTED),
+        v.notes_view(Some("author"), level::RESTRICTED),
         view(&v, owner()),
-        view(&v, reader("bob")),
+        view(&v, bob()),
     ] {
         assert!(cv.get(&ours).is_none());
-    }
-}
-
-#[test]
-fn held_plain_rows_require_their_sources_even_for_a_named_holder() {
-    let mut v = vault();
-    let (w, a, b) = projects();
-    for (name, source_at, allowed) in [("shown", a, true), ("withheld", b, false)] {
-        let source = v.record(source_at, level::PUBLIC, name);
-        let key = RowKey::by_id(PLAIN_TABLE, id(name));
-        let line = lineage([(source, seen(source_at))]);
-        v.apply(
-            Batch::new()
-                .put(raw(&key, PLAIN_UNDECL, w))
-                .put(held(&key, w, &["bob"]))
-                .put(lineage_draft(&key, w, &line)),
-            50,
-        );
-        let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
-        assert_eq!(!cv.callers_value(&key).unwrap().sights.is_empty(), allowed);
     }
 }
 
@@ -1716,6 +1642,17 @@ fn plain_rows_postings_and_inventory_entries_require_every_source() {
         RowKey::by_id(TABLE_RECORD, id("missing")),
         SourceMark::Unknown,
     );
+    for (name, source, allowed) in [("shown", &local, true), ("withheld", &excluded, false)] {
+        let key = RowKey::by_id(PLAIN_TABLE, id(name));
+        let line = lineage([source.clone()]);
+        let batch = Batch::new()
+            .put(raw(&key, PLAIN_UNDECL, w))
+            .put(held(&key, w, &["bob"]))
+            .put(lineage_draft(&key, w, &line));
+        v.apply(batch, 50);
+        let cv = v.core(narrowed_world_reader("bob", w, vec![b]));
+        assert_eq!(!cv.callers_value(&key).unwrap().sights.is_empty(), allowed);
+    }
     for (name, place, sources, allowed) in [
         ("outside", b, vec![&remote], false),
         ("mixed", a, vec![&excluded, &remote], false),

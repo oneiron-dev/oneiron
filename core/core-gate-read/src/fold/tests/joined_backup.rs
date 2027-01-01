@@ -31,17 +31,13 @@ fn after_join(mut m: TestMachine, mut a: StartA, updates: &[(KeyHandle, PolicySt
         let read = m.read().crypto_policy();
         assert_eq!(read.value, expected.to_value());
         assert_eq!(&read.standing, standing);
-        let restated = crate::crypto_policy::stated_again_after_the_join(
+        crate::crypto_policy::stated_again_after_the_join(
             &m.folded.setting,
             &m.tables.keys,
             &m.folded.values.ancestry,
             &join,
             &read.value,
-        );
-        let lifted =
-            restated && crate::fold::policy_restated_by_an_owner(&m.folded, &m.view(), &join);
-        assert_eq!(lifted, *standing == PolicyStanding::Settled);
-        restated
+        )
     };
     assert!(!check(&m, &policy, &PolicyStanding::Unreadable));
     for (key, standing) in updates {

@@ -363,13 +363,7 @@ fn p07_circle_edit_with_project_scoped_setting_grant_counts_in_fold() {
     assert_eq!(s.m.take(&empty), FoldOutcome::Counted);
     row(&s, &normal, second, None);
     let forged = edit(&mut s, carol, y, &normal, second, 7, vec![]);
-    assert_eq!(s.m.take(&forged), FoldOutcome::Refused);
-    assert_eq!(
-        log::verdict(&s.m.view(), &forged.id()),
-        Some(Verdict::CountsForNothing(
-            core_setting::words::PLACE_NOT_ADMITTED
-        ))
-    );
+    s.m.refuses(&forged, core_setting::words::PLACE_NOT_ADMITTED);
 
     let empty = edit(&mut s, bob, x, &risky, first, 3, vec![]);
     assert_eq!(s.m.take(&empty), FoldOutcome::Counted);

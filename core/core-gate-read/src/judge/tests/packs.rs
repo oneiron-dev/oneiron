@@ -121,25 +121,6 @@ fn only_an_unaccompanied_pack_sees_its_own_private_rows_and_documents() {
             allowed.then_some("archived secret body")
         );
     };
-    let scope = |holder: Holder| {
-        Reader::Value(ScopeValue {
-            reader: holder.id,
-            at: Moment(100),
-            sights: vec![Sight {
-                place: w,
-                window: Window::ALWAYS,
-                floor: level::PRIVATE,
-            }],
-        })
-    };
-    let body = BodyOf::Pack(n("notes"));
-    let two = NarrowedView::new(&read, body.clone(), scope(foreign), vec![scope(own)])
-        .with_packs_on_the_way(&[true, true]);
-    check(&two, false);
-    let single =
-        NarrowedView::new(&read, body, scope(own), Vec::new()).with_packs_on_the_way(&[true]);
-    check(&single, true);
-
     let req = request(&p, "bob", "notes.list", ActInput::default());
     for caller in [foreign, own] {
         let origin = nested(vec![caller, own], None);

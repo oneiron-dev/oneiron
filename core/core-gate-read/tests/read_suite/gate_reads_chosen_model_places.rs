@@ -138,6 +138,57 @@ fn gate_reads_chosen_model_places() {
 }
 
 #[test]
+fn work_vector_route_previews_and_reads_for_exact_external_target() {
+    use core_memory::index::WORK_VECTOR;
+    use core_scope::route::Carry;
+
+    let mut bench = Bench::new();
+    let a = world("permitted");
+    let b = world("unlisted");
+    let service = Endpoint {
+        server: None,
+        ..endpoint()
+    };
+    let target = model_routes::target(&WORK_VECTOR, &service);
+    let other = model_routes::target(
+        &WORK_VECTOR,
+        &Endpoint {
+            host: "other.example.test",
+            ..service
+        },
+    );
+    let (map, _) =
+        model_routes::preview(&empty(), &WORK_VECTOR, target, &[(a, None)], &[]).unwrap();
+    bench.set(map);
+
+    let read = |id| {
+        model_routes::read(
+            &bench.rows(),
+            &bench.tables,
+            &WORK_VECTOR,
+            Destination::External(id),
+            &[a, b],
+        )
+    };
+    let (route, rev) = read(target);
+    assert!(rev.is_some());
+    assert_eq!(
+        route.carries,
+        [Carry {
+            bound: a,
+            floor: PRIVATE
+        }]
+    );
+    assert!(route.may_carry(&a, PRIVATE));
+    assert!(!route.may_carry(&a, SENSITIVE));
+    assert!(!route.may_carry(&b, PUBLIC));
+
+    let (wrong, rev) = read(other);
+    assert!(wrong.carries.is_empty());
+    assert!(rev.is_none());
+}
+
+#[test]
 fn a_target_is_one_exact_endpoint() {
     let changes: [fn(&mut Endpoint); 13] = [
         |_| (),

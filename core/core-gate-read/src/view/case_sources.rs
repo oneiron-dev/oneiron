@@ -669,20 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn sticky_exclusions_persist_after_row_deletion() {
-        let source = plain("sticky");
-        let initial = scan_snapshot(&snapshot(cut("cut", &source)));
-        assert!(!initial.incomplete);
-        let filter = CaseSourcesFilter {
-            sticky_excluded: initial.excluded,
-            fail_closed: false,
-        };
-        let (empty, _) = Store::open_in_memory();
-        let eff = evaluate(&filter, &empty.snapshot());
-        assert!(eff.blocks_row(&BodyOf::Pack(Name::new("holder")), &source, None));
-    }
-
-    #[test]
     fn erased_case_with_mark_is_complete_while_absent_case_without_mark_fails_closed() {
         let source = RowKey::by_id(Name::new("memory.record"), id("kept"));
         let rows = [cohort("cut", HeldOut, true, false, 2), case("cut", &source)];
@@ -715,6 +701,9 @@ mod tests {
             sticky_excluded: first.excluded,
             fail_closed: false,
         };
+        let (empty, _) = Store::open_in_memory();
+        let removed = evaluate(&sticky, &empty.snapshot());
+        assert!(removed.blocks_row(&BodyOf::Pack(Name::new("holder")), &a, None));
         let [header, member] = cut("new", &b);
         apply(
             &mut writer,

@@ -410,12 +410,9 @@ fn active_descriptors_exclude_inactive_packs_and_malformed_keys_and_expose_via_c
     let beta = pack_decl("beta", "beta.do_thing");
     let mut b = Bench::new(&[alpha.clone(), beta.clone()]);
 
-    let active: Vec<Name> =
-        b.m.folded
-            .active_act_power_descriptors(&b.m.tables)
-            .map(|d| d.verb().clone())
-            .collect();
-    assert_eq!(active, vec![Name::new("machine.set_name")]);
+    let active = |b: &Bench| b.m.folded.active_act_power_descriptors(&b.m.tables);
+    let names = |b: &Bench| active(b).map(|d| d.verb().clone()).collect::<Vec<_>>();
+    assert_eq!(names(&b), [Name::new("machine.set_name")]);
 
     for pack in [&alpha, &beta] {
         let (_, batch) = core_pack::install_given(&b.m.view(), pack, false, world()).unwrap();
@@ -425,16 +422,6 @@ fn active_descriptors_exclude_inactive_packs_and_malformed_keys_and_expose_via_c
     b.m.seed(off);
     let snapshot = b.m.view();
     b.m.folded.refresh_active_catalogue(&snapshot, &b.m.tables);
-    let active2: Vec<Name> =
-        b.m.folded
-            .active_act_power_descriptors(&b.m.tables)
-            .map(|d| d.verb().clone())
-            .collect();
-    assert_eq!(
-        active2,
-        vec![Name::new("alpha.do_thing"), Name::new("machine.set_name")]
-    );
-
     let facts = CoreFacts {
         folded: &b.m.folded,
         tables: &b.m.tables,
@@ -457,12 +444,11 @@ fn active_descriptors_exclude_inactive_packs_and_malformed_keys_and_expose_via_c
         heard_rows: None,
         person_labels_of: &|_| None,
     };
-    let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
-    let from_folded: Vec<ActPowerDescriptor> =
-        b.m.folded
-            .active_act_power_descriptors(&b.m.tables)
-            .collect();
-    assert_eq!(from_facts, from_folded);
+    assert_eq!(
+        names(&b),
+        [Name::new("alpha.do_thing"), Name::new("machine.set_name")]
+    );
+    assert!(facts.active_act_power_descriptors().eq(active(&b)));
 }
 
 #[test]

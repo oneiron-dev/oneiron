@@ -2,7 +2,6 @@
 //! after changes that do not rewrite a single word entry.
 use crate::test_vault::*;
 use crate::view::{BodyOf, NarrowedView, Reader};
-use core_base::register::Name;
 use core_memory::{DeleteCause, Lineage, SourceMark, index as ix, narrowed};
 use core_rows::memory::{
     Hit, KIND_LINEAGE, MemoryCalls, NewRecord, Query, TABLE_RECORD, WordCorpusStats,
@@ -23,18 +22,6 @@ fn place() -> Place {
     world("a")
 }
 
-impl Vault {
-    fn put_word(&mut self, kind: Name, at: u64, record: NewRecord) -> RowKey {
-        let mut cx = context(at);
-        cx.writer.id = id("author");
-        let decl = self.tables.kinds.get(&kind).unwrap();
-        let (rid, batch) =
-            core_memory::put_record(&self.store.snapshot(), decl, &cx, record).unwrap();
-        self.apply_as(cx.writer.id, batch, at);
-        RowKey::by_id(TABLE_RECORD, rid.0)
-    }
-}
-
 const RECENT: Window = Window {
     from: Some(Moment(20)),
     until: None,
@@ -47,11 +34,17 @@ fn corpus_stats_use_packed_postings_for_the_owner_and_a_restricted_reader() {
         project: Axis::One(id("orchard")),
         ..place()
     };
-    for (at, p, text) in [
-        (10, place(), "alder secret"),
-        (30, project, "alder tree"),
-        (40, project, "cedar"),
-    ] {
+    v.put_word(NOTE, 10, v.note(place(), level::PUBLIC, "alder secret"));
+    let door = view(&v, outside(Window::ALWAYS));
+    let later = view(&v, outside(RECENT));
+    let got = door
+        .memory()
+        .word_corpus_stats(&later, &[], &[], &["secret".into()])
+        .unwrap();
+    assert_eq!(got.documents, 0);
+    assert_eq!(got.term_df["secret"], 0);
+
+    for (at, p, text) in [(30, project, "alder tree"), (40, project, "cedar")] {
         v.put_word(NOTE, at, v.note(p, level::PUBLIC, text));
     }
     let terms = ["alder", "alder tree", "secret"].map(String::from);
@@ -112,20 +105,6 @@ fn corpus_stats_for_multiple_judges_exclude_held_rows_without_serving_candidates
     assert_eq!(got.term_df["alder"], 1);
     assert_eq!(got.term_df["secret"], 0);
     assert_eq!(got.term_df["alder secret"], 0);
-}
-
-#[test]
-fn corpus_stats_with_another_view_cannot_use_the_doors_wider_index() {
-    let mut v = vault();
-    v.put_word(NOTE, 10, v.note(place(), level::PUBLIC, "alder secret"));
-    let door = view(&v, outside(Window::ALWAYS));
-    let later = view(&v, outside(RECENT));
-    let got = door
-        .memory()
-        .word_corpus_stats(&later, &[], &[], &["secret".into()])
-        .unwrap();
-    assert_eq!(got.documents, 0);
-    assert_eq!(got.term_df["secret"], 0);
 }
 
 fn query() -> Query {

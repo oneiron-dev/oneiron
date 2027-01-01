@@ -478,16 +478,7 @@ fn two_projects(db: &mut TestStore, p: &People, area: Place) -> [(ProjectId, Pla
 fn live_delegation_limit_controls_ordinary_and_setting_answers_and_both_ladders() {
     use core_checkin::{Author, ModeRow, ModeRowId, Subject, Whom};
     let area = world("b");
-    let mut work = VerbDecl::write(
-        n("notes.write"),
-        n("notes.text"),
-        n("notes.done"),
-        classes::REVERSIBLE_WORK,
-        Undo::ByVerb {
-            verb: n("notes.write"),
-        },
-        &[n("notes.keep")],
-    );
+    let mut work = notes_write();
     work.power = powers::WORK;
     for expected_role in [None, Some(roles::STEWARD)] {
         let setting = expected_role.is_some();

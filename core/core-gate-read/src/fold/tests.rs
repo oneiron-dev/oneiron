@@ -246,7 +246,7 @@ impl TestMachine {
 }
 
 pub(crate) struct Signers {
-    pub(super) ks: Keystore,
+    pub(crate) ks: Keystore,
     pub(super) seq: BTreeMap<PublicKey, u64>,
 }
 
@@ -341,7 +341,7 @@ impl Signers {
         SignedAct::sign(body, &self.ks, key).unwrap()
     }
 
-    pub(super) fn sign(
+    pub(crate) fn sign(
         &mut self,
         key: &KeyHandle,
         vault: VaultId,
@@ -386,6 +386,15 @@ pub(crate) fn start_a(m: &TestMachine) -> StartA {
 }
 
 fn rooted_chain(m: &TestMachine, by: RootedBy) -> StartA {
+    let rows = core_people::person::part_from_rows(&m.view());
+    rooting_acts(&rows, first_person(), by)
+}
+
+pub(crate) fn rooting_acts(
+    rows: &core_people::PeoplePart,
+    first: PersonId,
+    by: RootedBy,
+) -> StartA {
     let nonce = match by {
         RootedBy::OwnerKey => [3; 32],
         RootedBy::OurHost => [4; 32],
@@ -395,13 +404,11 @@ fn rooted_chain(m: &TestMachine, by: RootedBy) -> StartA {
     let (recovery, recovery_pub) = s.key();
     let (kit, kit_pub) = s.key();
     let (machine_key, _) = s.key();
-    let first = first_person();
     let body = core_vault::start::first_act_body(owner_pub, nonce, by, Moment(1));
     let first_act = SignedAct::sign(body, &s.ks, &owner).expect("the first act is signed");
     s.seq.insert(owner_pub, 1);
     let vault = vault_id_of(&first_act);
-    let rows = core_people::person::part_from_rows(&m.view());
-    let admit = core_people::person::rooting_admissions(&rows).remove(0);
+    let admit = core_people::person::rooting_admissions(rows).remove(0);
     let grants = grant_payload(&FirstGrants {
         first_person: first,
         defaults: vec![],
@@ -412,12 +419,12 @@ fn rooted_chain(m: &TestMachine, by: RootedBy) -> StartA {
         (grant_kinds::FIRST_GRANTS, grants),
     ];
     if by == RootedBy::OwnerKey {
-        let enrol = core_people::keys::enrol_key(&rows, first, owner_pub, KeyClass::Device, None)
+        let enrol = core_people::keys::enrol_key(rows, first, owner_pub, KeyClass::Device, None)
             .expect("enrol");
         let possession = s.possession(&recovery, vault, first, KeyClass::RecoveryRoot);
 
         let root = core_people::keys::set_recovery_root_keys(
-            &rows,
+            rows,
             first,
             recovery_pub,
             Some(kit_pub),
@@ -563,7 +570,7 @@ fn rooted(tables: &Arc<Tables>) -> (TestMachine, StartA) {
     (m, a)
 }
 
-pub(super) fn admission(person: PersonId, kind: PersonKind) -> Vec<u8> {
+pub(crate) fn admission(person: PersonId, kind: PersonKind) -> Vec<u8> {
     bytes(&Admitted {
         person,
         kind,
@@ -974,15 +981,8 @@ fn a_give_by_someone_without_the_power_is_kept_in_the_log_and_counts_for_nothing
         grant_kinds::GIVE,
         give_payload(Holder::person(first), powers::READ),
     );
-    assert_eq!(m.take(&give), FoldOutcome::Refused);
-    let v = m.view();
-    assert!(log::in_log(&v, &give.id()));
-    assert_eq!(
-        log::verdict(&v, &give.id()),
-        Some(Verdict::CountsForNothing(
-            core_grant::words::GIVER_LACKS_POWER
-        ))
-    );
+    m.refuses(&give, core_grant::words::GIVER_LACKS_POWER);
+    assert!(log::in_log(&m.view(), &give.id()));
     assert_eq!(m.folded.grant, before);
     assert_eq!(m.folded.order().last(), Some(&give.id()));
 }
@@ -1605,11 +1605,7 @@ fn t2_two_keys_of_one_person_that_remove_each_other_at_the_same_moment_both_end(
     for key in [&k2, &k3] {
         let (_, k_pub, enrol) = enrolment(&mut a, p2);
         let late = a.s.next(&m, key, a.vault, KIND_KEY_ENROLLED, enrol);
-        assert_eq!(m.take(&late), FoldOutcome::Refused);
-        assert_eq!(
-            m.verdict(late.id()),
-            Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING)
-        );
+        m.refuses(&late, SIGNER_WITHOUT_STANDING);
         assert_eq!(m.folded.people.person_of_key(&k_pub), None);
     }
 }
@@ -1906,10 +1902,8 @@ fn removing_the_home_machine_counts_for_nothing_while_the_risky_setting_is_off()
     );
     m.take(&removal);
     assert_eq!(
-        log::verdict(&m.view(), &removal.id()),
-        Some(Verdict::CountsForNothing(
-            core_machine::words::LAST_FULL_COPY
-        ))
+        m.verdict(removal.id()),
+        Verdict::CountsForNothing(core_machine::words::LAST_FULL_COPY)
     );
     assert!(m.folded.machine.is_in(&home));
 }

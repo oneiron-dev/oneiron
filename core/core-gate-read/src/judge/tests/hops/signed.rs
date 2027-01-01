@@ -1,12 +1,10 @@
 use super::*;
+use crate::fold::tests::{StartA, admission, enrolment, rooting_acts};
 
 struct SignedVault {
     db: TestStore,
     folded: Folded,
-    ks: Keystore,
-    seq: BTreeMap<core_secret::PublicKey, u64>,
-    vault: core_vault::VaultId,
-    owner_key: KeyHandle,
+    start: StartA,
     w_b: Place,
     parent_pid: ProjectId,
     child_pid: ProjectId,
@@ -16,12 +14,9 @@ struct SignedVault {
 
 impl SignedVault {
     fn new(tag_prefix: &str) -> (Self, Delegates) {
-        use core_people::acts::{
-            Admitted, KIND_KEY_ENROLLED, KIND_PERSON_ADMITTED, KeyClass, KeyEnrolment,
-            PURPOSE_KEY_POSSESSION, possession_message,
-        };
+        use core_people::acts::{KIND_KEY_ENROLLED, KIND_PERSON_ADMITTED};
         use core_project::{Revision, RevisionKind, SignedRevision, Slice};
-        use core_vault::{RootedBy, vault_id_of};
+        use core_vault::RootedBy;
 
         let mut core = delegation_core();
         core.kinds.extend(core_vault::kinds());
@@ -59,59 +54,9 @@ impl SignedVault {
         .expect("first grants");
         db.apply_at(fg_batch, "first-grants", 1);
 
-        let mut ks = Keystore::in_memory();
-        let mut seq: BTreeMap<core_secret::PublicKey, u64> = BTreeMap::new();
-        let gen_key = |ks: &mut Keystore| {
-            let h = ks.generate();
-            let p = ks.public(&h).expect("public key");
-            (h, p)
-        };
-        let (owner_key, owner_pub) = gen_key(&mut ks);
-        let (recovery_key, recovery_pub) = gen_key(&mut ks);
-        let (_kit_key, kit_pub) = gen_key(&mut ks);
-        let (machine_key, _machine_pub) = gen_key(&mut ks);
-        let (ord_key, ord_pub) = gen_key(&mut ks);
-        let (mid_key, mid_pub) = gen_key(&mut ks);
-
-        let first_body =
-            core_vault::start::first_act_body(owner_pub, [3; 32], RootedBy::OwnerKey, Moment(1));
-        let first_act = SignedAct::sign(first_body, &ks, &owner_key).expect("sign first act");
-        seq.insert(owner_pub, 1);
-        let vault = vault_id_of(&first_act);
-
-        let admit_owner = core_people::person::rooting_admissions(&pre_people).remove(0);
-        let enrol_owner =
-            core_people::keys::enrol_key(&pre_people, owner_p, owner_pub, KeyClass::Device, None)
-                .expect("enrol owner");
-        let rec_poss = ks
-            .sign(
-                &recovery_key,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(vault), owner_p, recovery_pub, KeyClass::RecoveryRoot),
-            )
-            .expect("recovery possession");
-        let root_rec = core_people::keys::set_recovery_root_keys(
-            &pre_people,
-            owner_p,
-            recovery_pub,
-            Some(kit_pub),
-            Some(rec_poss),
-        )
-        .expect("recovery root");
-        let mach_prof = core_machine::pairing::first_machine_draft(
-            &ks,
-            &machine_key,
-            vault,
-            owner_p,
-            MachineClass::Yours,
-        )
-        .expect("machine profile");
-        let fg_payload = payload(&FirstGrants {
-            first_person: owner_p,
-            defaults: vec![],
-            build_table: [9; 32],
-        });
-
+        let mut start = rooting_acts(&pre_people, owner_p, RootedBy::OwnerKey);
+        let acts = std::mem::take(&mut start.acts);
+        let owner_key = start.owner;
         let desc = send_descriptor();
         let branch_power = desc.branch_power().clone();
         let initial_cx_read = db.snapshot(Folded::empty());
@@ -124,10 +69,7 @@ impl SignedVault {
         let mut h = Self {
             db,
             folded,
-            ks,
-            seq,
-            vault,
-            owner_key,
+            start,
             w_b,
             parent_pid,
             child_pid,
@@ -135,15 +77,7 @@ impl SignedVault {
             child_place,
         };
 
-        h.commit_act(&first_act);
-        for (kind, body_bytes) in [
-            (admit_owner.kind, admit_owner.payload),
-            (act_kinds::FIRST_GRANTS, fg_payload),
-            (enrol_owner.kind, enrol_owner.payload),
-            (root_rec.kind, root_rec.payload),
-            (mach_prof.kind, mach_prof.payload),
-        ] {
-            let act = h.sign_next(&owner_key, kind, body_bytes);
+        for act in acts {
             h.commit_act(&act);
         }
         assert!(h.folded.rooted, "harness vault must be rooted");
@@ -165,8 +99,8 @@ impl SignedVault {
                     at: Moment(when),
                 },
                 owner_p,
-                &h.ks,
-                &h.owner_key,
+                &h.start.s.ks,
+                &owner_key,
             )
             .unwrap();
             let batch = core_project::moves::receive(
@@ -179,42 +113,16 @@ impl SignedVault {
         }
 
         for person in [ord_p, mid_p, d1_p, d2_p] {
-            let act = h.sign_next(
-                &owner_key,
-                KIND_PERSON_ADMITTED,
-                postcard::to_allocvec(&Admitted {
-                    person,
-                    kind: PersonKind::Human,
-                    invitation: None,
-                    rooting: false,
-                    first: false,
-                })
-                .expect("encode Admitted"),
-            );
+            let bytes = admission(person, PersonKind::Human);
+            let act = h.sign_next(&owner_key, KIND_PERSON_ADMITTED, bytes);
             h.commit_act(&act);
         }
-        for (person, key, pub_key) in [(ord_p, &ord_key, ord_pub), (mid_p, &mid_key, mid_pub)] {
-            let poss =
-                h.ks.sign(
-                    key,
-                    PURPOSE_KEY_POSSESSION,
-                    &possession_message(Some(h.vault), person, pub_key, KeyClass::Device),
-                )
-                .expect("enrol possession");
-            let act = h.sign_next(
-                &owner_key,
-                KIND_KEY_ENROLLED,
-                postcard::to_allocvec(&KeyEnrolment {
-                    person,
-                    key: pub_key,
-                    class: KeyClass::Device,
-                    possession: Some(poss),
-                })
-                .expect("encode KeyEnrolment"),
-            );
+        let [ord_key, mid_key] = [ord_p, mid_p].map(|person| {
+            let (key, _, bytes) = enrolment(&mut h.start, person);
+            let act = h.sign_next(&owner_key, KIND_KEY_ENROLLED, bytes);
             h.commit_act(&act);
-        }
-
+            key
+        });
         let holders = [ord_p, d1_p, d2_p].map(Holder::person);
         let root = h.give(
             &owner_key,
@@ -294,22 +202,10 @@ impl SignedVault {
     }
 
     fn sign_next(&mut self, key: &KeyHandle, kind: Name, body_bytes: Vec<u8>) -> SignedAct {
-        let signer = self.ks.public(key).expect("signer pub");
-        let seq = self.seq.entry(signer).or_insert(0);
-        *seq += 1;
-        let mut parents = core_vault::log::heads(&self.db.store.snapshot());
-        parents.sort();
-        let body = ActBody {
-            vault: Some(self.vault),
-            kind,
-            payload: body_bytes,
-            signer,
-            seq: *seq,
-            parents,
-            at: Moment(10 + *seq),
-            actor: None,
-        };
-        SignedAct::sign(body, &self.ks, key).expect("sign act")
+        let parents = core_vault::log::heads(&self.db.store.snapshot());
+        self.start
+            .s
+            .sign(key, self.start.vault, kind, body_bytes, parents)
     }
 
     fn fold_only(&self, act: &SignedAct) -> crate::fold::FoldStep {
@@ -347,7 +243,7 @@ impl SignedVault {
     }
 
     fn sign_setting_write(&mut self, write: core_setting::SlotWrite) -> SignedAct {
-        let owner_key = self.owner_key;
+        let owner_key = self.start.owner;
         let payload_bytes = core_setting::SettingActPayload {
             writes: vec![write],
         }

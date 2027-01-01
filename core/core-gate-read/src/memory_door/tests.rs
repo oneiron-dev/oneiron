@@ -259,16 +259,6 @@ fn archive(v: &mut Vault, entity: EntityId, when: u64) {
     v.apply_as(id("writer"), batch, when);
 }
 
-fn as_notes(v: &Vault, caller: Option<&str>) -> NarrowedView {
-    let reader = |name| person(name, &[world("a")], level::PRIVATE);
-    let pack = reader("notes-pack");
-    match caller {
-        None => view(v, pack).with_packs_on_the_way(&[true]),
-        Some(who) => NarrowedView::new(&read(v), BodyOf::Pack(NOTES), reader(who), vec![pack])
-            .with_packs_on_the_way(&[false, true]),
-    }
-}
-
 #[test]
 fn act_memory_archived_row_and_document_honor_own_job_and_caller_and_never_cross_packs() {
     let mut v = vault();
@@ -294,7 +284,7 @@ fn act_memory_archived_row_and_document_honor_own_job_and_caller_and_never_cross
             entity
         });
     for caller in [None, Some("writer"), Some("other")] {
-        let act = as_notes(&v, caller);
+        let act = v.notes_view(caller, level::PRIVATE);
         for entity in [own, other] {
             let allowed = entity == own && caller != Some("other");
             let door = act.memory();
@@ -337,7 +327,7 @@ fn act_memory_rows_written_from_admits_own_archived_source_only_when_shown() {
     }
     for caller in [None, Some("writer"), Some("other")] {
         for (source, child) in [(private, from_private), (open, from_open)] {
-            let act = as_notes(&v, caller);
+            let act = v.notes_view(caller, level::PRIVATE);
             let expected = if caller == Some("other") {
                 vec![]
             } else {
@@ -349,7 +339,7 @@ fn act_memory_rows_written_from_admits_own_archived_source_only_when_shown() {
             );
             assert_eq!(act.served_floor().is_some(), !expected.is_empty());
         }
-        let act = as_notes(&v, caller);
+        let act = v.notes_view(caller, level::PRIVATE);
         for source in foreign {
             assert!(
                 act.memory()
