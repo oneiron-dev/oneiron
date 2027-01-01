@@ -1024,6 +1024,9 @@ fn number(digits: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
+mod read_floor_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
