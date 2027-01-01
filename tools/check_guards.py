@@ -61,6 +61,7 @@ import tempfile
 import time
 import tomllib
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 
@@ -153,6 +154,26 @@ class CompiledTestBinary:
     executable: str
     cwd: str
     env: dict[str, str]
+
+    @cached_property
+    def test_names(self) -> set[str]:
+        proc = subprocess.run(
+            [self.executable, "--list", "--format", "terse"],
+            cwd=self.cwd,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+        )
+        if proc.returncode:
+            raise RuntimeError(f"could not list tests in {self.executable}")
+        return {
+            line.removesuffix(": test")
+            for line in proc.stdout.splitlines()
+            if line.endswith(": test")
+        }
 
 
 @dataclass
@@ -1465,50 +1486,42 @@ def build_test_binaries(
     return proc.returncode == 0, binaries, error_locs, proc.stderr
 
 
-def index_unit_tests(binaries: list[CompiledTestBinary]) -> dict[tuple[str, str], CompiledTestBinary]:
-    """Map `(package, exact_test_name)` -> binary by running `<exe> --list --format terse`."""
-    mapping: dict[tuple[str, str], CompiledTestBinary] = {}
-    for b in binaries:
-        if b.target_kind not in ("lib", "bin"):
-            continue
-        p = subprocess.run(
-            [b.executable, "--list", "--format", "terse"],
-            cwd=b.cwd,
-            env=b.env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        )
-        if p.returncode != 0:
-            continue
-        for line in p.stdout.splitlines():
-            line = line.strip()
-            if line.endswith(": test"):
-                tname = line[: -len(": test")]
-                mapping[(b.package, tname)] = b
-    return mapping
+def find_guard(
+    entry: GuardEntry, binaries: list[CompiledTestBinary]
+) -> tuple[CompiledTestBinary, str] | None:
+    """Resolve the declared guard to one binary and one exact libtest selector."""
+    name = entry.test_filter
+    same_crate = [b for b in binaries if b.package == entry.guard_crate]
+    if entry.test_src_rel is None:
+        candidates = [b for b in same_crate if b.target_kind in ("lib", "bin")]
+    else:
+        tests = [b for b in same_crate if b.target_kind == "test"]
+        source = Path(entry.test_src_rel)
+        for b in tests:
+            if b.src_rel == entry.test_src_rel:
+                return b, name
+        stem = source.parent.name if source.name == "main.rs" else source.stem
+        for b in tests:
+            if b.target_name == stem:
+                return b, name
 
+        # In a shared Cargo target, tests/foo.rs becomes the module foo.
+        # Matching a bare function name could credit an unrelated test.
+        if source.parent != Path("tests"):
+            return None
+        name = f"{stem}::{name}"
+        candidates = [
+            b
+            for b in tests
+            if Path(b.src_rel).match("tests/*/main.rs")
+            and (
+                (Path(b.cwd) / source).is_file()
+                or (Path(b.cwd) / b.src_rel).with_name(source.name).is_file()
+            )
+        ]
 
-def find_binary_for_entry(
-    entry: GuardEntry,
-    binaries: list[CompiledTestBinary],
-    unit_index: dict[tuple[str, str], CompiledTestBinary],
-) -> CompiledTestBinary | None:
-    if entry.guard_kind == "integration":
-        for b in binaries:
-            if b.package == entry.guard_crate and b.target_kind == "test" and b.src_rel == entry.test_src_rel:
-                return b
-        # Fallback match by target name stem for `tests/<stem>.rs`
-        if entry.test_src_rel:
-            p = Path(entry.test_src_rel)
-            stem = p.parent.name if p.name == "main.rs" else p.stem
-            for b in binaries:
-                if b.package == entry.guard_crate and b.target_kind == "test" and b.target_name == stem:
-                    return b
-        return None
-    return unit_index.get((entry.guard_crate, entry.test_filter))
+    matches = [b for b in candidates if name in b.test_names]
+    return (matches[0], name) if len(matches) == 1 else None
 
 
 def parse_named_guard_outcome(output: str, returncode: int, exact_test: str) -> str:
@@ -1689,16 +1702,15 @@ def _run_isolated_entry(
                 passed=False,
                 reason=f"plain build failed:\n{stderr[-600:]}",
             )
-        unit_index = index_unit_tests(binaries)
-        binary = find_binary_for_entry(entry, binaries, unit_index)
-        if not binary:
+        guard = find_guard(entry, binaries)
+        if guard is None:
             return GuardRunResult(
                 entry=entry,
                 mode="isolated",
                 passed=False,
                 reason=f"named guard `{entry.guard}` not found in compiled test binaries",
             )
-        status, _rc, out = run_named_guard(binary, entry.test_filter, break_id=None)
+        status, _rc, out = run_named_guard(*guard, break_id=None)
         if status != "ok":
             return GuardRunResult(
                 entry=entry,
@@ -1722,9 +1734,8 @@ def _run_isolated_entry(
                 repeats=repeats,
                 reason=f"broken build failed to compile:\n{stderr[-600:]}",
             )
-        unit_index = index_unit_tests(binaries)
-        binary = find_binary_for_entry(entry, binaries, unit_index)
-        if not binary:
+        guard = find_guard(entry, binaries)
+        if guard is None:
             return GuardRunResult(
                 entry=entry,
                 mode="isolated",
@@ -1736,7 +1747,7 @@ def _run_isolated_entry(
         reds = 0
         last_status = ""
         for _ in range(repeats):
-            status, _rc, _out = run_named_guard(binary, entry.test_filter, break_id=None)
+            status, _rc, _out = run_named_guard(*guard, break_id=None)
             last_status = status
             if status in ("FAILED", "crashed"):
                 reds += 1
@@ -1868,10 +1879,9 @@ def check_crate_in_scratch(
 
         if built_binaries is not None and attempt_combined:
             try:
-                unit_index = index_unit_tests(built_binaries)
                 for entry in attempt_combined:
-                    binary = find_binary_for_entry(entry, built_binaries, unit_index)
-                    if not binary:
+                    guard = find_guard(entry, built_binaries)
+                    if guard is None:
                         results[entry.index] = GuardRunResult(
                             entry=entry,
                             mode="combined",
@@ -1880,9 +1890,7 @@ def check_crate_in_scratch(
                             reason=f"named guard `{entry.guard}` not found in compiled test binaries",
                         )
                         continue
-                    plain_status, _rc, plain_out = run_named_guard(
-                        binary, entry.test_filter, break_id=None
-                    )
+                    plain_status, _rc, plain_out = run_named_guard(*guard, break_id=None)
                     if plain_status != "ok":
                         results[entry.index] = GuardRunResult(
                             entry=entry,
@@ -1897,9 +1905,7 @@ def check_crate_in_scratch(
                     reds = 0
                     last_status = ""
                     for _ in range(repeats):
-                        status, _rc, _out = run_named_guard(
-                            binary, entry.test_filter, break_id=entry.break_id
-                        )
+                        status, _rc, _out = run_named_guard(*guard, break_id=entry.break_id)
                         last_status = status
                         if status in ("FAILED", "crashed"):
                             reds += 1
@@ -1960,10 +1966,9 @@ def check_crate_in_scratch(
                     reason=f"plain build failed:\n{stderr[-600:]}",
                 )
         else:
-            unit_index = index_unit_tests(plain_bins)
             for e in need_plain:
-                binary = find_binary_for_entry(e, plain_bins, unit_index)
-                if not binary:
+                guard = find_guard(e, plain_bins)
+                if guard is None:
                     results[e.index] = GuardRunResult(
                         entry=e,
                         mode="isolated",
@@ -1972,7 +1977,7 @@ def check_crate_in_scratch(
                         reason=f"named guard `{e.guard}` not found in compiled test binaries",
                     )
                     continue
-                status, _rc, out = run_named_guard(binary, e.test_filter, break_id=None)
+                status, _rc, out = run_named_guard(*guard, break_id=None)
                 if status != "ok":
                     results[e.index] = GuardRunResult(
                         entry=e,
