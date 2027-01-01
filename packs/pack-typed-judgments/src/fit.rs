@@ -1,13 +1,5 @@
-//! The fit: how a raw chance becomes a fitted chance (PORT of the old
-//! `crates/oneiron/src/llm/decision/questions/route_calibration.rs` and its folder: `isotonic.rs`, `metrics.rs`,
-//! `split.rs`; `receipt_route.rs` is the route a labelled answer carries).
-//!
-//! Kept: pairs grouped by their key (question, version, route, model, policy), in the order a group's first pair is
-//! read; each group split into a fit half and a check half by source case (pairs that share an answer or a fact are
-//! one case; the side is a hash of the question and the case's least row); a weighted pool-adjacent-violators map on
-//! the fit half; the raw and fitted calibration and the acceptance at each cut on the check half; a chance outside
-//! 0..=1 or a weight that is not positive weighs nothing; a fit half with fewer than two contributing pairs is
-//! refused. Changed: the row keeps the count of fit pairs, not their ids (rule 1: no key of a labelled row stays).
+//! Isotonic calibration splits related answers together. Fit rows keep counts and
+//! calibration measures, never the identifiers of the contributing labels (rule 1).
 
 use crate::forms::{AcceptanceAtCut, FitKey, FitRow, Knot, LabelledAnswer, Measures};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -18,10 +10,10 @@ use std::collections::BTreeMap;
 /// `MIN_ROUTE_FIT_PAIRS`; a structural floor, not a Setting).
 pub const MIN_FIT_PAIRS: usize = 2;
 
-/// The equal-width reliability bins of the calibration error (old `ECE_BINS`).
+/// The equal-width reliability bins of the calibration error.
 pub const ECE_BINS: usize = 10;
 
-/// The split hash's purpose (old `SPLIT_DOMAIN`).
+/// The split hash's purpose.
 const SPLIT: Purpose = Purpose::new("judge.fit.split");
 
 /// One point as the fit reads it: (raw chance, label, weight).
@@ -53,26 +45,21 @@ fn pool(mut sorted: Vec<Point>) -> Vec<Knot> {
         weight: f64,
         yes: f64,
     }
-    // The whole point orders the sum, not only its chance: the same rows give the same knots, bit for bit, whatever
-    // the order they were read in (rule 3 of the core page; the old code sorted by the chance alone).
+    // Order entire points so floating-point sums are reproducible across row orders.
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
-    let mut levels: Vec<Block> = Vec::new();
-    for (p, label, w) in sorted {
-        let yes = if label { w } else { 0.0 };
-        match levels.last_mut() {
-            Some(last) if last.high.total_cmp(&p).is_eq() => {
-                last.weight += w;
-                last.yes += yes;
-            }
-            _ => levels.push(Block { low: p, high: p, weight: w, yes }),
-        }
-    }
     let mut blocks: Vec<Block> = Vec::new();
-    for level in levels {
-        blocks.push(level);
+    for level in sorted.chunk_by(|a, b| a.0.total_cmp(&b.0).is_eq()) {
+        let p = level[0].0;
+        let mut block = Block { low: p, high: p, weight: 0.0, yes: 0.0 };
+        for &(_, label, weight) in level {
+            block.weight += weight;
+            if label {
+                block.yes += weight;
+            }
+        }
+        blocks.push(block);
         while blocks.len() >= 2 {
             let (earlier, later) = (&blocks[blocks.len() - 2], &blocks[blocks.len() - 1]);
-            // Cross-multiplied rates: both weights are positive.
             if earlier.yes * later.weight < later.yes * earlier.weight {
                 break;
             }
@@ -107,8 +94,7 @@ pub fn apply(knots: &[Knot], raw: f64) -> f64 {
         let (below, above) = (pair[0], pair[1]);
         if raw <= above.raw {
             let share = (raw - below.raw) / (above.raw - below.raw);
-            // Held between its two knots: the rounding of the line could otherwise end a segment an ulp above the
-            // knot the next one starts at, and the map would dip (a property test found it; the old code had it).
+            // Rounding can put the line one ulp above the next knot and break monotonicity.
             return (below.fitted + (above.fitted - below.fitted) * share).clamp(below.fitted, above.fitted);
         }
     }
@@ -118,7 +104,7 @@ pub fn apply(knots: &[Knot], raw: f64) -> f64 {
 /// [`apply`] in thousandths, rounded; the result stays inside 0..=1000.
 pub fn apply_permille(knots: &[Knot], raw_permille: u16) -> u16 {
     let fitted = apply(knots, f64::from(raw_permille) / 1000.0);
-    (fitted * 1000.0).round().clamp(0.0, 1000.0) as u16
+    crate::values::chance(fitted)
 }
 
 /// The calibration of `rows`, each (P(label), label, weight). P = 1 belongs to the last bin; empty bins add nothing.
@@ -195,45 +181,45 @@ pub fn acceptance(knots: &[Knot], judged: &[Judged]) -> Vec<AcceptanceAtCut> {
         .collect()
 }
 
-/// Each pair's side, in pair order: true on the fit half. Pairs that share an answer or a fact are one case; a case's
-/// side is the low bit of the first byte of the hash of the question and the case's least row, so the variants of one
-/// case, in every group, fall on one side.
+/// Rows sharing any key are one case, including transitive links through rows
+/// that will later be dropped. The earliest row represents each component.
+pub(crate) fn components<K: Ord>(rows: impl ExactSizeIterator<Item = impl IntoIterator<Item = K>>) -> Vec<usize> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<_> = (0..rows.len()).collect();
+    let mut first = BTreeMap::new();
+    for (i, keys) in rows.enumerate() {
+        for key in keys {
+            let j = *first.entry(key).or_insert(i);
+            let a = root(&mut parent, i);
+            let b = root(&mut parent, j);
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    for i in 0..parent.len() {
+        parent[i] = root(&mut parent, i);
+    }
+    parent
+}
+
+/// Each answer/fact component stays on the same side across versions and routes.
+/// Its least row determines the split independently of traversal order.
 pub fn fit_sides(question: &str, pairs: &[LabelledAnswer]) -> Vec<bool> {
-    fn root(parent: &mut [usize], mut at: usize) -> usize {
-        while parent[at] != at {
-            parent[at] = parent[parent[at]];
-            at = parent[at];
-        }
-        at
+    sides(question, pairs.iter())
+}
+
+fn sides<'a>(question: &str, pairs: impl ExactSizeIterator<Item = &'a LabelledAnswer> + Clone) -> Vec<bool> {
+    let cases = components(pairs.clone().map(|pair| [pair.answer, pair.fact]));
+    let mut least: Vec<_> = pairs.map(|pair| pair.answer.min(pair.fact)).collect();
+    for (i, &case) in cases.iter().enumerate() {
+        least[case] = least[case].min(least[i]);
     }
-    let mut parent: Vec<usize> = (0..pairs.len()).collect();
-    let mut named: BTreeMap<Id, usize> = BTreeMap::new();
-    for (index, pair) in pairs.iter().enumerate() {
-        for row in [pair.answer, pair.fact] {
-            match named.get(&row) {
-                Some(&first) => {
-                    let (a, b) = (root(&mut parent, index), root(&mut parent, first));
-                    if a != b {
-                        parent[a.max(b)] = a.min(b);
-                    }
-                }
-                None => {
-                    named.insert(row, index);
-                }
-            }
-        }
-    }
-    let mut least: BTreeMap<usize, Id> = BTreeMap::new();
-    for (row, first) in &named {
-        let case = root(&mut parent, *first);
-        least.entry(case).or_insert(*row);
-    }
-    (0..pairs.len())
-        .map(|index| {
-            let case = root(&mut parent, index);
-            least.get(&case).is_some_and(|row| on_fit_side(question, *row))
-        })
-        .collect()
+    cases.into_iter().map(|case| on_fit_side(question, least[case])).collect()
 }
 
 fn on_fit_side(question: &str, row: Id) -> bool {
@@ -287,13 +273,17 @@ pub fn fit_all(pairs: &[LabelledAnswer], enough: usize, made_at: Moment) -> Vec<
     }
     let mut rows = Vec::new();
     for (question, of) in by_question {
-        let owned: Vec<LabelledAnswer> = of.iter().map(|p| (*p).clone()).collect();
-        let sides = fit_sides(question, &owned);
+        let sides = sides(question, of.iter().copied());
         let mut groups: BTreeMap<FitKey, Vec<(&LabelledAnswer, bool)>> = BTreeMap::new();
-        for (pair, side) in owned.iter().zip(sides) {
+        for (pair, side) in of.into_iter().zip(sides) {
             groups.entry(key_of(pair)).or_default().push((pair, side));
         }
-        rows.extend(groups.into_iter().filter(|(_, members)| members.len() >= enough).filter_map(|(key, members)| fit_group(key, &members, made_at)));
+        rows.extend(
+            groups
+                .into_iter()
+                .filter(|(_, members)| members.len() >= enough)
+                .filter_map(|(key, members)| fit_group(key, &members, made_at)),
+        );
     }
     rows
 }

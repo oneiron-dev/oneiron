@@ -35,14 +35,12 @@ pub fn decide(
             || !matches!(decision.answer, DecisionAnswer::Noul(_))
             || !matches!(decision.chance_permille, Some(0..=1000)))
     {
-        decision.abstained = Some(if decision.stop == StopCause::Deadline {
+        let why = if decision.stop == StopCause::Deadline {
             AbstainWhy::Late
         } else {
             AbstainWhy::RungRefused
-        });
-        decision.answer = DecisionAnswer::Abstain;
-        decision.answered = None;
-        decision.chance_permille = None;
+        };
+        decision = decision.abstain(why);
     }
     Some(decision)
 }
@@ -193,7 +191,17 @@ pub struct Split<'a> {
 pub fn split(cases: &[Case], windows: Windows) -> BTreeMap<Group, Split<'_>> {
     let mut rows: Vec<_> = cases.iter().collect();
     rows.sort_by_key(|c| (c.at, &c.turn));
-    let components = clusters(&rows, true);
+    let components = fit::components(rows.iter().map(|c| {
+        // Facts and answers name the same rows. Sessions and turns have separate namespaces.
+        [
+            (0, &c.fact),
+            (0, &c.answer_id),
+            (1, &c.session),
+            (2, &c.turn),
+        ]
+        .into_iter()
+        .filter(|(_, key)| !key.is_empty())
+    }));
     let mut sides = BTreeMap::new();
     let mut groups = BTreeMap::new();
     for (c, cluster) in rows.into_iter().zip(components) {
@@ -222,41 +230,16 @@ pub fn split(cases: &[Case], windows: Windows) -> BTreeMap<Group, Split<'_>> {
     groups
 }
 
-// Transitive closure matters: a dropped answer can itself name another fact.
-fn clusters(rows: &[&Case], sessions: bool) -> Vec<usize> {
-    fn root(parents: &mut [usize], mut i: usize) -> usize {
-        while i != parents[i] {
-            parents[i] = parents[parents[i]];
-            i = parents[i];
-        }
-        i
-    }
-    let mut parents: Vec<_> = (0..rows.len()).collect();
-    let mut first = BTreeMap::new();
-    for (i, c) in rows.iter().enumerate() {
-        for (kind, key) in [
-            (0, &c.fact),
-            (0, &c.answer_id),
-            (1, &c.session),
-            (2, &c.turn),
-        ] {
-            if key.is_empty() || (kind > 0 && !sessions) {
-                continue;
-            }
-            let j = *first.entry((kind, key)).or_insert(i);
-            let a = root(&mut parents, i);
-            let b = root(&mut parents, j);
-            parents[a.max(b)] = a.min(b);
-        }
-    }
-    (0..rows.len()).map(|i| root(&mut parents, i)).collect()
-}
-
 // Labels, unlike replay candidates, vote once per connected component.
 fn independent<'a>(rows: &[&'a Case]) -> Vec<(&'a Case, Label, u16)> {
     let mut seen = BTreeSet::new();
     let mut votes = Vec::new();
-    for (&c, cluster) in rows.iter().zip(clusters(rows, false)) {
+    let components = fit::components(rows.iter().map(|c| {
+        [&c.fact, &c.answer_id]
+            .into_iter()
+            .filter(|id| !id.is_empty())
+    }));
+    for (&c, cluster) in rows.iter().zip(components) {
         let (Some(label), Some(p)) = (c.label, c.measured()) else {
             continue;
         };

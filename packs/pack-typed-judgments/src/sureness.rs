@@ -3,10 +3,9 @@
 
 use crate::declaration::{DEFAULT_RUNGS, defaults};
 use crate::values::{
-    AnswerContract, DecisionAnswer, DecisionBand, DecisionClass, DecisionQuestion, Reasoning, Rung,
-    StopCause,
+    AnswerContract, DecisionAnswer, DecisionBand, DecisionClass, DecisionQuestion, Rung, StopCause,
 };
-use crate::walk::{self, AbstainWhy, Policy, Reader, Walked};
+use crate::walk::{self, Policy, Reader, Walked};
 use core_pack_api::base::fingerprint::Id;
 
 pub const ASK_UP_QUESTION: &str = "checkin.question.ask_up";
@@ -89,17 +88,7 @@ pub fn decide_typed(
     reader: &mut dyn Reader,
 ) -> (Option<(String, u16)>, Walked) {
     let Some(question) = to_decision_question(input) else {
-        let abstained = Walked {
-            answer: DecisionAnswer::Abstain,
-            chance_permille: None,
-            answered: None,
-            abstained: Some(AbstainWhy::NoRungFits),
-            in_band: false,
-            stop: StopCause::Done,
-            reasoning: Reasoning::NotNeeded,
-            pins: Vec::new(),
-        };
-        return (None, abstained);
+        return (None, Walked::no_rung());
     };
     let effective_policy = Policy {
         one_way: policy.one_way || input.asks == ASK_UP_QUESTION,
@@ -113,7 +102,7 @@ pub fn decide_typed(
 mod tests {
     use super::*;
     use crate::values::{OPTION_MAX_BYTES, ProviderPin};
-    use crate::walk::{Read, RungAnswer};
+    use crate::walk::{AbstainWhy, Read, RungAnswer};
     use proofs_host::models::id;
 
     struct Wire(RungAnswer);

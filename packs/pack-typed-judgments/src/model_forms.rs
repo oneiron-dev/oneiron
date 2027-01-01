@@ -1,15 +1,10 @@
-//! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), from the crate of the
-//! forms that pack publishes. Not named, because this pack neither sends nor reads them: `Offer` (a row of the
-//! catalogue: `outside_agent` reaches a caller only as `Unable::OutsideAgent`), `AttemptAsked` (with `rung_of_walk` at
-//! its end) and `Bound` (the answer of `model.bind`): the walk inside a call sends them, never this pack. Every refusal
-//! of a call is a rung's error to this pack, whatever its word (`model.failure.timeout` at a first run past the
-//! deadline, `model.not_confirmed` on a run again, `model.offer_outside_agent`): no word is matched. The test
-//! `real_hub` calls the real hub.
+//! The model-routing wire forms used by the judge. A refusal at any model
+//! verb fails the rung, regardless of the particular refusal word.
 
 pub use forms_model_call::{
-    Bind, CallAnswered, CallAsked, CallKind, CooldownWhy, Failure, FailureClass, Finish,
-    ImageContent, InputUsage, Locality, Message, OfferAble, OffersAsked, OffersShown, OutputUsage,
-    PaidBy, Part, PassedOver, ReasoningKind, Role, ServedBy, SpentKind, ToolSpec, Unable, Usage,
+    Bind, CallAnswered, CallAsked, CallKind, CooldownWhy, Failure, FailureClass, Finish, ImageContent, InputUsage, Locality,
+    Message, OfferAble, OffersAsked, OffersShown, OutputUsage, PaidBy, Part, PassedOver, ReasoningKind, Role, ServedBy,
+    SpentKind, ToolSpec, Unable, Usage,
 };
 
 /// The verbs and their form names.

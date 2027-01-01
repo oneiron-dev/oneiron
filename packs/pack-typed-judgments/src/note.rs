@@ -1,9 +1,5 @@
-//! The note beside an answer (PORT of the old `D/notes.rs`, FIX 3040 and 654). Kept: the answer is decided before
-//! its note is asked, and a note never changes it; a model's note is asked only when its whole budget
-//! (`judge.note.budget_ms`) fits in the time the decision left, so it never holds a decision past its clock; with no
-//! model bound, a failed call or nothing usable, the template the decision gives stands; a task's text is cut to
-//! `judge.note.task_max_bytes` on a character boundary. Replaced: the read of the clock (the time left is handed in).
-//! The prompts of a critic review, a seat pick and a hold are their callers' own and are not carried.
+//! Notes are requested after the decision and cannot change it. The decision's
+//! clock must cover the entire note budget before the writer can run.
 
 use crate::state::cut_text;
 

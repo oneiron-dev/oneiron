@@ -1,13 +1,16 @@
-//! A call's state fitted to a size (COPY of the old `crates/oneiron-store/src/model_decision/state.rs`; the state is
-//! measured as the bytes it is sent as, and the size is `judge.state.max_bytes`, read at the call). A state over the
-//! size is cut to fit, not refused (FIX 1326).
+//! The state budget applies to the bytes sent on the wire.
 
 use crate::values::StateCut;
 
-/// The one cut order for a state that holds a sample of `items` and a long text of `text` bytes (FIX 1326): whole when
+/// The one cut order for a state that holds a sample of `items` and a long text of `text` bytes: whole when
 /// it fits; else the longest first part of the sample that fits, at whole items and at least one, with the text whole;
 /// else that one item with the text cut, halving from its length. Answers the state and what was cut.
-pub fn fit_reserve_state(items: usize, text: usize, budget: usize, mut state: impl FnMut(usize, Option<usize>) -> Vec<u8>) -> (Vec<u8>, Option<StateCut>) {
+pub fn fit_reserve_state(
+    items: usize,
+    text: usize,
+    budget: usize,
+    mut state: impl FnMut(usize, Option<usize>) -> Vec<u8>,
+) -> (Vec<u8>, Option<StateCut>) {
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let cut = |kept: usize, at: Option<usize>| StateCut { kept: count(kept), of: count(items), text_cut_at_bytes: at.map(count) };
     let whole = state(items, None);
@@ -48,12 +51,5 @@ pub fn fit_reserve_state(items: usize, text: usize, budget: usize, mut state: im
 
 /// `text` cut to at most `cut` bytes, on a character boundary.
 pub fn cut_text(text: &str, cut: Option<usize>) -> &str {
-    let Some(cut) = cut else {
-        return text;
-    };
-    let mut end = text.len().min(cut);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(cut.unwrap_or(text.len()))]
 }

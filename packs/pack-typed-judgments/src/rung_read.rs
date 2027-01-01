@@ -1,11 +1,8 @@
-//! A rung as a provider (PORT of the old `R/ladder/providers.rs`, `D/adapters.rs`, `D/big_binding.rs`): what a rung
-//! sends and how its score is read. Kept: every answer names its rung and the model that served it; a rule row
-//! answers by question name and version and abstains on a question it does not know; a read stopped at the token cap
-//! is no answer; an answer its contract does not accept is no answer. Replaced: the key lookup at the broker and the
-//! admission gates; a model rung calls `model.score` (bound by role) and `model-routing` pays, walks offers and cools.
+//! A rule can advise on a known input. Model rungs bind by role through
+//! `model.score`. Abstentions permit another read. Provider failures do not.
 
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
-use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Rung};
+use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Rung, chance};
 use crate::walk::{Read, RungAnswer};
 use core_pack_api::InnerCall;
 use core_pack_api::rows::scope::Moment;
@@ -16,27 +13,22 @@ pub const YES: &str = "yes";
 /// The second candidate for the head and the label read.
 pub const NO: &str = "no";
 
-/// The candidates a contract is scored over: P(yes) for yes/no, the options of a choice, the caller's levels of a
-/// score (old FIX 3269: at least two, none blank, each at most `judge.score_level.max_bytes`); none for a score with
-/// no levels, a box or a point (those go to a generating rung; a rung that reads levels abstains on a score with none).
-/// The head scores yes and no apart (its two scores need not sum to one) and reads no levels: a numeric verdict needs
-/// an exact rule (old `R/local.rs` `labels`).
+/// Heads and label reads score yes and no separately. Heads never score levels.
+/// A score without usable levels needs a generating rung.
 pub fn candidates(rung: Rung, contract: &AnswerContract, levels: &[String], level_max_bytes: usize) -> Option<Vec<String>> {
     match contract {
-        AnswerContract::Noul if matches!(rung, Rung::Head | Rung::LabelRead) => {
-            Some(vec![YES.to_string(), NO.to_string()])
-        }
+        AnswerContract::Noul if matches!(rung, Rung::Head | Rung::LabelRead) => Some(vec![YES.to_string(), NO.to_string()]),
         AnswerContract::Score { .. } if rung == Rung::Head => None,
         AnswerContract::Noul => Some(vec![YES.to_string()]),
         AnswerContract::Choice { options } => Some(options.clone()),
-        AnswerContract::Score { .. } => (levels.len() >= 2 && levels.iter().all(|l| !l.trim().is_empty() && l.len() <= level_max_bytes))
-            .then(|| levels.to_vec()),
+        AnswerContract::Score { .. } => (levels.len() >= 2
+            && levels.iter().all(|l| !l.trim().is_empty() && l.len() <= level_max_bytes))
+        .then(|| levels.to_vec()),
         AnswerContract::Box | AnswerContract::Point => None,
     }
 }
 
-/// The score level `index` of `count` stands for on a `min`..`max` scale: the ends exact, the levels between evenly
-/// spaced (old `level_score`).
+/// Evenly spaced levels with exact endpoints.
 pub fn level_score(min: f64, max: f64, index: usize, count: usize) -> f64 {
     let ceiling = count.saturating_sub(1).max(1) as f64;
     let t = index as f64 / ceiling;
@@ -49,43 +41,53 @@ pub fn level_score(min: f64, max: f64, index: usize, count: usize) -> f64 {
     }
 }
 
-/// A label read's probabilities sum to one within this tolerance (old `DISTRIBUTION_TOLERANCE`).
+/// The wire carries f32 scores. Sixteen correctly rounded labels fit this tolerance.
 pub const DISTRIBUTION_TOLERANCE: f64 = 1e-6;
 
-/// A label read's readout (old `R/read.rs` with `joint_marginals`): one probability per candidate, or, when it is read
-/// jointly with "does this need more thinking?", two per candidate (no, then yes). A readout that is not a
-/// distribution of that width is malformed and answers nothing. The top label wins, the first on a tie (so a tied
-/// yes/no reads yes); a yes/no's chance is P(yes) whichever way it reads; a score's top level stands for its place on
-/// the scale. Answers the answer, its chance in thousandths, and the joint "think more" P(yes).
-pub fn read_distribution(contract: &AnswerContract, candidates: &[String], readout: &[f64], joint: bool) -> Option<(DecisionAnswer, u16, Option<u16>)> {
+/// The first candidate wins a tie, including yes on a tied binary question.
+pub(crate) fn highest(scores: impl Iterator<Item = f64>) -> Option<(usize, f64)> {
+    scores.enumerate().filter(|(_, score)| score.is_finite()).reduce(|a, b| if b.1 > a.1 { b } else { a })
+}
+
+/// A joint distribution has two entries per label (no, yes) for the side question.
+/// The reported binary chance is always P(yes), including when no wins.
+pub fn read_distribution(
+    contract: &AnswerContract,
+    candidates: &[String],
+    readout: &[f64],
+    joint: bool,
+) -> Option<(DecisionAnswer, u16, Option<u16>)> {
     let width = candidates.len() * if joint { 2 } else { 1 };
     let unit = |p: &f64| p.is_finite() && (0.0..=1.0).contains(p);
-    if candidates.is_empty() || readout.len() != width || !readout.iter().all(unit) || (readout.iter().sum::<f64>() - 1.0).abs() > DISTRIBUTION_TOLERANCE {
+    if candidates.is_empty()
+        || readout.len() != width
+        || !readout.iter().all(unit)
+        || (readout.iter().sum::<f64>() - 1.0).abs() > DISTRIBUTION_TOLERANCE
+    {
         return None;
     }
-    let (labels, paired): (Vec<f64>, Option<f64>) = if joint {
-        (readout.chunks_exact(2).map(|c| c[0] + c[1]).collect(), Some(readout.chunks_exact(2).map(|c| c[1]).sum()))
-    } else {
-        (readout.to_vec(), None)
+    let label = |i: usize| if joint { readout[2 * i] + readout[2 * i + 1] } else { readout[i] };
+    let (top, best) = highest((0..candidates.len()).map(label))?;
+    let paired = joint.then(|| chance(readout.chunks_exact(2).map(|pair| pair[1]).sum()));
+    let (answer, p) = match contract {
+        AnswerContract::Noul => (DecisionAnswer::Noul(top == 0), label(0)),
+        AnswerContract::Score { min, max } => (DecisionAnswer::Score(level_score(*min, *max, top, candidates.len())), best),
+        _ => (DecisionAnswer::Choice(candidates[top].clone()), best),
     };
-    let mut top = 0;
-    for (i, p) in labels.iter().enumerate() {
-        if *p > labels[top] {
-            top = i;
-        }
-    }
-    let chance = |p: f64| (p.clamp(0.0, 1.0) * 1000.0).round() as u16;
-    let answer = match contract {
-        AnswerContract::Noul => (DecisionAnswer::Noul(top == 0), chance(labels[0])),
-        AnswerContract::Score { min, max } => (DecisionAnswer::Score(level_score(*min, *max, top, labels.len())), chance(labels[top])),
-        _ => (DecisionAnswer::Choice(candidates[top].clone()), chance(labels[top])),
-    };
-    Some((answer.0, answer.1, paired.map(chance)))
+    Some((answer, chance(p), paired))
 }
 
 /// The request of one score read: message 0 the question's text then the state, each further message one candidate
 /// (the form `model.score` publishes). The deadline is the caller's.
-pub fn score_request(rung: Rung, question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, state: &str, role: &str, deadline: Option<Moment>) -> Option<CallAsked> {
+pub fn score_request(
+    rung: Rung,
+    question: &DecisionQuestion,
+    levels: &[String],
+    level_max_bytes: usize,
+    state: &str,
+    role: &str,
+    deadline: Option<Moment>,
+) -> Option<CallAsked> {
     let text = |t: String| Message { role: Role::User, parts: vec![Part::Text { text: t, signature: None }] };
     let mut messages = vec![text(format!("{}\n\n{}", question.text, state))];
     messages.extend(candidates(rung, &question.contract, levels, level_max_bytes)?.into_iter().map(text));
@@ -121,38 +123,53 @@ fn score_readout(rung: Rung, parts: &[Part], width: usize) -> Option<Vec<f64>> {
     Some(scores)
 }
 
-/// A rung that answered nothing it can stand on (no offer, the payer's line at its cap, a contract it does not read,
-/// a reading its contract does not accept): it abstains, and the walk goes on to the next rung. A call that FAILED is
-/// not this: it is [`Read::Errored`], which ends the walk while work time is left.
-pub fn abstained(pin: ProviderPin) -> Read {
-    Read::Answer(RungAnswer { answer: DecisionAnswer::Abstain, chance_permille: None, pin, think_more_permille: None, ask_up_permille: None })
+fn scored(pin: ProviderPin, answer: DecisionAnswer, chance_permille: Option<u16>) -> Read {
+    Read::Answer(RungAnswer { answer, chance_permille, pin, think_more_permille: None, ask_up_permille: None })
 }
 
-/// How a model call's outcome reads at a rung: a call done reads its answer with `read`; a call REFUSED, one done with
-/// its answer not at hand and an answer that does not decode are a FAILED rung (`Read::Errored`, as a failed call in
-/// old `decision_host/adapters.rs`), never a decision and never an abstention. `None`: the call is held, and the entry
-/// answers `waiting_on` it.
+/// A rung with no usable evidence leaves the question open.
+pub fn abstained(pin: ProviderPin) -> Read {
+    scored(pin, DecisionAnswer::Abstain, None)
+}
+
+/// Both model verbs pin even a truncated reply. Partial results are provider
+/// failures, including when the provider also reports reaching its token cap.
+pub(crate) fn provider(rung: Rung, answered: &CallAnswered) -> Result<ProviderPin, Read> {
+    let pin = ProviderPin { rung, model: answered.served.model.clone(), version: answered.served.offer.clone() };
+    if answered.partial.is_some() {
+        Err(Read::Errored { pin: Some(pin) })
+    } else if answered.finish == Finish::Length {
+        Err(Read::TokenCap { pin })
+    } else {
+        Ok(pin)
+    }
+}
+
+/// A held call is pending. Refusals, unavailable results and unreadable
+/// results are failures, regardless of the provider's refusal word.
 pub fn read_call(call: &InnerCall, read: impl FnOnce(&CallAnswered) -> Read) -> Option<Read> {
     match call {
-        InnerCall::Done(bytes) => Some(postcard::from_bytes::<CallAnswered>(bytes).map_or(Read::Errored { pin: None }, |answered| read(&answered))),
+        InnerCall::Done(bytes) => {
+            Some(postcard::from_bytes::<CallAnswered>(bytes).map_or(Read::Errored { pin: None }, |answered| read(&answered)))
+        }
         InnerCall::Held(_) => None,
         InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => Some(Read::Errored { pin: None }),
     }
 }
 
-/// How `answered` (the answer of `model.score`) reads for `question` at `rung`, over the caller's score `levels`. The
-/// pin names the model that served. The label read's scores must be a distribution ([`read_distribution`]); any other
-/// rung's scores are not an order, and the highest wins.
-pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, band: DecisionBand, rung: Rung, answered: &CallAnswered) -> Read {
-    let pin = ProviderPin { rung, model: answered.served.model.clone(), version: answered.served.offer.clone() };
-    // A call answered in part is a failed call, never a choice among the options that answered: old `read.rs` failed a
-    // read whose readout was not of its width ("malformed decision read"), and the lead's ruling for every rung.
-    if answered.partial.is_some() {
-        return Read::Errored { pin: Some(pin) };
-    }
-    if answered.finish == Finish::Length {
-        return Read::TokenCap { pin };
-    }
+/// A malformed label distribution fails the read. Other scorers may abstain.
+pub fn read_scores(
+    question: &DecisionQuestion,
+    levels: &[String],
+    level_max_bytes: usize,
+    band: DecisionBand,
+    rung: Rung,
+    answered: &CallAnswered,
+) -> Read {
+    let pin = match provider(rung, answered) {
+        Ok(pin) => pin,
+        Err(stop) => return stop,
+    };
     let Some(candidates) = candidates(rung, &question.contract, levels, level_max_bytes) else {
         return abstained(pin);
     };
@@ -160,60 +177,28 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
         return Read::Errored { pin: Some(pin) };
     };
     if rung == Rung::Head {
-        let (answer, chance_permille) = read_head(question, &readout, band);
-        return Read::Answer(RungAnswer {
-            answer,
-            chance_permille,
-            pin,
-            think_more_permille: None,
-            ask_up_permille: None,
-        });
+        let (answer, p) = read_head(question, &readout, band);
+        return scored(pin, answer, p);
     }
     if rung == Rung::LabelRead {
-        // The old bound stands on the wire's f32 scores too: nothing is divided back to one. One f32 score is within
-        // 6e-8 of its value, so a true distribution of up to 16 labels always sums inside `DISTRIBUTION_TOLERANCE`.
-        // A readout that is not a distribution of its width is a failed read, not an abstention: the old label read
-        // failed the call on it (old `read.rs`, "malformed decision read"), and no rung above was asked.
         return match read_distribution(&question.contract, &candidates, &readout, false) {
-            Some((answer, chance, _)) if question.contract.accepts(&answer) => {
-                Read::Answer(RungAnswer { answer, chance_permille: Some(chance), pin, think_more_permille: None, ask_up_permille: None })
-            }
+            Some((answer, p, _)) if question.contract.accepts(&answer) => scored(pin, answer, Some(p)),
             _ => Read::Errored { pin: Some(pin) },
         };
     }
-    // The highest finite score wins; of equal scores the first.
-    let best = readout
-        .into_iter()
-        .enumerate()
-        .filter(|(_, score)| score.is_finite())
-        .reduce(|a, b| if b.1 > a.1 { b } else { a });
-    let Some((index, score)) = best else {
+    let Some((index, score)) = highest(readout.into_iter()) else {
         return abstained(pin);
     };
-    let chance = (score.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let p = chance(score);
     let answer = match &question.contract {
-        AnswerContract::Noul => DecisionAnswer::Noul(chance >= 500),
-        AnswerContract::Score { min, max } => {
-            DecisionAnswer::Score(level_score(*min, *max, index, candidates.len()))
-        }
+        AnswerContract::Noul => DecisionAnswer::Noul(p >= 500),
+        AnswerContract::Score { min, max } => DecisionAnswer::Score(level_score(*min, *max, index, candidates.len())),
         _ => DecisionAnswer::Choice(candidates[index].clone()),
     };
-    if question.contract.accepts(&answer) {
-        Read::Answer(RungAnswer {
-            answer,
-            chance_permille: Some(chance),
-            pin,
-            think_more_permille: None,
-            ask_up_permille: None,
-        })
-    } else {
-        abstained(pin)
-    }
+    if question.contract.accepts(&answer) { scored(pin, answer, Some(p)) } else { abstained(pin) }
 }
 
-/// One row of the rule rung's rules (data, not code; old `R/rules.rs`): the answer to one question at one version
-/// about one input (the digest the core's question carries as `about`). A row is advice, never a grant. It keeps no
-/// reason's words.
+/// Advice for a single question version and input digest. A rule never grants a power.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuleRow {
     pub question: String,
@@ -221,43 +206,37 @@ pub struct RuleRow {
     pub about: core_pack_api::base::fingerprint::Id,
     pub answer: DecisionAnswer,
     pub chance_permille: u16,
-    /// The rule's own revision, named on the pin (old "id@revision").
+    /// The rule's own revision, named on the pin.
     pub revision: u32,
     /// A revoked row stops answering, and the question goes up the walk again.
     pub revoked: bool,
 }
 
-/// The rule rung: the standing row of the question's name, version and input answers; a question it does not know,
-/// or a revoked row, abstains. A row binds no image: an answer found in an image (a box, a point) is never a rule's.
-/// A standing row whose answer its question's contract does not accept, or whose chance is over one, is a failed
-/// read, not an abstention and not a chance cut to fit: the old walk checked every provider's answer and failed the
-/// call on one that was not valid (old `ladder/mod.rs` `take`, `answer.validate(question)?`).
+/// The latest revision binds the input digest, never an image. A revoked row
+/// abstains. An invalid standing row fails the read.
 pub fn read_rules(rules: &[RuleRow], question: &DecisionQuestion, about: core_pack_api::base::fingerprint::Id) -> Read {
     let found = rules
         .iter()
-        .filter(|r| r.question == question.name && r.version == question.version && r.about == about && !question.contract.locates())
+        .filter(|r| {
+            r.question == question.name && r.version == question.version && r.about == about && !question.contract.locates()
+        })
         .max_by_key(|r| r.revision)
         .filter(|r| !r.revoked);
-    let pin = |revision: u32| ProviderPin { rung: Rung::Rule, model: crate::rungs::RULE.to_string(), version: revision.to_string() };
+    let pin =
+        |revision: u32| ProviderPin { rung: Rung::Rule, model: crate::rungs::RULE.to_string(), version: revision.to_string() };
     match found {
-        Some(row) if question.contract.accepts(&row.answer) && row.answer != DecisionAnswer::Abstain && row.chance_permille <= 1000 => Read::Answer(RungAnswer {
-            answer: row.answer.clone(),
-            chance_permille: Some(row.chance_permille),
-            pin: pin(row.revision),
-            think_more_permille: None,
-            ask_up_permille: None,
-        }),
+        Some(row)
+            if question.contract.accepts(&row.answer) && row.answer != DecisionAnswer::Abstain && row.chance_permille <= 1000 =>
+        {
+            scored(pin(row.revision), row.answer.clone(), Some(row.chance_permille))
+        }
         Some(row) => Read::Errored { pin: Some(pin(row.revision)) },
         None => abstained(pin(0)),
     }
 }
 
-/// The head's reading (PORT of the old `R/local.rs` `answer`): one score per label (yes and no, or the options) in
-/// 0..=1, need not sum to one. Kept: a reading of another width or out of range is none; only a unique best label
-/// answers; a yes/no's chance is P(yes), and it answers yes only above the band's high end with yes best, no only below
-/// its low end with no best; a choice's chance is its best score; a chance inside the band, a choice below the band's
-/// low end, and a confident no on an accept-type question abstain (a head's weak label is never an affirmative
-/// answer; an accept-type negative needs a second measurement). A score, a box or a point has no labels: it abstains.
+/// Head scores are independent. A unique best label still needs to clear
+/// the band. Negative accept-type answers need a second measurement.
 pub fn read_head(question: &DecisionQuestion, scores: &[f64], band: DecisionBand) -> (DecisionAnswer, Option<u16>) {
     let labels = match &question.contract {
         AnswerContract::Noul => 2,
@@ -272,7 +251,6 @@ pub fn read_head(question: &DecisionQuestion, scores: &[f64], band: DecisionBand
     };
     let noul = matches!(question.contract, AnswerContract::Noul);
     let p = if noul { scores[0] } else { best };
-    let chance = (p * 1000.0).round() as u16;
     let (low, high) = (f64::from(band.low_permille) / 1000.0, f64::from(band.high_permille) / 1000.0);
     let mut answer = DecisionAnswer::Abstain;
     if scores.iter().filter(|&&s| s == best).count() == 1 {
@@ -284,8 +262,11 @@ pub fn read_head(question: &DecisionQuestion, scores: &[f64], band: DecisionBand
         };
     }
     let in_band = (low..=high).contains(&p);
-    if in_band || (matches!(answer, DecisionAnswer::Choice(_)) && p < low) || (question.accept_type && answer == DecisionAnswer::Noul(false)) {
+    if in_band
+        || (matches!(answer, DecisionAnswer::Choice(_)) && p < low)
+        || (question.accept_type && answer == DecisionAnswer::Noul(false))
+    {
         answer = DecisionAnswer::Abstain;
     }
-    (answer, Some(chance))
+    (answer, Some(chance(p)))
 }

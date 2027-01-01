@@ -1,24 +1,16 @@
-//! A choice wider than a rung's option bound, read as a tournament (PORT of the old `R/ladder/tournament.rs`,
-//! FIX 11235).
-//!
-//! Kept: the options split into as few chunks as the bound allows, sized evenly; each chunk is one read, its pin on
-//! the receipt; a chunk's choice is its winner; a chunk that abstains sends none on; a read that is not an answer
-//! (cut, capped, not started, failed) ends the tournament as it is; one winner stands with its chunk's answer; two or more
-//! meet in a final read among the winners, in rounds while they are more than the bound. The bound sets the chunk
-//! count; nothing caps it. A read past the first that finds no work time left is the tournament's cut. A bound below
-//! `judge.tournament.chunk_min` cannot narrow the field: the rung does not take the question.
+//! Wide choices advance one winner per chunk. A single winner keeps its
+//! original answer. A later read can start only while work time remains.
 
 use crate::values::{AnswerContract, DecisionAnswer, DecisionQuestion};
 use crate::walk::Read;
 
-/// The fewest options a chunk holds, whatever a Setting says (old `MIN_TOURNAMENT_CHUNK_OPTIONS`): a round of chunks
-/// of one option never narrows the field, and its reads would go on until the clock ends them. A floor in code, not a
-/// policy; a Setting may raise the chunk minimum above it, never lower it.
+/// Single-option chunks would never narrow the field.
 pub const CHUNK_FLOOR: usize = 2;
 
 /// Whether a rung of option bound `bound` reads `question` as a tournament.
 pub fn chunks(question: &DecisionQuestion, bound: usize, chunk_min: usize) -> bool {
-    matches!(&question.contract, AnswerContract::Choice { options } if options.len() > bound) && bound >= chunk_min.max(CHUNK_FLOOR)
+    matches!(&question.contract, AnswerContract::Choice { options } if options.len() > bound)
+        && bound >= chunk_min.max(CHUNK_FLOOR)
 }
 
 /// The sizes of one round: as few chunks as `bound` allows, sized evenly.
@@ -36,47 +28,49 @@ pub fn tournament(
     read: &mut dyn FnMut(&DecisionQuestion) -> Read,
     pins: &mut Vec<crate::values::ProviderPin>,
 ) -> Read {
-    let AnswerContract::Choice { options } = &question.contract else {
+    let mut one = question.clone();
+    let AnswerContract::Choice { options } = &mut one.contract else {
         return read(question);
     };
-    let mut field = options.clone();
+    let mut field = std::mem::take(options);
     let mut started = false;
-    let mut chunk = |options: &[String], started: bool, pins: &mut Vec<_>| -> Read {
+    let mut chunk = |options| {
         if started && !may_start() {
             return Read::Cut { pin: None };
         }
-        let mut one = question.clone();
-        one.contract = AnswerContract::Choice { options: options.to_vec() };
-        let r = read(&one);
-        match &r {
+        started = true;
+        one.contract = AnswerContract::Choice { options };
+        let result = read(&one);
+        match &result {
             Read::Answer(a) => pins.push(a.pin.clone()),
             Read::TokenCap { pin } | Read::Cut { pin: Some(pin) } | Read::Errored { pin: Some(pin) } => pins.push(pin.clone()),
             _ => {}
         }
-        r
+        result
     };
-    loop {
-        if field.len() <= bound {
-            return chunk(&field, started, pins);
-        }
-        let (_, size) = round_sizes(field.len(), bound);
-        let mut winners = Vec::new();
-        let mut abstained = None;
-        for part in field.chunks(size) {
-            let r = chunk(part, started, pins);
-            let Read::Answer(answer) = r else {
-                return r;
+    while field.len() > bound {
+        let (count, size) = round_sizes(field.len(), bound);
+        let mut winners = Vec::with_capacity(count);
+        // Keep the last abstention until a winner replaces it. A lone
+        // winner carries the confidence and pin from its original chunk.
+        let mut held = None;
+        let mut round = field.into_iter();
+        while round.len() > 0 {
+            let result = chunk(round.by_ref().take(size).collect());
+            let Read::Answer(answer) = &result else {
+                return result;
             };
-            started = true;
-            match answer.answer.clone() {
-                DecisionAnswer::Choice(winner) => winners.push((winner, answer)),
-                _ => abstained = Some(answer),
+            if let DecisionAnswer::Choice(label) = &answer.answer {
+                winners.push(label.clone());
+                held = Some(result);
+            } else if winners.is_empty() {
+                held = Some(result);
             }
         }
-        match winners.len() {
-            0 => return abstained.map_or(Read::Cut { pin: None }, Read::Answer),
-            1 => return Read::Answer(winners.remove(0).1),
-            _ => field = winners.into_iter().map(|(w, _)| w).collect(),
+        if winners.len() < 2 {
+            return held.expect("a nonempty field produced at least one answer");
         }
+        field = winners;
     }
+    chunk(field)
 }

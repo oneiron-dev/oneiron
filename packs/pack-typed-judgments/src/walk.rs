@@ -1,22 +1,14 @@
-//! The walk of the rungs (PORT of the old `R/ladder/runner.rs` `route`, `R/ladder/mod.rs` `take`, `step_cause`,
-//! `asks_person`, and `R/ladder/slots.rs` `next_available`). Values in, values out: the rungs are read through
-//! [`Reader`]; the clock is [`Clock`], the caller's deadline (need G176: the context carries none yet).
-//!
-//! Kept: the order of the list; a rung that does not take the question is skipped; a rung that abstains answered
-//! nothing and the question goes on; the first real answer is weighed once and may step up one rung (inside the band
-//! when the band is enforced, or "think more" at its threshold); a read capped at its token cap goes on as past an
-//! abstaining rung; a rung's error with work time left ends the call (only a cap and a cut are passed over); a stronger
-//! rung starts only while work time is left; at a cut an irreversible step, an answer inside its band, or no answer
-//! abstains; a reply after the due moment is cut, its pin kept and its answer dropped. Replaced: the rung of people
-//! (the walk abstains with its reason and the core asks), the run admission and the borrowed deadline type.
+//! Rungs run in the caller's order. The caller owns the deadline and asks
+//! the person when the walk abstains. Pins survive even when a reply is late.
 
-use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Reasoning, ReasoningCause, Rung, StopCause};
+use crate::values::{
+    AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Reasoning, ReasoningCause, Rung, StopCause,
+};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
-/// The call's clock: when it started and when its answer is due. The last quarter of the time stays the answer's: no
-/// read starts in it (old `RetrievalDeadline::decision_may_start`).
+/// The final quarter of the caller's time is reserved for returning the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
     pub started: Moment,
@@ -24,7 +16,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// Whether a read may start at `now`: before the last quarter of the time.
     pub fn may_start(self, now: Moment) -> bool {
         let span = self.due.0.saturating_sub(self.started.0);
         now.0 < self.started.0.saturating_add(span - span / 4)
@@ -37,7 +28,6 @@ pub struct RungAnswer {
     pub answer: DecisionAnswer,
     /// The raw chance in thousandths: P(yes) for yes/no, the chance the answer holds for any other.
     pub chance_permille: Option<u16>,
-    /// The model that served the answer measured it (old FIX 2730).
     pub pin: ProviderPin,
     /// The side reading "does this need more thinking?", P(yes); none is no reading, never 0.
     pub think_more_permille: Option<u16>,
@@ -50,14 +40,19 @@ pub struct RungAnswer {
 pub enum Read {
     Answer(RungAnswer),
     /// Its provider stopped at the token cap: no answer; the pin went out.
-    TokenCap { pin: ProviderPin },
+    TokenCap {
+        pin: ProviderPin,
+    },
     /// No time was left to start it.
     NotStarted,
     /// The deadline cut it; the pin of a read that went out stays on the receipt.
-    Cut { pin: Option<ProviderPin> },
-    /// The rung failed (its call was refused or errored). With work time left it ends the walk, as the old `take`
-    /// failed the call; once the work time is spent it is the cut. The pin of a read that went out stays.
-    Errored { pin: Option<ProviderPin> },
+    Cut {
+        pin: Option<ProviderPin>,
+    },
+    /// With work time left a failure ends the walk. Otherwise it counts as a cut.
+    Errored {
+        pin: Option<ProviderPin>,
+    },
 }
 
 /// Why the walk answered nothing: the core asks a person.
@@ -79,8 +74,7 @@ pub enum AbstainWhy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub band: DecisionBand,
-    /// Whether a first answer inside the band steps up (old `BandMode::Enforce`). False is the old shadow mode, which
-    /// today's policy is built in: the band is measured and written on the receipt, and it steps nothing.
+    /// When disabled the receipt still records a hit inside the band.
     pub band_enforced: bool,
     pub more_thought_permille: u16,
     pub ask_up_permille: u16,
@@ -92,9 +86,7 @@ pub struct Policy {
 /// and a number above 1000 is one no reading reaches: nobody is asked up. A value that is no number asks at every
 /// reading, as the key's strictest does.
 pub fn ask_up_permille(in_force: &Value) -> u16 {
-    in_force
-        .as_int()
-        .map_or(0, |permille| permille.clamp(0, i64::from(u16::MAX)) as u16)
+    in_force.as_int().map_or(0, |permille| permille.clamp(0, i64::from(u16::MAX)) as u16)
 }
 
 /// The rungs as the walk reads them.
@@ -141,155 +133,106 @@ fn in_band(contract: &AnswerContract, band: DecisionBand, chance: Option<u16>) -
     })
 }
 
-/// The next rung of `list` after the one at `from` that takes the question.
-fn next_taking(list: &[Rung], from: usize, question: &DecisionQuestion, reader: &dyn Reader) -> Option<usize> {
-    (from + 1..list.len()).find(|&i| reader.takes(list[i], question))
+impl Walked {
+    pub(crate) fn no_rung() -> Self {
+        Self {
+            answer: DecisionAnswer::Abstain,
+            chance_permille: None,
+            answered: None,
+            abstained: Some(AbstainWhy::NoRungFits),
+            in_band: false,
+            stop: StopCause::Done,
+            reasoning: Reasoning::NotNeeded,
+            pins: Vec::new(),
+        }
+    }
+
+    pub(crate) fn abstain(mut self, why: AbstainWhy) -> Self {
+        self.answer = DecisionAnswer::Abstain;
+        self.chance_permille = None;
+        self.answered = None;
+        self.abstained = Some(why);
+        self
+    }
+
+    fn deadline(mut self, policy: &Policy) -> Self {
+        self.stop = StopCause::Deadline;
+        if self.answered.is_none() || policy.one_way || self.in_band { self.abstain(AbstainWhy::Late) } else { self }
+    }
 }
 
-/// Walks `question` up `list` (the rungs of `judge.rungs`, in order).
+/// Only the first non-abstaining answer can ask for a stronger rung. A token
+/// cap keeps that request pending; a stronger answer, even an abstention, spends it.
 pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader: &mut dyn Reader) -> Walked {
-    let mut pins = Vec::new();
-    let abstain = |why, stop, reasoning, pins| Walked {
-        answer: DecisionAnswer::Abstain,
-        chance_permille: None,
-        answered: None,
-        abstained: Some(why),
-        in_band: false,
-        stop,
-        reasoning,
-        pins,
-    };
-    let Some(mut at) = (0..list.len()).find(|&i| reader.takes(list[i], question)) else {
-        return abstain(AbstainWhy::NoRungFits, StopCause::Done, Reasoning::NotNeeded, pins);
-    };
-    // No read starts once the work time is spent, the first one included (old `runner.rs` `read`).
-    let mut next_read = Some(if reader.may_start() { reader.read(list[at], question) } else { Read::NotStarted });
-    let mut prior: Option<RungAnswer> = None;
-    let mut answered = None;
-    let mut band_hit = false;
-    let mut needs_person = false;
-    let mut unavailable = false;
-    let mut errored = false;
-    let mut stop = StopCause::Done;
-    let mut reasoning = Reasoning::NotNeeded;
-    let mut weighed = false;
-    let mut stepping: Option<ReasoningCause> = None;
-    while let Some(read) = next_read.take() {
-        // A failure once the work time is spent is the cut (old `take`, its first arm).
-        let read = match read {
-            Read::Errored { pin } if !reader.may_start() => Read::Cut { pin },
-            other => other,
-        };
-        let (passes, cause, carried) = match read {
+    let mut receipt = Walked::no_rung();
+    let mut step = None;
+    for &rung in list {
+        if !reader.takes(rung, question) {
+            continue;
+        }
+        if !reader.may_start() {
+            return receipt.deadline(policy);
+        }
+        let read = reader.read(rung, question);
+        let failed = matches!(read, Read::Errored { .. }) && reader.may_start();
+        match read {
             Read::Answer(answer) => {
-                // A later rung answered past a capped read: the walk did not stop there.
-                stop = StopCause::Done;
-                if let Some(cause) = stepping.take() {
-                    reasoning = Reasoning::Ran(cause);
+                receipt.stop = StopCause::Done;
+                if let Some(cause) = step.take() {
+                    receipt.reasoning = Reasoning::Ran(cause);
                 }
-                answered = Some(list[at]);
-                pins.push(answer.pin.clone());
-                needs_person = answer.ask_up_permille.is_some_and(|p| p >= policy.ask_up_permille);
-                let passes = answer.answer == DecisionAnswer::Abstain;
-                let cause = if passes || weighed {
-                    None
-                } else {
-                    weighed = true;
-                    band_hit = in_band(&question.contract, policy.band, answer.chance_permille);
-                    step_cause(&answer, band_hit, policy)
+                if receipt.reasoning == Reasoning::NotNeeded && answer.answer != DecisionAnswer::Abstain {
+                    receipt.in_band = in_band(&question.contract, policy.band, answer.chance_permille);
+                    step = step_cause(&answer, receipt.in_band, policy);
+                }
+                receipt.pins.push(answer.pin);
+                if answer.ask_up_permille.is_some_and(|p| p >= policy.ask_up_permille) {
+                    return receipt.abstain(AbstainWhy::AskUp);
+                }
+                if answer.answer == DecisionAnswer::Abstain {
+                    receipt = receipt.abstain(AbstainWhy::Unsure);
+                    continue;
+                }
+                receipt.answer = answer.answer;
+                receipt.chance_permille = answer.chance_permille;
+                receipt.answered = Some(rung);
+                receipt.abstained = None;
+                let Some(cause) = step else {
+                    return receipt;
                 };
-                prior = Some(answer);
-                if needs_person {
-                    break;
-                }
-                (passes, cause, cause)
+                receipt.reasoning = Reasoning::Skipped(cause);
             }
             Read::TokenCap { pin } => {
-                pins.push(pin);
-                stop = StopCause::TokenCap;
-                let carried = stepping.take();
-                if let Some(cause) = carried {
-                    reasoning = Reasoning::Cut(cause);
+                receipt.pins.push(pin);
+                receipt.stop = StopCause::TokenCap;
+                if let Some(cause) = step {
+                    receipt.reasoning = Reasoning::Cut(cause);
                 }
-                (true, None, carried)
             }
             Read::NotStarted => {
-                stop = StopCause::Deadline;
-                if let Some(cause) = stepping {
-                    reasoning = Reasoning::Skipped(cause);
+                if let Some(cause) = step {
+                    receipt.reasoning = Reasoning::Skipped(cause);
                 }
-                break;
+                return receipt.deadline(policy);
             }
-            Read::Cut { pin } => {
-                pins.extend(pin);
-                stop = StopCause::Deadline;
-                if let Some(cause) = stepping {
-                    reasoning = Reasoning::Cut(cause);
+            Read::Cut { pin } | Read::Errored { pin } => {
+                receipt.pins.extend(pin);
+                if let Some(cause) = step {
+                    receipt.reasoning = Reasoning::Cut(cause);
                 }
-                break;
-            }
-            Read::Errored { pin } => {
-                // Any other failure with time left fails the call: no rung above is read, and nothing held stands.
-                pins.extend(pin);
-                stop = StopCause::ProviderFailure;
-                errored = true;
-                if let Some(cause) = stepping {
-                    reasoning = Reasoning::Cut(cause);
+                if failed {
+                    receipt.stop = StopCause::ProviderFailure;
+                    return receipt.abstain(AbstainWhy::RungRefused);
                 }
-                break;
-            }
-        };
-        if !passes && cause.is_none() {
-            break;
-        }
-        match next_taking(list, at, question, reader) {
-            None => {
-                unavailable = true;
-                if let Some(cause) = cause {
-                    reasoning = Reasoning::Skipped(cause);
-                }
-            }
-            Some(_) if !reader.may_start() => {
-                stop = StopCause::Deadline;
-                if let Some(cause) = cause {
-                    reasoning = Reasoning::Skipped(cause);
-                }
-            }
-            Some(next) => {
-                next_read = Some(reader.read(list[next], question));
-                at = next;
-                stepping = carried;
+                return receipt.deadline(policy);
             }
         }
     }
-    // At a cut an irreversible step never takes an unfinished answer, and no step takes an answer the walk does not
-    // have, or one inside its band.
-    let abstains_at_cut = stop == StopCause::Deadline
-        && (prior.as_ref().is_none_or(|p| p.answer == DecisionAnswer::Abstain) || policy.one_way || band_hit);
-    let why = if errored {
-        Some(AbstainWhy::RungRefused)
-    } else if needs_person {
-        Some(AbstainWhy::AskUp)
-    } else if abstains_at_cut {
-        Some(AbstainWhy::Late)
-    } else if stop == StopCause::TokenCap {
-        Some(AbstainWhy::RungRefused)
-    } else if unavailable {
-        Some(if prior.as_ref().is_some_and(|p| p.answer != DecisionAnswer::Abstain) { AbstainWhy::NoRungFits } else { AbstainWhy::Unsure })
+    if receipt.stop == StopCause::TokenCap {
+        receipt.abstain(AbstainWhy::RungRefused)
+    } else if step.is_some() {
+        receipt.abstain(AbstainWhy::NoRungFits)
     } else {
-        None
-    };
-    match (why, prior) {
-        (None, Some(prior)) if prior.answer != DecisionAnswer::Abstain => Walked {
-            answer: prior.answer,
-            chance_permille: prior.chance_permille,
-            answered,
-            abstained: None,
-            in_band: band_hit,
-            stop,
-            reasoning,
-            pins,
-        },
-        (why, _) => Walked { in_band: band_hit, ..abstain(why.unwrap_or(AbstainWhy::Unsure), stop, reasoning, pins) },
+        receipt
     }
 }
