@@ -7,21 +7,19 @@
 //! one leaves.
 
 use super::input::DoorFrame;
-use super::route::{Answer, Complete, Socket};
+use super::route::{Answer, Complete, Input, Socket, Waker, wait_for_input};
 use super::write::socket_error;
 use super::{Frame, Wire, closed, invalid};
 use host_door_client::connection::DOOR_BATCH_LIMIT;
 use host_door_client::ws::MAX_SUB_CLOSE_BATCH_IDS;
 use host_door_client::ws::batch::{MAX_WS_BATCH_BYTES, MAX_WS_BATCH_ITEMS};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::io;
+use std::os::fd::RawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak, mpsc};
-use tungstenite::Error;
-use tungstenite::protocol::CloseFrame;
-use tungstenite::protocol::frame::coding::CloseCode;
 
 /// Maximum payload bytes accepted in a single `sub.close_batch` envelope.
 const MAX_SUB_CLOSE_BATCH_BYTES: usize = 64 * 1024;
@@ -46,19 +44,21 @@ pub struct SubRegistrar<'a> {
     committed: bool,
 }
 
+fn reserve_sub(active: &mut HashMap<u64, u64>, next_generation: &mut u64, id: u64) -> Option<u64> {
+    let Entry::Vacant(slot) = active.entry(id) else {
+        return None;
+    };
+    let generation = *next_generation;
+    *next_generation = generation.wrapping_add(1).max(1);
+    slot.insert(generation);
+    Some(generation)
+}
+
 impl SubRegistrar<'_> {
     /// Reserves `id` if it is not already open on this connection, returning its monotonic
     /// generation token. Returns `None` if `id` is already open (or duplicated in this batch).
     pub fn try_reserve(&mut self, id: u64) -> Option<u64> {
-        if self.active_subs.contains_key(&id) {
-            return None;
-        }
-        let generation = *self.next_generation;
-        *self.next_generation = self.next_generation.wrapping_add(1);
-        if *self.next_generation == 0 {
-            *self.next_generation = 1;
-        }
-        self.active_subs.insert(id, generation);
+        let generation = reserve_sub(self.active_subs, self.next_generation, id)?;
         self.reserved.push(id);
         Some(generation)
     }
@@ -223,23 +223,14 @@ enum Outbound {
 
 struct Back {
     out: mpsc::Sender<Outbound>,
-    waker: UnixStream,
+    waker: Waker,
     sub_batch: AtomicBool,
-    /// Coalesces concurrent wake writes into one kernel write per pump wakeup cycle.
-    woken: AtomicBool,
 }
 
 impl Back {
     fn send(&self, item: Outbound) -> io::Result<()> {
         self.out.send(item).map_err(|_| closed())?;
-        if !self.woken.swap(true, Ordering::SeqCst) {
-            match (&self.waker).write(&[0]) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-                woken => woken.map(|_| ()),
-            }
-        } else {
-            Ok(())
-        }
+        self.waker.notify()
     }
 }
 
@@ -304,9 +295,7 @@ struct DoorRoute {
 impl DoorRoute {
     fn new() -> io::Result<Self> {
         let (out_tx, out_rx) = mpsc::channel();
-        let (wake, waker) = UnixStream::pair()?;
-        wake.set_nonblocking(true)?;
-        waker.set_nonblocking(true)?;
+        let (wake, waker) = Waker::pair()?;
         Ok(Self {
             pending_rpc: HashSet::new(),
             active_subs: HashMap::new(),
@@ -320,7 +309,6 @@ impl DoorRoute {
             back: Arc::new(Back {
                 out: out_tx,
                 waker,
-                woken: AtomicBool::new(false),
                 sub_batch: AtomicBool::new(false),
             }),
         })
@@ -332,70 +320,38 @@ impl DoorRoute {
         }
     }
 
-    fn submit_rpc(&mut self, call: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
-        if !self.pending_rpc.insert(call.id) {
+    fn begin_rpc(&mut self, id: u64, batch: bool) -> io::Result<Complete<Answer>> {
+        if !self.pending_rpc.insert(id) {
             return Err(invalid("RPC already pending"));
         }
         let mut reply = RpcReply {
-            id: call.id,
-            batch: false,
+            id,
+            batch,
             back: Arc::downgrade(&self.back),
         };
-        let complete: Complete<Answer> = Box::new(move |answer: Answer| reply.end(Some(answer)));
-        handler.on_rpc(call.payload, complete)
+        Ok(Box::new(move |answer| reply.end(Some(answer))))
     }
 
-    fn submit_rpc_batch(&mut self, call: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
-        if !self.pending_rpc.insert(call.id) {
-            return Err(invalid("RPC already pending"));
-        }
-        let mut reply = RpcReply {
-            id: call.id,
-            batch: true,
-            back: Arc::downgrade(&self.back),
-        };
-        let complete: Complete<Answer> = Box::new(move |answer: Answer| reply.end(Some(answer)));
+    fn begin_batch(&mut self) -> (SubRegistrar<'_>, Sink) {
         let sink = self.sink();
         sink.enable_sub_batch();
-        let mut registrar = SubRegistrar {
+        let registrar = SubRegistrar {
             active_subs: &mut self.active_subs,
             next_generation: &mut self.next_generation,
             reserved: Vec::new(),
             committed: false,
         };
-        handler.on_rpc_batch(call.payload, &mut registrar, sink, complete)
+        (registrar, sink)
     }
 
     fn submit_sub_open(&mut self, frame: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
-        if self.active_subs.contains_key(&frame.id) {
-            return Err(invalid("subscription already open"));
-        }
-        let generation = self.next_generation;
-        self.next_generation = self.next_generation.wrapping_add(1);
-        if self.next_generation == 0 {
-            self.next_generation = 1;
-        }
-        self.active_subs.insert(frame.id, generation);
+        let generation = reserve_sub(&mut self.active_subs, &mut self.next_generation, frame.id)
+            .ok_or_else(|| invalid("subscription already open"))?;
         handler.on_sub_open(frame.id, generation, frame.payload, self.sink())
     }
 
-    fn submit_sub_open_batch(
-        &mut self,
-        frame: Frame,
-        handler: &mut impl DoorHandler,
-    ) -> io::Result<()> {
-        let sink = self.sink();
-        sink.enable_sub_batch();
-        let mut registrar = SubRegistrar {
-            active_subs: &mut self.active_subs,
-            next_generation: &mut self.next_generation,
-            reserved: Vec::new(),
-            committed: false,
-        };
-        handler.on_sub_open_batch(frame.payload, &mut registrar, sink)
-    }
-
-    fn strip_sub_from_queue(&mut self, sub_id: u64, generation: u64) {
+    fn close_sub(&mut self, sub_id: u64) -> Option<(u64, u64)> {
+        let generation = self.active_subs.remove(&sub_id)?;
         // Free the payload without shifting any slots. The pump skips inactive generations.
         if let Some((abs, pos)) = self.queued_subs.remove(&(sub_id, generation)) {
             match &mut self.queue[(abs - self.popped) as usize] {
@@ -404,14 +360,7 @@ impl DoorRoute {
                 _ => unreachable!("only subscription pushes are indexed"),
             }
         }
-    }
-
-    fn submit_sub_close(&mut self, frame: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
-        if let Some(generation) = self.active_subs.remove(&frame.id) {
-            self.strip_sub_from_queue(frame.id, generation);
-            handler.on_sub_close(frame.id, generation)?;
-        }
-        Ok(())
+        Some((sub_id, generation))
     }
 
     fn refuse_close_batch(&self, id: u64, message: &str) -> io::Result<()> {
@@ -440,21 +389,25 @@ impl DoorRoute {
             return self.refuse_close_batch(frame.id, "sub.close_batch exceeds maximum id count");
         }
         self.back.sub_batch.store(true, Ordering::Relaxed);
-        let mut closed = Vec::new();
-        for id in parsed.ids {
-            if let Some(generation) = self.active_subs.remove(&id) {
-                self.strip_sub_from_queue(id, generation);
-                closed.push((id, generation));
-            }
-        }
+        let closed: Vec<_> = parsed
+            .ids
+            .into_iter()
+            .filter_map(|id| self.close_sub(id))
+            .collect();
         if !closed.is_empty() {
             handler.on_sub_close_batch(closed)?;
         }
         Ok(())
     }
 
-    fn submit_sub_flush(&mut self, handler: &mut impl DoorHandler) -> io::Result<()> {
-        handler.on_sub_flush()
+    fn accept_update(&mut self, id: u64, generation: u64, keep_open: bool) -> bool {
+        if self.active_subs.get(&id) != Some(&generation) {
+            return false;
+        }
+        if !keep_open {
+            self.active_subs.remove(&id);
+        }
+        true
     }
 
     fn pop_outbound(&mut self) -> Option<Outbound> {
@@ -570,41 +523,16 @@ impl DoorRoute {
         }
     }
 
-    #[allow(unsafe_code)] // one libc::poll call on a stack-allocated two-element pollfd array
     fn wait(&mut self, socket: RawFd) -> io::Result<()> {
-        // Loop until `woken` is observed `false` so no concurrent `Back::send` (even a stale
-        // `SubData` discarded by `drain_ready`) can leave `woken == true` with an empty wake pipe
-        // before entering `poll`.
-        while self.back.woken.swap(false, Ordering::SeqCst) {
-            while self.wake.read(&mut [0u8; 64]).is_ok() {}
+        // A stale push can consume a wake without adding anything to the queue.
+        while self.back.waker.take(&self.wake) {
             self.drain_ready();
             if !self.queue.is_empty() {
                 return Ok(());
             }
         }
-        let mut fds = [socket, self.wake.as_raw_fd()].map(|fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        });
-        // SAFETY: `fds` holds two initialized entries valid for the duration of `poll`.
-        while unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-        if fds[1].revents != 0 {
-            while self.wake.read(&mut [0u8; 64]).is_ok() {}
-        }
-        Ok(())
+        wait_for_input(socket, &self.wake)
     }
-}
-
-enum DoorInput {
-    Frame(DoorFrame),
-    Nothing,
-    Closed,
 }
 
 struct CloseGuard<'a, H: DoorHandler> {
@@ -633,7 +561,7 @@ impl<S: Socket> Wire<S> {
                     nonblocking = false;
                 }
                 let batch = matches!(&item, Outbound::RpcBatchResponse { .. });
-                match item {
+                let close = match item {
                     Outbound::RpcResponse { id, answer }
                     | Outbound::RpcBatchResponse { id, answer } => {
                         route.pending_rpc.remove(&id);
@@ -658,14 +586,12 @@ impl<S: Socket> Wire<S> {
                             self.reply_buffered(id, &bytes)?;
                         }
                         wrote = true;
-                        if last {
-                            self.tx.flush()?;
-                            return self.close_policy();
-                        }
+                        last
                     }
                     Outbound::SubCloseError { id, bytes } => {
                         self.reply_buffered(id, &bytes)?;
                         wrote = true;
+                        false
                     }
                     Outbound::SubData {
                         id,
@@ -674,75 +600,75 @@ impl<S: Socket> Wire<S> {
                         keep_open,
                         end_connection,
                     } => {
-                        if route.active_subs.get(&id) == Some(&generation) {
-                            if !keep_open {
-                                route.active_subs.remove(&id);
-                            }
+                        let live = route.accept_update(id, generation, keep_open);
+                        if live {
                             self.send_sub_data_buffered(id, &bytes)?;
                             wrote = true;
-                            if end_connection {
-                                self.tx.flush()?;
-                                return self.close_policy();
-                            }
                         }
+                        live && end_connection
                     }
                     Outbound::SubBatch {
                         items: mut live,
                         end_connection,
                     } => {
                         live.retain(|entry| {
-                            if route.active_subs.get(&entry.id) != Some(&entry.generation) {
-                                return false;
-                            }
-                            if !entry.keep_open {
-                                route.active_subs.remove(&entry.id);
-                            }
-                            true
+                            route.accept_update(entry.id, entry.generation, entry.keep_open)
                         });
                         wrote |= !live.is_empty();
                         self.send_live_updates(&mut route, &live)?;
-                        if end_connection {
-                            self.tx.flush()?;
-                            return self.close_policy();
-                        }
+                        end_connection
                     }
+                };
+                if close {
+                    self.tx.flush()?;
+                    return self.send_policy_close().map_err(socket_error);
                 }
                 route.drain_ready();
             }
             if wrote {
                 self.tx.flush()?;
             }
-            match self.door_input(&mut nonblocking)? {
-                DoorInput::Frame(DoorFrame::Rpc(call)) => {
-                    route.submit_rpc(call, guard.handler)?;
+            match self.poll_input(&mut nonblocking, Self::next_door_frame)? {
+                Input::Frame(DoorFrame::Rpc(call)) => {
+                    let complete = route.begin_rpc(call.id, false)?;
+                    guard.handler.on_rpc(call.payload, complete)?;
                 }
-                DoorInput::Frame(DoorFrame::RpcBatch(call)) => {
-                    route.submit_rpc_batch(call, guard.handler)?;
+                Input::Frame(DoorFrame::RpcBatch(call)) => {
+                    let complete = route.begin_rpc(call.id, true)?;
+                    let (mut registrar, sink) = route.begin_batch();
+                    guard
+                        .handler
+                        .on_rpc_batch(call.payload, &mut registrar, sink, complete)?;
                 }
-                DoorInput::Frame(DoorFrame::SubOpen(frame)) => {
+                Input::Frame(DoorFrame::SubOpen(frame)) => {
                     route.submit_sub_open(frame, guard.handler)?;
                 }
-                DoorInput::Frame(DoorFrame::SubOpenBatch(frame)) => {
-                    route.submit_sub_open_batch(frame, guard.handler)?;
+                Input::Frame(DoorFrame::SubOpenBatch(frame)) => {
+                    let (mut registrar, sink) = route.begin_batch();
+                    guard
+                        .handler
+                        .on_sub_open_batch(frame.payload, &mut registrar, sink)?;
                 }
-                DoorInput::Frame(DoorFrame::SubClose(frame)) => {
-                    route.submit_sub_close(frame, guard.handler)?;
+                Input::Frame(DoorFrame::SubClose(frame)) => {
+                    if let Some((id, generation)) = route.close_sub(frame.id) {
+                        guard.handler.on_sub_close(id, generation)?;
+                    }
                 }
-                DoorInput::Frame(DoorFrame::SubCloseBatch(frame)) => {
+                Input::Frame(DoorFrame::SubCloseBatch(frame)) => {
                     route.submit_sub_close_batch(frame, guard.handler)?;
                 }
-                DoorInput::Frame(DoorFrame::SubFlush) => {
-                    route.submit_sub_flush(guard.handler)?;
+                Input::Frame(DoorFrame::SubFlush) => {
+                    guard.handler.on_sub_flush()?;
                 }
-                DoorInput::Frame(DoorFrame::Ping(frame)) => {
+                Input::Frame(DoorFrame::Ping(frame)) => {
                     if nonblocking {
                         self.tx.socket.get_ref().nonblocking(false)?;
                         nonblocking = false;
                     }
                     self.send(&frame)?;
                 }
-                DoorInput::Nothing => route.wait(self.tx.socket.get_ref().as_raw_fd())?,
-                DoorInput::Closed => return Ok(()),
+                Input::Nothing => route.wait(self.tx.socket.get_ref().as_raw_fd())?,
+                Input::Closed => return Ok(()),
             }
         }
     }
@@ -768,54 +694,6 @@ impl<S: Socket> Wire<S> {
             }
         }
         Ok(())
-    }
-
-    fn close_policy(&mut self) -> io::Result<()> {
-        let policy = CloseFrame {
-            code: CloseCode::Policy,
-            reason: "".into(),
-        };
-        self.tx.socket.close(Some(policy)).map_err(socket_error)
-    }
-
-    fn door_input(&mut self, nonblocking: &mut bool) -> io::Result<DoorInput> {
-        if !*nonblocking {
-            self.tx.socket.get_ref().nonblocking(true)?;
-            *nonblocking = true;
-        }
-        let next = self.next_door_frame();
-        match next {
-            Ok(Some(frame)) => return Ok(DoorInput::Frame(frame)),
-            Ok(None) => {
-                self.tx.socket.get_ref().nonblocking(false)?;
-                *nonblocking = false;
-                return Ok(DoorInput::Closed);
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                self.tx.socket.get_ref().nonblocking(false)?;
-                *nonblocking = false;
-            }
-            Err(error) => {
-                let _ = self.tx.socket.get_ref().nonblocking(false);
-                *nonblocking = false;
-                return Err(error);
-            }
-        }
-        match self.tx.socket.flush() {
-            Ok(()) if self.rx.closing => Ok(DoorInput::Closed),
-            Ok(()) => Ok(DoorInput::Nothing),
-            Err(Error::ConnectionClosed) => Ok(DoorInput::Closed),
-            Err(Error::Io(error))
-                if self.rx.closing
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-                    ) =>
-            {
-                Ok(DoorInput::Closed)
-            }
-            Err(error) => Err(socket_error(error)),
-        }
     }
 }
 
@@ -861,7 +739,10 @@ mod tests {
 
     use crate::ws::tests::{Peer, pair, read_whole, send};
     use proptest::prelude::*;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::thread;
+    use tungstenite::Error;
     use tungstenite::error::ProtocolError;
 
     #[test]
