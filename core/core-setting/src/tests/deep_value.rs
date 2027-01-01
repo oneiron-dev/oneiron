@@ -1,13 +1,9 @@
-//! A value nested past the limit is never decoded, and a slot of many acts is read with no frame for each act (the
-//! read of the whole core before the fan-out, findings H3 and M31).
-
 use super::*;
 
 /// A stack an eighth of a thread's default size: a decode with a frame for every level of a value ends the process on
 /// it at a value of 880 levels.
 const SMALL_STACK: usize = 256 * 1024;
 
-/// Runs `work` in a thread with a stack of `bytes` and gives its answer.
 fn on_a_stack_of<T: Send + 'static>(bytes: usize, work: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new().stack_size(bytes).spawn(work).expect("a thread starts").join().expect("the work ends")
 }
@@ -19,7 +15,6 @@ fn nested(levels: usize) -> Vec<u8> {
     bytes
 }
 
-/// What the vault's slot of `PATHS` (a list) reads after the Owner's signed act that writes `bytes` there is folded.
 fn read_after_the_fold_of(bytes: Vec<u8>) -> SlotRead {
     let keys = table();
     let mut part = SettingPart::new();
@@ -28,9 +23,6 @@ fn read_after_the_fold_of(bytes: Vec<u8>) -> SlotRead {
     part.read(&vault_slot(&PATHS), &keys, &SlotRead::NoRow).expect("the key is known").0
 }
 
-/// The door: a signed act reaches every machine of the vault and is folded at every open. Before the limit, the
-/// smallest value that ended the process on this stack nested 880 levels (7,252 on a thread of the default size, on
-/// the builders' host); now bytes that nest past the limit are not decoded at all, and the slot reads unreadable.
 #[test]
 fn a_value_nested_past_the_limit_reads_unreadable_and_ends_no_process() {
     let reads = on_a_stack_of(SMALL_STACK, || [VALUE_DEPTH_LIMIT, VALUE_DEPTH_LIMIT + 1, 880, 500_000].map(|levels| read_after_the_fold_of(nested(levels))));
@@ -38,8 +30,6 @@ fn a_value_nested_past_the_limit_reads_unreadable_and_ends_no_process() {
     assert_eq!(reads[1..], [SlotRead::Unreadable, SlotRead::Unreadable, SlotRead::Unreadable]);
 }
 
-/// The door: a default row and a value row are bytes another machine, or a restore, may have written. The promise
-/// (SG-2): a row that cannot be read counts as the strictest value, and no read of it ends the process.
 #[test]
 fn a_stored_row_whose_value_nests_past_the_limit_reads_unreadable_and_ends_no_process() {
     let (default, in_force, folded) = on_a_stack_of(SMALL_STACK, || {

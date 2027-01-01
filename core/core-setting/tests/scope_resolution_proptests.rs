@@ -9,11 +9,7 @@ use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
 use core_rows::store::{Batch, Draft};
 use core_scope::acts::Rosters;
 use core_scope::disclosure::{Clamp, Presence, Tier};
-use core_scope::roles::RoomRoles;
-use core_scope::room::RoomRoster;
-use core_scope::{
-    ActorKind, Axis, Moment, ParentChain, Place, ScopeValue, ScopeValueRules, Sight, Window, level,
-};
+use core_scope::{Moment, Place, ScopeValue, ScopeValueRules, Sight, Window, level};
 use core_setting::SettingPlace::Vault;
 use core_setting::{
     ACT_MOVE_MARK, ACT_SET, ActProofs, Actor, Caller, CircleAccess, CircleRecord, Combination,
@@ -30,7 +26,7 @@ use proptest::test_runner::TestCaseResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod support;
-use support::Settings;
+use support::{Settings, at, circle_area, circle_context, circle_reader, circles, project};
 
 const NORMAL_CAP: Name = Name::new("test.normal_cap");
 const RISKY_CAP: Name = Name::new("test.risky_cap");
@@ -112,44 +108,6 @@ fn settled(value: Value, source: Source) -> InForce {
         source,
         standing: SlotStanding::Settled,
     }
-}
-
-fn project(label: &str) -> SettingPlace {
-    SettingPlace::Project(id(label))
-}
-
-fn area(label: &str) -> Place {
-    Place {
-        project: Axis::One(id(label)),
-        ..Place::whole_world(id("w"))
-    }
-}
-
-fn at(links: &[(u32, &str)]) -> ReadAt {
-    ReadAt {
-        chain: ParentChain {
-            ancestors: links.iter().map(|&(d, label)| (d, area(label))).collect(),
-        },
-        ..ReadAt::vault()
-    }
-}
-
-// One member in all three rooms: only the area can separate the two sets of caps.
-fn circles() -> (Rosters, [SettingPlace; 3]) {
-    let mut scope = Rosters::default();
-    let maker = core_scope::Actor {
-        who: id("ana"),
-        kind: ActorKind::Human,
-    };
-    let slots = [("P", 1), ("P", 2), ("Q", 3)].map(|(label, when)| {
-        let room = RoomRoster::make_at(area(label), RoomRoles::shipped(), &maker, Moment(when))
-            .unwrap()
-            .roster;
-        let slot = CircleRecord::of(id("vault"), &room, None).place();
-        scope.rooms.insert(room.room(), room);
-        slot
-    });
-    (scope, slots)
 }
 
 fn live_power(who: Id) -> ActProofs {
@@ -258,52 +216,12 @@ fn check_steward(
 }
 
 #[test]
-fn a_pin_releases_only_wider_values_in_its_own_branch() {
-    let keys = keys();
-    let mut s = Settings::new(&keys);
-    let (p, c) = (project("P"), project("C"));
-    let parent = at(&[(0, "P")]);
-    let child = at(&[(0, "C"), (1, "P")]);
-    let default = settled(Value::Int(DEFAULT_CAP), Source::Default);
-    let inherited = settled(Value::Int(5000), Source::Pin(p));
-
-    s.set(NORMAL_CAP, p, Value::Int(5000));
-    s.set(NORMAL_CAP, c, Value::Int(8000));
-    for reader in [&parent, &child] {
-        assert_eq!(s.read(NORMAL_CAP, reader), default);
-    }
-    s.pin(NORMAL_CAP, p, Value::Int(5000));
-    for reader in [&parent, &child] {
-        assert_eq!(s.read(NORMAL_CAP, reader), inherited);
-    }
-    for reader in [ReadAt::vault(), at(&[(0, "Q")])] {
-        assert_eq!(s.read(NORMAL_CAP, &reader), default);
-    }
-    s.set(NORMAL_CAP, c, Value::Int(3000));
-    assert_eq!(
-        s.read(NORMAL_CAP, &child),
-        settled(Value::Int(3000), Source::Row(c))
-    );
-    s.clear(NORMAL_CAP, c);
-    assert_eq!(s.read(NORMAL_CAP, &child), inherited);
-    s.pin(NORMAL_CAP, c, Value::Int(8000));
-    assert_eq!(
-        s.read(NORMAL_CAP, &child),
-        settled(Value::Int(8000), Source::Pin(c))
-    );
-    s.unpin(NORMAL_CAP, c);
-    assert_eq!(s.read(NORMAL_CAP, &child), inherited);
-    s.unpin(NORMAL_CAP, p);
-    assert_eq!(s.read(NORMAL_CAP, &child), default);
-}
-
-#[test]
 fn unreadable_ancestor_or_pin_fails_closed_and_is_explained() {
     let keys = keys();
     let (p, c) = (project("P"), project("C"));
     let reader = at(&[(0, "C"), (1, "P")]);
     let scope = Rosters::default();
-    let cx = ReadContext::new(None, Place::whole_world(id("w")), None, &scope);
+    let cx = ReadContext::new(None, Place::whole_world(id("world")), None, &scope);
     for (place, pin) in [
         (Vault, false),
         (p, false),
@@ -444,7 +362,9 @@ fn an_ordinary_holder_can_tighten_a_pin_but_a_looser_value_does_not_release_the_
     let mut parents = Vec::new();
     let mut step = |s: &Settings, name: &str, write, expected: &InForce| {
         let seq = ancestors.len() as u64 + 1;
-        let payload = SettingActPayload { writes: vec![write] };
+        let payload = SettingActPayload {
+            writes: vec![write],
+        };
         let act = ActParts {
             id: id(name),
             vault: None,
@@ -486,55 +406,68 @@ fn an_ordinary_holder_can_tighten_a_pin_but_a_looser_value_does_not_release_the_
     s.set(NORMAL_CAP, p, Value::Int(400));
     let tight = step(&s, "tighten", set(400, vec![loose]), &narrowed);
     s.clear(NORMAL_CAP, p);
-    step(&s, "clear", SlotWrite::clear(NORMAL_CAP, p, vec![tight]), &pinned);
+    step(
+        &s,
+        "clear",
+        SlotWrite::clear(NORMAL_CAP, p, vec![tight]),
+        &pinned,
+    );
     s.unpin(NORMAL_CAP, p);
     let unpin = SlotWrite::pin_clear(NORMAL_CAP, p, vec![override_id]);
     step(&s, "unpin", unpin, &default);
 }
 
 #[test]
-fn equally_distant_parents_meet_ordered_values_and_conflict_on_unordered_values() {
+fn parent_pins_release_only_their_branch_and_meet_at_equal_distance() {
     let keys = keys();
+    let mut s = Settings::new(&keys);
     let (left, right, c) = (project("L"), project("R"), project("C"));
-    for (a, b) in [("L", "R"), ("R", "L")] {
-        let mut s = Settings::new(&keys);
-        let reader = at(&[(0, "C"), (1, a), (1, b)]);
-        s.set(NORMAL_CAP, left, Value::Int(5000));
-        s.set(NORMAL_CAP, right, Value::Int(3000));
-        assert_eq!(
-            s.read(NORMAL_CAP, &reader),
-            settled(Value::Int(DEFAULT_CAP), Source::Default)
-        );
-        s.pin(NORMAL_CAP, left, Value::Int(5000));
-        s.pin(NORMAL_CAP, right, Value::Int(3000));
-        assert_eq!(
-            s.read(NORMAL_CAP, &reader),
-            settled(Value::Int(3000), Source::Pin(right))
-        );
-        s.set(NORMAL_CAP, c, Value::Int(2000));
-        assert_eq!(
-            s.read(NORMAL_CAP, &reader),
-            settled(Value::Int(2000), Source::Row(c))
-        );
-        s.clear(NORMAL_CAP, c);
-        s.pin(NORMAL_CAP, c, Value::Int(4000));
-        assert_eq!(
-            s.read(NORMAL_CAP, &reader),
-            settled(Value::Int(4000), Source::Pin(c))
-        );
-        s.set(PREFER_LOCAL, left, Value::Bool(true));
-        s.set(PREFER_LOCAL, right, Value::Bool(false));
-        assert_eq!(
-            s.read(PREFER_LOCAL, &reader),
-            settled(Value::Bool(true), Source::Row(left))
-        );
-        s.set(UNORDERED_MODE, left, mode_value(0));
-        s.set(UNORDERED_MODE, right, mode_value(2));
-        let conflict = s.read(UNORDERED_MODE, &reader);
-        assert_eq!(conflict.value, mode_value(1));
-        assert_eq!(conflict.source, Source::Conflict);
-        assert_eq!(conflict.standing, SlotStanding::Conflict);
+    let branch = at(&[(0, "C"), (1, "L")]);
+    let both = [
+        at(&[(0, "C"), (1, "L"), (1, "R")]),
+        at(&[(0, "C"), (1, "R"), (1, "L")]),
+    ];
+    let default = settled(Value::Int(DEFAULT_CAP), Source::Default);
+    let inherited = settled(Value::Int(5000), Source::Pin(left));
+    s.set(NORMAL_CAP, left, Value::Int(5000));
+    s.set(NORMAL_CAP, right, Value::Int(3000));
+    for reader in &both {
+        assert_eq!(s.read(NORMAL_CAP, reader), default);
     }
+    s.set(NORMAL_CAP, c, Value::Int(8000));
+    let parent = at(&[(0, "L")]);
+    for reader in [&parent, &branch] {
+        assert_eq!(s.read(NORMAL_CAP, reader), default);
+    }
+
+    s.pin(NORMAL_CAP, left, Value::Int(5000));
+    for reader in [&parent, &branch] {
+        assert_eq!(s.read(NORMAL_CAP, reader), inherited);
+    }
+    for reader in [ReadAt::vault(), at(&[(0, "R")])] {
+        assert_eq!(s.read(NORMAL_CAP, &reader), default);
+    }
+    s.pin(NORMAL_CAP, right, Value::Int(3000));
+    let check_both = |s: &Settings, expected: InForce| {
+        for reader in &both {
+            assert_eq!(s.read(NORMAL_CAP, reader), expected);
+        }
+    };
+    check_both(&s, settled(Value::Int(3000), Source::Pin(right)));
+    s.set(NORMAL_CAP, c, Value::Int(2000));
+    let tighter = settled(Value::Int(2000), Source::Row(c));
+    assert_eq!(s.read(NORMAL_CAP, &branch), tighter);
+    check_both(&s, tighter);
+    s.clear(NORMAL_CAP, c);
+    assert_eq!(s.read(NORMAL_CAP, &branch), inherited);
+    s.pin(NORMAL_CAP, c, Value::Int(8000));
+    let released = settled(Value::Int(8000), Source::Pin(c));
+    assert_eq!(s.read(NORMAL_CAP, &branch), released);
+    check_both(&s, released);
+    s.unpin(NORMAL_CAP, c);
+    assert_eq!(s.read(NORMAL_CAP, &branch), inherited);
+    s.unpin(NORMAL_CAP, left);
+    assert_eq!(s.read(NORMAL_CAP, &branch), default);
 }
 
 proptest! {
@@ -630,23 +563,17 @@ proptest! {
         let nearest = if local.is_some() { Source::Row(project("P")) } else { source };
         prop_assert_eq!(p.source, nearest);
 
-        let (scope, [a, b, other]) = circles();
+        let (scope, [other, a, b]) = circles();
         for order in [[(a, x), (b, y)], [(b, y), (a, x)]] {
             let rows = order.into_iter().chain([(other, z)]);
             let view = snapshot(&keys, rows.map(|(place, v)| (CIRCLE_CAP, place, Value::Int(v))));
             let cap = |label| {
-                let mut cx = ReadContext::new(
-                    Some(id("vault")), area(label), Some(id("ana")), &scope,
-                );
+                let mut cx = circle_context(&scope, circle_area(label));
                 cx.access = CircleAccess { visibility: true, inspect: true };
-                let reader = ReadAt {
-                    person: Some(id("ana")),
-                    ..at(&[(0, label)])
-                };
-                cx.value_in_force(&view, &keys, &CIRCLE_CAP, &reader).unwrap()
+                cx.value_in_force(&view, &keys, &CIRCLE_CAP, &circle_reader(label)).unwrap()
             };
-            let here = cap("P");
-            let there = cap("Q");
+            let here = cap("work");
+            let there = cap("home");
             prop_assert_eq!(here.value, Value::Int(x.min(y)));
             prop_assert!(matches!(here.source, Source::Row(SettingPlace::Circle(_))));
             prop_assert_eq!(there.value, Value::Int(z));
@@ -657,20 +584,33 @@ proptest! {
     #[test]
     fn risky_mode_equal_distance_parents_conflict_fails_closed(a in 0u8..3, b in 0u8..3) {
         let keys = keys();
+        let (left, right) = (project("L"), project("R"));
         let view = snapshot(&keys, [
-            (RISKY_MODE, project("P1"), mode_value(a)),
-            (RISKY_MODE, project("P2"), mode_value(b)),
+            (RISKY_MODE, left, mode_value(a)),
+            (RISKY_MODE, right, mode_value(b)),
+            (UNORDERED_MODE, left, mode_value(0)),
+            (UNORDERED_MODE, right, mode_value(2)),
+            (PREFER_LOCAL, left, Value::Bool(true)),
+            (PREFER_LOCAL, right, Value::Bool(false)),
         ]);
-        let child = at(&[(0, "C"), (1, "P1"), (1, "P2")]);
-        let read = value_in_force(&view, &keys, &RISKY_MODE, &child).unwrap();
-        if a != b {
-            prop_assert_eq!(read.value, Value::Text("none".into()));
-            prop_assert_eq!(read.source, Source::Conflict);
-            prop_assert_eq!(read.standing, SlotStanding::Conflict);
-        } else {
-            prop_assert_eq!(read.value, mode_value(a));
-            prop_assert_ne!(read.source, Source::Conflict);
-            prop_assert_eq!(read.standing, SlotStanding::Settled);
+        for (first, second) in [("L", "R"), ("R", "L")] {
+            let child = at(&[(0, "C"), (1, first), (1, second)]);
+            let read = |key| value_in_force(&view, &keys, &key, &child).unwrap();
+            let conflict = InForce {
+                value: Value::Text("none".into()),
+                source: Source::Conflict,
+                standing: SlotStanding::Conflict,
+            };
+            prop_assert_eq!(read(PREFER_LOCAL), settled(Value::Bool(true), Source::Row(left)));
+            prop_assert_eq!(read(UNORDERED_MODE), conflict.clone());
+            let risky = read(RISKY_MODE);
+            if a != b {
+                prop_assert_eq!(risky, conflict);
+            } else {
+                prop_assert_eq!(risky.value, mode_value(a));
+                prop_assert_ne!(risky.source, Source::Conflict);
+                prop_assert_eq!(risky.standing, SlotStanding::Settled);
+            }
         }
     }
 
@@ -716,7 +656,7 @@ proptest! {
             keys: &keys,
             ancestors: &BTreeSet::new(),
             now: 1,
-            area: area("P"),
+            area: circle_area("P"),
             signer: id("owner"),
             owner: true,
             owners: &BTreeSet::from([id("owner")]),
@@ -762,7 +702,7 @@ proptest! {
         guests in 1usize..6,
         written in 1u64..100,
     ) {
-        let place = Place::whole_world(id("w"));
+        let place = Place::whole_world(id("world"));
         let now = Moment(100);
         let reader = |label| ScopeValue {
             reader: id(label),

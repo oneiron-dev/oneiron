@@ -12,7 +12,7 @@ use core_scope::acts::Rosters;
 
 #[path = "../tests/support/mod.rs"]
 mod support;
-use support::Settings;
+use support::{Settings, at, chain, circle, circle_area, circle_context, circle_reader, circles, project};
 
 mod body_read;
 mod deep_value;
@@ -76,7 +76,6 @@ fn decls() -> Vec<(Name, KeyDecl)> {
     ]
 }
 
-/// The table of keys of a later build: the test keys and `more`.
 fn build_adding(more: Vec<KeyDecl>) -> KeyTable {
     KeyTable::build(decls().into_iter().chain(more.into_iter().map(|decl| (CORE, decl)))).unwrap()
 }
@@ -93,25 +92,11 @@ fn apply(w: &mut WriteHandle, batch: Batch, basis: &str) {
     w.apply(Change::from_batch(batch, &stamp(basis))).expect("the batch lands");
 }
 
-/// A store after the first commit, with the table of keys.
 fn opened() -> (Store, WriteHandle, KeyTable) {
     let (store, mut w) = Store::open_in_memory();
     let keys = table();
     apply(&mut w, first_commit(&keys), "first commit");
     (store, w, keys)
-}
-
-fn project(p: &str) -> SettingPlace {
-    SettingPlace::Project(id(p))
-}
-
-fn chain(links: &[(u32, &str)]) -> ParentChain {
-    let whole = Place::whole_world(id("world"));
-    ParentChain { ancestors: links.iter().map(|(d, p)| (*d, Place { project: Axis::One(id(p)), ..whole })).collect() }
-}
-
-fn at(links: &[(u32, &str)]) -> ReadAt {
-    ReadAt { chain: chain(links), ..ReadAt::vault() }
 }
 
 fn read(store: &Store, keys: &KeyTable, key: &Name, at: &ReadAt) -> InForce {
@@ -610,7 +595,6 @@ fn sg_4_no_code_of_a_pack_runs_inside_the_write_the_hook_is_data() {
 const GUARD: Name = Name::new("test.guard_before_a_loss");
 const CONFIRMED: Name = Name::new("voice.clone.confirmed");
 
-/// The test keys, one guard declared risky, and a confirmation key spelled as a pack would declare it.
 fn marked() -> (Store, WriteHandle, KeyTable) {
     let mut all = decls();
     all.push((CORE, KeyDecl::new(GUARD, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky()));
@@ -621,8 +605,6 @@ fn marked() -> (Store, WriteHandle, KeyTable) {
     (store, w, keys)
 }
 
-/// A confirmation key with the fields of a declaration: Bool, false is stricter, default and strictest false, at the
-/// vault, `sync: vault`, `restore: live`, risky from the start.
 fn confirmation_key() -> KeyDecl {
     KeyDecl::new(CONFIRMED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)
         .at(&[PlaceKind::Vault])
@@ -635,9 +617,6 @@ fn owner() -> Caller<'static> {
     Caller { is_owner: true, owner_grants: &[] }
 }
 
-/// Cloud-link line 6: a confirmation key is sayable with a declaration's fields. Each read source starts confirmed
-/// (the vault's row, then the accepted default), and each is then lost and made unreadable apart: every case reads not
-/// confirmed, and the source says which it was (SG-2).
 #[test]
 fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirmed() {
     let (store, mut w, keys) = marked();
@@ -717,7 +696,6 @@ fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &WAIT).unwrap(), SetBy::Risky);
 }
 
-/// The read the taint line takes (FLAGS-DECIDED 26), and the pure classification under it.
 #[test]
 fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     let (store, mut w, keys) = marked();
@@ -759,9 +737,6 @@ fn parts(name: &str, kind: Name, payload: Vec<u8>) -> ActParts {
     }
 }
 
-/// In a rooted vault the Owner's move of a mark is a signed act, folded by Setting's one fold rule: only an Owner's
-/// move counts; a replay changes nothing; two Owners' moves that did not see each other read risky in either order
-/// (SG-1); the mark's row is the fold's view, and with no root the rows are the state the rooting signs.
 #[test]
 fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one_fold_rule() {
     let (store, mut w, keys) = marked();
@@ -826,9 +801,6 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal }]);
 }
 
-/// A pack's proposed default is kept and changes nothing until accepted; the Owner accepts it, or a pack-trust Grant
-/// with the power for the key's class; accepting writes the default alone, never the vault's own row; a proposal made
-/// against a default that moved since is refused (SG7, SG16).
 #[test]
 fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_class_and_sets_no_vault_value() {
     let (store, mut w, keys) = marked();
@@ -921,9 +893,6 @@ fn a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes() {
     assert!(entries(&store).contains(&ChangeRow { key: GUARD, of: ChangeOf::Mark { from: SetBy::Risky, to: SetBy::Normal }, under: None }));
 }
 
-/// Card T30, a rule across keys: two sources switched on by two valid acts break "at most one on", and the core reads
-/// the broken combination as the strictest (both off), naming the rule; a key wider than its bound reads the meet; a rule
-/// that holds changes nothing.
 #[test]
 fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     use PlaceKind::*;
@@ -985,8 +954,6 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!(refused.word, words::DECLARATION_INVALID);
 }
 
-/// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
-/// refuses work and names its carrier refuses; a value within the bound is no crossing.
 #[test]
 fn sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing() {
     let keys = table();
@@ -1071,29 +1038,25 @@ fn value_bound_enforces_meet_one_of_no_wider_and_any() {
     assert!(Any.admits(mode, None, &local, &remote));
 
     let cap = keys.require(&CAP).unwrap();
+    let crosses = |bound, seen| {
+        crossing_under(policy, supplied, &Value::Int(bound), &Value::Int(seen)).is_some()
+    };
+    assert!(crosses(i64::MAX, i64::MAX - 1));
+    assert!(!crosses(i64::MIN, i64::MIN + 1));
     proptest::proptest!(|(bound: i64, limit: i64, candidate: i64)| {
         let current = Value::Int(bound);
         let next = Value::Int(candidate);
         assert_eq!(Meet.admits(cap, None, &current, &next), candidate <= bound);
         let admits = |rule: ValueBound| rule.admits(policy, supplied, &current, &next);
         assert_eq!(admits(Meet), candidate >= bound);
+        for seen in [candidate, bound, bound.saturating_sub(1), bound.saturating_add(1)] {
+            assert_eq!(crosses(bound, seen), seen < bound);
+        }
         assert_eq!(admits(NoWiderThan(Value::Int(limit))), candidate >= limit);
         assert!(admits(OneOf(vec![Value::Int(candidate)])));
         assert_eq!(admits(OneOf(vec![Value::Int(limit)])), candidate == limit);
         assert!(admits(Any));
     });
-}
-
-#[test]
-fn crossing_respects_supplied_order_for_ordered_never_merged() {
-    use supplied_rule::{POLICY, policy_table};
-    let keys = policy_table();
-    let policy = keys.require(&POLICY).unwrap();
-    let check = |observed| {
-        crossing_under(policy, keys.supplied(&POLICY), &Value::Int(5), &Value::Int(observed))
-    };
-    assert_eq!(check(6), None);
-    assert!(check(4).is_some());
 }
 
 mod order_properties {
@@ -1138,8 +1101,6 @@ mod order_properties {
     }
 }
 
-/// SG-2: two writes of a key with no order that both replaced a clear conflict; the conflict keeps its row, "in
-/// conflict", at the key's strictest, never the default the clear fell back to.
 #[test]
 fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
     let (store, mut w, keys) = opened();
@@ -1158,9 +1119,6 @@ fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
     assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
 }
 
-/// Card T30: a key whose absent value ("no cap") is the loosest end of its order. "No cap" is in force only where no
-/// place sets a cap; any cap is stricter than it, a change to it is a loosening, and the absent value at the strictest
-/// end is stricter than every value.
 #[test]
 fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     let no_cap = KeyDecl::new(CAP, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
@@ -1179,8 +1137,6 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
     assert!(!value_fits(&KeyDecl { absent: None, ..no_cap }, &Value::Absent), "a key that declares no absent value refuses it");
 }
 
-/// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
-/// stands relaxed only when the Owner moves its mark to normal.
 #[test]
 fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
     let mut all = decls();
@@ -1206,35 +1162,6 @@ fn circle_keys(combination: Combination) -> KeyTable {
     let mode = table().require(&MODEL).unwrap().clone().at(&places).risky();
     let switch = KeyDecl::new(SWITCH, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky();
     KeyTable::build([(CORE, cap), (CORE, mode), (CORE, switch)]).unwrap()
-}
-
-fn circle_area(project: &str) -> Place {
-    Place { project: Axis::One(id(project)), ..Place::whole_world(id("world")) }
-}
-
-fn circle(scope: &mut Rosters, place: Place, who: Id, when: u64) -> SettingPlace {
-    use core_scope::{Actor, ActorKind, roles::RoomRoles, room::RoomRoster};
-    let maker = Actor { who, kind: ActorKind::Human };
-    let room = RoomRoster::make_at(place, RoomRoles::shipped(), &maker, Moment(when)).unwrap().roster;
-    let slot = CircleRecord::of(id("vault"), &room, None).place();
-    scope.rooms.insert(room.room(), room);
-    slot
-}
-
-fn circles() -> (Rosters, [SettingPlace; 3]) {
-    let mut scope = Rosters::default();
-    let places = [("home", 1), ("work", 2), ("work", 3)].map(|(area, when)| {
-        circle(&mut scope, circle_area(area), id("owner"), when)
-    });
-    (scope, places)
-}
-
-fn circle_context(scope: &Rosters, area: Place) -> ReadContext<'_> {
-    ReadContext::new(Some(id("vault")), area, Some(id("owner")), scope)
-}
-
-fn circle_reader(project: &str) -> ReadAt {
-    ReadAt { person: Some(id("owner")), ..at(&[(0, project)]) }
 }
 
 #[test]
