@@ -23,8 +23,14 @@ struct Desk {
 
 impl Desk {
     fn new() -> Desk {
+        Self::with_env(&[])
+    }
+
+    fn with_env(extra: &[(&str, &str)]) -> Desk {
         // Its starts are asked for full ids, which are held against the turns' own.
-        let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
+        let mut env = vec![(REPLY_VIEW_VAR, "whole")];
+        env.extend_from_slice(extra);
+        let home = Home::with_env(&["notes", "talk"], &env);
         home.never_ask();
         let seat = home.seat("seat");
         home.member(&seat);
@@ -345,7 +351,10 @@ fn an_opening_without_an_ask_is_taken_up_once() {
 /// A harness that fails or is killed leaves no turn open for ever.
 #[test]
 fn a_failed_or_killed_harness_ends_its_turn() {
-    let desk = Desk::new();
+    // The dead PID below belongs to this machine even on hosts without /etc/machine-id.
+    let machine = tempfile::NamedTempFile::new().unwrap();
+    fs::write(machine.path(), "harness-machine").unwrap();
+    let desk = Desk::with_env(&[("ONEIRON_MACHINE_ID_PATH", machine.path().to_str().unwrap())]);
     desk.start("s", "fails");
     let failed = desk.open("s");
     assert!(
@@ -449,9 +458,11 @@ fn a_far_start_nobody_took_is_not_gone_by_its_age_and_its_server_takes_it_at_its
         "{reply_text}"
     );
     let kept_mark = fs::read_to_string(desk.mark("conv-0045")).unwrap();
-    assert!(
+    // Only Linux can name a keeper by its PID and process start time.
+    assert_eq!(
         kept_mark.contains("kept by "),
-        "the server must take the aged far mark at its first call: {kept_mark}"
+        cfg!(target_os = "linux"),
+        "{kept_mark}"
     );
     assert_eq!(desk.turns_in(&desk.place, &desk.room), [turn.clone()]);
     assert_eq!(desk.turn(&turn).0, "Incomplete");
@@ -553,25 +564,38 @@ fn a_kept_mark_whose_server_stopped_beating_is_closed_as_today() {
         &desk.room,
         &[("SSH_CONNECTION", "10.0.0.7 4013 10.0.0.1 22")],
     );
-    assert!(
-        fs::read_to_string(desk.mark("kept-local"))
-            .unwrap()
-            .contains("kept by ")
+    let mark = fs::read_to_string(desk.mark("kept-local")).unwrap();
+    assert_eq!(
+        mark.contains("kept by "),
+        cfg!(target_os = "linux"),
+        "{mark}"
     );
     drop(mcp);
 
     let shown_dead = desk.start("after-local", "after server died");
-    assert!(
-        shown_dead.contains(ENDED_WITHOUT_END) && shown_dead.contains("kept-local"),
-        "{shown_dead}"
-    );
     let (end, words) = desk.turn(&local_turn);
-    assert!(
-        end == "Complete"
-            && words.contains(ENDED_WITHOUT_END_MARK)
-            && !desk.mark("kept-local").exists(),
-        "{end}: {words}"
-    );
+    assert!(shown_dead.contains("kept-local"), "{shown_dead}");
+    #[cfg(target_os = "linux")]
+    {
+        assert!(shown_dead.contains(ENDED_WITHOUT_END), "{shown_dead}");
+        assert!(
+            end == "Complete" && words.contains(ENDED_WITHOUT_END_MARK),
+            "{end}: {words}"
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // With no keeper identity, a remote session stays open until an explicit end.
+        assert!(!shown_dead.contains(ENDED_WITHOUT_END), "{shown_dead}");
+        assert!(
+            end == "Incomplete" && !words.contains(ENDED_WITHOUT_END_MARK),
+            "{end}: {words}"
+        );
+        assert!(desk.mark("kept-local").exists());
+        desk.end("kept-local", "caulk the deck", "finished remotely");
+        desk.finished(&local_turn, "finished remotely");
+    }
+    assert!(!desk.mark("kept-local").exists());
     desk.end("after-local", "after server died", "done");
 }
 

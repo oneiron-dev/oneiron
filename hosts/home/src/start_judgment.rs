@@ -88,6 +88,8 @@ pub trait ScoreSeat: Sync + Send {
 
 pub static SCORE_SEAT: OnceLock<&'static dyn ScoreSeat> = OnceLock::new();
 
+const RUNGS: [Rung; 2] = [Rung::Rule, Rung::DecisionWire];
+
 struct Seated<'a> {
     seat: &'a dyn ScoreSeat,
     admission: Admission,
@@ -100,7 +102,7 @@ struct Seated<'a> {
 }
 impl Reader for Seated<'_> {
     fn takes(&self, rung: Rung, _: &DecisionQuestion) -> bool {
-        matches!(rung, Rung::Rule | Rung::DecisionWire)
+        RUNGS.contains(&rung)
     }
     fn may_start(&self) -> bool {
         self.admission.permits(&self.source, self.deadline)
@@ -200,11 +202,11 @@ pub fn pin(scope: &Profile, fit: &Accepted) -> Option<String> {
     Some(stream::fit_pin(scope, &postcard::to_allocvec(fit).ok()?))
 }
 
-/// The thresholds of a start's judgment: today's numbers, and for "ask a person?" the Setting a person sets, or its
-/// default where the host read none.
 fn policy(settings: &Settings) -> Policy {
-    let set = settings.ask_up.clone();
-    let set = set.and_then(|value| stream::from_value(value).ok());
+    let set = settings
+        .ask_up
+        .clone()
+        .and_then(|value| stream::from_value(value).ok());
     Policy {
         band: DecisionBand::default(),
         band_enforced: defaults::BAND_ENFORCED,
@@ -217,7 +219,13 @@ fn policy(settings: &Settings) -> Policy {
 pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
     let seat = *SCORE_SEAT.get()?;
     let started = Instant::now();
-    let source = fields!({"scope":req.scope,"kind":hit.reference.kind,"id":hit.reference.id,"version":hit.version,"intent":start::NAME});
+    let source = fields!({
+        "scope": req.scope,
+        "kind": hit.reference.kind,
+        "id": hit.reference.id,
+        "version": hit.version,
+        "intent": start::NAME,
+    });
     let admission = seat.inspect(&source, req.deadline)?;
     if !admission.permits(&source, req.deadline) {
         return None;
@@ -236,12 +244,7 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
         cost: 0,
         reads: vec![],
     };
-    let walked = start::decide(
-        true,
-        &[Rung::Rule, Rung::DecisionWire],
-        &policy,
-        &mut reader,
-    )?;
+    let walked = start::decide(true, &RUNGS, &policy, &mut reader)?;
     let answer = match walked.answer {
         DecisionAnswer::Noul(yes) => Some(yes),
         _ => None,
@@ -277,9 +280,21 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
         None if prediction.is_none() => "no verified fit".into(),
         None => format!("{:?}", walked.stop),
     };
-    let trace = fields!({"group":group,"rung":walked.answered.map(Rung::name),"reads":reader.reads,
-        "answer":answer,"raw":raw,"fitted":fitted,"in_band":walked.in_band,"band":policy.band,"cuts":cuts,
-        "delay_ms":started.elapsed().as_millis() as u64,"cost":reader.cost,"timeout":walked.stop==pack_typed_judgments::values::StopCause::Deadline,"stop":stop});
+    let trace = fields!({
+        "group": group,
+        "rung": walked.answered.map(Rung::name),
+        "reads": reader.reads,
+        "answer": answer,
+        "raw": raw,
+        "fitted": fitted,
+        "in_band": walked.in_band,
+        "band": policy.band,
+        "cuts": cuts,
+        "delay_ms": started.elapsed().as_millis() as u64,
+        "cost": reader.cost,
+        "timeout": walked.stop == pack_typed_judgments::values::StopCause::Deadline,
+        "stop": stop,
+    });
     Some(Judgment {
         trace,
         calls: reader.calls,

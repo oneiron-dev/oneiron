@@ -14,14 +14,9 @@ pub fn blend(
     now: u64,
 ) -> Result<Option<Vec<f32>>, &'static str> {
     let int = |v: &Value| v["Int"].as_u64().ok_or("invalid ranking profile");
-    let positive = |v: &Value| {
-        int(v).and_then(|n| {
-            if n > 0 {
-                Ok(n)
-            } else {
-                Err("zero ranking parameter")
-            }
-        })
+    let positive = |v: &Value| match int(v)? {
+        0 => Err("zero ranking parameter"),
+        n => Ok(n),
     };
     if text_is_anomalous(query, positive(&profile["anomalous_repeat_run"])? as usize) {
         return Ok(None);

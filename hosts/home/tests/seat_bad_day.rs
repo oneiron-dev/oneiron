@@ -32,17 +32,24 @@ use pack_budget_presets::{texts, verbs::TELL};
 use pack_model_routing::forms::{CacheWindows, CallAsked, Prices};
 use pack_model_wire::Wire;
 use proofs_host::program::{
-    Home, Seat, in_a_home_of_its_own, note, now_ms, output, read, text, wait_for, with, word, world,
+    Home, Seat, in_a_home_of_its_own, note, output, read, text, wait_for, with, word, world,
 };
-use proofs_host::seats::clock::Clock;
-use proofs_host::seats::{Company, LEAD, Served, Team, Unit, at_a_door, id};
+use proofs_host::seats::{Company, LEAD, Served, Team, Unit, id};
 use proofs_host::{Opening, decode, shows};
+#[cfg(target_os = "linux")]
+use proofs_host::{
+    program::now_ms,
+    seats::{at_a_door, clock::Clock},
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
@@ -645,6 +652,7 @@ fn bill(evidence: &str, amount: u64) -> End {
 
 /// The clock carries a finished job's report through a door of the test's own, and is killed when the home has taken
 /// the report in: neither that answer nor a later one reaches it. The receipt of the post.
+#[cfg(target_os = "linux")]
 fn dies_after_its_post(home: &Home, profile: &Path) -> Value {
     let posted = OnceLock::new();
     let answer = |request: &Value| {
@@ -757,34 +765,49 @@ fn lost_report_and_late_bill() {
         // The clock posts the report, and all goes down before it hears that the report arrived.
         let harness = "cat > ../turn-$(ls .. | grep -c '^turn-' || true)\necho 'A turn.'\n";
         let profile = day.house_profile(harness);
-        let posted = dies_after_its_post(&day, &profile);
-        day.company.home.reopen();
         let of_order = json!({"order": order});
+        let post = |day: &Day| {
+            let report = day.by(&carrier, "gpu.result.delivery", of_order.clone());
+            let words = hex::encode(&read::<Vec<u8>>(&report["args"]));
+            let post = json!({
+                "verb": "talk.turn.job_end", "place": day.place,
+                "args_raw": words, "call": report["call"],
+            });
+            let answer = day.tell_as(&carrier, post);
+            assert_eq!(answer["result"]["answer"], "done", "{answer}");
+            answer["result"]["receipt"]["id"].clone()
+        };
+        #[cfg(target_os = "linux")]
+        let posted = dies_after_its_post(&day, &profile);
+        #[cfg(target_os = "macos")]
+        let posted = {
+            // A house runner needs a private Linux PID namespace. Exercise carrier
+            // delivery and replay directly after the Mac clock refuses that profile.
+            crate::home::house_clock_refused(&day, &day.team, &profile);
+            post(&day)
+        };
+        assert!(posted.is_string());
+        day.company.home.reopen();
         let result = |day: &Day| day.by(&lead, "gpu.result.read", of_order.clone());
         shows!(result(&day), {"report": {"status": "Due"}});
-        let report = day.by(&carrier, "gpu.result.delivery", of_order.clone());
-        let words = hex::encode(&read::<Vec<u8>>(&report["args"]));
-        let post = json!({
-            "verb": "talk.turn.job_end", "place": day.place,
-            "args_raw": words, "call": report["call"],
-        });
-        let again = day.tell_as(&carrier, post);
-        assert_eq!(again["result"]["receipt"]["id"], posted, "{again}");
+        assert_eq!(post(&day), posted);
 
-        // The next clock finds that end by the report's own name, and wakes the lead for it once.
-        let profile = day.house_profile(harness);
-        let mut clock = Clock::start(&day, &profile);
-        clock.until("the delivery and the lead's turn", || {
-            day.machine.at(now_ms().max(day.machine.now()));
-            let arrived = result(&day)["report"]["status"]["Applied"]["receipt"] == posted;
-            (arrived && day.file("turn-0").exists()).then_some(())
-        });
-        clock.stop();
-        day.company.home.reopen();
-        let mut clock = Clock::start(&day, &profile);
-        clock.idles();
-        clock.stop();
-
+        #[cfg(target_os = "linux")]
+        {
+            // The next clock finds that end by the report's own name, and wakes the lead for it once.
+            let profile = day.house_profile(harness);
+            let mut clock = Clock::start(&day, &profile);
+            clock.until("the delivery and the lead's turn", || {
+                day.machine.at(now_ms().max(day.machine.now()));
+                let arrived = result(&day)["report"]["status"]["Applied"]["receipt"] == posted;
+                (arrived && day.file("turn-0").exists()).then_some(())
+            });
+            clock.stop();
+            day.company.home.reopen();
+            let mut clock = Clock::start(&day, &profile);
+            clock.idles();
+            clock.stop();
+        }
         // The bill comes again, then a proved correction of it to more than was reserved, which holds the account until
         // the Owner accepts it.
         assert_eq!(day.ends(&asked, &billed).unwrap().id, settled.id);
@@ -817,8 +840,9 @@ fn lost_report_and_late_bill() {
         let its_end = json!({"mark": "JobEnd", "addressed_to": [lead.id]});
         shows!(of_carrier.next().unwrap(), {"end": "Complete", "row": its_end});
         assert!(of_carrier.next().is_none(), "{turns:?}");
-        shows!(day.wake(&day.team), {"takes": 1});
-        assert!(!day.file("turn-1").exists());
+        let taken = u64::from(cfg!(target_os = "linux"));
+        shows!(day.wake(&day.team), {"takes": taken});
+        assert!(!day.file(&format!("turn-{taken}")).exists());
 
         // The pages agree with the issuer's receipts: the first quote stands, the correction names what it corrects.
         let (entries, totals) = day.spend(None, &plan);

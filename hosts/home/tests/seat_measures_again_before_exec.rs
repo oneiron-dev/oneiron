@@ -1404,14 +1404,25 @@ fn normal_service_reports_real_units() {
     rig.env.machine.later(1);
     let since = rig.env.machine.now();
     let head = rig.published(since);
-    let kernel = fs::read_to_string("/proc/meminfo").expect("this kernel's memory");
-    let total = kernel
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"));
-    let total = total.and_then(|rest| rest.split_ascii_whitespace().next()?.parse::<u64>().ok());
-    let ram = head.load.ram.expect("this kernel's memory");
-    assert_eq!(Some(ram.total), total.map(|kib| kib / 1024));
-    assert!(ram.free > 0 && ram.free <= ram.total);
+    match fs::read_to_string("/proc/meminfo") {
+        Ok(kernel) => {
+            let total = kernel
+                .lines()
+                .find_map(|line| line.strip_prefix("MemTotal:"));
+            let total =
+                total.and_then(|rest| rest.split_ascii_whitespace().next()?.parse::<u64>().ok());
+            let ram = head.load.ram.expect("this kernel's memory");
+            assert_eq!(Some(ram.total), total.map(|kib| kib / 1024));
+            assert!(ram.free > 0 && ram.free <= ram.total);
+        }
+        Err(error)
+            if !cfg!(target_os = "linux") && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            assert!(head.load.ram.is_none());
+            assert!(head.load.unheld_mib.is_none());
+        }
+        Err(error) => panic!("kernel memory: {error}"),
+    }
     let stalls = fs::read_to_string("/proc/pressure/io").is_ok();
     assert_eq!(head.load.pressure.is_some(), stalls);
     assert!(head.load.pressure.is_none_or(|share| share <= 1_000));

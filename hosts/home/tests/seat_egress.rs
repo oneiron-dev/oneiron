@@ -5,7 +5,7 @@
 //! and Gate's `send_on_started` -> `broker::send_beside` / `step/named.rs`).
 //!
 //! Uses fresh temporary homes and vaults apiece, real Gate and grants, a local executable stand-in
-//! (fenced Python Code Mode and a local executable harness script), and in-memory recording
+//! (fenced Code Mode and a local executable harness script), and in-memory recording
 //! outside ports only (no live network, cash, device, provider, or house vault).
 
 #[path = "../src/inference.rs"]
@@ -44,7 +44,9 @@ use core_pack_api::outside::named::{
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::View;
-use core_pack_api::runner::FENCE_IN_PROGRAM;
+#[path = "local_job/fence.rs"]
+mod fence;
+use core_pack_api::FormWalker;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
     EffectDecl, FarAnswer, HookOutcome, HookPoint, InnerCall, LoginUse, MoneyOut, PayerLine, Pin,
@@ -53,7 +55,6 @@ use core_pack_api::{
 };
 use host_home::linked;
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
-use host_node::fenced_code::FencedPython;
 use host_node::outside::local_scope::{self, LocalScope, UNIT as SCOPE_UNIT, UnitSpec};
 use pack_budget_presets::policy::{
     Change, Class, Entry, Kind, Limit, LineKey, Scope as PolicyScope, Snapshot,
@@ -1037,7 +1038,7 @@ fn open_egress_vault(
     wire: Wire,
     port: &RecordingPort,
     extra_packs: Vec<(Declaration, Arc<dyn CompiledBody + Send + Sync>)>,
-    python_fence: Option<Arc<FencedPython>>,
+    runs: Option<&tempfile::TempDir>,
 ) -> Vault {
     let home = linked::linked();
     let mut build = Build {
@@ -1054,8 +1055,8 @@ fn open_egress_vault(
         build.compiled.push(decl);
         build.bodies.push(body);
     }
-    if let Some(py) = python_fence {
-        build = build.with_in_program_runner(FENCE_IN_PROGRAM, py);
+    if let Some(dir) = runs {
+        build = fence::runner(build, dir, |forms| forms.bytes(FIX_FORM));
     }
     let mut v = Vault::open(build);
     for pack_name in [
@@ -1828,21 +1829,12 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
 fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
     let wire = Wire::Chat;
     let port = RecordingPort::new(wire, None, TAKE);
-    let py_dir = tempfile::tempdir().unwrap();
-    let mut roots = Vec::new();
-    for folder in host_node::sandbox_run::READABLE {
-        if let Ok(path) = fs::canonicalize(folder)
-            && !roots.iter().any(|root: &PathBuf| path.starts_with(root))
-        {
-            roots.push(path);
-        }
-    }
-    let python = FencedPython::admitted(py_dir.path().to_owned(), roots).unwrap();
+    let runs = tempfile::tempdir().unwrap();
     let mut v = open_egress_vault(
         wire,
         &port,
         vec![(fixture_declaration(true), Arc::new(FixtureBody(true)))],
-        Some(Arc::new(python)),
+        Some(&runs),
     );
     let code_decl = v
         .build
@@ -1929,7 +1921,7 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
     assert_eq!(line_seen(&mut v, sched_line).held, 0);
     assert_eq!(line_seen(&mut v, credit_line).spent, expected_credit_spent);
 
-    // 3. Code Mode (real fenced Python executable) calling a priced effect -> 1 Cash booking!
+    // 3. Fenced Code Mode calling a priced effect -> 1 Cash booking!
     port.push_reply(ScriptedReply::PlainOk {
         body: b"codemode-ok".to_vec(),
     });
@@ -1945,14 +1937,26 @@ fn direct_code_mode_scheduled_nested_compaction_retries_and_replay_safety() {
         ..Default::default()
     }
     .encode();
-    let py_bytes: String = framed_input.iter().map(|b| format!("\\x{b:02x}")).collect();
+    #[cfg(not(target_os = "macos"))]
+    let (language, code) = {
+        let bytes: String = framed_input.iter().map(|b| format!("\\x{b:02x}")).collect();
+        (
+            ProgramLanguage::Python,
+            format!("egressfix.priced_effect(b\"{bytes}\")"),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let (language, code) = (
+        ProgramLanguage::JavaScript,
+        format!("await oneiron.egressfix.priced_effect({framed_input:?}); finish('done');"),
+    );
     let exec = Execute {
-        code: format!("egressfix.priced_effect(b\"{py_bytes}\")"),
+        code,
         input: vec![],
         source: CodeSource::Vault,
         framed: vec![FIX_PRICED_EFFECT],
         imports: vec![FIX_PRICED_EFFECT],
-        language: ProgramLanguage::Python,
+        language,
     };
     let cm_ans: RunAnswer = v.owner(pack_code_mode::verbs::EXECUTE, &exec, place);
     assert_eq!(cm_ans.state, RunState::Finished, "{cm_ans:?}");

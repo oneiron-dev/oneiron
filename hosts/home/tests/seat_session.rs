@@ -36,12 +36,19 @@ const SHORT: Duration = Duration::from_secs(20);
 const SLOW: u64 = 5_000;
 
 /// Another harness, as a mark names it, which lives all the while: the process that runs these tests.
+#[cfg(target_os = "linux")]
 fn another_harness() -> String {
     let process = std::os::unix::process::parent_id();
     let stat = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
     let (_, facts) = stat.rsplit_once(") ").unwrap();
     let started = facts.split(' ').nth(19).unwrap();
     format!("{process}/{started}")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn another_harness() -> String {
+    // Without /proc the hook can verify liveness only by a foreign server’s recent beat.
+    "far sshd\nkept by 1234/1 other-machine -".into()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -406,6 +413,7 @@ impl Vault {
         let nth = self.seats.fetch_add(1, Ordering::SeqCst);
         let home = self.path(&format!("{name}-{nth}"));
         fs::create_dir_all(home.join("logs")).unwrap();
+        fs::write(home.join("machine-id"), "local-seat").unwrap();
         let folder = key.map(|key| {
             let folder = home.join("key");
             let copy = Command::new("cp").arg("-a").args([key, &folder]).status();
@@ -477,6 +485,7 @@ impl Seat<'_> {
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", self.home.display()))
             .env("HOME", &self.home)
+            .env("ONEIRON_MACHINE_ID_PATH", self.home.join("machine-id"))
             .env("ONEIRON_DOOR", &self.door.at)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
@@ -924,10 +933,23 @@ fn a_session_its_harness_left_is_taken_up(vault: &Vault, key: &Path) {
     fs::write(&log, &part).unwrap();
     let ran = seat.start(B, Some(&seat.log(B)), "label the jars");
     assert!(ran.err.is_empty(), "{ran:?}");
-    let kept = seat.door.kept("claude-code", A);
-    assert!(kept.bytes == part.as_bytes());
     let (turn, end, _) = seat.turn("bottle the honey");
-    assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+    if cfg!(target_os = "linux") {
+        let kept = seat.door.kept("claude-code", A);
+        assert!(kept.bytes == part.as_bytes());
+        assert_eq!(kept.links, [(seat.room.clone(), turn.clone())]);
+    } else {
+        // Only a common PID and start time prove that /clear left this session.
+        assert!(seat.door.sent().is_empty());
+        let runs = seat.mark(A).unwrap()["runs"].take();
+        assert!(
+            runs.as_str()
+                .unwrap()
+                .lines()
+                .any(|line| line == "harness -"),
+            "{runs}"
+        );
+    }
     assert_eq!(end, "Incomplete", "a log that is handed over ends no turn");
 
     // Once: what is written after that is for the session's own next hook, or for a start after its harness is gone.
@@ -942,6 +964,7 @@ fn a_session_its_harness_left_is_taken_up(vault: &Vault, key: &Path) {
     seat.stop(A, Some(&log));
     let kept = seat.door.kept("claude-code", A);
     assert!(kept.bytes == whole.as_bytes());
+    assert!(kept.links.contains(&(seat.room.clone(), turn)));
     seat.both_ways(&kept, "bottle the rest");
     assert_eq!(kept.links.len(), 2);
 }

@@ -1,18 +1,5 @@
-//! `oneiron [--as <folder>] train-stage <run> --local-scope <file> [--evaluation]`: the files a training run pinned, laid
-//! out on this machine for the unit that trains it. It prints the folder they stand in. With `--evaluation`, those of
-//! the run's evaluation, which `train.evaluate` pinned: the program's files, the held-out part and the run's result,
-//! for the unit that evaluates it.
-//!
-//! The run's starter calls it once `train.start` has pinned the run, and before the order its ticket allows is
-//! launched. It reads the run's manifest and each file of it from the vault (`train.inputs`) and lays out the program
-//! with its companions, the training part, the settings and the base, if there is one, in the mirror of the local scope
-//! that `run --local-scope <file>` serves: whole or not at all, and each file checked against its pin. The scope mounts
-//! those files into the fenced unit, and judges them again by the run's own pins
-//! ([`host_node::outside::local_scope::training`]). A run staged again is checked, and left as it stands.
-//!
-//! A run whose training part is files on this machine's disk has each of them linked into its folder, never copied,
-//! once its length and hash are the ones the plan pinned: a file with another one stages nothing, and the error names
-//! it.
+//! Stage pinned training or evaluation inputs in the local scope mirror. A unit sees
+//! only a verified, complete stage. Disk data must stay linked to the pinned files.
 
 use core_pack_api::base::fingerprint::{FileHasher, Id};
 use core_pack_api::base::hex;
@@ -47,17 +34,26 @@ const READ_ONLY: u32 = 0o444;
 const STARTED: u32 = 0o555;
 const ENTERED: u32 = 0o755;
 
-/// Runs `args` when they are this command's; `None` leaves them to the next one.
+pub(crate) fn command_args<'a>(
+    args: &'a [String],
+    name: &str,
+) -> Option<(Option<PathBuf>, &'a [String])> {
+    match args {
+        [verb, rest @ ..] if verb == name => Some((None, rest)),
+        [flag, key, verb, rest @ ..] if flag == "--as" && verb == name => {
+            Some((Some(key.into()), rest))
+        }
+        _ => None,
+    }
+}
+
 pub fn command(args: &[String]) -> Option<ExitCode> {
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (key, rest) = match words.as_slice() {
-        ["train-stage", rest @ ..] => (None, rest),
-        ["--as", key, "train-stage", rest @ ..] => (Some(PathBuf::from(key)), rest),
-        _ => return None,
-    };
+    let (key, rest) = command_args(args, "train-stage")?;
     let (run, scope, evaluation) = match rest {
-        [run, "--local-scope", scope] => (run, scope, false),
-        [run, "--local-scope", scope, "--evaluation"] => (run, scope, true),
+        [run, flag, scope] if flag == "--local-scope" => (run, scope, false),
+        [run, flag, scope, mode] if flag == "--local-scope" && mode == "--evaluation" => {
+            (run, scope, true)
+        }
         _ => {
             eprintln!("{USAGE}");
             return Some(ExitCode::from(2));
@@ -75,8 +71,6 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// The run's stage in the mirror of `scope` (of its evaluation, when `evaluation`), laid out now unless it stands
-/// already.
 fn staged(
     key: Option<PathBuf>,
     run: &str,
@@ -130,7 +124,6 @@ fn failed(at: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", at.display())
 }
 
-/// Who calls, and the door they call at.
 pub(crate) struct Caller {
     door: PathBuf,
     key: Option<OwnKey>,
@@ -152,7 +145,6 @@ impl Caller {
         Ok(Caller { door, key })
     }
 
-    /// What a verb answers this caller at `place`.
     pub(crate) fn ask<T: DeserializeOwned>(
         &self,
         verb: &Name,
@@ -202,7 +194,6 @@ impl Inputs {
         self.caller.ask(&verbs::INPUTS, &self.place, &ask)
     }
 
-    /// Writes these files and the unit's entry into `making`, a folder below the mirror that is not there yet.
     fn lay_out(&self, manifest: &[FilePin], mirror: &Path, making: &Path) -> Result<(), String> {
         for pin in manifest {
             let at = making.join(FOLDER).join(&pin.name);
@@ -227,9 +218,13 @@ impl Inputs {
 /// A new file below `root`, with the folders on its way that are not there yet. Two files of a run by one name, or one
 /// where the other needs a folder, are refused here.
 fn new_file(root: &Path, at: &Path) -> io::Result<File> {
-    let above: Vec<&Path> = at.ancestors().skip(1).collect();
-    for folder in above.into_iter().rev().filter(|at| *at != root) {
-        if folder.starts_with(root) && !folder.is_dir() {
+    let above: Vec<_> = at
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root && dir.starts_with(root))
+        .collect();
+    for folder in above.into_iter().rev() {
+        if !folder.is_dir() {
             fs::create_dir(folder)?;
             mode(folder, ENTERED)?;
         }
@@ -241,8 +236,6 @@ fn mode(at: &Path, bits: u32) -> io::Result<()> {
     fs::set_permissions(at, Permissions::from_mode(bits))
 }
 
-/// The stage holds the unit's entry, and in the run's folder the files of the manifest as they were pinned, those of
-/// the machine's disk linked as they were pinned, and no other.
 fn holds(stage: &Path, manifest: &[FilePin], data: Option<&DiskData>) -> Result<(), String> {
     let folder = stage.join(FOLDER);
     if let Some(data) = data {

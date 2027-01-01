@@ -1,9 +1,5 @@
-//! Home's evaluator of a trained result, which fills the port `train.evaluator`. For the one call the host's supervisor
-//! starts a device worker of the approved local runtime. The worker loads the two versions of a pair side by side, each
-//! under the eight pins of its file and of the runtime, answers for both on the same region, unloads both and ends.
-//!
-//! It judges nothing. Every frame the worker wrote goes back as the exact text it wrote, a refusal like an answer: the
-//! pack reads the numbers from that text, and keeps it as their evidence.
+//! The one-shot evaluator loads both versions under their pins and scores the same
+//! region with each. The pack keeps every worker frame verbatim, including refusals.
 
 use core_gate::Ports;
 use core_gate::host::LocalPort;
@@ -83,7 +79,6 @@ impl LocalPort for NamedRuntime {
     }
 }
 
-/// The evaluator over one verified runtime.
 pub struct DeviceEvaluator {
     launcher: Arc<dyn WorkerLauncher>,
     runtime: VerifiedRuntime,
@@ -310,7 +305,6 @@ impl Talk {
         Ok(())
     }
 
-    /// Loads one version under its pins, and sees that the worker holds it under the same ones.
     fn loads(&mut self, model: &EvaluatorModel, pins: &NativePins) -> Result<(), Stop> {
         let body = Load {
             handle: &model.handle,
@@ -328,17 +322,18 @@ impl Talk {
             },
         };
         let loaded = self.ask("model.load", body, Some(&model.bytes), self.step)?;
-        let (sent, holds) = (json!(pins), &loaded.body["identity"]);
-        let mut sent = sent.as_object().into_iter().flatten();
-        if !sent.all(|(pin, value)| holds[pin] == *value) {
+        let identity = loaded
+            .body
+            .get("identity")
+            .filter(|value| value.is_object())
+            .and_then(|value| NativePins::deserialize(value).ok());
+        if identity.as_ref() != Some(pins) {
             let why = format!("the worker holds {} under other pins", model.handle);
             return Err(gone(why).into());
         }
         Ok(())
     }
 
-    /// Asks one thing, with a read-only `file` beside the request where it has one, and hears the answer to its last
-    /// frame.
     fn ask(
         &mut self,
         op: &str,

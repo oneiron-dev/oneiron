@@ -4,10 +4,11 @@ use core_pack_api::decls::schedule::Trigger;
 use host_home::linked::linked;
 use host_node::door;
 use host_node::hook::REPLY_VIEW_VAR;
-use proofs_host::program::{Seat, now_ms, read, said, text, wait_for, with};
-use proofs_host::seats::clock::Clock;
+use proofs_host::program::{Seat, read, said, text, wait_for, with};
 use proofs_host::seats::{Company, id, key_of, shows};
 use proofs_host::{output_of, refuses, shows};
+#[cfg(target_os = "linux")]
+use proofs_host::{program::now_ms, seats::clock::Clock};
 use serde_json::{Value, json};
 
 fn status(c: &Company, order: &Value) -> Value {
@@ -131,45 +132,58 @@ fn one_counted_wake_and_one_unread_until_intake() {
     let harness = "turn=$(ls .. | grep -c '^turn-' || true); cat > ../turn-$turn
 while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     let profile = c.profile(&c.team, harness, &[]);
-    let mut clock = Clock::start(&c, &profile);
-    let mut wait = |what: &str, there: &dyn Fn() -> bool| {
-        clock.until(what, || {
-            c.machine.at(now_ms().max(c.machine.now()));
-            there().then_some(())
-        })
-    };
-    wait("the first turn", &|| c.file("turn-0").exists());
-    let words = c.dispatch(&c.team, "whole chain", "Result", json!({}));
-    let ticket = c.chosen(&c.team, &words);
-    std::fs::write(c.file("leave-0"), "").unwrap();
-    wait("the launch", &|| !c.unit.launches().is_empty());
-    let attempt = c.unit.launches()[0].request.key;
-    c.hands_in(attempt, &ticket, "payload\n", "green");
-    c.finish(attempt, 0, 100);
-    wait("the second turn", &|| c.file("turn-1").exists());
-    let shown = |turn: &str| std::fs::read_to_string(c.file(turn)).unwrap();
-    assert!(shown("turn-0").contains("Check every artifact."));
-    let open = page(&c, lead, Value::Null, 16);
-    shows!(open, {"unread_total": 1});
-    shows!(c.wake(&c.team), {"takes": 2});
-    let [order, report] = ["order", "report"].map(|field| open["items"][0][field].clone());
-    let line = format!("job report {} order {}", text(&report), text(&order));
-    assert!(shown("turn-1").contains(&line));
-    let early = ack(&report, &json!(id("no intake")));
-    refuses!(c.refused(lead, "gpu.report.ack", early) => "gpu.report_not_ready");
-    std::fs::write(c.file("leave-1"), "").unwrap();
-    let acked = json!({"Acked": report});
-    wait("the acknowledgement", &|| {
-        page(&c, lead, Value::Null, 16)["items"][0]["state"] == acked
-    });
-    clock.stop();
-    let mut again = Clock::start(&c, &profile);
-    again.idles();
-    again.stop();
-    let turns = c.turns(room, 32)["turns"].to_string();
-    assert_eq!(turns.matches("JobEnd").count(), 1);
-    assert_eq!(c.unit.launches().len(), 1);
-    shows!(c.wake(&c.team), {"takes": 2});
+    #[cfg(target_os = "macos")]
+    {
+        let before = c.turns(room, 32)["turns"].take();
+        assert_eq!(before[0]["messages"][0]["text"], "Check every artifact.");
+        assert_eq!(before[1]["messages"][0]["text"], "Shall it run?");
+        crate::home::house_clock_refused(&c, &c.team, &profile);
+        assert_eq!(c.turns(room, 32)["turns"], before);
+        assert!(!c.file("turn-0").exists());
+        assert!(c.unit.launches().is_empty());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut clock = Clock::start(&c, &profile);
+        let mut wait = |what: &str, there: &dyn Fn() -> bool| {
+            clock.until(what, || {
+                c.machine.at(now_ms().max(c.machine.now()));
+                there().then_some(())
+            })
+        };
+        wait("the first turn", &|| c.file("turn-0").exists());
+        let words = c.dispatch(&c.team, "whole chain", "Result", json!({}));
+        let ticket = c.chosen(&c.team, &words);
+        std::fs::write(c.file("leave-0"), "").unwrap();
+        wait("the launch", &|| !c.unit.launches().is_empty());
+        let attempt = c.unit.launches()[0].request.key;
+        c.hands_in(attempt, &ticket, "payload\n", "green");
+        c.finish(attempt, 0, 100);
+        wait("the second turn", &|| c.file("turn-1").exists());
+        let shown = |turn: &str| std::fs::read_to_string(c.file(turn)).unwrap();
+        assert!(shown("turn-0").contains("Check every artifact."));
+        let open = page(&c, lead, Value::Null, 16);
+        shows!(open, {"unread_total": 1});
+        shows!(c.wake(&c.team), {"takes": 2});
+        let [order, report] = ["order", "report"].map(|field| open["items"][0][field].clone());
+        let line = format!("job report {} order {}", text(&report), text(&order));
+        assert!(shown("turn-1").contains(&line));
+        let early = ack(&report, &json!(id("no intake")));
+        refuses!(c.refused(lead, "gpu.report.ack", early) => "gpu.report_not_ready");
+        std::fs::write(c.file("leave-1"), "").unwrap();
+        let acked = json!({"Acked": report});
+        wait("the acknowledgement", &|| {
+            page(&c, lead, Value::Null, 16)["items"][0]["state"] == acked
+        });
+        clock.stop();
+        let mut again = Clock::start(&c, &profile);
+        again.idles();
+        again.stop();
+        let turns = c.turns(room, 32)["turns"].to_string();
+        assert_eq!(turns.matches("JobEnd").count(), 1);
+        assert_eq!(c.unit.launches().len(), 1);
+        shows!(c.wake(&c.team), {"takes": 2});
+    }
 }
 
 /// Only this machine takes a report in, over a complete turn of the lead's; only then the lead's keyed word clears
