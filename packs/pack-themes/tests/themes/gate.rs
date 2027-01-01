@@ -1,481 +1,294 @@
-//! Core theme lifecycle, layered folding, withdrawal/restoration, reopen persistence,
-//! capability checks, and cross-place/member isolation through the real Gate.
-
-use core_gate::CallAnswer;
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::rows::scope::Place;
-use core_secret::KeyHandle;
-use pack_themes::forms::{
-    AbleOutput, AvatarAddArgs, EmptyArgs, ListOutput, ReadOutput, RegisterArgs, RegisterOutput,
-    RestoreOutput, TakeOffArgs, TakeOffOutput, ThemeRefArgs, WearOutput, WithdrawOutput,
-    WornOutput, stock_theme_id,
-};
-use pack_themes::{verbs, words};
-use proofs_host::{Build, Vault, done, refused};
+use pack_themes::{forms::*, verbs::*, words};
+use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
 
-pub(crate) fn home() -> Place {
-    Place::whole_world(Id::of(Purpose::new("themes.tests"), &[b"home"]))
+pub fn id(tag: &str) -> Id {
+    Id::of(Purpose::new("themes.tests"), &[tag.as_bytes()])
 }
 
-pub(crate) fn elsewhere() -> Place {
-    Place::whole_world(Id::of(Purpose::new("themes.tests"), &[b"elsewhere"]))
+pub fn home() -> Place {
+    Place::whole_world(id("home"))
 }
 
-pub(crate) fn vault() -> Vault {
+pub fn elsewhere() -> Place {
+    Place::whole_world(id("elsewhere"))
+}
+
+pub fn vault() -> Vault {
     let decl = pack_themes::declaration();
     let mut vault = Vault::open(Build::default().with_pack(decl.clone(), pack_themes::body()));
     vault.install(&decl);
     vault
 }
 
-pub(crate) fn call_as<T: serde::Serialize>(
-    vault: &mut Vault,
-    who: Option<KeyHandle>,
-    verb: Name,
-    args: &T,
-    place: Place,
-) -> CallAnswer {
-    vault.call(
-        who,
-        verb,
-        ActInput {
-            args: postcard::to_allocvec(args).expect("plain data"),
-            ..ActInput::default()
-        },
-        place,
-    )
+fn look(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect()
 }
 
-pub(crate) fn register(
-    vault: &mut Vault,
-    name: &str,
-    look: &[(&str, &str)],
-    style: Option<&str>,
-    place: Place,
-) -> Id {
-    let out: RegisterOutput = vault.owner(
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: name.to_string(),
-            look: look
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
-            style: style.map(str::to_string),
-        },
-        place,
-    );
+fn spec(name: &str, pairs: &[(&str, &str)], style: Option<&str>) -> RegisterArgs {
+    RegisterArgs {
+        name: name.into(),
+        look: look(pairs),
+        style: style.map(str::to_owned),
+    }
+}
+
+pub fn register(v: &mut Vault, name: &str, pairs: &[(&str, &str)], style: Option<&str>) -> Id {
+    let out: RegisterOutput = v.owner(REGISTER, &spec(name, pairs, style), home());
     out.theme
 }
 
-#[test]
-fn fresh_vault_wears_stock_default_and_lists_it() {
-    let mut vault = vault();
+pub fn wear(v: &mut Vault, verb: Name, theme: Id) {
+    let out: WearOutput = v.owner(verb, &ThemeRefArgs { theme }, home());
+    assert_eq!(out.theme, theme);
+}
 
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.layers.len(), 1);
-    assert_eq!(worn.layers[0].theme.theme, stock_theme_id());
-    assert_eq!(worn.layers[0].theme.name, "default");
-    assert!(worn.layers[0].theme.stock);
-    assert_eq!(worn.layers[0].place, None);
-    assert_eq!(worn.layers[0].person, None);
-    assert!(worn.look.is_empty());
-    assert!(worn.faces.is_empty());
-    assert!(worn.spares.is_empty());
-    assert_eq!(worn.place, Some(home()));
-    assert!(worn.person.is_some());
+pub fn take_off(v: &mut Vault, verb: Name, theme: Id) -> bool {
+    let args = TakeOffArgs { theme: Some(theme) };
+    let out: TakeOffOutput = v.owner(verb, &args, home());
+    assert_eq!(out.theme, args.theme);
+    out.taken_off
+}
 
-    let listed: ListOutput = vault.owner(verbs::LIST, &EmptyArgs {}, home());
-    assert_eq!(listed.themes.len(), 1);
-    assert_eq!(listed.themes[0].theme, stock_theme_id());
-    assert!(listed.themes[0].stock);
+pub fn worn(v: &mut Vault) -> WornOutput {
+    v.owner(WORN, &EmptyArgs {}, home())
+}
+
+fn list(v: &mut Vault) -> Vec<ThemeRow> {
+    v.owner::<_, ListOutput>(LIST, &EmptyArgs {}, home()).themes
 }
 
 #[test]
-fn register_list_place_wear_person_wear_fold_and_take_off() {
-    let mut vault = vault();
-
-    let ocean = register(
-        &mut vault,
-        "Ocean",
-        &[("canvas", "#0b1020"), ("ink", "#eef2f7"), ("radius", "8px")],
-        Some("deep blue sea"),
-        home(),
+fn personal_look_overrides_the_place_and_stock_resets_it() {
+    let mut v = vault();
+    let initial = worn(&mut v);
+    let stock = stock_theme_id();
+    assert_eq!(
+        initial.layers,
+        [WornLayer {
+            theme: stock_theme_row(),
+            place: None,
+            person: None
+        }]
     );
+    assert_eq!(initial.place, Some(home()));
+    assert_eq!(initial.person, Some(v.owner_person().0));
+    assert!(initial.look.is_empty() && initial.faces.is_empty() && initial.spares.is_empty());
+    assert_eq!(list(&mut v), [stock_theme_row()]);
+
+    let palette = [("canvas", "#0b1020"), ("ink", "#eef2f7"), ("radius", "8px")];
+    let ocean = register(&mut v, " Ocean ", &palette, Some(" deep blue sea "));
     let moss = register(
-        &mut vault,
+        &mut v,
         "Moss",
         &[("canvas", "#132018"), ("accent", "#6ec48c")],
         None,
-        home(),
     );
-
-    let listed: ListOutput = vault.owner(verbs::LIST, &EmptyArgs {}, home());
-    let names: Vec<&str> = listed.themes.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, vec!["default", "Ocean", "Moss"]);
-    assert_eq!(listed.themes[1].style.as_deref(), Some("deep blue sea"));
-    assert_eq!(listed.themes[2].style, None);
-
-    // Place wears Ocean.
-    let pw: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: ocean }, home());
-    assert_eq!(pw.theme, ocean);
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.layers.len(), 2);
-    assert_eq!(worn.layers[0].theme.theme, stock_theme_id());
-    assert_eq!(worn.layers[1].theme.theme, ocean);
-    assert_eq!(worn.layers[1].place, Some(home()));
-    assert_eq!(worn.layers[1].person, None);
-    assert_eq!(worn.look["canvas"], "#0b1020");
-    assert_eq!(worn.look["ink"], "#eef2f7");
-    assert_eq!(worn.look["radius"], "8px");
-
-    // Person wears Moss on top of Ocean: Moss overrides `canvas` and adds `accent`, inherits `ink` & `radius`.
-    let w: WearOutput = vault.owner(verbs::WEAR, &ThemeRefArgs { theme: moss }, home());
-    assert_eq!(w.theme, moss);
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.layers.len(), 3);
-    assert_eq!(worn.layers[2].theme.theme, moss);
-    assert!(worn.layers[2].person.is_some());
+    let themes = list(&mut v);
+    let names: Vec<_> = themes.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["default", "Ocean", "Moss"]);
+    assert_eq!(themes[1].style.as_deref(), Some("deep blue sea"));
+    assert_eq!(themes[2].style, None);
+    wear(&mut v, PLACE_WEAR, ocean);
+    let base = worn(&mut v);
+    assert_eq!(base.layers.len(), 2);
+    assert_eq!(base.layers[0], initial.layers[0]);
+    let layer = &base.layers[1];
     assert_eq!(
-        worn.look,
-        BTreeMap::from([
-            ("accent".to_string(), "#6ec48c".to_string()),
-            ("canvas".to_string(), "#132018".to_string()),
-            ("ink".to_string(), "#eef2f7".to_string()),
-            ("radius".to_string(), "8px".to_string()),
+        (layer.theme.theme, layer.place, layer.person),
+        (ocean, Some(home()), None)
+    );
+    assert_eq!(base.look, look(&palette));
+    v.reopen();
+    assert_eq!(list(&mut v), themes);
+    assert_eq!(worn(&mut v), base);
+
+    wear(&mut v, WEAR, moss);
+    let personal = worn(&mut v);
+    assert_eq!(personal.layers.len(), 3);
+    assert_eq!(personal.layers[2].theme.theme, moss);
+    assert_eq!(personal.layers[2].person, initial.person);
+    assert_eq!(
+        personal.look,
+        look(&[
+            ("accent", "#6ec48c"),
+            ("canvas", "#132018"),
+            ("ink", "#eef2f7"),
+            ("radius", "8px")
         ])
     );
+    assert!(!take_off(&mut v, TAKE_OFF, ocean));
+    assert_eq!(worn(&mut v), personal);
 
-    // Taking off a non-worn theme is a safe no-op.
-    let noop: TakeOffOutput =
-        vault.owner(verbs::TAKE_OFF, &TakeOffArgs { theme: Some(ocean) }, home());
-    assert!(!noop.taken_off);
-
-    // Explicitly wearing stock personally resets folded look to stock empty.
-    let _: WearOutput = vault.owner(
-        verbs::WEAR,
-        &ThemeRefArgs {
-            theme: stock_theme_id(),
-        },
-        home(),
-    );
-    let reset: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
+    wear(&mut v, WEAR, stock);
+    let reset = worn(&mut v);
     assert_eq!(reset.layers.len(), 3);
-    assert!(reset.layers[2].theme.stock);
-    assert!(reset.look.is_empty());
-
-    // Taking off personal layer reveals Ocean again.
-    let off: TakeOffOutput = vault.owner(
-        verbs::TAKE_OFF,
-        &TakeOffArgs {
-            theme: Some(stock_theme_id()),
-        },
-        home(),
-    );
-    assert!(off.taken_off);
-    let after_person_off: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(after_person_off.layers.len(), 2);
-    assert_eq!(after_person_off.look["canvas"], "#0b1020");
-
-    // Taking off place layer returns to stock default.
-    let place_off: TakeOffOutput = vault.owner(
-        verbs::PLACE_TAKE_OFF,
-        &TakeOffArgs { theme: Some(ocean) },
-        home(),
-    );
-    assert!(place_off.taken_off);
-    let after_place_off: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(after_place_off.layers.len(), 1);
-    assert!(after_place_off.look.is_empty());
+    assert!(reset.layers[2].theme.stock && reset.look.is_empty());
+    assert!(take_off(&mut v, TAKE_OFF, stock));
+    assert_eq!(worn(&mut v), base);
+    assert!(take_off(&mut v, PLACE_TAKE_OFF, ocean));
+    assert_eq!(worn(&mut v), initial);
 }
 
 #[test]
-fn withdraw_and_restore_toggle_visibility_and_lock_stock_theme() {
-    let mut vault = vault();
-
-    // Stock theme cannot be withdrawn.
-    let err = refused(vault.owner_answer(
-        verbs::WITHDRAW,
-        &ThemeRefArgs {
-            theme: stock_theme_id(),
-        },
-        home(),
-    ));
-    assert_eq!(err.word, words::STOCK_LOCKED);
-
-    let ocean = register(&mut vault, "Ocean", &[("canvas", "#0b1020")], None, home());
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: ocean }, home());
-
-    // Withdraw Ocean: hidden from list and worn layers, cannot be worn anew, still readable with withdrawn=true.
-    let wd: WithdrawOutput = vault.owner(verbs::WITHDRAW, &ThemeRefArgs { theme: ocean }, home());
-    assert!(wd.withdrawn);
-
-    let listed: ListOutput = vault.owner(verbs::LIST, &EmptyArgs {}, home());
+fn withdrawal_hides_the_layer_until_restore() {
+    let mut v = vault();
+    let stock = ThemeRefArgs {
+        theme: stock_theme_id(),
+    };
     assert_eq!(
-        listed.themes.len(),
-        1,
-        "withdrawn theme is excluded from themes.list"
+        refused(v.owner_answer(WITHDRAW, &stock, home())).word,
+        words::STOCK_LOCKED
     );
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
+    assert!(
+        !v.owner::<_, RestoreOutput>(RESTORE, &stock, home())
+            .restored
+    );
+    let theme = register(&mut v, "Ocean", &[("canvas", "#0b1020")], None);
+    let args = ThemeRefArgs { theme };
+    let initial = worn(&mut v);
+    wear(&mut v, PLACE_WEAR, theme);
+    let before = (list(&mut v), worn(&mut v));
+    for _ in 0..2 {
+        assert!(
+            v.owner::<_, WithdrawOutput>(WITHDRAW, &args, home())
+                .withdrawn
+        );
+    }
+    assert_eq!(list(&mut v), [stock_theme_row()]);
+    assert_eq!(worn(&mut v), initial);
     assert_eq!(
-        worn.layers.len(),
-        1,
-        "withdrawn theme is skipped in themes.worn"
+        refused(v.owner_answer(WEAR, &args, home())).word,
+        words::THEME_WITHDRAWN
     );
-    assert!(worn.look.is_empty());
-
-    let wear_err = refused(vault.owner_answer(verbs::WEAR, &ThemeRefArgs { theme: ocean }, home()));
-    assert_eq!(wear_err.word, words::THEME_WITHDRAWN);
-
-    let read_wd: ReadOutput = vault.owner(verbs::READ, &ThemeRefArgs { theme: ocean }, home());
-    assert!(read_wd.theme.withdrawn);
-
-    // Restore Ocean: reappears in list and active worn layers automatically.
-    let rs: RestoreOutput = vault.owner(verbs::RESTORE, &ThemeRefArgs { theme: ocean }, home());
-    assert!(rs.restored);
-    let rs_again: RestoreOutput =
-        vault.owner(verbs::RESTORE, &ThemeRefArgs { theme: ocean }, home());
-    assert!(!rs_again.restored, "second restore is idempotent");
-
-    let listed_after: ListOutput = vault.owner(verbs::LIST, &EmptyArgs {}, home());
-    assert_eq!(listed_after.themes.len(), 2);
-    let worn_after: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_after.layers.len(), 2);
-    assert_eq!(worn_after.look["canvas"], "#0b1020");
-}
-
-#[test]
-fn close_and_reopen_preserves_themes_and_worn_layers() {
-    let mut vault = vault();
-    let cabin = register(
-        &mut vault,
-        "Cabin",
-        &[("canvas", "#1c1613"), ("ink", "#f4ede4")],
-        Some("warm wood"),
-        home(),
+    assert!(
+        v.owner::<_, ReadOutput>(READ, &args, home())
+            .theme
+            .withdrawn
     );
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: cabin }, home());
-
-    vault.reopen();
-
-    let listed: ListOutput = vault.owner(verbs::LIST, &EmptyArgs {}, home());
-    assert_eq!(listed.themes.len(), 2);
-    assert_eq!(listed.themes[1].name, "Cabin");
-    assert_eq!(listed.themes[1].style.as_deref(), Some("warm wood"));
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.layers.len(), 2);
-    assert_eq!(worn.layers[1].theme.theme, cabin);
-    assert_eq!(worn.look["canvas"], "#1c1613");
+    for expected in [true, false] {
+        assert_eq!(
+            v.owner::<_, RestoreOutput>(RESTORE, &args, home()).restored,
+            expected
+        );
+    }
+    assert_eq!((list(&mut v), worn(&mut v)), before);
 }
 
 #[test]
 fn member_isolation_personal_preferences_and_cross_place_boundaries() {
-    let mut vault = vault();
-    let alice = vault.let_in("Alice", Some(home()));
-    let bob = vault.let_in("Bob", Some(elsewhere()));
+    let mut v = vault();
+    let alice = v.let_in("Alice", Some(home()));
+    let bob = v.let_in("Bob", Some(elsewhere()));
+    let theme = register(&mut v, "House", &[("canvas", "#101820")], None);
+    let house = ThemeRefArgs { theme };
+    wear(&mut v, PLACE_WEAR, theme);
+    let owner = worn(&mut v);
+    refused(v.call_as(&alice.key, PLACE_WEAR, &house, home()));
+    refused(v.call_as(&alice.key, PLACE_TAKE_OFF, &TakeOffArgs::default(), home()));
 
-    let house = register(&mut vault, "House", &[("canvas", "#101820")], None, home());
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
+    let args = spec("Meadow", &[("accent", "#34c759")], None);
+    let RegisterOutput { theme } = v.done_by(Some(alice.key), REGISTER, &args, home());
+    let meadow = ThemeRefArgs { theme };
+    let _: WearOutput = v.done_by(Some(alice.key), WEAR, &meadow, home());
+    let personal: WornOutput = v.done_by(Some(alice.key), WORN, &EmptyArgs {}, home());
+    assert_eq!(personal.layers.len(), 3);
+    assert_eq!(personal.layers[2].person, Some(alice.person.0));
+    assert_eq!(personal.look["accent"], "#34c759");
+    assert_eq!(owner.layers.len(), 2);
+    assert!(!owner.look.contains_key("accent"));
+    assert_eq!(worn(&mut v), owner);
 
-    // Alice (member at home) cannot set place-wide theme without a grant.
-    refused(call_as(
-        &mut vault,
-        Some(alice.key),
-        verbs::PLACE_WEAR,
-        &ThemeRefArgs { theme: house },
-        home(),
-    ));
+    let add = AvatarAddArgs {
+        theme,
+        who: Some(alice.person.0),
+        face: Some(Face::Index(1)),
+        label: None,
+    };
+    let AvatarAddOutput { avatar } = v.owner(AVATAR_ADD, &add, home());
+    let pick = AvatarPickArgs {
+        theme,
+        who: alice.person.0,
+        avatar,
+    };
+    let _: AvatarPickOutput = v.done_by(Some(alice.key), AVATAR_PICK, &pick, home());
 
-    // Alice CAN register and personally wear her own theme without affecting Owner's worn layers.
-    let alice_reg: RegisterOutput = vault.done_by(
-        Some(alice.key),
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: "Alice Meadow".to_string(),
-            look: BTreeMap::from([("accent".to_string(), "#34c759".to_string())]),
-            style: None,
-        },
-        home(),
-    );
-    let _: WearOutput = vault.done_by(
-        Some(alice.key),
-        verbs::WEAR,
-        &ThemeRefArgs {
-            theme: alice_reg.theme,
-        },
-        home(),
-    );
-    let alice_worn: WornOutput = vault.done_by(Some(alice.key), verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(alice_worn.layers.len(), 3);
-    assert_eq!(alice_worn.layers[2].person, Some(alice.person.0));
-    assert_eq!(alice_worn.look["accent"], "#34c759");
-
-    let owner_worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(
-        owner_worn.layers.len(),
-        2,
-        "Alice's personal wear does not affect Owner"
-    );
-    assert!(!owner_worn.look.contains_key("accent"));
-
-    // Once Owner explicitly grants `themes.place.wear`, Alice can switch the place theme.
-    vault.give(
+    v.give(
         Holder::person(alice.person),
         None,
-        &[verbs::PLACE_WEAR],
+        &[PLACE_WEAR],
         Reach::At(home()),
     );
-    let _: WearOutput = vault.done_by(
-        Some(alice.key),
-        verbs::PLACE_WEAR,
-        &ThemeRefArgs {
-            theme: alice_reg.theme,
-        },
-        home(),
-    );
+    let _: WearOutput = v.done_by(Some(alice.key), PLACE_WEAR, &meadow, home());
+    assert_eq!(worn(&mut v).layers[1].theme.theme, theme);
 
-    // Bob (member at elsewhere) cannot call at home, and at elsewhere sees NOTHING from home.
-    refused(call_as(
-        &mut vault,
-        Some(bob.key),
-        verbs::LIST,
-        &EmptyArgs {},
-        home(),
-    ));
-    let bob_list: ListOutput =
-        vault.done_by(Some(bob.key), verbs::LIST, &EmptyArgs {}, elsewhere());
-    assert_eq!(bob_list.themes.len(), 1);
-    assert_eq!(bob_list.themes[0].theme, stock_theme_id());
-
-    let bob_worn: WornOutput =
-        vault.done_by(Some(bob.key), verbs::WORN, &EmptyArgs {}, elsewhere());
-    assert_eq!(bob_worn.layers.len(), 1);
-    assert!(bob_worn.look.is_empty());
-
-    let bob_read = refused(call_as(
-        &mut vault,
-        Some(bob.key),
-        verbs::READ,
-        &ThemeRefArgs { theme: house },
-        elsewhere(),
-    ));
-    assert_eq!(bob_read.word, words::NO_SUCH_THEME);
-
-    let bob_withdraw = refused(call_as(
-        &mut vault,
-        Some(bob.key),
-        verbs::WITHDRAW,
-        &ThemeRefArgs { theme: house },
-        elsewhere(),
-    ));
-    assert_eq!(bob_withdraw.word, words::NO_SUCH_THEME);
+    refused(v.call_as(&bob.key, LIST, &EmptyArgs {}, home()));
+    let listed: ListOutput = v.done_by(Some(bob.key), LIST, &EmptyArgs {}, elsewhere());
+    assert_eq!(listed.themes, [stock_theme_row()]);
+    let isolated: WornOutput = v.done_by(Some(bob.key), WORN, &EmptyArgs {}, elsewhere());
+    assert_eq!(isolated.layers.len(), 1);
+    assert!(isolated.look.is_empty());
+    for verb in [READ, WITHDRAW, RESTORE] {
+        let refusal = refused(v.call_as(&bob.key, verb, &house, elsewhere()));
+        assert_eq!(refusal.word, words::NO_SUCH_THEME);
+    }
 }
 
 #[test]
-fn invalid_inputs_and_capability_reads_behave_cleanly() {
-    let mut vault = vault();
-
-    let empty_name = refused(vault.owner_answer(
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: "   ".to_string(),
-            look: BTreeMap::new(),
-            style: None,
-        },
-        home(),
-    ));
-    assert_eq!(empty_name.word, words::BAD_NAME);
-
-    let stock_collision = refused(vault.owner_answer(
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: "default".to_string(),
-            look: BTreeMap::new(),
-            style: None,
-        },
-        home(),
-    ));
-    assert_eq!(stock_collision.word, words::BAD_NAME);
-
-    let bad_look = refused(vault.owner_answer(
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: "Injected".to_string(),
-            look: BTreeMap::from([(
-                "canvas".to_string(),
-                "url(https://example.com/a)".to_string(),
-            )]),
-            style: None,
-        },
-        home(),
-    ));
-    assert_eq!(bad_look.word, words::BAD_LOOK);
-
-    let missing = Id::of(Purpose::new("themes.tests"), &[b"does-not-exist"]);
-    let missing_err =
-        refused(vault.owner_answer(verbs::WEAR, &ThemeRefArgs { theme: missing }, home()));
-    assert_eq!(missing_err.word, words::NO_SUCH_THEME);
-
-    let can_paint: AbleOutput = vault.owner(verbs::CAN_PAINT, &EmptyArgs {}, home());
-    assert_eq!(can_paint, AbleOutput::default());
-    assert!(!can_paint.able);
-
-    let can_draft: AbleOutput = vault.owner(verbs::CAN_DRAFT, &EmptyArgs {}, home());
-    assert_eq!(can_draft, AbleOutput::default());
-    assert!(!can_draft.able);
+fn invalid_inputs_and_capabilities() {
+    let mut v = vault();
+    for (name, fields, word) in [
+        ("   ", &[][..], words::BAD_NAME),
+        ("default", &[], words::BAD_NAME),
+        (
+            "Injected",
+            &[("canvas", "url(https://example.com/a)")],
+            words::BAD_LOOK,
+        ),
+    ] {
+        let args = spec(name, fields, None);
+        assert_eq!(refused(v.owner_answer(REGISTER, &args, home())).word, word);
+    }
+    let missing = ThemeRefArgs {
+        theme: id("missing"),
+    };
+    assert_eq!(
+        refused(v.owner_answer(WEAR, &missing, home())).word,
+        words::NO_SUCH_THEME
+    );
+    for verb in [CAN_PAINT, CAN_DRAFT] {
+        let out: AbleOutput = v.owner(verb, &EmptyArgs {}, home());
+        assert!(!out.able && out.offers.is_empty() && out.unable.is_empty());
+    }
 }
 
 #[test]
 fn write_answers_never_carry_user_content_words() {
-    let mut vault = vault();
-    let secret_name = "DistinctiveThemeNameXYZ";
-    let secret_style = "DistinctiveStyleNotesXYZ";
-    let secret_label = "DistinctiveAvatarLabelXYZ";
-
-    let reg_answer = vault.owner_answer(
-        verbs::REGISTER,
-        &RegisterArgs {
-            name: secret_name.to_string(),
-            look: BTreeMap::from([("canvas".to_string(), "#123456".to_string())]),
-            style: Some(secret_style.to_string()),
-        },
-        home(),
-    );
-    let (reg_bytes, _) = done(reg_answer, &verbs::REGISTER);
-    assert!(
-        !reg_bytes
-            .windows(secret_name.len())
-            .any(|w| w == secret_name.as_bytes())
-    );
-    assert!(
-        !reg_bytes
-            .windows(secret_style.len())
-            .any(|w| w == secret_style.as_bytes())
-    );
-    let reg_out: RegisterOutput = proofs_host::decode(&reg_bytes);
-
-    let add_answer = vault.owner_answer(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: reg_out.theme,
-            who: None,
-            face: Some(pack_themes::forms::Face::Index(1)),
-            label: Some(secret_label.to_string()),
-        },
-        home(),
-    );
-    let (add_bytes, _) = done(add_answer, &verbs::AVATAR_ADD);
-    assert!(
-        !add_bytes
-            .windows(secret_label.len())
-            .any(|w| w == secret_label.as_bytes())
-    );
+    let mut v = vault();
+    let name = "DistinctiveThemeNameXYZ";
+    let style = "DistinctiveStyleNotesXYZ";
+    let label = "DistinctiveAvatarLabelXYZ";
+    let args = spec(name, &[("canvas", "#123456")], Some(style));
+    let (reg, _) = done(v.owner_answer(REGISTER, &args, home()), &REGISTER);
+    let RegisterOutput { theme } = decode(&reg);
+    let add = AvatarAddArgs {
+        theme,
+        who: None,
+        face: Some(Face::Index(1)),
+        label: Some(label.into()),
+    };
+    let (avatar, _) = done(v.owner_answer(AVATAR_ADD, &add, home()), &AVATAR_ADD);
+    for bytes in [reg, avatar] {
+        for text in [name, style, label, "#123456"] {
+            assert!(
+                !bytes
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            );
+        }
+    }
 }

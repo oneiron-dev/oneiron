@@ -1,502 +1,203 @@
-//! Multi-avatar theme faces, picture file faces with `place` populated on reads,
-//! spare faces (`who: None`), avatar picks, layer precedence, and removal cleanup.
-
-use crate::gate::{call_as, elsewhere, home, register, vault};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use crate::gate::{elsewhere, home, id, register, take_off, vault, wear, worn};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Axis, Place};
-use pack_themes::forms::{
-    AvatarAddArgs, AvatarAddOutput, AvatarPickArgs, AvatarPickOutput, AvatarRemoveArgs,
-    AvatarRemoveOutput, EmptyArgs, Face, FileFace, ReadOutput, TakeOffArgs, TakeOffOutput,
-    ThemeRefArgs, WearOutput, WithdrawOutput, WornOutput, stock_theme_id,
-};
-use pack_themes::{kinds, verbs, words};
-use proofs_host::refused;
+use pack_themes::{forms::*, kinds, verbs::*, words};
+use proofs_host::{Vault, refused};
 
-fn id(tag: &[u8]) -> Id {
-    Id::of(Purpose::new("themes.faces.tests"), &[tag])
+fn picture(name: &str, version: u64, place: Option<Place>) -> Face {
+    Face::File(FileFace {
+        file: id(name),
+        version,
+        place,
+    })
 }
 
-#[test]
-fn multi_avatar_add_read_pick_and_remove_cleans_up_dangling_picks() {
-    let mut vault = vault();
-    let alice = id(b"alice");
-    let house = register(&mut vault, "House", &[("canvas", "#0b1020")], None, home());
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
+fn add(v: &mut Vault, theme: Id, who: Option<Id>, face: Face, label: &str) -> Id {
+    let args = AvatarAddArgs {
+        theme,
+        who,
+        face: Some(face),
+        label: Some(label.into()),
+    };
+    v.owner::<_, AvatarAddOutput>(AVATAR_ADD, &args, home())
+        .avatar
+}
 
-    let pic_cat = id(b"file-cat");
-    let pic_owl = id(b"file-owl");
+fn pick(v: &mut Vault, theme: Id, who: Id, avatar: Id, at: Place) {
+    let args = AvatarPickArgs { theme, who, avatar };
+    let out: AvatarPickOutput = v.owner(AVATAR_PICK, &args, at);
+    assert_eq!((out.theme, out.who, out.avatar), (theme, who, avatar));
+}
 
-    // Add three avatars for Alice: one numeric index and two picture files (without `place` in args).
-    let av_idx: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::Index(2)),
-            label: Some("starter".to_string()),
-        },
-        home(),
-    );
-    let av_cat: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::File(FileFace {
-                file: pic_cat,
-                version: 1,
-                place: None,
-            })),
-            label: Some("night cat".to_string()),
-        },
-        home(),
-    );
-    let av_owl: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::File(FileFace {
-                file: pic_owl,
-                version: 3,
-                place: None,
-            })),
-            label: Some("moss owl".to_string()),
-        },
-        home(),
-    );
-
-    // `themes.read` returns all three in order and populates `place: Some(home())` on file faces.
-    let read: ReadOutput = vault.owner(verbs::READ, &ThemeRefArgs { theme: house }, home());
-    assert_eq!(read.theme.theme, house);
-    assert_eq!(read.avatars.len(), 3);
-    assert_eq!(read.avatars[0].avatar, av_idx.avatar);
-    assert_eq!(read.avatars[0].face, Face::Index(2));
-    assert_eq!(read.avatars[1].avatar, av_cat.avatar);
-    assert_eq!(
-        read.avatars[1].face,
-        Face::File(FileFace {
-            file: pic_cat,
-            version: 1,
-            place: Some(home()),
-        })
-    );
-    assert_eq!(read.avatars[2].avatar, av_owl.avatar);
-    assert_eq!(
-        read.avatars[2].face,
-        Face::File(FileFace {
-            file: pic_owl,
-            version: 3,
-            place: Some(home()),
-        })
-    );
-
-    // Before any pick, `themes.worn` picks the first avatar added for Alice.
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.faces.len(), 1);
-    assert_eq!(worn.faces[0].who, alice);
-    assert_eq!(worn.faces[0].avatar, av_idx.avatar);
-    assert_eq!(worn.faces[0].theme, house);
-
-    // Pick owl -> `themes.worn` switches Alice's active face to owl (with `place` populated).
-    let picked: AvatarPickOutput = vault.owner(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
-            theme: house,
-            who: alice,
-            avatar: av_owl.avatar,
-        },
-        home(),
-    );
-    assert_eq!(picked.avatar, av_owl.avatar);
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn.faces[0].avatar, av_owl.avatar);
-    assert_eq!(
-        worn.faces[0].face,
-        Face::File(FileFace {
-            file: pic_owl,
-            version: 3,
-            place: Some(home()),
-        })
-    );
-
-    // Reopen preserves pick and avatars.
-    vault.reopen();
-    let worn_after_reopen: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_after_reopen.faces[0].avatar, av_owl.avatar);
-
-    // Confirm the stored `themes.pick` row pointing to `av_owl` exists before removal.
-    let picks_before: Vec<Id> = vault
-        .rows_and_reopen()
+fn picks(v: &mut Vault) -> Vec<Id> {
+    v.rows_and_reopen()
         .into_iter()
         .filter(|(key, _)| key.table == kinds::PICK)
-        .map(|(_, row)| {
-            row.field_in_form::<Id>("avatar")
-                .expect("stored pick holds avatar id")
-        })
-        .collect();
-    assert_eq!(picks_before, vec![av_owl.avatar]);
-
-    // Removing the currently picked avatar deletes its pick and falls back to the first remaining avatar.
-    let removed: AvatarRemoveOutput = vault.owner(
-        verbs::AVATAR_REMOVE,
-        &AvatarRemoveArgs {
-            avatar: av_owl.avatar,
-        },
-        home(),
-    );
-    assert!(removed.removed);
-
-    // Confirm the `themes.pick` row pointing to `av_owl` was deleted from storage.
-    let picks_after: Vec<_> = vault
-        .rows_and_reopen()
-        .into_iter()
-        .filter(|(key, _)| key.table == kinds::PICK)
-        .collect();
-    assert!(
-        picks_after.is_empty(),
-        "removing a picked avatar must delete its themes.pick row from storage"
-    );
-
-    let worn_fallback: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_fallback.faces.len(), 1);
-    assert_eq!(worn_fallback.faces[0].avatar, av_idx.avatar);
-    let read_after: ReadOutput = vault.owner(verbs::READ, &ThemeRefArgs { theme: house }, home());
-    assert_eq!(read_after.avatars.len(), 2);
+        .map(|(_, row)| row.field_in_form("avatar").unwrap())
+        .collect()
 }
 
 #[test]
-fn spares_surface_in_worn_and_can_be_picked_by_a_member() {
-    let mut vault = vault();
-    let bob = id(b"bob");
-    let house = register(&mut vault, "House", &[], None, home());
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
-
-    let spare_file = id(b"spare-lantern");
-    let spare: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: None,
-            face: Some(Face::File(FileFace {
-                file: spare_file,
-                version: 1,
-                place: None,
-            })),
-            label: Some("lantern".to_string()),
-        },
-        home(),
-    );
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert!(worn.faces.is_empty());
-    assert_eq!(worn.spares.len(), 1);
-    assert_eq!(worn.spares[0].avatar, spare.avatar);
-    assert_eq!(worn.spares[0].theme, house);
-    assert_eq!(
-        worn.spares[0].face,
-        Face::File(FileFace {
-            file: spare_file,
-            version: 1,
-            place: Some(home()),
-        })
-    );
-
-    // Bob picks the spare as his face in House.
-    let _: AvatarPickOutput = vault.owner(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
-            theme: house,
-            who: bob,
-            avatar: spare.avatar,
-        },
-        home(),
-    );
-    let worn_picked: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_picked.faces.len(), 1);
-    assert_eq!(worn_picked.faces[0].who, bob);
-    assert_eq!(worn_picked.faces[0].avatar, spare.avatar);
-}
-
-#[test]
-fn top_worn_layer_wins_for_member_faces_and_falls_through_when_absent() {
-    let mut vault = vault();
-    let alice = id(b"alice");
-    let bob = id(b"bob");
-
-    // Stock theme gets an avatar for Alice.
-    let av_stock_alice: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: stock_theme_id(),
-            who: Some(alice),
-            face: Some(Face::Index(0)),
-            label: Some("stock alice".to_string()),
-        },
-        home(),
-    );
-    let stock_read: ReadOutput = vault.owner(
-        verbs::READ,
-        &ThemeRefArgs {
-            theme: stock_theme_id(),
-        },
-        home(),
-    );
-    assert_eq!(stock_read.avatars.len(), 1);
-    assert_eq!(stock_read.avatars[0].avatar, av_stock_alice.avatar);
-
-    // Place theme "House" gives avatars for both Alice and Bob.
-    let house = register(&mut vault, "House", &[("canvas", "#101820")], None, home());
-    let av_house_alice: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::Index(1)),
-            label: Some("house alice".to_string()),
-        },
-        home(),
-    );
-    let av_house_bob: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(bob),
-            face: Some(Face::Index(2)),
-            label: Some("house bob".to_string()),
-        },
-        home(),
-    );
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
-
-    // Personal theme "Cabin" gives an avatar for Alice ONLY.
-    let cabin = register(&mut vault, "Cabin", &[("accent", "#e07a5f")], None, home());
-    let av_cabin_alice: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: cabin,
-            who: Some(alice),
-            face: Some(Face::Index(5)),
-            label: Some("cabin alice".to_string()),
-        },
-        home(),
-    );
-    let _: WearOutput = vault.owner(verbs::WEAR, &ThemeRefArgs { theme: cabin }, home());
-
-    let worn: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    let alice_face = worn
-        .faces
-        .iter()
-        .find(|f| f.who == alice)
-        .expect("alice face");
-    let bob_face = worn.faces.iter().find(|f| f.who == bob).expect("bob face");
-    assert_eq!(
-        alice_face.avatar, av_cabin_alice.avatar,
-        "Cabin (top) wins for Alice"
-    );
-    assert_eq!(alice_face.theme, cabin);
-    assert_eq!(
-        bob_face.avatar, av_house_bob.avatar,
-        "Bob falls through to House"
-    );
-    assert_eq!(bob_face.theme, house);
-
-    // Taking off Cabin falls Alice back to House.
-    let _: TakeOffOutput =
-        vault.owner(verbs::TAKE_OFF, &TakeOffArgs { theme: Some(cabin) }, home());
-    let worn2: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    let alice_face2 = worn2
-        .faces
-        .iter()
-        .find(|f| f.who == alice)
-        .expect("alice face");
-    assert_eq!(alice_face2.avatar, av_house_alice.avatar);
-    assert_eq!(alice_face2.theme, house);
-}
-
-#[test]
-fn avatar_refusals_and_cross_place_avatar_isolation() {
-    let mut vault = vault();
-    let alice = id(b"alice");
-    let bob = id(b"bob");
-    let carol = vault.let_in("Carol", Some(elsewhere()));
-
-    let theme_a = register(&mut vault, "Theme A", &[], None, home());
-    let theme_b = register(&mut vault, "Theme B", &[], None, home());
-
-    // Missing face (`null`) is refused with `themes.bad_face`.
-    let bad_face = refused(vault.owner_answer(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: theme_a,
-            who: Some(alice),
-            face: None,
-            label: None,
-        },
-        home(),
-    ));
-    assert_eq!(bad_face.word, words::BAD_FACE);
-
-    let av_alice: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: theme_a,
-            who: Some(alice),
-            face: Some(Face::Index(1)),
-            label: Some("alice".to_string()),
-        },
-        home(),
-    );
-
-    // Picking Alice's avatar under Theme B is refused (`themes.avatar_mismatch`).
-    let wrong_theme = refused(vault.owner_answer(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
-            theme: theme_b,
-            who: alice,
-            avatar: av_alice.avatar,
-        },
-        home(),
-    ));
-    assert_eq!(wrong_theme.word, words::AVATAR_MISMATCH);
-
-    // Picking Alice's personal avatar for Bob is refused (`themes.avatar_mismatch`).
-    let wrong_person = refused(vault.owner_answer(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
-            theme: theme_a,
-            who: bob,
-            avatar: av_alice.avatar,
-        },
-        home(),
-    ));
-    assert_eq!(wrong_person.word, words::AVATAR_MISMATCH);
-
-    // Carol at `elsewhere` cannot remove `home`'s avatar.
-    let cross_remove = refused(call_as(
-        &mut vault,
-        Some(carol.key),
-        verbs::AVATAR_REMOVE,
-        &AvatarRemoveArgs {
-            avatar: av_alice.avatar,
-        },
-        elsewhere(),
-    ));
-    assert_eq!(cross_remove.word, words::NO_SUCH_AVATAR);
-
-    // Withdrawn theme refuses `themes.avatar.add` and `themes.avatar.pick`.
-    let _: WithdrawOutput = vault.owner(verbs::WITHDRAW, &ThemeRefArgs { theme: theme_b }, home());
-    let wd_add = refused(vault.owner_answer(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: theme_b,
-            who: Some(alice),
-            face: Some(Face::Index(3)),
-            label: None,
-        },
-        home(),
-    ));
-    assert_eq!(wd_add.word, words::THEME_WITHDRAWN);
-}
-
-#[test]
-fn file_face_preserves_explicit_place_distinct_from_avatar_place() {
-    let mut vault = vault();
-    let alice = id(b"alice");
-    let house = register(&mut vault, "House", &[("canvas", "#0b1020")], None, home());
-    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
-
-    let artifact_place = Place {
-        project: Axis::One(id(b"artifact-project")),
+fn picture_places_persist_and_removing_a_pick_restores_the_first_avatar() {
+    let mut v = vault();
+    let who = id("Alice");
+    let theme = register(&mut v, "House", &[("canvas", "#0b1020")], None);
+    wear(&mut v, PLACE_WEAR, theme);
+    let project = Place {
+        project: Axis::One(id("artifact")),
         ..home()
     };
-    assert_ne!(artifact_place, home());
+    let mut add_face = |face, label: &str| add(&mut v, theme, Some(who), face, label);
+    let index = add_face(Face::Index(2), "starter");
+    let cat = add_face(picture("cat", 1, None), "night cat");
+    let owl = add_face(picture("owl", 3, None), "  moss owl  ");
+    let explicit = add_face(picture("map", 2, Some(project)), "map");
 
-    let pic_a = id(b"file-explicit-place");
-    let pic_b = id(b"file-default-place");
-
-    let av_explicit: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::File(FileFace {
-                file: pic_a,
-                version: 2,
-                place: Some(artifact_place),
-            })),
-            label: Some("explicit place".to_string()),
-        },
-        home(),
-    );
-    let av_default: AvatarAddOutput = vault.owner(
-        verbs::AVATAR_ADD,
-        &AvatarAddArgs {
-            theme: house,
-            who: Some(alice),
-            face: Some(Face::File(FileFace {
-                file: pic_b,
-                version: 1,
-                place: None,
-            })),
-            label: Some("default place".to_string()),
-        },
-        home(),
-    );
-
-    let expected_explicit = Face::File(FileFace {
-        file: pic_a,
-        version: 2,
-        place: Some(artifact_place),
-    });
-    let expected_default = Face::File(FileFace {
-        file: pic_b,
-        version: 1,
-        place: Some(home()),
-    });
-
-    let read: ReadOutput = vault.owner(verbs::READ, &ThemeRefArgs { theme: house }, home());
-    assert_eq!(read.avatars.len(), 2);
-    assert_eq!(read.avatars[0].avatar, av_explicit.avatar);
-    assert_eq!(read.avatars[0].face, expected_explicit);
-    assert_eq!(read.avatars[1].avatar, av_default.avatar);
-    assert_eq!(read.avatars[1].face, expected_default);
-
-    let _: AvatarPickOutput = vault.owner(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
-            theme: house,
-            who: alice,
-            avatar: av_explicit.avatar,
-        },
-        home(),
-    );
-    let worn_explicit: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_explicit.faces.len(), 1);
-    assert_eq!(worn_explicit.faces[0].avatar, av_explicit.avatar);
-    assert_eq!(worn_explicit.faces[0].face, expected_explicit);
-
-    vault.reopen();
-    let worn_explicit_after_reopen: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_explicit_after_reopen.faces.len(), 1);
+    let read: ReadOutput = v.owner(READ, &ThemeRefArgs { theme }, home());
+    assert_eq!(read.theme.theme, theme);
+    assert_eq!(read.avatars[2].label, "moss owl");
+    let faces: Vec<_> = read
+        .avatars
+        .into_iter()
+        .map(|av| (av.avatar, av.face))
+        .collect();
     assert_eq!(
-        worn_explicit_after_reopen.faces[0].avatar,
-        av_explicit.avatar
+        faces,
+        [
+            (index, Face::Index(2)),
+            (cat, picture("cat", 1, Some(home()))),
+            (owl, picture("owl", 3, Some(home()))),
+            (explicit, picture("map", 2, Some(project))),
+        ]
     );
-    assert_eq!(worn_explicit_after_reopen.faces[0].face, expected_explicit);
+    let first = worn(&mut v).faces;
+    assert_eq!(
+        first,
+        [WornFace {
+            who,
+            theme,
+            avatar: index,
+            face: Face::Index(2)
+        }]
+    );
+    for (avatar, face) in [faces[3].clone(), faces[1].clone(), faces[2].clone()] {
+        pick(&mut v, theme, who, avatar, home());
+        let selected = [WornFace {
+            who,
+            theme,
+            avatar,
+            face,
+        }];
+        assert_eq!(worn(&mut v).faces, selected);
+        v.reopen();
+        assert_eq!(worn(&mut v).faces, selected);
+    }
+    assert_eq!(picks(&mut v), [owl]);
+    let remove = AvatarRemoveArgs { avatar: owl };
+    let removed: AvatarRemoveOutput = v.owner(AVATAR_REMOVE, &remove, home());
+    assert!(removed.removed);
+    assert!(picks(&mut v).is_empty());
+    assert_eq!(worn(&mut v).faces, first);
+    let read: ReadOutput = v.owner(READ, &ThemeRefArgs { theme }, home());
+    assert_eq!(read.avatars.len(), 3);
+    assert!(read.avatars.iter().all(|av| av.avatar != owl));
+}
 
-    let _: AvatarPickOutput = vault.owner(
-        verbs::AVATAR_PICK,
-        &AvatarPickArgs {
+#[test]
+fn higher_layers_override_per_member_and_spares_follow_the_pick_place() {
+    let mut v = vault();
+    let alice = id("Alice");
+    let bob = id("Bob");
+    let house = register(&mut v, "House", &[], None);
+    wear(&mut v, PLACE_WEAR, house);
+    let spare = add(&mut v, house, None, picture("lantern", 1, None), "lantern");
+    let before = worn(&mut v);
+    assert!(before.faces.is_empty());
+    assert_eq!(
+        before.spares,
+        [WornSpare {
             theme: house,
-            who: alice,
-            avatar: av_default.avatar,
-        },
-        home(),
+            avatar: spare,
+            face: picture("lantern", 1, Some(home()))
+        }]
     );
-    let worn_default: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
-    assert_eq!(worn_default.faces.len(), 1);
-    assert_eq!(worn_default.faces[0].avatar, av_default.avatar);
-    assert_eq!(worn_default.faces[0].face, expected_default);
+    pick(&mut v, house, bob, spare, home());
+    let picked = worn(&mut v);
+    assert_eq!(picked.faces.len(), 1);
+    assert_eq!((picked.faces[0].who, picked.faces[0].avatar), (bob, spare));
+
+    let mut assigned = |theme, who, index| add(&mut v, theme, Some(who), Face::Index(index), "");
+    let stock = assigned(stock_theme_id(), alice, 0);
+    let a = assigned(house, alice, 1);
+    let b = assigned(house, bob, 2);
+    let stock_args = ThemeRefArgs {
+        theme: stock_theme_id(),
+    };
+    let read: ReadOutput = v.owner(READ, &stock_args, home());
+    assert_eq!(read.avatars.len(), 1);
+    assert_eq!(read.avatars[0].avatar, stock);
+
+    let cabin = register(&mut v, "Cabin", &[], None);
+    let personal = add(&mut v, cabin, Some(alice), Face::Index(5), "");
+    wear(&mut v, WEAR, cabin);
+    let child = Place {
+        project: Axis::One(id("child")),
+        ..home()
+    };
+    pick(&mut v, house, bob, b, child);
+    let check = |v: &mut Vault, at, alice_theme, alice_avatar, bob_avatar| {
+        let view: WornOutput = v.owner(WORN, &EmptyArgs {}, at);
+        assert_eq!(view.faces.len(), 2);
+        let selected = |who| {
+            let face = view.faces.iter().find(|f| f.who == who).unwrap();
+            (face.theme, face.avatar)
+        };
+        assert_eq!(selected(alice), (alice_theme, alice_avatar));
+        assert_eq!(selected(bob), (house, bob_avatar));
+    };
+    check(&mut v, home(), cabin, personal, spare);
+    check(&mut v, child, cabin, personal, b);
+    assert!(take_off(&mut v, TAKE_OFF, cabin));
+    check(&mut v, child, house, a, b);
+}
+
+#[test]
+fn avatar_ownership_visibility_and_withdrawal_are_enforced() {
+    let mut v = vault();
+    let carol = v.let_in("Carol", Some(elsewhere()));
+    let alice = id("Alice");
+    let a = register(&mut v, "A", &[], None);
+    let b = register(&mut v, "B", &[], None);
+    let mut args = AvatarAddArgs {
+        theme: a,
+        who: Some(alice),
+        face: None,
+        label: None,
+    };
+    assert_eq!(
+        refused(v.owner_answer(AVATAR_ADD, &args, home())).word,
+        words::BAD_FACE
+    );
+    let avatar = add(&mut v, a, Some(alice), Face::Index(1), "Alice");
+    for (theme, who) in [(b, alice), (a, id("Bob"))] {
+        let pick = AvatarPickArgs { theme, who, avatar };
+        let err = refused(v.owner_answer(AVATAR_PICK, &pick, home()));
+        assert_eq!(err.word, words::AVATAR_MISMATCH);
+    }
+    let remove = AvatarRemoveArgs { avatar };
+    let err = refused(v.call_as(&carol.key, AVATAR_REMOVE, &remove, elsewhere()));
+    assert_eq!(err.word, words::NO_SUCH_AVATAR);
+    let _: WithdrawOutput = v.owner(WITHDRAW, &ThemeRefArgs { theme: a }, home());
+    args.face = Some(Face::Index(3));
+    let pick = AvatarPickArgs {
+        theme: a,
+        who: alice,
+        avatar,
+    };
+    for answer in [
+        v.owner_answer(AVATAR_ADD, &args, home()),
+        v.owner_answer(AVATAR_PICK, &pick, home()),
+    ] {
+        assert_eq!(refused(answer).word, words::THEME_WITHDRAWN);
+    }
 }
