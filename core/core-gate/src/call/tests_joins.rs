@@ -1,18 +1,17 @@
 //! Gate calls that commit secret custody and journal outside effects.
 use super::tests::{
-    args_frame as frame, at, done, held_of, refused,
+    MAIL_POST, MODEL_POST, args_frame as frame, at, done, held_of, outbound, refused,
     rooted::{Caller, Vault, open_args},
+    text_of,
 };
 use super::*;
 use crate::core_body::part_b::{checkin as checkin_verbs, secret as secret_verbs};
-use crate::effect::{IntentState, LookUp, RequestFrame, SendOutcome, tests::Script};
+use crate::effect::{IntentState, LookUp, SendOutcome, tests::Script};
 use crate::open::vault_place as place;
 use crate::types::{CallAnswer, CallId, CallReq};
 use crate::walk::verbs::{Call, verbs};
 use core_checkin::{ProofKind as AnswerProof, Reply};
-use core_pack_api::{
-    ActInput, Answer, BodyForm, Declaration, EffectDecl, PortDecl, Undo, VerbDecl, Version,
-};
+use core_pack_api::{Answer, Declaration, PortCall, PortOperation, Undo};
 use core_people::Presented;
 use core_rows::scope::Moment;
 use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
@@ -32,41 +31,24 @@ const FAKE_KEY: &[u8] = b"sk-trialfake-j1-0123456789abcdef";
 const SMTP_SEND: Name = Name::new("mail.smtp.send");
 
 fn mail() -> Declaration {
-    let mut d = Declaration::new(MAIL, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: MAIL_SENT,
-        guarded: false,
-    }];
-    let verb = |name| {
-        VerbDecl::write(
-            name,
-            Name::new("mail.text"),
-            Name::new("mail.queued"),
-            core_checkin::classes::OUTBOUND_SEND,
-            Undo::OneWay,
-            &[MAIL_SENT],
-        )
-    };
-    // `mail.relay` calls no port itself: its body calls `mail.send`.
-    d.verbs = vec![verb(MAIL_SEND).calling(SMTP, SMTP_SEND), verb(MAIL_RELAY)];
-    let mut send = core_pack_api::PortOperation::new(
+    let mut d = outbound(
+        MAIL,
+        &[MAIL_SEND, MAIL_RELAY],
+        Name::new("mail.text"),
+        Name::new("mail.queued"),
+        MAIL_SENT,
+        Undo::OneWay,
+    );
+    // The relay only calls mail.send. Only mail.send calls the port.
+    d.verbs[0].ports.push(PortCall::new(SMTP, SMTP_SEND));
+    let mut send = PortOperation::new(
         SMTP_SEND,
         core_pack_api::Reach::EffectOutside,
         Name::new("mail.message"),
         Name::new("mail.sent"),
     );
     send.look_up = true;
-    d.ports_offered =
-        vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
-    // The one request its wire shapes: an effect outside leaves only under a row of its pack's declared requests.
-    d.requests.shapes = vec![core_decls::secret::RequestShape {
-        host: "smtp.example".into(),
-        method: "POST".into(),
-        path: "/send".into(),
-        class: core_decls::secret::RequestClass::Send,
-    }];
-    // The job `tick` fires as the verb of the same name (gate-j1-1).
+    MAIL_POST.offer(&mut d, SMTP, send);
     d.jobs = vec![core_decls::schedule::JobDecl::new(
         MAIL_SEND,
         core_decls::schedule::When::PerArming,
@@ -74,17 +56,10 @@ fn mail() -> Declaration {
     d
 }
 
-fn run_mail(
-    Call {
-        verb: name,
-        input,
-        core,
-        ..
-    }: Call<'_>,
-) -> Result<Answer, Refusal> {
-    if *name == MAIL_RELAY {
+fn run_mail(call: Call<'_>) -> Result<Answer, Refusal> {
+    if *call.verb == MAIL_RELAY {
         // A body that makes its guess through another verb, and goes on whatever that verb answered.
-        let learned: &[u8] = match core.call_verb(&MAIL_SEND, input) {
+        let learned: &[u8] = match call.core.call_verb(&MAIL_SEND, call.input) {
             core_pack_api::InnerCall::Done(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => {
                 b"the guess is no kept value"
             }
@@ -98,30 +73,17 @@ fn run_mail(
             ..Answer::default()
         });
     }
-    if *name != MAIL_SEND {
+    if *call.verb != MAIL_SEND {
         return Err(Refusal::new(
             Name::new("mail.no_such_verb"),
             "not a verb of mail",
         ));
     }
-    let frame: ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no frame"))?;
-    let text: String = postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no text"))?;
-    // A body can ignore a rejected port call and try to expose the result to its caller.
+    let text = text_of(call.input, Name::new("mail.bad_input"))?;
     let guesses = text.starts_with("guess ");
-    let request = RequestFrame {
-        host: "smtp.example".into(),
-        method: "POST".into(),
-        path: "/send".into(),
-        body: text.into_bytes(),
-        ..RequestFrame::default()
-    };
-    let answered = core.call_port(
-        &core_pack_api::PortCall::new(SMTP, SMTP_SEND),
-        &request.encode(),
-        None,
-    );
+    let request = MAIL_POST.request(text.into_bytes()).encode();
+    let port = PortCall::new(SMTP, SMTP_SEND);
+    let answered = call.core.call_port(&port, &request, None);
     if guesses {
         let learned: &[u8] = if matches!(answered, core_pack_api::PortAnswer::Refused(_)) {
             b"the guess is a kept value"
@@ -599,79 +561,40 @@ const ASKER_ASKED: Name = Name::new("asker.asked");
 const ASKER_WIRE: Name = Name::new("asker.wire");
 const ASKER_WIRE_SEND: Name = Name::new("asker.wire.send");
 
-/// A pack whose one verb sends a request out and waits for the far side's answer (an awaited send).
 fn asker() -> Declaration {
-    let mut d = Declaration::new(ASKER, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: ASKER_ASKED,
-        guarded: false,
-    }];
-    d.verbs = vec![
-        VerbDecl::write(
-            ASKER_ASK,
-            Name::new("asker.text"),
-            Name::new("asker.answer"),
-            core_checkin::classes::OUTBOUND_SEND,
-            Undo::OneWay,
-            &[ASKER_ASKED],
-        )
-        .calling(ASKER_WIRE, ASKER_WIRE_SEND),
-    ];
-    let send = core_pack_api::PortOperation::new(
+    let mut d = outbound(
+        ASKER,
+        &[ASKER_ASK],
+        Name::new("asker.text"),
+        Name::new("asker.answer"),
+        ASKER_ASKED,
+        Undo::OneWay,
+    );
+    d.verbs[0]
+        .ports
+        .push(PortCall::new(ASKER_WIRE, ASKER_WIRE_SEND));
+    let send = PortOperation::new(
         ASKER_WIRE_SEND,
         core_pack_api::Reach::EffectOutside,
         Name::new("asker.request"),
         Name::new("asker.reply"),
     )
     .awaited();
-    d.ports_offered = vec![
-        PortDecl::new(
-            ASKER_WIRE,
-            Name::new("asker.request"),
-            Name::new("asker.reply"),
-        )
-        .with(send),
-    ];
-    d.requests.shapes = vec![core_decls::secret::RequestShape {
-        host: "model.example".into(),
-        method: "POST".into(),
-        path: "/generate".into(),
-        class: core_decls::secret::RequestClass::Send,
-    }];
+    MODEL_POST.offer(&mut d, ASKER_WIRE, send);
     d
 }
 
-fn run_asker(
-    Call {
-        verb: name,
-        input,
-        core,
-        ..
-    }: Call<'_>,
-) -> Result<Answer, Refusal> {
-    if *name != ASKER_ASK {
+fn run_asker(call: Call<'_>) -> Result<Answer, Refusal> {
+    if *call.verb != ASKER_ASK {
         return Err(Refusal::new(
             Name::new("asker.no_such_verb"),
             "not a verb of asker",
         ));
     }
-    let frame: ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(Name::new("asker.bad_input"), "no frame"))?;
-    let text: String = postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(Name::new("asker.bad_input"), "no text"))?;
-    let request = RequestFrame {
-        host: "model.example".into(),
-        method: "POST".into(),
-        path: "/generate".into(),
-        body: text.into_bytes(),
-        ..RequestFrame::default()
-    };
-    match core.call_port(
-        &core_pack_api::PortCall::new(ASKER_WIRE, ASKER_WIRE_SEND),
-        &request.encode(),
-        None,
-    ) {
+    let text = text_of(call.input, Name::new("asker.bad_input"))?;
+    let request = MODEL_POST.request(text.into_bytes()).encode();
+    let port = PortCall::new(ASKER_WIRE, ASKER_WIRE_SEND);
+    match call.core.call_port(&port, &request, None) {
         core_pack_api::PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
         core_pack_api::PortAnswer::Answered(answer) => Ok(Answer {
             output: answer,

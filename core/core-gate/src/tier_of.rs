@@ -548,15 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_told_the_pairs_the_page_names_is_told_on_while_a_file_of_it_is_elsewhere() {
-        let (p, q) = (pair(9), pair(3));
-        check_move(&[p], &[p], &[p], false);
-        check_move(&[p], &[q], &[p], true);
-        check_move(&[p, p], &[p], &[p, p], true);
-        check_move(&[p, q], &[q, p], &[p, q], false);
-    }
-
-    #[test]
     fn tier_of_comparison_preserves_duplicate_pair_multiplicity() {
         // Every ordered list of up to four copies at two distinct levels.
         let mut lists = Vec::new();
@@ -593,6 +584,8 @@ mod tests {
             for want in &lists {
                 let same = counts(page) == counts(want);
                 assert_eq!(same_pairs(page, want), same, "{page:?} {want:?}");
+                // A matching page can still have a second file at another tier.
+                check_move(page, want, page, !same && !page.is_empty());
                 check_move(page, want, want, !same && !want.is_empty());
                 let request = (want.clone(), copies_for(want).unwrap());
                 assert_eq!(

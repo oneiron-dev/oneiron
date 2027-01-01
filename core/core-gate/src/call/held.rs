@@ -2227,8 +2227,8 @@ mod hold_b286501b_tests {
     use super::*;
     use crate::call::measurement::read_measurement;
     use crate::call::tests::{
-        NOTE, NOTES_WRITE, ann, approve, args_frame, at, bench_on, bob, done, give, held_of, id,
-        refused, req, text_frame, world,
+        NOTE, NOTES_WRITE, ann, approve, args_frame, at, before_hook, bench_on, bob, done, give,
+        held_of, id, refused, req, text_frame, world,
     };
     use crate::judge::pack_holder;
     use crate::meter::{Quote, QuotedEffect};
@@ -2237,10 +2237,7 @@ mod hold_b286501b_tests {
     use core_grant::fold::TakeBack;
     use core_line::{LineSpec, Unit, UnitClass};
     use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
-    use core_pack_api::{
-        Answer, BodyForm, Declaration, HookAt, HookDecl, HookOutcome, OutcomeKind, VerbPattern,
-        VerbSelector, Version,
-    };
+    use core_pack_api::{Answer, BodyForm, Declaration, HookOutcome, OutcomeKind, Version};
     use core_rows::scope::Moment;
     use core_rows::store::RowKey;
     use core_store::Store;
@@ -2252,16 +2249,11 @@ mod hold_b286501b_tests {
         let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
         decl.grant_asked.powers.insert(NOTES_WRITE);
-        decl.hooks = vec![HookDecl {
-            name: hook_name.clone(),
-            at: HookAt::Before(VerbSelector {
-                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Ask],
-        }];
+        decl.hooks = vec![before_hook(
+            hook_name.clone(),
+            NOTES_WRITE,
+            vec![OutcomeKind::Continue, OutcomeKind::Ask],
+        )];
 
         let body = verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(move |_, _, _, _| {
             Ok(vec![HookOutcome::Ask {

@@ -15,6 +15,7 @@ use core_pack_api::declaration::{
     InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
 };
 use core_setting::Value;
+use proofs_host::frame;
 use std::path::{Path, PathBuf};
 
 /// Every table a receipt may have a row in, and the one of its measurement.
@@ -196,13 +197,6 @@ fn moving_a_ref_invalidates_the_entire_install_even_with_the_same_manifest() {
         package: Some(key),
         rollback: None,
         receipt_requested: false,
-    };
-    let frame = |args| {
-        ActInput {
-            args,
-            ..ActInput::default()
-        }
-        .encode()
     };
     let ask = req(
         "review",

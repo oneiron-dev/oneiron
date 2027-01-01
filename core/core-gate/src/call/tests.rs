@@ -17,8 +17,8 @@ use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantId, GrantKind, Reach};
 use core_pack::{PackState, Verdict};
 use core_pack_api::{
-    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, HookOutcome, HookPoint,
-    Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, HookDecl, HookOutcome,
+    HookPoint, OutcomeKind, PortOperation, Undo, VerbDecl, Version,
 };
 use core_people::person::{PersonRow, first_person, part_from_rows, person_draft};
 use core_people::{PersonId, PersonKind, Presented, Standing};
@@ -49,6 +49,7 @@ const NOTES_LIST: Name = Name::new("notes.list");
 const NOTES_TRESPASS: Name = Name::new("notes.trespass");
 const NOTES_RELAY: Name = Name::new("notes.relay");
 const NOTES_QUIET: Name = Name::new("notes.quiet");
+const NOTES_BAD_INPUT: Name = Name::new("notes.bad_input");
 const OTHER: Name = Name::new("other");
 const OTHER_THING: Name = Name::new("other.thing");
 
@@ -66,6 +67,19 @@ pub(super) fn bob() -> PersonId {
 }
 pub(crate) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("a test value encodes")
+}
+
+pub(super) fn before_hook(name: Name, verb: Name, outcomes: Vec<OutcomeKind>) -> HookDecl {
+    HookDecl {
+        name,
+        at: core_pack_api::HookAt::Before(core_pack_api::VerbSelector {
+            verbs: vec![core_pack_api::VerbPattern::Exact(verb)],
+            keys: Vec::new(),
+        }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes,
+    }
 }
 
 fn notes() -> Declaration {
@@ -105,26 +119,18 @@ fn notes() -> Declaration {
             Name::new("notes.count"),
         ),
     ];
-    // The jobs `tick` fires as the verbs of the same names (gate-j1-1).
-    d.jobs = vec![
-        core_decls::schedule::JobDecl::new(NOTES_WRITE, core_decls::schedule::When::PerArming),
-        core_decls::schedule::JobDecl::new(NOTES_LIST, core_decls::schedule::When::PerArming),
-        core_decls::schedule::JobDecl::new(NOTES_QUIET, core_decls::schedule::When::PerArming),
-    ];
-    d.hooks = vec![core_pack_api::HookDecl {
-        name: Name::new("notes.guard"),
-        at: core_pack_api::HookAt::Before(core_pack_api::VerbSelector {
-            verbs: vec![core_pack_api::VerbPattern::Exact(NOTES_WRITE)],
-            keys: Vec::new(),
-        }),
-        actors: Vec::new(),
-        priority: 0,
-        outcomes: vec![
-            core_pack_api::OutcomeKind::Continue,
-            core_pack_api::OutcomeKind::Skip,
-            core_pack_api::OutcomeKind::Rewrite,
+    d.jobs = [NOTES_WRITE, NOTES_LIST, NOTES_QUIET]
+        .map(|verb| core_decls::schedule::JobDecl::new(verb, core_decls::schedule::When::PerArming))
+        .into();
+    d.hooks = vec![before_hook(
+        Name::new("notes.guard"),
+        NOTES_WRITE,
+        vec![
+            OutcomeKind::Continue,
+            OutcomeKind::Skip,
+            OutcomeKind::Rewrite,
         ],
-    }];
+    )];
     d
 }
 
@@ -134,81 +140,60 @@ fn other() -> Declaration {
     d
 }
 
-fn text_of(input: &[u8]) -> Result<String, Refusal> {
-    let frame: ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(Name::new("notes.bad_input"), "no frame"))?;
-    postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(Name::new("notes.bad_input"), "no text"))
+pub(super) fn text_of(input: &[u8], bad: Name) -> Result<String, Refusal> {
+    let frame: ActInput =
+        postcard::from_bytes(input).map_err(|_| Refusal::new(bad.clone(), "no frame"))?;
+    postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(bad, "no text"))
 }
 
-fn run_notes(
-    Call {
-        verb: name,
-        context: cx,
-        view,
-        input,
-        core,
-    }: Call<'_>,
-) -> Result<Answer, Refusal> {
-    let note = |text: &str| {
+fn run_notes(call: Call<'_>) -> Result<Answer, Refusal> {
+    use core_pack_api::InnerCall;
+
+    let write = |text: String| {
         let key = RowKey::new(NOTE, text.as_bytes().to_vec());
         Batch::new()
             .expect(key.clone(), Expected::Absent)
-            .put(Draft::of(key, NOTE, cx.place, &text.to_string()))
+            .put(Draft::of(key, NOTE, call.context.place, &text))
     };
-    match name.as_str() {
-        "notes.write" => Ok(Answer {
-            output: b"written".to_vec(),
-            batch: note(&text_of(input)?),
-            ..Answer::default()
-        }),
-        "notes.quiet" => Ok(Answer {
-            output: b"off the record".to_vec(),
-            batch: Batch::new(),
-            ..Answer::default()
-        }),
-        "notes.list" => Ok(Answer {
-            output: encode(&(view.scan(&NOTE, b"").len() as u32)),
-            batch: Batch::new(),
-            ..Answer::default()
-        }),
+    let mut answer = Answer::default();
+    match call.verb.as_str() {
+        "notes.write" => {
+            answer.output = b"written".to_vec();
+            answer.batch = write(text_of(call.input, NOTES_BAD_INPUT)?);
+        }
+        "notes.quiet" => answer.output = b"off the record".to_vec(),
+        "notes.list" => answer.output = encode(&(call.view.scan(&NOTE, b"").len() as u32)),
         "notes.trespass" => {
             let key = RowKey::new(OTHER_THING, b"t".to_vec());
-            Ok(Answer {
-                output: Vec::new(),
-                batch: Batch::new().put(Draft::of(
-                    key,
-                    OTHER_THING,
-                    cx.place,
-                    &"mine now".to_string(),
-                )),
-                ..Answer::default()
-            })
+            answer.batch = Batch::new().put(Draft::of(
+                key,
+                OTHER_THING,
+                call.context.place,
+                &"mine now".to_string(),
+            ));
         }
         "notes.relay" => {
-            // Another verb, through the Gate: the core's own put of a record.
-            match core.call_verb(&PUT_RECORD, &put_record_frame("relayed words", b"relay")) {
-                core_pack_api::InnerCall::Done(inner) => Ok(Answer {
-                    output: inner,
-                    batch: note("relayed"),
-                    ..Answer::default()
-                }),
-                core_pack_api::InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-                core_pack_api::InnerCall::DoneNotAtHand(_) => Ok(Answer {
-                    batch: note("relayed"),
-                    ..Answer::default()
-                }),
-                core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+            let frame = put_record_frame("relayed words", b"relay");
+            match call.core.call_verb(&PUT_RECORD, &frame) {
+                InnerCall::Done(inner) => answer.output = inner,
+                InnerCall::DoneNotAtHand(_) => {}
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(refusal) => return Err(refusal),
             }
+            answer.batch = write("relayed".into());
         }
-        _ => Err(Refusal::new(
-            Name::new("notes.no_such_verb"),
-            "not a verb of notes",
-        )),
+        _ => {
+            return Err(Refusal::new(
+                Name::new("notes.no_such_verb"),
+                "not a verb of notes",
+            ));
+        }
     }
+    Ok(answer)
 }
+
 fn guard_note(point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-    Ok(match text_of(&point.args)?.as_str() {
+    Ok(match text_of(&point.args, NOTES_BAD_INPUT)?.as_str() {
         "skip me" => vec![HookOutcome::Skip {
             reason: "the guard keeps this one out".into(),
         }],
@@ -1292,11 +1277,74 @@ fn a_hook_before_the_verb_may_skip_it_or_rewrite_its_arguments_which_are_then_ju
     assert!(snap.get(&note("rewrite me")).is_none());
 }
 
+pub(super) fn outbound(
+    pack: Name,
+    verbs: &[Name],
+    input: Name,
+    output: Name,
+    effect: Name,
+    undo: Undo,
+) -> Declaration {
+    let mut d = Declaration::new(pack, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects.push(EffectDecl {
+        name: effect.clone(),
+        guarded: false,
+    });
+    for verb in verbs {
+        d.verbs.push(VerbDecl::write(
+            verb.clone(),
+            input.clone(),
+            output.clone(),
+            core_checkin::classes::OUTBOUND_SEND,
+            undo.clone(),
+            std::slice::from_ref(&effect),
+        ));
+    }
+    d
+}
+
+pub(super) struct Post {
+    host: &'static str,
+    path: &'static str,
+}
+
+pub(super) const MAIL_POST: Post = Post {
+    host: "smtp.example",
+    path: "/send",
+};
+pub(super) const MODEL_POST: Post = Post {
+    host: "model.example",
+    path: "/generate",
+};
+
+impl Post {
+    pub(super) fn offer(&self, d: &mut Declaration, port: Name, send: PortOperation) {
+        let offered = core_pack_api::PortDecl::new(port, send.request.clone(), send.answer.clone());
+        d.ports_offered.push(offered.with(send));
+        d.requests.shapes.push(core_decls::secret::RequestShape {
+            host: self.host.into(),
+            method: "POST".into(),
+            path: self.path.into(),
+            class: core_decls::secret::RequestClass::Send,
+        });
+    }
+
+    pub(super) fn request(&self, body: Vec<u8>) -> core_pack_api::RequestFrame {
+        core_pack_api::RequestFrame {
+            host: self.host.into(),
+            method: "POST".into(),
+            path: self.path.into(),
+            body,
+            ..Default::default()
+        }
+    }
+}
+
 mod checkin_asker_target_fixtures {
     use super::*;
     use crate::core_body::part_b::checkin::{ANSWER, OPEN_ASKS, OpenAskSeen};
     use core_checkin::{AskRow, AskTo};
-    use core_pack_api::{PortDecl, PortOperation};
 
     pub const WIRE_CHAT: Name = Name::new("wire_chat");
     pub const WIRE_CHAT_SERVE: Name = Name::new("wire_chat.serve");
@@ -1304,31 +1352,14 @@ mod checkin_asker_target_fixtures {
     pub const MAIL_SEND: Name = Name::new("mail.send");
     pub const MAIL_SMTP: Name = Name::new("mail.smtp");
 
-    fn outbound(pack: Name, verb: Name, request: Name, answer: Name, effect: Name) -> Declaration {
-        let mut d = Declaration::new(pack, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects.push(EffectDecl {
-            name: effect.clone(),
-            guarded: false,
-        });
-        d.verbs.push(VerbDecl::write(
-            verb,
-            request,
-            answer,
-            core_checkin::classes::OUTBOUND_SEND,
-            Undo::OneWay,
-            &[effect],
-        ));
-        d
-    }
-
     pub fn wire_chat_decl() -> Declaration {
         outbound(
             WIRE_CHAT,
-            WIRE_CHAT_SERVE,
+            &[WIRE_CHAT_SERVE],
             Name::new("wire_chat.request"),
             Name::new("wire_chat.answer"),
             Name::new("wire_chat.sent"),
+            Undo::OneWay,
         )
     }
 
@@ -1337,25 +1368,19 @@ mod checkin_asker_target_fixtures {
         let answer = Name::new("mail.done");
         let mut d = outbound(
             MAIL_PACK,
-            MAIL_SEND,
+            &[MAIL_SEND],
             request.clone(),
             answer.clone(),
             Name::new("mail.sent"),
+            Undo::OneWay,
         );
-        let smtp =
-            PortDecl::new(MAIL_SMTP, request.clone(), answer.clone()).with(PortOperation::new(
-                Name::new("mail.smtp.send"),
-                core_pack_api::Reach::EffectOutside,
-                request,
-                answer,
-            ));
-        d.ports_offered = vec![smtp];
-        d.requests.shapes = vec![core_decls::secret::RequestShape {
-            host: "smtp.example".into(),
-            method: "POST".into(),
-            path: "/send".into(),
-            class: core_decls::secret::RequestClass::Send,
-        }];
+        let send = PortOperation::new(
+            Name::new("mail.smtp.send"),
+            core_pack_api::Reach::EffectOutside,
+            request,
+            answer,
+        );
+        MAIL_POST.offer(&mut d, MAIL_SMTP, send);
         d
     }
 
@@ -1563,12 +1588,8 @@ fn checkin_asker_target_effect_unknown_send_attributes_originating_person() {
             ("unknown-owner", vec![], b"OWNER_SECRET_BODY".as_slice())
         };
         let req = core_pack_api::RequestFrame {
-            host: "smtp.example".into(),
-            method: "POST".into(),
-            path: "/send".into(),
             headers,
-            body: body.to_vec(),
-            ..Default::default()
+            ..MAIL_POST.request(body.to_vec())
         }
         .encode();
         let id = journal_and_trigger(&mut fx, tag, Holder::person(actor), req);

@@ -17,16 +17,11 @@ fn ledger() -> Declaration {
         VerbDecl::read(LOOK, FORM, FORM).logged_in(READ_LOG),
         VerbDecl::read(GLANCE, FORM, FORM),
     ];
-    d.hooks = vec![core_pack_api::HookDecl {
-        name: Name::new("ledger.noted"),
-        at: core_pack_api::HookAt::Before(core_pack_api::VerbSelector {
-            verbs: vec![core_pack_api::VerbPattern::Exact(GLANCE)],
-            keys: Vec::new(),
-        }),
-        actors: Vec::new(),
-        priority: 0,
-        outcomes: vec![core_pack_api::OutcomeKind::AddNote],
-    }];
+    d.hooks = vec![before_hook(
+        Name::new("ledger.noted"),
+        GLANCE,
+        vec![OutcomeKind::AddNote],
+    )];
     d
 }
 

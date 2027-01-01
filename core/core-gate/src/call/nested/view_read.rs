@@ -818,6 +818,18 @@ mod tests {
             key
         }
 
+        fn notes<const N: usize>(
+            &mut self,
+            who: Id,
+            prefix: &str,
+            entries: [(u64, &str, Visibility); N],
+        ) -> [RowKey; N] {
+            entries.map(|(when, text, access)| {
+                let origin = format!("{prefix}-{when}").into_bytes();
+                self.note(who, when, origin, text, access)
+            })
+        }
+
         fn document(
             &mut self,
             who: Id,
@@ -909,34 +921,20 @@ mod tests {
             table: Name,
             limit: u32,
         ) -> [(Name, BTreeSet<RowKey>); 3] {
+            let by_kind = KindSelection { kind, limit };
+            let by_place = TableSelection {
+                table: table.clone(),
+                limit,
+            };
+            let by_time = TimeSelection {
+                table,
+                written: Window::ALWAYS,
+                limit,
+            };
             let rows: [(Name, Vec<SeenRow>); 3] = [
-                (
-                    READ_BY_KIND,
-                    self.read(actor, READ_BY_KIND, &KindSelection { kind, limit }),
-                ),
-                (
-                    READ_BY_PLACE,
-                    self.read(
-                        actor,
-                        READ_BY_PLACE,
-                        &TableSelection {
-                            table: table.clone(),
-                            limit,
-                        },
-                    ),
-                ),
-                (
-                    READ_BY_TIME,
-                    self.read(
-                        actor,
-                        READ_BY_TIME,
-                        &TimeSelection {
-                            table,
-                            written: Window::ALWAYS,
-                            limit,
-                        },
-                    ),
-                ),
+                (READ_BY_KIND, self.read(actor, READ_BY_KIND, &by_kind)),
+                (READ_BY_PLACE, self.read(actor, READ_BY_PLACE, &by_place)),
+                (READ_BY_TIME, self.read(actor, READ_BY_TIME, &by_time)),
             ];
             rows.map(|(verb, rows)| {
                 let keys: BTreeSet<_> = rows.iter().map(|row| row.key.clone()).collect();
@@ -1008,37 +1006,22 @@ mod tests {
         let owner_id = room.owner_id;
         let bob_id = room.add_member("bob", &[powers::READ, OUTER, INNER]);
         let viewer = room.owner.acting_for(bob_id);
-        let mut note = |when, text, access| {
-            room.note(
-                owner_id,
-                when,
-                format!("act-rec-{when}").into_bytes(),
-                text,
-                access,
-            )
-        };
-        let private = note(
-            2200,
-            "beryl owner readers only",
-            Named(Readers::named([owner_id])),
+        let owner_only = Named(Readers::named([owner_id]));
+        let both_named = Named(Readers::named([owner_id, bob_id]));
+        let writer_only = Held(Holders::of_writer(owner_id));
+        let both_held = Held(both(owner_id, bob_id));
+        let [private, shared, held, jointly_held, sealed, open] = room.notes(
+            owner_id,
+            "act-rec",
+            [
+                (2200, "beryl owner readers only", owner_only),
+                (2210, "beryl both readers allowed", both_named),
+                (2220, "beryl owner holder only", writer_only),
+                (2230, "beryl both holders allowed", both_held),
+                (2240, "beryl owner sealed note", Sealed),
+                (2245, "beryl open shared note", Open),
+            ],
         );
-        let shared = note(
-            2210,
-            "beryl both readers allowed",
-            Named(Readers::named([owner_id, bob_id])),
-        );
-        let held = note(
-            2220,
-            "beryl owner holder only",
-            Held(Holders::of_writer(owner_id)),
-        );
-        let jointly_held = note(
-            2230,
-            "beryl both holders allowed",
-            Held(both(owner_id, bob_id)),
-        );
-        let sealed = note(2240, "beryl owner sealed note", Sealed);
-        let open = note(2245, "beryl open shared note", Open);
         let rows = [
             (&private, false),
             (&shared, true),
@@ -1146,28 +1129,19 @@ mod tests {
         let alone = room.enrol(alice);
         let on_behalf = alone.acting_for(room.owner_id);
         let turn = room.put_private_thread_turn(alice, "alice-kept-thread", 2140);
-        let mut note = |when, text, access| {
-            room.note(
-                alice,
-                when,
-                format!("alice-note-{when}").into_bytes(),
-                text,
-                access,
-            )
-        };
-        let held = note(
-            2200,
-            "topaz alice holders row",
-            Held(Holders::of_writer(alice)),
+        let writer = Held(Holders::of_writer(alice));
+        let readers = Named(Readers::named([alice]));
+        let [held, named, sealed, from_turn, open] = room.notes(
+            alice,
+            "alice-note",
+            [
+                (2200, "topaz alice holders row", writer),
+                (2210, "topaz alice named readers row", readers),
+                (2220, "topaz alice sealed row", Sealed),
+                (2230, "topaz alice kept thread derived row", FromTurn(turn)),
+                (2240, "topaz alice open row", Open),
+            ],
         );
-        let named = note(
-            2210,
-            "topaz alice named readers row",
-            Named(Readers::named([alice])),
-        );
-        let sealed = note(2220, "topaz alice sealed row", Sealed);
-        let from_turn = note(2230, "topaz alice kept thread derived row", FromTurn(turn));
-        let open = note(2240, "topaz alice open row", Open);
         let text = "alice private document content";
         let doc = room.document(
             alice,
@@ -1232,35 +1206,15 @@ mod tests {
             room.note(owner, when, origins[index].clone(), text, access)
         };
         let private = [
-            note(
-                &mut room,
-                0,
-                2200,
-                "quartz quartz quartz quartz quartz owner readers",
-                Named(Readers::named([owner])),
-            ),
-            note(
-                &mut room,
-                1,
-                2210,
-                "quartz quartz quartz quartz quartz owner holders",
-                Held(Holders::of_writer(owner)),
-            ),
-            note(
-                &mut room,
-                2,
-                2220,
-                "quartz quartz quartz quartz quartz owner kept one",
-                FromTurn(turn.clone()),
-            ),
-            note(
-                &mut room,
-                3,
-                2230,
-                "quartz quartz quartz quartz quartz owner kept two",
-                FromTurn(turn.clone()),
-            ),
-        ];
+            (0, 2200, "readers", Named(Readers::named([owner]))),
+            (1, 2210, "holders", Held(Holders::of_writer(owner))),
+            (2, 2220, "kept one", FromTurn(turn.clone())),
+            (3, 2230, "kept two", FromTurn(turn.clone())),
+        ]
+        .map(|(index, when, label, access)| {
+            let text = format!("quartz quartz quartz quartz quartz owner {label}");
+            note(&mut room, index, when, &text, access)
+        });
         let open = [
             note(&mut room, 7, 2240, "quartz shared open alpha", Open),
             note(&mut room, 8, 2250, "quartz shared open beta", Open),
@@ -1300,27 +1254,14 @@ mod tests {
         };
         let before = scores(&mut room);
         assert_eq!(before.len(), 2);
-        note(
-            &mut room,
-            4,
-            2300,
-            "quartz quartz quartz extra owner kept three",
-            FromTurn(turn.clone()),
-        );
-        note(
-            &mut room,
-            5,
-            2310,
-            "quartz quartz quartz extra owner kept four with longer body text",
-            FromTurn(turn),
-        );
-        note(
-            &mut room,
-            6,
-            2320,
-            "quartz quartz quartz extra owner readers five",
-            Named(Readers::named([owner])),
-        );
+        for (index, when, label, access) in [
+            (4, 2300, "kept three", FromTurn(turn.clone())),
+            (5, 2310, "kept four with longer body text", FromTurn(turn)),
+            (6, 2320, "readers five", Named(Readers::named([owner]))),
+        ] {
+            let text = format!("quartz quartz quartz extra owner {label}");
+            note(&mut room, index, when, &text, access);
+        }
         assert_eq!(
             scores(&mut room),
             before,

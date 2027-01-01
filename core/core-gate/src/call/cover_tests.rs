@@ -5,7 +5,7 @@ use super::{Cover, read_held};
 use crate::call::{
     admit, judge_flight,
     tests::{
-        held_of, id, nested_as,
+        held_of, id, nested_as, outbound,
         rooted::{Caller, Vault, open_args},
     },
 };
@@ -16,7 +16,7 @@ use crate::walk::verbs::verbs;
 use core_base::register::Name;
 use core_checkin::{Mode, Whom, classes::OUTBOUND_SEND};
 use core_grant::Reach;
-use core_pack_api::{ActInput, BodyForm, Declaration, EffectDecl, Undo, VerbDecl, Version};
+use core_pack_api::{ActInput, Undo};
 use core_rows::scope::{Axis, Place};
 use core_scope::ParentChain;
 use std::sync::Arc;
@@ -27,25 +27,14 @@ const ATTEMPT: Name = Name::new("hub.attempt");
 const SERVE: Name = Name::new("server.serve");
 
 fn approval(undo: Undo, approved: Place) -> (ReadState, Cover, Judged, Origin) {
-    const EFFECT: Name = Name::new("hub.send");
-    let mut decl = Declaration::new(PACK, Version::new(1, 0, 0));
-    decl.body = BodyForm::Compiled;
-    decl.effects.push(EffectDecl {
-        name: EFFECT,
-        guarded: false,
-    });
-    decl.verbs = [SEND, ATTEMPT]
-        .map(|verb| {
-            VerbDecl::write(
-                verb,
-                Name::new("hub.in"),
-                Name::new("hub.out"),
-                OUTBOUND_SEND,
-                undo.clone(),
-                &[EFFECT],
-            )
-        })
-        .into();
+    let decl = outbound(
+        PACK,
+        &[SEND, ATTEMPT],
+        Name::new("hub.in"),
+        Name::new("hub.out"),
+        Name::new("hub.send"),
+        undo.clone(),
+    );
     let body = verbs(decl.pin(), |_| panic!("approval must precede the body"));
     let mut vault = Vault::installed(open_args(vec![decl], vec![Arc::new(body)]));
     vault.set_mode(OUTBOUND_SEND, Whom::Person(vault.owner), Mode::AlwaysAsk);
