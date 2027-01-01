@@ -15,10 +15,10 @@ use pack_rented_machine_providers::rent_port as rent;
 use proofs_host::{Host, Vault};
 
 /// The Owner's call of `verb` at the place of his `line`, with `amount` reserved on it for this
-/// one act. A host reserves but has no call under a reservation, so the CLOSED vault's own Gate
+/// one act. A host reserves but has no call under a reservation, so the vault's own Gate
 /// is opened for the act, with `ports`. The clock stays where it is.
 pub fn paid_call(
-    vault: &Vault,
+    vault: &mut Vault,
     ports: Ports,
     line: LineId,
     amount: u64,
@@ -26,6 +26,7 @@ pub fn paid_call(
     verb: Name,
     input: Vec<u8>,
 ) -> CallAnswer {
+    vault.close();
     let now = Moment(vault.now());
     let times = Times {
         recording: now,
@@ -71,7 +72,10 @@ pub fn paid_call(
         restrictions: Vec::new(),
     };
     let admission = gate.reserve_metered(&request, &quote, times).unwrap();
-    gate.call_metered(request, &quote, &admission, times)
+    let answer = gate.call_metered(request, &quote, &admission, times);
+    drop(gate);
+    vault.reopen();
+    answer
 }
 
 /// Try a possible outcome against the pending create before the first tick. BodyAlone stands

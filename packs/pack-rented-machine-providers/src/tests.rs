@@ -1,5 +1,3 @@
-//! The pack's own tests, run alone: the declaration, the table of requests, and the pure parts.
-
 use crate::gce::{PACK, words};
 use crate::{body, declaration};
 use core_pack::validate;
@@ -20,23 +18,13 @@ impl NameTables for TheCoreAndGpuJobs {
     }
 }
 
-/// The promise of the declaration: it validates, its pin is stable and the body's, its bytes read back, and every
-/// name it uses is its own, the core's or the port it fills.
 #[test]
 fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     let decl = declaration();
     validate(&decl).expect("the GCE pack's declaration validates");
-    assert_eq!(
-        (declaration().pin(), body().pin()),
-        (decl.pin(), decl.pin()),
-        "one pin, made twice and held by the body"
-    );
+    assert_eq!(body().pin(), decl.pin());
     assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
-    assert_eq!(
-        decl.unresolved(&TheCoreAndGpuJobs),
-        Vec::new(),
-        "every class, effect, power and port it names is declared"
-    );
+    assert!(decl.unresolved(&TheCoreAndGpuJobs).is_empty());
     for word in words::ERROR_WORDS.iter().chain(words::STATE_WORDS.iter()) {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
@@ -44,7 +32,9 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 
 use crate::gce::classes::{self as class_rows, ClassRow};
 use crate::gce::wire::{self, Labels, Seen, Status};
-use crate::rent_port::Request;
+use crate::rent_port::{BOX_HAS_NO_END, DeviceClaim, RentDown, RentLookUp, RentState, RentTerms, RentUp};
+use crate::rent_port::{Request, Sharing, UpTold, read_whole};
+use proofs_host::models::{encode, id};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
@@ -100,8 +90,7 @@ proptest! {
         prop_assert_eq!(offered.len(), usize::from(lawful));
     }
 
-    /// The lead's ruling of 3 Dec (line 5): every create stops and keeps a disk that bills, so a row with no disk
-    /// rate is not offered.
+    // A stopped box keeps a billable disk.
     #[test]
     fn a_row_with_no_disk_rate_is_not_offered(disk_rate in -2i64..3) {
         let offered = class_rows::rows(Some(&classes_value_with_disk("g2-standard-8", "us-central1", 3, "list", "us-central1-a", disk_rate)));
@@ -131,601 +120,230 @@ proptest! {
 #[test]
 fn a_quote_picks_the_row_asked_for_or_the_cheapest_that_meets_the_request() {
     let row = |class: &str, rate: u64, devices: u32| ClassRow {
-        class: class.into(),
-        region: "us-central1".into(),
-        rate,
-        zone: "us-central1-a".into(),
-        spot: true,
-        ends: true,
-        startup_ms: 0,
-        teardown_ms: 0,
-        rounding_ms: 0,
-        disk_rate: 1,
-        threads: 8,
-        memory_mib: 1024,
-        device_kind: "gpu.l4".into(),
-        devices,
-        reason: "list".into(),
+        class: class.into(), region: "us-central1".into(), zone: "us-central1-a".into(),
+        rate, disk_rate: 1, reason: "list".into(), spot: true, ends: true,
+        startup_ms: 0, teardown_ms: 0, rounding_ms: 0,
+        threads: 8, memory_mib: 1024, device_kind: "gpu.l4".into(), devices,
     };
-    let rows = vec![
-        row("g2-standard-8", 5, 1),
-        row("g2-standard-24", 9, 2),
-        row("n1-cheap", 1, 0),
-    ];
-    let two_gpus = Request {
-        devices: vec![crate::rent_port::DeviceClaim {
-            kind: core_pack_api::base::register::Name::new("gpu.l4"),
-            count: 2,
-            memory_mib: 0,
-            features: vec![],
-            sharing: crate::rent_port::Sharing::Exclusive,
+    let rows = [row("g2-standard-8", 5, 1), row("g2-standard-24", 9, 2), row("n1-cheap", 1, 0)];
+    let any = Request::default();
+    let two = Request {
+        devices: vec![DeviceClaim {
+            kind: Name::new("gpu.l4"), count: 2, memory_mib: 0, features: vec![], sharing: Sharing::Exclusive,
         }],
         ..Request::default()
     };
-    assert_eq!(
-        class_rows::pick(&rows, "", "", &Request::default()).map(|r| r.class.as_str()),
-        Some("n1-cheap")
-    );
-    assert_eq!(
-        class_rows::pick(&rows, "", "us-central1", &two_gpus).map(|r| r.class.as_str()),
-        Some("g2-standard-24")
-    );
-    assert_eq!(
-        class_rows::pick(&rows, "g2-standard-8", "us-central1", &Request::default())
-            .map(|r| r.class.as_str()),
-        Some("g2-standard-8"),
-        "a named class and region is that row"
-    );
-    assert_eq!(
-        class_rows::pick(&rows, "g2-standard-8", "us-central1", &two_gpus),
-        None,
-        "and only when it meets the request (earlier MED 16)"
-    );
-    assert_eq!(
-        class_rows::pick(&rows, "g2-standard-8", "europe-west4", &Request::default()),
-        None
-    );
+    for (class, region, request, expected) in [
+        ("", "", &any, Some("n1-cheap")),
+        ("", "us-central1", &two, Some("g2-standard-24")),
+        ("g2-standard-8", "us-central1", &any, Some("g2-standard-8")),
+        ("g2-standard-8", "us-central1", &two, None),
+        ("g2-standard-8", "europe-west4", &any, None),
+    ] {
+        let picked = class_rows::pick(&rows, class, region, request);
+        assert_eq!(picked.map(|r| r.class.as_str()), expected, "{class} {region}");
+    }
 }
 
-/// A listing proves a box is not there only when it is whole; a box is ours only with both labels.
 #[test]
 fn a_listing_proves_not_there_only_when_it_is_whole() {
+    use serde_json::json;
     let name = "oneiron-abc";
-    let labels = Labels {
-        tag: "t1".into(),
-        key: "k1".into(),
-    };
-    assert_eq!(
-        wire::read_find(
-            &far(
-                200,
-                r#"{"items":{"zones/us-central1-a":{"warning":{"code":"NO_RESULTS_ON_PAGE"}}}}"#
-            ),
-            name,
-            &labels
-        ),
-        Seen::NotThere
-    );
-    assert_eq!(
-        wire::read_find(
-            &far(200, r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#),
-            name,
-            &labels
-        ),
-        Seen::CannotTell
-    );
-    assert_eq!(
-        wire::read_find(
-            &far(200, r#"{"items":{},"nextPageToken":"t"}"#),
-            name,
-            &labels
-        ),
-        Seen::CannotTell
-    );
-    let found = r#"{"items":{"zones/us-central1-a":{"instances":[{"name":"oneiron-abc","zone":"https://example.invalid/zones/us-central1-a","machineType":"https://example.invalid/zones/us-central1-a/machineTypes/g2-standard-8","status":"TERMINATED","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}}]}}}"#;
-    assert_eq!(
-        wire::read_find(&far(200, found), name, &labels),
-        Seen::Box {
-            zone: "us-central1-a".into(),
-            class: "g2-standard-8".into(),
-            status: Status::Ended,
-            rate: None,
-            stopped_ms: None
-        }
-    );
-    // The earlier MED 16: on its way up is not up; the rate is the box's own label.
-    for (status, seen) in [
-        ("PROVISIONING", Status::Starting),
-        ("STAGING", Status::Starting),
-        ("REPAIRING", Status::Starting),
-        ("RUNNING", Status::Running),
-        ("SUSPENDED", Status::Ended),
+    let labels = Labels { tag: "t1".into(), key: "k1".into() };
+    let find = |body: &str| wire::read_find(&far(200, body), name, &labels);
+    let empty = r#"{"items":{"zones/us-central1-a":{"warning":{"code":"NO_RESULTS_ON_PAGE"}}}}"#;
+    assert_eq!(find(empty), Seen::NotThere);
+    for incomplete in [
+        "{}", r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#, r#"{"items":{},"nextPageToken":"t"}"#,
     ] {
-        let found = found.replace("TERMINATED", status).replace(
-            r#""oneiron-key":"k1""#,
-            r#""oneiron-key":"k1","oneiron-rate":"7""#,
-        );
-        assert_eq!(
-            wire::read_find(&far(200, &found), name, &labels),
-            Seen::Box {
-                zone: "us-central1-a".into(),
-                class: "g2-standard-8".into(),
-                status: seen,
-                rate: Some(7),
-                stopped_ms: None
-            }
-        );
+        assert_eq!(find(incomplete), Seen::CannotTell);
     }
-    assert_eq!(
-        wire::read_find(
-            &far(200, &found.replace(r#""k1""#, r#""k2""#)),
-            name,
-            &labels
-        ),
-        Seen::NotOurs,
-        "another key's label"
-    );
-    assert_eq!(
-        wire::read_find(
-            &far(
-                200,
-                &found.replace(r#","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}"#, "")
-            ),
-            name,
-            &labels
-        ),
-        Seen::NotOurs,
-        "no labels"
-    );
-    assert_eq!(
-        wire::read_find(&far(200, "{}"), name, &labels),
-        Seen::CannotTell,
-        "a 200 with no listing proves nothing"
-    );
     assert_eq!(wire::read_get(&far(429, ""), &labels), Seen::CannotTell);
+
+    let mut instance = json!({
+        "name": name,
+        "zone": "https://example.invalid/zones/us-central1-a",
+        "machineType": "https://example.invalid/zones/us-central1-a/machineTypes/g2-standard-8",
+        "labels": {"oneiron-vault": "t1", "oneiron-key": "k1"}
+    });
+    let listing = |item: &serde_json::Value| json!({"items":{"zones/us-central1-a":{"instances":[item]}}}).to_string();
+    for (status, expected, rate) in [
+        ("TERMINATED", Status::Ended, None),
+        ("PROVISIONING", Status::Starting, Some(7)),
+        ("STAGING", Status::Starting, Some(7)),
+        ("REPAIRING", Status::Starting, Some(7)),
+        ("RUNNING", Status::Running, Some(7)),
+        ("SUSPENDED", Status::Ended, Some(7)),
+    ] {
+        instance["status"] = json!(status);
+        if let Some(rate) = rate {
+            instance["labels"]["oneiron-rate"] = json!(rate.to_string());
+        }
+        let seen = Seen::Box {
+            zone: "us-central1-a".into(), class: "g2-standard-8".into(),
+            status: expected, rate, stopped_ms: None,
+        };
+        assert_eq!(find(&listing(&instance)), seen, "{status}");
+    }
+    for field in ["oneiron-key", "oneiron-vault"] {
+        let mut other = instance.clone();
+        other["labels"][field] = json!("other");
+        assert_eq!(find(&listing(&other)), Seen::NotOurs);
+    }
+    instance.as_object_mut().unwrap().remove("labels");
+    assert_eq!(find(&listing(&instance)), Seen::NotOurs);
 }
 
-/// GCE's window for an end it enforces: 30 seconds to 120 days after the create, the end rounded down to the second.
 #[test]
 fn an_end_gce_cannot_take_is_not_asked() {
-    let now = Moment(1_000_000);
-    assert!(
-        !wire::end_is_enforceable(now, Moment(1_029_999)),
-        "under 30 s"
-    );
-    assert!(wire::end_is_enforceable(now, Moment(1_030_000)));
-    assert!(
-        !wire::end_is_enforceable(Moment(1_000_500), Moment(1_030_900)),
-        "rounded down below 30 s"
-    );
-    assert!(wire::end_is_enforceable(
-        now,
-        Moment(1_000_000 + 120 * 24 * 3_600_000)
-    ));
-    assert!(
-        !wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000 + 1000)),
-        "over 120 days"
-    );
+    let max = 120 * 24 * 3_600_000u64;
+    for (fraction, duration, valid) in [
+        (0, 29_999, false), (0, 30_000, true), (500, 30_900, false),
+        (0, max, true), (0, max + 1000, false),
+    ] {
+        let now = Moment(1_000_000 + fraction);
+        assert_eq!(wire::end_is_enforceable(now, Moment(1_000_000 + duration)), valid);
+    }
 }
 
-/// The lead's ruling of 3 Dec (line 1): `up_told` stands at the END of `RentDown` and `RentLookUp` and is left out
-/// of the bytes when absent: the bytes without it are the earlier issue's, and read so.
 #[test]
 fn the_offerers_word_on_the_create_is_left_out_of_the_bytes_when_absent() {
-    use crate::rent_port::{RentDown, RentLookUp, read_whole};
-    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
-    let down = RentDown {
-        key: id,
-        account: id,
-        resource: None,
-        up_told: None,
-    };
-    let earlier = postcard::to_allocvec(&(id, id, None::<String>)).expect("bytes");
-    assert_eq!(postcard::to_allocvec(&down).expect("bytes"), earlier);
-    assert_eq!(read_whole::<RentDown>(&earlier), Some(down.clone()));
-    let look = RentLookUp {
-        key: id,
-        account: id,
-        up_told: None,
-    };
-    assert_eq!(
-        read_whole::<RentLookUp>(&postcard::to_allocvec(&(id, id)).expect("bytes")),
-        Some(look.clone())
-    );
-    for told in [Some(false), Some(true)] {
-        let with = RentDown {
-            up_told: told,
-            resource: Some("z/n".into()),
-            ..down.clone()
-        };
-        assert_eq!(
-            read_whole::<RentDown>(&postcard::to_allocvec(&with).expect("bytes")),
-            Some(with.clone())
-        );
-        let with = RentLookUp {
-            up_told: told,
-            ..look.clone()
-        };
-        assert_eq!(
-            read_whole::<RentLookUp>(&postcard::to_allocvec(&with).expect("bytes")),
-            Some(with.clone())
-        );
+    let key = id("key");
+    let account = id("account");
+    for up_told in [None, Some(false), Some(true)] {
+        let resource = up_told.map(|_| "z/n".into());
+        let down = RentDown { key, account, resource, up_told };
+        let look = RentLookUp { key, account, up_told };
+        if up_told.is_none() {
+            assert_eq!(encode(&down), encode(&(key, account, None::<String>)));
+            assert_eq!(encode(&look), encode(&(key, account)));
+        }
+        assert_eq!(read_whole(&encode(&down)), Some(down));
+        assert_eq!(read_whole(&encode(&look)), Some(look));
     }
 }
 
-/// The lead's ruling of 3 Dec 00:56: the create's outcome is told in three ways. SENT only for an operation GCE
-/// accepted; NOT SENT alone only on proof (the core's failure; GCE's 4xx refusal other than 409, by its word; an
-/// operation answered DONE with an error); NOT CONFIRMED for the core's doubt and every answer that is neither.
 #[test]
 fn a_create_is_told_sent_not_sent_or_not_confirmed() {
-    use crate::gce::body::{UpToldWord, told_create};
-    use crate::rent_port::{UpTold, read_whole};
-    use core_pack_api::OutsideOutcome;
-    let told = |status: u16, body: &str| {
-        told_create(&OutsideOutcome::Sent {
-            answer: far(status, body).encode(),
-        })
-    };
-    let sent = UpToldWord {
-        sent: true,
-        not_confirmed: false,
-        word: String::new(),
-    };
-    let refused = |word: Name| UpToldWord {
-        sent: false,
-        not_confirmed: false,
-        word: word.to_string(),
-    };
-    let doubt = UpToldWord {
-        sent: false,
-        not_confirmed: true,
-        word: words::CREATE_NOT_CONFIRMED.to_string(),
-    };
-    // (1) sent
-    assert_eq!(
-        told(200, r#"{"kind":"compute#operation","status":"RUNNING"}"#),
-        sent
-    );
-    // (2) not sent, on proof
-    assert_eq!(
-        told(
-            200,
-            r#"{"kind":"compute#operation","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#
-        ),
-        refused(words::QUOTA)
-    );
-    assert_eq!(
-        told(
-            403,
-            r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#
-        ),
-        refused(words::QUOTA)
-    );
-    assert_eq!(
-        told(400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#),
-        refused(words::PROVIDER_REFUSED)
-    );
-    assert_eq!(told(401, ""), refused(words::LOGIN_REFUSED));
-    assert_eq!(
-        told(404, r#"{"error":{"errors":[{"reason":"notFound"}]}}"#),
-        refused(words::PROVIDER_REFUSED)
-    );
-    assert_eq!(
-        told(
-            429,
-            r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"#
-        ),
-        refused(words::PROVIDER_REFUSED)
-    );
-    // The core's refusal before the request left (core-gate, effect/step.rs `refused_before_send`): its own word.
-    let before = core_gate::effect::words::REQUEST_NOT_DECLARED;
-    assert_eq!(
-        told_create(&OutsideOutcome::Failed {
-            word: before.clone()
-        }),
-        refused(before)
-    );
-    // (3) not confirmed: never "not sent" for a doubt
-    assert_eq!(
-        told(409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#),
-        doubt,
-        "a box of the name stands: not an accepted create"
-    );
-    assert_eq!(told(412, ""), doubt, "an answer this pack cannot place");
-    // THE NEW HIGH: through the Gate every 4xx (409 included) reaches the outcome entry as the core's failed word for a
-    // request that LEFT, with no status. It is a doubt, never "not sent".
-    assert_eq!(
-        crate::gce::body::FAR_SIDE_ANSWERED_4XX,
-        core_gate::effect::words::SEND_FAILED,
-        "the core's word, by its own constant"
-    );
-    let far_side = told_create(&OutsideOutcome::Failed {
-        word: core_gate::effect::words::SEND_FAILED,
-    });
-    assert_eq!(
-        far_side,
-        UpToldWord {
-            sent: false,
-            not_confirmed: true,
-            word: "gate.send_failed".into()
-        },
-        "a 409 through the Gate is not confirmed"
-    );
-    assert_eq!(told(503, ""), doubt);
-    assert_eq!(told(200, "{}"), doubt, "a 2xx that is no operation");
-    assert_eq!(told_create(&OutsideOutcome::NotConfirmed), doubt);
-    // The form: `not_confirmed` is left out of the bytes when false.
-    let key = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
-    let plain = UpTold {
-        key,
-        sent: true,
-        word: String::new(),
-        not_confirmed: false,
-    };
-    assert_eq!(
-        postcard::to_allocvec(&plain).expect("bytes"),
-        postcard::to_allocvec(&(key, true, "")).expect("bytes")
-    );
-    let unsure = UpTold {
-        key,
-        sent: false,
-        word: "w".into(),
-        not_confirmed: true,
-    };
-    assert_eq!(
-        read_whole::<UpTold>(&postcard::to_allocvec(&unsure).expect("bytes")),
-        Some(unsure)
-    );
-    assert_eq!(
-        read_whole::<UpTold>(&postcard::to_allocvec(&plain).expect("bytes")),
-        Some(plain)
-    );
-}
-
-/// The look-up of an unknown create or delete: a create is taken when the box stands, a delete when it does not.
-#[test]
-fn the_look_up_of_a_create_and_of_a_delete_reads_the_box_by_its_name() {
-    let body = body();
-    let (insert, delete) = (crate::gce::ports::INSERT, crate::gce::ports::DELETE);
-    assert!(matches!(
-        body.read_look_up(&insert, &far(200, "{}")),
-        LookUpVerdict::Taken(_)
-    ));
-    // The lead's ruling of 3 Dec (line 2): GCE documents no absence as proof that a create never arrived.
-    assert_eq!(
-        body.read_look_up(&insert, &far(404, "")),
-        LookUpVerdict::CannotTell
-    );
-    assert!(matches!(
-        body.read_look_up(&delete, &far(404, "")),
-        LookUpVerdict::Taken(_)
-    ));
-    assert_eq!(
-        body.read_look_up(&delete, &far(200, "{}")),
-        LookUpVerdict::NotThere
-    );
-    assert_eq!(
-        body.read_look_up(&delete, &far(500, "")),
-        LookUpVerdict::CannotTell
-    );
-}
-
-/// The port's label (NAMES[gpu-jobs], thirteenth and fourteenth issues): the label written on a box and found by is
-/// exactly the offerer's `key_label`, byte for byte, and has the form its report check reads.
-#[test]
-fn the_box_carries_the_ports_key_label_byte_for_byte() {
-    for what in [&b"k"[..], b"another key", b""] {
-        let key = Id::of(Purpose::new("rented.gce.test"), &[what]);
-        let ours = crate::gce::wire::key_label(&key);
-        assert_eq!(
-            ours,
-            pack_gpu_jobs::forms::key_label(key),
-            "the offerer's label"
-        );
-        assert!(
-            pack_gpu_jobs::forms::is_key_label(&ours) && ours.len() == 52,
-            "inside a label's 63: {ours}"
-        );
+    use crate::gce::body::{FAR_SIDE_ANSWERED_4XX, UpToldWord, told_create};
+    use core_gate::effect::words::{REQUEST_NOT_DECLARED, SEND_FAILED};
+    use core_pack_api::OutsideOutcome::{Failed, NotConfirmed, Sent};
+    let reply = |status, body: &str| told_create(&Sent { answer: far(status, body).encode() });
+    let sent = UpToldWord { sent: true, not_confirmed: false, word: String::new() };
+    let refused = |word: Name| UpToldWord { sent: false, not_confirmed: false, word: word.to_string() };
+    let doubt = UpToldWord { sent: false, not_confirmed: true, word: words::CREATE_NOT_CONFIRMED.to_string() };
+    assert_eq!(reply(200, r#"{"kind":"compute#operation","status":"RUNNING"}"#), sent);
+    let failed = r#"{"kind":"compute#operation","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#;
+    assert_eq!(reply(200, failed), refused(words::QUOTA));
+    assert_eq!(reply(401, ""), refused(words::LOGIN_REFUSED));
+    let quota = r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#;
+    assert_eq!(reply(403, quota), refused(words::QUOTA));
+    for (status, reason) in [(400, "invalid"), (404, "notFound"), (429, "rateLimitExceeded")] {
+        let body = serde_json::json!({"error":{"errors":[{"reason":reason}]}});
+        assert_eq!(reply(status, &body.to_string()), refused(words::PROVIDER_REFUSED));
+    }
+    for (status, body) in [
+        (409, r#"{"error":{"errors":[{"reason":"alreadyExists"}]}}"#), (412, ""), (503, ""), (200, "{}"),
+    ] {
+        assert_eq!(reply(status, body), doubt, "{status}");
+    }
+    assert_eq!(told_create(&NotConfirmed), doubt);
+    assert_eq!(told_create(&Failed { word: REQUEST_NOT_DECLARED }), refused(REQUEST_NOT_DECLARED));
+    // Gate also reports HTTP 409 as SEND_FAILED. The box may exist.
+    assert_eq!(FAR_SIDE_ANSWERED_4XX, SEND_FAILED);
+    assert_eq!(told_create(&Failed { word: SEND_FAILED }), UpToldWord { word: "gate.send_failed".into(), ..doubt });
+    let key = id("box");
+    for (sent, word, not_confirmed) in [(true, "", false), (false, "w", true)] {
+        let told = UpTold { key, sent, word: word.into(), not_confirmed };
+        if !not_confirmed {
+            assert_eq!(encode(&told), encode(&(key, true, "")));
+        }
+        assert_eq!(read_whole(&encode(&told)), Some(told));
     }
 }
 
-/// A start's ask ends with the terms its quote answered, and the terms with the rate of a kept disk (the lead's rulings
-/// of 3 Dec). Each is left out of the bytes when absent, and may be said to be absent by a zero byte. Bytes in its
-/// place that do not read, or after it, are no ask: never an ask without it.
+#[test]
+fn the_look_up_of_a_create_and_of_a_delete_reads_the_box_by_its_name() {
+    use crate::gce::ports::{DELETE, INSERT};
+    use LookUpVerdict::*;
+    let provider = body();
+    for (status, response, created, deleted) in [
+        (200, "{}", Taken(far(200, "{}")), NotThere),
+        (404, "", CannotTell, Taken(far(404, ""))),
+        (500, "", CannotTell, CannotTell),
+    ] {
+        let answer = far(status, response);
+        assert_eq!(provider.read_look_up(&INSERT, &answer), created);
+        assert_eq!(provider.read_look_up(&DELETE, &answer), deleted);
+    }
+}
+
+#[test]
+fn the_box_carries_the_ports_key_label_byte_for_byte() {
+    for what in ["k", "another key", ""] {
+        let key = id(what);
+        let ours = wire::key_label(&key);
+        assert_eq!(ours, pack_gpu_jobs::forms::key_label(key));
+        assert!(pack_gpu_jobs::forms::is_key_label(&ours) && ours.len() == 52);
+    }
+}
+
+fn terms(kept_disk_rate: Option<u64>) -> RentTerms {
+    RentTerms {
+        class: "g2-standard-8".into(), region: "us-east1-b".into(),
+        rate: 3, startup_ms: 1, teardown_ms: 2, rounding_ms: 4,
+        provider_ends_box: true, quoted_at: Moment(5), kept_disk_rate,
+    }
+}
+
+fn start(account: Id, terms: Option<RentTerms>, ends_at: Moment) -> RentUp {
+    RentUp {
+        key: id("box"), account, class: "g2-standard-8".into(), region: "us-east1-b".into(),
+        ends_at, link: b"pair:stand-in".to_vec(), terms,
+    }
+}
+
 #[test]
 fn a_starts_ask_reads_whole_with_and_without_its_last_fields() {
-    use crate::rent_port::{RentTerms, RentUp, read_whole};
-    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
-    let terms = |kept_disk_rate| RentTerms {
-        class: "c".into(),
-        region: "r".into(),
-        rate: 3,
-        startup_ms: 1,
-        teardown_ms: 2,
-        rounding_ms: 4,
-        provider_ends_box: true,
-        quoted_at: Moment(5),
-        kept_disk_rate,
-    };
-    for (terms, last_is_absent) in [
-        (None, true),
-        (Some(terms(None)), true),
-        (Some(terms(Some(9))), false),
-    ] {
-        let up = RentUp {
-            key: id,
-            account: id,
-            class: "c".into(),
-            region: "r".into(),
-            ends_at: Moment(7),
-            link: b"l".to_vec(),
-            terms,
-        };
-        let bytes = postcard::to_allocvec(&up).expect("bytes");
+    for (quote, tail_absent) in [(None, true), (Some(terms(None)), true), (Some(terms(Some(9))), false)] {
+        let up = start(id("account"), quote, Moment(7));
+        let bytes = encode(&up);
         let followed_by = |last: u8| read_whole::<RentUp>(&[&bytes[..], &[last]].concat());
-        assert_eq!(read_whole::<RentUp>(&bytes), Some(up.clone()));
-        assert_eq!(followed_by(0), last_is_absent.then_some(up));
+        assert_eq!(read_whole(&bytes), Some(up.clone()));
+        assert_eq!(followed_by(0), tail_absent.then_some(up));
         assert_eq!(followed_by(7), None);
     }
 }
 
-// A box nobody ends could keep billing the owner's cloud account past the asked end.
 #[test]
 fn a_box_is_not_created_when_the_provider_cannot_enforce_the_asked_end() {
-    use crate::gce::body::account_id;
-    use crate::gce::forms::AccountRow;
-    use crate::gce::{keys as gce_keys, kinds, verbs as gce_verbs};
-    use crate::rent_port::{BOX_HAS_NO_END, RentState, RentTerms, RentUp};
-    use core_pack_api::base::register::Refusal;
-    use core_pack_api::decls::grant::Holder;
-    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-    use core_pack_api::rows::store::{Draft, Row, RowKey, Stamp, View};
-    use core_pack_api::{
-        ActContext, ActInput, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall,
-        SettingsInForce,
-    };
+    use crate::gce::{body::account_id, forms::AccountRow, keys, kinds, verbs};
+    use core_pack_api::rows::{scope::Place, store::{Draft, RowKey}};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, stamp};
 
-    struct OneRow(Option<Row>);
-    impl View for OneRow {
-        fn get(&self, _: &RowKey) -> Option<Row> {
-            self.0.clone()
-        }
-        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            Vec::new()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-    struct NoCore;
-    impl CoreCalls for NoCore {
-        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-            panic!("no verb in this test: {verb}")
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn call_port(
-            &self,
-            call: &PortCall,
-            _: &[u8],
-            _: Option<&core_pack_api::BoundEnvelope>,
-        ) -> PortAnswer {
-            panic!("nothing leaves in this test: {}", call.port)
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
-            Err(Refusal::new(
-                Name::new("rented.gce.test.no_blob"),
-                "no bytes in this test",
-            ))
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &core_pack_api::rows::store::BlobHash,
-            _: core_pack_api::rows::store::ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            Err(Refusal::new(
-                Name::new("rented.gce.test.no_blob"),
-                "no bytes in this test",
-            ))
-        }
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            panic!("no memory in this test")
-        }
-    }
-    let id = |text: &str| Id::of(Purpose::new("rented.gce.test.up"), &[text.as_bytes()]);
     let place = Place::whole_world(id("home"));
-    let at = Moment(1_700_000_000_000);
-    let actor = Holder::person(id("owner"));
-    let mut settings = SettingsInForce::new();
-    settings.insert(
-        gce_keys::CLASSES,
-        classes_value("g2-standard-8", "us-east1", 3, "list", "us-east1-b"),
-    );
-    let cx = ActContext {
-        actor,
-        for_whom: actor,
-        place,
-        settings,
-        at,
-        act: id("act"),
-        scope: ScopeValue::nothing(actor.id, at),
-    };
-    let account_row = AccountRow {
-        project: "example-project".into(),
-        login: id("login"),
-    };
-    let draft = Draft::in_form(
-        RowKey::by_id(kinds::ACCOUNT, account_id("example-project")),
-        kinds::ACCOUNT,
-        place,
-        &account_row,
-    )
-    .expect("the account row encodes");
-    let stamp = Stamp {
-        who: actor.id,
-        when: at,
-        basis: id("act"),
-        machine: id("machine"),
-    };
-    let view = OneRow(Some(Row::new(draft.kind, draft.place, stamp, draft.body)));
-    let ask = |provider_ends_box: bool, ends_at: Moment| {
-        let terms = RentTerms {
-            class: "g2-standard-8".into(),
-            region: "us-east1-b".into(),
-            rate: 3,
-            startup_ms: 0,
-            teardown_ms: 0,
-            rounding_ms: 0,
-            provider_ends_box,
-            quoted_at: at,
-            kept_disk_rate: None,
-        };
-        RentUp {
-            key: id("box key"),
-            account: account_id("example-project"),
-            class: "g2-standard-8".into(),
-            region: "us-east1-b".into(),
-            ends_at,
-            link: b"pair:stand-in".to_vec(),
-            terms: Some(terms),
-        }
-    };
-    for (ends_box, ends_at, why) in [
-        (
-            false,
-            Moment(at.0 + 3_600_000),
-            "the provider does not end the box",
-        ),
-        (
-            true,
-            Moment(at.0 + 29_000),
-            "the end is inside GCE's least notice",
-        ),
-    ] {
-        let input = ActInput {
-            args: postcard::to_allocvec(&ask(ends_box, ends_at)).expect("the ask encodes"),
-            ..Default::default()
-        }
-        .encode();
-        let answer = body()
-            .call(&gce_verbs::UP, &cx, &view, &input, &NoCore)
-            .expect("the start is answered");
-        let state: RentState = postcard::from_bytes(&answer.output).expect("the state reads");
-        assert_eq!(
-            state,
-            RentState::Refused {
-                word: BOX_HAS_NO_END
-            },
-            "{why}"
-        );
+    let mut cx = call_of_a_person(place, 1_700_000_000_000, Default::default());
+    cx.settings.insert(keys::CLASSES, classes_value("g2-standard-8", "us-east1", 3, "list", "us-east1-b"));
+    let account = AccountRow { project: "example-project".into(), login: id("login") };
+    let key = account_id(&account.project);
+    let draft = Draft::in_form(RowKey::by_id(kinds::ACCOUNT, key), kinds::ACCOUNT, place, &account).unwrap();
+    let mut rows = Rows::default();
+    let (row_key, row) = draft.stamped(&stamp("account"));
+    rows.0.insert(row_key, row);
+    let provider = body();
+    let core = BodyAlone::new(&provider, cx, rows, []);
+    let at = core.cx.at;
+    for (provider_ends_box, span) in [(false, 3_600_000), (true, 29_000)] {
+        let quote = RentTerms { provider_ends_box, quoted_at: at, ..terms(None) };
+        let ask = start(key, Some(quote), Moment(at.0 + span));
+        let answer = core.call(&verbs::UP, encode(&ask)).unwrap();
+        let state: RentState = proofs_host::decode(&answer.output);
+        assert_eq!(state, RentState::Refused { word: BOX_HAS_NO_END });
+        assert!(answer.batch.wants.is_empty());
     }
+    assert!(core.ports.take().is_empty() && core.verbs.take().is_empty());
 }
 
-/// Pin all three declarations in order under their shared VERSION.
-/// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(
