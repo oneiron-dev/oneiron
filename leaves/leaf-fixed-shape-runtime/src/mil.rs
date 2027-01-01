@@ -52,30 +52,16 @@ pub struct MilRewriteResult {
 /// Used by the Core ML backend to discover the functions packaged inside a `.mlmodelc`.
 pub fn parse_mil_function_names(mil: &str) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
-    let mut in_func = false;
-    let mut brace_depth: usize = 0;
-
-    for (_, line) in LineSpans::new(mil) {
-        let code = strip_line_comment(line);
-        let trimmed = code.trim();
-        if !in_func {
-            if let Some(rest) = trimmed.strip_prefix("func ") {
-                let header = parse_func_header_name(rest)?;
-                names.push(header.to_owned());
-                let (opens, closes) = count_braces(code);
-                brace_depth = opens.saturating_sub(closes);
-                in_func = brace_depth > 0;
-            }
-        } else {
-            let (opens, closes) = count_braces(code);
-            brace_depth = brace_depth + opens;
-            if brace_depth <= closes {
-                brace_depth = 0;
-                in_func = false;
-            } else {
-                brace_depth -= closes;
-            }
+    let mut depth = 0;
+    for (_, code) in code_lines(mil) {
+        if depth == 0 {
+            let Some(rest) = code.trim().strip_prefix("func ") else {
+                continue;
+            };
+            names.push(parse_func_header_name(rest)?.to_owned());
         }
+        let (opens, closes) = count_braces(code);
+        depth = (depth + opens).saturating_sub(closes);
     }
 
     if names.is_empty() {
@@ -98,8 +84,7 @@ pub fn rewrite_mil_for_ane(mil: &str) -> Result<MilRewriteResult, Error> {
     let mut replacements: Vec<(usize, usize)> = Vec::new();
     let mut current: Option<ActiveFunction> = None;
 
-    for (line_offset, line) in LineSpans::new(mil) {
-        let code = strip_line_comment(line);
+    for (line_offset, code) in code_lines(mil) {
         let trimmed = code.trim();
 
         if let Some(mut active) = current.take() {
@@ -124,8 +109,7 @@ pub fn rewrite_mil_for_ane(mil: &str) -> Result<MilRewriteResult, Error> {
             }
             current = Some(active);
         } else if trimmed.starts_with("func ") {
-            let active = ActiveFunction::parse_header(line_offset, line, code)?;
-            current = Some(active);
+            current = Some(ActiveFunction::parse_header(line_offset, code)?);
         }
     }
 
@@ -163,7 +147,7 @@ pub fn rewrite_mil_for_ane(mil: &str) -> Result<MilRewriteResult, Error> {
 struct Int32InputState {
     name: String,
     dtype_span: (usize, usize),
-    valid_cast_uses: usize,
+    cast_to_fp16: bool,
 }
 
 struct ActiveFunction {
@@ -176,7 +160,7 @@ struct ActiveFunction {
 }
 
 impl ActiveFunction {
-    fn parse_header(line_offset: usize, raw_line: &str, code: &str) -> Result<Self, Error> {
+    fn parse_header(line_offset: usize, code: &str) -> Result<Self, Error> {
         let leading_ws = code.len() - code.trim_start().len();
         let after_func = &code[leading_ws + "func ".len()..];
         let after_func_offset = line_offset + leading_ws + "func ".len();
@@ -203,7 +187,7 @@ impl ActiveFunction {
         let mut int32_inputs = Vec::new();
         let mut seen_names = HashSet::new();
 
-        for (rel_start, part) in split_top_level_with_offsets(params_str, b',') {
+        for (rel_start, part) in comma_fields(params_str) {
             let trimmed = part.trim();
             if trimmed.is_empty() {
                 continue;
@@ -218,14 +202,11 @@ impl ActiveFunction {
                 ));
             }
             if let Some(span) = int32_span {
-                debug_assert_eq!(
-                    &raw_line[span.0 - line_offset..span.1 - line_offset],
-                    "int32"
-                );
+                debug_assert_eq!(&code[span.0 - line_offset..span.1 - line_offset], "int32");
                 int32_inputs.push(Int32InputState {
                     name: spec.name.clone(),
                     dtype_span: span,
-                    valid_cast_uses: 0,
+                    cast_to_fp16: false,
                 });
             }
             inputs.push(spec);
@@ -257,7 +238,7 @@ impl ActiveFunction {
             return Ok(());
         }
 
-        if let Some(eq_idx) = find_top_level_byte(trimmed, b'=') {
+        if let Some(eq_idx) = separators(trimmed, b'=').next() {
             let lhs = trimmed[..eq_idx].trim();
             let rhs = trimmed[eq_idx + 1..].trim();
             self.record_lhs_types(lhs);
@@ -267,18 +248,7 @@ impl ActiveFunction {
                 self.check_rhs_int32_uses(rhs)?;
             }
         } else if !self.int32_inputs.is_empty() {
-            // Non-assignment line inside the function body: refuse if any int32 input appears.
-            for ident in IdentIter::new(trimmed) {
-                if self.is_int32_input(ident) {
-                    return Err(Error::new(
-                        ErrorCode::UnsupportedInt32Input,
-                        format!(
-                            "int32 input {ident:?} in function {:?} is used outside a cast to fp16",
-                            self.name
-                        ),
-                    ));
-                }
-            }
+            self.refuse_any_int32_ident(trimmed)?;
         }
 
         Ok(())
@@ -291,7 +261,7 @@ impl ActiveFunction {
             }
         } else if lhs.starts_with('(') && lhs.ends_with(')') {
             let inner = &lhs[1..lhs.len() - 1];
-            for (_, part) in split_top_level_with_offsets(inner, b',') {
+            for (_, part) in comma_fields(inner) {
                 let part = part.trim();
                 if let Some((name, dtype, shape)) = try_parse_tensor_decl(part) {
                     self.local_tensors.insert(name.to_owned(), (dtype, shape));
@@ -320,8 +290,8 @@ impl ActiveFunction {
         if op_name != "const" || !args_part.trim().is_empty() {
             return;
         }
-        for (_, item) in split_top_level_with_offsets(attrs_part, b',') {
-            if let Some(eq_pos) = find_top_level_byte(item, b'=') {
+        for (_, item) in comma_fields(attrs_part) {
+            if let Some(eq_pos) = separators(item, b'=').next() {
                 let key = item[..eq_pos].trim();
                 let val = item[eq_pos + 1..].trim();
                 if key == "val" && is_fp16_string_literal(val) {
@@ -343,12 +313,12 @@ impl ActiveFunction {
         };
 
         let mut parsed_args: Vec<(&str, &str)> = Vec::new();
-        for (_, item) in split_top_level_with_offsets(args_part, b',') {
+        for (_, item) in comma_fields(args_part) {
             let item = item.trim();
             if item.is_empty() {
                 continue;
             }
-            let Some(eq_pos) = find_top_level_byte(item, b'=') else {
+            let Some(eq_pos) = separators(item, b'=').next() else {
                 return self.refuse_any_int32_ident(args_part);
             };
             let key = item[..eq_pos].trim();
@@ -356,59 +326,45 @@ impl ActiveFunction {
             parsed_args.push((key, val));
         }
 
-        // Collect all int32 input references across argument values (never parameter names).
-        let mut refs: Vec<(&str, &str)> = Vec::new();
-        for &(key, val) in &parsed_args {
-            for ident in IdentIter::new(val) {
-                if self.is_int32_input(ident) {
-                    refs.push((key, ident));
-                }
-            }
-        }
-
-        if refs.is_empty() {
+        // Only values mention inputs. In add(x = x_h), the keyword x is not a use of x.
+        let mut uses = parsed_args
+            .iter()
+            .flat_map(|&(key, value)| identifiers(value).map(move |name| (key, name)))
+            .filter(|&(_, name)| self.is_int32_input(name));
+        let Some((key, target_name)) = uses.next() else {
             return Ok(());
-        }
-
+        };
         if op_name != "cast" {
-            let bad = refs[0].1;
             return Err(Error::new(
                 ErrorCode::UnsupportedInt32Input,
                 format!(
-                    "int32 input {bad:?} in function {:?} is used by op {op_name:?} (only cast to fp16 is allowed)",
+                    "int32 input {target_name:?} in function {:?} is used by op {op_name:?} (only cast to fp16 is allowed)",
                     self.name
                 ),
             ));
         }
 
-        // Must reference exactly one int32 input, exclusively as `x = <name>`, with `dtype` a const string "fp16".
-        if refs.len() != 1 || refs[0].0 != "x" {
-            let bad = refs[0].1;
+        if key != "x" || uses.next().is_some() {
             return Err(Error::new(
                 ErrorCode::UnsupportedInt32Input,
                 format!(
-                    "int32 input {bad:?} in function {:?} has an unsupported cast argument pattern",
+                    "int32 input {target_name:?} in function {:?} has an unsupported cast argument pattern",
                     self.name
                 ),
             ));
         }
-        let target_name = refs[0].1;
-        let x_val = parsed_args
-            .iter()
-            .find(|&&(k, _)| k == "x")
-            .map(|&(_, v)| v.trim());
-        let dtype_val = parsed_args
-            .iter()
-            .find(|&&(k, _)| k == "dtype")
-            .map(|&(_, v)| v.trim());
+        let argument = |key| {
+            parsed_args
+                .iter()
+                .find_map(|&(k, v)| (k == key).then_some(v))
+        };
+        let dtype_val = argument("dtype");
+        let dtype_is_fp16 = dtype_val
+            .is_some_and(|dv| self.fp16_dtype_consts.contains(dv) || is_fp16_string_literal(dv));
 
-        let dtype_is_fp16 = dtype_val.is_some_and(|dv| {
-            self.fp16_dtype_consts.contains(dv) || is_fp16_string_literal(dv)
-        });
-
-        if x_val == Some(target_name) && dtype_is_fp16 {
+        if argument("x") == Some(target_name) && dtype_is_fp16 {
             if let Some(state) = self.int32_inputs.iter_mut().find(|s| s.name == target_name) {
-                state.valid_cast_uses += 1;
+                state.cast_to_fp16 = true;
             }
             Ok(())
         } else {
@@ -423,7 +379,7 @@ impl ActiveFunction {
     }
 
     fn refuse_any_int32_ident(&self, text: &str) -> Result<(), Error> {
-        for ident in IdentIter::new(text) {
+        for ident in identifiers(text) {
             if self.is_int32_input(ident) {
                 return Err(Error::new(
                     ErrorCode::UnsupportedInt32Input,
@@ -471,7 +427,7 @@ impl ActiveFunction {
 
         let inner = &after_arrow[1..after_arrow.len() - 1];
         let mut outputs = Vec::new();
-        for (_, part) in split_top_level_with_offsets(inner, b',') {
+        for (_, part) in comma_fields(inner) {
             let out_name = part.trim();
             if out_name.is_empty() {
                 continue;
@@ -510,7 +466,7 @@ impl ActiveFunction {
         let mut replacements = Vec::with_capacity(self.int32_inputs.len());
         let mut promoted = Vec::with_capacity(self.int32_inputs.len());
         for input in self.int32_inputs {
-            if input.valid_cast_uses == 0 {
+            if !input.cast_to_fp16 {
                 return Err(Error::new(
                     ErrorCode::UnsupportedInt32Input,
                     format!(
@@ -535,40 +491,27 @@ impl ActiveFunction {
     }
 }
 
-/// Iterator over `(byte_offset, line_without_eol)` preserving exact offsets into `src`.
-struct LineSpans<'a> {
-    src: &'a str,
-    offset: usize,
-}
-
-impl<'a> LineSpans<'a> {
-    fn new(src: &'a str) -> Self {
-        Self { src, offset: 0 }
-    }
-}
-
-impl<'a> Iterator for LineSpans<'a> {
-    type Item = (usize, &'a str);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.offset >= self.src.len() {
-            return None;
-        }
-        let start = self.offset;
-        let rest = &self.src[start..];
-        let (line, advance) = match rest.find('\n') {
-            Some(nl) => (&rest[..nl], nl + 1),
-            None => (rest, rest.len()),
-        };
-        self.offset = start + advance;
+/// Keep original byte offsets, including CRLF, so only input types are rewritten.
+fn code_lines(mil: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
+    mil.split_inclusive('\n').map(move |line| {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        Some((start, line))
-    }
+        let comment =
+            code_bytes(line).find(|&(i, b)| b == b'/' && line.as_bytes().get(i + 1) == Some(&b'/'));
+        (start, comment.map_or(line, |(i, _)| &line[..i]))
+    })
 }
 
 fn parse_func_header_name(after_func: &str) -> Result<&str, Error> {
     let before_paren = after_func.split('(').next().unwrap_or(after_func).trim();
-    let name = before_paren.split('<').next().unwrap_or(before_paren).trim();
+    let name = before_paren
+        .split('<')
+        .next()
+        .unwrap_or(before_paren)
+        .trim();
     if !is_valid_ident(name) {
         return Err(Error::new(
             ErrorCode::MilParse,
@@ -584,7 +527,6 @@ fn parse_param(
     func_name: &str,
 ) -> Result<(TensorSpec, Option<(usize, usize)>), Error> {
     let Some(after_tensor) = param.strip_prefix("tensor") else {
-        // Non-tensor parameter (for example scalar `int32 foo`).
         let mut parts = param.split_whitespace();
         if parts.next() == Some("int32") {
             let var = parts.next().unwrap_or("<unnamed>");
@@ -615,7 +557,7 @@ fn parse_param(
 
     let type_inner = &param[open_idx + 1..close_idx];
     let type_inner_offset = abs_offset + open_idx + 1;
-    let comma_idx = find_top_level_byte(type_inner, b',').ok_or_else(|| {
+    let comma_idx = separators(type_inner, b',').next().ok_or_else(|| {
         Error::new(
             ErrorCode::MilParse,
             format!("missing shape in tensor parameter {param:?} of function {func_name:?}"),
@@ -659,7 +601,7 @@ fn try_parse_tensor_decl(decl: &str) -> Option<(&str, DType, Vec<usize>)> {
     let open_idx = "tensor".len() + open_rel;
     let close_idx = find_matching_delim(decl, open_idx, b'<', b'>')?;
     let inner = &decl[open_idx + 1..close_idx];
-    let comma_idx = find_top_level_byte(inner, b',')?;
+    let comma_idx = separators(inner, b',').next()?;
     let dtype = DType::from_mil_name(inner[..comma_idx].trim())?;
     let shape = parse_shape(inner[comma_idx + 1..].trim(), "").ok()?;
     let var_name = decl[close_idx + 1..].trim();
@@ -745,196 +687,101 @@ fn is_fp16_string_literal(expr: &str) -> bool {
     inner.trim() == "\"fp16\""
 }
 
-fn strip_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
+/// Quoted attributes may contain escaped quotes, comment markers and delimiters.
+fn code_bytes(text: &str) -> impl Iterator<Item = (usize, u8)> {
+    let mut bytes = text.bytes().enumerate();
+    std::iter::from_fn(move || {
+        loop {
+            let (index, byte) = bytes.next()?;
+            if byte != b'"' {
+                return Some((index, byte));
             }
-            if b == b'"' {
-                in_string = false;
+            loop {
+                match bytes.next()?.1 {
+                    b'\\' => {
+                        bytes.next()?;
+                    }
+                    b'"' => break,
+                    _ => {}
+                }
             }
-        } else if b == b'"' {
-            in_string = true;
-        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            return &line[..i];
         }
-        i += 1;
-    }
-    line
+    })
 }
 
 fn count_braces(code: &str) -> (usize, usize) {
-    let bytes = code.as_bytes();
-    let mut in_string = false;
-    let mut opens = 0usize;
-    let mut closes = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else {
-            match b {
-                b'"' => in_string = true,
-                b'{' => opens += 1,
-                b'}' => closes += 1,
-                _ => {}
-            }
+    let mut opens = 0;
+    let mut closes = 0;
+    for (_, byte) in code_bytes(code) {
+        match byte {
+            b'{' => opens += 1,
+            b'}' => closes += 1,
+            _ => {}
         }
-        i += 1;
     }
     (opens, closes)
 }
 
 fn find_matching_delim(s: &str, open_idx: usize, open: u8, close: u8) -> Option<usize> {
-    let bytes = s.as_bytes();
     let mut depth = 0usize;
-    let mut in_string = false;
-    let mut i = open_idx;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else if b == b'"' {
-            in_string = true;
-        } else if b == open {
+    for (index, byte) in code_bytes(&s[open_idx..]) {
+        if byte == open {
             depth += 1;
-        } else if b == close {
+        } else if byte == close {
             depth = depth.checked_sub(1)?;
             if depth == 0 {
-                return Some(i);
+                return Some(open_idx + index);
             }
         }
-        i += 1;
     }
     None
 }
 
 fn find_matching_open_bracket(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut in_string = false;
-    let mut stack: Vec<usize> = Vec::new();
-    let mut last_top_open: Option<usize> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
+    let mut depth = 0usize;
+    let mut start = None;
+    for (index, byte) in code_bytes(s) {
+        if byte == b'[' {
+            if depth == 0 {
+                start = Some(index);
             }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else if b == b'"' {
-            in_string = true;
-        } else if b == b'[' {
-            stack.push(i);
-        } else if b == b']' {
-            let open_pos = stack.pop()?;
-            if stack.is_empty() && i == bytes.len() - 1 {
-                last_top_open = Some(open_pos);
+            depth += 1;
+        } else if byte == b']' {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 && index == s.len() - 1 {
+                return start;
             }
         }
-        i += 1;
-    }
-    last_top_open
-}
-
-fn find_top_level_byte(s: &str, needle: u8) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut angle = 0usize;
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else if b == b'"' {
-            in_string = true;
-        } else if b == needle && paren == 0 && bracket == 0 && angle == 0 {
-            return Some(i);
-        } else {
-            match b {
-                b'(' => paren += 1,
-                b')' => paren = paren.saturating_sub(1),
-                b'[' => bracket += 1,
-                b']' => bracket = bracket.saturating_sub(1),
-                b'<' => angle += 1,
-                b'>' => angle = angle.saturating_sub(1),
-                _ => {}
-            }
-        }
-        i += 1;
     }
     None
 }
 
-fn split_top_level_with_offsets(s: &str, sep: u8) -> Vec<(usize, &str)> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut angle = 0usize;
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                i += 2;
-                continue;
+fn separators(s: &str, separator: u8) -> impl Iterator<Item = usize> {
+    let (mut paren, mut bracket, mut angle) = (0usize, 0usize, 0usize);
+    code_bytes(s).filter_map(move |(index, byte)| {
+        match byte {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            _ if byte == separator && paren == 0 && bracket == 0 && angle == 0 => {
+                return Some(index);
             }
-            if b == b'"' {
-                in_string = false;
-            }
-        } else if b == b'"' {
-            in_string = true;
-        } else if b == sep && paren == 0 && bracket == 0 && angle == 0 {
-            out.push((start, &s[start..i]));
-            start = i + 1;
-        } else {
-            match b {
-                b'(' => paren += 1,
-                b')' => paren = paren.saturating_sub(1),
-                b'[' => bracket += 1,
-                b']' => bracket = bracket.saturating_sub(1),
-                b'<' => angle += 1,
-                b'>' => angle = angle.saturating_sub(1),
-                _ => {}
-            }
+            _ => {}
         }
-        i += 1;
-    }
-    out.push((start, &s[start..]));
-    out
+        None
+    })
+}
+
+fn comma_fields(s: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    separators(s, b',').chain([s.len()]).map(move |end| {
+        let field = (start, &s[start..end]);
+        start = end + 1;
+        field
+    })
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -952,50 +799,17 @@ fn is_valid_ident(s: &str) -> bool {
         && bytes[1..].iter().all(|&b| is_ident_continue(b))
 }
 
-/// Iterates over identifier tokens in `src`, skipping quoted string literals.
-struct IdentIter<'a> {
-    src: &'a str,
-    pos: usize,
-}
-
-impl<'a> IdentIter<'a> {
-    fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
-    }
-}
-
-impl<'a> Iterator for IdentIter<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let bytes = self.src.as_bytes();
-        while self.pos < bytes.len() {
-            let b = bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                while self.pos < bytes.len() {
-                    if bytes[self.pos] == b'\\' {
-                        self.pos = (self.pos + 2).min(bytes.len());
-                        continue;
-                    }
-                    if bytes[self.pos] == b'"' {
-                        self.pos += 1;
-                        break;
-                    }
-                    self.pos += 1;
-                }
-                continue;
-            }
-            if is_ident_start(b) {
-                let start = self.pos;
-                self.pos += 1;
-                while self.pos < bytes.len() && is_ident_continue(bytes[self.pos]) {
-                    self.pos += 1;
-                }
-                return Some(&self.src[start..self.pos]);
-            }
-            self.pos += 1;
+fn identifiers(src: &str) -> impl Iterator<Item = &str> {
+    let mut bytes = code_bytes(src).peekable();
+    std::iter::from_fn(move || {
+        let (start, _) = bytes.find(|&(_, byte)| is_ident_start(byte))?;
+        let mut end = start + 1;
+        while bytes
+            .next_if(|&(i, byte)| i == end && is_ident_continue(byte))
+            .is_some()
+        {
+            end += 1;
         }
-        None
-    }
+        Some(&src[start..end])
+    })
 }

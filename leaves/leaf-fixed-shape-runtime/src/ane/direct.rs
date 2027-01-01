@@ -1,18 +1,8 @@
 //! Direct Apple Neural Engine runtime using private `AppleNeuralEngine.framework` classes.
 //!
-//! Compiled only on macOS aarch64 when the `ane-direct` Cargo feature is enabled.
-//! Follows the exact call order verified in `inputs/harness/ane_mil_runtime.m`:
-//! 1. `dlopen` `AppleNeuralEngine.framework` and check all required private classes/selectors.
-//! 2. Rewrite `model.mil` (`int32` inputs cast only to const `"fp16"` -> `fp32`).
-//! 3. Create `_ANEInMemoryModelDescriptor` and `_ANEInMemoryModel`.
-//! 4. Check `compiledModelExists`; if not cached, check process compile budget, stage
-//!    `model.mil` and `weights/weight.bin` under `NSTemporaryDirectory()/<hexStringIdentifier>`,
-//!    and call `compileWithQoS:options:error:`.
-//! 5. Call `loadWithQoS:options:error:` and remove the staging directory.
-//! 6. Read `[model modelAttributes]`, parse `ANEFModelDescription` and `NetworkStatusList`,
-//!    validate layouts, resolve per-procedure symbol indices, allocate IOSurfaces, and build
-//!    one `_ANERequest` per procedure.
-//! 7. Evaluate via `evaluateWithQoS:options:request:error:` with strided host<->IOSurface copies.
+//! The private compiler looks under `NSTemporaryDirectory()/<hexStringIdentifier>`
+//! for MIL and weights on a cache miss. Keep that directory alive through load.
+//! See `inputs/harness/ane_mil_runtime.m` for the framework call sequence.
 
 use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
@@ -34,14 +24,14 @@ use objc2_io_surface::{
 };
 
 use crate::FixedShapeRuntime;
-use crate::ane::attributes::parse_ane_attributes;
+use crate::ane::attributes::{AneModelAttributes, parse_ane_attributes};
 use crate::ane::layout::SurfaceLayout;
 use crate::ane::limits::{AneDirectConfig, acquire_process_compile_slot};
 use crate::error::{Error, ErrorCode};
-use crate::mil::rewrite_mil_for_ane;
+use crate::mil::{MilFunction, rewrite_mil_for_ane};
 use crate::objc_util::{format_ns_error, run_objc};
 use crate::types::{
-    BackendKind, DType, FunctionSpec, LoadReport, TensorMut, TensorView, validate_inputs,
+    BackendKind, DType, FunctionSpec, LoadReport, Port, TensorMut, TensorView, validate_inputs,
     validate_outputs,
 };
 
@@ -105,72 +95,35 @@ fn load_ane_classes() -> Result<AneClasses, Error> {
     let io_surface_object = req_class(c"_ANEIOSurfaceObject")?;
     let request = req_class(c"_ANERequest")?;
 
-    let sel_model_with_mil = req_class_sel(
-        descriptor,
-        "_ANEInMemoryModelDescriptor",
-        c"modelWithMILText:weights:optionsPlist:",
-    )?;
-    let sel_in_memory_model_with_desc = req_class_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"inMemoryModelWithDescriptor:",
-    )?;
-    let sel_hex_id = req_inst_sel(in_memory_model, "_ANEInMemoryModel", c"hexStringIdentifier")?;
-    let sel_compiled_exists = req_inst_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"compiledModelExists",
-    )?;
-    let sel_compile = req_inst_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"compileWithQoS:options:error:",
-    )?;
-    let sel_load = req_inst_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"loadWithQoS:options:error:",
-    )?;
-    let sel_model = req_inst_sel(in_memory_model, "_ANEInMemoryModel", c"model")?;
-    let sel_model_attributes = Sel::register(c"modelAttributes");
-    let sel_object_with_surface = req_class_sel(
-        io_surface_object,
-        "_ANEIOSurfaceObject",
-        c"objectWithIOSurface:",
-    )?;
-    let sel_request_with_inputs = req_class_sel(
-        request,
-        "_ANERequest",
-        c"requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:",
-    )?;
-    let sel_evaluate = req_inst_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"evaluateWithQoS:options:request:error:",
-    )?;
-    let sel_unload = req_inst_sel(
-        in_memory_model,
-        "_ANEInMemoryModel",
-        c"unloadWithQoS:error:",
-    )?;
-
     Ok(AneClasses {
         descriptor,
         in_memory_model,
         io_surface_object,
         request,
-        sel_model_with_mil,
-        sel_in_memory_model_with_desc,
-        sel_hex_id,
-        sel_compiled_exists,
-        sel_compile,
-        sel_load,
-        sel_model,
-        sel_model_attributes,
-        sel_object_with_surface,
-        sel_request_with_inputs,
-        sel_evaluate,
-        sel_unload,
+        sel_model_with_mil: require_selector(
+            descriptor.metaclass(),
+            c"modelWithMILText:weights:optionsPlist:",
+        )?,
+        sel_in_memory_model_with_desc: require_selector(
+            in_memory_model.metaclass(),
+            c"inMemoryModelWithDescriptor:",
+        )?,
+        sel_hex_id: require_selector(in_memory_model, c"hexStringIdentifier")?,
+        sel_compiled_exists: require_selector(in_memory_model, c"compiledModelExists")?,
+        sel_compile: require_selector(in_memory_model, c"compileWithQoS:options:error:")?,
+        sel_load: require_selector(in_memory_model, c"loadWithQoS:options:error:")?,
+        sel_model: require_selector(in_memory_model, c"model")?,
+        sel_model_attributes: Sel::register(c"modelAttributes"),
+        sel_object_with_surface: require_selector(
+            io_surface_object.metaclass(),
+            c"objectWithIOSurface:",
+        )?,
+        sel_request_with_inputs: require_selector(
+            request.metaclass(),
+            c"requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:",
+        )?,
+        sel_evaluate: require_selector(in_memory_model, c"evaluateWithQoS:options:request:error:")?,
+        sel_unload: require_selector(in_memory_model, c"unloadWithQoS:error:")?,
     })
 }
 
@@ -183,29 +136,19 @@ fn req_class(name: &CStr) -> Result<&'static AnyClass, Error> {
     })
 }
 
-fn req_class_sel(cls: &'static AnyClass, cls_name: &str, sel_name: &CStr) -> Result<Sel, Error> {
-    let sel = Sel::register(sel_name);
-    if !cls.metaclass().responds_to(sel) {
-        return Err(Error::new(
-            ErrorCode::PrivateClassMissing,
-            format!("+[{cls_name} {}] not found", sel_name.to_string_lossy()),
-        ));
+fn require_selector(class: &AnyClass, method: &CStr) -> Result<Sel, Error> {
+    let selector = Sel::register(method);
+    if class.responds_to(selector) {
+        return Ok(selector);
     }
-    Ok(sel)
+    let sign = if class.is_metaclass() { '+' } else { '-' };
+    let name = class.name().to_string_lossy();
+    Err(Error::new(
+        ErrorCode::PrivateClassMissing,
+        format!("{sign}[{name} {}] not found", method.to_string_lossy()),
+    ))
 }
 
-fn req_inst_sel(cls: &'static AnyClass, cls_name: &str, sel_name: &CStr) -> Result<Sel, Error> {
-    let sel = Sel::register(sel_name);
-    if !cls.responds_to(sel) {
-        return Err(Error::new(
-            ErrorCode::PrivateClassMissing,
-            format!("-[{cls_name} {}] not found", sel_name.to_string_lossy()),
-        ));
-    }
-    Ok(sel)
-}
-
-/// Removes a temporary staging directory when dropped.
 struct StagingGuard {
     dir: PathBuf,
 }
@@ -246,12 +189,7 @@ struct SurfaceLockGuard<'a> {
 }
 
 impl<'a> SurfaceLockGuard<'a> {
-    fn lock(surface: &'a IOSurface, read_only: bool) -> Result<Self, Error> {
-        let options = if read_only {
-            IOSurfaceLockOptions::ReadOnly
-        } else {
-            IOSurfaceLockOptions::empty()
-        };
+    fn lock(surface: &'a IOSurface, options: IOSurfaceLockOptions) -> Result<Self, Error> {
         let status = surface.lockWithOptions_seed(options, ptr::null_mut());
         if status != 0 {
             return Err(Error::new(
@@ -262,18 +200,8 @@ impl<'a> SurfaceLockGuard<'a> {
         Ok(Self { surface, options })
     }
 
-    fn as_slice(&self, len: usize) -> &[u8] {
-        let base = self.surface.baseAddress().as_ptr().cast::<u8>();
-        // SAFETY: The surface is locked for reading, `len <= surface.allocationSize()` was
-        // checked when the surface was allocated, and this runtime is single-threaded (`!Sync`).
-        unsafe { std::slice::from_raw_parts(base, len) }
-    }
-
-    fn as_slice_mut(&mut self, len: usize) -> &mut [u8] {
-        let base = self.surface.baseAddress().as_ptr().cast::<u8>();
-        // SAFETY: The surface is locked for writing, `len <= surface.allocationSize()` was
-        // checked when the surface was allocated, and `&mut self` guarantees exclusive access.
-        unsafe { std::slice::from_raw_parts_mut(base, len) }
+    fn base(&self) -> *mut u8 {
+        self.surface.baseAddress().as_ptr().cast()
     }
 }
 
@@ -285,23 +213,185 @@ impl Drop for SurfaceLockGuard<'_> {
     }
 }
 
-struct AneInputPort {
+struct AnePort {
     spec_index: usize,
     promoted_from_i32: bool,
     layout: SurfaceLayout,
     surface: Retained<IOSurface>,
 }
 
-struct AneOutputPort {
-    spec_index: usize,
-    layout: SurfaceLayout,
-    surface: Retained<IOSurface>,
+impl AnePort {
+    fn write(&mut self, view: TensorView<'_>) -> Result<(), Error> {
+        let guard = SurfaceLockGuard::lock(&self.surface, IOSurfaceLockOptions::empty())?;
+        // SAFETY: allocate_surface checked and initialized exactly total_bytes. This port
+        // has exclusive host access while locked, before the request is submitted.
+        let dst = unsafe { std::slice::from_raw_parts_mut(guard.base(), self.layout.total_bytes) };
+        if self.promoted_from_i32 {
+            let TensorView::I32(values) = view else {
+                return Err(Error::new(
+                    ErrorCode::InvalidInput,
+                    format!("promoted int32 input expects i32, got {}", view.dtype()),
+                ));
+            };
+            self.layout.write_i32_as_f32_to_surface(values, dst)
+        } else {
+            self.layout.write_dense_to_surface(view.as_bytes(), dst)
+        }
+    }
+
+    fn read(&self, dst: &mut [u8]) -> Result<(), Error> {
+        let guard = SurfaceLockGuard::lock(&self.surface, IOSurfaceLockOptions::ReadOnly)?;
+        // SAFETY: allocate_surface checked and initialized exactly total_bytes. Evaluation
+        // has completed and the read lock covers the copy into the caller's buffer.
+        let src = unsafe { std::slice::from_raw_parts(guard.base(), self.layout.total_bytes) };
+        self.layout.read_surface_to_dense(src, dst)
+    }
+}
+
+struct RequestPorts {
+    ports: Vec<AnePort>,
+    objects: Retained<NSArray<AnyObject>>,
+    indices: Retained<NSArray<NSNumber>>,
 }
 
 struct AneProcedure {
-    inputs: Vec<AneInputPort>,
-    outputs: Vec<AneOutputPort>,
+    inputs: Vec<AnePort>,
+    outputs: Vec<AnePort>,
     request: Retained<AnyObject>,
+}
+
+impl AneProcedure {
+    fn bind(
+        mil: &MilFunction,
+        attrs: &AneModelAttributes,
+        classes: &AneClasses,
+    ) -> Result<(FunctionSpec, Self), Error> {
+        let mut spec = mil.to_function_spec();
+        spec.inputs.sort_by(|a, b| a.name.cmp(&b.name));
+        spec.outputs.sort_by(|a, b| a.name.cmp(&b.name));
+        let name = &mil.name;
+        let procedure = attrs.procedure(name).ok_or_else(|| {
+            Error::new(
+                ErrorCode::AttributeParse,
+                format!("function {name:?} missing from ANE NetworkStatusList"),
+            )
+        })?;
+        let ports = |side| match side {
+            Port::Input => &procedure.inputs,
+            Port::Output => &procedure.outputs,
+        };
+        for side in [Port::Input, Port::Output] {
+            let expected = side.specs(&spec).len();
+            let actual = ports(side).len();
+            if actual != expected {
+                let kind = side.label();
+                return Err(Error::new(
+                    ErrorCode::UnsupportedLayout,
+                    format!(
+                        "function {name:?} {kind} count mismatch: MIL {expected}, ANE {actual}"
+                    ),
+                ));
+            }
+        }
+
+        // The request uses ANE declaration order. Caller tensors use the sorted MIL signature.
+        let bind = |side: Port| -> Result<RequestPorts, Error> {
+            let kind = side.label();
+            let tensors = side.specs(&spec);
+            let mut buffers = Vec::with_capacity(tensors.len());
+            let mut objects = Vec::with_capacity(tensors.len());
+            let mut indices = Vec::with_capacity(tensors.len());
+            for port in ports(side) {
+                let logical = &port.logical_name;
+                let Some(index) = tensors.iter().position(|tensor| &tensor.name == logical) else {
+                    return Err(Error::new(
+                        ErrorCode::UnsupportedLayout,
+                        format!("ANE {kind} {logical:?} of {name:?} not found in MIL signature"),
+                    ));
+                };
+                let tensor = &tensors[index];
+                let promoted =
+                    matches!(side, Port::Input) && mil.promoted_int32_inputs.contains(logical);
+                let expected = if promoted { DType::F32 } else { tensor.dtype };
+                let layout = &port.layout;
+                if layout.dtype != expected {
+                    return Err(Error::new(
+                        ErrorCode::UnsupportedLayout,
+                        format!(
+                            "{kind} {logical:?} of {name:?} expects ANE dtype {expected}, got {}",
+                            layout.dtype
+                        ),
+                    ));
+                }
+                if !layout.matches_logical_shape(&tensor.shape) {
+                    return Err(Error::new(
+                        ErrorCode::UnsupportedLayout,
+                        format!(
+                            "{kind} {logical:?} of {name:?} shape {:?} incompatible with ANE ({}, {}, {}, {})",
+                            tensor.shape,
+                            layout.batches,
+                            layout.channels,
+                            layout.height,
+                            layout.width
+                        ),
+                    ));
+                }
+                let surface = allocate_surface(layout.total_bytes)?;
+                let object = msg_io_surface_object(
+                    classes.io_surface_object,
+                    classes.sel_object_with_surface,
+                    &surface,
+                )
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::RequestFailed,
+                        format!(
+                            "_ANEIOSurfaceObject::objectWithIOSurface: returned nil for {kind} {:?}",
+                            port.symbol
+                        ),
+                    )
+                })?;
+                objects.push(object);
+                indices.push(NSNumber::new_u32(port.symbol_index));
+                buffers.push(AnePort {
+                    spec_index: index,
+                    promoted_from_i32: promoted,
+                    layout: layout.clone(),
+                    surface,
+                });
+            }
+            Ok(RequestPorts {
+                ports: buffers,
+                objects: NSArray::from_retained_slice(&objects),
+                indices: NSArray::from_retained_slice(&indices),
+            })
+        };
+        let inputs = bind(Port::Input)?;
+        let outputs = bind(Port::Output)?;
+        let request = msg_request_with_inputs(
+            classes.request,
+            classes.sel_request_with_inputs,
+            &inputs.objects,
+            &inputs.indices,
+            &outputs.objects,
+            &outputs.indices,
+            &NSNumber::new_u32(procedure.procedure_id),
+        )
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::RequestFailed,
+                format!("_ANERequest creation returned nil for {name:?}"),
+            )
+        })?;
+        Ok((
+            spec,
+            Self {
+                inputs: inputs.ports,
+                outputs: outputs.ports,
+                request,
+            },
+        ))
+    }
 }
 
 /// Fixed-shape runtime backed directly by Apple's private `AppleNeuralEngine.framework`.
@@ -336,14 +426,17 @@ impl AneDirectRuntime {
         let mil_functions = rewritten.functions;
 
         let weight_path = model_dir.join("weights").join("weight.bin");
-        // The weight file is mapped, not read onto the heap: the descriptor keeps its NSData for the
-        // life of the loaded model, and a heap copy stayed resident (850 MB for the 0.6B embedder).
+        // The descriptor keeps its NSData for the life of the model. Mapping the file
+        // avoids retaining a second copy on the heap (850 MB for the 0.6B embedder).
         let weights_file = if weight_path.is_file() {
-            Some(weight_path.clone())
+            Some(weight_path.as_path())
         } else if mil_text.contains(WEIGHT_DICT_KEY) {
             return Err(Error::new(
                 ErrorCode::Io,
-                format!("MIL references weights but {} does not exist", weight_path.display()),
+                format!(
+                    "MIL references weights but {} does not exist",
+                    weight_path.display()
+                ),
             ));
         } else {
             None
@@ -355,32 +448,32 @@ impl AneDirectRuntime {
 
         run_objc(|| {
             let mil_data = NSData::from_vec(mil_text.into_bytes());
-            let weights_dict: Retained<NSDictionary<NSString, AnyObject>> =
-                if let Some(path) = &weights_file {
-                    let ns_path = NSString::from_str(&path.to_string_lossy());
-                    let w_data = NSData::dataWithContentsOfFile_options_error(
-                        &ns_path,
-                        NSDataReadingOptions::MappedIfSafe,
+            let weights_dict: Retained<NSDictionary<NSString, AnyObject>> = if let Some(path) =
+                weights_file
+            {
+                let ns_path = NSString::from_str(&path.to_string_lossy());
+                let w_data = NSData::dataWithContentsOfFile_options_error(
+                    &ns_path,
+                    NSDataReadingOptions::MappedIfSafe,
+                )
+                .map_err(|err| {
+                    Error::new(
+                        ErrorCode::Io,
+                        format!("cannot map {}: {}", path.display(), format_ns_error(&err)),
                     )
-                    .map_err(|err| {
-                        Error::new(
-                            ErrorCode::Io,
-                            format!("cannot map {}: {}", path.display(), format_ns_error(&err)),
-                        )
-                    })?;
-                    let k_offset = NSString::from_str("offset");
-                    let k_data = NSString::from_str("data");
-                    let k_path = NSString::from_str(WEIGHT_DICT_KEY);
-                    let zero = NSNumber::new_u64(0);
-                    let entry: Retained<NSDictionary<NSString, AnyObject>> =
-                        NSDictionary::from_slices(
-                            &[&*k_offset, &*k_data],
-                            &[zero.as_ref(), w_data.as_ref()],
-                        );
-                    NSDictionary::from_slices(&[&*k_path], &[entry.as_ref()])
-                } else {
-                    NSDictionary::new()
-                };
+                })?;
+                let k_offset = NSString::from_str("offset");
+                let k_data = NSString::from_str("data");
+                let k_path = NSString::from_str(WEIGHT_DICT_KEY);
+                let zero = NSNumber::new_u64(0);
+                let entry: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(
+                    &[&*k_offset, &*k_data],
+                    &[zero.as_ref(), w_data.as_ref()],
+                );
+                NSDictionary::from_slices(&[&*k_path], &[entry.as_ref()])
+            } else {
+                NSDictionary::new()
+            };
 
             let desc = msg_model_with_mil(
                 classes.descriptor,
@@ -419,34 +512,30 @@ impl AneDirectRuntime {
             let cached = msg_compiled_model_exists(&inmem, classes.sel_compiled_exists);
             let empty_options: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
 
-            let mut staging_guard: Option<StagingGuard> = None;
-            let compile_ms = if cached {
-                0.0
+            let (compile_ms, staging_guard) = if cached {
+                (0.0, None)
             } else {
                 acquire_process_compile_slot(max_compiles)?;
-                let staging_dir = ns_temporary_directory().join(&hex_id);
                 let guard = StagingGuard {
-                    dir: staging_dir.clone(),
+                    dir: ns_temporary_directory().join(&hex_id),
                 };
-                staging_guard = Some(guard);
-
-                stage_files(
-                    &staging_dir,
-                    &mil_data,
-                    weight_path.is_file().then_some(weight_path.as_path()),
-                )?;
+                stage_files(&guard.dir, &mil_data, weights_file)?;
 
                 let t0 = Instant::now();
                 msg_compile_or_load(&inmem, classes.sel_compile, qos, &empty_options).map_err(
-                    |detail| Error::new(ErrorCode::CompileFailed, format!("ANE compile failed: {detail}")),
+                    |detail| {
+                        Error::new(
+                            ErrorCode::CompileFailed,
+                            format!("ANE compile failed: {detail}"),
+                        )
+                    },
                 )?;
-                t0.elapsed().as_secs_f64() * 1000.0
+                (t0.elapsed().as_secs_f64() * 1000.0, Some(guard))
             };
 
             let t_load = Instant::now();
             let load_res = msg_compile_or_load(&inmem, classes.sel_load, qos, &empty_options);
             let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
-            // Remove staging directory immediately after load (whether load succeeded or failed).
             drop(staging_guard);
             load_res.map_err(|detail| {
                 Error::new(ErrorCode::LoadFailed, format!("ANE load failed: {detail}"))
@@ -463,7 +552,10 @@ impl AneDirectRuntime {
                 .ok_or_else(|| Error::new(ErrorCode::LoadFailed, "missing loaded model handle"))?;
 
             let model_obj = msg_model(inmem_ref, classes.sel_model).ok_or_else(|| {
-                Error::new(ErrorCode::AttributeParse, "-[_ANEInMemoryModel model] returned nil")
+                Error::new(
+                    ErrorCode::AttributeParse,
+                    "-[_ANEInMemoryModel model] returned nil",
+                )
             })?;
             if !model_obj.class().responds_to(classes.sel_model_attributes) {
                 return Err(Error::new(
@@ -471,8 +563,8 @@ impl AneDirectRuntime {
                     "-[_ANEModel modelAttributes] selector missing",
                 ));
             }
-            let attrs_obj =
-                msg_model_attributes(&model_obj, classes.sel_model_attributes).ok_or_else(|| {
+            let attrs_obj = msg_model_attributes(&model_obj, classes.sel_model_attributes)
+                .ok_or_else(|| {
                     Error::new(
                         ErrorCode::AttributeParse,
                         "-[_ANEModel modelAttributes] returned nil",
@@ -490,7 +582,10 @@ impl AneDirectRuntime {
             .map_err(|err| {
                 Error::new(
                     ErrorCode::AttributeParse,
-                    format!("serializing modelAttributes failed: {}", format_ns_error(&err)),
+                    format!(
+                        "serializing modelAttributes failed: {}",
+                        format_ns_error(&err)
+                    ),
                 )
             })?;
             let attrs = parse_ane_attributes(&plist_data.to_vec())?;
@@ -498,213 +593,10 @@ impl AneDirectRuntime {
             let mut functions = Vec::with_capacity(mil_functions.len());
             let mut procedures = Vec::with_capacity(mil_functions.len());
 
-            for mil_fn in &mil_functions {
-                let mut func_spec = mil_fn.to_function_spec();
-                func_spec.inputs.sort_by(|a, b| a.name.cmp(&b.name));
-                func_spec.outputs.sort_by(|a, b| a.name.cmp(&b.name));
-
-                let ane_proc = attrs.procedure(&mil_fn.name).ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::AttributeParse,
-                        format!("function {:?} missing from ANE NetworkStatusList", mil_fn.name),
-                    )
-                })?;
-                if ane_proc.inputs.len() != func_spec.inputs.len() {
-                    return Err(Error::new(
-                        ErrorCode::UnsupportedLayout,
-                        format!(
-                            "function {:?} input count mismatch: MIL {}, ANE {}",
-                            mil_fn.name,
-                            func_spec.inputs.len(),
-                            ane_proc.inputs.len()
-                        ),
-                    ));
-                }
-                if ane_proc.outputs.len() != func_spec.outputs.len() {
-                    return Err(Error::new(
-                        ErrorCode::UnsupportedLayout,
-                        format!(
-                            "function {:?} output count mismatch: MIL {}, ANE {}",
-                            mil_fn.name,
-                            func_spec.outputs.len(),
-                            ane_proc.outputs.len()
-                        ),
-                    ));
-                }
-
-                let mut proc_inputs = Vec::with_capacity(ane_proc.inputs.len());
-                let mut req_in_objs = Vec::with_capacity(ane_proc.inputs.len());
-                let mut req_in_indices = Vec::with_capacity(ane_proc.inputs.len());
-                for port in &ane_proc.inputs {
-                    let Some(spec_index) = func_spec
-                        .inputs
-                        .iter()
-                        .position(|spec| spec.name == port.logical_name)
-                    else {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "ANE input {:?} of {:?} not found in MIL signature",
-                                port.logical_name, mil_fn.name
-                            ),
-                        ));
-                    };
-                    let mil_spec = &func_spec.inputs[spec_index];
-                    let promoted = mil_fn
-                        .promoted_int32_inputs
-                        .iter()
-                        .any(|name| name == &port.logical_name);
-                    let expected_ane_dtype = if promoted {
-                        DType::F32
-                    } else {
-                        mil_spec.dtype
-                    };
-                    if port.layout.dtype != expected_ane_dtype {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "input {:?} of {:?} expects ANE dtype {}, got {}",
-                                port.logical_name,
-                                mil_fn.name,
-                                expected_ane_dtype,
-                                port.layout.dtype
-                            ),
-                        ));
-                    }
-                    if !port.layout.matches_logical_shape(&mil_spec.shape) {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "input {:?} of {:?} shape {:?} incompatible with ANE ({}, {}, {}, {})",
-                                port.logical_name,
-                                mil_fn.name,
-                                mil_spec.shape,
-                                port.layout.batches,
-                                port.layout.channels,
-                                port.layout.height,
-                                port.layout.width
-                            ),
-                        ));
-                    }
-                    let surface = allocate_surface(port.layout.total_bytes)?;
-                    let io_obj = msg_io_surface_object(
-                        classes.io_surface_object,
-                        classes.sel_object_with_surface,
-                        &surface,
-                    )
-                    .ok_or_else(|| {
-                        Error::new(
-                            ErrorCode::RequestFailed,
-                            format!(
-                                "_ANEIOSurfaceObject::objectWithIOSurface: returned nil for input {:?}",
-                                port.symbol
-                            ),
-                        )
-                    })?;
-                    req_in_objs.push(io_obj);
-                    req_in_indices.push(NSNumber::new_u32(port.symbol_index));
-                    proc_inputs.push(AneInputPort {
-                        spec_index,
-                        promoted_from_i32: promoted,
-                        layout: port.layout.clone(),
-                        surface,
-                    });
-                }
-
-                let mut proc_outputs = Vec::with_capacity(ane_proc.outputs.len());
-                let mut req_out_objs = Vec::with_capacity(ane_proc.outputs.len());
-                let mut req_out_indices = Vec::with_capacity(ane_proc.outputs.len());
-                for port in &ane_proc.outputs {
-                    let Some(spec_index) = func_spec
-                        .outputs
-                        .iter()
-                        .position(|spec| spec.name == port.logical_name)
-                    else {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "ANE output {:?} of {:?} not found in MIL signature",
-                                port.logical_name, mil_fn.name
-                            ),
-                        ));
-                    };
-                    let mil_spec = &func_spec.outputs[spec_index];
-                    if port.layout.dtype != mil_spec.dtype {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "output {:?} of {:?} expects ANE dtype {}, got {}",
-                                port.logical_name, mil_fn.name, mil_spec.dtype, port.layout.dtype
-                            ),
-                        ));
-                    }
-                    if !port.layout.matches_logical_shape(&mil_spec.shape) {
-                        return Err(Error::new(
-                            ErrorCode::UnsupportedLayout,
-                            format!(
-                                "output {:?} of {:?} shape {:?} incompatible with ANE ({}, {}, {}, {})",
-                                port.logical_name,
-                                mil_fn.name,
-                                mil_spec.shape,
-                                port.layout.batches,
-                                port.layout.channels,
-                                port.layout.height,
-                                port.layout.width
-                            ),
-                        ));
-                    }
-                    let surface = allocate_surface(port.layout.total_bytes)?;
-                    let io_obj = msg_io_surface_object(
-                        classes.io_surface_object,
-                        classes.sel_object_with_surface,
-                        &surface,
-                    )
-                    .ok_or_else(|| {
-                        Error::new(
-                            ErrorCode::RequestFailed,
-                            format!(
-                                "_ANEIOSurfaceObject::objectWithIOSurface: returned nil for output {:?}",
-                                port.symbol
-                            ),
-                        )
-                    })?;
-                    req_out_objs.push(io_obj);
-                    req_out_indices.push(NSNumber::new_u32(port.symbol_index));
-                    proc_outputs.push(AneOutputPort {
-                        spec_index,
-                        layout: port.layout.clone(),
-                        surface,
-                    });
-                }
-
-                let ns_inputs = NSArray::from_retained_slice(&req_in_objs);
-                let ns_in_indices = NSArray::from_retained_slice(&req_in_indices);
-                let ns_outputs = NSArray::from_retained_slice(&req_out_objs);
-                let ns_out_indices = NSArray::from_retained_slice(&req_out_indices);
-                let ns_proc_id = NSNumber::new_u32(ane_proc.procedure_id);
-
-                let req = msg_request_with_inputs(
-                    classes.request,
-                    classes.sel_request_with_inputs,
-                    &ns_inputs,
-                    &ns_in_indices,
-                    &ns_outputs,
-                    &ns_out_indices,
-                    &ns_proc_id,
-                )
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::RequestFailed,
-                        format!("_ANERequest creation returned nil for {:?}", mil_fn.name),
-                    )
-                })?;
-
-                functions.push(func_spec);
-                procedures.push(AneProcedure {
-                    inputs: proc_inputs,
-                    outputs: proc_outputs,
-                    request: req,
-                });
+            for function in &mil_functions {
+                let (spec, procedure) = AneProcedure::bind(function, &attrs, classes)?;
+                functions.push(spec);
+                procedures.push(procedure);
             }
 
             let inmem = unload_guard
@@ -756,32 +648,11 @@ impl FixedShapeRuntime for AneDirectRuntime {
         };
         let in_order = validate_inputs(&self.functions[func_idx], inputs)?;
         let out_spec_indices = validate_outputs(&self.functions[func_idx], outputs)?;
-        let proc = &self.procedures[func_idx];
+        let proc = &mut self.procedures[func_idx];
 
         run_objc(|| {
-            for port in &proc.inputs {
-                let caller_view = inputs[in_order[port.spec_index]].1;
-                let mut guard = SurfaceLockGuard::lock(&port.surface, false)?;
-                let dst = guard.as_slice_mut(port.layout.total_bytes);
-                if port.promoted_from_i32 {
-                    match caller_view {
-                        TensorView::I32(vals) => {
-                            port.layout.write_i32_as_f32_to_surface(vals, dst)?;
-                        }
-                        other => {
-                            return Err(Error::new(
-                                ErrorCode::InvalidInput,
-                                format!(
-                                    "promoted int32 input expects i32, got {}",
-                                    other.dtype()
-                                ),
-                            ));
-                        }
-                    }
-                } else {
-                    port.layout
-                        .write_dense_to_surface(caller_view.as_bytes(), dst)?;
-                }
+            for port in &mut proc.inputs {
+                port.write(inputs[in_order[port.spec_index]].1)?;
             }
 
             msg_evaluate(
@@ -809,10 +680,7 @@ impl FixedShapeRuntime for AneDirectRuntime {
                             format!("missing ANE output port for index {spec_idx}"),
                         )
                     })?;
-                let guard = SurfaceLockGuard::lock(&port.surface, true)?;
-                let src = guard.as_slice(port.layout.total_bytes);
-                port.layout
-                    .read_surface_to_dense(src, outputs[caller_out_idx].1.as_bytes_mut())?;
+                port.read(outputs[caller_out_idx].1.as_bytes_mut())?;
             }
 
             Ok(())
@@ -870,12 +738,8 @@ fn stage_files(
     // SAFETY: `mil_data` is an immutable `NSData` created by this thread from owned bytes;
     // nothing mutates it while the slice is borrowed for `std::fs::write`.
     let mil_bytes = unsafe { mil_data.as_bytes_unchecked() };
-    std::fs::write(staging_dir.join("model.mil"), mil_bytes).map_err(|err| {
-        Error::new(
-            ErrorCode::Io,
-            format!("failed to stage model.mil: {err}"),
-        )
-    })?;
+    std::fs::write(staging_dir.join("model.mil"), mil_bytes)
+        .map_err(|err| Error::new(ErrorCode::Io, format!("failed to stage model.mil: {err}")))?;
     if let Some(src) = weight_src {
         std::fs::copy(src, staging_dir.join("weights").join("weight.bin")).map_err(|err| {
             Error::new(
@@ -922,15 +786,16 @@ fn allocate_surface(byte_count: usize) -> Result<Retained<IOSurface>, Error> {
             format!("IOSurface allocationSize ({alloc_size}) < required ({byte_count})"),
         ));
     }
-    // Zero-initialize so any padding bytes between row_bytes and row_stride are deterministic.
     {
-        let mut guard = SurfaceLockGuard::lock(&surface, false)?;
-        guard.as_slice_mut(byte_count).fill(0);
+        let guard = SurfaceLockGuard::lock(&surface, IOSurfaceLockOptions::empty())?;
+        // SAFETY: the fresh surface is write-locked and has at least byte_count bytes.
+        // Initialize padding too, before exposing the allocation as a byte slice.
+        unsafe { guard.base().write_bytes(0, byte_count) };
     }
     Ok(surface)
 }
 
-// --- Focused private objc_msgSend wrappers (aarch64 Apple ABI, "C-unwind" for NSException) ---
+// Objective-C exceptions can unwind through these calls.
 
 fn msg_model_with_mil(
     cls: &'static AnyClass,

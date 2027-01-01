@@ -19,7 +19,9 @@ use crate::FixedShapeRuntime;
 use crate::ane::AneDirectConfig;
 use crate::coreml::CoreMlConfig;
 use crate::error::{Error, ErrorCode, ProbeError};
-use crate::types::{BackendKind, FunctionSpec, LoadReport, TensorBuf, TensorMut, TensorView};
+use crate::types::{
+    BackendKind, FunctionSpec, LoadReport, TensorBuf, TensorMut, TensorSpec, TensorView,
+};
 
 /// Element-wise numerical tolerance for reference output checks during probing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,79 +210,46 @@ pub fn probe_candidates(
 ) -> Result<ProbedRuntime, ProbeError> {
     let mut attempts = Vec::with_capacity(candidates.len());
 
-    for candidate in candidates {
-        let kind = candidate.kind;
-        let t_open = Instant::now();
-        let open_res = catch_backend_panic(candidate.open);
-        let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
-
-        let mut runtime = match open_res {
-            Ok(rt) => rt,
-            Err(err) => {
-                attempts.push(ProbeAttempt {
-                    backend: kind,
-                    outcome: ProbeOutcome::Failed {
-                        error: err.code(),
-                        detail: err.detail().to_owned(),
-                    },
-                    load_report: None,
-                    open_ms,
-                    probe_ms: 0.0,
-                });
-                continue;
-            }
-        };
-
-        let load_report = match catch_backend_panic(|| Ok(runtime.load_report())) {
-            Ok(report) => Some(report),
-            Err(err) => {
+    for BackendCandidate { kind, open } in candidates {
+        let started = Instant::now();
+        let opened = catch_backend_panic(open);
+        let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let mut load_report = None;
+        let mut probe_ms = 0.0;
+        let checked = opened.and_then(|mut runtime| {
+            let result = catch_backend_panic(|| Ok(runtime.load_report())).and_then(|report| {
+                load_report = Some(report);
+                let started = Instant::now();
+                let result = catch_backend_panic(|| verify_runtime(&mut *runtime, probes));
+                probe_ms = started.elapsed().as_secs_f64() * 1000.0;
+                result
+            });
+            if let Err(error) = result {
+                // A failing backend's destructor can panic too. Keep the original failure.
                 let _ = catch_unwind(AssertUnwindSafe(move || drop(runtime)));
-                attempts.push(ProbeAttempt {
-                    backend: kind,
-                    outcome: ProbeOutcome::Failed {
-                        error: err.code(),
-                        detail: err.detail().to_owned(),
-                    },
-                    load_report: None,
-                    open_ms,
-                    probe_ms: 0.0,
-                });
-                continue;
+                return Err(error);
             }
-        };
+            Ok(runtime)
+        });
 
-        let t_probe = Instant::now();
-        let probe_res = catch_backend_panic(|| verify_runtime(&mut *runtime, probes));
-        let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
-
-        match probe_res {
-            Ok(()) => {
-                attempts.push(ProbeAttempt {
-                    backend: kind,
-                    outcome: ProbeOutcome::Selected,
-                    load_report,
-                    open_ms,
-                    probe_ms,
-                });
-                return Ok(ProbedRuntime {
-                    runtime,
-                    report: ProbeReport { attempts },
-                });
-            }
-            Err(err) => {
-                // Drop the failing runtime inside catch_unwind so a panicking Drop cannot escape.
-                let _ = catch_unwind(AssertUnwindSafe(move || drop(runtime)));
-                attempts.push(ProbeAttempt {
-                    backend: kind,
-                    outcome: ProbeOutcome::Failed {
-                        error: err.code(),
-                        detail: err.detail().to_owned(),
-                    },
-                    load_report,
-                    open_ms,
-                    probe_ms,
-                });
-            }
+        attempts.push(ProbeAttempt {
+            backend: kind,
+            outcome: match &checked {
+                Ok(_) => ProbeOutcome::Selected,
+                Err(error) => ProbeOutcome::Failed {
+                    error: error.code(),
+                    detail: error.detail().to_owned(),
+                },
+            },
+            load_report,
+            open_ms,
+            probe_ms,
+        });
+        if let Ok(runtime) = checked {
+            return Ok(ProbedRuntime {
+                runtime,
+                report: ProbeReport { attempts },
+            });
         }
     }
 
@@ -297,24 +266,19 @@ pub fn compare_tensors(a: &TensorBuf, b: &TensorBuf) -> Result<TensorDiff, Error
             format!("tensor length mismatch: {} vs {}", a.len(), b.len()),
         ));
     }
-    let va = a.to_f64_vec();
-    let vb = b.to_f64_vec();
-
     let mut max_abs = 0.0_f64;
     let mut dot = 0.0_f64;
     let mut norm_a_sq = 0.0_f64;
     let mut norm_b_sq = 0.0_f64;
-    for (&x, &y) in va.iter().zip(&vb) {
+    for i in 0..a.len() {
+        let (x, y) = (a.value_at(i), b.value_at(i));
         if !x.is_finite() || !y.is_finite() {
             return Err(Error::new(
                 ErrorCode::NonFiniteOutput,
                 "non-finite value encountered during tensor comparison",
             ));
         }
-        let diff = (x - y).abs();
-        if diff > max_abs {
-            max_abs = diff;
-        }
+        max_abs = max_abs.max((x - y).abs());
         dot += x * y;
         norm_a_sq += x * x;
         norm_b_sq += y * y;
@@ -375,38 +339,33 @@ pub fn channel_argmax_agreement(
         (outer, channels, inner)
     };
 
-    let va = a.to_f64_vec();
-    let vb = b.to_f64_vec();
-    let mut same = 0usize;
-    let total = outer * inner;
-
-    for o in 0..outer {
-        let base_o = o * channels * inner;
-        for i in 0..inner {
-            let mut best_a = 0usize;
-            let mut best_a_val = va[base_o + i];
-            let mut best_b = 0usize;
-            let mut best_b_val = vb[base_o + i];
-            for c in 1..channels {
-                let idx = base_o + c * inner + i;
-                let xa = va[idx];
-                let xb = vb[idx];
-                if xa > best_a_val {
-                    best_a_val = xa;
-                    best_a = c;
-                }
-                if xb > best_b_val {
-                    best_b_val = xb;
-                    best_b = c;
-                }
-            }
-            if best_a == best_b {
-                same += 1;
+    let argmax = |tensor: &TensorBuf, start: usize| {
+        let mut best = 0;
+        let mut peak = tensor.value_at(start);
+        for channel in 1..channels {
+            let value = tensor.value_at(start + channel * inner);
+            if value > peak {
+                best = channel;
+                peak = value;
             }
         }
+        best
+    };
+    let mut same = 0;
+    for batch in 0..outer {
+        for i in 0..inner {
+            let start = batch * channels * inner + i;
+            same += usize::from(argmax(a, start) == argmax(b, start));
+        }
     }
+    Ok((same, outer * inner))
+}
 
-    Ok((same, total))
+fn zero_tensors(specs: &[TensorSpec]) -> Result<Vec<(String, TensorBuf)>, Error> {
+    specs
+        .iter()
+        .map(|spec| Ok((spec.name.clone(), TensorBuf::zeros(spec)?)))
+        .collect()
 }
 
 fn verify_runtime(
@@ -421,7 +380,6 @@ fn verify_runtime(
         ));
     }
 
-    // Reject caller probe entries referencing functions the backend does not expose.
     for probe_fn in probes.keys() {
         if !functions.iter().any(|f| &f.name == probe_fn) {
             return Err(Error::new(
@@ -434,24 +392,16 @@ fn verify_runtime(
     for func in &functions {
         let spec_probe = probes.get(&func.name);
 
-        let owned_inputs: Vec<(String, TensorBuf)> = match spec_probe.and_then(|p| p.inputs.as_ref())
-        {
-            Some(provided) => provided.clone(),
+        let zeros;
+        let inputs = match spec_probe.and_then(|p| p.inputs.as_ref()) {
+            Some(provided) => provided,
             None => {
-                let mut zeros = Vec::with_capacity(func.inputs.len());
-                for in_spec in &func.inputs {
-                    zeros.push((in_spec.name.clone(), TensorBuf::zeros(in_spec)?));
-                }
-                zeros
+                zeros = zero_tensors(&func.inputs)?;
+                &zeros
             }
         };
-
-        let mut owned_outputs: Vec<(String, TensorBuf)> = Vec::with_capacity(func.outputs.len());
-        for out_spec in &func.outputs {
-            owned_outputs.push((out_spec.name.clone(), TensorBuf::zeros(out_spec)?));
-        }
-
-        let in_views: Vec<(&str, TensorView<'_>)> = owned_inputs
+        let mut owned_outputs = zero_tensors(&func.outputs)?;
+        let in_views: Vec<(&str, TensorView<'_>)> = inputs
             .iter()
             .map(|(name, buf)| (name.as_str(), buf.as_view()))
             .collect();
@@ -533,7 +483,11 @@ fn open_ane_direct(
     Ok(Box::new(rt))
 }
 
-#[cfg(all(not(feature = "ane-direct"), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    not(feature = "ane-direct"),
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
 fn open_ane_direct(
     _model_dir: &Path,
     _config: &AneDirectConfig,

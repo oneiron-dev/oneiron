@@ -16,7 +16,7 @@ use plist::{Dictionary, Value};
 
 use crate::ane::layout::SurfaceLayout;
 use crate::error::{Error, ErrorCode};
-use crate::types::DType;
+use crate::types::{DType, Port};
 
 /// Parsed description of one input or output port in a procedure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,49 +120,27 @@ pub fn parse_ane_attributes(plist_bytes: &[u8]) -> Result<AneModelAttributes, Er
             proc_symbol_indices.get(&proc_id).ok_or_else(|| {
                 Error::new(
                     ErrorCode::AttributeParse,
-                    format!(
-                        "procedure {name:?} (id {proc_id}) missing from ANEFModelProcedures"
-                    ),
+                    format!("procedure {name:?} (id {proc_id}) missing from ANEFModelProcedures"),
                 )
             })?;
 
         let raw_inputs = req_array(net, "LiveInputList")?;
         let raw_outputs = req_array(net, "LiveOutputList")?;
 
-        let mut inputs = Vec::with_capacity(raw_inputs.len());
-        for (j, port_val) in raw_inputs.iter().enumerate() {
-            let port_dict = port_val.as_dictionary().ok_or_else(|| {
-                Error::new(
-                    ErrorCode::AttributeParse,
-                    format!("procedure {name:?} LiveInputList[{j}] is not a dictionary"),
-                )
-            })?;
-            inputs.push(parse_port(
-                &name,
-                port_dict,
-                own_in_indices,
-                &global_in_syms,
-                false,
-            )?);
-        }
-
-        let mut outputs = Vec::with_capacity(raw_outputs.len());
-        for (j, port_val) in raw_outputs.iter().enumerate() {
-            let port_dict = port_val.as_dictionary().ok_or_else(|| {
-                Error::new(
-                    ErrorCode::AttributeParse,
-                    format!("procedure {name:?} LiveOutputList[{j}] is not a dictionary"),
-                )
-            })?;
-            outputs.push(parse_port(
-                &name,
-                port_dict,
-                own_out_indices,
-                &global_out_syms,
-                true,
-            )?);
-        }
-
+        let inputs = parse_ports(
+            &name,
+            Port::Input,
+            raw_inputs,
+            own_in_indices,
+            &global_in_syms,
+        )?;
+        let outputs = parse_ports(
+            &name,
+            Port::Output,
+            raw_outputs,
+            own_out_indices,
+            &global_out_syms,
+        )?;
         procedures.push(AneProcedureSpec {
             name,
             procedure_id: proc_id,
@@ -174,61 +152,63 @@ pub fn parse_ane_attributes(plist_bytes: &[u8]) -> Result<AneModelAttributes, Er
     Ok(AneModelAttributes { procedures })
 }
 
-fn parse_port(
+fn parse_ports(
     proc_name: &str,
-    dict: &Dictionary,
+    port: Port,
+    raw: &[Value],
     own_indices: &[u32],
     global_symbols: &[String],
-    is_output: bool,
-) -> Result<AnePortSpec, Error> {
-    let symbol = req_string(dict, "Symbol")?.to_owned();
-    let type_name = req_string(dict, "Type")?;
-    let dtype = DType::from_ane_type(type_name).ok_or_else(|| {
-        Error::new(
-            ErrorCode::UnsupportedLayout,
-            format!(
-                "procedure {proc_name:?} port {symbol:?} has unknown element type {type_name:?}"
-            ),
-        )
-    })?;
-
-    let batches = req_usize(dict, "Batches")?;
-    let channels = req_usize(dict, "Channels")?;
-    let height = req_usize(dict, "Height")?;
-    let width = req_usize(dict, "Width")?;
-    let depth = req_usize(dict, "Depth")?;
-    let interleave = req_usize(dict, "Interleave")?;
-    let batch_stride = req_usize(dict, "BatchStride")?;
-    let plane_stride = req_usize(dict, "PlaneStride")?;
-    let row_stride = req_usize(dict, "RowStride")?;
-
-    let layout = SurfaceLayout::from_ane_fields(
-        &symbol,
-        dtype,
-        batches,
-        channels,
-        height,
-        width,
-        depth,
-        interleave,
-        batch_stride,
-        plane_stride,
-        row_stride,
-    )?;
-
-    let symbol_index = resolve_procedure_symbol_index(proc_name, own_indices, global_symbols, &symbol)?;
-    let logical_name = if is_output {
-        symbol.strip_suffix("@output").unwrap_or(&symbol).to_owned()
-    } else {
-        symbol.clone()
+) -> Result<Vec<AnePortSpec>, Error> {
+    let list = match port {
+        Port::Input => "LiveInputList",
+        Port::Output => "LiveOutputList",
     };
+    let mut ports = Vec::with_capacity(raw.len());
+    for (index, value) in raw.iter().enumerate() {
+        let dict = value.as_dictionary().ok_or_else(|| {
+            Error::new(
+                ErrorCode::AttributeParse,
+                format!("procedure {proc_name:?} {list}[{index}] is not a dictionary"),
+            )
+        })?;
+        let symbol = req_string(dict, "Symbol")?.to_owned();
+        let type_name = req_string(dict, "Type")?;
+        let dtype = DType::from_ane_type(type_name).ok_or_else(|| {
+            Error::new(
+                ErrorCode::UnsupportedLayout,
+                format!(
+                    "procedure {proc_name:?} port {symbol:?} has unknown element type {type_name:?}"
+                ),
+            )
+        })?;
 
-    Ok(AnePortSpec {
-        symbol,
-        logical_name,
-        symbol_index,
-        layout,
-    })
+        let layout = SurfaceLayout::from_ane_fields(
+            &symbol,
+            dtype,
+            req_usize(dict, "Batches")?,
+            req_usize(dict, "Channels")?,
+            req_usize(dict, "Height")?,
+            req_usize(dict, "Width")?,
+            req_usize(dict, "Depth")?,
+            req_usize(dict, "Interleave")?,
+            req_usize(dict, "BatchStride")?,
+            req_usize(dict, "PlaneStride")?,
+            req_usize(dict, "RowStride")?,
+        )?;
+        let symbol_index =
+            resolve_procedure_symbol_index(proc_name, own_indices, global_symbols, &symbol)?;
+        let logical_name = match port {
+            Port::Input => symbol.clone(),
+            Port::Output => symbol.strip_suffix("@output").unwrap_or(&symbol).to_owned(),
+        };
+        ports.push(AnePortSpec {
+            symbol,
+            logical_name,
+            symbol_index,
+            layout,
+        });
+    }
+    Ok(ports)
 }
 
 /// Resolves `symbol` using ONLY the procedure's own symbol index list.
@@ -259,23 +239,24 @@ fn resolve_procedure_symbol_index(
 }
 
 fn req_dict<'a>(dict: &'a Dictionary, key: &str) -> Result<&'a Dictionary, Error> {
-    dict.get(key)
-        .and_then(Value::as_dictionary)
-        .ok_or_else(|| {
-            Error::new(
-                ErrorCode::AttributeParse,
-                format!("missing or non-dictionary key {key:?}"),
-            )
-        })
+    dict.get(key).and_then(Value::as_dictionary).ok_or_else(|| {
+        Error::new(
+            ErrorCode::AttributeParse,
+            format!("missing or non-dictionary key {key:?}"),
+        )
+    })
 }
 
 fn req_array<'a>(dict: &'a Dictionary, key: &str) -> Result<&'a [Value], Error> {
-    dict.get(key).and_then(Value::as_array).map(Vec::as_slice).ok_or_else(|| {
-        Error::new(
-            ErrorCode::AttributeParse,
-            format!("missing or non-array key {key:?}"),
-        )
-    })
+    dict.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::AttributeParse,
+                format!("missing or non-array key {key:?}"),
+            )
+        })
 }
 
 fn req_string<'a>(dict: &'a Dictionary, key: &str) -> Result<&'a str, Error> {

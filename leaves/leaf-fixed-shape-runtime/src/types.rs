@@ -164,7 +164,7 @@ impl FunctionSpec {
 }
 
 /// Timing and cache report produced when a backend opens a model.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadReport {
     /// Time spent compiling the model in milliseconds (`0.0` when cached or not separately measurable).
     pub compile_ms: f64,
@@ -172,16 +172,6 @@ pub struct LoadReport {
     pub load_ms: f64,
     /// Whether the backend reused an existing compiled artifact (`None` when the backend does not expose cache state).
     pub cached: Option<bool>,
-}
-
-impl Default for LoadReport {
-    fn default() -> Self {
-        Self {
-            compile_ms: 0.0,
-            load_ms: 0.0,
-            cached: None,
-        }
-    }
 }
 
 /// Immutable borrowed dense row-major host tensor buffer.
@@ -230,29 +220,21 @@ impl<'a> TensorView<'a> {
 
     /// Raw native-endian byte representation of this contiguous buffer.
     pub fn as_bytes(&self) -> &'a [u8] {
-        // SAFETY: All supported scalar types (f32, half::f16 which is repr(transparent) over u16,
-        // i32, i16, u16, i8, u8) have no padding bytes or uninitialized bits, and u8 has alignment 1.
-        match *self {
-            Self::F32(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::F16(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::I32(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::I16(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::U16(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::I8(s) => unsafe {
-                std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
-            },
-            Self::U8(s) => s,
+        fn parts<T>(values: &[T]) -> (*const u8, usize) {
+            (values.as_ptr().cast(), size_of_val(values))
         }
+        let (ptr, len) = match *self {
+            Self::F32(s) => parts(s),
+            Self::F16(s) => parts(s),
+            Self::I32(s) => parts(s),
+            Self::I16(s) => parts(s),
+            Self::U16(s) => parts(s),
+            Self::I8(s) => parts(s),
+            Self::U8(s) => return s,
+        };
+        // SAFETY: These scalars (including f16, transparent over u16) have no padding.
+        // The byte count comes from the same slice, borrowed for 'a. u8 has alignment 1.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
     }
 }
 
@@ -302,35 +284,23 @@ impl<'a> TensorMut<'a> {
 
     /// Mutable raw native-endian byte view of this contiguous buffer.
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: Every bit pattern is valid for f32, half::f16 (repr(transparent) over u16),
-        // i32, i16, u16, i8, and u8; none has padding bytes, and u8 has alignment 1.
-        match self {
-            Self::F32(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::F16(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::I32(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::I16(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::U16(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::I8(s) => unsafe {
-                let len = std::mem::size_of_val(&**s);
-                std::slice::from_raw_parts_mut(s.as_mut_ptr().cast::<u8>(), len)
-            },
-            Self::U8(s) => &mut **s,
+        fn parts<T>(values: &mut [T]) -> (*mut u8, usize) {
+            let len = size_of_val(values);
+            (values.as_mut_ptr().cast(), len)
         }
+        let (ptr, len) = match self {
+            Self::F32(s) => parts(s),
+            Self::F16(s) => parts(s),
+            Self::I32(s) => parts(s),
+            Self::I16(s) => parts(s),
+            Self::U16(s) => parts(s),
+            Self::I8(s) => parts(s),
+            Self::U8(s) => return s,
+        };
+        // SAFETY: Every bit pattern is valid for these padding-free scalars, including
+        // f16 (transparent over u16). The view retains exclusive access to exactly
+        // the original slice's bytes for this borrow. u8 has alignment 1.
+        unsafe { std::slice::from_raw_parts_mut(ptr, len) }
     }
 }
 
@@ -391,15 +361,7 @@ impl TensorBuf {
 
     /// Number of elements in this buffer.
     pub fn len(&self) -> usize {
-        match self {
-            Self::F32(v) => v.len(),
-            Self::F16(v) => v.len(),
-            Self::I32(v) => v.len(),
-            Self::I16(v) => v.len(),
-            Self::U16(v) => v.len(),
-            Self::I8(v) => v.len(),
-            Self::U8(v) => v.len(),
-        }
+        self.as_view().len()
     }
 
     /// Whether this buffer is empty.
@@ -444,140 +406,147 @@ impl TensorBuf {
 
     /// Widens every element to `f64` for comparison metrics.
     pub fn to_f64_vec(&self) -> Vec<f64> {
+        (0..self.len()).map(|i| self.value_at(i)).collect()
+    }
+
+    pub(crate) fn value_at(&self, i: usize) -> f64 {
         match self {
-            Self::F32(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::F16(v) => v.iter().map(|&x| f64::from(x.to_f32())).collect(),
-            Self::I32(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::I16(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::U16(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::I8(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Self::U8(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Self::F32(v) => f64::from(v[i]),
+            Self::F16(v) => f64::from(v[i].to_f32()),
+            Self::I32(v) => f64::from(v[i]),
+            Self::I16(v) => f64::from(v[i]),
+            Self::U16(v) => f64::from(v[i]),
+            Self::I8(v) => f64::from(v[i]),
+            Self::U8(v) => f64::from(v[i]),
         }
     }
 }
 
-/// Validates caller inputs against `spec`: every declared input must be provided once with
-/// matching dtype and element count. Returns the index into `inputs` for each declared input.
-pub fn validate_inputs(
-    spec: &FunctionSpec,
-    inputs: &[(&str, TensorView<'_>)],
-) -> Result<Vec<usize>, Error> {
-    let mut matched = vec![None; spec.inputs.len()];
-    for (caller_idx, &(name, view)) in inputs.iter().enumerate() {
-        let Some(pos) = spec.inputs.iter().position(|s| s.name == name) else {
-            return Err(Error::new(
-                ErrorCode::InvalidInput,
-                format!("unknown input {name:?} for function {:?}", spec.name),
-            ));
-        };
-        if matched[pos].is_some() {
-            return Err(Error::new(
-                ErrorCode::InvalidInput,
-                format!("duplicate input {name:?} for function {:?}", spec.name),
-            ));
+#[derive(Clone, Copy)]
+pub(crate) enum Port {
+    Input,
+    Output,
+}
+
+impl Port {
+    pub(crate) fn specs(self, function: &FunctionSpec) -> &[TensorSpec] {
+        match self {
+            Self::Input => &function.inputs,
+            Self::Output => &function.outputs,
         }
-        let expected = &spec.inputs[pos];
-        if view.dtype() != expected.dtype {
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+        }
+    }
+
+    pub(crate) fn invalid(self) -> ErrorCode {
+        match self {
+            Self::Input => ErrorCode::InvalidInput,
+            Self::Output => ErrorCode::InvalidOutput,
+        }
+    }
+}
+
+impl FunctionSpec {
+    fn validate_tensor(
+        &self,
+        port: Port,
+        name: &str,
+        dtype: DType,
+        len: usize,
+        seen: impl FnOnce(usize) -> bool,
+    ) -> Result<usize, Error> {
+        let declarations = port.specs(self);
+        let kind = port.label();
+        let code = port.invalid();
+        let invalid = |issue: &str| {
+            Error::new(
+                code,
+                format!("{issue} {kind} {name:?} for function {:?}", self.name),
+            )
+        };
+        let pos = declarations
+            .iter()
+            .position(|spec| spec.name == name)
+            .ok_or_else(|| invalid("unknown"))?;
+        if seen(pos) {
+            return Err(invalid("duplicate"));
+        }
+        let expected = &declarations[pos];
+        if dtype != expected.dtype {
             return Err(Error::new(
-                ErrorCode::InvalidInput,
+                code,
                 format!(
-                    "input {name:?} of {:?} expects {}, got {}",
-                    spec.name,
-                    expected.dtype,
-                    view.dtype()
+                    "{kind} {name:?} of {:?} expects {}, got {dtype}",
+                    self.name, expected.dtype
                 ),
             ));
         }
         let expected_len = expected.element_count().ok_or_else(|| {
             Error::new(
                 ErrorCode::UnsupportedLayout,
-                format!("invalid declared shape for input {name:?}"),
+                format!("invalid declared shape for {kind} {name:?}"),
             )
         })?;
-        if view.len() != expected_len {
+        if len != expected_len {
             return Err(Error::new(
-                ErrorCode::InvalidInput,
+                code,
                 format!(
-                    "input {name:?} of {:?} expects {expected_len} elements ({:?}), got {}",
-                    spec.name,
-                    expected.shape,
-                    view.len()
+                    "{kind} {name:?} of {:?} expects {expected_len} elements ({:?}), got {len}",
+                    self.name, expected.shape
                 ),
             ));
         }
-        matched[pos] = Some(caller_idx);
+        Ok(pos)
     }
-    let mut order = Vec::with_capacity(spec.inputs.len());
-    for (pos, idx) in matched.into_iter().enumerate() {
-        match idx {
-            Some(caller_idx) => order.push(caller_idx),
-            None => {
-                return Err(Error::new(
+}
+
+/// Inputs are required exactly once. Return caller indices in declaration order.
+pub fn validate_inputs(
+    spec: &FunctionSpec,
+    inputs: &[(&str, TensorView<'_>)],
+) -> Result<Vec<usize>, Error> {
+    let mut order = vec![None; spec.inputs.len()];
+    for (index, &(name, view)) in inputs.iter().enumerate() {
+        let pos = spec.validate_tensor(Port::Input, name, view.dtype(), view.len(), |i| {
+            order[i].is_some()
+        })?;
+        order[pos] = Some(index);
+    }
+    order
+        .into_iter()
+        .zip(&spec.inputs)
+        .map(|(index, input)| {
+            index.ok_or_else(|| {
+                Error::new(
                     ErrorCode::InvalidInput,
                     format!(
                         "missing input {:?} for function {:?}",
-                        spec.inputs[pos].name, spec.name
+                        input.name, spec.name
                     ),
-                ));
-            }
-        }
-    }
-    Ok(order)
+                )
+            })
+        })
+        .collect()
 }
 
-/// Validates caller outputs against `spec`: every requested output must exist, appear at most
-/// once, and match the declared dtype and element count. Returns the index into `spec.outputs`
-/// for each caller output entry.
+/// Outputs may be omitted. Return declaration indices in the caller's order.
 pub fn validate_outputs(
     spec: &FunctionSpec,
     outputs: &[(&str, TensorMut<'_>)],
 ) -> Result<Vec<usize>, Error> {
     let mut seen = vec![false; spec.outputs.len()];
-    let mut spec_indices = Vec::with_capacity(outputs.len());
-    for (name, buf) in outputs {
-        let Some(pos) = spec.outputs.iter().position(|s| s.name == *name) else {
-            return Err(Error::new(
-                ErrorCode::InvalidOutput,
-                format!("unknown output {name:?} for function {:?}", spec.name),
-            ));
-        };
-        if seen[pos] {
-            return Err(Error::new(
-                ErrorCode::InvalidOutput,
-                format!("duplicate output {name:?} for function {:?}", spec.name),
-            ));
-        }
-        seen[pos] = true;
-        let expected = &spec.outputs[pos];
-        if buf.dtype() != expected.dtype {
-            return Err(Error::new(
-                ErrorCode::InvalidOutput,
-                format!(
-                    "output {name:?} of {:?} expects {}, got {}",
-                    spec.name,
-                    expected.dtype,
-                    buf.dtype()
-                ),
-            ));
-        }
-        let expected_len = expected.element_count().ok_or_else(|| {
-            Error::new(
-                ErrorCode::UnsupportedLayout,
-                format!("invalid declared shape for output {name:?}"),
-            )
-        })?;
-        if buf.len() != expected_len {
-            return Err(Error::new(
-                ErrorCode::InvalidOutput,
-                format!(
-                    "output {name:?} of {:?} expects {expected_len} elements ({:?}), got {}",
-                    spec.name,
-                    expected.shape,
-                    buf.len()
-                ),
-            ));
-        }
-        spec_indices.push(pos);
-    }
-    Ok(spec_indices)
+    outputs
+        .iter()
+        .map(|(name, buf)| {
+            let pos =
+                spec.validate_tensor(Port::Output, name, buf.dtype(), buf.len(), |i| seen[i])?;
+            seen[pos] = true;
+            Ok(pos)
+        })
+        .collect()
 }
