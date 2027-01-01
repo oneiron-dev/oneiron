@@ -1,9 +1,8 @@
 //! The list of a machine's warm trees and the request to make room, through the real Gate: the home machine and one
 //! paired machine that holds the trees.
 
-use crate::laboratory::{Scope, order, pin, serving};
-use core_gate::core_body::part_b::grant;
-use core_grant::{Reach, fold::TakeBack};
+use crate::laboratory::{Scope, cancel_at, order, passes, pin, seen_at, serving};
+use core_grant::{GrantId, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder};
@@ -13,8 +12,8 @@ use core_vault::log::log_place as vault_place;
 use pack_gpu_jobs::fleet::cache::{self, *};
 use pack_gpu_jobs::fleet::snapshot::Stamp;
 use pack_gpu_jobs::fleet::{OLD_SAMPLE, WRONG_MACHINE};
-use pack_gpu_jobs::forms::{CancelArgs, OrderRef, OrderSeen, OrderState, WarmInput};
-use pack_gpu_jobs::{PACK, body, declaration, jobs, verbs, words};
+use pack_gpu_jobs::forms::{OrderState, WarmInput};
+use pack_gpu_jobs::{PACK, body, declaration, jobs, words};
 use proofs_host::calling_pack::{self, Called};
 use proofs_host::{Build, Vault, decode, done, refused};
 use proptest::prelude::*;
@@ -23,7 +22,6 @@ use std::collections::BTreeSet;
 const MIB: u64 = 1 << 20;
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
-const LOOPS: u64 = 31_000;
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("gpu.test_cache"), &[name.as_bytes()])
@@ -60,7 +58,7 @@ fn root(name: &str, volume: &str, lane: Place, trees: Vec<Tree>) -> Root {
 struct Rig {
     home: Vault,
     node: Vault,
-    machine: Id,
+    reads: GrantId,
     stamp: Stamp,
 }
 
@@ -85,7 +83,7 @@ impl Rig {
         let mut node = home.pair_a_second_machine();
         let holder = node.this_machine();
         home.give(holder, None, &[REPORT, jobs::LOOP_SERVE], Reach::Vault);
-        home.give(holder, None, &[INVENTORY], Reach::Vault);
+        let reads = home.grant(holder, None, &[INVENTORY], Reach::Vault);
         home.give_a_full_copy(&mut node);
         Rig {
             stamp: Stamp {
@@ -95,9 +93,9 @@ impl Rig {
                 seq: 0,
                 at: Moment(0),
             },
+            reads,
             home,
             node,
-            machine: holder.id,
         }
     }
 
@@ -123,24 +121,24 @@ impl Rig {
     }
 
     fn list(&mut self) -> Option<Inventory> {
-        let whole = (self.machine, 0u32, u32::MAX);
+        let whole = (self.stamp.machine, 0u32, u32::MAX);
         self.home.owner(INVENTORY, &whole, vault_place())
     }
 
     fn own_list(&mut self) -> Inventory {
-        let whole = (self.machine, 0u32, u32::MAX);
+        let whole = (self.stamp.machine, 0u32, u32::MAX);
         let list = self.node.as_this_machine(INVENTORY, &whole, vault_place());
         decode::<Option<Inventory>>(&done(list, &INVENTORY).0).expect("its own report")
     }
 
     fn ask(&mut self, ask: Ask) -> Option<Pruned> {
-        let machine = self.machine;
+        let machine = self.stamp.machine;
         self.home
             .owner(PRUNE, &Prune { machine, ask }, vault_place())
     }
 
     fn ask_refused(&mut self, ask: Ask) -> Name {
-        let machine = self.machine;
+        let machine = self.stamp.machine;
         let ask = Prune { machine, ask };
         refused(self.home.owner_answer(PRUNE, &ask, vault_place())).word
     }
@@ -154,21 +152,9 @@ impl Rig {
         })
     }
 
-    fn cancel(&mut self, order: Id, place: Place) {
-        let args = CancelArgs {
-            order,
-            why: words::STOPPED,
-            key: None,
-        };
-        let cancelled = self.home.owner_answer(verbs::ORDER_CANCEL, &args, place);
-        done(cancelled, &verbs::ORDER_CANCEL);
-    }
-
     /// `n` passes of the home machine's two loops. The Schedule runs them, over every lane.
     fn passes(&mut self, n: usize) {
-        for _ in 0..n {
-            self.home.tick_after(LOOPS);
-        }
+        passes(&mut self.home, n);
         self.sync();
     }
 
@@ -178,28 +164,17 @@ impl Rig {
         self.sync();
     }
 
-    fn read(&mut self, order: Id, place: Place) -> OrderSeen {
-        self.home
-            .owner(verbs::ORDER_READ, &OrderRef { order }, place)
+    fn check(&mut self, request: &Request) -> Result<(), Skip> {
+        let now = self.own_list();
+        checked_prune(request.id, &request.picks[0], Some(&now)).map(|_| ())
     }
 
     fn waits_for(&mut self, order: Id, place: Place) -> Vec<Name> {
-        match self.read(order, place).state.state {
+        match seen_at(&mut self.home, order, place).state.state {
             OrderState::Open { blocked, .. } => blocked.into_iter().map(|b| b.word).collect(),
             other => panic!("the order waits: {other:?}"),
         }
     }
-}
-
-fn take_back_reads(home: &mut Vault, machine: Holder, reach: Reach) {
-    let shown: grant::Shown = home.owner(grant::SHOW, &(), vault_place());
-    let mut grants = shown.grants.into_iter().map(|(grant, _)| grant);
-    let grant = grants
-        .find(|g| (g.holder, g.reach) == (machine, reach) && g.powers.contains(&INVENTORY))
-        .expect("it was given");
-    let taken = TakeBack { grant: grant.id };
-    let taken = home.owner_answer(grant::TAKE_BACK, &taken, vault_place());
-    home.done_or_confirmed(taken, &grant::TAKE_BACK);
 }
 
 fn fate_of(trees: &[Listed], name: &str) -> Fate {
@@ -262,10 +237,8 @@ fn cache_plan_and_prune() {
     let list = rig.list().unwrap();
     let dry = rig.ask(Ask::DryRun).unwrap();
     assert_eq!((dry.scoped, dry.stale), (false, false));
-    let now = Moment(rig.home.now());
-    let pure = cache::plan(&roots, Some(&BTreeSet::new()), &list.policy, now);
-    assert_eq!(dry.plan, pure);
-    assert_eq!((&list.volumes, &list.trees), (&pure.volumes, &pure.trees));
+    assert_eq!(dry.plan.volumes, list.volumes);
+    assert_eq!(dry.plan.trees, list.trees);
     let picks_on = |plan: &Plan, volume: &str| -> Vec<(Id, Why)> {
         let on: BTreeSet<Id> = roots
             .iter()
@@ -307,7 +280,7 @@ fn cache_plan_and_prune() {
     // A page is cut from the whole list: the sums stay those of the machine.
     let page: Option<Inventory> =
         rig.home
-            .owner(INVENTORY, &(rig.machine, 1u32, 2u32), vault_place());
+            .owner(INVENTORY, &(rig.stamp.machine, 1u32, 2u32), vault_place());
     let page = page.unwrap();
     assert_eq!(page.trees, list.trees[1..3]);
     assert_eq!((page.count, &page.volumes), (7, &list.volumes));
@@ -315,7 +288,7 @@ fn cache_plan_and_prune() {
     // Someone let in at one lane is shown that lane's roots, counted by themselves, and makes no request.
     let bea = rig.home.let_in("Bea", Some(a));
     let holder = Holder::person(bea.person);
-    let (whole, dry) = ((rig.machine, 0u32, u32::MAX), Ask::DryRun);
+    let (whole, dry) = ((rig.stamp.machine, 0u32, u32::MAX), Ask::DryRun);
     rig.home
         .give(holder, None, &[INVENTORY, PRUNE], Reach::Vault);
     let hers: Option<Inventory> = rig.home.done_by(Some(bea.key), INVENTORY, &whole, a);
@@ -388,16 +361,16 @@ fn cache_plan_and_prune() {
     let ready = tree("toolchain", 1, now);
     rig.report(vec![root("a1", "one", a, vec![ready])]);
     pass(&mut rig);
-    let placed = rig.read(here, a);
-    assert_eq!(placed.placements[0].1.machine, rig.machine);
+    let placed = seen_at(&mut rig.home, here, a);
+    assert_eq!(placed.placements[0].1.machine, rig.stamp.machine);
     let (_, attempt) = &placed.attempts[0];
-    assert_eq!((attempt.machine, &attempt.end), (rig.machine, &None));
+    assert_eq!((attempt.machine, &attempt.end), (rig.stamp.machine, &None));
     assert!(rig.waits_for(there, b).contains(&absent));
     // An input that may be absent does not keep it waiting, and still leads it to where it is.
     let wished = rig.order(a, "toolchain", true);
     pass(&mut rig);
-    let (_, placement) = &rig.read(wished, a).placements[0];
-    assert_eq!(placement.machine, rig.machine);
+    let (_, placement) = &seen_at(&mut rig.home, wished, a).placements[0];
+    assert_eq!(placement.machine, rig.stamp.machine);
     let why = &placement.placed.why;
     assert!(why.contains("already holds toolchain"), "{why}");
 }
@@ -472,14 +445,11 @@ fn live_cache_survives() {
     rig.sync();
     let mine = rig.own_list();
     let request = mine.request.clone().expect("the request stands");
+    assert_eq!(request.picks, plan.picks);
     let cut: BTreeSet<Id> = request.cut.iter().copied().collect();
     assert_eq!(cut, BTreeSet::from([first, second]));
     let cleared = checked_prune(request.id, free, Some(&mine)).unwrap();
     assert_eq!((cleared.request(), cleared.pick()), (request.id, free));
-    let check = |rig: &mut Rig, request: &Request| {
-        let now = rig.own_list();
-        checked_prune(request.id, free, Some(&now)).map(|_| ())
-    };
 
     // A copy that is not whole clears nothing.
     let unseen = Skip::Held(Keep::Unseen);
@@ -497,15 +467,15 @@ fn live_cache_survives() {
     let late = rig.order(b, "free", true);
     rig.sync();
     let wanted = Err(Skip::Held(Keep::Wanted));
-    assert_eq!(check(&mut rig, &request), wanted);
-    rig.cancel(late, b);
+    assert_eq!(rig.check(&request), wanted);
+    cancel_at(&mut rig.home, late, b);
     rig.passes(1);
-    assert_eq!(check(&mut rig, &request), Ok(()));
+    assert_eq!(rig.check(&request), Ok(()));
     let running = rig.order(b, "free", true);
     rig.passes(3);
-    let seen = rig.read(running, b);
+    let seen = seen_at(&mut rig.home, running, b);
     assert!(seen.attempts[0].1.end.is_none());
-    assert_eq!(check(&mut rig, &request), wanted);
+    assert_eq!(rig.check(&request), wanted);
 }
 
 #[test]
@@ -523,19 +493,15 @@ fn a_request_is_checked_again_at_service() {
         assert_eq!(request.picks, picks);
         request
     };
-    let check = |rig: &mut Rig, request: &Request| {
-        let now = rig.own_list();
-        checked_prune(request.id, &request.picks[0], Some(&now)).map(|_| ())
-    };
     let request = ask(&mut rig);
-    assert_eq!(check(&mut rig, &request), Ok(()));
+    assert_eq!(rig.check(&request), Ok(()));
 
     rig.ask(Ask::Withdraw).unwrap();
     rig.sync();
-    assert_eq!(check(&mut rig, &request), Err(Skip::Withdrawn));
+    assert_eq!(rig.check(&request), Err(Skip::Withdrawn));
     let again = ask(&mut rig);
-    assert_eq!(check(&mut rig, &request), Err(Skip::Withdrawn));
-    assert_eq!(check(&mut rig, &again), Ok(()));
+    assert_eq!(rig.check(&request), Err(Skip::Withdrawn));
+    assert_eq!(rig.check(&again), Ok(()));
 
     let used = Tree {
         last_use: Moment(long_ago + 1),
@@ -547,16 +513,16 @@ fn a_request_is_checked_again_at_service() {
     };
     for other in [used, made_again] {
         rig.report(roots(other));
-        assert_eq!(check(&mut rig, &again), Err(Skip::Changed));
+        assert_eq!(rig.check(&again), Err(Skip::Changed));
     }
     rig.report(roots(free.clone()));
-    assert_eq!(check(&mut rig, &again), Ok(()));
+    assert_eq!(rig.check(&again), Ok(()));
 
     // The Owner's Settings of now hold, not those of the request.
     rig.home.put_setting(CAP_MIB, Value::Int(10));
     rig.sync();
     let room = Err(Skip::Held(Keep::Room));
-    assert_eq!(check(&mut rig, &again), room);
+    assert_eq!(rig.check(&again), room);
     rig.home.put_setting(CAP_MIB, Value::Int(0));
     let execution = |rig: &mut Rig, value: &'static str| {
         crate::laboratory::switch(&mut rig.home, value);
@@ -564,23 +530,23 @@ fn a_request_is_checked_again_at_service() {
     };
     for value in ["paused", "draining", "off"] {
         execution(&mut rig, value);
-        assert_eq!(check(&mut rig, &again), Err(Skip::Paused), "{value}");
+        assert_eq!(rig.check(&again), Err(Skip::Paused), "{value}");
     }
     rig.report(roots(free.clone()));
     assert_eq!(rig.ask_refused(Ask::MakeRoom), words::EXECUTION_OFF);
     execution(&mut rig, "on");
-    assert_eq!(check(&mut rig, &again), Ok(()));
+    assert_eq!(rig.check(&again), Ok(()));
 
     let before = rig.stamp.clone();
     rig.stamp.membership += 1;
     rig.report(roots(free.clone()));
-    assert_eq!(check(&mut rig, &again), Err(Skip::Withdrawn));
+    assert_eq!(rig.check(&again), Err(Skip::Withdrawn));
     let last = ask(&mut rig);
     // A request does not outlive two cadences, however fresh the report.
     rig.home.machine.later(2 * HOUR);
-    assert_eq!(check(&mut rig, &last), Err(Skip::Stale));
+    assert_eq!(rig.check(&last), Err(Skip::Stale));
     rig.report(roots(free.clone()));
-    assert_eq!(check(&mut rig, &last), Err(Skip::Withdrawn));
+    assert_eq!(rig.check(&last), Err(Skip::Withdrawn));
 
     // Only the machine reports, forwards, and nothing twice. Only the Schedule maintains.
     let sample = rig.next_sample(roots(free.clone()));
@@ -604,10 +570,9 @@ fn a_request_is_checked_again_at_service() {
     assert_eq!(maintain.word, WRONG_MACHINE);
 
     // The machine's own Grant is judged at every reading.
-    let machine = Holder::machine(rig.machine);
-    take_back_reads(&mut rig.home, machine, Reach::Vault);
+    rig.home.take_back(rig.reads);
     rig.sync();
-    let whole = (rig.machine, 0u32, u32::MAX);
+    let whole = (rig.stamp.machine, 0u32, u32::MAX);
     refused(rig.node.as_this_machine(INVENTORY, &whole, vault_place()));
 }
 

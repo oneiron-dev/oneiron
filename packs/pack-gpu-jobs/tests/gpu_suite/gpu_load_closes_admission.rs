@@ -333,21 +333,15 @@ fn peer_isolation_unincorporated_report_mismatched_generation_and_wait_semantics
     rig.serve_node();
     let mut large = pin("large");
     large.request.memory_mib = 1_000;
-    let large = order_on(&mut rig, &large);
+    let large = crate::laboratory::order(&mut rig.home, &large, world(), |o| {
+        o.limits.machines = vec![node]
+    });
+    rig.place();
     let OrderState::Open { earliest, .. } = rig.state(large) else {
         panic!()
     };
     assert_eq!(earliest, cutoff_at);
     assert_eq!(rig.why(large), [words::MEMORY_BUSY, words::PRESSURE_HIGH]);
-}
-
-fn order_on(rig: &mut Rig, pin: &WorkloadPin) -> Id {
-    let node = rig.node_id;
-    let order = order(&mut rig.home, pin, world(), |o| {
-        o.limits.machines = vec![node]
-    });
-    rig.place();
-    order
 }
 
 /// What a machine's own place holds binds that machine: a delegate's mark there closes it whatever the vault says,
@@ -483,43 +477,37 @@ fn observed<'a>(snapshot: Option<&'a Snapshot>, pending: Option<&'a Sample>) -> 
 fn missing_or_conflicting_readings_need_verified_waivers() {
     use VerifiedMark::{Default, Owner, Unproved};
     let machine = id("card");
-    let defaults = EffectiveMarks::defaults();
     let marks = |high, floor| EffectiveMarks {
         pressure_high_permille: high,
         free_floor_permille: floor,
         stale_after_ms: Default(60_000),
     };
-    let checked = |sample: Option<&Snapshot>, pending: Option<&Sample>, marks| {
-        admission::check(machine, &observed(sample, pending), &marks, Moment(2_000))
-    };
-    let reasons = |sample: Option<&Snapshot>, pending: Option<&Sample>, marks| {
-        checked(sample, pending, marks)
+    let reasons = |snapshot: Option<&Snapshot>, pending: Option<&Sample>, marks| {
+        admission::check(machine, &observed(snapshot, pending), &marks, Moment(2_000))
             .into_iter()
             .map(|b| b.word)
             .collect::<Vec<_>>()
     };
     let limits = marks(Owner(900), Owner(100));
-    let starved = snapshot(Some(1_000), capacity(1_000, 0));
-    for sample in [Some(&starved), None] {
-        assert!(checked(sample, None, defaults).is_empty());
-        assert_eq!(checked(sample, None, limits).len(), 2);
-    }
-    assert_eq!(
-        reasons(None, None, marks(Default(1_000), Default(0))),
-        UNKNOWN
-    );
-    assert_eq!(
-        reasons(None, None, marks(Owner(1_000), Default(100))),
-        [words::FREE_MEMORY_UNKNOWN]
-    );
-    let open = marks(Owner(1_500), Owner(0));
-    assert!(checked(None, None, open).is_empty());
+    let wide = marks(Owner(1_500), Owner(0));
     let stale = EffectiveMarks {
         stale_after_ms: Unproved,
-        ..open
+        ..wide
     };
-    assert_eq!(reasons(None, None, stale), UNKNOWN);
-    assert_eq!(checked(None, None, stale)[0].key, Some(STALE_AFTER_MS));
+    for (marks, expected) in [
+        (marks(Default(1_000), Default(0)), UNKNOWN.to_vec()),
+        (
+            marks(Owner(1_000), Default(100)),
+            vec![words::FREE_MEMORY_UNKNOWN],
+        ),
+        (wide, vec![]),
+        (stale, UNKNOWN.to_vec()),
+    ] {
+        assert_eq!(reasons(None, None, marks), expected);
+    }
+
+    let blocked = admission::check(machine, &observed(None, None), &stale, Moment(2_000));
+    assert_eq!(blocked[0].key, Some(STALE_AFTER_MS));
 
     let total = u64::MAX / 10;
     for (free, expected) in [

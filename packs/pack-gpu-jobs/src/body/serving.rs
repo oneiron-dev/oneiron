@@ -1311,69 +1311,43 @@ fn brought_home(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_pack_api::base::fingerprint::Purpose;
 
-    fn asked_at(started_at: u64) -> AttemptRow {
-        let id = Id::of(Purpose::new("gpu.test_attempt"), &[b"one"]);
-        AttemptRow {
-            phase: AttemptPhase::Asked,
+    #[test]
+    fn an_attempt_whose_launch_was_never_asked_ends_never_started_only_on_the_scopes_word_that_it_does_not_hold_the_key()
+     {
+        let id = crate::fit::fixtures::id("attempt");
+        let row = AttemptRow {
+            phase: AttemptPhase::Unconfirmed,
             key: id,
             machine: id,
             try_number: 1,
             cutoff_at: None,
-            started_at: Moment(started_at),
+            started_at: Moment(70_000),
             end: None,
-            unconfirmed_since: None,
-            launch_not_asked: false,
+            unconfirmed_since: Some(Moment(70_000)),
+            launch_not_asked: true,
             lookup_erred_since: None,
             output_owed_since: None,
             scope_not_known: false,
-        }
-    }
-
-    /// "Never started" is the serving machine's own word, and only on a key whose launch it never asked: the old
-    /// close `StartWindowPassed` after the node's status "absent" on a dispatch its journal never took. A key the
-    /// scope holds after all was launched: the attempt runs, and is no longer one whose launch was not asked.
-    #[test]
-    fn an_attempt_whose_launch_was_never_asked_ends_never_started_only_on_the_scopes_word_that_it_does_not_hold_the_key()
-     {
-        let row = AttemptRow {
-            phase: AttemptPhase::Unconfirmed,
-            unconfirmed_since: Some(Moment(70_000)),
-            launch_not_asked: true,
-            ..asked_at(70_000)
         };
-        let absent = settled(&row, &ScopeState::NotKnown, Moment(100_000), 60_000);
-        assert_eq!(
-            (
-                absent.phase,
-                absent.end.map(|end| (end.cause, end.occupied_ms))
-            ),
-            (AttemptPhase::Ended, Some((words::START_WINDOW_PASSED, 0)))
-        );
-        assert_eq!(
-            settled(&row, &ScopeState::CannotTell, Moment(100_000), 60_000),
-            row,
-            "a scope that cannot tell proves nothing"
-        );
-        let held = settled(
-            &row,
-            &ScopeState::Running { cutoff_at: None },
-            Moment(100_000),
-            60_000,
-        );
+        let observe = |row: &AttemptRow, state| settled(row, &state, Moment(100_000), 60_000);
+        let absent = observe(&row, ScopeState::NotKnown);
+        assert_eq!(absent.phase, AttemptPhase::Ended);
+        let end = absent.end.unwrap();
+        assert_eq!((end.cause, end.occupied_ms), (words::START_WINDOW_PASSED, 0));
+        assert_eq!(observe(&row, ScopeState::CannotTell), row);
+        let held = observe(&row, ScopeState::Running { cutoff_at: None });
         assert_eq!(
             (held.phase, held.launch_not_asked, held.unconfirmed_since),
-            (AttemptPhase::Running, false, None),
-            "the scope holds the key: it was launched"
+            (AttemptPhase::Running, false, None)
         );
         let asked = AttemptRow {
-            phase: AttemptPhase::Unconfirmed,
-            unconfirmed_since: Some(Moment(70_000)),
-            ..asked_at(1_000)
+            started_at: Moment(1_000),
+            launch_not_asked: false,
+            ..row
         };
         assert_eq!(
-            settled(&asked, &ScopeState::NotKnown, Moment(100_000), 60_000).phase,
+            observe(&asked, ScopeState::NotKnown).phase,
             AttemptPhase::Unconfirmed,
             "a launch that was asked is never read as never started"
         );

@@ -168,10 +168,8 @@ impl Lane {
             (o.rent_from, o.cutoff_ms) = (Some(line.0), Some(600_000));
         });
         let args = rent::first(order, account, "", "");
-        let quote: BoxQuote = self.v.owner(verbs::BOX_QUOTE, &args, world());
-        let told = rent::payment(&args, line, quote.amount);
         done(
-            self.v.owner_frame(verbs::BOX_RENT, told, world()),
+            rent::at_quote(&mut self.v, world(), &args, line),
             &verbs::BOX_RENT,
         );
         order

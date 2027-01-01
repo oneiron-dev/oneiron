@@ -218,6 +218,16 @@ pub(crate) mod fixtures {
     pub fn order(request: Request) -> OrderRow {
         OrderRow { workload: id("workload"), request, cutoff_ms: Some(60_000), limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: None, network: NETWORK_NONE, placed_at: Moment(0) }
     }
+    pub fn exclusive_gpu(memory_mib: u64) -> DeviceClaim {
+        DeviceClaim {
+            kind: Name::new("gpu"),
+            count: 1,
+            memory_mib,
+            features: Vec::new(),
+            sharing: Sharing::Exclusive,
+        }
+    }
+
     pub fn gpu(id: &str, memory_mib: u64) -> DeviceFacts {
         DeviceFacts { id: id.into(), kind: Name::new("gpu"), memory_mib, features: Vec::new(), held_by: None, busy_until: None }
     }
@@ -232,7 +242,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::forms::{DeviceClaim, RunningHere, Sharing};
+    use crate::forms::RunningHere;
 
     fn words_of(blocked: &[Blocker]) -> Vec<&str> {
         blocked.iter().map(|b| b.word.as_str()).collect()
@@ -240,16 +250,6 @@ mod tests {
     fn threads(threads: u32) -> Request {
         Request { threads, memory_mib: 1_024, ..Request::default() }
     }
-    fn one_gpu() -> DeviceClaim {
-        DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib: 0,
-            features: Vec::new(),
-            sharing: Sharing::Exclusive,
-        }
-    }
-
     #[test]
     fn switching_execution_off_explains_the_wait_without_losing_other_blockers() {
         let machine = proofs_host::seats::id("machine");
@@ -301,7 +301,7 @@ mod tests {
         offer.facts.running.clear();
         assert!(fit(&order(whole.clone()), &pin(), m, &offer, Moment(0)).is_empty());
         hold(&mut offer, &whole, &[], id("k3"), Some(Moment(100)));
-        let next = order(Request { devices: vec![one_gpu()], ..threads(1) });
+        let next = order(Request { devices: vec![exclusive_gpu(0)], ..threads(1) });
         let words = ["gpu.device_busy", "gpu.threads_busy", "gpu.memory_busy"];
         assert_eq!(words_of(&fit(&next, &pin(), m, &offer, Moment(0))), words);
     }

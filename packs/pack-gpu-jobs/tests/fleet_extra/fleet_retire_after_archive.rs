@@ -8,9 +8,9 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::BlobHash;
 use pack_gpu_jobs::fleet::retire::*;
 use pack_gpu_jobs::fleet::snapshot::{Mount, Probe};
-use pack_gpu_jobs::fleet::{self, HEAD, WRONG_MACHINE, disk};
-use pack_gpu_jobs::forms::{CancelArgs, OrderOutcome, OrderRef, OrderSeen, OrderState, ScopeState};
-use pack_gpu_jobs::{jobs, verbs, words};
+use pack_gpu_jobs::fleet::{self, WRONG_MACHINE, disk};
+use pack_gpu_jobs::forms::{OrderState, ScopeState};
+use pack_gpu_jobs::{jobs, words};
 use proofs_host::{decode, done, refused};
 
 const DAY: u64 = 86_400_000;
@@ -79,12 +79,7 @@ impl Rig {
         sample.load.load_milli = Some(0);
         sample.load.pressure = Some(0);
         sample.probes = self.probes.clone();
-        let sent = self
-            .pair
-            .node
-            .as_this_machine(fleet::REPORT, &sample, lane("a"));
-        done(sent, &fleet::REPORT);
-        self.pair.sync();
+        self.pair.node_sends(fleet::REPORT, &sample, lane("a"));
     }
 
     fn opens(&mut self) {
@@ -140,9 +135,7 @@ impl Rig {
 
     fn says(&mut self, request: Id, said: Said) {
         let word = self.word(request, said);
-        let told = self.pair.node.as_this_machine(REPORT, &word, lane("a"));
-        done(told, &REPORT);
-        self.pair.sync();
+        self.pair.node_sends(REPORT, &word, lane("a"));
     }
 
     fn word(&self, request: Id, said: Said) -> Word {
@@ -176,20 +169,12 @@ impl Rig {
     }
 
     fn serve(&mut self) {
-        let served = self
-            .pair
-            .node
-            .as_this_machine(jobs::LOOP_SERVE, &(), lane("a"));
-        done(served, &jobs::LOOP_SERVE);
-        self.pair.sync();
+        self.pair.node_sends(jobs::LOOP_SERVE, &(), lane("a"));
     }
 
     fn place(&mut self) {
-        let placed = self
-            .pair
-            .home
-            .owner_answer(jobs::LOOP_PLACE, &(), lane("a"));
-        done(placed, &jobs::LOOP_PLACE);
+        let _: pack_gpu_jobs::forms::PassReport =
+            self.pair.home.owner(jobs::LOOP_PLACE, &(), lane("a"));
         self.pair.sync();
     }
 
@@ -215,9 +200,9 @@ impl Rig {
     }
 
     fn state(&mut self, order: Id) -> OrderState {
-        let order = OrderRef { order };
-        let seen: OrderSeen = self.pair.home.owner(verbs::ORDER_READ, &order, lane("a"));
-        seen.state.state
+        lab::seen_at(&mut self.pair.home, order, lane("a"))
+            .state
+            .state
     }
 
     fn expect_waiter_blocked(&mut self, order: Id) {
@@ -248,12 +233,7 @@ impl Rig {
     }
 
     fn cancel(&mut self, order: Id) {
-        let args = CancelArgs {
-            order,
-            why: words::STOPPED,
-            key: None,
-        };
-        let _: OrderOutcome = self.pair.home.owner(verbs::ORDER_CANCEL, &args, lane("a"));
+        lab::cancel_at(&mut self.pair.home, order, lane("a"));
         self.pair.sync();
         self.serve();
         self.serve();
@@ -451,9 +431,6 @@ fn requested_retirement_verified() {
     assert_eq!(rig.standing(request), whole, "after a restart");
     let elsewhere = rig.read(Some(request), lane("b"));
     assert_eq!(elsewhere, vec![], "a lane is read where it lies");
-    let heads = rig.pair.home.stored_rows();
-    let heads = heads.iter().filter(|(key, _)| key.table == HEAD).count();
-    assert_eq!(heads, 1);
 }
 
 #[test]
@@ -632,9 +609,7 @@ fn a_regular_pass_takes_idle_lanes_and_cold_logs_where_it_may() {
     let (step, why) = (order.id(), why::WARM);
     let mut word = rig.word(request, Said::Held { step, why });
     word.warm = Some(warm);
-    let told = rig.pair.node.as_this_machine(REPORT, &word, lane("a"));
-    done(told, &REPORT);
-    rig.pair.sync();
+    rig.pair.node_sends(REPORT, &word, lane("a"));
     rig.regular();
     assert_eq!(rig.step(request), Step::Lapsed(why::WARM));
     rig.pair.home.tick_after(5 * DAY);

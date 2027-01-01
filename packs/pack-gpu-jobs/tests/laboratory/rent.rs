@@ -3,8 +3,8 @@ use super::{RATE, Rented, STAND_IN, Scope, bytes, frame};
 use core_pack_api::{ActInput, base::fingerprint::Id, decls::setting::Value, rows::scope::Place};
 use pack_gpu_jobs::{
     declaration::UNIT_OF_PAYER,
-    forms::{RentArgs, RentState},
-    keys,
+    forms::{BoxQuote, RentArgs, RentState},
+    keys, verbs,
 };
 use proofs_host::{LineId, Unit, UnitClass, Vault};
 
@@ -44,6 +44,16 @@ pub fn payment(args: &RentArgs, line: LineId, amount: u64) -> ActInput {
         amount: Some(amount),
         ..frame(bytes(args))
     }
+}
+
+pub fn at_quote(
+    v: &mut Vault,
+    at: Place,
+    args: &RentArgs,
+    line: LineId,
+) -> core_gate::types::CallAnswer {
+    let quote: BoxQuote = v.owner(verbs::BOX_QUOTE, args, at);
+    v.owner_frame(verbs::BOX_RENT, payment(args, line, quote.amount), at)
 }
 
 impl Scope {

@@ -125,21 +125,15 @@ fn the_lane_with_the_smaller_used_part_of_its_allowance_is_served_first() {
     let [has_it, first, later] = one.two_projects_wait(FAR_AND_NEAR);
     one.waits(later, has_it, ALONE);
     one.waits(first, later, BY_SHARE);
+    // A placing pass run by a person sees the same order as a scheduled one.
+    let _: PassReport = one.vault.owner(jobs::LOOP_PLACE, &(), world());
+    one.waits(first, later, BY_SHARE);
     one.end(has_it, 60);
     assert!(one.runs(later));
     one.waits(first, later, ALONE);
     let why = &seen(&mut one.vault, later).placements[0].1.ranked.why;
     let used = format!("{SHARE_RULE}: its lane has used 1200000 ms of 100000 s; {RANK_RULE}");
     assert!(why.starts_with(&used), "{why}");
-}
-
-/// Guards against a pass that a person calls and that serves first come: the Gate lets it name no place but its own.
-#[test]
-fn a_pass_called_by_hand_serves_the_lanes_by_share_too() {
-    let mut one = OneCard::open();
-    let [_, first, later] = one.two_projects_wait(FAR_AND_NEAR);
-    let _: PassReport = one.vault.owner(jobs::LOOP_PLACE, &(), world());
-    one.waits(first, later, BY_SHARE);
 }
 
 #[test]
@@ -174,50 +168,43 @@ fn an_alone_order_waits_for_an_empty_card_then_holds_it() {
 }
 
 #[test]
-fn with_the_setting_on_first_come_the_order_turns_around() {
-    let mut one = OneCard::open();
-    let first_come = Value::Name(FIRST_COME);
-    one.vault.put_setting(keys::RANK_RULE, first_come);
-    let [has_it, first, later] = one.two_projects_wait(FAR_AND_NEAR);
-    one.waits(first, has_it, ALONE);
-    one.waits(later, first, FIRST_COME);
-    one.end(has_it, 60);
-    assert!(one.runs(first));
-    one.waits(later, first, ALONE);
-}
-
-#[test]
-fn one_lane_with_no_allowance_is_served_as_today() {
-    let mut one = OneCard::open();
-    let [has_it, first, later] = one.two_projects_wait(None);
-    one.waits(first, has_it, ALONE);
-    one.waits(later, first, BY_SHARE);
-    one.end(has_it, 60);
-    assert!(one.runs(first));
-    let why = &seen(&mut one.vault, first).placements[0].1.ranked.why;
-    assert!(why.starts_with(RANK_RULE), "{why}");
-}
-
-#[test]
-fn the_rule_is_one_declaration_a_program_reads() {
-    let rules = declaration().keys.into_iter();
-    let rules: Vec<_> = rules
+fn first_come_and_unmetered_lanes_serve_the_oldest_waiter() {
+    let rules = declaration()
+        .keys
+        .into_iter()
         .filter(|key| key.name.as_str().starts_with("gpu.rank.rule"))
-        .map(|key| (key.name, key.default))
-        .collect();
-    assert_eq!(rules, [(keys::RANK_RULE, Value::Name(BY_SHARE))]);
-
-    let mut one = OneCard::open();
-    let [.., first, later] = one.two_projects_wait(None);
-    for word in [BY_SHARE, FIRST_COME] {
-        if word != BY_SHARE {
-            let value = Value::Name(word.clone());
-            one.vault.put_setting(keys::RANK_RULE, value);
+        .map(|key| (key.name, key.default));
+    assert_eq!(
+        rules.collect::<Vec<_>>(),
+        [(keys::RANK_RULE, Value::Name(BY_SHARE))]
+    );
+    for (allowances, rule) in [
+        (None, BY_SHARE),
+        (FAR_AND_NEAR, FIRST_COME),
+        (None, FIRST_COME),
+    ] {
+        let mut one = OneCard::open();
+        let first_come = Value::Name(FIRST_COME);
+        if allowances.is_some() {
+            one.vault.put_setting(keys::RANK_RULE, first_come.clone());
+        }
+        let [has_it, first, later] = one.two_projects_wait(allowances);
+        if allowances.is_none() && rule == FIRST_COME {
+            one.waits(later, first, BY_SHARE);
+            one.vault.put_setting(keys::RANK_RULE, first_come);
             passes(&mut one.vault, 1);
         }
         let read: ValueInForce = one.vault.owner(READ, &keys::RANK_RULE, log_place());
-        assert_eq!(read.value, Value::Name(word.clone()));
-        one.waits(later, first, word);
+        assert_eq!(read.value, Value::Name(rule.clone()));
+        one.waits(first, has_it, ALONE);
+        one.waits(later, first, rule.clone());
+        one.end(has_it, 60);
+        assert!(one.runs(first));
+        one.waits(later, first, ALONE);
+        if rule == BY_SHARE {
+            let why = &seen(&mut one.vault, first).placements[0].1.ranked.why;
+            assert!(why.starts_with(RANK_RULE), "{why}");
+        }
     }
 }
 

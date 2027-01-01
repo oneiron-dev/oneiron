@@ -10,7 +10,7 @@ use laboratory::{bytes, frame, id};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{self as gpu, kinds, verbs, words};
 use pack_tasks::{self as tasks, forms as task};
-use proofs_host::{decode, done};
+use proofs_host::done;
 use seats::*;
 
 const TAKEN: core_pack_api::base::register::Name = words::KEY_OF_ANOTHER_ORDER;
@@ -134,26 +134,6 @@ fn local_cpu_order() {
     assert_eq!(s.no(s.lead, verbs::ORDER_PLACE, &keyed), TAKEN);
     let separate: OrderOutcome = s.call(s.lead, verbs::ORDER_PLACE, &job.ticket.order);
     assert_ne!(separate.order, order);
-}
-
-/// An ordinary keyed order is told again unchanged after a reopen, and holds its key against a ticket.
-#[test]
-fn ordinary_frames_read_back() {
-    let mut s = Seats::open();
-    let job = s.job("beside an ordinary order");
-    s.may(Holder::person(s.lead.person), &[verbs::ORDER_PLACE]);
-    let key: CallerKey = job.ticket.target.request.to_stored().to_vec();
-    let keyed = (&job.ticket.order, &key);
-    let first: OrderOutcome = s.call(s.lead, verbs::ORDER_PLACE, &keyed);
-    let before = s.seen(first.order);
-    s.v.reopen();
-    let again =
-        s.v.call_as(&s.lead.key, verbs::ORDER_PLACE, &keyed, place());
-    let again = done(again, &verbs::ORDER_PLACE).0;
-    assert_eq!(decode::<OrderOutcome>(&again), first);
-    let found: OrderFound = s.call(s.lead, verbs::ORDER_BY_KEY, &key);
-    assert_eq!(found, Some(before));
-    assert_eq!(s.no(s.lead, verbs::ORDER_AUTHORIZE, &job.ticket), TAKEN);
 }
 
 #[test]

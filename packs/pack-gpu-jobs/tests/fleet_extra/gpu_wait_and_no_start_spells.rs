@@ -87,6 +87,12 @@ fn waiting_order_has_one_crossing() {
     v.reopen();
     assert_eq!(history(&mut v, first), crossed);
 
+    for tail in [&b""[..], waits::TAG] {
+        let query = ask(first, tail);
+        check_form(names::ORDER_QUERY, &query.args);
+        let read = v.owner_frame(verbs::ORDER_READ, query, world());
+        check_form(names::ORDER_SEEN, &done(read, &verbs::ORDER_READ).0);
+    }
     for tail in [&b"wai"[..], b"waitt", b"WAIT", b"\0", b"wait\0"] {
         let refusal = refused(v.owner_frame(verbs::ORDER_READ, ask(first, tail), world()));
         assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{tail:?}");
@@ -178,38 +184,6 @@ fn quiet_queue_survives_turnover() {
         (1, 0),
         "at zero at the first look"
     );
-}
-
-/// The two answers of the one verb read as the one form its declaration names.
-#[test]
-fn walked_order_forms_round_trip_both_gate_answers() {
-    struct RoundTrip(Vec<(core_pack_api::base::register::Name, Vec<u8>)>, usize);
-    impl core_pack_api::FormWalker for RoundTrip {
-        fn bytes(&mut self, _: core_pack_api::base::register::Name) {}
-        fn form<T: serde::Serialize + serde::de::DeserializeOwned + 'static>(
-            &mut self,
-            name: core_pack_api::base::register::Name,
-        ) {
-            for (_, told) in self.0.iter().filter(|(own, _)| *own == name) {
-                assert_eq!(&bytes(&decode::<T>(told)), told);
-                self.1 += 1;
-            }
-        }
-    }
-    let (mut v, _) = vault(false, None);
-    mark(&mut v, 0);
-    let (order, _) = queued(&mut v);
-    passes(&mut v, 1);
-    let mut told = Vec::new();
-    for tail in [&b""[..], waits::TAG] {
-        let ask = ask(order, tail);
-        told.push((names::ORDER_QUERY, ask.args.clone()));
-        let read = v.owner_frame(verbs::ORDER_READ, ask, world());
-        told.push((names::ORDER_SEEN, done(read, &verbs::ORDER_READ).0));
-    }
-    let mut check = RoundTrip(told, 0);
-    walk(&mut check);
-    assert_eq!(check.1, 4);
 }
 
 /// An erased order is in no history row at once, and in no cursor after the next pass; who waited beside it keeps

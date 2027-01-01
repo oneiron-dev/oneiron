@@ -134,10 +134,16 @@ impl Rig {
         let ask = DrainedAsk {
             targets: vec![target],
         };
-        let answer = self.home.call_as(&who.key, DRAINED, &ask, at);
-        let mut seen: DrainedSeen = decode(&done(answer, &DRAINED).0);
+        let mut seen: DrainedSeen = self.home.done_by(Some(who.key), DRAINED, &ask, at);
         assert_eq!(seen.entries.len(), 1);
         seen.entries.pop().unwrap()
+    }
+
+    fn serve_and_launch(&mut self) -> Vec<Id> {
+        self.serve_node();
+        self.place();
+        self.serve_node();
+        self.scope.asked("launch", self.node_id)
     }
 
     fn report_mount(&mut self) {
@@ -163,11 +169,7 @@ impl Rig {
             elapsed_ms: 5,
             result: Some(reading(1000, 900)),
         });
-        done(
-            self.node.as_this_machine(fleet::REPORT, &sample, world()),
-            &fleet::REPORT,
-        );
-        self.sync();
+        self.node_sends(fleet::REPORT, &sample, world());
         self.home
             .put_setting(fleet::STALE_AFTER_MS, Value::Int(3_600_000));
         self.advance(2_000);
@@ -206,8 +208,7 @@ fn pause_and_resume_seen() {
     }
 
     r.report_mount();
-    let answer = r.home.call_as(&bob.key, SWITCH, &on, log_place());
-    let pending: SwitchStatus = decode(&done(answer, &SWITCH).0);
+    let pending: SwitchStatus = r.home.done_by(Some(bob.key), SWITCH, &on, log_place());
     assert_eq!(
         (pending.mode, &pending.reason, pending.acked),
         (On, &None, false)
@@ -219,10 +220,7 @@ fn pause_and_resume_seen() {
     assert!(r.scope.asked("launch", node).is_empty());
 
     let rev = r.acknowledge(&pending);
-    r.serve_node();
-    r.place();
-    r.serve_node();
-    let launches = r.scope.asked("launch", node);
+    let launches = r.serve_and_launch();
     assert_eq!(launches.len(), 1);
 
     let mut pause = switch(node, Paused, None);
@@ -271,10 +269,7 @@ fn pause_and_resume_seen() {
     r.place();
     assert!(matches!(r.state(second), OrderState::Open { .. }));
     r.acknowledge(&pending);
-    r.serve_node();
-    r.place();
-    r.serve_node();
-    assert_eq!(r.scope.asked("launch", node).len(), 2);
+    assert_eq!(r.serve_and_launch().len(), 2);
 
     r.scope.tell(node, |f| f.ready = false);
     r.serve_node();
@@ -346,10 +341,8 @@ impl Rig {
             o.cutoff_ms = Some(600_000);
         });
         let rent = rent::first(order, account, "small", "us");
-        let quote: BoxQuote = self.home.owner(verbs::BOX_QUOTE, &rent, world());
         self.scope.known().next_box = Some(rent::up("box-res", Some(self.node_id)));
-        let ask = rent::payment(&rent, line, quote.amount);
-        let answer = self.home.owner_frame(verbs::BOX_RENT, ask, world());
+        let answer = rent::at_quote(&mut self.home, world(), &rent, line);
         self.home.done_or_confirmed(answer, &verbs::BOX_RENT);
         let query = boxes::HistoryAsk {
             since: None,
@@ -435,10 +428,7 @@ fn clear_matches_incident() {
     );
     r.advance(5_000);
     let cleared = r.clear(&clear);
-    r.serve_node();
-    r.place();
-    r.serve_node();
-    assert_eq!(r.scope.asked("launch", node).len(), 1);
+    assert_eq!(r.serve_and_launch().len(), 1);
 
     r.advance(10_000);
     let second = r.trip();
@@ -474,8 +464,7 @@ fn paired_machine_role_launch_under_rule_a() {
     let bob = r.operator();
     let mut on = switch(r.node_id, On, None);
     on.reason = Some("enable training lane".into());
-    let answer = r.home.call_as(&bob.key, SWITCH, &on, log_place());
-    let req = decode(&done(answer, &SWITCH).0);
+    let req = r.home.done_by(Some(bob.key), SWITCH, &on, log_place());
     let rev = r.acknowledge(&req);
     r.serve_node();
     let admission = r.admission();

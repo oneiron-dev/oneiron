@@ -3,7 +3,7 @@
 use super::law::{Fit, Offer, Sight, Waiter, fits, share_out};
 use super::*;
 use crate::fit::fixtures;
-use crate::forms::{DeviceClaim, REQUIRE_DEFAULT, Request, Sharing, WorkloadPin};
+use crate::forms::{REQUIRE_DEFAULT, Request, WorkloadPin};
 use crate::scope_bounds::MINIMUM_CONTRACT;
 use core_pack_api::base::fingerprint::Purpose;
 use proptest::prelude::*;
@@ -356,13 +356,7 @@ fn pin() -> WorkloadPin {
             threads: 2,
             memory_mib: 1_024,
             disk_mib: 512,
-            devices: vec![DeviceClaim {
-                kind: Name::new("gpu"),
-                count: 1,
-                memory_mib: 8_192,
-                features: Vec::new(),
-                sharing: Sharing::Exclusive,
-            }],
+            devices: vec![fixtures::exclusive_gpu(8_192)],
             tools: vec![Tool {
                 name: "tool".into(),
                 version: String::new(),

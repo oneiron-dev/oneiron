@@ -1,7 +1,7 @@
 //! Rental history and cooldowns through the pack's own verbs.
 use crate::laboratory::{
     BOX as RENTAL, Backend, STAND_IN as PROVIDER, bytes, end as ended, facts, frame, id, named,
-    order_of, passes, pin as workload_pin, rent, serving, switch,
+    order_of, passes, pin as workload_pin, rent, seen_at, serving, switch,
 };
 use crate::seats::{Seats, denied, place};
 use core_gate::types::CallAnswer;
@@ -22,7 +22,7 @@ use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{self as gpu, jobs, kinds, ports, verbs, words};
 use pack_notes as notes;
 use pack_tasks as tasks;
-use proofs_host::{Build, LineId, Vault, decode, done, refused};
+use proofs_host::{LineId, Vault, decode, done, refused};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -234,17 +234,8 @@ fn open() -> (Vault, Arc<Mutex<Outside>>, LineId, [Id; 2]) {
     let ops = [
         "tell", "describe", "look_up", "launch", "quote", "up", "box", "down",
     ];
-    let (stand_in, body) = named(PROVIDER, outside.clone(), &ops, &[LINE_DOWN]);
-    let build = Build::default()
-        .with_pack(tasks::declaration(), tasks::body())
-        .with_pack(notes::declaration(), notes::body())
-        .with_pack(gpu::declaration(), gpu::body())
-        .with_pack(stand_in.clone(), body);
-    let mut v = Vault::open(build);
-    v.install(&tasks::declaration());
-    v.install(&notes::declaration());
-    v.install(&gpu::declaration());
-    v.install(&stand_in);
+    let provider = named(PROVIDER, outside.clone(), &ops, &[LINE_DOWN]);
+    let mut v = super::installed(super::without_talk(provider));
     v.never_ask_for_reversible_work();
     let line = rent::line(&mut v, place(), 10_000_000);
     let accounts = [id("near"), id("far")];
@@ -277,14 +268,12 @@ fn order(v: &mut Vault, workload: Id, rent_from: Option<LineId>) -> Id {
 }
 
 fn read(v: &mut Vault, order: Id) -> OrderSeen {
-    v.owner(verbs::ORDER_READ, &OrderRef { order }, place())
+    seen_at(v, order, place())
 }
 
 fn rent(v: &mut Vault, line: LineId, order: Id, account: Id) -> CallAnswer {
     let args = rent::first(order, account, "one", "here");
-    let quote: BoxQuote = v.owner(verbs::BOX_QUOTE, &args, place());
-    let frame = rent::payment(&args, line, quote.amount);
-    v.owner_frame(verbs::BOX_RENT, frame, place())
+    rent::at_quote(v, place(), &args, line)
 }
 
 fn rented(answer: CallAnswer) -> Id {

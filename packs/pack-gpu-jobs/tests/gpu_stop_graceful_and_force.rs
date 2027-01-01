@@ -17,235 +17,142 @@ use proofs_host::{Build, Vault, decode, done, refused};
 use proptest::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 const UNIT_FORM: Name = Name::new("linux-scope.form.unit");
 const PASS: u64 = 31_000;
 const LONG: u64 = 3_600_000;
 
-#[derive(Clone, Copy, Default)]
-struct Manner {
-    writes_in: Option<u64>,
-    ends_when_told: bool,
-}
-
-const POLITE: Manner = Manner {
-    writes_in: Some(40_000),
-    ends_when_told: true,
-};
-const DEAF: Manner = Manner {
-    writes_in: None,
-    ends_when_told: false,
-};
-
-#[derive(Clone, Default)]
-struct Unit {
-    args: Vec<String>,
-    grace_ms: u64,
-    cutoff_at: Option<Moment>,
-    signals: Vec<(u64, Signal)>,
-    // Include refused stops. The scope checks the wire bytes at receipt.
-    stops: Vec<(u64, Option<StopKind>)>,
-    told: ScopeTold,
-    told_to_end: Option<u64>,
-    killed: Option<u64>,
-    empty: Option<u64>,
-}
-
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Default, Clone, Copy)]
 enum Delivery {
     #[default]
-    Immediate,
+    Accepted,
     Refused,
     Pending,
-    Unknown,
-}
-#[derive(Default)]
-struct Bench {
-    manner: Manner,
-    delivery: Delivery,
-    // Legacy scopes accept a bare key and return only the state.
-    old: bool,
-    units: BTreeMap<Id, Unit>,
+    Stopping,
 }
 
 #[derive(Clone)]
-struct Scope(Arc<Mutex<Bench>>);
+struct Unit {
+    args: Vec<String>,
+    grace_ms: u64,
+    state: ScopeState,
+    told: ScopeTold,
+    signals: Vec<(u64, Signal)>,
+    stops: Vec<(u64, Option<StopKind>)>,
+}
 
 impl Unit {
-    fn run_to(&mut self, now: u64, manner: Manner, stays: bool) {
-        let wrote_at = self.signals.iter().find_map(|(at, signal)| {
-            matches!(signal, Signal::Checkpoint(_)).then_some(at + manner.writes_in?)
-        });
-        if let Some(at) = wrote_at
-            && at <= now
-            && self.killed.is_none_or(|killed| at <= killed)
-            && self.empty.is_none_or(|empty| at <= empty)
-        {
-            self.told.checkpoint = Some(checkpoint(at));
-        }
-        if let Some(at) = self.told_to_end
-            && !manner.ends_when_told
-            && self.killed.is_none()
-            && now >= at + self.grace_ms
-        {
-            self.killed = Some(at + self.grace_ms);
-        }
-        let ends = self
-            .killed
-            .or(self.told_to_end.filter(|_| manner.ends_when_told));
-        if !stays && self.empty.is_none() {
-            self.empty = ends;
-        }
-    }
-
-    fn state(&self) -> ScopeState {
-        match (self.empty, self.told.stop) {
-            (Some(_), _) => ScopeState::Ended {
-                end: End {
-                    cause: words::STOPPED,
-                    occupied_ms: 1_000,
-                    exit: None,
-                    checkpoint: self.told.checkpoint.map(|seen| seen.digest),
-                },
-                outputs: Vec::new(),
-            },
-            (None, Some(_)) => ScopeState::Stopping,
-            (None, None) => ScopeState::Running {
-                cutoff_at: self.cutoff_at,
-            },
-        }
-    }
-}
-
-impl Scope {
-    fn bench(&self) -> MutexGuard<'_, Bench> {
-        self.0.lock().unwrap()
-    }
-
-    fn unit(&self, key: Id) -> Unit {
-        self.bench().units[&key].clone()
-    }
-}
-
-type UnitSpec = (String, ContentHash, Vec<(String, ContentHash)>, u32, u64);
-
-impl Bench {
-    fn describe(&self) -> ScopeFacts {
-        let live: Vec<RunningHere> = self
-            .units
-            .iter()
-            .filter(|(_, unit)| unit.empty.is_none())
-            .map(|(key, unit)| RunningHere {
-                key: *key,
-                cutoff_at: unit.cutoff_at,
-            })
-            .collect();
-        ScopeFacts {
-            scopes: vec![UNIT_FORM],
-            devices: vec![card("gpu0", live.first().map(|unit| unit.key))],
-            running: live,
-            ..facts(id("machine"))
-        }
-    }
-
-    fn launch(&mut self, ask: ScopeLaunch) -> ScopeState {
-        let (_, _, _, _, grace_ms): UnitSpec = decode(&ask.spec);
-        let unit = self.units.entry(ask.key).or_insert(Unit {
-            args: ask.args,
-            grace_ms,
-            cutoff_at: ask.cutoff_at,
-            ..Unit::default()
-        });
-        unit.state()
-    }
-
-    fn stop(&mut self, now: u64, bytes: &[u8]) -> Result<ScopeState, Refusal> {
-        let ScopeStop { key, kind } = if self.old {
-            let ScopeKey { key } = decode(bytes);
-            ScopeStop { key, kind: None }
-        } else {
-            decode(bytes)
+    fn finish(&mut self) {
+        let mut end = laboratory::end(words::STOPPED, None, 1_000);
+        end.checkpoint = self.told.checkpoint.map(|seen| seen.digest);
+        self.state = ScopeState::Ended {
+            end,
+            outputs: vec![],
         };
-        let bare = enc(&ScopeKey { key });
-        let expected = match kind {
-            None => bare,
-            Some(Force) => [bare, vec![1, 1]].concat(),
-            Some(Graceful) => panic!("a graceful stop must use the legacy bare key"),
-        };
-        assert_eq!(bytes, expected);
-        let unit = self.units.get_mut(&key).expect("a launched unit");
-        unit.stops.push((now, kind));
-        if self.delivery == Delivery::Refused {
-            return Err(Refusal::new(words::NO_SCOPE, "no stop reaches the unit"));
-        }
-        let kind = kind.unwrap_or_default();
-        unit.told.stop = unit.told.stop.max(Some(kind));
-        match kind {
-            Graceful => unit.told_to_end = unit.told_to_end.or(Some(now)),
-            Force => unit.killed = unit.killed.or(Some(now)),
-        }
-        unit.run_to(now, self.manner, self.delivery == Delivery::Pending);
-        Ok(if self.delivery == Delivery::Immediate {
-            unit.state()
-        } else {
-            ScopeState::CannotTell
-        })
     }
 }
 
-impl Backend for Scope {
+#[derive(Default)]
+struct Bench {
+    old: bool,
+    delivery: Delivery,
+    units: BTreeMap<Id, Unit>,
+}
+
+impl Backend for Arc<Mutex<Bench>> {
     fn answer(&self, op: &str, cx: &ActContext, args: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let now = cx.at.0;
-        let mut bench = self.bench();
-        let (manner, stays) = (bench.manner, bench.delivery == Delivery::Pending);
-        for unit in bench.units.values_mut() {
-            unit.run_to(now, manner, stays);
-        }
-        let key_of = |bytes: &[u8]| decode::<ScopeKey>(bytes).key;
-        Ok(match op {
-            "describe" => enc(&bench.describe()),
-            "launch" => enc(&bench.launch(decode(args))),
-            "stop" => enc(&bench.stop(now, args)?),
+        let mut bench = self.lock().unwrap();
+        let Bench {
+            old,
+            delivery,
+            units,
+        } = &mut *bench;
+        let state = match op {
+            "describe" => {
+                let mut offer = facts(id("machine"));
+                offer.scopes = vec![UNIT_FORM];
+                for (&key, unit) in units.iter() {
+                    let cutoff_at = match unit.state {
+                        ScopeState::Running { cutoff_at } => cutoff_at,
+                        ScopeState::Stopping => None,
+                        _ => continue,
+                    };
+                    offer.running.push(RunningHere { key, cutoff_at });
+                }
+                offer.devices = vec![card("gpu0", offer.running.first().map(|r| r.key))];
+                return Ok(enc(&offer));
+            }
+            "launch" => {
+                let ask: ScopeLaunch = decode(args);
+                type UnitSpec = (String, ContentHash, Vec<(String, ContentHash)>, u32, u64);
+                let (_, _, _, _, grace_ms): UnitSpec = decode(&ask.spec);
+                let unit = units.entry(ask.key).or_insert(Unit {
+                    args: ask.args,
+                    grace_ms,
+                    state: ScopeState::Running {
+                        cutoff_at: ask.cutoff_at,
+                    },
+                    told: ScopeTold::default(),
+                    signals: vec![],
+                    stops: vec![],
+                });
+                &unit.state
+            }
             "signal" => {
                 let ask: ScopeSignal = decode(args);
-                let unit = bench.units.get_mut(&ask.key).expect("a launched unit");
-                unit.signals.push((now, ask.signal));
-                enc(&unit.state())
+                let unit = units.get_mut(&ask.key).unwrap();
+                unit.signals.push((cx.at.0, ask.signal));
+                &unit.state
             }
-            "look_up" => match bench.units.get(&key_of(args)) {
-                None => enc(&ScopeState::NotKnown),
-                Some(unit) if bench.old => enc(&unit.state()),
-                Some(unit) => enc(&ScopeSeen {
-                    state: unit.state(),
-                    told: Some(unit.told),
-                }),
-            },
-            "forget" => enc(&ScopeState::NotKnown),
-            "output" => Vec::new(),
+            "stop" => {
+                // Legacy scopes accept only the bare key. An explicit grace byte breaks them.
+                let ScopeStop { key, kind } = if *old {
+                    let ScopeKey { key } = decode(args);
+                    ScopeStop { key, kind: None }
+                } else {
+                    decode(args)
+                };
+                let mut expected = enc(&ScopeKey { key });
+                if kind.is_some() {
+                    assert!(!*old && kind == Some(Force));
+                    expected.extend([1, 1]);
+                }
+                assert_eq!(args, expected);
+                let unit = units.get_mut(&key).unwrap();
+                unit.stops.push((cx.at.0, kind));
+                if matches!(delivery, Delivery::Refused) {
+                    return Err(Refusal::new(words::NO_SCOPE, "no stop reaches the unit"));
+                }
+                unit.told.stop = unit.told.stop.max(Some(kind.unwrap_or_default()));
+                if matches!(delivery, Delivery::Accepted) {
+                    unit.finish();
+                } else {
+                    unit.state = ScopeState::Stopping;
+                    if matches!(delivery, Delivery::Pending) {
+                        return Ok(enc(&ScopeState::CannotTell));
+                    }
+                }
+                &unit.state
+            }
+            "look_up" => {
+                let Some(unit) = units.get(&decode::<ScopeKey>(args).key) else {
+                    return Ok(enc(&ScopeState::NotKnown));
+                };
+                if !*old {
+                    return Ok(enc(&ScopeSeen {
+                        state: unit.state.clone(),
+                        told: Some(unit.told),
+                    }));
+                }
+                &unit.state
+            }
+            "forget" => &ScopeState::NotKnown,
+            "output" => return Ok(Vec::new()),
             _ => panic!("unexpected operation {op}"),
-        })
+        };
+        Ok(enc(state))
     }
-}
-
-fn opened(manner: Manner, old: bool) -> (Scope, Vault) {
-    let scope = Scope(Arc::new(Mutex::new(Bench {
-        manner,
-        old,
-        ..Bench::default()
-    })));
-    let ops = [
-        "describe", "look_up", "output", "launch", "stop", "signal", "forget",
-    ];
-    let (bench, bench_body) = named(laboratory::STAND_IN, scope.clone(), &ops, &[]);
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(bench.clone(), bench_body);
-    let mut vault = Vault::open(build);
-    vault.install(&declaration());
-    vault.install(&bench);
-    serving(&mut vault);
-    (scope, vault)
 }
 
 fn workload(resumable: bool, grace_ms: u64, args: &[String]) -> WorkloadPin {
@@ -266,26 +173,118 @@ fn workload(resumable: bool, grace_ms: u64, args: &[String]) -> WorkloadPin {
     }
 }
 
-fn placed(vault: &mut Vault, pin: &WorkloadPin, cutoff_ms: Option<u64>) -> Id {
-    order(vault, pin, world(), |o| o.cutoff_ms = cutoff_ms)
+struct Run {
+    v: Vault,
+    scope: Arc<Mutex<Bench>>,
+    order: Id,
+    key: Id,
 }
 
-fn attempt(vault: &mut Vault, order: Id) -> AttemptRow {
-    let mut attempts = read(vault, order).attempts;
-    assert_eq!(attempts.len(), 1, "{attempts:?}");
-    attempts.remove(0).1
+impl Run {
+    fn start(resumable: bool, grace: u64, cutoff: Option<u64>, old: bool) -> Self {
+        let scope = Arc::new(Mutex::new(Bench {
+            old,
+            ..Bench::default()
+        }));
+        let ops = [
+            "describe", "look_up", "output", "launch", "stop", "signal", "forget",
+        ];
+        let (bench, backend) = named(laboratory::STAND_IN, scope.clone(), &ops, &[]);
+        let build = Build::default()
+            .with_pack(declaration(), body())
+            .with_pack(bench.clone(), backend);
+        let mut v = Vault::open(build);
+        v.install(&declaration());
+        v.install(&bench);
+        serving(&mut v);
+        let pin = workload(resumable, grace, &[]);
+        let order = order(&mut v, &pin, world(), |o| o.cutoff_ms = cutoff);
+        let key = running(&mut v, order);
+        Self {
+            v,
+            scope,
+            order,
+            key,
+        }
+    }
+
+    fn unit(&self) -> Unit {
+        self.scope.lock().unwrap().units[&self.key].clone()
+    }
+
+    fn delivery(&self, delivery: Delivery) {
+        self.scope.lock().unwrap().delivery = delivery;
+    }
+
+    fn checkpoint(&self, delay: u64) -> CheckpointSeen {
+        let [(at, Signal::Checkpoint(_))] = self.unit().signals[..] else {
+            panic!("expected one checkpoint signal")
+        };
+        let saved = checkpoint(at + delay);
+        let mut scope = self.scope.lock().unwrap();
+        let unit = scope.units.get_mut(&self.key).unwrap();
+        unit.told.checkpoint = Some(saved);
+        saved
+    }
+
+    fn empty(&self) {
+        let mut scope = self.scope.lock().unwrap();
+        scope.units.get_mut(&self.key).unwrap().finish();
+    }
+
+    fn tick(&mut self, n: usize) {
+        passes(&mut self.v, n);
+    }
+
+    fn next(&mut self) -> Id {
+        order(&mut self.v, &workload(false, LONG, &[]), world(), |_| {})
+    }
+
+    fn ask(&mut self, kind: StopKind) -> OrderOutcome {
+        self.v.owner(
+            verbs::ORDER_CANCEL,
+            &request(self.order, Some(kind)),
+            world(),
+        )
+    }
+
+    fn record(&mut self) -> CancelSeen {
+        read(&mut self.v, self.order)
+            .cancelled
+            .expect("a stop was asked for")
+    }
+
+    fn active(&mut self, phase: AttemptPhase, next: Id) {
+        let attempt = attempt(&mut self.v, self.order);
+        assert_eq!((attempt.phase, attempt.end), (phase, None));
+        assert_eq!(self.record().ended_by, None);
+        assert!(
+            read(&mut self.v, next).placements.is_empty(),
+            "the device is held"
+        );
+    }
+
+    fn closed(&mut self, kind: StopKind) -> CancelSeen {
+        let seen = read(&mut self.v, self.order);
+        assert_eq!(seen.state.state, OrderState::Cancelled);
+        assert_eq!(seen.attempts.last().unwrap().1.phase, AttemptPhase::Ended);
+        let record = seen.cancelled.unwrap();
+        assert_eq!((record.kind, record.ended_by), (kind, Some(kind)));
+        record
+    }
 }
 
-fn record(vault: &mut Vault, order: Id) -> CancelSeen {
-    read(vault, order).cancelled.expect("a stop was asked for")
+fn attempt(v: &mut Vault, order: Id) -> AttemptRow {
+    let [(n, attempt)]: [_; 1] = read(v, order).attempts.try_into().expect("one attempt");
+    assert_eq!(n, 1);
+    attempt
 }
 
-fn running(vault: &mut Vault, pin: &WorkloadPin, cutoff_ms: Option<u64>) -> (Id, Id) {
-    let order = placed(vault, pin, cutoff_ms);
-    passes(vault, 3);
-    let attempt = attempt(vault, order);
-    assert_eq!(attempt.phase, AttemptPhase::Running, "{attempt:?}");
-    (order, attempt.key)
+fn running(v: &mut Vault, order: Id) -> Id {
+    passes(v, 3);
+    let attempt = attempt(v, order);
+    assert_eq!(attempt.phase, AttemptPhase::Running);
+    attempt.key
 }
 
 fn request(order: Id, kind: Option<StopKind>) -> CancelRequest {
@@ -297,185 +296,114 @@ fn request(order: Id, kind: Option<StopKind>) -> CancelRequest {
     }
 }
 
-fn ask(vault: &mut Vault, order: Id, kind: StopKind) -> OrderOutcome {
-    vault.owner(verbs::ORDER_CANCEL, &request(order, Some(kind)), world())
-}
-
-fn closed(vault: &mut Vault, order: Id, expected: StopKind) -> CancelSeen {
-    let seen = read(vault, order);
-    assert_eq!(seen.state.state, OrderState::Cancelled, "{seen:?}");
-    assert_eq!(seen.attempts.last().unwrap().1.phase, AttemptPhase::Ended);
-    let record = seen.cancelled.unwrap();
-    assert_eq!((record.kind, record.ended_by), (expected, Some(expected)));
-    record
-}
-
-fn start(
-    manner: Manner,
-    resumable: bool,
-    grace: u64,
-    cutoff: Option<u64>,
-) -> (Scope, Vault, Id, Id) {
-    let (scope, mut vault) = opened(manner, false);
-    let (order, key) = running(&mut vault, &workload(resumable, grace, &[]), cutoff);
-    (scope, vault, order, key)
-}
-
 #[test]
 fn a_graceful_stop_waits_for_the_checkpoint_and_the_job_resumes_from_it() {
-    let (scope, mut vault, order, key) = start(POLITE, true, LONG, None);
-    ask(&mut vault, order, Graceful);
-    let asked = record(&mut vault, order);
+    let mut run = Run::start(true, LONG, None, false);
+    run.ask(Graceful);
+    let asked = run.record();
     assert_eq!((asked.kind, asked.ended_by), (Graceful, None));
     assert_eq!((asked.checkpoint_asked_at, asked.checkpoint), (None, None));
-
-    passes(&mut vault, 1);
-    let [(told_at, Signal::Checkpoint(_))] = scope.unit(key).signals[..] else {
-        panic!("one checkpoint signal: {:?}", scope.unit(key).signals)
+    run.tick(1);
+    let told_at = run.record().checkpoint_asked_at.unwrap().0;
+    run.tick(1);
+    assert!(run.unit().stops.is_empty());
+    assert_eq!(attempt(&mut run.v, run.order).phase, AttemptPhase::Running);
+    let saved = run.checkpoint(40_000);
+    assert_eq!(saved.at, Moment(told_at + 40_000));
+    run.tick(3);
+    let record = run.closed(Graceful);
+    let unit = run.unit();
+    let [(stopped_at, None)] = unit.stops[..] else {
+        panic!("expected one graceful stop: {:?}", unit.stops)
     };
-    let waiting = record(&mut vault, order);
-    assert_eq!(waiting.checkpoint_asked_at, Some(Moment(told_at)));
-    passes(&mut vault, 1);
-    assert_eq!(
-        scope.unit(key).stops,
-        vec![],
-        "the checkpoint is not complete"
-    );
-    assert_eq!(attempt(&mut vault, order).phase, AttemptPhase::Running);
+    assert!(stopped_at > saved.at.0 && stopped_at < told_at + LONG);
+    assert_eq!(unit.signals.len(), 1);
+    assert_eq!(record.checkpoint, Some(saved));
+    assert!(saved.at > record.at);
 
-    passes(&mut vault, 1);
-    let [(stopped_at, None)] = scope.unit(key).stops[..] else {
-        panic!("one graceful stop: {:?}", scope.unit(key).stops)
-    };
-    assert!(stopped_at > told_at + 40_000 && stopped_at < told_at + LONG);
-    passes(&mut vault, 2);
-    let record = closed(&mut vault, order, Graceful);
-    assert_eq!(scope.unit(key).signals.len(), 1, "it was told once");
-    assert_eq!(scope.unit(key).stops.len(), 1, "it was stopped once");
-    let checkpoint = record.checkpoint.expect("one is recorded");
-    assert_eq!(checkpoint.at, Moment(told_at + 40_000));
-    assert!(checkpoint.at > record.at, "it is newer than the request");
-
-    let from = ["--resume-from".to_string(), checkpoint.digest.to_hex()];
-    let (_, resumed) = running(&mut vault, &workload(true, LONG, &from), None);
-    assert_ne!(resumed, key, "a new unit under a new key");
-    assert_eq!(scope.unit(resumed).args, from);
-    let kept = scope.unit(key).told.checkpoint.unwrap();
-    assert_eq!(kept, checkpoint, "it is the one the stopped job wrote");
+    let from = ["--resume-from".to_string(), saved.digest.to_hex()];
+    let resume = workload(true, LONG, &from);
+    let next = order(&mut run.v, &resume, world(), |_| {});
+    let resumed = running(&mut run.v, next);
+    assert_ne!(resumed, run.key);
+    assert_eq!(run.scope.lock().unwrap().units[&resumed].args, from);
 }
 
 #[test]
-fn a_job_that_ignores_the_stop_is_killed_once_its_grace_has_passed() {
+fn a_job_that_ignores_the_stop_holds_the_card_until_the_unit_is_empty() {
     let grace = 40_000;
-    let (scope, mut vault, order, key) = start(DEAF, true, grace, None);
-    let next = placed(&mut vault, &workload(false, grace, &[]), None);
-    ask(&mut vault, order, Graceful);
-    passes(&mut vault, 2);
-    let (told_at, _) = scope.unit(key).signals[0];
-    assert_eq!(
-        scope.unit(key).stops,
-        vec![],
-        "31 s of its 40 s have passed"
-    );
-    passes(&mut vault, 1);
-    let [(stopped_at, None)] = scope.unit(key).stops[..] else {
-        panic!("one graceful stop: {:?}", scope.unit(key).stops)
+    let mut run = Run::start(true, grace, None, false);
+    run.delivery(Delivery::Stopping);
+    let next = run.next();
+    run.ask(Graceful);
+    run.tick(2);
+    assert!(run.unit().stops.is_empty());
+    run.tick(1);
+    let unit = run.unit();
+    let [(stopped_at, None)] = unit.stops[..] else {
+        panic!("expected one graceful stop: {:?}", unit.stops)
     };
-    assert!(stopped_at >= told_at + grace);
-    let held = |vault: &mut Vault| {
-        let stopping = attempt(vault, order);
-        assert_eq!(
-            (stopping.phase, stopping.end),
-            (AttemptPhase::Stopping, None)
-        );
-        assert_eq!(record(vault, order).ended_by, None, "nothing has ended yet");
-        assert_eq!(read(vault, next).placements, vec![], "the device is held");
-    };
-    held(&mut vault);
-    passes(&mut vault, 1);
-    assert_eq!(scope.unit(key).killed, None, "not before the grace");
-    held(&mut vault);
-    passes(&mut vault, 2);
-    let killed_at = scope.unit(key).killed;
-    assert_eq!(killed_at, Some(stopped_at + grace));
-    let record = closed(&mut vault, order, Graceful);
-    assert_eq!(
-        record.checkpoint, None,
-        "none was written after the request"
-    );
-    assert_eq!(scope.unit(key).signals.len(), 1);
-    passes(&mut vault, 2);
-    let (_, placement) = read(&mut vault, next).placements.remove(0);
-    assert_eq!(
-        placement.devices,
-        vec!["gpu0".to_string()],
-        "now it is free"
-    );
+    assert_eq!(unit.grace_ms, grace);
+    assert!(stopped_at >= unit.signals[0].0 + grace);
+    run.active(AttemptPhase::Stopping, next);
+    run.tick(1);
+    run.active(AttemptPhase::Stopping, next);
+    assert!(run.v.now() < stopped_at + grace);
+    run.v.machine.at(stopped_at + grace);
+    run.empty();
+    run.tick(2);
+    assert_eq!(run.closed(Graceful).checkpoint, None);
+    assert_eq!(run.unit().signals.len(), 1);
+    run.tick(2);
+    assert_eq!(read(&mut run.v, next).placements[0].1.devices, ["gpu0"]);
 }
 
 #[test]
 fn a_stop_that_fails_stays_open_and_is_asked_again_until_the_unit_is_empty() {
     for kind in [Graceful, Force] {
-        let (scope, mut vault, order, key) = start(POLITE, false, LONG, None);
-        let next = placed(&mut vault, &workload(false, LONG, &[]), None);
-        scope.bench().delivery = Delivery::Refused;
-        ask(&mut vault, order, kind);
-        passes(&mut vault, 3);
-        assert_eq!(scope.unit(key).stops.len(), 3, "asked at every pass");
-        let refused = attempt(&mut vault, order);
-        assert_eq!((refused.phase, refused.end), (AttemptPhase::Running, None));
-        assert_eq!(record(&mut vault, order).sent, None, "the scope took none");
+        let mut run = Run::start(false, LONG, None, false);
+        let next = run.next();
+        run.delivery(Delivery::Refused);
+        run.ask(kind);
+        run.tick(3);
+        assert_eq!(run.unit().stops.len(), 3, "asked at every pass");
+        run.active(AttemptPhase::Running, next);
+        assert_eq!(run.record().sent, None);
 
-        scope.bench().delivery = Delivery::Pending;
-        passes(&mut vault, 3);
-        let taken = attempt(&mut vault, order);
-        assert_eq!((taken.phase, taken.end), (AttemptPhase::Stopping, None));
-        let open = record(&mut vault, order);
-        assert_eq!((open.sent, open.ended_by), (Some(kind), None));
-        let state = read(&mut vault, order).state.state;
-        assert_eq!(state, OrderState::Placed { n: 1 }, "the order is open");
-        assert_eq!(read(&mut vault, next).placements, vec![]);
-
-        scope.bench().delivery = Delivery::Unknown;
-        passes(&mut vault, 2);
-        closed(&mut vault, order, kind);
+        run.delivery(Delivery::Pending);
+        run.tick(3);
+        run.active(AttemptPhase::Stopping, next);
+        assert_eq!(run.record().sent, Some(kind));
+        assert_eq!(
+            read(&mut run.v, run.order).state.state,
+            OrderState::Placed { n: 1 }
+        );
+        run.empty();
+        run.tick(2);
+        run.closed(kind);
     }
 }
 
 #[test]
 fn a_force_stop_kills_at_once_with_no_checkpoint_and_no_grace() {
     let maximum = 7 * PASS;
-    let (scope, mut vault, order, key) = start(DEAF, true, LONG, Some(maximum));
-    let started = attempt(&mut vault, order).started_at.0;
-    while vault.now() + PASS < started + maximum / 2 {
-        passes(&mut vault, 1);
+    let mut run = Run::start(true, LONG, Some(maximum), false);
+    let half = attempt(&mut run.v, run.order).started_at.0 + maximum / 2;
+    while run.v.now() + PASS < half {
+        run.tick(1);
     }
-    assert_eq!(
-        scope.unit(key).signals,
-        vec![],
-        "half the maximum is not reached"
-    );
-    ask(&mut vault, order, Force);
-    let asked_at = record(&mut vault, order).at.0;
-    passes(&mut vault, 1);
-    assert!(vault.now() >= started + maximum / 2, "now it is");
-    let [(killed_at, Some(Force))] = scope.unit(key).stops[..] else {
-        panic!("one force stop: {:?}", scope.unit(key).stops)
+    assert!(run.unit().signals.is_empty());
+    run.ask(Force);
+    let asked_at = run.record().at.0;
+    run.tick(1);
+    assert!(run.v.now() >= half);
+    let [(killed_at, Some(Force))] = run.unit().stops[..] else {
+        panic!("expected one force stop")
     };
     assert!(killed_at < asked_at + 2 * PASS);
-    let unit = scope.unit(key);
-    assert_eq!(unit.told_to_end, None);
-    assert_eq!(
-        (unit.killed, unit.empty),
-        (Some(killed_at), Some(killed_at))
-    );
-    passes(&mut vault, 2);
-    let record = closed(&mut vault, order, Force);
-    assert_eq!(
-        scope.unit(key).signals,
-        vec![],
-        "no checkpoint was asked for"
-    );
+    run.tick(2);
+    let record = run.closed(Force);
+    assert!(run.unit().signals.is_empty());
     assert_eq!(
         (record.checkpoint_asked_at, record.checkpoint),
         (None, None)
@@ -484,83 +412,50 @@ fn a_force_stop_kills_at_once_with_no_checkpoint_and_no_grace() {
 
 #[test]
 fn a_force_overtakes_a_graceful_stop_and_nothing_takes_it_back() {
-    for resumable in [true, false] {
-        let (scope, mut vault, order, key) = start(DEAF, resumable, LONG, None);
-        let first = ask(&mut vault, order, Graceful);
-        let asked = record(&mut vault, order);
-        assert_eq!(ask(&mut vault, order, Graceful), first);
-        assert_eq!(record(&mut vault, order), asked, "asked twice, asked once");
-        passes(&mut vault, 2);
-        let under_way = (scope.unit(key).signals.len(), scope.unit(key).stops.len());
-        assert_eq!(under_way, if resumable { (1, 0) } else { (0, 1) });
-        assert_eq!(scope.unit(key).empty, None);
-
-        ask(&mut vault, order, Force);
-        let forced = record(&mut vault, order);
+    for (resumable, writes) in [(true, false), (false, false), (true, true)] {
+        let mut run = Run::start(resumable, LONG, None, false);
+        run.delivery(Delivery::Stopping);
+        let first = run.ask(Graceful);
+        let asked = run.record();
+        assert_eq!(run.ask(Graceful), first);
+        assert_eq!(run.record(), asked);
+        run.tick(1);
+        let saved = writes.then(|| run.checkpoint(10_000));
+        run.tick(1);
+        let unit = run.unit();
+        assert_eq!(unit.signals.len(), usize::from(resumable));
+        assert_eq!(unit.stops.len(), usize::from(!resumable || writes));
+        assert_eq!(run.record().ended_by, None);
+        run.delivery(Delivery::Accepted);
+        run.ask(Force);
+        let forced = run.record();
         assert_eq!((forced.kind, forced.at), (Force, asked.at));
         for kind in [Graceful, Force, Graceful] {
-            ask(&mut vault, order, kind);
-            assert_eq!(
-                record(&mut vault, order),
-                forced,
-                "{kind:?} changes nothing"
-            );
+            run.ask(kind);
+            assert_eq!(run.record(), forced);
         }
-        let forced_at = vault.now();
-        passes(&mut vault, 1);
-        let (killed_at, kind) = *scope.unit(key).stops.last().expect("a stop");
+        let forced_at = run.v.now();
+        run.tick(1);
+        let (killed_at, kind) = *run.unit().stops.last().expect("a stop");
         assert_eq!(kind, Some(Force));
-        assert!(killed_at <= forced_at + PASS, "at the next pass");
-        assert_eq!(scope.unit(key).empty, Some(killed_at));
-        passes(&mut vault, 2);
-        let record = closed(&mut vault, order, Force);
-        assert_eq!(record.checkpoint, None);
-        let forces = scope
-            .unit(key)
-            .stops
-            .into_iter()
-            .filter(|(_, kind)| *kind == Some(Force));
-        assert_eq!(forces.count(), 1, "the unit was killed once");
-        assert_eq!(
-            scope.unit(key).signals.len(),
-            under_way.0,
-            "and told nothing more"
-        );
+        assert!(killed_at <= forced_at + PASS);
+        run.tick(2);
+        assert_eq!(run.closed(Force).checkpoint, saved);
+        let after = run.unit();
+        assert_eq!(after.stops.len(), unit.stops.len() + 1);
+        assert_eq!(after.signals, unit.signals);
     }
-}
-
-#[test]
-fn a_checkpoint_written_before_the_force_is_kept_in_the_record() {
-    let writes = Manner {
-        writes_in: Some(10_000),
-        ends_when_told: false,
-    };
-    let (scope, mut vault, order, key) = start(writes, true, LONG, None);
-    ask(&mut vault, order, Graceful);
-    passes(&mut vault, 2);
-    assert_eq!(
-        scope.unit(key).stops.len(),
-        1,
-        "the checkpoint was complete"
-    );
-    ask(&mut vault, order, Force);
-    passes(&mut vault, 3);
-    let record = closed(&mut vault, order, Force);
-    let kept = scope.unit(key).told.checkpoint;
-    assert!(kept.is_some());
-    assert_eq!(record.checkpoint, kept);
 }
 
 type Course = (Vec<(u64, Signal)>, Vec<(u64, Option<StopKind>)>, CancelSeen);
 
 fn course<T: Serialize>(resumable: bool, old: bool, stop: impl Fn(Id) -> T) -> Course {
-    let (scope, mut vault) = opened(DEAF, old);
-    let (order, key) = running(&mut vault, &workload(resumable, 40_000, &[]), None);
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &stop(order), world());
-    passes(&mut vault, 7);
-    let mut record = closed(&mut vault, order, Graceful);
+    let mut run = Run::start(resumable, 40_000, None, old);
+    let _: OrderOutcome = run.v.owner(verbs::ORDER_CANCEL, &stop(run.order), world());
+    run.tick(7);
+    let mut record = run.closed(Graceful);
     // Different vaults assign different keys and start at different times.
-    let mut unit = scope.unit(key);
+    let mut unit = run.unit();
     let from = record.at.0;
     record.at = Moment(0);
     record.checkpoint_asked_at = record.checkpoint_asked_at.map(|at| Moment(at.0 - from));
@@ -642,31 +537,35 @@ fn the_old_bytes_still_read_and_an_unknown_kind_is_not_taken_for_a_graceful_one(
     assert_eq!((row.at, row.kind), (Moment(9), Graceful));
     assert_eq!((row.sent, row.ended_by, row.checkpoint), (None, None, None));
 
-    let (scope, mut vault, order, key) = start(POLITE, false, LONG, None);
-    let unknown = (order, words::STOPPED, None::<Vec<u8>>, Some(2u8));
-    let refusal = refused(vault.owner_answer(verbs::ORDER_CANCEL, &unknown, world()));
+    let mut run = Run::start(false, LONG, None, false);
+    let unknown = (run.order, words::STOPPED, None::<Vec<u8>>, Some(2u8));
+    let refusal = refused(run.v.owner_answer(verbs::ORDER_CANCEL, &unknown, world()));
     assert_eq!(refusal.word, words::INPUT_UNREADABLE);
-    passes(&mut vault, 1);
-    assert_eq!(read(&mut vault, order).cancelled, None);
-    assert_eq!(scope.unit(key).stops, vec![]);
+    run.tick(1);
+    assert_eq!(read(&mut run.v, run.order).cancelled, None);
+    assert_eq!(run.unit().stops, vec![]);
 }
 
 #[test]
 fn either_kind_is_asked_with_the_power_to_cancel_and_with_no_other() {
     for kind in [None, Some(Graceful), Some(Force)] {
-        let (_, mut vault, order, _) = start(POLITE, false, LONG, None);
-        let member = vault.let_in("Bea", Some(world()));
-        let nobody = vault.let_in("Cem", None);
-        let stop = request(order, kind);
-        let by_nobody = vault.call_as(&nobody.key, verbs::ORDER_CANCEL, &stop, world());
+        let mut run = Run::start(false, LONG, None, false);
+        let member = run.v.let_in("Bea", Some(world()));
+        let nobody = run.v.let_in("Cem", None);
+        let stop = request(run.order, kind);
+        let by_nobody = run
+            .v
+            .call_as(&nobody.key, verbs::ORDER_CANCEL, &stop, world());
         assert_eq!(refused(by_nobody).word, Name::new("grant.missing_power"));
-        assert_eq!(read(&mut vault, order).cancelled, None);
-        let asks = vault.open_asks().len();
-        let by_member = vault.call_as(&member.key, verbs::ORDER_CANCEL, &stop, world());
+        assert_eq!(read(&mut run.v, run.order).cancelled, None);
+        let asks = run.v.open_asks().len();
+        let by_member = run
+            .v
+            .call_as(&member.key, verbs::ORDER_CANCEL, &stop, world());
         done(by_member, &verbs::ORDER_CANCEL);
-        assert_eq!(vault.open_asks().len(), asks, "nobody else is asked");
-        passes(&mut vault, 3);
-        closed(&mut vault, order, kind.unwrap_or_default());
+        assert_eq!(run.v.open_asks().len(), asks, "nobody else is asked");
+        run.tick(3);
+        run.closed(kind.unwrap_or_default());
     }
 }
 

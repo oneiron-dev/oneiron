@@ -32,26 +32,6 @@ fn since(authorised_at: Moment, order: Option<Id>) -> TicketSeen {
     }
 }
 
-#[test]
-fn one_ticket_before_and_after_placement() {
-    let mut s = Seats::open();
-    let lead = s.lead;
-    may_read(&mut s, Holder::person(lead.person));
-    let (a, b) = (s.job("a"), s.job("b"));
-    let at_a = s.authorize(lead, &a).at;
-    s.v.machine.later(2_000);
-    let at_b = s.authorize(lead, &b).at;
-    s.v.machine.later(2_000);
-    s.authorize(lead, &a);
-    assert_eq!(told(&mut s, lead, &a), since(at_a, None));
-    let (order, _) = s.redeemed(&a);
-    s.v.reopen();
-    assert_eq!(told(&mut s, lead, &a), since(at_a, Some(order)));
-    assert_eq!(told(&mut s, lead, &b), since(at_b, None));
-    let bound: BoundOrder = s.call(lead, verbs::ORDER_BOUND, &OrderRef { order });
-    assert_eq!(bound.ticket, a.ticket);
-}
-
 /// Everyone else, every other place and every other form of the question get one refusal, which names nothing of the
 /// ticket, before the order stands and after.
 #[test]
@@ -60,6 +40,11 @@ fn only_the_lead_reads_it() {
     let (lead, carrier) = (s.lead, s.carrier);
     let job = s.job("the lead's");
     let at = s.authorize(lead, &job).at;
+    s.v.machine.later(2_000);
+    let waiting = s.job("waiting for redemption");
+    let later = s.authorize(lead, &waiting).at;
+    s.v.machine.later(2_000);
+    s.authorize(lead, &job);
     let other = s.v.let_in("OtherLead", None);
     s.v.add_to_room(place(), s.room, other.person);
     let grant = lead_grant(&mut s.v, other);
@@ -106,8 +91,15 @@ fn only_the_lead_reads_it() {
         for answer in answers {
             assert_eq!(refused(answer), missing);
         }
-        order = order.or_else(|| Some(s.redeemed(&job).0));
+        if order.is_none() {
+            order = Some(s.redeemed(&job).0);
+            s.v.reopen();
+        }
     }
+    assert_eq!(told(&mut s, lead, &waiting), since(later, None));
+    let order = order.unwrap();
+    let bound: BoundOrder = s.call(lead, verbs::ORDER_BOUND, &OrderRef { order });
+    assert_eq!(bound.ticket, job.ticket);
 }
 
 #[test]

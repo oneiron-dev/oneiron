@@ -152,12 +152,11 @@ impl Lane {
         self.catalogue.rules = prefer(&mut self.s.v, role_keys(), order);
     }
 
-    fn plan(&mut self, kind: &str, rank: usize) -> Frozen {
+    fn plan(&mut self, kind: &str) -> Frozen {
         self.catalogue.select(
             &mut self.s,
             kind,
             role_key(kind, &tier_of(kind)),
-            rank,
             CEILING_MS,
         )
     }
@@ -193,7 +192,7 @@ impl Lane {
             ..job
         };
         if tier.is_some() {
-            self.plan(kind, 0).put_in(&mut draft);
+            self.plan(kind).put_in(&mut draft);
         }
         draft
     }
@@ -324,7 +323,7 @@ fn wrong_kind_or_entry(lane: &mut Lane) {
     let build = lane.bound("build");
     let mut for_a_tester = Frozen::of(&build);
     for_a_tester.role = "tester".into();
-    let of_a_tester = lane.plan("tester", 0);
+    let of_a_tester = lane.plan("tester");
     let tester = lane.pins["tester"].workload;
     let elsewhere = id("another machine");
     lane.rejects(&build, |t| t.order.wishes.role.clear());
@@ -353,7 +352,7 @@ fn wrong_kind_or_entry(lane: &mut Lane) {
 
 fn neither_route_stands_in(lane: &mut Lane) {
     let reprove = lane.bound("reprove");
-    let plan = lane.plan("reprove", 0);
+    let plan = lane.plan("reprove");
     let ahead = lane.pins["ahead"].workload;
     lane.rejects(&reprove, |t| t.model = "house/primary".into());
     lane.rejects(&reprove, |t| t.model = " ".into());
@@ -469,7 +468,7 @@ fn first_authorising_freezes(lane: &mut Lane) {
     let stale = "a first authorising of a plan from an earlier list";
     denied(lane.authorize(&late), words::INVALID_BINDING, stale);
     let mut again = ticket.clone();
-    lane.plan("build", 0).put_in(&mut again);
+    lane.plan("build").put_in(&mut again);
     assert_eq!(Frozen::of(&again).selected.offer, "backup");
     let chosen = "a second route for one ticket";
     denied(lane.authorize(&again), words::KEY_OF_ANOTHER_ORDER, chosen);

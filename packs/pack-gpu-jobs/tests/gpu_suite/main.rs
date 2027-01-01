@@ -20,3 +20,26 @@ mod gpu_load_closes_admission;
 mod lane_job_kind_at_a_place;
 mod lead_order_by_ticket;
 mod seat_rent_as_its_lead_bound;
+
+use core_pack_api::Declaration;
+use laboratory::{Backend, StandIn};
+use proofs_host::{Build, Vault};
+
+fn without_talk<B: Backend + Send + Sync + 'static>(
+    (scope, body): (Declaration, StandIn<B>),
+) -> Build {
+    Build::default()
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+        .with_pack(scope, body)
+}
+
+fn installed(build: Build) -> Vault {
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in packs {
+        vault.install(&pack);
+    }
+    vault
+}

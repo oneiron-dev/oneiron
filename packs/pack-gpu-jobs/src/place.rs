@@ -99,9 +99,8 @@ pub fn ranked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fit::fixtures::{gpu, id, offer, order};
-    use crate::forms::{DeviceClaim, Sharing, WarmInput};
-    use core_pack_api::base::register::Name;
+    use crate::fit::fixtures::{exclusive_gpu, gpu, id, offer, order};
+    use crate::forms::WarmInput;
 
     /// The role first: a machine of the order's role, then any other, then a machine that only spills.
     #[test]
@@ -123,14 +122,7 @@ mod tests {
         warm.wishes.warm = vec![WarmInput { name: "weights".into(), is_cache: true }];
         let holds = OfferRow { facts: crate::forms::ScopeFacts { warm: vec!["weights".into()], ..offer(a, Vec::new()).facts }, ..offer(a, Vec::new()) };
         assert_eq!(place(&warm, &[(a, &offer(a, Vec::new())), (b, &holds)], 6).map(|(m, d)| (m, d.why)), Some((b, format!("{PLACE_RULE}: already holds weights"))));
-        let one_gpu = DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib: 0,
-            features: Vec::new(),
-            sharing: Sharing::Exclusive,
-        };
-        let claim = order(Request { devices: vec![one_gpu], ..Request::default() });
+        let claim = order(Request { devices: vec![exclusive_gpu(0)], ..Request::default() });
         let (two, one) = (offer(a, vec![gpu("x", 16), gpu("y", 16)]), offer(b, vec![gpu("z", 16)]));
         assert_eq!(place(&claim, &[(a, &two), (b, &one)], 6).map(|(m, _)| m), Some(b), "keeps devices free");
         let mut wished = order(Request::default());

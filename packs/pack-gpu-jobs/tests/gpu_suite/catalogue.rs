@@ -81,7 +81,6 @@ impl Frozen {
     }
 }
 
-/// Changes the lane part of a ticket: its kind and its role together.
 fn put_model_offer(v: &mut Vault, name: &str, wire_model: &str) {
     let offer = model::Offer {
         name: name.into(),
@@ -187,7 +186,6 @@ impl Catalogue {
         s: &mut Seats,
         role: &str,
         role_key: String,
-        rank: usize,
         maximum_ms: u64,
     ) -> Frozen {
         let asked = model::OffersAsked {
@@ -195,7 +193,7 @@ impl Catalogue {
             kind: model::CallKind::Generate,
         };
         let shown: model::OffersShownOnRoutes = s.call(s.lead, routing::verbs::OFFERS, &asked);
-        let selected = shown.offers.able[rank].clone();
+        let selected = shown.offers.able[0].clone();
         Frozen {
             role: role.into(),
             person: s.lead.person.0,
@@ -207,9 +205,9 @@ impl Catalogue {
                 .into_iter()
                 .map(|p| (p.offer.clone(), FrozenExclusion::Catalogue(p)))
                 .collect(),
-            route: shown.routes[rank].clone(),
-            auto: shown.offers.able[0].offer.clone(),
-            requested: (rank > 0).then(|| selected.offer.clone()),
+            route: shown.routes[0].clone(),
+            auto: selected.offer.clone(),
+            requested: None,
             selected,
             effort: Some("high".into()),
             account: id("account").to_hex(),

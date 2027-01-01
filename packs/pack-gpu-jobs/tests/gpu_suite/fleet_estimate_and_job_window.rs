@@ -1,11 +1,11 @@
 //! A ticket can wait for Japan's daily window. Only its end or cutoff stops a run.
 
 use crate::laboratory::{
-    Machine, Rows, bytes, card, end, every, exclusive_gpu, frame, id, switch, world,
+    Machine, Rows, bytes, card, check_form, end, every, exclusive_gpu, frame, id, passes, switch,
+    world,
 };
 use crate::seats::{Job, Seats, denied, elsewhere, place};
 use core_gate::types::CallAnswer;
-use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder};
@@ -15,7 +15,6 @@ use core_pack_api::rows::store::{Row, RowKey};
 use pack_gpu_jobs::fleet::window::{self, Authorisation, JobOptions, Start, Storage, WindowFact};
 use pack_gpu_jobs::{self as gpu, forms::*, jobs, keys, kinds, verbs, words};
 use proofs_host::{decode, done};
-use serde::{Serialize, de::DeserializeOwned};
 use std::num::NonZeroU64;
 
 const MINUTE: u64 = 60_000;
@@ -80,9 +79,7 @@ impl Desk {
     }
 
     fn passes(&mut self, n: usize) {
-        for _ in 0..n {
-            self.s.v.tick_after(PASS);
-        }
+        passes(&mut self.s.v, n);
     }
 
     fn ticket(&mut self, name: &str, claims_card: bool) -> Job {
@@ -286,10 +283,25 @@ fn defer_then_open_once() {
     };
     assert_eq!(desk.facts(first.order), [put_off.clone()]);
 
+    // The same signed order must follow whichever machine has room at opening.
+    let snapshot = desk.snapshot();
+    for (held, chosen) in [(true, "far"), (false, "near")] {
+        let machines = [
+            machine("near", opening, held),
+            machine("far", opening, !held),
+        ];
+        let (pass, _) = replay(&snapshot, opening, machines);
+        assert_eq!(pass.placed, [(first.order, 1, id(chosen))]);
+    }
+
     // It holds no card meanwhile: another job takes the only one, runs on it and ends.
     let other = desk.ticket("a score for now", true);
     desk.authorize(&other, Some(&JobOptions::of_kind(SCORE)));
     let other = desk.redeem(&other).order;
+    let before = Moment(opening.0 - 1);
+    let (pass, rows) = replay(&desk.snapshot(), before, [machine("near", before, false)]);
+    assert_eq!(pass.placed, [(other, 1, id("near"))]);
+    assert_eq!(after(&rows, first.order).state.state, waits_until(opening));
     desk.passes(2);
     desk.started(other);
     assert_eq!(desk.redeem(&job), first, "the same order, still waiting");
@@ -468,22 +480,8 @@ fn a_ticket_alone_keeps_its_bytes_and_a_broken_frame_is_refused() {
             .call(lead, verbs::ORDER_AUTHORIZE, frame(args), place());
         assert_eq!(denied(answer), words::INVALID_BINDING);
     }
-    struct Door<'a>(&'a [u8], usize);
-    impl FormWalker for Door<'_> {
-        fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-            if name == names::JOB_TICKET {
-                let read: T = decode(self.0);
-                assert_eq!(bytes(&read), self.0);
-                self.1 += 1;
-            }
-        }
-        fn bytes(&mut self, _: Name) {}
-    }
-    for args in [bare, whole] {
-        let mut door = Door(&args, 0);
-        gpu::forms(&mut door);
-        assert_eq!(door.1, 1);
-    }
+    check_form(names::JOB_TICKET, &bare);
+    check_form(names::JOB_TICKET, &whole);
 }
 
 #[test]
@@ -547,7 +545,8 @@ fn cancelled_withdrawn_or_expired_never_starts() {
 #[test]
 fn a_callers_own_key_takes_no_options() {
     let mut desk = Desk::open();
-    let args = desk.ticket("by a key", false).ticket.order;
+    let job = desk.ticket("by a key", false);
+    let args = job.ticket.order.clone();
     let place_args = PlaceArgs {
         wait: Wait::Open,
         output_to: None,
@@ -556,7 +555,7 @@ fn a_callers_own_key_takes_no_options() {
     let ticket = desk.ticket("a frame with options", false).ticket;
     let whole = bytes(&authorization(&ticket, Some(&JobOptions::of_kind(BATCH))));
     let options = &whole[bytes(&ticket).len()..];
-    let key: CallerKey = b"my own key".to_vec();
+    let key: CallerKey = job.ticket.target.request.to_stored().to_vec();
     let lead = desk.s.lead;
     for own in [bytes(&place_args), bytes(&(&place_args, &key))] {
         let asked = frame([own.as_slice(), options].concat());
@@ -568,14 +567,17 @@ fn a_callers_own_key_takes_no_options() {
     }
     let found: OrderFound = desk.s.call(lead, verbs::ORDER_BY_KEY, &key);
     assert_eq!(found, None, "nothing was placed under the key");
-    let mut placed = || {
-        let outcome: OrderOutcome = desk.s.call(lead, verbs::ORDER_PLACE, &(&place_args, &key));
-        outcome.order
-    };
-    let order = placed();
-    assert_eq!(placed(), order);
+    let keyed = (&place_args, &key);
+    let first: OrderOutcome = desk.s.call(lead, verbs::ORDER_PLACE, &keyed);
+    let before = desk.s.seen(first.order);
+    desk.s.v.reopen();
+    let again: OrderOutcome = desk.s.call(lead, verbs::ORDER_PLACE, &keyed);
+    assert_eq!(again, first);
+    let found: OrderFound = desk.s.call(lead, verbs::ORDER_BY_KEY, &key);
+    assert_eq!(found, Some(before));
+    assert_eq!(denied(desk.ask(&job, None)), words::KEY_OF_ANOTHER_ORDER);
     desk.passes(2);
-    desk.started(order);
+    desk.started(first.order);
 }
 
 #[test]
@@ -645,15 +647,6 @@ fn the_declaration_adds_options_facts_and_settings() {
 type SnapshotRows = Vec<(RowKey, Row)>;
 
 impl Desk {
-    fn with_card(name: &str, options: &JobOptions) -> (Desk, Id) {
-        let mut desk = Self::open();
-        desk.at(japan(0, 10, 30));
-        let job = desk.ticket(name, true);
-        desk.authorize(&job, Some(options));
-        let order = desk.redeem(&job).order;
-        (desk, order)
-    }
-
     fn snapshot(&mut self) -> SnapshotRows {
         self.s
             .v
@@ -714,31 +707,16 @@ fn machine(name: &str, at: Moment, held: bool) -> Machine {
 }
 
 #[test]
-fn a_deferred_job_holds_no_card_and_its_machine_is_chosen_at_the_opening() {
-    let (mut desk, batch) = Desk::with_card("batch", &JobOptions::of_kind(BATCH));
-    let only_batch = desk.snapshot();
-    let urgent = desk.ticket("urgent", true);
-    desk.authorize(&urgent, None);
-    let urgent = desk.redeem(&urgent).order;
-    let at = japan(0, 11, 0);
-    let before = Moment(at.0 - 1);
-    let (pass, rows) = replay(&desk.snapshot(), before, [machine("near", before, false)]);
-    assert_eq!(pass.placed, [(urgent, 1, id("near"))]);
-    assert_eq!(after(&rows, batch).state.state, waits_until(at));
-    for (held, chosen) in [(true, "far"), (false, "near")] {
-        let machines = [machine("near", at, held), machine("far", at, !held)];
-        let (pass, _) = replay(&only_batch, at, machines);
-        assert_eq!(pass.placed, [(batch, 1, id(chosen))]);
-    }
-}
-
-#[test]
 fn options_that_are_not_proved_start_nothing() {
     let now = JobOptions {
         start: Start::Now,
         ..JobOptions::of_kind(BATCH)
     };
-    let (mut desk, own) = Desk::with_card("own", &now);
+    let mut desk = Desk::open();
+    desk.at(japan(0, 10, 30));
+    let job = desk.ticket("own", true);
+    desk.authorize(&job, Some(&now));
+    let own = desk.redeem(&job).order;
     let mut snapshot = desk.snapshot();
     let options = |key: &RowKey, order: Id| {
         key.table == window::OPTIONS && key.key.starts_with(&order.to_stored())

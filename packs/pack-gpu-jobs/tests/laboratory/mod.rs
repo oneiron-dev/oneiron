@@ -66,6 +66,24 @@ pub fn lane_script<T: DeserializeOwned>(script: &str, args: &impl Serialize) -> 
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// Decode through the type registered for the door, including optional wire tails.
+pub fn check_form(name: Name, bytes_on_wire: &[u8]) {
+    struct Walk<'a>(Name, &'a [u8], usize);
+    impl core_pack_api::FormWalker for Walk<'_> {
+        fn bytes(&mut self, _: Name) {}
+
+        fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
+            if self.0 == name {
+                assert_eq!(bytes(&decode::<T>(self.1)), self.1);
+                self.2 += 1;
+            }
+        }
+    }
+    let mut walk = Walk(name, bytes_on_wire, 0);
+    pack_gpu_jobs::forms(&mut walk);
+    assert_eq!(walk.2, 1, "one registered form for {}", walk.0);
+}
+
 pub fn frame(args: Vec<u8>) -> ActInput {
     ActInput {
         args,
@@ -180,7 +198,11 @@ pub fn passes(vault: &mut Vault, n: usize) {
 }
 
 pub fn seen(vault: &mut Vault, order: Id) -> OrderSeen {
-    vault.owner(verbs::ORDER_READ, &OrderRef { order }, world())
+    seen_at(vault, order, world())
+}
+
+pub fn seen_at(vault: &mut Vault, order: Id, at: Place) -> OrderSeen {
+    vault.owner(verbs::ORDER_READ, &OrderRef { order }, at)
 }
 
 /// Where a waiting order stands, as the same read tells it after the order.
@@ -191,9 +213,13 @@ pub fn stands(vault: &mut Vault, order: Id) -> OrderStands {
 }
 
 pub fn cancel(vault: &mut Vault, order: Id) -> OrderState {
+    cancel_at(vault, order, world())
+}
+
+pub fn cancel_at(vault: &mut Vault, order: Id, at: Place) -> OrderState {
     let (why, key) = (words::STOPPED, None);
     let args = CancelArgs { order, why, key };
-    let outcome: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &args, world());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &args, at);
     outcome.state
 }
 
@@ -319,6 +345,11 @@ impl Rig {
     pub fn sync(&mut self) {
         // Placing deletes the wait changes that serving wrote: a copy may cross that delete on its way.
         self.home.exchange_after_an_erase_with(&mut self.node);
+    }
+
+    pub fn node_sends(&mut self, verb: Name, args: &impl Serialize, at: Place) {
+        done(self.node.as_this_machine(verb.clone(), args, at), &verb);
+        self.sync();
     }
 
     pub fn place(&mut self) -> PassReport {

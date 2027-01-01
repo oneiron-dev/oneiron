@@ -32,7 +32,7 @@ use pack_model_routing as routing;
 use pack_model_routing::forms::{self as model, CatalogueForLeadAnswer, CatalogueForLeadAsk};
 use pack_talk as talk;
 use pack_talk::forms::{self as talk_forms, CarryStanding, RoomStandingAnswer, RoomStandingAsk};
-use proofs_host::{Build, Vault, decode, done, openings::at};
+use proofs_host::{Vault, decode, done, openings::at};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -209,7 +209,7 @@ fn set_carry(v: &mut Vault, room: Id, lead: Id) -> Id {
 }
 
 fn make_plan_v1_job(s: &mut Seats, tag: &str, catalogue: &Catalogue) -> Job {
-    let selection = catalogue.select(s, PLAN_ROLE, PLAN_ROLE_KEY.into(), 0, CEILING_MS);
+    let selection = catalogue.select(s, PLAN_ROLE, PLAN_ROLE_KEY.into(), CEILING_MS);
     let input_hash = file_hash(tag.as_bytes());
     let entry = "bin/run";
     let input = "data.bin";
@@ -966,16 +966,6 @@ fn must_prove_3_home_machine_with_only_report_intake_verifies_complete_half_and_
     }
 }
 
-fn without_talk(scope: &Scope) -> (Build, Declaration) {
-    let (stand_in, body) = scope.pack(false, None);
-    let build = Build::default()
-        .with_pack(pack_tasks::declaration(), pack_tasks::body())
-        .with_pack(pack_notes::declaration(), pack_notes::body())
-        .with_pack(gpu::declaration(), gpu::body())
-        .with_pack(stand_in.clone(), body);
-    (build, stand_in)
-}
-
 #[test]
 fn when_port_does_not_answer_talk_off_refuses_no_talk_allows_and_model_off_refuses() {
     let disable = |s: &mut Seats, pack: Name| {
@@ -1005,16 +995,7 @@ fn when_port_does_not_answer_talk_off_refuses_no_talk_allows_and_model_off_refus
 
     // A vault that never installed Talk has no room standing to lose.
     let scope = Scope::default();
-    let (build, stand_in) = without_talk(&scope);
-    let mut v = Vault::open(build);
-    for d in [
-        pack_tasks::declaration(),
-        pack_notes::declaration(),
-        gpu::declaration(),
-        stand_in,
-    ] {
-        v.install(&d);
-    }
+    let v = super::installed(super::without_talk(scope.pack(false, None)));
     let mut s = Seats::at_home(v, scope);
     let (_, order) = s.ordered("never installed talk");
     assert_eq!(s.seen(order).order, order);
@@ -1033,7 +1014,7 @@ fn when_port_does_not_answer_talk_off_refuses_no_talk_allows_and_model_off_refus
         let successor = s.v.let_in("Successor", None);
         set_carry(&mut s.v, s.room, successor.person.0);
         if legacy {
-            s.v.build = without_talk(&s.scope).0;
+            s.v.build = super::without_talk(s.scope.pack(false, None));
             s.v.reopen();
             s.v.accept_upgrade(&gpu::declaration());
         } else {
