@@ -24,7 +24,7 @@ use host_job_unit::Cause;
 use host_node::native_job::attempt_key_for;
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
 use host_node::rental::{self, Admitted};
-use laboratory::{RATE, STAND_IN, bytes, id};
+use laboratory::{STAND_IN, bytes, id, rent};
 use pack_budget_presets::policy;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::all_in::Offer;
@@ -42,6 +42,7 @@ use std::sync::{Arc, OnceLock};
 const SECOND: u64 = 1_000;
 const RUN: u64 = 1_800 * SECOND;
 const PLENTY: u64 = 10_000;
+const ENTRY: &str = "score";
 const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
 const LAUNCH: Name = Name::new("linux-scope.host.launch");
 
@@ -73,9 +74,9 @@ fn request(whole_machine: bool) -> Request {
     }
 }
 
-fn worker() -> Vec<u8> {
+fn unit_spec() -> Vec<u8> {
     bytes(&UnitSpec {
-        entry: "score".into(),
+        entry: ENTRY.into(),
         pin: ContentHash::of(WORKER),
         inputs: vec![],
         tasks: 16,
@@ -107,7 +108,7 @@ impl Home {
             made.expect("a private folder");
             folder
         });
-        std::fs::write(mirror.join("score"), WORKER).expect("the worker lies in the mirror");
+        std::fs::write(mirror.join(ENTRY), WORKER).expect("the worker lies in the mirror");
         let scope = LocalScope {
             machine: here,
             place: place(),
@@ -187,25 +188,17 @@ impl Home {
     }
 
     fn settles(&mut self) {
+        let v = &mut self.s.v;
         let every = laboratory::every(SECOND / 2);
-        let map = |entries: Vec<(String, Value)>| Value::Map(entries.into_iter().collect());
-        let clock = ["gap_s", "per_hour", "deadline_s"];
-        let clock = map(clock.map(|name| (name.to_string(), Value::Int(60))).into());
-        let account = format!("{STAND_IN}/{}", id("the account").to_hex());
-        let pays = Value::List(vec![Value::Text(self.cash.0.to_hex())]);
-        let settings = [
-            (keys::LOOP_PLACE_EVERY, every.clone()),
-            (keys::LOOP_SERVE_EVERY, every),
-            (keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(60)),
-            (keys::RENT_ACCOUNTS, map(vec![(account, pays)])),
-            (
-                pack_talk::keys::WAKE_CLOCK,
-                map(vec![(place_key(&place()), clock)]),
-            ),
-        ];
-        for (key, value) in settings {
-            self.s.v.put_setting(key, value);
-        }
+        v.put_setting(keys::LOOP_PLACE_EVERY, every.clone());
+        v.put_setting(keys::LOOP_SERVE_EVERY, every);
+        v.put_setting(keys::RENT_OVERFLOW_AFTER_SECS, Value::Int(60));
+        rent::accounts(v, &[self.cash], &[id("the account")]);
+
+        let clock =
+            ["gap_s", "per_hour", "deadline_s"].map(|name| (name.to_string(), Value::Int(60)));
+        let at_home = (place_key(&place()), Value::Map(clock.into()));
+        v.put_setting(pack_talk::keys::WAKE_CLOCK, Value::Map([at_home].into()));
         self.serves(pack_linux_scope::PACK);
     }
 
@@ -243,7 +236,7 @@ impl Home {
         let (lead, grant, now) = (s.lead, s.grant, s.v.now());
         let mut job = s.job_with(lead, grant, tag, false, |pin| {
             pin.scope_form = UNIT;
-            pin.spec = worker();
+            pin.spec = unit_spec();
             pin.request = request(rents);
         });
         let ticket = &mut job.ticket;
@@ -270,14 +263,7 @@ impl Home {
         self.until("the proposal of a box", |home| {
             (home.claim(&bound)? == ClaimState::Proposed).then_some(())
         });
-        let args = RentArgs {
-            order: bound.order.order,
-            n: 1,
-            provider: STAND_IN,
-            account: id("the account"),
-            class: String::new(),
-            region: String::new(),
-        };
+        let args = rent::first(bound.order.order, id("the account"), "", "");
         let v = &mut self.s.v;
         let prove = v.signer(self.s.carrier.key);
         let offer = rental::quote(v.host(), &bound, &args, &prove).expect("an offer for a box");
@@ -328,6 +314,7 @@ impl Home {
     fn refusal(&mut self, launch: ScopeLaunch) -> (Refusal, SendOutcome) {
         self.passes(1);
         let now = Moment(self.s.v.now());
+        // A repeated launch can be answered from the journal without asking the meter.
         let read = self.s.v.host().gate().read_state(Times {
             recording: now,
             authority: now,
@@ -398,15 +385,10 @@ fn a_home_refuses_the_order_a_rented_box_won() {
         panic!("the box takes the attempt")
     };
     let machine = id("the machine the box is");
-    let up = RentState::Up {
-        resource: "box-0017".into(),
-        rate: RATE,
-        machine: Some(machine),
-    };
-    let provider = &home.s.scope;
-    let mut known = provider.known();
-    known.boxes.get_mut(&attempt.box_id).unwrap().state = up;
-    drop(known);
+    home.s.scope.rental(|rented| {
+        assert_eq!(rented.up.key, attempt.box_id);
+        rented.state = rent::up("box-0017", Some(machine));
+    });
     home.passes(2);
     home.another_serves(machine);
     let launch = home.launched_elsewhere(key);
@@ -463,7 +445,7 @@ fn a_signed_pause_limit_refuses_the_meter_quote() {
     let launch = ScopeLaunch {
         key,
         scope_form: UNIT,
-        spec: worker(),
+        spec: unit_spec(),
         args: Vec::new(),
         request: request(false),
         devices: Vec::new(),
@@ -479,4 +461,5 @@ fn a_signed_pause_limit_refuses_the_meter_quote() {
         "{refused:?}"
     );
     assert!(refused.why.contains("pause"), "{refused:?}");
+    assert_eq!(home.launches(key), (1, 0));
 }
