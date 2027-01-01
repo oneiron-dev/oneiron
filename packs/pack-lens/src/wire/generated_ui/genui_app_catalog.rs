@@ -393,11 +393,100 @@ mod tests {
         assert_eq!(serde_json::to_value(&version).unwrap(), json!("3.0.0"));
         let stock = GeneratedUiCatalogDescriptor::lens_atom_kit();
         let names: Vec<_> = stock.components.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Chart", "Drawing", "Motion"]);
+        assert_eq!(names, ["Chart", "Drawing", "Motion", "architecture_diagram"]);
         assert_eq!(
             serde_json::to_value(GeneratedUiCatalogDescriptor::lens_atom_kit()).unwrap(),
             json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": stock_components()})
         );
+    }
+
+    #[test]
+    fn architecture_diagram_stock_schema_accepts_valid_and_rejects_invalid() {
+        use crate::wire::atom::{LensAtom, LensNode};
+        use crate::wire::generated_ui::{GeneratedUiCard, GeneratedUiSurfaceCapabilities};
+        use crate::wire::wire_ids::{LensAtomId, LensRenderId};
+
+        let surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
+        let state = Default::default();
+        let component: GeneratedUiComponentAtom = serde_json::from_value(json!({
+            "catalog": "lens_atom_kit", "name": "architecture_diagram",
+            "props": {
+                "title": "Request path", "subtitle": "界".repeat(160), "layout": "grid",
+                "groups": [{
+                    "id": "n0", "label": "Front end", "subtitle": "Public",
+                    "tone": "accent", "column": 23, "row": 0
+                }],
+                "nodes": [
+                    {"id": "n0", "groupId": "n0", "label": "API", "sublabel": "Gateway",
+                     "badge": "Live", "metric": "5 ms", "tone": "good", "detail": "界".repeat(1024)},
+                    {"id": "n1", "label": "Store"}
+                ],
+                "edges": [
+                    {"from": "n0", "to": "n1", "label": "Read", "style": "solid"},
+                    {"from": "n0", "to": "n1", "label": "Write", "style": "dashed"},
+                    {"from": "n1", "to": "n1", "label": "Retry"}
+                ]
+            }
+        }))
+        .unwrap();
+        assert!(surface.supports_atom(&LensAtom::Component(component.clone()), &state));
+        assert_eq!(
+            surface.component_inputs(&component, &state).as_ref(),
+            Some(&component.props)
+        );
+
+        let group = &component.props["groups"][0];
+        let nodes = &component.props["nodes"];
+        let items = |count| {
+            (0..count)
+                .map(|i| json!({"id": format!("n{i}"), "label": "Service"}))
+                .collect::<Vec<_>>()
+        };
+        for (path, bad) in [
+            ("/groups", json!([group, group])),
+            ("/nodes", json!([nodes[0], nodes[1], nodes[0]])),
+            ("/nodes/0/groupId", json!("n1")),
+            ("/edges/0/from", json!("missing")),
+            ("/edges/0/to", json!("missing")),
+            (
+                "/nodes/1",
+                json!({"id": "n1", "label": "Store", "extra": true}),
+            ),
+            ("/nodes/1/label", json!(" \t")),
+            ("/edges/0/label", json!("界".repeat(161))),
+            ("/nodes/0/detail", json!("")),
+            ("/nodes/0/detail", json!("界".repeat(1025))),
+            ("/groups", json!(items(25))),
+            ("/nodes", json!([])),
+            ("/nodes", json!(items(65))),
+            (
+                "/edges",
+                json!(vec![json!({"from": "n0", "to": "n1"}); 129]),
+            ),
+            ("/layout", json!("circle")),
+            ("/groups/0/tone", json!("blue")),
+            ("/nodes/0/tone", json!("blue")),
+            ("/edges/0/style", json!("dotted")),
+        ] {
+            let mut invalid = component.clone();
+            *invalid.props.pointer_mut(path).unwrap() = bad;
+            let atom = LensAtom::Component(invalid);
+            assert!(!surface.supports_atom(&atom, &state), "{path}");
+            let root = LensNode::with_fallback_text(
+                LensAtomId::new("diagram").unwrap(),
+                atom,
+                LensText::new("API to store").unwrap(),
+            );
+            let card = GeneratedUiCard::card(LensRenderId::new("flow").unwrap(), root).unwrap();
+            let render = card.render_for_surface(&surface).unwrap();
+            let fallback = &render.nodes[0].atom;
+            assert!(matches!(fallback, LensAtom::TextBlock(_)), "{path}");
+            assert_eq!(
+                fallback.default_fallback_text().as_str(),
+                "API to store",
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -485,5 +574,73 @@ fn stock_components() -> Vec<GeneratedUiComponentSchema> {
             schema,
         });
     }
+    result.push(GeneratedUiComponentSchema {
+        name: GeneratedUiComponentName::new("architecture_diagram").unwrap(),
+        schema: architecture_diagram_schema(),
+    });
     result
+}
+
+fn architecture_diagram_schema() -> serde_json::Value {
+    use super::genui_drawing::{
+        DIAGRAM_DETAIL_MAX, DIAGRAM_EDGES_MAX, DIAGRAM_GROUPS_MAX, DIAGRAM_LABEL_MAX,
+        DIAGRAM_NODES_MAX,
+    };
+    use serde_json::json;
+
+    let token = json!({"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"});
+    let diagram_label = json!({
+        "type": "string", "minLength": 1, "maxLength": DIAGRAM_LABEL_MAX, "pattern": r"\S"
+    });
+    let diagram_detail = json!({"type": "string", "minLength": 1, "maxLength": DIAGRAM_DETAIL_MAX});
+    let diagram_tone = json!({
+        "type": "string", "enum": ["neutral", "good", "warn", "bad", "accent"]
+    });
+    let diagram_grid_index = json!({"type": "integer", "minimum": 0, "maximum": 23});
+    json!({
+        "type": "object", "additionalProperties": false,
+        "component_slot": "architecture_diagram",
+        "required": ["title", "groups", "nodes", "edges"],
+        "properties": {
+            "title": diagram_label, "subtitle": diagram_label,
+            "layout": {
+                "type": "string",
+                "enum": ["left-to-right", "top-to-bottom", "split-compare", "grid"]
+            },
+            "groups": {
+                "type": "array", "maxItems": DIAGRAM_GROUPS_MAX,
+                "items": {
+                    "type": "object", "additionalProperties": false, "required": ["id", "label"],
+                    "properties": {
+                        "id": token, "label": diagram_label, "subtitle": diagram_label,
+                        "tone": diagram_tone,
+                        "column": diagram_grid_index, "row": diagram_grid_index
+                    }
+                }
+            },
+            "nodes": {
+                "type": "array", "minItems": 1, "maxItems": DIAGRAM_NODES_MAX,
+                "items": {
+                    "type": "object", "additionalProperties": false, "required": ["id", "label"],
+                    "properties": {
+                        "id": token, "groupId": token, "label": diagram_label,
+                        "sublabel": diagram_label, "badge": diagram_label, "metric": diagram_label,
+                        "tone": diagram_tone, "detail": diagram_detail
+                    }
+                }
+            },
+            "edges": {
+                "type": "array", "maxItems": DIAGRAM_EDGES_MAX,
+                "items": {
+                    "type": "object", "additionalProperties": false, "required": ["from", "to"],
+                    "properties": {
+                        "from": token, "to": token, "label": diagram_label,
+                        "style": {
+                            "type": "string", "enum": ["solid", "dashed", "highlight", "blocked"]
+                        }
+                    }
+                }
+            }
+        }
+    })
 }

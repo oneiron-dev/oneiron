@@ -779,6 +779,61 @@ mod p25 {
     }
 
     #[test]
+    fn architecture_diagram_card_renders_without_lowering_on_stock_and_app_surfaces() {
+        use crate::wire::atom::LENS_ATOM_KIT_VERSION;
+
+        let stock = GeneratedUiSurfaceCapabilities::all_atom_kit();
+        let diagram = stock
+            .components
+            .iter()
+            .find(|c| c.name.as_str() == "architecture_diagram")
+            .expect("stock diagram schema");
+        let app: GeneratedUiSurfaceCapabilities = serde_json::from_value(json!({
+            "catalog": "oneiron_web", "catalogVersion": "1.0.0", "components": [diagram]
+        }))
+        .unwrap();
+        let card_for = |surface: &GeneratedUiSurfaceCapabilities| {
+            serde_json::from_value::<GeneratedUiCard>(json!({
+                "protocolVersion": GENERATED_UI_WIRE_VERSION,
+                "catalog": surface.catalog, "catalogVersion": surface.catalog_version,
+                "cardId": "deployment",
+                "tree": {
+                    "kit_version": LENS_ATOM_KIT_VERSION,
+                    "apps_contract_version": LENS_APPS_CONTRACT_VERSION,
+                    "root": {
+                        "id": "diagram", "fallbackText": "Single server",
+                        "atom": {"kind": "component", "props": {
+                            "catalog": surface.catalog, "name": "architecture_diagram",
+                            "props": {
+                                "title": "Deployment", "groups": [], "edges": [],
+                                "nodes": [{"id": "api", "label": "API"}]
+                            }
+                        }}
+                    }
+                }
+            }))
+            .unwrap()
+        };
+        let stock_card = card_for(&stock);
+        let app_card = card_for(&app);
+        for (card, surface) in [(&stock_card, &stock), (&app_card, &app)] {
+            let (render, lowered) = card.render_for_surface_with_lowered(surface).unwrap();
+            assert_eq!(lowered, 0, "{}", surface.catalog.as_str());
+            assert!(matches!(render.nodes[0].atom, LensAtom::Component(_)));
+            assert_eq!(render.nodes[0].atom, card.tree.root().atom);
+        }
+        let (text, lowered) = stock_card
+            .render_for_surface_with_lowered(&GeneratedUiSurfaceCapabilities::text_only())
+            .unwrap();
+        assert_eq!(lowered, 1);
+        assert!(matches!(text.nodes[0].atom, LensAtom::TextBlock(_)));
+        assert_eq!(
+            text.nodes[0].atom.default_fallback_text().as_str(),
+            "Single server"
+        );
+    }
+
+    #[test]
     fn p25_m13_svg_vectors_drawing_motion_and_reduced_motion() {
         let lower = |s: &str| lower_svg_to_drawing(s, "Sales by day", &LensLimits::SEED);
         let svg = r#"<svg viewBox='0 0 20 20'><defs>

@@ -704,9 +704,85 @@ impl Drawing {
     }
 }
 
+// The stock schema and the native checks use the same wire limits.
+pub(super) const DIAGRAM_GROUPS_MAX: usize = 24;
+pub(super) const DIAGRAM_NODES_MAX: usize = 64;
+pub(super) const DIAGRAM_EDGES_MAX: usize = 128;
+pub(super) const DIAGRAM_LABEL_MAX: usize = 160;
+pub(super) const DIAGRAM_DETAIL_MAX: usize = 1024;
+
+fn diagram_label(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= DIAGRAM_LABEL_MAX)
+}
+
+fn diagram_ids(items: &[Value]) -> Option<BTreeSet<&str>> {
+    let mut ids = BTreeSet::new();
+    for item in items {
+        if !ids.insert(item["id"].as_str()?) {
+            return None;
+        }
+    }
+    Some(ids)
+}
+
+fn diagram_reference(value: &Value, ids: &BTreeSet<&str>) -> bool {
+    value.as_str().is_some_and(|id| ids.contains(id))
+}
+
+fn valid_diagram_node(node: &Value, groups: &BTreeSet<&str>) -> bool {
+    node.get("groupId")
+        .is_none_or(|id| diagram_reference(id, groups))
+        && diagram_label(&node["label"])
+        && ["sublabel", "badge", "metric"]
+            .into_iter()
+            .all(|key| node.get(key).is_none_or(diagram_label))
+        && node.get("detail").is_none_or(|detail| {
+            detail
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.chars().count() <= DIAGRAM_DETAIL_MAX)
+        })
+}
+
+fn valid_architecture_diagram(props: &Value) -> bool {
+    let (Some(groups), Some(nodes), Some(edges)) = (
+        props["groups"].as_array(),
+        props["nodes"].as_array(),
+        props["edges"].as_array(),
+    ) else {
+        return false;
+    };
+    if groups.len() > DIAGRAM_GROUPS_MAX
+        || !(1..=DIAGRAM_NODES_MAX).contains(&nodes.len())
+        || edges.len() > DIAGRAM_EDGES_MAX
+    {
+        return false;
+    }
+    let (Some(group_ids), Some(node_ids)) = (diagram_ids(groups), diagram_ids(nodes)) else {
+        return false;
+    };
+    diagram_label(&props["title"])
+        && props.get("subtitle").is_none_or(diagram_label)
+        && groups.iter().all(|group| {
+            diagram_label(&group["label"]) && group.get("subtitle").is_none_or(diagram_label)
+        })
+        && nodes
+            .iter()
+            .all(|node| valid_diagram_node(node, &group_ids))
+        && edges.iter().all(|edge| {
+            diagram_reference(&edge["from"], &node_ids)
+                && diagram_reference(&edge["to"], &node_ids)
+                && edge.get("label").is_none_or(diagram_label)
+        })
+}
+
 pub(super) fn valid_native_data(name: &str, props: &Value, limits: &LensLimits) -> bool {
     if name == "Chart" {
         return true;
+    }
+    if name == "architecture_diagram" {
+        return valid_architecture_diagram(props);
     }
     Drawing::deserialize(&props["drawing"]).is_ok_and(|drawing| {
         props["label"] == drawing.label
