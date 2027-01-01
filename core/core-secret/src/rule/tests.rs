@@ -1,7 +1,3 @@
-//! The promises of the rule (the encryption switch's piece 4), by brute force over every list of the catalogue's
-//! rows and of two parts that are no row (a Goppa code, a shared secret): with them every kind, six families and
-//! four groups are met, as in the table of the design's part 7.
-
 use super::*;
 use leaf_crypto::{CombinerKey, PartSizes, SuiteId};
 
@@ -12,7 +8,6 @@ const HQC: AlgorithmId = AlgorithmId::HQC_5;
 const GOPPA: AlgorithmId = AlgorithmId(0x03f0);
 const PAIRING: AlgorithmId = AlgorithmId(0x03f1);
 
-/// The build's rows, then the two parts that are no row.
 fn parts() -> Vec<AlgorithmFacts> {
     let no_row = |id, name, kind, family| AlgorithmFacts { id, name, kind, family, sizes: PartSizes { public_key: 0, secret_key: 0, encapsulation: 0, shared_secret: 32 }, combiner_key: CombinerKey::Whole };
     let mut parts = catalogue_facts();
@@ -63,7 +58,6 @@ fn small_rules(parts: &[AlgorithmFacts]) -> Vec<Rule> {
     rules
 }
 
-/// The list that names the parts whose bit is set in `mask`.
 fn list_of(mask: usize, parts: &[AlgorithmFacts]) -> Vec<AlgorithmId> {
     parts.iter().enumerate().filter(|(bit, _)| mask >> bit & 1 == 1).map(|(_, part)| part.id).collect()
 }
@@ -81,8 +75,6 @@ const TWO_FAMILIES: Line = Line::at_least(2, PartKind::PostQuantum).from_differe
 const TWO_GROUPS: Line = Line::at_least(2, PartKind::PostQuantum).from_different(2, Level::Groups);
 const ONE_CLASSICAL: Line = Line::at_least(1, PartKind::Classical);
 
-/// The default of the build is today's: the list a capsule of the numbered exchange is read as, which meets the
-/// default rule. X25519 alone fails that rule and meets "at least 1 classical", which is looser.
 #[test]
 fn todays_list_meets_the_default_rule_and_x25519_alone_fails_it() {
     let (build, default) = (catalogue_facts(), Rule::default_of_the_build());
@@ -106,8 +98,6 @@ fn todays_list_meets_the_default_rule_and_x25519_alone_fails_it() {
     assert_eq!(no_ring.meets(&[X25519, ML_KEM, FRODO], &[], &build), Ok(true));
 }
 
-/// Every line says "at least": one more part never turns "meets" into "fails", whatever is counted as nothing.
-/// And counting an algorithm as nothing is the same as striking its part from the list.
 #[test]
 fn adding_a_part_never_turns_meets_into_fails() {
     let parts = parts();
@@ -164,8 +154,6 @@ fn the_comparer_never_calls_a_looser_rule_stricter() {
     assert!(stricter > 0 && looser > 0 && neither > 0, "every answer was met: {stricter}, {looser}, {neither}");
 }
 
-/// Two families do not make two groups: a line that asks for different families never covers one that asks for
-/// different groups, and the list of two kinds of lattice shows why.
 #[test]
 fn the_comparer_never_says_that_two_families_cover_two_groups() {
     let parts = parts();
@@ -188,8 +176,6 @@ fn the_comparer_never_says_that_two_families_cover_two_groups() {
     assert!(pairs > 0);
 }
 
-/// A rule in a grammar version this build does not know, or one that names a family or a group no algorithm of
-/// the catalogue has, is unreadable: from its value and from its stored bytes.
 #[test]
 fn a_rule_in_an_unknown_grammar_version_or_with_an_unknown_name_is_unreadable() {
     let (build, parts) = (catalogue_facts(), parts());
@@ -222,8 +208,6 @@ fn a_rule_in_an_unknown_grammar_version_or_with_an_unknown_name_is_unreadable() 
     assert!(Rule::read(&of_lines(line(OF_GROUP, "lattices")), &parts).is_ok());
 }
 
-/// Only the one way a rule is written is read: every rule reads back as itself from its value and its bytes, and
-/// a value that says more, less or the same in another way is refused.
 #[test]
 fn a_stored_rule_reads_back_as_itself_and_no_other_writing_of_it_is_read() {
     let parts = parts();
@@ -277,8 +261,6 @@ fn a_stored_rule_reads_back_as_itself_and_no_other_writing_of_it_is_read() {
     assert!(matches!(Rule::new(vec![Line::at_least(2, PartKind::Classical).from_different(3, Level::Families)], &parts), Err(Unreadable::Shape(_))));
 }
 
-/// A list that names an algorithm the catalogue does not have, or one algorithm twice, is unreadable: the same
-/// part twice is never two parts. An unknown algorithm among those counted as nothing changes nothing.
 #[test]
 fn a_list_with_an_unknown_or_a_repeated_algorithm_is_unreadable() {
     let build = catalogue_facts();
@@ -300,8 +282,6 @@ fn a_list_with_an_unknown_or_a_repeated_algorithm_is_unreadable() {
     assert_eq!(two_classical.meets(&long, &[], &build), Err(Unreadable::RepeatedAlgorithm(X25519)));
 }
 
-/// Families are counted, never algorithms: two parts of one family are one family, and three families in two
-/// groups are two groups. The fixture has two ids in one family and three groups within one kind.
 #[test]
 fn two_parts_of_one_family_are_one_family_and_three_groups_are_met_only_by_three() {
     let no_row = |id, name, family| AlgorithmFacts { id: AlgorithmId(id), name, kind: PartKind::PostQuantum, family, sizes: PartSizes { public_key: 0, secret_key: 0, encapsulation: 0, shared_secret: 32 }, combiner_key: CombinerKey::Whole };
@@ -338,8 +318,6 @@ fn two_parts_of_one_family_are_one_family_and_three_groups_are_met_only_by_three
     }
 }
 
-/// The "stands on" line is worked out from the list, without the algorithms counted as nothing: the families
-/// that would all have to fall, then the same without the classical parts.
 #[test]
 fn what_a_list_stands_on_is_worked_out_from_its_counted_parts() {
     let parts = parts();

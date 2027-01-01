@@ -34,14 +34,7 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
     let mut ks = Keystore::in_memory();
     let (v1, v2) = (fake_openai_key('m'), fake_openai_key('n'));
     let kept = keep(&mut ks, &v1, false);
-    let (rotated, _) = rotate(
-        &mut ks,
-        &kept,
-        SecretValue::from_text(&v2),
-        id("owner"),
-        Moment(30),
-    )
-    .unwrap();
+    let rotated = rotated(&mut ks, &kept, &v2, 30);
 
     let ask = |record| {
         admit_use(

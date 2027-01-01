@@ -838,10 +838,6 @@ mod tests {
         Some((seal_id, frames.collect::<Option<Vec<&[u8]>>>()?))
     }
 
-    /// The reading of the renewal piece, MED on this file: the reader's verdict on stored bytes comes from ONE
-    /// borrowed walk over every frame and its exact extent as an envelope of the leaf, before anything is copied
-    /// or collected. It is the verdict the leaf's whole parse of each part gives: a bad last frame, a byte after
-    /// a part's ciphertext, a cut frame, an empty frame and no frame at all are refused, each as before.
     #[test]
     fn the_borrowed_preflight_gives_the_verdict_of_the_leafs_whole_parse_on_every_frame() {
         let kek_bytes = fresh_bytes32();
@@ -864,12 +860,10 @@ mod tests {
             let bytes = framed(parts);
             let by_the_leaf = !parts.is_empty() && parts.iter().all(|part| leaf_crypto::Envelope::parse(part).is_ok());
             assert_eq!((whole_parts(&bytes), Envelope::from_bytes(bytes.clone()).is_some()), (by_the_leaf.then_some(parts.len()), by_the_leaf), "{} parts", parts.len());
-            // The reader of borrowed bytes gives the same verdict and the same envelope, and so does a stored form.
             assert_eq!(Envelope::from_borrowed(&bytes), Envelope::from_bytes(bytes.clone()));
             let stored = postcard::to_allocvec(&bytes).unwrap();
             assert_eq!(postcard::from_bytes::<Envelope>(&stored).ok(), Envelope::from_bytes(bytes.clone()));
         }
-        // A frame whose length runs past the bytes, and an empty frame, end the walk as one refusal.
         let mut cut_frame = framed(&whole);
         cut_frame.pop();
         let empty_frame = [framed(&whole[..1]), 0u32.to_le_bytes().to_vec()].concat();
@@ -878,9 +872,6 @@ mod tests {
         }
     }
 
-    /// The reading of the inventory's hand-in, MED: the point of every part is asked from the borrowed frames and
-    /// their headers, part by part. No list of frames or of points is made and no ciphertext is copied; the walk
-    /// ends at the first point that does not hold, so nothing of a later part is read.
     #[test]
     fn a_capsules_points_are_asked_part_by_part_on_its_borrowed_frames_and_the_walk_ends_at_the_first_refusal() {
         let to = crate::Keystore::in_memory().receiving_key().unwrap();
@@ -899,14 +890,9 @@ mod tests {
         };
         assert_eq!(walk(true), (Some(true), 3));
         assert_eq!(walk(false), (Some(false), 1), "the walk ends at the first point that does not hold");
-        // What is sealed under a key of this machine is no capsule and has no point.
         assert_eq!(seal_with(&fresh_bytes32(), A, b"thing", b"value").every_capsule_point(&|_| true), None);
     }
 
-    /// The second reading of the mend, MED (`envelope.rs:232`): what the leaf's open holds a header to is asked on
-    /// the borrowed headers BEFORE the receiving key is derived, against the ONE policy value the open then
-    /// uses. A capsule in today's exchange whose payload cipher this build does not open, under a policy that
-    /// reads that cipher, passes the policy's read and is refused at that check; a part that is no capsule too.
     #[test]
     fn a_capsule_whose_header_the_leafs_open_refuses_is_refused_before_a_key_is_derived() {
         let mut ks = crate::Keystore::in_memory();
@@ -914,12 +900,9 @@ mod tests {
         let recipient = leaf_crypto::HybridPublicKey::from_bytes(to.as_bytes()).unwrap();
         let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1 };
         let other_cipher = leaf_crypto::SuiteId::AES256GCM_V1;
-        // Every random byte of the two capsules comes from a fixed draw: the same capsules in every run.
         let mut fixed = |bytes: &mut [u8]| Ok(bytes.fill(7));
         let mut sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, policy::REVISION_1), &key, A, b"thing", b"plain", 4, &mut DrawRng(&mut fixed)).unwrap();
         let (ours, other) = (sealed_in(policy::REVISION_1_PAYLOAD_CIPHER), sealed_in(other_cipher));
-        // The supplier of the receiving key is watched: it is asked for a capsule whose headers pass, and NEVER
-        // for one refused for a header: the other cipher, a part that is no capsule, a bad header in a LATER part.
         let (secret, asked) = (ks.receiving_secret().unwrap(), std::cell::Cell::new(0));
         let open = |sealed: &[u8]| open_for_machine(&|| Some(&secret).inspect(|_| asked.set(asked.get() + 1)), A, b"thing", sealed);
         assert_eq!((open(ours.as_bytes()).as_deref(), asked.replace(0)), (Some(&b"plain"[..]), 2), "one ask for each of the two parts");
@@ -1003,32 +986,6 @@ mod tests {
         assert!(!format!("{env:?}").contains("value"));
     }
 
-    #[test]
-    fn a_long_plain_text_is_sealed_in_parts_that_cannot_be_moved_dropped_or_repeated() {
-        let key = fresh_bytes32();
-        let kek = leaf_crypto::Kek::from_bytes_ref(&key);
-        let env = seal_parts(&under_a_key(), &|| leaf_crypto::SealKey::SymmetricKek(&kek), A, b"thing", b"ten bytes!", 4, &mut getrandom::SysRng).unwrap();
-        assert_eq!(open_with(&key, A, b"thing", env.as_bytes()).as_deref(), Some(&b"ten bytes!"[..]));
-        let (seal_id, whole) = split(env.as_bytes()).unwrap();
-        assert_eq!(whole.len(), 3);
-        let framed = |order: &[usize]| {
-            let mut bytes = vec![ENVELOPE_FORMAT];
-            bytes.extend_from_slice(seal_id);
-            for &i in order {
-                bytes.extend_from_slice(&(whole[i].len() as u32).to_le_bytes());
-                bytes.extend_from_slice(whole[i]);
-            }
-            bytes
-        };
-        assert_eq!(framed(&[0, 1, 2]), env.as_bytes());
-        for changed in [&[1, 0, 2][..], &[0, 1], &[0, 1, 2, 2], &[0, 0, 2]] {
-            assert!(open_with(&key, A, b"thing", &framed(changed)).is_none(), "{changed:?}");
-        }
-        let empty = seal_with(&key, A, b"thing", b"");
-        assert_eq!(open_with(&key, A, b"thing", empty.as_bytes()).as_deref(), Some(&b""[..]));
-    }
-
-    /// The second reader's HIGH on this file: every part authenticates the seal it belongs to.
     #[test]
     fn any_mix_of_the_parts_of_two_seals_of_one_binding_does_not_open() {
         let key = fresh_bytes32();

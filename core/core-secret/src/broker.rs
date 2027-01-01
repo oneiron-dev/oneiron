@@ -1608,7 +1608,7 @@ mod tests {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
         let placed = placed_request(&value);
         let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
-        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len(), &|_| true);
+        let expected = b"start [redacted] mid [redacted] end";
         for size in [1, 3, 7, 40, 1000] {
             let mut strip = StreamStrip::of(&placed);
             let mut out = Vec::new();
@@ -1616,9 +1616,8 @@ mod tests {
                 out.extend(strip.feed(part));
             }
             out.extend(strip.finish());
-            assert_eq!(out, whole, "parts of {size}");
+            assert_eq!(out.as_slice(), expected, "parts of {size}");
         }
-        assert_eq!(whole, [&b"start "[..], STRIPPED, b" mid ", STRIPPED, b" end"].concat());
     }
 
     #[test]

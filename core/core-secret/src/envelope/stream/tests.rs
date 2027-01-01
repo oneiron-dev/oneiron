@@ -71,6 +71,7 @@ fn a_piece_opened_in_parts_is_the_piece_opened_whole() {
     let plain: Vec<u8> = (0..2 * MAX_PLAINTEXT_LEN + 19).map(|n| (n % 251) as u8).collect();
     for len in [0, 1, MAX_PLAINTEXT_LEN - 1, MAX_PLAINTEXT_LEN, MAX_PLAINTEXT_LEN + 1, plain.len()] {
         let sealed = key.seal(7, &plain[..len]);
+        assert!(key.open(7, &sealed).unwrap() == plain[..len], "{len} bytes");
         assert!(read_back(&key, 7, &sealed).unwrap() == plain[..len], "{len} bytes");
         assert!(read_back(&key, 8, &sealed).is_none(), "another piece's number");
         assert!(read_back(&FileKey::generate(), 7, &sealed).is_none(), "another key");
@@ -92,7 +93,9 @@ fn a_changed_piece_fails_in_the_stream_as_it_does_whole() {
     }
     assert_eq!(read_back(&key, 7, &[&small[..], &[0]].concat()), None);
 
-    let long = key.seal(7, &vec![5; 2 * MAX_PLAINTEXT_LEN + 3]);
+    let plain = vec![5; 2 * MAX_PLAINTEXT_LEN + 3];
+    let long = key.seal(7, &plain);
+    assert!(key.open(7, &long).unwrap() == plain);
     let head = 1 + SEAL_ID_LEN;
     let frame = 4 + u32::from_le_bytes(long[head..head + 4].try_into().unwrap()) as usize;
     let (first, second, last) = (&long[head..head + frame], &long[head + frame..head + 2 * frame], &long[head + 2 * frame..]);

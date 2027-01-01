@@ -27,6 +27,11 @@ fn keep(ks: &mut Keystore, value: &str, paid: bool) -> CustodyRecord {
     put(ks, SecretValue::from_text(value), PutAsk { paid, ..put_ask() }).unwrap().record
 }
 
+fn rotated(ks: &mut Keystore, old: &CustodyRecord, value: &str, at: u64) -> CustodyRecord {
+    let next = SecretValue::from_text(value);
+    rotate(ks, old, next, id("owner"), Moment(at)).unwrap().0
+}
+
 fn request(method: &str, path: &str) -> UseAsk {
     UseAsk {
         granted: Some(binding()),
@@ -376,7 +381,7 @@ fn se_5_a_take_back_ends_every_open_lend_and_a_rotation_reaches_a_holder_only_on
     let record = second.record.clone();
     assert_eq!(record.open_lends.len(), 2);
 
-    let (record, _) = rotate(&mut ks, &record, SecretValue::from_text(&v2), id("owner"), Moment(30)).unwrap();
+    let record = rotated(&mut ks, &record, &v2, 30);
     let (mut writer, mut sandbox) = (WitnessingWriter::open(&mut ks), RecordingSandbox::default());
     let commit = writer.commit(&[digest(&first.lend)]);
     hand_over_to(&mut sandbox, &ks, &record, &first.lend, first.pending, &commit).unwrap();
@@ -403,7 +408,7 @@ fn se_6_an_erased_secret_leaves_no_fingerprint() {
     let v2 = fake_openai_key('F');
     let mut ks = Keystore::open(dir.path()).unwrap();
     let record = keep(&mut ks, &v1, false);
-    let (record, _) = rotate(&mut ks, &record, SecretValue::from_text(&v2), id("owner"), Moment(30)).unwrap();
+    let record = rotated(&mut ks, &record, &v2, 30);
     let other = keep(&mut ks, &fake_openai_key('G'), false);
     let opened = lend(&record, lend_ask(100)).unwrap();
     let before = opened.record.clone();
@@ -556,18 +561,6 @@ mod blob_taint {
         [value.to_owned(), encoded, wrapped]
     }
 
-    fn rotated(ks: &mut Keystore, old: &CustodyRecord, value: &str, at: u64) -> CustodyRecord {
-        rotate(
-            ks,
-            old,
-            SecretValue::from_text(value),
-            id("owner"),
-            Moment(at),
-        )
-        .unwrap()
-        .0
-    }
-
     fn revoked(old: &CustodyRecord) -> CustodyRecord {
         take_back(old, &[], id("owner")).unwrap().record
     }
@@ -678,12 +671,8 @@ mod blob_taint {
         let current = rotated(&mut ks, &first, new, 20);
         let taken = revoked(&keep(&mut ks, back, false));
         let ask = PutAsk {
-            place: world_place(),
-            bindings: vec![binding()],
-            placement: Placement::BearerHeader,
-            paid: false,
-            by: PutBy::Owner(id("owner")),
             now: Moment(15),
+            ..put_ask()
         };
         let raw = put(&mut ks, SecretValue::new(binary.to_vec()), ask)
             .unwrap()

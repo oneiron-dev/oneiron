@@ -1,7 +1,3 @@
-//! The promises of the inventory's registration half (the encryption switch's piece 7): every seal to a public
-//! key leaves its registration, an alias of a key is found under that key, a registration holds no byte of a key
-//! or of the plain, and a capsule made before the inventory is read as such and opens as it did.
-
 use super::*;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
 use crate::policy::{PolicyRead, WaitsFor};
@@ -25,7 +21,6 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
     sealing.unwrap().sealed().unwrap().into_parts()
 }
 
-/// A wrap of `key` under the purpose `ELSEWHERE`: the same key in another wrapping.
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
     // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
     // the commitment is the typed key's own.
@@ -34,10 +29,6 @@ fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Pro
     made(crate::envelope::seal_resolved(under, &wraps, to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose", false, &mut getrandom::SysRng))
 }
 
-/// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the
-/// registration states what the door knew: the capsule by the digest of its bytes, its kind and class, its point,
-/// its recipient with the key records the holder finds its private halves by, and where it lives. Its stored form
-/// reads back.
 #[test]
 fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registration() {
     let mut ks = Keystore::in_memory();
@@ -70,9 +61,6 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
     assert_eq!(bound.len(), 5, "the two seals of one purpose and one thing are bound to the same; another purpose or another thing is bound elsewhere");
 }
 
-/// The one read: an alias of a key (the same key sealed under another purpose, for another machine's key, or in
-/// a container) is found under that key, whatever order the registrations come in, and a registration handed in
-/// twice is one way. A payload is the one way to its own content key.
 #[test]
 fn the_same_key_under_another_purpose_or_for_another_key_is_found_under_that_key() {
     let (to_a, to_b) = (Keystore::in_memory().receiving_key().unwrap(), Keystore::in_memory().receiving_key().unwrap());
@@ -106,8 +94,6 @@ fn the_same_key_under_another_purpose_or_for_another_key_is_found_under_that_key
     assert_eq!(ways_to_every_key(&live)[&key.key_commitment()].len(), 3);
 }
 
-/// The promise of what a registration holds: no run of bytes of the key, of the pad, of what was sealed or of the
-/// receiving key's private half is in its stored form or in its print.
 #[test]
 fn a_registration_holds_no_byte_run_of_a_key_or_of_the_plain() {
     let to = Keystore::in_memory().receiving_key().unwrap();
@@ -135,9 +121,6 @@ fn a_registration_holds_no_byte_run_of_a_key_or_of_the_plain() {
     }
 }
 
-/// The promise to every vault that exists: a capsule with no registration is read as made before the inventory,
-/// never as a fault, and opens as it did. A registration speaks for its own capsule only: one of other bytes, or
-/// one that states another point than the capsule's header, is refused.
 #[test]
 fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_did() {
     let mut ks = Keystore::in_memory();
@@ -157,24 +140,15 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     }
 }
 
-/// The reading of the inventory's hand-in, HIGH, and of the renewal piece, HIGH 3: a registration's key records are
-/// the ids of the recipient's SIGNED key records, which the caller of the seal reads above Secret and hands in as
-/// A stand-in for the notion that holds key records: its lookup of a slot answers these records, right or wrong
-/// (so the seal's own check of an answer is met too). Which record is active is this state's to say, as it is
-/// Machine's: a staged record is one the lookup does not answer.
 struct Answers<'a>(&'a [HandedKeyRecord<'a>]);
 
+// Machine filters by state. Return even mismatched rows here to exercise the seal’s own checks.
 impl ActiveKeyRecords for Answers<'_> {
     fn active_set(&self, _recipient: Id, _purpose: &str) -> Vec<HandedKeyRecord<'_>> {
         self.0.to_vec()
     }
 }
 
-/// ONE set: one active record for each part of the list, of one recipient and one purpose, each stating its part's
-/// public bytes. "No record handed" is its own case: the list is empty, and no handle of a keystore stands in an
-/// id's place. The seal looks the slot up in the state handed in (the third mend, MED on `inventory.rs:190`: no
-/// record carries a flag that calls it active); an answer that is empty, partial, ambiguous or mismatched is
-/// refused BEFORE anything is sealed.
 #[test]
 fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle() {
     let mut ks = Keystore::in_memory();
@@ -219,10 +193,6 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     assert_eq!(seal_to(None, &handed).map(|_| ()).unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "a set with no slot named");
 }
 
-/// The reading of the inventory's hand-in, MED: the door that seals for any caller takes no label for a key
-/// beside other bytes. A seal that says it wraps a key is made only where the bytes sealed ARE that key, so the
-/// one read groups keys and not labels: unrelated plain is not registered as a way to a key, and a key is not
-/// registered under another key's commitment. A payload is any plain.
 #[test]
 fn a_seal_that_says_it_wraps_a_key_is_refused_unless_the_bytes_sealed_are_that_key() {
     let to = Keystore::in_memory().receiving_key().unwrap();
@@ -238,9 +208,6 @@ fn a_seal_that_says_it_wraps_a_key_is_refused_unless_the_bytes_sealed_are_that_k
     assert!(matches!(seal_for_machine(&policy, &to, HAND_OVER, b"thing", &key).unwrap(), Sealing::Sealed(_)), "a payload is any plain");
 }
 
-/// Seam 3 (`pack-capsule-class`): the class a pack's declaration states for a sealed format reaches the seal, the
-/// open and the registration, so the pack's capsule is in the inventory under its class from its first byte. The
-/// declaration's class and the header's are one notion: each of the three maps to one of the three.
 #[test]
 fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     let formats = [SealedFormatDecl { purpose: Name::new("test.inventory.hand_over"), class: DeclaredClass::KeptForYears }];
@@ -265,9 +232,6 @@ fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     assert_eq!(ks.open_sealed_for_this_machine(&policy, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
 }
 
-/// The reading of the renewal piece, MED on the hash of secret input: a key's commitment, a world key's commitment
-/// and a known value's fingerprint are made by the hash that overwrites its buffer (`Id::of_secret`). It frames
-/// as `Id::of` does and gives the same digest bytes, so no stored commitment or fingerprint changes.
 #[test]
 fn the_hash_for_secret_input_gives_the_same_id_as_the_plain_hash() {
     let long = vec![0x5a; 5000];

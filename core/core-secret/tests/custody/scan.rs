@@ -437,12 +437,9 @@ fn random_binary_prefixes_and_order_never_change_handles_or_add_unknown_values()
     let held = token("AKIA", "K7B9", 4);
     let other = token("sk-", "U4kP", 12);
     let ask = PutAsk {
-        place: world_place(),
         bindings: vec![],
-        placement: Placement::BearerHeader,
-        paid: false,
-        by: PutBy::Owner(id("owner")),
         now: Moment(1),
+        ..put_ask()
     };
     let handle = put(&mut ks, SecretValue::from_text(&held), ask)
         .unwrap()

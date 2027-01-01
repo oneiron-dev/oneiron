@@ -100,7 +100,6 @@ fn owners_yes() -> RevealAsk {
     RevealAsk { to: id("model"), why: "debug a login".into(), basis: Some(RevealBasis::OwnerYes(id("yes"))) }
 }
 
-
 #[test]
 fn se_6_a_finished_erase_cannot_be_opened() {
     let mut ks = Keystore::in_memory();
@@ -108,14 +107,7 @@ fn se_6_a_finished_erase_cannot_be_opened() {
     let v1 = fake_openai_key('P');
     let v2 = fake_openai_key('Q');
     let record = keep(&mut ks, &v1, false);
-    let (record, _) = rotate(
-        &mut ks,
-        &record,
-        SecretValue::from_text(&v2),
-        id("owner"),
-        Moment(30),
-    )
-    .unwrap();
+    let record = rotated(&mut ks, &record, &v2, 30);
     let other = keep(&mut ks, &fake_openai_key('T'), false);
 
     let unrelated = writer.commit(&[digest(&other)]);
@@ -176,7 +168,6 @@ fn se_6_a_crash_between_the_commit_and_the_finish_is_completed_by_resume_erases(
     assert_eq!(ks.mask_known_values(&value), value);
     assert_eq!(resume_erases(&mut ks, &[erased]).unwrap(), vec![KeysRetired { secret: record.id, retired: 0 }], "idempotent");
 }
-
 
 #[test]
 fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
@@ -351,8 +342,6 @@ fn se_1_an_export_carries_the_owners_values_sealed_and_counts_each_as_a_reveal()
     assert_eq!(recipient.taken[0].2, va.as_bytes(), "the value came back whole");
 }
 
-
-
 #[test]
 fn a_file_key_is_found_by_its_name_beside_the_store_before_the_store_opens() {
     let keys = tempfile::tempdir().unwrap();
@@ -405,7 +394,6 @@ fn sealed_image_fix_hold_keystore_lists_file_key_names() {
     let read_only = Keystore::read(keys.path()).unwrap();
     assert_eq!(read_only.file_key_names(), expected);
 }
-
 
 #[test]
 fn se_3_a_use_is_bound_to_the_grants_binding_and_the_purpose_its_verb_declared() {

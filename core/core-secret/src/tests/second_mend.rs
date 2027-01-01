@@ -28,15 +28,7 @@ fn a_draw_that_repeats_the_seed_of_a_kept_wrapping_handle_is_refused_and_the_kep
         "its own word, not the word of a draw that gave no bytes"
     );
     assert_eq!(ks.pending_deposits().len(), 1);
-    let ask = PutAsk {
-        place: world_place(),
-        bindings: vec![binding()],
-        placement: Placement::BearerHeader,
-        paid: false,
-        by: PutBy::Owner(id("owner")),
-        now: Moment(10),
-    };
-    let kept = put_deposited(&ks, first, ask).unwrap().record;
+    let kept = put_deposited(&ks, first, put_ask()).unwrap().record;
     assert_eq!(open_version(&ks, &kept, 1).unwrap(), FIRST.as_bytes());
     assert_eq!(
         ks.mask_known_values(SECOND),

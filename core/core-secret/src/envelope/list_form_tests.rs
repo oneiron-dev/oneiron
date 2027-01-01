@@ -1,9 +1,4 @@
-//! The list form of a capsule in the core (the encryption switch, version 2: design parts 3 "The record a capsule
-//! carries", 4 "The combiner for any number of parts" and 10 "Sealing and opening as a small graph"). Each test
-//! proves a promise of the seal or a door of the open, between two machines: the one that seals reads its policy
-//! and the recipient's key records; the one that opens has its own keystore, its own policy read and its own
-//! records. The records are a stand-in that answers as Machine's folded records do (the active record of each
-//! algorithm of a slot; by reference, the one record of the recipient and whether it opens now).
+//! Machine resolves active records by slot and opening records by recipient and reference.
 
 use super::*;
 use crate::inventory::{ActiveKeyRecords, HandedKeyRecord, KeyRecordsToOpen, NamedRecord, OpenContext, Registration, key_record_reference};
@@ -155,7 +150,23 @@ fn word(answer: Result<Vec<u8>, Refusal>) -> core_base::register::Name {
     answer.expect_err("refused").word
 }
 
-/// Where the class byte of the first part's list stands in stored bytes: after the list form's exchange id.
+fn seal_list<'a>(
+    recipients: &'a [leaf_crypto::PartRecipient<'a>],
+    cipher: leaf_crypto::SuiteId,
+) -> Envelope {
+    seal_parts(
+        &header(FOR_A_MACHINE, cipher, 2),
+        &|| leaf_crypto::SealKey::Parts { class: BETWEEN, recipients },
+        SEALED,
+        b"bound",
+        b"plain",
+        leaf_crypto::MAX_PLAINTEXT_LEN,
+        &mut getrandom::SysRng,
+    )
+    .unwrap()
+}
+
+/// The class byte follows the exchange id in a list-form capsule.
 fn class_at(bytes: &[u8], count: u8) -> usize {
     let exchange = leaf_crypto::CapsuleList::EXCHANGE.0.to_be_bytes();
     (1 + SEAL_ID_LEN + 4..bytes.len()).find(|&at| bytes[at..].starts_with(&[exchange[0], exchange[1], BETWEEN as u8, count])).expect("a list in the bytes") + 2
@@ -174,11 +185,6 @@ fn part_span(bytes: &[u8], count: u8, index: usize) -> (usize, usize) {
     unreachable!()
 }
 
-/// Piece 1 and the first proof: X25519 + ML-KEM-1024 + a third part, and every row of the catalogue together, are
-/// sealed on one machine in the list form through the leaf's combiner, with the class byte and the reference to
-/// each of the recipient's active key records, and open on the other machine. The capsule is registered with its
-/// list, its revision and its records, and the registration reads back against it. The pair's door does not open it.
-/// A seal that cannot name an active record for every part waits and seals nothing.
 #[test]
 fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_and_opens_on_the_other() {
     for list in [&TRIPLE[..], &EVERY_ROW[..]] {
@@ -199,8 +205,6 @@ fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_an
         let claims_the_other = there.opening();
         assert_eq!(here.keystore.open_sealed_to_key_records(&policy, &claims_the_other, SEALED, b"bound", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     }
-    // A list-form seal names an active record for every part: with no state of records handed, or with a part
-    // whose record is only staged, it waits and seals nothing; a record that contradicts the key is refused.
     let mut there = machine("the opening machine", &TRIPLE);
     let policy = settled(&revision_2(&TRIPLE));
     let none = CapsuleContext::between_machines(Protects::Payload);
@@ -212,10 +216,6 @@ fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_an
     assert_eq!(seal_to(&policy, &there, b"plain").unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
 }
 
-/// The second proof: revision 1 seals the pair `0x0101` and nothing else, and a capsule it sealed opens after
-/// revision 2 moves the list to three parts, as long as the policy reads its point; once a revision lets that
-/// point leave, it is refused by name and not consumed. A seal to a record set that also holds a third active
-/// record writes the pair under revision 1 and the list under revision 2.
 #[test]
 fn a_capsule_sealed_under_revision_1_opens_after_revision_2_moves_the_list() {
     let there = machine("the opening machine", &TRIPLE);
@@ -237,10 +237,6 @@ fn a_capsule_sealed_under_revision_1_opens_after_revision_2_moves_the_list() {
     assert_eq!(open_on(&settled(&moved), &there, &there.records, &old).as_deref(), Ok(&b"sealed under revision 1"[..]), "not consumed");
 }
 
-/// The third proof: a capsule changed toward a weaker form is refused, never opened as that form. A part dropped
-/// is another list: the policy does not read it, and where it did, the header the key schedule took differs. The
-/// class byte flipped is refused by name; a byte no class has, and a list reordered, are refused by the reader.
-/// The pair written in the list form is refused by the reader, since the policy names the pair as `0x0101`.
 #[test]
 fn a_downgraded_capsule_is_refused_and_never_opened_as_a_weaker_form() {
     let there = machine("the opening machine", &TRIPLE);
@@ -275,17 +271,12 @@ fn a_downgraded_capsule_is_refused_and_never_opened_as_a_weaker_form() {
     assert_eq!(open(&settled(&reads_it), dropped).map(word), Some(words::NOT_SEALED_FOR_THIS_MACHINE), "read or not, it does not open");
 
     // The pair in the list form, sealed by hand to the same two records.
-    let rows: Vec<_> = PAIR_LIST.iter().map(|id| leaf_crypto::algorithm(*id).unwrap()).collect();
-    let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&there.records.0).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: key_record_reference(&record.id) }).collect();
-    let pair_as_list = seal_parts(&header(FOR_A_MACHINE, policy::REVISION_1_PAYLOAD_CIPHER, 2), &|| leaf_crypto::SealKey::Parts { class: BETWEEN, recipients: &recipients }, SEALED, b"bound", b"plain", leaf_crypto::MAX_PLAINTEXT_LEN, &mut getrandom::SysRng).unwrap();
+    let pair_as_list = seal_list(&there.recipients()[..2], policy::REVISION_1_PAYLOAD_CIPHER);
     assert!(Envelope::from_bytes(pair_as_list.as_bytes().to_vec()).is_none() && Envelope::from_borrowed(pair_as_list.as_bytes()).is_none());
     let reads_the_pair_at_2 = settled(&Policy::default_of_the_build().next_revision());
     assert_eq!(word(open_on(&reads_the_pair_at_2, &there, &there.records, &pair_as_list)), words::NOT_SEALED_FOR_THIS_MACHINE, "an envelope made past the reader opens nothing either");
 }
 
-/// Piece 2: a part whose reference names no record of this recipient, a record of another algorithm or purpose, a
-/// staged record and a retired one are each refused by its own name, BEFORE any private key is asked: a keystore
-/// that holds no key at all gets the same refusals.
 #[test]
 fn a_part_whose_record_is_not_the_recipients_or_opens_nothing_is_refused_by_name() {
     let there = machine("the opening machine", &TRIPLE);
@@ -304,7 +295,6 @@ fn a_part_whose_record_is_not_the_recipients_or_opens_nothing_is_refused_by_name
         (&|record| record.state = State::Retired, words::KEY_RECORD_OPENS_NOTHING),
     ];
     let holds_nothing = Machine { keystore: Keystore::in_memory(), ..machine("the opening machine", &[]) };
-    let holds_nothing = Machine { id: there.id, ..holds_nothing };
     for (change, refused) in cases {
         let records = with(change);
         assert_eq!(word(open_on(&policy, &there, &records, &capsule)), refused);
@@ -317,18 +307,10 @@ fn a_part_whose_record_is_not_the_recipients_or_opens_nothing_is_refused_by_name
     assert_eq!(open_on(&policy, &there, &there.records, &capsule).as_deref(), Ok(&b"plain"[..]), "the records as they are open it");
 }
 
-/// Piece 2, the order of the open (found in this run's own reading): the private halves of a capsule in the list form
-/// are asked only after every header passed what the leaf's open holds it to. A capsule sealed to the right records
-/// under a payload cipher this build does not open (the policy reads it) is refused, and the supplier of the private
-/// halves was never asked; the same capsule under today's cipher asks it once per part of the envelope. The
-/// keystore's door judges the records before the open with `records_to_open`, which is handed no keystore and no
-/// supplier, so by its type it cannot ask for a private half; this test proves the order inside the open.
 #[test]
 fn a_list_form_capsule_whose_header_the_leafs_open_refuses_asks_for_no_private_half() {
     let there = machine("the opening machine", &TRIPLE);
-    let rows: Vec<_> = TRIPLE.iter().map(|id| leaf_crypto::algorithm(*id).unwrap()).collect();
-    let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&there.records.0).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: key_record_reference(&record.id) }).collect();
-    let sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, 2), &|| leaf_crypto::SealKey::Parts { class: BETWEEN, recipients: &recipients }, SEALED, b"bound", b"plain", leaf_crypto::MAX_PLAINTEXT_LEN, &mut getrandom::SysRng).unwrap();
+    let recipients = there.recipients();
     let asked = std::cell::Cell::new(0);
     let context = there.opening();
     let parts_of = |list: &leaf_crypto::CapsuleList| {
@@ -336,66 +318,72 @@ fn a_list_form_capsule_whose_header_the_leafs_open_refuses_asks_for_no_private_h
         let judged = records_to_open(list, &context).ok()?;
         judged.into_iter().map(|(part, public)| Some(PartToOpen { secret: there.keystore.part_secret(part.facts.id, &public)?, part, public })).collect()
     };
-    let other = sealed_in(leaf_crypto::SuiteId::AES256GCM_V1);
+    let other = seal_list(&recipients, leaf_crypto::SuiteId::AES256GCM_V1);
     assert_eq!((open_list_form(BETWEEN, &parts_of, SEALED, b"bound", other.as_bytes()), asked.get()), (None, 0), "no private half was asked");
-    let ours = sealed_in(policy::REVISION_1_PAYLOAD_CIPHER);
+    let ours = seal_list(&recipients, policy::REVISION_1_PAYLOAD_CIPHER);
     assert_eq!((open_list_form(BETWEEN, &parts_of, SEALED, b"bound", ours.as_bytes()).as_deref(), asked.get()), (Some(&b"plain"[..]), 1));
 }
 
-/// The lead's answer of 00:44 (the doors without key records): the world key's wrap and a custody deposit each have
-/// an added door that takes Machine's records. Under a three-part list the old doors wait and seal nothing (never
-/// the pair); the new doors seal in the list form on one machine, and the wrap and the value open on the other by
-/// the records their parts name, where the old opens refuse them. (A plain machine seal under the list is
-/// `seal_for` with the records: the first proof.)
 #[test]
-fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_list_and_open_on_the_other_machine() {
-    use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad};
-    let mut there = machine("the opening machine", &TRIPLE);
-    let policy = settled(&revision_2(&TRIPLE));
-    let records = CapsuleContext { key_records: Some(&there.records), expected_slot: Some((there.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
-    let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
-    let binding = WorldKeyBinding { vault: Id::of(SEALED, &[b"vault"]), world: Id::of(SEALED, &[b"world"]), generation: 1, owner: Id::of(SEALED, &[b"owner"]), policy_revision: Id::of(SEALED, &[b"revision 2"]), commitment: key.commitment() };
-    assert_eq!(crate::world_key::seal_world_key(&policy, &there.receiving, &binding, &key, &pad), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
-    let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &records, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();
-    assert_eq!((wrap.stamped_class(), registration.list.len(), registration.kind), (Some(Some(BETWEEN)), 3, crate::StoredKind::KeyWrap));
-    let open = there.records.opening(there.id);
-    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()));
-    assert_eq!(there.keystore.open_world_key(&policy, &binding, &wrap, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED, "the old open takes no list");
+fn world_key_and_custody_use_machine_records_even_when_the_caller_names_another_class() {
+    use crate::custody::{
+        PURPOSE_TRAVELLING_VALUE, deposit_travelled, deposit_travelled_by_records,
+        seal_value_for_custody, seal_value_for_custody_to_records,
+    };
+    use crate::world_key::{
+        WorldKey, WorldKeyBinding, WorldKeyPad, seal_world_key, seal_world_key_to_records,
+    };
+    use CapsuleClass::KeptForYears;
 
-    let value = crate::SecretValue::from_text("stand-in-token-0001");
-    assert_eq!(crate::custody::seal_value_for_custody(&policy, &there.receiving, &value, b"request"), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
-    let (sealed_value, _) = crate::custody::seal_value_for_custody_to_records(&policy, &records, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
-    assert_eq!(sealed_value.stamped_class(), Some(Some(BETWEEN)));
-    assert_eq!(crate::custody::deposit_travelled(&mut there.keystore, &policy, &sealed_value, b"request", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE, "the old open takes no list");
-    assert!(crate::custody::deposit_travelled_by_records(&mut there.keystore, &policy, &open, &sealed_value, b"request", None).is_ok(), "deposited on the other machine");
-}
-
-/// The second reading of the first run (MED world_key.rs:118 and custody/deposit.rs:99): the two added doors take
-/// Machine's records and the receiving slot from the caller's context and NOTHING else. A context built with another
-/// class ("kept for years", whose list here is the pair) still seals the world key's wrap and the travelling value
-/// under the class the door fixes, "between your machines" (three parts, its class stamped), and each opens by records
-/// under that class, through the doors' opens even when their context too names the other class.
-#[test]
-fn the_world_key_and_a_custody_value_seal_between_machines_whatever_class_the_records_context_names() {
-    use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad};
-    let mut there = machine("the opening machine", &TRIPLE);
-    let mut moved = revision_2(&TRIPLE);
-    moved.classes[0].written = PAIR_LIST.to_vec();
-    moved.classes[0].read = vec![Span { list: PAIR_LIST.to_vec(), from: 1, to: 2 }];
-    let policy = settled(&moved);
-    let between = CapsuleContext { key_records: Some(&there.records), expected_slot: Some((there.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
-    let elsewhere = CapsuleContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), ..between };
-    let open = there.records.opening(there.id);
     let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
-    let binding = WorldKeyBinding { vault: Id::of(SEALED, &[b"vault"]), world: Id::of(SEALED, &[b"world"]), generation: 1, owner: Id::of(SEALED, &[b"owner"]), policy_revision: Id::of(SEALED, &[b"revision 2"]), commitment: key.commitment() };
-    let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &elsewhere, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();
-    assert_eq!((wrap.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3), "the class is the door's, not the context's");
-    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()));
+    let binding = WorldKeyBinding {
+        vault: Id::of(SEALED, &[b"vault"]),
+        world: Id::of(SEALED, &[b"world"]),
+        generation: 1,
+        owner: Id::of(SEALED, &[b"owner"]),
+        policy_revision: Id::of(SEALED, &[b"revision 2"]),
+        commitment: key.commitment(),
+    };
     let value = crate::SecretValue::from_text("stand-in-token-0001");
-    let (sealed_value, registration) = crate::custody::seal_value_for_custody_to_records(&policy, &elsewhere, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
-    assert_eq!((sealed_value.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3), "the class is the door's, not the context's");
-    assert_eq!(there.keystore.open_sealed_to_key_records(&policy, &open, crate::custody::PURPOSE_TRAVELLING_VALUE, b"request", &sealed_value).as_deref(), Ok(&b"stand-in-token-0001"[..]));
-    let open_elsewhere = OpenContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), ..open };
-    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open_elsewhere, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()), "the open's class is the door's too");
-    assert!(crate::custody::deposit_travelled_by_records(&mut there.keystore, &policy, &open_elsewhere, &sealed_value, b"request", None).is_ok(), "the open's class is the door's too");
+    for declared in [None, Some(KeptForYears)] {
+        let mut there = machine("the opening machine", &TRIPLE);
+        let mut moved = revision_2(&TRIPLE);
+        if declared.is_some() {
+            moved.classes[0].written = PAIR_LIST.to_vec();
+            moved.classes[0].read = vec![Span { list: PAIR_LIST.to_vec(), from: 1, to: 2 }];
+        }
+        let policy = settled(&moved);
+        let to = &there.receiving;
+        let by_role = declared.unwrap_or(BETWEEN);
+        let records = CapsuleContext { by_role, declared, ..there.sealing() };
+        let open = there.records.opening(there.id);
+        let context = OpenContext { by_role, declared, ..there.records.opening(there.id) };
+        let waits = Ok(Sealing::Waits(WaitsFor::NotBuilt));
+        assert_eq!(seal_world_key(&policy, to, &binding, &key, &pad), waits);
+        assert_eq!(seal_value_for_custody(&policy, to, &value, b"request"), waits);
+
+        let sealed = seal_world_key_to_records(&policy, &records, to, &binding, &key, &pad);
+        let (wrap, registration) = sealed.and_then(Sealing::sealed).unwrap().into_parts();
+        assert_eq!(registration.kind, crate::StoredKind::KeyWrap);
+        assert_eq!((wrap.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3));
+        let ks = &there.keystore;
+        assert_eq!(ks.open_world_key(&policy, &binding, &wrap, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED);
+        let check_wrap = |cx: &OpenContext| {
+            let opened = ks.open_world_key_by_records(&policy, cx, &binding, &wrap, &pad).unwrap();
+            assert_eq!(opened.commitment(), key.commitment());
+        };
+        check_wrap(&context);
+        if declared.is_some() {
+            check_wrap(&open);
+        }
+
+        let sealed = seal_value_for_custody_to_records(&policy, &records, to, &value, b"request");
+        let (sealed, registration) = sealed.and_then(Sealing::sealed).unwrap().into_parts();
+        assert_eq!((sealed.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3));
+        let read = ks.open_sealed_to_key_records(&policy, &open, PURPOSE_TRAVELLING_VALUE, b"request", &sealed);
+        assert_eq!(read.unwrap(), b"stand-in-token-0001");
+        let old = deposit_travelled(&mut there.keystore, &policy, &sealed, b"request", None);
+        assert_eq!(old.unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+        deposit_travelled_by_records(&mut there.keystore, &policy, &context, &sealed, b"request", None).unwrap();
+    }
 }

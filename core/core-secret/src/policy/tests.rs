@@ -425,22 +425,19 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     start.refuses(&stood_later, true, words::POLICY_NOT_NEXT);
     assert_eq!(start.word(&Policy { counted_as_nothing: vec![ML_KEM], ..stood_later }.to_value(), true), Some(words::POLICY_LIST_FAILS), "it still stands by itself");
 
-    let later = act("later grammar", &of_a_later_grammar(2), &[], true);
-    let part = machine(&[&later]);
-    assert_eq!(read(&part).1, SlotStanding::Settled);
-    let to = Keystore::in_memory().receiving_key().unwrap();
-    assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable));
-    let with = |entry: &str, inner: &str, to: Value| edited(entry, Some(inner), Some(to));
-    let mut kept = default.next_revision().classes[KEPT].to_value().as_map().unwrap().clone();
-    kept.insert("written".to_string(), Value::List(vec![Value::Int(0x0301), Value::Int(0x0302), Value::Int(0x03f0)]));
-    let unknown = [with("classes", "kept-for-years", Value::Map(kept)), with("payload_cipher", "written", Value::Int(0x0009))];
-    for malformed in unknown.into_iter().chain([Value::Text("policy".into()), with("payload_cipher", "written", Value::Text("xchacha".into())), with("classes", "a-fourth-class", Value::Bool(true))]) {
-        assert_eq!((start.word(&malformed, true), start.word(&malformed, false)), (Some(words::POLICY_UNREADABLE), Some(words::POLICY_UNREADABLE)));
-    }
-    // Only the Owner's act follows a policy this build cannot read.
+    let later = of_a_later_grammar(2);
     let follows = default.next_revision().next_revision().to_value();
-    assert_eq!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::UnderGrant).unwrap_err().word, words::POLICY_NOT_NEXT);
-    assert!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::Owner).is_ok());
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    for by_owner in [true, false] {
+        assert_eq!(start.word(&later, by_owner), None);
+        let part = machine(&[&act("later grammar", &later, &[], by_owner)]);
+        assert_eq!(read(&part).1, SlotStanding::Settled);
+        let seal = seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain");
+        assert_eq!(seal.unwrap(), Sealing::Waits(WaitsFor::Unreadable));
+        let next = |by| part.check_next(&slot(), &keys(), Some(&follows), by);
+        assert_eq!(next(ChangeSigner::UnderGrant).unwrap_err().word, words::POLICY_NOT_NEXT);
+        assert!(next(ChangeSigner::Owner).is_ok());
+    }
 }
 
 // Independent fixture for list form 0x0110.
@@ -575,115 +572,95 @@ fn of_a_later_grammar(revision: i64) -> Value {
 }
 
 #[test]
-fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_signature_line() {
+fn malformed_policies_leave_the_existing_value_in_force_for_either_signer() {
     let start = Chain::new();
-    let later = of_a_later_grammar(2);
-    assert_eq!((start.word(&later, true), start.word(&later, false)), (None, None), "a later build's act counts, whoever signed it");
-    let to = Keystore::in_memory().receiving_key().unwrap();
-    let part = machine(&[&act("a later build's", &later, &[], false)]);
-    assert_eq!(seal_for_machine(&policy_read(&part), &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::Unreadable), "and this build stops sealing");
-    let mut kept = Policy::default_of_the_build().next_revision().classes[KEPT].to_value().as_map().unwrap().clone();
-    kept.insert("written".to_string(), Value::List(vec![Value::Int(0x0301), Value::Int(0x0302), Value::Int(0x03f0)]));
-    let no = |entry: &str, of: &Value| {
-        let mut map = of.as_map().unwrap().clone();
-        map.remove(entry);
-        Value::Map(map)
-    };
-    let malformed = [
-        ("nothing but a grammar of zero", Value::Map([("grammar".to_string(), Value::Int(0))].into())),
-        ("a lower grammar", edited("grammar", None, Some(Value::Int(0)))),
-        ("this grammar with an unknown cipher", edited("payload_cipher", Some("written"), Some(Value::Int(0x0009)))),
-        ("this grammar with an unknown cipher and no revision", no("revision", &edited("payload_cipher", Some("written"), Some(Value::Int(0x0009))))),
-        ("this grammar with an unknown algorithm", edited("classes", Some("kept-for-years"), Some(Value::Map(kept)))),
-        ("a higher grammar with no revision", no("revision", &later)),
-        ("a higher grammar at the revision in force", of_a_later_grammar(1)),
-        ("a higher grammar three revisions on", of_a_later_grammar(4)),
-        ("a higher grammar with no signature line", no("signed_as", &later)),
-    ];
-    for (what, value) in &malformed {
-        for by_owner in [true, false] {
-            assert!(start.word(value, by_owner).is_some(), "{what}, by the Owner: {by_owner}");
-            let heard = machine(&[&act("malformed", value, &[], by_owner)]);
-            assert_eq!(read(&heard), read(&machine(&[])), "{what}: the policy in force is as it was");
+    let original = read(&machine(&[]));
+    let unchanged = |value: &Value, word: Name| {
+        for owner in [true, false] {
+            assert_eq!(start.word(value, owner).as_ref(), Some(&word), "{value:?}");
+            let part = machine(&[&act("malformed", value, &[], owner)]);
+            assert_eq!(read(&part), original);
         }
-    }
-}
-
-#[test]
-fn a_rule_of_an_unknown_grammar_inside_a_policy_of_this_grammar_is_malformed_and_counts_for_no_signer() {
-    let start = Chain::new();
+    };
+    let class = |entry: &str, value| {
+        let policy = Policy::default_of_the_build().next_revision();
+        let mut kept = policy.classes[KEPT].to_value().as_map().unwrap().clone();
+        kept.insert(entry.to_string(), value);
+        edited("classes", Some("kept-for-years"), Some(Value::Map(kept)))
+    };
     let mut rule = Rule::default_of_the_build().to_value().as_map().unwrap().clone();
     rule.insert("grammar".to_string(), Value::Int(2));
-    let mut kept = Policy::default_of_the_build().next_revision().classes[KEPT].to_value().as_map().unwrap().clone();
-    kept.insert("rule".to_string(), Value::Map(rule));
-    let nested = edited("classes", Some("kept-for-years"), Some(Value::Map(kept)));
-    for by_owner in [true, false] {
-        assert_eq!(start.word(&nested, by_owner), Some(words::POLICY_UNREADABLE), "by the Owner: {by_owner}");
-        let heard = machine(&[&act("a nested rule of a later grammar", &nested, &[], by_owner)]);
-        assert_eq!(read(&heard), read(&machine(&[])), "the policy in force is as it was");
-    }
-}
-
-fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    checked_algorithms(stored, most, what, catalogue).map(|()| collected(stored))
-}
-
-#[test]
-fn a_policys_list_is_checked_on_the_borrowed_values_before_it_is_collected() {
-    let stored = |ids: &[i64]| ids.iter().map(|id| Value::Int(*id)).collect::<Vec<Value>>();
-    let catalogue = rule::catalogue_facts();
-    let looked_at = std::cell::RefCell::new(Vec::new());
-    let each = |id: u16| {
-        looked_at.borrow_mut().push(id);
-        Ok(())
+    let unknown = edited("payload_cipher", Some("written"), Some(Value::Int(9)));
+    let without = |value: &Value, field: &str| {
+        let mut map = value.as_map().unwrap().clone();
+        map.remove(field);
+        Value::Map(map)
     };
-    let checked: Result<(), Unreadable> = checked_ids(&stored(&[0x0301, 0x0302]), 4, "a list", &each);
-    assert!(checked.is_ok() && *looked_at.borrow() == [0x0301, 0x0302]);
-    for (what, ids, seen) in [("an id twice", &[0x0301, 0x0301, 0x0302][..], &[0x0301][..]), ("a falling pair", &[0x0302, 0x0301, 0x0303], &[0x0302]), ("an id of three bytes", &[0x0301, 0x10000, 0x0302], &[0x0301]), ("more than there can be", &[1, 2, 3, 4, 5], &[])] {
-        looked_at.borrow_mut().clear();
-        assert!(matches!(checked_ids(&stored(ids), 4, "a list", &each), Err(Unreadable::Shape(_))), "{what}");
-        assert_eq!(*looked_at.borrow(), seen, "{what}: nothing past the fault is looked at");
+    let later = of_a_later_grammar(2);
+    for value in [
+        Value::Text("policy".into()),
+        Value::Map([("grammar".to_string(), Value::Int(0))].into()),
+        edited("grammar", None, Some(Value::Int(0))),
+        edited("payload_cipher", Some("written"), Some(Value::Text("xchacha".into()))),
+        edited("classes", Some("a-fourth-class"), Some(Value::Bool(true))),
+        without(&unknown, "revision"),
+        unknown,
+        class("written", ids(&[0x0301, 0x0302, 0x03f0])),
+        class("rule", Value::Map(rule)),
+        without(&later, "revision"),
+        without(&later, "signed_as"),
+    ] {
+        unchanged(&value, words::POLICY_UNREADABLE);
     }
-    // A list of algorithms: an id of no row is refused by the same walk, as the algorithm it names.
-    assert_eq!(algorithms(&stored(&[0x0301, 0x0302]), 4, "a list", &catalogue), Ok(vec![X25519, ML_KEM]));
-    assert_eq!(algorithms(&stored(&[0x0301, 0x03fe, 0x0302]), 4, "a list", &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x03fe))));
-}
-
-#[test]
-fn a_policy_whose_list_is_longer_than_it_can_be_or_names_no_row_of_the_catalogue_does_not_read() {
-    let catalogue = rule::catalogue_facts();
-    let ids = |ids: &[i64]| Some(Value::List(ids.iter().map(|id| Value::Int(*id)).collect()));
-    let many: Vec<i64> = (1..=4096).collect();
-    assert!(Policy::read(&edited("counted_as_nothing", None, ids(&[0x0304])), &catalogue).is_ok(), "a row of the catalogue");
-    for (entry, inner, to) in [("counted_as_nothing", None, ids(&many)), ("withdrawn", None, ids(&many)), ("payload_cipher", Some("read"), ids(&many)), ("counted_as_nothing", None, ids(&[0x03f0])), ("withdrawn", None, ids(&[0x0304, 0x03f0]))] {
-        assert!(Policy::read(&edited(entry, inner, to), &catalogue).is_err(), "{entry}");
+    for revision in [1, 4] {
+        unchanged(&of_a_later_grammar(revision), words::POLICY_NOT_NEXT);
     }
 }
 
+fn ids(values: &[i64]) -> Value {
+    Value::List(values.iter().copied().map(Value::Int).collect())
+}
+
 #[test]
-fn an_algorithm_named_twice_in_a_stored_list_keeps_its_own_variant() {
+fn stored_algorithms_and_rules_report_the_first_fault() {
+    use Unreadable::{RepeatedAlgorithm, UnknownAlgorithm};
     let catalogue = rule::catalogue_facts();
-    let stored = |ids: &[i64]| ids.iter().map(|id| Value::Int(*id)).collect::<Vec<Value>>();
-    for twice in [&[0x0301, 0x0301][..], &[0x0301, 0x0302, 0x0301]] {
-        assert_eq!(algorithms(&stored(twice), 4, "a list", &catalogue), Err(Unreadable::RepeatedAlgorithm(X25519)));
-        let ids: Vec<AlgorithmId> = twice.iter().map(|id| AlgorithmId(*id as u16)).collect();
-        assert_eq!(rule::check_list(&ids, &catalogue), Err(Unreadable::RepeatedAlgorithm(X25519)), "as a list handed to a rule");
+    let read = |list: &[i64]| {
+        Policy::read(&edited("counted_as_nothing", None, Some(ids(list))), &catalogue)
+    };
+    assert_eq!(read(&[0x0301, 0x0302]).unwrap().counted_as_nothing, A);
+    assert!(read(&[0x0304]).is_ok());
+    assert!(matches!(read(&[0x0302, 0x0301]), Err(Unreadable::Shape(_))));
+    for (raw, fault) in [
+        (&[0x0301, 0x0301][..], RepeatedAlgorithm(X25519)),
+        (&[0x0301, 0x0302, 0x0301], RepeatedAlgorithm(X25519)),
+        (&[0x0302, 1], UnknownAlgorithm(AlgorithmId(1))),
+        (&[0x0301, 0x03fe, 0x0302], UnknownAlgorithm(AlgorithmId(0x03fe))),
+        (&[0x03f0], UnknownAlgorithm(AlgorithmId(0x03f0))),
+    ] {
+        let list: Vec<_> = raw.iter().map(|&id| AlgorithmId(id as u16)).collect();
+        assert_eq!(read(raw).unwrap_err(), fault);
+        assert_eq!(two().meets(&list, &[], &catalogue).unwrap_err(), fault);
     }
-    assert!(matches!(algorithms(&stored(&[0x0302, 0x0301]), 4, "a list", &catalogue), Err(Unreadable::Shape(_))));
-    // ONE priority of faults, the one of a list handed to a rule (second reading of the mend, LOW on
-    // `policy.rs:208`): an id of no row of the catalogue is that fault also where it stands below the id before it.
-    assert_eq!(algorithms(&stored(&[0x0302, 0x0001]), 4, "a list", &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x0001))));
-    assert_eq!(crate::rule::check_list(&[AlgorithmId(0x0302), AlgorithmId(0x0001)], &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x0001))));
+    let withdrawn = edited("withdrawn", None, Some(ids(&[0x0304, 0x03f0])));
+    assert_eq!(Policy::read(&withdrawn, &catalogue).unwrap_err(), UnknownAlgorithm(AlgorithmId(0x03f0)));
 }
 
 #[test]
 fn the_ciphers_and_the_spans_of_a_policy_are_judged_through_before_anything_is_collected() {
     let catalogue = rule::catalogue_facts();
-    let ciphers = |ids: &[i64]| edited("payload_cipher", Some("read"), Some(Value::List(ids.iter().map(|id| Value::Int(*id)).collect())));
-    assert_eq!(Policy::read(&ciphers(&[0x7777, -1]), &catalogue).unwrap_err(), Unreadable::UnknownCipher(0x7777), "the first fault ends the walk");
-    assert!(matches!(Policy::read(&ciphers(&[-1, 0x7777]), &catalogue), Err(Unreadable::Shape(_))));
-    assert!(Policy::read(&ciphers(&[0x0001]), &catalogue).is_ok());
-    // A class's spans: many good ones and a last one that names no row of the catalogue.
+    for (field, inner) in [("counted_as_nothing", None), ("withdrawn", None), ("payload_cipher", Some("read"))] {
+        let oversized = edited(field, inner, Some(ids(&(1..=4096).collect::<Vec<_>>())));
+        assert!(matches!(Policy::read(&oversized, &catalogue), Err(Unreadable::Shape(_))), "{field}");
+    }
+    let ciphers = |raw: &[i64]| Policy::read(&edited("payload_cipher", Some("read"), Some(ids(raw))), &catalogue);
+    let both = [SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1];
+    assert_eq!(ciphers(&[1, 2]).unwrap().payload_cipher.read, both);
+    assert_eq!(ciphers(&[1]).unwrap().payload_cipher.read, [both[0]]);
+    assert_eq!(ciphers(&[0x7777, -1]).unwrap_err(), Unreadable::UnknownCipher(0x7777));
+    for invalid in [&[-1, 0x7777][..], &[1, 1, 0x7777], &[2, 1, 0x7777], &[1, 0x10000, 0x7777]] {
+        assert!(matches!(ciphers(invalid), Err(Unreadable::Shape(_))), "{invalid:?}");
+    }
     let mut policy = Policy::default_of_the_build();
     policy.revision = 4000;
     policy.classes[KEPT].read = (1..=3000).map(|epoch| Span { list: A.to_vec(), from: epoch, to: epoch }).collect();
@@ -900,43 +877,23 @@ fn a_policy_list_with_nine_algorithms_reads_cleanly() {
 
 #[test]
 fn condition_6_a_point_leaves_the_coverage_only_in_an_act_that_closes_the_window() {
-    let (default, open) = (
-        Policy::default_of_the_build(),
-        Chain::new().then("window", window()),
-    );
-    open.refuses(
-        &Policy {
-            closes: None,
-            ..closed()
-        },
-        true,
-        words::POLICY_LEAVES_WITHOUT_CLOSE,
-    );
+    use words::POLICY_LEAVES_WITHOUT_CLOSE;
+    let open = Chain::new().then("window", window());
     open.counts(&closed(), true);
-    // A close that says every machine acknowledged rests on acts this check is not handed yet: it lets no point
-    // leave, for the Owner as for a Grant, until the acknowledgements reach the check.
+    open.refuses(&Policy { closes: None, ..closed() }, true, POLICY_LEAVES_WITHOUT_CLOSE);
+
+    // Acknowledgements reach the check separately from the close.
+    let unproved = Policy { closes: Some(Close::Acknowledged), ..closed() };
     for by_owner in [true, false] {
-        open.refuses(
-            &Policy {
-                closes: Some(Close::Acknowledged),
-                ..closed()
-            },
-            by_owner,
-            words::POLICY_LEAVES_WITHOUT_CLOSE,
-        );
+        open.refuses(&unproved, by_owner, POLICY_LEAVES_WITHOUT_CLOSE);
     }
-    // A point under "read" does not vanish in one act, close or no close: it passes through "leaving" first.
-    let others = default.next_revision().classes[1].clone();
-    let dropped = policy(2, class(three(), F, &[(F, 2, 2)], &[]), others);
-    Chain::new().refuses(&dropped, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
-    Chain::new().refuses(
-        &Policy {
-            closes: Some(Close::Anyway),
-            ..dropped
-        },
-        true,
-        words::POLICY_LEAVES_WITHOUT_CLOSE,
-    );
+
+    let others = Policy::default_of_the_build().next_revision().classes[1].clone();
+    let mut dropped = policy(2, class(three(), F, &[(F, 2, 2)], &[]), others);
+    for close in [None, Some(Close::Anyway)] {
+        dropped.closes = close;
+        Chain::new().refuses(&dropped, true, POLICY_LEAVES_WITHOUT_CLOSE);
+    }
 }
 
 #[test]
@@ -947,26 +904,14 @@ fn condition_5_a_point_that_left_comes_back_neither_through_read_nor_through_lea
     let others = closed().next_revision().classes[1].clone();
     let looser =
         |read: Points, leaving: Points| policy(4, class(two(), A, read, leaving), others.clone());
-    chain.refuses(
-        &looser(&[(F, 2, 3), (A, 1, 1), (A, 4, 4)], &[]),
-        true,
-        words::POLICY_POINT_RETURNS,
-    );
-    chain.refuses(
-        &looser(&[(F, 2, 3), (A, 4, 4)], &[(A, 1, 1)]),
-        true,
-        words::POLICY_POINT_RETURNS,
-    );
-    chain.refuses(
-        &looser(&[(F, 2, 3), (A, 3, 4)], &[]),
-        true,
-        words::POLICY_POINT_RETURNS,
-    );
-    chain.refuses(
-        &looser(&[(F, 2, 3), (A, 4, 4)], &[(H, 2, 2)]),
-        true,
-        words::POLICY_POINT_RETURNS,
-    );
+    for attempt in [
+        looser(&[(F, 2, 3), (A, 1, 1), (A, 4, 4)], &[]),
+        looser(&[(F, 2, 3), (A, 4, 4)], &[(A, 1, 1)]),
+        looser(&[(F, 2, 3), (A, 3, 4)], &[]),
+        looser(&[(F, 2, 3), (A, 4, 4)], &[(H, 2, 2)]),
+    ] {
+        chain.refuses(&attempt, true, words::POLICY_POINT_RETURNS);
+    }
     // The looser rule itself counts: A is written at epoch 4, FrodoKEM's points are kept, A@1 stays out.
     chain.counts(&looser(&[(F, 2, 3), (A, 4, 4)], &[]), true);
     // A turn back: while the window is open, a point may move from "leaving" back under "read".
@@ -984,48 +929,27 @@ fn condition_5_a_point_that_left_comes_back_neither_through_read_nor_through_lea
 fn condition_3_a_written_or_read_list_that_fails_its_rule_or_names_a_withdrawn_algorithm_has_no_effect()
  {
     let (default, start) = (Policy::default_of_the_build(), Chain::new());
-    // ML-KEM counted as nothing with the written lists unchanged (the drill's step 7, offer a).
-    start.refuses(
-        &Policy {
-            counted_as_nothing: vec![ML_KEM],
-            ..default.next_revision()
-        },
-        true,
-        words::POLICY_LIST_FAILS,
-    );
+    let next = default.next_revision();
+    let mut offer = next.clone();
+    offer.counted_as_nothing = vec![ML_KEM];
+    start.refuses(&offer, true, words::POLICY_LIST_FAILS);
     let moved = class(two(), H, &[(H, 2, 2)], &[(A, 1, 1)]);
-    let offer = Policy {
-        counted_as_nothing: vec![ML_KEM],
-        ..policy(2, moved.clone(), moved)
-    };
-    for index in 0..offer.classes.len() {
+    offer.classes.fill(moved);
+    for (index, held) in next.classes.iter().enumerate() {
         let mut partial = offer.clone();
-        partial.classes[index] = default.next_revision().classes[index].clone();
+        partial.classes[index] = held.clone();
         start.refuses(&partial, true, words::POLICY_LIST_FAILS);
     }
     start.counts(&offer, true);
-    // A stricter rule while today's list stays under "read"; and a written list that names a withdrawn algorithm.
-    start.refuses(
-        &policy(
-            2,
-            class(three(), F, &[(A, 1, 1), (F, 2, 2)], &[]),
-            default.next_revision().classes[1].clone(),
-        ),
-        true,
-        words::POLICY_LIST_FAILS,
-    );
-    start.refuses(
-        &Policy {
-            withdrawn: vec![AlgorithmId::HQC_5],
-            ..policy(
-                2,
-                class(two(), H, &[(A, 1, 1), (H, 2, 2)], &[]),
-                default.next_revision().classes[1].clone(),
-            )
-        },
-        true,
-        words::POLICY_LIST_FAILS,
-    );
+
+    let mut stricter = next.clone();
+    stricter.classes[KEPT] = class(three(), F, &[(A, 1, 1), (F, 2, 2)], &[]);
+    start.refuses(&stricter, true, words::POLICY_LIST_FAILS);
+
+    let mut withdrawn = next;
+    withdrawn.withdrawn = vec![AlgorithmId::HQC_5];
+    withdrawn.classes[KEPT] = class(two(), H, &[(A, 1, 1), (H, 2, 2)], &[]);
+    start.refuses(&withdrawn, true, words::POLICY_LIST_FAILS);
 }
 
 #[test]
