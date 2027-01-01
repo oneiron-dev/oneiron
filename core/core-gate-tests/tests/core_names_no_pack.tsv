@@ -81,6 +81,7 @@ core/core-pack-api/src/definition.rs	documents	the one pack that writes the bran
 core/core-pack-api/src/definition.rs	program	the core's own word, no pack: a field of a definition
 core/core-pack-api/src/runner.rs	sandbox.fence.in_program	the core's own word, no pack: the fence of a guest, a port of the core
 core/core-pack-api/src/runner.rs	sandbox.fence.js_in_program	the core's own word, no pack: the fence of a guest, a port of the core
+core/core-project/src/lib.rs	workspace	the core's own word, no pack: the default role of a Project
 core/core-rows/src/memory.rs	import	the core's own word, no pack: a move of Memory
 core/core-rows/src/time.rs	queue	the core's own word, no pack: a step of the profile
 core/core-scope/src/acts.rs	room	the core's own word, no pack: a room of Scope
