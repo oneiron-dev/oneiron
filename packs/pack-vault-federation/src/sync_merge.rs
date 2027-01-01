@@ -1,20 +1,10 @@
-//! Fail-closed causal split-brain CRDT merge, deterministic `OPEN_OFFERS_MAX` reconciliation,
-//! and prefix-indexed key helpers (Patch F4).
-//!
-//! Wall-clock timestamps (`changed_at_ms`) NEVER override causal `generation` or tombstone
-//! dominance:
-//! - Across generations, higher `CausalVersion::generation` wins (causal re-open after observing
-//!   a tombstone).
-//! - Within the same generation, tombstones strictly dominate live states regardless of clock
-//!   skew: `OfferState::Withdrawn > OfferState::Open`, `InviteState::Revoked > InviteState::Open`,
-//!   and `LinkStateSeen::Removed > LinkStateSeen::ConfirmedHere > LinkStateSeen::Proposed`.
-//! - Lineage sets (`lineage_projects`, `lineage_persons`) always take the full set union so
-//!   erasing any source project or person deletes every replicated or withdrawn row everywhere.
+//! A later generation can reopen a tombstone. Within a generation, withdrawal,
+//! revocation and removal outrank every clock. Merge preserves lineage on both
+//! sides so an erase still reaches every replica, even after withdrawal.
 
 use crate::forms::{InviteState, LinkStateSeen, OfferState};
 use crate::pact_terms::OPEN_OFFERS_MAX;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Causal version ordering replicas by `(generation, lamport, device)`.
@@ -25,7 +15,6 @@ pub struct CausalVersion {
     pub device: [u8; 32],
 }
 
-/// Replicated offer state for fail-closed split-brain CRDT merge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedOffer {
     pub offer_id: [u8; 32],
@@ -38,7 +27,6 @@ pub struct ReplicatedOffer {
     pub changed_at_ms: u64,
 }
 
-/// Replicated invite state for fail-closed split-brain CRDT merge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedInvite {
     pub link_hash: [u8; 32],
@@ -49,7 +37,6 @@ pub struct ReplicatedInvite {
     pub changed_at_ms: u64,
 }
 
-/// Replicated person-link state for fail-closed split-brain CRDT merge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedLink {
     pub here_person: [u8; 32],
@@ -61,221 +48,121 @@ pub struct ReplicatedLink {
     pub changed_at_ms: u64,
 }
 
-const fn offer_state_rank(state: OfferState) -> u8 {
-    match state {
-        OfferState::Open => 0,
-        OfferState::Withdrawn => 1,
+impl CausalVersion {
+    fn priority(&self, state_rank: u8, changed_at_ms: u64) -> impl Ord + '_ {
+        (
+            self.generation,
+            state_rank,
+            self.lamport,
+            &self.device,
+            changed_at_ms,
+        )
     }
 }
 
-const fn invite_state_rank(state: InviteState) -> u8 {
-    match state {
-        InviteState::Open => 0,
-        InviteState::Revoked => 1,
-    }
-}
-
-const fn link_state_rank(state: LinkStateSeen) -> u8 {
-    match state {
-        LinkStateSeen::Proposed => 0,
-        LinkStateSeen::ConfirmedHere => 1,
-        LinkStateSeen::Removed => 2,
-    }
-}
-
-fn offer_wins(a: &ReplicatedOffer, b: &ReplicatedOffer) -> bool {
-    let key_a = (
-        a.version.generation,
-        offer_state_rank(a.state),
-        a.version.lamport,
-        &a.version.device,
-        a.changed_at_ms,
-        &a.offer_id,
-        &a.place_hash,
-    );
-    let key_b = (
-        b.version.generation,
-        offer_state_rank(b.state),
-        b.version.lamport,
-        &b.version.device,
-        b.changed_at_ms,
-        &b.offer_id,
-        &b.place_hash,
-    );
-    match key_a.cmp(&key_b) {
-        Ordering::Greater => true,
-        Ordering::Less => false,
-        Ordering::Equal => match a.state {
-            OfferState::Withdrawn => true,
-            OfferState::Open => a.shows >= b.shows,
-        },
-    }
-}
-
-/// Fail-closed CRDT merge of two replicated offer states.
-///
-/// Commutative, associative, and idempotent on normalized offers:
-/// - Always takes the set union of `lineage_projects` (including any `shows`) and
-///   `first_opened_lamport = a.first_opened_lamport.min(b.first_opened_lamport)`.
-/// - Higher `version.generation` wins; within the same generation, `OfferState::Withdrawn`
-///   strictly dominates `OfferState::Open` regardless of `changed_at_ms` clock skew.
-/// - Whenever the merged state is `OfferState::Withdrawn`, `shows` is cleared while
-///   `lineage_projects` retains the full union so project erase deletes the row everywhere.
+/// Commutative, associative and idempotent on normalized offers. The oldest
+/// opening survives a merge. Withdrawn offers retain lineage but show nothing.
 #[must_use]
 pub fn merge_offer(a: &ReplicatedOffer, b: &ReplicatedOffer) -> ReplicatedOffer {
-    let mut lineage_projects: BTreeSet<[u8; 32]> = a
-        .lineage_projects
-        .union(&b.lineage_projects)
-        .copied()
-        .collect();
-    lineage_projects.extend(a.shows.iter().copied());
-    lineage_projects.extend(b.shows.iter().copied());
-
-    let first_opened_lamport = a.first_opened_lamport.min(b.first_opened_lamport);
-    let winner = if offer_wins(a, b) { a } else { b };
-    let shows = match winner.state {
-        OfferState::Open => winner.shows.clone(),
-        OfferState::Withdrawn => BTreeSet::new(),
-    };
-
+    fn priority(offer: &ReplicatedOffer) -> impl Ord + '_ {
+        let rank = match offer.state {
+            OfferState::Open => 0,
+            OfferState::Withdrawn => 1,
+        };
+        (
+            offer.version.priority(rank, offer.changed_at_ms),
+            &offer.offer_id,
+            &offer.place_hash,
+            (offer.state == OfferState::Open).then_some(&offer.shows),
+        )
+    }
+    let winner = if priority(a) >= priority(b) { a } else { b };
+    let mut lineage_projects = &a.lineage_projects | &b.lineage_projects;
+    lineage_projects.extend(&a.shows);
+    lineage_projects.extend(&b.shows);
     ReplicatedOffer {
-        offer_id: winner.offer_id,
-        place_hash: winner.place_hash,
-        state: winner.state,
-        shows,
+        shows: match winner.state {
+            OfferState::Open => winner.shows.clone(),
+            OfferState::Withdrawn => BTreeSet::new(),
+        },
         lineage_projects,
-        version: winner.version,
-        first_opened_lamport,
-        changed_at_ms: winner.changed_at_ms,
+        first_opened_lamport: a.first_opened_lamport.min(b.first_opened_lamport),
+        ..*winner
     }
 }
 
-/// Fail-closed CRDT merge of two replicated invite states.
-///
-/// Always unions `lineage_projects`. Higher `version.generation` wins; within the same
-/// generation, `InviteState::Revoked` strictly dominates `InviteState::Open` regardless of
-/// `changed_at_ms` clock skew.
+/// Revocation dominates open invites of the same generation.
 #[must_use]
 pub fn merge_invite(a: &ReplicatedInvite, b: &ReplicatedInvite) -> ReplicatedInvite {
-    let lineage_projects: BTreeSet<[u8; 32]> = a
-        .lineage_projects
-        .union(&b.lineage_projects)
-        .copied()
-        .collect();
-    let key_a = (
-        a.version.generation,
-        invite_state_rank(a.state),
-        a.version.lamport,
-        &a.version.device,
-        a.changed_at_ms,
-        &a.link_hash,
-        &a.place_hash,
-    );
-    let key_b = (
-        b.version.generation,
-        invite_state_rank(b.state),
-        b.version.lamport,
-        &b.version.device,
-        b.changed_at_ms,
-        &b.link_hash,
-        &b.place_hash,
-    );
-    let winner = if key_a >= key_b { a } else { b };
-
+    fn priority(invite: &ReplicatedInvite) -> impl Ord + '_ {
+        let rank = match invite.state {
+            InviteState::Open => 0,
+            InviteState::Revoked => 1,
+        };
+        (
+            invite.version.priority(rank, invite.changed_at_ms),
+            &invite.link_hash,
+            &invite.place_hash,
+        )
+    }
+    let winner = if priority(a) >= priority(b) { a } else { b };
     ReplicatedInvite {
-        link_hash: winner.link_hash,
-        place_hash: winner.place_hash,
-        state: winner.state,
-        lineage_projects,
-        version: winner.version,
-        changed_at_ms: winner.changed_at_ms,
+        lineage_projects: &a.lineage_projects | &b.lineage_projects,
+        ..*winner
     }
 }
 
-/// Fail-closed CRDT merge of two replicated person-link states.
-///
-/// Always unions `lineage_persons`. Higher `version.generation` wins; within the same
-/// generation, `LinkStateSeen::Removed > LinkStateSeen::ConfirmedHere > LinkStateSeen::Proposed`
-/// regardless of `changed_at_ms` clock skew.
+/// Within one generation, removal dominates confirmation, which dominates proposal.
 #[must_use]
 pub fn merge_link(a: &ReplicatedLink, b: &ReplicatedLink) -> ReplicatedLink {
-    let lineage_persons: BTreeSet<[u8; 32]> = a
-        .lineage_persons
-        .union(&b.lineage_persons)
-        .copied()
-        .collect();
-    let key_a = (
-        a.version.generation,
-        link_state_rank(a.state),
-        a.version.lamport,
-        &a.version.device,
-        a.changed_at_ms,
-        &a.here_person,
-        &a.other_vault,
-        &a.there_person,
-    );
-    let key_b = (
-        b.version.generation,
-        link_state_rank(b.state),
-        b.version.lamport,
-        &b.version.device,
-        b.changed_at_ms,
-        &b.here_person,
-        &b.other_vault,
-        &b.there_person,
-    );
-    let winner = if key_a >= key_b { a } else { b };
-
+    fn priority(link: &ReplicatedLink) -> impl Ord + '_ {
+        let rank = match link.state {
+            LinkStateSeen::Proposed => 0,
+            LinkStateSeen::ConfirmedHere => 1,
+            LinkStateSeen::Removed => 2,
+        };
+        (
+            link.version.priority(rank, link.changed_at_ms),
+            &link.here_person,
+            &link.other_vault,
+            &link.there_person,
+        )
+    }
+    let winner = if priority(a) >= priority(b) { a } else { b };
     ReplicatedLink {
-        here_person: winner.here_person,
-        other_vault: winner.other_vault,
-        there_person: winner.there_person,
-        state: winner.state,
-        lineage_persons,
-        version: winner.version,
-        changed_at_ms: winner.changed_at_ms,
+        lineage_persons: &a.lineage_persons | &b.lineage_persons,
+        ..*winner
     }
 }
 
-/// Deterministically reconciles split-brain excess open offers at a single place against
-/// [`OPEN_OFFERS_MAX`] (`64`).
-///
-/// When more than `OPEN_OFFERS_MAX` offers are [`OfferState::Open`], open offers are sorted by
-/// `(first_opened_lamport, offer_id)`: the oldest `OPEN_OFFERS_MAX` stay `Open`, and every
-/// excess offer transitions to [`OfferState::Withdrawn`] with `shows` cleared while keeping
-/// `lineage_projects` intact. Returns the overflowed `offer_id` list in deterministic sorted
-/// order.
+/// Keep the oldest [`OPEN_OFFERS_MAX`] open, ordered by first opening and
+/// offer ID. Return withdrawn IDs in that order. Their lineage stays intact.
 pub fn reconcile_open_offers_cap(
     offers_at_place: &mut BTreeMap<[u8; 32], ReplicatedOffer>,
 ) -> Vec<[u8; 32]> {
-    let mut open: Vec<(u64, [u8; 32], [u8; 32])> = offers_at_place
-        .iter()
-        .filter(|(_, offer)| offer.state == OfferState::Open)
-        .map(|(&key, offer)| (offer.first_opened_lamport, offer.offer_id, key))
+    let mut open: Vec<_> = offers_at_place
+        .values_mut()
+        .filter(|offer| offer.state == OfferState::Open)
         .collect();
     if open.len() <= OPEN_OFFERS_MAX {
         return Vec::new();
     }
-    open.sort_unstable();
-    let mut overflowed = Vec::with_capacity(open.len() - OPEN_OFFERS_MAX);
-    for (_, offer_id, key) in open.into_iter().skip(OPEN_OFFERS_MAX) {
-        if let Some(offer) = offers_at_place.get_mut(&key) {
+    // Stable ordering preserves map-key order even for duplicate offer IDs.
+    open.sort_by_key(|offer| (offer.first_opened_lamport, offer.offer_id));
+    open.into_iter()
+        .skip(OPEN_OFFERS_MAX)
+        .map(|offer| {
             offer.state = OfferState::Withdrawn;
             offer.shows.clear();
-        }
-        overflowed.push(offer_id);
-    }
-    overflowed
+            offer.offer_id
+        })
+        .collect()
 }
 
 /// Builds a 49-byte place-prefixed offer key `[place_hash_16 || b'/' || offer_id_32]`.
 #[must_use]
 pub fn place_prefixed_offer_key(place_hash: &[u8; 16], offer_id: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(49);
-    key.extend_from_slice(place_hash);
-    key.push(b'/');
-    key.extend_from_slice(offer_id);
-    key
+    [place_offer_prefix(place_hash).as_slice(), offer_id].concat()
 }
 
 /// Builds the 17-byte range prefix `[place_hash_16 || b'/']` for offers at `place_hash`.
@@ -290,11 +177,7 @@ pub fn place_offer_prefix(place_hash: &[u8; 16]) -> [u8; 17] {
 /// Builds a 49-byte link-prefixed invite key `[link_hash_32 || b'/' || place_hash_16]`.
 #[must_use]
 pub fn link_prefixed_invite_key(link_hash: &[u8; 32], place_hash: &[u8; 16]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(49);
-    key.extend_from_slice(link_hash);
-    key.push(b'/');
-    key.extend_from_slice(place_hash);
-    key
+    [link_invite_prefix(link_hash).as_slice(), place_hash].concat()
 }
 
 /// Builds the 33-byte range prefix `[link_hash_32 || b'/']` for invites under `link_hash`.
