@@ -4,8 +4,8 @@ use super::{
     apply_proved_to_auto_landed, auto_land_upgrade, can_auto_land, carry_give, drop_upgrade,
     grant_came_with, grant_counts, here, install_given, is_non_widening_over_proved,
     merge_catalogue_rows, pick, project_auto_landed_commit, project_auto_landed_to_proved,
-    proved_by_installs, read_auto_landed, read_body, read_row, record_verdict, remove, row_key,
-    row_written, switch_off, switch_on, upgrade, upgrade_asks,
+    proved_by_installs, read_auto_landed, read_body, record_verdict, remove, row_key, row_written,
+    switch_off, switch_on, upgrade, upgrade_asks,
 };
 use crate::declaration::{BodyForm, Declaration, FileDecl, Version};
 use crate::tests::{apply, installer, mail, place, refused_with, store_with_core};
@@ -150,8 +150,6 @@ fn reader_rule_strategy() -> impl Strategy<Value = ReaderRule> {
 }
 
 proptest! {
-    /// Law of `can_auto_land`: irreflexive, asymmetric (no oscillation or downgrade), and never
-    /// admits a non-empty `Widening` or loosened kind reader rule.
     #[test]
     fn can_auto_land_is_asymmetric_monotonic_and_never_widens(
         v1 in (0u32..4, 0u32..4, 0u32..4),
@@ -164,62 +162,19 @@ proptest! {
         let a = decl_with(v1.0, v1.1, v1.2, p1, r1);
         let b = decl_with(v2.0, v2.1, v2.2, p2, r2);
         prop_assert!(!can_auto_land(&a, &a), "same declaration never auto-lands");
-        let ab = can_auto_land(&a, &b);
-        let ba = can_auto_land(&b, &a);
-        prop_assert!(
-            !(ab && ba),
-            "auto-land relation must be strictly asymmetric"
-        );
-        if ab {
-            prop_assert!(b.version > a.version);
-            prop_assert!(super::widening(&a, &b).is_empty());
-            prop_assert!(!super::kind_readers_widened(&a, &b));
+        for (old, new, from, to, added) in [
+            (&a, &b, r1, r2, p2 & !p1),
+            (&b, &a, r2, r1, p1 & !p2),
+        ] {
+            let asks = upgrade_asks(old, new);
+            prop_assert_eq!(asks.widening.powers.len(), added.count_ones() as usize);
+            use ReaderRule::*;
+            let restricts = matches!(from, Undeclared | AnyoneInThePlace)
+                && matches!(to, Holders | SubjectAndOwner | ReadersOfSources);
+            prop_assert_eq!(asks.kind_readers_widened.is_empty(), from == to || restricts);
+            let allowed = new.version > old.version && added == 0 && (from == to || restricts);
+            prop_assert_eq!(can_auto_land(old, new), allowed);
         }
-        if r1 == r2 {
-            prop_assert_eq!(ab, v2 > v1 && p2 & !p1 == 0);
-            prop_assert_eq!(ba, v1 > v2 && p1 & !p2 == 0);
-        }
-        if (p2 & !p1) != 0 {
-            prop_assert!(!ab, "any newly asked power prevents auto-land");
-        }
-    }
-}
-
-#[test]
-fn auto_land_moves_pin_keeps_grant_owes_test_run_and_records_transition() {
-    let grant = Id::of(Purpose::new("test.pack.auto_land"), &[b"g1"]);
-    let [old, mut new] = [0, 1].map(release);
-    let mut vault = Catalogue::with_grant(&old, grant);
-    vault.pass(&old);
-    new.grant_asked.powers.clear();
-    let (record, batch) = auto_land_upgrade(&vault.view(), &new, place()).unwrap();
-    assert_eq!(
-        record,
-        AutoLanded {
-            pack: MAIL,
-            from: old.version,
-            to: new.version
-        }
-    );
-    assert!(
-        batch
-            .wants
-            .iter()
-            .any(|want| matches!(want,Want::Owe{work,..} if *work==WORK_TEST_RUN))
-    );
-    vault.commit(batch);
-    let row = body(&vault.row());
-    assert_eq!(row.pin_in_force(), Some(new.pin()));
-    assert_eq!(row.verdict, None);
-    assert_eq!(row.held[&old.content_hash()], old.encode());
-    assert_eq!(row.came_with[&grant], new.content_hash());
-    assert!(grant_counts(&row, grant));
-    assert_eq!(read_auto_landed(&vault.view()), vec![record]);
-    for d in [old, new] {
-        refused_with(
-            auto_land_upgrade(&vault.view(), &d, place()),
-            words::VERSION_NOT_NEWER,
-        );
     }
 }
 
@@ -279,9 +234,6 @@ fn table_reader_rule_strategy() -> impl Strategy<Value = ReaderRule> {
 }
 
 proptest! {
-    /// PK-7 projection law: an unproved widening pin is never projected or accepted as non-widening
-    /// over a proved base, while a genuine non-widening auto-landed row's state mutations always
-    /// project to a `proved_by_installs` row that applies cleanly to another auto-landed peer.
     #[test]
     fn project_auto_landed_preserves_pk7_and_blocks_widening(
         p1 in 0u8..8,
@@ -296,57 +248,33 @@ proptest! {
         let saved_proved = vault.row();
         let pins = BTreeSet::from([v1.content_hash().0]);
 
-        if can_auto_land(&v1, &v2) {
+        let can_land = can_auto_land(&v1, &v2);
+        let base = body(&saved_proved);
+        let peer = if can_land {
             vault.land(&v2);
-            let peer_v2 = read_row(&vault.view(), &MAIL).unwrap().unwrap();
-            prop_assert!(is_non_widening_over_proved(
-                &key,
-                &peer_v2.0,
-                &saved_proved,
-                &pins
-            ));
-            prop_assert_eq!(
-                project_auto_landed_to_proved(&key, &peer_v2.0, &saved_proved, &pins),
-                None
-            );
-
-            vault.commit(switch_off(&vault.view(), &MAIL, place()).unwrap());
-            let off_row = vault.row();
-            let projected = project_auto_landed_to_proved(&key, &off_row, &saved_proved, &pins)
-                .expect("switch_off after non-widening auto-land must project");
-            prop_assert!(proved_by_installs(&key, &projected, &pins));
-            let proj_body = read_body(&projected.body).unwrap();
-            prop_assert_eq!(&proj_body.choice.pin, &v1.pin());
-            prop_assert_eq!(proj_body.state, PackState::Off);
-
-            let saved_body = read_body(&saved_proved.body).unwrap();
-            let applied =
-                apply_proved_to_auto_landed(&peer_v2.1, peer_v2.0.stamp, &proj_body, &saved_body)
-                    .expect("projected Off applies to auto-landed peer");
-            prop_assert_eq!(applied.choice.pin, v2.pin());
-            prop_assert_eq!(applied.state, PackState::Off);
+            vault.row()
         } else {
-            // Craft an unproved widening row at `v2`: projection must refuse it (PK-7).
-            let mut tampered = read_body(&saved_proved.body).unwrap();
-            tampered.held.insert(v2.content_hash(), v2.encode());
-            tampered.choice = tampered.choice.then(v2.pin());
-            tampered.state = PackState::Off;
-            let tampered_row = Row::new(
-                saved_proved.kind.clone(),
-                saved_proved.place,
-                saved_proved.stamp,
-                postcard::to_allocvec(&tampered).unwrap(),
-            );
-            prop_assert!(!is_non_widening_over_proved(
-                &key,
-                &tampered_row,
-                &saved_proved,
-                &pins
-            ));
-            prop_assert_eq!(
-                project_auto_landed_to_proved(&key, &tampered_row, &saved_proved, &pins),
-                None
-            );
+            let mut forged = base.clone();
+            forged.held.insert(v2.content_hash(), v2.encode());
+            forged.choice = forged.choice.then(v2.pin());
+            forged.state = PackState::Off;
+            let mut row = saved_proved.clone();
+            row.body = postcard::to_allocvec(&forged).unwrap();
+            row
+        };
+        let project = |row: &Row| project_auto_landed_to_proved(&key, row, &saved_proved, &pins);
+        let accepted = is_non_widening_over_proved(&key, &peer, &saved_proved, &pins);
+        prop_assert_eq!(accepted, can_land);
+        prop_assert_eq!(project(&peer), None);
+
+        if can_land {
+            vault.commit(switch_off(&vault.view(), &MAIL, place()).unwrap());
+            let projected = project(&vault.row()).unwrap();
+            prop_assert!(proved_by_installs(&key, &projected, &pins));
+            let off = body(&projected);
+            let applied = apply_proved_to_auto_landed(&body(&peer), peer.stamp, &off, &base).unwrap();
+            prop_assert_eq!((off.choice.pin, off.state), (v1.pin(), PackState::Off));
+            prop_assert_eq!((applied.choice.pin, applied.state), (v2.pin(), PackState::Off));
         }
     }
 }
@@ -355,15 +283,30 @@ proptest! {
 fn project_and_apply_replicate_state_upgrade_and_verdict_without_leaking_unproved_pin() {
     let grant = Id::of(Purpose::new("test.pack.auto_land"), &[b"g-proj"]);
     let key = row_key(&MAIL);
-    let [base, local] = [0, 1].map(release);
+    let [base, mut local] = [0, 1].map(release);
+    local.grant_asked.powers.clear();
     let next = wider(release(2));
     let mut vault = Catalogue::with_grant(&base, grant);
     vault.pass(&base);
     let saved = vault.row();
     let mut pins = BTreeSet::from([base.content_hash().0]);
 
-    vault.land(&local);
+    let (record, batch) = auto_land_upgrade(&vault.view(), &local, place()).unwrap();
+    let test_run = |w: &Want| matches!(w, Want::Owe { work, .. } if *work == WORK_TEST_RUN);
+    assert!(batch.wants.iter().any(test_run));
+    vault.commit(batch);
+    assert_eq!(read_auto_landed(&vault.view()), [record]);
     let peer = vault.row();
+    let landed = body(&peer);
+    assert_eq!(landed.pin_in_force(), Some(local.pin()));
+    assert_eq!(landed.verdict, None);
+    assert_eq!(landed.held[&base.content_hash()], base.encode());
+    assert_eq!(landed.came_with[&grant], local.content_hash());
+    assert!(grant_counts(&landed, grant));
+    for decl in [&base, &local] {
+        let result = auto_land_upgrade(&vault.view(), decl, place());
+        refused_with(result, words::VERSION_NOT_NEWER);
+    }
     vault.pass(&local);
     assert_eq!(
         project_auto_landed_to_proved(&key, &vault.row(), &saved, &pins),
@@ -523,22 +466,15 @@ fn apply_merge_result(local: &Row, arriving: &Row) -> Row {
     }
 }
 
-fn synth_catalogue_row(
-    choice: PinChoice,
-    apart: Option<PinChoice>,
-    decls: &[&Declaration],
-    state: PackState,
-    when: u64,
-    machine_byte: u8,
-) -> Row {
-    let body = CatalogueRow {
+fn catalogue(choice: PinChoice, apart: Option<PinChoice>, decls: &[&Declaration]) -> CatalogueRow {
+    CatalogueRow {
         choice,
         apart,
         held: decls
             .iter()
             .map(|d| (d.content_hash(), d.encode()))
             .collect(),
-        state,
+        state: PackState::Active,
         verdict: None,
         upgrade: None,
         gives: Default::default(),
@@ -546,7 +482,10 @@ fn synth_catalogue_row(
         in_force: decls.iter().map(|d| d.content_hash()).collect(),
         fills_since: Default::default(),
         extra_apart: Vec::new(),
-    };
+    }
+}
+
+fn stamped(body: CatalogueRow, when: u64, machine_byte: u8) -> Row {
     let who = Id::of(Purpose::new("test.pack.merge"), &[&[machine_byte]]);
     let stamp = Stamp {
         who,
@@ -569,10 +508,12 @@ proptest! {
     ) {
         let [a, b, c, d] = [1, 2, 3, 4].map(|v| mail(Version::new(v, 0, 0)));
         let [ca, cb, cc] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
-        let ra = synth_catalogue_row(ca.clone(), None, &[&a], PackState::Active, times[0], 1);
-        let rb = synth_catalogue_row(cb.clone(), None, &[&b], PackState::Active, times[1], 2);
-        let rc = synth_catalogue_row(cc.clone(), None, &[&c], PackState::Active, times[2], 3);
-
+        let branch = |d: &Declaration, when, id| {
+            stamped(catalogue(PinChoice::first(d.pin()), None, &[d]), when, id)
+        };
+        let ra = branch(&a, times[0], 1);
+        let rb = branch(&b, times[1], 2);
+        let rc = branch(&c, times[2], 3);
         let abc = apply_merge_result(&apply_merge_result(&ra, &rb), &rc);
         let split = body(&abc);
         prop_assert_eq!(&split.choice, &cc);
@@ -591,14 +532,7 @@ proptest! {
             pin: d.pin(),
             saw: BTreeSet::from([a.pin(), b.pin(), c.pin()]),
         };
-        let resolved = synth_catalogue_row(
-            choice.clone(),
-            None,
-            &[&a, &b, &c, &d],
-            PackState::Active,
-            100,
-            4,
-        );
+        let resolved = stamped(catalogue(choice.clone(), None, &[&a, &b, &c, &d]), 100, 4);
         let joined = apply_merge_result(&abc, &resolved);
         let final_row = body(&joined);
         prop_assert_eq!(&final_row.choice, &choice);
@@ -610,10 +544,10 @@ proptest! {
 fn original_catalogue_layouts_round_trip_and_an_extended_row_must_be_complete() {
     let [a, b, c] = [1, 2, 3].map(|v| mail(Version::new(v, 0, 0)));
     let [ca, cb, cc] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
-    let single = synth_catalogue_row(ca, None, &[&a], PackState::Active, 1, 1);
-    let pair = synth_catalogue_row(cc, Some(cb), &[&b, &c], PackState::Active, 2, 2);
+    let single = stamped(catalogue(ca, None, &[&a]), 1, 1);
+    let pair = stamped(catalogue(cc, Some(cb), &[&b, &c]), 2, 2);
     for row in [&single, &pair] {
-        let body = read_body(&row.body).unwrap();
+        let body = body(row);
         let original = postcard::to_allocvec(&(
             &body.choice,
             &body.apart,
@@ -629,10 +563,9 @@ fn original_catalogue_layouts_round_trip_and_an_extended_row_must_be_complete() 
         .unwrap();
         assert!(body.extra_apart.is_empty());
         assert_eq!(row.body, original);
-        assert_eq!(read_body(&original), Some(body));
     }
     let extended = apply_merge_result(&pair, &single);
-    let body = read_body(&extended.body).unwrap();
+    let body = body(&extended);
     let tail = postcard::to_allocvec(&body.extra_apart).unwrap();
     let cut = extended.body.len() - tail.len();
     assert_eq!(read_body(&extended.body[..cut]), None);
@@ -644,7 +577,7 @@ fn merging_partial_histories_retains_indirect_predecessors() {
     let [first, second, third] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
     let peer = |choice, other, machine| {
         let held = [&a, &b, &c, &d];
-        synth_catalogue_row(choice, Some(other), &held, PackState::Active, 1, machine)
+        stamped(catalogue(choice, Some(other), &held), 1, machine)
     };
     let left = peer(third.then(d.pin()), first.then(b.pin()), 1);
     let right = peer(second.then(c.pin()), first, 2);
@@ -663,29 +596,15 @@ fn a_pick_of_two_branches_keeps_the_third_and_only_their_common_pin_in_force() {
     let ca = root.then(a.pin());
     let cb = shared.then(b.pin());
     let cc = shared.then(c.pin());
-    let single = synth_catalogue_row(ca.clone(), None, &[&base, &a], PackState::Active, 1, 1);
-    let pair = synth_catalogue_row(
-        cc.clone(),
-        Some(cb.clone()),
-        &[&base, &fork, &b, &c],
-        PackState::Active,
-        2,
-        2,
-    );
+    let single = stamped(catalogue(ca.clone(), None, &[&base, &a]), 1, 1);
+    let held = [&base, &fork, &b, &c];
+    let pair = stamped(catalogue(cc.clone(), Some(cb.clone()), &held), 2, 2);
     let split = apply_merge_result(&pair, &single);
-    let body = read_body(&split.body).unwrap();
-    assert_eq!(body.pin_in_force(), Some(base.pin()));
+    assert_eq!(body(&split).pin_in_force(), Some(base.pin()));
     let picked = pick(&c.pin(), &cb, &cc).unwrap();
-    let partial = synth_catalogue_row(
-        picked.clone(),
-        None,
-        &[&base, &fork, &b, &c],
-        PackState::Active,
-        3,
-        3,
-    );
+    let partial = stamped(catalogue(picked.clone(), None, &held), 3, 3);
     let joined = apply_merge_result(&partial, &split);
-    let body = read_body(&joined.body).unwrap();
+    let body = body(&joined);
     assert_eq!(body.choice, picked);
     assert_eq!(body.apart, Some(ca));
     assert!(body.extra_apart.is_empty());
@@ -730,7 +649,9 @@ proptest! {
         let r = root.then(right.pin());
         let make = |shape, state, when, machine| {
             let row = |choice, apart, held: &[&Declaration]| {
-                synth_catalogue_row(choice, apart, held, state, when, machine)
+                let mut row = catalogue(choice, apart, held);
+                row.state = state;
+                stamped(row, when, machine)
             };
             match shape {
                 Base => row(root.clone(), None, &[&base]),
@@ -801,7 +722,9 @@ proptest! {
         prop_assert_eq!(auto.is_ok(), allowed);
         prop_assert_eq!(batch.is_ok(), allowed);
         if let (Ok((left, x)), Ok((right, y))) = (auto, batch) {
-            prop_assert_eq!(&left, &right);
+            let expected = AutoLanded { pack: MAIL, from: a.version, to: b.version };
+            prop_assert_eq!(&left, &expected);
+            prop_assert_eq!(&right, &expected);
             automatic.commit(x);
             explicit.commit(y);
             for vault in [&automatic, &explicit] {
@@ -833,30 +756,15 @@ fn three_way_split_with_or_without_a_common_ancestor_resolves_in_two_steps() {
         [b"a", b"b", b"c"].map(|tag| Id::of(Purpose::new("test.pack.split_grant"), &[tag]));
     for shared in [true, false] {
         let branch = |i: usize, decl: &Declaration| {
-            if shared {
-                let choice = PinChoice::first(ancestor.pin()).then(decl.pin());
-                synth_catalogue_row(
-                    choice,
-                    None,
-                    &[&ancestor, decl],
-                    PackState::Active,
-                    10 + i as u64,
-                    1 + i as u8,
-                )
+            let root = PinChoice::first(ancestor.pin());
+            let row = if shared {
+                catalogue(root.then(decl.pin()), None, &[&ancestor, decl])
             } else {
-                let mut row = synth_catalogue_row(
-                    PinChoice::first(decl.pin()),
-                    None,
-                    &[decl],
-                    PackState::Active,
-                    10 + i as u64,
-                    1 + i as u8,
-                );
-                let mut data = body(&row);
-                data.came_with.insert(grants[i], decl.content_hash());
-                row.body = postcard::to_allocvec(&data).unwrap();
+                let mut row = catalogue(PinChoice::first(decl.pin()), None, &[decl]);
+                row.came_with.insert(grants[i], decl.content_hash());
                 row
-            }
+            };
+            stamped(row, 10 + i as u64, 1 + i as u8)
         };
         let ra = branch(0, &a);
         let rb = branch(1, &b);
@@ -914,14 +822,7 @@ fn three_way_split_with_or_without_a_common_ancestor_resolves_in_two_steps() {
                 Some(CatalogueMerge::TakeArriving)
             );
         } else {
-            let rd = synth_catalogue_row(
-                PinChoice::first(d.pin()),
-                None,
-                &[&d],
-                PackState::Active,
-                13,
-                4,
-            );
+            let rd = stamped(catalogue(PinChoice::first(d.pin()), None, &[&d]), 13, 4);
             let four = body(&apply_merge_result(&merged, &rd));
             assert_eq!(four.pin_in_force(), None);
             let mut other = Catalogue::new();
@@ -964,49 +865,22 @@ fn assert_resolved(row: &CatalogueRow, decl: &Declaration, grants: &[Id]) {
 #[test]
 fn the_dominant_pin_is_in_force_even_before_branches_are_pruned() {
     let [base, a, b, c, d] = [1, 2, 3, 4, 5].map(|v| mail(Version::new(v, 0, 0)));
-    let [root, ca, cb, cc] = [&base, &a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
-    let winner = |decl: &Declaration, seen: [&Declaration; 3]| PinChoice {
-        pin: decl.pin(),
-        saw: seen.map(Declaration::pin).into(),
-    };
-    let cases = [
-        (
-            winner(&a, [&base, &b, &c]),
-            root.then(b.pin()),
-            vec![root.then(a.pin())],
-            &a,
-        ),
-        (
-            winner(&d, [&a, &b, &c]),
-            cc,
-            vec![cb.clone(), ca.clone()],
-            &d,
-        ),
-        (
-            ca,
-            cb,
-            vec![PinChoice {
-                pin: c.pin(),
-                saw: [a.pin(), b.pin()].into(),
-            }],
-            &c,
-        ),
-    ];
-    for (choice, apart, extra, active) in cases {
-        let mut row = body(&synth_catalogue_row(
-            choice,
-            Some(apart),
-            &[&base, &a, &b, &c, &d],
-            PackState::Active,
-            1,
-            1,
-        ));
+    let root = PinChoice::first(base.pin());
+    let [ca, cb, cc] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
+    let duplicate = root.then(b.pin()).then(c.pin()).then(a.pin());
+    let latest = ca.then(b.pin()).then(c.pin()).then(d.pin());
+    let hidden = ca.then(b.pin()).then(c.pin());
+    for (choice, other, extra, active) in [
+        (duplicate, root.then(b.pin()), vec![root.then(a.pin())], &a),
+        (latest, cc, vec![cb.clone(), ca.clone()], &d),
+        (ca, cb, vec![hidden], &c),
+    ] {
+        let mut row = catalogue(choice, Some(other), &[&base, &a, &b, &c, &d]);
         row.extra_apart = extra;
-        row.in_force = if active == &a {
-            vec![base.content_hash()]
-        } else {
-            vec![]
-        };
+        row.in_force.clear();
+        if active == &a {
+            row.in_force.push(base.content_hash());
+        }
         let mut vault = Catalogue::new();
         vault.receive(&row);
         let stored = body(&vault.row());
@@ -1069,14 +943,8 @@ proptest! {
         }
         let choice = branches.remove(0);
         let apart = branches.remove(0);
-        let mut row = body(&synth_catalogue_row(
-            choice,
-            Some(apart),
-            &decls,
-            PackState::Removed,
-            1,
-            1,
-        ));
+        let mut row = catalogue(choice, Some(apart), &decls);
+        row.state = PackState::Removed;
         row.in_force.clear();
         row.extra_apart = branches;
         prop_assert_eq!(row.pin_in_force(), expected.clone());

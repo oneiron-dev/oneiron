@@ -76,7 +76,6 @@ fn memory(floor: u8) -> ScopedMemory<'static> {
 struct Vault {
     store: Store,
     hand: WriteHandle,
-    /// The recording clock: every write is one later than the one before.
     now: u64,
 }
 
@@ -182,7 +181,6 @@ impl Vault {
         saved
     }
 
-    /// `edits` made on `on`, read at the cut they answer, and how many operations they took.
     fn edit(&mut self, on: &Definition, edits: &[Edit]) -> (Definition, usize) {
         let edited = self.write(|writer| writer.edit(on, edits));
         let (cut, operations) = edited.expect("the edits hold");
@@ -358,14 +356,12 @@ fn a_declaration_without_definitions_keeps_its_bytes_and_its_forms() {
         definitions: Vec::new(),
         ..with.clone()
     };
-    let key = b"definitions";
-    assert!(
-        !without
-            .encode()
-            .windows(key.len())
-            .any(|bytes| bytes == key)
-    );
-    assert!(with.encode().windows(key.len()).any(|bytes| bytes == key));
+    let mentions_definitions = |d: &Declaration| {
+        let field = b"definitions";
+        d.encode().windows(field.len()).any(|bytes| bytes == field)
+    };
+    assert!(!mentions_definitions(&without));
+    assert!(mentions_definitions(&with));
 
     let positional = postcard::to_allocvec(&with).expect("a declaration has positional bytes");
     let before = postcard::to_allocvec(&without).expect("and so has one without");
@@ -420,10 +416,10 @@ fn a_definition_is_kept_as_a_tree_of_its_packs_own_and_names_declared_files() {
     change(FILE_NOT_DECLARED, |d| d.policy[0].file = "policy/none.txt".into());
 
     let mut broken = whole.clone();
-    broken.kinds[0].document_layout = None;
-    rejects(broken.clone(), DOCUMENT_LAYOUT_UNFIT);
-    broken.kinds[0].document_layout = Some(DocumentLayout::Map);
-    rejects(broken.clone(), DOCUMENT_LAYOUT_UNFIT);
+    for layout in [None, Some(DocumentLayout::Map)] {
+        broken.kinds[0].document_layout = layout;
+        rejects(broken.clone(), DOCUMENT_LAYOUT_UNFIT);
+    }
     broken.kinds[0] = KindDecl::new(START, START, Shape::Table);
     rejects(broken, DOCUMENT_LAYOUT_UNFIT);
 
@@ -437,11 +433,7 @@ fn a_definition_is_kept_as_a_tree_of_its_packs_own_and_names_declared_files() {
     rejects(whole, FILE_NOT_DECLARED);
 
     let unknown = json!({ "kind": "desk.start", "blocks": ["video"] });
-    let unknown = serde_json::from_value::<DefinitionDecl>(unknown);
-    assert!(
-        unknown.is_err(),
-        "a block kind this build does not know does not read"
-    );
+    assert!(serde_json::from_value::<DefinitionDecl>(unknown).is_err());
 }
 
 #[test]
@@ -477,13 +469,11 @@ fn a_child_changes_one_field_and_every_field_says_where_it_comes_from() {
         after: Some(FieldValue::Rows(3)),
     };
     one_change(&parent, &child, "notes", what);
-    let pinned = vault.read(parent.cut.line, Some(&parent.cut.at));
-    assert_eq!(pinned, parent, "the pinned parent reads as it did");
-    assert_eq!(pinned.blocks, morning());
+    assert_eq!(vault.read(parent.cut.line, Some(&parent.cut.at)), parent);
+    assert_eq!(parent.blocks, morning());
 
     let plan = vault.child_over(&parent, &child);
     let notes = block(&plan, "notes");
-    assert_eq!(notes.path, path(&["day", "notes"]));
     assert_eq!(rows_of(notes), Some(3));
     let at = ["day", "notes"];
     let from = |field| &notes.reasons[&field].from;
@@ -498,13 +488,9 @@ fn a_child_changes_one_field_and_every_field_says_where_it_comes_from() {
     let prefix_then_tail = [path(&["rules"]), path(&at), path(&["day", "welcome"])];
     assert_eq!(order, prefix_then_tail);
 
-    let (elsewhere, its_parent, its_child) = made();
-    assert_eq!(
-        elsewhere.child_over(&its_parent, &its_child).digest,
-        plan.digest
-    );
-    let unchanged = vault.child_over(&parent, &parent);
-    assert_ne!(unchanged.digest, plan.digest, "another cut, another digest");
+    let (other, root, edited) = made();
+    assert_eq!(other.child_over(&root, &edited).digest, plan.digest);
+    assert_ne!(vault.child_over(&parent, &parent).digest, plan.digest);
     let walked = postcard::to_allocvec(&plan).expect("a plan has a positional form");
     assert_eq!(postcard::from_bytes::<ViewPlan>(&walked), Ok(plan));
 }
@@ -565,11 +551,7 @@ fn two_children_of_one_version_hide_nothing_of_each_other() {
         from: said(Layer::Agent, Some(&agents), &["rules"]),
         why: WhyLeftOut::NoSuchBlock,
     };
-    assert_eq!(
-        plan.left_out,
-        [gone],
-        "a change of a block the preset took out is named"
-    );
+    assert_eq!(plan.left_out, [gone]);
 }
 
 #[test]
@@ -590,11 +572,8 @@ fn a_comparison_names_each_block_by_its_id_and_then_each_field_by_its_name() {
         put(text("all", "Hello."), Some("day")),
     ];
     let (after, _) = vault.edit(&before, &edits);
-    assert_eq!(
-        after.node(&"welcome".into()),
-        before.node(&"welcome".into()),
-        "a move keeps it"
-    );
+    let welcome = BlockId::from("welcome");
+    assert_eq!(after.node(&welcome), before.node(&welcome));
     let field = |field, before, after| Changed::Field {
         field,
         before,
@@ -722,11 +701,7 @@ fn an_edit_that_does_not_hold_is_refused_before_anything_is_written() {
     ];
     for (edit, why) in faults {
         let refused = vault.write(|writer| writer.edit(&on, std::slice::from_ref(&edit)));
-        assert_eq!(
-            refused.expect_err("the edit does not hold"),
-            why,
-            "{edit:?}"
-        );
+        assert_eq!(refused.unwrap_err(), why, "{edit:?}");
     }
     let query = put(Block::new("new", BlockKind::Query), None);
     let refused = vault.write(|writer| {
@@ -946,7 +921,13 @@ fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     let old = vault.save(guide, &[text("tone", "Be kind.")]);
     let back = refer("back", outer, Basis::Following);
     vault.save(guide, &[text("tone", "Be brief."), back]);
-    vault.save(sealed, &[text("word", "heron")]);
+    let mut nested = vault.preset("0", &[text("word", "heron")]);
+    const DEPTH: usize = 40;
+    for depth in 1..DEPTH {
+        let next = refer("next", nested.cut.line, Basis::Following);
+        nested = vault.preset(&depth.to_string(), &[next]);
+    }
+    vault.save(sealed, &[refer("next", nested.cut.line, Basis::Following)]);
     let pinned = Basis::Pinned(old.cut.at.clone());
     let own = vault.save(
         outer,
@@ -977,12 +958,8 @@ fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     ];
     let plan = vault.plan(&layers, &Room::default(), level::SENSITIVE);
     assert_eq!(shown(&plan), told);
-    let folded = (plan.blocks[1].folded, plan.blocks[2].folded);
-    assert_eq!(
-        folded,
-        (true, false),
-        "a reference is a zone of what it shows"
-    );
+    assert!(plan.blocks[1].folded);
+    assert!(!plan.blocks[2].folded);
     assert_eq!(plan.references[0].cut, old.cut);
     let why: Vec<_> = plan
         .left_out
@@ -993,26 +970,13 @@ fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     assert_eq!(why, [back, (path(&["shut"]), WhyLeftOut::NotShown)]);
 
     let plan = vault.plan(&layers, &Room::default(), level::RESTRICTED);
-    told.insert(3, says(&["shut", "word"], "heron"));
-    assert_eq!(shown(&plan), told, "a reader who is shown it reads it");
-}
-
-#[test]
-fn references_are_followed_however_deep_they_lead() {
-    let mut vault = Vault::new();
-    let mut own = vault.preset("0", &[text("end", "Here.")]);
-    for depth in 1..=40 {
-        let next = refer("next", own.cut.line, Basis::Following);
-        own = vault.preset(&depth.to_string(), &[next]);
-    }
-    let layers = Layers {
-        preset: Some(Made::alone(&own)),
-        ..Layers::default()
-    };
-    let plan = vault.plan(&layers, &Room::default(), level::SEALED);
-    assert_eq!(plan.blocks.len(), 1);
-    assert_eq!(plan.blocks[0].path.len(), 41);
-    assert!(plan.left_out.is_empty());
+    let mut nested_path = vec!["shut"];
+    nested_path.extend(["next"; DEPTH]);
+    nested_path.push("word");
+    told.insert(3, says(&nested_path, "heron"));
+    assert_eq!(shown(&plan), told);
+    assert_eq!(plan.left_out.len(), 1);
+    assert_eq!(plan.left_out[0].why, WhyLeftOut::Cycle);
 }
 
 #[test]
@@ -1077,31 +1041,24 @@ fn any_definition() -> impl Strategy<Value = Vec<Block>> {
     let ids = vec!["a", "b", "c", "d", "e", "f", "g", "h"];
     let ids = prop::sample::subsequence(ids, 0..=8).prop_shuffle();
     let size = prop::option::of((0..3u64).prop_map(Size::Tokens));
-    let tail = prop::option::of(any::<bool>());
+    let placement = prop::option::of(prop_oneof![Just(Placement::Tail), Just(Placement::Prefix)]);
     let one = (
         0..3u8,
         any::<prop::sample::Index>(),
         size,
         any::<Option<bool>>(),
-        tail,
+        placement,
     );
     (ids, prop::collection::vec(one, 8)).prop_map(|(ids, made)| {
         let mut zones = vec![BlockId::WHOLE];
         let mut blocks: Vec<Block> = Vec::new();
-        for (id, (kind, zone, size, folded, tail)) in ids.into_iter().zip(made) {
+        for (id, (kind, zone, size, folded, placement)) in ids.into_iter().zip(made) {
             let mut block = match kind {
                 0 => Block::new_zone(id),
                 1 => text(id, id),
                 _ => Block::new(id, BlockKind::Query).with(FieldValue::Read(START)),
             };
             block.zone = zone.get(&zones).clone();
-            let placement = tail.map(|tail| {
-                if tail {
-                    Placement::Tail
-                } else {
-                    Placement::Prefix
-                }
-            });
             let said = [
                 size.map(FieldValue::Size),
                 folded.map(FieldValue::Folded),

@@ -33,7 +33,6 @@ pub(crate) fn core() -> Declaration {
     d
 }
 
-/// A pack that carries compiled code and declares one of everything.
 pub(crate) fn mail(version: Version) -> Declaration {
     let mut d = Declaration::new(n("mail"), version);
     d.body = BodyForm::Compiled;
@@ -78,7 +77,6 @@ pub(crate) fn mail(version: Version) -> Declaration {
     d
 }
 
-/// A pack of words and data only.
 pub(crate) fn notes() -> Declaration {
     let mut d = Declaration::new(n("notes"), Version::new(1, 0, 0));
     d.kinds = vec![KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table)];
@@ -86,7 +84,6 @@ pub(crate) fn notes() -> Declaration {
     d
 }
 
-/// The person who installs a pack in these tests.
 pub(crate) fn installer() -> core_decls::grant::Holder {
     core_decls::grant::Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
 }
@@ -142,7 +139,6 @@ fn a_declaration_has_one_canonical_form_and_one_hash() {
 
     let back = Declaration::decode(&a.encode()).expect("canonical bytes read back");
     assert_eq!(back, a.canonical());
-    // Bytes that decode but are not the canonical form are refused: one declaration, one hash.
     let mut out_of_order = a.canonical();
     out_of_order.verbs.swap(0, 1);
     let mut loose = vec![DECLARATION_FORMAT];
@@ -320,51 +316,33 @@ fn validate_refuses_hook_outcomes_their_point_does_not_allow() {
 }
 
 #[test]
-fn validate_refuses_a_form_that_is_not_the_packs_own_or_is_declared_twice() {
+fn forms_marks_and_citations_reject_foreign_names_and_duplicates() {
     use crate::declaration::{FormDecl, FormShape};
-    let form = |name, shape| FormDecl {
-        name: n(name),
-        shape,
-    };
-    let declaring = |forms| {
-        let mut d = notes();
-        d.forms = forms;
-        validate(&d)
-    };
-    let text = || form("notes.text", FormShape::Text);
-    let count = form("notes.count", FormShape::U32);
-    declaring(vec![text(), count]).expect("two forms of the pack's own");
-    for not_its_own in ["memory.record", "mail.draft", "notes2.note"] {
-        let forms = vec![form(not_its_own, FormShape::Text)];
-        refused_with(declaring(forms), words::NOT_UNDER_OWN_NAME);
-    }
-    for second in [FormShape::Text, FormShape::U32] {
-        let forms = vec![text(), form("notes.text", second)];
-        refused_with(declaring(forms), words::DECLARED_TWICE);
-    }
-}
-
-#[test]
-fn validate_refuses_a_mark_or_a_citation_that_is_not_of_the_packs_own_or_is_said_twice() {
     use core_pack_api::{Citation, VerbMark};
-    let saying = |marks: &[(&'static str, VerbMark)], cited: &[(&'static str, Citation)]| {
-        let mut d = notes();
-        d.verb_marks = marks.iter().map(|(verb, mark)| (n(verb), *mark)).collect();
-        d.cited = cited.iter().map(|(kind, citation)| (n(kind), citation.clone())).collect();
-        validate(&d)
-    };
-    let (lists, beside) = (VerbMark::ListsRows, VerbMark::ReadBeside);
-    let letters = Citation::As("no".into());
-    let marks = [("notes.list", lists), ("notes.list", beside)];
-    let own = saying(&marks, &[("notes.note", letters.clone())]);
-    own.expect("facts of the pack's own");
-    for not_its_own in ["memory.record", "mail.message", "notes2.note"] {
-        refused_with(saying(&[(not_its_own, lists)], &[]), words::NOT_UNDER_OWN_NAME);
-        refused_with(saying(&[], &[(not_its_own, letters.clone())]), words::NOT_UNDER_OWN_NAME);
+    use crate::words::{DECLARED_TWICE, NOT_UNDER_OWN_NAME};
+
+    let mut own = notes();
+    let form = |name, shape| FormDecl { name: n(name), shape };
+    own.forms = vec![form("notes.text", FormShape::Text), form("notes.count", FormShape::U32)];
+    own.verb_marks = vec![
+        (n("notes.list"), VerbMark::ListsRows),
+        (n("notes.list"), VerbMark::ReadBeside),
+    ];
+    own.cited.push((n("notes.note"), Citation::As("no".into())));
+    validate(&own).unwrap();
+
+    for foreign in ["memory.record", "mail.message", "mail.draft", "notes2.note"] {
+        rejects(own.clone(), NOT_UNDER_OWN_NAME, |d| d.forms[0].name = n(foreign));
+        rejects(own.clone(), NOT_UNDER_OWN_NAME, |d| d.verb_marks[0].0 = n(foreign));
+        rejects(own.clone(), NOT_UNDER_OWN_NAME, |d| d.cited[0].0 = n(foreign));
     }
-    refused_with(saying(&[("notes.list", lists); 2], &[]), words::DECLARED_TWICE);
-    let two_ways = [("notes.note", letters), ("notes.note", Citation::NotAThing)];
-    refused_with(saying(&[], &two_ways), words::DECLARED_TWICE);
+    for shape in [FormShape::Text, FormShape::U32] {
+        rejects(own.clone(), DECLARED_TWICE, |d| d.forms.push(form("notes.text", shape)));
+    }
+    rejects(own.clone(), DECLARED_TWICE, |d| d.verb_marks[1].1 = VerbMark::ListsRows);
+    rejects(own, DECLARED_TWICE, |d| {
+        d.cited.push((n("notes.note"), Citation::NotAThing));
+    });
 }
 
 #[test]
@@ -417,50 +395,30 @@ fn a_kind_of_file_is_made_of_kinds_and_a_read_its_pack_declares_and_is_said_once
     use core_rows::memory::TABLE_ENTITY;
 
     let paper = FileKindDecl {
-        kind: n("notes.paper"),
-        version_kind: n("notes.note"),
+        kind: n("mail.paper"),
+        version_kind: n("mail.message"),
         number_field: "nth".into(),
         bytes_field: "ink".into(),
         archived_field: "put_away".into(),
-        read_verb: n("notes.look"),
+        read_verb: n("mail.message.list"),
     };
-    let keeping = |file_kinds: &[FileKindDecl]| {
-        let mut d = notes();
-        d.body = BodyForm::Compiled;
-        let entity = Shape::Entity { document: None };
-        d.kinds.push(KindDecl::new(n("notes.paper"), TABLE_ENTITY, entity));
-        d.effects = vec![EffectDecl {
-            name: n("notes.rows"),
-            guarded: false,
-        }];
-        let keep = VerbDecl::write(
-            n("notes.keep"),
-            n("f.in"),
-            n("f.out"),
-            n("checkin.class.reversible_work"),
-            Undo::Unstated,
-            &[n("notes.rows")],
-        );
-        d.verbs = vec![VerbDecl::read(n("notes.look"), n("f.in"), n("f.out")), keep];
-        d.file_kinds = file_kinds.to_vec();
-        d
-    };
-    let own = keeping(std::slice::from_ref(&paper));
-    let tables = put_together(&core(), &[own]).expect("a kind of file of the pack's own");
-    assert_eq!(tables.file_kinds.get(&paper.kind), Some(&(n("notes"), paper.clone())));
+    let mut own = mail(Version::new(1, 0, 0));
+    let entity = Shape::Entity { document: None };
+    own.kinds.push(KindDecl::new(paper.kind.clone(), TABLE_ENTITY, entity));
+    own.file_kinds.push(paper.clone());
+    let tables = put_together(&core(), std::slice::from_ref(&own)).unwrap();
+    assert_eq!(tables.file_kinds.get(&paper.kind), Some(&(n("mail"), paper.clone())));
 
-    let changed = |change: fn(&mut FileKindDecl)| {
-        let mut file = paper.clone();
-        change(&mut file);
-        validate(&keeping(&[file]))
+    let invalid = |edit: fn(&mut FileKindDecl)| {
+        rejects(own.clone(), words::UNKNOWN_REFERENCE, |d| edit(&mut d.file_kinds[0]));
     };
-    refused_with(changed(|file| file.kind = n("notes.note")), words::UNKNOWN_REFERENCE);
-    refused_with(changed(|file| file.version_kind = n("notes.paper")), words::UNKNOWN_REFERENCE);
-    refused_with(changed(|file| file.read_verb = n("notes.keep")), words::UNKNOWN_REFERENCE);
-    refused_with(changed(|file| file.read_verb = n("mail.message.list")), words::UNKNOWN_REFERENCE);
-    refused_with(changed(|file| file.number_field.clear()), words::UNKNOWN_REFERENCE);
-    refused_with(changed(|file| file.bytes_field = "nth".into()), words::DECLARED_TWICE);
-    refused_with(validate(&keeping(&[paper.clone(), paper])), words::DECLARED_TWICE);
+    invalid(|file| file.kind = n("mail.message"));
+    invalid(|file| file.version_kind = n("mail.paper"));
+    invalid(|file| file.read_verb = n("mail.message.send"));
+    invalid(|file| file.read_verb = n("notes.look"));
+    invalid(|file| file.number_field.clear());
+    rejects(own.clone(), words::DECLARED_TWICE, |d| d.file_kinds[0].bytes_field = "nth".into());
+    rejects(own, words::DECLARED_TWICE, |d| d.file_kinds.push(paper));
 }
 
 fn key(name: &Name, value: Value) -> KeyDecl {
@@ -627,7 +585,6 @@ fn a_build_is_the_same_in_any_order_and_gives_each_notion_its_part() {
     let b = put_together(&core(), &[notes(), m.clone()]).expect("a build");
     assert_eq!(a.pins, b.pins);
     assert_eq!(a.verbs.iter().map(|d| d.name.clone()).collect::<Vec<_>>(), b.verbs.iter().map(|d| d.name.clone()).collect::<Vec<_>>());
-    // Store and Memory: kinds; Setting: keys; Schedule: jobs; the Gate: verbs, effects, hooks.
     assert!(a.kinds.contains(&n("mail.message")) && a.kinds.contains(&n("notes.note")) && a.kinds.contains(&KIND_CATALOGUE));
     assert_eq!(a.keys.owner_of(&n("mail.price")), Some(&n("mail")));
     assert!(a.jobs.contains(&n("mail.sweep")));
@@ -776,7 +733,6 @@ fn pk_4_a_pack_runs_here_only_when_installed_on_and_its_body_matches_the_pin() {
     refused_with(switch_off(&store.snapshot(), &n("mail"), place()), core_base::register::WORD_NO_SUCH_MOVE);
     apply(&mut w, switch_on(&store.snapshot(), &n("mail"), place()).unwrap());
     assert_eq!(here(&row(), &[body]), Here::Active);
-    // A pack with no body needs none.
     apply(&mut w, install(&store.snapshot(), &notes(), place()).unwrap().1);
     assert_eq!(here(&read_row(&store.snapshot(), &n("notes")).unwrap().unwrap().1, &[]), Here::Active);
 }
@@ -790,19 +746,15 @@ fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
     for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
         assert_eq!(meet(a, b), PinsMeet::Apart { in_force: Some(v(1)) }, "the pin both saw, from either side");
     }
-    // Neither saw any pin: nothing is in force, neither version runs.
     assert_eq!(meet(&PinChoice::first(v(2)), &PinChoice::first(v(3))), PinsMeet::Apart { in_force: None });
-    // One saw the other: the later stands.
     let later = ours.then(v(4));
     assert_eq!(meet(&later, &ours), PinsMeet::Ours(later.clone()));
     assert_eq!(meet(&ours, &later), PinsMeet::Theirs(later.clone()));
-    // An act that saw both picks one; it stands against either.
     let picked = pick(&v(3), &ours, &theirs).unwrap();
     assert!(matches!(meet(&picked, &ours), PinsMeet::Ours(_)));
     assert!(matches!(meet(&ours, &picked), PinsMeet::Theirs(_)));
     assert!(matches!(meet(&theirs, &picked), PinsMeet::Same(c) if c.pin == v(3) && c.saw.contains(&v(2))));
     refused_with(pick(&v(9), &ours, &theirs), words::NOT_PROVED);
-    // On a row: while apart, the pin both saw is the one in force, so neither new body runs.
     let m2 = mail(Version::new(2, 0, 0));
     let (store, _) = store_with_core();
     let (mut row, _) = install_given(&store.snapshot(), &m2, false, place()).unwrap();
@@ -898,18 +850,15 @@ fn t15_a_class_an_effect_or_a_power_nobody_declares_stops_the_build_and_the_inst
     }
     let r = refused_with(put_together(&core(), &[misspelt]), words::UNKNOWN_REFERENCE);
     assert!(r.why.contains("checkin.reversible_work"), "{r}");
-    // A power under the pack's own name that no verb of it is guarded by: the nearest declared name is shown.
     let mut asks = mail(Version::new(1, 0, 0));
     asks.grant_asked.powers.insert(n("mail.message.lst"));
     let r = refused_with(put_together(&core(), &[asks.clone()]), words::UNKNOWN_REFERENCE);
     assert!(r.why.contains("nearest declared name is mail.message.list"), "{r}");
-    // The same at install while the vault runs.
     let tables = put_together(&core(), &[]).expect("the core alone is a build");
     let mut asks_notes = notes();
     asks_notes.grant_asked.powers.insert(n("notes.lst"));
     refused_with(check_install(&tables, &asks_notes), words::UNKNOWN_REFERENCE);
     assert!(check_install(&tables, &notes()).is_ok());
-    // A risky Setting asked for that Setting's table does not have (the join of `risky_asked`, brief 19).
     let mut risky = notes();
     risky.risky_asked = vec![RiskyAsked { key: n("setting.no_such_guard"), why: "a test".into() }];
     refused_with(put_together(&core(), &[risky]), words::UNKNOWN_REFERENCE);
@@ -917,20 +866,29 @@ fn t15_a_class_an_effect_or_a_power_nobody_declares_stops_the_build_and_the_inst
 
 #[test]
 fn t15_a_name_under_a_pack_not_in_the_build_waits_for_it_and_refuses_nothing() {
+    let in_force = put_together(&core(), &[]).unwrap();
+    let waits = |pack: &Declaration, table, name| {
+        let build = put_together(&core(), std::slice::from_ref(pack)).unwrap();
+        assert_eq!(build.waiting.len(), 1);
+        let item = &build.waiting[0];
+        assert_eq!((item.table, &item.name), (table, &name));
+        assert!(!build.holds(table, &name));
+        assert_eq!(check_install(&in_force, pack).unwrap(), build.waiting);
+    };
+
+    let mut dispatch = notes();
+    dispatch.grant_asked.powers.insert(n("tools.module.run"));
+    waits(&dispatch, NameTable::Power, n("tools.module.run"));
+    let tools = Declaration::new(n("tools"), dispatch.version);
+    refused_with(put_together(&core(), &[dispatch, tools]), words::UNKNOWN_REFERENCE);
+
     let mut fills = notes();
     fills.ports_filled = vec![n("calendar.slot")];
-    let tables = put_together(&core(), &[fills.clone()]).expect("a port of a pack that is not here does not stop the build");
-    assert_eq!(tables.waiting.len(), 1);
-    assert_eq!(tables.waiting[0].name, n("calendar.slot"));
-    assert!(!tables.holds(NameTable::Port, &n("calendar.slot")));
-    // Once the pack that offers it is in the build, it resolves; a misspelling under that pack's name then stops it.
-    let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
+    waits(&fills, NameTable::Port, n("calendar.slot"));
+    let mut calendar = Declaration::new(n("calendar"), fills.version);
     calendar.ports_offered = vec![PortDecl::new(n("calendar.slot"), n("calendar.ask"), n("calendar.free"))];
-    assert!(put_together(&core(), &[fills.clone(), calendar.clone()]).unwrap().waiting.is_empty());
-    // At install while the vault runs, the answer names what waits, so the Gate can show the item as not available here.
-    let in_force = put_together(&core(), &[]).unwrap();
-    let waits = check_install(&in_force, &fills).expect("an install is not refused for a pack that is not here");
-    assert_eq!(waits.iter().map(|u| u.name.clone()).collect::<Vec<_>>(), vec![n("calendar.slot")]);
+    let tables = put_together(&core(), &[fills.clone(), calendar.clone()]).unwrap();
+    assert!(tables.waiting.is_empty());
     fills.ports_filled = vec![n("calendar.slots")];
     refused_with(put_together(&core(), &[fills, calendar]), words::UNKNOWN_REFERENCE);
 }
@@ -950,7 +908,6 @@ fn wire_send(safe_to_repeat: bool) -> PortDecl {
     port
 }
 
-/// The mail pack whose send calls its own port's operation and is heard by a verb only the core calls.
 fn mail_with_port(safe_to_repeat: bool) -> Declaration {
     let mut d = mail(Version::new(1, 0, 0));
     d.ports_offered = vec![wire_send(safe_to_repeat)];
@@ -967,11 +924,11 @@ fn t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_d
     assert!(!tables.safe_to_repeat(&n("mail.message.send")), "an effect outside not declared safe to repeat");
     assert!(put_together(&core(), &[mail_with_port(true)]).unwrap().safe_to_repeat(&n("mail.message.send")));
     assert!(!tables.safe_to_repeat(&n("mail.message.list")), "a verb that calls no effect outside sends nothing again");
-    // The entry that hears the outcome may be called by others: refused.
+
     let mut open_entry = mail_with_port(false);
     open_entry.verbs.last_mut().unwrap().callers = core_pack_api::Callers::HoldersOfPower;
     refused_with(validate(&open_entry), words::OUTCOME_ENTRY);
-    // The entry is no verb of this pack.
+
     let mut elsewhere = mail_with_port(false);
     elsewhere.verbs[0].on_outcome = Some(n("mail.nobody"));
     refused_with(validate(&elsewhere), words::OUTCOME_ENTRY);
@@ -1034,7 +991,7 @@ fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_
     r.check().expect("a recipe with one plain build");
     let pinned = r.hash();
     let linux = "x86_64-unknown-linux-gnu";
-    // The host's side, as a host writes it: Pack hands over the pinned build as a value; the host's runner starts it.
+
     let host = |runner: Option<&dyn OrganRunner>, pinned: &ContentHash, platform: &str| match (build_to_start(&r, pinned, platform), runner) {
         (Err(e), _) => OrganStart::NotStarted { word: e.word, why: e.why },
         (Ok(_), None) => OrganStart::NotStarted { word: words::ORGAN_NOT_STARTED, why: "this host has no runner for organs".into() },
@@ -1052,7 +1009,7 @@ fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_
     assert_eq!(not(host(Some(&Runner(true)), &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
     assert_eq!(not(host(Some(&Runner(true)), &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
     assert_eq!(not(host(Some(&Runner(false)), &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
-    // The old facet's checks.
+
     let mut twice = recipe();
     twice.builds.push(twice.builds[0].clone());
     refused_with(twice.check(), words::ORGAN_RECIPE);
@@ -1091,13 +1048,12 @@ fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_
     let file = file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md").expect("declared at the pin in force");
     assert_eq!(file.pin, v1.pin(), "the reader learns which version it read (PK12)");
     assert_eq!(serve(&file, Some(b"# Notes v1\n")), Ok(&b"# Notes v1\n"[..]));
-    // Bytes of another version, or none here: never served as the file.
+
     refused_with(serve(&file, Some(b"# Notes v2\n")), words::FILE_BYTES_NOT_PINNED);
     refused_with(serve(&file, None), words::FILE_BYTES_MISSING);
     // A path the declaration does not list, as a repository path would be (PK14), and a pack not installed.
     refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
     refused_with(file_in_force(&n("mail"), read_row(&store.snapshot(), &n("mail")).unwrap().as_ref(), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
-    // A pack switched off serves nothing until it is on again.
     apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
     refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
 }
@@ -1128,7 +1084,7 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
     apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
     apply(&mut w, remove(&store.snapshot(), &n("mail"), place()).unwrap());
-    // The same bytes again: the verdict it earned stands, and no test run is owed.
+
     let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
     assert_eq!(row.state, PackState::Active);
     assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
@@ -1136,7 +1092,7 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     let mut m1b = m1.clone();
     m1b.words.error_words.push(n("mail.refused"));
     refused_with(install(&store.snapshot(), &m1b, place()), words::ALREADY_INSTALLED);
-    // Other bytes under a new version: a candidate, tested again.
+
     m1b.version = Version::new(1, 0, 1);
     let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
     assert_eq!(row.state, PackState::Candidate);
@@ -1153,7 +1109,7 @@ fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refus
     };
     refused_with(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
     refused_with(with(vec![shape("/v1/**", RequestClass::Send), shape("/v1/users/me", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
-    // The same class, or shapes no one request can match both of: kept.
+
     assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Send)]).is_ok());
     assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
     assert!(with(vec![shape("/v1/users/*", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
@@ -1489,41 +1445,22 @@ fn b19_detect_overlapping_packs_finds_shared_intent_and_shared_brings_determinis
 
     let pairs = detect_overlapping_packs(&[&c, &a, &b], 500_000);
     assert_eq!(pairs, detect_overlapping_packs(&[&b, &c, &a], 500_000));
-    let names: Vec<_> = pairs
-        .iter()
-        .map(|p| (p.pack_a.name.as_str(), p.pack_b.name.as_str()))
-        .collect();
-    assert_eq!(
-        names,
-        [("alpha", "beta"), ("alpha", "gamma"), ("beta", "gamma")]
-    );
-    assert_eq!(pairs[0].pack_a, a.pin());
-    assert_eq!(pairs[0].pack_b, b.pin());
-    assert_eq!(
-        pairs[0].reasons,
-        [
-            SharedIntent {
-                shared_tokens: vec!["files".into(), "v2x".into()],
-                jaccard_ppm: 500_000
-            },
-            SharedBrings {
-                shared_packs: vec![n("mail"), n("notes")]
-            },
-        ]
-    );
-    assert_eq!(
-        pairs[1].reasons,
-        [SharedIntent {
-            shared_tokens: vec!["files".into(), "read".into()],
-            jaccard_ppm: 666_666,
-        }]
-    );
-    assert_eq!(
-        pairs[2].reasons,
-        [SharedBrings {
-            shared_packs: vec![n("calendar")]
-        }]
-    );
+    let shared_files = SharedIntent {
+        shared_tokens: vec!["files".into(), "v2x".into()],
+        jaccard_ppm: 500_000,
+    };
+    let shared_read = SharedIntent {
+        shared_tokens: vec!["files".into(), "read".into()],
+        jaccard_ppm: 666_666,
+    };
+    let pair = |pack_a, pack_b, reasons| merge::PackOverlap { pack_a, pack_b, reasons };
+    let shared = SharedBrings { shared_packs: vec![n("mail"), n("notes")] };
+    let calendar = SharedBrings { shared_packs: vec![n("calendar")] };
+    assert_eq!(pairs, [
+        pair(a.pin(), b.pin(), vec![shared_files, shared]),
+        pair(a.pin(), c.pin(), vec![shared_read]),
+        pair(b.pin(), c.pin(), vec![calendar]),
+    ]);
     assert!(detect_overlapping_packs(&[&a, &c], 666_667).is_empty());
     assert_eq!(detect_overlapping_packs(&[&b, &c], 0), pairs[2..]);
 }

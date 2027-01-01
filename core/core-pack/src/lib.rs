@@ -31,8 +31,6 @@ mod hook_on_another_pack_tests;
 #[cfg(test)]
 mod agent_widening_tests;
 #[cfg(test)]
-mod absent_power_tests;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod keeper_tests;

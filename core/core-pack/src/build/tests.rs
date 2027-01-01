@@ -1,38 +1,35 @@
-//! Card T15 and PK10 at the build and at install: each sort of reference, with the right prefix, that its table lacks.
 use super::{check_install, put_together};
-use crate::declaration::{Access, Declaration, EffectDecl, Undo, VerbDecl, Version};
-use crate::tests::{core, mail, n, notes, refused_with};
+use crate::declaration::{Declaration, EffectDecl, Undo, VerbDecl};
+use crate::tests::{core, n, notes, refused_with};
 use crate::words::UNKNOWN_REFERENCE;
 
-fn with_class(class: &'static str) -> Declaration {
-    let mut d = mail(Version::new(1, 0, 0));
-    if let Access::Write { class: c, .. } = &mut d.verbs[1].access {
-        *c = n(class);
-    }
-    d
-}
-
-/// A pack installed while the vault runs (it brings no new Setting key), with one write of this class and effect.
-fn notes_writing(class: &'static str, effect: &'static str) -> Declaration {
+fn notes_writing(class: &'static str) -> Declaration {
     let mut d = notes();
     d.body = crate::declaration::BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: n("notes.add"), guarded: false }];
-    d.verbs = vec![VerbDecl::write(n("notes.note.add"), n("notes.in"), n("notes.out"), n(class), Undo::Unstated, &[n(effect)])];
+    d.verbs.push(VerbDecl::write(
+        n("notes.note.add"),
+        n("notes.in"),
+        n("notes.out"),
+        n(class),
+        Undo::Unstated,
+        &[n("notes.add")],
+    ));
     d
 }
 
 #[test]
 fn t15_a_class_resolves_in_check_ins_one_list_and_a_prefix_alone_is_not_a_declaration() {
-    put_together(&core(), &[with_class("checkin.class.reversible_work")]).expect("a class of Check-in's list");
-    let core_tables = put_together(&core(), &[]).expect("the core alone is a build");
-    check_install(&core_tables, &notes_writing("checkin.class.reversible_work", "notes.add")).expect("installs");
-    for invented in ["checkin.class.reversible_wrk", "mail.class.own_kind_of_work"] {
-        let r = refused_with(put_together(&core(), &[with_class(invented)]), UNKNOWN_REFERENCE);
-        assert!(r.why.contains(invented), "{r}");
-        assert!(r.why.contains("nearest declared name is checkin.class."), "the nearest of Check-in's classes is named: {r}");
-    }
-    for invented in ["checkin.class.reversible_wrk", "notes.class.own_kind_of_work"] {
-        refused_with(check_install(&core_tables, &notes_writing(invented, "notes.add")), UNKNOWN_REFERENCE);
+    let tables = put_together(&core(), &[]).unwrap();
+    let valid = notes_writing("checkin.class.reversible_work");
+    check_install(&tables, &valid).unwrap();
+    put_together(&core(), &[valid]).unwrap();
+    for name in ["checkin.class.reversible_wrk", "notes.class.own_kind_of_work"] {
+        let bad = notes_writing(name);
+        refused_with(check_install(&tables, &bad), UNKNOWN_REFERENCE);
+        let err = refused_with(put_together(&core(), &[bad]), UNKNOWN_REFERENCE);
+        assert!(err.why.contains(name), "{err}");
+        assert!(err.why.contains("nearest declared name is checkin.class."), "{err}");
     }
 }
 
