@@ -8,21 +8,19 @@ mod slot;
 mod tuning;
 
 use crate::declaration::declaration;
-use crate::rows::{self, AdapterRow, AdapterState};
-use crate::{kinds, verbs, words};
+use crate::rows::{self, AdapterRow, AdapterState, SpeechRow};
+use crate::{verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Draft, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source the
-/// core carries the pack by.
 #[derive(Clone, Debug)]
 pub struct AsrBody {
     declaration: Declaration,
@@ -36,32 +34,31 @@ impl AsrBody {
         AsrBody { declaration, pin }
     }
 
-    /// The verb's arguments, read from the core's frame and decoded as its form.
     fn args<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let verb = self.declaration.verbs.iter().find(|v| &v.name == name).expect("an entry the body runs is declared");
         let frame = read_input(verb, &cx.place, input)?;
         postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {name} do not read as its form")))
     }
 
-    /// The value in force of one of the pack's keys for this act, or its default.
-    fn setting(&self, cx: &ActContext, key: &Name) -> Value {
+    fn default_value(&self, key: &Name) -> &Value {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key the body reads is declared");
-        cx.settings.get(key).cloned().unwrap_or_else(|| decl.default.clone())
+        &decl.default
     }
 
-    fn text(&self, cx: &ActContext, key: &Name) -> String {
-        self.setting(cx, key).as_text().unwrap_or_default().to_string()
+    fn setting<'a>(&'a self, cx: &'a ActContext, key: &Name) -> &'a Value {
+        cx.settings.get(key).unwrap_or_else(|| self.default_value(key))
+    }
+
+    fn text<'a>(&'a self, cx: &'a ActContext, key: &Name) -> &'a str {
+        self.setting(cx, key).as_text().unwrap_or_default()
     }
 
     fn flag(&self, cx: &ActContext, key: &Name) -> bool {
         self.setting(cx, key).as_bool().unwrap_or(false)
     }
 
-    /// The value of one person's key, read by the pack's own job (`CoreCalls::setting_of_person`); the default
-    /// when the core tells none.
     fn person_setting(&self, core: &dyn CoreCalls, key: &Name, person: Id) -> Value {
-        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key the body reads is declared");
-        core.setting_of_person(key, person).unwrap_or_else(|_| decl.default.clone())
+        core.setting_of_person(key, person).unwrap_or_else(|_| self.default_value(key).clone())
     }
 }
 
@@ -71,8 +68,7 @@ impl Default for AsrBody {
     }
 }
 
-/// An answer of `value`'s bytes and `batch`.
-fn answer<T: Serialize>(value: &T, batch: core_pack_api::rows::store::Batch) -> Answer {
+fn answer<T: Serialize>(value: &T, batch: Batch) -> Answer {
     Answer { output: postcard::to_allocvec(value).expect("plain data"), batch, ..Answer::default() }
 }
 
@@ -84,9 +80,8 @@ fn person(cx: &ActContext) -> Result<Id, Refusal> {
     }
 }
 
-/// A draft of a row of the pack's own, in its stored form by name, at `place`.
-fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
-    Draft::in_form(key, kind, place, value).expect("a row body encodes")
+fn draft<T: SpeechRow>(key: RowKey, place: Place, value: &T) -> Draft {
+    Draft::in_form(key, T::KIND, place, value).expect("a row body encodes")
 }
 
 /// The place a row of `key` stands at, or `otherwise` where none stands: a row written again stays where it is, and
@@ -95,34 +90,37 @@ fn place_of(view: &dyn View, key: &RowKey, otherwise: Place) -> Place {
     view.get(key).map_or(otherwise, |row| row.place)
 }
 
-/// The rows of `person` in `kind`'s table under `part`, inside `place`, each read in its stored form. A row that
-/// does not read is passed over.
-fn rows_of<T: Serialize + DeserializeOwned>(view: &dyn View, kind: &Name, person: Id, part: &str, cx: &ActContext) -> Vec<(RowKey, Row, T)> {
-    view.scan(kind, &rows::prefix(person, part))
+/// Only decode rows in the caller's place. Discard the encoded body as soon as it is read.
+fn rows_of<T: SpeechRow>(
+    view: &dyn View,
+    person: Id,
+    cx: &ActContext,
+) -> impl DoubleEndedIterator<Item = (RowKey, Place, T)> {
+    view.scan(&T::KIND, &rows::prefix(person, T::PART))
         .into_iter()
-        .filter(|(_, row)| row.place.is_inside(&cx.place))
+        .filter(move |(_, row)| row.place.is_inside(&cx.place))
         .filter_map(|(key, row)| {
-            let body = row.read_in_form::<T>().ok()?;
-            Some((RowKey::new(kind.clone(), key), row, body))
+            let body = row.read_in_form().ok()?;
+            Some((RowKey::new(T::KIND, key), row.place, body))
         })
+}
+
+/// Only for cross-place invariants (one open run, one adapter in force).
+/// Never answer these rows. The Gate refuses writes beyond the act's place.
+fn rows_anywhere<T: SpeechRow>(view: &dyn View, person: Id) -> Vec<T> {
+    view.scan(&T::KIND, &rows::prefix(person, T::PART))
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form().ok())
         .collect()
 }
 
-/// The rows of `person` in `kind`'s table under `part` that the view holds AT ANY PLACE, each in its stored form. Read
-/// only for a rule of the person's that holds at every place they act from (one run open, one version in force):
-/// nothing of them is answered, and a write to one outside the act's place is the Gate's to refuse.
-fn rows_anywhere<T: Serialize + DeserializeOwned>(view: &dyn View, kind: &Name, person: Id, part: &str) -> Vec<T> {
-    view.scan(kind, &rows::prefix(person, part)).into_iter().filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
+fn row_of<T: SpeechRow>(view: &dyn View, key: &RowKey, cx: &ActContext) -> Option<(Place, T)> {
+    let row = view.get(key).filter(|row| row.place.is_inside(&cx.place))?;
+    Some((row.place, row.read_in_form().ok()?))
 }
 
-/// One row of `person` by its key, inside the act's place; out of reach reads as not there.
-fn row_of<T: Serialize + DeserializeOwned>(view: &dyn View, key: &RowKey, cx: &ActContext) -> Option<T> {
-    view.get(key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<T>().ok())
-}
-
-/// The person's adapters, in version order (their keys are their runs').
 fn adapters_of(view: &dyn View, person: Id, cx: &ActContext) -> Vec<AdapterRow> {
-    let mut adapters: Vec<AdapterRow> = rows_of::<AdapterRow>(view, &kinds::ADAPTER, person, "adapter", cx).into_iter().map(|(_, _, a)| a).collect();
+    let mut adapters: Vec<_> = rows_of::<AdapterRow>(view, person, cx).map(|(_, _, a)| a).collect();
     adapters.sort_by_key(|a| a.version);
     adapters
 }

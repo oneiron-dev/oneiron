@@ -1,20 +1,23 @@
-//! The pure parts: the word error rate and the vocabulary recall of one model on held-out clips, and the rule that
-//! promotes a candidate. Values in, values out; no row, no clock.
+//! Held-out word error rate, vocabulary recall and the candidate promotion rule.
 
 use crate::rows::Numbers;
+use std::collections::BTreeSet;
 
 /// The ten-thousandths a whole is.
 pub const WHOLE: u64 = 10_000;
 
-/// Words as compared: split on white space, lower case.
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_lowercase).collect()
 }
 
 /// The word-level edit distance of `hypothesis` from `reference` (substitutions, insertions, deletions), one row
-/// of the table at a time: memory in the length of the hypothesis.
+/// of the table at a time, storing the shorter row.
 pub fn word_edits(reference: &str, hypothesis: &str) -> u64 {
-    let (r, h) = (words(reference), words(hypothesis));
+    distance(&words(reference), &words(hypothesis))
+}
+
+fn distance(r: &[String], h: &[String]) -> u64 {
+    let (r, h) = if r.len() < h.len() { (h, r) } else { (r, h) };
     let mut row: Vec<u64> = (0..=h.len() as u64).collect();
     for (i, rw) in r.iter().enumerate() {
         let mut diagonal = row[0];
@@ -41,15 +44,21 @@ pub fn numbers(pairs: &[Pair<'_>], vocabulary: &[String]) -> Numbers {
     let (mut edits, mut reference_words, mut wanted, mut found) = (0u64, 0u64, 0u64, 0u64);
     let vocabulary: Vec<String> = vocabulary.iter().map(|w| w.to_lowercase()).collect();
     for pair in pairs {
-        edits += word_edits(pair.reference, pair.hypothesis);
         let (r, h) = (words(pair.reference), words(pair.hypothesis));
+        edits += distance(&r, &h);
         reference_words += r.len() as u64;
-        for hotword in vocabulary.iter().filter(|w| r.contains(w)) {
-            wanted += 1;
-            found += u64::from(h.contains(hotword));
+        if !vocabulary.is_empty() {
+            let reference: BTreeSet<_> = r.into_iter().collect();
+            let heard: BTreeSet<_> = h.into_iter().collect();
+            for hotword in vocabulary.iter().filter(|w| reference.contains(*w)) {
+                wanted += 1;
+                found += u64::from(heard.contains(hotword));
+            }
         }
     }
-    let share = |part: u64, whole: u64, empty: u64| if whole == 0 { empty } else { (part * WHOLE / whole).min(u64::from(u32::MAX)) };
+    let share = |part: u64, whole: u64, empty: u64| {
+        if whole == 0 { empty } else { (part * WHOLE / whole).min(u64::from(u32::MAX)) }
+    };
     Numbers {
         word_error: share(edits, reference_words, 0) as u32,
         vocabulary_recall: share(found, wanted, WHOLE) as u32,
