@@ -5,15 +5,18 @@
 
 use super::refuse;
 use crate::archive_precheck::{
-    ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive,
+    ArchiveBounds, ArchiveRefusal, CheckedArchive, CheckedEntry, EntryReader, SkipReason,
+    check_archive,
 };
 use crate::forms::{Format, LeftOutWhy, NotLanded, Turn};
 use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryRole};
+pub(crate) use crate::normalized::DECODED_BYTES_CEILING;
+use crate::normalized::lean_corpus::{archive_path, is_lean_module};
 use crate::normalized::{
     AgUiSource, AntigravitySource, DocsExport, ExportSource, IngestSource, JsonlTranscriptSource,
     MeetingTranscriptSource, NormalizedIngestBatch, ParsedTranscriptTurn, ProviderSource,
-    ProviderWire, TranscriptParse, parse_file_drop_transcript,
+    ProviderWire, TranscriptParse, cut_lean_module, parse_file_drop_transcript,
 };
 use crate::note_markdown::{Link, frontmatter, split_frontmatter, wikilinks_bounded};
 use crate::{keys, pdf, words};
@@ -24,11 +27,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
-/// Ceilings in code on what one archive may hold (they keep the process alive; they are no policy): the folders
-/// a path may nest, the bytes of a path, and the bytes of every entry read, inflated, in sum.
+/// Ceilings on the number of folders an archive path may nest and its length in bytes.
 pub const PATH_DEPTH_CEILING: usize = 64;
 pub const PATH_BYTES_CEILING: usize = 1024;
-pub const DECODED_BYTES_CEILING: u64 = 1 << 32;
 /// A ceiling on the items one export may hold.
 pub const ITEMS_CEILING: usize = 1 << 20;
 
@@ -52,6 +53,7 @@ pub(crate) struct Given {
     pub text: String,
     pub original: Vec<u8>,
     pub of_turns: bool,
+    pub lean_module: bool,
     /// The hash a filler listed for it.
     pub listed: Option<ContentHash>,
     /// The model of each turn whose source states one, by the turn's place: the run keeps them in the side list.
@@ -126,6 +128,7 @@ pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[
         text: turns_text(turns),
         original: postcard::to_allocvec(&stored).expect("turns encode: plain data"),
         of_turns: true,
+        lean_module: false,
         listed: None,
         models,
         note_type: None,
@@ -198,6 +201,7 @@ pub(crate) fn gather(
 ) -> Result<Gathered, Refusal> {
     let gathered = match format {
         Format::TextFolder => text_folder(bytes, bounds)?,
+        Format::LeanCorpusArchive => lean_corpus_archive(bytes, bounds)?,
         Format::Pdf => {
             let text = pdf::extract(bytes, bounds.note_bytes).map_err(|error| match error {
                 pdf::Error::Unreadable => {
@@ -253,13 +257,18 @@ pub(crate) fn gather(
         | Format::CodexRollout
         | Format::HookTranscript => history(format, bytes, stem, bounds)?,
     };
-    if gathered.items.len() + gathered.left_out.len() > ITEMS_CEILING {
+    check_item_count(gathered.items.len() + gathered.left_out.len())?;
+    Ok(gathered)
+}
+
+fn check_item_count(count: usize) -> Result<(), Refusal> {
+    if count > ITEMS_CEILING {
         return refuse(
             words::OVER_CEILING,
             format!("one export holds at most {ITEMS_CEILING} items (the ceiling of one run)"),
         );
     }
-    Ok(gathered)
+    Ok(())
 }
 
 fn single_document(id: &str, text: String, original: &[u8], bounds: &Bounds) -> Gathered {
@@ -271,6 +280,7 @@ fn single_document(id: &str, text: String, original: &[u8], bounds: &Bounds) -> 
             text,
             original: original.to_vec(),
             of_turns: false,
+            lean_module: false,
             listed: None,
             models: Vec::new(),
             note_type: None,
@@ -319,6 +329,108 @@ pub(crate) fn entry_of(
     Ok(read)
 }
 
+fn check_path(path: &str) -> Result<(), Refusal> {
+    if path.len() > PATH_BYTES_CEILING
+        || std::path::Path::new(path).components().count() > PATH_DEPTH_CEILING
+    {
+        return refuse(
+            words::OVER_CEILING,
+            format!(
+                "a path in an archive nests at most {PATH_DEPTH_CEILING} folders and has at most {PATH_BYTES_CEILING} bytes"
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// All regular files share one namespace and one ordinal order, including those left out.
+fn lean_entries(entries: &[CheckedEntry]) -> Result<BTreeMap<String, usize>, Refusal> {
+    let mut ordered = BTreeMap::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let Some(path) = archive_path(&entry.path) else {
+            return refuse(words::UNSAFE_ARCHIVE, "the path leaves the archive");
+        };
+        check_path(&path)?;
+        if entry.directory {
+            continue;
+        }
+        if ordered.insert(path, at).is_some() {
+            return refuse(words::UNSAFE_ARCHIVE, "two files have the same path");
+        }
+        check_item_count(ordered.len())?;
+    }
+    Ok(ordered)
+}
+
+/// A standing source retracts absent modules, so no partial tree may reach the ledger.
+fn lean_corpus_archive(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
+    let mut archive = checked(bytes, bounds.archive_entries)?;
+    if !archive.skipped().is_empty() {
+        return refuse(words::UNSAFE_ARCHIVE, "a path leaves the archive");
+    }
+    let mut gathered = Gathered {
+        complete: true,
+        ..Gathered::default()
+    };
+    let mut decoded = 0;
+    let entries = lean_entries(archive.entries())?;
+    for (ordinal, (own_id, at)) in entries.into_iter().enumerate() {
+        let ordinal = ordinal as u32;
+        if !is_lean_module(&own_id) {
+            gathered
+                .left_out
+                .push((own_id, ordinal, LeftOutWhy::NotRead));
+            continue;
+        }
+        let read = entry_of(
+            &mut archive,
+            at,
+            EntryReader::Text,
+            bounds.note_bytes,
+            &mut decoded,
+        )?
+        .map_err(|why| match why {
+            ArchiveRefusal::PastBound { .. } => {
+                Refusal::new(words::OVER_CEILING, "a Lean module exceeds note_bytes")
+            }
+            _ => Refusal::new(words::EXPORT_UNREADABLE, "a Lean module does not read"),
+        })?;
+        let text = String::from_utf8(read)
+            .map_err(|_| Refusal::new(words::EXPORT_UNREADABLE, "a Lean module is not UTF-8"))?;
+        cut_lean_module("import", &own_id, &text).map_err(unreadable_format)?;
+        if text.trim().is_empty() {
+            gathered.left_out.push((own_id, ordinal, LeftOutWhy::Empty));
+            continue;
+        }
+        let raw = archive.entries()[at].path.to_string_lossy();
+        if own_id != raw {
+            gathered
+                .read_from
+                .insert(own_id.clone(), [raw.into_owned()].into());
+        }
+        gathered.items.push(Given {
+            title: cut(&own_id, bounds.title_bytes),
+            own_id,
+            ordinal,
+            original: text.clone().into_bytes(),
+            text,
+            of_turns: false,
+            lean_module: true,
+            listed: None,
+            models: Vec::new(),
+            note_type: None,
+            wikilinks: Vec::new(),
+        });
+    }
+    if gathered.items.is_empty() {
+        return refuse(
+            words::EXPORT_UNREADABLE,
+            "the archive holds no .lean modules",
+        );
+    }
+    Ok(gathered)
+}
+
 /// A folder of text files as a zip archive: one document for each `.txt`, `.md` or `.markdown` file, keyed by its
 /// path. A file past `note_bytes` where that is set, one that is not UTF-8 and one of another kind are left out, each
 /// with its reason.
@@ -348,14 +460,7 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
             continue;
         }
         let own_id = path.to_string_lossy().into_owned();
-        if path.components().count() > PATH_DEPTH_CEILING || own_id.len() > PATH_BYTES_CEILING {
-            return refuse(
-                words::OVER_CEILING,
-                format!(
-                    "a path in an archive nests at most {PATH_DEPTH_CEILING} folders and has at most {PATH_BYTES_CEILING} bytes"
-                ),
-            );
-        }
+        check_path(&own_id)?;
         let this = ordinal;
         ordinal += 1;
         let extension = path
@@ -425,6 +530,7 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                     original: text.clone().into_bytes(),
                     text,
                     of_turns: false,
+                    lean_module: false,
                     listed: None,
                     models: Vec::new(),
                     note_type,
@@ -440,7 +546,10 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
 /// entries that did not land (way 1). Every other format's landed and left-out parts are woven together in its
 /// bytes, and a kept file is written from every document landed from it (way 2).
 pub(crate) fn cut_by_entry(format: Format) -> bool {
-    matches!(format, Format::TextFolder | Format::SlackExport)
+    matches!(
+        format,
+        Format::TextFolder | Format::SlackExport | Format::LeanCorpusArchive
+    )
 }
 
 /// The entries of a format cut by entry that the given items ALONE were read from: they leave the kept file (an
@@ -755,6 +864,7 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
             original: text.clone().into_bytes(),
             text,
             of_turns: false,
+            lean_module: false,
             listed: None,
             models: Vec::new(),
             note_type: None,
@@ -843,6 +953,7 @@ fn batch_documents(
             original: note.text.clone().into_bytes(),
             text: note.text,
             of_turns: false,
+            lean_module: false,
             listed: None,
             models: Vec::new(),
             note_type: None,
@@ -883,6 +994,7 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                 original: page.text.clone().into_bytes(),
                 text: page.text,
                 of_turns: false,
+                lean_module: false,
                 listed: None,
                 models: Vec::new(),
                 note_type: None,

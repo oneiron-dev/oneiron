@@ -5,8 +5,11 @@ use super::{
     ASSET_ENTITY_TYPE, ASSET_TEXT_ENTITY_TYPE, IngestError, IngestResult, NormalizedIngestBatch,
     NormalizedIngestEntity, NormalizedIngestRecord,
 };
+use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, EntryReader, check_archive};
 use core_pack_api::ContentHash;
 use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::path::Path;
 
 const SOURCE_ID: &str = "lean-corpus";
 
@@ -95,16 +98,117 @@ fn validate_corpus(corpus_id: &str) -> IngestResult<()> {
     Ok(())
 }
 
+fn validate_identity(corpus_id: &str, project_id: &str) -> IngestResult<()> {
+    validate_corpus(corpus_id)?;
+    if crate::history::slack::entity_id_from_hex(project_id).is_none() {
+        return Err(invalid("project_id"));
+    }
+    Ok(())
+}
+
+/// A Git tree's commit is metadata about the batch, not part of any module's identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeanCorpusZipBatch {
+    pub commit: Option<String>,
+    pub batch: LeanCorpusBatch,
+    pub non_lean_files: usize,
+}
+
+/// Read only the archive comment, never an entry or its name. Git writes a full object id.
+pub fn extract_git_archive_commit(zip_bytes: &[u8]) -> Option<String> {
+    if !zip_bytes.starts_with(b"PK\x03\x04") && !zip_bytes.starts_with(b"PK\x05\x06") {
+        return None;
+    }
+    let archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).ok()?;
+    let comment = std::str::from_utf8(archive.comment()).ok()?;
+    let sha = comment
+        .strip_suffix("\r\n")
+        .or_else(|| comment.strip_suffix('\n'))
+        .unwrap_or(comment);
+    (matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha.to_ascii_lowercase())
+}
+
+/// Check enclosure again after turning backslashes (ordinary name bytes on Unix) into separators.
+pub(crate) fn archive_path(path: &Path) -> Option<String> {
+    let path = path.to_str()?.replace('\\', "/");
+    if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    Some(path)
+}
+
+pub(crate) fn is_lean_module(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|ext| ext == "lean")
+}
+
+/// Read every Lean file or refuse the tree. A prefix names a directory to remove from
+/// matching paths, not a filter: files outside it must still pass the same checks.
+pub fn normalize_lean_corpus_zip(
+    corpus_id: &str,
+    project_id: &str,
+    zip_bytes: &[u8],
+    bounds: ArchiveBounds,
+    max_file_bytes: usize,
+    strip_prefix: Option<&str>,
+) -> IngestResult<LeanCorpusZipBatch> {
+    validate_identity(corpus_id, project_id)?;
+    if let Some(prefix) = strip_prefix
+        && (prefix.trim().is_empty()
+            || prefix.starts_with('/')
+            || prefix.contains("..")
+            || prefix.contains('\\')
+            || prefix.contains(char::is_control))
+    {
+        return Err(invalid("strip_prefix"));
+    }
+    let prefix = strip_prefix.map(|p| format!("{}/", p.trim_end_matches('/')));
+    let refused = |error: ArchiveRefusal| invalid(&format!("archive: {error}"));
+    let mut archive = check_archive(Cursor::new(zip_bytes), bounds).map_err(refused)?;
+    if let Some(skipped) = archive.skipped().first() {
+        return Err(invalid(skipped.reason.as_str()));
+    }
+    let mut files = Vec::new();
+    let mut non_lean_files = 0;
+    let mut left = super::DECODED_BYTES_CEILING;
+    for at in 0..archive.entries().len() {
+        let entry = &archive.entries()[at];
+        if entry.directory {
+            continue;
+        }
+        let path = archive_path(&entry.path).ok_or_else(|| invalid("archive path"))?;
+        if !is_lean_module(&path) {
+            non_lean_files += 1;
+            continue;
+        }
+        let module = prefix
+            .as_deref()
+            .and_then(|dir| path.strip_prefix(dir))
+            .unwrap_or(&path)
+            .trim_start_matches('/');
+        let bytes = archive
+            .read_entry(at, EntryReader::Text, left.min(max_file_bytes as u64))
+            .map_err(refused)?;
+        left -= bytes.len() as u64;
+        let text = String::from_utf8(bytes).map_err(|_| invalid(module))?;
+        files.push((module.to_owned(), text));
+    }
+    // The checked reader owns its directory; release it before reopening for the comment.
+    drop(archive);
+    Ok(LeanCorpusZipBatch {
+        batch: normalize_lean_corpus_tree(corpus_id, project_id, &files)?,
+        commit: extract_git_archive_commit(zip_bytes),
+        non_lean_files,
+    })
+}
+
 /// Normalize `.lean` files in path order, using the same project id as `DocsExport`.
 pub fn normalize_lean_corpus_tree(
     corpus_id: &str,
     project_id: &str,
     files: &[(String, String)],
 ) -> IngestResult<LeanCorpusBatch> {
-    validate_corpus(corpus_id)?;
-    if crate::history::slack::entity_id_from_hex(project_id).is_none() {
-        return Err(invalid("project_id"));
-    }
+    validate_identity(corpus_id, project_id)?;
     let mut modules = BTreeMap::new();
     for (path, source) in files {
         if path.ends_with(".lean") && modules.insert(path, source).is_some() {

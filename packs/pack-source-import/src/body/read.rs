@@ -2,14 +2,16 @@
 //! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
 
 use super::adapters::StoredTurn;
-use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
+use super::run::{
+    FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_LEAN_MODULE, FORM_TURNS,
+};
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse, turn_segment};
 use crate::forms::{
     ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair,
     PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed,
     VersionSeen, VersionsSeen,
 };
-use crate::normalized::{docs_extraction_id, docs_semantic_segments};
+use crate::normalized::{cut_lean_module, docs_extraction_id, docs_semantic_segments};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::{kinds, words};
 use core_pack_api::Answer;
@@ -227,23 +229,35 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
                 .get(FIELD_ITEM)
                 .cloned()
                 .unwrap_or_else(|| hex::encode(&id.to_stored()));
-            let segments = docs_semantic_segments(&text)
-                .into_iter()
-                .map(|segment| SegmentSeen {
-                    id: docs_extraction_id("import", &page, &segment.block),
-                    heading: segment.section,
-                    text: segment.text,
-                })
-                .collect();
+            let form = body.fields.get(FIELD_FORM).map(String::as_str);
+            let segments = if form == Some(FORM_LEAN_MODULE) {
+                cut_lean_module("import", &page, &text)
+                    .map_err(|_| {
+                        Refusal::new(words::EXPORT_UNREADABLE, "cannot cut Lean declarations")
+                    })?
+                    .into_iter()
+                    .map(|part| SegmentSeen {
+                        id: part.decl_id,
+                        heading: format!("{} {}", part.kind, part.qualified_name),
+                        text: part.source_slice,
+                    })
+                    .collect()
+            } else {
+                docs_semantic_segments(&text)
+                    .into_iter()
+                    .map(|segment| SegmentSeen {
+                        id: docs_extraction_id("import", &page, &segment.block),
+                        heading: segment.section,
+                        text: segment.text,
+                    })
+                    .collect()
+            };
             ReadAnswer::Document(DocumentSeen {
                 document: id,
                 title: body.label,
                 text,
                 segments,
-                of_turns: body
-                    .fields
-                    .get(FIELD_FORM)
-                    .is_some_and(|form| form == FORM_TURNS),
+                of_turns: form == Some(FORM_TURNS),
                 imported_by: row.stamp.who,
                 imported_at: row.stamp.when,
             })

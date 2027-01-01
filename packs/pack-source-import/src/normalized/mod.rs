@@ -30,8 +30,9 @@ pub use file_drop_transcript::{
     parse_file_drop_transcript,
 };
 pub use lean_corpus::{
-    LeanCorpusBatch, LeanDeclPart, NormalizedDocument, SourceSegment, cut_lean_module,
-    normalize_lean_corpus_tree,
+    LeanCorpusBatch, LeanCorpusZipBatch, LeanDeclPart, NormalizedDocument, SourceSegment,
+    cut_lean_module, extract_git_archive_commit, normalize_lean_corpus_tree,
+    normalize_lean_corpus_zip,
 };
 pub use parsed::{ParsedImport, ParsedMessage};
 pub use provider::{ProviderSource, ProviderWire};
@@ -40,6 +41,9 @@ pub use transcripts::{JsonlTranscriptSource, MeetingTranscriptSource};
 use serde_json::Value;
 
 pub use crate::ingest_error::{IngestError, IngestResult};
+
+/// The most bytes read from one archive, summed over all entries after inflation.
+pub(crate) const DECODED_BYTES_CEILING: u64 = 1 << 32;
 
 pub const JSONL_TRANSCRIPT_SOURCE_ID: &str = "jsonl-transcript";
 pub const MEETING_TRANSCRIPT_SOURCE_ID: &str = "meeting-transcript";

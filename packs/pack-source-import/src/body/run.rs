@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const FIELD_FORM: &str = "import.form";
 pub(crate) const FORM_TURNS: &str = "turns";
 pub(crate) const FORM_DOCUMENT: &str = "document";
+pub(crate) const FORM_LEAN_MODULE: &str = "lean_module";
 pub(crate) const FIELD_ORIGINAL: &str = "import.original";
 pub(crate) const FIELD_ORIGINAL_LEN: &str = "import.original_len";
 /// The item the document is a version of (the source and the source's own id of it, as the item's fingerprint):
@@ -265,6 +266,7 @@ fn from_filler(
                     text,
                     original,
                     of_turns: false,
+                    lean_module: false,
                     listed: None,
                     models: Vec::new(),
                     note_type: None,
@@ -316,7 +318,9 @@ fn put_document(
     versions: Vec<VersionRow>,
 ) -> Result<(Id, Batch), Refusal> {
     let original = act.core.stage_blob(&given.original)?;
-    let form = if given.of_turns {
+    let form = if given.lean_module {
+        FORM_LEAN_MODULE
+    } else if given.of_turns {
         FORM_TURNS
     } else {
         FORM_DOCUMENT

@@ -350,12 +350,192 @@ fn every_wired_format_of_a_history_or_a_transcript_reads_its_smallest_export_int
     }
 }
 
+#[test]
+fn lean_zip_reads_only_a_full_git_object_id_from_the_archive_comment() {
+    use crate::normalized::extract_git_archive_commit;
+
+    let sha = "Ac".repeat(20);
+    let zip = zip_of(&[(sha.clone(), sha.as_bytes().to_vec())]);
+    let commit = |comment: &str| {
+        let mut writer = zip::ZipWriter::new_append(Cursor::new(zip.clone())).unwrap();
+        writer.set_comment(comment);
+        extract_git_archive_commit(&writer.finish().unwrap().into_inner())
+    };
+    for id in [&sha, &"Fe".repeat(32)] {
+        for end in ["", "\n", "\r\n"] {
+            assert_eq!(commit(&format!("{id}{end}")), Some(id.to_ascii_lowercase()));
+        }
+    }
+    for bad in [
+        "g".repeat(40),
+        "1".repeat(39),
+        format!(" {sha}"),
+        format!("{sha}\n\n"),
+    ] {
+        assert_eq!(commit(&bad), None);
+    }
+    assert_eq!(extract_git_archive_commit(&zip), None);
+    assert_eq!(extract_git_archive_commit(&zip[..12]), None);
+}
+
+#[test]
+fn lean_zip_normalizes_the_tree_under_an_explicit_directory_in_path_order() {
+    use crate::archive_precheck::ArchiveBounds;
+    use crate::normalized::{IngestError, normalize_lean_corpus_zip};
+
+    let zip = zip_of(&[
+        ("repo/".into(), vec![]),
+        ("repo/Z.lean".into(), b"def z := 2".to_vec()),
+        ("repo/README.md".into(), vec![0xff; 64]),
+        (r"repo\A\B.lean".into(), b"def b := 1".to_vec()),
+        ("repo/lakefile.toml".into(), vec![]),
+    ]);
+    let mut writer = zip::ZipWriter::new_append(Cursor::new(zip)).unwrap();
+    writer.set_comment("AB".repeat(20));
+    let zip = writer.finish().unwrap().into_inner();
+    let project = "cd".repeat(16);
+    let bounds = ArchiveBounds { max_entries: 5 };
+    let normalize =
+        |prefix| normalize_lean_corpus_zip("math", &project, &zip, bounds, 10, Some(prefix));
+    let tree = normalize("repo/").unwrap();
+    assert_eq!(tree.commit, Some("ab".repeat(20)));
+    assert_eq!(tree.non_lean_files, 2);
+    let paths: Vec<_> = tree
+        .batch
+        .documents
+        .iter()
+        .map(|d| d.module_path.as_str())
+        .collect();
+    assert_eq!(paths, ["A/B.lean", "Z.lean"]);
+    assert_eq!(tree.batch.total_declarations, 2);
+    for bad in ["", " ", "/repo", "../repo", "repo/../", "repo\\", "repo\n"] {
+        assert!(matches!(
+            normalize(bad),
+            Err(IngestError::InvalidDocumentField { path, .. }) if path == "strip_prefix"
+        ));
+    }
+}
+
+#[test]
+fn lean_zip_refuses_a_damaged_or_ambiguous_tree_whole() {
+    use crate::archive_precheck::ArchiveBounds;
+    use crate::normalized::normalize_lean_corpus_zip;
+
+    let project = "ab".repeat(16);
+    let normalize = |bytes: &[u8]| {
+        let bounds = ArchiveBounds { max_entries: 2 };
+        normalize_lean_corpus_zip("math", &project, bytes, bounds, 10, Some("repo"))
+    };
+    let good = ("repo/A.lean".to_owned(), b"def a := 1".to_vec());
+    for (name, data) in [
+        ("../escape.md", vec![]),
+        ("B.lean", vec![0xff]),
+        ("B.lean", vec![b' '; 11]),
+        (r"repo\A.lean", vec![]),
+        ("A.lean", vec![]),
+    ] {
+        assert!(normalize(&zip_of(&[good.clone(), (name.into(), data)])).is_err());
+    }
+    let zip = zip_of(&[good]);
+    let mut writer = zip::ZipWriter::new_append(Cursor::new(zip)).unwrap();
+    writer
+        .add_symlink("link", "repo/A.lean", Default::default())
+        .unwrap();
+    assert!(normalize(&writer.finish().unwrap().into_inner()).is_err());
+    assert!(normalize(b"not a zip").is_err());
+}
+
+#[test]
+fn lean_archive_cuts_even_renamed_modules_but_keeps_non_lean_and_blank_files() {
+    let zip = zip_of(&[
+        ("README.md".into(), b"about".to_vec()),
+        (r"A\B.lean".into(), b"def b := 1".to_vec()),
+        ("Blank.lean".into(), b" \n".to_vec()),
+        ("Barrel.lean".into(), b"import A.B".to_vec()),
+        ("C.LEAN".into(), vec![0xff]),
+    ]);
+    let format = Format::LeanCorpusArchive;
+    let gathered = gather(format, &zip, None, &BOUNDS).unwrap();
+    let items: Vec<_> = gathered
+        .items
+        .iter()
+        .map(|i| (i.own_id.as_str(), i.ordinal))
+        .collect();
+    assert_eq!(items, [("A/B.lean", 0), ("Barrel.lean", 1)]);
+    assert!(gathered.complete && gathered.items.iter().all(|item| item.lean_module));
+    assert_eq!(
+        gathered.left_out,
+        [
+            ("Blank.lean".into(), 2, LeftOutWhy::Empty),
+            ("C.LEAN".into(), 3, LeftOutWhy::NotRead),
+            ("README.md".into(), 4, LeftOutWhy::NotRead),
+        ]
+    );
+    assert!(crate::body::adapters::cut_by_entry(format));
+    let cut = left_out_archive(&zip, &entries_read(&gathered).unwrap()).unwrap();
+    let kept = zip::ZipArchive::new(Cursor::new(cut)).unwrap();
+    let mut names: Vec<_> = kept.file_names().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Blank.lean", "C.LEAN", "README.md"]);
+}
+
+#[test]
+fn lean_archive_refuses_an_empty_corpus_or_even_one_bad_entry_before_publish() {
+    let bounds = Bounds {
+        note_bytes: 10,
+        ..BOUNDS
+    };
+    let refusal = |zip: &[u8]| {
+        gather(Format::LeanCorpusArchive, zip, None, &bounds)
+            .unwrap_err()
+            .word
+    };
+    let good = ("A/B.lean".to_owned(), b"def b := 1".to_vec());
+    for (name, data, word) in [
+        ("../evil.lean", vec![], words::UNSAFE_ARCHIVE),
+        (r"A\B.lean", vec![], words::UNSAFE_ARCHIVE),
+        ("C.lean", vec![0xff], words::EXPORT_UNREADABLE),
+        ("C.lean", vec![b'x'; 11], words::OVER_CEILING),
+    ] {
+        let zip = zip_of(&[good.clone(), (name.into(), data)]);
+        assert_eq!(refusal(&zip), word);
+    }
+    let deep = format!("{}C.lean", "x\\".repeat(PATH_DEPTH_CEILING));
+    let long = "n".repeat(crate::body::adapters::PATH_BYTES_CEILING + 1);
+    for name in [deep, long] {
+        let zip = zip_of(&[good.clone(), (name, vec![])]);
+        assert_eq!(refusal(&zip), words::OVER_CEILING);
+    }
+    let empty = zip_of(&[("README.md".into(), b"hello".to_vec())]);
+    assert_eq!(refusal(&empty), words::EXPORT_UNREADABLE);
+    let mut broken = zip_of(&[good]);
+    let mut archive = zip::ZipArchive::new(Cursor::new(&broken)).unwrap();
+    let start = archive.by_index_raw(0).unwrap().data_start() as usize;
+    broken[start] = 0xff; // Invalid DEFLATE block, with an intact directory.
+    assert_eq!(refusal(&broken), words::EXPORT_UNREADABLE);
+}
+
 fn name() -> impl Strategy<Value = String> {
     "[a-z]{1,8}".prop_map(|stem| format!("{stem}.md"))
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn lean_archive_ordinals_follow_module_paths_not_zip_order(
+        names in prop::collection::btree_set("[A-Z]{1,6}", 2..8),
+    ) {
+        let mut files: Vec<_> = names.iter().map(|name| {
+            (format!("{name}.lean"), format!("def {name} := 0").into_bytes())
+        }).collect();
+        files.push(("README.md".into(), vec![]));
+        let format = Format::LeanCorpusArchive;
+        let first = gather(format, &zip_of(&files), None, &BOUNDS).unwrap();
+        files.reverse();
+        let second = gather(format, &zip_of(&files), None, &BOUNDS).unwrap();
+        prop_assert_eq!(first, second);
+    }
 
     /// The remaining PDF budget shrinks by the whole inflated stream, not by its compressed
     /// length or just the words shown. An exact fit succeeds; no prefix lands over budget.
