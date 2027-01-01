@@ -96,6 +96,7 @@ pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-timers = { path = "../../packs/pack-timers" }
+proc-macro2 = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

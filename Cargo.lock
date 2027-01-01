@@ -3029,6 +3029,7 @@ dependencies = [
  "pack-tasks",
  "pack-timers",
  "postcard",
+ "proc-macro2",
  "proofs-harness",
  "proofs-host",
  "proptest",
