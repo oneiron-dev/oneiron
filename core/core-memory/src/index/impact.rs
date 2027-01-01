@@ -153,6 +153,9 @@ enum Count {
 /// hundred where the view is asked for the row of each.
 const POSTINGS_A_LOOK: usize = 128;
 
+/// No posting of the row scored yet.
+const NONE_SCORED: u32 = u32::MAX;
+
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
 const WITHHELD: u8 = 2;
@@ -353,7 +356,11 @@ impl<'a> Search<'a> {
         let (counts, corpus) = self.plan(&query.tables, &query.inside, possible, whole);
         let mean = means(&corpus);
         let any_each = counts.contains(&Count::Each);
+        // By the document a row is scored as: the sum, and the document whose posting was the last to score, which
+        // names the hit and its moment as the scan of the rows does ([`super::words::score`]). The first is a place
+        // to add to and no more: it need not be given to the reader, nor hold a word of the query.
         let mut scores = vec![0f64; self.pages.len() * PAGE];
+        let mut last = vec![NONE_SCORED; self.pages.len() * PAGE];
         let mut found = Vec::new();
         for term in terms {
             let lots = self.index.lots(&term);
@@ -371,29 +378,42 @@ impl<'a> Search<'a> {
                         packed => unpacked(packed),
                     };
                     let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);
-                    // Postings of one row in more than one document score as one; each is asked of the view first.
-                    let first = page.scored_as[at];
-                    let into = if first != document && self.gives(first) { first } else { document };
-                    if score <= 0.0 || !score.is_finite() || (into != document && !self.gives(document)) {
+                    if score <= 0.0 || !score.is_finite() {
                         continue;
                     }
-                    let sum = &mut scores[into as usize];
-                    if *sum == 0.0 {
-                        found.push(into);
+                    // Postings of one row in more than one document score as one; each is asked of the view first. A
+                    // document alone in its row is asked once, when its hit is given.
+                    let first = page.scored_as[at];
+                    let (sum, last) = (&mut scores[first as usize], &mut last[first as usize]);
+                    if *last == NONE_SCORED {
+                        if first != document && !self.gives(document) {
+                            continue;
+                        }
+                        found.push(first);
+                    } else if first != document || *last != document {
+                        if !self.gives(document) {
+                            continue;
+                        }
+                        // Until now the first scored alone and was not asked.
+                        if *last == first && !self.gives(first) {
+                            *sum = 0.0;
+                        }
                     }
                     *sum += score;
+                    *last = document;
                 }
             }
         }
-        self.give(&scores, found, query.limit, each);
+        let found = found.into_iter().map(|first| (scores[first as usize], last[first as usize])).collect();
+        self.give(found, query.limit, each);
     }
 
-    /// The hits best first ([`Self::rank`]), each asked of the view before it is handed: the rows of the next hits, which
+    /// The hits best first ([`Self::rank`]), each a score and the document that names it, and each asked of the view before it is handed: the rows of the next hits, which
     /// the view reads whole to say, are asked for ahead together, turn by turn, as many as `limit` expects (0: every
     /// one; [`read_back`]). Past the act's deadline the first of them alone ([`HowFar::WhileTheActHasTime`]).
-    fn give(&self, scores: &[f64], found: Vec<u32>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
+    fn give(&self, found: Vec<(f64, u32)>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
-        let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
+        let ranked = found.into_iter().map(|(score, document)| ((score as f32).to_bits(), document));
         let ranked: BinaryHeap<(u32, u32)> = ranked.collect();
         let row_of = |(hit, _): &(Hit, u32)| Some(hit.row.clone());
         read_back(self.view, HowFar::WhileTheActHasTime, limit, |take| self.rank(ranked, take), row_of, |(hit, document): (Hit, u32)| {

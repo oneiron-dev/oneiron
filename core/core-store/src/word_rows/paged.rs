@@ -27,7 +27,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The key of the one entry that says the file holds the index in pages.
-pub(super) const PAGED: &[u8] = b"paged index v2";
+pub(super) const PAGED: &[u8] = b"paged index v3";
 pub(super) const META: &[u8] = b"meta";
 /// The most postings one entry of the file holds.
 pub(super) const CHUNK: usize = 4096;
@@ -72,17 +72,23 @@ impl Meta {
         once && numbered && counted && sums && self.standing <= u64::from(self.next) && fits(self.postings) && fits(self.unusable)
     }
 
-    /// True when the columns hold the documents these sums are of: as many in each facet, and as long. Postings that
-    /// came without a word document are in a facet and not in its corpus, so where there are some the corpus is less.
-    /// A document that counts scores under one that scores as itself, and no place behind the last number is used.
+    /// True when the columns hold the documents these sums are of: as many in each facet, and of those that count as
+    /// word documents as many and as long as its corpus says. A document of a facet scores under one that scores as
+    /// itself, and each under itself where all are lists, which are each of a row of its own. No place behind the last
+    /// number is used.
     pub fn agrees(&self, columns: &[Arc<Page>]) -> bool {
         let mut sums: HashMap<u32, Sum> = HashMap::new();
-        let mut used = 0;
+        let (mut used, mut counting) = (0, 0);
+        let all_lists = self.lists == self.standing;
         for (number, (page, at)) in (0..).zip(columns.iter().flat_map(|page| (0..PAGE).map(move |at| (page, at)))) {
-            let (facet, length, first) = (page.facet[at], page.length[at], page.scored_as[at]);
-            if first >= self.next.max(1) || (number >= self.next && (facet, length, first) != (NO_FACET, [0; 4], 0)) {
+            let (facet, length, first, counts) = (page.facet[at], page.length[at], page.scored_as[at], page.counts_at(at));
+            if first >= self.next.max(1) || (number >= self.next && (facet, length, first, counts) != (NO_FACET, [0; 4], 0, false)) {
                 return false;
             }
+            if all_lists && counts && first != number {
+                return false;
+            }
+            counting += u64::from(counts);
             if facet == NO_FACET {
                 continue;
             }
@@ -93,21 +99,19 @@ impl Meta {
             used += 1;
             let sum = sums.entry(facet).or_default();
             sum.docs += 1;
+            if !counts {
+                continue;
+            }
+            sum.corpus.documents += 1;
             for (c, n) in length.iter().enumerate() {
                 sum.corpus.with[c] += u64::from(*n != 0);
                 sum.corpus.length[c] += u64::from(*n);
             }
         }
-        let all_count = self.lists + self.kept_documents == self.standing;
         let same = |(number, _, said): &(u32, Facet, Sum)| {
-            let Some(has) = sums.get(number).filter(|has| has.docs == said.docs) else { return false };
-            let within = |said: &[u64; 4], has: &[u64; 4]| said.iter().zip(has).all(|(said, has)| said <= has);
-            match all_count {
-                true => said.corpus.documents == has.docs && said.corpus.with == has.corpus.with && said.corpus.length == has.corpus.length,
-                false => within(&said.corpus.with, &has.corpus.with) && within(&said.corpus.length, &has.corpus.length),
-            }
+            sums.get(number).is_some_and(|has| has.docs == said.docs && has.corpus == said.corpus)
         };
-        used <= self.standing && sums.len() == self.facets.len() && self.facets.iter().all(same)
+        counting == self.lists + self.kept_documents && used <= self.standing && sums.len() == self.facets.len() && self.facets.iter().all(same)
     }
 }
 
@@ -116,17 +120,40 @@ pub(super) struct Told {
     /// The document with no term, and with no edge where it is a list.
     pub doc: Doc,
     pub terms: u32,
+    /// What its postings sum to ([`word_mark`]): its list, or they themselves, say the same.
+    pub words: u64,
     /// The terms of postings that came as rows of their own, each with its packed frequency.
     alone: Vec<(Id, u32)>,
     /// The frequencies too large to pack.
     large: Vec<(Id, ByChannel)>,
 }
 
-type ToldPlain = (
+pub(super) type ToldPlain = (
     (Header, Stamp, Option<Readers>, u64, ByChannel),
     (bool, Option<RowKey>),
-    (u32, Vec<(Id, u32)>, Vec<(Id, ByChannel)>),
+    (u32, u64, Vec<(Id, u32)>, Vec<(Id, ByChannel)>),
 );
+
+/// What the posting of `term` with this packed frequency adds to the sum of its document ([`Told::words`]). It lies on
+/// the file, so it is never changed but with [`PAGED`].
+pub(super) fn word_mark(term: &Id, packed: u32) -> u64 {
+    let stored: [u8; TERM] = term.to_stored();
+    let id = stored.last_chunk::<8>().map_or(0, |last| u64::from_le_bytes(*last));
+    mixed(id ^ mixed(u64::from(packed)))
+}
+
+/// What the postings `of` one document sum to.
+pub(super) fn words_sum<'a>(of: impl Iterator<Item = (&'a Id, u32)>) -> u64 {
+    of.fold(0, |sum, (term, packed)| sum.wrapping_add(word_mark(term, packed)))
+}
+
+/// Every bit of `n` in every bit (the last step of SplitMix64).
+pub(super) fn mixed(n: u64) -> u64 {
+    let n = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let n = (n ^ (n >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let n = (n ^ (n >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    n ^ (n >> 31)
+}
 
 impl Told {
     /// What the file says of `doc`, whose terms are numbered as `ids` lists them.
@@ -136,26 +163,28 @@ impl Told {
             Some(_) => Vec::new(),
             None => doc.terms.iter().map(id).zip(doc.frequency.iter().copied()).collect(),
         };
+        let words = words_sum(doc.terms.iter().map(|term| &ids[*term as usize]).zip(doc.frequency.iter().copied()));
         let large = doc.large.iter().map(|(at, frequency)| (id(&doc.terms[*at as usize]), *frequency)).collect();
         let told: ToldPlain = (
             (doc.of.clone(), doc.stamp, doc.readers.clone(), doc.seq, doc.length),
             (doc.list.is_some(), doc.document.as_deref().cloned()),
-            (doc.terms.len() as u32, alone, large),
+            (doc.terms.len() as u32, words, alone, large),
         );
         super::bytes_of(&told)
     }
 
     fn read(bytes: &[u8]) -> Option<Told> {
-        let (said, (list, document), (terms, alone, large)): ToldPlain = postcard::from_bytes(bytes).ok()?;
+        let (said, (list, document), (terms, words, alone, large)): ToldPlain = postcard::from_bytes(bytes).ok()?;
         let (of, stamp, readers, seq, length) = said;
         // A list says its words itself, and a word document kept as a row has none.
         let says = match (list, &document) {
             (true, Some(_)) => false,
             (true, None) => alone.is_empty() && large.len() <= terms as usize,
-            (false, Some(_)) => terms == 0 && alone.is_empty() && large.is_empty(),
+            (false, Some(_)) => terms == 0 && words == 0 && alone.is_empty() && large.is_empty(),
             (false, None) => {
                 let named = |(id, packed): &(Id, u32)| *packed != LARGE || large.iter().any(|(of, _)| of == id);
-                alone.len() == terms as usize && alone.iter().all(named)
+                let sum = words_sum(alone.iter().map(|(id, packed)| (id, *packed)));
+                alone.len() == terms as usize && alone.iter().all(named) && sum == words
             }
         };
         if !says {
@@ -173,7 +202,7 @@ impl Told {
             list: list.then(|| Rest { edges: Vec::new(), text: false }),
             document: document.map(Box::new),
         };
-        Some(Told { doc, terms, alone, large })
+        Some(Told { doc, terms, words, alone, large })
     }
 
     /// The frequency a posting of `term` packs as `packed`.
@@ -182,6 +211,11 @@ impl Told {
             LARGE => self.large.iter().find(|(id, _)| id == term).map(|(_, frequency)| *frequency),
             packed => Some(unpacked(packed)),
         }
+    }
+
+    /// The frequencies too large to pack.
+    pub fn large(&self) -> &[(Id, ByChannel)] {
+        &self.large
     }
 
     /// The terms of a document that is no list.
@@ -193,7 +227,6 @@ impl Told {
         let (_, packed) = self.alone.iter().find(|(id, _)| id == term)?;
         self.frequency(term, *packed)
     }
-
 }
 
 pub(super) fn own(part: u8, key: Vec<u8>) -> Slot {
@@ -380,23 +413,27 @@ impl Base {
         }
     }
 
-    /// The postings of `term`: the numbers of their documents, growing, and the packed frequency in each.
+    /// The postings of `term`: the numbers of their documents, growing, and the packed frequency in each. All that lies
+    /// under the term is gone through: a stretch that is not there, or that lies behind the one that says it is the
+    /// last, is damage.
     pub fn lot(&self, term: &Id) -> Result<(Vec<u32>, Vec<u32>), Unread> {
-        let slot = |chunk: u32| own(PART_WORD_LOTS, [&term.to_stored()[..], &chunk.to_be_bytes()].concat());
         let (mut documents, mut frequency) = (Vec::new(), Vec::new());
-        let Some(first) = self.bytes_at(&slot(0))? else { return Ok((documents, frequency)) };
-        let mut more = chunk_read(&first, &mut documents, &mut frequency)?;
-        let mut next = 1;
-        while more {
-            let together: Vec<Slot> = (next..next + TOGETHER as u32).map(slot).collect();
-            next += TOGETHER as u32;
-            for entry in entries_at(self.files.as_ref(), &self.key, &self.cache, &self.open.file, &together)? {
-                if !more {
-                    break;
-                }
-                let entry = entry.ok_or_else(|| damaged("the postings of a term without their end"))?;
-                more = chunk_read(&bytes_in(entry)?, &mut documents, &mut frequency)?;
+        let (mut next, mut more) = (0, true);
+        let first = own(PART_WORD_LOTS, [&term.to_stored()[..], &[0; 4]].concat());
+        self.each(&first, false, &mut |slot, entry| {
+            if slot.part != PART_WORD_LOTS || !slot.key.starts_with(&term.to_stored()) {
+                return Ok(false);
             }
+            if !more || Base::lot_of(slot)?.1 != next {
+                return Err(damaged("a stretch of postings out of its order"));
+            }
+            let Held::Bytes(bytes) = &entry.held else { return Err(damaged("the postings of a term that are no bytes")) };
+            more = chunk_read(bytes, &mut documents, &mut frequency)?;
+            next += 1;
+            Ok(true)
+        })?;
+        if next > 0 && more {
+            return Err(damaged("the postings of a term without their end"));
         }
         self.hold_postings(&documents)?;
         Ok((documents, frequency))
@@ -421,11 +458,11 @@ impl Base {
 
 // --- the columns
 
-const COLUMNS: usize = PAGE * (4 + 16 + 4);
+const COLUMNS: usize = PAGE * (4 + 16 + 4) + PAGE / 8;
 
 pub(super) fn columns_plain(page: &Page) -> Vec<u8> {
     let length = page.length.iter().flatten();
-    let all = page.facet.iter().chain(length).chain(&page.scored_as);
+    let all = page.facet.iter().chain(length).chain(&page.scored_as).chain(&page.counts);
     let mut out = Vec::with_capacity(COLUMNS);
     all.for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
     out
@@ -441,6 +478,7 @@ pub(super) fn columns_read(bytes: &[u8]) -> Option<Page> {
         facet: std::array::from_fn(at),
         length: std::array::from_fn(|doc| std::array::from_fn(|c| at(PAGE + 4 * doc + c))),
         scored_as: std::array::from_fn(|doc| at(5 * PAGE + doc)),
+        counts: std::array::from_fn(|n| at(6 * PAGE + n)),
     })
 }
 

@@ -22,9 +22,20 @@ pub(super) struct Segment {
 impl Segment {
     /// The segment of `docs`, whose numbers grow from `first` to `end`; `known`: how many terms the dictionary holds.
     pub fn of<'a>(first: u32, end: u32, known: usize, docs: impl Iterator<Item = (u32, &'a Doc)> + Clone) -> Segment {
+        Segment::of_terms(first, end, known, docs, |_| true)
+    }
+
+    /// [`Segment::of`] with the postings of the `wanted` terms alone.
+    pub fn of_terms<'a>(
+        first: u32,
+        end: u32,
+        known: usize,
+        docs: impl Iterator<Item = (u32, &'a Doc)> + Clone,
+        wanted: impl Fn(u32) -> bool,
+    ) -> Segment {
         let mut at = vec![0u32; known + 1];
         for (_, doc) in docs.clone() {
-            for term in &doc.terms {
+            for term in doc.terms.iter().filter(|term| wanted(**term)) {
                 at[*term as usize] += 1;
             }
         }
@@ -40,7 +51,7 @@ impl Segment {
         starts.push(sum);
         let (mut documents, mut frequency) = (vec![0; sum as usize], vec![0; sum as usize]);
         for (number, doc) in docs {
-            for (term, packed) in doc.terms.iter().zip(&doc.frequency) {
+            for (term, packed) in doc.terms.iter().zip(&doc.frequency).filter(|(term, _)| wanted(**term)) {
                 let slot = &mut at[*term as usize];
                 documents[*slot as usize] = number;
                 frequency[*slot as usize] = *packed;
@@ -98,6 +109,12 @@ impl Segment {
 
     pub fn bytes(&self) -> usize {
         std::mem::size_of::<Segment>() + 4 * (self.terms.len() + self.starts.len() + self.documents.len() + self.frequency.len())
+    }
+
+    /// How many postings it holds.
+    #[cfg(test)]
+    pub fn postings(&self) -> usize {
+        self.documents.len()
     }
 
     pub fn widest() -> u32 {

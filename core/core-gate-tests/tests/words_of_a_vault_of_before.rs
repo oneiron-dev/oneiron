@@ -422,3 +422,152 @@ fn a_row_in_two_documents_ranks_the_same_whenever_the_store_wrote_its_words() {
         same(in_a_folder(&in_a_segment, &nothing), "in a segment");
     }
 }
+
+/// One posting of row `row`, written by itself at moment `at`; `hidden`: a source of it is unknown, and no reader with
+/// a scope is given it.
+type Alone<'a> = (&'a str, &'a str, u64, bool);
+
+fn alone((row, term, at, hidden): Alone) -> (RowKey, Row) {
+    let sources = if hidden { vec![SourceMark::Unknown] } else { vec![] };
+    let of = IndexedRow { row: RowKey::new(Name::new("test.note"), row.as_bytes()), place: world(), written: Moment(at), level: 0, sources };
+    let key = posting_key(&term_id(term), &encode_row_key(&of.row));
+    let row = Posting { of, frequency: [1, 0, 0, 0], length: [4, 0, 0, 0] };
+    (key, Row::new(TABLE_POSTING, world(), stamp(at), postcard::to_allocvec(&row).unwrap()))
+}
+
+fn put_alone(w: &mut WriteHandle, written: &[Alone]) {
+    let ops = written.iter().map(|one| alone(*one)).map(|(key, row)| Op::Put { key, row }).collect();
+    w.apply(Change { expects: vec![], ops }).unwrap();
+}
+
+fn take_alone(w: &mut WriteHandle, of: &[Alone]) {
+    let ops = of.iter().map(|one| Op::Delete { key: alone(*one).0 }).collect();
+    w.apply(Change { expects: vec![], ops }).unwrap();
+}
+
+/// The rows of a snapshot without its word index: a search of it goes through the index rows.
+struct RowsAlone<'a>(&'a Snapshot);
+
+impl View for RowsAlone<'_> {
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.scan(table, prefix)
+    }
+}
+
+/// The hits for `words` by the packed words and by the scan of the rows, which are the same bit for bit.
+fn both_ways(store: &Store, words: &str, limit: usize, when: &str) -> Vec<String> {
+    let (view, scope) = (store.snapshot(), sees(world(), None, u8::MAX));
+    let query = Query { words: Some(words.into()), limit, ..Query::default() };
+    let told = |hits: Vec<Hit>| -> Vec<(String, u32)> {
+        hits.into_iter().map(|hit| (String::from_utf8(hit.row.key).unwrap(), hit.score.to_bits())).collect()
+    };
+    let (packed, scanned) = (told(search(&view, &scope, &query)), told(search(&RowsAlone(&view), &scope, &query)));
+    assert!(view.word_index().is_some() && view.fault().is_none());
+    assert_eq!(packed, scanned, "{words:?}, {limit} of them, {when}");
+    packed.into_iter().map(|(row, _)| row).collect()
+}
+
+/// `check` of a vault as it stands after `write`, compacted, and opened again.
+fn however_it_lies(write: &dyn Fn(&mut WriteHandle), check: &dyn Fn(&Store, &str)) {
+    let (dir, key) = (TempDir::new().unwrap(), Arc::new(FileKey::generate()));
+    let (mut store, mut w) = Store::open(dir.path(), key.clone(), "test").unwrap();
+    write(&mut w);
+    check(&store, "as it was written");
+    for when in ["from its journal", "from its file"] {
+        drop((store, w));
+        (store, w) = Store::open(dir.path(), key.clone(), "test").unwrap();
+        check(&store, when);
+        w.compact().unwrap();
+        check(&store, &format!("{when}, compacted"));
+    }
+}
+
+/// A posting that the query does not name is of the same row and of an earlier moment: it stands for the row's
+/// documents in the index, and says nothing of when the row's hit was written.
+#[test]
+fn a_posting_that_is_not_asked_for_does_not_date_the_hit_of_its_row() {
+    const WRITTEN: [Alone; 4] = [("r", "x", 3, false), ("r", "y", 3, false), ("r", "z", 1, false), ("q", "x", 2, false)];
+    for apart in [false, true] {
+        for compacted in [false, true] {
+            let write = |w: &mut WriteHandle| {
+                WRITTEN.chunks(if apart { 1 } else { 4 }).for_each(|some| put_alone(w, some));
+                if compacted {
+                    w.compact().unwrap();
+                }
+                take_alone(w, &WRITTEN[1..2]);
+            };
+            however_it_lies(&write, &|store, when| {
+                assert_eq!(both_ways(store, "x", 10, when), ["r", "q"], "one score, and r is of moment 3");
+                assert_eq!(both_ways(store, "x", 1, when), ["r"]);
+                both_ways(store, "x z", 10, when);
+                both_ways(store, "z x", 1, when);
+            });
+        }
+    }
+}
+
+/// The first document of a row is one the reader is not given: the others score as one hit, also when the file of the
+/// words was read whole because most of its numbers were of documents that had gone.
+#[test]
+fn a_row_whose_first_document_is_hidden_is_one_hit_whatever_became_of_its_numbers() {
+    // The term that sorts first as a posting is the one written alone.
+    let mut words = ["xa", "xb", "xc"];
+    words.sort_by_key(|word| term_id(word).to_stored());
+    let [a, x, y] = words;
+    let filler: Vec<String> = (0..70_000).map(|n| format!("more {n}")).collect();
+    let filler: Vec<Alone> = filler.iter().map(|row| (row.as_str(), "w", 9, false)).collect();
+    let write = |w: &mut WriteHandle| {
+        put_alone(w, &[("r", a, 2, false)]);
+        put_alone(w, &[("r", x, 2, false), ("r", y, 2, false)]);
+        put_alone(w, &[("r", "z", 1, true)]);
+        put_alone(w, &[("q", x, 2, false)]);
+        put_alone(w, &filler);
+        take_alone(w, &filler);
+        w.compact().unwrap();
+    };
+    however_it_lies(&write, &|store, when| {
+        assert_eq!(both_ways(store, &format!("{x} {y}"), 2, when), ["r", "q"], "{when}");
+        assert_eq!(both_ways(store, &format!("{a} {x} {y}"), 2, when), ["r", "q"], "{when}");
+        assert_eq!(both_ways(store, &format!("z {y}"), 2, when), ["r"], "{when}");
+        assert!(both_ways(store, "z", 2, when).is_empty(), "{when}");
+    });
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, failure_persistence: None, ..ProptestConfig::default() })]
+    /// Rows whose postings came apart in any way: the packed words answer as the scan of the rows.
+    #[test]
+    fn postings_written_by_themselves_rank_as_the_scan_of_their_rows(
+        acts in proptest::collection::vec((0..4usize, 0..5usize, 1..5u64, 0..5u8, 0..6u8), 1..40),
+    ) {
+        const ROWS: [&str; 4] = ["r", "q", "p", "o"];
+        const TERMS: [&str; 5] = ["ua", "ub", "uc", "ud", "ue"];
+        let (dir, key) = (TempDir::new().unwrap(), Arc::new(FileKey::generate()));
+        let (mut store, mut w) = Store::open(dir.path(), key.clone(), "test").unwrap();
+        for (row, term, at, hidden, act) in acts {
+            let one = (ROWS[row], TERMS[term], at, hidden == 0);
+            match act {
+                0 => take_alone(&mut w, &[one]),
+                1 => {
+                    put_alone(&mut w, &[one, (ROWS[row], TERMS[(term + 1) % 5], at, hidden == 0)]);
+                    w.compact().unwrap();
+                }
+                2 => {
+                    drop((store, w));
+                    (store, w) = Store::open(dir.path(), key.clone(), "test").unwrap();
+                }
+                _ => put_alone(&mut w, &[one]),
+            }
+            for words in ["ua", "ue ub", "ud ua uc", "ua ub uc ud ue"] {
+                both_ways(&store, words, 10, "all");
+                both_ways(&store, words, 1, "the first");
+            }
+        }
+    }
+}

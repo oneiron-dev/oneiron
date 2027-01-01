@@ -123,12 +123,19 @@ impl Words {
             // Which document of a row is its first goes by their commits too.
             self.score_as_one(row);
         } else if doc.seq != seq {
-            // A posting of the same header from another commit is a document of its own.
-            let frequency = doc.frequency_at(at);
+            // A posting of the same header from another commit is of another document: the one of that commit, as a
+            // write takes it in ([`Words::put`]), and a new one for the first of them.
+            let (term, frequency) = (doc.terms[at], doc.frequency_at(at));
             let mut other = Doc { terms: Vec::new(), frequency: Vec::new(), large: Vec::new(), seq, ..(**doc).clone() };
-            other.push(doc.terms[at], frequency);
+            let found = self.docs_here(row).iter().copied().find(|n| self.here(*n).is_some_and(|old| old.of_one_write(&other)));
             self.edit(number, |doc| doc.take(at));
-            self.place(other, None);
+            match found {
+                Some(number) => self.edit(number, |doc| doc.push(term, frequency)),
+                None => {
+                    other.push(term, frequency);
+                    self.place(other, None);
+                }
+            }
         }
     }
 

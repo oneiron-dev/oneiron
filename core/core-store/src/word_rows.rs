@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
+mod agree;
 mod paged;
 mod segment;
 mod write;
@@ -754,8 +755,8 @@ impl Words {
     }
 
     /// How many rows of each word table it stands for, counted by going through its documents as a read that makes
-    /// the rows does, and never by the sums kept beside them ([`Words::rows`]). A document that does not read is the
-    /// refusal this gives, never a smaller number, and it is told here alone: nothing is noted as unread in the
+    /// the rows does, and never by the sums kept beside them ([`Words::rows`]). A document that does not read, or
+    /// documents that come to something else than those sums, are the refusal this gives, never a smaller number, and it is told here alone: nothing is noted as unread in the
     /// moment or the store. `None`: `go_on`, asked now and again and at the end, said no. An erase that `let_go`
     /// tells of, also asked at the end, is [`Unread::LetGo`] whatever was counted.
     pub fn walked_checked(&self, go_on: &dyn Fn() -> bool, let_go: &dyn Fn() -> bool) -> Option<Result<[(Name, u64); 3], Unread>> {
@@ -782,6 +783,11 @@ impl Words {
         if let_go() {
             return Some(Err(Unread::LetGo));
         }
+        // What the file says of a document is held against what the sums say of them all.
+        let below = below.and_then(|()| match (lists, postings) == (self.lists as u64, self.postings as u64) {
+            true => Ok(()),
+            false => Err(below::damaged("other sums than its documents have")),
+        });
         // Each whole list has its word document with it.
         Some(below.map(|()| [(TABLE_LIST, lists), (TABLE_DOCUMENT, lists), (TABLE_POSTING, postings)]))
     }
@@ -971,7 +977,7 @@ impl Words {
         let number = self.next;
         self.next += 1;
         if number as usize % PAGE == 0 {
-            self.columns.push(Arc::new(Page { facet: [NO_FACET; PAGE], length: [[0; 4]; PAGE], scored_as: [0; PAGE] }));
+            self.columns.push(Arc::new(Page { facet: [NO_FACET; PAGE], length: [[0; 4]; PAGE], scored_as: [0; PAGE], counts: [0; PAGE / 32] }));
         }
         let row = encoded(&doc.of.0);
         self.tally(&doc, doc.terms.len(), true);
@@ -980,6 +986,7 @@ impl Words {
         columns.facet[at] = facet.unwrap_or(NO_FACET);
         columns.length[at] = doc.length;
         columns.scored_as[at] = number;
+        columns.set_counts(at, doc.counts());
         let page = number as usize / PAGE - self.docs_from;
         while self.docs.len() <= page {
             self.docs.push(Arc::new([const { None }; PAGE]));
@@ -1001,6 +1008,7 @@ impl Words {
         columns.facet[at] = NO_FACET;
         columns.length[at] = [0; 4];
         columns.scored_as[at] = 0;
+        columns.set_counts(at, false);
         match self.here_mut(number) {
             Some(here) => *here = None,
             None => drop(self.killed.insert(number, ())),
@@ -1453,7 +1461,9 @@ impl WordIndex for Words {
     }
 
     fn lots(&self, term: &Id) -> Vec<Lot<'_>> {
-        self.lots_of(term)
+        let lots = self.lots_of(term);
+        self.hold_links(&lots);
+        lots
     }
 
     fn frequency_in(&self, document: u32, term: &Id) -> ByChannel {

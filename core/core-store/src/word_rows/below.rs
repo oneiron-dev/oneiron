@@ -4,7 +4,7 @@
 use super::paged::{Base, Told};
 use super::{
     Doc, Id, LARGE, ListRead, Lot, NO_FACET, PAGE, Said, Since, TERM, TOLD_TOGETHER, Words, encoded, partition_key,
-    posting_parts, posting_read, row_of_document_key, whole,
+    paged, posting_parts, posting_read, row_of_document_key, whole,
 };
 use crate::engine::hold;
 use crate::pages::file::{Entry, Held, Slot, Unread};
@@ -17,7 +17,7 @@ use core_base::register::Name;
 use core_rows::scope::Place;
 use core_rows::words::{ByChannel, TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 type Rows = Vec<(Vec<u8>, Row)>;
@@ -80,13 +80,37 @@ impl Words {
     /// that is noted as damage. `None` in quiet: the file is not where it lies, or it has gone since.
     pub(super) fn told(&self, number: u32) -> Option<Told> {
         let told = self.base_of(number)?.told(number);
-        self.noted(told.and_then(|told| told.ok_or_else(|| damaged("no document that another entry names"))))
+        let told = told.and_then(|told| told.ok_or_else(|| damaged("no document that another entry names")));
+        self.noted(told.and_then(|told| self.fits(number, &told).map(|()| told)))
+    }
+
+    /// Refuses what the file says of document `number`, which stands, where its columns say another length, or say
+    /// otherwise whether it counts as a word document: a search scores by the columns and reads no document for it.
+    pub(super) fn fits(&self, number: u32, told: &Told) -> Result<(), Unread> {
+        let (page, at) = (self.columns.get(number as usize / PAGE), number as usize % PAGE);
+        match page.is_some_and(|page| page.length[at] == told.doc.length && page.counts_at(at) == told.doc.counts()) {
+            true => Ok(()),
+            false => Err(damaged("a document that its columns deny")),
+        }
+    }
+
+    /// [`Base::told_each`] of documents that stand, each held against its columns ([`Words::fits`]).
+    fn told_each(&self, base: &Base, numbers: &[u32]) -> Result<Vec<Option<Told>>, Unread> {
+        let told = base.told_each(numbers)?;
+        for (number, told) in numbers.iter().zip(&told) {
+            told.as_ref().map_or(Ok(()), |told| self.fits(*number, told))?;
+        }
+        Ok(told)
     }
 
     /// [`Words::told`] of a number that comes from outside the moment: one that counts in no facet may be of none.
     pub(super) fn told_at(&self, number: u32) -> Option<Told> {
         match self.facet_at(number) {
-            NO_FACET => self.noted(self.base_of(number)?.told(number))?,
+            NO_FACET => {
+                let told = self.base_of(number)?.told(number);
+                let fits = |told: Option<Told>| told.map(|told| self.fits(number, &told).map(|()| told)).transpose();
+                self.noted(told.and_then(fits))?
+            }
             _ => self.told(number),
         }
     }
@@ -95,12 +119,57 @@ impl Words {
         self.columns.get(number as usize / PAGE).map_or(NO_FACET, |page| page.facet[number as usize % PAGE])
     }
 
-    /// The documents of `row` that the file holds and that stand, in their order.
+    /// The documents of `row` that the file holds and that stand, in their order: each says that it is of this row, or
+    /// it is damage and none is given, so that no write for one row takes the document of another.
     pub(super) fn docs_below(&self, row: &[u8]) -> Vec<u32> {
         let Some(base) = &self.base else { return Vec::new() };
-        let mut docs = self.noted(base.docs_of(row)).unwrap_or_default();
+        let docs = base.docs_of(row).and_then(|docs| self.hold_row(base, row, &docs).map(|()| docs));
+        let mut docs = self.noted(docs).unwrap_or_default();
         docs.retain(|number| !self.killed.contains_key(number));
         docs
+    }
+
+    fn hold_row(&self, base: &Base, row: &[u8], docs: &[u32]) -> Result<(), Unread> {
+        for told in base.told_each(docs)? {
+            let told = told.ok_or_else(|| damaged("no document that another entry names"))?;
+            if encoded(&told.doc.of.0) != row {
+                return Err(damaged("the document of another row under this one"));
+            }
+        }
+        // Once a write changed the documents of the row, those in memory are scored with them.
+        match docs.is_empty() || self.touched.get(row) == Some(&true) || self.scored_as_one(docs) {
+            true => Ok(()),
+            false => Err(damaged("documents of a row that are not scored as one")),
+        }
+    }
+
+    /// True when `docs` are all scored as one of them.
+    pub(super) fn scored_as_one(&self, docs: &[u32]) -> bool {
+        let scored_as = |number: &u32| Some(self.columns.get(*number as usize / PAGE)?.scored_as[*number as usize % PAGE]);
+        let first = docs.first().and_then(scored_as);
+        first.is_some_and(|first| docs.contains(&first)) && docs.iter().all(|number| scored_as(number) == first)
+    }
+
+    /// Notes as damage a document among `lots` that is scored with one of another row: its words would be another
+    /// row's. Only what a file says is asked, and only of a document that is not scored as itself.
+    pub(super) fn hold_links(&self, lots: &[Lot<'_>]) {
+        let in_file = self.in_file();
+        let link = |number: &u32| {
+            let (page, at) = (self.columns.get(*number as usize / PAGE)?, *number as usize % PAGE);
+            (page.facet[at] != NO_FACET && page.scored_as[at] != *number).then(|| (*number, page.scored_as[at]))
+        };
+        let below = lots.iter().flat_map(|lot| lot.documents.iter().take_while(|number| **number < in_file));
+        let links: Vec<(u32, u32)> = below.filter_map(link).collect();
+        for together in links.chunks(TOLD_TOGETHER / 2) {
+            let numbers: BTreeSet<u32> = together.iter().flat_map(|(number, first)| [*number, *first]).collect();
+            let numbers: Vec<u32> = numbers.into_iter().collect();
+            let said = numbers.iter().copied().zip(self.said_each(&numbers));
+            let said: HashMap<u32, Said> = said.filter_map(|(number, said)| Some((number, said?))).collect();
+            let row = |number: &u32| said.get(number).map(|said| &said.doc.of.0);
+            if together.iter().any(|(number, first)| row(number).is_none() || row(number) != row(first)) {
+                return self.fault.note(damaged("a document that is scored as another row"));
+            }
+        }
     }
 
     pub(super) fn said(&self, number: u32) -> Option<Said> {
@@ -122,7 +191,7 @@ impl Words {
     pub(super) fn said_each(&self, numbers: &[u32]) -> Vec<Option<Said>> {
         let below: Vec<u32> = numbers.iter().copied().filter(|number| self.base_of(*number).is_some()).collect();
         let told = match &self.base {
-            Some(base) if !below.is_empty() => self.noted(base.told_each(&below)).unwrap_or_default(),
+            Some(base) if !below.is_empty() => self.noted(self.told_each(base, &below)).unwrap_or_default(),
             _ => Vec::new(),
         };
         if told.iter().any(Option::is_none) {
@@ -162,7 +231,8 @@ impl Words {
             let (list, seq) = list.ok_or_else(|| damaged("a document without its list"))?;
             let read = list_in(&row, &list, seq)?;
             let (doc, of) = (&read.doc, &told.doc);
-            let one = doc.of == of.of && doc.seq == of.seq && doc.length == of.length && read.ids.len() == told.terms as usize;
+            let words = paged::words_sum(read.ids.iter().zip(doc.frequency.iter().copied()));
+            let one = doc.of == of.of && doc.seq == of.seq && doc.length == of.length && read.ids.len() == told.terms as usize && words == told.words;
             one.then_some(read).ok_or_else(|| damaged("another list than its document says"))
         });
         self.noted(list)
@@ -260,17 +330,27 @@ impl Words {
 
     fn lists_below(&self, base: &Base, prefix: &[u8], within: &dyn Fn(&[u8]) -> bool, out: &mut Rows) -> Result<(), Unread> {
         let first = Slot { part: PART_ROWS, table: TABLE_LIST, key: prefix.to_vec() };
+        let mut met = 0;
         base.each(&first, prefix.is_empty(), &mut |slot, entry| {
             if slot.part != PART_ROWS || slot.table != TABLE_LIST || !slot.key.starts_with(prefix) {
                 return Ok(false);
             }
-            if within(&slot.key) && self.list_stands_below(&slot.key) {
-                let list = row_in(entry)?;
-                list_in(&slot.key, list, entry.seq)?;
-                out.push((slot.key.clone(), list.clone()));
+            if (prefix.is_empty() || within(&slot.key)) && self.list_stands_below(&slot.key) {
+                met += 1;
+                if within(&slot.key) {
+                    let list = row_in(entry)?;
+                    list_in(&slot.key, list, entry.seq)?;
+                    out.push((slot.key.clone(), list.clone()));
+                }
             }
             Ok(true)
-        })
+        })?;
+        // A pass over all of them meets as many as there are.
+        let here = self.docs().filter(|(_, doc)| doc.list.is_some()).count();
+        match prefix.is_empty() && met + here != self.lists {
+            true => Err(damaged("another number of lists than it counts")),
+            false => Ok(()),
+        }
     }
 
     fn documents_below(&self, base: &Base, prefix: &[u8], within: &dyn Fn(&[u8]) -> bool, out: &mut Rows) -> Result<(), Unread> {
@@ -299,7 +379,7 @@ impl Words {
             });
         }
         for together in numbers.chunks(TOLD_TOGETHER) {
-            for (number, told) in together.iter().zip(base.told_each(together)?) {
+            for (number, told) in together.iter().zip(self.told_each(base, together)?) {
                 match told {
                     Some(told) => give(told),
                     None if self.facet_at(*number) == NO_FACET => {}
@@ -315,7 +395,7 @@ impl Words {
         let postings: Vec<(u32, u32)> = documents.into_iter().zip(frequency).filter(|(n, _)| !self.killed.contains_key(n)).collect();
         for together in postings.chunks(TOLD_TOGETHER) {
             let numbers: Vec<u32> = together.iter().map(|(number, _)| *number).collect();
-            for ((_, packed), told) in together.iter().zip(base.told_each(&numbers)?) {
+            for ((_, packed), told) in together.iter().zip(self.told_each(base, &numbers)?) {
                 let told = told.ok_or_else(|| damaged("a posting of no document"))?;
                 let key = [&term.to_stored()[..], &encoded(&told.doc.of.0)].concat();
                 if key.starts_with(prefix) && within(&key) {
@@ -327,8 +407,11 @@ impl Words {
         Ok(())
     }
 
-    /// The postings of every term that `prefix`, shorter than one, begins: the lists are gone through.
+    /// The postings of every term that `prefix`, shorter than one, begins: the lists are gone through, and all the
+    /// postings that are rows of their own. They come to as many as the moment has, or one is not there and that is
+    /// damage: none is left out in quiet.
     fn all_postings_below(&self, base: &Base, prefix: &[u8], within: &dyn Fn(&[u8]) -> bool, out: &mut Rows) -> Result<(), Unread> {
+        let mut met: usize = self.docs().map(|(_, doc)| doc.terms.len()).sum();
         let first = Slot { part: PART_ROWS, table: TABLE_LIST, key: Vec::new() };
         base.each(&first, true, &mut |slot, entry| {
             if slot.part != PART_ROWS || slot.table != TABLE_LIST {
@@ -336,6 +419,7 @@ impl Words {
             }
             if self.list_stands_below(&slot.key) {
                 let read = list_in(&slot.key, row_in(entry)?, entry.seq)?;
+                met += read.ids.len();
                 for (at, term) in read.ids.iter().enumerate() {
                     let stored = term.to_stored();
                     let key = || [&stored[..], &slot.key].concat();
@@ -346,18 +430,25 @@ impl Words {
             }
             Ok(true)
         })?;
-        let first = Slot { part: PART_ROWS, table: TABLE_POSTING, key: prefix.to_vec() };
-        base.each(&first, prefix.is_empty(), &mut |slot, entry| {
-            if slot.part != PART_ROWS || slot.table != TABLE_POSTING || !slot.key.starts_with(prefix) {
+        let first = Slot { part: PART_ROWS, table: TABLE_POSTING, key: Vec::new() };
+        base.each(&first, true, &mut |slot, entry| {
+            if slot.part != PART_ROWS || slot.table != TABLE_POSTING {
                 return Ok(false);
             }
-            if within(&slot.key) && self.posting_stands_below(&slot.key) {
-                let (key, row) = (RowKey::new(TABLE_POSTING, slot.key.clone()), row_in(entry)?);
-                posting_read(&key, row).ok_or_else(|| damaged("a posting that cannot be read"))?;
-                out.push((key.key, row.clone()));
+            if self.posting_stands_below(&slot.key) {
+                met += 1;
+                if slot.key.starts_with(prefix) && within(&slot.key) {
+                    let (key, row) = (RowKey::new(TABLE_POSTING, slot.key.clone()), row_in(entry)?);
+                    posting_read(&key, row).ok_or_else(|| damaged("a posting that cannot be read"))?;
+                    out.push((key.key, row.clone()));
+                }
             }
             Ok(true)
-        })
+        })?;
+        match met == self.postings {
+            true => Ok(()),
+            false => Err(damaged("another number of postings than it counts")),
+        }
     }
 
     /// Every document of the file that stands, in their order, for a pass that takes them all; until `give` says no.
@@ -369,6 +460,7 @@ impl Words {
             let number = base.document_in(&slot)?;
             if !self.killed.contains_key(&number) {
                 let told = Base::told_in(entry)?;
+                self.fits(number, &told)?;
                 left = left.checked_sub(1).ok_or_else(|| damaged("more documents than it counts"))?;
                 if !give(number, told) {
                     return Ok(());
@@ -493,6 +585,7 @@ impl Words {
         for number in holes.into_iter().filter(|number| (*number as usize) < numbers) {
             let (columns, at) = (self.columns_mut(number), number as usize % PAGE);
             (columns.length[at], columns.scored_as[at]) = ([0; 4], 0);
+            columns.set_counts(at, false);
         }
         let first = since.next as usize / PAGE;
         let before = (first - self.docs_from).min(self.docs.len());

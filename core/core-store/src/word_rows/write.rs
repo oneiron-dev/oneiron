@@ -1,8 +1,9 @@
 //! The words of a moment as the sorted run of their file ([`super::paged`]). What the file of before holds and no
 //! change touched is carried over as it lies, a page at a time; only the changes since are made in memory.
 
-use super::image::{GuardKept, KEPT_AS_ROWS};
+use super::agree::Agreeing;
 use super::below::damaged;
+use super::image::{GuardKept, KEPT_AS_ROWS};
 use super::paged::{self, Base, CHUNK, META, Meta, PAGED, Told, own};
 use super::{Id, PAGE, Segment, TOLD_TOGETHER, Words, bytes_of};
 use crate::engine::hold;
@@ -34,27 +35,6 @@ fn standing<'a>(
     }))
 }
 
-/// `run`, which ends with an error unless what `weigh` finds in its entries comes to `whole`: what a file of before
-/// lacks, or has twice, is not carried over as if it were all.
-fn coming_to<'a>(mut run: Run<'a>, whole: u64, weigh: impl Fn(&Slot, &Entry) -> u64 + 'a, what: &'static str) -> Run<'a> {
-    let (mut seen, mut ended) = (0, false);
-    Box::new(std::iter::from_fn(move || {
-        if ended {
-            return None;
-        }
-        let next = run.next();
-        match &next {
-            Some(Ok((slot, entry))) => seen += weigh(slot, entry),
-            Some(Err(_)) => ended = true,
-            None => {
-                ended = true;
-                return (seen != whole).then(|| Err(damaged(what)));
-            }
-        }
-        next
-    }))
-}
-
 /// The file of before under what is made of the changes, both in the order of their slots.
 fn over<'a>(here: impl Iterator<Item = (Slot, Entry)> + 'a, below: Option<Run<'a>>) -> Run<'a> {
     let here: Run<'a> = Box::new(here.map(Ok));
@@ -80,7 +60,8 @@ impl Words {
         self.fault.seen()
     }
 
-    /// Everything the file of the words holds, in the order of its slots; nothing for a vault with no words.
+    /// Everything the file of the words holds, in the order of its slots; nothing for a vault with no words. Where it is
+    /// written over a file of before, the parts are held against each other ([`Agreeing`]).
     pub fn run(&self) -> Run<'_> {
         if self.standing == 0 && self.unusable == 0 && self.kinds.len() == 0 {
             return Box::new(std::iter::empty());
@@ -88,7 +69,11 @@ impl Words {
         let parts = [self.rows_run(), self.guards_run(), self.kinds_run(), self.meta_run(), self.columns_run()];
         let documents = [self.documents_run(), self.by_row_run()];
         let lots = std::iter::once_with(|| self.lots_run());
-        Box::new(parts.into_iter().chain(documents).chain(lots).flatten())
+        let all: Run<'_> = Box::new(parts.into_iter().chain(documents).chain(lots).flatten());
+        match self.base {
+            Some(_) => Box::new(Agreeing::of(self, all)),
+            None => all,
+        }
     }
 
     fn below<'a>(&'a self, part: u8, stands: impl Fn(&Slot, &Entry) -> Result<bool, Unread> + 'a) -> Option<Run<'a>> {
@@ -109,9 +94,7 @@ impl Words {
                 false => self.posting_stands_below(&slot.key),
             })
         };
-        let all = over(here, self.below(PART_ROWS, stands));
-        let list = |slot: &Slot, _: &Entry| u64::from(slot.table == TABLE_LIST);
-        self.coming_to(all, self.lists as u64, list, "another number of lists than it counts")
+        over(here, self.below(PART_ROWS, stands))
     }
 
     /// For each row a document is of, what an open that numbers the documents anew reads of it and of the rows beside
@@ -172,7 +155,14 @@ impl Words {
             facets: self.sums.iter().map(|(number, (facet, sum))| (*number, facet.clone(), sum.clone())).collect(),
         };
         let slot = own(PART_WORD_META, META.to_vec());
-        over(std::iter::once_with(move || bytes(slot, bytes_of(&meta))), None)
+        // What an open would refuse is not written.
+        Box::new(std::iter::once_with(move || {
+            let columns: Vec<Arc<Page>> = self.columns.iter().cloned().collect();
+            match meta.agrees(&columns) {
+                true => Ok(bytes(slot, bytes_of(&meta))),
+                false => Err(damaged("sums that its columns do not have")),
+            }
+        }))
     }
 
     fn columns_run(&self) -> Run<'_> {
@@ -189,7 +179,7 @@ impl Words {
     /// counts in no facet either and stands all the same, so each such place is asked for its document.
     fn without_holes<'a>(&self, n: u32, page: &'a Page) -> Result<Cow<'a, Page>, Unread> {
         let first = n * PAGE as u32;
-        let used = |at: &usize| page.facet[*at] == NO_FACET && (page.length[*at] != [0; 4] || page.scored_as[*at] != 0);
+        let used = |at: &usize| page.facet[*at] == NO_FACET && (page.length[*at] != [0; 4] || page.scored_as[*at] != 0 || page.counts_at(*at));
         let asked: Vec<u32> = (0..PAGE).filter(used).map(|at| first + at as u32).filter(|n| self.here(*n).is_none()).collect();
         let mut out = Cow::Borrowed(page);
         for together in asked.chunks(TOLD_TOGETHER) {
@@ -202,18 +192,11 @@ impl Words {
             for number in together.iter().filter(|number| !stand.contains(number)) {
                 let (out, at) = (out.to_mut(), *number as usize % PAGE);
                 (out.length[at], out.scored_as[at]) = ([0; 4], 0);
+                out.set_counts(at, false);
                 hold(&self.holes).push(*number);
             }
         }
         Ok(out)
-    }
-
-    /// [`coming_to`], where a file of before is carried over: of words that are all in memory there is nothing to lack.
-    fn coming_to<'a>(&'a self, run: Run<'a>, whole: u64, weigh: impl Fn(&Slot, &Entry) -> u64 + 'a, what: &'static str) -> Run<'a> {
-        match self.base {
-            Some(_) => coming_to(run, whole, weigh, what),
-            None => run,
-        }
     }
 
     fn documents_run(&self) -> Run<'_> {
@@ -225,7 +208,7 @@ impl Words {
             let stands = |slot: &Slot, _: &Entry| Ok(!self.killed.contains_key(&base.document_in(slot)?));
             standing(base.part(PART_WORD_DOC), stands)
         });
-        self.coming_to(over(here, below), self.standing, |_, _| 1, "another number of documents than it counts")
+        over(here, below)
     }
 
     fn by_row_run(&self) -> Run<'_> {
@@ -253,12 +236,7 @@ impl Words {
             };
             standing(base.part(PART_WORD_BY_ROW), stands)
         });
-        let named = |_: &Slot, entry: &Entry| match &entry.held {
-            Held::Bytes(bytes) => bytes.len() as u64 / 4,
-            _ => 0,
-        };
-        // Every document is of one row.
-        self.coming_to(over(here, below), self.standing, named, "another number of documents of its rows than it counts")
+        over(here, below)
     }
 
     fn lots_run(&self) -> Run<'_> {
@@ -266,25 +244,19 @@ impl Words {
     }
 
     pub(super) fn lots(&self) -> Lots<'_> {
-        // The newest documents are in no segment: one is made of them here, so each term is found by a search of a few
-        // lists and no document is gone through for it.
-        let mut segments: Vec<_> = self.segments.iter().cloned().collect();
-        if self.through < self.next {
-            let docs = (self.through..self.next).filter_map(|n| Some((n, self.here(n)?.as_ref())));
-            segments.push(Segment::of(self.through, self.next, self.dictionary.len(), docs).into());
-        }
         let mut terms: Vec<(Id, u32)> = match self.docs().next() {
             Some(_) => self.dictionary.read().ids.iter().copied().zip(0..).collect(),
             None => Vec::new(),
         };
         terms.sort_unstable();
+        let loose = (self.through < self.next && !terms.is_empty()).then(|| Loose::of(self, &terms));
         let below: Run<'_> = match &self.base {
             Some(base) => Box::new(base.part(PART_WORD_LOTS)),
             None => Box::new(std::iter::empty()),
         };
         Lots {
             words: self,
-            segments,
+            loose,
             here: terms.into_iter().peekable(),
             below: below.peekable(),
             at: None,
@@ -294,12 +266,74 @@ impl Words {
     }
 }
 
+/// The most postings of the documents that are in no segment that are put under their terms at a time, whatever the
+/// number of those documents: 1 MiB.
+pub(super) const WINDOW: usize = 32 * CHUNK;
+
+/// The documents in memory that are in no segment: the newest few, and all of them once the inverted index was let go
+/// ([`Words::let_go`]). Their postings are put under their terms for a window of the terms at a time. A term with more
+/// of them than one stretch holds is in no window: the documents are gone through for it, a stretch at a time.
+struct Loose {
+    first: u32,
+    /// By the number of a term: its window, [`GONE_THROUGH`] or [`IN_NONE`].
+    window_of: Vec<u32>,
+    /// The window that is made, and its number.
+    made: Option<(u32, Segment)>,
+}
+
+/// No document that is in no segment holds the term.
+const IN_NONE: u32 = u32::MAX;
+/// The documents are gone through for the term.
+const GONE_THROUGH: u32 = u32::MAX - 1;
+
+impl Loose {
+    /// `terms`: every term of a document in memory, in the order they are written in.
+    fn of(words: &Words, terms: &[(Id, u32)]) -> Loose {
+        let first = words.through;
+        let mut window_of = vec![0u32; terms.len()];
+        for doc in (first..words.next).filter_map(|number| words.here(number)) {
+            doc.terms.iter().for_each(|term| window_of[*term as usize] += 1);
+        }
+        let (mut window, mut filled) = (0, 0);
+        for (_, term) in terms {
+            let window_of = &mut window_of[*term as usize];
+            let holds = *window_of as usize;
+            *window_of = match holds {
+                0 => IN_NONE,
+                1..=CHUNK => {
+                    if filled + holds > WINDOW {
+                        (window, filled) = (window + 1, 0);
+                    }
+                    filled += holds;
+                    window
+                }
+                _ => GONE_THROUGH,
+            };
+        }
+        Loose { first, window_of, made: None }
+    }
+
+    /// Makes the window `term` is in, unless it is made. False: no document here holds the term.
+    fn reach(&mut self, words: &Words, term: u32) -> bool {
+        let window = self.window_of[term as usize];
+        let is_made = self.made.as_ref().is_some_and(|(made, _)| *made == window);
+        if window < GONE_THROUGH && !is_made {
+            self.made = None;
+            let docs = (self.first..words.next).filter_map(|n| Some((n, words.here(n)?.as_ref())));
+            let wanted = |term: u32| self.window_of[term as usize] == window;
+            let segment = Segment::of_terms(self.first, words.next, self.window_of.len(), docs, wanted);
+            self.made = Some((window, segment));
+        }
+        window != IN_NONE
+    }
+}
+
 /// The postings of every term in the order of the terms, those of the file of before with those made since. They are
 /// read, and written in stretches again, a stretch at a time: of a term that every document holds no more is in memory
 /// than two of them.
 pub(super) struct Lots<'a> {
     words: &'a Words,
-    segments: Vec<Arc<Segment>>,
+    loose: Option<Loose>,
     here: Peekable<std::vec::IntoIter<(Id, u32)>>,
     below: Peekable<Run<'a>>,
     at: Option<OfTerm>,
@@ -315,7 +349,8 @@ struct OfTerm {
     below: Option<u32>,
     /// The last document the file of before named.
     last: Option<u32>,
-    /// The term's number where documents in memory may hold it, and the segment and the place in it that come next.
+    /// The term's number where documents in memory may hold it, and the segment and the place in it that come next:
+    /// behind the last segment the window of those in none, and behind that those documents themselves.
     here: Option<u32>,
     segment: usize,
     place: usize,
@@ -347,6 +382,25 @@ impl Lots<'_> {
         self.at.as_ref().map_or(0, |of| of.documents.len())
     }
 
+    /// How many postings of the documents in no segment are put under their terms now: of the term that is written, and
+    /// of all.
+    #[cfg(test)]
+    pub(super) fn held_loose(&self) -> (usize, usize) {
+        let Some((_, made)) = self.loose.as_ref().and_then(|loose| loose.made.as_ref()) else { return (0, 0) };
+        let here = self.at.as_ref().and_then(|of| of.here);
+        (here.and_then(|term| made.lot(term)).map_or(0, |lot| lot.documents.len()), made.postings())
+    }
+
+    /// The `at`-th segment of the documents in memory, the window of those in none behind the last.
+    fn segment(&self, at: usize) -> Option<&Segment> {
+        let segments = &self.words.segments;
+        match segments.get(at) {
+            Some(segment) => Some(segment),
+            None if at == segments.len() => self.loose.as_ref()?.made.as_ref().map(|(_, made)| made),
+            None => None,
+        }
+    }
+
     /// The next term, in the order of both; `None` when none is left. The first stretch the file of before holds of a
     /// term is its first: one that lacks it, or goes on behind its end, is damaged.
     fn begin(&mut self) -> Result<Option<OfTerm>, Unread> {
@@ -361,7 +415,11 @@ impl Lots<'_> {
         let here = self.here.peek().map(|(term, _)| *term);
         let Some(term) = below.into_iter().chain(here).min() else { return Ok(None) };
         let here = self.here.next_if(|(here, _)| *here == term).map(|(_, number)| number);
-        let here = here.filter(|number| self.segments.iter().any(|segment| segment.lot(*number).is_some()));
+        let loose = match (&mut self.loose, here) {
+            (Some(loose), Some(number)) => loose.reach(self.words, number),
+            _ => false,
+        };
+        let here = here.filter(|number| loose || self.words.segments.iter().any(|segment| segment.lot(*number).is_some()));
         Ok(Some(OfTerm {
             term,
             below: (below == Some(term)).then_some(0),
@@ -411,7 +469,7 @@ impl Lots<'_> {
     /// Takes the postings of the documents in memory until there are more than one stretch of them. False: no more.
     fn take_here(&self, of: &mut OfTerm) -> bool {
         let Some(number) = of.here else { return false };
-        while let Some(segment) = self.segments.get(of.segment) {
+        while let Some(segment) = self.segment(of.segment) {
             if let Some(lot) = segment.lot(number) {
                 let postings = lot.documents.iter().zip(lot.frequency.iter());
                 for (document, packed) in postings.skip(of.place) {
@@ -426,6 +484,20 @@ impl Lots<'_> {
                 }
             }
             (of.segment, of.place) = (of.segment + 1, 0);
+        }
+        if let Some(loose) = self.loose.as_ref().filter(|loose| loose.window_of[number as usize] == GONE_THROUGH) {
+            while let Some(document) = Some(loose.first + of.place as u32).filter(|document| *document < self.words.next) {
+                if of.documents.len() > CHUNK {
+                    return true;
+                }
+                of.place += 1;
+                if let Some(doc) = self.words.here(document)
+                    && let Some(at) = doc.position(number)
+                {
+                    of.documents.push(document);
+                    of.frequency.push(doc.frequency[at]);
+                }
+            }
         }
         of.here = None;
         true
