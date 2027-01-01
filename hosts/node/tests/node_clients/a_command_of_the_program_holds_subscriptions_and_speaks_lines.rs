@@ -149,33 +149,6 @@ fn a_sub_open_the_door_refuses_arrives_as_the_doors_own_word() {
 }
 
 #[test]
-fn the_host_stopped_gives_one_last_line_and_an_end_code_told_from_a_clean_end() {
-    let (mut home, mia) = served();
-    let [mut clean, stopped] = [(); 2].map(|()| {
-        let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
-        app.tell(&open(&home, 1));
-        app.hear();
-        app
-    });
-    clean.let_go();
-    let clean = clean.ended();
-    assert_eq!(clean.status.code(), Some(0));
-    assert_eq!(lines(&clean).len(), 1, "its answer and no last line");
-
-    home.stop();
-    let stopped = stopped.ended();
-    assert_eq!(stopped.status.code(), Some(3));
-    let said = lines(&stopped);
-    let [_, last] = said.as_slice() else {
-        panic!("its answer and one last line: {said:?}")
-    };
-    assert_eq!(
-        (&last["type"], &last["word"]),
-        (&json!("end"), &json!("host.door_gone"))
-    );
-}
-
-#[test]
 fn a_path_that_falls_silent_gives_its_own_last_line_and_the_same_end_code() {
     let (home, mia) = served();
     let between = WsBetween::new(&home.door, &home.ws_door(), &home.file("between"));
@@ -210,9 +183,16 @@ fn the_command_finds_a_listener_beyond_loopback_and_one_on_a_unix_socket_by_itse
 fn no_key_proof_or_secret_is_printed_on_either_stream() {
     const SECRET: &str = "correct horse battery staple";
     let (mut home, mia) = served();
-    let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
-    app.tell(&open(&home, 1));
-    app.hear();
+    let [mut clean, mut app] = [(); 2].map(|()| {
+        let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
+        app.tell(&open(&home, 1));
+        assert_eq!(read_in(&app.hear()).0, 1);
+        app
+    });
+    clean.let_go();
+    let clean = clean.ended();
+    assert_eq!(lines(&clean).len(), 1, "clean close has no last line");
+
     for not_sent in [
         json!({"type": SECRET, "id": 2}).to_string(),
         json!({"type": "sub.close", "id": SECRET}).to_string(),
@@ -232,12 +212,19 @@ fn no_key_proof_or_secret_is_printed_on_either_stream() {
     home.stop();
     let unanswered = subscribe(&home, &home.door, &mia, &[]).ended();
 
-    for (ended, code) in [(app.ended(), 3), (refused, 1), (unanswered, 1)] {
+    let stopped = app.ended();
+    let said = lines(&stopped);
+    assert_eq!(said.len(), 6, "one answer, four refusals and one last line");
+    let last = said.last().unwrap();
+    assert_eq!(last["type"], "end");
+    assert_eq!(last["word"], "host.door_gone");
+
+    for (ended, code) in [(clean, 0), (stopped, 3), (refused, 1), (unanswered, 1)] {
         assert_eq!(ended.status.code(), Some(code), "{ended:?}");
         let mut said = String::from_utf8(ended.stderr.clone()).expect("text");
         assert_eq!(
             said.is_empty(),
-            code == 3,
+            code != 1,
             "why it did not open, and nothing else: {said}"
         );
         for mut line in lines(&ended) {

@@ -10,15 +10,14 @@ mod seats;
 
 #[path = "support/limit.rs"]
 mod budget;
-use core_gate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome, WireRequest};
-use core_gate::types::{CallId, ReadState};
+use core_gate::effect::{OutsidePort, RequestFrame, SendOutcome, WireRequest};
+use core_gate::types::{CallId, Times};
 use core_grant::{GrantId, Reach};
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{Value, place_key};
-use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::View;
 use host_job_unit::Cause;
@@ -31,13 +30,14 @@ use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::all_in::Offer;
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys, verbs, words};
+use proofs_host::program::{note, read};
 use proofs_host::seats::Unit as Units;
 use proofs_host::{LineId, Unit, UnitClass};
 use seats::{Seats, lead_grant_on, place};
 use std::collections::BTreeMap;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 const SECOND: u64 = 1_000;
 const RUN: u64 = 1_800 * SECOND;
@@ -45,76 +45,11 @@ const PLENTY: u64 = 10_000;
 const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
 const LAUNCH: Name = Name::new("linux-scope.host.launch");
 
-#[derive(Default)]
-struct Question {
-    launch: Option<ScopeLaunch>,
-    answer: Option<(Result<(), Refusal>, SendOutcome)>,
-}
-
-struct Asker {
-    scope: Arc<dyn OutsidePort + Send + Sync>,
-    lead: Id,
-    question: Arc<Mutex<Question>>,
-}
-
-impl OutsidePort for Asker {
-    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
-        SendOutcome::Unknown
-    }
-
-    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
-        LookUp::CannotTell
-    }
-
-    fn observes_vault(&self) -> bool {
-        true
-    }
-
-    fn on_tick(&self, read: &ReadState) {
-        let mut question = self.question.lock().unwrap();
-        let Some(launch) = question.launch.take() else {
-            return;
-        };
-        let frame = RequestFrame {
-            host: pack_linux_scope::HOST.into(),
-            method: "POST".into(),
-            path: "/scope/launch".into(),
-            body: bytes(&launch),
-            ..RequestFrame::default()
-        };
-        let quoted = self.scope.meter_quote(
-            read,
-            CallId::of(&[b"what may this run cost"]),
-            self.lead,
-            place(),
-            Some(&LAUNCH),
-            &frame.encode(),
-            read.times.authority,
-        );
-        let act = id("a launch at the home's own door");
-        let wire = WireRequest {
-            act,
-            number: 0,
-            destination: frame.host,
-            method: frame.method,
-            path: frame.path,
-            query: frame.query,
-            headers: frame.headers,
-            header: None,
-            payload: frame.body,
-            is_look_up: false,
-            within_ms: None,
-        };
-        let sent = self.scope.send(act, &bytes(&wire));
-        question.answer = Some((quoted.map(drop), sent));
-    }
-}
-
 struct Home {
     s: Seats,
     here: Id,
     unit: Arc<Units>,
-    question: Arc<Mutex<Question>>,
+    scope: Arc<dyn OutsidePort + Send + Sync>,
     cash: LineId,
 }
 
@@ -185,8 +120,9 @@ impl Home {
             line: seconds.0,
             unit: Name::new("second"),
         };
-        let (unit, question) = (Arc::<Units>::default(), Arc::<Mutex<Question>>::default());
-        let (backend, asked) = (unit.clone(), question.clone());
+        let unit = Arc::<Units>::default();
+        let port = Arc::new(OnceLock::new());
+        let (backend, installed) = (unit.clone(), port.clone());
         let added = [
             pack_linux_scope::declaration(),
             pack_budget_presets::declaration(),
@@ -197,15 +133,9 @@ impl Home {
             .with_pack(linux_scope, pack_linux_scope::body())
             .with_pack(budget, pack_budget_presets::body())
             .opening_with(move |opening| {
-                let installed = local_scope::install(opening, scope.clone(), backend.clone());
-                installed.expect("the local scope");
-                let outside = &mut opening.ports.outside;
-                let asker = Asker {
-                    scope: outside[&Name::new(pack_linux_scope::HOST)].clone(),
-                    lead: scope.lead,
-                    question: asked.clone(),
-                };
-                outside.insert(Name::new("test.asker"), Arc::new(asker));
+                local_scope::install(opening, scope.clone(), backend.clone()).unwrap();
+                let host = Name::new(pack_linux_scope::HOST);
+                assert!(installed.set(opening.ports.outside[&host].clone()).is_ok());
             });
         s.v.reopen();
         for pack in &added {
@@ -215,7 +145,7 @@ impl Home {
             s,
             here,
             unit,
-            question,
+            scope: port.get().expect("installed scope").clone(),
             cash,
         };
         home.signs(owner.0);
@@ -250,17 +180,8 @@ impl Home {
         ];
         self.signed("both lines", "Enough for the home and for a box.", limits);
         let v = &mut self.s.v;
-        let resumed = pack_notes::forms::CreateArgs {
-            kind: "observation".into(),
-            title: "resumed".into(),
-            text: "resumed".into(),
-            tags: vec!["wake-pause".into()],
-            about: Vec::new(),
-            overrides: Default::default(),
-            source: Source::UserStated,
-            written_from: Vec::new(),
-            origin: None,
-        };
+        let resumed: pack_notes::forms::CreateArgs =
+            read(&note("observation", "resumed", "resumed", &["wake-pause"]));
         let verb = pack_notes::verbs::CREATE;
         let _: pack_notes::forms::Created = v.owner(verb, &resumed, place());
     }
@@ -405,11 +326,44 @@ impl Home {
     }
 
     fn refusal(&mut self, launch: ScopeLaunch) -> (Refusal, SendOutcome) {
-        self.question.lock().unwrap().launch = Some(launch);
         self.passes(1);
-        let answer = self.question.lock().unwrap().answer.take();
-        let (quoted, sent) = answer.expect("the home was asked");
-        (quoted.expect_err("the home refuses it"), sent)
+        let now = Moment(self.s.v.now());
+        let read = self.s.v.host().gate().read_state(Times {
+            recording: now,
+            authority: now,
+        });
+        let frame = RequestFrame {
+            host: pack_linux_scope::HOST.into(),
+            method: "POST".into(),
+            path: "/scope/launch".into(),
+            body: bytes(&launch),
+            ..RequestFrame::default()
+        };
+        let quoted = self.scope.meter_quote(
+            &read,
+            CallId::of(&[b"what may this run cost"]),
+            self.s.lead.person.0,
+            place(),
+            Some(&LAUNCH),
+            &frame.encode(),
+            now,
+        );
+        let act = id("a launch at the home's own door");
+        let wire = WireRequest {
+            act,
+            number: 0,
+            destination: frame.host,
+            method: frame.method,
+            path: frame.path,
+            query: frame.query,
+            headers: frame.headers,
+            header: None,
+            payload: frame.body,
+            is_look_up: false,
+            within_ms: None,
+        };
+        let sent = self.scope.send(act, &bytes(&wire));
+        (quoted.err().expect("the home refuses it"), sent)
     }
 
     fn refused_here(&mut self, launch: ScopeLaunch) {

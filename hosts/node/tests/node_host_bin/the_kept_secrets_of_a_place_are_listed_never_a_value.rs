@@ -5,12 +5,12 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::Name;
-use core_gate_bodies::core_body::part_b::secret::{LIST, PutDone, SecretList, custody_record_of};
+use core_gate_bodies::core_body::part_b::secret::{LIST, PutDone, SecretList};
 use core_grant::words::MISSING_POWER;
 use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::View;
 use core_secret::broker::{Binding, Destination, Placement, PlacementKind};
-use core_secret::custody::{ListedSecret, TABLE_CUSTODY};
+use core_secret::custody::ListedSecret;
 use core_secret::{Keystore, SecretId, ValueState};
 use host_node::door::fresh_name;
 use host_node::program::Linked;
@@ -160,8 +160,7 @@ impl Session<'_> {
 }
 
 #[test]
-fn the_owners_list_at_a_place_hands_its_two_kept_secrets_with_their_ids_handles_and_bindings_and_no_value()
- {
+fn a_list_shows_only_authorized_bindings_and_no_secret_values() {
     let (home, owner) = home(None);
     let mut ws = Session::connect(&home, &owner);
     let a = facet(&home, "place-a");
@@ -187,9 +186,21 @@ fn the_owners_list_at_a_place_hands_its_two_kept_secrets_with_their_ids_handles_
         Placement::ClientSecret { issuer },
         false,
     );
-    let listed = ws.list(a, &[&first, &second, &other]).unwrap();
+    let other_bearer = ws.bearer(b, "acct-4", "other.example.com");
+    let puts = [&first, &second, &other, &other_bearer];
+    let listed = ws.list(a, &puts).unwrap();
     assert_eq!(listed.len(), 2);
     assert!(!listed.contains_key(&other.done.secret));
+    assert!(!listed.contains_key(&other_bearer.done.secret));
+
+    let mia = home.person("mia");
+    home.member(&mia);
+    let mut member = Session::connect(&home, &mia);
+    assert_eq!(member.list(a, &puts).unwrap_err(), MISSING_POWER.as_str());
+    home.give_at(&json!(a), mia.holder(), &[LIST.as_str()], json!("Ordinary"));
+    assert_eq!(member.list(a, &puts).unwrap(), listed);
+    assert_eq!(member.list(b, &puts).unwrap_err(), MISSING_POWER.as_str());
+
     for (put, placement, paid) in [
         (first, PlacementKind::BearerHeader, false),
         (second, PlacementKind::Header, true),
@@ -211,29 +222,6 @@ fn the_owners_list_at_a_place_hands_its_two_kept_secrets_with_their_ids_handles_
 }
 
 #[test]
-fn a_member_without_a_grant_of_the_read_is_refused_and_with_one_lists() {
-    let (home, owner) = home(None);
-    let mut ws = Session::connect(&home, &owner);
-    let a = facet(&home, "member-place-a");
-    let b = facet(&home, "member-place-b");
-    let first = ws.bearer(a, "acct-m1", "api.example.com");
-    let other = ws.bearer(b, "acct-m2", "other.example.com");
-    let puts = [&first, &other];
-
-    let mia = home.person("mia");
-    home.member(&mia);
-    let mut member = Session::connect(&home, &mia);
-    assert_eq!(member.list(a, &puts).unwrap_err(), MISSING_POWER.as_str());
-    home.give_at(&json!(a), mia.holder(), &[LIST.as_str()], json!("Ordinary"));
-    let listed = member.list(a, &puts).unwrap();
-    assert_eq!(listed.len(), 1);
-    let found = &listed[&first.done.secret];
-    assert_eq!(found.handle, first.done.handle);
-    assert_eq!(found.bindings, first.bindings);
-    assert_eq!(member.list(b, &puts).unwrap_err(), MISSING_POWER.as_str());
-}
-
-#[test]
 fn a_taken_back_or_erased_secret_is_never_listed_as_kept() {
     use ValueState::*;
     let (home, owner) = home(None);
@@ -250,14 +238,6 @@ fn a_taken_back_or_erased_secret_is_never_listed_as_kept() {
         assert_eq!(rows.len(), 3);
         assert_eq!([kept, back, erased].map(|id| rows[&id].state), states);
     }
-}
-
-fn custody_counts(snap: &core_store::Snapshot) -> BTreeMap<SecretId, (ValueState, u32, usize)> {
-    snap.scan(&TABLE_CUSTODY, b"")
-        .into_iter()
-        .filter_map(|(_, row)| custody_record_of(&row))
-        .map(|rec| (rec.id, (rec.state, rec.reveals, rec.open_lends.len())))
-        .collect()
 }
 
 #[test]
@@ -290,11 +270,12 @@ fn the_list_writes_nothing_and_counts_no_reveal_or_lend() {
     // Settle the post-write feed cursor before comparing snapshots.
     home.passes(2);
     let before = home.stop().gate().store_snapshot();
-    let counts = custody_counts(&before);
-    assert_eq!(counts[&plain], (ValueState::Kept, 0, 0));
-    assert_eq!(counts[&busy], (ValueState::Kept, 1, 1));
     let delivered = || (sandbox.bytes().len(), recipient.bytes().len());
-    let taken = delivered();
+    assert_eq!(
+        delivered(),
+        (1, 1),
+        "the baseline lend and reveal reached their recipients"
+    );
 
     home.serve();
     let mut ws = Session::connect(&home, &owner);
@@ -303,6 +284,7 @@ fn the_list_writes_nothing_and_counts_no_reveal_or_lend() {
         assert_eq!(listed.len(), 2);
         for (id, n) in [(plain, 0), (busy, 1)] {
             let item = &listed[&id];
+            assert_eq!(item.state, ValueState::Kept);
             assert_eq!((item.reveals, item.open_lends), (n, n));
         }
     }
@@ -314,6 +296,5 @@ fn the_list_writes_nothing_and_counts_no_reveal_or_lend() {
         after.raw_rows().eq(before.raw_rows()),
         "secret.list changed stored rows"
     );
-    assert_eq!(custody_counts(&after), counts);
-    assert_eq!(delivered(), taken, "secret.list handed out bytes");
+    assert_eq!(delivered(), (1, 1), "secret.list handed out bytes");
 }

@@ -63,7 +63,7 @@ fn told(path: &Path, line: &str) -> String {
 }
 
 impl Home {
-    fn start(role: &str) -> Self {
+    fn start() -> Self {
         let mut home = Self::new();
         let bin = home.at(".oneiron/bin");
         let waiting = home.at(".oneiron/update-waiting");
@@ -75,7 +75,7 @@ impl Home {
             Command::new("sh").current_dir(&bin).args(["-c", install]),
             release("a").as_bytes(),
         ));
-        fs::write(waiting.join("oneiron"), release(role)).unwrap();
+        fs::write(waiting.join("oneiron"), release("exit")).unwrap();
         fs::write(waiting.join("version.json"), r#"{"version":"2"}"#).unwrap();
         home.start_a();
         // On a busy machine it may open its vault for longer than a caller waits in silence.
@@ -118,16 +118,26 @@ impl Home {
 
 #[test]
 fn update_exit_before_serving_restores_a() {
-    let mut home = Home::start("exit");
+    let mut home = Home::start();
     failed(home.press(1), &["has no listener"]);
     assert!(home.a.as_mut().unwrap().try_wait().unwrap().is_none());
     home.serves("engine_a");
 
     let installed = home.at(".oneiron/bin/oneiron");
     let inode = fs::metadata(&installed).unwrap().ino();
+    let key = door::OwnKey::of_kit(&home.at("kit")).unwrap();
+    let (name, proof) = door::fresh_proofs_as(&home.seats, &key, 1)
+        .unwrap()
+        .remove(0);
     let press = home.press(0);
     home.drained();
-    home.between("engine_a");
+    let read = json!({"verb":"people.read", "args":null, "call":name, "as":proof});
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| ask(&home.seats, "call", read));
+        home.between("engine_a");
+        let read = waiting.join().unwrap();
+        assert_eq!(read["answer"], "done", "{read}");
+    });
     failed(press, &["exit status: 4", "previous engine was restored"]);
     assert_eq!(fs::metadata(installed).unwrap().ino(), inode);
     assert!(home.at(".oneiron/update-waiting/oneiron").exists());
@@ -150,7 +160,7 @@ fn update_a_lost_answer_to_the_stop_restarts_a() {
         ("", "the door's answer is no JSON"),
         (refusal, "the durable stop failed"),
     ] {
-        let mut home = Home::start("exit");
+        let mut home = Home::start();
         let press = home.press_misled(|home, stop| {
             let answer = told(&home.owner, stop);
             assert!(answer.contains(r#""stopping":true"#), "{answer}");
@@ -164,7 +174,7 @@ fn update_a_lost_answer_to_the_stop_restarts_a() {
 /// A dies before it takes the stop, whose line stays in the kept listener's queue. The engine started again takes it
 #[test]
 fn update_a_stop_left_in_the_queue_does_not_stop_the_restarted_a() {
-    let mut home = Home::start("exit");
+    let mut home = Home::start();
     let press = home.press_misled(|home, stop| {
         let mut a = home.a.take().unwrap();
         a.kill().unwrap();
@@ -178,7 +188,7 @@ fn update_a_stop_left_in_the_queue_does_not_stop_the_restarted_a() {
 
 #[test]
 fn update_a_stop_a_never_heard_starts_no_second_engine() {
-    let mut home = Home::start("exit");
+    let mut home = Home::start();
     let error = failed(
         home.press_misled(|_, _| ""),
         &["could not serve", "still holds"],
@@ -186,25 +196,6 @@ fn update_a_stop_a_never_heard_starts_no_second_engine() {
     assert!(!error.contains("previous engine was restored"), "{error}");
     let serving = ask(&home.owner, "started_as", json!({}));
     assert_eq!(serving["pid"], home.a.as_ref().unwrap().id());
-    home.stop();
-}
-
-#[test]
-fn update_a_call_proved_to_a_is_answered_by_the_restored_a() {
-    let mut home = Home::start("exit");
-    let key = door::OwnKey::of_kit(&home.at("kit")).unwrap();
-    let mut proofs = door::fresh_proofs_as(&home.seats, &key, 1).unwrap();
-    let (name, proof) = proofs.remove(0);
-    let press = home.press(0);
-    home.drained();
-    let read = json!({"verb":"people.read", "args":null, "call":name, "as":proof});
-    thread::scope(|scope| {
-        let waiting = scope.spawn(|| ask(&home.seats, "call", read));
-        home.between("engine_a");
-        let read = waiting.join().unwrap();
-        assert_eq!(read["answer"], "done", "{read}");
-    });
-    assert!(!finish(press).status.success());
     home.stop();
 }
 

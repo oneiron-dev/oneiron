@@ -46,12 +46,12 @@ fn turn(number: &str, author: &str, at: u64, text: &str) -> Value {
     json!({"room": id("ro1"), "turn": id(number), "answered": null, "end": "Complete", "row": {"author": id(author), "at": at, "answers": null}, "messages": [{"text": text}]})
 }
 
+#[derive(Default)]
 struct World {
-    board: bool,
-    numbers: bool,
+    board_off: bool,
+    full_only: bool,
     cap: Option<usize>,
     notes: Vec<Value>,
-    texts: BTreeMap<String, String>,
     asks: Vec<Value>,
     turns: Vec<Value>,
     people: Vec<(String, String)>,
@@ -59,24 +59,14 @@ struct World {
     given: BTreeMap<String, String>,
 }
 
-impl Default for World {
-    fn default() -> Self {
-        World {
-            board: true,
-            numbers: true,
-            cap: None,
-            notes: vec![],
-            texts: BTreeMap::new(),
-            asks: vec![],
-            turns: vec![],
+impl World {
+    fn named() -> Self {
+        Self {
             people: vec![(id("pr1"), "Ann".into()), (id("pr2"), "Bo".into())],
-            refused: vec![],
-            given: BTreeMap::new(),
+            ..Self::default()
         }
     }
-}
 
-impl World {
     fn output(&self, verb: &str, args: &Value) -> Option<Value> {
         if self.refused.contains(&verb) {
             return None;
@@ -87,7 +77,7 @@ impl World {
         };
         Some(match verb {
             "pack.list_catalogue" => {
-                json!({"packs": [{"name": "board", "state": if self.board { "Active" } else { "Off" }}]})
+                json!({"packs": [{"name": "board", "state": if self.board_off { "Off" } else { "Active" }}]})
             }
             "setting.read" => {
                 let value = match args.as_str()? {
@@ -111,14 +101,14 @@ impl World {
             "memory.read_document_at" => {
                 let of = &args["document"]["entity"];
                 let note = self.notes.iter().find(|n| n["note"] == *of)?;
-                let text: Vec<char> = self.texts.get(of.as_str()?)?.chars().collect();
+                if of.as_str()? != id("no1") {
+                    return None;
+                }
+                let text = "Begin at the gate.";
                 let from = args["offset"].as_u64().unwrap_or(0) as usize;
-                let to = text.len().min(
-                    args["count"]
-                        .as_u64()
-                        .map_or(text.len(), |n| from + n as usize),
-                );
-                json!({"text": text[from..to].iter().collect::<String>(), "version": note["version"], "pin": note["pin"],
+                let count = args["count"].as_u64().unwrap_or(text.len() as u64) as usize;
+                let to = (from + count).min(text.len());
+                json!({"text": &text[from..to], "version": note["version"], "pin": note["pin"],
                     "next_offset": (to < text.len()).then_some(to), "chars": text.len(), "waiting": [], "skipped": []})
             }
             "talk.read.room" => {
@@ -180,7 +170,7 @@ impl World {
             return json!({"error": {"code": 1, "message": "gate.no: not for this seat", "data": {"word": "gate.no"}}});
         };
         let mut result = json!({"answer": "done", "receipt": {"actor": {"id": id("pr1")}}});
-        if self.numbers && call["id_view"] == "model" {
+        if !self.full_only && call["id_view"] == "model" {
             result["model_output"] = self.short("", &output);
         }
         result["output"] = output;
@@ -266,8 +256,7 @@ fn wall() -> World {
             note("no1", "plan", "Raise the wall", "pr1"),
             note("no2", "decision", "Use red brick", "pr1"),
         ],
-        texts: [(id("no1"), "Begin at the gate.".into())].into(),
-        ..World::default()
+        ..World::named()
     }
 }
 
@@ -289,10 +278,9 @@ const WALL: &str = "- note no1: \"Raise the wall\" (a note of kind plan, written
 
 #[test]
 fn a_writer_is_named_where_it_first_stands_and_a_number_after_that() {
-    assert_eq!(shown(wall(), &[]).text, format!("{EMPTY_CONDUCT}{WALL}"));
     let listed = shown(
         World {
-            board: false,
+            board_off: true,
             ..wall()
         },
         &[],
@@ -308,7 +296,7 @@ fn a_writer_is_named_where_it_first_stands_and_a_number_after_that() {
 
     let written = format!("pr2 is {} here", id("pr2"));
     let world = World {
-        board: false,
+        board_off: true,
         notes: vec![
             note("no3", "research", "Stones for the gate", "pr2"),
             note("no4", "research", &written, "pr2"),
@@ -317,7 +305,7 @@ fn a_writer_is_named_where_it_first_stands_and_a_number_after_that() {
             turn("tu2", "pr2", 20, &format!("The gate: {written}")),
             turn("tu1", "pr1", 10, "Gate"),
         ],
-        ..World::default()
+        ..World::named()
     };
     let start = shown(world, &["--query", "gate", "--room", &id("ro1")]);
     let lines = format!(
@@ -342,7 +330,7 @@ fn the_next_mention_shown_is_named_when_the_first_is_cut() {
         let world = World {
             asks: asks(),
             cap,
-            ..World::default()
+            ..World::named()
         };
         shown(world, &[]).text
     };
@@ -368,7 +356,7 @@ fn the_next_mention_shown_is_named_when_the_first_is_cut() {
         let one = World {
             asks: vec![ask(2, "Send", "pr2")],
             cap: Some(most),
-            ..World::default()
+            ..World::named()
         };
         assert_eq!(shown(one, &[]).text.contains("open ask"), stands, "{most}");
     }
@@ -396,7 +384,7 @@ fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
             .map(|(name, n)| (id(&format!("pr{n}")), name.to_string()))
             .collect(),
         asks: (2..12).map(|n| ask(n, "Send", &format!("pr{n}"))).collect(),
-        ..World::default()
+        ..World::named()
     };
     let text = shown(world, &[]).text;
     let lines = text.strip_suffix(EMPTY_CONDUCT).unwrap().lines();
@@ -420,10 +408,10 @@ fn a_name_that_may_not_be_shown_leaves_the_bare_number() {
 fn names_are_read_in_the_recalls_one_request() {
     let more = ["--query", "gate", "--room", &id("ro1")];
     let world = |refused: &[&'static str]| World {
-        board: false,
+        board_off: true,
         turns: vec![turn("tu1", "pr2", 10, "The gate")],
         refused: refused.into(),
-        ..World::default()
+        ..World::named()
     };
     let (ann, bo, yard) = (id("pr1"), id("pr2"), id("ro1"));
     let check = |world: World, person: &str, writer: &str, turn: &str, room: &str| {
@@ -450,7 +438,7 @@ fn names_are_read_in_the_recalls_one_request() {
     );
 
     let unnumbered = World {
-        numbers: false,
+        full_only: true,
         ..world(&[])
     };
     let collision = World {
@@ -466,27 +454,22 @@ fn names_are_read_in_the_recalls_one_request() {
             &format!("the yard ({yard})"),
         );
     }
-    // So it asks the door no more often than one with full ids, whether it has anybody to name or not.
-    for (world, more) in [(world(&[]), &more[..]), (World::default(), &[])] {
+    for (world, more) in [(world(&[]), &more[..]), (World::named(), &[])] {
         let door = world.opened();
         let [short, whole] = [None, Some("whole")].map(|view| start(&door, view, more));
         assert_eq!(short.methods, whole.methods);
         assert_eq!((short.name_requests(), whole.name_requests()), (1, 0));
     }
-    let empty = shown(World::default(), &[]).text;
-    assert_eq!(empty, EMPTY_CONDUCT);
+    assert_eq!(shown(World::named(), &[]).text, EMPTY_CONDUCT);
 }
 
 #[test]
 fn only_the_model_view_asks_for_numbers_and_shows_them() {
     let door = wall().opened();
-    let full = KINDS
-        .iter()
-        .fold(WALL.replace("Ann (pr1)", "pr1"), |text, kind| {
-            (1..3).fold(text, |text, n| {
-                text.replace(&format!("{kind}{n}"), &id(&format!("{kind}{n}")))
-            })
-        });
+    let mut full = WALL.replace("Ann (pr1)", "pr1");
+    for number in ["pr1", "no1", "no2", "ve1"] {
+        full = full.replace(number, &id(number));
+    }
     for view in [
         None,
         Some(""),

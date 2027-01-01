@@ -9,11 +9,16 @@ use host_node::outside::iroh::{
     IrohOptions, IrohPath, Judgement, Lane, Mesh, MeshConfig, Outcome, PathKind, Side,
     TransportIdentity, alpn, words,
 };
-use pack_notes::forms::{CreateArgs, Created, EditArgs, Edited, Overrides};
+use pack_notes::forms::{CreateArgs, Created, EditArgs, Edited};
 use pack_notes::{body, declaration, verbs};
-use proofs_host::{Build, Vault, owner_call};
+use proofs_host::{
+    Build, Vault, owner_call,
+    program::{note, read, wait_within},
+};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(30);
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.host.iroh"), &[b"home"]))
@@ -28,20 +33,6 @@ fn loopback() -> IrohOptions {
     IrohOptions {
         config,
         ..IrohOptions::default()
-    }
-}
-
-fn note(title: &str, text: &str) -> CreateArgs {
-    CreateArgs {
-        kind: "observation".into(),
-        title: title.into(),
-        text: text.into(),
-        tags: Vec::new(),
-        about: Vec::new(),
-        overrides: Overrides::default(),
-        source: core_rows::memory::Source::UserStated,
-        written_from: Vec::new(),
-        origin: None,
     }
 }
 
@@ -91,21 +82,15 @@ impl Pair {
         ib.add_peer(ia.ticket().expect("a's ticket"))
             .expect("b takes a's ticket");
         let (ma, mb) = (machine_of(&mut a), machine_of(&mut b));
-        let mut pair = Pair {
+        b.host().meet(ma);
+        Pair {
             a,
             b,
             ia,
             ib,
             ma,
             mb,
-        };
-        pair.meet();
-        pair
-    }
-
-    fn meet(&mut self) {
-        let ma = self.ma;
-        self.b.host().meet(ma);
+        }
     }
 
     fn turn(&mut self) {
@@ -120,27 +105,19 @@ impl Pair {
         let held = self.b.machine.a_stored_row_holds(text.as_bytes());
         self.b.reopen();
         self.b.host().follow_roster(Box::new(self.ib.clone()));
-        self.meet();
+        self.b.host().meet(self.ma);
         held
     }
 
     fn until_b_holds(&mut self, text: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
+        wait_within(WAIT, text, || {
             for _ in 0..15 {
                 self.turn();
             }
-            if self.b_holds(text) {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "b does not hold {text:?} within 30 s; a: {:?}; b: {:?}",
-                self.ia.receipts(),
-                self.ib.receipts()
-            );
-        }
+            self.b_holds(text).then_some(())
+        });
     }
+
     fn copied(&mut self, title: &str, text: &str) -> Id {
         let note = self.write(title, text);
         self.until_b_holds(text);
@@ -152,13 +129,12 @@ impl Pair {
             note,
             text: text.into(),
         };
-        let _: Edited = self.a.done_by(None, verbs::EDIT, &args, home());
+        let _: Edited = self.a.owner(verbs::EDIT, &args, home());
     }
 
     fn write(&mut self, title: &str, text: &str) -> Id {
-        let made: Created = self
-            .a
-            .done_by(None, verbs::CREATE, &note(title, text), home());
+        let args: CreateArgs = read(&note("observation", title, text, &[]));
+        let made: Created = self.a.owner(verbs::CREATE, &args, home());
         made.note
     }
 }
@@ -194,16 +170,11 @@ fn two_machines_of_one_vault_carry_notes_over_iroh_alone_and_both_receipts_say_d
         sent.interactive_frames_out > 0 && got.interactive_frames_in > 0,
         "the units crossed on the interactive lane: {sent:?} {got:?}"
     );
-}
 
-#[test]
-fn edits_made_while_a_machine_is_off_the_network_converge_when_it_comes_back() {
-    let mut pair = Pair::new();
-    let plan = pair.copied("Plan", "the plan, first draft");
     pair.ia.set_offline(true);
-    let changed = "the plan, second draft, written offline";
+    let changed = "lunch moved to two while offline";
     let new = "a note written while the machine was offline";
-    pair.edit(plan, changed);
+    pair.edit(note, changed);
     pair.write("Offline", new);
     for _ in 0..40 {
         pair.turn();
@@ -251,20 +222,14 @@ fn a_machine_removed_from_the_vault_is_cut_at_once_and_its_redial_is_refused() {
         "the turn after the removal's commit cuts b"
     );
     pair.write("After", "written after the removal");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !pair
-        .ia
-        .receipts()
-        .first()
-        .is_some_and(|r| r.outcome == Outcome::Refused(words::MACHINE_REVOKED.into()))
-    {
+    wait_within(WAIT, "revoked machine's redial refused", || {
         pair.turn();
-        assert!(
-            Instant::now() < deadline,
-            "b's redial is not refused within 30 s: {:?}",
-            pair.ia.receipts()
-        );
-    }
+        pair.ia
+            .receipts()
+            .first()
+            .filter(|r| r.outcome == Outcome::Refused(words::MACHINE_REVOKED.into()))
+            .map(|_| ())
+    });
     let on_b = pair.ib.receipts();
     assert!(
         on_b.iter()
@@ -289,9 +254,7 @@ fn a_machine_of_another_vault_is_refused_at_the_handshake_and_is_handed_nothing(
         "Owner Home: only this vault's machines read it",
     );
 
-    // A machine of another vault, whose own roster does not hold `a`, would never dial it: the honest path refuses
-    // first. So the dialer here is a rogue one: the other machine's real transport identity (derived from its own
-    // key, its binding validly signed) on a mesh whose judge admits everyone, and which holds `a`'s ticket.
+    // An honest dialer checks its own roster first. Admit every dial here to exercise the receiver's check.
     let mut other = notes_vault();
     let signer = other
         .host()
@@ -307,34 +270,18 @@ fn a_machine_of_another_vault_is_refused_at_the_handshake_and_is_handed_nothing(
     rogue.add_peer(pair.ia.ticket().unwrap()).unwrap();
     let (mo, ma) = (machine_of(&mut other), pair.ma);
     let everyone = BTreeSet::from([alpn::REPLICA.to_vec()]);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let refusal = wait_within(WAIT, "another vault's machine refused", || {
         rogue.follow(&mut |_, _| Judgement::Admitted(everyone.clone()));
         let _ = rogue.send(
             ma,
             vec![(Lane::Interactive, b"a frame of another vault".to_vec())],
         );
         pair.turn();
-        if pair
-            .ia
+        pair.ia
             .receipts()
-            .iter()
-            .any(|r| r.machine == Some(mo) && matches!(r.outcome, Outcome::Refused(_)))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the other vault's machine is not refused within 30 s: {:?}",
-            pair.ia.receipts()
-        );
-    }
-    let refusal = pair
-        .ia
-        .receipts()
-        .into_iter()
-        .find(|r| r.machine == Some(mo))
-        .unwrap();
+            .into_iter()
+            .find(|r| r.machine == Some(mo) && matches!(r.outcome, Outcome::Refused(_)))
+    });
     assert_eq!(refusal.side, Side::Accepted);
     assert_eq!(
         refusal.outcome,

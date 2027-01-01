@@ -89,6 +89,14 @@ fn a_caller_with_sight_but_no_artifacts_read_neither_sets_nor_probes_a_picture_f
     let who = home.by(&alice, "people.read", Value::Null);
     assert!(face_of(&who, &bob.id).is_none());
     assert!(face_of(&who, &scout.id).is_none());
+
+    let reader = home.person("Reader");
+    home.member(&reader);
+    output(set(&home, &alice, &picture));
+    let who = home.by(&reader, "people.read", Value::Null);
+    let face = visible(&home, &who, &alice.id, &picture);
+    let file = home.by(&reader, "artifacts.read", read_file(face));
+    assert_eq!(read::<Vec<u8>>(&file["bytes"]), bytes);
 }
 
 #[test]
@@ -172,22 +180,6 @@ fn a_face_set_to_a_held_file_leaves_the_persons_name_and_aliases_to_every_member
     let who = roster(&alice);
     check(&who, &bob, "Bob Still Free", &["Bob", "Bobby", "Rob"]);
     assert_eq!(face_of(&who, &bob.id), Some(&json!(7)));
-}
-
-#[test]
-fn one_who_may_read_the_file_still_sets_it_as_a_face() {
-    let (home, alice, bob) = members(&["artifacts"]);
-    let bytes = b"\x89PNG\r\n\x1a\nreadable face portrait bytes";
-    let picture = portrait(home.by(
-        &alice,
-        "artifacts.upload",
-        upload("readable.png", bytes, Value::Null),
-    ));
-    output(set(&home, &alice, &picture));
-    let who = home.by(&bob, "people.read", Value::Null);
-    let face = visible(&home, &who, &alice.id, &picture);
-    let file = home.by(&bob, "artifacts.read", read_file(face));
-    assert_eq!(read::<Vec<u8>>(&file["bytes"]), bytes);
 }
 
 #[test]

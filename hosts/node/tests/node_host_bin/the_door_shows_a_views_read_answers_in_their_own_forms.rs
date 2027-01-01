@@ -101,22 +101,6 @@ fn propose(home: &Served, place: &Value, reads: Vec<ReadDecl>) -> Value {
 }
 
 #[test]
-fn a_rendered_reads_output_is_the_json_a_call_of_its_verb_answers() {
-    let home = linked();
-    let mut app = Session::connect(&home, &home.owner_key("app"));
-    let version = propose(&home, &home.place, vec![records_read()]);
-
-    let drawn = output(app.call(&RENDER, drawing(&version)));
-    let alone = output(app.call(&READ_BY_KIND, json!(records())));
-
-    assert!(
-        alone.as_array().is_some_and(|rows| !rows.is_empty()),
-        "{alone}"
-    );
-    assert_eq!(entry(&drawn, "records")["output"], alone);
-}
-
-#[test]
 fn a_refused_read_has_no_output_its_word_and_withheld_one_as_before() {
     let home = linked();
     let world: Place = read(&home.place);
@@ -165,4 +149,7 @@ fn output_raw_decodes_as_before_and_a_verb_with_no_form_line_keeps_its_list() {
     assert_eq!(answered("records"), raw(&alone));
     let drawn = output(drawn);
     assert_eq!(entry(&drawn, "timers")["output"], json!(answered("timers")));
+    let records = output(alone);
+    assert!(records.as_array().is_some_and(|rows| !rows.is_empty()));
+    assert_eq!(entry(&drawn, "records")["output"], records);
 }

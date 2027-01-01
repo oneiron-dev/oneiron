@@ -40,12 +40,8 @@ impl WsClient {
         }
     }
 
-    fn done(&mut self, request: Value) -> Value {
-        output(self.ask(request))
-    }
-
     fn people(&mut self, place: &Value) -> Value {
-        self.done(json!({"verb": "people.read", "place": place, "args": null}))
+        output(self.ask(json!({"verb": "people.read", "place": place, "args": null})))
     }
 
     fn set(&mut self, args: Value) -> Value {
@@ -59,10 +55,9 @@ impl WsClient {
     }
 
     fn upload(&mut self, home: &Home, name: &str, bytes: &[u8]) -> Value {
-        portrait(
-            self.done(json!({"verb": "artifacts.upload", "place": home.place,
-                            "args": upload(name, bytes, Value::Null)})),
-        )
+        let args = upload(name, bytes, Value::Null);
+        let request = json!({"verb":"artifacts.upload", "place":home.place, "args":args});
+        portrait(output(self.ask(request)))
     }
 
     fn check_picture(
@@ -146,47 +141,26 @@ fn a_person_sets_a_picture_as_their_face_and_another_member_reads_its_bytes_at_t
     ] {
         assert_eq!(word(&guest.read(place, &picture)), reason);
     }
-    writer.close();
-    reader.close();
     guest.close();
-}
 
-#[test]
-fn the_person_behind_a_companion_sets_its_face_and_a_member_neither_behind_it_nor_an_owner_is_refused_by_the_renames_word()
- {
-    let (home, alice, bob) = members(&["artifacts"]);
     let pip = pip(&home, &alice);
-    let mut behind = WsClient::connect(&home, &alice);
-    let mut member = WsClient::connect(&home, &bob);
     let mut owner = WsClient::connect(&home, &home.owner_key("owner-ws"));
-    let bytes = b"\x89PNG\r\n\x1a\npip companion portrait";
-    let picture = behind.upload(&home, "pip.png", bytes);
-    behind.set_directly(json!({"person": pip.id, "face": picture}));
-    member.check_picture(&home, &pip, &picture, "pip.png", bytes);
+    let pip_bytes = b"\x89PNG\r\n\x1a\npip companion portrait";
+    let portrait = writer.upload(&home, "pip.png", pip_bytes);
+    writer.set_directly(json!({"person": pip.id, "face": portrait}));
+    reader.check_picture(&home, &pip, &portrait, "pip.png", pip_bytes);
 
-    let rename = member
+    let rename = reader
         .ask(json!({"verb": "people.rename", "args": {"person": pip.id, "label": "Hijacked"}}));
     assert_eq!(word(&rename), "grant.missing_power");
-    for face in [json!(9), picture, Value::Null] {
-        let refused = member.set(json!({"person": pip.id, "face": face}));
+    for face in [json!(9), portrait, Value::Null] {
+        let refused = reader.set(json!({"person": pip.id, "face": face}));
         assert_eq!(word(&refused), word(&rename));
     }
     output(owner.set(json!({"person": pip.id, "face": null})));
-    assert!(face_of(&member.people(&home.place), &pip.id).is_none());
-    behind.close();
-    member.close();
+    assert!(face_of(&reader.people(&home.place), &pip.id).is_none());
     owner.close();
-}
-
-#[test]
-fn an_erased_face_file_leaves_people_read_answering_with_no_face() {
-    let (home, alice, bob) = members(&["artifacts"]);
-    let mut writer = WsClient::connect(&home, &alice);
-    let mut reader = WsClient::connect(&home, &bob);
-    let bytes = b"\x89PNG\r\n\x1a\nerase me";
-    let picture = writer.upload(&home, "gone.png", bytes);
-    writer.set_directly(json!({"face": picture}));
-    reader.check_picture(&home, &alice, &picture, "gone.png", bytes);
+    reader.check_picture(&home, &alice, &picture, "alice.png", bytes);
 
     home.owner_at(&home.place, "memory.erase", artifact(&picture["file"]));
     let who = reader.people(&home.place);
@@ -195,6 +169,7 @@ fn an_erased_face_file_leaves_people_read_answering_with_no_face() {
     writer.close();
     reader.close();
 }
+
 #[test]
 fn a_face_kept_as_a_number_before_reads_as_that_number() {
     let mut home = Home::with(&[]);

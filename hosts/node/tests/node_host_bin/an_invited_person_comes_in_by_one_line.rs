@@ -5,13 +5,13 @@ use core_gate::core_body::part_b::people;
 use core_gate::open::Start;
 use core_gate::types::{CallId, CallReq};
 use core_pack_api::ActInput;
-use core_people::{InvitationId, PersonId, Presented};
+use core_people::{PersonId, Presented};
 use core_vault::ActBody;
 use host_node::door::{
     INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, InviteLine, OwnKey,
     TURN_TRACE_VAR, join_by_invite_line, ws_client,
 };
-use proofs_host::program::{Home, fed, program_is, said, text, word};
+use proofs_host::program::{Home, fed, program_is, read, said, text, word};
 use proofs_host::{decode, done, seats::Served};
 use serde_json::{Value, json};
 use std::io::BufReader;
@@ -92,10 +92,7 @@ fn an_invited_person_comes_in_by_the_line_over_the_outside_door_in_a_rooted_vaul
         invited.get("invite_address_missing").is_none(),
         "known address must not carry missing-address word: {invited}"
     );
-    let line = invited["invite_line"]
-        .as_str()
-        .expect("invite_line beside invite answer")
-        .to_owned();
+    let line = text(&invited["invite_line"]);
     assert!(line.starts_with(INVITE_LINE_PREFIX));
     assert!(!line.contains('\n') && !line.contains(' '));
 
@@ -131,29 +128,65 @@ fn an_invited_person_comes_in_by_the_line_over_the_outside_door_in_a_rooted_vaul
     let _ = wire.close();
 
     let before = roster_count(&home);
-    let repeat_err = join_by_invite_line(&line, &bob_keys, None)
+    let repeat_err = join_by_invite_line(line, &bob_keys, None)
         .expect_err("repeat of same line with same key folder must not admit twice");
     assert_eq!(repeat_err.word(), "people.invitation_closed");
     assert_eq!(roster_count(&home), before);
 }
 
+fn wrong_secret(parsed: &InviteLine) -> String {
+    let mut wrong_secret = *parsed.secret();
+    wrong_secret[0] ^= 0xff;
+    InviteLine::new(
+        parsed.address().map(str::to_owned),
+        parsed.vault(),
+        parsed.machine(),
+        parsed.invitation(),
+        wrong_secret,
+    )
+    .encode()
+}
+
 #[test]
-fn the_same_line_again_or_after_a_withdraw_or_its_end_lets_nobody_new_in() {
-    let (home, _) = advertised();
+fn only_a_live_invitation_with_the_right_secret_lets_one_person_in() {
+    let (home, ws_addr) = advertised();
     let initial_roster = roster_count(&home);
 
-    let first = invite_by_link(&home, "Bob", DAY_MS);
-    let first_line = text(&first["invite_line"]);
-    let joined = join_by_invite_line(first_line, &home.file("bob-1"), None).unwrap();
-    assert_eq!(json!(joined.person), first["output"]["person"]);
+    let invited = invite_by_link(&home, "Eve", DAY_MS);
+    let right_line = text(&invited["invite_line"]);
+    let parsed = InviteLine::parse(right_line).expect("parse right line");
+    let wrong_line = wrong_secret(&parsed);
+
+    let wrong_keys = home.file("eve-wrong");
+    let err = join_by_invite_line(&wrong_line, &wrong_keys, None)
+        .expect_err("wrong secret must be refused");
+    assert_eq!(err.word(), "people.invitation_secret_wrong");
+    assert_eq!(roster_count(&home), initial_roster);
+
+    let eve_keys = home.file("eve-right");
+    let joined = join_by_invite_line(right_line, &eve_keys, None)
+        .expect("right line still comes in after wrong secret");
+    assert_eq!(json!(joined.person), invited["output"]["person"]);
     assert_eq!(roster_count(&home), initial_roster + 1);
+
+    let eve_key = OwnKey::open(&eve_keys).expect("eve key");
+    let mut wire = connect_outside_door(&ws_addr, &eve_key);
+    set_own_face(
+        &mut wire,
+        &eve_key,
+        1,
+        "eve-face",
+        4,
+        invited["output"]["person"].clone(),
+    );
+    let _ = wire.close();
 
     let closed = |line: &str, keys: &str| {
         let error = join_by_invite_line(line, &home.file(keys), None).unwrap_err();
         assert_eq!(error.word(), "people.invitation_closed");
         assert_eq!(roster_count(&home), initial_roster + 1);
     };
-    closed(first_line, "bob-2");
+    closed(right_line, "eve-2");
     let withdrawn = invite_by_link(&home, "Carol", DAY_MS);
     home.owner(
         "people.withdraw_invitation",
@@ -183,50 +216,6 @@ fn the_same_line_again_or_after_a_withdraw_or_its_end_lets_nobody_new_in() {
     assert_eq!(err_bad.word(), INVITE_LINE_UNREADABLE);
     assert!(!bad_keys.exists(), "unreadable line must not create a key");
     assert_eq!(roster_count(&home), initial_roster + 1);
-}
-
-#[test]
-fn a_wrong_secret_is_refused_and_the_right_line_still_comes_in() {
-    let (home, ws_addr) = advertised();
-    let initial_roster = roster_count(&home);
-
-    let invited = invite_by_link(&home, "Eve", DAY_MS);
-    let right_line = invited["invite_line"].as_str().expect("right line");
-    let parsed = InviteLine::parse(right_line).expect("parse right line");
-    let mut wrong_secret = *parsed.secret();
-    wrong_secret[0] ^= 0xff;
-    let wrong_line = InviteLine::new(
-        parsed.address().map(str::to_owned),
-        parsed.vault(),
-        parsed.machine(),
-        parsed.invitation(),
-        wrong_secret,
-    )
-    .encode();
-
-    let wrong_keys = home.file("eve-wrong");
-    let err = join_by_invite_line(&wrong_line, &wrong_keys, None)
-        .expect_err("wrong secret must be refused");
-    assert_eq!(err.word(), "people.invitation_secret_wrong");
-    assert_eq!(roster_count(&home), initial_roster);
-
-    let eve_keys = home.file("eve-right");
-    let joined = join_by_invite_line(right_line, &eve_keys, None)
-        .expect("right line still comes in after wrong secret");
-    assert_eq!(json!(joined.person), invited["output"]["person"]);
-    assert_eq!(roster_count(&home), initial_roster + 1);
-
-    let eve_key = OwnKey::open(&eve_keys).expect("eve key");
-    let mut wire = connect_outside_door(&ws_addr, &eve_key);
-    set_own_face(
-        &mut wire,
-        &eve_key,
-        1,
-        "eve-face",
-        4,
-        invited["output"]["person"].clone(),
-    );
-    let _ = wire.close();
 }
 
 #[test]
@@ -261,11 +250,9 @@ fn a_key_for_nobody_reaches_only_its_own_invitations_accept() {
     }
 
     let frank = invite_by_link(&home, "Frank", DAY_MS);
-    let frank_line = InviteLine::parse(frank["invite_line"].as_str().expect("frank line"))
-        .expect("parse frank line");
+    let frank_line = InviteLine::parse(text(&frank["invite_line"])).unwrap();
     let grace = invite_by_link(&home, "Grace", DAY_MS);
-    let grace_inv: InvitationId =
-        serde_json::from_value(grace["output"]["invitation"].clone()).expect("grace inv id");
+    let grace_inv: core_people::InvitationId = read(&grace["output"]["invitation"]);
 
     let mut wire = connect_as_invitee(&ws_addr, &stranger_key, &frank_line);
 
@@ -329,11 +316,8 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     });
     let first_reply = home.ask("call", invite_params.clone());
     assert_eq!(first_reply["result"]["answer"], "done", "{first_reply}");
-    let line = first_reply["result"]["invite_line"]
-        .as_str()
-        .expect("invite_line on first answer")
-        .to_owned();
-    let parsed = InviteLine::parse(&line).expect("parse invite line");
+    let line = text(&first_reply["result"]["invite_line"]);
+    let parsed = InviteLine::parse(line).unwrap();
     let secret = *parsed.secret();
     let secret_hex = core_base::hex::encode(&secret);
     let secret_hex_upper = secret_hex.to_ascii_uppercase();
@@ -385,7 +369,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
 
     home.open();
     let heidi_keys = home.file("heidi-keys");
-    let joined = join_by_invite_line(&line, &heidi_keys, Some(&home.ws_door())).unwrap();
+    let joined = join_by_invite_line(line, &heidi_keys, Some(&home.ws_door())).unwrap();
     assert_eq!(
         json!(joined.person),
         first_reply["result"]["output"]["person"]
@@ -410,16 +394,13 @@ fn with_no_address_known_the_answer_says_so_and_the_join_with_an_address_beside_
         invited["invite_address_missing"], INVITE_ADDRESS_MISSING,
         "answer must say no address is known by word: {invited}"
     );
-    let line = invited["invite_line"]
-        .as_str()
-        .expect("invite_line still handed")
-        .to_owned();
-    let parsed = InviteLine::parse(&line).expect("parse no-address line");
+    let line = text(&invited["invite_line"]);
+    let parsed = InviteLine::parse(line).unwrap();
     assert_eq!(parsed.address(), None, "line must carry no address");
 
     let ivan_keys = home.file("ivan-keys");
     let missing =
-        join_by_invite_line(&line, &ivan_keys, None).expect_err("join without address refuses");
+        join_by_invite_line(line, &ivan_keys, None).expect_err("join without address refuses");
     assert_eq!(missing.word(), INVITE_ADDRESS_MISSING);
     assert!(
         !ivan_keys.exists(),
@@ -431,7 +412,7 @@ fn with_no_address_known_the_answer_says_so_and_the_join_with_an_address_beside_
         .program()
         .arg("join")
         .arg(&ivan_keys)
-        .arg(&line)
+        .arg(line)
         .arg("--address")
         .arg(&ws_addr)
         .output()
@@ -463,15 +444,9 @@ fn assert_repeat_after_lost_answer_ends_closed(
         json!({"verb":"people.accept_invite", "step":"prepare", "invitation":parsed.invitation()});
     let prep_reply = ws_call(&mut wire_late_land, &bob_key, 1, &prep_req);
     assert_eq!(prep_reply["result"]["answer"], "prepared", "{prep_reply}");
-    assert_eq!(
-        prep_reply["result"]["rooted"],
-        json!(expected_rooted),
-        "{prep_reply}"
-    );
+    assert_eq!(prep_reply["result"]["rooted"], expected_rooted);
     let late_signed_act_raw = if expected_rooted {
-        let hex_body = prep_reply["result"]["act_body_raw"]
-            .as_str()
-            .expect("rooted prepare returns act_body_raw");
+        let hex_body = text(&prep_reply["result"]["act_body_raw"]);
         let raw_body = core_base::hex::decode_vec_any_case(hex_body).expect("act_body_raw hex");
         let body: ActBody = postcard::from_bytes(&raw_body).expect("ActBody decodes");
         let signed = bob_key
@@ -529,16 +504,7 @@ fn assert_repeat_after_lost_answer_ends_closed(
     let _ = wire_late_land.close();
 
     // A different secret must still fail authentication.
-    let mut wrong_secret = *parsed.secret();
-    wrong_secret[0] ^= 0xff;
-    let wrong_line = InviteLine::new(
-        parsed.address().map(str::to_owned),
-        parsed.vault(),
-        parsed.machine(),
-        parsed.invitation(),
-        wrong_secret,
-    )
-    .encode();
+    let wrong_line = wrong_secret(&parsed);
     let wrong_err = join_by_invite_line(&wrong_line, keys_folder, Some(ws_addr))
         .expect_err("already-bound key with wrong secret must refuse");
     assert_eq!(
@@ -584,15 +550,10 @@ fn a_join_told_again_after_a_lost_answer_in_a_rooted_vault_ends_by_the_closed_wo
 
     let invited = invite_by_link(&home, "Bob", DAY_MS);
     assert_eq!(invited["answer"], "done");
-    let expected_person: PersonId =
-        serde_json::from_value(invited["output"]["person"].clone()).expect("invited PersonId");
-    let line = invited["invite_line"]
-        .as_str()
-        .expect("invite_line beside invite answer")
-        .to_owned();
-
+    let expected_person = read(&invited["output"]["person"]);
+    let line = text(&invited["invite_line"]);
     let bob_keys = home.file("bob-keys");
-    assert_repeat_after_lost_answer_ends_closed(&ws_addr, &line, &bob_keys, expected_person, true);
+    assert_repeat_after_lost_answer_ends_closed(&ws_addr, line, &bob_keys, expected_person, true);
     assert_eq!(
         roster_count(&home),
         initial_roster + 1,

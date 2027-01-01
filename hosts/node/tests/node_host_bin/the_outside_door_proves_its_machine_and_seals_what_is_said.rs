@@ -1,7 +1,7 @@
 //! End-to-end proofs of row `the-outside-door-proves-its-machine-and-seals-what-is-said` over the
 //! live outside WebSocket door on a TCP place.
 
-use core_base::fingerprint::{Id, Purpose};
+use core_base::fingerprint::Id;
 use core_gate::open::Start;
 use core_gate::types::CallId;
 use core_machine::{KEY_WS_PLAIN_BEYOND_LOOPBACK, MachineId, PURPOSE_WS_DOOR_PROOF};
@@ -15,7 +15,7 @@ use host_node::door::ws_client::{
 use host_node::door::{
     INVITE_PROOF_HEADER, InviteLine, OwnKey, REFUSAL_HEADER, join_by_invite_line,
 };
-use proofs_host::program::{Home, PATIENCE, Seat, output, word};
+use proofs_host::program::{Home, PATIENCE, Seat, output, text, word};
 use proofs_host::seats::Served;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
@@ -24,8 +24,8 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::HandshakeError;
@@ -100,16 +100,8 @@ fn ephemeral_tls_server_config() -> Arc<ServerConfig> {
 
 fn accept_tls_server(
     mut stream: TcpStream,
-    config: Arc<ServerConfig>,
 ) -> (StreamOwned<ServerConnection, TcpStream>, ChannelBinding) {
-    stream.set_nodelay(true).unwrap();
-    stream
-        .set_read_timeout(Some(IO_TIMEOUT))
-        .expect("read timeout");
-    stream
-        .set_write_timeout(Some(IO_TIMEOUT))
-        .expect("write timeout");
-    let mut conn = ServerConnection::new(config).expect("server conn");
+    let mut conn = ServerConnection::new(ephemeral_tls_server_config()).expect("server conn");
     while conn.is_handshaking() {
         conn.complete_io(&mut stream).expect("server TLS handshake");
     }
@@ -117,68 +109,139 @@ fn accept_tls_server(
     (StreamOwned::new(conn, stream), binding)
 }
 
+type SealedWire = Wire<SealedStream<TcpStream>>;
+
+fn sealed(addr: &str, machine: Id, key: &OwnKey) -> io::Result<SealedWire> {
+    let uri = format!("wss://{addr}/door");
+    Wire::connect_sealed_with_beat(addr, Some(IO_TIMEOUT), &uri, None, machine, key, None, None)
+}
+
+fn challenge(greeting: &SealedGreeting, binding: &ChannelBinding) -> Challenge {
+    Challenge {
+        vault: greeting.vault,
+        machine: greeting.machine,
+        nonce: binding.challenge_nonce(&greeting.salt),
+        at: greeting.at,
+    }
+}
+
+fn sealed_upgrade(
+    stream: &mut impl Write,
+    addr: &str,
+    key: &OwnKey,
+    invite: Option<&InviteLine>,
+    challenge: &Challenge,
+    binding: &ChannelBinding,
+) {
+    let (header, bytes) = match invite {
+        Some(line) => {
+            let invitation = line.invitation();
+            let proof = host_node::door::invite::InviteeProof {
+                invitation,
+                secret: *line.secret(),
+                key: key.public(),
+                signature: key
+                    .prove_invitee_sealed(challenge, &invitation, binding)
+                    .unwrap(),
+            };
+            (INVITE_PROOF_HEADER, serde_json::to_vec(&proof).unwrap())
+        }
+        None => {
+            let proof = key.prove_sealed(challenge, binding).unwrap();
+            ("X-Oneiron-Proof", serde_json::to_vec(&proof).unwrap())
+        }
+    };
+    write_upgrade(
+        stream,
+        addr,
+        Some((header, &core_base::hex::encode(&bytes))),
+    );
+}
+
 fn read_own<S: Read + Write>(wire: &mut Wire<S>, seat: &Seat, call: &str) {
     let req = json!({"verb":"people.read_own", "args":null, "call":call});
     assert_eq!(output(ws_call(wire, &seat.key(), 1, &req)), seat.id);
 }
 
-#[derive(Clone, Copy)]
-enum RelayGreetingMode {
+#[derive(Clone, Copy, Debug)]
+enum Relay {
     SignWithRelayKey,
+    OtherMachine,
     ForwardDoorGreetingVerbatim,
+    ForwardUpgrade,
+    Plain,
 }
 
-fn run_refused_relay_once(
+fn forward_upgrade(
+    client: &mut (impl Read + Write),
+    door: &mut SealedStream<TcpStream>,
+) -> Vec<u8> {
+    door.write_all(&read_http_head(client)).unwrap();
+    door.flush().unwrap();
+    let response = read_http_response(door);
+    let _ = client.write_all(&response).and_then(|()| client.flush());
+    response
+}
+
+fn relay(
     door_addr: String,
-    mode: RelayGreetingMode,
-) -> (String, thread::JoinHandle<Vec<u8>>) {
+    mode: Relay,
+) -> (String, thread::JoinHandle<(Vec<u8>, ChannelBinding)>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind relay");
     let relay_addr = listener.local_addr().expect("relay addr").to_string();
-    let relay_tls = ephemeral_tls_server_config();
 
     let handle = thread::spawn(move || {
-        let (client_tcp, _) = listener.accept().expect("relay accepts client");
-        let (mut client_tls, client_binding) = accept_tls_server(client_tcp, relay_tls);
-
+        let (mut client_tcp, _) = listener.accept().unwrap();
+        client_tcp.set_nodelay(true).unwrap();
+        client_tcp.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        client_tcp.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
         let (mut door_tls, door_binding) =
             SealedStream::connect_tcp(&door_addr, Some(IO_TIMEOUT)).expect("relay connects door");
-        assert_ne!(
-            client_binding, door_binding,
-            "two independent TLS 1.3 channels must have distinct channel bindings"
-        );
         let door_greeting_bytes = read_greeting_line(&mut door_tls);
         let door_greeting: SealedGreeting =
             serde_json::from_slice(&door_greeting_bytes).expect("parse door greeting");
 
+        if matches!(mode, Relay::Plain) {
+            let plain = challenge(&door_greeting, &door_binding);
+            writeln!(client_tcp, "{}", serde_json::to_string(&plain).unwrap()).unwrap();
+            client_tcp.flush().unwrap();
+            let response = forward_upgrade(&mut client_tcp, &mut door_tls);
+            let _ = client_tcp.shutdown(Shutdown::Both);
+            return (response, door_binding);
+        }
+        let (mut client_tls, client_binding) = accept_tls_server(client_tcp);
+        assert_ne!(client_binding, door_binding, "independent channel bindings");
         let sent_to_caller = match mode {
-            RelayGreetingMode::SignWithRelayKey => {
+            Relay::SignWithRelayKey | Relay::OtherMachine => {
                 let mut relay_ks = Keystore::in_memory();
                 let relay_h = relay_ks.generate();
                 let relay_pub = relay_ks.public(&relay_h).expect("relay public key");
-                assert_ne!(
-                    MachineId::of_key(&relay_pub).0,
-                    door_greeting.machine,
-                    "relay key must differ from door machine id"
-                );
+                let relay_machine = MachineId::of_key(&relay_pub).0;
+                assert_ne!(relay_machine, door_greeting.machine);
+                let machine = match mode {
+                    Relay::OtherMachine => relay_machine,
+                    _ => door_greeting.machine,
+                };
                 let msg = door_proof_message(
                     SEALED_GREETING_VERSION,
                     &client_binding,
                     &door_greeting.salt,
                     door_greeting.vault,
-                    door_greeting.machine,
+                    machine,
                     door_greeting.at,
                 );
                 let sig = relay_ks
                     .sign(&relay_h, PURPOSE_WS_DOOR_PROOF, &msg)
                     .expect("relay signs forged greeting");
                 let forged = SealedGreeting {
+                    machine,
                     door_key: relay_pub,
                     door_signature: sig,
                     ..door_greeting
                 };
                 format!("{}\n", serde_json::to_string(&forged).expect("json")).into_bytes()
             }
-            RelayGreetingMode::ForwardDoorGreetingVerbatim => door_greeting_bytes,
+            _ => door_greeting_bytes,
         };
 
         client_tls
@@ -186,10 +249,11 @@ fn run_refused_relay_once(
             .expect("relay writes greeting");
         client_tls.flush().expect("relay flushes greeting");
 
-        // Capture every decrypted byte the caller sends (must be 0 bytes: caller refuses first).
-        let received_from_caller = read_until_eof_or_close(&mut client_tls);
-        drop(door_tls);
-        received_from_caller
+        let response = match mode {
+            Relay::ForwardUpgrade => forward_upgrade(&mut client_tls, &mut door_tls),
+            _ => read_until_eof_or_close(&mut client_tls),
+        };
+        (response, door_binding)
     });
 
     (relay_addr, handle)
@@ -204,49 +268,40 @@ fn a_relay_with_keys_of_its_own_is_refused_by_the_caller_and_gets_no_proof_or_se
     let mia_key = mia.key();
 
     let invited = invite_by_link(&home, "Bob", DAY_MS);
-    let bob_line = invited["invite_line"].as_str().expect("bob invite line");
+    let bob_line = text(&invited["invite_line"]);
     let bob_parsed = InviteLine::parse(bob_line).expect("parse bob line");
-    let bob_secret = *bob_parsed.secret();
-    let bob_secret_hex = core_base::hex::encode(&bob_secret);
     let initial_roster = roster_count(&home);
+    assert_eq!(bob_parsed.machine(), door_machine);
+
+    let other = Home::of_its_own(&[]);
+    let addr = bind_beyond_loopback(&other);
+    assert_ne!(door_machine, other.machine_id());
+    let before = roster_count(&other);
+    let err = join_by_invite_line(bob_line, &home.file("bob-other"), Some(&addr)).unwrap_err();
+    assert_eq!(err.word(), WS_DOOR_MACHINE_MISMATCH);
+    assert_eq!(roster_count(&other), before);
+    assert_eq!(roster_count(&home), initial_roster);
+    drop(other);
 
     for mode in [
-        RelayGreetingMode::SignWithRelayKey,
-        RelayGreetingMode::ForwardDoorGreetingVerbatim,
+        Relay::SignWithRelayKey,
+        Relay::ForwardDoorGreetingVerbatim,
+        Relay::OtherMachine,
     ] {
-        let (relay_addr, relay_done) = run_refused_relay_once(door_addr.clone(), mode);
-        let uri = format!("wss://{relay_addr}/door");
-        let err = match Wire::connect_sealed_with_beat(
-            &relay_addr,
-            Some(IO_TIMEOUT),
-            &uri,
-            None,
-            door_machine,
-            &mia_key,
-            None,
-            None,
-        ) {
-            Ok(_) => panic!("standing caller must refuse relayed door"),
-            Err(err) => err,
-        };
-        assert_eq!(
-            refusal_word(&err),
-            Some(WS_DOOR_MACHINE_MISMATCH),
-            "expected closed mismatch word, got {err}"
-        );
-        let captured = relay_done.join().expect("relay thread");
+        let (relay_addr, relay_done) = relay(door_addr.clone(), mode);
+        let err = sealed(&relay_addr, door_machine, &mia_key)
+            .err()
+            .expect("standing caller refused");
+        assert_eq!(refusal_word(&err), Some(WS_DOOR_MACHINE_MISMATCH), "{err}");
+        let (captured, _) = relay_done.join().expect("relay thread");
         assert!(
             captured.is_empty(),
             "relay received {} bytes from standing caller before refusal: {captured:?}",
             captured.len()
         );
         assert!(!holds(&captured, b"X-Oneiron-Proof"));
-
-        let (relay_addr, relay_done) = run_refused_relay_once(door_addr.clone(), mode);
-        let bob_keys = home.file(match mode {
-            RelayGreetingMode::SignWithRelayKey => "bob-relay-own",
-            RelayGreetingMode::ForwardDoorGreetingVerbatim => "bob-relay-fwd",
-        });
+        let (relay_addr, relay_done) = relay(door_addr.clone(), mode);
+        let bob_keys = home.file(format!("bob-{mode:?}").as_str());
         let inv_err = join_by_invite_line(bob_line, &bob_keys, Some(&relay_addr))
             .expect_err("invitee must refuse relayed door");
         assert_eq!(
@@ -254,136 +309,44 @@ fn a_relay_with_keys_of_its_own_is_refused_by_the_caller_and_gets_no_proof_or_se
             WS_DOOR_MACHINE_MISMATCH,
             "expected closed mismatch word, got {inv_err}"
         );
-        let captured = relay_done.join().expect("relay thread");
+        let (captured, _) = relay_done.join().expect("relay thread");
         assert!(
             captured.is_empty(),
             "relay received {} bytes from invitee before refusal: {captured:?}",
             captured.len()
         );
-        assert!(!holds(&captured, &bob_secret));
-        assert!(!holds(&captured, bob_secret_hex.as_bytes()));
+        assert!(!holds(&captured, bob_parsed.secret()));
+        assert!(!holds(
+            &captured,
+            core_base::hex::encode(bob_parsed.secret()).as_bytes()
+        ));
         assert!(!holds(&captured, INVITE_PROOF_HEADER.as_bytes()));
         assert_eq!(roster_count(&home), initial_roster, "door admitted nobody");
     }
-}
 
-fn run_forwarding_relay_once(door_addr: String) -> (String, thread::JoinHandle<Vec<u8>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind relay");
-    let relay_addr = listener.local_addr().expect("relay addr").to_string();
-    let relay_tls = ephemeral_tls_server_config();
-
-    let handle = thread::spawn(move || {
-        let (client_tcp, _) = listener.accept().expect("relay accepts client");
-        let (mut client_tls, client_binding) = accept_tls_server(client_tcp, relay_tls);
-
-        let (mut door_tls, door_binding) =
-            SealedStream::connect_tcp(&door_addr, Some(IO_TIMEOUT)).expect("relay connects door");
-        assert_ne!(client_binding, door_binding);
-
-        let greeting_bytes = read_greeting_line(&mut door_tls);
-        client_tls
-            .write_all(&greeting_bytes)
-            .expect("relay writes greeting to client");
-        client_tls.flush().expect("relay flushes greeting");
-
-        let upgrade_req = read_http_head(&mut client_tls);
-        door_tls
-            .write_all(&upgrade_req)
-            .expect("relay forwards upgrade to door");
-        door_tls.flush().expect("relay flushes upgrade");
-
-        let door_resp = read_http_response(&mut door_tls);
-        let _ = client_tls.write_all(&door_resp);
-        let _ = client_tls.flush();
-        door_resp
-    });
-
-    (relay_addr, handle)
-}
-
-#[test]
-fn a_relayed_caller_that_skips_the_doors_proof_admits_nobody() {
-    let home = rooted_home();
-    let door_addr = bind_beyond_loopback(&home);
-    let mia = member(&home, &["memory.read"]);
-    let mia_key = mia.key();
-
-    let invited = invite_by_link(&home, "Bob", DAY_MS);
-    let bob_line = InviteLine::parse(invited["invite_line"].as_str().expect("bob line"))
-        .expect("parse bob line");
-    let initial_roster = roster_count(&home);
-
-    {
-        let (relay_addr, relay_done) = run_forwarding_relay_once(door_addr.clone());
-        let (mut tls, binding_1) = SealedStream::connect_tcp(&relay_addr, Some(IO_TIMEOUT))
-            .expect("client connects relay");
-        let greeting_bytes = read_greeting_line(&mut tls);
-        let greeting: SealedGreeting =
-            serde_json::from_slice(&greeting_bytes).expect("parse greeting");
-
-        // Skip Check 2 deliberately; derive challenge from C1's channel binding and sign it.
-        let challenge_c1 = Challenge {
-            vault: greeting.vault,
-            machine: greeting.machine,
-            nonce: binding_1.challenge_nonce(&greeting.salt),
-            at: greeting.at,
-        };
-        let caller = mia_key
-            .prove_sealed(&challenge_c1, &binding_1)
-            .expect("mia signs C1 sealed challenge");
-        let proof_hex = core_base::hex::encode(&serde_json::to_vec(&caller).expect("caller json"));
-        write_upgrade(&mut tls, &relay_addr, Some(("X-Oneiron-Proof", &proof_hex)));
-        let _ = read_until_eof_or_close(&mut tls);
-
-        let door_resp = relay_done.join().expect("relay thread");
-        unauthorized(&door_resp);
-    }
-
-    {
-        let (relay_addr, relay_done) = run_forwarding_relay_once(door_addr.clone());
-        let bob_keys = home.file("bob-skip-check2");
-        let bob_key = OwnKey::make(&bob_keys).expect("bob key");
-        let (mut tls, binding_1) = SealedStream::connect_tcp(&relay_addr, Some(IO_TIMEOUT))
-            .expect("invitee connects relay");
-        let greeting_bytes = read_greeting_line(&mut tls);
-        let greeting: SealedGreeting =
-            serde_json::from_slice(&greeting_bytes).expect("parse greeting");
-
-        let challenge_c1 = Challenge {
-            vault: greeting.vault,
-            machine: greeting.machine,
-            nonce: binding_1.challenge_nonce(&greeting.salt),
-            at: greeting.at,
-        };
-        let signature = bob_key
-            .prove_invitee_sealed(&challenge_c1, &bob_line.invitation(), &binding_1)
-            .expect("bob signs C1 sealed invitee challenge");
-        let proof = host_node::door::invite::InviteeProof {
-            invitation: bob_line.invitation(),
-            secret: *bob_line.secret(),
-            key: bob_key.public(),
-            signature,
-        };
-        let proof_hex = core_base::hex::encode(&serde_json::to_vec(&proof).expect("proof json"));
-        write_upgrade(
-            &mut tls,
-            &relay_addr,
-            Some((INVITE_PROOF_HEADER, &proof_hex)),
-        );
-        let _ = read_until_eof_or_close(&mut tls);
-
-        let door_resp = relay_done.join().expect("relay thread");
-        unauthorized(&door_resp);
+    let bob_key = OwnKey::make(&home.file("bob-skip-check2")).unwrap();
+    for (key, invite) in [(&mia_key, None), (&bob_key, Some(&bob_parsed))] {
+        let (addr, response) = relay(door_addr.clone(), Relay::ForwardUpgrade);
+        let (mut tls, binding) = SealedStream::connect_tcp(&addr, Some(IO_TIMEOUT)).unwrap();
+        let greeting = serde_json::from_slice(&read_greeting_line(&mut tls)).unwrap();
+        // The caller has skipped machine verification and signs for its own TLS channel.
+        let challenge = challenge(&greeting, &binding);
+        sealed_upgrade(&mut tls, &addr, key, invite, &challenge, &binding);
+        read_until_eof_or_close(&mut tls);
+        unauthorized(&response.join().unwrap().0);
         assert_eq!(
             roster_count(&home),
             initial_roster,
-            "relayed invitee proof must admit nobody"
+            "relay admitted someone"
         );
     }
 
     let mut direct = home.connect_ws_sealed(&mia, &door_addr, None);
     read_own(&mut direct, &mia, "direct-after-relay");
     direct.close().expect("close direct wire");
+    let joined = join_by_invite_line(bob_line, &home.file("bob-real"), Some(&door_addr)).unwrap();
+    assert_eq!(json!(joined.person), invited["output"]["person"]);
+    assert_eq!(roster_count(&home), initial_roster + 1);
 }
 
 #[test]
@@ -394,63 +357,51 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
     home.never_ask();
 
     let invited = invite_by_link(&home, "Cleo", DAY_MS);
-    let cleo_line = invited["invite_line"]
-        .as_str()
-        .expect("cleo line")
-        .to_owned();
-    let cleo_parsed = InviteLine::parse(&cleo_line).expect("parse cleo line");
+    let cleo_line = text(&invited["invite_line"]);
+    let cleo_parsed = InviteLine::parse(cleo_line).unwrap();
     let secret = *cleo_parsed.secret();
     let secret_hex = core_base::hex::encode(&secret);
     let secret_hex_upper = secret_hex.to_ascii_uppercase();
     let call_sentinel = "cobalt-cedar-sealed-call-sentinel-739104";
 
-    // Passive TCP wire-tap recording every raw byte carried in either direction across 2 sessions.
-    let tap_listener = TcpListener::bind("127.0.0.1:0").expect("bind tap");
-    let tap_addr = tap_listener.local_addr().expect("tap addr").to_string();
-    let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let captured_bg = Arc::clone(&captured);
-    let door_addr_bg = door_addr.clone();
-    let tap_thread = thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut client_sock, _) = tap_listener.accept().expect("tap accept");
-            let mut server_sock = TcpStream::connect(&door_addr_bg).expect("tap connect door");
-            let _ = client_sock.set_nodelay(true);
-            let _ = server_sock.set_nodelay(true);
-            let mut c_read = client_sock.try_clone().expect("clone c");
-            let mut s_write = server_sock.try_clone().expect("clone s");
-            let cap_c2s = Arc::clone(&captured_bg);
-            let c2s = thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = c_read.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    cap_c2s.lock().unwrap().extend_from_slice(&buf[..n]);
-                    if s_write.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                let _ = s_write.shutdown(Shutdown::Write);
-            });
-            let cap_s2c = Arc::clone(&captured_bg);
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = server_sock.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                cap_s2c.lock().unwrap().extend_from_slice(&buf[..n]);
-                if client_sock.write_all(&buf[..n]).is_err() {
-                    break;
-                }
+    // Keep each direction contiguous so a TLS record split across reads cannot hide a leak.
+    fn capture(mut from: &TcpStream, mut to: &TcpStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 4096];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
             }
-            let _ = client_sock.shutdown(Shutdown::Write);
-            c2s.join().expect("c2s join");
+            bytes.extend_from_slice(&buf[..n]);
+            if to.write_all(&buf[..n]).is_err() {
+                break;
+            }
         }
+        let _ = to.shutdown(Shutdown::Write);
+        bytes
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tap_addr = listener.local_addr().unwrap().to_string();
+    let tap_thread = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        for _ in 0..2 {
+            let client = listener.accept().unwrap().0;
+            let door = TcpStream::connect(&door_addr).unwrap();
+            client.set_nodelay(true).unwrap();
+            door.set_nodelay(true).unwrap();
+            thread::scope(|scope| {
+                let out = scope.spawn(|| capture(&client, &door));
+                let reply = capture(&door, &client);
+                bytes.extend(out.join().unwrap());
+                bytes.extend(reply);
+            });
+        }
+        bytes
     });
 
     let cleo_keys = home.file("cleo-keys");
     let joined =
-        join_by_invite_line(&cleo_line, &cleo_keys, Some(&tap_addr)).expect("cleo joins sealed");
+        join_by_invite_line(cleo_line, &cleo_keys, Some(&tap_addr)).expect("cleo joins sealed");
     assert_eq!(json!(joined.person), invited["output"]["person"]);
 
     home.give(
@@ -458,17 +409,7 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
         &["memory.read", "memory.write"],
     );
     let cleo_key = OwnKey::open(&cleo_keys).expect("cleo key");
-    let mut wire = Wire::connect_sealed_with_beat(
-        &tap_addr,
-        Some(IO_TIMEOUT),
-        &format!("wss://{tap_addr}/door"),
-        None,
-        door_machine,
-        &cleo_key,
-        None,
-        None,
-    )
-    .expect("cleo sealed wire");
+    let mut wire = sealed(&tap_addr, door_machine, &cleo_key).unwrap();
     let put_reply = ws_call(
         &mut wire,
         &cleo_key,
@@ -504,8 +445,7 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
     assert_eq!(read_reply["result"]["output"], invited["output"]["person"]);
     wire.close().expect("close cleo wire");
 
-    tap_thread.join().expect("tap thread finishes cleanly");
-    let wire_bytes = captured.lock().unwrap();
+    let wire_bytes = tap_thread.join().unwrap();
     assert!(
         wire_bytes.len() > 256,
         "expected captured TLS traffic, got {} bytes",
@@ -532,96 +472,6 @@ fn the_bytes_of_a_sealed_connection_hold_no_secret_and_no_call_text() {
             "sealed wire bytes leaked {label}"
         );
     }
-}
-
-#[test]
-fn an_invitee_at_another_machines_door_refuses_before_the_secret_leaves() {
-    let home_m = rooted_home();
-    let home_other = Home::of_its_own(&[]);
-    let addr_m = bind_beyond_loopback(&home_m);
-    let addr_other = bind_beyond_loopback(&home_other);
-    assert_ne!(
-        home_m.machine_id(),
-        home_other.machine_id(),
-        "two independent hosts must have distinct machine ids"
-    );
-
-    let invited = invite_by_link(&home_m, "Dana", DAY_MS);
-    let line_m = invited["invite_line"]
-        .as_str()
-        .expect("dana line")
-        .to_owned();
-    let parsed_m = InviteLine::parse(&line_m).expect("parse dana line");
-    assert_eq!(parsed_m.machine(), home_m.machine_id());
-    let roster_m_before = roster_count(&home_m);
-    let roster_other_before = roster_count(&home_other);
-
-    let dana_keys_other = home_m.file("dana-other");
-    let err = join_by_invite_line(&line_m, &dana_keys_other, Some(&addr_other))
-        .expect_err("invitee must refuse another machine's door");
-    assert_eq!(
-        err.word(),
-        WS_DOOR_MACHINE_MISMATCH,
-        "expected closed mismatch word, got {err}"
-    );
-    assert_eq!(roster_count(&home_m), roster_m_before);
-    assert_eq!(roster_count(&home_other), roster_other_before);
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind recording door");
-    let rec_addr = listener.local_addr().expect("rec addr").to_string();
-    let rec_tls = ephemeral_tls_server_config();
-    let vault_m = parsed_m.vault();
-    let rec_thread = thread::spawn(move || {
-        let (tcp, _) = listener.accept().expect("accept invitee");
-        let (mut tls, binding) = accept_tls_server(tcp, rec_tls);
-        let mut ks = Keystore::in_memory();
-        let h = ks.generate();
-        let other_pub = ks.public(&h).expect("other pub");
-        let other_machine = MachineId::of_key(&other_pub).0;
-        let salt = [0x99u8; 32];
-        let at = core_rows::scope::Moment(1_700_000_000_000);
-        let msg = door_proof_message(
-            SEALED_GREETING_VERSION,
-            &binding,
-            &salt,
-            vault_m,
-            other_machine,
-            at,
-        );
-        let sig = ks
-            .sign(&h, PURPOSE_WS_DOOR_PROOF, &msg)
-            .expect("other machine signs greeting");
-        let greeting = SealedGreeting {
-            version: SEALED_GREETING_VERSION,
-            vault: vault_m,
-            machine: other_machine,
-            at,
-            salt,
-            door_key: other_pub,
-            door_signature: sig,
-        };
-        writeln!(tls, "{}", serde_json::to_string(&greeting).expect("json"))
-            .expect("write greeting");
-        tls.flush().expect("flush greeting");
-        read_until_eof_or_close(&mut tls)
-    });
-
-    let dana_keys_rec = home_m.file("dana-rec");
-    let err_rec = join_by_invite_line(&line_m, &dana_keys_rec, Some(&rec_addr))
-        .expect_err("invitee must refuse recording wrong-machine door");
-    assert_eq!(err_rec.word(), WS_DOOR_MACHINE_MISMATCH);
-    let decrypted_received = rec_thread.join().expect("recording door thread");
-    assert!(
-        decrypted_received.is_empty(),
-        "invitee sent {} bytes to another machine's door before refusing: {decrypted_received:?}",
-        decrypted_received.len()
-    );
-
-    let dana_keys_m = home_m.file("dana-real");
-    let joined = join_by_invite_line(&line_m, &dana_keys_m, Some(&addr_m))
-        .expect("line joins cleanly at machine M's door");
-    assert_eq!(json!(joined.person), invited["output"]["person"]);
-    assert_eq!(roster_count(&home_m), roster_m_before + 1);
 }
 
 #[test]
@@ -664,28 +514,20 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
         "closed word must name the setting: {WS_PLAIN_BEYOND_LOOPBACK_REFUSED}"
     );
 
-    {
-        let stream = connect(&beyond_addr);
-        let uri = format!("ws://{beyond_addr}/door");
-        let err = match Wire::open_with_options(stream, &uri, None, &mia_key, None) {
-            Ok(_) => panic!("plain standing caller beyond loopback must be refused"),
-            Err(err) => err,
-        };
-        assert_eq!(
-            refusal_word(&err),
-            Some(WS_PLAIN_BEYOND_LOOPBACK_REFUSED),
-            "expected setting refusal word, got {err}"
-        );
-        assert!(
-            err.to_string().contains(setting_name),
-            "refusal must name {setting_name}, got: {err}"
-        );
-    }
+    let plain_ws_uri = format!("ws://{beyond_addr}/door");
+    let refused = || {
+        let err =
+            Wire::open_with_options(connect(&beyond_addr), &plain_ws_uri, None, &mia_key, None)
+                .err()
+                .expect("plain caller refused");
+        assert_eq!(refusal_word(&err), Some(WS_PLAIN_BEYOND_LOOPBACK_REFUSED));
+        assert!(err.to_string().contains(setting_name), "{err}");
+    };
+    refused();
 
     let invited = invite_by_link(&home, "Eli", DAY_MS);
     let eli_line = invited["invite_line"].as_str().expect("eli line");
     let eli_keys = home.file("eli-keys");
-    let plain_ws_uri = format!("ws://{beyond_addr}/door");
     let inv_err = join_by_invite_line(eli_line, &eli_keys, Some(&plain_ws_uri))
         .expect_err("plain ws:// invitee beyond loopback must be refused");
     assert_eq!(inv_err.word(), WS_PLAIN_BEYOND_LOOPBACK_REFUSED);
@@ -713,18 +555,7 @@ fn a_plain_caller_beyond_loopback_is_refused_by_a_word_naming_the_setting_and_ad
     assert_eq!(json!(joined.person), invited["output"]["person"]);
 
     home.set_machine(setting_name, json!({"Bool": false}));
-    let stream = connect(&beyond_addr);
-    let err = match Wire::open_with_options(
-        stream,
-        &format!("ws://{beyond_addr}/door"),
-        None,
-        &mia_key,
-        None,
-    ) {
-        Ok(_) => panic!("plain caller must be refused once setting is turned back off"),
-        Err(err) => err,
-    };
-    assert_eq!(refusal_word(&err), Some(WS_PLAIN_BEYOND_LOOPBACK_REFUSED));
+    refused();
 }
 
 #[test]
@@ -734,8 +565,6 @@ fn a_sealed_bound_caller_calls_and_is_pushed_and_check_bound_still_closes_it() {
     let mia = member(&home, &["memory.read", "memory.write"]);
     let mia_key = mia.key();
 
-    // Open two sealed wires for Mia: one for RPC + live subscription push, one for direct
-    // `check_bound` closure on RPC after revocation.
     let mut sub_wire = home.connect_ws_sealed(&mia, &beyond_addr, Some("https://app.example"));
     let mut rpc_wire = home.connect_ws_sealed(&mia, &beyond_addr, None);
 
@@ -780,16 +609,7 @@ fn a_sealed_bound_caller_calls_and_is_pushed_and_check_bound_still_closes_it() {
     );
     closed(&mut rpc_wire, revoked_rpc);
 
-    let reconnect = Wire::connect_sealed_with_beat(
-        &beyond_addr,
-        Some(IO_TIMEOUT),
-        &format!("wss://{beyond_addr}/door"),
-        None,
-        home.machine_id(),
-        &mia_key,
-        None,
-        None,
-    );
+    let reconnect = sealed(&beyond_addr, home.machine_id(), &mia_key);
     assert!(
         reconnect.is_err(),
         "revoked key must not open a new sealed connection"
@@ -838,10 +658,20 @@ fn connect_counting_tls(
     (tls, binding, bytes_written)
 }
 
-fn standing_refused(addr: &str, key: &OwnKey, machine: Id, expected: &str) {
-    let (tls, binding, written) = connect_counting_tls(addr);
+fn probe(machine: Id) -> InviteLine {
+    InviteLine::new(
+        None,
+        None,
+        machine,
+        InvitationId::of(&[b"unissued probe"]),
+        [0x77; 32],
+    )
+}
+
+fn both_refused(addr: &str, key: &OwnKey, line: &InviteLine, expected: &str) {
     let uri = format!("wss://{addr}/door");
-    let error = Wire::open_sealed_stream(tls, binding, &uri, None, machine, key, None, None)
+    let (tls, binding, written) = connect_counting_tls(addr);
+    let error = Wire::open_sealed_stream(tls, binding, &uri, None, line.machine(), key, None, None)
         .err()
         .expect("standing caller refused");
     assert_eq!(refusal_word(&error), Some(expected), "{error}");
@@ -850,11 +680,8 @@ fn standing_refused(addr: &str, key: &OwnKey, machine: Id, expected: &str) {
         0,
         "standing caller wrote after handshake"
     );
-}
 
-fn invite_refused(addr: &str, key: &OwnKey, line: &InviteLine, expected: &str) {
     let (tls, binding, written) = connect_counting_tls(addr);
-    let uri = format!("wss://{addr}/door");
     let error = Wire::open_as_invitee_sealed_stream(tls, binding, &uri, key, line, None)
         .err()
         .expect("invitee refused");
@@ -906,24 +733,10 @@ fn a_vault_with_no_root_yet_proves_its_own_machine_at_the_sealed_door() {
     assert_eq!(mismatch.word(), WS_DOOR_MACHINE_MISMATCH);
 
     let caller_key = OwnKey::make(&unrooted.file("caller-keys")).expect("caller key");
-    standing_refused(
+    both_refused(
         &ws_addr,
         &caller_key,
-        other_machine,
-        WS_DOOR_MACHINE_MISMATCH,
-    );
-
-    let wrong_invite = InviteLine::new(
-        None,
-        None,
-        other_machine,
-        InvitationId(Id::of(Purpose::new("test.unrooted"), &[b"wrong-machine"])),
-        [0x55u8; 32],
-    );
-    invite_refused(
-        &ws_addr,
-        &caller_key,
-        &wrong_invite,
+        &probe(other_machine),
         WS_DOOR_MACHINE_MISMATCH,
     );
 
@@ -940,17 +753,7 @@ fn a_vault_with_no_root_yet_proves_its_own_machine_at_the_sealed_door() {
     assert!(joined.vault.is_none());
 
     let nora_key = OwnKey::open(&nora_keys).expect("open nora key");
-    let mut standing = Wire::connect_sealed_with_beat(
-        &ws_addr,
-        Some(IO_TIMEOUT),
-        &format!("wss://{ws_addr}/door"),
-        None,
-        machine_id,
-        &nora_key,
-        None,
-        None,
-    )
-    .expect("bound caller opens sealed standing wire to unrooted vault");
+    let mut standing = sealed(&ws_addr, machine_id, &nora_key).unwrap();
     let reply = ws_call(
         &mut standing,
         &nora_key,
@@ -963,16 +766,13 @@ fn a_vault_with_no_root_yet_proves_its_own_machine_at_the_sealed_door() {
 
 #[test]
 fn a_sealed_caller_the_door_cannot_prove_to_is_told_by_a_word() {
-    // A joining copy before pairing has no machine signing key to prove with (`ws_door_signer` is
-    // `None`) while its outside door is listening.
+    // The joining listener starts before it has a machine signing key.
     let joining = Served::opening_bare(|o| o.start = Start::Joining);
     assert_eq!(joining.status["rooted"], json!(false));
     assert_eq!(joining.status["joined"], json!(false));
     assert!(joining.status["vault"].is_null());
     let machine_id = joining.machine_id();
     let ws_addr = joining.ws_door();
-    let uri = format!("wss://{ws_addr}/door");
-
     let (mut tls, _binding) =
         SealedStream::connect_tcp(&ws_addr, Some(IO_TIMEOUT)).expect("TLS handshake completes");
     let raw_line = read_greeting_line(&mut tls);
@@ -986,19 +786,9 @@ fn a_sealed_caller_the_door_cannot_prove_to_is_told_by_a_word() {
     drop(tls);
 
     let caller_key = OwnKey::make(&joining.file("caller-keys")).expect("caller key");
-    let err = match Wire::connect_sealed_with_beat(
-        &ws_addr,
-        Some(IO_TIMEOUT),
-        &uri,
-        None,
-        machine_id,
-        &caller_key,
-        None,
-        None,
-    ) {
-        Ok(_) => panic!("standing sealed caller must be refused when door has no key"),
-        Err(err) => err,
-    };
+    let err = sealed(&ws_addr, machine_id, &caller_key)
+        .err()
+        .expect("no key to prove");
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
     assert_eq!(refusal_word(&err), Some(WS_DOOR_CANNOT_PROVE), "{err}");
     assert!(
@@ -1006,15 +796,7 @@ fn a_sealed_caller_the_door_cannot_prove_to_is_told_by_a_word() {
         "client error text must name the word: {err}"
     );
 
-    standing_refused(&ws_addr, &caller_key, machine_id, WS_DOOR_CANNOT_PROVE);
-
-    let parsed_invite = InviteLine::new(
-        None,
-        None,
-        machine_id,
-        InvitationId(Id::of(Purpose::new("test.cannot_prove"), &[b"invite"])),
-        [0x77u8; 32],
-    );
+    let parsed_invite = probe(machine_id);
     let line = parsed_invite.encode();
     let invitee_keys = joining.file("invitee-keys");
     let inv_err = join_by_invite_line(&line, &invitee_keys, Some(&ws_addr))
@@ -1029,7 +811,7 @@ fn a_sealed_caller_the_door_cannot_prove_to_is_told_by_a_word() {
         "invitee error text must name the word: {inv_err}"
     );
 
-    invite_refused(&ws_addr, &caller_key, &parsed_invite, WS_DOOR_CANNOT_PROVE);
+    both_refused(&ws_addr, &caller_key, &parsed_invite, WS_DOOR_CANNOT_PROVE);
 }
 
 fn plain_http_refused(beyond_addr: &str, setting_name: &str) {
@@ -1051,15 +833,8 @@ fn plain_http_refused(beyond_addr: &str, setting_name: &str) {
         "{text:?}"
     );
     assert!(text.contains(setting_name), "{text:?}");
-}
 
-#[test]
-fn a_plain_refusal_beyond_loopback_is_one_whole_http_answer() {
-    let home = rooted_home();
-    let beyond_addr = bind_beyond_loopback(&home);
-    plain_http_refused(&beyond_addr, KEY_WS_PLAIN_BEYOND_LOOPBACK.as_str());
-
-    let stream = connect(&beyond_addr);
+    let stream = connect(beyond_addr);
     let req = format!("ws://{beyond_addr}/door")
         .into_client_request()
         .unwrap();
@@ -1075,60 +850,6 @@ fn a_plain_refusal_beyond_loopback_is_one_whole_http_answer() {
     }
 }
 
-fn run_plain_to_sealed_relay_once(
-    door_addr: String,
-) -> (String, thread::JoinHandle<(Vec<u8>, ChannelBinding)>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind plain relay");
-    let relay_addr = listener.local_addr().expect("relay addr").to_string();
-
-    let handle = thread::spawn(move || {
-        let (mut client_tcp, _) = listener.accept().expect("relay accepts plain client");
-        let _ = client_tcp.set_nodelay(true);
-        client_tcp
-            .set_read_timeout(Some(IO_TIMEOUT))
-            .expect("client read timeout");
-        client_tcp
-            .set_write_timeout(Some(IO_TIMEOUT))
-            .expect("client write timeout");
-
-        let (mut door_tls, door_binding) =
-            SealedStream::connect_tcp(&door_addr, Some(IO_TIMEOUT)).expect("relay connects door");
-        let greeting_bytes = read_greeting_line(&mut door_tls);
-        let greeting: SealedGreeting =
-            serde_json::from_slice(&greeting_bytes).expect("parse door greeting");
-        let plain_challenge = Challenge {
-            vault: greeting.vault,
-            machine: greeting.machine,
-            nonce: door_binding.challenge_nonce(&greeting.salt),
-            at: greeting.at,
-        };
-
-        writeln!(
-            client_tcp,
-            "{}",
-            serde_json::to_string(&plain_challenge).expect("plain challenge json")
-        )
-        .expect("relay writes plain challenge");
-        client_tcp.flush().expect("relay flushes plain challenge");
-
-        // Capture plain caller's upgrade request (with X-Oneiron-Proof or X-Oneiron-Invite-Proof)
-        // and replay it verbatim onto sealed channel C2.
-        let upgrade_req = read_http_head(&mut client_tcp);
-        door_tls
-            .write_all(&upgrade_req)
-            .expect("relay forwards plain proof to C2");
-        door_tls.flush().expect("relay flushes C2");
-
-        let door_resp = read_http_response(&mut door_tls);
-        let _ = client_tcp.write_all(&door_resp);
-        let _ = client_tcp.flush();
-        let _ = client_tcp.shutdown(Shutdown::Both);
-        (door_resp, door_binding)
-    });
-
-    (relay_addr, handle)
-}
-
 #[test]
 fn a_plain_callers_proof_relayed_onto_a_sealed_channel_admits_nobody() {
     let home = rooted_home();
@@ -1137,94 +858,42 @@ fn a_plain_callers_proof_relayed_onto_a_sealed_channel_admits_nobody() {
     let mia_key = mia.key();
 
     let invited = invite_by_link(&home, "Fay", DAY_MS);
-    let fay_line_str = invited["invite_line"]
-        .as_str()
-        .expect("fay invite line")
-        .to_owned();
-    let fay_line = InviteLine::parse(&fay_line_str).expect("parse fay line");
+    let fay_line_str = text(&invited["invite_line"]);
+    let fay_line = InviteLine::parse(fay_line_str).unwrap();
     let initial_roster = roster_count(&home);
-
-    let saved_binding = {
-        let (relay_addr, relay_done) = run_plain_to_sealed_relay_once(door_addr.clone());
-        let stream = TcpStream::connect(&relay_addr).expect("plain caller connects relay");
-        stream.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        stream.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        let opened = Wire::open(
-            stream,
-            &format!("ws://{relay_addr}/door"),
-            &mia_key,
-            1024 * 1024,
-        );
-        let (door_resp, binding_c2) = relay_done.join().expect("relay thread");
-        assert!(
-            opened.is_err(),
-            "plain standing caller relayed onto sealed channel must not be admitted"
-        );
-        unauthorized(&door_resp);
-        binding_c2
+    let fay_key = OwnKey::make(&home.file("fay-plain-relay")).unwrap();
+    let relay_refusal = |invite: bool| {
+        let (addr, done) = relay(door_addr.clone(), Relay::Plain);
+        let stream = connect(&addr);
+        let uri = format!("ws://{addr}/door");
+        let denied = if invite {
+            Wire::open_as_invitee(stream, &uri, &fay_key, &fay_line, None).is_err()
+        } else {
+            Wire::open(stream, &uri, &mia_key, 1024 * 1024).is_err()
+        };
+        let (reply, binding) = done.join().unwrap();
+        assert!(denied, "plain proof admitted over sealed channel");
+        unauthorized(&reply);
+        assert_eq!(roster_count(&home), initial_roster);
+        binding
     };
-
-    let fay_plain_keys = home.file("fay-plain-relay");
-    let fay_plain_key = OwnKey::make(&fay_plain_keys).expect("fay plain key");
-    {
-        let (relay_addr, relay_done) = run_plain_to_sealed_relay_once(door_addr.clone());
-        let stream = TcpStream::connect(&relay_addr).expect("plain invitee connects relay");
-        stream.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        stream.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        let opened = Wire::open_as_invitee(
-            stream,
-            &format!("ws://{relay_addr}/door"),
-            &fay_plain_key,
-            &fay_line,
-            None,
-        );
-        let (door_resp, _) = relay_done.join().expect("relay thread");
-        assert!(
-            opened.is_err(),
-            "plain invitee relayed onto sealed channel must not be admitted"
-        );
-        unauthorized(&door_resp);
-        assert_eq!(
-            roster_count(&home),
-            initial_roster,
-            "relayed plain invitee proof must admit nobody"
-        );
-    }
+    let saved_binding = relay_refusal(false);
+    relay_refusal(true);
 
     home.set_machine(KEY_WS_PLAIN_BEYOND_LOOPBACK.as_str(), json!({"Bool": true}));
-    for is_invitee in [false, true] {
-        let mut plain = TcpStream::connect(&door_addr).expect("connect plain for sealed proof");
-        plain.set_read_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        plain.set_write_timeout(Some(IO_TIMEOUT)).expect("timeout");
-        let mut reader = io::BufReader::new(plain.try_clone().expect("clone plain"));
-        let ch_line = read_greeting_line(&mut reader);
-        let ch: Challenge = serde_json::from_slice(&ch_line).expect("plain challenge json");
-        let (header_name, proof_hex) = if is_invitee {
-            let sig = fay_plain_key
-                .prove_invitee_sealed(&ch, &fay_line.invitation(), &saved_binding)
-                .expect("sealed invitee sig");
-            let proof = host_node::door::invite::InviteeProof {
-                invitation: fay_line.invitation(),
-                secret: *fay_line.secret(),
-                key: fay_plain_key.public(),
-                signature: sig,
-            };
-            (
-                INVITE_PROOF_HEADER,
-                core_base::hex::encode(&serde_json::to_vec(&proof).expect("invitee proof json")),
-            )
-        } else {
-            let caller = mia_key
-                .prove_sealed(&ch, &saved_binding)
-                .expect("sealed caller sig");
-            (
-                "X-Oneiron-Proof",
-                core_base::hex::encode(&serde_json::to_vec(&caller).expect("caller json")),
-            )
-        };
-        write_upgrade(&mut plain, &door_addr, Some((header_name, &proof_hex)));
-        let resp_bytes = read_http_response(&mut plain);
-        unauthorized(&resp_bytes);
+    for (key, invite) in [(&mia_key, None), (&fay_key, Some(&fay_line))] {
+        let mut plain = connect(&door_addr);
+        let bytes = read_greeting_line(&mut io::BufReader::new(&plain));
+        let challenge = serde_json::from_slice(&bytes).unwrap();
+        sealed_upgrade(
+            &mut plain,
+            &door_addr,
+            key,
+            invite,
+            &challenge,
+            &saved_binding,
+        );
+        unauthorized(&read_http_response(&mut plain));
     }
     home.set_machine(
         KEY_WS_PLAIN_BEYOND_LOOPBACK.as_str(),
@@ -1233,73 +902,43 @@ fn a_plain_callers_proof_relayed_onto_a_sealed_channel_admits_nobody() {
 
     assert_eq!(roster_count(&home), initial_roster);
     let fay_real_keys = home.file("fay-real-sealed");
-    let joined = join_by_invite_line(&fay_line_str, &fay_real_keys, Some(&door_addr))
+    let joined = join_by_invite_line(fay_line_str, &fay_real_keys, Some(&door_addr))
         .expect("waiting invitation must still join cleanly over sealed channel");
     assert_eq!(json!(joined.person), invited["output"]["person"]);
     assert_eq!(roster_count(&home), initial_roster + 1);
 }
 
 // Pairing proves the machine before the log arrives. Its callers still have no standing.
-fn assert_joining_door_proves_machine_and_refuses_before_log(
+fn joining_before_log(
     ws_addr: &str,
     expected_machine: Id,
     caller_key: &OwnKey,
     invitee_key: &OwnKey,
 ) {
-    {
-        let (mut tls, binding) = SealedStream::connect_tcp(ws_addr, Some(IO_TIMEOUT))
-            .expect("sealed TLS handshake to joining copy must succeed");
-        let greeting_bytes = read_greeting_line(&mut tls);
+    let probe = probe(expected_machine);
+    for (key, invite) in [(caller_key, None), (invitee_key, Some(&probe))] {
+        let (mut tls, binding) = SealedStream::connect_tcp(ws_addr, Some(IO_TIMEOUT)).unwrap();
         let greeting: SealedGreeting =
-            serde_json::from_slice(&greeting_bytes).expect("parse sealed greeting");
-        let proved = greeting
-            .verify(expected_machine, &binding)
-            .expect("joining copy must prove its answered machine at Check 2");
+            serde_json::from_slice(&read_greeting_line(&mut tls)).unwrap();
+        let proved = greeting.verify(expected_machine, &binding).unwrap();
         assert_eq!(proved.challenge().machine, expected_machine);
         assert_eq!(MachineId::of_key(&proved.door_key()).0, expected_machine);
-        assert!(
-            proved.challenge().vault.is_none(),
-            "joining copy before log must report no vault id yet"
+        assert!(proved.challenge().vault.is_none());
+        sealed_upgrade(
+            &mut tls,
+            ws_addr,
+            key,
+            invite,
+            proved.challenge(),
+            proved.binding(),
         );
-
-        let caller = caller_key
-            .prove_sealed(proved.challenge(), proved.binding())
-            .expect("caller signs sealed proof");
-        let proof_hex = core_base::hex::encode(&serde_json::to_vec(&caller).expect("caller json"));
-        write_upgrade(&mut tls, ws_addr, Some(("X-Oneiron-Proof", &proof_hex)));
-        let resp_bytes = read_http_response(&mut tls);
-        unauthorized(&resp_bytes);
-    }
-
-    {
-        let (mut tls, binding) = SealedStream::connect_tcp(ws_addr, Some(IO_TIMEOUT))
-            .expect("sealed TLS handshake to joining copy for invitee must succeed");
-        let greeting_bytes = read_greeting_line(&mut tls);
-        let greeting: SealedGreeting =
-            serde_json::from_slice(&greeting_bytes).expect("parse sealed greeting");
-        let proved = greeting
-            .verify(expected_machine, &binding)
-            .expect("joining copy must prove its answered machine at Check 2");
-        assert_eq!(proved.challenge().machine, expected_machine);
-
-        let probe_inv = InvitationId::of(&[b"joining-before-log-probe"]);
-        let sig = invitee_key
-            .prove_invitee_sealed(proved.challenge(), &probe_inv, proved.binding())
-            .expect("invitee signs sealed proof");
-        let proof = host_node::door::invite::InviteeProof {
-            invitation: probe_inv,
-            secret: [0x77u8; 32],
-            key: invitee_key.public(),
-            signature: sig,
-        };
-        let proof_hex = core_base::hex::encode(&serde_json::to_vec(&proof).expect("proof json"));
-        write_upgrade(&mut tls, ws_addr, Some((INVITE_PROOF_HEADER, &proof_hex)));
-        let resp_bytes = read_http_response(&mut tls);
-        let denied = unauthorized(&resp_bytes);
-        assert_eq!(
-            denied.headers()[REFUSAL_HEADER],
-            "people.invitation_unknown"
-        );
+        let denied = unauthorized(&read_http_response(&mut tls));
+        if invite.is_some() {
+            assert_eq!(
+                denied.headers()[REFUSAL_HEADER],
+                "people.invitation_unknown"
+            );
+        }
     }
 }
 
@@ -1331,9 +970,7 @@ fn a_copy_that_answered_a_pairing_proves_its_machine_at_the_sealed_door_before_i
     );
     let paired = joining.ask("answer_pairing", json!({"offer_raw": link["output_raw"]}));
     assert_eq!(paired["result"]["answer"], "done", "{paired}");
-    let answered_hex = paired["result"]["machine"]
-        .as_str()
-        .expect("answered machine hex");
+    let answered_hex = text(&paired["result"]["machine"]);
     let answered_machine =
         Id::from_stored(&core_base::hex::decode_vec_any_case(answered_hex).expect("valid hex"))
             .expect("valid machine Id");
@@ -1342,7 +979,7 @@ fn a_copy_that_answered_a_pairing_proves_its_machine_at_the_sealed_door_before_i
         "answer_pairing must move the joining copy from its storage id to its key-derived machine id"
     );
 
-    assert_joining_door_proves_machine_and_refuses_before_log(
+    joining_before_log(
         &ws_addr_before,
         answered_machine,
         &mia_key,
@@ -1360,7 +997,7 @@ fn a_copy_that_answered_a_pairing_proves_its_machine_at_the_sealed_door_before_i
     assert_eq!(joining.status["vault"], home.status["vault"]);
     assert_eq!(joining.machine_id(), answered_machine);
     let ws_addr_after = joining.ws_door();
-    assert_joining_door_proves_machine_and_refuses_before_log(
+    joining_before_log(
         &ws_addr_after,
         answered_machine,
         &mia_key,

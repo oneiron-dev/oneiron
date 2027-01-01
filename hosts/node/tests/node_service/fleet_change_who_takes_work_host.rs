@@ -2,7 +2,6 @@
 #[path = "jobs.rs"]
 mod jobs;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
-use core_gate::types::{CallId, CallReq, Times};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -163,22 +162,7 @@ fn adapter_round_trip() {
 
     // On the first machine, the normal call path uses the Owner's key.
     pause(&mut home, local.id);
-    let call = CallId::of(&[b"rogue-home-on"]);
-    let now = Moment(home.now());
-    let times = Times {
-        recording: now,
-        authority: now,
-    };
-    let presented = home.host().gate().present_machine_key(call, times).unwrap();
-    let input = proofs_host::frame(postcard::to_allocvec(&machine_on(local.id)).unwrap());
-    let answer = home.host().call(CallReq {
-        call,
-        verb: SET,
-        input,
-        presented,
-        for_whom: None,
-        place: log_place(),
-    });
+    let answer = home.as_the_machine(SET, &machine_on(local.id), log_place());
     assert_eq!(done(answer, &SET).1.actor, local);
     assert!(!runs(&mut home));
 
