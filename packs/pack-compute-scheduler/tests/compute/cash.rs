@@ -257,7 +257,8 @@ fn a_yes_to_another_offer_is_written_nowhere() {
         let held = till.ask(&ask);
         assert_eq!(till.approve(held), [words::OFFER_CHANGED]);
     }
-    let changes: [(fn(&mut CashRequest), Name); 4] = [
+    type Change = fn(&mut CashRequest);
+    let changes: [(Change, Name); 4] = [
         (|a| a.effect = id("x"), words::OFFER_CHANGED),
         (|a| a.round += 1, words::BUSY),
         (|a| a.key.order = id("x"), words::NOT_FOUND),
@@ -317,9 +318,13 @@ fn what_the_owner_reads_is_the_waiting_offer_and_whether_it_still_stands() {
         key: permit.key,
         round: permit.round,
     };
-    let read =
-        |till: &mut Till| -> AskExplained { till.b.v.owner(verb::CASH_EXPLAIN, &args, home()) };
-    let seen = read(&mut till);
+    let quoted_at = permit.plan.as_ref().unwrap().quoted_at.0;
+    // The provider's list, as it is at this moment of its own clock.
+    let read = |till: &mut Till, listed_at: u64| -> AskExplained {
+        till.b.far.far().now = listed_at;
+        till.b.v.owner(verb::CASH_EXPLAIN, &args, home())
+    };
+    let seen = read(&mut till, quoted_at);
     assert!(seen.still_exact);
     assert_eq!(Some(&seen.offer), permit.plan.as_ref());
     assert_eq!(seen.cap_left, Some(CAP as u64));
@@ -332,16 +337,32 @@ fn what_the_owner_reads_is_the_waiting_offer_and_whether_it_still_stands() {
         why.iter().any(|one| one.word == words::ACCOUNT_OFF),
         "{why:?}"
     );
-    till.b
-        .far
-        .far()
-        .books
-        .get_mut(WORKSPACES[1].1)
-        .unwrap()
-        .per_hour = 80;
-    let seen = read(&mut till);
-    assert!(!seen.still_exact);
-    assert_eq!(Some(&seen.offer), permit.plan.as_ref());
+    // Another moment in the offer is another offer, as much as another price is; what is shown is the one that waits.
+    let later = read(&mut till, quoted_at + 1);
+    assert_eq!((later.still_exact, &later.offer), (false, &seen.offer));
+    assert!(read(&mut till, quoted_at).still_exact);
+    let price = |till: &mut Till, per_hour| {
+        let mut far = till.b.far.far();
+        far.books.get_mut(WORKSPACES[1].1).unwrap().per_hour = per_hour;
+    };
+    price(&mut till, 80);
+    let cheaper = read(&mut till, quoted_at);
+    assert_eq!((cheaper.still_exact, &cheaper.offer), (false, &seen.offer));
+    price(&mut till, 90);
+    assert!(read(&mut till, quoted_at).still_exact);
+    // The same offer under another revision of what the Owner set is another ask.
+    let expected = Some(
+        till.b
+            .revision(stored::account(&STANDIN, &seen.offer.account))
+            .version,
+    );
+    let bound = AccountBindArgs {
+        max_open: 5,
+        expected,
+        ..till.b.account_args(1)
+    };
+    assert_eq!(till.b.owner(verb::ACCOUNT_BIND, &bound), words::RECORDED);
+    assert!(!read(&mut till, quoted_at).still_exact);
 }
 
 /// Cash that the Owner did not open, or that is above what he opened, is not even asked for.
@@ -360,4 +381,71 @@ fn no_offer_waits_where_cash_is_shut_or_above_its_cap() {
         assert_eq!(attempt(&mut till.b, "one").phase, AttemptPhase::Waiting);
         assert_eq!(till.creates(), 0);
     });
+}
+
+/// The Owner's bound on cash is one for the vault and the month: what one balance came to counts on another that was
+/// opened after it.
+#[test]
+fn a_balance_opened_later_has_no_cash_of_its_own() {
+    let (mut till, permit) = Till::waiting();
+    let ask = till.ask_for(&permit);
+    let held = till.ask(&ask);
+    assert_eq!(till.approve(held), Vec::<Name>::new());
+    till.paying(&permit).pay(&mut till.b).expect("he pays");
+    till.b.pass();
+    let spent = permit.plan.as_ref().unwrap().maximum;
+    // Room for the one that is paid and for less than another.
+    let cap = |till: &mut Till, cap: u64| {
+        till.b
+            .v
+            .put_setting(key::CASH_CAP, Value::Int(i64::try_from(cap).unwrap()));
+    };
+    cap(&mut till, 2 * spent - 1);
+
+    // The account that took the first takes no more; another, whose balance opens only now, would.
+    let owner = till.b.v.owner_person();
+    let cents = Unit::new(UnitClass::Cash, unit::USD_CENT);
+    till.b.accounts[0].line = till.b.v.open_line_with_cap(owner, cents, home(), 100_000);
+    for n in 0..2 {
+        let account = stored::account(&STANDIN, &till.b.accounts[n].id);
+        let bound = AccountBindArgs {
+            enabled_for_create: n == 0,
+            expected: Some(till.b.revision(account).version),
+            ..till.b.account_args(n)
+        };
+        assert_eq!(till.b.owner(verb::ACCOUNT_BIND, &bound), words::RECORDED);
+    }
+    let credit = till.b.bucket_args(0);
+    let mut later = BucketEnrollArgs {
+        meter: MeterSource::Attested,
+        funding: FundingTier::OnDemandCash {
+            billing_stop_proved: true,
+        },
+        granted: 100_000,
+        opens_at: Moment(till.b.v.now()),
+        policy: till.b.revision(stored::policy(&id("policy-cash"), 1)),
+        expected: Some(
+            till.b
+                .revision(stored::bucket(&credit.bucket, &credit.period))
+                .version,
+        ),
+        ..credit
+    };
+    later.pay.as_mut().unwrap().unit = BillUnit {
+        class: BillUnitClass::Cash,
+        name: unit::USD_CENT,
+    };
+    assert_eq!(till.b.owner(verb::BUCKET_ENROLL, &later), words::RECORDED);
+    let login = WORKSPACES[0].1;
+    till.b.far.far().books.get_mut(login).unwrap().per_hour = 90;
+
+    let args = till.b.order_args("two");
+    assert_eq!(till.b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+    till.b.pass();
+    assert_eq!(attempt(&mut till.b, "two").phase, AttemptPhase::Waiting);
+    cap(&mut till, 3 * spent);
+    till.b.pass();
+    let second = attempt(&mut till.b, "two");
+    assert_eq!(second.phase, AttemptPhase::AwaitYes);
+    assert_eq!(second.plan.unwrap().account, till.b.accounts[0].id);
 }

@@ -2,7 +2,7 @@
 //! under that hold, and closes the hold. The host's own issuer does the same with every check this one leaves out.
 
 use crate::bench::{Bench, STANDIN};
-use core_gate::meter::{Admission, End, Mode, Quote};
+use core_gate::meter::{Admission, End, Mode, Quote, Restriction, Scope};
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_gate::{Gate, Times};
 use core_line::{HeldFor, HoldRequest, IssuerRequest};
@@ -27,6 +27,18 @@ pub struct Paying {
     pub line: LineId,
     /// The Owner's yes it uses up, where it pays in cash.
     pub yes: Option<Revision>,
+    /// The rows the hold is made under.
+    pub restrictions: Vec<Restriction>,
+}
+
+/// The hold stands for as long as this row does, as it is now.
+pub fn restriction(row: &Revision) -> Restriction {
+    Restriction {
+        scope: Scope::Account,
+        row: row.row.clone(),
+        version: row.version,
+        cap: u64::MAX,
+    }
 }
 
 impl Paying {
@@ -49,6 +61,7 @@ impl Paying {
             provider: STANDIN,
             line: LineId(offer.pay.as_ref().expect("its line").line),
             yes: None,
+            restrictions: permit.approved.iter().map(restriction).collect(),
         }
     }
 
@@ -109,7 +122,7 @@ impl Paying {
             mode: Mode::Measured,
             quantum_ms: 1_000,
             units: 1,
-            restrictions: Vec::new(),
+            restrictions: self.restrictions.clone(),
         };
         (request, quote)
     }

@@ -19,7 +19,8 @@ use pack_compute_scheduler::forms::{
     MeterSource, NetworkEgress, OrderClass, Os, OwnerAttests, PayerBinding, PermitRow, Preemptible,
     Request, Revision, SettleBasis, SpecExt, V1, WorkloadKind, encode, kit::idem,
 };
-use pack_compute_scheduler::names::{data, key, unit, verb};
+use pack_compute_scheduler::names::{data, key, unit, verb, words};
+use pack_gpu_jobs::forms::{WorkloadPin, WorkloadRef};
 use pack_provider_standin::forms::{AccountSeen, ConnectArgs};
 use pack_provider_standin::{verbs as far_verbs, wire};
 use proofs_host::models::id;
@@ -351,12 +352,21 @@ impl Bench {
     }
 
     pub fn enrolled_as(change: impl Fn(&mut BucketEnrollArgs)) -> Bench {
+        Bench::enrolled_with(|_| {}, change)
+    }
+
+    /// The same, with these changes to what is bound and what is enrolled.
+    pub fn enrolled_with(
+        bound: impl Fn(&mut AccountBindArgs),
+        change: impl Fn(&mut BucketEnrollArgs),
+    ) -> Bench {
         let mut b = Bench::bare();
         let put = b.policy_args();
         b.owner(verb::POLICY_PUT, &put);
         for n in 0..b.accounts.len() {
-            let args = b.account_args(n);
-            b.owner(verb::ACCOUNT_BIND, &args);
+            let mut args = b.account_args(n);
+            bound(&mut args);
+            assert_eq!(b.owner(verb::ACCOUNT_BIND, &args), words::RECORDED);
             let mut args = b.bucket_args(n);
             change(&mut args);
             b.owner(verb::BUCKET_ENROLL, &args);
@@ -417,17 +427,42 @@ impl Bench {
         }
     }
 
+    /// A workload the Owner pinned in the pack `gpu`, which opens this network.
+    pub fn pinned(&mut self, network: &'static str) -> Id {
+        let pin = WorkloadPin {
+            spec: b"a made-up unit".to_vec(),
+            scope_form: Name::new("made_up.form"),
+            args: Vec::new(),
+            request: Request {
+                threads: 8,
+                memory_mib: 8_192,
+                disk_mib: 8_192,
+                ..Request::default()
+            },
+            network: Name::new(network),
+            require: Vec::new(),
+            outputs: Vec::new(),
+            retry_safe: false,
+            resumable: false,
+        };
+        let pin_it = pack_gpu_jobs::verbs::WORKLOAD_PIN;
+        let pinned: WorkloadRef = self.v.owner(pin_it, &pin, home());
+        pinned.workload
+    }
+
     /// The id of an order the Owner placed under this key.
     pub fn order_of(&mut self, name: &str) -> Id {
         order_id(&home(), &self.v.owner_person().0, name.as_bytes())
     }
 
     /// One pass of each loop that is due, and whatever it starts. Nothing of it is refused.
+    #[track_caller]
     pub fn pass(&mut self) {
         self.later(15_000);
     }
 
     /// So much later, each loop runs once, and whatever it starts.
+    #[track_caller]
     pub fn later(&mut self, ms: u64) {
         self.v.machine.later(ms);
         self.together();
@@ -435,6 +470,12 @@ impl Bench {
         assert_eq!(refused, Vec::new());
         self.together();
     }
+}
+
+/// Work that an owned machine may take: it asks for no fence and no platform, which none of them proves.
+pub fn at_home(spec: &mut ComputeSpec) {
+    spec.ext.isolation_tier = IsolationTier::Host;
+    (spec.ext.arch, spec.ext.os) = (Arch::Any, Os::Any);
 }
 
 /// The name a stored row's field is written under: the store's form is a map by field.

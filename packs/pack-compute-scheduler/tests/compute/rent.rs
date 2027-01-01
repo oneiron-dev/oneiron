@@ -100,7 +100,8 @@ fn a_chosen_attempt_is_paid_once_and_makes_one_box() {
 /// One part of the act at a time is another than what was chosen. Nothing leaves, and nothing is written.
 #[test]
 fn an_act_that_is_not_exactly_the_choice_pays_for_nothing() {
-    let changes: [(&str, fn(&mut Paying), Name); 9] = [
+    type Change = fn(&mut Paying);
+    let changes: [(&str, Change, Name); 9] = [
         ("amount", |p| p.amount -= 1, words::LINE_MISMATCH),
         (
             "account",
@@ -160,7 +161,10 @@ fn an_act_that_is_not_exactly_the_choice_pays_for_nothing() {
 /// What the Owner takes back between the hold and the act stops the act, and the hold goes back.
 #[test]
 fn what_is_tightened_after_the_hold_is_not_paid() {
-    let changes: [(fn(&mut Bench), Name); 4] = [
+    // A hold stands on the rows it was made under: once one of them is another, the Gate lets nothing be paid from it.
+    let unavailable = || Name::new("gate.meter_unavailable");
+    type Change = fn(&mut Bench);
+    let changes: [(Change, Name); 4] = [
         (
             |b| b.v.put_setting(key::ENABLED, Value::Bool(false)),
             words::OFF,
@@ -179,7 +183,7 @@ fn what_is_tightened_after_the_hold_is_not_paid() {
                 };
                 b.owner(verb::PROVIDER_DRAIN, &drain);
             },
-            words::ACCOUNT_OFF,
+            unavailable(),
         ),
         (
             |b| {
@@ -191,7 +195,7 @@ fn what_is_tightened_after_the_hold_is_not_paid() {
                 };
                 assert_eq!(b.owner(verb::POLICY_REVOKE, &revoke), words::RECORDED);
             },
-            words::ACCOUNT_OFF,
+            unavailable(),
         ),
     ];
     side_by_side(changes, |(change, word)| {
@@ -372,4 +376,52 @@ fn a_word_on_a_create_from_anybody_else_is_refused() {
             .all(|(_, one)| one.status == DomainStatus::Open)
     );
     let _ = LeaseRow::KIND;
+}
+
+/// The hold was made under fewer rows than the offer was approved under, under more, or under another version of one.
+#[test]
+fn a_hold_that_stands_on_other_rows_than_were_approved_pays_for_nothing() {
+    type Change = fn(&mut Bench, &mut Paying);
+    let changes: [(&str, Change, Option<Name>); 4] = [
+        (
+            "none",
+            |_, p| p.restrictions.clear(),
+            Some(words::LINE_MISMATCH),
+        ),
+        (
+            "fewer",
+            |_, p| drop(p.restrictions.pop()),
+            Some(words::LINE_MISMATCH),
+        ),
+        (
+            "more",
+            |b, p| {
+                let other = b.rows::<PermitRow>()[0].1.key;
+                let other = b.revision(stored::permit(&other));
+                p.restrictions.push(crate::pay::restriction(&other));
+            },
+            Some(words::LINE_MISMATCH),
+        ),
+        // The Gate itself makes no hold on a version that does not stand.
+        (
+            "another version",
+            |_, p| p.restrictions[0].version = id("x"),
+            None,
+        ),
+    ];
+    side_by_side(changes, |(what, change, word)| {
+        let mut b = Bench::attested();
+        let permit = chosen(&mut b, "one");
+        let mut paying = Paying::of(&mut b, &permit);
+        assert!(paying.restrictions.len() > 1);
+        change(&mut b, &mut paying);
+        let said = paying.pay(&mut b).expect_err(what);
+        assert!(word.is_none_or(|word| word == said), "{what}: {said}");
+        b.v.ticks_and_refusals(2);
+        assert_eq!(attempt(&mut b, "one"), permit, "{what}");
+        assert_eq!(
+            (b.far.asked(On::Create), b.rows::<LeaseRow>().len()),
+            (0, 0)
+        );
+    });
 }

@@ -8,11 +8,11 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::{
-    AttemptPhase, IsolationTier, NetworkEgress, Route, RouteRow, V1,
+    AttemptPhase, IsolationTier, NetworkEgress, PermitRow, Route, RouteRow, V1,
 };
 use pack_compute_scheduler::names::{verb, words};
 use pack_gpu_jobs::fleet::pick::Locality;
-use pack_gpu_jobs::forms::{OrderRow, OrderState, Request, WorkloadPin, WorkloadRef};
+use pack_gpu_jobs::forms::{OrderRow, OrderState};
 use pack_gpu_jobs::{kinds, verbs};
 use proofs_host::models::id;
 
@@ -28,27 +28,9 @@ fn bench(machines: &[&str]) -> Bench {
 
 /// Places an order an owned machine may take, of a workload that is pinned.
 fn submit(b: &mut Bench, name: &str, change: impl Fn(&mut OrderSubmitArgs)) -> OrderSubmitArgs {
-    let pin = WorkloadPin {
-        spec: b"a made-up unit".to_vec(),
-        scope_form: Name::new("made_up.form"),
-        args: Vec::new(),
-        request: Request {
-            threads: 8,
-            memory_mib: 8_192,
-            disk_mib: 8_192,
-            ..Request::default()
-        },
-        network: Name::new("none"),
-        require: Vec::new(),
-        outputs: Vec::new(),
-        retry_safe: false,
-        resumable: false,
-    };
-    let pinned: WorkloadRef = b.v.owner(verbs::WORKLOAD_PIN, &pin, home());
     let mut args = b.order_args(name);
-    args.workload_pin = pinned.workload;
-    args.spec.ext.isolation_tier = IsolationTier::Host;
-    args.spec.ext.scratch_mib = 0;
+    args.workload_pin = b.pinned("none");
+    at_home(&mut args.spec);
     change(&mut args);
     assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
     args
@@ -180,6 +162,25 @@ fn a_cancelled_attempt_is_over_once_its_order_is() {
     assert_eq!(route(&mut b), None);
 }
 
+/// The loop brings back the firing of an attempt that was not written for long, and places nothing twice by it.
+#[test]
+fn a_firing_that_may_be_lost_is_had_again() {
+    let mut b = bench(&["node-gpu-1"]);
+    b.gpu().state = Some(OrderState::Placed { n: 1 });
+    submit(&mut b, "one", |_| {});
+    b.pass();
+    b.pass();
+    let when = |b: &mut Bench| b.rows::<PermitRow>()[0].0.stamp.when.0;
+    let first = when(&mut b);
+    b.later(300_000);
+    assert_eq!(when(&mut b), first);
+    b.later(400_000);
+    b.pass();
+    assert!(when(&mut b) >= first + 600_000);
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::LocalChosen);
+    assert_eq!(gpu_orders(&mut b).len(), 1);
+}
+
 /// The deadline takes an attempt back from a machine as the Owner would.
 #[test]
 fn an_order_that_runs_past_its_deadline_is_cancelled() {
@@ -254,4 +255,58 @@ fn the_network_of_the_order_is_the_one_it_says() {
     b.pass();
     assert_eq!(b.gpu().writes.first(), Some(&PLACE));
     assert!(!b.gpu().writes.contains(&verbs::ORDER_PLACE_OPEN));
+}
+
+/// A machine was chosen in time, and the firing that would place the order comes late: the work could not end before
+/// its deadline any more, so nothing of it is placed.
+#[test]
+fn a_first_launch_that_comes_too_late_places_nothing() {
+    let mut b = bench(&["node-gpu-1"]);
+    b.gpu().state = Some(OrderState::Placed { n: 1 });
+    let args = submit(&mut b, "one", |_| {});
+    // One tick alone: the choice is written, and the firing that places its order is still to come.
+    b.v.machine.later(15_000);
+    b.together();
+    b.v.ticks_and_refusals(1);
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::LocalChosen);
+    assert!(gpu_orders(&mut b).is_empty());
+    let ext = &args.spec.ext;
+    let last = ext.deadline.0 - ext.run_ms;
+    let late = last + 1 - b.v.now();
+    b.later(late);
+    b.pass();
+    let permit = attempt(&mut b, "one");
+    assert_eq!(
+        (permit.phase, permit.cancel),
+        (AttemptPhase::Cancelled, Some(words::DEADLINE))
+    );
+    assert!(gpu_orders(&mut b).is_empty() && b.gpu().writes.is_empty());
+    assert_eq!((route(&mut b), b.far.asked(On::Create)), (None, 0));
+}
+
+/// That pack says "no such order" of one it cannot get at as well. Of an order that was placed it frees nothing.
+#[test]
+fn an_order_that_is_not_at_hand_keeps_its_attempt_and_its_way() {
+    let mut b = bench(&["node-gpu-1"]);
+    b.gpu().state = Some(OrderState::Placed { n: 1 });
+    submit(&mut b, "one", |_| {});
+    b.pass();
+    b.pass();
+    let (before, way) = (attempt(&mut b, "one"), route(&mut b));
+    assert!(before.placed && way.is_some());
+    b.gpu().hidden = true;
+    for _ in 0..3 {
+        b.pass();
+    }
+    assert_eq!((attempt(&mut b, "one"), route(&mut b)), (before, way));
+    assert_eq!(b.far.asked(On::Quote), 0);
+    // It is taken back: that it cannot be read is no proof that it is over either.
+    cancel(&mut b, "one");
+    b.pass();
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::LocalChosen);
+    assert!(route(&mut b).is_some());
+    b.gpu().hidden = false;
+    b.gpu().state = None;
+    b.pass();
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::Cancelled);
 }

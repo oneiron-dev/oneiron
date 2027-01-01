@@ -23,7 +23,13 @@ fn taken(b: &mut Bench, order: &str) -> (AttemptPhase, Option<usize>) {
 #[test]
 fn one_key_is_one_order_of_one_person_under_a_rule_of_his() {
     let mut b = Bench::attested();
-    let args = b.order_args("one");
+    // A workload that nobody pinned here is foreign code, whoever names it.
+    let unpinned = b.order_args("unpinned");
+    assert_eq!(b.owner(verb::ORDER_SUBMIT, &unpinned), words::PLACED);
+    assert_eq!(attempt(&mut b, "unpinned").trust, CodeTrust::Foreign);
+
+    let mut args = b.order_args("one");
+    args.workload_pin = b.pinned("none");
     assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
     assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
     let other = OrderSubmitArgs {
@@ -31,9 +37,8 @@ fn one_key_is_one_order_of_one_person_under_a_rule_of_his() {
         ..args.clone()
     };
     assert_eq!(b.owner(verb::ORDER_SUBMIT, &other), words::BUSY);
-    let rows = b.rows::<PermitRow>();
-    assert_eq!(rows.len(), 1);
-    let permit = &rows[0].1;
+    assert_eq!(b.rows::<PermitRow>().len(), 2);
+    let permit = attempt(&mut b, "one");
     assert_eq!(
         (permit.phase, permit.round, permit.trust),
         (AttemptPhase::Waiting, 0, CodeTrust::Own)
@@ -60,11 +65,11 @@ fn one_key_is_one_order_of_one_person_under_a_rule_of_his() {
     };
     assert_eq!(b.by(&member.key, verb::ORDER_SUBMIT, &his), words::PLACED);
     let rows = b.rows::<PermitRow>();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     let foreign = rows
         .iter()
         .filter(|(_, one)| one.trust == CodeTrust::Foreign);
-    assert_eq!(foreign.count(), 1);
+    assert_eq!(foreign.count(), 2);
 
     // He follows and ends what is his, and is not told that the other stands.
     let owners = OrderStatusArgs {
@@ -349,4 +354,85 @@ fn the_loop_holds_each_order_to_what_stands_now() {
     side_by_side(cases, |(change, args, word)| {
         assert_eq!(blocked(change, args), (vec![word], 0));
     });
+}
+
+/// The two accounts are two names of one quota: one attempt at a time is placed on it, whichever balance would pay, and
+/// what one lets go the other takes.
+#[test]
+fn two_accounts_of_one_quota_take_one_order_at_a_time() {
+    let attested = |bucket: &mut BucketEnrollArgs| {
+        bucket.meter = pack_compute_scheduler::forms::MeterSource::Attested;
+    };
+    let mut b = Bench::enrolled_with(|account| account.quota_domain = id("quota"), attested);
+    for name in ["one", "two"] {
+        let args = b.order_args(name);
+        assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+    }
+    b.pass();
+    b.pass();
+    let issuing =
+        |b: &mut Bench| ["one", "two"].map(|name| attempt(b, name).phase == AttemptPhase::Issuing);
+    let first = issuing(&mut b);
+    assert!(first[0] != first[1], "{first:?}");
+    let quota = |b: &mut Bench| {
+        let all = b.rows::<DomainRow>().into_iter().map(|(_, one)| one);
+        let mut of_it = all.filter(|one| one.domain == id("quota"));
+        (of_it.next().unwrap().locked_by, of_it.count())
+    };
+    let (holder, others) = quota(&mut b);
+    let (taken, waits) = match first[0] {
+        true => ("one", "two"),
+        false => ("two", "one"),
+    };
+    assert_eq!((holder, others), (Some(attempt(&mut b, taken).key), 0));
+    let order = b.order_of(taken);
+    assert_eq!(
+        b.owner(verb::ORDER_CANCEL, &cancel(order)),
+        words::CANCELLED
+    );
+    b.pass();
+    assert_eq!(attempt(&mut b, waits).phase, AttemptPhase::Issuing);
+    assert_eq!(quota(&mut b).0, Some(attempt(&mut b, waits).key));
+}
+
+/// The Gate knows no money of a chosen attempt: its issuer may be reserving it, so nobody else is asked, also once the
+/// offer is long over. What is taken back then stays to be found until no issuer can reserve for it.
+#[test]
+fn silence_about_money_asks_nobody_else_and_hides_nothing() {
+    let mut b = Bench::attested();
+    let args = b.order_args("one");
+    b.owner(verb::ORDER_SUBMIT, &args);
+    b.pass();
+    let permit = attempt(&mut b, "one");
+    assert_eq!(permit.phase, AttemptPhase::Issuing);
+    let offer = permit.plan.clone().unwrap();
+    let past = offer.latest_accept.0 + 60_000 - b.v.now();
+    b.later(past);
+    b.pass();
+    assert_eq!(attempt(&mut b, "one"), permit);
+
+    let args = b.order_args("two");
+    b.owner(verb::ORDER_SUBMIT, &args);
+    b.pass();
+    let permit = attempt(&mut b, "two");
+    assert_eq!(permit.phase, AttemptPhase::Issuing);
+    let (paying, order) = (Paying::of(&mut b, &permit), b.order_of("two"));
+    let held = paying.hold(&mut b).expect("the issuer was reserving");
+    assert_eq!(
+        b.owner(verb::ORDER_CANCEL, &cancel(order)),
+        words::CANCELLED
+    );
+    assert!(paying.call(&mut b, &held).is_err());
+    b.later(HOUR);
+    b.pass();
+    let left = attempt(&mut b, "two");
+    assert_eq!(left.phase, AttemptPhase::Cancelled);
+    assert_eq!(
+        (left.effect, &left.domains),
+        (permit.effect, &permit.domains)
+    );
+    b.give_back(permit.effect.unwrap());
+    b.pass();
+    assert!(attempt(&mut b, "two").domains.is_empty());
+    assert_eq!(b.far.asked(On::Create), 0);
 }

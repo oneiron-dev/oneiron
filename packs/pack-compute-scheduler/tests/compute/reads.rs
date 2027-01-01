@@ -9,7 +9,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::{
-    AttemptPhase, BillUnit, BillUnitClass, DomainStatus, FundingTier, IsolationTier, V1, stored,
+    AttemptPhase, BillUnit, BillUnitClass, DomainStatus, FundingTier, V1, stored,
 };
 use pack_compute_scheduler::names::{key, unit, verb, words};
 use proofs_host::KeyHandle;
@@ -94,8 +94,8 @@ fn a_plan_is_what_the_loop_then_does() {
     // At home it is planned for as well, and no order is placed there.
     b.gpu().machines = vec![id("node-gpu-1")];
     let mut at_home = args.clone();
-    at_home.spec.ext.isolation_tier = IsolationTier::Host;
-    at_home.spec.ext.scratch_mib = 0;
+    crate::bench::at_home(&mut at_home.spec);
+    at_home.workload_pin = Some(b.pinned("none"));
     let plan: Plan = b.v.owner(verb::PLAN, &at_home, home());
     let Some(Take::Local { machine, .. }) = plan.pick.map(|pick| pick.take) else {
         panic!("the owned machine would take it")
@@ -137,6 +137,17 @@ fn who_is_no_owner_is_told_reasons_and_no_figures() {
             .iter()
             .all(|why| (why.needs, why.has) == (None, None))
     );
+    // The key an offer is chosen by holds what it would leave: that too is a figure of the balance.
+    let short = ask(&mut b, FundingView::NonCash);
+    let left = |plan: &Plan| -> Vec<u64> {
+        let keys = plan.candidates.iter().filter_map(|one| one.key.as_ref());
+        let keys = keys.chain(plan.pick.iter().map(|one| &one.key));
+        keys.map(|key| key.leftover_above_floor).collect()
+    };
+    let owners: Plan = b.v.owner(verb::PLAN, &short, home());
+    assert!(left(&owners).iter().any(|left| *left > 0));
+    let his: Plan = told(&mut b, &who, verb::PLAN, &short);
+    assert!(!left(&his).is_empty() && left(&his).iter().all(|left| *left == 0));
 
     let all: CreditsSeen = b.v.owner(verb::CREDITS_STATUS, &credits(), home());
     assert_eq!((all.buckets.len(), all.accounts.len()), (2, 2));

@@ -9,8 +9,8 @@ use forms_compute::kit::label;
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::stored;
 use pack_compute_scheduler::forms::{
-    AttemptPhase, BucketSnapshotRow, DomainRow, DomainStatus, LeaseRow, MeterFailRow, NoticeRow,
-    V1, VolumePhase, VolumeUsageRow,
+    AttemptPhase, BucketSnapshotRow, Closed, DomainRow, DomainStatus, LeaseRow, MeterFailRow,
+    MountMode, NoticeRow, PermitRow, V1, VolumeMount, VolumePhase, VolumeUsageRow,
 };
 use pack_compute_scheduler::names::{verb, words};
 use proofs_host::models::id;
@@ -48,16 +48,21 @@ fn credit_is_drawn_on_a_whole_reading_of_late_alone() {
     assert!(b.rows::<BucketSnapshotRow>().is_empty());
     let failed = b.rows::<MeterFailRow>();
     assert_eq!(failed.len(), 2);
-    assert!(
-        failed
-            .iter()
-            .all(|(_, one)| one.word == words::PARTIAL_READING)
-    );
+    assert!(failed.iter().all(|(_, one)| {
+        one.failing
+            .as_ref()
+            .is_some_and(|(_, word)| *word == words::PARTIAL_READING)
+    }));
     assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::Waiting);
 
     b.later(5 * MINUTE);
     assert_eq!(b.rows::<BucketSnapshotRow>().len(), 2);
-    assert!(b.rows::<MeterFailRow>().is_empty());
+    let after = b.rows::<MeterFailRow>();
+    assert!(
+        after
+            .iter()
+            .all(|(_, one)| one.failing.is_none() && one.read_at.is_some())
+    );
     b.pass();
     assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::Issuing);
 
@@ -225,6 +230,8 @@ fn a_volume_goes_by_itself_only_as_stale_scratch_and_by_the_owner_when_free() {
     let reaped: Vec<_> = reaped.map(|one| &*one.resource.id).collect();
     assert_eq!(reaped, ["v-scratch"]);
     b.later(HOUR);
+    // The disposal is marked, then checked and sent: the next look lets it finish before the clock jumps.
+    b.pass();
     b.later(5 * MINUTE);
     b.later(5 * MINUTE);
     assert_eq!(phases(&mut b), [held, kept]);
@@ -255,4 +262,143 @@ fn a_volume_goes_by_itself_only_as_stale_scratch_and_by_the_owner_when_free() {
     b.later(5 * MINUTE);
     assert_eq!(phases(&mut b).len(), 1);
     assert_eq!(b.far.far().books[login].volumes.len(), 1);
+}
+
+fn posted(b: &mut Bench, n: usize, lease: &LeaseRow, amount: u64) {
+    let posting = (label::key_label(&lease.create_key), amount, 1);
+    let mut far = b.far.far();
+    let book = far.books.get_mut(WORKSPACES[n].1).unwrap();
+    book.postings.push(posting);
+}
+
+fn money(b: &mut Bench, lease: &LeaseRow) -> core_gate::meter::Stage {
+    let read =
+        b.v.with_gate(|gate, times| gate.read_metered(lease.effect, times));
+    read.unwrap().expect("a hold was made").stage
+}
+
+fn finish(b: &mut Bench, lease: &LeaseRow) {
+    let done = LeaseDoneArgs {
+        v: V1,
+        lease: lease.lease,
+        lease_rev: b.revision(stored::lease_state(&lease.lease)),
+    };
+    assert_eq!(b.owner(verb::LEASE_DONE, &done), words::DONE);
+    for _ in 0..3 {
+        b.later(MINUTE);
+    }
+    b.later(5 * MINUTE);
+    b.pass();
+}
+
+/// What was asked for is above the hold and final. The Gate does not close such a hold, so the attempt does not wait for
+/// it: it is over, what is asked for stays written, and the balance stays shut.
+#[test]
+fn an_attempt_in_dispute_is_over_and_its_balance_stays_shut() {
+    let mut b = Bench::attested();
+    let lease = standing_for(&mut b, "one", 5 * HOUR);
+    let hit = account_of(&b, &lease);
+    posted(&mut b, hit, &lease, lease.maximum + 1);
+    finish(&mut b, &lease);
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::Finished);
+    let made = lease_of(&mut b).2;
+    let Some(Closed::Disputed { amount, .. }) = made.closed else {
+        panic!("it is in dispute: {made:?}")
+    };
+    assert!(amount > lease.maximum);
+    assert_eq!(status(&mut b, hit), DomainStatus::Quarantined);
+    // Nothing looks at it again, and nothing opens the balance by itself.
+    let before = b.rows::<PermitRow>();
+    b.later(5 * MINUTE);
+    b.pass();
+    assert_eq!(b.rows::<PermitRow>(), before);
+    assert_eq!(status(&mut b, hit), DomainStatus::Quarantined);
+}
+
+/// Postings that cannot be added up are no amount: the hold stays, the balance is shut and the Owner is told.
+#[test]
+fn postings_that_come_to_no_amount_settle_nothing() {
+    let mut b = Bench::attested();
+    let lease = standing_for(&mut b, "one", 5 * HOUR);
+    let hit = account_of(&b, &lease);
+    for _ in 0..2 {
+        posted(&mut b, hit, &lease, u64::MAX);
+    }
+    let held = money(&mut b, &lease);
+    finish(&mut b, &lease);
+    let made = lease_of(&mut b).2;
+    assert!(made.bad_posting.is_some() && made.gone_at.is_some());
+    assert_eq!((made.invoice, made.closed), (None, None));
+    assert_eq!(attempt(&mut b, "one").phase, AttemptPhase::AwaitInvoice);
+    assert_eq!(money(&mut b, &lease), held);
+    assert_eq!(status(&mut b, hit), DomainStatus::Quarantined);
+    assert!(notices(&mut b).contains(&words::UNPRICED));
+}
+
+/// Two accounts that store in one place have one bound, and what each holds counts for both.
+#[test]
+fn accounts_that_store_together_have_one_bound() {
+    // One box an account, so that the second goes to the other one.
+    let together = |account: &mut AccountBindArgs| {
+        (account.storage_domain, account.max_open) = (id("storage"), 1);
+    };
+    let mut b = Bench::enrolled_with(together, |bucket| {
+        bucket.meter = pack_compute_scheduler::forms::MeterSource::Attested;
+    });
+    let leases = ["one", "two"].map(|name| standing_for(&mut b, name, 5 * HOUR));
+    assert_ne!(leases[0].account, leases[1].account);
+    let now = b.v.now();
+    for (at, lease) in leases.iter().enumerate() {
+        let n = account_of(&b, lease);
+        let mut far = b.far.far();
+        let book = far.books.get_mut(WORKSPACES[n].1).unwrap();
+        book.volumes.push(FarVolume {
+            id: format!("v-{at}"),
+            vault_tag: book.boxes[0].vault_tag.clone(),
+            name: label::key_label(&lease.create_key),
+            bytes: 600 << 30,
+            mounted: true,
+            scratch: true,
+            created: now,
+            last_used: now,
+        });
+    }
+    b.later(5 * MINUTE);
+    let seen = b.audit();
+    assert_eq!((seen.cap_bytes, seen.counted_bytes), (1 << 40, 1200 << 30));
+    assert!(notices(&mut b).contains(&words::VOLUME_OVER_CAP));
+    for n in 0..2 {
+        let account = stored::account(&STANDIN, &b.accounts[n].id);
+        let args = AccountBindArgs {
+            storage_domain: id("storage"),
+            expected: Some(b.revision(account).version),
+            ..b.account_args(n)
+        };
+        assert_eq!(b.owner(verb::ACCOUNT_BIND, &args), words::RECORDED);
+    }
+    // Work that stores something more waits, whichever of the two would hold it.
+    let mut args = b.order_args("three");
+    args.spec.ext.volume_mounts = vec![VolumeMount {
+        volume: id("scratch"),
+        version: id("version"),
+        target: "/scratch".into(),
+        mode: MountMode::ReadWrite,
+        scratch: true,
+        write_growth_mib: 1,
+    }];
+    assert_eq!(b.owner(verb::ORDER_SUBMIT, &args), words::PLACED);
+    b.pass();
+    let asked = OrderStatusArgs {
+        v: V1,
+        order: b.order_of("three"),
+    };
+    let seen: OrderStatusSeen = b.v.owner(verb::ORDER_STATUS, &asked, home());
+    let mut why: Vec<_> = seen.blocked.into_iter().map(|one| one.word).collect();
+    // The work is fenced in, so no owned machine takes it.
+    why.retain(|word| *word != words::ISOLATION);
+    why.dedup();
+    assert_eq!(
+        (seen.phase, why),
+        (AttemptPhase::Waiting, vec![words::VOLUME_OVER_CAP])
+    );
 }

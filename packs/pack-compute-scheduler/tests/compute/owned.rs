@@ -19,6 +19,8 @@ pub struct Fleet {
     pub machines: Vec<Id>,
     /// What is said of every order that stands, in the place of its own state.
     pub state: Option<OrderState>,
+    /// That pack answers of every order that it knows none.
+    pub hidden: bool,
     /// What was asked: each pick, and the verb of each write.
     pub picks: Vec<PickAsk>,
     pub writes: Vec<Name>,
@@ -86,6 +88,12 @@ impl CompiledBody for Owned {
         ];
         if writes.contains(name) {
             self.fleet.lock().unwrap().writes.push(name.clone());
+        }
+        if name == &verbs::ORDER_READ && self.fleet.lock().unwrap().hidden {
+            return Err(Refusal::new(
+                pack_compute_scheduler::gpu::NO_SUCH_ORDER,
+                "not at hand",
+            ));
         }
         let mut said = self.real.call(name, cx, view, input, core)?;
         let fleet = self.fleet.lock().unwrap();

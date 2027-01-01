@@ -12,7 +12,7 @@ use pack_compute_scheduler::body::exec_id;
 use pack_compute_scheduler::forms::rent::{ExecSeen, ExecState, RentState};
 use pack_compute_scheduler::forms::seen::*;
 use pack_compute_scheduler::forms::stored;
-use pack_compute_scheduler::forms::{AttemptPhase, Closed, ExecRow, LeaseRow, V1};
+use pack_compute_scheduler::forms::{AttemptPhase, BoxUsageRow, Closed, ExecRow, LeaseRow, V1};
 use pack_compute_scheduler::names::{verb, words};
 use proofs_host::models::id;
 
@@ -404,4 +404,56 @@ fn an_unknown_box_is_told_and_never_ended_by_itself() {
     b.later(5 * MINUTE);
     assert_eq!(standing_far(&mut b), 0);
     assert!(b.rows::<UnknownRow>().is_empty());
+}
+
+/// Two boxes of one account go between two readings, and one reading says what both cost. Each is charged on a proof of
+/// its own, in either order, and the same again changes nothing.
+#[test]
+fn two_boxes_of_one_reading_are_charged_each_on_its_own_proof() {
+    side_by_side([false, true], |turned| {
+        let mut b = Bench::attested();
+        let owner = b.v.owner_person().0;
+        let rule = DrawRulePutArgs {
+            buckets: vec![id("bucket-0")],
+            expected: Some(b.revision(stored::draw_rule(&home(), &owner)).version),
+            ..b.rule_args(owner)
+        };
+        b.owner(verb::DRAW_RULE_PUT, &rule);
+        let mut leases = ["one", "two"].map(|name| standing_for(&mut b, name, HOUR));
+        assert_eq!(leases[0].account, leases[1].account);
+        for lease in &leases {
+            let args = done_args(&mut b, &lease.lease);
+            assert_eq!(b.owner(verb::LEASE_DONE, &args), words::DONE);
+        }
+        for _ in 0..3 {
+            b.later(MINUTE);
+        }
+        assert_eq!(standing_far(&mut b), 0);
+        b.later(5 * MINUTE);
+        let ends = |b: &mut Bench, lease: &LeaseRow| {
+            let made = b.row::<BoxUsageRow>(&stored::box_usage(&lease.create_key));
+            let invoice = made.unwrap().1.invoice.expect("what was posted");
+            assert!(invoice.last && invoice.amount > 0);
+            End::Invoiced {
+                evidence: invoice.evidence,
+                amount: invoice.amount,
+            }
+        };
+        if turned {
+            leases.reverse();
+        }
+        let both = [0, 1].map(|n| (leases[n].effect, ends(&mut b, &leases[n])));
+        for (effect, end) in both.iter().chain(&both) {
+            assert_eq!(b.close(*effect, end.clone()), Ok(()));
+        }
+        b.pass();
+        for name in ["one", "two"] {
+            assert_eq!(attempt(&mut b, name).phase, AttemptPhase::Finished);
+        }
+        let before = b.all_rows();
+        for (effect, end) in &both {
+            assert_eq!(b.close(*effect, end.clone()), Ok(()));
+        }
+        assert_eq!(b.all_rows(), before);
+    });
 }
