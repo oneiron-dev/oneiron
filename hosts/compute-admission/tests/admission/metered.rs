@@ -3,7 +3,7 @@
 
 use crate::calling_pack::{CallingBody, caller};
 use crate::far::Far;
-use crate::payer::{AGREE, NO_HOLD, Payer};
+use crate::payer::{AGREE, NO_HOLD, Payer, UNHELD};
 use core_gate::meter::{Admission, End, Mode, Quote, Reading, Stage};
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_line::{HeldFor, HoldRequest, HoldStage, IssuerRequest};
@@ -52,6 +52,11 @@ struct Bench {
 struct Paid {
     answer: CallAnswer,
     admission: Admission,
+}
+
+/// The call of a create and the effect it asks for: two ids, and neither stands for the other.
+fn ids(name: &str) -> (CallId, Id) {
+    (CallId(id(&format!("the call of {name}"))), id(name))
 }
 
 fn refused(answer: &CallAnswer) -> Option<&str> {
@@ -216,7 +221,7 @@ impl Bench {
                         held_for: HeldFor::Act(call.0),
                     },
                 },
-                effect: call.0,
+                effect: ask.effect,
                 client: paying.issuer,
                 person: paying.payer,
                 provider: PACK.to_string(),
@@ -236,8 +241,8 @@ impl Bench {
     }
 
     fn create(&mut self, name: &str) -> (Up, Paid) {
-        let call = CallId(id(name));
-        let ask = self.agreed(call.0);
+        let (call, effect) = ids(name);
+        let ask = self.agreed(effect);
         let paid = self.paid(call, &ask, self.paying(&ask)).unwrap();
         (ask, paid)
     }
@@ -363,18 +368,18 @@ fn a_create_with_no_metered_hold_never_leaves() {
         b.v.open_line_with_cap(owner, cents, home(), 1_000_000),
         b.line,
     );
-    let call = |name: &str| CallId(id(name));
     for (name, reserve_on, frame_on, less, word) in [
         ("wrong unit", line, line, 0, "gate.meter_unavailable"),
         ("wrong line", kept, line, 0, METER_CONFLICT),
         ("wrong amount", kept, kept, 1, METER_CONFLICT),
     ] {
-        let ask = b.agreed(id(name));
+        let (call, effect) = ids(name);
+        let ask = b.agreed(effect);
         let mut frame = b.paying(&ask);
         frame.payer = Some(frame_on.0);
         frame.amount = Some(ask.offer.maximum - less);
         b.line = reserve_on;
-        let paid = b.paid(call(name), &ask, frame);
+        let paid = b.paid(call, &ask, frame);
         b.line = kept;
         let stopped = paid.map_or_else(Some, |paid| refused(&paid.answer).map(str::to_owned));
         assert_eq!(stopped.as_deref(), Some(word), "{name}");
@@ -382,6 +387,28 @@ fn a_create_with_no_metered_hold_never_leaves() {
     b.ticks();
     assert_eq!(b.creates(), (0, 0));
     assert!(b.told().is_empty());
+}
+
+/// The control of the proofs above: the same create, journalled by an act that no hold stands for. It waits in the
+/// journal as a paid one does, and the send itself stops it.
+#[test]
+fn a_journalled_create_that_no_hold_stands_for_stops_at_its_send() {
+    let mut b = Bench::new();
+    let ask = b.agreed(id("an unheld create"));
+    let (output, _) = proofs_host::done(b.ask(UNHELD, encode(&ask)), &UNHELD);
+    assert_eq!(state_said(&output), RentState::Requested);
+    assert!(b.told().is_empty());
+    b.ticks();
+    assert_eq!(b.creates(), (0, 0));
+    let told = b.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].effect, told[0].outcome),
+        (ask.effect, UpOutcome::DefinitelyUnsent)
+    );
+    assert_eq!(b.look_up(&ask), RentState::NeverCreated);
+    let none = b.v.with_gate(|gate, times| gate.read_metered(ask.effect, times));
+    assert!(none.unwrap().is_none());
 }
 
 #[test]
@@ -423,12 +450,8 @@ fn a_create_whose_reply_is_lost_keeps_its_hold_until_one_invoice() {
         (Stage::Unknown, HoldStage::Held)
     );
     assert_eq!(doubt.count.held, ask.offer.maximum);
-    // Nobody is told that it did not leave, and the provider's own list names the box.
-    assert!(
-        b.told()
-            .iter()
-            .all(|t| t.outcome == UpOutcome::NotConfirmed)
-    );
+    // While the core still asks, nobody is told anything of it; the provider's own list names the box.
+    assert_eq!(b.told(), []);
     let RentState::Up { resource, .. } = b.look_up(&ask) else {
         panic!("the box of the create stands");
     };
@@ -443,7 +466,16 @@ fn a_create_whose_reply_is_lost_keeps_its_hold_until_one_invoice() {
     assert_eq!(b.finish(&paid, &end), Ok(receipt));
     let other = b.finish(&paid, &End::NotSent { evidence: id("no") });
     assert_eq!(other, Err(METER_CONFLICT.into()));
-    b.ticks();
+    // The invoice ends the asking. Its one word is that nobody can tell, and a later tick adds none.
+    for _ in 0..2 {
+        b.ticks();
+        let told = b.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (told[0].effect, told[0].create_key, told[0].outcome),
+            (ask.effect, ask.create_key, UpOutcome::NotConfirmed)
+        );
+    }
     let closed = b.reading(&paid);
     assert_eq!(
         (closed.stage, closed.count.held, closed.count.spent),
@@ -465,8 +497,8 @@ fn another_calling_pack_and_another_account_make_nothing() {
         ("another account", words::NO_SUCH_ACCOUNT),
         ("another enrolment", words::WRONG_ACCOUNT),
     ] {
-        let call = CallId(id(name));
-        let mut ask = b.agreed(call.0);
+        let (call, effect) = ids(name);
+        let mut ask = b.agreed(effect);
         match word == words::NO_SUCH_ACCOUNT {
             true => ask.ctx.account = body::account_id("ws-b"),
             false => ask.ctx.binding_commit = id("an older enrolment"),

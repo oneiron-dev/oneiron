@@ -2,10 +2,12 @@
 //! reads the hold back from the Gate before it asks the provider, so a create that is not metered stays inside.
 
 use crate::calling_pack::{CallingBody, caller};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::Loss;
 use core_pack_api::gate_facts::{self, EffectMoney, EffectMoneyAnswer, EffectMoneyRequest};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, HookOutcome, HookPoint, MoneyOut,
@@ -18,6 +20,8 @@ use forms_compute::{kit::idem, read_whole};
 /// Writes what one create may cost, and for which offer.
 pub const AGREE: Name = Name::new("compute.call.agree");
 const AGREED: Name = Name::new("compute.agreed");
+/// Asks the provider for a create though no hold stands for it: the same call as the paid one, without its checks.
+pub const UNHELD: Name = Name::new("compute.call.unheld");
 /// The act runs under no metered hold of this create.
 pub const NO_HOLD: Name = Name::new("compute.no_hold");
 
@@ -32,6 +36,10 @@ impl Payer {
             .push(KindDecl::new(AGREED, AGREED, Shape::Table).both_stand());
         let up = caller(&PACK_COMPUTE, &op::UP);
         let pays = d.verbs.iter_mut().find(|verb| verb.name == up).unwrap();
+        let unheld = VerbDecl {
+            name: UNHELD,
+            ..pays.clone()
+        };
         let effects = pays.effects.clone();
         *pays = pays
             .clone()
@@ -51,7 +59,7 @@ impl Payer {
             Undo::Unstated,
             &effects,
         );
-        d.verbs.push(agree);
+        d.verbs.extend([agree, unheld]);
         d.words.error_words.push(NO_HOLD);
         Payer(calling)
     }
@@ -78,6 +86,11 @@ impl Payer {
         let ask: Up = read_whole(args).unwrap();
         let row = view.get(&agreed(&ask));
         let row = row.ok_or_else(|| Refusal::new(NO_HOLD, "nothing was agreed"))?;
+        // What was agreed is this offer and this maximum, and not another one under the same key.
+        let (offer, most, _): (Id, u64, Moment) = row.read_in_form().unwrap();
+        if (offer, most) != (idem::offer_digest(&ask.offer), ask.offer.maximum) {
+            return Err(Refusal::new(NO_HOLD, "another offer was agreed"));
+        }
         let asked = EffectMoneyRequest {
             effect: ask.effect,
             place: None,
