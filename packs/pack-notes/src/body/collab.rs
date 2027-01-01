@@ -6,8 +6,8 @@
 //! move expects every row it writes to stand as this act read it, so of two calls that settle the same thing at one
 //! moment the second is refused, and a request is never answered after the archive or the seal that closed it.
 //!
-//! The token also names the open requests and the ones that moved last, so no call reads a note's whole history: an
-//! archive reads the open ones, a watching page the last ones, and a list a bounded part of the rest.
+//! The token also names every open request and suggestion and the ones that moved last, so no call reads a note's whole
+//! history: an archive reads the open requests, a watching page the last moved, and a list the named ones, each by its key.
 
 use super::note::{Note, hangs_on, note_key};
 use super::writes::{place_bytes, within_the_cap};
@@ -30,7 +30,7 @@ use core_pack_api::document::{DocumentId, DocumentOp, DocumentRead, TextChange, 
 use core_pack_api::rows::memory::{EntityId, Source, WriterClass, document_op_key};
 use core_pack_api::rows::readers::Term;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -42,12 +42,12 @@ pub const MAX_REASON_BYTES: usize = 2_048;
 pub const MAX_ANSWER_BYTES: usize = 8_192;
 pub const MAX_ONCE_FOR_BYTES: usize = 256;
 pub const MAX_OPEN_REQUESTS_PER_NOTE: usize = 32;
+/// An open suggestion whose words are gone (`Stale`) is one of them until somebody settles it.
+pub const MAX_OPEN_SUGGESTIONS_PER_NOTE: usize = 64;
 /// The most characters `notes.edit_request.read` gives on each side of the passage.
 const CONTEXT_CHARS: usize = 300;
 /// The most suggestions, and the most requests, a token keeps as the last moved and `notes.head.read` names.
 const PULSES: usize = 64;
-/// The most rows a list looks at past the ones the token names.
-const LIST_SCAN: usize = 1_024;
 
 /// What makes a request one of its own: its note and place, who asked for whom, and their own word for it.
 const EDIT_REQUEST: Purpose = Purpose::new("notes.edit_request");
@@ -130,6 +130,8 @@ pub struct TokenRow {
     pub archived_gen: u64,
     /// The requests that wait for their agents, at most [`MAX_OPEN_REQUESTS_PER_NOTE`].
     pub open_request_ids: Vec<Id>,
+    /// The suggestions nobody settled, at most [`MAX_OPEN_SUGGESTIONS_PER_NOTE`].
+    pub open_suggestion_ids: Vec<Id>,
     /// The requests, and the suggestions, that were made or settled last, the newest first, at most [`PULSES`] of each.
     pub recent_requests: Vec<Id>,
     pub recent_suggestions: Vec<Id>,
@@ -152,6 +154,7 @@ impl TokenRow {
             revision: 0,
             archived_gen: 0,
             open_request_ids: Vec::new(),
+            open_suggestion_ids: Vec::new(),
             recent_requests: Vec::new(),
             recent_suggestions: Vec::new(),
             last_event_at: at,
@@ -173,7 +176,14 @@ impl TokenRow {
         moved_last(&mut self.recent_requests, id);
     }
 
-    fn suggestion_moved(&mut self, id: Id) {
+    fn suggestion_opened(&mut self, id: Id) {
+        self.open_suggestion_ids.push(id);
+        self.last_suggestion_id = Some(id);
+        moved_last(&mut self.recent_suggestions, id);
+    }
+
+    fn suggestion_settled(&mut self, id: Id) {
+        self.open_suggestion_ids.retain(|open| *open != id);
         self.last_suggestion_id = Some(id);
         moved_last(&mut self.recent_suggestions, id);
     }
@@ -196,7 +206,7 @@ trait Hung: Serialize + DeserializeOwned {
     fn note(&self) -> Id;
     fn anchor(&self) -> &StoredAnchor;
     fn written(&self) -> Moment;
-    /// The ones a note's token names: each is among those a list looks at first.
+    /// The ones a note's token names: every open one and the last that moved. A list is made of these.
     fn named_by(token: &TokenRow) -> Vec<Id>;
     /// The row as it stands beside the note's token.
     fn beside(self, _token: Option<&TokenRow>) -> Self {
@@ -243,7 +253,7 @@ impl Hung for SuggestionRow {
         self.written
     }
     fn named_by(token: &TokenRow) -> Vec<Id> {
-        token.recent_suggestions.clone()
+        [&token.open_suggestion_ids[..], &token.recent_suggestions].concat()
     }
     fn note(&self) -> Id {
         self.note
@@ -429,41 +439,34 @@ impl Act<'_> {
         true
     }
 
-    fn of_row<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, key: &RowKey, row: &Row) -> Option<T> {
+    fn hung<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, id: Id) -> Option<T> {
+        let row = self.view.get(&hung_key::<T>(note.id, id))?;
         if row.place != note.row.place || row.kind != T::KIND {
             return None;
         }
         let row = row.read_in_form::<T>().ok()?;
-        (row.note() == note.id && *key == hung_key::<T>(note.id, row.id())).then(|| row.beside(token))
+        (row.note() == note.id && row.id() == id).then(|| row.beside(token))
     }
 
-    fn hung<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, id: Id) -> Option<T> {
-        let key = hung_key::<T>(note.id, id);
-        self.of_row(note, token, &key, &self.view.get(&key)?)
+    /// The ids of these that still stand. One that went with an edit it was written from waits no more; one kept from
+    /// this caller still does.
+    fn still_there<T: Hung>(&self, note: &Note, ids: &[Id]) -> Vec<Id> {
+        let stands = |id: &&Id| {
+            let key = hung_key::<T>(note.id, **id);
+            self.view.get(&key).is_some() || self.view.callers_value(&key).is_some()
+        };
+        ids.iter().filter(stands).copied().collect()
     }
 
     fn all_named<T: Hung>(&self, note: &Note, token: Option<&TokenRow>, ids: &[Id]) -> Vec<T> {
         ids.iter().filter_map(|id| self.hung(note, token, *id)).collect()
     }
 
-    /// The rows a list is made of, the newest first: every one the token names, so an open request is never left out,
-    /// and at most [`LIST_SCAN`] of the others.
+    /// The rows a list is made of, the newest first: the ones the token names, each read by its key. An open one is never
+    /// left out, and no table is scanned, so neither a long history nor rows kept from the caller make a list longer work.
     fn listed<T: Hung>(&self, note: &Note, token: Option<&TokenRow>) -> Vec<T> {
         let named: BTreeSet<Id> = token.map(T::named_by).unwrap_or_default().into_iter().collect();
         let mut rows: Vec<T> = named.iter().filter_map(|id| self.hung(note, token, *id)).collect();
-        let prefix = [note.id.to_stored().as_slice(), T::PREFIX.as_bytes()].concat();
-        // The prefix ends in a slash: no key of its rows passes the byte after it.
-        let mut end = prefix.clone();
-        if let Some(last) = end.last_mut() {
-            *last += 1;
-        }
-        let others = self.view.scan_range(&T::KIND, &prefix, Some(&end), LIST_SCAN);
-        rows.extend(
-            others
-                .into_iter()
-                .filter_map(|(key, row)| self.of_row::<T>(note, token, &RowKey::new(T::KIND, key), &row))
-                .filter(|row| !named.contains(&row.id())),
-        );
         rows.sort_by_key(|row| (Reverse(row.written()), row.id()));
         rows
     }
@@ -699,6 +702,16 @@ fn listed_at_most(act: &Act, count: usize) -> Result<usize, Refusal> {
     Ok(count.min(act.setting_count(&keys::LIST_COUNT_MAX)))
 }
 
+/// The part of a list, in its order, that comes after the one named: at most `most`. One that the list does not hold (any
+/// more) has nothing after it, so who asks page after page always comes to an end.
+fn page<T>(listed: impl IntoIterator<Item = T>, id: impl Fn(&T) -> Id, after: Option<Id>, most: usize) -> Vec<T> {
+    let mut listed = listed.into_iter();
+    if after.is_some_and(|after| !listed.any(|one| id(&one) == after)) {
+        return Vec::new();
+    }
+    listed.take(most).collect()
+}
+
 /// `notes.edit_request`.
 pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal> {
     said(&args.instruction, MAX_INSTRUCTION_BYTES, "the instruction")?;
@@ -743,12 +756,8 @@ pub fn edit_request(act: &Act, args: EditRequestArgs) -> Result<Answer, Refusal>
     if args.follows.is_some_and(|id| act.hung::<SuggestionRow>(note, token.as_ref(), id).is_none()) {
         return Err(by_rule("the request follows no suggestion on this note"));
     }
-    // One that went with an edit it was written from waits no more; one kept from this caller still does.
-    let mut open = token.as_ref().map_or_else(Vec::new, |token| token.open_request_ids.clone());
-    open.retain(|id| {
-        let key = hung_key::<RequestRow>(note.id, *id);
-        act.view.get(&key).is_some() || act.view.callers_value(&key).is_some()
-    });
+    let open = token.as_ref().map_or(&[][..], |token| &token.open_request_ids);
+    let open = act.still_there::<RequestRow>(note, open);
     if open.len() >= MAX_OPEN_REQUESTS_PER_NOTE {
         return Err(by_rule(&format!("{MAX_OPEN_REQUESTS_PER_NOTE} requests on this note still wait for their agents")));
     }
@@ -808,7 +817,7 @@ pub fn edit_request_list(act: &Act, args: EditRequestListArgs) -> Result<Answer,
     let AtHand { note, live, token } = act.at_hand(args.note)?;
     let mut rows = act.listed::<RequestRow>(&note, token.as_ref());
     rows.retain(|row| args.state.is_none_or(|state| row.state == state));
-    rows.truncate(most);
+    let rows = page(rows, |row| row.request, args.after, most);
     read(&rows.into_iter().map(|row| row.seen(&live)).collect::<Vec<_>>())
 }
 
@@ -910,6 +919,12 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
         }
     };
     let anchor = passage_of(live, at, (args.offset, args.remove), request.as_ref())?;
+    let open = token.as_ref().map_or(&[][..], |token| &token.open_suggestion_ids);
+    let open = act.still_there::<SuggestionRow>(note, open);
+    // One that takes the place of another adds none.
+    if replaced.is_none() && open.len() >= MAX_OPEN_SUGGESTIONS_PER_NOTE {
+        return Err(by_rule(&format!("{MAX_OPEN_SUGGESTIONS_PER_NOTE} suggestions on this note still wait to be settled")));
+    }
     let row = SuggestionRow {
         suggestion: Id::of(SUGGESTION, &[&note.id.to_stored(), &act.cx.act.to_stored()]),
         note: note.id,
@@ -938,10 +953,11 @@ pub fn suggest(act: &Act, args: SuggestArgs) -> Result<Answer, Refusal> {
         batch = batch.and(act.put_hung(note, &request)?);
     }
     let batch = batch.and(act.token_moved(&desk, |token| {
+        token.open_suggestion_ids = open;
         if let Some(old) = replaced_id {
-            token.suggestion_moved(old);
+            token.suggestion_settled(old);
         }
-        token.suggestion_moved(row.suggestion);
+        token.suggestion_opened(row.suggestion);
         if let Some(request) = row.request {
             token.request_settled(request);
         }
@@ -970,13 +986,13 @@ pub fn suggestion_list(act: &Act, args: SuggestionListArgs) -> Result<Answer, Re
             settled_by: row.settled_by,
         })
     });
-    read(&listed.take(most).collect::<Vec<_>>())
+    read(&page(listed, |row| row.suggestion, args.after, most))
 }
 
 /// A suggestion that is settled: the row as it is then, with the note's token.
 fn suggestion_settled(act: &Act, at: &AtHand, row: &SuggestionRow) -> Result<Batch, Refusal> {
     Ok(act.put_hung(&at.note, row)?.and(act.token_moved(at, |token| {
-        token.suggestion_moved(row.suggestion);
+        token.suggestion_settled(row.suggestion);
         if row.accepted_version.is_some() {
             token.last_edit_version = row.accepted_version.clone();
         }
@@ -1109,21 +1125,24 @@ mod tests {
     }
 
     #[test]
-    fn a_token_names_each_open_request_and_the_last_that_moved_and_grows_no_longer() {
+    fn a_token_names_each_open_one_and_the_last_that_moved_and_grows_no_longer() {
         let id = |n: usize| Id::of(EDIT_REQUEST, &[&n.to_le_bytes()]);
         let mut token = TokenRow::new(Moment(1));
         for n in 0..1_000 {
             token.request_opened(id(n));
-            token.suggestion_moved(id(n));
+            token.suggestion_opened(id(n));
             if n != 7 {
                 token.request_settled(id(n));
+                token.suggestion_settled(id(n));
             }
         }
-        assert_eq!(token.open_request_ids, [id(7)]);
+        assert_eq!((&token.open_request_ids[..], &token.open_suggestion_ids[..]), (&[id(7)][..], &[id(7)][..]));
         assert_eq!((token.recent_requests.len(), token.recent_suggestions.len()), (PULSES, PULSES));
         assert_eq!((token.recent_requests[0], token.recent_suggestions[1]), (id(999), id(998)));
         assert!(RequestRow::named_by(&token).contains(&id(7)));
+        assert!(SuggestionRow::named_by(&token).contains(&id(7)));
         token.all_closed();
+        assert_eq!(token.open_suggestion_ids, [id(7)]);
         assert_eq!((token.recent_requests[0], token.open_request_ids.len(), token.archived_gen), (id(7), 0, 1));
         assert_eq!(token.recent_requests.len(), PULSES);
     }

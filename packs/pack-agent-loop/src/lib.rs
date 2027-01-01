@@ -261,8 +261,18 @@ pub mod outside {
     pub const NOTES_SUGGEST: Name = Name::new("notes.suggest");
     /// Under the power of [`NOTES_BRIEF_VIEW`].
     pub const NOTES_SUGGESTION_LIST: Name = Name::new("notes.suggestion.list");
-    /// Under the power of [`NOTES_SUGGEST`].
-    pub const NOTES_SUGGESTION_WITHDRAW: Name = Name::new("notes.suggestion.withdraw");
+    /// The notes pack's words for a settlement that wrote nothing and that other words, or an answer, may still make:
+    /// the passage is gone, or the text given is empty, too long or past a limit of the note.
+    pub const NOTES_MAY_BE_SAID_ANEW: [Name; 4] = [
+        Name::new("notes.suggestion_stale"),
+        Name::new("notes.anchor_invalid"),
+        Name::new("notes.refused_by_rule"),
+        Name::new("notes.too_long"),
+    ];
+    /// The notes pack's word for a request that waits no more.
+    pub const NOTES_REQUEST_SETTLED: Name = Name::new("notes.request_settled");
+    /// The notes pack's word for what a request does not allow: here, what its run may not ask for.
+    pub const NOTES_NOT_ALLOWED: Name = Name::new("notes.not_allowed");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names

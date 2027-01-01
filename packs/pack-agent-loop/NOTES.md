@@ -293,10 +293,15 @@ forms, the read `loop.steps`, the four moments, the six keys, the words.
 - The doors are `tests/fork_context.rs`. Their `agentdef.resolve` is a stand-in at its published wire, in the real
   agent-definitions' body: it goes when that pack answers the read itself.
 
-- A run that an edit request woke is kept to the verbs of its mode (`body::note`): its programs import those its agent holds
-  of them, and a program that Code Mode kept goes on only where its record names no other. OPEN (track 8A, M16):
-  `codemode.execute` has no field for what a program was written from, so the record of such a run is not sourced from the
-  note. Its `input` holds two ids, and the words the model wrote stand in its code: an erase of the note does not take them.
+- A run that an edit request woke settles THAT request, by the loop's own call (`body::note`, `program::settle_note`): the
+  model rests with one JSON object of its words (`apply` or `suggest` by the request's mode, or `answer`), and the request,
+  the note and the passage come from the delivery and a fresh `notes.edit_request.read`, never from the model. A field
+  more, or the other mode's, calls nothing and is told as `notes.not_allowed`. The words stand on step rows alone, which
+  are written from the note and go with it.
+- A program of such a run only reads (`notes.edit_request.read`, `notes.brief.view`, `notes.suggestion.list`), and one that
+  Code Mode kept goes on only where its record names no other verb. OPEN (track 8A, M16): `codemode.execute` has no field
+  for what a program was written from, so the record of such an optional program is not sourced from the note. Its `input`
+  holds two ids, and what the model wrote of the note in its code stays after an erase of the note.
 
 ## Five-Loss Guard List (break-to-prove)
 

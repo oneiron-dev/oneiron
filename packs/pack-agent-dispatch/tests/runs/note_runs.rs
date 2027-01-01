@@ -129,6 +129,7 @@ fn an_edit_request_advances_its_agents_own_seat_and_is_erased_with_its_note() {
         note,
         state: Some(RequestState::Open),
         count: 512,
+        after: None,
     };
     let open: Vec<EditRequestSeen> =
         vault.done_by(Some(worker.key), notes::EDIT_REQUEST_LIST, &args, home());

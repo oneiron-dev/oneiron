@@ -1,10 +1,11 @@
 //! The seat keeps the healed reply before making any call that could wait. Only a waiting
 //! step can advance here: Execute has no run yet, Resume names the one Code Mode already
-//! journalled, and Post never enters Code Mode again.
+//! journalled, Post never enters Code Mode again, and SettleNote never enters it at all.
 
+use super::note::NoteTarget;
 use super::talk::ReplyTo;
 use super::{encode, steps};
-use crate::forms::{SeatRun, StepClosed, StepEnd};
+use crate::forms::{Replied, SeatRun, StepClosed, StepEnd};
 use crate::replay::speech_id;
 use crate::{keys, outside, verbs, words};
 use core_pack_api::base::Id;
@@ -90,6 +91,7 @@ pub(super) fn prepare(
     run: &SeatRun,
     closed: &mut StepClosed,
     room: bool,
+    note: Option<&NoteTarget>,
 ) -> Vec<u8> {
     let reply = closed.replied.as_ref().expect("the model answered");
     if reply.heal.refusal.is_some() {
@@ -97,7 +99,16 @@ pub(super) fn prepare(
         return Vec::new();
     }
     if reply.program.is_none() {
-        closed.end = after_success(closed, room);
+        match note.zip(settles_with(reply)) {
+            Some((note, said)) => match note.settlement(said) {
+                Ok((on, _)) => closed.end = StepEnd::Waits { on },
+                Err(told) => {
+                    closed.console = told;
+                    closed.end = StepEnd::Ran;
+                }
+            },
+            None => closed.end = after_success(closed, room),
+        }
     } else if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
         closed.end = StepEnd::NotCarried;
     } else {
@@ -112,6 +123,12 @@ pub(super) fn prepare(
         }
     }
     Vec::new()
+}
+
+/// What a rest settles an edit request with: its words, where they are an object. Any other word of it reaches nobody.
+fn settles_with(reply: &Replied) -> Option<&str> {
+    let said = reply.speech.as_deref()?.trim();
+    (reply.program.is_none() && said.starts_with('{')).then_some(said)
 }
 
 fn after_success(closed: &StepClosed, room: bool) -> StepEnd {
@@ -181,6 +198,8 @@ pub(super) enum Action<'a> {
     Execute(&'a str, &'a [u8]),
     Resume(Id),
     Post(&'a str),
+    /// What the model settles the edit request of its wake with.
+    SettleNote(&'a str),
 }
 
 pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
@@ -198,6 +217,13 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
             Action::Resume(*run)
         }
         (name, _) if *name == outside::TALK_TURN_POST => Action::Post(reply.speech.as_deref()?),
+        (name, [])
+            if *name == outside::NOTES_EDIT_REQUEST_APPLY
+                || *name == outside::NOTES_SUGGEST
+                || *name == outside::NOTES_EDIT_REQUEST_ANSWER =>
+        {
+            Action::SettleNote(settles_with(reply)?)
+        }
         _ => return None,
     };
     Some(Pending::Program(action))
@@ -233,7 +259,8 @@ impl<'a> Action<'a> {
     /// word for everything granted), does not go on. What is executed anew is cut to `only` in [`Self::advance`].
     pub(super) fn keeps_to(&self, only: &[Name], view: &dyn View, core: &dyn CoreCalls) -> bool {
         match self {
-            Self::Execute(..) => true,
+            // A settlement is bound to the run's own request where it is made, in [`Self::advance`].
+            Self::Execute(..) | Self::SettleNote(_) => true,
             Self::Post(_) => false,
             Self::Resume(run) => core
                 .memory()
@@ -257,6 +284,7 @@ impl<'a> Action<'a> {
         step: u64,
         room: Option<RoomTarget<'_>>,
         only: Option<&[Name]>,
+        note: Option<&NoteTarget>,
         closed: &mut StepClosed,
     ) -> Result<(), HeldAct> {
         if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
@@ -308,6 +336,15 @@ impl<'a> Action<'a> {
                     return Ok(());
                 };
                 return post(core, target, speech_id(&run.id, step), text, closed);
+            }
+            Self::SettleNote(said) => {
+                let Some(target) = note else {
+                    closed.end = StepEnd::Failed {
+                        word: words::CAUSE_NOT_SHOWN,
+                    };
+                    return Ok(());
+                };
+                return settle_note(core, target, speech_id(&run.id, step), said, closed);
             }
         };
         let frame = ActInput {
@@ -383,6 +420,46 @@ fn settle(cx: &ActContext, answer: RunAnswer, room: bool, closed: &mut StepClose
     };
     closed.console = crate::steps::cut_to(&text, most);
     end
+}
+
+/// Settles the request of the wake, once: what was said is read again beside the request as it stands at this try.
+fn settle_note(
+    core: &dyn CoreCalls,
+    target: &NoteTarget,
+    key: Id,
+    said: &str,
+    closed: &mut StepClosed,
+) -> Result<(), HeldAct> {
+    // Settled already, by this step's own call before its close was kept or by another: nothing is left to do.
+    if !target.is_open {
+        closed.end = StepEnd::Rested;
+        return Ok(());
+    }
+    let (verb, args) = match target.settlement(said) {
+        Ok(call) => call,
+        Err(told) => {
+            closed.console = told;
+            closed.end = StepEnd::Ran;
+            return Ok(());
+        }
+    };
+    let frame = ActInput {
+        args,
+        ..ActInput::default()
+    }
+    .encode();
+    closed.end = match core.call_verb_keyed(&verb, &frame, key) {
+        InnerCall::Held(held) => return Err(held),
+        InnerCall::DoneNotAtHand(_) => StepEnd::NotConfirmed,
+        InnerCall::Done(_) => StepEnd::Rested,
+        InnerCall::Refused(r) if r.word == outside::NOTES_REQUEST_SETTLED => StepEnd::Rested,
+        InnerCall::Refused(r) if outside::NOTES_MAY_BE_SAID_ANEW.contains(&r.word) => {
+            closed.console = r.word.to_string();
+            StepEnd::Ran
+        }
+        InnerCall::Refused(r) => StepEnd::Failed { word: r.word },
+    };
+    Ok(())
 }
 
 fn live_head(core: &dyn CoreCalls, room: Id) -> Result<Option<Id>, HeldAct> {

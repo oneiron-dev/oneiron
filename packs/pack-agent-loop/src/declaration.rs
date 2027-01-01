@@ -14,7 +14,7 @@ use core_pack_api::{
     RolePreset, Undo, VerbDecl, VerbPattern, Version, Words, WorkDecl,
 };
 
-pub const VERSION: Version = Version::new(0, 8, 0);
+pub const VERSION: Version = Version::new(0, 9, 0);
 
 /// The text that tells a model what this seat is and how to write its program. The core stores and hashes it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

@@ -948,14 +948,18 @@ pub struct EditRequestView {
     pub after_context: String,
 }
 
-/// `notes.edit_request.list`: the requests on one note, the newest first. `count` is at least 1, and never more than
-/// `notes.list.count_max` are given.
+/// `notes.edit_request.list`: the requests on one note, the newest first: every open one, and of the settled ones the last
+/// that moved. `count` is at least 1, and never more than `notes.list.count_max` are given.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditRequestListArgs {
     pub note: Id,
     #[serde(default)]
     pub state: Option<RequestState>,
     pub count: usize,
+    /// The last one of the page before: the list goes on after it. One that the same list does not hold (any more) is
+    /// followed by nothing; begin again without it.
+    #[serde(default)]
+    pub after: Option<Id>,
 }
 
 /// `notes.edit_request.answer`: for the asked agent alone.
@@ -1008,14 +1012,18 @@ pub struct SuggestionNamed {
     pub suggestion: Id,
 }
 
-/// `notes.suggestion.list`: the suggestions on one note, the newest first. `state` is asked of the state as read
-/// (`Stale` too). `count` is at least 1, and never more than `notes.list.count_max` are given.
+/// `notes.suggestion.list`: the suggestions on one note, the newest first: every open one, and of the settled ones the last
+/// that moved. `state` is asked of the state as read (`Stale` too). `count` is at least 1, and never more than
+/// `notes.list.count_max` are given.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuggestionListArgs {
     pub note: Id,
     #[serde(default)]
     pub state: Option<SuggestionState>,
     pub count: usize,
+    /// As in [`EditRequestListArgs::after`].
+    #[serde(default)]
+    pub after: Option<Id>,
 }
 
 /// One suggestion as a reader of its note is shown it.

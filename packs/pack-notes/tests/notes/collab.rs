@@ -36,6 +36,7 @@ struct Token {
     revision: u64,
     archived_gen: u64,
     open_request_ids: Vec<Id>,
+    open_suggestion_ids: Vec<Id>,
     recent_requests: Vec<Id>,
     recent_suggestions: Vec<Id>,
     last_event_at: Moment,
@@ -136,9 +137,15 @@ impl Desk {
     }
 
     fn suggestion(&mut self, note: Id, suggestion: Id) -> NoteSuggestion {
-        let args = SuggestionListArgs { note, state: None, count: 100 };
+        let args = SuggestionListArgs { note, state: None, count: 100, after: None };
         let all: Vec<NoteSuggestion> = self.n.call(None, verbs::SUGGESTION_LIST, &args);
         all.into_iter().find(|row| row.suggestion == suggestion).unwrap()
+    }
+
+    fn suggestions(&mut self, note: Id, state: Option<SuggestionState>, count: usize, after: Option<Id>) -> Vec<Id> {
+        let args = SuggestionListArgs { note, state, count, after };
+        let all: Vec<NoteSuggestion> = self.n.call(None, verbs::SUGGESTION_LIST, &args);
+        all.into_iter().map(|row| row.suggestion).collect()
     }
 
     fn request(&mut self, request: Id) -> EditRequestView {
@@ -322,7 +329,7 @@ fn words_changed_inside_a_passage_make_it_stale_and_nothing_lands() {
         assert_eq!((seen.selected_text.as_str(), seen.before_context.as_str(), seen.after_context.as_str()), ("jumps over", "", ""));
         // The state as read is what a list is asked for, and a stale one is still let go.
         for (state, count) in [(SuggestionState::Stale, 1), (SuggestionState::Open, 0)] {
-            let args = SuggestionListArgs { note, state: Some(state), count: 10 };
+            let args = SuggestionListArgs { note, state: Some(state), count: 10, after: None };
             let listed: Vec<NoteSuggestion> = d.n.call(None, verbs::SUGGESTION_LIST, &args);
             assert_eq!(listed.len(), count, "{state:?}");
         }
@@ -452,7 +459,7 @@ fn a_suggestion_settles_once_and_by_who_may() {
     d.n.status(None, verbs::RESTORE, note);
     d.n.status(None, verbs::SEAL, note);
     d.refused_whole(&[(None, verbs::SUGGESTION_ACCEPT, ActArgs::Suggestion(last), words::SEALED)]);
-    let args = SuggestionListArgs { note, state: None, count: 0 };
+    let args = SuggestionListArgs { note, state: None, count: 0, after: None };
     d.n.refuses(None, verbs::SUGGESTION_LIST, &args, words::REFUSED_BY_RULE);
 }
 
@@ -582,10 +589,10 @@ fn only_the_asked_agent_settles_a_request_and_a_direct_change_lands_whole() {
         applies(agent, second, words::REQUEST_SETTLED),
         (agent, verbs::EDIT_REQUEST_ANSWER, ActArgs::Words(direct, "late".into()), words::REQUEST_SETTLED),
     ]);
-    let args = EditRequestListArgs { note, state: Some(RequestState::Open), count: 9 };
+    let args = EditRequestListArgs { note, state: Some(RequestState::Open), count: 9, after: None };
     let open: Vec<EditRequestSeen> = d.n.call(None, verbs::EDIT_REQUEST_LIST, &args);
     assert_eq!(open.iter().map(|r| r.request).collect::<Vec<_>>(), [asked]);
-    let args = EditRequestListArgs { note, state: None, count: 2 };
+    let args = EditRequestListArgs { note, state: None, count: 2, after: None };
     let newest: Vec<EditRequestSeen> = d.n.call(None, verbs::EDIT_REQUEST_LIST, &args);
     assert_eq!(newest.iter().map(|r| r.request).collect::<Vec<_>>(), [asked, second]);
 }
@@ -704,7 +711,7 @@ fn a_request_about_words_kept_from_a_reader_is_kept_from_them_too() {
     assert!(holds(&rows[&row].body, "amaranth"));
     let sources = postcard::take_from_bytes::<BTreeSet<RowKey>>(&rows[&RowKey::new(TABLE_LINEAGE, encode(&row))].body).unwrap().0;
     assert!(sources.contains(&key(made.note)) && sources.iter().any(|key| key.table.as_str() == "memory.document"));
-    let list = EditRequestListArgs { note: made.note, state: None, count: 9 };
+    let list = EditRequestListArgs { note: made.note, state: None, count: 9, after: None };
     for who in [d.cal, d.agent()] {
         d.n.no_such_note(who, verbs::EDIT_REQUEST_READ, &EditRequestNamed { request });
         d.n.no_such_note(who, verbs::EDIT_REQUEST_LIST, &list);
@@ -1069,8 +1076,8 @@ fn what_was_asked_and_suggested_of_a_note_is_read_at_its_own_place() {
     d.n.at = below;
     let inner = d.note(TEXT);
     d.n.at = above;
-    let all = SuggestionListArgs { note: inner, state: None, count: 9 };
-    let asked = EditRequestListArgs { note: inner, state: None, count: 9 };
+    let all = SuggestionListArgs { note: inner, state: None, count: 9, after: None };
+    let asked = EditRequestListArgs { note: inner, state: None, count: 9, after: None };
     d.n.refuses(None, verbs::HEAD_READ, &named(inner), words::NOT_ALLOWED);
     d.n.refuses(None, verbs::SUGGESTION_LIST, &all, words::NOT_ALLOWED);
     d.n.refuses(None, verbs::EDIT_REQUEST_LIST, &asked, words::NOT_ALLOWED);
@@ -1081,7 +1088,7 @@ fn what_was_asked_and_suggested_of_a_note_is_read_at_its_own_place() {
 }
 
 #[test]
-fn a_long_history_keeps_its_open_requests_listed_and_its_page_short() {
+fn a_long_history_keeps_what_is_open_listed_and_its_page_short() {
     let mut d = Desk::open();
     let note = d.note(TEXT);
     let waits = d.ask(note, "fox", EditMode::Suggest, "waits");
@@ -1089,24 +1096,99 @@ fn a_long_history_keeps_its_open_requests_listed_and_its_page_short() {
     let first = d.suggested(&change);
     let about = d.about(note, "jumps", EditMode::Suggest, "");
     let agent = d.agent();
-    for n in 0..66 {
+    for n in 0..71 {
         let request = d.asked(None, &EditRequestArgs { once_for: format!("n{n}"), ..about.clone() });
         let words = "no".to_owned();
         let _: EditRequestNamed = d.n.call(agent, verbs::EDIT_REQUEST_ANSWER, &EditRequestAnswerArgs { request, words });
-        d.suggested(&change);
+        let suggestion = d.suggested(&change);
+        let _: SuggestionNamed = d.n.call(None, verbs::SUGGESTION_REJECT, &SuggestionRejectArgs { suggestion, reason: None });
     }
     let head = d.head(note);
     assert_eq!((head.requests.len(), head.suggestions.len()), (64, 64));
     assert!(head.requests.iter().all(|pulse| pulse.request_id != waits));
+    assert!(head.suggestions.iter().all(|pulse| pulse.suggestion_id != first));
     assert!(head.requests.is_sorted_by_key(|pulse| std::cmp::Reverse(pulse.at)));
-    let open = EditRequestListArgs { note, state: Some(RequestState::Open), count: 1 };
+    let token = d.token(note);
+    assert_eq!((token.open_request_ids, token.open_suggestion_ids), (vec![waits], vec![first]));
+    let open = EditRequestListArgs { note, state: Some(RequestState::Open), count: 1, after: None };
     let open: Vec<EditRequestSeen> = d.n.call(None, verbs::EDIT_REQUEST_LIST, &open);
     assert_eq!(open.iter().map(|row| row.request).collect::<Vec<_>>(), [waits]);
-    let all: Vec<NoteSuggestion> = d.n.call(None, verbs::SUGGESTION_LIST, &SuggestionListArgs { note, state: None, count: 100 });
-    assert_eq!((all.len(), all.last().unwrap().suggestion), (67, first));
+    assert_eq!(d.suggestions(note, Some(SuggestionState::Open), 1, None), [first]);
+    // Every open one and the last 64 that moved.
+    let args = SuggestionListArgs { note, state: None, count: 100, after: None };
+    let all: Vec<NoteSuggestion> = d.n.call(None, verbs::SUGGESTION_LIST, &args);
+    assert_eq!((all.len(), all.last().unwrap().suggestion), (65, first));
     assert!(all.is_sorted_by_key(|row| std::cmp::Reverse(row.written)));
+    // Its words go: it is as far back as before, and is found as what it is now.
+    d.types(note, &["The fox jumps over the cow. The fox sleeps."]);
+    assert_eq!(d.suggestions(note, Some(SuggestionState::Open), 9, None), []);
+    assert_eq!(d.suggestions(note, Some(SuggestionState::Stale), 9, None), [first]);
     d.n.status(None, verbs::ARCHIVE, note);
     d.n.status(None, verbs::RESTORE, note);
     assert_eq!(d.state(waits), RequestState::Closed);
     assert_eq!(d.head(note).requests[0].request_id, waits);
+}
+
+#[test]
+fn a_list_goes_on_page_after_page_to_its_end() {
+    let mut d = Desk::open();
+    let note = d.note(TEXT);
+    let change = d.change(note, "dog", "cat");
+    let mut suggestions: Vec<Id> = (0..3).map(|_| d.suggested(&change)).collect();
+    let mut requests: Vec<Id> = (0..3).map(|n| d.ask(note, "fox", EditMode::Suggest, &format!("n{n}"))).collect();
+    // A settled one of each, the newest: a page of the open ones does not count it.
+    let suggestion = d.suggested(&change);
+    let _: SuggestionNamed = d.n.call(None, verbs::SUGGESTION_REJECT, &SuggestionRejectArgs { suggestion, reason: None });
+    suggestions.reverse();
+    requests.reverse();
+    d.n.v.put_setting(keys::LIST_COUNT_MAX, Value::Int(1));
+    let open = Some(SuggestionState::Open);
+    let (mut told, mut after) = (Vec::new(), None);
+    // The Setting cuts the page, whatever is asked for.
+    while let [one] = d.suggestions(note, open, 50, after)[..] {
+        told.push(one);
+        after = Some(one);
+        assert!(told.len() < 9);
+    }
+    assert_eq!(told, suggestions);
+    let (mut told, mut after) = (Vec::new(), None);
+    loop {
+        let args = EditRequestListArgs { note, state: Some(RequestState::Open), count: 50, after };
+        let page: Vec<EditRequestSeen> = d.n.call(None, verbs::EDIT_REQUEST_LIST, &args);
+        assert!(page.len() <= 1 && told.len() < 9);
+        let Some(one) = page.first() else { break };
+        told.push(one.request);
+        after = Some(one.request);
+    }
+    assert_eq!(told, requests);
+    // What the same list does not hold has nothing after it: a settled one among the open, and no suggestion at all.
+    for not_there in [suggestion, note] {
+        assert_eq!(d.suggestions(note, open, 1, Some(not_there)), []);
+    }
+}
+
+#[test]
+fn no_more_than_64_suggestions_of_a_note_are_open_at_once_and_one_still_takes_anothers_place() {
+    let mut d = Desk::open();
+    let note = d.note(TEXT);
+    let change = d.change(note, "dog", "cat");
+    let first = d.suggested(&change);
+    for _ in 1..64 {
+        d.suggested(&change);
+    }
+    let agent = d.agent();
+    d.refused_whole(&[(agent, verbs::SUGGEST, ActArgs::Suggest(change.clone()), words::REFUSED_BY_RULE)]);
+    let second = d.suggested(&SuggestArgs { replaces: Some(first), ..change.clone() });
+    assert_eq!(d.suggestion(note, first).state, SuggestionState::Replaced);
+    let open = d.token(note).open_suggestion_ids;
+    assert_eq!((open.len(), open.last()), (64, Some(&second)));
+    assert!(!open.contains(&first));
+    d.refused_whole(&[(agent, verbs::SUGGEST, ActArgs::Suggest(change.clone()), words::REFUSED_BY_RULE)]);
+    // Each way to settle one makes room for one.
+    let _: SuggestionNamed = d.n.call(agent, verbs::SUGGESTION_WITHDRAW, &SuggestionNamed { suggestion: second });
+    let third = d.suggested(&change);
+    let _: SuggestionNamed = d.n.call(None, verbs::SUGGESTION_REJECT, &SuggestionRejectArgs { suggestion: third, reason: None });
+    let fourth = d.suggested(&change);
+    d.accept(fourth);
+    assert_eq!(d.token(note).open_suggestion_ids.len(), 63);
 }

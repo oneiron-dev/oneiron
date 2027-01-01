@@ -284,11 +284,17 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
   again as a pad is, so a pack that asks for it must take "no witness" as "not known", never as "erased".
 - `notes.collab_token` is written by every change of a request or a suggestion. An archive, a seal and an approval move its
   `archived_gen`, and an open request asked under an earlier one is closed: also one that who archived the note is not given.
-  The token names every open request (32 at most) and the last 64 requests and 64 suggestions that moved, so the head and
-  each close read named rows and count nothing. A caller who is not given the token closes nothing by halves: the whole act
+  The token names every open request (32 at most), every open suggestion (64 at most, the stale ones among them) and the
+  last 64 requests and 64 suggestions that moved, so the head and each close read named rows and count nothing. A
+  suggestion past the 64 is refused (`notes.refused_by_rule`) until one is settled; one that replaces an open one is not. A caller who is not given the token closes nothing by halves: the whole act
   is refused. LIMIT: a core `memory.archive` and a core `memory.restore` after it leave no mark that this pack could read,
   so a request open before the pair is open after it. `notes.restore` closes it.
-- A list gives every open request and the last that moved, and looks at 1,024 more rows of the note's history at most.
+- A list is made of the rows the token names, each read by its key (96 requests, 128 suggestions at most), and scans no
+  table: an open one is in it however long the history is and however much of it is kept from the caller. `after` names
+  the last one of the page before; one the list does not hold is followed by nothing, so paging ends. LIMIT: a settled one
+  past the last 64 that moved is in no list. A request is still read by its id; a suggestion has no read by id.
+- The token's form is strict and gained `open_suggestion_ids` in track 8A's pass 5: a token written by an earlier build of
+  the track does not read, and its note's requests and suggestions are refused.
 - The guard of every verb on a passage is one: the note stands, at the call's own place, its text is given whole, and both
   the caller and the one the call is for may. A retry asks it too, before it tells the id it made. An attachment asks it
   with no version named as well, so a reader who is not given one edit of the text is shown no title.

@@ -53,6 +53,8 @@ pub struct Built {
     pub(crate) sources: Vec<RowKey>,
     /// Why the board it carries is as it is, for the try that sends it; None: no board rode.
     pub(crate) board: Option<Rode>,
+    /// The edit request that woke the run.
+    pub(crate) note: Option<super::note::NoteTarget>,
 }
 
 fn language(cx: &ActContext) -> String {
@@ -83,6 +85,16 @@ pub fn wake_line(run: &SeatRun) -> Option<String> {
     Some(format!("<turn wake=\"{event}\" response=\"optional\"/>"))
 }
 
+/// What a past step sent. One of no program that the run went on after was a settlement that did not stand: it is shown
+/// as it was written, so the model knows what the console is about.
+fn sent(replied: &Replied) -> String {
+    match (&replied.program, &replied.speech) {
+        (Some(program), _) => program.clone(),
+        (None, Some(speech)) => format!("rest()\n{speech}"),
+        (None, None) => String::new(),
+    }
+}
+
 /// Part 3 today: the run's own kept steps, each closed one with a reply as its program, console and the heal's
 /// refusal as feedback. NEEDS[C1]: the log along HEAD from the epoch's watermark (`talk.read.span`: a stub in place of
 /// each folded span, raw turns otherwise, an unfolded span appended at the end, labelled) waits on the fold join.
@@ -106,7 +118,7 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
             PastStep {
                 fold_tail: Vec::new(),
                 shown: PastStepShown::Turn(PastTurn {
-                    program: replied.program.clone().unwrap_or_default(),
+                    program: sent(replied),
                     console: closed.console.clone(),
                     console_whole: true,
                     feedback: replied.heal.refusal.clone(),
@@ -574,5 +586,6 @@ pub fn build(
         window,
         sources: cause.sources,
         board: board.record,
+        note: cause.note,
     })
 }

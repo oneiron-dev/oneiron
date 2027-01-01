@@ -5,6 +5,7 @@ use crate::laboratory::*;
 use crate::talk::{hidden, request, run as room_run, with_talk};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
@@ -21,11 +22,13 @@ use pack_talk::turn_files::PostInput;
 use pack_talk::verbs as talk;
 use proofs_host::{Build, LetIn, Steered, Steps, decode};
 use serde_json::json;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 const TEXT: &str = "Before it. The fox jumps over the dog. After it.";
 const PASSAGE: &str = "The fox jumps over the dog.";
+/// The kind of the record that Code Mode keeps of each run.
+const CODEMODE_RUN: Name = Name::new("codemode.run");
 const ASKED: &str = "Say it in fewer words";
 
 fn house() -> Build {
@@ -61,12 +64,12 @@ fn sent_prose(request: &SlotRequest) -> String {
     prose(&decode::<Vec<Message>>(&bytes(&request.messages)))
 }
 
-/// The program that the prompt itself teaches under the line that starts so, with `said` for its words.
+/// The reply that the prompt itself teaches under the line that starts so, with `said` for its words.
 fn taught(prompt: &str, under: &str, said: &str) -> String {
     let lines = prompt.lines().skip_while(|line| !line.starts_with(under));
-    let program: Vec<_> = lines.skip(1).take_while(|line| !line.is_empty()).collect();
-    assert!(!program.is_empty(), "no {under} in {prompt}");
-    program.join("\n").replace("...", said)
+    let reply: Vec<_> = lines.skip(1).take_while(|line| !line.is_empty()).collect();
+    assert!(!reply.is_empty(), "no {under} in {prompt}");
+    reply.join("\n").replace("...", said)
 }
 
 fn write(l: &mut Loop, title: &str, text: &str) -> RowKey {
@@ -133,15 +136,14 @@ fn text(l: &mut Loop, key: &RowKey) -> String {
 }
 
 #[test]
-fn a_notes_run_settles_its_request_in_the_note_by_the_program_its_prompt_teaches() {
+fn a_notes_run_settles_its_request_by_the_reply_its_prompt_teaches_and_enters_no_code_mode() {
     for (mode, under, want) in [
         (EditMode::Direct, "Mode: direct", RequestState::Applied),
         (EditMode::Suggest, "Mode: suggest", RequestState::Suggested),
         (EditMode::Direct, "To explain", RequestState::Answered),
     ] {
         let serve = move |request: &SlotRequest| {
-            let program = taught(&sent_prose(request), under, "A fox jumps.");
-            replies(&format!("```ts\n{program}\n```\nSaid to nobody."))
+            replies(&taught(&sent_prose(request), under, "A fox jumps."))
         };
         let mut l = Loop::build(house(), Box::new(serve), PaidBy::Free, Definitions::Landed);
         let agent = l.admit_seat_agent("Cedar");
@@ -189,45 +191,59 @@ fn a_notes_run_settles_its_request_in_the_note_by_the_program_its_prompt_teaches
         }
         let rows = l.v.rows_and_reopen();
         assert!(rows.iter().all(|(key, _)| key.table != TABLE_TURN));
+        assert!(rows.iter().all(|(_, row)| row.kind != CODEMODE_RUN));
+        assert!(!l.step_rows().is_empty());
         l.v.erase(&key, home());
         assert!(l.step_rows().is_empty());
     }
 }
 
-/// Programs that each call one verb past a request's own, with arguments that would do its work.
-fn beyond(note: Id, suggestion: Id, room: Id) -> Vec<String> {
-    let (note, suggestion, room) = (note.to_hex(), suggestion.to_hex(), room.to_hex());
-    [
-        format!(r#"notes.edit({{ note: "{note}", text: "taken over" }})"#),
-        format!(r#"notes.suggestion.accept({{ suggestion: "{suggestion}" }})"#),
-        format!(r#"notes.suggestion.reject({{ suggestion: "{suggestion}" }})"#),
+/// Programs that each make one write, with arguments that would do its work: on another request of the same agent, on
+/// its own one, on its own suggestion, on the note and past it.
+fn beyond(note: Id, other: Id, suggestion: Id, room: Id) -> Vec<String> {
+    let [note, other, suggestion, room] = [note, other, suggestion, room].map(|id| id.to_hex());
+    let suggest = "await notes.suggest({ entity: asked.note, at: request.at, offset: request.offset, remove: request.len, insert: \"x\", request:";
+    let read = |id: &str| {
+        format!("const {{ request }} = await notes.edit_request.read({{ request: {id} }});\n")
+    };
+    let other = format!("\"{other}\"");
+    let mut programs = Vec::new();
+    for id in [other.as_str(), "asked.request"] {
+        programs.extend([
+            format!("await notes.edit_request.apply({{ request: {id}, insert: \"x\" }});"),
+            format!("await notes.edit_request.answer({{ request: {id}, words: \"x\" }});"),
+            format!("{}{suggest} {id} }});", read(id)),
+        ]);
+    }
+    programs.extend([
+        format!("await notes.suggestion.withdraw({{ suggestion: \"{suggestion}\" }});"),
+        format!("await notes.suggestion.accept({{ suggestion: \"{suggestion}\" }});"),
+        format!("await notes.suggestion.reject({{ suggestion: \"{suggestion}\" }});"),
+        format!("await notes.edit({{ note: \"{note}\", text: \"taken over\" }});"),
         format!(
-            r#"talk.turn.post({{ placing: {{ room: "{room}", addressed: [] }}, parts: [{{ text: "aloud" }}], end: "Complete" }})"#
+            r#"await talk.turn.post({{ placing: {{ room: "{room}", addressed: [] }}, parts: [{{ text: "aloud" }}], end: "Complete" }});"#
         ),
-        r#"codemode.execute({ code: "1" })"#.to_owned(),
-    ]
-    .map(|call| format!("```js\nawait {call};\n```"))
-    .into()
+        r#"await codemode.execute({ code: "1" });"#.to_owned(),
+    ]);
+    let whole = |program| format!("```js\nconst asked = JSON.parse(input);\n{program}\n```");
+    programs.into_iter().map(whole).collect()
+}
+
+/// A loop whose model sends these replies, one after the other.
+fn replying(script: &Arc<Mutex<VecDeque<String>>>) -> Loop {
+    let script = Arc::clone(script);
+    let serve = move |_: &SlotRequest| replies(&script.lock().unwrap().pop_front().unwrap());
+    Loop::build(house(), Box::new(serve), PaidBy::Free, Definitions::Landed)
 }
 
 #[test]
-fn a_notes_program_calls_no_verb_but_the_ones_that_settle_its_request() {
-    for (mode, other) in [
-        (
-            EditMode::Suggest,
-            "notes.edit_request.apply({ request: asked.request, insert: \"x\" })",
-        ),
-        (
-            EditMode::Direct,
-            "notes.suggest({ entity: asked.note, at: request.at, offset: request.offset, remove: request.len, insert: \"x\" })",
-        ),
-    ] {
-        let program = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let replies_of = Arc::clone(&program);
-        let serve = move |_: &SlotRequest| replies(&replies_of.lock().unwrap().remove(0));
-        let mut l = Loop::build(house(), Box::new(serve), PaidBy::Free, Definitions::Landed);
+fn a_notes_run_settles_no_request_but_its_own_and_its_programs_only_read() {
+    for (mode, of_the_other) in [(EditMode::Suggest, "apply"), (EditMode::Direct, "suggest")] {
+        let script = Arc::default();
+        let mut l = replying(&script);
         let room = l.v.make_room(home(), &[]);
         let agent = l.admit_seat_agent("Cedar");
+        let who = Some(agent.key);
         let key = write(&mut l, "State", TEXT);
         let note = note_of(&key);
         let head: NoteHead = l.v.owner(notes::HEAD_READ, &NoteNamed { note }, home());
@@ -241,47 +257,133 @@ fn a_notes_program_calls_no_verb_but_the_ones_that_settle_its_request() {
             reason: None,
             replaces: None,
         };
-        let made: SuggestionNamed = l.v.owner(notes::SUGGEST, &args, home());
-        // The agent itself may do all of it: what stops the program is the wake it runs for.
+        // Its own one, so the agent itself could take it back: what stops the program is the wake it runs for.
+        let made: SuggestionNamed = l.v.done_by(who, notes::SUGGEST, &args, home());
         let (request, mut run) = asked(&mut l, &key, &agent, mode, "once");
-        let other = format!(
-            "```js\nconst asked = JSON.parse(input);\nconst {{ request }} = await notes.edit_request.read({{ request: asked.request }});\nawait {other};\n```"
-        );
-        let answer = "```js\nconst asked = JSON.parse(input);\nawait notes.edit_request.answer({ request: asked.request, words: \"no\" });\n```";
-        let mut programs = beyond(note, made.suggestion, room);
-        programs.push(other);
-        let refused = programs.len() as u64;
-        programs.push(answer.to_owned());
-        *program.lock().unwrap() = programs;
+        let (other, _) = asked(&mut l, &key, &agent, mode, "another");
+
+        let programs = beyond(note, other, made.suggestion, room);
+        let (own, other_hex) = (["apply", "suggest"], other.to_hex());
+        let own = own.into_iter().find(|way| *way != of_the_other).unwrap();
+        let forged = [
+            format!(r#"{{"{own}": "x", "request": "{other_hex}"}}"#),
+            format!(r#"{{"answer": "x", "request": "{other_hex}"}}"#),
+            format!(
+                r#"{{"{own}": "x", "replaces": "{}"}}"#,
+                made.suggestion.to_hex()
+            ),
+            format!(r#"{{"{of_the_other}": "x"}}"#),
+        ];
+        let reads = "```js\nconst asked = JSON.parse(input);\n\
+            const { selected_text } = await notes.edit_request.read({ request: asked.request });\n\
+            const { text } = await notes.brief.view({ note: asked.note });\n\
+            const all = await notes.suggestion.list({ note: asked.note, count: 9 });\n\
+            finish([selected_text, text, all.length].join(\"|\"));\n```";
+        let (refused, not_allowed) = (programs.len() as u64, forged.len() as u64);
+        let mut lines = programs;
+        lines.extend(forged.iter().map(|said| format!("rest()\n{said}")));
+        lines.push("rest()\n{\"answer\": \"no\"".into());
+        lines.push(reads.into());
+        lines.push("rest()\n{\"answer\": \"no\"}".into());
+        let steps = lines.len();
+        *script.lock().unwrap() = lines.into();
+
         // More steps than one drive has tries for.
-        let ended = (0..90)
-            .map(|_| l.try_by(Some(agent.key), &mut run))
+        let ended = (0..steps * 9)
+            .map(|_| l.try_by(who, &mut run))
             .find(|end| !matches!(end, SeatEnd::Parked { .. }));
         assert_eq!(ended, Some(SeatEnd::Ended));
+        let sent = l.sent();
+        assert_eq!(sent.len(), steps);
         for step in 0..refused {
-            assert_eq!(
-                l.closed(step).console,
-                "gate.runner_import_not_named",
-                "{step}"
-            );
+            let console = l.closed(step).console;
+            assert_eq!(console, "gate.runner_import_not_named", "{step}");
         }
-        assert_eq!(state(&mut l, request).state, RequestState::Answered);
+        for (step, said) in (refused..).zip(&forged) {
+            let closed = l.closed(step);
+            assert_eq!(closed.console, "notes.not_allowed", "{said}");
+            assert!(closed.acts.is_empty());
+            // The model is shown what it sent beside the word for it.
+            let next = sent_prose(&sent[step as usize + 1]);
+            assert!(next.contains(&format!("rest()\n{said}")), "{next}");
+        }
+        let cut = refused + not_allowed;
+        let told = l.closed(cut).console;
+        assert!(
+            told.starts_with("the JSON after rest() does not read"),
+            "{told}"
+        );
+        assert_eq!(l.closed(cut + 1).console, format!("{PASSAGE}|{TEXT}|1"));
+
+        let settled = state(&mut l, request);
+        assert_eq!(settled.state, RequestState::Answered);
+        assert_eq!(settled.answer.as_deref(), Some("no"));
+        assert_eq!(state(&mut l, other).state, RequestState::Open);
         assert_eq!(text(&mut l, &key), TEXT);
         let list = SuggestionListArgs {
             note,
             state: None,
             count: 9,
+            after: None,
         };
         let all: Vec<NoteSuggestion> = l.v.owner(notes::SUGGESTION_LIST, &list, home());
-        assert_eq!(
-            all.iter().map(|row| row.state).collect::<Vec<_>>(),
-            [SuggestionState::Open]
-        );
-        assert!(
-            l.v.rows_and_reopen()
-                .iter()
-                .all(|(key, _)| key.table != TABLE_TURN)
-        );
+        let all: Vec<_> = all.iter().map(|row| (row.suggestion, row.state)).collect();
+        assert_eq!(all, [(made.suggestion, SuggestionState::Open)]);
+        let rows = l.v.rows_and_reopen();
+        assert!(rows.iter().all(|(key, _)| key.table != TABLE_TURN));
+    }
+}
+
+#[test]
+fn a_settlement_that_waited_is_made_of_the_note_and_the_request_as_they_stand_then() {
+    use pack_agent_loop::forms::{StepEnd, StepPart};
+    for answered_first in [false, true] {
+        let lines = [
+            r#"{"apply": "A fox jumps."}"#,
+            r#"{"answer": "It is gone."}"#,
+        ];
+        let lines = lines.map(|said| format!("rest()\n{said}"));
+        let script = Arc::new(Mutex::new(VecDeque::from(lines)));
+        let mut l = replying(&script);
+        let agent = l.admit_seat_agent("Cedar");
+        let who = Some(agent.key);
+        let key = write(&mut l, "State", TEXT);
+        let (request, mut run) = asked(&mut l, &key, &agent, EditMode::Direct, "once");
+        let waits = StepEnd::Waits {
+            on: notes::EDIT_REQUEST_APPLY,
+        };
+        let waiting = |part: &StepPart| matches!(part, StepPart::Closed(c) if c.end == waits);
+        let mut tries = 0;
+        while !l.step_rows().iter().any(|row| waiting(&row.part)) {
+            assert!(matches!(l.try_by(who, &mut run), SeatEnd::Parked { .. }));
+            tries += 1;
+            assert!(tries < 9);
+        }
+        let now = TEXT.replace(PASSAGE, "A cat sleeps.");
+        if answered_first {
+            let args = EditRequestAnswerArgs {
+                request,
+                words: "By hand.".into(),
+            };
+            let _: EditRequestNamed = l.v.done_by(who, notes::EDIT_REQUEST_ANSWER, &args, home());
+        } else {
+            let args = EditArgs {
+                note: note_of(&key),
+                text: now.clone(),
+            };
+            let _: Edited = l.v.owner(notes::EDIT, &args, home());
+        }
+        assert_eq!(l.drive_by(who, &mut run), SeatEnd::Ended);
+        let seen = state(&mut l, request);
+        assert_eq!(seen.state, RequestState::Answered);
+        if answered_first {
+            assert_eq!(seen.answer.as_deref(), Some("By hand."));
+            assert_eq!((text(&mut l, &key).as_str(), l.sent().len()), (TEXT, 1));
+        } else {
+            assert_eq!(l.closed(0).console, "notes.suggestion_stale");
+            assert_eq!(seen.answer.as_deref(), Some("It is gone."));
+            assert_eq!((text(&mut l, &key), l.sent().len()), (now, 2));
+        }
     }
 }
 
@@ -291,9 +393,10 @@ fn a_kept_notes_program_goes_on_only_where_it_was_started_with_its_own_verbs() {
     use pack_agent_loop::forms::{StepEnd, StepPart};
     use pack_code_mode::forms::{CodeSource, ExecuteInput, RunAnswer, RunState as Ran};
     for widened in [false, true] {
-        let serve = move |request: &SlotRequest| {
-            let program = taught(&sent_prose(request), "Mode: direct", "A fox jumps.");
-            replies(&format!("```ts\n{program}\n```"))
+        let serve = |_: &SlotRequest| {
+            replies(
+                "const asked = JSON.parse(input);\nfinish((await notes.brief.view({ note: asked.note })).text);",
+            )
         };
         let code = Steps::default();
         let mut l = Loop::build(

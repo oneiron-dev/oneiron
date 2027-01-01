@@ -66,6 +66,8 @@ pub(super) struct ShownCause {
     pub input: Vec<u8>,
     /// The only verbs a program of this run calls, whatever its agent may do elsewhere. `None`: what its agent may.
     pub verbs: Option<&'static [Name]>,
+    /// The edit request that woke the run. Only the loop itself settles it.
+    pub note: Option<note::NoteTarget>,
 }
 
 /// Talk requires a complete turn, tasks a visible brief. Never send row keys or IDs.
@@ -114,6 +116,7 @@ pub(super) fn shown_cause(
             talk: Some(target),
             input: Vec::new(),
             verbs: None,
+            note: None,
         });
     }
     let text = shown_text(view, core, source)?;
@@ -124,6 +127,7 @@ pub(super) fn shown_cause(
         talk: None,
         input: Vec::new(),
         verbs: None,
+        note: None,
     })
 }
 
@@ -539,6 +543,7 @@ impl Try<'_> {
             made,
             sources,
             board,
+            note,
             ..
         } = match window::build(
             self.cx,
@@ -636,7 +641,14 @@ impl Try<'_> {
             let batch = self.with_board(batch, step, board, &sources)?;
             return Ok(self.resume_now(batch, words::STEP_CLOSED));
         }
-        self.prepare_reply(step, closed, &sources, Expected::Absent, board)
+        self.prepare_reply(
+            step,
+            closed,
+            &sources,
+            Expected::Absent,
+            board,
+            note.as_ref(),
+        )
     }
 
     fn before_rest(&self, closed: &mut StepClosed) {
@@ -656,12 +668,13 @@ impl Try<'_> {
         sources: &[RowKey],
         expected: Expected,
         board: Option<Rode>,
+        note: Option<&note::NoteTarget>,
     ) -> Result<Answer, Refusal> {
         // A saved reply has already had its one chance to report repairs.
         let report =
             expected == Expected::Absent && closed.replied.as_ref().and_then(reportable).is_some();
         let room = self.source.table == TABLE_TURN || self.source.table == TABLE_MESSAGE;
-        let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room);
+        let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room, note);
         self.before_rest(&mut closed);
         let end = closed.end.clone();
         let batch = self.write(step, StepPart::Closed(closed), sources, expected)?;
@@ -717,7 +730,8 @@ impl Try<'_> {
                 if let Some(held) = self.fire_moment(&verbs::MOMENT_REPLY, step)? {
                     return Ok(Answer::waiting_on(held));
                 }
-                return self.prepare_reply(step, closed, &cause.sources, expected, None);
+                let (sources, note) = (&cause.sources, cause.note.as_ref());
+                return self.prepare_reply(step, closed, sources, expected, None, note);
             }
             program::Pending::MomentRest => {
                 if let Some(held) = self.fire_moment(&verbs::MOMENT_REST, step)? {
@@ -743,6 +757,7 @@ impl Try<'_> {
                     step,
                     room,
                     kept_to,
+                    cause.note.as_ref(),
                     &mut closed,
                 ) {
                     return Ok(Answer::waiting_on(held));
