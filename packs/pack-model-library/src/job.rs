@@ -283,34 +283,25 @@ impl Ask {
     }
 }
 
-impl Job {
-    /// Whether its estimate still counts against the day.
-    fn in_the_day(&self, now: Moment) -> bool {
-        match self.stage {
-            Stage::Held | Stage::Withdrawn { .. } => false,
-            Stage::Approved(_) => true,
-            Stage::Returned { at, .. } => now.0.saturating_sub(at.0) < DAY_MS,
-        }
-    }
-}
-
 impl Counted {
-    fn of<'a>(jobs: impl Iterator<Item = &'a Job>, now: Moment) -> Counted {
-        let mut sum = Counted::default();
-        for job in jobs {
-            let (gpu_ms, facts) = job.ask.takes();
-            sum.active += u64::from(matches!(job.stage, Stage::Approved(_)));
-            if job.stage == Stage::Held {
-                sum.held += 1;
-                sum.held_gpu_ms = sum.held_gpu_ms.saturating_add(gpu_ms);
-                sum.held_facts = sum.held_facts.saturating_add(facts);
+    /// True when the row must also be pinned against concurrent changes.
+    fn record(&mut self, job: &Job, now: Moment) -> bool {
+        let (gpu_ms, facts) = job.ask.takes();
+        match job.stage {
+            Stage::Withdrawn { .. } => return false,
+            Stage::Held => {
+                self.held += 1;
+                self.held_gpu_ms = self.held_gpu_ms.saturating_add(gpu_ms);
+                self.held_facts = self.held_facts.saturating_add(facts);
+                return true;
             }
-            if job.in_the_day(now) {
-                sum.day_gpu_ms = sum.day_gpu_ms.saturating_add(gpu_ms);
-                sum.day_facts = sum.day_facts.saturating_add(facts);
-            }
+            Stage::Approved(_) => self.active += 1,
+            Stage::Returned { at, .. } if now.0.saturating_sub(at.0) >= DAY_MS => return false,
+            Stage::Returned { .. } => {}
         }
-        sum
+        self.day_gpu_ms = self.day_gpu_ms.saturating_add(gpu_ms);
+        self.day_facts = self.day_facts.saturating_add(facts);
+        true
     }
 }
 
@@ -469,8 +460,14 @@ impl<'a> Book<'a> {
     /// A hold is counted with the holds before it, so that asking cannot pile up past a day; it
     /// takes no active place, for nothing is booked. An approval counts what was approved.
     fn fits(&self, ask: &Ask, step: Step) -> Result<Batch, Refusal> {
-        let now = self.cx.at;
-        let mut used = Counted::of(self.rows.iter().map(|stood| &stood.job), now);
+        let mut used = Counted::default();
+        let mut batch = Batch::new();
+        let key = job_key(self.cx.place, ask.ticket);
+        for stood in &self.rows {
+            if used.record(&stood.job, self.cx.at) && stood.key != key {
+                batch = batch.expect(stood.key.clone(), Expected::Version(stood.version));
+            }
+        }
         if step == Step::Hold {
             used.day_gpu_ms = used.day_gpu_ms.saturating_add(used.held_gpu_ms);
             used.day_facts = used.day_facts.saturating_add(used.held_facts);
@@ -493,13 +490,7 @@ impl<'a> Book<'a> {
                 policy.gpu_ms_per_day.holds(day, &GPU_MS_PER_DAY)?;
             }
         }
-        let counted = |stood: &&Stood| stood.job.stage == Stage::Held || stood.job.in_the_day(now);
-        let beside = self.rows.iter().filter(counted);
-        Ok(beside
-            .filter(|stood| stood.key != job_key(self.cx.place, ask.ticket))
-            .fold(Batch::new(), |batch, stood| {
-                batch.expect(stood.key.clone(), Expected::Version(stood.version))
-            }))
+        Ok(batch)
     }
 
     /// Holds the job. The one who asks is its lead, and asking gives nobody leave to run it.
@@ -603,23 +594,24 @@ impl<'a> Book<'a> {
     }
 
     /// The limits in force and this place's own jobs. A ticket of another place shows nothing.
-    fn shown(&self, query: Query) -> Answer {
-        let here = || {
-            let jobs = self.rows.iter().filter(|s| s.place == self.cx.place);
-            jobs.map(|stood| &stood.job)
+    fn shown(self, query: Query) -> Answer {
+        let mut jobs = Jobs {
+            policy: self.policy,
+            counted: Counted::default(),
+            jobs: Vec::new(),
         };
-        let asked = |job: &&Job| query.ticket.is_none_or(|ticket| ticket == job.ask.ticket);
-        let jobs = Jobs {
-            policy: self.policy.clone(),
-            counted: Counted::of(here(), self.cx.at),
-            jobs: here()
-                .filter(asked)
-                .map(|job| JobSeen {
-                    snapshot: snapshot(&self.cx.place, job),
-                    job: job.clone(),
-                })
-                .collect(),
-        };
+        for Stood { job, place, .. } in self.rows {
+            if place != self.cx.place {
+                continue;
+            }
+            jobs.counted.record(&job, self.cx.at);
+            if query.ticket.is_none_or(|ticket| ticket == job.ask.ticket) {
+                jobs.jobs.push(JobSeen {
+                    snapshot: snapshot(&place, &job),
+                    job,
+                });
+            }
+        }
         Answer {
             output: encode(&jobs),
             ..Answer::default()

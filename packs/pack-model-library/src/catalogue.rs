@@ -19,7 +19,7 @@ use core_pack_api::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Library(pub(crate) Declaration);
 
@@ -157,7 +157,7 @@ fn put(plan: Put, cx: &ActContext, view: &dyn View, owner: bool) -> Result<Answe
         .map(|id| revision(id, cx.place, view)?.ok_or_else(unreadable))
         .transpose()?;
     if !owner {
-        check_lead(previous.as_ref().map(|r| &r.plan), &plan, &totals)?;
+        check_lead(previous.as_ref().map(|r| &r.plan), &plan)?;
     }
     if cap(cx, &BUDGET)?.is_some_and(|cap| totals.proposed > cap) {
         return Err(invalid("proposals exceed library.budget_bytes"));
@@ -238,26 +238,33 @@ pub fn scoped_read(req: Read, cx: &ActContext, view: &dyn View) -> Result<List, 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Identity<'a> {
     Choice(&'a str),
-    Build(&'a str, &'a str, &'a str),
+    Build(BuildKey<'a>),
+}
+
+pub(crate) type BuildKey<'a> = (&'a str, &'a str, &'a str);
+
+impl Build {
+    pub(crate) fn key(&self) -> BuildKey<'_> {
+        (&self.repo, &self.revision, &self.format)
+    }
 }
 
 fn identity(e: &Entry) -> Identity<'_> {
     match &e.choice_id {
         Some(id) => Identity::Choice(id),
-        None => Identity::Build(&e.original.repo, &e.original.revision, &e.original.format),
+        None => Identity::Build(e.original.key()),
     }
 }
 
 #[derive(Default)]
 struct Totals<'a> {
-    entries: BTreeMap<Identity<'a>, &'a Entry>,
     order: Vec<(u32, usize, &'a str)>,
     proposed: u64,
     wanted: u64,
     held: u64,
 }
 
-fn check_lead(old: Option<&Put>, new: &Put, totals: &Totals) -> Result<(), Refusal> {
+fn check_lead(old: Option<&Put>, new: &Put) -> Result<(), Refusal> {
     let owner_required = || {
         Refusal::new(
             OWNER_REQUIRED,
@@ -267,25 +274,24 @@ fn check_lead(old: Option<&Put>, new: &Put, totals: &Totals) -> Result<(), Refus
     if old.is_some_and(|p| p.floor_bytes > new.floor_bytes) {
         return Err(owner_required());
     }
-    let previous: BTreeMap<Identity<'_>, &Entry> = old
-        .map(|p| p.entries.iter().map(|e| (identity(e), e)).collect())
-        .unwrap_or_default();
-    for (id, entry) in &previous {
-        if !entry.protected && entry.owner_take.is_none() {
-            continue;
-        }
-        let next = totals.entries.get(id).ok_or_else(owner_required)?;
-        if (entry.protected && !next.protected) || next.owner_take != entry.owner_take {
+    let mut previous: BTreeMap<_, _> = old
+        .into_iter()
+        .flat_map(|plan| &plan.entries)
+        .map(|e| (identity(e), e))
+        .collect();
+    for entry in &new.entries {
+        let prior = previous.remove(&identity(entry));
+        if prior.is_some_and(|p| p.protected && !entry.protected)
+            || prior.and_then(|p| p.owner_take.as_ref()) != entry.owner_take.as_ref()
+        {
             return Err(owner_required());
         }
     }
-    for entry in &new.entries {
-        let prior_take = previous
-            .get(&identity(entry))
-            .and_then(|p| p.owner_take.as_ref());
-        if entry.owner_take.as_ref() != prior_take {
-            return Err(owner_required());
-        }
+    if previous
+        .values()
+        .any(|p| p.protected || p.owner_take.is_some())
+    {
+        return Err(owner_required());
     }
     Ok(())
 }
@@ -299,10 +305,11 @@ fn add(bytes: &mut u64, amount: u64) -> Result<(), Refusal> {
 
 fn validate(plan: &Put) -> Result<Totals<'_>, Refusal> {
     prose(&plan.source)?;
+    let mut seen = BTreeSet::new();
     let mut totals = Totals::default();
     for (idx, e) in plan.entries.iter().enumerate() {
         description(e)?;
-        if totals.entries.insert(identity(e), e).is_some() {
+        if !seen.insert(identity(e)) {
             return Err(invalid("duplicate model identity"));
         }
         count_entry(e, &mut totals)?;
@@ -313,8 +320,8 @@ fn validate(plan: &Put) -> Result<Totals<'_>, Refusal> {
 
 /// The build an entry asks for: none when it describes a copy, or its hub has no weights to give.
 pub(crate) fn wanted_build(e: &Entry) -> Option<&Build> {
-    let asks = matches!(e.hub, Hub::Public | Hub::Gated) && e.held_description.is_none();
-    asks.then(|| e.smaller.as_ref().unwrap_or(&e.original))
+    (matches!(e.hub, Hub::Public | Hub::Gated) && e.held_description.is_none())
+        .then(|| e.smaller.as_ref().unwrap_or(&e.original))
 }
 
 fn count_entry(e: &Entry, totals: &mut Totals<'_>) -> Result<(), Refusal> {
@@ -344,6 +351,12 @@ fn proposal<'a>(idx: usize, e: &'a Entry, totals: &mut Totals<'a>) -> Result<(),
     add(&mut totals.proposed, size)
 }
 
+impl Entry {
+    pub(crate) fn builds(&self) -> impl Iterator<Item = &Build> {
+        std::iter::once(&self.original).chain(&self.smaller)
+    }
+}
+
 fn description(e: &Entry) -> Result<(), Refusal> {
     for s in [&e.classification, &e.evidence, &e.rationale] {
         prose(s)?;
@@ -368,10 +381,8 @@ fn description(e: &Entry) -> Result<(), Refusal> {
             return Err(invalid("ambiguous destination"));
         }
     }
-    let no_weights = e.hub == Hub::NoWeights;
-    build(&e.original, no_weights)?;
-    if let Some(smaller) = &e.smaller {
-        build(smaller, no_weights)?;
+    for model in e.builds() {
+        build(model.key(), e.hub == Hub::NoWeights)?;
     }
     Ok(())
 }
@@ -391,20 +402,23 @@ fn reference(s: &str, reject_globs: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-pub(crate) fn build(b: &Build, allow_empty_weights_meta: bool) -> Result<(), Refusal> {
-    literal(&b.repo, "")?;
-    if b.repo.matches('/').count() > 1 || b.repo.contains("..") || b.repo.ends_with('.') {
+pub(crate) fn build(
+    (repo, revision, format): BuildKey<'_>,
+    no_weights: bool,
+) -> Result<(), Refusal> {
+    literal(repo, "")?;
+    if repo.matches('/').count() > 1 || repo.contains("..") || repo.ends_with('.') {
         return Err(invalid("expected a Hub repository"));
     }
-    if !(allow_empty_weights_meta && b.revision.is_empty()) {
-        literal(&b.revision, "")?;
-        if b.revision.contains("..") || b.revision.ends_with('.') {
+    if !(no_weights && revision.is_empty()) {
+        literal(revision, "")?;
+        if revision.contains("..") || revision.ends_with('.') {
             return Err(invalid("expected a single revision"));
         }
     }
-    if !(allow_empty_weights_meta && b.format.is_empty()) {
-        prose(&b.format)?;
-        if b.format.len() > MODEL_NAME_BYTES || b.format.contains(['?', '[', ']', '{', '}']) {
+    if !(no_weights && format.is_empty()) {
+        prose(format)?;
+        if format.len() > MODEL_NAME_BYTES || format.contains(['?', '[', ']', '{', '}']) {
             return Err(invalid("expected a bounded format"));
         }
     }
@@ -483,14 +497,12 @@ fn has_hf_token(s: &str) -> bool {
             continue;
         }
         let rest = &s[i + 3..];
-        let token: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .collect();
-        let lower_token = token.to_ascii_lowercase();
-        let named_secret = ["token", "secret", "key", "pat", "auth"]
-            .iter()
-            .any(|w| lower_token.starts_with(w));
+        let token = &rest[..rest.bytes().take_while(u8::is_ascii_alphanumeric).count()];
+        let named_secret = ["token", "secret", "key", "pat", "auth"].iter().any(|w| {
+            token
+                .get(..w.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(w))
+        });
         let mixed_case = token.bytes().any(|b| b.is_ascii_uppercase())
             && token.bytes().any(|b| b.is_ascii_lowercase());
         let has_digit = token.bytes().any(|b| b.is_ascii_digit());
