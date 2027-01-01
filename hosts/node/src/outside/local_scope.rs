@@ -1356,12 +1356,7 @@ impl LocalScopePort {
         Ok(ask)
     }
 
-    fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
-        if decode_exact::<()>(payload).is_none() {
-            return SendOutcome::Failed {
-                why: "describe expects unit payload".into(),
-            };
-        }
+    fn handle_describe(&self) -> Result<Vec<u8>, String> {
         // Asked with nothing locked: a card's tool may take its time.
         let now = self.clock.now().authority;
         let node = self.node.as_ref();
@@ -1370,11 +1365,7 @@ impl LocalScopePort {
         let warm = self.scope.warm_inputs();
         let drain = self.scope.drained_since();
         let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
         if recover_missing_attempts(rt) {
             let _ = rt.durable.save(&self.scope.state);
         }
@@ -1418,9 +1409,7 @@ impl LocalScopePort {
             ready: matches!(drain, Ok(None)) && host_ready,
             drained_since: drain.ok().flatten(),
         };
-        SendOutcome::Sent {
-            answer: far_answer(200, encode(&facts)),
-        }
+        Ok(far_answer(200, encode(&facts)))
     }
 
     /// The card this launch names, as the machine lists it now, and what its unit will run on. The error says what the
@@ -1453,79 +1442,157 @@ impl LocalScopePort {
         Ok((card, Some(ran_on)))
     }
 
-    /// Store both lookup keys together. A failure to publish cannot undo a job action.
-    fn record_state(
-        &self,
-        rt: &mut Runtime,
-        receipt: (Id, String, Id),
-        number: u32,
-        state: ScopeState,
-    ) -> SendOutcome {
+    /// Only an uncertain journal start leaves a valid request without an answer.
+    fn post(&self, wire: &WireRequest) -> Result<Option<Vec<u8>>, String> {
+        enum Change {
+            Launch(Box<ScopeLaunch>),
+            Stop(StopKind),
+            Signal(Signal),
+            Forget,
+        }
+
+        let payload = &wire.payload;
+        let unknown = || format!("unknown local scope path {}", wire.path);
+        let op = wire.path.strip_prefix("/scope/").ok_or_else(unknown)?;
+        let (key, change) = match op {
+            "describe" => {
+                decode_exact::<()>(payload).ok_or("describe expects unit payload")?;
+                return self.handle_describe().map(Some);
+            }
+            "output" => {
+                let ask = decode_exact(payload).ok_or("malformed ScopeOutputAsk payload")?;
+                return Ok(Some(self.handle_output(ask)));
+            }
+            "look_up" => {
+                let ScopeKey { key } = decode_exact(payload).ok_or("malformed ScopeKey payload")?;
+                return self.handle_look_up(key).map(Some);
+            }
+            "launch" => {
+                let ask: ScopeLaunch =
+                    decode_exact(payload).ok_or("malformed ScopeLaunch payload")?;
+                (ask.key, Change::Launch(Box::new(ask)))
+            }
+            "stop" => {
+                let ScopeStop { key, kind } =
+                    decode_exact(payload).ok_or("malformed ScopeStop payload")?;
+                (key, Change::Stop(kind.unwrap_or_default()))
+            }
+            "signal" => {
+                let ScopeSignal { key, signal } =
+                    decode_exact(payload).ok_or("malformed ScopeSignal payload")?;
+                (key, Change::Signal(signal))
+            }
+            "forget" => {
+                let ScopeKey { key } = decode_exact(payload).ok_or("malformed ScopeKey payload")?;
+                (key, Change::Forget)
+            }
+            _ => return Err(unknown()),
+        };
+
+        let mut guard = self.lock_runtime();
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
+        let request = (wire.act, u32::from(wire.number));
+        let receipt = (key, op.to_owned(), wire.act);
+        // An early forget may have seen a running unit. A repeat must check for its end again.
+        let saved = match change {
+            Change::Launch(_) => rt
+                .durable
+                .by_request
+                .get(&request)
+                .or_else(|| rt.durable.receipts.get(&receipt)),
+            Change::Stop(_) | Change::Signal(_) => rt.durable.receipts.get(&receipt),
+            Change::Forget => None,
+        };
+        if let Some(answer) = saved {
+            return Ok(Some(answer.clone()));
+        }
+
+        let state = match change {
+            Change::Launch(ask) => {
+                let Some(state) = self.handle_launch(rt, *ask)? else {
+                    return Ok(None);
+                };
+                state
+            }
+            Change::Stop(kind) => self.handle_stop(rt, key, kind),
+            Change::Signal(signal) => self.handle_signal(rt, key, wire.act, signal)?,
+            Change::Forget => self.handle_forget(rt, key),
+        };
         let answer = far_answer(200, encode(&state));
-        let (_, _, act) = receipt;
-        rt.durable.by_request.insert((act, number), answer.clone());
+        rt.durable.by_request.insert(request, answer.clone());
         rt.durable.receipts.insert(receipt, answer.clone());
+        // A failure to publish cannot undo the job action.
         let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer }
+        Ok(Some(answer))
     }
 
-    fn handle_launch(&self, wire: &WireRequest) -> SendOutcome {
-        let Some(ask) = decode_exact::<ScopeLaunch>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeLaunch payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        if let Some(saved) = rt
-            .durable
-            .by_request
-            .get(&(wire.act, u32::from(wire.number)))
-        {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
+    fn receipt(&self, rt: &mut Runtime, wire: &WireRequest) -> Option<Vec<u8>> {
+        if wire.method != "GET" || wire.path != "/scope/receipt" {
+            return None;
         }
-        let receipt_key = (ask.key, "launch".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
+        let query = |name: &str| {
+            wire.query
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let (key_hex, op, act_hex) = (query("key")?, query("op")?, query("act")?);
+        if act_hex != wire.act.to_hex() {
+            return None;
         }
+        let key = Id::from_stored(&core_base::hex::decode::<33>(key_hex)?)?;
+        let receipt = (key, op.to_owned(), wire.act);
+        if let Some(answer) = rt.durable.receipts.get(&receipt) {
+            return Some(answer.clone());
+        }
+        if op != "launch" {
+            return None;
+        }
+        let state = self.committed_launch(rt, key)?;
+        if !matches!(
+            state,
+            ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
+        ) {
+            return None;
+        }
+        // A receipt probe carries no original request number.
+        let answer = far_answer(200, encode(&state));
+        rt.durable.receipts.insert(receipt, answer.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        Some(answer)
+    }
 
-        // Idempotency: if this attempt key already exists in the durable journal, never start a
-        // second unit; observe and answer its real state.
-        if let Ok(Some(existing)) = job_journal::committed(&rt.journal_dir, ask.key) {
-            let _ = recover_missing_attempt(rt, ask.key);
-            let state = self.observe_scope_state(rt, ask.key, Some(&existing));
-            return self.record_state(rt, receipt_key, u32::from(wire.number), state);
+    fn committed_launch(&self, rt: &mut Runtime, key: Id) -> Option<ScopeState> {
+        let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key) else {
+            return None;
+        };
+        let _ = recover_missing_attempt(rt, key);
+        Some(self.observe_scope_state(rt, key, Some(&record)))
+    }
+
+    fn handle_launch(
+        &self,
+        rt: &mut Runtime,
+        ask: ScopeLaunch,
+    ) -> Result<Option<ScopeState>, String> {
+        if let Some(state) = self.committed_launch(rt, ask.key) {
+            return Ok(Some(state));
         }
 
         let now = self.clock.now().authority;
         if !rt.facts.valid_bindings.contains(&ask.key) {
-            return SendOutcome::Failed {
-                why: "launch binding does not satisfy local constraints".into(),
-            };
+            return Err("launch binding does not satisfy local constraints".into());
         }
         let unit = self.asked_of_the_unit(&ask).and_then(|unit_ask| {
             let placement = rt.facts.placements.get(&ask.key);
             let validated = validate_launch_inputs(&self.scope, &unit_ask, now, placement)?;
             Ok((unit_ask.args, validated))
         });
-        let Ok((args, validated)) = unit else {
-            return SendOutcome::Failed {
-                why: "launch failed local validation".into(),
-            };
-        };
-        let Some(generation) = rt.facts.line_generation else {
-            return SendOutcome::Failed {
-                why: "local scope line is not open".into(),
-            };
-        };
+        let (args, validated) = unit.map_err(|_| "launch failed local validation")?;
+        let generation = rt
+            .facts
+            .line_generation
+            .ok_or("local scope line is not open")?;
         if !rt.facts.execution_on
             || !rt.facts.filled_by_linux_scope
             || !rt.facts.network_empty
@@ -1533,9 +1600,7 @@ impl LocalScopePort {
             || !rt.facts.room_valid
             || rt.facts.cancelled_orders.contains(&validated.order)
         {
-            return SendOutcome::Failed {
-                why: "local scope authority or order state no longer permits start".into(),
-            };
+            return Err("local scope authority or order state no longer permits start".into());
         }
         match crate::native_job::check_launch(
             &self.scope,
@@ -1553,24 +1618,18 @@ impl LocalScopePort {
             crate::native_job::LaunchGuard::NotNative | crate::native_job::LaunchGuard::Allow => {}
             crate::native_job::LaunchGuard::Hold(why)
             | crate::native_job::LaunchGuard::Refuse(why) => {
-                return SendOutcome::Failed { why: why.into() };
+                return Err(why.into());
             }
         }
         let detached_exp = if let Some(ticket) = rt.facts.detached_tickets.get(&ask.key) {
             if !rt.facts.detached_valid.contains(&ask.key) {
-                return SendOutcome::Failed {
-                    why: "detached worker selection no longer stands at launch".into(),
-                };
+                return Err("detached worker selection no longer stands at launch".into());
             }
             let Some(product) = crate::detached::product_from_filename(&ticket.deliverable) else {
-                return SendOutcome::Failed {
-                    why: "detached worker deliverable invalid".into(),
-                };
+                return Err("detached worker deliverable invalid".into());
             };
             if !detached_launch_matches_ticket(&ask, &validated.spec, ticket) {
-                return SendOutcome::Failed {
-                    why: "detached worker launch does not match frozen ticket manifest".into(),
-                };
+                return Err("detached worker launch does not match frozen ticket manifest".into());
             }
             Some(DetachedExpectation {
                 ticket: ticket.ticket,
@@ -1584,30 +1643,18 @@ impl LocalScopePort {
             None
         };
 
-        let (card, ran_on) = match self.read_for(&ask) {
-            Ok(read) => read,
-            Err(why) => return SendOutcome::Failed { why: why.into() },
-        };
-
+        let (card, ran_on) = self.read_for(&ask)?;
         let scratch_dir = self.scope.scratch.join(ask.key.to_hex());
-        if let Err(e) = ensure_protected_dir(&scratch_dir) {
-            return SendOutcome::Failed {
-                why: format!("cannot prepare scratch directory: {e}"),
-            };
-        }
-        // A new attempt of a run that keeps checkpoints is shown the last whole one of its order.
-        let shown = training::before_launch(
+        ensure_protected_dir(&scratch_dir)
+            .map_err(|e| format!("cannot prepare scratch directory: {e}"))?;
+        training::before_launch(
             &self.scope.state,
             &scratch_dir,
             validated.order,
             ask.key,
             &ask,
-        );
-        if let Err(e) = shown {
-            return SendOutcome::Failed {
-                why: format!("cannot show the run's last checkpoint: {e}"),
-            };
-        }
+        )
+        .map_err(|e| format!("cannot show the run's last checkpoint: {e}"))?;
 
         let journal_req = JournalRequest {
             key: ask.key,
@@ -1717,31 +1764,20 @@ impl LocalScopePort {
                     // word or with what the host said.
                     self.observe_scope_state(rt, ask.key, None)
                 };
-                self.record_state(rt, receipt_key, u32::from(wire.number), state)
+                Ok(Some(state))
             }
             Err(job_journal::Error::Uncertain) => {
                 rt.durable.attempts.entry(ask.key).or_insert(meta);
                 let _ = rt.durable.save(&self.scope.state);
-                SendOutcome::Unknown
+                Ok(None)
             }
-            Err(err) => SendOutcome::Failed {
-                why: format!("local job journal refused start: {err:?}"),
-            },
+            Err(err) => Err(format!("local job journal refused start: {err:?}")),
         }
     }
 
-    fn handle_look_up(&self, payload: &[u8]) -> SendOutcome {
-        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeKey payload".into(),
-            };
-        };
+    fn handle_look_up(&self, key: Id) -> Result<Vec<u8>, String> {
         let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
         let _ = recover_missing_attempt(rt, key);
         let state = self.observe_scope_state(rt, key, None);
         let _ = rt.durable.save(&self.scope.state);
@@ -1772,32 +1808,12 @@ impl LocalScopePort {
             so_far,
             said: rt.job_control.failed(key).ok().flatten(),
         };
-        SendOutcome::Sent {
-            answer: far_answer(200, encode(&seen)),
-        }
+        Ok(far_answer(200, encode(&seen)))
     }
 
-    fn handle_stop(&self, wire: &WireRequest) -> SendOutcome {
-        let Some(ScopeStop { key, kind }) = decode_exact::<ScopeStop>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeStop payload".into(),
-            };
-        };
-        let kind = kind.unwrap_or_default();
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        let receipt_key = (key, "stop".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
-        }
+    fn handle_stop(&self, rt: &mut Runtime, key: Id, kind: StopKind) -> ScopeState {
         let _ = recover_missing_attempt(rt, key);
-        let state = match job_journal::committed(&rt.journal_dir, key) {
+        match job_journal::committed(&rt.journal_dir, key) {
             Ok(Some(record)) if record.state == JournalState::Closed => {
                 self.observe_scope_state(rt, key, Some(&record))
             }
@@ -1810,102 +1826,61 @@ impl LocalScopePort {
             }
             Ok(None) => ScopeState::NotKnown,
             Err(_) => ScopeState::CannotTell,
-        };
-        self.record_state(rt, receipt_key, u32::from(wire.number), state)
+        }
     }
 
-    fn handle_signal(&self, wire: &WireRequest) -> SendOutcome {
-        let Some(ScopeSignal { key, signal }) = decode_exact::<ScopeSignal>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeSignal payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        let receipt_key = (key, "signal".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
-        }
+    fn handle_signal(
+        &self,
+        rt: &mut Runtime,
+        key: Id,
+        act: Id,
+        signal: Signal,
+    ) -> Result<ScopeState, String> {
         let _ = recover_missing_attempt(rt, key);
-        let committed = job_journal::committed(&rt.journal_dir, key);
-        let state = match &committed {
-            Ok(Some(record)) => self.observe_scope_state(rt, key, Some(record)),
-            Ok(None) => ScopeState::NotKnown,
-            Err(_) => ScopeState::CannotTell,
+        let record = match job_journal::committed(&rt.journal_dir, key) {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(ScopeState::NotKnown),
+            Err(_) => return Ok(ScopeState::CannotTell),
         };
         // Observing the unit can itself close a previously running journal entry.
-        if let Ok(Some(record)) = committed
-            && record.state != JournalState::Closed
+        let state = self.observe_scope_state(rt, key, Some(&record));
+        if record.state != JournalState::Closed
             && !matches!(state, ScopeState::Ended { .. } | ScopeState::NotKnown)
         {
             let scratch = self.scope.scratch.join(key.to_hex());
             let at = self.clock.now().authority;
-            if let Err(e) = deliver_signal(&scratch, wire.act, at, signal) {
-                return SendOutcome::Failed {
-                    why: format!("cannot deliver local scope signal: {e}"),
-                };
-            }
-            rt.durable.signals.insert((key, wire.act), (at, signal));
+            deliver_signal(&scratch, act, at, signal)
+                .map_err(|e| format!("cannot deliver local scope signal: {e}"))?;
+            rt.durable.signals.insert((key, act), (at, signal));
         }
-        self.record_state(rt, receipt_key, u32::from(wire.number), state)
+        Ok(state)
     }
 
-    fn handle_forget(&self, wire: &WireRequest) -> SendOutcome {
-        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeKey payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+    fn handle_forget(&self, rt: &mut Runtime, key: Id) -> ScopeState {
         let _ = recover_missing_attempt(rt, key);
-        let state = if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-            if meta.observed_end.is_some() {
-                meta.forgotten = true;
-                rt.stops.remove(&key);
-                let scratch = self.scope.scratch.join(key.to_hex());
-                let _ = fs::remove_dir_all(&scratch);
-                ScopeState::NotKnown
-            } else {
-                self.observe_scope_state(rt, key, None)
-            }
-        } else {
-            ScopeState::NotKnown
+        let Some(meta) = rt.durable.attempts.get_mut(&key) else {
+            return ScopeState::NotKnown;
         };
-        let receipt_key = (key, "forget".to_owned(), wire.act);
-        self.record_state(rt, receipt_key, u32::from(wire.number), state)
+        if meta.observed_end.is_some() {
+            meta.forgotten = true;
+            rt.stops.remove(&key);
+            let scratch = self.scope.scratch.join(key.to_hex());
+            let _ = fs::remove_dir_all(&scratch);
+            ScopeState::NotKnown
+        } else {
+            self.observe_scope_state(rt, key, None)
+        }
     }
 
-    fn handle_output(&self, payload: &[u8]) -> SendOutcome {
-        let Some(ask) = decode_exact::<ScopeOutputAsk>(payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeOutputAsk payload".into(),
-            };
-        };
+    fn handle_output(&self, ask: ScopeOutputAsk) -> Vec<u8> {
         let rel = Path::new(&ask.name);
         if !is_plain(rel) {
-            return SendOutcome::Sent {
-                answer: far_answer(404, Vec::new()),
-            };
+            return far_answer(404, Vec::new());
         }
         let base = self.scope.scratch.join(ask.key.to_hex());
         match read_regular_slice(&base, rel, ask.from, ask.len) {
-            Some(bytes) => SendOutcome::Sent {
-                answer: far_answer(200, bytes),
-            },
-            None => SendOutcome::Sent {
-                answer: far_answer(404, Vec::new()),
-            },
+            Some(bytes) => far_answer(200, bytes),
+            None => far_answer(404, Vec::new()),
         }
     }
 }
@@ -1993,17 +1968,10 @@ impl OutsidePort for LocalScopePort {
                     .into(),
             };
         }
-        match wire.path.as_str() {
-            "/scope/describe" => self.handle_describe(&wire.payload),
-            "/scope/launch" => self.handle_launch(&wire),
-            "/scope/look_up" => self.handle_look_up(&wire.payload),
-            "/scope/stop" => self.handle_stop(&wire),
-            "/scope/signal" => self.handle_signal(&wire),
-            "/scope/forget" => self.handle_forget(&wire),
-            "/scope/output" => self.handle_output(&wire.payload),
-            _ => SendOutcome::Failed {
-                why: format!("unknown local scope path {}", wire.path),
-            },
+        match self.post(&wire) {
+            Ok(Some(answer)) => SendOutcome::Sent { answer },
+            Ok(None) => SendOutcome::Unknown,
+            Err(why) => SendOutcome::Failed { why },
         }
     }
 
@@ -2019,52 +1987,9 @@ impl OutsidePort for LocalScopePort {
             return LookUp::CannotTell;
         };
         if wire.is_look_up {
-            if wire.method != "GET" || wire.path != "/scope/receipt" {
-                return LookUp::CannotTell;
-            }
-            let query_of = |name: &str| {
-                wire.query
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.as_str())
-            };
-            let (Some(key_hex), Some(op), Some(act_hex)) =
-                (query_of("key"), query_of("op"), query_of("act"))
-            else {
-                return LookUp::CannotTell;
-            };
-            if act_hex != wire.act.to_hex() {
-                return LookUp::CannotTell;
-            }
-            let Some(key_bytes) = core_base::hex::decode::<33>(key_hex) else {
-                return LookUp::CannotTell;
-            };
-            let Some(key) = Id::from_stored(&key_bytes) else {
-                return LookUp::CannotTell;
-            };
-            if let Some(saved) = rt.durable.receipts.get(&(key, op.to_string(), wire.act)) {
-                return LookUp::Answered {
-                    answer: saved.clone(),
-                };
-            }
-            if op == "launch"
-                && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
-            {
-                let _ = recover_missing_attempt(rt, key);
-                let state = self.observe_scope_state(rt, key, Some(&record));
-                if matches!(
-                    state,
-                    ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
-                ) {
-                    let ans = far_answer(200, encode(&state));
-                    rt.durable
-                        .receipts
-                        .insert((key, op.to_string(), wire.act), ans.clone());
-                    let _ = rt.durable.save(&self.scope.state);
-                    return LookUp::Answered { answer: ans };
-                }
-            }
-            return LookUp::CannotTell;
+            return self
+                .receipt(rt, &wire)
+                .map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer });
         }
         match rt
             .durable
