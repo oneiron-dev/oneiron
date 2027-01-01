@@ -179,6 +179,20 @@ class CompiledTestBinary:
         }
 
 
+# `(package, kind, source, target, exact name)` a resolved guard actually runs as.
+GuardIdentity = tuple[str, str, str, str, str]
+
+
+def guard_identity(binary: CompiledTestBinary, exact_test: str) -> GuardIdentity:
+    return (binary.package, binary.target_kind, binary.src_rel, binary.target_name, exact_test)
+
+
+def identity_drift(plain: GuardIdentity, broken: GuardIdentity) -> str:
+    """Describe how the broken build's guard differs from the plain one (`""` if identical)."""
+    fields = ("package", "kind", "source", "target", "name")
+    return ", ".join(f"{f} `{a}` -> `{b}`" for f, a, b in zip(fields, plain, broken) if a != b)
+
+
 @dataclass
 class GuardRunResult:
     entry: GuardEntry
@@ -1489,46 +1503,48 @@ def build_test_binaries(
 def find_guard(
     entry: GuardEntry, binaries: list[CompiledTestBinary]
 ) -> tuple[CompiledTestBinary, str] | None:
-    """Resolve the declared guard to one binary and one exact libtest selector."""
-    name = entry.test_filter
+    """Resolve the declared guard to one binary and one exact libtest selector.
+
+    Every candidate is source-backed and must register the exact name in its
+    terse list: unit guards come from the guard crate's lib/bin targets, a direct
+    path needs a test target built from that very file (never a stem look-alike),
+    and a moved top-level `tests/foo.rs::case` needs `foo::case` in a
+    `tests/*/main.rs` suite beside the file. Zero or several matches is unresolved.
+    """
     same_crate = [b for b in binaries if b.package == entry.guard_crate]
     if entry.test_src_rel is None:
-        candidates = [b for b in same_crate if b.target_kind in ("lib", "bin")]
+        candidates = [(b, entry.test_filter) for b in same_crate if b.target_kind in ("lib", "bin")]
     else:
         tests = [b for b in same_crate if b.target_kind == "test"]
         source = Path(entry.test_src_rel)
-        for b in tests:
-            if b.src_rel == entry.test_src_rel:
-                return b, name
-        stem = source.parent.name if source.name == "main.rs" else source.stem
-        for b in tests:
-            if b.target_name == stem:
-                return b, name
+        candidates = [(b, entry.test_filter) for b in tests if b.src_rel == entry.test_src_rel]
 
         # In a shared Cargo target, tests/foo.rs becomes the module foo.
         # Matching a bare function name could credit an unrelated test.
-        if source.parent != Path("tests"):
-            return None
-        name = f"{stem}::{name}"
-        candidates = [
-            b
-            for b in tests
-            if Path(b.src_rel).match("tests/*/main.rs")
-            and (
-                (Path(b.cwd) / source).is_file()
-                or (Path(b.cwd) / b.src_rel).with_name(source.name).is_file()
-            )
-        ]
+        if source.parent == Path("tests"):
+            qualified = f"{source.stem}::{entry.test_filter}"
+            candidates += [
+                (b, qualified)
+                for b in tests
+                if Path(b.src_rel).match("tests/*/main.rs")
+                and (
+                    (Path(b.cwd) / source).is_file()
+                    or (Path(b.cwd) / b.src_rel).with_name(source.name).is_file()
+                )
+            ]
 
-    matches = [b for b in candidates if name in b.test_names]
-    return (matches[0], name) if len(matches) == 1 else None
+    matches = [(b, name) for b, name in candidates if name in b.test_names]
+    return matches[0] if len(matches) == 1 else None
 
 
 def parse_named_guard_outcome(output: str, returncode: int, exact_test: str) -> str:
     """Strictly judge ONLY the named guard test from libtest output.
 
-    Returns one of: `"ok"`, `"FAILED"`, `"ignored"`, `"missing"`, `"crashed"`.
-    Never counts an unrelated test failing as catching the break.
+    Returns one of: `"ok"`, `"FAILED"`, `"ignored"`, `"missing"`, `"crashed"`,
+    `"inconclusive"`. Never counts an unrelated test failing as catching the break:
+    `ok` needs a clean exit, and `crashed` needs the named test's own thread to be
+    seen panicking or overflowing before the process died. A named `ok` with a
+    nonzero exit, or a bare process death (e.g. a signal), is `inconclusive`.
     """
     m = re.search(
         rf"^test {re.escape(exact_test)}(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b",
@@ -1539,14 +1555,17 @@ def parse_named_guard_outcome(output: str, returncode: int, exact_test: str) -> 
     if m:
         status = m.group(1)
         if status == "ok" and returncode != 0:
-            if has_summary:
-                return "ok"
-            return "crashed"
+            return "inconclusive"
         return status
     if re.search(r"^running 0 tests\b", output, re.MULTILINE):
         return "missing"
     if re.search(r"^running 1 test\b", output, re.MULTILINE) and returncode != 0 and not has_summary:
-        return "crashed"
+        attributed = re.search(
+            rf"^thread '{re.escape(exact_test)}'(?: \(\d+\))? (?:panicked|has overflowed its stack)\b",
+            output,
+            re.MULTILINE,
+        )
+        return "crashed" if attributed else "inconclusive"
     return "missing"
 
 
@@ -1684,14 +1703,14 @@ def _run_isolated_entry(
     unifier: str | None,
     target_dir: Path,
     repeats: int,
-    plain_already_ok: bool,
+    plain_identity: GuardIdentity | None,
     verbose: bool,
 ) -> GuardRunResult:
     member = scratch_members[crate_name]
     editor.set_pruned_tests(scratch_members, _needed_tests_map([entry]))
 
     # Step 1: Plain check (if not already verified on plain tree)
-    if not plain_already_ok:
+    if plain_identity is None:
         ok, binaries, _errs, stderr = build_test_binaries(
             scratch_root, scratch_members, [entry.guard_crate], unifier, target_dir, verbose
         )
@@ -1718,6 +1737,7 @@ def _run_isolated_entry(
                 passed=False,
                 reason=f"plain run was `{status}` (expected `ok`)\n{out[-400:]}",
             )
+        plain_identity = guard_identity(*guard)
 
     # Step 2: Apply unconditional break, build, run N times
     fpath = _apply_isolated_break(editor, member, entry, res)
@@ -1743,6 +1763,16 @@ def _run_isolated_entry(
                 plain_ok=True,
                 repeats=repeats,
                 reason=f"named guard `{entry.guard}` missing after break",
+            )
+        drift = identity_drift(plain_identity, guard_identity(*guard))
+        if drift:
+            return GuardRunResult(
+                entry=entry,
+                mode="isolated",
+                passed=False,
+                plain_ok=True,
+                repeats=repeats,
+                reason=f"inconclusive: guard resolved differently after break ({drift})",
             )
         reds = 0
         last_status = ""
@@ -1818,6 +1848,7 @@ def check_crate_in_scratch(
 
     # Phase 1: Combined one-build switch pass (with automatic compile-error demotion)
     plain_verified_ids: set[int] = set()
+    plain_identities: dict[int, GuardIdentity] = {}
     if combined:
         attempt_combined = list(combined)
         attempt_edits = dict(edits_by_file)
@@ -1901,6 +1932,7 @@ def check_crate_in_scratch(
                         )
                         continue
                     plain_verified_ids.add(entry.index)
+                    plain_identities[entry.index] = guard_identity(*guard)
 
                     reds = 0
                     last_status = ""
@@ -1988,6 +2020,7 @@ def check_crate_in_scratch(
                     )
                 else:
                     plain_verified_ids.add(e.index)
+                    plain_identities[e.index] = guard_identity(*guard)
 
     for entry in ordered_iso:
         if entry.index in results:
@@ -2002,7 +2035,7 @@ def check_crate_in_scratch(
             unifier=unifier,
             target_dir=target_dir,
             repeats=repeats,
-            plain_already_ok=(entry.index in plain_verified_ids),
+            plain_identity=plain_identities.get(entry.index),
             verbose=verbose,
         )
 
@@ -2702,6 +2735,30 @@ def cmd_self_test() -> int:
         duplicate = suite("duplicate", "demo::empty_refused")
         assert find_guard(entries[0], [first, duplicate]) is None
 
+        # Direct paths need a target built from that very file that lists the name.
+        def direct(target: str, src_rel: str, names: set[str]) -> CompiledTestBinary:
+            binary = CompiledTestBinary("demo-crate", target, "test", src_rel, "", str(cdir), {})
+            binary.test_names = names
+            return binary
+
+        # Cross-source stem collision: a `demo` target built from another file.
+        look_alike = direct("demo", "tests/other.rs", {"empty_refused"})
+        assert find_guard(entries[0], [look_alike]) is None
+        # Empty-binary shadowing: a stale source match must not hide the live one.
+        stale = direct("demo", "tests/demo.rs", set())
+        live = direct("demo", "tests/demo.rs", {"empty_refused"})
+        assert find_guard(entries[0], [stale, live]) == (live, "empty_refused")
+        assert find_guard(entries[0], [stale]) is None
+        assert find_guard(entries[0], [live, direct("demo", "tests/demo.rs", {"empty_refused"})]) is None
+        # A direct and a moved registration together are ambiguous, not first-wins.
+        assert find_guard(entries[0], [live, first]) is None
+
+        # Identity drift between the plain and broken builds is reported.
+        plain_id = guard_identity(live, "empty_refused")
+        assert identity_drift(plain_id, guard_identity(live, "empty_refused")) == ""
+        drift = identity_drift(plain_id, guard_identity(first, "demo::empty_refused"))
+        assert "source `tests/demo.rs` -> `tests/first/main.rs`" in drift and "name" in drift
+
         # Function scoping disambiguates `if empty {` (present in both Foo::check and other, plus comment!)
         r0 = resolve_break(cdir, entries[0])
         assert r0.ok and len(r0.spans) == 1 and not r0.is_const_fn
@@ -2833,9 +2890,34 @@ def cmd_self_test() -> int:
         "test my::named_guard ... ok\n"
         "test result: FAILED. 1 passed; 1 failed; 0 ignored;\n"
     )
-    assert parse_named_guard_outcome(unrelated_fail, 101, "my::named_guard") == "ok"
+    # A named `ok` with a nonzero exit is not a clean pass (nor a catch).
+    assert parse_named_guard_outcome(unrelated_fail, 101, "my::named_guard") == "inconclusive"
+    assert parse_named_guard_outcome(
+        "running 1 test\ntest my::named_guard ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n",
+        1,
+        "my::named_guard",
+    ) == "inconclusive"
+    # A process death is credited only when the named test's own thread is seen dying.
     assert parse_named_guard_outcome(
         "running 1 test\nfatal runtime error: abort\n",
+        -6,
+        "my::named_guard",
+    ) == "inconclusive"
+    assert parse_named_guard_outcome("running 1 test\n", -9, "my::named_guard") == "inconclusive"
+    assert parse_named_guard_outcome(
+        "running 1 test\n\nthread 'my::other' (7) panicked at src/lib.rs:1:1:\nboom\n",
+        134,
+        "my::named_guard",
+    ) == "inconclusive"
+    assert parse_named_guard_outcome(
+        "running 1 test\n\nthread 'my::named_guard' (7) has overflowed its stack\n"
+        "fatal runtime error: stack overflow, aborting\n",
+        134,
+        "my::named_guard",
+    ) == "crashed"
+    assert parse_named_guard_outcome(
+        "running 1 test\n\nthread 'my::named_guard' panicked at src/lib.rs:1:1:\n"
+        "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n",
         -6,
         "my::named_guard",
     ) == "crashed"
@@ -2843,7 +2925,13 @@ def cmd_self_test() -> int:
         "running 1 test\ntest my::named_guard ... ok\n",
         -6,
         "my::named_guard",
-    ) == "crashed"
+    ) == "inconclusive"
+    # Zero matches is missing, never a pass.
+    assert parse_named_guard_outcome(
+        "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out\n",
+        0,
+        "my::named_guard",
+    ) == "missing"
     assert parse_named_guard_outcome(
         "running 1 test\ntest other_test ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n",
         101,
@@ -2885,7 +2973,7 @@ def cmd_self_test() -> int:
         "test my::panic_guard - should panic ... ok\n"
         "test result: FAILED. 1 passed; 1 failed; 0 ignored;\n"
     )
-    assert parse_named_guard_outcome(unrelated_fail_panic, 101, "my::panic_guard") == "ok"
+    assert parse_named_guard_outcome(unrelated_fail_panic, 101, "my::panic_guard") == "inconclusive"
     assert sum_test_counts(
         "test result: ok. 0 passed; 0 failed; 0 ignored;\n"
         "test result: ok. 0 passed; 0 failed; 1 ignored;\n"
