@@ -24,7 +24,7 @@ extern crate self as host_node;
 
 pub mod ask_notifier;
 pub mod child;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod clock;
 pub mod code_mode_guide;
 pub mod code_mode_help;
