@@ -13,7 +13,10 @@ use core_pack_api::{
     HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo,
     VerbDecl, Version,
 };
-use forms_dispatch::{InboxArgs, InboxMark, InboxShown, WakeShown};
+use forms_dispatch::{
+    ForkKey, ForkSpec, ForkState, ForkSummary, ForksListArgs, ForksListed, InboxArgs, InboxMark,
+    InboxShown, WakeShown, this_vault,
+};
 use pack_seat_attach::forms::names as form;
 use pack_seat_attach::forms::{Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried};
 use pack_seat_attach::{declaration, outside};
@@ -26,6 +29,8 @@ pub fn home() -> Place {
 pub const TRY: Name = Name::new("dispatch.try");
 
 pub const INBOX: Name = Name::new("dispatch.inbox");
+
+pub const FORKS: Name = Name::new("dispatch.forks.list");
 
 pub fn dispatch() -> Dispatch {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
@@ -43,12 +48,13 @@ pub fn dispatch() -> Dispatch {
     ).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
     try_verb.answer_not_kept = true;
     d.verbs.push(try_verb);
-    Dispatch { declaration: d, pending: Default::default() }
+    Dispatch { declaration: d, pending: Default::default(), forks: Default::default() }
 }
 
 pub struct Dispatch {
     pub declaration: Declaration,
     pending: std::sync::Mutex<Vec<(Id, WakeShown)>>,
+    forks: std::sync::Mutex<Vec<(Id, Id, ForkSpec)>>,
 }
 
 impl Dispatch {
@@ -68,6 +74,11 @@ impl Dispatch {
         if request.child.is_none() {
             return;
         }
+        if let (RunRef::Child { asker, child }, Some(start)) = (&request.run, &request.child)
+            && let Some(spec) = &start.fork_spec
+        {
+            self.forks.lock().unwrap().push((*asker, *child, spec.clone()));
+        }
         let mut pending = self.pending.lock().unwrap();
         let wake = &request.wakes[0];
         if matches!(answer.end, SeatEnd::Ended | SeatEnd::Failed { .. }) {
@@ -83,6 +94,32 @@ impl Dispatch {
                 job: None,
             };
             pending.push((request.agent, shown));
+        }
+    }
+
+    fn forks(&self, args: ForksListArgs) -> Answer {
+        let forks = self.forks.lock().unwrap();
+        let of = |(asker, child, spec): &(Id, Id, ForkSpec)| ForkSummary {
+            fork: ForkKey(*child),
+            lane: spec.lane(this_vault(), *asker, *child),
+            child: Some(*child),
+            parent: None,
+            spec: spec.clone(),
+            state: ForkState::Waking,
+            generation: 0,
+            stop_rev: 0,
+            queue_rev: 0,
+            native_thread_ref: None,
+            takeaway: None,
+            deliverable: None,
+            at: core_pack_api::rows::scope::Moment(0),
+        };
+        let own = forks.iter().filter(|(asker, ..)| *asker == args.principal);
+        let forks: Vec<_> = own.map(of).collect();
+        let total = forks.len() as u32;
+        Answer {
+            output: encode(&ForksListed { forks, total, line: None }),
+            ..Answer::default()
         }
     }
 
@@ -124,6 +161,9 @@ impl CompiledBody for Dispatch {
         let args = decode::<ActInput>(input).args;
         if name == &INBOX {
             return Ok(self.inbox(decode(&args)));
+        }
+        if name == &FORKS {
+            return Ok(self.forks(decode(&args)));
         }
         assert_eq!(name, &TRY);
         let seat = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN)

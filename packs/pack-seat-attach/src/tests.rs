@@ -64,6 +64,37 @@ fn a_lease_of_zero_parks_for_the_default_and_ends_one_past_it() {
 }
 
 #[test]
+fn a_row_of_before_the_forks_reads_as_a_try_of_none() {
+    let mut row = seat();
+    let spec = ForkSpec::worker(id(7), HarnessWant::default());
+    hand(&mut row, 1, 0, 0);
+    let now = core_pack_api::rows::form::encode(&row).unwrap();
+    for name in ["fork_spec", "lane_key", "stop_rev", "stop_reason"] {
+        assert!(!now.windows(name.len()).any(|w| w == name.as_bytes()), "{name} is left out");
+    }
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&now).unwrap(), row);
+
+    let (asker, child) = (id(1), request(3, 0).id);
+    let mut of_child = SeatRun { run: RunRef::Child { asker, child }, ..request(3, 0) };
+    of_child.child = Some(ChildStart {
+        definition: id(2),
+        version: 1,
+        need: Name::new("review"),
+        prompt: RowKey::by_id(Name::new("memory.entity"), id(3)),
+        narrowing: None,
+        parent: None,
+        fork_spec: Some(spec.clone()),
+    });
+    let mut row = seat();
+    hand_over(&mut row, of_child, Moment(0), 100, kept_of(None), None).unwrap();
+    let carried = row.carried.clone().unwrap();
+    let lane = spec.lane(forms_dispatch::this_vault(), asker, child);
+    assert_eq!((carried.fork_spec, carried.lane_key), (Some(spec), Some(lane)));
+    let kept = core_pack_api::rows::form::encode(&row).unwrap();
+    assert_eq!(core_pack_api::rows::form::decode::<AttachmentRow>(&kept).unwrap(), row);
+}
+
+#[test]
 fn a_run_a_detach_ended_is_answered_with_its_kept_end_after_another_run_ended_and_never_carried_again() {
     let mut row = seat();
     hand(&mut row, 1, 0, 0);
@@ -251,7 +282,7 @@ fn only_alive_records_a_read_and_ack_claims_the_seats_own_rows() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.7.0 2f0967f0f99ea9aeeb6359f35a92fe581a2776f63615099048543bf6650b9edb",
+        "0.8.0 302008f6e35098c9d2f8fe003c0b7044a7334f704f54481808810d635468e9fc",
     );
 }
 

@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use forms_dispatch::{
-    Cause, ChildStart, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd, SeatEnded,
-    SeatNote, SeatNoted, SeatRun, StreamLeft, WakeCarried,
+    CareEffort, Cause, ChildStart, CloneArchetype, ForkAnchor, ForkSettlePolicy, ForkSpec,
+    HarnessWant, LaneId, LaneKey, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd,
+    SeatEnded, SeatNote, SeatNoted, SeatRun, SettleDelivery, StreamLeft, WakeCarried,
 };
+use core_pack_api::room_binding::read_tail;
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -28,6 +30,8 @@ pub mod names {
     pub const ACKED: Name = Name::new("seatattach.form.acked");
     pub const RESULT_ARGS: Name = Name::new("seatattach.form.result_args");
     pub const RESULT_TAKEN: Name = Name::new("seatattach.form.result_taken");
+    pub const CANCEL_ARGS: Name = Name::new("seatattach.form.cancel_args");
+    pub const CANCELLED: Name = Name::new("seatattach.form.cancelled");
     // NAMES[agent-dispatch]: the forms of the port `dispatch.seat`.
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
@@ -37,7 +41,7 @@ pub mod names {
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
 }
 
-// ---- the six verbs ----
+// ---- the seven verbs ----
 
 /// `seatattach.attach`: the agent (its person id), and the harness's name as the harness says it (no check of the
 /// vendor or the plan, ruling (b)).
@@ -82,6 +86,10 @@ pub struct WakesTaken {
     pub run: Option<Id>,
     pub wakes: Vec<Id>,
     pub cursor: u64,
+    /// What kind of fork the carried try is and what it would like to run on, where its start said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "read_tail")]
+    pub fork_spec: Option<ForkSpec>,
 }
 
 /// `seatattach.alive`: the agent, and the try (its run id) the harness works on.
@@ -100,6 +108,14 @@ pub struct Alive {
     pub run: Id,
     pub result: bool,
     pub wrap_at: Option<Moment>,
+    /// Above 0 once the try was cancelled: its harness stops the program that works on it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "read_tail")]
+    pub stop_rev: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Before the try's result every ack
@@ -141,6 +157,27 @@ pub struct ResultArgs {
 pub struct ResultTaken {
     pub run: Id,
     pub first: bool,
+}
+
+/// The most bytes of a cancel's reason.
+pub const REASON_MAX_BYTES: usize = 200;
+
+/// `seatattach.cancel`: the try to stop, and why in a few words (at most [`REASON_MAX_BYTES`]), which the vault keeps
+/// with the try while it is carried and nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelArgs {
+    pub agent: Id,
+    pub run: Id,
+    pub reason: String,
+}
+
+/// `first`: false when the try had ended already, by its result or an earlier cancel (nothing changed). `stop_rev`:
+/// what the try's own count of stops says now, 0 for a try that ended by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cancelled {
+    pub run: Id,
+    pub first: bool,
+    pub stop_rev: u64,
 }
 
 // ---- the stored row ----
@@ -188,6 +225,16 @@ pub struct CarriedTry {
     pub streams: Vec<StreamMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_at: Option<Moment>,
+    /// What the dispatcher said of the fork this try is, and the lane that fork is driven on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_spec: Option<ForkSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_key: Option<LaneKey>,
+    /// 1 once the try was cancelled, with the reason given.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
 }
 
 /// An empty stream has no blob. No stream content can enter a stored answer.
@@ -233,6 +280,8 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<Acked>(names::ACKED);
     w.form::<ResultArgs>(names::RESULT_ARGS);
     w.form::<ResultTaken>(names::RESULT_TAKEN);
+    w.form::<CancelArgs>(names::CANCEL_ARGS);
+    w.form::<Cancelled>(names::CANCELLED);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
     w.form::<SeatRun>(names::SEAT_RUN);
