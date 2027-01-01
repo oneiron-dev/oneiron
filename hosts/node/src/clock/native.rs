@@ -1782,6 +1782,7 @@ mod tests {
             gap_s: 1,
             per_hour: 1,
             busy: false,
+            epoch: 0,
         };
         assert_eq!(store.admit(&request, now()).unwrap(), Decision::Admit);
         let receipt = format!("receipt-{session}");

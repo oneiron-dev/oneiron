@@ -56,6 +56,7 @@ mod supervisor;
 mod turn;
 
 pub use lanes::{Decide, DecideFallback, LaneGate, LaneOf, RoomLane, RoomSet};
+pub use record::{ClockAnchorKind, ClockLaneKey};
 
 pub mod handoff;
 pub mod native;
@@ -78,7 +79,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -222,6 +223,14 @@ pub struct Profile {
     /// install name (their `.made`); the lane's workspace is the set's with its kit led to the lane's room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_of: Option<LaneOf>,
+    /// The anchor kind of this profile's fork lane (F18): `None` is the room's lane, or the inbox's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<ClockAnchorKind>,
+    /// The slot of this profile's fork lane (F18): two forks of one lead in one room (a thread fork beside a channel
+    /// fork, a Shadow Clone beside a Wood Clone) name different slots and hold different lanes. `None` keeps the lane,
+    /// its journal and its workspace exactly where they were before forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
     #[serde(skip)]
     validated_scope: Option<returns::Scope>,
     #[serde(skip)]
@@ -582,15 +591,22 @@ impl Profile {
         self.open_lane(&root)
     }
 
+    /// The key of this profile's execution lane (F18): `(vault, lead, room or the inbox)`, narrowed by the profile's
+    /// anchor and slot when it is one fork of several in the same room.
+    pub fn lane_key(&self) -> ClockLaneKey {
+        let (default_anchor, lane) = if self.inbox {
+            (ClockAnchorKind::Inbox, "dispatch.inbox")
+        } else {
+            (ClockAnchorKind::Room, self.room.as_str())
+        };
+        ClockLaneKey::room(&self.vault, &self.lead, lane)
+            .fork(self.anchor.unwrap_or(default_anchor), self.slot.as_deref())
+    }
+
     fn open_lane(&self, root: &Path) -> ClockResult<Store> {
         record::create_dir(&root.join(&self.vault))?;
         let world = self.place.world.to_hex();
-        let lane = if self.inbox {
-            "dispatch.inbox"
-        } else {
-            &self.room
-        };
-        Store::open_lane(root, &self.vault, &world, &self.lead, lane).map_err(|e| {
+        Store::open_lane_key(root, &world, &self.lane_key()).map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
                 Busy
             } else {
@@ -874,6 +890,7 @@ impl Wake {
             gap_s: c.gap_s,
             per_hour: c.per_hour,
             busy,
+            epoch: 0,
         })
     }
 }
@@ -1642,6 +1659,7 @@ impl Profile {
             cancelled: AtomicBool::new(false),
             stop_word: AtomicBool::new(false),
             prior_stop: resolved.prior_stop.as_deref(),
+            epoch: AtomicU64::new(req.epoch),
         };
         // What stopped the turn, as it was first seen: by the guard, or by the wait before its harness may run.
         let ended = OnceLock::new();
@@ -1757,6 +1775,9 @@ struct Watch<'a> {
     cancelled: AtomicBool,
     stop_word: AtomicBool,
     prior_stop: Option<&'a str>,
+    /// The fence epoch of the claim this watch holds (F18): the native lease's epoch, promoted. A renewal under an
+    /// older epoch is a stale holder's and renews nothing.
+    epoch: AtomicU64,
 }
 
 struct ResolvedEntry {
@@ -1834,7 +1855,16 @@ impl Watch<'_> {
     /// The wake stood at `stood`: a permission that lives, or was not given yet, ends one lease after that. One that
     /// ran out stays ended, whatever is heard after that.
     fn renew(&self, stood: Instant) -> bool {
+        self.renew_fenced(stood, self.epoch.load(Ordering::Acquire))
+    }
+
+    /// [`Watch::renew`] by a holder at `epoch`, as the native lease renews (`native::renew_in`): a holder below the
+    /// watch's epoch was fenced out by a newer claim and extends nothing; a newer epoch is adopted before it renews.
+    fn renew_fenced(&self, stood: Instant, epoch: u64) -> bool {
         let mut end = self.expires.lock().unwrap();
+        if self.epoch.fetch_max(epoch, Ordering::AcqRel) > epoch {
+            return false;
+        }
         let lives = end.is_none_or(|end| Instant::now() < end);
         if lives {
             *end = Some(stood + LEASE);
@@ -1934,7 +1964,8 @@ impl Watch<'_> {
             if !self.renew(stood) {
                 break;
             }
-            if let Some(req) = w.request(self.p, true) {
+            if let Some(mut req) = w.request(self.p, true) {
+                req.epoch = self.epoch.load(Ordering::Acquire);
                 let result = time().and_then(|now| self.store.lock().unwrap().admit(&req, now));
                 if let Err(e) = result {
                     self.cancelled.store(true, Ordering::Release);
@@ -2504,6 +2535,7 @@ mod hold_defect_tests {
                 cancelled: AtomicBool::new(false),
                 stop_word: AtomicBool::new(false),
                 prior_stop: None,
+                epoch: AtomicU64::new(0),
             }
         }
         fn store(&self) -> Store {
@@ -2652,6 +2684,174 @@ mod hold_defect_tests {
         drop(first);
         let reopened = lead.open_lane(&root).unwrap();
         assert_eq!(reopened.events()[0]["session"], request.session);
+    }
+
+    /// F18: two forks of the SAME lead in the SAME room and world (a thread fork beside a channel fork, a Shadow Clone
+    /// beside a Wood Clone) hold independent locks, directories and journals at once, and neither sees `Busy` from
+    /// the other; the room's own lane keeps its legacy journal lines.
+    #[test]
+    fn f18_two_forks_of_one_lead_in_one_room_hold_independent_locks_and_journals() {
+        let seat = Seat::new(DUE);
+        let root = seat.dir.path().join("store");
+        let lead = &seat.profile;
+        let thread_fork = Profile {
+            anchor: Some(ClockAnchorKind::Thread),
+            slot: Some("thread-aa".into()),
+            ..lead.clone()
+        };
+        let other_thread = Profile {
+            anchor: Some(ClockAnchorKind::Thread),
+            slot: Some("thread-bb".into()),
+            ..lead.clone()
+        };
+        let shadow = Profile {
+            anchor: Some(ClockAnchorKind::Attempt),
+            slot: Some("attempt-1/shadow-1".into()),
+            ..lead.clone()
+        };
+        let wood = Profile {
+            slot: Some("wood-1".into()),
+            ..lead.clone()
+        };
+        let forks = [&thread_fork, &other_thread, &shadow, &wood];
+        // Same vault, lead, room and world: only anchor and slot tell them apart.
+        let mut ids: Vec<_> = std::iter::once(lead)
+            .chain(forks)
+            .map(|p| p.lane_key().fork_lane_id())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 5);
+        let mut room_lane = lead.open_lane(&root).unwrap();
+        let mut stores: Vec<_> = forks.iter().map(|p| p.open_lane(&root).unwrap()).collect();
+        for p in std::iter::once(lead).chain(forks) {
+            assert_eq!(p.open_lane(&root).unwrap_err(), ClockError::Busy);
+        }
+        let mut dirs: Vec<_> = stores.iter().map(|s| s.dir.clone()).collect();
+        dirs.push(room_lane.dir.clone());
+        dirs.sort();
+        dirs.dedup();
+        assert_eq!(dirs.len(), 5, "every fork has a directory (and lock) of its own");
+        // Every lane admits its own claim at the same moment: no clock.busy collision between forks.
+        let room_req = seat.admitted(&mut room_lane);
+        let mut sessions = vec![room_req.session.clone()];
+        for (store, p) in stores.iter_mut().zip(forks) {
+            let req = wake(DUE).request(p, false).unwrap();
+            assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+            let line = store.events().last().unwrap();
+            assert_eq!(line["kind"], "intent");
+            assert_eq!(line["anchor"], p.lane_key().anchor_kind.as_str());
+            assert_eq!(line["slot"], json!(p.slot));
+            sessions.push(req.session);
+        }
+        assert!(room_lane.events()[0].get("anchor").is_none() && room_lane.events()[0].get("slot").is_none());
+        // Each journal holds its own claim alone, and survives a reopen.
+        drop(stores);
+        for (p, session) in forks.iter().zip(&sessions[1..]) {
+            let reopened = p.open_lane(&root).unwrap();
+            assert_eq!(reopened.events().len(), 1);
+            assert_eq!(reopened.events()[0]["session"], *session);
+        }
+        let world = lead.place.world.to_hex();
+        let all = record::read_events(&room_lane.dir, &lead.vault, &world).unwrap();
+        assert_eq!(all.len(), 5);
+        // Workspaces and lane profiles of forks in one room never alias; the room's own keeps its old name.
+        assert_eq!(lanes::lane_stem(lead, &lead.room), lead.room);
+        let mut stems: Vec<_> = forks.iter().map(|p| lanes::lane_stem(p, &p.room)).collect();
+        stems.sort();
+        stems.dedup();
+        assert_eq!(stems.len(), 4);
+        assert!(stems.iter().all(|s| s.starts_with(&lead.room) && s.len() > lead.room.len()));
+    }
+
+    /// F18: a lane fenced by a claim at epoch N refuses a stale holder (epoch < N): it can neither take again nor
+    /// commit its win or its end over the newer claim's turn. An unfenced lane (epoch 0) works as before.
+    #[test]
+    fn f18_stale_fence_epoch_is_refused_at_claim_win_and_end() {
+        let seat = Seat::new(DUE);
+        let root = seat.dir.path().join("store");
+        let fork = Profile {
+            anchor: Some(ClockAnchorKind::Thread),
+            slot: Some("thread-fenced".into()),
+            ..seat.profile.clone()
+        };
+        let mut store = fork.open_lane(&root).unwrap();
+        let claim = |epoch| Request {
+            epoch,
+            ..wake(DUE).request(&fork, false).unwrap()
+        };
+        let newer = claim(2);
+        assert_eq!(store.admit(&newer, clock_at(1_000)).unwrap(), Decision::Admit);
+        assert_eq!(store.events().last().unwrap()["epoch"], 2);
+        assert_eq!(store.fence_epoch(), 2);
+        // The holder fenced out at epoch 1 may not win the newer claim's take.
+        assert!(store.won_fenced(1, &newer.session, 1, "receipt-a", "check").is_err());
+        store.won_fenced(2, &newer.session, 1, "receipt-a", "check").unwrap();
+        store.start(&newer.session, clock_at(1_001)).unwrap();
+        assert!(
+            store
+                .finish_fenced(1, &newer.session, "failed", Some(1), None, Some(5), None)
+                .is_err()
+        );
+        store
+            .finish_fenced(2, &newer.session, "failed", Some(1), None, Some(5), None)
+            .unwrap();
+        // A stale claim, and an unfenced one, cannot take the lane back.
+        let later = || clock_at(10_000_000);
+        assert!(store.admit(&claim(1), later()).is_err());
+        assert!(store.admit(&claim(0), later()).is_err());
+        assert_eq!(store.admit(&claim(3), later()).unwrap(), Decision::Admit);
+        assert_eq!(store.fence_epoch(), 3);
+        // Reopened, the fence still stands: it is read from the journal.
+        drop(store);
+        let store = fork.open_lane(&root).unwrap();
+        assert_eq!(store.fence_epoch(), 3);
+    }
+
+    /// F18: the house watch renews as the native lease does, by epoch: a newer epoch is adopted, a stale one renews
+    /// nothing; and a claim without an epoch reads and writes exactly as before.
+    #[test]
+    fn f18_watch_renewal_is_fenced_and_old_requests_read_unfenced() {
+        let seat = Seat::new(DUE);
+        let c = control(true);
+        let mut store = seat.store();
+        let watch = seat.watch(&c, &mut store, Instant::now() + LEASE);
+        assert!(watch.renew(Instant::now()));
+        assert!(watch.renew_fenced(Instant::now(), 5));
+        assert_eq!(watch.epoch.load(Ordering::Acquire), 5);
+        assert!(!watch.renew_fenced(Instant::now(), 4), "a stale holder renews nothing");
+        assert!(watch.renew(Instant::now()), "the holder of the newest epoch renews");
+        drop(watch);
+        let old = seat.request();
+        let line = serde_json::to_value(&old).unwrap();
+        assert!(line.get("epoch").is_none(), "an unfenced claim writes no epoch");
+        let read: Request = serde_json::from_value(line).unwrap();
+        assert_eq!(read.epoch, 0);
+        // The legacy lane keeps its legacy id: its first-lane binding and lane-<hex> folder stay where they were.
+        let p = &seat.profile;
+        let legacy = Id::of(
+            core_base::Purpose::new("clock.lane"),
+            &[p.lead.as_bytes(), p.room.as_bytes()],
+        );
+        assert_eq!(p.lane_key().fork_lane_id(), legacy);
+        let inbox = Profile {
+            inbox: true,
+            ..p.clone()
+        };
+        let legacy_inbox = Id::of(
+            core_base::Purpose::new("clock.lane"),
+            &[p.lead.as_bytes(), b"dispatch.inbox"],
+        );
+        assert_eq!(inbox.lane_key().fork_lane_id(), legacy_inbox);
+        // A profile written before forks (no anchor, no slot) reads, and one naming them reads them back.
+        let mut raw = json!(p);
+        assert!(raw.get("slot").is_none() && raw.get("anchor").is_none());
+        raw["anchor"] = json!("thread");
+        raw["slot"] = json!("t-1");
+        let forked = seat.read(&raw).unwrap();
+        assert_eq!(forked.anchor, Some(ClockAnchorKind::Thread));
+        assert_eq!(forked.slot.as_deref(), Some("t-1"));
+        assert_ne!(forked.lane_key().fork_lane_id(), legacy);
     }
 
     pub(super) fn clock_at(ms: u64) -> Time {

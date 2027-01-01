@@ -31,6 +31,136 @@ pub(crate) struct Request {
     pub(crate) gap_s: u64,
     pub(crate) per_hour: u64,
     pub(crate) busy: bool,
+    /// The fence epoch of the claim that asks (F18): the native lease's epoch, promoted into the house claim. `0` is
+    /// an unfenced claim, as every claim was before lanes had fences, and it is neither written nor required: an old
+    /// journal line and an old profile read as before. A claim whose epoch is below the highest the lane has admitted
+    /// is stale and is refused, so a holder that lost its lease can neither take again nor commit over a newer claim.
+    #[serde(default, skip_serializing_if = "is_unfenced")]
+    pub(crate) epoch: u64,
+}
+
+fn is_unfenced(epoch: &u64) -> bool {
+    *epoch == 0
+}
+
+/// What binds a fork's lane (F18): the anchor kinds of the Kagebunshin ontology. `Room` and `Inbox` are the two
+/// lanes the clock had before forks; a lane of either with no slot keeps its old id, directory and journal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockAnchorKind {
+    #[default]
+    Room,
+    Inbox,
+    Thread,
+    Attempt,
+    Occurrence,
+    Call,
+    Home,
+}
+
+impl ClockAnchorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Room => "room",
+            Self::Inbox => "inbox",
+            Self::Thread => "thread",
+            Self::Attempt => "attempt",
+            Self::Occurrence => "occurrence",
+            Self::Call => "call",
+            Self::Home => "home",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "room" => Self::Room,
+            "inbox" => Self::Inbox,
+            "thread" => Self::Thread,
+            "attempt" => Self::Attempt,
+            "occurrence" => Self::Occurrence,
+            "call" => Self::Call,
+            "home" => Self::Home,
+            _ => return None,
+        })
+    }
+}
+
+/// The key of one execution lane (F18): `LaneKey = (vault, PrincipalId, lane)`, where the lane is an anchor and, for
+/// a fork, its slot. Two forks of the same Being in the same room (a thread fork beside a channel fork, a Shadow Clone
+/// beside a Wood Clone) differ by anchor or slot, and so hold distinct lane directories, locks, journals and
+/// workspaces. `world` is not part of it: the store's path already puts each world apart, and the place stays the
+/// anchor's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ClockLaneKey {
+    pub vault: String,
+    pub principal: String,
+    #[serde(default)]
+    pub anchor_kind: ClockAnchorKind,
+    pub room_or_lane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+}
+
+impl ClockLaneKey {
+    /// The lane of a principal in a room, as the clock keyed it before forks.
+    pub fn room(vault: &str, principal: &str, room: &str) -> Self {
+        Self {
+            vault: vault.into(),
+            principal: principal.into(),
+            anchor_kind: ClockAnchorKind::Room,
+            room_or_lane: room.into(),
+            slot: None,
+        }
+    }
+
+    /// The same lane narrowed to one fork: its anchor kind and its slot.
+    pub fn fork(mut self, anchor_kind: ClockAnchorKind, slot: Option<&str>) -> Self {
+        self.anchor_kind = anchor_kind;
+        self.slot = slot.map(str::to_owned);
+        self
+    }
+
+    /// A lane of a room or of the inbox with no slot: it keeps the id it had before forks, so its `first-lane`
+    /// binding, its `lane-<hex>` directory and its journal stay where they are.
+    pub fn is_legacy(&self) -> bool {
+        self.slot.is_none() && matches!(self.anchor_kind, ClockAnchorKind::Room | ClockAnchorKind::Inbox)
+    }
+
+    /// The lane's id: the legacy `clock.lane` hash of `[principal, room]` for a legacy lane, else the `clock.fork_lane`
+    /// hash of every part of the key, vault and anchor kind included, so no two forks meet.
+    pub fn fork_lane_id(&self) -> Id {
+        if self.is_legacy() {
+            return Id::of(
+                Purpose::new("clock.lane"),
+                &[self.principal.as_bytes(), self.room_or_lane.as_bytes()],
+            );
+        }
+        Id::of(
+            Purpose::new("clock.fork_lane"),
+            &[
+                self.vault.as_bytes(),
+                self.principal.as_bytes(),
+                self.anchor_kind.as_str().as_bytes(),
+                self.room_or_lane.as_bytes(),
+                self.slot.as_deref().unwrap_or("").as_bytes(),
+            ],
+        )
+    }
+
+    /// The name a per-lane file or folder takes beside others of the same room: the room itself for a legacy lane
+    /// (as before), else the room and the fork's lane id, which is safe in any path.
+    pub fn file_stem(&self) -> String {
+        if self.is_legacy() {
+            self.room_or_lane.clone()
+        } else {
+            format!("{}.fork-{}", self.room_or_lane, self.fork_lane_id().to_hex())
+        }
+    }
+
+    /// What a journal line of a fork lane carries beyond a legacy one: its anchor kind and its slot.
+    fn fork_marks(&self) -> Option<(ClockAnchorKind, Option<String>)> {
+        (!self.is_legacy()).then(|| (self.anchor_kind, self.slot.clone()))
+    }
 }
 
 #[derive(Serialize)]
@@ -126,6 +256,8 @@ pub(crate) struct Store {
     journal: Journal,
     phase: Phase,
     room: Option<String>,
+    /// The anchor kind and slot of a fork lane, stamped on each of its lines; `None` for a legacy lane.
+    fork: Option<(ClockAnchorKind, Option<String>)>,
 }
 
 /// The lock on a store's folder, held by the store and by the guard of its turn. The system keeps it while any copy of
@@ -353,11 +485,8 @@ impl Journal {
     }
 }
 
-fn lane(lead: &str, room: &str) -> Id {
-    Id::of(
-        Purpose::new("clock.lane"),
-        &[lead.as_bytes(), room.as_bytes()],
-    )
+fn lane(key: &ClockLaneKey) -> Id {
+    key.fork_lane_id()
 }
 
 fn lane_dir(dir: &Path, key: Id) -> PathBuf {
@@ -366,7 +495,24 @@ fn lane_dir(dir: &Path, key: Id) -> PathBuf {
 
 // A native receipt may arrive during a later turn. Its call, not the most
 // recent start in the room, identifies the resident whose step it records.
-fn event_lanes(events: &[Value]) -> impl Iterator<Item = Result<(&str, &str)>> {
+fn event_lanes(events: &[Value]) -> impl Iterator<Item = Result<ClockLaneKey>> + '_ {
+    event_owners(events).zip(events).map(|(owner, event)| {
+        let (lead, room) = owner?;
+        let vault = event["vault"].as_str().ok_or_else(invalid)?;
+        // A line with no anchor is a legacy line: of a room, or of the inbox, whose id is the same.
+        let anchor_kind = match event.get("anchor") {
+            None => ClockAnchorKind::Room,
+            Some(word) => word.as_str().and_then(ClockAnchorKind::parse).ok_or_else(invalid)?,
+        };
+        let slot = match event.get("slot") {
+            None => None,
+            Some(slot) => Some(slot.as_str().ok_or_else(invalid)?),
+        };
+        Ok(ClockLaneKey::room(vault, lead, room).fork(anchor_kind, slot))
+    })
+}
+
+fn event_owners(events: &[Value]) -> impl Iterator<Item = Result<(&str, &str)>> {
     let mut calls = HashMap::new();
     events.iter().map(move |event| {
         let room = event["room"].as_str().ok_or_else(invalid)?;
@@ -398,7 +544,14 @@ impl Store {
         lead: &str,
         room: &str,
     ) -> Result<Self> {
-        let key = lane(lead, room);
+        Self::open_lane_key(root, world, &ClockLaneKey::room(vault, lead, room))
+    }
+
+    /// [`Store::open_lane`] for any lane key: a fork lane (an anchor other than room or inbox, or a slot) has its own
+    /// directory, lock and journal beside every other lane of the same principal and room.
+    pub(crate) fn open_lane_key(root: &Path, world: &str, lane_key: &ClockLaneKey) -> Result<Self> {
+        let (vault, room) = (lane_key.vault.as_str(), lane_key.room_or_lane.as_str());
+        let key = lane(lane_key);
         let dir = root.join(vault).join(world);
         let binding = dir.join("first-lane");
         if dir.try_exists()? {
@@ -413,7 +566,7 @@ impl Store {
                 let mut store = Self::open_clock(root, vault, world, room)?;
                 let first = store.bind_first(&binding, key)?;
                 if first == key {
-                    return store.for_lane(lead, room);
+                    return store.for_lane(lane_key);
                 }
             }
         }
@@ -425,22 +578,74 @@ impl Store {
         } else {
             lane_dir(&dir, key)
         };
-        Self::open_at(dir, vault, world, Some(room.into()))?.for_lane(lead, room)
+        Self::open_at(dir, vault, world, Some(room.into()))?.for_lane(lane_key)
     }
 
-    fn for_lane(self, lead: &str, room: &str) -> Result<Self> {
+    fn for_lane(mut self, lane_key: &ClockLaneKey) -> Result<Self> {
         // A valid seal from another lane must not supply this one's recovery or limits.
+        let key = lane(lane_key);
         for owner in event_lanes(self.events()) {
-            require(owner? == (lead, room))?;
+            require(lane(&owner?) == key)?;
         }
+        self.fork = lane_key.fork_marks();
         Ok(self)
+    }
+
+    /// The highest fence epoch this lane has admitted a claim under; `0` where no claim was fenced.
+    pub(crate) fn fence_epoch(&self) -> u64 {
+        self.events()
+            .iter()
+            .filter(|e| matches!(e["kind"].as_str(), Some("intent" | "retry")))
+            .filter_map(|e| e["epoch"].as_u64())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether a holder at `epoch` still holds the current claim: not below the lane's fence, and the epoch of the
+    /// claim in flight (its intent or retry) is its own. A stale holder commits nothing.
+    pub(crate) fn fenced(&self, epoch: u64) -> Result<()> {
+        require(epoch >= self.fence_epoch())?;
+        let claim = self
+            .phases()
+            .find(|e| matches!(e["kind"].as_str(), Some("intent" | "retry")))
+            .unwrap_or(&Value::Null);
+        require(claim["epoch"].as_u64().unwrap_or(0) == epoch)
+    }
+
+    /// [`Store::won`] by a fenced holder: refused when a newer claim fenced this one out.
+    #[allow(dead_code)]
+    pub(crate) fn won_fenced(
+        &mut self,
+        epoch: u64,
+        session: &str,
+        takes: u64,
+        receipt: &str,
+        reason: &str,
+    ) -> Result<()> {
+        self.fenced(epoch)?;
+        self.won(session, takes, receipt, reason)
+    }
+
+    /// [`Store::finish`] by a fenced holder: a stale holder cannot overwrite a newer claim's turn with its end.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn finish_fenced(
+        &mut self,
+        epoch: u64,
+        session: &str,
+        outcome: &str,
+        code: Option<i32>,
+        signal: Option<i32>,
+        elapsed_ms: Option<u64>,
+        turn: Option<&str>,
+    ) -> Result<()> {
+        self.fenced(epoch)?;
+        self.finish(session, outcome, code, signal, elapsed_ms, turn)
     }
 
     fn bind_first(&mut self, binding: &Path, requested: Id) -> Result<Id> {
         let mut keys = Vec::with_capacity(self.events().len());
         for owner in event_lanes(self.events()) {
-            let (lead, room) = owner?;
-            keys.push(lane(lead, room));
+            keys.push(lane(&owner?));
         }
         let first = keys.first().copied().unwrap_or(requested);
         if keys.iter().any(|&key| key != first) {
@@ -516,6 +721,7 @@ impl Store {
             journal,
             phase: Phase::Ready,
             room,
+            fork: None,
         };
         if fresh {
             store.publish()?;
@@ -639,6 +845,18 @@ impl Store {
             event["vault"] = json!(self.journal.vault);
             event["world"] = json!(self.journal.world);
             event["room"] = json!(room);
+            // A fork lane's line names its anchor and slot; a legacy line stays exactly as it was.
+            if let Some((anchor, slot)) = &self.fork {
+                event["anchor"] = json!(anchor.as_str());
+                match slot {
+                    Some(slot) => event["slot"] = json!(slot),
+                    None => {
+                        if let Some(line) = event.as_object_mut() {
+                            line.remove("slot");
+                        }
+                    }
+                }
+            }
             if event["kind"] == "refused" {
                 event.as_object_mut().unwrap().remove("call");
                 event.as_object_mut().unwrap().remove("session");
@@ -733,6 +951,8 @@ impl Store {
         self.check()?;
         require(self.phase == Phase::Ready || (req.busy && self.phase == Phase::Started))?;
         require(!now.boot_id.is_empty())?;
+        // A claim under an epoch below the lane's fence is stale: its holder lost the lane to a newer claim.
+        require(req.epoch >= self.fence_epoch())?;
         let mut event = serde_json::to_value(req)?;
         event["boot_id"] = json!(now.boot_id);
         event["elapsed_ms"] = json!(now.elapsed_ms);
@@ -934,6 +1154,7 @@ impl Store {
                 && req.prior_takes < u64::MAX,
         )?;
         require(held.cursor.is_array())?;
+        require(req.epoch >= self.fence_epoch())?;
         require(self.held_inbox(&req.lead)?.as_ref() == Some(held))?;
         if let Some(reset_ms) = held.reset_ms {
             require(now.wall_ms >= reset_ms)?;
@@ -1347,6 +1568,7 @@ fn inbox_refusal_and_stopped_before_run_preserve_batch_and_vault_owner() -> Resu
         gap_s: 60,
         per_hour: 1,
         busy: false,
+        epoch: 0,
     };
     let first = request("inbox-1");
     for attempts in [

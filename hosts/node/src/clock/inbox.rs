@@ -438,6 +438,7 @@ impl Profile {
             gap_s: c.gap_s,
             per_hour: c.per_hour,
             busy: false,
+            epoch: 0,
         };
         let control = (c.stop_revision.as_str(), c.deadline_s);
         let decision = store.admit_inbox(&req, time()?, control, cursor, at)?;
@@ -486,6 +487,7 @@ impl Profile {
             gap_s: live.gap_s,
             per_hour: live.per_hour,
             busy: false,
+            epoch: 0,
         };
         let control = (live.stop_revision.as_str(), live.deadline_s);
         if store.retry_inbox(&held, &req, retry_now, control, at)? != Decision::Admit {
