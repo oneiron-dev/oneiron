@@ -327,8 +327,7 @@ fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         opened: a.opened,
         at: cx.at,
     };
-    let batch = core_replica::say_follows(view, this, &carries, &follows)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_replica::say_follows(view, this, &carries, &follows).map(super::rows_only)
 }
 
 fn export(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -417,7 +416,7 @@ pub fn hand_over_outside_body(
     cx: &ActContext,
 ) -> Result<(CoreAnswer, HandedOver), Refusal> {
     let handed = core_replica::copies::hand_over(whole, facts, image_key, keystore, key, cx.at)?;
-    let answer = CoreAnswer { output: Vec::new(), batch: handed.batch.clone(), acts: Vec::new() };
+    let answer = super::rows_only(handed.batch.clone());
     Ok((answer, handed))
 }
 

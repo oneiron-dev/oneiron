@@ -290,7 +290,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
         }
         _ => batch,
     };
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    Ok(super::rows_only(batch))
 }
 
 /// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
@@ -615,7 +615,7 @@ fn resume(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let (target, _) = facts.folded.grant.grant(&grant).ok_or_else(|| Refusal::new(core_grant::words::UNKNOWN_GRANT, "no such Grant in this vault"))?;
     reject_self_resume(cx, facts, target.holder)?;
     let batch = Batch::new().put(core_grant::access::last_use_row(grant, cx.at, &super::vault_place()));
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    Ok(super::rows_only(batch))
 }
 
 fn reject_self_resume(cx: &ActContext, facts: &CoreFacts<'_>, holder: Holder) -> Result<(), Refusal> {

@@ -363,7 +363,7 @@ fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refu
     // The ruling ERASE-WAIT: the entry of the vault's activity, in the act's own commit; it ends with the vault.
     let verb = match act { EndAct::Delete => DELETE, EndAct::Erase => ERASE };
     let batch = core_vault::end::ask(view, act, cx.at)?.and(crate::core_body::erase_entry(cx, verb, core_checkin::Erased::WholeVault, None));
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    Ok(super::rows_only(batch))
 }
 
 fn delete(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

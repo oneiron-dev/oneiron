@@ -277,7 +277,7 @@ fn set_residence(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
         core_machine::residence_within_grant(a.level, &f.grant, &a.machine, cx.at)?;
         core_machine::home_keeps_everything(&f.machine, &a.machine, a.level)?;
         let batch = core_setting::set(view, &facts.tables.keys, &core_machine::KEY_RESIDENCE, SettingPlace::Machine(a.machine.0), a.level.value())?;
-        return Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() });
+        return Ok(super::rows_only(batch));
     }
     // Machine's one draft of a level: the machine is in, the level is within its Grant, and the picked home keeps
     // everything (RP-8). It is Setting's act on the machine's slot, seeing the slot's heads.

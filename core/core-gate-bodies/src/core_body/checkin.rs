@@ -4,7 +4,7 @@
 //! Opening an ask, climbing the ladder and spending the approval belong to
 //! the Gate's `call` and `tick` (DESIGN.md 3.7).
 
-use super::{args, effects, output, person_of, read, words, write};
+use super::{args, effects, output, person_of, read, rows_only, words, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -716,12 +716,7 @@ fn let_go(
             "an ask is let go at the cutoff its asker set, and that has not come",
         ));
     }
-    let batch = core_checkin::on_due(view, a.ask, &here(cx, facts))?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    core_checkin::on_due(view, a.ask, &here(cx, facts)).map(rows_only)
 }
 
 fn withdraw(
@@ -745,13 +740,8 @@ fn withdraw(
             return Err(no_such_ask());
         }
     }
-    let batch =
-        core_checkin::withdraw_as(view, a.ask, a.why, Some(caller), is_owner, &here(cx, facts))?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    core_checkin::withdraw_as(view, a.ask, a.why, Some(caller), is_owner, &here(cx, facts))
+        .map(rows_only)
 }
 
 fn give_more_time(
@@ -762,12 +752,7 @@ fn give_more_time(
 ) -> Result<CoreAnswer, Refusal> {
     let a: GiveMoreTimeArgs = args(&GIVE_MORE_TIME, input)?;
     let by = person_of(cx)?;
-    let batch = core_checkin::give_more_time(view, a.ask, by, a.until, &here(cx, facts))?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    core_checkin::give_more_time(view, a.ask, by, a.until, &here(cx, facts)).map(rows_only)
 }
 
 fn object(
@@ -779,12 +764,7 @@ fn object(
     let a: AskArgs = args(&OBJECT, input)?;
     let by = person_of(cx)?;
     let by_is_owner = core_grant::is_owner(by, &facts.folded.grant, &facts.folded.people);
-    let batch = core_checkin::object(view, a.ask, by, by_is_owner, &here(cx, facts))?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    core_checkin::object(view, a.ask, by, by_is_owner, &here(cx, facts)).map(rows_only)
 }
 
 fn open_asks(
@@ -1137,7 +1117,7 @@ pub fn open_sudo_proved(
         )?),
         None => None,
     };
-    let batch = core_checkin::open_sudo(
+    core_checkin::open_sudo(
         view,
         person,
         a.by,
@@ -1145,12 +1125,8 @@ pub fn open_sudo_proved(
         login_at,
         cx.at,
         core_vault::log::log_place(),
-    )?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    )
+    .map(rows_only)
 }
 
 // The declared body is handed no proof: it opens with the weakest strength (a host's word), so a key's opening is
@@ -1286,14 +1262,7 @@ fn write_mode_row(
         &changer,
         &core_checkin::shipped_role_defaults(),
     ) {
-        ChangeVerdict::Lands => {
-            let batch = core_checkin::write_row(view, &change, cx.place)?;
-            Ok(CoreAnswer {
-                output: Vec::new(),
-                batch,
-                acts: Vec::new(),
-            })
-        }
+        ChangeVerdict::Lands => core_checkin::write_row(view, &change, cx.place).map(rows_only),
         ChangeVerdict::Asks(r) | ChangeVerdict::Refused(r) => Err(r),
     }
 }

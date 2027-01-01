@@ -8,7 +8,7 @@
 //! For use, lend and reveal the registered body discards the ticket. Only the
 //! Gate can retain that ticket across the commit and deliver the bytes.
 
-use crate::types::{ActDraft, CoreFacts, CoreVerb};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Loss;
@@ -16,6 +16,7 @@ use core_grant::HolderPerson;
 use core_pack_api::{Access, ActContext, EffectDecl, Undo, VerbDecl};
 use core_people::PersonId;
 use core_rows::scope::Place;
+use core_rows::store::Batch;
 use core_scope::ParentChain;
 use serde::Serialize;
 
@@ -238,6 +239,14 @@ pub use core_gate_read::judge::args;
 /// The output bytes of a body: its output form, in postcard.
 pub fn output<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("an output of plain data encodes")
+}
+
+fn rows_only(batch: Batch) -> CoreAnswer {
+    CoreAnswer {
+        output: Vec::new(),
+        batch,
+        acts: Vec::new(),
+    }
 }
 
 /// A lower crate's draft of a signed act (People's form, which Machine uses too) as the Gate's.

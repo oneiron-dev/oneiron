@@ -4,7 +4,9 @@
 //! The Gate arms expiry and recovery jobs in the same commit that starts the
 //! deadline. People sits below Schedule, so the core declares both jobs.
 
-use super::{act, args, draft, effects, needs_root, output, person_of, read, write, words};
+use super::{
+    act, args, draft, effects, needs_root, output, person_of, read, rows_only, words, write,
+};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
@@ -678,14 +680,14 @@ fn decline(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let a: InvitationArgs = args(&DECLINE, input)?;
     let batch = core_people::invitation::decline(view, &a.invitation, cx.place)?;
     let ends = disarm_invitation_end(view, facts, &a.invitation)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: batch.and(ends), acts: Vec::new() })
+    Ok(rows_only(batch.and(ends)))
 }
 
 fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: InvitationArgs = args(&WITHDRAW, input)?;
     let batch = core_people::invitation::withdraw(view, &a.invitation, cx.place)?;
     let ends = disarm_invitation_end(view, facts, &a.invitation)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: batch.and(ends), acts: Vec::new() })
+    Ok(rows_only(batch.and(ends)))
 }
 
 /// Leave, or remove (step 3, 1.6). The body asks Grant before drafting a last-Owner
@@ -773,7 +775,7 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     core_grant::fold::holder_went_out(&mut part, a.person, None);
     let grants_batch = core_grant::rows::rewrite_rows(view, &part, &super::vault_place());
     let house = unrooted_house_agents(view, facts, None, Some(a.person));
-    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch).and(house), acts: Vec::new() })
+    Ok(rows_only(moved.batch.and(grants_batch).and(house)))
 }
 
 /// An Owner (or a caller with an active `people.owner_open.let_back_in` opening) lets a person who
@@ -822,7 +824,7 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         &super::vault_place(),
     )?;
     let house = core_gate_read::fold::house_agents_rows_for(view, &f.scope, &people);
-    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch).and(house), acts: Vec::new() })
+    Ok(rows_only(moved.batch.and(grants_batch).and(house)))
 }
 
 /// Enrol a key. With the key's own pins ([`EnrolPinnedKeyArgs`]) the enroller first signs the offer of them, and the
@@ -835,12 +837,22 @@ fn enrol_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
         Err(_) => (args::<EnrolKeyArgs>(&ENROL_KEY, input)?, None),
     };
     let d = core_people::keys::enrol_key(&facts.folded.people, a.person, a.key, a.class, a.possession)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, pinned).into_iter().chain([act(d)]).collect() })
+    Ok(key_binding(a.key, pinned, d))
 }
 
-/// The offer of `key`'s own pins, signed before the act that binds the key (Vault's `PinOffered`).
-fn pins_offered(key: PublicKey, pinned: Option<core_vault::part::SignerPinned>) -> Option<crate::types::ActDraft> {
-    pinned.map(|pinned| draft(core_vault::part::KIND_SIGNER_PINNED, &core_vault::part::PinOffered { pinned, key }))
+/// The Gate takes the offer's signer from the binding draft immediately after it.
+fn key_binding(
+    key: PublicKey,
+    pinned: Option<core_vault::part::SignerPinned>,
+    binding: core_people::ActDraft,
+) -> CoreAnswer {
+    use core_vault::part::{KIND_SIGNER_PINNED, PinOffered};
+    let offer = pinned.map(|pinned| draft(KIND_SIGNER_PINNED, &PinOffered { pinned, key }));
+    CoreAnswer {
+        output: Vec::new(),
+        batch: Batch::new(),
+        acts: offer.into_iter().chain([act(binding)]).collect(),
+    }
 }
 
 /// The person's own binding of a key our host enrolled (PE-6), signed by that key, on top of its offer of its pins
@@ -849,7 +861,7 @@ fn bind_own_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFa
     needs_root(&BIND_OWN_KEY, facts)?;
     let a: BindOwnKeyArgs = args(&BIND_OWN_KEY, input)?;
     let d = core_people::keys::bind_own_key(&facts.folded.people, a.person, a.key)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, a.pinned).into_iter().chain([act(d)]).collect() })
+    Ok(key_binding(a.key, a.pinned, d))
 }
 
 fn remove_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -893,7 +905,10 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
         return Err(Refusal::new(core_people::words::HOLD_NAMES_NO_SETTLER, "the vault names no machine at its root to settle the hold"));
     }
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
-    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: pins_offered(new_key, pinned).into_iter().chain([act(start.act)]).collect() })
+    Ok(CoreAnswer {
+        output: output(&started),
+        ..key_binding(new_key, pinned, start.act)
+    })
 }
 
 fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -1118,11 +1133,7 @@ pub fn set_own_face_with_files(
     let batch =
         core_people::person::set_person_face(view, &facts.folded.people, target, a.face, cx.place)?
             .and(pins);
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    Ok(rows_only(batch))
 }
 
 fn set_own_face(
@@ -1182,13 +1193,8 @@ fn rename(
 ) -> Result<CoreAnswer, Refusal> {
     let a: RenameArgs = args(&RENAME, input)?;
     check_rename_caller(cx, view, facts, a.person, &RENAME)?;
-    let batch =
-        core_people::person::rename(view, &facts.folded.people, a.person, &a.label, cx.place)?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    core_people::person::rename(view, &facts.folded.people, a.person, &a.label, cx.place)
+        .map(rows_only)
 }
 
 fn edit_aliases(
@@ -1199,19 +1205,15 @@ fn edit_aliases(
 ) -> Result<CoreAnswer, Refusal> {
     let a: EditAliasesArgs = args(&EDIT_ALIASES, input)?;
     check_rename_caller(cx, view, facts, a.person, &EDIT_ALIASES)?;
-    let batch = core_people::person::edit_aliases(
+    core_people::person::edit_aliases(
         view,
         &facts.folded.people,
         a.person,
         &a.add,
         &a.remove,
         cx.place,
-    )?;
-    Ok(CoreAnswer {
-        output: Vec::new(),
-        batch,
-        acts: Vec::new(),
-    })
+    )
+    .map(rows_only)
 }
 
 /// The caller of a bind or an unbind as People's rule takes them: the person who acts for themself by no other call,

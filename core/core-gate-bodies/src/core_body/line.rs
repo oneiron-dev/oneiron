@@ -11,7 +11,7 @@ use core_gate_read::types::{CallId, ReceiptId};
 use core_line::{HeldFor, Unit};
 use core_rows::scope::{Moment, Place};
 
-use super::{args, effects, output, read, this_machine, write};
+use super::{args, effects, output, read, rows_only, this_machine, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
 use core_decls::grant::powers;
@@ -235,20 +235,17 @@ fn read_spend(
 
 fn give_back(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: GiveBackArgs = args(&GIVE_BACK, input)?;
-    let batch = core_line::give_back(view, &here(facts), &a.hold, a.why)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::give_back(view, &here(facts), &a.hold, a.why).map(rows_only)
 }
 
 fn write_off(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: WriteOffArgs = args(&WRITE_OFF, input)?;
-    let batch = core_line::write_off(view, &here(facts), &a.hold, cx.at, a.bound)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::write_off(view, &here(facts), &a.hold, cx.at, a.bound).map(rows_only)
 }
 
 fn move_issuer(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MoveIssuerArgs = args(&MOVE_ISSUER, input)?;
-    let batch = core_line::move_issuer(view, &here(facts), &a.line, a.to, a.basis)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::move_issuer(view, &here(facts), &a.line, a.to, a.basis).map(rows_only)
 }
 
 #[cfg(test)]
