@@ -80,17 +80,19 @@ impl World {
     /// `child` opens one of its own with `context`.
     fn grandchild_in(&mut self, child: Id, key: &str, context: ContextPatch) -> Id {
         let start = act(dispatch::SPAWN, &self.start_in(false, key, context));
-        self.does(child, &[start]);
-        let made_from = MadeFromArgs {
+        let spawned: Spawned = self.read(child, [start]);
+        let args = MadeFromArgs {
             definition: self.saved.made.definition,
         };
-        let made: Vec<MadeSeen> = self.vault.owner(agentdef::MADE_FROM, &made_from, home());
-        child_id(&made[0].made, &Id::of(TEST, &[key.as_bytes()]))
+        let made: Vec<MadeSeen> = self.vault.owner(agentdef::MADE_FROM, &args, home());
+        let expected = child_id(&made[0].made, &Id::of(TEST, &[key.as_bytes()]));
+        assert_eq!(spawned.child, expected);
+        expected
     }
 
     /// How often the board that `child` is shown says each of `words`.
     fn says<const N: usize>(&mut self, child: Id, words: [&str; N]) -> [usize; N] {
-        let text = World::frame(&self.does(child, &[peek()])).state_text;
+        let text = self.read::<Frame>(child, [peek()]).state_text;
         words.map(|words| text.matches(words).count())
     }
 
@@ -144,9 +146,7 @@ impl World {
             act(board::LAYOUT_SET, &edits),
             act(board::FRAME_BUILD, &build),
         ];
-        let seen = self.does(child, &makes);
-        let made = World::last(&seen, &[board::FRAME_BUILD]).answered;
-        let made: FrameAnswer = decode(&made.expect("it is built"));
+        let made: FrameAnswer = self.read(child, makes);
         assert_eq!(view_of(&made.plain, "worlds"), Some(SectionView::Folded));
         let kept = FrameRef {
             run: run(),
@@ -157,10 +157,7 @@ impl World {
 
     /// The word that `look` of `child` is refused with.
     fn refused(&mut self, child: Id, look: Act) -> Name {
-        let verb = look.verb.clone();
-        let seen = self.does(child, &[look]);
-        let answer = World::last(&seen, &[verb]).answered;
-        answer.expect_err("nothing is shown").word
+        self.run(child, [look]).expect_err("nothing is shown").word
     }
 
     /// Whether a stored row has [`BEDS`]: as text, and as a cell of a document has it.
@@ -210,7 +207,7 @@ fn a_change_goes_on_to_the_childs_own_child_and_into_the_first_edit_of_its_view(
         act(board::LAYOUT_SET, &edits),
         act(board::FRAME_BUILD, &build),
     ];
-    w.does(one, &makes);
+    let _: Frame = w.read(one, makes);
     assert_eq!(w.says(one, [BEDS, GATE]), [0, 0]);
     let three = w.grandchild_in(one, "three", saying("theirs", GATE));
     assert_eq!(w.says(three, [BEDS, GATE]), [1, 1], "of the turn it is of");
@@ -223,7 +220,7 @@ fn a_change_goes_on_to_the_childs_own_child_and_into_the_first_edit_of_its_view(
         };
         act(board::LAYOUT_SET, &making(set, "a fold", &first).0)
     });
-    w.does(one, &folds.collect::<Vec<_>>());
+    let _: LayoutStaged = w.read(one, folds);
     let four = w.grandchild_in(one, "four", saying("theirs", GATE));
     assert_eq!(w.says(four, [BEDS, GATE]), [0, 1]);
     assert_eq!(w.says(two, [BEDS, GATE]), [1, 1], "as it was opened");
@@ -270,7 +267,7 @@ fn a_child_whose_change_was_erased_is_shown_no_view() {
         turn: Some(first),
         ..step("kept", Part::State, None)
     };
-    let kept = World::frame(&w.does(child, &[act(board::FRAME_BUILD, &build)]));
+    let kept: Frame = w.read(child, [act(board::FRAME_BUILD, &build)]);
     let kept = FrameRef {
         run: run(),
         frame: kept.frame.expect("it is kept"),
@@ -282,10 +279,7 @@ fn a_child_whose_change_was_erased_is_shown_no_view() {
         (act(board::FRAME_READ, &kept), words::FRAME_GONE),
     ];
     for (look, word) in looks {
-        let verb = look.verb.clone();
-        let seen = w.does(child, &[look]);
-        let refusal = World::last(&seen, &[verb]).answered;
-        assert_eq!(refusal.expect_err("no view").word, word);
+        assert_eq!(w.refused(child, look), word);
     }
 }
 

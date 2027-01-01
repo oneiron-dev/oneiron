@@ -2,14 +2,14 @@
 //! of why it was as it was. (A block of tasks, a program and the record of a model call are read with the packs that
 //! hold them, in `hosts/home/tests/context_definition.rs`.)
 
-use crate::set_up::{elsewhere, home, note, owner_confirming, owner_sets, run, step, vault};
+use crate::set_up::{elsewhere, home, note, drop_frame, run, step, vault};
 use core_gate::core_body::part_a::setting;
 use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::definition::{Block, BlockKind, Edit, Field, FieldValue, Placement, Size};
 use core_pack_api::rows::scope::{Axis, Location};
 use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{
-    BlockState, BuildArgs, BuildCall, Dropped, Explain, FrameAnswer, FrameReadCall, FrameRef,
+    BlockState, BuildArgs, BuildCall, Explain, FrameAnswer, FrameReadCall, FrameRef,
     LayoutCall, LayoutEdits, LayoutStaged, Part, PinArgs, Pinned, Select, ViewAsked, ViewEdits,
 };
 use pack_context_board::{keys, verbs};
@@ -94,7 +94,7 @@ fn an_edit_of_a_view_is_shown_at_the_next_turn_and_neither_in_a_repeat_nor_in_a_
         run: run(),
         frame: next.plain.frame.expect("kept"),
     };
-    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &frame_ref, home());
+    drop_frame(&mut vault, &frame_ref);
     assert!(!shown(&frame(&mut vault, false, "after the drop", &two)));
     assert!(shown(&frame(&mut vault, true, "three", &two)));
 }
@@ -226,7 +226,7 @@ fn a_kept_frame_says_why_it_was_so_after_the_settings_moved_and_to_nobody_once_a
     assert!(mine.tokens > 1200 && why.room.ceiling.is_none(), "{mine:?}");
 
     // The Owner sets the one limit there is, for the whole vault: the next frame is kept to it and says so.
-    owner_sets(&mut vault, keys::CONTEXT_CEILING, Value::Int(400));
+    vault.put_setting(keys::CONTEXT_CEILING, Value::Int(400));
     let cut = frame(&mut vault, true, "two", &one);
     let room = cut
         .view

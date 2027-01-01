@@ -18,6 +18,57 @@ use proofs_host::refused;
 use serde_json::json;
 
 #[test]
+fn memories_section_bounds_the_nested_recall_ask_by_both_start_settings() {
+    use crate::fixtures::build;
+    use core_pack_api::{ActInput, decls::setting::Value};
+    use pack_context_board::keys;
+    use proofs_host::{decode, openings::overlaid};
+    use std::sync::{Arc, Mutex};
+
+    for (rank, deadline, expected) in [
+        (None, None, 5_000),
+        (Some(12_000), None, 10_000),
+        (Some(73), Some(150), 73),
+        (Some(170), Some(59), 59),
+        (Some(0), Some(59), 1),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = seen.clone();
+        let recall = pack_recall_ranking::declaration();
+        let body = overlaid(
+            &recall,
+            pack_recall_ranking::body(),
+            move |_, verb, _, _, input, _| {
+                if *verb != pack_recall_ranking::verbs::ASK {
+                    return None;
+                }
+                let ask: AskArgs = decode(&decode::<ActInput>(input).args);
+                recorder.lock().unwrap().push(ask);
+                Some(Ok(crate::support::answer(&Reply::default())))
+            },
+        );
+        let build = build(pack_context_board::body()).with_pack(recall, body);
+        let mut v = crate::support::installed(build);
+        for (key, value) in [
+            (keys::START_RANK_MS, rank),
+            (keys::START_DEADLINE_MS, deadline),
+        ] {
+            if let Some(ms) = value {
+                v.put_setting(key, Value::Int(ms));
+            }
+        }
+        let mut args = step("orchard", Part::Query, None);
+        args.message = Some("orchard".into());
+        let _: Frame = v.owner(verbs::FRAME_BUILD, &args, home());
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].deadline_ms, Some(expected));
+        assert_eq!(requests[0].inside, [home()]);
+        assert_eq!(requests[0].question, "orchard");
+    }
+}
+
+#[test]
 fn board_frame_query_populates_memories_section_from_recall_ask() {
     let mut home = Home::with(&["notes", "recall", "board"]);
     home.never_ask();

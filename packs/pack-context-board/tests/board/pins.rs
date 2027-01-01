@@ -2,7 +2,7 @@
 //! is proved where a window is built, `packs/pack-agent-loop/tests/agent_loop/window.rs`.)
 
 use crate::set_up::{
-    elsewhere, holding, home, note, owner_sets, page, pin, rows_in, run, step, vault,
+    elsewhere, holding, home, note, page, pin, rows_in, run, step, vault,
     vault_with_pages, writes,
 };
 use core_gate::core_body::part_a::setting;
@@ -213,7 +213,7 @@ fn how_many_words_a_pin_shows_is_set_at_a_vault_a_project_or_a_person_and_0_show
     assert_eq!(line(&whole, &rows[0]), expected);
 
     // At 0 the frame is the one there was before a pin had words: those words apart, byte for byte the same.
-    owner_sets(&mut vault, keys::PINS_TEXT_BYTES, Value::Int(0));
+    vault.put_setting(keys::PINS_TEXT_BYTES, Value::Int(0));
     let none = frame(&mut vault, "none", home(), None);
     assert_eq!(none.state_text, whole.state_text.replace(words, ""));
     assert!(pins(&none).lines[0].verbs.is_empty() && none.cut == Cut::default());

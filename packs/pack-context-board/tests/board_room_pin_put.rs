@@ -1,198 +1,61 @@
 //! Shared pins through the real Gate, with a room made by Scope and notes kept by Memory.
 
-use core_gate::call::HandedValue;
-use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd};
-use core_gate::core_body::part_b::{machine, people};
-use core_gate::types::{CallAnswer, CallId, CallReq};
-use core_grant::Reach;
-use core_pack_api::ActInput;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, roles};
-use core_pack_api::decls::people::{InviteArgs, Invited, PersonId, PersonKind};
-use core_pack_api::rows::memory::{RecordId, record_key};
-use core_pack_api::rows::scope::{Axis, Place};
+#[path = "board/fixtures.rs"]
+mod fixtures;
+#[path = "board/room.rs"]
+mod room;
+
+use core_gate::core_body::part_a::memory::ARCHIVE;
+use core_pack_api::decls::people::PersonId;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_context_board::forms::{BuildArgs, Frame, Part, RoomPin, RoomPinPutArgs};
-use pack_context_board::{body, declaration, kinds, verbs};
-use proofs_host::{Build, Vault, decode, done, host_account, refused};
-use proofs_test_client::forms::{PutArgs, PutOutput};
-use serde::Serialize;
+use fixtures::{home, note, step};
+use pack_context_board::forms::{Frame, Part, RoomPin, RoomPinPutArgs};
+use pack_context_board::{kinds, verbs};
+use proofs_host::{Vault, done, models::id, refused};
+use room::{hosted, pins, place, signed};
 
-fn id(label: &str) -> Id {
-    Id::of(Purpose::new("board.room_pin_test"), &[label.as_bytes()])
-}
-
-fn home() -> Place {
-    Place::whole_world(id("home"))
-}
-
-fn place() -> Place {
-    Place {
-        relationship: Axis::One(id("workshop")),
-        ..home()
-    }
-}
-
-fn scope_move(vault: &mut Vault, verb: Name, args: &impl Serialize) -> CallAnswer {
-    let input = ActInput {
-        place: Some(place()),
-        args: postcard::to_allocvec(args).unwrap(),
-        ..ActInput::default()
-    };
-    vault.owner_frame(verb, input, place())
-}
-
-fn note(vault: &mut Vault, at: Place) -> RowKey {
-    let args = PutArgs {
-        text: "tool list".into(),
-    };
-    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &args, at);
-    record_key(RecordId(put.note))
-}
-
-fn setup() -> (Vault, RoomPinPutArgs) {
-    let build = Build::default().with_pack(declaration(), body()).with_pack(
-        proofs_test_client::declaration(),
-        proofs_test_client::body(),
-    );
-    let mut vault = Vault::open_hosted(build);
-    vault.install(&declaration());
-    vault.install(&proofs_test_client::declaration());
-    vault.never_ask_for_reversible_work();
-    let made = scope_move(&mut vault, scope::MAKE_ROOM, &Nothing);
+fn setup() -> (Vault, PersonId, Place, RoomPinPutArgs) {
+    let mut vault = hosted();
+    let at = place("workshop");
+    let room = vault.make_room(at, &[]);
     let args = RoomPinPutArgs {
-        room: decode(&done(made, &scope::MAKE_ROOM).0),
-        row: note(&mut vault, place()),
+        room,
+        row: note(&mut vault, "tool list", at),
         reason: "needed for repairs".into(),
     };
-    (vault, args)
+    let ada = vault.let_in_by_account("Ada", Some(home()));
+    vault.add_to_room(at, room, ada);
+    (vault, ada, at, args)
 }
 
-fn add(vault: &mut Vault, room: Id, who: PersonId) {
-    let args = RoomAdd {
-        room,
-        who: who.0,
-        history: History::Full,
-        role: None,
-    };
-    let added = scope_move(vault, scope::ADD_TO_ROOM, &args);
-    vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
-}
-
-fn member(vault: &mut Vault, room: Id, label: &str) -> PersonId {
-    let who = vault.let_in_by_account(label, Some(home()));
-    add(vault, room, who);
-    who
-}
-
-fn frame(vault: &mut Vault, who: PersonId, step: &str) -> Frame {
-    let args = BuildArgs {
-        run: id("run"),
-        step: id(step),
-        turn: None,
-        part: Part::State,
-        message: None,
-        budget_tokens: None,
-        base: None,
-        filler: None,
-    };
-    let answer = vault.signed_in(who, verbs::FRAME_BUILD, &args, place());
-    decode(&done(answer, &verbs::FRAME_BUILD).0)
-}
-
-fn rows(vault: &mut Vault, table: Name) -> Vec<(RowKey, Row)> {
-    let rows = vault
-        .stored_rows()
+fn stored_pins(vault: &mut Vault) -> Vec<(RowKey, Row)> {
+    vault
+        .rows_and_reopen()
         .into_iter()
-        .filter(|(key, _)| key.table == table)
-        .collect();
-    vault.reopen();
-    rows
-}
-
-fn only_pin(vault: &mut Vault, expected: &RoomPin) -> RowKey {
-    let pins = rows(vault, kinds::ROOM_PIN);
-    assert_eq!(pins.len(), 1);
-    let (key, row) = &pins[0];
-    assert_eq!(row.place, place());
-    assert_eq!(row.kind, kinds::ROOM_PIN);
-    assert_eq!(&row.read_in_form::<RoomPin>().unwrap(), expected);
-    key.clone()
-}
-
-/// Invite an actual agent with its own hosted sign-in, just as for a human account.
-fn agent(vault: &mut Vault) -> PersonId {
-    let invite = InviteArgs {
-        kind: PersonKind::Agent,
-        label: "Scout".into(),
-        lasts: 86_400_000,
-        by_link: true,
-        asks_account: true,
-    };
-    let link: HandedValue = vault.owner(people::INVITE, &invite, core_vault::log::log_place());
-    let invited: Invited = decode(&link.answer);
-    let account = host_account(&invite.label);
-    let accepted = vault.accept_signed_in(
-        invited.invitation,
-        link.value.as_slice().try_into().unwrap(),
-        invited.person,
-        account,
-        account,
-    );
-    done(accepted, &people::ACCEPT_INVITE);
-    // The Owner names this machine for the agent (AgentNamed: agent, machine, moved_from).
-    let named = (invited.person, vault.this_machine().id, None::<Id>);
-    let answer = vault.owner_answer(machine::NAME_AGENT, &named, core_vault::log::log_place());
-    vault.done_or_confirmed(answer, &machine::NAME_AGENT);
-    vault.give(
-        Holder::person(invited.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(home()),
-    );
-    invited.person
-}
-
-fn acting_for(
-    vault: &mut Vault,
-    actor: PersonId,
-    label: &str,
-    principal: PersonId,
-    args: &RoomPinPutArgs,
-) -> CallAnswer {
-    vault.machine.later(10);
-    let call = CallId::of(&[b"room pin", &actor.0.to_stored(), &principal.0.to_stored()]);
-    let challenge = vault.host().challenge(call);
-    let presented = vault
-        .host()
-        .gate()
-        .vouch_for_sign_in(&challenge, actor, host_account(label))
-        .unwrap();
-    vault.host().call(CallReq {
-        call,
-        verb: verbs::ROOM_PIN_PUT,
-        input: proofs_host::frame(postcard::to_allocvec(args).unwrap()),
-        presented,
-        for_whom: Some(Holder::person(principal)),
-        place: place(),
-    })
+        .filter(|(k, _)| k.table == kinds::ROOM_PIN)
+        .collect()
 }
 
 #[test]
 fn memory_refuses_a_hidden_source_and_a_pin_cannot_make_it_readable() {
-    let (mut vault, mut args) = setup();
-    let ada = member(&mut vault, args.room, "Ada");
+    let (mut vault, ada, at, mut args) = setup();
     let east = Place::whole_world(id("east"));
-    args.row = note(&mut vault, east);
-    let hidden = vault.signed_in(ada, verbs::ROOM_PIN_PUT, &args, place());
+    args.row = note(&mut vault, "tool list", east);
+    let hidden = vault.signed_in(ada, verbs::ROOM_PIN_PUT, &args, at);
     assert_eq!(refused(hidden).word.as_str(), "memory.source_not_shown");
-    assert!(rows(&mut vault, kinds::ROOM_PIN).is_empty());
+    assert!(stored_pins(&mut vault).is_empty());
 
     // The room maker can see both worlds, but the other member still sees no such pin.
-    let pin: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &args, place());
-    only_pin(&mut vault, &pin);
-    let built = frame(&mut vault, ada, "hidden");
+    let pin: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &args, at);
+    let rows = stored_pins(&mut vault);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0].1;
+    assert_eq!(row.place, at);
+    assert_eq!(row.kind, kinds::ROOM_PIN);
+    assert_eq!(row.read_in_form::<RoomPin>().unwrap(), pin);
+    let build = step("hidden", Part::State, None);
+    let built: Frame = signed(&mut vault, ada, verbs::FRAME_BUILD, &build, at);
     assert!(!built.sections.iter().any(|s| s.key == "pins"));
     assert!(!built.state_text.contains(&args.reason));
 }
@@ -200,53 +63,22 @@ fn memory_refuses_a_hidden_source_and_a_pin_cannot_make_it_readable() {
 // Loss: any room member reading the room's pins gets the key, reason and byline of a pin on a row they may not read.
 #[test]
 fn a_pin_of_a_row_the_reader_may_not_read_is_left_out_whole() {
-    let (mut vault, args) = setup();
-    let ada = member(&mut vault, args.room, "Ada");
-    let visible: RoomPin = decode(
-        &done(
-            vault.signed_in(ada, verbs::ROOM_PIN_PUT, &args, place()),
-            &verbs::ROOM_PIN_PUT,
-        )
-        .0,
-    );
+    let (mut vault, ada, at, args) = setup();
+    let visible: RoomPin = signed(&mut vault, ada, verbs::ROOM_PIN_PUT, &args, at);
     let east = Place::whole_world(id("east"));
     let hidden = RoomPinPutArgs {
         room: args.room,
-        row: note(&mut vault, east),
+        row: note(&mut vault, "tool list", east),
         reason: "east only".into(),
     };
-    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &hidden, place());
+    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &hidden, at);
     // A pin of a row in Ada's world, archived after the pin: the Gate still gives her the pin row, her view no longer gives the pinned row.
     let kept = RoomPinPutArgs {
         room: args.room,
-        row: note(&mut vault, place()),
+        row: note(&mut vault, "tool list", at),
         reason: "kept only".into(),
     };
-    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &kept, place());
-    let frame = ActInput {
-        place: Some(place()),
-        args: postcard::to_allocvec(&kept.row).expect("plain data"),
-        ..ActInput::default()
-    };
-    done(
-        vault.owner_frame(
-            core_gate::core_body::part_a::memory::ARCHIVE,
-            frame,
-            place(),
-        ),
-        &core_gate::core_body::part_a::memory::ARCHIVE,
-    );
-    let read: pack_context_board::forms::RoomPins = decode(
-        &done(
-            vault.signed_in(
-                ada,
-                verbs::ROOM_PIN_READ,
-                &pack_context_board::forms::RoomPinReadArgs { room: args.room },
-                place(),
-            ),
-            &verbs::ROOM_PIN_READ,
-        )
-        .0,
-    );
-    assert_eq!(read.pins, vec![visible]);
+    let _: RoomPin = vault.owner(verbs::ROOM_PIN_PUT, &kept, at);
+    done(vault.call_at(None, ARCHIVE, &kept.row, at), &ARCHIVE);
+    assert_eq!(pins(&mut vault, ada, at, args.room), [visible]);
 }

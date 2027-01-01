@@ -1,98 +1,55 @@
-//! The FormWalker seam of the context board. Every form the declaration names is walked
-//! once, as a typed form, and the door reads one verb's JSON through that walk.
-
-use core_gate::types::CallId;
-use core_pack_api::ActInput;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::scope::Place;
-use host_node::door::ask;
-use host_node::{Host, Opening};
+//! Read a JSON layout edit through the live door and compare its JSON and postcard answers.
+use crate::fixtures::home;
+use host_node::door::{ask, door_in};
 use pack_context_board::forms::{LayoutStaged, names};
 use pack_context_board::verbs;
-use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-const PLACE: Purpose = Purpose::new("board.forms.door");
-
-fn wait_for_the_door(door: &Path) {
-    let start = Instant::now();
-    while std::os::unix::net::UnixStream::connect(door).is_err() {
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "the door answers within 30 s"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// One call at the door, then `stop`, so serve returns even when the call is refused.
-fn call_then_stop(door: &Path, verb: &str, args: &Value, place: &Value) -> Value {
-    wait_for_the_door(door);
-    let params = json!({
-        "verb": verb,
-        "args": args,
-        "place": place,
-        "call": "stage a share",
-    });
-    let answered = ask(door, "call", &params);
-    let _ = ask(door, "stop", &json!({}));
-    answered.expect("the door answers the call")
-}
+use proofs_host::{Build, program::wait_within};
+use serde_json::json;
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 #[test]
 fn the_door_reads_a_layout_edit_as_json_and_answers_the_staged_count() {
-    let machine = proofs_host::Machine::new();
     let declaration = pack_context_board::declaration();
     let set = declaration
         .verbs
         .iter()
-        .find(|verb| verb.name == verbs::LAYOUT_SET)
-        .expect("the declaration names the verb");
+        .find(|v| v.name == verbs::LAYOUT_SET)
+        .unwrap();
     assert_eq!(set.output, names::LAYOUT_STAGED);
-    let mut host = Host::open(Opening {
-        compiled: vec![declaration.clone()],
-        bodies: vec![Arc::new(pack_context_board::body())],
-        forms: vec![pack_context_board::forms::<host_node::forms::Forms>],
-        ..machine.opening()
-    })
-    .unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"));
-    machine.later(10);
-    let input = ActInput {
-        args: declaration.encode(),
-        ..ActInput::default()
-    };
-    let installed = host
-        .call_with_this_machines_key(
-            CallId::of(&[b"install the board"]),
-            core_pack::verbs::INSTALL,
-            input.encode(),
-            core_vault::log::log_place(),
-        )
-        .expect("this machine keeps the Owner's key");
-    proofs_host::done(installed, &core_pack::verbs::INSTALL);
-    machine.later(100);
-    let report = host.tick(core_gate::tick::TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-
-    let place = Place::whole_world(Id::of(PLACE, &[b"home"]));
-    let place_json = serde_json::to_value(&place).expect("a place is plain data");
-    let args = json!({"edits": [{"Share": {"section": "tasks", "percent": 10}}]});
-    let door = host_node::door::door_in(&machine.keys());
+    let build = Build::default()
+        .with_pack(declaration, pack_context_board::body())
+        .opening_with(|opening| {
+            opening
+                .forms
+                .push(pack_context_board::forms::<host_node::forms::Forms>)
+        });
+    let mut vault = crate::support::installed(build);
+    let door = door_in(&vault.machine.keys());
     let client = std::thread::spawn({
         let door = door.clone();
-        move || call_then_stop(&door, verbs::LAYOUT_SET.as_str(), &args, &place_json)
+        move || {
+            wait_within(Duration::from_secs(30), "board door", || {
+                UnixStream::connect(&door).ok()
+            });
+            let params = json!({
+                "verb":verbs::LAYOUT_SET.as_str(),
+                "args":{"edits":[{"Share":{"section":"tasks","percent":10}}]},
+                "place":home(),
+                "call":"stage a share"
+            });
+            let answer = ask(&door, "call", &params);
+            ask(&door, "stop", &json!({})).expect("door stops");
+            answer.expect("the door answers the call")
+        }
     });
-    host.serve(&door).expect("the door serves until the stop");
-    let answer = client.join().expect("the client of the door ends");
-    assert_eq!(answer["result"]["answer"], "done", "{answer}");
-    let output = answer["result"]["output"].clone();
-    let staged: LayoutStaged = serde_json::from_value(output.clone())
-        .unwrap_or_else(|error| panic!("not the output form: {error}: {output}"));
-    assert_eq!(staged.staged, 1, "{output}");
-    let raw = answer["result"]["output_raw"].as_str().expect("output_raw");
-    let bytes = core_pack_api::base::hex::decode_vec_any_case(raw).expect("hex");
-    let from_bytes: LayoutStaged = postcard::from_bytes(&bytes).expect("the form's bytes");
-    assert_eq!(from_bytes, staged);
+    vault.host().serve(&door).expect("serve until stop");
+    let answer = client.join().unwrap();
+    let result = &answer["result"];
+    assert_eq!(result["answer"], "done", "{answer}");
+    let staged: LayoutStaged = serde_json::from_value(result["output"].clone()).unwrap();
+    assert_eq!(staged.staged, 1);
+    let raw = result["output_raw"].as_str().unwrap();
+    let bytes = core_pack_api::base::hex::decode_vec_any_case(raw).unwrap();
+    assert_eq!(proofs_host::decode::<LayoutStaged>(&bytes), staged);
 }

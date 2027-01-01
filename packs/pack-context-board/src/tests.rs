@@ -1,6 +1,3 @@
-//! The declaration and the board's own pure parts. (The properties of the four ported modules arrive with their
-//! bodies.)
-
 use crate::{body, declaration, keys, kinds, port, verbs, words};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value};
@@ -49,122 +46,26 @@ fn the_port_has_one_operation_inside_the_vault_and_a_member_holds_every_verb_but
 }
 
 #[test]
-fn a_frame_and_a_pin_are_shown_to_readers_of_their_sources_and_the_one_risky_key_is_the_fence() {
+fn frames_and_pins_follow_source_readers_and_only_judging_and_fencing_are_risky() {
     let decl = declaration();
-    let rule = |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
-    assert_eq!((rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)), (Some(ReaderRule::ReadersOfSources), Some(ReaderRule::ReadersOfSources), Some(ReaderRule::Undeclared)));
+    let rule =
+        |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
+    assert_eq!(
+        (rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)),
+        (
+            Some(ReaderRule::ReadersOfSources),
+            Some(ReaderRule::ReadersOfSources),
+            Some(ReaderRule::Undeclared)
+        )
+    );
     let every = decl.keys.iter().chain(&decl.retired_keys);
-    let risky: Vec<_> = every
-        .filter(|key| !key.set_by.is_normal())
-        .map(|key| key.name.clone())
-        .collect();
+    let risky: Vec<_> = every.filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::START_JUDGE, keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
-    // The twelve keys a preset holds now, and the one bound there is, an ordinary Setting: absent until somebody sets it
-    // for the vault, a Project or a person.
     assert_eq!((decl.keys.len(), decl.retired_keys.len()), (7, 12));
-    let bound = decl.keys.iter().find(|key| key.name == keys::CONTEXT_CEILING).expect("declared");
-    assert_eq!((&bound.default, bound.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
-    assert_eq!(bound.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
-    // How much of its row a pin's line carries is set on the same terms: absent, the whole of it.
-    let text = decl.keys.iter().find(|key| key.name == keys::PINS_TEXT_BYTES).expect("declared");
-    assert_eq!((&text.default, &text.rule), (&bound.default, &bound.rule));
-    assert_eq!(text.places, bound.places);
-}
-
-#[test]
-fn memories_section_bounds_the_nested_recall_ask_by_both_start_settings() {
-    use crate::forms::{BuildArgs, Part};
-    use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::scope::Place;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, View};
-    use core_pack_api::{
-        ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, ViewRead,
-    };
-    use forms_recall_ranking::{AskArgs, Reply};
-    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id};
-    use proofs_host::{decode, frame};
-
-    // Record the viewer reads alongside the laboratory's ordinary verb calls.
-    struct Reads<'a>(BodyAlone<'a>);
-
-    impl CoreCalls for Reads<'_> {
-        fn read_as_viewer(&self, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
-            if verb.as_str() != "recall.ask" {
-                return self.0.read_as_viewer(verb, input);
-            }
-            let frame: ActInput = decode(input);
-            self.0.verbs.borrow_mut().push((verb.clone(), frame.args));
-            Ok(ViewRead { output: encode(&Reply::default()), links: vec![] })
-        }
-
-        fn memory(&self) -> &dyn MemoryCalls {
-            self.0.memory()
-        }
-
-        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-            self.0.call_verb(verb, input)
-        }
-
-        fn call_port(
-            &self,
-            call: &PortCall,
-            input: &[u8],
-            bound: Option<&BoundEnvelope>,
-        ) -> PortAnswer {
-            self.0.call_port(call, input, bound)
-        }
-
-        fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
-            self.0.fill_outcome(call)
-        }
-
-        fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-            self.0.stage_blob(bytes)
-        }
-
-        fn read_blob(
-            &self,
-            view: &dyn View,
-            key: &RowKey,
-            hash: &BlobHash,
-            range: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            self.0.read_blob(view, key, hash, range)
-        }
-    }
-
-    let board = body();
-    let input = frame(encode(&BuildArgs {
-        run: id("run"),
-        step: id("step"),
-        turn: None,
-        part: Part::Query,
-        message: Some("orchard".into()),
-        budget_tokens: None,
-        base: None,
-        filler: None,
-    }));
-    for (rank, deadline, expected) in [
-        (None, None, 5_000),
-        (Some(12_000), None, 10_000),
-        (Some(73), Some(150), 73),
-        (Some(170), Some(59), 59),
-        (Some(0), Some(59), 1),
-    ] {
-        let settings = [(keys::START_RANK_MS, rank), (keys::START_DEADLINE_MS, deadline)]
-            .into_iter()
-            .filter_map(|(key, ms)| Some((key, Value::Int(ms?))))
-            .collect();
-        let cx = call_of_a_person(Place::whole_world(id("world")), 1, settings);
-        let reads = Reads(BodyAlone::new(&board, cx, Rows::default(), []));
-        board.call(&verbs::FRAME_BUILD, &reads.0.cx, &reads.0.rows, &input, &reads).unwrap();
-        let calls = reads.0.verbs.into_inner();
-        let deadlines: Vec<_> = calls.iter()
-            .filter(|(verb, _)| verb.as_str() == "recall.ask")
-            .map(|(_, args)| decode::<AskArgs>(args).deadline_ms)
-            .collect();
-        assert_eq!(deadlines, [Some(expected)]);
+    for key in [keys::CONTEXT_CEILING, keys::PINS_TEXT_BYTES] {
+        let setting = decl.keys.iter().find(|k| k.name == key).unwrap();
+        assert_eq!((&setting.default, setting.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
+        assert_eq!(setting.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
     }
 }
 
