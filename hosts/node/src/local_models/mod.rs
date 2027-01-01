@@ -340,14 +340,15 @@ mod tests {
                 .sum()
         }
 
-        fn worker(&self, pid: u32) -> Arc<Worker> {
-            self.workers
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|w| w.pid == pid)
-                .unwrap()
-                .clone()
+        fn only_process(&self) -> Arc<Worker> {
+            let processes = self.workers.lock().unwrap();
+            assert_eq!(processes.len(), 1);
+            processes[0].clone()
+        }
+
+        fn by_pid(&self, pid: u32) -> Arc<Worker> {
+            let processes = self.workers.lock().unwrap();
+            processes.iter().find(|w| w.pid == pid).unwrap().clone()
         }
 
         fn kill_all_workers(&self) -> usize {
@@ -790,7 +791,7 @@ mod tests {
         let launcher = Arc::new(MockLauncher::default());
         let pool = test_pool(&launcher, "cpu", None);
         draw(&pool).unwrap();
-        let worker = launcher.workers.lock().unwrap()[0].clone();
+        let worker = launcher.only_process();
         let mut req = prefill_request();
         let warm = PrefillOutcome::Warmed {
             prompt_bytes: req.prompt.len(),
@@ -836,7 +837,7 @@ mod tests {
                 assert_eq!(launcher.spawns(), starts);
                 assert_eq!(gpu.busy.load(SeqCst), cuda);
                 assert_eq!(gpu.acquired.load(SeqCst), if cuda { starts } else { 0 });
-                launcher.worker(pool.stats().worker_pids[&hash].0)
+                launcher.by_pid(pool.stats().worker_pids[&hash].0)
             };
 
             assert_eq!(prefill(), SkippedWorkerCold);
@@ -875,7 +876,7 @@ mod tests {
         let launcher = Arc::new(MockLauncher::default());
         let pool = test_pool(&launcher, "cpu", None);
         draw(&pool).unwrap();
-        let worker = launcher.workers.lock().unwrap()[0].clone();
+        let worker = launcher.only_process();
         let (sent, started) = mpsc::channel();
         let (resume, paused) = mpsc::channel();
         *worker.on_generate.lock().unwrap() = Some(Box::new(move || {
@@ -986,9 +987,7 @@ mod tests {
         }
         assert_eq!(gpu.acquired.load(SeqCst), 1);
         assert!(gpu.busy.load(SeqCst));
-        launcher.workers.lock().unwrap()[0]
-            .crash
-            .store(true, SeqCst);
+        launcher.only_process().crash.store(true, SeqCst);
         assert!(matches!(
             pool.talk(call.clone(), None),
             Ok(Ended::NotServed(_))
@@ -1400,13 +1399,13 @@ mod tests {
             assert!(warm.text.contains(&marker));
         }
         assert_eq!(launcher.spawns(), 2);
-        launcher.worker(pida).alive.store(false, SeqCst);
+        launcher.by_pid(pida).alive.store(false, SeqCst);
         let restarted = generate(&a, "a3").unwrap();
         let pid = pool.stats().worker_pids[&ha].0;
         assert_ne!(pid, pida);
         assert_eq!(pool.stats().worker_pids[&hb].0, pidb);
         assert!(restarted.text.contains(&format!("pid={pid}")));
-        launcher.worker(pidb).crash.store(true, SeqCst);
+        launcher.by_pid(pidb).crash.store(true, SeqCst);
         let recovered = generate(&b, "b3").unwrap();
         let pid = pool.stats().worker_pids[&hb].0;
         assert_ne!(pid, pidb);
