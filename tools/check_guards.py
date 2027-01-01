@@ -65,6 +65,9 @@ from functools import cached_property
 from pathlib import Path
 
 
+# Cargo fingerprints can match across copies of a workspace. A broken build
+# must never supply a "fresh" binary to an ordinary cargo test.
+GUARD_CARGO = ("cargo", "test", "--config", 'profile.guards.inherits="test"', "--profile", "guards")
 ENV_SWITCH = "ONEIRON_GUARD_BREAK"
 ENV_IN_PLACE_COPY = "CHECK_GUARDS_IN_PLACE_COPY"
 DYLIB_VAR = {"darwin": "DYLD_FALLBACK_LIBRARY_PATH", "win32": "PATH"}.get(
@@ -1135,7 +1138,8 @@ def _guard_test_clears_env(members: dict[str, MemberInfo], entry: GuardEntry) ->
 def copy_workspace_to(src_root: Path, dst_root: Path) -> None:
     """Create a throwaway copy of `src_root` at `dst_root`, skipping `.git` and `target`."""
     dst_root.mkdir(parents=True, exist_ok=True)
-    # Try fast copy-on-write reflink where supported; fall back to pure-Python copy.
+    # Fresh timestamps invalidate the previous scratch tree's mutations even
+    # when the original source predates the cached guard binaries.
     for child in sorted(src_root.iterdir()):
         if child.name in SKIP_COPY_DIRS:
             continue
@@ -1143,7 +1147,7 @@ def copy_workspace_to(src_root: Path, dst_root: Path) -> None:
         if child.is_dir() and not child.is_symlink():
             if sys.platform.startswith("linux"):
                 res = subprocess.run(
-                    ["cp", "-a", "--reflink=auto", str(child), str(dst)],
+                    ["cp", "-a", "--no-preserve=timestamps", "--reflink=auto", str(child), str(dst)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -1155,10 +1159,11 @@ def copy_workspace_to(src_root: Path, dst_root: Path) -> None:
                 child,
                 dst,
                 symlinks=True,
+                copy_function=shutil.copy,
                 ignore=shutil.ignore_patterns(".git", "target", "node_modules"),
             )
         else:
-            shutil.copy2(child, dst, follow_symlinks=False)
+            shutil.copy(child, dst, follow_symlinks=False)
 
 
 def _min_stack_bytes() -> str:
@@ -1172,12 +1177,7 @@ def _min_stack_bytes() -> str:
 def _configure_fast_throwaway_profile(
     scratch_root: Path, scratch_members: dict[str, MemberInfo]
 ) -> None:
-    """Tune `[profile.test]` and heavy workspace members in the throwaway copy's Cargo.toml.
-
-    Keeps `[profile.dev]` and `[profile.dev.package."*"]` untouched so pre-warmed outside crates
-    in `CARGO_TARGET_DIR` stay 100% cached while heavy workspace crates and test binaries skip
-    LLVM optimization and debuginfo generation.
-    """
+    """Keep registry dependencies warm in the guard profile while rebuilding path crates cheaply."""
     manifest = scratch_root / "Cargo.toml"
     if not manifest.is_file():
         return
@@ -1380,7 +1380,7 @@ def build_test_binaries(
 ) -> tuple[bool, list[CompiledTestBinary], list[tuple[str, int]], str]:
     """Run `cargo test --no-run` once and return built test binaries and any compile error locations."""
     pkgs = sorted(set(test_crates) | ({unifier} if unifier else set()))
-    cmd = ["cargo", "test", "--no-run", "--locked", "--message-format=json-render-diagnostics"]
+    cmd = [*GUARD_CARGO, "--no-run", "--locked", "--message-format=json-render-diagnostics"]
     for pkg in pkgs:
         cmd += ["-p", pkg]
 
@@ -2470,7 +2470,7 @@ def cmd_prove_contract(
             editor.write_text_mutated(test_fp, ignored_src)
             editor.set_pruned_tests(scratch_members, _needed_tests_map([probe]))
             try:
-                cargo_cmd = ["cargo", "test", "--tests", "--locked", "-p", cname]
+                cargo_cmd = [*GUARD_CARGO, "--tests", "--locked", "-p", cname]
                 if active_unifier:
                     cargo_cmd += ["-p", active_unifier]
                 cargo_cmd += ["--", probe.test_filter, "--exact"]
