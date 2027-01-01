@@ -180,56 +180,62 @@ def members_run(lines):
     return ran
 
 
-def shared_rust_owners(files, ws, folders):
-    """Members using a literal #[path] or include! across a crate boundary."""
-    shared = {f: set() for f in files if f.endswith(".rs")}
-    if not shared:
-        return {}
+def rust_inclusions(ws):
+    """Index file-to-file links, including shared sources that do not belong to a crate."""
     reference = re.compile(r'(?:#\s*\[\s*path\s*=\s*|\binclude\s*!\s*[({\[]\s*)(?:r#*)?"([^"]+)"')
-    for name, folder in folders.items():
-        for directory, dirs, names in os.walk(folder):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIPPED_FOLDER_NAMES]
-            for source in names:
-                if not source.endswith(".rs"):
-                    continue
-                text = Path(directory, source).read_text(encoding="utf-8", errors="replace")
-                if "../" not in text:
-                    continue
-                code = None
-                for match in reference.finditer(text):
-                    path = os.path.normpath(os.path.join(directory, match[1]))
-                    if path.startswith(folder + os.sep):
-                        continue
-                    owners = shared.get(os.path.relpath(path, ws))
-                    if owners is None:
-                        continue
-                    if code is None:
-                        code = mask_rust(text)
-                    if not code[match.start()].isspace():
-                        owners.add(name)
-    return shared
+    users = {}
+    for directory, dirs, names in os.walk(ws):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIPPED_FOLDER_NAMES]
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            source = Path(directory, name)
+            text = source.read_text(encoding="utf-8", errors="replace")
+            if "path" not in text and "include" not in text:
+                continue
+            code = None
+            for match in reference.finditer(text):
+                if code is None:
+                    code = mask_rust(text)
+                if not code[match.start()].isspace():
+                    target = os.path.normpath(os.path.join(directory, match[1]))
+                    users.setdefault(target, set()).add(str(source))
+    return users
+
+
+def rust_consumers(path, users):
+    seen, pending = set(), [path]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(users.get(current, ()))
+    return seen
 
 
 def members_changed(files, ws, folders, layers):
     """(members the changed `files` change, the root files among them, the files left out: they reach no test).
 
     A file belongs to the member whose folder holds it. A root file of ROOT_FILES changes every member that is no
-    pack (the canaries follow by the rule). A Rust source also belongs to members that include it directly.
+    pack (the canaries follow by the rule). A Rust source also belongs to members that include it, even through another file.
     """
     ws = os.path.realpath(ws)
     files = list(filter(None, files))
-    shared = shared_rust_owners(files, ws, folders)
+    users = rust_inclusions(ws) if any(f.endswith(".rs") for f in files) else {}
     members, root, left_out = set(), [], []
     for f in files:
-        users = shared.get(f, ())
-        members.update(users)
-        owners = [n for n, d in folders.items() if os.path.join(ws, f).startswith(d + os.sep)]
         if f in ROOT_FILES:
             root.append(f)
             members |= {n for n in layers if layers[n] != "pack"}
-        elif owners:
-            members.add(max(owners, key=lambda n: len(folders[n])))
-        elif not users:
+            continue
+        reached = set()
+        for path in rust_consumers(os.path.join(ws, f), users):
+            owners = [n for n, d in folders.items() if path.startswith(d + os.sep)]
+            if owners:
+                reached.add(max(owners, key=lambda n: len(folders[n])))
+        if reached:
+            members.update(reached)
+        else:
             left_out.append(f)
     return members, root, left_out
 
@@ -593,6 +599,16 @@ def self_test():
              ({"pack-small", "pack-wire"}, [], ["other.rs"]))
         case("a form included from a sibling changes both crates", "pack-small/src/forms.rs",
              members_changed(["pack-small/src/forms.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
+
+        Path(temp, "pack-small/src/forms.rs").write_text('#[path = "order.rs"] mod order;')
+        Path(temp, "pack-small/src/order.rs").write_text('include!("forms.rs");')
+        case("a nested helper reaches every consumer even when source references form a cycle", "order.rs",
+             members_changed(["pack-small/src/order.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
+        Path(temp, "shared.rs").write_text('include!("common.rs");')
+        case("a shared file outside any member can include another shared file", "common.rs",
+             members_changed(["common.rs"], temp, shared_folders, layers),
              ({"pack-small", "pack-wire"}, [], []))
 
     # --after-merge: the verdict over fixed lines of cargo's output (exit code, failed tests, no build, no pack)
