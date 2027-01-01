@@ -5,7 +5,7 @@ use crate::laboratory::*;
 use crate::scoped_reads::room_projection;
 use core_gate::core_body::part_a::scope::History;
 use core_pack_api::Answer;
-use core_pack_api::reaction_chain::{BoundIds, ReactionEntry, standing_puts};
+use core_pack_api::reaction_chain::ReactionEntry;
 use core_pack_api::rows::memory::{
     ClaimBody, EntityId, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, claim_subject_of,
 };
@@ -55,8 +55,20 @@ fn marks(lab: &mut Lab, who: Who, turn: Id) -> [Value; 2] {
     let thread = own.row.thread.expect("a turn of a thread");
     let of_thread = thread_args(room, thread);
     let of_thread: ThreadPage = lab.done(who, verbs::READ_THREAD, &of_thread);
-    let mut pages = vec![(json!({"turns": [own]}), "turns", false)];
-    pages.push((json!(of_thread), "turns", false));
+    let reactions = |seen: &Value| {
+        let last = seen["messages"].as_array().unwrap().last().unwrap();
+        [seen["reactions"].clone(), last["reactions"].clone()]
+    };
+    let direct = json!(own);
+    assert!(!direct["exchange"].is_array());
+    let wanted = reactions(&direct);
+    let check = |turns: &Value, exchange: bool| {
+        let mut turns = turns.as_array().unwrap().iter();
+        let seen = turns.find(|seen| seen["turn"] == json!(turn)).unwrap();
+        assert_eq!(seen["exchange"].is_array(), exchange, "{seen}");
+        assert_eq!(reactions(seen), wanted);
+    };
+    check(&json!(of_thread)["turns"], false);
     for (limit, exchange, turns) in [
         (None, false, "turns"),
         (None, true, "turns"),
@@ -68,41 +80,9 @@ fn marks(lab: &mut Lab, who: Who, turn: Id) -> [Value; 2] {
             ..room_projection(room)
         };
         let page: RoomPageWithSources = lab.done(who, verbs::READ_ROOM, &ask);
-        pages.push((json!(page), turns, exchange));
+        check(&json!(page)[turns], exchange);
     }
-    let given = pages.iter().map(|(page, turns, exchange)| {
-        let mut seen = page[turns].as_array().unwrap().iter();
-        let seen = seen.find(|seen| seen["turn"] == json!(turn));
-        let seen = seen.expect("the read gives the turn");
-        assert_eq!(seen["exchange"].is_array(), *exchange, "{seen}");
-        let last = seen["messages"].as_array().unwrap().last().unwrap();
-        [&seen["reactions"], &last["reactions"]].map(Value::clone)
-    });
-    let given: Vec<[Value; 2]> = given.collect();
-    assert!(given.iter().all(|marks| *marks == given[0]), "{given:#?}");
-    given[0].clone()
-}
-
-#[test]
-fn a_mark_stands_once_in_every_read_of_the_room_until_who_put_it_takes_it_back() {
-    let mut lab = Lab::open();
-    let said = in_a_thread(&mut lab);
-    let up = on(&said, &lab, UP);
-    let none = [Value::Null, Value::Null];
-    let anns = [Value::Null, json!([by(UP, &[(lab.owner, "Ann")])])];
-    assert_eq!(marks(&mut lab, None, said.turn), none);
-    for (verb, stands, written) in [
-        (verbs::REACTION_PUT, true, true),
-        (verbs::REACTION_PUT, true, false),
-        (verbs::REACTION_TAKE_BACK, false, true),
-        (verbs::REACTION_TAKE_BACK, false, false),
-        (verbs::REACTION_PUT, true, true),
-    ] {
-        let told: Reacted = lab.done(None, verb.clone(), &up);
-        assert_eq!(told, Reacted { stands, written }, "{verb}");
-        let now = if stands { &anns } else { &none };
-        assert_eq!(&marks(&mut lab, None, said.turn), now, "{verb}");
-    }
+    wanted
 }
 
 #[test]
@@ -214,14 +194,8 @@ fn entries(lab: &mut Lab, about: &RowKey) -> Vec<ReactionEntry> {
             let claim: ClaimBody = row.read().expect("a claim of Memory's");
             assert_eq!(Some(claim.subject), claim_subject_of(about));
             let mut said: Value = serde_json::from_str(&claim.value).unwrap();
-            ReactionEntry {
-                turn: about.clone(),
-                by: serde_json::from_value(said["by"].take()).unwrap(),
-                mark: said["mark"].as_str().unwrap().into(),
-                put: said["put"].as_bool().unwrap(),
-                occurred_at: serde_json::from_value(said["occurred_at"].take()).unwrap(),
-                origin: said["origin"].as_str().map(Into::into),
-            }
+            said["turn"] = json!(about);
+            of_json(said)
         })
         .collect();
     entries.sort_by_key(|entry| entry.occurred_at);
@@ -246,13 +220,20 @@ fn a_mark_is_claims_about_its_message_that_stand_by_the_chains_rule_and_go_with_
         .into_iter()
         .map(|(key, _)| key)
         .collect();
-    for verb in [
-        verbs::REACTION_PUT,
-        verbs::REACTION_TAKE_BACK,
-        verbs::REACTION_PUT,
+    let none = [Value::Null, Value::Null];
+    let anns = [Value::Null, json!([by(UP, &[(lab.owner, "Ann")])])];
+    assert_eq!(marks(&mut lab, None, said.turn), none);
+    for (verb, stands, written) in [
+        (verbs::REACTION_PUT, true, true),
+        (verbs::REACTION_PUT, true, false),
+        (verbs::REACTION_TAKE_BACK, false, true),
+        (verbs::REACTION_TAKE_BACK, false, false),
+        (verbs::REACTION_PUT, true, true),
     ] {
-        let told: Reacted = lab.done(None, verb, &up);
-        assert!(told.written);
+        let told: Reacted = lab.done(None, verb.clone(), &up);
+        assert_eq!(told, Reacted { stands, written }, "{verb}");
+        let now = if stands { &anns } else { &none };
+        assert_eq!(&marks(&mut lab, None, said.turn), now, "{verb}");
     }
     mirrored(&mut lab, &up, &about);
     let new = lab.vault.rows_and_reopen().into_iter().map(|(key, _)| key);
@@ -262,24 +243,28 @@ fn a_mark_is_claims_about_its_message_that_stand_by_the_chains_rule_and_go_with_
 
     let stored = entries(&mut lab, &about);
     assert_eq!(stored.len(), 4, "{stored:#?}");
-    let standing = standing_puts(&stored, &BoundIds::new()).into_iter();
-    let standing = standing.filter(|(_, puts)| !puts.is_empty());
-    let standing: Vec<(Reactor, String)> = standing
-        .map(|((by, mark), _)| (by.clone(), mark.to_owned()))
-        .collect();
-    let [_, seen] = marks(&mut lab, None, said.turn);
-    let seen: Vec<ReactionSeen> = serde_json::from_value(seen).unwrap();
-    let who = |seen: ReactionSeen| {
-        let mark = seen.mark;
-        let by = seen.by.into_iter();
-        by.map(move |who| (who.reactor, mark.clone()))
+    let ann = Reactor::Person(lab.owner);
+    let cy = Reactor::Outside {
+        platform: Name::new("telegram"),
+        address: "@cy".into(),
     };
-    let mut read: Vec<(Reactor, String)> = seen.into_iter().flat_map(who).collect();
-    read.sort();
-    assert_eq!(read, standing);
-    let outside = |(by, _): &(Reactor, String)| matches!(by, Reactor::Outside { .. });
-    let outside = standing.iter().filter(|by| outside(by)).count();
-    assert_eq!((standing.len(), outside), (2, 1), "{standing:?}");
+    assert!(stored.iter().all(|claim| claim.mark == UP));
+    let own: Vec<_> = stored
+        .iter()
+        .filter(|e| e.by == ann)
+        .map(|e| e.put)
+        .collect();
+    assert_eq!(own, [true, false, true]);
+    let imported = stored.iter().find(|e| e.by == cy).unwrap();
+    assert!(imported.put);
+    assert_eq!(imported.origin.as_deref(), Some("add-1"));
+
+    let [_, seen] = marks(&mut lab, None, said.turn);
+    let [reaction]: [ReactionSeen; 1] = of_json(seen);
+    assert_eq!(reaction.mark, UP);
+    assert_eq!(reaction.by.len(), 2);
+    let by: BTreeSet<_> = reaction.by.into_iter().map(|who| who.reactor).collect();
+    assert_eq!(by, BTreeSet::from([ann, cy]));
 
     let place = lab.room.place;
     lab.vault.erase(&turn_row_key(up.room, up.turn), place);

@@ -1,6 +1,6 @@
 //! Page-size and visibility bounds observed at the Gate.
 
-use crate::history::{mark_key, replies_args, reply_to, span_args, thread_args, turn_ids};
+use crate::history::{mark_key, replies_args, span_args, thread_args, turn_ids};
 use crate::laboratory::*;
 use crate::placement::claim_for;
 use crate::scoped_reads::{models_args, sub_reads};
@@ -146,7 +146,6 @@ fn wake_take_evaluates_once_and_preserves_owner_precedence() {
     lab.enrol(60, 100);
     lab.say_wakes(None, "resumed");
 
-    // Bind placement, run one guarded Claim + Finish so a historical `talk.wake.slot` row exists.
     lab.place_carrier(lead, carrier, "perf-authority");
     lab.say(Some(peer.key), "seed wake");
     let args = lab.wake_args(lead.person.0);
@@ -170,10 +169,8 @@ fn wake_take_evaluates_once_and_preserves_owner_precedence() {
     }
     assert_eq!(lab.rows(&kinds::WAKE_SLOT).len(), 1);
 
-    // Unbind placement so plain `talk.wake.take` runs against the existing historical slot row.
     lab.set(keys::WAKE_PLACEMENT, json!({}));
 
-    // While within `gap_s`, fenced plain_take fails in O(1) without scanning room turns.
     let (refusal, reads) = measured(&mut lab, verbs::WAKE_TAKE, |lab| {
         lab.refused(by, verbs::WAKE_TAKE, &args)
     });
@@ -187,7 +184,6 @@ fn wake_take_evaluates_once_and_preserves_owner_precedence() {
     lab.vault.machine.later(1_000);
     let peer_second = lab.say(Some(peer.key), "peer second").turn;
 
-    // Baseline WAKE_READ vs plain WAKE_TAKE with existing slot: single evaluation & identical `rows`.
     let (read, before) = measured(&mut lab, verbs::WAKE_READ, |lab| {
         lab.wake(by, lead.person.0)
     });
@@ -219,29 +215,19 @@ fn replies_turn_models_and_thread_tip_paginate_without_full_thread_decode() {
 
     let anchor = lab.say(None, "thread anchor").turn;
     lab.vault.machine.later(1_000);
-    // Advance trunk head past anchor so anchor is neither head nor newest.
-    // `later_trunk` follows `anchor` on the trunk (so it is the first child in READ_REPLIES,
-    // while NOT part of `thread = Some(anchor)` in READ_THREAD / READ_TURN_MODELS).
+    // The trunk continuation is a direct child, but never a thread reply.
     let later_trunk = lab.say(None, "later trunk").turn;
 
-    // Post 25 replies all directly following `anchor` inside `thread = Some(anchor)`.
-    let mut reply_ids = Vec::new();
-    let mut last_reply_at = Moment(0);
-    for i in 0..25 {
-        lab.vault.machine.later(1_000);
-        let who = if i == 0 { Some(peer.key) } else { None };
-        let posted = lab.post(
-            who,
-            reply_to(room, anchor, anchor),
-            &format!("reply-{i:02}"),
-        );
-        reply_ids.push(posted.turn);
-        last_reply_at = Moment(lab.vault.now());
-    }
+    let reply_ids: Vec<_> = (0..25)
+        .map(|i| {
+            lab.vault.machine.later(1_000);
+            lab.reply((i == 0).then_some(peer.key), anchor, anchor, "reply")
+        })
+        .collect();
+    let last_reply_at = Moment(lab.vault.now());
     let mut all_children = vec![later_trunk];
     all_children.extend_from_slice(&reply_ids);
 
-    // 1. READ_REPLIES paginated in O(page) without decoding all 26 children of `anchor`.
     lab.set(keys::READ_TURN_MODELS_MAX, json!(3));
     let (mut children, mut models, mut thread) = (None, None, None);
     for (child, reply) in all_children.chunks(3).zip(reply_ids.chunks(3)).take(2) {
@@ -282,37 +268,16 @@ fn replies_turn_models_and_thread_tip_paginate_without_full_thread_decode() {
         thread = page.next_after;
     }
 
-    let ask = AskAgain {
-        turn: reply_ids[0],
-        how: AskHow::MakeAgain,
-    };
-    let (post, reads) =
-        read::<Posted>(&mut lab, verbs::TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
-    let row = lab.read_turn(None, post.turn).turn.unwrap().row;
-    assert_eq!(row.thread, Some(anchor));
-    assert_eq!(row.follows, Some(reply_ids[24]));
-    assert_eq!(reads.scans(&TABLE_TURN), 0);
-    assert!(reads.gets(&TABLE_TURN) <= 14, "{reads:?}");
-    assert!(reads.scans(&TABLE_MESSAGE) <= 2);
-}
-
-#[test]
-fn newest_first_opens_the_last_40_of_300_in_one_read() {
-    let mut lab = Lab::open();
-    let room = lab.room.id;
-    let thread = lab.say(None, "root").turn;
-    let mut ids = vec![thread];
-    for _ in 0..300 {
-        let reply = reply_to(room, thread, thread);
-        ids.push(lab.post(None, reply, "reply").turn);
-    }
+    let mut ids = vec![anchor];
+    ids.extend_from_slice(&reply_ids);
+    ids.extend((reply_ids.len()..300).map(|_| lab.reply(None, anchor, anchor, "reply")));
     ids.reverse();
 
-    let mut request = ReadThreadInput::newest_first(room, thread, 40);
+    let mut request = ReadThreadInput::newest_first(room, anchor, 40);
     assert_eq!(
         request,
         of_json::<ReadThreadInput>(json!({
-            "room": room, "thread": thread, "rows": 40, "order": "NewestFirst"
+            "room": room, "thread": anchor, "rows": 40, "order": "NewestFirst"
         }))
     );
     let (mut page, counts) = read::<ThreadPage>(&mut lab, verbs::READ_THREAD, &request);
@@ -323,7 +288,7 @@ fn newest_first_opens_the_last_40_of_300_in_one_read() {
     assert_eq!(counts.message_rows(), 40);
 
     // The total grows, but the next page still starts just behind the same turn.
-    lab.post(None, reply_to(room, thread, thread), "newer");
+    let newer = lab.reply(None, anchor, anchor, "newer");
     for older in ids[40..].chunks(40) {
         request = request.next_page(&page).expect("older turns remain");
         page = lab.done(None, verbs::READ_THREAD, &request);
@@ -331,10 +296,23 @@ fn newest_first_opens_the_last_40_of_300_in_one_read() {
         assert_eq!(page.count, 302);
         assert_eq!(
             page.next_after,
-            older.last().copied().filter(|&id| id != thread)
+            older.last().copied().filter(|&id| id != anchor)
         );
     }
     assert!(request.next_page(&page).is_none());
+
+    let ask = AskAgain {
+        turn: reply_ids[0],
+        how: AskHow::MakeAgain,
+    };
+    let (post, reads) =
+        read::<Posted>(&mut lab, verbs::TURN_ASK_AGAIN, &AskAgainArgs { room, ask });
+    let row = lab.read_turn(None, post.turn).turn.unwrap().row;
+    assert_eq!(row.thread, Some(anchor));
+    assert_eq!(row.follows, Some(newer));
+    assert_eq!(reads.scans(&TABLE_TURN), 0);
+    assert!(reads.gets(&TABLE_TURN) <= 14, "{reads:?}");
+    assert!(reads.scans(&TABLE_MESSAGE) <= 2);
 }
 
 #[test]

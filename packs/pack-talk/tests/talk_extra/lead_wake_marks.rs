@@ -6,12 +6,11 @@ use crate::laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::{kinds, verbs, words};
 
-fn told(line: WakeLine) -> (String, bool, u64) {
-    (line.line, line.taken, line.takes)
-}
-
-fn is(line: &str, taken: bool, takes: u64) -> (String, bool, u64) {
-    (line.into(), taken, takes)
+fn check(wake: WakeLine, line: &str, taken: bool, takes: u64) {
+    assert_eq!(
+        (wake.line.as_str(), wake.taken, wake.takes),
+        (line, taken, takes)
+    );
 }
 
 #[test]
@@ -43,22 +42,28 @@ fn lead_wake_marks() {
 
         // A lead's own turn wakes the other lead and not itself.
         let own = lab.say(Some(first.key), "from a").turn;
-        assert_eq!(told(lab.take(by, a)), is("nothing due", false, base));
+        check(lab.take(by, a), "nothing due", false, base);
         assert_eq!(lab.mark(a).0.read_on.unwrap().turn, own);
-        assert_eq!(
-            told(lab.wake(by, b)),
-            is("due now: an answer in the room", false, base)
+        check(
+            lab.wake(by, b),
+            "due now: an answer in the room",
+            false,
+            base,
         );
         let job = lab.job_end(None, "job ended").turn;
         let last = lab.say(Some(first.key), "from a again").turn;
-        assert_eq!(
-            told(lab.take(by, a)),
-            is("taken: a job's end in the room", true, base + 1)
+        check(
+            lab.take(by, a),
+            "taken: a job's end in the room",
+            true,
+            base + 1,
         );
         lab.vault.reopen();
-        assert_eq!(
-            told(lab.take(by, b)),
-            is("taken: an answer in the room", true, base + 1)
+        check(
+            lab.take(by, b),
+            "taken: an answer in the room",
+            true,
+            base + 1,
         );
         let (mine, other) = (lab.mark(a).0, lab.mark(b).0);
         assert_eq!((mine.took, other.took), (vec![job], vec![own, job, last]));
@@ -69,7 +74,24 @@ fn lead_wake_marks() {
             "the timer taken before stays taken"
         );
         for lead in [a, b] {
-            assert_eq!(told(lab.take(by, lead)), is("nothing due", false, base + 1));
+            check(lab.take(by, lead), "nothing due", false, base + 1);
+        }
+        if !legacy {
+            // An unfinished tail advances the cursor even when the 64-id summary is full.
+            for n in 0..64 {
+                lab.say(None, &n.to_string());
+            }
+            lab.job_end(None, "last");
+            let part = half(lab.to(&[]), "half");
+            let tail = lab.post_with(None, verbs::TURN_POST, &part).turn;
+            check(
+                lab.take(by, a),
+                "taken: the Owner's words in the room",
+                true,
+                2,
+            );
+            let (taken, _) = lab.mark(a);
+            assert_eq!((taken.took.len(), taken.read_on.unwrap().turn), (64, tail));
         }
         let marks = lab.rows(&kinds::WAKE_MARK);
         assert_eq!(marks.get(&old).cloned(), before);
@@ -80,26 +102,6 @@ fn lead_wake_marks() {
             "the marks go with the room"
         );
     }
-}
-
-// A mark stores at most 64 ids, preferring Owner words, but its cursor covers the whole batch.
-#[test]
-fn a_take_reads_past_what_its_mark_names() {
-    let mut lab = Lab::open();
-    let by = Some(lab.carrier("carrier").key);
-    let lead = lab.person("lead").person.0;
-    for n in 0..64 {
-        lab.say(None, &n.to_string());
-    }
-    lab.job_end(None, "last");
-    let part = half(lab.to(&[]), "half");
-    let tail = lab.post_with(None, verbs::TURN_POST, &part).turn;
-    assert_eq!(
-        told(lab.take(by, lead)),
-        is("taken: the Owner's words in the room", true, 1)
-    );
-    let (taken, _) = lab.mark(lead);
-    assert_eq!((taken.took.len(), taken.read_on.unwrap().turn), (64, tail));
 }
 
 #[test]

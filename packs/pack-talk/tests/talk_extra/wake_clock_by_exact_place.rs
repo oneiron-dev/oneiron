@@ -1,17 +1,14 @@
-//! Each entry of `talk.wake.clock` is the clock of ONE exact place. Three companies live in one world, one at the whole of
-//! it and two at projects of their own: each is woken, through the guarded read and take, by its own entry alone.
+//! The world and each of its projects have independent wake clocks.
 
 use crate::laboratory::*;
 use crate::placement::ended;
 use core_gate::core_body::part_a::memory::DELETE;
-use core_gate::types::CallAnswer;
 use core_pack_api::decls::setting::place_key;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use pack_talk::placed::*;
 use pack_talk::{keys, kinds, verbs, words};
 use serde_json::{Map, json};
 
-/// A company at one exact place: its room there, its lead, and the carrier the Owner placed its wakes with.
 #[derive(Clone, Copy)]
 struct Company {
     name: &'static str,
@@ -30,7 +27,6 @@ impl Company {
         }
     }
 
-    /// What a read says while the wake its lead set is due.
     fn due(&self) -> String {
         format!("due now: the wake the lead set: the pages of {}", self.name)
     }
@@ -78,7 +74,6 @@ impl House {
         house
     }
 
-    /// The Owner's clock holds these entries and no other.
     fn enrol(&mut self, entries: &[Entry]) {
         let limits = |(key, gap_s, per_hour): &Entry| {
             let limits = json!({"gap_s": gap_s, "per_hour": per_hour, "deadline_s": 300});
@@ -100,7 +95,6 @@ impl House {
         self.lab.say_wakes(None, word);
     }
 
-    /// The next call is made at this moment.
     fn at(&mut self, ms: u64) {
         assert!(self.lab.vault.now() <= ms - 10, "a clock goes forward");
         self.lab.vault.machine.at(ms - 10);
@@ -112,33 +106,27 @@ impl House {
             .guarded_read(company.carrier, &self.lab.wake_args(company.lead.person.0))
     }
 
-    fn take(&mut self, company: Company, action: Action) -> CallAnswer {
-        self.lab.enter(company.room);
-        self.lab.guarded_take(
-            company.carrier,
-            &self.lab.wake_args(company.lead.person.0),
-            &action,
-        )
-    }
-
-    /// The company's clock strikes now: its carrier reads the wake and claims it, whatever the read admits. `Some`: the
-    /// moment its lead was woken, for the wake it had set; the turn ends at once and the lead sets its next wake.
     fn wakes(&mut self, company: Company) -> Option<u64> {
         let read = self.read(company);
-        let clock = read.line.clock.as_ref();
-        let token = clock.and_then(|clock| clock.due_token.clone());
-        let control = clock.map(|clock| clock.stop_revision.clone());
+        let (token, control) = read
+            .line
+            .clock
+            .map(|clock| (clock.due_token.unwrap_or_default(), clock.stop_revision))
+            .unwrap_or_default();
         let win = win(self.lab.vault.now());
         let claim = Claim {
             place: company.room.place,
             prior: read.line.takes,
-            token: token.unwrap_or_default(),
+            token,
             entry: None,
-            control: control.unwrap_or_default(),
+            control,
             revision: read.revision,
             win,
         };
-        let claimed = self.take(company, Action::Claim(claim));
+        let args = self.lab.wake_args(company.lead.person.0);
+        let claimed = self
+            .lab
+            .guarded_take(company.carrier, &args, &Action::Claim(claim));
         if !read.admitted {
             assert_eq!(word(claimed), words::SHAPE_REFUSED);
             return None;
@@ -150,12 +138,14 @@ impl House {
         let start = receipt.at.0;
         let outcome = ended(start, None, None);
         let finish = Action::Finish(Finish { win, outcome });
-        done(self.take(company, finish), &verbs::WAKE_TAKE);
+        done(
+            self.lab.guarded_take(company.carrier, &args, &finish),
+            &verbs::WAKE_TAKE,
+        );
         self.sets_its_wake(company);
         Some(start)
     }
 
-    /// No clock wakes the company, now or an hour on: what is due stays due by hand, and `why` follows the line.
     fn is_by_hand(&mut self, company: Company, why: &str) {
         for _ in 0..2 {
             assert_eq!(self.wakes(company), None, "{}", company.name);
@@ -199,14 +189,23 @@ fn each_company_is_woken_at_its_own_gap() {
     let mut own = [a, b].map(|of| (slot_key_at(&of.room.place), of.room.place));
     own.sort();
     assert_eq!(held, own);
+
+    h.lab.vault.machine.later(3_600_000);
+    h.enrol(&[(a.key(), 60, 9), (b.key(), 60, 9)]);
+    assert!(h.wakes(a).is_some());
+    let start = h.wakes(b).unwrap();
+    h.enrol(&[(b.key(), 60, 9)]);
+    h.at(start + 60_000);
+    assert!(h.wakes(b).is_some());
+    h.is_by_hand(a, "");
+    assert!(h.wakes(b).is_some());
 }
 
 #[test]
 fn an_entry_wakes_its_exact_place_only() {
-    for index in 0..3 {
-        let mut h = House::open();
-        let companies = [h.world, h.a, h.b];
-        let active = companies[index];
+    let mut h = House::open();
+    let companies = [h.world, h.a, h.b];
+    for active in companies {
         h.enrol(&[(active.key(), 60, 9)]);
         for other in companies {
             if active.room.id == other.room.id {
@@ -223,20 +222,16 @@ fn an_entry_wakes_its_exact_place_only() {
         }
         assert!(h.wakes(active).is_some());
     }
-}
 
-#[test]
-fn an_entry_taken_out_stops_its_own_clock_alone() {
-    let mut h = House::open();
-    let (a, b) = (h.a, h.b);
-    h.enrol(&[(a.key(), 60, 9), (b.key(), 60, 9)]);
-    assert!(h.wakes(a).is_some());
-    let start = h.wakes(b).unwrap();
-    h.enrol(&[(b.key(), 60, 9)]);
-    h.at(start + 60_000);
-    assert!(h.wakes(b).is_some());
-    h.is_by_hand(a, "");
-    assert!(h.wakes(b).is_some());
+    h.lab.vault.machine.later(90_000);
+    let [world, a, b] = companies;
+    h.enrol(&[world, a, b].map(|of| (of.key(), 60, 9)));
+    h.says(a, "paused");
+    assert_eq!(h.wakes(a), None);
+    assert_eq!(h.read(a).line.line, "paused");
+    for company in [world, b] {
+        assert!(h.wakes(company).is_some(), "{}", company.name);
+    }
 }
 
 #[test]
@@ -298,18 +293,5 @@ fn a_place_spelled_twice_has_no_clock_and_says_why() {
                 wrong.name
             );
         }
-    }
-}
-
-#[test]
-fn a_pause_at_a_project_stops_that_company_alone() {
-    let mut h = House::open();
-    let (world, a, b) = (h.world, h.a, h.b);
-    h.enrol(&[world, a, b].map(|of| (of.key(), 60, 9)));
-    h.says(a, "paused");
-    assert_eq!(h.wakes(a), None);
-    assert_eq!(h.read(a).line.line, "paused");
-    for company in [world, b] {
-        assert!(h.wakes(company).is_some(), "{}", company.name);
     }
 }

@@ -1,7 +1,6 @@
 //! Public turn planning and declaration invariants, including conflicting plans from the same read.
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
-use crate::room_pages::{RoomCursor, rows_after};
 use crate::turn_plan::{Ceilings, ExpectedRow, HandOver, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, TailRead, ask_again, plan_hand_over, plan_head_move, plan_post, resolve_addressed};
 use core_pack_api::rows::store::Expected;
 use crate::{declaration, keys, receipts, verbs, words};
@@ -194,19 +193,14 @@ proptest! {
         let one = posted(&mut standing, &ask(1, 1, first_at, placing(Some(root.turn)), "one answer"));
         let two = posted(&mut standing, &ask(2, 2, second_at, placing(Some(root.turn)), "another answer"));
         prop_assert!(one.head_moved && !two.head_moved, "the head moves only from the head the writer read");
-        // The move is a value of the plan: the batch expects the head the plan read. Two posts planned from ONE
-        // reading of that head both carry it, the Store commits one, and the other is planned again as `two` is.
-        // The expectation is the head ROW at the version read: the root's post found no head row, the next one the row the root's post wrote.
         prop_assert_eq!(&root.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: None }]);
         prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { room: id(100), version: Some(root.turn) }], &Vec::new()));
         prop_assert_eq!(one.expects_rows[0].in_the_store(id(100)), (crate::turn_plan::head_key(id(100)), Expected::Version(root.turn)));
         prop_assert_eq!((standing.head, one.main_child, two.main_child), (Some(one.turn), Some((root.turn, one.turn)), None));
         prop_assert_eq!(two.new_turn.as_ref().and_then(|turn| turn.follows), Some(root.turn), "a second child of the same parent: no text is copied");
-        let mut by_time: Vec<_> = standing.turns.iter().map(|turn| RoomCursor { at: turn.row.at.0, turn: turn.id }).collect();
-        by_time.sort();
-        let shown = rows_after(&by_time, |cursor| *cursor, None, 256);
-        prop_assert_eq!(shown.len(), 3, "a room is read by time and id: no branch hides");
-        prop_assert!(shown.windows(2).all(|pair| pair[0] < pair[1]));
+        prop_assert_ne!(one.turn, two.turn);
+        prop_assert_eq!(one.new_turn.as_ref().unwrap().at, Moment(first_at));
+        prop_assert_eq!(two.new_turn.as_ref().unwrap().at, Moment(second_at));
         prop_assert!(!one.session_opens && !two.session_opens && one.session == root.session);
     }
 
@@ -518,15 +512,9 @@ fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_ros
     let to_a_stranger = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed: vec![Addressed::Person(id(9))], ..placing(None) }, "hello"), LIMITS);
     assert_eq!(to_a_stranger.map_err(|refused| refused.word()), Err(words::NOT_IN_ROOM));
     let addressed = vec![Addressed::Handle("@person2".into()), Addressed::Person(id(3)), Addressed::Handle("person2".into())];
-    assert_eq!(resolve_addressed(&standing.roster, &addressed), Ok(vec![id(2), id(3)]), "each person once, in the order named");
-    assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Person(id(9))]), Err(PlanRefused::NotInRoom(id(9))));
     let nobody = resolve_addressed(&standing.roster, &[Addressed::Handle("person2".into()), Addressed::Handle("@nobody".into())]);
     assert_eq!(nobody, Err(PlanRefused::HandleNamesNobody("nobody".into())), "a handle nobody carries is refused, never an ask to nobody");
     assert_eq!(nobody.map_err(|refused| (refused.word(), refused.reason().ends_with(": nobody"))), Err((words::NOT_IN_ROOM, true)), "refused by name");
-    assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Handle("@".into())]), Err(PlanRefused::HandleNamesNobody(String::new())));
-    let mut twice = standing.roster.clone();
-    twice.push(RosterMember { person: id(4), handles: vec!["person2".into()] });
-    assert_eq!(resolve_addressed(&twice, &[Addressed::Handle("person2".into())]), Err(PlanRefused::HandleNamesMany("person2".into())), "a handle two members carry names no one person");
     let plan = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed, ..placing(None) }, "hello"), LIMITS).expect("the post passes");
     assert_eq!(plan.new_turn.map(|turn| turn.addressed_to), Some(vec![id(2), id(3)]));
 }

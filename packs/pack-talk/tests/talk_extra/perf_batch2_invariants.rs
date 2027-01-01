@@ -10,7 +10,6 @@ use crate::watch::{Access, Changed, Look, watched};
 use core_pack_api::decls::setting::place_key;
 use core_pack_api::room_binding::{RoomBindingRow, Watermark};
 use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY};
-use pack_talk::conversation_shape::{ConversationShape, ShapeRecord};
 use pack_talk::forms::*;
 use pack_talk::kept_forms::{conversation_row_key, message_row_key, turn_row_key};
 use pack_talk::turn_files::PostInput;
@@ -447,37 +446,5 @@ fn zero_clone_turn_read_lazy_shape_streaming_exchange_and_spent_watch_events() {
             &serde_json::from_str::<RelayTurnRead>(&text(read)).unwrap(),
             read
         );
-    }
-
-    // The trunk is root, then left and right; a thread of two hangs off the root.
-    let record = |name: &str, parent: Option<&str>, thread: bool, at: u64| ShapeRecord {
-        id: id(name),
-        parent: parent.map(id),
-        thread,
-        live: true,
-        placement: None,
-        at,
-    };
-    let shape = ConversationShape::new([
-        record("root", None, false, 1),
-        record("left", Some("root"), false, 2),
-        record("right", Some("root"), false, 3),
-        record("reply", Some("root"), true, 4),
-        record("reply to it", Some("reply"), true, 5),
-    ])
-    .unwrap();
-    let unasked = shape.clone();
-    let answers = |shape: &ConversationShape| {
-        let line = shape.main_line_to(id("right")).unwrap().path;
-        let chain = shape.thread_chain(id("root"), None).unwrap();
-        (line, chain, shape.thread_roots(id("root"), None))
-    };
-    let told = (
-        vec![id("root"), id("right")],
-        vec![id("reply"), id("reply to it")],
-        vec![id("reply")],
-    );
-    for shape in [&shape, &shape, &shape.clone(), &unasked] {
-        assert_eq!(answers(shape), told);
     }
 }

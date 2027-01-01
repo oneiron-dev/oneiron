@@ -15,18 +15,6 @@ const RECORDS: [&str; 4] = [
     "turns/5/A.json, the answer of the loop's scripts to the turn's request, carried in at the move:\n\n{}",
 ];
 
-fn page(
-    lab: &mut Lab,
-    who: Who,
-    change: impl FnOnce(&mut ReadRoomArgs),
-) -> (Vec<u8>, RoomPageWithSources) {
-    let mut args = room_args(lab.room.id);
-    change(&mut args);
-    let bytes = lab.output(who, verbs::READ_ROOM, &args);
-    let page = decode(&bytes);
-    (bytes, page)
-}
-
 fn sources(page: &RoomPageWithSources) -> Vec<Id> {
     assert!(page.word_sources.iter().all(|source| !source.relayed));
     page.word_sources.iter().map(|source| source.turn).collect()
@@ -70,33 +58,37 @@ fn owner_word_sources() {
         pack_talk::writes_room_index(true);
 
         let by = Some(lead.key);
-        let (bytes, whole) = page(&mut lab, by, |_| {});
+        let mut args = room_args(lab.room.id);
+        let bytes = lab.output(by, verbs::READ_ROOM, &args);
+        let whole: RoomPageWithSources = decode(&bytes);
         assert_eq!(sources(&whole), [first.turn, answer, last]);
         assert_eq!(whole.page.turns.len(), 12);
-        let (_, newest) = page(&mut lab, by, |args| {
-            args.order = Some(RoomOrder::NewestFirst)
-        });
-        assert_eq!(sources(&newest), [last, answer, first.turn]);
-        assert!(
-            sources(&page(&mut lab, None, |_| {}).1).is_empty(),
-            "not to himself"
-        );
-        let (_, peers) = page(&mut lab, Some(peer.key), |_| {});
+
+        let mut read = |who, args| lab.done::<RoomPageWithSources>(who, verbs::READ_ROOM, &args);
+        assert!(sources(&read(None, args)).is_empty());
+        let peers = read(Some(peer.key), args);
         assert_eq!(sources(&peers), [hidden, first.turn, to_peer, last]);
-        let (_, headers) = page(&mut lab, by, |args| {
-            (args.limit, args.rows) = (Some(BodyLimit(0)), Some(1));
-        });
+        let newest = read(
+            by,
+            ReadRoomArgs {
+                order: Some(RoomOrder::NewestFirst),
+                ..args
+            },
+        );
+        assert_eq!(sources(&newest), [last, answer, first.turn]);
+
+        args.rows = Some(1);
+        args.limit = Some(BodyLimit(0));
+        let headers = read(by, args);
         assert!(headers.page.turns.is_empty());
         assert_eq!(
             headers.page.turn_headers[0].messages[0].text.as_deref(),
             TEXT.lines().next()
         );
         assert_eq!(sources(&headers), [first.turn]);
-        let after = headers.page.next_after.map(RoomFrom::Read);
-        let (_, next) = page(&mut lab, by, |args| {
-            (args.after, args.rows) = (after, Some(1))
-        });
-        assert!(sources(&next).is_empty());
+        args.after = headers.page.next_after.map(RoomFrom::Read);
+        args.limit = None;
+        assert!(sources(&read(by, args)).is_empty());
 
         // The page of before is the start of the answer; a tail cut short or untrue is an error.
         let before = raw(&whole.page);

@@ -120,17 +120,27 @@ fn roots_only_does_not_starve_main_feed_when_threads_have_many_replies() {
     expected.reverse();
     let mut summaries = Vec::new();
     for &root in &expected[..2] {
-        let mut last = root;
-        for i in 0..30 {
-            let who = Some(speakers[i % speakers.len()].key);
-            last = lab.post(who, reply(room, root), "reply").turn;
+        let mut turns = vec![root];
+        for speaker in speakers.iter().cycle().take(30) {
+            turns.push(lab.post(Some(speaker.key), reply(room, root), "reply").turn);
         }
         summaries.push(RootThreadSummary {
             root_turn: root,
             reply_count: 30,
-            latest_reply_at: moment(&mut lab, last),
+            latest_reply_at: moment(&mut lab, turns[30]),
             participants: speakers[..8].iter().map(|s| s.person.0).collect(),
         });
+        if root == expected[0] {
+            let mut ask = ReadThreadInput::newest_first(room, root, 8);
+            ask.order = Some(RoomOrder::OldestFirst);
+            let forward: ThreadPage = lab.done(None, READ_THREAD, &ask);
+            ask.order = None;
+            assert_eq!(lab.done::<ThreadPage>(None, READ_THREAD, &ask), forward);
+            assert_eq!(turn_ids(&forward.turns), turns[1..9]);
+            turns.reverse();
+            ask.order = Some(RoomOrder::NewestFirst);
+            newest(&mut lab, None, ask, &turns);
+        }
     }
     let mut ask = roots(room, RoomOrder::NewestFirst, 5);
     let first: RoomPageWithFiles = lab.done(None, READ_ROOM, &ask);
@@ -148,35 +158,6 @@ fn roots_only_does_not_starve_main_feed_when_threads_have_many_replies() {
     assert!(second.thread_summaries.is_empty());
     assert_eq!(raw(&second), raw(&second.page));
     assert!(json!(second).get("thread_summaries").is_none());
-}
-
-#[test]
-fn roots_only_false_and_omitted_preserve_legacy_interleaved_behavior_and_bytes() {
-    let mut lab = Lab::open();
-    let room = lab.room.id;
-    let first = lab.say(None, "first");
-    let middle = lab.post(None, reply(room, first.turn), "reply");
-    let last = lab.say(None, "last");
-    let old = room_args(room);
-    let omitted: ReadRoomInput = of_json(json!(old));
-    let mut explicit = json!(old);
-    explicit["roots_only"] = json!(false);
-    let explicit: ReadRoomInput = of_json(explicit);
-    assert_eq!(explicit, omitted);
-    let before = lab.output(None, READ_ROOM, &old);
-    for args in [omitted, explicit] {
-        assert_eq!(raw(&args), raw(&old));
-        let bytes = lab.output(None, READ_ROOM, &args);
-        assert_eq!(bytes, before);
-        let answer: RoomPageWithFiles = decode(&bytes);
-        assert_eq!(
-            turn_ids(&answer.page.page.turns),
-            [first.turn, middle.turn, last.turn]
-        );
-        assert_eq!(bytes, raw(&answer.page));
-        assert!(answer.thread_summaries.is_empty());
-        assert!(json!(answer).get("thread_summaries").is_none());
-    }
 }
 
 #[test]
@@ -229,13 +210,6 @@ fn roots_only_oldest_first_and_headers_limit_and_speech_only_compose_cleanly() {
     assert_eq!(last.page.page.read_on.unwrap().turn, next.turn);
 }
 
-fn private_reply(lab: &mut Lab, member: LetIn, root: Id) -> Posted {
-    let at = inside(world("home"), "private");
-    lab.private_thread(at, [member]);
-    let post = turn(reply(lab.room.id, root), "private");
-    lab.done_at(at, Some(member.key), TURN_POST, &post)
-}
-
 #[test]
 fn roots_only_thread_summaries_respect_private_thread_and_erased_reply_visibility() {
     let (mut lab, [member]) = child_room("trunk", ["member"]);
@@ -243,7 +217,8 @@ fn roots_only_thread_summaries_respect_private_thread_and_erased_reply_visibilit
     let reader = lab.person("reader");
     let who = Some(reader.key);
     let room = trunk.id;
-    let root = lab.say(None, "public").turn;
+    let anchor = lab.say(None, "public");
+    let root = anchor.turn;
     let visible = lab.post(who, reply(room, root), "shown");
     let expected = RootThreadSummary {
         root_turn: root,
@@ -252,7 +227,17 @@ fn roots_only_thread_summaries_respect_private_thread_and_erased_reply_visibilit
         participants: vec![reader.person.0],
     };
     let erased = lab.post(None, reply(room, root), "gone");
-    let private = private_reply(&mut lab, member, root);
+    let at = inside(world("home"), "private");
+    lab.private_thread(at, [member]);
+    let private = |lab: &mut Lab| -> Posted {
+        lab.done_at(
+            at,
+            Some(member.key),
+            TURN_POST,
+            &turn(reply(room, root), "private"),
+        )
+    };
+    let hidden = private(&mut lab);
     lab.vault
         .erase(&turn_row_key(room, erased.turn), trunk.place);
     let ask = roots(room, RoomOrder::NewestFirst, 10);
@@ -266,10 +251,32 @@ fn roots_only_thread_summaries_respect_private_thread_and_erased_reply_visibilit
             page.thread_summaries.as_slice(),
             std::slice::from_ref(&expected)
         );
-        assert!(!json!(page).to_string().contains(&private.turn.to_string()));
+        assert!(!json!(page).to_string().contains(&hidden.turn.to_string()));
     }
-    lab.vault
-        .erase(&turn_row_key(room, visible.turn), trunk.place);
+    let at = lab.vault.now();
+    let mut tied = [&anchor, &visible].map(|target| {
+        lab.vault.machine.at(at);
+        lab.post(None, lab.answering(target, &[]), "trunk answer")
+            .turn
+    });
+    tied.sort();
+    let last = lab.post(who, reply(room, root), "newest visible");
+    let gone = lab.post(None, lab.answering(&visible, &[]), "erased answer");
+    lab.vault.erase(&turn_row_key(room, gone.turn), trunk.place);
+    // Even when the newest turn is private, last_at names the newest visible reply.
+    private(&mut lab);
+    let mut thread = ReadThreadInput::newest_first(room, root, 2);
+    thread.include_answers = true;
+    newest(
+        &mut lab,
+        who,
+        thread,
+        &[last.turn, tied[1], tied[0], visible.turn, root],
+    );
+
+    for turn in [last.turn, visible.turn] {
+        lab.vault.erase(&turn_row_key(room, turn), trunk.place);
+    }
     let empty: RoomPageWithFiles = lab.done(who, READ_ROOM, &ask);
     assert!(empty.thread_summaries.is_empty());
     assert_eq!(raw(&empty), raw(&empty.page));
@@ -282,6 +289,23 @@ fn roots_only_indexed_and_fallback_paths_agree() {
     let root = lab.say(None, "root");
     let hidden = lab.post(None, reply(room, root.turn), "unopened");
     let other = lab.post(None, lab.answering(&hidden, &[]), "on the trunk");
+    let old = room_args(room);
+    let mut explicit = json!(old);
+    explicit["roots_only"] = json!(false);
+    let legacy: ReadRoomInput = of_json(json!(old));
+    assert_eq!(of_json::<ReadRoomInput>(explicit), legacy);
+    assert_eq!(raw(&legacy), raw(&old));
+    let before = lab.output(None, READ_ROOM, &old);
+    let page: RoomPageWithFiles = decode(&before);
+    assert_eq!(
+        turn_ids(&page.page.page.turns),
+        [root.turn, hidden.turn, other.turn]
+    );
+    assert_eq!(before, lab.output(None, READ_ROOM, &legacy));
+    assert_eq!(before, raw(&page.page));
+    assert!(page.thread_summaries.is_empty());
+    assert!(json!(page).get("thread_summaries").is_none());
+
     lab.post(None, reply(room, other.turn), "other thread");
     lab.post(None, reply(room, root.turn), "more");
     for order in [RoomOrder::NewestFirst, RoomOrder::OldestFirst] {
@@ -312,60 +336,6 @@ fn roots_only_indexed_and_fallback_paths_agree() {
             assert_eq!(why, words::PAGE_REFUSED);
         }
     }
-}
-
-#[test]
-fn read_thread_newest_first_paginates_newest_to_oldest_across_indexed_and_fallback() {
-    let mut lab = Lab::open();
-    let room = lab.room.id;
-    let thread = lab.say(None, "start").turn;
-    let mut expected = vec![thread];
-    for _ in 0..25 {
-        expected.push(lab.post(None, reply(room, thread), "next").turn);
-    }
-    expected.reverse();
-    let mut ask = ReadThreadInput::newest_first(room, thread, 8);
-    newest(&mut lab, None, ask, &expected);
-    ask.order = Some(RoomOrder::OldestFirst);
-    let forward: ThreadPage = lab.done(None, READ_THREAD, &ask);
-    ask.order = None;
-    assert_eq!(lab.done::<ThreadPage>(None, READ_THREAD, &ask), forward);
-    assert_eq!(
-        turn_ids(&forward.turns),
-        expected
-            .iter()
-            .rev()
-            .skip(1)
-            .take(8)
-            .copied()
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn read_thread_newest_first_with_include_answers_and_private_visibility() {
-    let (mut lab, [member]) = child_room("trunk", ["member"]);
-    let trunk = lab.room;
-    let room = trunk.id;
-    let who = Some(lab.person("reader").key);
-    let root = lab.say(None, "root");
-    let first = lab.post(who, reply(room, root.turn), "thread");
-    let at = lab.vault.now();
-    let mut tied = [&root, &first].map(|target| {
-        lab.vault.machine.at(at);
-        lab.post(None, lab.answering(target, &[]), "trunk answer")
-            .turn
-    });
-    tied.sort();
-    let last = lab.post(who, reply(room, root.turn), "newest visible");
-    let erased = lab.post(None, lab.answering(&first, &[]), "erased answer");
-    lab.vault
-        .erase(&turn_row_key(room, erased.turn), trunk.place);
-    private_reply(&mut lab, member, root.turn);
-    let mut ask = ReadThreadInput::newest_first(room, root.turn, 2);
-    ask.include_answers = true;
-    let expected = [last.turn, tied[1], tied[0], first.turn, root.turn];
-    newest(&mut lab, who, ask, &expected);
 }
 
 #[test]

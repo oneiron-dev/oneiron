@@ -4,10 +4,11 @@
 use crate::history::mark_key;
 use crate::laboratory::*;
 use crate::placement::claim_for;
-use pack_talk::forms::{End, RoomFrom, RoomPage, WakeLine, WakeMark, names};
+use pack_talk::forms::{WakeLine, WakeMark, names};
 use pack_talk::placed::{Action, GuardedWake};
 use pack_talk::{declaration, powers, verbs, words};
 
+const WORDS: &str = "the same words, whoever writes them";
 const OWNERS: &str = "the Owner's words in the room";
 const ANSWER: &str = "an answer in the room";
 const JOB_END: &str = "a job's end in the room";
@@ -42,37 +43,24 @@ impl House {
         }
     }
 
-    fn note(&mut self, title: &str, tags: &str) -> Id {
+    fn note(&mut self, title: &str, tags: &[&str]) -> Id {
         self.lab.vault.machine.later(1_000);
-        self.lab.note(
-            None,
-            title,
-            &tags.lines().collect::<Vec<_>>(),
-            "the next wake's reason: count the pages",
-        )
+        self.lab
+            .note(None, title, tags, "the next wake's reason: count the pages")
     }
 
-    fn post(&mut self, who: Option<LetIn>, verb: Name, to: &[LetIn], end: End) -> Id {
-        let recipients = to.iter().map(|p| p.person.0).collect::<Vec<_>>();
-        let mut args = turn(
-            self.lab.to(&recipients),
-            "the same words, whoever writes them",
-        );
-        args.end = end;
-        self.lab.post_with(who.map(|w| w.key), verb, &args).turn
-    }
-
-    fn owner(&mut self, to: &[LetIn]) -> Id {
-        self.post(None, verbs::TURN_POST, to, End::Complete)
+    fn owner(&mut self, to: &[Id]) -> Id {
+        self.lab.post(None, self.lab.to(to), WORDS).turn
     }
 
     fn by(&mut self, who: LetIn) -> Id {
-        self.post(Some(who), verbs::TURN_POST, &[], End::Complete)
+        self.lab.say(Some(who.key), WORDS).turn
     }
 
-    /// Written with the Owner's key: the mark, not the writer, says that it is no word of his.
     fn job_end(&mut self) -> Id {
-        self.post(None, verbs::TURN_JOB_END, &[], End::Complete)
+        self.lab
+            .post_with(None, verbs::TURN_JOB_END, &turn(self.lab.to(&[]), WORDS))
+            .turn
     }
 
     fn wake(&mut self, verb: Name, lead: LetIn, expect_entry: Option<String>) -> WakeLine {
@@ -86,7 +74,6 @@ impl House {
         self.wake(verbs::WAKE_READ, lead, None)
     }
 
-    /// The read, the take it predicts, and the mark the take left in the closed vault.
     fn take(&mut self, lead: LetIn, reason: &str) -> (WakeLine, WakeMark) {
         let read = self.read(lead);
         assert_eq!(
@@ -130,7 +117,6 @@ impl House {
         mark
     }
 
-    /// Nothing is due again, and a take of nothing leaves the last take's record as it stands.
     fn quiet(&mut self, lead: LetIn, line: &str, mark: &WakeMark) {
         for verb in [verbs::WAKE_READ, verbs::WAKE_TAKE] {
             let got = self.wake(verb, lead, None);
@@ -141,46 +127,27 @@ impl House {
         }
         assert_eq!(self.mark(lead), *mark);
     }
-
-    /// The room as the lead reads it, whole: the turns that hold their words.
-    fn room_of(&mut self, lead: LetIn) -> Vec<Id> {
-        let (mut turns, mut after) = (Vec::new(), None);
-        loop {
-            let mut args = room_args(self.lab.room.id);
-            args.after = after;
-            let page: RoomPage = self.lab.done(Some(lead.key), verbs::READ_ROOM, &args);
-            let whole = page
-                .turns
-                .iter()
-                .filter(|t| t.messages.iter().any(|m| m.text.is_some()));
-            turns.extend(whole.map(|t| t.turn));
-            let Some(next) = page.next_after else {
-                return turns;
-            };
-            after = Some(RoomFrom::Read(next));
-        }
-    }
 }
 
 // Words addressed to one lead count as ordinary room turns for another.
 fn mixed(house: &mut House) {
     let (lead, peer) = (house.lead, house.peer);
     let plain = house.by(peer);
-    let to_peer = house.owner(&[peer]);
+    let to_peer = house.owner(&[peer.person.0]);
     let own = house.by(lead);
     let before = house.read(lead);
     assert_eq!(before.line, format!("due now: {ANSWER}"));
 
-    // His words come behind turns that were due already: a new reason, and new work to the clock.
-    let to_lead = house.owner(&[lead]);
+    let to_lead = house.owner(&[lead.person.0]);
     let after = house.read(lead);
     assert_eq!(after.line, format!("due now: {OWNERS}"));
     assert_ne!(token(&after), token(&before));
 
     let to_all = house.owner(&[]);
-    house.post(None, verbs::TURN_POST, &[lead], End::Incomplete);
+    let incomplete = half(house.lab.to(&[lead.person.0]), WORDS);
+    house.lab.post_with(None, verbs::TURN_POST, &incomplete);
     let job = house.job_end();
-    let timer = house.note("wake not before 1", "wake\nwake-entry:plan");
+    let timer = house.note("wake not before 1", &["wake", "wake-entry:plan"]);
 
     let (taken, mark) = house.take(lead, OWNERS);
     assert_eq!(taken.entry.as_deref(), Some("plan"));
@@ -196,28 +163,27 @@ fn mixed(house: &mut House) {
     assert_eq!(house.mark(lead), mark, "the peer's take is not the lead's");
 }
 
-/// With one kind of room turn, or none, the reason is the one it was before there was a choice.
 fn no_choice(house: &mut House) {
     let (lead, peer) = (house.lead, house.peer);
     let (job, plain) = (house.job_end(), house.by(peer));
-    let timer = house.note("wake not before 1", "wake");
+    let timer = house.note("wake not before 1", &["wake"]);
     assert_eq!(house.take(lead, ANSWER).1.took, [job, plain, timer]);
     let (plain, job) = (house.by(peer), house.job_end());
     assert_eq!(house.take(lead, JOB_END).1.took, [plain, job]);
 
-    let (one, two) = (house.owner(&[]), house.owner(&[lead]));
-    let timer = house.note("wake not before 1", "wake");
+    let (one, two) = (house.owner(&[]), house.owner(&[lead.person.0]));
+    let timer = house.note("wake not before 1", &["wake"]);
     assert_eq!(house.take(lead, ANSWER).1.took, [one, two, timer]);
-    let timer = house.note("wake not before 1", "wake");
+    let timer = house.note("wake not before 1", &["wake"]);
     let (_, spent) = house.take(lead, TIMER);
     assert_eq!(spent.took, [timer]);
 
     // A pause hides the choice and takes nothing. A timer still to come outlives the take.
-    house.note(FAR, "wake");
+    house.note(FAR, &["wake"]);
     let (plain, his) = (house.by(peer), house.owner(&[]));
-    house.note("paused", "wake-pause");
+    house.note("paused", &["wake-pause"]);
     house.quiet(lead, "paused", &spent);
-    house.note("resumed", "wake-pause");
+    house.note("resumed", &["wake-pause"]);
     let (_, mark) = house.take(lead, OWNERS);
     assert_eq!(mark.took, [his, plain]);
     assert_eq!(mark.wake, Some(timer));
@@ -228,13 +194,22 @@ fn no_choice(house: &mut House) {
 fn beyond_the_summary(house: &mut House) {
     let (lead, peer) = (house.lead, house.peer);
     let plain: Vec<Id> = (0..66).map(|_| house.by(peer)).collect();
-    let his = house.owner(&[lead]);
+    let his = house.owner(&[lead.person.0]);
     let (_, mark) = house.take(lead, OWNERS);
     assert_eq!(mark.took, [&[his], &plain[..63]].concat());
     assert_eq!(mark.read_on.unwrap().turn, his);
     house.quiet(lead, "not before 4102444800: count the pages", &mark);
-    let room = house.room_of(lead);
-    assert!(room.ends_with(&[&plain[..], &[his]].concat()));
+    let page = house.lab.page(Some(lead.key));
+    assert_eq!(page.next_after, None);
+    let ids = crate::history::turn_ids(&page.turns);
+    assert!(ids.ends_with(&[&plain[..], &[his]].concat()));
+    assert!(
+        page.turns
+            .iter()
+            .rev()
+            .take(plain.len() + 1)
+            .all(|turn| turn.messages.iter().any(|message| message.text.is_some()))
+    );
 }
 
 /// A placed world's claim stores the same choice, and one made before his words came is not theirs.
@@ -249,7 +224,7 @@ fn placed(house: &mut House) {
     };
     let plain = house.by(peer);
     let early = read(house);
-    let his = house.owner(&[lead]);
+    let his = house.owner(&[lead.person.0]);
     let late = house.lab.guarded_take(house.carrier, &args, &early);
     assert_eq!(word(late), words::SHAPE_REFUSED);
 

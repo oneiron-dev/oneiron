@@ -50,14 +50,6 @@ fn flow_text() -> impl Strategy<Value = String> {
     .prop_map(|chars| chars.into_iter().collect())
 }
 
-fn flow_bytes32() -> impl Strategy<Value = [u8; 32]> {
-    prop::collection::vec(any::<u8>(), 32..=32).prop_map(|bytes| {
-        let mut secret = [0u8; 32];
-        secret.copy_from_slice(&bytes);
-        secret
-    })
-}
-
 fn flow_taint() -> impl Strategy<Value = TaintState> {
     prop::sample::select(vec![
         TaintState::Clean,
@@ -161,7 +153,7 @@ fn shown_names_take_priority_and_the_first_unresolved_address_refuses() {
     let plain = plan_post(&standing, &mention, FLOW_LIMITS).unwrap();
     assert!(plain.new_turn.unwrap().addressed_to.is_empty());
     assert_eq!(plain.messages[0].text, "@person2 please act");
-    let resolve = |a: &[Addressed]| resolve_addressed_with_aliases(&standing.roster, &[], a);
+    let resolve = |a: &[Addressed]| resolve_addressed(&standing.roster, a);
     assert_eq!(resolve(&[handle("@person2")]), Ok(vec![two]));
     assert_eq!(
         resolve(&[handle("@@person2")]),
@@ -196,12 +188,15 @@ fn shown_names_take_priority_and_the_first_unresolved_address_refuses() {
     assert_eq!(named("bee"), Ok(vec![three]));
     assert_eq!(named("ghost"), Err(HandleNamesNobody("ghost".into())));
     let tied = [member(2, "same"), member(3, "same")];
+    assert_eq!(
+        resolve_addressed(&tied, &[handle("same")]),
+        Err(HandleNamesMany("same".into()))
+    );
     let same = resolve_addressed_with_aliases(&tied, &[(two, "same".into())], &[handle("same")]);
     assert_eq!(same, Err(HandleNamesMany("same".into())));
 }
 
 proptest! {
-
 
     #[test]
     fn resolve_addressed_matches_the_documented_oracle(
@@ -266,7 +261,6 @@ proptest! {
         prop_assert_eq!(got,oracle(&roster,&aliases,&addressed));
     }
 
-
     #[test]
     fn post_text_never_addresses_a_person(text in flow_text()) {
         let standing = room();
@@ -306,7 +300,6 @@ proptest! {
         }
     }
 
-
     #[test]
     fn current_taint_helpers_gate_only_stale(
         state in flow_taint(),
@@ -330,7 +323,7 @@ proptest! {
 
     #[test]
     fn link_token_matches_only_its_secret_in_either_hex_case(
-        secret in flow_bytes32(),
+        secret in any::<[u8; 32]>(),
         upper in any::<bool>(),
         wrong_at in 0usize..32,
     ) {
@@ -357,7 +350,6 @@ proptest! {
         prop_assert!(!link_token_matches(&digest, Some(&digest_token)));
     }
 
-
     #[test]
     fn tier_admission_is_exactly_the_proved_fact(
         owner in any::<bool>(),
@@ -372,7 +364,6 @@ proptest! {
         let with_token = ReaderProof { link_token: Some(&token), ..proof };
         prop_assert!(tier_admits(&link, &with_token));
     }
-
 
     #[test]
     fn pinned_version_looks_at_published_before_preview(
@@ -445,7 +436,6 @@ proptest! {
         prop_assert!(floor.holds_address(mapped_in));
         prop_assert!(!floor.holds_address(mapped_out));
     }
-
 
     #[test]
     fn floor_unreadable_absent_and_unknown_fail_closed(suffix in flow_text()) {
