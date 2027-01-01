@@ -439,93 +439,75 @@ pub struct AbleOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_id(tag: &[u8]) -> Id {
-        Id::of(Purpose::new("themes.forms.test"), &[tag])
-    }
+    use serde_json::{Value, json};
 
     #[test]
     fn face_json_and_postcard_round_trip() {
-        let index = Face::Index(4);
-        let json = serde_json::to_string(&index).expect("json");
-        assert_eq!(json, "4");
-        assert_eq!(serde_json::from_str::<Face>(&json).expect("decode"), index);
-        let bin = postcard::to_allocvec(&index).expect("postcard");
-        assert_eq!(postcard::from_bytes::<Face>(&bin).expect("decode"), index);
-
-        let file_id = test_id(b"picture");
-        let place = Place::whole_world(test_id(b"world"));
-        let pic = Face::File(FileFace {
-            file: file_id,
+        let id = |tag: &[u8]| Id::of(Purpose::new("themes.forms.test"), &[tag]);
+        let file = id(b"picture");
+        let place = Place::whole_world(id(b"world"));
+        let picture = FileFace {
+            file,
             version: 2,
             place: Some(place),
-        });
-        let pic_json = serde_json::to_string(&pic).expect("json");
-        let parsed: serde_json::Value = serde_json::from_str(&pic_json).expect("value");
-        assert_eq!(parsed["version"], 2);
-        assert!(parsed["file"].is_string());
-        assert!(!parsed["place"].is_null());
-        assert_eq!(
-            serde_json::from_str::<Face>(&pic_json).expect("decode"),
-            pic
-        );
-        let pic_bin = postcard::to_allocvec(&pic).expect("postcard");
-        assert_eq!(postcard::from_bytes::<Face>(&pic_bin).expect("decode"), pic);
+        };
+        for (face, expected) in [
+            (Face::Index(4), json!(4)),
+            (Face::Index(u32::MAX), json!(u32::MAX)),
+            (
+                Face::File(picture),
+                json!({"file": file.to_hex(), "version": 2, "place": place}),
+            ),
+        ] {
+            let text = serde_json::to_string(&face).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+            assert_eq!(serde_json::from_str::<Face>(&text).unwrap(), face);
+            let bytes = postcard::to_allocvec(&face).unwrap();
+            assert_eq!(postcard::from_bytes::<Face>(&bytes).unwrap(), face);
+        }
 
-        // Input JSON omits `place` (as `theme-faces.ts` `faceArg` emits it).
-        let input_json = format!(
-            r#"{{"file":{},"version":3}}"#,
-            serde_json::to_string(&file_id).expect("id json")
-        );
-        let decoded: Face = serde_json::from_str(&input_json).expect("decode without place");
+        let mut input = json!({"file": file, "version": 3});
+        let without = FileFace {
+            file,
+            version: 3,
+            place: None,
+        };
         assert_eq!(
-            decoded,
-            Face::File(FileFace {
-                file: file_id,
-                version: 3,
-                place: None,
-            })
+            serde_json::from_value::<Face>(input.clone()).unwrap(),
+            Face::File(without)
         );
-    }
-
-    #[test]
-    fn face_rejects_negative_or_invalid_json() {
-        assert!(serde_json::from_str::<Face>("-1").is_err());
-        assert!(serde_json::from_str::<Face>("1.5").is_err());
-        assert!(serde_json::from_str::<Face>(r#""nope""#).is_err());
-        assert!(serde_json::from_str::<Face>("true").is_err());
+        input["unknown"] = true.into();
+        assert!(serde_json::from_value::<Face>(input).is_err());
+        for invalid in ["-1", "4294967296", "1.5", r#""nope""#, "true", "null"] {
+            assert!(serde_json::from_str::<Face>(invalid).is_err(), "{invalid}");
+        }
+        assert!(postcard::from_bytes::<Face>(&[2, 0]).is_err());
     }
 
     #[test]
     fn empty_args_accepts_empty_json_object_and_empty_postcard() {
-        let from_json: EmptyArgs = serde_json::from_str("{}").expect("empty object");
-        assert_eq!(from_json, EmptyArgs {});
-        let bin = postcard::to_allocvec(&from_json).expect("postcard");
-        assert!(bin.is_empty());
-        assert_eq!(
-            postcard::from_bytes::<EmptyArgs>(&bin).expect("decode"),
-            EmptyArgs {}
-        );
+        let empty = serde_json::from_str::<EmptyArgs>("{}").unwrap();
+        assert_eq!(empty, EmptyArgs {});
+        assert!(postcard::to_allocvec(&empty).unwrap().is_empty());
+        assert_eq!(postcard::from_bytes::<EmptyArgs>(&[]).unwrap(), empty);
     }
 
     #[test]
     fn register_and_avatar_add_accept_omitted_optional_json_fields() {
         let reg: RegisterArgs =
-            serde_json::from_str(r##"{"name":"Moss","look":{"canvas":"#111"}}"##)
-                .expect("register without style");
+            serde_json::from_value(json!({"name":"Moss","look":{"canvas":"#111"}})).unwrap();
         assert_eq!(reg.name, "Moss");
         assert_eq!(reg.style, None);
-        assert_eq!(reg.look.get("canvas").map(String::as_str), Some("#111"));
+        assert_eq!(reg.look["canvas"], "#111");
 
         let theme = stock_theme_id();
-        let add_json = format!(
-            r#"{{"theme":{},"who":null,"face":null,"label":"spare"}}"#,
-            serde_json::to_string(&theme).expect("id json")
-        );
-        let add: AvatarAddArgs = serde_json::from_str(&add_json).expect("avatar add with nulls");
-        assert_eq!(add.theme, theme);
-        assert_eq!(add.who, None);
-        assert_eq!(add.face, None);
-        assert_eq!(add.label.as_deref(), Some("spare"));
+        for input in [
+            json!({"theme":theme,"label":"spare"}),
+            json!({"theme":theme,"who":null,"face":null,"label":"spare"}),
+        ] {
+            let add: AvatarAddArgs = serde_json::from_value(input).unwrap();
+            assert_eq!((add.theme, add.who, add.face), (theme, None, None));
+            assert_eq!(add.label.as_deref(), Some("spare"));
+        }
     }
 }

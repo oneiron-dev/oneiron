@@ -4,7 +4,9 @@
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
 
+use core_pack_api::base::register::Name;
 use forms_tasks as forms;
+use serde_json::Value;
 
 #[test]
 fn kept_bytes_read_and_write_the_same() {
@@ -136,54 +138,38 @@ fn result_row_postcard_round_trips_all_sparse_option_combinations() {
     }
 }
 
-type ToBytes = fn(serde_json::Value) -> Result<Vec<u8>, String>;
-type ToText = fn(&[u8]) -> Result<serde_json::Value, String>;
-
-/// What the door does with each form `pack-tasks` walks, by the type the walk names: a call's JSON to bytes, an
-/// answer's bytes to JSON.
-#[derive(Default)]
-struct Door(std::collections::BTreeMap<core_pack_api::base::register::Name, (ToBytes, ToText)>);
-
-impl core_pack_api::FormWalker for Door {
-    fn form<T: serde::Serialize + serde::de::DeserializeOwned + 'static>(
-        &mut self,
-        name: core_pack_api::base::register::Name,
-    ) {
-        self.0.insert(name, (json_to_bytes::<T>, bytes_to_json::<T>));
-    }
-    fn bytes(&mut self, _: core_pack_api::base::register::Name) {}
+struct Codec {
+    encode: fn(Value) -> Vec<u8>,
+    decode: fn(&[u8]) -> Value,
 }
 
-fn json_to_bytes<T: serde::Serialize + serde::de::DeserializeOwned>(
-    text: serde_json::Value,
-) -> Result<Vec<u8>, String> {
-    let typed: T = serde_json::from_value(text).map_err(|e| e.to_string())?;
-    postcard::to_allocvec(&typed).map_err(|e| e.to_string())
-}
+fn task_form(name: Name) -> Codec {
+    struct Selected(Name, Option<Codec>);
+    impl core_pack_api::FormWalker for Selected {
+        fn form<T: serde::Serialize + serde::de::DeserializeOwned + 'static>(&mut self, name: Name) {
+            if self.0 == name {
+                assert!(self.1.is_none(), "duplicate registration for {name}");
+                self.1 = Some(Codec {
+                    encode: |text| {
+                        let typed: T = serde_json::from_value(text).unwrap();
+                        postcard::to_allocvec(&typed).unwrap()
+                    },
+                    decode: |bytes| {
+                        let typed: T = postcard::from_bytes(bytes).unwrap();
+                        serde_json::to_value(typed).unwrap()
+                    },
+                });
+            }
+        }
 
-fn bytes_to_json<T: serde::Serialize + serde::de::DeserializeOwned>(
-    bytes: &[u8],
-) -> Result<serde_json::Value, String> {
-    let typed: T = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
-    serde_json::to_value(&typed).map_err(|e| e.to_string())
-}
-
-impl Door {
-    fn of_tasks() -> Door {
-        let mut door = Door::default();
-        pack_tasks::forms(&mut door);
-        door
+        fn bytes(&mut self, name: Name) {
+            assert_ne!(self.0, name, "expected a typed form");
+        }
     }
 
-    #[track_caller]
-    fn bytes(&self, form: &core_pack_api::base::register::Name, text: serde_json::Value) -> Vec<u8> {
-        (self.0[form].0)(text).unwrap_or_else(|e| panic!("{form}: {e}"))
-    }
-
-    #[track_caller]
-    fn text(&self, form: &core_pack_api::base::register::Name, bytes: &[u8]) -> serde_json::Value {
-        (self.0[form].1)(bytes).unwrap_or_else(|e| panic!("{form}: {e}"))
-    }
+    let mut selected = Selected(name, None);
+    pack_tasks::forms(&mut selected);
+    selected.1.unwrap_or_else(|| panic!("missing form {}", selected.0))
 }
 
 /// The bytes of a kept line.
@@ -203,22 +189,19 @@ fn id(what: &str) -> core_pack_api::base::fingerprint::Id {
     Id::of(Purpose::new("tasks.tests.short_name"), &[what.as_bytes()])
 }
 
-/// A create through the door that names no short name is written as `CreateArgs`, as before; one that names one is
-/// written with the caller's key, the reviewer and the time in their places, then the name as the caller wrote it
-/// (the body trims it). With a reviewer and no short name the bytes are those of before.
 #[test]
 fn the_door_writes_a_create_with_no_short_name_as_before_and_one_with_it_after_the_fields_of_the_review() {
     use pack_tasks::forms::{CreateArgs, ReviewedCreateArgs, names};
-    let door = Door::of_tasks();
+    let create = task_form(names::CREATE_ARGS).encode;
     let plain = CreateArgs::line("Search the index for the head version");
     let mut text = serde_json::to_value(&plain).unwrap();
     assert!(text.get("caller_key").is_none() && text.get("short_name").is_none());
     let before = postcard::to_allocvec(&plain).unwrap();
-    assert_eq!(door.bytes(&names::CREATE_ARGS, text.clone()), before);
+    assert_eq!(create(text.clone()), before);
 
     let name = " Iroh P2P transport ";
     text["short_name"] = serde_json::json!(name);
-    let after = door.bytes(&names::CREATE_ARGS, text);
+    let after = create(text);
     let named = ReviewedCreateArgs {
         short_name: Some(name.into()),
         ..plain.clone().into()
@@ -233,7 +216,7 @@ fn the_door_writes_a_create_with_no_short_name_as_before_and_one_with_it_after_t
     };
     let text = serde_json::to_value(&reviewed).unwrap();
     assert_eq!(text["short_name"], name);
-    assert_eq!(door.bytes(&names::CREATE_ARGS, text), postcard::to_allocvec(&reviewed).unwrap());
+    assert_eq!(create(text), postcard::to_allocvec(&reviewed).unwrap());
     let review = [&[0, 1][..], &postcard::to_allocvec(&reviewer).unwrap(), &[0]].concat();
     let unnamed = ReviewedCreateArgs {
         short_name: None,
@@ -241,19 +224,17 @@ fn the_door_writes_a_create_with_no_short_name_as_before_and_one_with_it_after_t
     };
     let text = serde_json::to_value(&unnamed).unwrap();
     assert!(text.get("short_name").is_none());
-    assert_eq!(door.bytes(&names::CREATE_ARGS, text), [&before[..], &review].concat());
+    assert_eq!(create(text), [&before[..], &review].concat());
     assert_eq!(
         postcard::to_allocvec(&reviewed).unwrap(),
         [&before[..], &review, &[1, 20], name.as_bytes()].concat()
     );
 }
 
-/// A steering change through the door that names no short name is the form before, byte for byte; one that names one,
-/// or a blank one, writes it after that form.
 #[test]
 fn the_door_writes_a_steer_change_with_no_short_name_as_before() {
     use pack_tasks::forms::{SteerArgs, SteerChange, names};
-    let door = Door::of_tasks();
+    let steer = task_form(names::STEER_ARGS).encode;
     let task = id("task");
     let change = SteerChange {
         task,
@@ -271,10 +252,10 @@ fn the_door_writes_a_steer_change_with_no_short_name_as_before() {
         &postcard::to_allocvec(&(task, None::<String>, Some("dig deeper"), None::<Vec<String>>, None::<Vec<core_pack_api::base::fingerprint::Id>>, None::<bool>)).unwrap(),
     ]
     .concat();
-    assert_eq!(door.bytes(&names::STEER_ARGS, text.clone()), before);
+    assert_eq!(steer(text.clone()), before);
     for name in ["Iroh P2P transport", ""] {
         text["Change"]["short_name"] = serde_json::json!(name);
-        let written = door.bytes(&names::STEER_ARGS, text.clone());
+        let written = steer(text.clone());
         assert_eq!(written, [&before[..], &[1, name.len() as u8], name.as_bytes()].concat());
         let named = SteerChange {
             short_name: Some(name.into()),
@@ -284,17 +265,14 @@ fn the_door_writes_a_steer_change_with_no_short_name_as_before() {
     }
 }
 
-/// The text of `tasks.get` names a short name only for a task that has one, and a task with no reviewer then says no
-/// reviewer in it; its bytes put the three fields of the review in their places as none. The text goes back to the
-/// same bytes.
 #[test]
 fn the_text_of_a_get_names_a_short_name_only_when_the_task_has_one() {
     use pack_tasks::forms::names;
-    let door = Door::of_tasks();
+    let Codec { encode, decode } = task_form(names::TASK_SEEN);
     let seen_bytes = kept("TaskSeen");
     let seen: forms::TaskSeen = postcard::from_bytes(&seen_bytes).unwrap();
     let plain = serde_json::to_value(&seen).unwrap();
-    assert_eq!(door.text(&names::TASK_SEEN, &seen_bytes), plain);
+    assert_eq!(decode(&seen_bytes), plain);
 
     let name = "Iroh P2P transport";
     let review = forms::TaskReview {
@@ -305,6 +283,6 @@ fn the_text_of_a_get_names_a_short_name_only_when_the_task_has_one() {
     assert_eq!(got, [&seen_bytes[..], &[0, 0, 0, 1, 18], name.as_bytes()].concat());
     let mut named = plain;
     named["short_name"] = serde_json::json!(name);
-    assert_eq!(door.text(&names::TASK_SEEN, &got), named);
-    assert_eq!(door.bytes(&names::TASK_SEEN, named), got);
+    assert_eq!(decode(&got), named);
+    assert_eq!(encode(named), got);
 }
