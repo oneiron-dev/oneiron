@@ -89,7 +89,7 @@ pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
     }
 }
 
-fn mix<const LARGE: bool>(what: &str, config: Config) -> Tally {
+pub(crate) fn mix<const LARGE: bool>(what: &str, config: Config) -> Tally {
     let started = Instant::now();
     take_tally();
     let mut runner = TestRunner::new(config.clone());
@@ -107,16 +107,4 @@ fn mix<const LARGE: bool>(what: &str, config: Config) -> Tally {
         panic!("{e}");
     }
     tally
-}
-
-pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
-    mix::<false>(what, config)
-}
-
-pub(crate) fn main_run(what: &str, cases: u32) {
-    run_cases(what, config(cases));
-}
-
-pub(crate) fn large_file_run(what: &str, cases: u32) {
-    mix::<true>(what, config(cases));
 }

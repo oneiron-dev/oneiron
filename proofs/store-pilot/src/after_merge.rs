@@ -15,5 +15,5 @@ mod runs;
 
 #[test]
 fn the_store_holds_what_the_reference_model_says_over_the_cases_after_a_merge() {
-    runs::main_run("store pilot after a merge", runs::CASES_AFTER_MERGE);
+    runs::mix::<false>("store pilot after a merge", runs::config(runs::CASES_AFTER_MERGE));
 }

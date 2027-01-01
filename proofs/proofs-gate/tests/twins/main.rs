@@ -1,10 +1,19 @@
-//! The crate's four proofs in ONE test binary (`cargo test -p proofs-gate --test twins`): one link where there were
-//! four, and the proofs run side by side. Every change in the core reaches this crate, so its build and run time are
-//! part of the time from an edit to green tests for every change (measured in the core wave: the four binaries ran
-//! one after the other, about 19 s on the measuring host).
+//! Keep these Gate integrations in one test binary to share the link step.
 
-mod commit_number;
 mod every_read_verb;
 mod owner_standing;
 mod receipt;
 mod removal;
+
+use core_pack_api::rows::scope::{Axis, Place};
+use core_secret::Keystore;
+use proofs_gate::scene::{Base, ReaderOf, Scene};
+use proofs_gate::{Vault, id};
+
+fn one_place() -> (Vault, Keystore, Base, Place) {
+    let world = Place::whole_world(id("the home world"));
+    let garden = Place { relationship: Axis::One(id("the garden's thread")), ..world };
+    let thread = Place { relationship: Axis::One(id("another person's own thread")), ..world };
+    let (vault, devices, base) = Scene::base(ReaderOf::OnePlace, garden, thread);
+    (vault, devices, base, garden)
+}

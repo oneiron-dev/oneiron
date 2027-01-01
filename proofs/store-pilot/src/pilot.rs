@@ -437,10 +437,6 @@ impl Pilot {
     pub(crate) fn pages_held_count(&self) -> Option<u64> {
         self.store().pages_held().map(|held| held.pages)
     }
-    pub(crate) fn held_snapshots_len(&self) -> usize {
-        self.held.len()
-    }
-
     pub fn step(&mut self, call: &Call) -> Result<(), String> {
         self.clock += 1;
         count(|t| t.transitions += 1);
