@@ -54,6 +54,14 @@ pub struct Limits {
     pub chunk: NonZeroUsize,
 }
 
+impl Limits {
+    fn socket_config(&self) -> WebSocketConfig {
+        WebSocketConfig::default()
+            .max_frame_size(self.decoded)
+            .max_message_size(self.decoded)
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -120,9 +128,7 @@ impl<S: Read + Write> Wire<S> {
     /// Extracts the underlying stream, any pipelined post-upgrade plaintext bytes, and the
     /// WebSocket config for a freshly upgraded server peer link.
     pub(crate) fn into_peer_parts(self) -> (S, Vec<u8>, WebSocketConfig) {
-        let config = WebSocketConfig::default()
-            .max_frame_size(self.limits.decoded)
-            .max_message_size(self.limits.decoded);
+        let config = self.limits.socket_config();
         let buffered = self.rx.into_buffered();
         let stream = self.tx.socket.into_inner();
         (stream, buffered, config)
@@ -207,7 +213,6 @@ pub(crate) mod tests {
     use std::thread;
     use std::time::Duration;
     use tungstenite::Message;
-    use tungstenite::protocol::{Role, WebSocketConfig};
 
     pub(crate) type Peer = WebSocket<UnixStream>;
 
@@ -283,9 +288,7 @@ pub(crate) mod tests {
             end.set_write_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
         }
-        let config = WebSocketConfig::default()
-            .max_frame_size(limits.decoded)
-            .max_message_size(limits.decoded);
+        let config = limits.socket_config();
         let server = WebSocket::from_raw_socket(server, Role::Server, Some(config));
         let peer = peer.iter().map(|name| name.to_string()).collect();
         (
@@ -467,7 +470,7 @@ pub(crate) mod tests {
             assert_eq!(wire.receive().unwrap_err().kind(), why);
             let mut buffered = Wire::from_buffered(
                 io::Cursor::new(Vec::new()),
-                WebSocketConfig::default(),
+                default.socket_config(),
                 header,
                 default,
                 vec![],
@@ -543,9 +546,7 @@ pub(crate) mod tests {
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         }
         let limits = Limits::default();
-        let config = WebSocketConfig::default()
-            .max_frame_size(limits.decoded)
-            .max_message_size(limits.decoded);
+        let config = limits.socket_config();
         let mut wire = Wire::from_buffered(server, config, pre_buffered, limits, Vec::new());
 
         // First frame is read directly from `pre_buffered` before anything is written to the stream.
