@@ -72,21 +72,27 @@ pub fn timeline(text: &str) -> DataTimeline {
     let at = |step| TrainingBoundary { step, tokens: 100 * step };
     let mixture = MixturePin { definition: [1; 32], weights: [(text.to_string(), 1.0)].into() };
     let planned = PlannedPhase { from: at(0), mixture: mixture.clone() };
-    let failed = ExecutedPhase {
+    let first = ExecutedPhase {
         from: at(0),
         to: at(10),
         mixture: mixture.clone(),
         parent: None,
-        outcome: PhaseOutcome::Failed,
-    };
-    let went_on = ExecutedPhase {
-        from: at(5),
-        to: at(20),
-        mixture,
-        parent: Some(ParentCheckpoint { step: 5, hash: [2; 32], reason: text.into() }),
         outcome: PhaseOutcome::Completed,
     };
-    DataTimeline { planned: vec![planned], executed: vec![failed, went_on] }
+    let failed = ExecutedPhase {
+        from: at(10),
+        to: at(20),
+        outcome: PhaseOutcome::Failed,
+        ..first.clone()
+    };
+    let restart = ExecutedPhase {
+        from: at(15),
+        to: at(25),
+        mixture,
+        parent: Some(ParentCheckpoint { step: 10, hash: [2; 32], reason: text.into() }),
+        outcome: PhaseOutcome::Completed,
+    };
+    DataTimeline { planned: vec![planned], executed: vec![first, failed, restart] }
 }
 
 impl CompiledBody for Connector {
@@ -134,7 +140,7 @@ impl CompiledBody for Connector {
                         Reply::MissingReason => {
                             let mut phases = timeline("notes.note");
                             phases.planned.clear();
-                            phases.executed[1].parent.as_mut().unwrap().reason.clear();
+                            phases.executed.last_mut().unwrap().parent.as_mut().unwrap().reason.clear();
                             Some(phases)
                         }
                         Reply::Measured(label) => {

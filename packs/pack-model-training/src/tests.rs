@@ -280,35 +280,6 @@ fn the_bytes_a_cut_collects_are_counted_escaped_and_refused_past_the_ceiling_by_
     assert!(why.contains("SET_BYTES_MAX"), "{why}");
 }
 
-mod timeline {
-    use crate::timeline::*;
-    use std::collections::BTreeMap;
-
-    fn mixture(weight: f64) -> MixturePin {
-        MixturePin { definition: [1; 32], weights: BTreeMap::from([("notes.note".to_string(), weight)]) }
-    }
-    fn at(step: u64) -> TrainingBoundary {
-        TrainingBoundary { step, tokens: step * 100 }
-    }
-    fn phase(from: u64, to: u64, outcome: PhaseOutcome) -> ExecutedPhase {
-        ExecutedPhase { from: at(from), to: at(to), mixture: mixture(1.0), parent: None, outcome }
-    }
-    fn restart(from: u64, reason: &str, parent_step: u64) -> ExecutedPhase {
-        ExecutedPhase { parent: Some(ParentCheckpoint { step: parent_step, hash: [2; 32], reason: reason.into() }), ..phase(from, from + 10, PhaseOutcome::Completed) }
-    }
-    fn of(executed: Vec<ExecutedPhase>) -> DataTimeline {
-        DataTimeline { planned: Vec::new(), executed }
-    }
-
-    #[test]
-    fn a_mixture_change_and_a_restart_with_its_reason_are_kept() {
-        let timeline = of(vec![phase(0, 10, PhaseOutcome::Completed), phase(10, 20, PhaseOutcome::Failed), restart(15, "loss spiked", 10)]);
-        assert_eq!(timeline.validate(), Ok(()));
-    }
-}
-
-/// The old ask: a role's result is shown only at zero overlap, with its custody and score passed on the run's
-/// harness, with eight measures at most (sorted by name) and the rest counted; a question's head is not shown.
 #[test]
 fn a_result_is_shown_for_binding_only_when_every_check_passed_with_eight_measures_at_most() {
     use crate::forms::Seat;
