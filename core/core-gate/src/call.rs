@@ -8338,7 +8338,10 @@ mod security_wave2_tests {
     fn compiled_pack(pack: Name, effect: Name) -> Declaration {
         let mut decl = Declaration::new(pack, Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
-        decl.effects = vec![EffectDecl { name: effect, guarded: false }];
+        decl.effects = vec![EffectDecl {
+            name: effect,
+            guarded: false,
+        }];
         decl
     }
 
@@ -8346,7 +8349,8 @@ mod security_wave2_tests {
         let entry = |suffix: &str| Name::parse(&format!("{pack}.{suffix}")).expect("pack entry");
         let effect = entry("effect");
         let mut decl = compiled_pack(pack.clone(), effect.clone());
-        decl.kinds.push(KindDecl::new(stamp.clone(), stamp, Shape::Table));
+        decl.kinds
+            .push(KindDecl::new(stamp.clone(), stamp, Shape::Table));
         decl.verbs = verbs
             .iter()
             .map(|verb| {
@@ -8394,13 +8398,24 @@ mod security_wave2_tests {
     }
 
     fn room_place_of(tag: &str) -> Place {
-        Place { relationship: core_rows::scope::Axis::One(test_id(tag)), ..vault_place() }
+        Place {
+            relationship: core_rows::scope::Axis::One(test_id(tag)),
+            ..vault_place()
+        }
     }
 
-    fn inner_bytes(call: &Call<'_>, verb: &Name, input: &[u8], word: Name) -> Result<Vec<u8>, Refusal> {
+    fn inner_bytes(
+        call: &Call<'_>,
+        verb: &Name,
+        input: &[u8],
+        word: Name,
+    ) -> Result<Vec<u8>, Refusal> {
         match call.core.call_verb(verb, input) {
             core_pack_api::InnerCall::Done(bytes) => Ok(bytes),
-            other => Err(Refusal::new(word, format!("inner call {verb} did not finish with bytes: {other:?}"))),
+            other => Err(Refusal::new(
+                word,
+                format!("inner call {verb} did not finish with bytes: {other:?}"),
+            )),
         }
     }
 

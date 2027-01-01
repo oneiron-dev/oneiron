@@ -341,22 +341,27 @@ fn tick(g: &mut Gate, at: u64) -> EffectReport {
     work_report(g, times(at))
 }
 
+fn new_work(g: &Gate, work: core_run::WorkId, kind: Name, place: Place, act: Id) -> core_run::NewWork {
+    core_run::NewWork {
+        work,
+        kind: WorkKind::new(kind),
+        place,
+        paid: false,
+        named: [MachineId(g.machine)].into_iter().collect(),
+        root: None,
+        started_under: StartedUnder { act, grant: None },
+        parent: None,
+    }
+}
+
 /// A try of the intent's work, claimed and started by a worker of an EARLIER boot of this
 /// machine, with its "started" entry journalled; then the process "crashed".
 fn crash_after_start(g: &mut Gate, k: IntentKey, at: u64) {
-    let here = core_run::Here { machine: MachineId(g.machine), copy: g.copy, now: Moment(at) };
+    let here = crate::open::run_here(g, times(at));
     let old = core_run::Holder::worker(MachineId(g.machine), id("old worker"), id("old boot"));
     let row = intent(g, k);
-    let new = core_run::NewWork {
-        work: k.work(),
-        kind: WorkKind::new(KIND_SEND_WORK),
-        place: place(),
-        paid: row.hold.is_some(),
-        named: [MachineId(g.machine)].into_iter().collect(),
-        root: None,
-        started_under: StartedUnder { act: k.call.0, grant: None },
-        parent: None,
-    };
+    let mut new = new_work(g, k.work(), KIND_SEND_WORK, place(), k.call.0);
+    new.paid = row.hold.is_some();
     let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, SEND_LEASE_MS).expect("the work enqueues");
     commit_rows(g, batch, at);
     let hold = row.hold.and_then(|h| core_line::read_hold(&g.store.snapshot(), &h));
@@ -389,6 +394,11 @@ fn answer_ask(g: &mut Gate, ask: AskId, reply: Reply, at: u64) {
         .put(Draft::of(k, core_checkin::KIND_ASK, row.act.place, &row))
         .owe(core_checkin::WORK_SETTLED, ask.0.to_stored().to_vec());
     commit_rows(g, batch, at);
+}
+
+#[track_caller]
+fn settled(g: &mut Gate, ask: AskId, at: u64) -> Result<Receipt, Refusal> {
+    route_settled(g, ask, times(at)).expect("the ask is an intent's")
 }
 
 fn asks(g: &Gate) -> usize {
@@ -943,7 +953,7 @@ fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
     // The owner answers a day later: the executor's lease ran out meanwhile.
     let day = 86_400_000;
     answer_ask(&mut g, asked.ask, Reply::ApproveOnce, day);
-    let receipt = route_settled(&mut g, asked.ask, times(day + 100)).expect("the ask is an intent's").expect("settled");
+    let receipt = settled(&mut g, asked.ask, day + 100).expect("settled");
     assert_eq!(receipt.end, ReceiptEnd::IntentWritten);
     let view = g.store.snapshot();
     assert_eq!(core_checkin::read_ask(&view, asked.ask).expect("the ask").0.state, AskState::Spent, "the go is spent once");
@@ -972,7 +982,7 @@ fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
             .unwrap_err().word,
         words::ASK_SETTLED_OTHERWISE,
     );
-    let receipt = route_settled(&mut g, asked.ask, times(1_300)).expect("the ask is an intent's").expect("settled");
+    let receipt = settled(&mut g, asked.ask, 1_300).expect("settled");
     assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::OutcomeRecorded, Some(words::SEND_NOT_CONFIRMED)));
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed));
     assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never zero and never given back");
@@ -1815,9 +1825,7 @@ fn check_attestation() {
     let answer = answer_send(&g, asked, decision, 300).unwrap();
     commit_rows(&mut g, answer, 300);
     balances(&g, hold, &script, (500, 0, 1));
-    let receipt = route_settled(&mut g, asked.ask, times(301))
-        .unwrap()
-        .unwrap();
+    let receipt = settled(&mut g, asked.ask, 301).unwrap();
     assert!(was_sent(&intent(&g, k)));
     balances(&g, hold, &script, (0, 500, 1));
     assert!(answer_send(&g, asked, decision, 300).unwrap().is_empty());
@@ -1873,7 +1881,7 @@ fn check_reissue(acknowledged: bool, fresh: bool) {
         )
         .unwrap();
         commit_rows(&mut g, direct.batch, 300);
-        let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
+        let resolved = settled(&mut g, ask.ask, 301);
         assert_eq!(
             resolved.unwrap_err().word,
             words::REISSUE_REQUIRES_NEW_OBLIGATION
@@ -1885,8 +1893,7 @@ fn check_reissue(acknowledged: bool, fresh: bool) {
     let answer = answer_send(&g, ask, choice, 300).unwrap();
     commit_rows(&mut g, answer, 300);
     balances(&g, hold, &script, (500, 0, 0));
-    let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
-    resolved.unwrap();
+    settled(&mut g, ask.ask, 301).unwrap();
     let view = g.store.snapshot();
     let work = core_run::read_work(&view, k.work()).unwrap();
     assert_eq!(work.latest().unwrap().state, TryState::WrittenOff);
@@ -1947,9 +1954,7 @@ fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reis
     let (mut g, hold, mut ask) = unknown_send(&script, false);
     for at in [301, 311, 321] {
         answer_ask(&mut g, ask.ask, Reply::ApproveOnce, at - 1);
-        let refused = route_settled(&mut g, ask.ask, times(at))
-            .unwrap()
-            .unwrap_err();
+        let refused = settled(&mut g, ask.ask, at).unwrap_err();
         assert_eq!(refused.word, words::SEND_OUTCOME_UNKNOWN);
         let row = intent(&g, key("act", 0));
         assert_eq!(row.state, IntentState::Unknown);
@@ -1959,7 +1964,7 @@ fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reis
         ask = intent(&g, key("act", 0)).ask.expect("fresh ask opened");
     }
     answer_ask(&mut g, ask.ask, Reply::ApproveOnce, 330);
-    route_settled(&mut g, ask.ask, times(331)).unwrap().unwrap();
+    settled(&mut g, ask.ask, 331).unwrap();
     balances(&g, hold, &script, (500, 0, 1));
     tick(&mut g, 500);
     balances(&g, hold, &script, (0, 500, 2));
@@ -1992,9 +1997,7 @@ fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reis
     let review = row.ask.unwrap();
     let answer = answer_send(&g, review, UnknownSendSettlement::VerifiedRetry, 300).unwrap();
     commit_rows(&mut g, answer, 301);
-    route_settled(&mut g, review.ask, times(302))
-        .unwrap()
-        .unwrap();
+    settled(&mut g, review.ask, 302).unwrap();
     balances(&g, hold, &script, (500, 0, 0));
     tick(&mut g, 303);
     balances(&g, hold, &script, (0, 500, 1));
@@ -2400,7 +2403,7 @@ fn resolve(
 ) -> Result<Receipt, Refusal> {
     let batch = answer_send(g, ask, choice, ms).expect("decision accepted");
     commit_rows(g, batch, ms);
-    route_settled(g, ask.ask, times(ms + 1)).expect("decision routed")
+    settled(g, ask.ask, ms + 1)
 }
 
 #[test]
@@ -2514,9 +2517,7 @@ fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissu
             ]);
         let (mut g, hold, ask) = unknown_send(&script, false);
         answer_ask(&mut g, ask.ask, Reply::ApproveOnce, 300);
-        let err = route_settled(&mut g, ask.ask, times(301))
-            .unwrap()
-            .unwrap_err();
+        let err = settled(&mut g, ask.ask, 301).unwrap_err();
         assert_eq!(err.word, words::SEND_OUTCOME_UNKNOWN);
         fresh_choice(&mut g, hold, &script, ask, 1, choice);
     }
@@ -2772,14 +2773,8 @@ fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold()
         Idempotent,
         OwnerRetry,
     }
-    for (proof, claimed) in [
-        (Evidence::Verified, false),
-        (Evidence::Verified, true),
-        (Evidence::Idempotent, false),
-        (Evidence::Idempotent, true),
-        (Evidence::OwnerRetry, false),
-        (Evidence::OwnerRetry, true),
-    ] {
+    let proofs = [Evidence::Verified, Evidence::Idempotent, Evidence::OwnerRetry];
+    for (proof, claimed) in proofs.into_iter().flat_map(|p| [(p, false), (p, true)]) {
         let script = Script::unknown();
         let verified = !matches!(proof, Evidence::Idempotent);
         let k = key("act", 0);
@@ -2822,11 +2817,7 @@ fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold()
         assert_eq!(script.sends(), 1);
         assert_eq!(hold_state(&g, &hold), HoldState::Held);
 
-        let here = core_run::Here {
-            machine: MachineId(g.machine),
-            copy: g.copy,
-            now: Moment(310),
-        };
+        let here = crate::open::run_here(&g, times(310));
         let view = g.store.snapshot();
         let work = k.work();
         let (retry, batch) = match answer {
@@ -2928,22 +2919,9 @@ fn p04_correlated_duplex_deadline_releases_lane_without_retiring_sibling() {
     let work_id = core_run::WorkId(id("p04-correlated-work"));
     let act = id("p04-correlated-act");
     let machine = MachineId(b.gate.machine);
-    let here = core_run::Here {
-        machine,
-        copy: b.gate.copy,
-        now: Moment(b.clock),
-    };
+    let here = crate::open::run_here(&b.gate, times(b.clock));
     let worker = core_run::Holder::worker(machine, id("p04-worker"), b.gate.boot);
-    let work = core_run::NewWork {
-        work: work_id,
-        kind: WorkKind::new(Name::new("p04lab.run")),
-        place: log_place(),
-        paid: false,
-        named: [machine].into_iter().collect(),
-        root: None,
-        started_under: StartedUnder { act, grant: None },
-        parent: None,
-    };
+    let work = new_work(&b.gate, work_id, Name::new("p04lab.run"), log_place(), act);
     let (_, batch) = core_run::enqueue_and_start(
         &b.gate.store.snapshot(), &here, work, worker, 500_000, true, None,
     ).unwrap();
