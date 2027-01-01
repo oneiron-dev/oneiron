@@ -201,35 +201,6 @@ fn sees(view: &dyn View, scope: &ScopeValue, key: &RowKey, expected: bool) {
 }
 
 #[test]
-fn repeat_reads_use_the_roster_of_each_snapshot() {
-    let mut v = Vault::new();
-    let here = place("room");
-    let room = room(here, "ana");
-    v.apply(&human(1), Batch::new().put(roster(&room)));
-    let tea = v.turn(2, Some(Within::Room(room.room())), here, "tea", PRIVATE);
-    let before = v.view();
-    let bea = reader_scope(
-        id("bea"),
-        Moment(5),
-        Proved::Sights(&[Sight {
-            place: here,
-            window: Window::ALWAYS,
-            floor: PRIVATE,
-        }]),
-    );
-    let joined = room
-        .add(&person("ana"), bea.reader, History::Full, None, Moment(3))
-        .unwrap()
-        .roster;
-    v.apply(&human(3), Batch::new().put(roster(&joined)));
-    let after = v.view();
-    for _ in 0..3 {
-        sees(&before, &bea, &tea, false);
-        sees(&after, &bea, &tea, true);
-    }
-}
-
-#[test]
 fn a_private_source_restricts_summaries_cycles_and_long_chains_after_deletion() {
     let mut v = Vault::new();
     let room = add(&room(place("room"), "ana"), "ana", "eve");
@@ -416,8 +387,31 @@ fn home_conversations_at_root_and_in_child_places_follow_the_person() {
 fn a_pack_needs_an_admitted_caller_and_its_own_band_for_turns_and_derived_rows() {
     let mut v = Vault::new();
     let here = place("room");
-    let room = add(&room(here, "ana"), "ana", "full");
+    let room = room(here, "ana");
     let within = Some(Within::Room(room.room()));
+    v.apply(&human(1), Batch::new().put(roster(&room)));
+    let tea = v.turn(2, within, here, "tea", PRIVATE);
+    let alone = v.view();
+    let room = room
+        .add(&person("ana"), id("full"), History::Full, None, Moment(3))
+        .unwrap()
+        .roster;
+    v.apply(&human(3), Batch::new().put(roster(&room)));
+    let joined = v.view();
+    let reader = reader_scope(
+        id("full"),
+        Moment(5),
+        Proved::Sights(&[Sight {
+            place: here,
+            window: Window::ALWAYS,
+            floor: PRIVATE,
+        }]),
+    );
+    // Reusing either snapshot's roster for the other changes who can see this turn.
+    for _ in 0..3 {
+        sees(&alone, &reader, &tea, false);
+        sees(&joined, &reader, &tea, true);
+    }
     let before = v.turn(5, within, here, "early", PRIVATE);
     let room = room
         .add(
@@ -444,6 +438,12 @@ fn a_pack_needs_an_admitted_caller_and_its_own_band_for_turns_and_derived_rows()
         member(&room, "late"),
         broad("eve"),
     );
+    assert!(read_row_by_one_reader(&view, &pack, &after).is_none());
+    assert!(read_row_acting_for_its_holder(&view, &pack, &after).is_none());
+    let shown = |readers: &[&ScopeValue], packs: &[bool]| {
+        plain_row_shown_to_with_packs(&view, &kind, &key, &row, readers, packs)
+    };
+    let evidence = lineage_held(&view, &key);
     for (who, early, now) in [
         (&full, true, true),
         (&late, false, true),
@@ -456,27 +456,14 @@ fn a_pack_needs_an_admitted_caller_and_its_own_band_for_turns_and_derived_rows()
                 show
             );
         }
-    }
-    assert!(read_row_by_one_reader(&view, &pack, &after).is_none());
-    assert!(read_row_acting_for_its_holder(&view, &pack, &after).is_none());
-    let shown = |readers: &[&ScopeValue], packs: &[bool]| {
-        plain_row_shown_to_with_packs(&view, &kind, &key, &row, readers, packs)
-    };
-    let evidence = lineage_held(&view, &key);
-    for (who, expected) in [
-        (&full, true),
-        (&late, true),
-        (&outsider, false),
-        (&owner(), true),
-    ] {
         let readers = [who, &pack];
         let route = [false, true];
-        assert_eq!(shown(&readers, &route), expected);
+        assert_eq!(shown(&readers, &route), now);
         let admission = lineage::admitted_plain_row(&view, &kind, &key, &row, &readers, &route);
-        assert_eq!(admission, expected.then(|| (UNSTAMPED, evidence.clone())));
+        assert_eq!(admission, now.then(|| (UNSTAMPED, evidence.clone())));
         assert_eq!(
             plain_row_shown_to_acting_for_its_holder(&view, &kind, &key, &row, who),
-            expected
+            now
         );
     }
     assert!(!shown(&[], &[]));

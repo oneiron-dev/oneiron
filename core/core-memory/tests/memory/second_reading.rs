@@ -1,17 +1,11 @@
 use super::erased_with::{BADGE, VOICEPRINT, declared, vault};
-use super::fixture::{Vault, human, register, whole, word};
+use super::fixture::{human, register, word};
+use super::third_reading::{plain, put};
 use core_base::register::Name;
 use core_memory::words as w;
 use core_memory::*;
-use core_rows::store::{Batch, Draft, KEY_PART, RowKey, View, key_in_parts};
+use core_rows::store::{KEY_PART, RowKey, View, key_in_parts};
 use std::collections::BTreeSet;
-
-fn plain(key: &RowKey) -> Draft {
-    Draft::of(key.clone(), key.table.clone(), whole(), &"bytes of the pack's own".to_string())
-}
-fn put(v: &mut Vault, at: u64, key: &RowKey) {
-    v.apply(&human(at), Batch::new().put(plain(key)));
-}
 
 #[test]
 fn a_delete_that_arrives_again_takes_no_row_written_under_the_deleted_rows_key_since() {

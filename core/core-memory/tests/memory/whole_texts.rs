@@ -1,14 +1,13 @@
 use super::fixture::{Vault, human, id, page, page_kind};
 use super::text_ops::{edit, op_rows_of, read, replace, two_machines};
 use core_base::fingerprint::Id;
-use core_base::register::Name;
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE};
 use core_memory::text_ops::{MOST_CHARS_OF_ONE_OP, op_key, op_of_key, read_at, read_written};
 use core_memory::*;
 use core_rows::document::{DocumentId, DocumentRead, Version};
-use core_rows::scope::Moment;
 use core_rows::store::{Batch, Row, RowKey, Stamp, View, Want};
 use proofs_harness::proptest::prelude::*;
+use proofs_harness::twin_vaults::ModelView;
 use proofs_harness::two_copies::{self, Apart};
 use proofs_harness::{claim, join};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,24 +27,6 @@ fn named(view: &dyn View) -> Version {
     body.text_version.expect("a named text")
 }
 
-#[derive(Clone, Default)]
-struct Rows(BTreeMap<RowKey, Row>);
-
-impl View for Rows {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.get(key).cloned()
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let under = |key: &RowKey| key.table == *table && key.key.starts_with(prefix);
-        let rows = self.0.iter().filter(|(key, _)| under(key));
-        rows.map(|(key, row)| (key.key.clone(), row.clone()))
-            .collect()
-    }
-    fn seq(&self) -> u64 {
-        0
-    }
-}
-
 /// A text put whole: its words, the texts it was put after, and the marks it took out.
 #[derive(Clone)]
 struct Text {
@@ -58,7 +39,7 @@ struct Text {
 struct Page {
     machine: Id,
     clock: u64,
-    rows: Rows,
+    view: ModelView,
     /// Every text put whole, by its version.
     texts: BTreeMap<Version, Text>,
     /// The text each mark was typed on.
@@ -84,7 +65,7 @@ fn marks_of(text: &str) -> BTreeSet<char> {
 
 impl Page {
     fn at(&self, version: Option<&Version>) -> Option<DocumentRead> {
-        read_at(&self.rows, the_page(), version)
+        read_at(&self.view, the_page(), version)
     }
 
     fn sign(&self, laptop: char, mac: char) -> char {
@@ -99,7 +80,7 @@ impl Page {
     // Each text records all its predecessors, so successors of any
     // candidate also descend from the named text.
     fn stands(&self) -> Option<Version> {
-        let named = named(&self.rows);
+        let named = named(&self.view);
         let mut latest = self.texts.iter().filter(|(v, put)| {
             (*v == &named || put.after.contains(&named))
                 && !self.texts.values().any(|other| other.after.contains(*v))
@@ -118,19 +99,17 @@ impl Page {
     }
 
     fn land(&mut self, batch: Batch) -> DocumentRead {
-        let told = read_written(&self.rows, &batch, the_page().entity);
+        let told = read_written(&self.view, &batch, the_page().entity);
         let stamp = Stamp {
-            who: human(self.clock).writer.id,
-            when: Moment(self.clock),
-            basis: id("act"),
             machine: self.machine,
+            ..Vault::stamp(&human(self.clock))
         };
         for want in batch.wants {
             if let Want::Put(draft) = want
                 && [TABLE_DOCUMENT, TABLE_ENTITY, TABLE_LINEAGE].contains(&draft.key.table)
             {
                 let (key, row) = draft.stamped(&stamp);
-                self.rows.0.insert(key, row);
+                self.view.rows.insert(key, row);
             }
         }
         let head = self.at(None).expect("the page reads");
@@ -148,9 +127,9 @@ impl Page {
             after = self.texts[&below].after.clone();
             after.insert(below);
         }
-        let head = self.land(rewritten(&self.rows, &human(self.clock), Some(&words)));
+        let head = self.land(rewritten(&self.view, &human(self.clock), Some(&words)));
         assert_eq!(head.text, words, "a text put whole reads, and nothing else");
-        let version = named(&self.rows);
+        let version = named(&self.view);
         assert_eq!(
             version, head.version,
             "the row names the text it was put with"
@@ -166,7 +145,7 @@ impl Page {
         let mark = self.sign('\u{2460}', '\u{24d0}');
         text.insert(at, mark);
         let (version, batch) = edit_text(
-            &self.rows,
+            &self.view,
             &page_kind(),
             &human(self.clock),
             the_page(),
@@ -209,7 +188,7 @@ impl Page {
             self.texts.values().any(|text| text.words == words),
             "{words:?} is no text"
         );
-        let named = named(&self.rows);
+        let named = named(&self.view);
         let waits = head.waiting.contains(&named.heads[0]);
         assert!(
             waits || self.at(Some(&named)).is_some(),
@@ -228,7 +207,7 @@ impl Apart for Page {
         let mut laptop = Page {
             machine: id("laptop"),
             clock: 0,
-            rows: Rows::default(),
+            view: ModelView::default(),
             texts: BTreeMap::new(),
             marks: BTreeMap::new(),
             read: BTreeMap::new(),
@@ -260,7 +239,7 @@ impl Apart for Page {
             }
             Act::Row => {
                 let before = copy.at(None);
-                let row = rewritten(&copy.rows, &human(copy.clock), None);
+                let row = rewritten(&copy.view, &human(copy.clock), None);
                 let head = copy.land(row);
                 assert_eq!(before, Some(head), "a row put alone changes no text");
             }
@@ -276,15 +255,15 @@ impl Apart for Page {
     fn receive(copy: &mut Page, sent: &Page) {
         copy.texts.extend(sent.texts.clone());
         copy.marks.extend(sent.marks.clone());
-        let mut rows: Vec<(&RowKey, &Row)> = sent.rows.0.iter().collect();
+        let mut rows: Vec<(&RowKey, &Row)> = sent.view.rows.iter().collect();
         if copy.machine == id("mac") {
             rows.reverse();
         }
         let order = |row: &Row| (row.stamp.when, row.stamp.machine, row.version());
         for (key, row) in rows {
-            let held = copy.rows.0.get(key);
+            let held = copy.view.rows.get(key);
             if held.is_none_or(|held| order(row) > order(held)) {
-                copy.rows.0.insert(key.clone(), row.clone());
+                copy.view.rows.insert(key.clone(), row.clone());
                 copy.reads_meanwhile();
             }
         }
@@ -292,7 +271,7 @@ impl Apart for Page {
     }
 
     fn shown(copy: &Page) -> (DocumentRead, Version) {
-        (copy.at(None).expect("the page reads"), named(&copy.rows))
+        (copy.at(None).expect("the page reads"), named(&copy.view))
     }
 
     fn rules(copy: &Page) -> Result<(), String> {
@@ -312,8 +291,8 @@ impl Apart for Page {
             let kept = read.is_some_and(|read| read.text == *text);
             claim(kept, "a version reads what it read, word for word")?;
         }
-        let batch = rewritten(&copy.rows, &human(copy.clock + 1), Some("further"));
-        let further = read_written(&copy.rows, &batch, the_page().entity);
+        let batch = rewritten(&copy.view, &human(copy.clock + 1), Some("further"));
+        let further = read_written(&copy.view, &batch, the_page().entity);
         let taken = further.is_some_and(|read| read.text == "further");
         claim(taken, "a further text is taken, and reads as it was put")
     }

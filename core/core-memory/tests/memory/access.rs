@@ -327,22 +327,13 @@ fn a_held_pages_edit_carries_its_source_into_the_opening_check() {
             source,
             ..page(label, Some(text), vec![])
         };
-        let (entity, batch) =
-            put_entity_with_document(&v.view(), &|_| true, &kind, &human(10), new).unwrap();
-        v.apply(&human(10), batch);
-        entity
+        v.put_page(&kind, 10, new)
     };
     let source = entity_key(create("first", "secret source", Source::UserStated));
     let target = create("second", "draft", Source::Imported);
     let row = entity_key(target);
     assert!(!has_other_held_dependency(&Counted::new(v.view()), &row));
-    let change = DocumentChange {
-        offset: 5,
-        remove: 0,
-        insert: " copied".into(),
-        source: Source::UserStated,
-        written_from: vec![source.clone()],
-    };
+    let change = super::page_edits::insertion(5, " copied", vec![source.clone()]);
     let edited = edit_document(&v.view(), &kind, &human(20), target, change).unwrap();
     v.apply(&human(20), edited);
     let view = Counted::new(v.view());

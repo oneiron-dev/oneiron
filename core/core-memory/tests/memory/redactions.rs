@@ -1,6 +1,7 @@
 use super::fixture::{
-    Vault, agent, everyone, human, id, indexed_page_kind, kind, new_record, page, register, whole,
+    Vault, agent, everyone, human, id, indexed_page_kind, kind, page, record_at, register, whole,
 };
+use super::page_edits::insertion;
 use core_memory::layout_ops::LayoutOpRow;
 use core_memory::shapes::KIND_DOCUMENT_EDIT;
 use core_memory::stored::{bytes, draft, read_whole};
@@ -9,7 +10,7 @@ use core_memory::text_ops::{
     op_rows, read_at,
 };
 use core_memory::*;
-use core_rows::document::{CharId, DocumentId, DocumentOp, OpId, TextChange, TextCursor, Version};
+use core_rows::document::{CharId, DocumentId, DocumentOp, OpId, TextCursor, Version};
 use core_rows::layout::{DocumentLayout, LayoutChange, LayoutOp, LayoutStep};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, View};
@@ -17,20 +18,15 @@ use core_scope::ScopeValue;
 
 struct Journal {
     vault: Vault,
-    kind: KindDecl,
     reader: ScopeValue,
     entity: EntityId,
 }
 
 impl Journal {
     fn create(mut vault: Vault, note: NewEntity, reader: ScopeValue) -> Self {
-        let kind = indexed_page_kind();
-        let (entity, batch) =
-            put_entity_with_document(&vault.view(), &|_| true, &kind, &human(1), note).unwrap();
-        vault.apply(&human(1), batch);
+        let entity = vault.put_page(&indexed_page_kind(), 1, note);
         Self {
             vault,
-            kind,
             reader,
             entity,
         }
@@ -45,14 +41,13 @@ impl Journal {
     }
 
     fn derive(&mut self, at: u64, source: &RowKey, text: &str) -> RowKey {
-        self.vault.put(
+        record_at(
+            &mut self.vault,
             &agent(at),
-            new_record(
-                whole(),
-                text,
-                vec![source.clone()],
-                &format!("derived-{at}"),
-            ),
+            whole(),
+            text,
+            vec![source.clone()],
+            &format!("derived-{at}"),
         )
     }
 
@@ -94,39 +89,14 @@ impl Journal {
     }
 
     fn change(&mut self, at: u64, from: usize, to: usize, insert: &str) -> OpId {
-        let view = self.vault.view();
-        let current = read_at(&view, self.head(), None).unwrap();
-        let change = TextChange {
-            from: current.cursor(from),
-            to: current.cursor(to),
-            insert: insert.into(),
-        };
-        let (version, batch) = edit_text(
-            &view,
-            &self.kind,
-            &human(at),
-            self.head(),
-            &current.version,
-            vec![change],
-            Source::UserStated,
-            &[],
-        )
-        .unwrap();
-        self.vault.apply(&human(at), batch);
-        version.pin().expect("one head after a sequential change")
+        self.vault.splice_indexed(at, self.entity, from..to, insert)
     }
 
     fn append(&mut self, at: u64, offset: usize, insert: &str) {
-        let change = DocumentChange {
-            offset,
-            remove: 0,
-            insert: insert.into(),
-            source: Source::UserStated,
-            written_from: vec![],
-        };
+        let change = insertion(offset, insert, vec![]);
         let batch = edit_document(
             &self.vault.view(),
-            &self.kind,
+            &indexed_page_kind(),
             &human(at),
             self.entity,
             change,
@@ -192,7 +162,7 @@ fn redacting_the_entity_and_the_edit_seals_only_their_own_derivatives() {
     let quote = j.derive(3, &edit, "quote");
     j.words(&["heron", "marsh", "nesting"], &[]);
 
-    j.replace(4, &j.kind.clone(), &key, "bird");
+    j.replace(4, &indexed_page_kind(), &key, "bird");
     let view = j.vault.view();
     let body = view.get(&key).unwrap().body::<EntityBody>().unwrap();
     assert_eq!(body.label, "bird");
@@ -313,7 +283,7 @@ fn concurrent_delete_of_the_original_preserves_generation_order_on_arrival() {
     let delete = b.change(6, 0, 6, "");
     let key = op_key(b.entity, delete);
     let row = b.vault.view().get(&key).unwrap();
-    let kinds = register(vec![a.kind.clone()]);
+    let kinds = register(vec![indexed_page_kind()]);
     let arrived = Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone());
     a.vault.apply(&human(7), Batch::new().put(arrived));
     a.vault

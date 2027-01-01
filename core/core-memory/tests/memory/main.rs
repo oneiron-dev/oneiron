@@ -26,6 +26,7 @@ mod layout_ops;
 mod listings;
 mod old_fix_properties;
 mod own_sealed_row;
+mod page_edits;
 mod pages_after_a_key;
 mod partition_erase;
 mod physics_embed;

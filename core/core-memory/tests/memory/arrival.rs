@@ -2,10 +2,8 @@ use super::fixture::{
     Vault, agent, everyone, human, id, indexed_page_kind, new_record, page, record_kind, register,
     whole,
 };
-use super::text_ops::{read, replace};
 use core_memory::shapes::KIND_RECORD;
 use core_memory::*;
-use core_rows::document::DocumentId;
 use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::{Batch, Draft, RowKey, View};
 use core_scope::ScopeValue;
@@ -225,25 +223,9 @@ fn an_operation_resolves_at_its_owning_entitys_level_only_after_it_lands() {
         level: 1,
         ..page("file", Some("base "), vec![])
     };
-    let (entity, birth) =
-        put_entity_with_document(&v.view(), &|_| true, &kind, &human(1), new).unwrap();
-    v.apply(&human(1), birth);
-    let head = DocumentId::head(entity);
-    let base = read(&v, head, None);
-    let changes = vec![replace(&base, 5, 5, "evidence")];
-    let (version, edit) = edit_text(
-        &v.view(),
-        &kind,
-        &human(2),
-        head,
-        &base.version,
-        changes,
-        Source::UserStated,
-        &[],
-    )
-    .unwrap();
-    v.apply(&human(2), edit);
-    let op = text_ops::op_key(entity, version.heads[0]);
+    let entity = v.put_page(&kind, 1, new);
+    let edit = v.splice_indexed(2, entity, 5..5, "evidence");
+    let op = text_ops::op_key(entity, edit);
     let owner = entity_key(entity);
     let donor = v.view();
     let mut low = everyone();
