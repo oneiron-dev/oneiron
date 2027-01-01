@@ -1,12 +1,5 @@
-//! The route out (step 2, seam 4, mend 4): a way a call leaves the vault's machines (to a model on
-//! this machine, to our host, to a provider; DEC-0005's word). A route is not a reader: it has no
-//! say over what it may see. The only question is whether a row may travel on it.
-//!
-//! Each world has the owner's choice of which routes its rows may take; that choice is stored
-//! elsewhere (the risky Setting `scope.model_routes`, ARCH-0086 section 2)
-//! and the Gate makes a [`Route`] value from it. Scope compares; the Gate checks before every call
-//! that leaves through a port or the broker, and again before each fallback. A row that may not
-//! travel goes as empty text or the call is not made: the Gate decides which, from [`Route::sort`].
+//! The owner selects a route through the risky Setting `scope.model_routes`.
+//! Each source must fit at least one of the route's place and band bounds.
 // CHOICE[C27]: Scope compares a row's place and band with the route; the Gate checks before every outgoing call and before each fallback.
 
 use crate::audience::Shown;
@@ -98,16 +91,16 @@ impl Route {
         groups
             .iter()
             .map(|group| {
-                if self.sort(group).withheld.is_empty() {
-                    Ok(())
-                } else if group.iter().any(|r| {
-                    self.check(&r.place, r.level)
-                        .is_err_and(|refusal| refusal.word == words::ROUTE_OUTSIDE)
-                }) {
-                    Err(words::ROUTE_OUTSIDE)
-                } else {
-                    Err(words::ROUTE_LEVEL)
+                let mut verdict = Ok(());
+                for row in *group {
+                    if let Err(reason) = self.check(&row.place, row.level) {
+                        if reason.word == words::ROUTE_OUTSIDE {
+                            return Err(words::ROUTE_OUTSIDE);
+                        }
+                        verdict = Err(words::ROUTE_LEVEL);
+                    }
                 }
+                verdict
             })
             .collect()
     }

@@ -1,35 +1,7 @@
-//! Notion 3: **Scope** (DESIGN.md 3.11; step 2, 5.1 row 3 and seams 4, 7, 3.12; step 3, 1.1).
+//! Scope compares places and determines which rows can reach a reader or a route.
 //!
-//! The one decision it hides: which axes "where" has, and how two places compare: inside,
-//! outside, and the stricter of two.
-//!
-//! Scope sits below the Store, because every row carries its place. So this crate cannot name the
-//! Store: it gives types, pure rules and the bodies of its own rows as bytes. The Gate reads and
-//! writes those rows for it (`NOTES.md` of this crate says what that costs).
-//!
-//! FIXED SURFACE (other crates are built against it; extend, do not break): [`Moment`], [`Axis`],
-//! [`Place`], [`Relation`], [`Window`], [`Sight`], [`ScopeValue`], [`Member`], [`Roster`],
-//! [`ParentChain`].
-//!
-//! Built beside it:
-//! - Scope's signed acts and their fold rule, card T1 ([`acts`]);
-//! - the rosters Scope keeps (step 3, 1.1): a room's ([`room`], with its roles as data in
-//!   [`roles`]) and a private thread's ([`thread`]), each the fold of a change log ([`log`]) whose
-//!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
-//! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
-//!   spelling of the address a contact is found by ([`address`]);
-//! - who an audience names and who an addressed row is for ([`addressed`]);
-//! - the relationship key of a row as a set, and its meet ([`relationship`]);
-//! - where a new row is born and what a later write may not do to its stamp ([`placement`]);
-//! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
-//! - the stricter of two, once, for Setting and Grant ([`stricter`]);
-//! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
-//!   rule NI-1 ([`reader`]);
-//! - the one comparison of places along a project's ancestry, card T6 ([`ancestry`]);
-//! - what a turn may draw on by who is present, the Owner or not ([`disclosure`]);
-//! - the sensitivity bands a [`Sight::floor`] is compared with ([`level`]).
-//!
-//! Scope reads no clock and starts nothing; moments are handed in.
+//! The Gate supplies moments and applies the batches computed from signed acts.
+//! The fixed row types live in `core_rows` so Scope can work below the Store.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
 pub mod acts;
@@ -133,19 +105,7 @@ impl ParentChain {
     pub fn alone(place: Place) -> ParentChain {
         ParentChain { ancestors: vec![(0, place)] }
     }
-    /// The places from the nearest to the farthest, each once at its shortest distance; equal
-    /// distances are ordered by place, so every machine gives the same order.
-    pub fn nearest_first(&self) -> Vec<Place> {
-        let mut v = self.ancestors.clone();
-        v.sort();
-        let mut seen = std::collections::BTreeSet::new();
-        v.into_iter().filter(|(_, p)| seen.insert(*p)).map(|(_, p)| p).collect()
-    }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Beside the fixed surface
-// ---------------------------------------------------------------------------------------------
 
 /// Whether a person who makes a move is a human or an agent: People's answer, handed in by the
 /// Gate as a value of Scope's own type (rule 2; People sits above Scope).

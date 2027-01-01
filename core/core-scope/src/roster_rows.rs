@@ -16,30 +16,32 @@ use core_rows::act::ActParts;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::BTreeMap;
 
-/// The batch that makes the roster rows of `view` exactly what `rosters` holds: a row is put only
-/// where the one there differs (or none is there), and a row of a roster `rosters` does not hold is
-/// deleted. Each change expects the row as `view` shows it, so a batch worked out on a moment that
-/// has passed is refused, not applied over a newer row. The rows depend on `rosters` alone, never
-/// on the order its acts arrived in.
+/// Project the signed fold in row-key order. Every change pins the observed version
+/// so a projection computed on an old view cannot replace a newer row.
 pub fn rewrite_rows(view: &dyn View, rosters: &Rosters) -> Batch {
-    let rooms = rosters.rooms.iter().map(|(id, r)| (*id, (*r.place(), r.to_bytes()))).collect();
-    let threads = rosters.threads.iter().map(|(id, t)| (*id, (*t.place(), t.to_bytes()))).collect();
+    let rooms = rosters.rooms.iter().map(|(&id, room)| (id, *room.place(), room.to_bytes()));
+    let threads = rosters.threads.iter().map(|(&id, t)| (id, *t.place(), t.to_bytes()));
     let links = rosters.room_projects().into_iter().map(|(room, project)| {
-        (room, (*rosters.rooms[&room].place(), crate::encode(&project)))
-    }).collect();
-    let descriptions = rosters
-        .descriptions
-        .iter()
-        .map(|(&id, d)| (id, (*rosters.rooms[&id].place(), crate::encode(d))))
-        .collect();
+        (room, *rosters.rooms[&room].place(), crate::encode(&project))
+    });
+    let descriptions = rosters.descriptions.iter().map(|(&id, d)| {
+        (id, *rosters.rooms[&id].place(), crate::encode(d))
+    });
     rewrite_table(view, TABLE_ROOM, KIND_ROOM_ROSTER, rooms)
         .and(rewrite_table(view, TABLE_DESCRIPTION, TABLE_DESCRIPTION, descriptions))
         .and(rewrite_table(view, TABLE_THREAD, KIND_THREAD_AUDIENCE, threads))
         .and(rewrite_table(view, TABLE_ROOM_PROJECT, KIND_ROOM_PROJECT, links))
 }
 
-fn rewrite_table(view: &dyn View, table: Name, kind: Name, state: BTreeMap<Id, (Place, Vec<u8>)>) -> Batch {
-    let wanted: BTreeMap<Vec<u8>, (Place, Vec<u8>)> = state.into_iter().map(|(id, row)| (RowKey::by_id(table.clone(), id).key, row)).collect();
+pub(crate) fn rewrite_table(
+    view: &dyn View,
+    table: Name,
+    kind: Name,
+    state: impl IntoIterator<Item = (Id, Place, Vec<u8>)>,
+) -> Batch {
+    let wanted: BTreeMap<_, _> = state.into_iter()
+        .map(|(id, place, body)| (RowKey::by_id(table.clone(), id).key, (place, body)))
+        .collect();
     let mut batch = Batch::new();
     for (key, row) in view.scan(&table, b"") {
         if !wanted.contains_key(&key) {
