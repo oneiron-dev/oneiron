@@ -9,6 +9,7 @@
 //! `insufficient_memory` carrying exact `asked`, `free`, and per-handle bytes.
 //! No hard caps on loaded handles, sessions, probes, tasks, or `top_k`.
 
+pub use crate::activity::ActiveTracker;
 use crate::{
     backend::{self, Budget},
     exact_memory_wire,
@@ -18,52 +19,40 @@ use crate::{
     index_wire::{self, IndexRegistry, IndexSettings},
     nonce,
     prompt::Config,
-    schedule::Scheduler,
-    server::{private_dir, Peer},
+    server::{flag, Mode, Peer},
     transport, Result,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::server::same_user;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs::{self, File},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
+    collections::BTreeMap,
+    fs::File,
+    path::Path,
+    sync::{Arc, Mutex},
     thread,
 };
 
 #[cfg(any(feature = "keepsake", feature = "qwen35"))]
-use crate::{backend::PAGE, eval, frame::SNAPSHOT_V1, schedule::Work};
-#[cfg(any(feature = "keepsake", feature = "qwen35"))]
-use std::time::Instant;
-
-#[cfg(any(feature = "keepsake", feature = "qwen35"))]
 use crate::{
-    backend::TokenMix,
+    backend::PAGE,
+    eval,
     exact_memory::{ModeError, Vocab},
-    exact_memory_wire::{MemoryRound, BINDING},
-    index_wire::RoundCancel,
+    exact_memory_wire::MemoryRound,
+    schedule::Work,
+    server::input,
 };
 #[cfg(any(feature = "keepsake", feature = "qwen35"))]
-use std::sync::OnceLock;
-#[cfg(feature = "qwen35")]
-use crate::exact_memory_wire::SessionBinding;
+use std::{sync::OnceLock, time::Instant};
 
+#[cfg(feature = "keepsake")]
+use crate::server::TextRequest;
 #[cfg(feature = "qwen35")]
 use crate::{
-    backend::{complete_mixed, DecodeBackend},
-    ids_sha256,
+    backend::DecodeBackend,
+    exact_memory_wire::{SessionBinding, BINDING},
+    frame::SNAPSHOT_V1,
     prompt::Prompt,
     qwen35::{Cache as QwenCache, LoadError, Qwen35},
-    schedule::Ticket,
+    server::{session_input, ChatModel, ChatRequest},
     session::{self, Branch, Sessions},
 };
 
@@ -77,9 +66,7 @@ pub struct Refusal {
 
 impl Refusal {
     pub fn code(code: &str) -> Self {
-        Self {
-            body: json!({"code": code, "message": code}),
-        }
+        Self { body: json!({"code": code, "message": code}) }
     }
     pub fn with_body(body: Value) -> Self {
         Self { body }
@@ -101,9 +88,7 @@ fn backend_refusal(refusal: BackendRefusal) -> Refusal {
 
 impl From<String> for Refusal {
     fn from(code: String) -> Self {
-        Self {
-            body: json!({"code": code, "message": code}),
-        }
+        Self::code(&code)
     }
 }
 
@@ -113,75 +98,17 @@ impl From<&str> for Refusal {
     }
 }
 
-#[derive(Default)]
-pub struct ActiveTracker {
-    in_flight: Mutex<usize>,
-    drained: Condvar,
-    cancelled: AtomicBool,
-}
-
-impl ActiveTracker {
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-    pub fn cancel(&self) -> usize {
-        let n = self.in_flight.lock().unwrap();
-        self.cancelled.store(true, Ordering::Release);
-        *n
-    }
-    pub fn count(&self) -> usize {
-        *self.in_flight.lock().unwrap()
-    }
-    pub fn wait_drained(&self) {
-        let mut n = self.in_flight.lock().unwrap();
-        while *n > 0 {
-            n = self.drained.wait(n).unwrap();
-        }
-    }
-}
-
 #[cfg(any(feature = "keepsake", feature = "qwen35"))]
 pub struct ActiveGuard {
-    slot: Option<Arc<ModelSlot>>,
-    tracker: Arc<ActiveTracker>,
+    slot: Arc<ModelSlot>,
+    activity: crate::activity::Activity,
 }
 
 #[cfg(any(feature = "keepsake", feature = "qwen35"))]
 impl ActiveGuard {
     fn enter(slot: Arc<ModelSlot>) -> std::result::Result<Self, Refusal> {
-        let tracker = Arc::clone(&slot.active);
-        let mut n = tracker.in_flight.lock().unwrap();
-        if tracker.is_cancelled() {
-            return Err(Refusal::code("model_unloading"));
-        }
-        *n += 1;
-        drop(n);
-        Ok(Self {
-            slot: Some(slot),
-            tracker,
-        })
-    }
-
-    fn slot(&self) -> &Arc<ModelSlot> {
-        self.slot.as_ref().unwrap()
-    }
-
-    fn cancelled(&self) -> bool {
-        self.tracker.is_cancelled()
-    }
-}
-
-#[cfg(any(feature = "keepsake", feature = "qwen35"))]
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        // Release the handle reference before signalling `drained` so
-        // `model.unload` holds the final Arc and frees weights synchronously.
-        self.slot = None;
-        let mut n = self.tracker.in_flight.lock().unwrap();
-        *n -= 1;
-        if *n == 0 {
-            self.tracker.drained.notify_all();
-        }
+        let activity = slot.active.enter().ok_or("model_unloading")?;
+        Ok(Self { slot, activity })
     }
 }
 
@@ -189,11 +116,7 @@ pub enum LoadedEngine {
     #[cfg(feature = "keepsake")]
     Keepsake(crate::keepsake::Keepsake),
     #[cfg(feature = "qwen35")]
-    Qwen35 {
-        device: Qwen35,
-        prompt: Prompt,
-        sessions: Mutex<Sessions<QwenCache>>,
-    },
+    Qwen35 { device: Qwen35, prompt: Prompt, sessions: Mutex<Sessions<QwenCache>> },
     #[cfg(not(any(feature = "keepsake", feature = "qwen35")))]
     _Unavailable(std::convert::Infallible),
 }
@@ -259,10 +182,7 @@ impl ModelSlot {
     fn region_limit(&self, per_token: usize) -> usize {
         match self.budget.limit() {
             None => usize::MAX,
-            Some(pages) => pages
-                .saturating_mul(PAGE)
-                .saturating_mul(per_token)
-                .saturating_add(1 << 20),
+            Some(pages) => pages.saturating_mul(PAGE).saturating_mul(per_token).saturating_add(1 << 20),
         }
     }
 
@@ -317,8 +237,6 @@ pub struct DeviceServer {
     registry: Mutex<Registry>,
     /// Every vault's staged index files and generations (wire v3.4).
     index: Arc<IndexRegistry>,
-    scheduler: Arc<Scheduler>,
-    stop: AtomicBool,
 }
 
 #[cfg(all(feature = "keepsake", feature = "qwen35"))]
@@ -327,52 +245,11 @@ fn sniff_gguf_encoding(file: &File) -> &'static str {
     let mut buf = vec![0u8; 65536];
     let n = file.read_at(&mut buf, 0).unwrap_or(0);
     let head = &buf[..n];
-    // Look for the GGUF `general.architecture` metadata string value "qwen35".
     if head.windows(6).any(|w| w == b"qwen35") {
         CHAT_JSON
     } else {
         TEXT_JSON
     }
-}
-
-fn flag(value: Option<&Value>) -> std::result::Result<bool, Refusal> {
-    value.map_or(Ok(false), |v| {
-        v.as_bool().ok_or_else(|| Refusal::code("invalid_request"))
-    })
-}
-
-#[cfg(any(feature = "keepsake", feature = "qwen35"))]
-fn read_input(
-    body: &Value,
-    fd: Option<File>,
-    encoding: &str,
-    limit: usize,
-) -> std::result::Result<Vec<u8>, Refusal> {
-    let n = frame::region_len(&body["input"], encoding).map_err(Refusal::from)?;
-    let file = fd.ok_or_else(|| Refusal::code("invalid_input"))?;
-    if encoding == SNAPSHOT_V1 {
-        let meta = file.metadata().map_err(|_| Refusal::code("invalid_input"))?;
-        if !meta.is_file() || meta.len() != n as u64 {
-            return Err(Refusal::code("invalid_input"));
-        }
-    }
-    transport::read_region(file, n, limit).map_err(|_| Refusal::code("invalid_input"))
-}
-
-#[cfg(feature = "qwen35")]
-fn parse_chat(bytes: &[u8]) -> std::result::Result<Value, Refusal> {
-    let chat: Value = serde_json::from_slice(bytes).map_err(|_| Refusal::code("invalid_input"))?;
-    if !chat["messages"].is_array()
-        || chat
-            .as_object()
-            .ok_or_else(|| Refusal::code("invalid_input"))?
-            .keys()
-            .any(|key| !matches!(key.as_str(), "messages" | "tools"))
-        || (!chat["tools"].is_null() && !chat["tools"].is_array())
-    {
-        return Err(Refusal::code("invalid_input"));
-    }
-    Ok(chat)
 }
 
 pub(crate) fn eval_capability() -> Value {
@@ -418,14 +295,8 @@ impl DeviceServer {
             device_budget,
             #[cfg(feature = "qwen35")]
             packed_bytes_at_most,
-            registry: Mutex::new(Registry {
-                models: BTreeMap::new(),
-                used_bytes: 0,
-                reserved_pages: 0,
-            }),
+            registry: Mutex::new(Registry { models: BTreeMap::new(), used_bytes: 0, reserved_pages: 0 }),
             index: IndexRegistry::new(index),
-            scheduler: Arc::new(Scheduler::default()),
-            stop: AtomicBool::new(false),
         })
     }
 
@@ -454,20 +325,22 @@ impl DeviceServer {
     }
 
     fn compiled_encodings() -> Vec<&'static str> {
-        #[allow(unused_mut)]
-        let mut out = Vec::new();
-        #[cfg(feature = "keepsake")]
-        out.push(TEXT_JSON);
-        #[cfg(feature = "qwen35")]
-        out.push(CHAT_JSON);
-        out
+        vec![
+            #[cfg(feature = "keepsake")]
+            TEXT_JSON,
+            #[cfg(feature = "qwen35")]
+            CHAT_JSON,
+        ]
+    }
+
+    fn models_and_stats(&self) -> (Vec<Value>, Value) {
+        let reg = self.registry.lock().unwrap();
+        let models = reg.models.values().map(|s| s.list_entry()).collect();
+        (models, self.stats_locked(&reg))
     }
 
     fn hello(&self) -> Value {
-        let reg = self.registry.lock().unwrap();
-        let models: Vec<Value> = reg.models.values().map(|s| s.list_entry()).collect();
-        let stats = self.stats_locked(&reg);
-        drop(reg);
+        let (models, stats) = self.models_and_stats();
         #[allow(unused_mut)]
         let mut hello = json!({
             "schema": 1,
@@ -521,114 +394,30 @@ impl DeviceServer {
     }
 
     pub fn serve(self, socket: &Path) -> Result<()> {
-        private_dir(socket)?;
-        let listener = UnixListener::bind(socket).map_err(|e| e.to_string())?;
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        use std::io::Write;
-        let mut ready = std::io::stdout();
-        writeln!(&mut ready, "ready")
-            .and_then(|_| ready.flush())
-            .map_err(|e| e.to_string())?;
+        let epoch = self.epoch.clone();
         let server = Arc::new(self);
-        let result = loop {
-            let (stream, _) = match listener.accept() {
-                Ok(pair) => pair,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => break Err(e.to_string()),
-            };
-            if server.stop.load(Ordering::Acquire) {
-                break Ok(());
-            }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if !same_user(&stream) {
-                continue;
-            }
-            let worker = server.clone();
-            let path = socket.to_path_buf();
-            thread::spawn(move || worker.connection(stream, path));
-        };
-        let _ = fs::remove_file(socket);
-        result
-    }
-
-    fn connection(self: Arc<Self>, stream: UnixStream, path: PathBuf) {
-        let Ok(writer) = stream.try_clone() else { return };
-        let peer = Arc::new(Peer {
-            writer: Mutex::new(writer),
-            epoch: self.epoch.clone(),
-            calls: Mutex::new(HashMap::new()),
-        });
-        while let Ok(Some(received)) = transport::recv_with_descriptors(&stream) {
-            let transport::Received { frame: mut f, mut files, truncated } = received;
-            if f.body.is_null() {
-                f.body = json!({});
-            }
-            if !f.body.is_object() || f.epoch.as_ref().is_some_and(|e| !crate::hex(e, 32)) {
-                break;
-            }
-            let id = f.request_id;
-            // `index.stage` and `index.attach` carry up to 64 descriptors (wire v3.2); every other operation
-            // keeps one, and a frame over that ends the connection as before.
-            let allowed = if index_wire::carries_index_files(&f.op) {
-                transport::MAX_FDS_PER_FRAME
+        Mode::Device.serve(socket, epoch, move |peer, f, mut files| {
+            if index_wire::is_index_op(&f.op) {
+                server.dispatch_index(peer, f, files)
             } else {
-                1
-            };
-            if truncated || files.len() > allowed {
-                if allowed == 1 {
-                    break;
-                }
-                let carried = match truncated {
-                    true => format!("more than {}", files.len()),
-                    false => files.len().to_string(),
-                };
-                drop(files);
-                let refusal = Refusal::with_detail(
-                    "invalid_input",
-                    &format!(
-                        "the frame carried {carried} descriptors, over max_fds_per_frame {allowed}; \
-                         all are closed"
-                    ),
-                );
-                if peer.refuse(id, &refusal).is_err() {
-                    break;
-                }
-                continue;
+                server.dispatch(peer, f, files.pop())
             }
-            let result = if index_wire::is_index_op(&f.op) {
-                self.dispatch_index(&peer, f, files)
-            } else {
-                self.dispatch(&peer, &path, f, files.pop())
-            };
-            if let Err(refusal) = result {
-                if peer.refuse(id, &refusal).is_err() {
-                    break;
-                }
-            }
-            if self.stop.load(Ordering::Acquire) {
-                break;
-            }
-        }
-        peer.cancel_all();
+        })
     }
 
     fn resolve_model(&self, body: &Value) -> std::result::Result<Arc<ModelSlot>, Refusal> {
         let reg = self.registry.lock().unwrap();
         let explicit = match body.get("model") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(
-                v.as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| Refusal::code("invalid_request"))?,
-            ),
+            Some(v) => {
+                Some(v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| Refusal::code("invalid_request"))?)
+            }
         };
         match explicit {
             Some(name) => {
                 if let Some(slot) = reg.models.get(name) {
                     return Ok(Arc::clone(slot));
                 }
-                // Also allow matching exact model digest when unambiguous.
                 let mut matches = reg.models.values().filter(|s| s.model_digest == name);
                 if let Some(first) = matches.next() {
                     if matches.next().is_none() {
@@ -647,12 +436,7 @@ impl DeviceServer {
     }
 
     #[cfg(any(feature = "keepsake", feature = "qwen35"))]
-    fn insufficient_memory(
-        &self,
-        reg: &Registry,
-        asked: u64,
-        asked_pages: Option<usize>,
-    ) -> Refusal {
+    fn insufficient_memory(&self, reg: &Registry, asked: u64, asked_pages: Option<usize>) -> Refusal {
         let free = self.gpu_budget_bytes.saturating_sub(reg.used_bytes);
         let mut body = json!({
             "code": "insufficient_memory",
@@ -672,16 +456,36 @@ impl DeviceServer {
     }
 
     fn model_list(&self) -> Value {
-        let reg = self.registry.lock().unwrap();
-        let models: Vec<Value> = reg.models.values().map(|s| s.list_entry()).collect();
-        let stats = self.stats_locked(&reg);
+        let (models, stats) = self.models_and_stats();
         json!({"models": models, "stats": stats})
     }
 
+    // Check the file's lower bound before loading, then the measured footprint
+    // under the publication lock. Other loads may have consumed capacity meanwhile.
+    #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+    fn check_capacity(
+        &self,
+        reg: &Registry,
+        handle: Option<&str>,
+        bytes: u64,
+        pages: Option<usize>,
+        cap: Option<u64>,
+    ) -> std::result::Result<(), Refusal> {
+        if handle.is_some_and(|name| reg.models.contains_key(name)) {
+            return Err(Refusal::code("handle_exists"));
+        }
+        let over_pages = pages
+            .zip(self.device_budget.limit())
+            .is_some_and(|(asked, limit)| reg.reserved_pages.saturating_add(asked) > limit);
+        let free = self.gpu_budget_bytes.saturating_sub(reg.used_bytes);
+        if over_pages || bytes > free || cap.is_some_and(|limit| bytes > limit) {
+            return Err(self.insufficient_memory(reg, bytes, pages));
+        }
+        Ok(())
+    }
+
     fn model_load(&self, body: &Value, fd: Option<File>) -> std::result::Result<Value, Refusal> {
-        let obj = body
-            .as_object()
-            .ok_or_else(|| Refusal::code("invalid_request"))?;
+        let obj = body.as_object().ok_or_else(|| Refusal::code("invalid_request"))?;
         for key in obj.keys() {
             if !matches!(
                 key.as_str(),
@@ -719,21 +523,13 @@ impl DeviceServer {
         };
         let req_budget_bytes = match obj.get("gpu_budget_bytes") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(
-                v.as_u64()
-                    .ok_or_else(|| Refusal::code("invalid_request"))?,
-            ),
+            Some(v) => Some(v.as_u64().ok_or_else(|| Refusal::code("invalid_request"))?),
         };
         let backend = match obj.get("backend") {
             None | Some(Value::Null) => "auto",
-            Some(v) => v
-                .as_str()
-                .ok_or_else(|| Refusal::code("invalid_request"))?,
+            Some(v) => v.as_str().ok_or_else(|| Refusal::code("invalid_request"))?,
         };
-        // A request this build can never run (a name that is not a backend,
-        // `cuda`, `metal` without Metal) is refused before the descriptor is
-        // looked at. The keepsake refusal of `metal` below is reached only on
-        // builds that have Metal.
+        // Unsupported backends must refuse before inspecting the descriptor.
         let requested = RequestedBackend::parse(backend).map_err(backend_refusal)?;
         refuse_before_load(requested).map_err(backend_refusal)?;
         let req_encoding = match obj.get("input_encoding") {
@@ -747,20 +543,11 @@ impl DeviceServer {
         };
         let pins = obj.get("pins").cloned().unwrap_or(Value::Null);
         let file = fd.ok_or_else(|| Refusal::code("invalid_input"))?;
-        let file_len =
-            transport::check_model_fd(&file).map_err(|_| Refusal::code("invalid_input"))?;
+        let file_len = transport::check_model_fd(&file).map_err(|_| Refusal::code("invalid_input"))?;
 
         #[cfg(not(any(feature = "keepsake", feature = "qwen35")))]
         {
-            let _ = (
-                observe_only,
-                req_handle,
-                req_pages,
-                req_budget_bytes,
-                req_encoding,
-                pins,
-                file_len,
-            );
+            let _ = (observe_only, req_handle, req_pages, req_budget_bytes, req_encoding, pins, file_len);
             Err(Refusal::code("unsupported_encoding"))
         }
 
@@ -769,16 +556,14 @@ impl DeviceServer {
             let encoding = match req_encoding {
                 Some(e) => e,
                 None => {
-                    if pins.get("library_version").and_then(Value::as_str)
-                        == Some(identity::QWEN35_VERSION)
+                    if pins.get("library_version").and_then(Value::as_str) == Some(identity::QWEN35_VERSION)
                         || pins
                             .get("template")
                             .and_then(Value::as_str)
                             .is_some_and(|s| s.starts_with("mini:"))
                     {
                         CHAT_JSON
-                    } else if pins.get("library_version").and_then(Value::as_str)
-                        == Some("keepsake-f32/1")
+                    } else if pins.get("library_version").and_then(Value::as_str) == Some("keepsake-f32/1")
                         || pins.get("template").and_then(Value::as_str) == Some("none")
                     {
                         TEXT_JSON
@@ -799,23 +584,9 @@ impl DeviceServer {
                 }
             };
 
-            // Fail fast on handle collision or insufficient memory before heavy load.
             if !observe_only {
                 let reg = self.registry.lock().unwrap();
-                if let Some(ref h) = req_handle {
-                    if reg.models.contains_key(h) {
-                        return Err(Refusal::code("handle_exists"));
-                    }
-                }
-                if let (Some(req_p), Some(limit)) = (req_pages, self.device_budget.limit()) {
-                    if reg.reserved_pages.saturating_add(req_p) > limit {
-                        return Err(self.insufficient_memory(&reg, file_len, Some(req_p)));
-                    }
-                }
-                let free = self.gpu_budget_bytes.saturating_sub(reg.used_bytes);
-                if file_len > free || req_budget_bytes.is_some_and(|cap| file_len > cap) {
-                    return Err(self.insufficient_memory(&reg, file_len, req_pages));
-                }
+                self.check_capacity(&reg, req_handle.as_deref(), file_len, req_pages, req_budget_bytes)?;
             }
 
             let slot_budget = match req_pages {
@@ -823,7 +594,6 @@ impl DeviceServer {
                 None => Arc::clone(&self.device_budget),
             };
 
-            // Load, hash, and parse outside the registry mutex.
             let (engine, observed, execution, resident_bytes, input_encodings): (
                 LoadedEngine,
                 Value,
@@ -838,10 +608,8 @@ impl DeviceServer {
                             crate::execution::KEEPSAKE_CPU_ONLY.to_owned(),
                         )));
                     }
-                    let prefer_sha256 = pins
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.starts_with("sha256:"));
+                    let prefer_sha256 =
+                        pins.get("model").and_then(Value::as_str).is_some_and(|s| s.starts_with("sha256:"));
                     let ks = crate::keepsake::Keepsake::load_unverified(file, prefer_sha256)
                         .map_err(|_| Refusal::code("invalid_input"))?;
                     let obs = ks.observed().map_err(|_| Refusal::code("invalid_input"))?;
@@ -852,23 +620,20 @@ impl DeviceServer {
                 #[cfg(feature = "qwen35")]
                 CHAT_JSON => {
                     let (dev, prompt) =
-                        Qwen35::try_load_with_options(file, backend, self.packed_bytes_at_most)
-                            .map_err(|e| match e {
+                        Qwen35::try_load_with_options(file, backend, self.packed_bytes_at_most).map_err(
+                            |e| match e {
                                 LoadError::Backend(refusal) => backend_refusal(refusal),
                                 LoadError::Model(_) => Refusal::code("invalid_input"),
-                            })?;
-                    let obs = identity::observed(&dev, &prompt)
-                        .map_err(|_| Refusal::code("invalid_input"))?;
+                            },
+                        )?;
+                    let obs =
+                        identity::observed(&dev, &prompt).map_err(|_| Refusal::code("invalid_input"))?;
                     let execution = dev.execution();
                     let bytes = dev.resident_bytes();
                     let compat = session::compatibility(&obs, &dev);
                     let sessions = Mutex::new(Sessions::new(Arc::clone(&slot_budget), compat));
                     (
-                        LoadedEngine::Qwen35 {
-                            device: dev,
-                            prompt,
-                            sessions,
-                        },
+                        LoadedEngine::Qwen35 { device: dev, prompt, sessions },
                         obs,
                         execution,
                         bytes,
@@ -895,63 +660,27 @@ impl DeviceServer {
                 }));
             }
 
-            // Verify pins BEFORE publishing the handle into the registry.
             if !pins.is_object() {
-                drop(engine);
-                return Err(Refusal::with_body(json!({
-                    "code": "pin_mismatch",
-                    "message": "pin_mismatch",
-                    "detail": "missing pins object",
-                })));
+                return Err(Refusal::with_detail("pin_mismatch", "missing pins object"));
             }
-            if let Err(detail) = identity::verify(&pins, &observed) {
-                drop(engine);
-                return Err(Refusal::with_body(json!({
-                    "code": "pin_mismatch",
-                    "message": "pin_mismatch",
-                    "detail": detail,
-                })));
-            }
+            identity::verify(&pins, &observed)
+                .map_err(|detail| Refusal::with_detail("pin_mismatch", &detail))?;
 
-            let model_epoch = nonce().map_err(Refusal::from)?;
-            let mut id_with_epoch = observed;
-            id_with_epoch["backend_epoch"] = json!(model_epoch);
-            let worker = identity::make_worker(&id_with_epoch);
-            let model_digest = id_with_epoch["model"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
+            let model_epoch = nonce()?;
+            let mut identity = observed;
+            identity["backend_epoch"] = json!(model_epoch);
+            let worker = identity::make_worker(&identity);
+            let model_digest = identity["model"].as_str().unwrap_or_default().to_owned();
             let handle = req_handle.unwrap_or_else(|| format!("m-{}", &model_epoch[..12]));
-
             let mut reg = self.registry.lock().unwrap();
-            if reg.models.contains_key(&handle) {
-                drop(reg);
-                drop(engine);
-                return Err(Refusal::code("handle_exists"));
-            }
-            if let (Some(req_p), Some(limit)) = (req_pages, self.device_budget.limit()) {
-                if reg.reserved_pages.saturating_add(req_p) > limit {
-                    let refusal = self.insufficient_memory(&reg, resident_bytes, Some(req_p));
-                    drop(reg);
-                    drop(engine);
-                    return Err(refusal);
-                }
-            }
-            let free = self.gpu_budget_bytes.saturating_sub(reg.used_bytes);
-            if resident_bytes > free || req_budget_bytes.is_some_and(|cap| resident_bytes > cap) {
-                let refusal = self.insufficient_memory(&reg, resident_bytes, req_pages);
-                drop(reg);
-                drop(engine);
-                return Err(refusal);
-            }
-
+            self.check_capacity(&reg, Some(&handle), resident_bytes, req_pages, req_budget_bytes)?;
             let slot = Arc::new(ModelSlot {
                 handle: handle.clone(),
-                model_digest: model_digest.clone(),
-                input_encodings: input_encodings.clone(),
-                identity: id_with_epoch.clone(),
-                execution: execution.clone(),
-                worker: worker.clone(),
+                model_digest,
+                input_encodings,
+                identity,
+                execution,
+                worker,
                 engine,
                 resident_bytes,
                 reserved_pages: req_pages.unwrap_or(0),
@@ -964,27 +693,23 @@ impl DeviceServer {
             });
             reg.used_bytes = reg.used_bytes.saturating_add(resident_bytes);
             reg.reserved_pages = reg.reserved_pages.saturating_add(req_pages.unwrap_or(0));
-            reg.models.insert(handle.clone(), slot);
-            let stats = self.stats_locked(&reg);
-            drop(reg);
-
-            Ok(json!({
+            let mut reply = json!({
                 "handle": handle,
-                "model": model_digest,
-                "input_encodings": input_encodings,
-                "identity": id_with_epoch,
-                "execution": execution,
-                "worker": worker,
+                "model": slot.model_digest,
+                "input_encodings": slot.input_encodings,
+                "identity": slot.identity,
+                "execution": slot.execution,
+                "worker": slot.worker,
                 "gpu_bytes": resident_bytes,
-                "stats": stats,
-            }))
+            });
+            reg.models.insert(handle, slot);
+            reply["stats"] = self.stats_locked(&reg);
+            Ok(reply)
         }
     }
 
     fn model_unload(&self, body: &Value) -> std::result::Result<Value, Refusal> {
-        let obj = body
-            .as_object()
-            .ok_or_else(|| Refusal::code("invalid_request"))?;
+        let obj = body.as_object().ok_or_else(|| Refusal::code("invalid_request"))?;
         for key in obj.keys() {
             if !matches!(key.as_str(), "handle" | "force") {
                 return Err(Refusal::code("invalid_request"));
@@ -1057,17 +782,11 @@ impl DeviceServer {
     fn dispatch_index(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
-        f: Frame,
+        f: &Frame,
         files: Vec<File>,
     ) -> std::result::Result<(), Refusal> {
         let op = f.op.as_str();
         let id = f.request_id;
-        if f.epoch.as_ref() != Some(&self.epoch) {
-            return Err(Refusal::code("epoch_mismatch"));
-        }
-        if !files.is_empty() && !index_wire::carries_index_files(op) {
-            return Err(Refusal::code("invalid_input"));
-        }
         let reply = match op {
             "index.stage" => self.index.stage(&f.body, files)?,
             "index.attach" => self.index.attach(&f.body, files)?,
@@ -1092,163 +811,83 @@ impl DeviceServer {
     fn dispatch(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
-        path: &Path,
-        f: Frame,
+        f: &Frame,
         fd: Option<File>,
     ) -> std::result::Result<(), Refusal> {
         let op = f.op.as_str();
-        let id = f.request_id;
-        let needs_epoch = matches!(
-            op,
-            "generate" | "eval.run" | "model.load" | "model.unload" | "model.list"
-        ) || op.starts_with("session.");
-        if needs_epoch && f.epoch.as_ref() != Some(&self.epoch) {
-            return Err(Refusal::code("epoch_mismatch"));
-        }
-        let allows_fd = matches!(
-            op,
-            "generate"
-                | "eval.run"
-                | "model.load"
-                | "session.generate"
-                | "session.fork"
-                | "session.append"
-                | "session.import"
-        );
-        if fd.is_some() && !allows_fd {
-            return Err(Refusal::code("invalid_input"));
-        }
-
-        match op {
-            "hello" => peer.reply(op, id, self.hello()).map_err(Refusal::from),
-            "stats" => peer.reply(op, id, self.stats()).map_err(Refusal::from),
-            "cancel" => peer.cancel(id).map_err(Refusal::from),
-            "drain" => {
-                self.scheduler.drain();
-                peer.reply("drained", id, json!({"drained": true}))
-                    .map_err(Refusal::from)
-            }
-            "shutdown" => {
-                peer.reply("shutdown", id, json!({}))
-                    .map_err(Refusal::from)?;
-                self.stop.store(true, Ordering::Release);
-                let _ = UnixStream::connect(path);
-                Ok(())
-            }
-            "model.load" => {
-                let reply = self.model_load(&f.body, fd)?;
-                peer.reply(op, id, reply).map_err(Refusal::from)
-            }
-            "model.unload" => {
-                let reply = self.model_unload(&f.body)?;
-                peer.reply(op, id, reply).map_err(Refusal::from)
-            }
-            "model.list" => peer.reply(op, id, self.model_list()).map_err(Refusal::from),
-            "eval.run" if exact_memory_wire::binding_in(&f.body).is_some() => Err(exact_memory_wire::not_served(
-                op,
-                "an evaluation reads no index in this cut; the mode runs in generate and session.generate",
+        let reply = match op {
+            "hello" => self.hello(),
+            "stats" => self.stats(),
+            "model.load" => self.model_load(&f.body, fd)?,
+            "model.unload" => self.model_unload(&f.body)?,
+            "model.list" => self.model_list(),
+            "eval.run" if exact_memory_wire::binding_in(&f.body).is_some() => return Err(exact_memory_wire::not_served(
+                op, "an evaluation reads no index in this cut; the mode runs in generate and session.generate",
             )),
-            "eval.run" => self.start_eval(peer, path, &f, fd),
-            "generate" | "session.generate" => self.start_generate(peer, &f, fd),
+            #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+            "eval.run" => return self.start_eval(peer, f, fd),
+            #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+            "generate" | "session.generate" => return self.start_generate(peer, f, fd),
+            #[cfg(not(any(feature = "keepsake", feature = "qwen35")))]
+            "eval.run" | "generate" | "session.generate" => {
+                self.resolve_model(&f.body)?;
+                return Err(Refusal::code("unsupported_encoding"));
+            }
             #[cfg(feature = "qwen35")]
-            _ if session::OPS.contains(&op) => self.handle_session(peer, path, &f, fd),
-            _ => Err(Refusal::code("unknown_op")),
-        }
-    }
-
-    #[cfg(not(any(feature = "keepsake", feature = "qwen35")))]
-    fn start_eval(
-        self: &Arc<Self>,
-        _peer: &Arc<Peer>,
-        _path: &Path,
-        f: &Frame,
-        _fd: Option<File>,
-    ) -> std::result::Result<(), Refusal> {
-        let _ = self.resolve_model(&f.body)?;
-        Err(Refusal::code("unsupported_encoding"))
+            _ if session::OPS.contains(&op) => return self.handle_session(peer, f, fd),
+            _ => return Err(Refusal::code("unknown_op")),
+        };
+        peer.reply(op, f.request_id, reply).map_err(Into::into)
     }
 
     #[cfg(any(feature = "keepsake", feature = "qwen35"))]
     fn start_eval(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
-        path: &Path,
         f: &Frame,
         fd: Option<File>,
     ) -> std::result::Result<(), Refusal> {
         let id = f.request_id;
         let slot = self.resolve_model(&f.body)?;
         let guard = ActiveGuard::enter(slot)?;
-        let logits_spec = eval::parse_logits_spec(&f.body).map_err(Refusal::from)?;
-        let eval_bytes = read_input(&f.body, fd, EVAL_JSON, usize::MAX)?;
-        let work = Work::read(&f.body).map_err(Refusal::from)?;
-        let prepared = match &guard.slot().engine {
+        let logits_spec = eval::parse_logits_spec(&f.body)?;
+        let eval_bytes = input(&f.body, fd, EVAL_JSON, usize::MAX)?;
+        let work = Work::read(&f.body)?;
+        let prepared = match &guard.slot.engine {
             #[cfg(feature = "keepsake")]
             LoadedEngine::Keepsake(ks) => {
-                eval::prepare_eval(ks, &guard.slot().budget, TEXT_JSON, &eval_bytes, logits_spec)
-                    .map_err(Refusal::from)?
+                eval::prepare_eval(ks, &guard.slot.budget, TEXT_JSON, &eval_bytes, logits_spec)?
             }
             #[cfg(feature = "qwen35")]
             LoadedEngine::Qwen35 { device, prompt, .. } => eval::prepare_eval(
                 &(device, prompt),
-                &guard.slot().budget,
+                &guard.slot.budget,
                 CHAT_JSON,
                 &eval_bytes,
                 logits_spec,
-            )
-            .map_err(Refusal::from)?,
+            )?,
         };
 
-        let mut ticket = self.scheduler.accept(work).map_err(Refusal::from)?;
-        peer.register_call(id).map_err(Refusal::from)?;
-        if let Err(e) = peer.event(
-            "accepted",
-            id,
-            json!({"epoch": self.epoch, "scheduling": ticket.work.receipt()}),
-        ) {
-            peer.remove_call(id);
-            return Err(Refusal::from(e));
-        }
-
+        let mut call = peer.register(id, work)?;
+        call.accepted()?;
         let server = Arc::clone(self);
-        let peer = Arc::clone(peer);
-        let sock_path = path.to_path_buf();
         let queued = Instant::now();
         thread::spawn(move || {
-            let guard = guard;
-            ticket.admit();
-            let queue_us = queued.elapsed().as_micros();
-            if peer.cancelled(id) || guard.cancelled() {
-                peer.mark_cancelled(id);
-                drop(guard);
-                peer.finish(id, Value::Null);
-                return;
+            let wait = call.admit(queued);
+            if guard.activity.cancelled() {
+                call.mark_cancelled();
             }
-            if peer
-                .event(
-                    "admitted",
-                    id,
-                    json!({"queue_wait_us": queue_us, "round": ticket.id, "stats": server.stats()}),
-                )
-                .is_err()
-            {
+            if call.cancelled() || call.admitted(wait, server.stats()).is_err() {
                 drop(guard);
-                peer.finish(id, Value::Null);
-                return;
+                return call.finish(Value::Null);
             }
-            let cancelled = || peer.cancelled(id) || guard.cancelled();
-            let slot = guard.slot();
+            let cancelled = || call.cancelled() || guard.activity.cancelled();
+            let slot = &guard.slot;
             let exec_res = match &slot.engine {
                 #[cfg(feature = "keepsake")]
-                LoadedEngine::Keepsake(ks) => eval::execute_eval(
-                    ks,
-                    &slot.budget,
-                    id,
-                    &slot.handle,
-                    &slot.worker,
-                    prepared,
-                    &cancelled,
-                ),
+                LoadedEngine::Keepsake(ks) => {
+                    eval::execute_eval(ks, &slot.budget, id, &slot.handle, &slot.worker, prepared, &cancelled)
+                }
                 #[cfg(feature = "qwen35")]
                 LoadedEngine::Qwen35 { device, prompt, .. } => {
                     let _prefill = slot.prefill.lock().unwrap();
@@ -1263,69 +902,13 @@ impl DeviceServer {
                     )
                 }
             };
-            let was_cancelled = peer.cancelled(id) || guard.cancelled();
+            if guard.activity.cancelled() {
+                call.mark_cancelled();
+            }
             drop(guard);
-            if was_cancelled {
-                peer.mark_cancelled(id);
-                peer.finish(id, Value::Null);
-                return;
-            }
-            match exec_res {
-                Ok(mut out) => {
-                    out.body["stats"] = server.stats();
-                    out.body["scheduling"] = ticket.work.receipt();
-                    let file = match out.full_logits {
-                        Some(ref bytes) => {
-                            let dir = match private_dir(&sock_path) {
-                                Ok(d) => d,
-                                Err(e) => {
-                                    peer.finish(
-                                        id,
-                                        json!({"outcome":"error","error":{"type":"server_error","message":e},"stats":server.stats()}),
-                                    );
-                                    return;
-                                }
-                            };
-                            match transport::region(dir, bytes) {
-                                Ok(f) => Some(f),
-                                Err(e) => {
-                                    peer.finish(
-                                        id,
-                                        json!({"outcome":"error","error":{"type":"server_error","message":e},"stats":server.stats()}),
-                                    );
-                                    return;
-                                }
-                            }
-                        }
-                        None => None,
-                    };
-                    peer.finish_with_fd(id, out.body, file.as_ref());
-                }
-                Err(e) => {
-                    peer.finish(
-                        id,
-                        json!({
-                            "outcome": "error",
-                            "error": {"type": "invalid_request_error", "message": e},
-                            "stats": server.stats(),
-                            "scheduling": ticket.work.receipt(),
-                        }),
-                    );
-                }
-            }
+            call.finish_eval(exec_res, || server.stats());
         });
         Ok(())
-    }
-
-    #[cfg(not(any(feature = "keepsake", feature = "qwen35")))]
-    fn start_generate(
-        self: &Arc<Self>,
-        _peer: &Arc<Peer>,
-        f: &Frame,
-        _fd: Option<File>,
-    ) -> std::result::Result<(), Refusal> {
-        let _ = self.resolve_model(&f.body)?;
-        Err(Refusal::code("unsupported_encoding"))
     }
 
     #[cfg(any(feature = "keepsake", feature = "qwen35"))]
@@ -1337,7 +920,7 @@ impl DeviceServer {
     ) -> std::result::Result<(), Refusal> {
         let slot = self.resolve_model(&f.body)?;
         let guard = ActiveGuard::enter(slot)?;
-        match &guard.slot().engine {
+        match &guard.slot.engine {
             #[cfg(feature = "keepsake")]
             LoadedEngine::Keepsake(_) => {
                 if f.op != "generate" {
@@ -1360,138 +943,52 @@ impl DeviceServer {
     ) -> std::result::Result<(), Refusal> {
         let start = Instant::now();
         let id = f.request_id;
-        let slot = guard.slot();
+        let slot = &guard.slot;
         #[allow(irrefutable_let_patterns)]
-        let LoadedEngine::Keepsake(ks) = &slot.engine else {
+        let LoadedEngine::Keepsake(ks) = &slot.engine
+        else {
             unreachable!()
         };
-        let bytes = read_input(&f.body, fd, TEXT_JSON, slot.region_limit(12))?;
-        let stream = flag(f.body.get("stream"))?;
-        if f.body.get("n").is_some() {
-            return Err(Refusal::code("invalid_request"));
-        }
-        let work = Work::read(&f.body).map_err(Refusal::from)?;
-        let request = ks
-            .prepare_for(&bytes, f.body.get("params"), &slot.budget, Some(&slot.handle))
-            .map_err(Refusal::from)?;
-        // The round's read starts before the call is accepted, so that a vault without an active generation
-        // is refused before any token (answer 20 F).
-        let mut memory = match exact_memory_wire::binding_in(&f.body) {
-            None => None,
-            Some(value) => {
-                let binding = exact_memory_wire::parse_binding(value)?;
-                let vocab = slot.memory_vocab()?;
-                Some(exact_memory_wire::begin_sessionless(&self.index, binding, vocab)?)
-            }
-        };
-        let mut ticket = self.scheduler.accept(work).map_err(Refusal::from)?;
-        peer.register_call(id).map_err(Refusal::from)?;
+        let (request, work) =
+            TextRequest::read(f, fd, ks, &slot.budget, slot.region_limit(12), Some(&slot.handle))?;
+        // A missing generation must refuse before the first token.
+        let mut memory = self.sessionless_memory(slot, f)?;
+        let mut call = peer.register(id, work)?;
         let server = Arc::clone(self);
-        let peer = Arc::clone(peer);
         thread::spawn(move || {
-            let guard = guard;
-            ticket.admit();
-            let queue_us = start.elapsed().as_micros();
-            let slot = guard.slot();
+            let slot = &guard.slot;
             #[allow(irrefutable_let_patterns)]
-            let LoadedEngine::Keepsake(ks) = &slot.engine else {
+            let LoadedEngine::Keepsake(ks) = &slot.engine
+            else {
                 unreachable!()
             };
-            let round_cancel = memory.as_ref().map(MemoryRound::cancel_signal);
-            let cancelled = || {
-                peer.cancelled(id) || guard.cancelled() || round_cancel.as_ref().is_some_and(RoundCancel::is_set)
-            };
-            let mut mixer = memory.as_mut().map(|round| round.mixer(ks.text_encoder()));
-            let res = ks.complete_with(request, start, cancelled, mixer.as_mut().map(|m| m as &mut dyn TokenMix));
-            drop(mixer);
-            let worker_obj = slot.worker.clone();
-            let handle = slot.handle.clone();
-            let was_cancelled = peer.cancelled(id) || guard.cancelled();
+            let output = request.run(&mut call, start, ks, memory.as_mut(), || guard.activity.cancelled());
+            let worker = slot.worker.clone();
+            let handle = json!(slot.handle);
+            if guard.activity.cancelled() {
+                call.mark_cancelled();
+            }
             drop(guard);
-            if was_cancelled {
-                peer.mark_cancelled(id);
-                peer.finish(id, Value::Null);
-                return;
+            if call.cancelled() {
+                return call.finish(Value::Null);
             }
-            // The round's read ends after its reply, so that a detach that waits for it answers after it.
-            let memory = memory;
-            match res {
-                Ok(run) => {
-                    let publish = (|| -> Result<()> {
-                        peer.event(
-                            "accepted",
-                            id,
-                            json!({"epoch": server.epoch, "scheduling": ticket.work.receipt()}),
-                        )?;
-                        peer.event(
-                            "admitted",
-                            id,
-                            json!({"queue_wait_us": queue_us, "round": ticket.id, "stats": server.stats()}),
-                        )?;
-                        peer.event(
-                            "first_token",
-                            id,
-                            json!({"phase": "content", "ttft_us": run.first_us}),
-                        )?;
-                        if stream {
-                            for piece in &run.pieces {
-                                if !piece.is_empty() {
-                                    peer.event(
-                                        "token",
-                                        id,
-                                        json!({"phase": "content", "text": piece}),
-                                    )?;
-                                }
-                            }
-                        }
-                        let n = run.ids.len();
-                        let p = run.prompt.len();
-                        let mut body = json!({
-                            "outcome": "done",
-                            "model": handle,
-                            "message": {"role": "assistant", "content": run.pieces.concat()},
-                            "finish_reason": run.end,
-                            "usage": {
-                                "prompt_tokens": p,
-                                "completion_tokens": n,
-                                "total_tokens": p + n,
-                                "inference_calls": [{
-                                    "worker": worker_obj,
-                                    "output_tokens": n,
-                                    "end_reason": run.end,
-                                    "ttft_us": run.first_us,
-                                }],
-                            },
-                            "timings": {
-                                "prompt_n": p,
-                                "predicted_n": n,
-                                "admission_wait_ms": queue_us as f64 / 1000.0,
-                            },
-                            "stats": server.stats(),
-                            "scheduling": ticket.work.receipt(),
-                        });
-                        if run.exact {
-                            body["token_ids"] = json!(run.ids);
-                            body["prompt_ids_sha256"] = json!(crate::ids_sha256(&run.prompt));
-                        }
-                        if let Some(memory) = &memory {
-                            body[BINDING] = memory.turn_record();
-                        }
-                        peer.finish(id, body);
-                        Ok(())
-                    })();
-                    if publish.is_err() {
-                        peer.finish(id, Value::Null);
-                    }
-                }
-                Err(_) => match memory.as_ref().and_then(MemoryRound::stopped) {
-                    Some(refusal) => peer.refuse_call(id, &refusal),
-                    None => peer.refuse_or_cancel(id, "invalid_input"),
-                },
-            }
+            output.publish(call, &worker, &handle, memory.as_ref(), || server.stats());
+            // A waiting detach must reply after the round's own terminal.
             drop(memory);
         });
         Ok(())
+    }
+
+    #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+    fn sessionless_memory(
+        &self,
+        slot: &ModelSlot,
+        f: &Frame,
+    ) -> std::result::Result<Option<MemoryRound>, Refusal> {
+        let Some(value) = exact_memory_wire::binding_in(&f.body) else { return Ok(None) };
+        let binding = exact_memory_wire::parse_binding(value)?;
+        let vocab = slot.memory_vocab()?;
+        exact_memory_wire::begin_sessionless(&self.index, binding, vocab).map(Some)
     }
 
     #[cfg(feature = "qwen35")]
@@ -1502,139 +999,68 @@ impl DeviceServer {
         fd: Option<File>,
         guard: ActiveGuard,
     ) -> std::result::Result<(), Refusal> {
-        let id = f.request_id;
-        let slot = guard.slot();
-        if f.body["input"]["encoding"] == TEXT_JSON {
-            return Err(Refusal::code("unsupported_encoding"));
-        }
+        let slot = &guard.slot;
         #[allow(irrefutable_let_patterns)]
-        let LoadedEngine::Qwen35 {
-            device, sessions, ..
-        } = &slot.engine
+        let LoadedEngine::Qwen35 { device, sessions, .. } = &slot.engine
         else {
             unreachable!()
         };
-        let params = f.body.get("params").cloned().unwrap_or_else(|| json!({}));
-        let model_ok = params["model"].is_null()
-            || params["model"] == device.model_id()
-            || params["model"] == slot.handle.as_str()
-            || params["model"] == slot.model_digest.as_str();
-        if !params.is_object()
-            || [
-                "messages",
-                "tools",
-                "work_class",
-                "priority",
-                "deadline",
-                "admission",
-            ]
-            .iter()
-            .any(|k| params.get(*k).is_some())
-            || (!params["temperature"].is_null() && params["temperature"].as_f64() != Some(0.0))
-            || !model_ok
-        {
-            return Err(Refusal::code("invalid_request"));
-        }
-        let max = match params.get("max_tokens") {
-            None => 1usize,
-            Some(n) => n
-                .as_u64()
-                .and_then(|x| usize::try_from(x).ok())
-                .filter(|&x| x > 0)
-                .ok_or_else(|| Refusal::code("invalid_request"))?,
-        };
-        let stream = flag(f.body.get("stream"))?;
-        let exact = flag(params.get("return_token_ids"))?;
-        let work = Work::read(&f.body).map_err(Refusal::from)?;
-        let per_token = device.state_bytes_per_token().saturating_add(8);
-        let conversation = parse_chat(&read_input(
-            &f.body,
-            fd,
-            CHAT_JSON,
-            slot.region_limit(per_token),
-        )?)?;
+        let limit = slot.region_limit(device.state_bytes_per_token().saturating_add(8));
+        let names = [device.model_id(), &slot.handle, &slot.model_digest];
+        let (request, work) = ChatRequest::read(f, fd, limit, &names)?;
         let mut memory = self.qwen_memory_round(slot, sessions, f)?;
-        let accepted = Instant::now();
-        let mut ticket = self.scheduler.accept(work).map_err(Refusal::from)?;
-        let branch = {
-            peer.register_call(id).map_err(Refusal::from)?;
-            if f.op == "session.generate" {
-                let claimed = sessions.lock().unwrap().claim(&f.body["session"]);
-                match claimed {
-                    Ok(b) => {
-                        if let Some(memory) = &memory {
-                            sessions
-                                .lock()
-                                .unwrap()
-                                .set_binding_params(&f.body["session"], memory.params().clone());
-                        }
-                        Some(b)
-                    }
-                    Err(e) => {
-                        peer.remove_call(id);
-                        return Err(Refusal::from(e));
-                    }
-                }
-            } else {
-                None
+        let mut call = peer.register(f.request_id, work)?;
+        let branch = if f.op == "session.generate" {
+            let mut sessions = sessions.lock().unwrap();
+            let branch = sessions.claim(&f.body["session"])?;
+            if let Some(round) = &memory {
+                sessions.set_binding_params(&f.body["session"], round.params().clone());
             }
+            Some(branch)
+        } else {
+            None
         };
-        if let Err(e) = peer.event(
-            "accepted",
-            id,
-            json!({"epoch": self.epoch, "scheduling": ticket.work.receipt()}),
-        ) {
-            peer.remove_call(id);
-            return Err(Refusal::from(e));
-        }
+        call.accepted()?;
 
         let server = Arc::clone(self);
-        let peer = Arc::clone(peer);
         thread::spawn(move || {
-            let guard = guard;
-            let result = server.run_qwen_generate(
-                &peer,
-                &guard,
-                &mut ticket,
-                id,
-                accepted,
-                conversation,
-                params,
-                stream,
-                exact,
-                max,
+            let slot = &guard.slot;
+            #[allow(irrefutable_let_patterns)]
+            let LoadedEngine::Qwen35 { device, prompt, .. } = &slot.engine
+            else {
+                unreachable!()
+            };
+            let model = ChatModel {
+                device,
+                prompt,
+                budget: &slot.budget,
+                prefill: &slot.prefill,
+                worker: &slot.worker,
+                name: &slot.handle,
+            };
+            let result = request.run(
+                &mut call,
+                model,
                 branch.as_ref(),
                 memory.as_mut(),
+                || guard.activity.cancelled(),
+                || server.stats(),
             );
-            let mut body = match (result, &memory) {
-                (Ok(mut body), Some(memory)) => {
-                    body[BINDING] = memory.turn_record();
-                    body
+            call.finish_chat(result, memory.as_ref(), |call| {
+                if branch.as_ref().is_some_and(Branch::cancelled) || guard.activity.cancelled() {
+                    call.mark_cancelled();
                 }
-                (Ok(body), None) => body,
-                (Err(e), memory) => match memory.as_ref().and_then(|m| Some((m, m.stopped()?))) {
-                    Some((memory, refusal)) => memory.failed_body(&refusal),
-                    None => json!({"outcome":"error","error":{"type":"invalid_request_error","message":e}}),
-                },
-            };
-            if branch.as_ref().is_some_and(Branch::cancelled) || guard.cancelled() {
-                peer.mark_cancelled(id);
-            }
-            drop(branch);
-            drop(guard);
-            body["stats"] = server.stats();
-            body["scheduling"] = ticket.work.receipt();
-            peer.finish(id, body);
-            // The round's read ends after its reply, so that a detach that waits for it answers after it.
+                drop(branch);
+                drop(guard);
+                server.stats()
+            });
             drop(memory);
         });
         Ok(())
     }
 
-    /// The exact memory's round of a Qwen3.5 request, started before the call is accepted (answer 20 F):
-    /// a sessionless `generate` carries its whole binding; a `session.generate` of a bound session reads its
-    /// session's binding with the update the request carries. A request without a binding, of a session
-    /// without one, runs as before. An error in the session's own fields is left to the claim, as before.
+    /// A bound session uses its held grant plus the request's parameter update.
+    /// Errors in the session fields are left to the claim.
     #[cfg(feature = "qwen35")]
     fn qwen_memory_round(
         &self,
@@ -1642,13 +1068,10 @@ impl DeviceServer {
         sessions: &Mutex<Sessions<QwenCache>>,
         f: &Frame,
     ) -> std::result::Result<Option<MemoryRound>, Refusal> {
-        let update = exact_memory_wire::binding_in(&f.body);
         if f.op != "session.generate" {
-            let Some(value) = update else { return Ok(None) };
-            let binding = exact_memory_wire::parse_binding(value)?;
-            let vocab = slot.memory_vocab()?;
-            return exact_memory_wire::begin_sessionless(&self.index, binding, vocab).map(Some);
+            return self.sessionless_memory(slot, f);
         }
+        let update = exact_memory_wire::binding_in(&f.body);
         let bound = match sessions.lock().unwrap().binding_of(&f.body["session"]) {
             Ok(Some(_)) => true,
             Ok(None) if update.is_some() => return Err(exact_memory_wire::unbound_session()),
@@ -1668,133 +1091,9 @@ impl DeviceServer {
     }
 
     #[cfg(feature = "qwen35")]
-    #[allow(clippy::too_many_arguments)]
-    fn run_qwen_generate(
-        &self,
-        peer: &Peer,
-        guard: &ActiveGuard,
-        ticket: &mut Ticket,
-        id: u64,
-        accepted: Instant,
-        conversation: Value,
-        params: Value,
-        stream: bool,
-        exact: bool,
-        max: usize,
-        branch: Option<&Branch<QwenCache>>,
-        mut memory: Option<&mut MemoryRound>,
-    ) -> Result<Value> {
-        let slot = guard.slot();
-        #[allow(irrefutable_let_patterns)]
-        let LoadedEngine::Qwen35 { device, prompt, .. } = &slot.engine else {
-            unreachable!()
-        };
-        let queued = Instant::now();
-        ticket.admit();
-        let admission = queued.elapsed();
-        if peer.cancelled(id) || guard.cancelled() || branch.is_some_and(Branch::cancelled) {
-            return Err("cancelled".into());
-        }
-        let (_, prompt_ids) = prompt.prepare(&conversation, &params, true)?;
-        if prompt_ids.is_empty() {
-            return Err("empty prompt".into());
-        }
-        let _pages = slot
-            .budget
-            .reserve(prompt_ids.len().checked_add(max).ok_or("context overflow")?)
-            .map_err(|_| "cache page budget exceeded")?;
-        let (mut cache, prefix) = match branch {
-            Some(b) => b.attach(&prompt_ids),
-            None => (QwenCache::default(), 0),
-        };
-        peer.event(
-            "admitted",
-            id,
-            json!({"queue_wait_us": admission.as_micros(), "round": ticket.id, "stats": self.stats()}),
-        )?;
-        let mut first = None;
-        let enqueued = Instant::now();
-        let prefill = slot.prefill.lock().unwrap();
-        let engine_wait = enqueued.elapsed();
-        device.ingest(&mut cache, &prompt_ids[prefix..])?;
-        drop(prefill);
-        // The cursor is built again at each round from the round's prompt ids (a table read per id; the
-        // text is never encoded again), then grows by one entry a pick.
-        let round_cancel = memory.as_deref().map(MemoryRound::cancel_signal);
-        let mut mixer = memory.as_deref_mut().map(|round| round.mixer(prompt));
-        if let Some(mixer) = mixer.as_mut() {
-            prompt_ids.iter().try_for_each(|&id| mixer.commit(id))?;
-        }
-        let mut decoder = prompt.stream_decoder(true);
-        let mut emit = |text: String| -> Result<()> {
-            if text.is_empty() {
-                return Ok(());
-            }
-            if stream {
-                peer.event("token", id, json!({"phase": "content", "text": text}))?;
-            }
-            Ok(())
-        };
-        let mix = mixer.as_mut().map(|m| m as &mut dyn TokenMix);
-        let run = complete_mixed(device, cache, max, mix, |token| {
-            if peer.cancelled(id)
-                || guard.cancelled()
-                || branch.is_some_and(Branch::cancelled)
-                || round_cancel.as_ref().is_some_and(RoundCancel::is_set)
-            {
-                return Err("cancelled".into());
-            }
-            let text = decoder.push(token)?;
-            if first.is_none() {
-                let us = accepted.elapsed().as_micros();
-                first = Some(us);
-                peer.event("first_token", id, json!({"phase": "content", "ttft_us": us}))?;
-            }
-            emit(text)
-        })?;
-        emit(decoder.finish()?)?;
-        let final_content = prompt.decode(&run.ids(), true)?;
-        let n = run.trace.picks.len();
-        let timings = json!({
-            "prompt_n": prompt_ids.len(),
-            "predicted_n": n,
-            "admission_wait_ms": admission.as_secs_f64() * 1000.0,
-            "enqueue_wait_ms": engine_wait.as_secs_f64() * 1000.0,
-        });
-        let stopped = run.trace.picks.last().is_some_and(|p| device.is_stop(p.id));
-        let reason = if stopped { "stop" } else { "length" };
-        let mut receipt = json!({"worker": slot.worker, "output_tokens": n, "end_reason": reason});
-        if let Some(us) = first.filter(|us| *us > 0) {
-            receipt["ttft_us"] = json!(us);
-        }
-        let usage = json!({
-            "prompt_tokens": prompt_ids.len(),
-            "completion_tokens": n,
-            "total_tokens": prompt_ids.len() + n,
-            "inference_calls": [receipt],
-        });
-        let mut result = json!({
-            "outcome": "done",
-            "model": slot.handle,
-            "message": {"role": "assistant", "content": final_content},
-            "finish_reason": reason,
-            "usage": usage,
-            "timings": timings,
-        });
-        if exact {
-            result["token_ids"] = json!(run.ids());
-            result["top_two_gaps"] =
-                json!(run.trace.picks.iter().map(|p| p.margin).collect::<Vec<_>>());
-            result["prompt_ids_sha256"] = json!(ids_sha256(&prompt_ids));
-        }
-        Ok(result)
-    }
-
-    #[cfg(feature = "qwen35")]
     fn handle_session(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
-        path: &Path,
         f: &Frame,
         fd: Option<File>,
     ) -> std::result::Result<(), Refusal> {
@@ -1802,44 +1101,23 @@ impl DeviceServer {
         let id = f.request_id;
         let slot = self.resolve_model(&f.body)?;
         let guard = ActiveGuard::enter(slot)?;
-        let slot_ref = guard.slot();
+        let slot_ref = &guard.slot;
         #[allow(irrefutable_let_patterns)]
-        let LoadedEngine::Qwen35 {
-            device,
-            prompt,
-            sessions,
-        } = &slot_ref.engine
+        let LoadedEngine::Qwen35 { device, prompt, sessions } = &slot_ref.engine
         else {
             return Err(Refusal::code("unknown_op"));
         };
-        let mut ticket =
-            if matches!(op, "session.export" | "session.import" | "session.suffix_commit") {
-                Some(
-                    self.scheduler
-                        .accept(Work::read(&f.body).map_err(Refusal::from)?)
-                        .map_err(Refusal::from)?,
-                )
-            } else {
-                None
-            };
-        if let Some(t) = ticket.as_mut() {
-            t.admit();
-        }
+        let _ticket = peer.session_ticket(f)?;
         if op == "session.create" {
             if let Some(value) = exact_memory_wire::binding_in(&f.body) {
-                // The binding is checked and opened before the session exists: the mode, its params, the
-                // model's table, the generation and N2 (answer 29).
+                // A failed grant or missing vocabulary must never leave an open session.
                 let request = exact_memory_wire::parse_binding(value)?;
                 slot_ref.memory_vocab()?;
                 let binding = SessionBinding::open(&self.index, request)?;
-                let mut reply = sessions
-                    .lock()
-                    .unwrap()
-                    .create_bound(&f.body, binding)
-                    .map_err(Refusal::from)?;
+                let mut reply = sessions.lock().unwrap().create_bound(&f.body, binding)?;
                 drop(guard);
                 reply.body["stats"] = self.stats();
-                return peer.write(Frame::new(op, id, reply.body), None).map_err(Refusal::from);
+                return peer.reply(op, id, reply.body).map_err(Into::into);
             }
         }
         // `session.import` takes the host's grant again (a snapshot carries no binding): checked and opened
@@ -1867,20 +1145,8 @@ impl DeviceServer {
             _ => None,
         };
         let limit = slot_ref.region_limit(device.state_bytes_per_token().saturating_add(8));
-        let mut conversation = Value::Null;
-        let mut snapshot = Vec::new();
-        match op {
-            "session.append" | "session.fork" => {
-                conversation = parse_chat(&read_input(&f.body, fd, CHAT_JSON, limit)?)?;
-            }
-            "session.import" => snapshot = read_input(&f.body, fd, SNAPSHOT_V1, limit)?,
-            _ => (),
-        }
-        let mut reply = sessions
-            .lock()
-            .unwrap()
-            .op(device, prompt, op, &f.body, &conversation, &snapshot)
-            .map_err(Refusal::from)?;
+        let (conversation, snapshot) = session_input(f, fd, limit)?;
+        let mut reply = sessions.lock().unwrap().op(device, prompt, op, &f.body, &conversation, &snapshot)?;
         if matches!(op, "session.fork" | "session.import") {
             let mut sessions = sessions.lock().unwrap();
             if let Some(binding) = imported {
@@ -1896,20 +1162,11 @@ impl DeviceServer {
                 reply.body[BINDING] = held.echo();
             }
         }
-        reply.wait_for_release();
-        let file = if let Some(bytes) = reply.bytes {
-            reply.body["output"]["buffer_id"] = json!(id);
-            Some(
-                transport::region(private_dir(path).map_err(Refusal::from)?, &bytes)
-                    .map_err(|_| Refusal::code("snapshot_busy"))?,
-            )
-        } else {
-            None
-        };
-        drop(guard);
-        reply.body["stats"] = self.stats();
-        peer.write(Frame::new(op, id, reply.body), file.as_ref())
-            .map_err(Refusal::from)
+        peer.session_reply(f, reply, || {
+            drop(guard);
+            self.stats()
+        })
+        .map_err(Into::into)
     }
 }
 

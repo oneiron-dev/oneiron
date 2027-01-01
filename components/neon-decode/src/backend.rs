@@ -93,7 +93,8 @@ pub fn decode<B: DecodeBackend>(device: &B, cache: &mut B::Cache, count: usize, 
 
 /// The chat branch is discarded, not committed. Never run a full model
 /// step for the logits *after* the last returned token.
-pub(crate) fn complete<B: DecodeBackend>(device: &B, cache: B::Cache, count: usize,
+#[cfg(test)]
+fn complete<B: DecodeBackend>(device: &B, cache: B::Cache, count: usize,
                                          emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
     complete_mixed(device, cache, count, None, emit)
 }
@@ -106,7 +107,7 @@ pub trait TokenMix {
     fn commit(&mut self, id: u32) -> Result<()>;
 }
 
-/// [`complete`] with `mix` on every position: the pick is the greedy pick of the mixed logits, and a draft
+/// The chat cache is discarded. With `mix` on every position, the pick is the greedy pick of the mixed logits, and a draft
 /// is accepted only where it equals that pick. With `None` the pick is `device.pick`, as before.
 pub(crate) fn complete_mixed<B: DecodeBackend>(device: &B, mut cache: B::Cache, count: usize,
                                                mix: Option<&mut dyn TokenMix>,

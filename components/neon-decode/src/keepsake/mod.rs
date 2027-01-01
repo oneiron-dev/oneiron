@@ -8,7 +8,8 @@ mod sample;
 use crate::{backend::{Budget, Reservation, TokenMix}, exact_memory::{EntryKind, ModeError, TextEncoder, Vocab},
             identity, sha256, Result};
 use model::Model;
-use sample::{Mt, Params};
+use crate::eval::Mt;
+use sample::Params;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{fmt::Write, fs::File, os::{fd::AsRawFd, unix::fs::FileExt}, time::Instant};
@@ -103,11 +104,6 @@ impl Keepsake {
     pub fn decode_ids(&self, ids: &[u32]) -> Result<Vec<String>> { self.model.decode(ids) }
     pub fn decoder(&self) -> model::Decoder<'_> { self.model.decoder() }
 
-    pub(crate) fn prepare(&self, bytes: &[u8], params: Option<&Value>,
-                          budget: &std::sync::Arc<Budget>) -> Result<Request> {
-        self.prepare_for(bytes, params, budget, None)
-    }
-
     pub(crate) fn prepare_for(&self, bytes: &[u8], params: Option<&Value>,
                               budget: &std::sync::Arc<Budget>, handle: Option<&str>) -> Result<Request> {
         let params = Params::read_for(params, self.model_id(), handle)?;
@@ -124,16 +120,8 @@ impl Keepsake {
         Ok(Request { prompt, params, _pages: pages })
     }
 
-    // Invalid or incomplete output bytes must be refused *before* accepted.
-    // Generate once into a bounded buffer, then publish only validated pieces.
-    pub(crate) fn complete(&self, request: Request, start: Instant,
-                           cancelled: impl Fn() -> bool) -> Result<Completion> {
-        self.complete_with(request, start, cancelled, None)
-    }
-
-    /// [`Keepsake::complete`] with `mix` between each step's logits and the sampler's pick: the prompt's ids
-    /// are committed before the first step, and each pick right after it. The sampler's top-k, top-p and
-    /// temperature act on the mixed logits; nothing masks the logits before the mix.
+    /// Commit the prompt before the first step and each pick after sampling.
+    /// Temperature and top-k/top-p apply after mixing the unmasked logits.
     pub(crate) fn complete_with(&self, request: Request, start: Instant, cancelled: impl Fn() -> bool,
                                 mut mix: Option<&mut dyn TokenMix>) -> Result<Completion> {
         let Request { prompt, params, _pages } = request;

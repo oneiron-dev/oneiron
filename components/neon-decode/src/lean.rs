@@ -36,7 +36,7 @@
 //!
 //! The Qwen3/Qwen3.5 (and GPT-2/cl100k-style) pattern is recognised by
 //! shape at load time and executed by a dedicated matcher
-//! ([`gpt_match_len`]) that reproduces the regex alternation order:
+//! in `pattern` that reproduces the regex alternation order:
 //! contractions, letters (with the pattern's optional one-character
 //! prefix), numbers (with the pattern's grouping: a single digit for
 //! Qwen3/Qwen3.5, `{1,3}`, or unbounded, and an optional leading space
@@ -66,6 +66,8 @@
 //! operate on vocabulary IDs and use a rank/position priority queue.
 
 mod decoder;
+mod pattern;
+use pattern::{class_spans, SplitPattern, TextPattern, GPT2_PARAMS};
 pub use decoder::StreamDecoder;
 
 use unicode_general_category::{get_general_category as category, GeneralCategory as Category};
@@ -129,7 +131,7 @@ impl Tokenizer {
         let decoder = decoder::Decoder::load(Some(&serde_json::json!({"type":"ByteLevel"})),
                                               &model, &added_tokens)?;
         let split = PreTokenizer::Split {
-            pattern: SplitPattern::Gpt(classify_gpt_pattern(QWEN_M).ok_or("Qwen split")?),
+            pattern: SplitPattern::Gpt(pattern::QWEN_MARKS),
             behavior: SplitBehavior::Isolated, invert: false,
         };
         let bytes = PreTokenizer::ByteLevel { add_prefix_space: false, use_regex: false };
@@ -326,18 +328,8 @@ enum Normalizer {
     Uppercase,
     Unicode { form: UnicodeForm },
     Sequence(Vec<Normalizer>),
-    Replace { pattern: ReplacePattern, content: String },
+    Replace { pattern: TextPattern, content: String },
     Strip { left: bool, right: bool },
-}
-
-#[derive(Clone, Debug)]
-enum ReplacePattern {
-    Literal(String),
-    WhitespaceRuns,
-    WhitespaceEach,
-    SpaceRuns,
-    DigitRuns,
-    DigitEach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,43 +360,6 @@ enum PreTokenizer {
     Sequence(Vec<PreTokenizer>),
 }
 
-const QWEN_M: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-
-/// Parameters of the recognised GPT/Qwen-family regex pattern.
-#[derive(Clone, Copy, Debug)]
-struct GptParams {
-    contraction_case_insensitive: bool,
-    digits_max: Option<usize>,
-    letters_prefix_any: bool,
-    include_marks: bool,
-    numbers_prefix_space: bool,
-    punctuation_trailing_newlines: bool,
-    whitespace_newline_alt: bool,
-}
-
-/// The parameters of the classic GPT-2 pattern, used internally by
-/// `ByteLevel` with `use_regex: true`.
-const GPT2_PARAMS: GptParams = GptParams {
-    contraction_case_insensitive: false,
-    digits_max: None,
-    letters_prefix_any: false,
-    include_marks: false,
-    numbers_prefix_space: true,
-    punctuation_trailing_newlines: false,
-    whitespace_newline_alt: false,
-};
-
-#[derive(Clone, Debug)]
-enum SplitPattern {
-    Literal(String),
-    Gpt(GptParams),
-    WhitespaceRuns,
-    WhitespaceEach,
-    DigitRuns,
-    DigitEach,
-    DotStar,
-}
-
 #[derive(Clone, Debug)]
 enum Model {
     Bpe(BpeModel),
@@ -429,10 +384,6 @@ struct UnigramModel {
     min_score: f64,
     max_token_chars: usize,
 }
-
-// ---------------------------------------------------------------------------
-// Small JSON helpers
-// ---------------------------------------------------------------------------
 
 fn value_as_u32(v: &Value) -> Option<u32> {
     if let Some(u) = v.as_u64() {
@@ -483,62 +434,6 @@ fn trunc_for_error(s: &str, max_chars: usize) -> String {
         out
     }
 }
-
-/// True if `s` contains no regex meta characters, so it can be treated
-/// as a literal string whether it arrived as a `String` or a `Regex`
-/// pattern.
-fn is_literal_regex(s: &str) -> bool {
-    !s.chars()
-        .any(|c| matches!(c, '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'))
-}
-
-/// A pattern object decoded from JSON: either a literal string or a
-/// regex string that still has to be classified.
-#[derive(Clone, Debug)]
-enum PatternSpec {
-    Literal(String),
-    Regex(String),
-}
-
-fn parse_pattern_spec(v: &Value) -> crate::Result<PatternSpec> {
-    match v {
-        Value::String(s) => Ok(PatternSpec::Regex(s.clone())),
-        Value::Object(o) => {
-            if let Some(r) = o.get("Regex") {
-                match r {
-                    Value::String(s) => Ok(PatternSpec::Regex(s.clone())),
-                    Value::Object(ro) => {
-                        let s = ro
-                            .get("pat")
-                            .or_else(|| ro.get("pattern"))
-                            .or_else(|| ro.get("value"))
-                            .and_then(|x| x.as_str())
-                            .ok_or_else(|| {
-                                "lean tokenizer: Regex pattern object has no pattern string"
-                                    .to_string()
-                            })?;
-                        Ok(PatternSpec::Regex(s.to_string()))
-                    }
-                    _ => Err("lean tokenizer: Regex pattern must be a string".to_string()),
-                }
-            } else if let Some(sv) = o.get("String") {
-                let s = sv
-                    .as_str()
-                    .ok_or_else(|| "lean tokenizer: String pattern must be a string".to_string())?;
-                Ok(PatternSpec::Literal(s.to_string()))
-            } else if let Some(s) = o.get("pattern").and_then(|x| x.as_str()) {
-                Ok(PatternSpec::Regex(s.to_string()))
-            } else {
-                Err("lean tokenizer: unsupported pattern object".to_string())
-            }
-        }
-        _ => Err("lean tokenizer: pattern must be a string or an object".to_string()),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Model parsing
-// ---------------------------------------------------------------------------
 
 fn parse_model(v: &Value) -> crate::Result<Model> {
     let obj = v
@@ -842,10 +737,6 @@ fn model_vocab_id(model: &Model, token: &str) -> Option<u32> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Added tokens
-// ---------------------------------------------------------------------------
-
 fn parse_added_tokens(
     value: Option<&Value>,
     model: &Model,
@@ -931,10 +822,6 @@ fn parse_added_tokens(
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Normalizer
-// ---------------------------------------------------------------------------
-
 fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
     if v.is_null() {
         return Ok(Normalizer::Identity);
@@ -971,8 +858,7 @@ fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
             let pattern_value = obj
                 .get("pattern")
                 .ok_or_else(|| "lean tokenizer: Replace normalizer has no pattern".to_string())?;
-            let spec = parse_pattern_spec(pattern_value)?;
-            let pattern = replace_pattern_from_spec(spec)?;
+            let pattern = TextPattern::replacement(pattern_value)?;
             let content_value = obj
                 .get("content")
                 .or_else(|| obj.get("replacement"))
@@ -996,38 +882,6 @@ fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
         other => Err(format!(
             "lean tokenizer: unsupported normalizer type {other:?}"
         )),
-    }
-}
-
-fn replace_pattern_from_spec(spec: PatternSpec) -> crate::Result<ReplacePattern> {
-    match spec {
-        PatternSpec::Literal(s) => {
-            if s.is_empty() {
-                Err("lean tokenizer: Replace pattern must not be empty".to_string())
-            } else {
-                Ok(ReplacePattern::Literal(s))
-            }
-        }
-        PatternSpec::Regex(s) => {
-            if s == "\\s+" {
-                Ok(ReplacePattern::WhitespaceRuns)
-            } else if s == "\\s" {
-                Ok(ReplacePattern::WhitespaceEach)
-            } else if s == " +" {
-                Ok(ReplacePattern::SpaceRuns)
-            } else if s == "\\d+" || s == "[0-9]+" {
-                Ok(ReplacePattern::DigitRuns)
-            } else if s == "\\d" || s == "[0-9]" {
-                Ok(ReplacePattern::DigitEach)
-            } else if is_literal_regex(&s) && !s.is_empty() {
-                Ok(ReplacePattern::Literal(s))
-            } else {
-                Err(format!(
-                    "lean tokenizer: unsupported Replace regex pattern {:?}",
-                    trunc_for_error(&s, 80)
-                ))
-            }
-        }
     }
 }
 
@@ -1068,55 +922,6 @@ impl Normalizer {
     }
 }
 
-impl ReplacePattern {
-    fn apply_replace(&self, text: &str, content: &str) -> String {
-        match self {
-            ReplacePattern::Literal(pat) => text.replace(pat.as_str(), content),
-            ReplacePattern::WhitespaceRuns => replace_char_runs(text, content, &|c: char| c.is_whitespace()),
-            ReplacePattern::WhitespaceEach => replace_char_each(text, content, &|c: char| c.is_whitespace()),
-            ReplacePattern::SpaceRuns => replace_char_runs(text, content, &|c: char| c == ' '),
-            ReplacePattern::DigitRuns => replace_char_runs(text, content, &|c: char| category(c)==Category::DecimalNumber),
-            ReplacePattern::DigitEach => replace_char_each(text, content, &|c: char| category(c)==Category::DecimalNumber),
-        }
-    }
-}
-
-fn replace_char_runs(text: &str, content: &str, pred: &dyn Fn(char) -> bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if pred(c) {
-            out.push_str(content);
-            while let Some(&next) = chars.peek() {
-                if pred(next) {
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn replace_char_each(text: &str, content: &str, pred: &dyn Fn(char) -> bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if pred(c) {
-            out.push_str(content);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Pre-tokenizer parsing
-// ---------------------------------------------------------------------------
-
 fn parse_pre_tokenizer(v: &Value) -> crate::Result<PreTokenizer> {
     if v.is_null() {
         return Err("lean tokenizer: pre-tokenizer sequence entry must not be null".to_string());
@@ -1154,8 +959,7 @@ fn parse_pre_tokenizer(v: &Value) -> crate::Result<PreTokenizer> {
             let pattern_value = obj
                 .get("pattern")
                 .ok_or_else(|| "lean tokenizer: Split pre-tokenizer has no pattern".to_string())?;
-            let spec = parse_pattern_spec(pattern_value)?;
-            let pattern = split_pattern_from_spec(spec)?;
+            let pattern = SplitPattern::read(pattern_value)?;
             let behavior = parse_split_behavior(obj.get("behavior"))?;
             let invert = get_bool(obj, "invert", false)?;
             Ok(PreTokenizer::Split {
@@ -1256,67 +1060,6 @@ fn parse_split_behavior(v: Option<&Value>) -> crate::Result<SplitBehavior> {
         Some(_) => Err("lean tokenizer: Split behavior must be a string".to_string()),
     }
 }
-
-fn split_pattern_from_spec(spec: PatternSpec) -> crate::Result<SplitPattern> {
-    match spec {
-        PatternSpec::Literal(s) => {
-            if s.is_empty() {
-                Err("lean tokenizer: Split pattern must not be empty".to_string())
-            } else {
-                Ok(SplitPattern::Literal(s))
-            }
-        }
-        PatternSpec::Regex(s) => {
-            if let Some(gpt) = classify_gpt_pattern(&s) {
-                return Ok(SplitPattern::Gpt(gpt));
-            }
-            if s == "\\s+" {
-                Ok(SplitPattern::WhitespaceRuns)
-            } else if s == "\\s" {
-                Ok(SplitPattern::WhitespaceEach)
-            } else if s == "\\d+" || s == "[0-9]+" {
-                Ok(SplitPattern::DigitRuns)
-            } else if s == "\\d" || s == "[0-9]" {
-                Ok(SplitPattern::DigitEach)
-            } else if s == ".*" || s == ".+" {
-                Ok(SplitPattern::DotStar)
-            } else if is_literal_regex(&s) && !s.is_empty() {
-                Ok(SplitPattern::Literal(s))
-            } else {
-                Err(format!(
-                    "lean tokenizer: unsupported Split regex pattern {:?}",
-                    trunc_for_error(&s, 80)
-                ))
-            }
-        }
-    }
-}
-
-/// Recognise the GPT-2/Qwen family of pre-tokenizer regex patterns by
-/// shape and collect the parameters the dedicated matcher needs.
-/// Returns `None` for anything else (the caller then tries the simple
-/// patterns or refuses the file).
-fn classify_gpt_pattern(s: &str) -> Option<GptParams> {
-    const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-    const GPT2: &str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
-    if s==GPT2 { return Some(GPT2_PARAMS); }
-    let digits_max = if s==QWEN || s==QWEN_M { Some(1) }
-        else if s==QWEN.replace(r"|\p{N}|", r"|\p{N}{1,3}|") { Some(3) }
-        else { return None };
-    Some(GptParams {
-        contraction_case_insensitive: s.starts_with("(?i:"),
-        digits_max,
-        letters_prefix_any: s.contains("[^\\r\\n"),
-        include_marks: s.contains("\\p{M}"),
-        numbers_prefix_space: s.contains(" ?\\p{N}"),
-        punctuation_trailing_newlines: s.contains("]+[\\r\\n]*"),
-        whitespace_newline_alt: s.contains("\\s*[\\r\\n]+"),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Added-token splitting
-// ---------------------------------------------------------------------------
 
 fn token_is_better(new: &AddedToken, current: &AddedToken) -> bool {
     if new.content.len() != current.content.len() {
@@ -1444,10 +1187,6 @@ fn split_added_tokens(
     segments
 }
 
-// ---------------------------------------------------------------------------
-// Pre-tokenizer application
-// ---------------------------------------------------------------------------
-
 impl PreTokenizer {
     fn apply(&self, text: &str, at_start: bool) -> Vec<String> {
         match self {
@@ -1481,7 +1220,7 @@ impl PreTokenizer {
                 if text.is_empty() {
                     return Vec::new();
                 }
-                let matches = class_spans(text, &|c: char| is_punctuation_char(c), false);
+                let matches = class_spans(text, is_punctuation_char, false);
                 split_with_matches(text, &matches, *behavior, false)
             }
             PreTokenizer::BertPreTokenizer => apply_bert(text),
@@ -1566,67 +1305,6 @@ fn apply_digits(text: &str, individual_digits: bool) -> Vec<String> {
         pieces.push(current);
     }
     pieces
-}
-
-fn class_spans(text: &str, pred: &dyn Fn(char) -> bool, each: bool) -> Vec<(usize, usize)> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    let mut i: usize = 0;
-    while i < chars.len() {
-        if pred(chars[i].1) {
-            let start = chars[i].0;
-            if each {
-                spans.push((start, start + chars[i].1.len_utf8()));
-                i += 1;
-            } else {
-                let mut j = i + 1;
-                while j < chars.len() && pred(chars[j].1) {
-                    j += 1;
-                }
-                let end = if j < chars.len() { chars[j].0 } else { text.len() };
-                spans.push((start, end));
-                i = j;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    spans
-}
-
-impl SplitPattern {
-    fn find_matches(&self, text: &str) -> Vec<(usize, usize)> {
-        match self {
-            SplitPattern::Literal(pat) => {
-                let mut spans: Vec<(usize, usize)> = Vec::new();
-                let mut pos: usize = 0;
-                while pos < text.len() {
-                    match text[pos..].find(pat.as_str()) {
-                        Some(rel) => {
-                            let start = pos + rel;
-                            let end = start + pat.len();
-                            spans.push((start, end));
-                            pos = end;
-                        }
-                        None => break,
-                    }
-                }
-                spans
-            }
-            SplitPattern::Gpt(params) => gpt_spans(text, params),
-            SplitPattern::WhitespaceRuns => class_spans(text, &|c: char| c.is_whitespace(), false),
-            SplitPattern::WhitespaceEach => class_spans(text, &|c: char| c.is_whitespace(), true),
-            SplitPattern::DigitRuns => class_spans(text, &|c: char| category(c)==Category::DecimalNumber, false),
-            SplitPattern::DigitEach => class_spans(text, &|c: char| category(c)==Category::DecimalNumber, true),
-            SplitPattern::DotStar => {
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![(0, text.len())]
-                }
-            }
-        }
-    }
 }
 
 fn apply_split(
@@ -1790,229 +1468,12 @@ fn apply_byte_level(text: &str, add_prefix_space: bool, use_regex: bool) -> Vec<
     } else {
         None
     };
-    let whole: &str = match &prefixed {
-        Some(s) => s.as_str(),
-        None => text,
-    };
-    let splits: Vec<String> = if use_regex {
-        gpt_split_strings(whole, &GPT2_PARAMS)
-    } else {
-        vec![whole.to_string()]
-    };
-    splits
-        .iter()
-        .map(|s| byte_level_encode(s))
-        .filter(|s| !s.is_empty())
+    let whole = prefixed.as_deref().unwrap_or(text);
+    if !use_regex { return vec![byte_level_encode(whole)]; }
+    GPT2_PARAMS.spans(whole).into_iter()
+        .map(|(start, end)| byte_level_encode(&whole[start..end]))
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// The GPT/Qwen pattern matcher
-// ---------------------------------------------------------------------------
-
-fn gpt_is_letter(c: char, params: &GptParams) -> bool {
-    match category(c) {
-        Category::LowercaseLetter | Category::UppercaseLetter | Category::ModifierLetter |
-        Category::TitlecaseLetter | Category::OtherLetter => true,
-        Category::SpacingMark | Category::EnclosingMark | Category::NonspacingMark => params.include_marks,
-        _ => false,
-    }
-}
-fn number(c: char) -> bool {
-    matches!(category(c), Category::DecimalNumber | Category::LetterNumber | Category::OtherNumber)
-}
-fn gpt_is_punct_class(c: char, params: &GptParams) -> bool {
-    !c.is_whitespace() && !gpt_is_letter(c,params) && !number(c)
-}
-
-fn count_letter_run(chars: &[char], start: usize, params: &GptParams) -> usize {
-    let mut n: usize = 0;
-    while start + n < chars.len() && gpt_is_letter(chars[start + n], params) {
-        n += 1;
-    }
-    n
-}
-
-fn count_number_run(chars: &[char], start: usize, digits_max: Option<usize>) -> usize {
-    let max = digits_max.unwrap_or(usize::MAX);
-    let mut n: usize = 0;
-    while n < max && start + n < chars.len() && number(chars[start + n]) {
-        n += 1;
-    }
-    n
-}
-
-fn match_contraction(chars: &[char], pos: usize, case_insensitive: bool) -> Option<usize> {
-    const CANDIDATES: [&str; 7] = ["s", "t", "re", "ve", "m", "ll", "d"];
-    for cand in CANDIDATES {
-        let clen = cand.len();
-        if pos + 1 + clen > chars.len() {
-            continue;
-        }
-        let mut matched = true;
-        for (off, cc) in cand.chars().enumerate() {
-            let input = chars[pos + 1 + off];
-            let ok = if case_insensitive {
-                // Regex (?i:...) uses Unicode simple case folding. Long s
-                // folds to s, but Unicode lowercasing leaves it unchanged.
-                input.eq_ignore_ascii_case(&cc) || (input == 'ſ' && cc == 's')
-            } else {
-                input == cc
-            };
-            if !ok {
-                matched = false;
-                break;
-            }
-        }
-        if matched {
-            return Some(1 + clen);
-        }
-    }
-    None
-}
-
-/// Length (in chars) of the pattern match starting at `pos`,
-/// following the alternation order of the recognised GPT/Qwen
-/// patterns. Always at least 1 and never past the end.
-fn gpt_match_len(chars: &[char], pos: usize, params: &GptParams) -> usize {
-    let n = chars.len();
-    // 1. Contractions: 's 't 're 've 'm 'll 'd
-    if chars[pos] == '\u{27}' {
-        if let Some(len) = match_contraction(chars, pos, params.contraction_case_insensitive) {
-            return len;
-        }
-    }
-    // 2. Letters, with the pattern's optional one-character prefix.
-    if params.letters_prefix_any {
-        if gpt_is_letter(chars[pos], params) {
-            return count_letter_run(chars, pos, params);
-        }
-        let c = chars[pos];
-        if c != '\r'
-            && c != '\n'
-            && !gpt_is_letter(c, params)
-            && !number(c)
-            && pos + 1 < n
-            && gpt_is_letter(chars[pos + 1], params)
-        {
-            return 1 + count_letter_run(chars, pos + 1, params);
-        }
-    } else {
-        if chars[pos] == ' ' && pos + 1 < n && gpt_is_letter(chars[pos + 1], params) {
-            return 1 + count_letter_run(chars, pos + 1, params);
-        }
-        if gpt_is_letter(chars[pos], params) {
-            return count_letter_run(chars, pos, params);
-        }
-    }
-    // 3. Numbers, grouped as the pattern prescribes. The GPT-2 form
-    //    allows one leading space.
-    if params.numbers_prefix_space {
-        if chars[pos] == ' ' && pos + 1 < n && number(chars[pos + 1]) {
-            return 1 + count_number_run(chars, pos + 1, params.digits_max);
-        }
-        if number(chars[pos]) {
-            return count_number_run(chars, pos, params.digits_max);
-        }
-    } else if number(chars[pos]) {
-        return count_number_run(chars, pos, params.digits_max);
-    }
-    // 4. Punctuation/symbols: optional leading space, a run of
-    //    characters that are neither whitespace, letters nor numbers,
-    //    and (Qwen form only) trailing newlines.
-    {
-        let punct_start = if chars[pos] == ' '
-            && pos + 1 < n
-            && gpt_is_punct_class(chars[pos + 1], params)
-        {
-            pos + 1
-        } else {
-            pos
-        };
-        if gpt_is_punct_class(chars[punct_start], params) {
-            let mut end = punct_start;
-            while end < n && gpt_is_punct_class(chars[end], params) {
-                end += 1;
-            }
-            if params.punctuation_trailing_newlines {
-                while end < n && (chars[end] == '\r' || chars[end] == '\n') {
-                    end += 1;
-                }
-            }
-            return end - pos;
-        }
-    }
-    // 5-7. Whitespace.
-    if chars[pos].is_whitespace() {
-        let mut run_end = pos + 1;
-        while run_end < n && chars[run_end].is_whitespace() {
-            run_end += 1;
-        }
-        if params.whitespace_newline_alt {
-            // \s*[\r\n]+ : up to the end of the last newline run in
-            // this whitespace run (regex backtracking behaviour).
-            let mut last_seg_end: Option<usize> = None;
-            let mut i = pos;
-            while i < run_end {
-                if chars[i] == '\r' || chars[i] == '\n' {
-                    let mut j = i + 1;
-                    while j < run_end && (chars[j] == '\r' || chars[j] == '\n') {
-                        j += 1;
-                    }
-                    last_seg_end = Some(j);
-                    i = j;
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(seg_end) = last_seg_end {
-                return seg_end - pos;
-            }
-        }
-        // \s+(?!\S) : the whole run at end of text, otherwise the run
-        // minus its last character (backtracking by one), then \s+.
-        if run_end == n {
-            return run_end - pos;
-        }
-        if run_end - pos >= 2 {
-            return run_end - pos - 1;
-        }
-        return run_end - pos;
-    }
-    1
-}
-
-fn gpt_spans(text: &str, params: &GptParams) -> Vec<(usize, usize)> {
-    let mut byte_pos: Vec<usize> = Vec::new();
-    let mut chars: Vec<char> = Vec::new();
-    for (b, c) in text.char_indices() {
-        byte_pos.push(b);
-        chars.push(c);
-    }
-    byte_pos.push(text.len());
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    let mut pos: usize = 0;
-    while pos < chars.len() {
-        let len = gpt_match_len(&chars, pos, params)
-            .max(1)
-            .min(chars.len() - pos);
-        let end = pos + len;
-        spans.push((byte_pos[pos], byte_pos[end]));
-        pos = end;
-    }
-    spans
-}
-
-fn gpt_split_strings(text: &str, params: &GptParams) -> Vec<String> {
-    gpt_spans(text, params)
-        .into_iter()
-        .map(|(s, e)| text[s..e].to_string())
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Model encoding
-// ---------------------------------------------------------------------------
 
 impl Model {
     fn encode(&self, piece: &str) -> crate::Result<Vec<u32>> {
@@ -2153,6 +1614,9 @@ impl UnigramModel {
 // by hand from the merge/vocab tables and cross-checked with an offline
 // Python model of the same algorithms.
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+use pattern::{gpt_is_letter, match_contraction, GptParams};
 
 #[cfg(test)]
 mod tests {

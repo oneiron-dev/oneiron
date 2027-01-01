@@ -2,6 +2,7 @@
 #![recursion_limit = "512"]
 use sha2::{Digest, Sha256};
 
+mod activity;
 pub mod backend;
 pub mod client;
 pub mod device;

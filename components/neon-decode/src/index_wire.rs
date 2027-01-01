@@ -2,7 +2,6 @@
 //! The exact index on the wire, v3.4: the device server's registry of every vault's staged files and
 //! generations, and the operations `index.stage`, `index.attach`, `index.detach` and `index.list`.
 //!
-//! The rules come from the letters between Neon and the Engine design seat of 23 and 24 Dec 2026:
 //! - a vault's index is a list of files `(scope, base, kind, bytes, sha256)`; scope and base are u64 written
 //!   as 16 lowercase hex digits, `sha256` and `index_digest` as 64 (v3.2; answer 22, points 1 and 3); the
 //!   kinds are segment (1), text (2) and tail (3), and there is no kind 4 (answer 26, v3.4);
@@ -23,6 +22,7 @@
 //! mappings, never bytes, and a mapping ends when the last generation or staged pool naming it lets go.
 
 use crate::{
+    activity::{ActiveTracker, Activity},
     device::Refusal,
     index::{supported_codecs, FileKind, Generation, GenerationEntry, IndexError, Mapping, OpenedFile, PageCache},
     transport::{self, MAX_FDS_PER_FRAME},
@@ -32,11 +32,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex, Weak,
-    },
+    sync::{Arc, Condvar, Mutex, Weak},
 };
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
 /// The operations of the exact index, as `hello.capabilities.index.ops` lists them.
 pub const OPS: [&str; 4] = ["index.stage", "index.attach", "index.detach", "index.list"];
@@ -454,60 +453,6 @@ fn receive_file(index: usize, entry: &FileEntry, fd: File, charge: MapCharge) ->
     })
 }
 
-/// Rounds in flight on one generation, and whether a detach has closed it to new rounds.
-#[derive(Default)]
-struct RoundTracker {
-    state: Mutex<RoundState>,
-    drained: Condvar,
-    cancelled: AtomicBool,
-}
-
-#[derive(Default)]
-struct RoundState {
-    in_flight: usize,
-    closed: bool,
-}
-
-impl RoundTracker {
-    fn enter(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return false;
-        }
-        state.in_flight += 1;
-        true
-    }
-
-    fn leave(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.in_flight -= 1;
-        if state.in_flight == 0 {
-            self.drained.notify_all();
-        }
-    }
-
-    fn count(&self) -> usize {
-        self.state.lock().unwrap().in_flight
-    }
-
-    /// Lets no new round start; with `cancel`, marks the running ones cancelled. Returns how many run.
-    fn close(&self, cancel: bool) -> usize {
-        let mut state = self.state.lock().unwrap();
-        state.closed = true;
-        if cancel {
-            self.cancelled.store(true, Ordering::Release);
-        }
-        state.in_flight
-    }
-
-    fn wait_drained(&self) {
-        let mut state = self.state.lock().unwrap();
-        while state.in_flight > 0 {
-            state = self.drained.wait(state).unwrap();
-        }
-    }
-}
-
 /// A generation installed for a vault: its files, the reader's generation over them, its rounds and pins.
 pub struct AttachedGeneration {
     /// Dropped first, so that the reader's structures let go of the files before the files themselves.
@@ -517,7 +462,7 @@ pub struct AttachedGeneration {
     vault: String,
     number: u64,
     index_digest: [u8; 32],
-    rounds: Arc<RoundTracker>,
+    rounds: Arc<ActiveTracker>,
     pins: Mutex<Vec<Weak<PinCell>>>,
 }
 
@@ -620,62 +565,53 @@ impl GenerationPin {
     pub fn enter_round(&self) -> Result<RoundRead, Refusal> {
         let cell = self.cell.generation.lock().unwrap();
         let generation = cell.as_ref().ok_or_else(|| self.detached())?;
-        if !generation.rounds.enter() {
-            return Err(self.detached());
-        }
-        let generation = Arc::clone(generation);
-        drop(cell);
-        Ok(RoundRead::entered(generation))
+        RoundRead::enter(generation).ok_or_else(|| self.detached())
     }
 }
 
 /// One round's read of a generation: counted in flight from its start until it drops. A detach waits for
 /// it; a forced detach marks it cancelled, and the round ends at its next token boundary.
 pub struct RoundRead {
-    generation: Option<Arc<AttachedGeneration>>,
-    rounds: Arc<RoundTracker>,
+    attached: Arc<AttachedGeneration>,
+    activity: Activity,
 }
 
 impl RoundRead {
-    fn entered(generation: Arc<AttachedGeneration>) -> Self {
-        let rounds = Arc::clone(&generation.rounds);
-        Self { generation: Some(generation), rounds }
-    }
-
-    fn attached(&self) -> &AttachedGeneration {
-        self.generation.as_ref().expect("a round holds its generation until it drops")
+    fn enter(generation: &Arc<AttachedGeneration>) -> Option<Self> {
+        let activity = generation.rounds.enter()?;
+        Some(Self { attached: Arc::clone(generation), activity })
     }
 
     /// The reader's generation; a `Reader` built on it must not outlive this round.
     pub fn generation(&self) -> &Arc<Generation> {
-        &self.attached().generation
+        &self.attached.generation
     }
 
     pub fn number(&self) -> u64 {
-        self.attached().number
+        self.attached.number
     }
 
     pub fn handle(&self) -> &str {
-        &self.attached().handle
+        &self.attached.handle
     }
 
     pub fn index_digest(&self) -> String {
-        digest_word(&self.attached().index_digest)
+        digest_word(&self.attached.index_digest)
     }
 
     /// Set by a forced detach of this generation.
     pub fn cancelled(&self) -> bool {
-        self.rounds.cancelled.load(Ordering::Acquire)
+        self.activity.cancelled()
     }
 
     /// The flag [`RoundRead::cancelled`] reads, for a cancel check that must not borrow the round.
     pub fn cancel_signal(&self) -> RoundCancel {
-        RoundCancel(Arc::clone(&self.rounds))
+        RoundCancel(Arc::clone(&self.attached.rounds))
     }
 
     /// The refusal of a round that a forced detach of its generation ended (answer 19 A, v3.1).
     pub fn detached(&self) -> Refusal {
-        let generation = self.attached();
+        let generation = &self.attached;
         Refusal::with_body(json!({
             "code": "index_detached",
             "message": "index_detached",
@@ -693,20 +629,11 @@ impl RoundRead {
 
 /// Whether a forced detach has cancelled the rounds of one generation.
 #[derive(Clone)]
-pub struct RoundCancel(Arc<RoundTracker>);
+pub struct RoundCancel(Arc<ActiveTracker>);
 
 impl RoundCancel {
     pub fn is_set(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for RoundRead {
-    fn drop(&mut self) {
-        // Let go of the generation before the count drops, so the detach that waits for this round holds
-        // the last reference and unmaps before it replies.
-        self.generation = None;
-        self.rounds.leave();
+        self.0.is_cancelled()
     }
 }
 
@@ -716,7 +643,7 @@ struct DrainBarrier {
     numbers: Vec<u64>,
     handles: Vec<String>,
     /// `index.list` entries of the removed generations, made when they were removed, with their rounds.
-    listed: Vec<(Value, Arc<RoundTracker>)>,
+    listed: Vec<(Value, Arc<ActiveTracker>)>,
     done: Mutex<bool>,
     finished: Condvar,
 }
@@ -1416,7 +1343,7 @@ impl IndexRegistry {
         let vaults = self.vaults.lock().unwrap();
         let generation = vaults
             .get(vault)
-            .and_then(|state| state.active.map(|number| Arc::clone(&state.generations[&number])))
+            .and_then(|state| state.active.map(|number| &state.generations[&number]))
             .ok_or_else(|| {
                 Refusal::with_body(json!({
                     "code": "no_active_generation",
@@ -1424,11 +1351,9 @@ impl IndexRegistry {
                     "vault": vault,
                 }))
             })?;
-        if !generation.rounds.enter() {
-            // Not reached: a detach takes a generation out of `active` before it closes it.
-            return Err(Refusal::with_detail("index_detaching", "the active generation is being detached"));
-        }
-        Ok(RoundRead::entered(generation))
+        RoundRead::enter(generation).ok_or_else(|| {
+            Refusal::with_detail("index_detaching", "the active generation is being detached")
+        })
     }
 
     /// Pins generation `number` of `vault`, active or installed with `"activate": false`, for a session that
