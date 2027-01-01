@@ -2231,14 +2231,15 @@ mod hold_b286501b_tests {
         refused, req, text_frame, world,
     };
     use crate::judge::pack_holder;
-    use crate::meter::{Mode, Quote, QuotedEffect};
+    use crate::meter::{Quote, QuotedEffect};
     use crate::tick::CoreCommit;
+    use crate::walk::verbs::verbs;
     use core_grant::fold::TakeBack;
-    use core_line::{HeldFor, HoldRequest, IssuerRequest, LineSpec, Unit, UnitClass};
+    use core_line::{LineSpec, Unit, UnitClass};
     use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
     use core_pack_api::{
-        ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt, HookDecl,
-        HookOutcome, HookPoint, OutcomeKind, Pin, VerbPattern, VerbSelector, Version,
+        Answer, BodyForm, Declaration, HookAt, HookDecl, HookOutcome, OutcomeKind, VerbPattern,
+        VerbSelector, Version,
     };
     use core_rows::scope::Moment;
     use core_rows::store::RowKey;
@@ -2262,43 +2263,12 @@ mod hold_b286501b_tests {
             outcomes: vec![OutcomeKind::Continue, OutcomeKind::Ask],
         }];
 
-        struct AskBeforeBody {
-            pin: Pin,
-            question: &'static str,
-        }
-
-        impl CompiledBody for AskBeforeBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(vec![HookOutcome::Ask {
-                    question: self.question.to_string(),
-                }])
-            }
-        }
-
-        let body = Arc::new(AskBeforeBody {
-            pin: decl.pin(),
-            question,
+        let body = verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(move |_, _, _, _| {
+            Ok(vec![HookOutcome::Ask {
+                question: question.into(),
+            }])
         });
-        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, Arc::new(body))));
         give(
             &mut gate,
             "give-ask-guard",
@@ -2313,7 +2283,6 @@ mod hold_b286501b_tests {
         let question = "confirm quoted write?";
         let (mut gate, hook_name) = ask_guard_gate(question);
 
-        // Admit this machine as the vault's home machine so it can issue a Line.
         let key = gate.keystore.generate();
         let machine_record = MachineRecord {
             id: MachineId(gate.machine),
@@ -2322,20 +2291,15 @@ mod hold_b286501b_tests {
             residence: Residence(6),
             standing: MachineStanding::In,
         };
-        Arc::make_mut(&mut gate.folded)
-            .machine
-            .admit(machine_record);
-        Arc::make_mut(&mut gate.folded)
-            .machine
-            .set_home(MachineId(gate.machine));
+        let machine = &mut Arc::make_mut(&mut gate.folded).machine;
+        machine.admit(machine_record);
+        machine.set_home(MachineId(gate.machine));
 
-        // Open a line with cap 100 owned by ann (live Owner, so is_standing_go == true for
-        // REVERSIBLE_WORK notes.write from Origin::Host).
-        let unit = Unit::new(UnitClass::Cash, Name::new("usd.cent"));
+        // Owner standing covers notes.write. Only the before-hook should require approval.
         let spec = LineSpec {
             payer: ann().0,
             issuer: Some(MachineId(gate.machine)),
-            unit: unit.clone(),
+            unit: Unit::new(UnitClass::Cash, Name::new("usd.cent")),
             place: world(),
         };
         let (line, open_batch) = core_line::open_line(
@@ -2365,28 +2329,12 @@ mod hold_b286501b_tests {
             None,
         );
         let call_id = call_req.call;
+        let row = core_line::read_line(&gate.store.snapshot(), &line).expect("line stands");
         let quoted = QuotedEffect {
             quote: Quote {
-                request: IssuerRequest {
-                    issuer: MachineId(gate.machine),
-                    generation: 1,
-                    hold: HoldRequest {
-                        line,
-                        amount: 10,
-                        unit,
-                        held_for: HeldFor::Act(call_id.0),
-                    },
-                },
-                effect: id("quoted-effect-1"),
-                client: MachineId(gate.machine),
-                person: ann().0,
                 provider: "acme".into(),
                 account: "prod".into(),
-                parents: Vec::new(),
-                mode: Mode::Measured,
-                quantum_ms: 1_000,
-                units: 1,
-                restrictions: Vec::new(),
+                ..Quote::for_call(row, call_id, ann().0, id("quoted-effect-1"), 10)
             },
             purpose: "write quoted note".into(),
             job: "job-quoted".into(),
@@ -2399,8 +2347,6 @@ mod hold_b286501b_tests {
             unit_divisor: 1,
         };
 
-        // 1. Even though standing permission covers the quoted act, Phase::Before HookOutcome::Ask
-        //    must hold it, persist hook_ask:<held_id>, and write the before-hook measurement note.
         let (held, _) = held_of(gate.call_quoted(call_req, &quoted, at(100)));
         let snap = gate.store.snapshot();
         let asks = read_hook_asks(&snap, &held);
@@ -2424,8 +2370,6 @@ mod hold_b286501b_tests {
         let note_key = RowKey::new(NOTE, b"quoted-note".to_vec());
         assert!(snap.get(&note_key).is_none(), "quoted act must not run yet");
 
-        // 2. resume_quote_by_standing must NEVER auto-close or resume a quote hold that has
-        //    attached Phase::Before hook asks, even when standing permission covers the verb.
         assert!(
             crate::call::resume_quote_by_standing(&mut gate, held, at(200)).is_none(),
             "standing permission must not resume or auto-close a before-hook asked quote hold"
@@ -2439,7 +2383,6 @@ mod hold_b286501b_tests {
         );
         assert!(snap_after.get(&note_key).is_none());
 
-        // 3. Explicit Owner approval still resumes the held quote act cleanly and clears hook_ask.
         approve(&mut gate, "approve-quoted-ask", &held);
         done(crate::call::resume_held(&mut gate, held, at(250)));
         let snap_done = gate.store.snapshot();
@@ -2457,7 +2400,6 @@ mod hold_b286501b_tests {
     fn hold_b286501b_hook_asks_cleared_on_refused_resume_and_policy_hold_replacement() {
         let (mut gate, hook_name) = ask_guard_gate("confirm before running?");
 
-        // Part A: end_awaited_inner clears hook_ask:<held_id> when a resumed act ends refused.
         let bob_grant = give(
             &mut gate,
             "give-bob-write",
@@ -2473,18 +2415,16 @@ mod hold_b286501b_tests {
             ),
             at(30),
         ));
+        let asks = read_hook_asks(&gate.store.snapshot(), &held_refused);
         assert_eq!(
-            read_hook_asks(&gate.store.snapshot(), &held_refused).len(),
-            1,
-            "hook_ask persisted at hold"
-        );
-        assert_eq!(
-            read_hook_asks(&gate.store.snapshot(), &held_refused)[0].hook,
-            hook_name
+            asks,
+            [HookAskContext {
+                hook: hook_name,
+                question: "confirm before running?".into()
+            }]
         );
 
-        // Approve the ask, then revoke bob's Grant so resuming refuses MISSING_POWER via
-        // end_awaited_inner (not a retryable stale conflict).
+        // Revocation after approval must end the hold, even though stale rows allow retry.
         approve(&mut gate, "approve-then-refuse", &held_refused);
         done(gate.call(
             req(
@@ -2507,8 +2447,6 @@ mod hold_b286501b_tests {
             "end_awaited_inner must delete hook_ask:<held_id>"
         );
 
-        // Part B: open_hold policy-hold replacement (word.is_some() over resumed prev_held)
-        // clears hook_ask:<prev_held.id>.
         let (held_policy, _) = held_of(gate.call(
             req(
                 "ask-then-policy",
@@ -2534,24 +2472,8 @@ mod hold_b286501b_tests {
             .cloned()
             .expect("verb stands");
         let from_outer = crate::call::FromOuter::of_row_in(&prev_held.origin, &read);
-        let resumed_flight = crate::call::Flight {
-            call: prev_held.call,
-            row: verb,
-            origin: prev_held.origin.thaw(),
-            actor: prev_held.actor.thaw(),
-            request: prev_held.request,
-            input: prev_held.input.clone(),
-            place: prev_held.place,
-            for_whom: prev_held.for_whom,
-            resumed: Some((prev_held, prev_version)),
-            hold: None,
-            clear: Vec::new(),
-            waited: None,
-            notes: Vec::new(),
-            from_outer,
-            heard: None,
-            hooks_floor: None,
-        };
+        let mut resumed_flight = crate::call::Flight::from_held(&prev_held, verb, from_outer);
+        resumed_flight.resumed = Some((prev_held, prev_version));
         let judged = crate::call::judge_flight(&gate, &read, &resumed_flight, false)
             .expect("resumed judged");
         let (replaced_id, _) = held_of(policy_hold(

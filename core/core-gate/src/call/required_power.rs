@@ -1807,7 +1807,6 @@ fn make_selector_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::FromOuter;
     use crate::call::held::{FrozenActor, FrozenOrigin, HeldAct};
     use crate::call::nested::tests::admitted;
     use crate::call::tests::{
@@ -1823,28 +1822,6 @@ mod tests {
     use core_rows::scope::Moment;
     use core_rows::store::{Change, Draft, Stamp};
     use core_secret::Keystore;
-
-    fn flight_for(gate: &Gate, verb: &Name, actor: ProvedActor) -> Flight {
-        let row = gate.verbs.get(verb).expect("verb registered").clone();
-        Flight {
-            call: CallId::of(&[verb.as_str().as_bytes()]),
-            row,
-            origin: Origin::Host,
-            actor,
-            request: Id::of(Purpose::new("test.required_power"), &[b"req"]),
-            input: ActInput::default().encode(),
-            place: vault_place(),
-            for_whom: None,
-            resumed: None,
-            hold: None,
-            clear: Vec::new(),
-            waited: None,
-            notes: Vec::new(),
-            from_outer: FromOuter::default(),
-            heard: None,
-            hooks_floor: None,
-        }
-    }
 
     #[test]
     fn direct_owner_paths_enforce_owner_grade() {
@@ -1865,14 +1842,6 @@ mod tests {
             .act_power_descriptor(&read.tables, &receipts_verb)
             .expect("vault.receipts has act power");
 
-        let inner_decl = gate.verbs.get(&who_may_verb).unwrap().entry.decl.clone();
-        let input_read = InputRead {
-            place,
-            audience: Vec::new(),
-            money: None,
-            args: Vec::new(),
-            recipients: Vec::new(),
-        };
         for (tag, expect_owner) in [
             (b"wait-ok".as_slice(), true),
             (b"wait-no".as_slice(), false),
@@ -1886,9 +1855,25 @@ mod tests {
                 strength: Strength::Key,
                 owner_grade: expect_owner,
             });
-            let f = flight_for(&gate, &who_may_verb, actor.clone());
+            let flight = |verb: &Name| {
+                let call = CallId::of(&[verb.as_str().as_bytes(), tag]);
+                let req = Caller::Owner.request(
+                    &gate,
+                    call,
+                    verb.clone(),
+                    ActInput::default().encode(),
+                    t0,
+                );
+                let mut f = admitted(&gate, req, t0);
+                f.actor = actor.clone();
+                f
+            };
+            let mut f = flight(&who_may_verb);
+            let inner_decl = &f.row.entry.decl;
+            let input_read =
+                judge::read_input(inner_decl, &f.as_request()).expect("framed who_may");
             let basis = direct_owner_basis(&read, &f, &[owner_holder]);
-            let receipts = flight_for(&gate, &receipts_verb, actor.clone());
+            let receipts = flight(&receipts_verb);
             let result = eval_act_power(
                 &read,
                 &receipts,
@@ -1968,10 +1953,9 @@ mod tests {
                 reaches: Vec::new(),
                 seq: read_w.snapshot.seq(),
             };
-            let mut f_resumed = flight_for(&gate, &who_may_verb, actor);
-            f_resumed.resumed = Some((held, inner_id.0));
+            f.resumed = Some((held, inner_id.0));
             let (basis, _) =
-                resumed_waiting_outer_basis(&read_w, &f_resumed, &inner_decl, &input_read, None)
+                resumed_waiting_outer_basis(&read_w, &f, inner_decl, &input_read, None)
                     .expect("waiting outer evaluated");
             assert_eq!(basis.is_direct_owner(), expect_owner);
         }

@@ -5,7 +5,7 @@ use super::{Cover, read_held};
 use crate::call::{
     admit, judge_flight,
     tests::{
-        held_of, id,
+        held_of, id, nested_as,
         rooted::{Caller, Vault, open_args},
     },
 };
@@ -15,7 +15,6 @@ use crate::types::{CallId, Origin, ReadState};
 use crate::walk::verbs::verbs;
 use core_base::register::Name;
 use core_checkin::{Mode, Whom, classes::OUTBOUND_SEND};
-use core_decls::grant::Holder;
 use core_grant::Reach;
 use core_pack_api::{ActInput, BodyForm, Declaration, EffectDecl, Undo, VerbDecl, Version};
 use core_rows::scope::{Axis, Place};
@@ -26,20 +25,6 @@ const PACK: Name = Name::new("hub");
 const SEND: Name = Name::new("hub.tag");
 const ATTEMPT: Name = Name::new("hub.attempt");
 const SERVE: Name = Name::new("server.serve");
-
-fn nested(outer: CallId, actor: Holder) -> Origin {
-    Origin::Nested {
-        outer,
-        chain: vec![actor],
-        fills: None,
-        in_fill: 0,
-        audience: vec![],
-        bound: vec![],
-        read: vec![],
-        carried: None,
-        ordinal: 1,
-    }
-}
 
 fn approval(undo: Undo, approved: Place) -> (ReadState, Cover, Judged, Origin) {
     const EFFECT: Name = Name::new("hub.send");
@@ -98,7 +83,7 @@ fn approval(undo: Undo, approved: Place) -> (ReadState, Cover, Judged, Origin) {
     outer.power.place = approved;
     outer.power.reach = Reach::At(approved);
     outer.power.chain = ParentChain::alone(approved);
-    let origin = nested(outer.call, outer.actor.holder());
+    let origin = nested_as(outer.call, outer.actor.holder(), 1);
     let inner = judge(
         attempt,
         if undo == Undo::OneWay {
@@ -119,7 +104,7 @@ fn a_second_attempt_after_one_whose_fill_sent_asks_again_and_after_one_whose_fil
  {
     let (_, cover, mut act, origin) = approval(Undo::OneWay, vault_place());
     cover.spend(&act, &origin);
-    let filling = nested(act.call, act.actor.holder());
+    let filling = nested_as(act.call, act.actor.holder(), 1);
     act.call = CallId::of(&[b"its fill"]);
     act.verb.name = SERVE;
     cover.spend(&act, &filling);

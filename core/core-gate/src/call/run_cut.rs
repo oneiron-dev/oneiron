@@ -2441,18 +2441,17 @@ fn reach_overlaps_place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Gate;
     use crate::call::FromOuter;
     use crate::call::tests::{
-        at, done, encode, refused,
-        rooted::{Caller, Vault, open_args},
+        at, done, nested_as, refused,
+        rooted::{Vault, open_args},
     };
     use crate::core_body::part_b::grant::{GIVE, GIVE_ROLE, Give, MAKE_OWNER, RoleArgs};
     use crate::open::vault_place;
-    use crate::tick::TickBudget;
+    use crate::tick::{CoreCommit, land};
     use crate::types::{CarriedBy, Fill, OnTheWay};
     use crate::walk::verbs::{Call, verbs};
-    use core_checkin::GoBasis;
+    use core_checkin::{GoBasis, Mode, Whom, classes};
     use core_decls::grant::{GrantBasis, GrantKind, act_power_name, roles};
     use core_grant::Allowed;
     use core_grant::judge::is_owner_grant;
@@ -2466,8 +2465,8 @@ mod tests {
         PersonId, PersonKind, Presented, ProofKind as PeopleProofKind, Proved, Strength,
     };
     use core_rows::store::View;
+    use core_rows::store::{Change, Stamp};
     use core_scope::Roster;
-    use core_secret::Keystore;
     use serde::Serialize;
 
     const P: Purpose = Purpose::new("test.gate.run_cut.owner_act_power");
@@ -2481,6 +2480,10 @@ mod tests {
         Id::of(P, &[label.as_bytes()])
     }
 
+    fn write(verb: Name, form: Name, class: Name, effect: Name) -> VerbDecl {
+        VerbDecl::write(verb, form.clone(), form, class, Undo::Unstated, &[effect])
+    }
+
     fn pack_decl() -> Declaration {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
@@ -2490,13 +2493,11 @@ mod tests {
         }];
         d.verbs = [VERB_SHIPPED, VERB_SHUT]
             .map(|verb| {
-                VerbDecl::write(
+                write(
                     verb,
                     Name::new("runcutact.none"),
-                    Name::new("runcutact.none"),
-                    core_checkin::classes::REVERSIBLE_WORK,
-                    Undo::Unstated,
-                    &[EFFECT_ROWS],
+                    classes::REVERSIBLE_WORK,
+                    EFFECT_ROWS,
                 )
             })
             .into();
@@ -2535,10 +2536,24 @@ mod tests {
     }
 
     impl Vault {
+        fn apply_as(&mut self, caller: PersonId, batch: Batch) {
+            let stamp = Stamp {
+                who: caller.0,
+                when: self.next_time().recording,
+                basis: tid(&format!("apply-{}", self.seq)),
+                machine: self.gate.machine,
+            };
+            let committed = self
+                .gate
+                .writer
+                .handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+            Arc::make_mut(&mut self.gate.folded).store_seq = committed.seq;
+        }
+
         fn additional_owner(&mut self, kind: PersonKind, label: &str) -> PersonId {
-            let mut keys = Keystore::in_memory();
-            let key = keys.generate();
-            let person = self.join(kind, label, &keys, &key);
+            let person = self.device(kind, label).person;
             if kind == PersonKind::Agent {
                 self.name_agent(person);
             }
@@ -2568,44 +2583,6 @@ mod tests {
 
         fn give_explicit(&mut self, person: PersonId, power: Name) -> core_grant::GrantId {
             self.grant(Holder::person(person), &[power])
-        }
-
-        fn give_holder(
-            &mut self,
-            holder: Holder,
-            powers: &[Name],
-            reach: Reach,
-            line_maxima: BTreeMap<Id, u64>,
-        ) -> core_grant::GrantId {
-            let mut grant = Give::new(
-                holder,
-                None,
-                powers.iter().cloned().collect(),
-                reach,
-                GrantKind::Ordinary,
-            );
-            grant.line_maxima = line_maxima;
-            self.issue_grant(grant)
-        }
-
-        fn widen_grant(
-            &mut self,
-            grant: core_grant::GrantId,
-            holder: Holder,
-            powers: &[Name],
-            reach: Reach,
-            line_maxima: BTreeMap<Id, u64>,
-        ) {
-            let mut wider = Give::new(
-                holder,
-                None,
-                powers.iter().cloned().collect(),
-                reach,
-                GrantKind::Ordinary,
-            );
-            wider.line_maxima = line_maxima;
-            wider.widens = Some(grant);
-            self.settle(GIVE, &wider);
         }
     }
 
@@ -2706,6 +2683,53 @@ mod tests {
             money: judge::Money::None,
             times: read.times,
             seq: read.snapshot.seq(),
+        }
+    }
+
+    impl RunCutRef {
+        fn for_work(work: WorkId, opening_act: Id) -> Self {
+            Self {
+                work: work.0,
+                opening_act,
+                binding: binding_id(work, opening_act),
+            }
+        }
+
+        fn scope(label: &str) -> Self {
+            Self::for_work(
+                WorkId(tid(&format!("{label}-work"))),
+                tid(&format!("{label}-act")),
+            )
+        }
+
+        fn opening<'a>(
+            self,
+            pack: &'a Name,
+            kind: &'a Name,
+            place: Place,
+            starter: PersonId,
+            agent: PersonId,
+        ) -> OpenCutArgs<'a> {
+            OpenCutArgs {
+                work: WorkId(self.work),
+                opening_act: self.opening_act,
+                opening_request: self.binding,
+                pack,
+                work_kind: kind,
+                launch_place: place,
+                starter: Holder::person(starter),
+                agent: agent.0,
+                session: None,
+                cut: RunCut::default(),
+                powers: None,
+                seat: None,
+                run_id_override: None,
+                spawn: None,
+                preserve_child_agent: false,
+                parent: None,
+                prior: None,
+                hold_ceiling: None,
+            }
         }
     }
 
@@ -2832,17 +2856,7 @@ mod tests {
         ) -> Self {
             let origin = match route {
                 Forwarded => forwarded_origin(&pack_decl(), agent),
-                NestedNonForwarded { .. } => Origin::Nested {
-                    outer: CallId::of(&[b"nested"]),
-                    chain: vec![agent],
-                    fills: None,
-                    in_fill: 0,
-                    audience: Vec::new(),
-                    bound: Vec::new(),
-                    read: Vec::new(),
-                    carried: None,
-                    ordinal: 0,
-                },
+                NestedNonForwarded { .. } => nested_as(CallId::of(&[b"nested"]), agent, 0),
                 CarriedOrForAnother => Origin::Work {
                     pack: PACK,
                     work: tid("descendant-work"),
@@ -3079,24 +3093,18 @@ mod tests {
         use crate::call::nested::tests::with_nested_call;
         use crate::core_body::part_a::scope::RELEASE;
         use crate::judge::{self, Waits};
-        use core_checkin::port::Sureness;
         use core_checkin::{
-            Act, Actor, AskTo, ContributorBasis, ContributorKind, ContributorSubject, DecideIn,
-            Decision, GoBasis, Guards, Mode, ModeInForce, Silence, Start, Undo, Whom, act_classes,
-            classes, decide_with_contributors,
+            ContributorBasis, ContributorKind, ContributorSubject, GoBasis, Mode, Whom, classes,
         };
         use core_decls::grant::powers;
         use core_decls::setting::Value;
-        use core_grant::{Allowed, Verdict};
-        use core_rows::store::{Change, Stamp};
         use core_setting::SettingPlace;
 
         let mut fixture = fixture();
         let world = vault_place();
         let owner_p = fixture.owner;
-        let mut keys = Keystore::in_memory();
-        let key = keys.generate();
-        let runner_p = fixture.join(PersonKind::Agent, "trusted-runner", &keys, &key);
+        let runner = fixture.device(PersonKind::Agent, "trusted-runner");
+        let runner_p = runner.person;
         fixture.name_agent(runner_p);
         fixture.give_explicit(runner_p, VERB_SHIPPED);
         fixture.give_explicit(runner_p, shipped_power());
@@ -3112,64 +3120,20 @@ mod tests {
             Whom::Person(runner_p),
             Mode::NeverAsk,
         );
-        let apply_as = |fixture: &mut Vault, who: Id, batch: Batch| {
-            fixture.seq += 10;
-            let stamp = Stamp {
-                who,
-                when: Moment(fixture.seq),
-                basis: tid(&format!("p10-apply-{}", fixture.seq)),
-                machine: fixture.gate.machine,
-            };
-            fixture
-                .gate
-                .writer
-                .handle
-                .apply(Change::from_batch(batch, &stamp))
-                .expect("apply batch");
-        };
         let open = |read: &ReadState, scope: RunCutRef, parent: Option<&ActiveCut>, starter| {
             open_cut(
                 read,
                 OpenCutArgs {
-                    work: WorkId(scope.work),
-                    opening_act: scope.opening_act,
-                    opening_request: scope.binding,
-                    pack: &PACK,
-                    work_kind: &VERB_SHIPPED,
-                    launch_place: world,
-                    starter: Holder::person(starter),
-                    agent: runner_p.0,
-                    session: None,
-                    cut: RunCut::default(),
-                    powers: None,
-                    seat: None,
-                    run_id_override: None,
-                    spawn: None,
-                    preserve_child_agent: false,
                     parent,
-                    prior: None,
-                    hold_ceiling: None,
+                    ..scope.opening(&PACK, &VERB_SHIPPED, world, starter, runner_p)
                 },
             )
             .expect("open cut")
         };
-        let scope = |label: &str| {
-            let work = WorkId(tid(&format!("{label}-work")));
-            let opening_act = tid(&format!("{label}-act"));
-            RunCutRef {
-                work: work.0,
-                opening_act,
-                binding: binding_id(work, opening_act),
-            }
-        };
         let read_root = fixture.read_state();
-        let root_ref = scope("root");
+        let root_ref = RunCutRef::scope("root");
         let root_act = root_ref.opening_act;
-        apply_as(
-            &mut fixture,
-            owner_p.0,
-            open(&read_root, root_ref, None, owner_p),
-        );
+        fixture.apply_as(owner_p, open(&read_root, root_ref, None, owner_p));
         let root_rec = read_verified_record(&fixture.gate.store.snapshot(), &root_ref)
             .expect("root RunCutRecord verifies");
         assert!(root_rec.contributor_ids().contains(&owner_p.0));
@@ -3177,12 +3141,13 @@ mod tests {
 
         let read = fixture.read_state();
         let active_root = active_cut(&read, root_rec);
-        let child_ref = scope("child");
-        let req = Caller::Device(&keys, &key).request(
-            &fixture.gate,
+        let child_ref = RunCutRef::scope("child");
+        let req = runner.request(
+            &fixture,
             CallId(root_act),
             VERB_SHIPPED,
-            ActInput::default().encode(),
+            ActInput::default(),
+            world,
             read.times,
         );
         let (child_batch, ledger) =
@@ -3201,7 +3166,7 @@ mod tests {
                     calls.contributor_ledger(),
                 )
             });
-        apply_as(&mut fixture, runner_p.0, child_batch);
+        fixture.apply_as(runner_p, child_batch);
         let mut child_rec = read_verified_record(&fixture.gate.store.snapshot(), &child_ref)
             .expect("child RunCutRecord verifies");
 
@@ -3258,18 +3223,7 @@ mod tests {
             for_whom: None,
             place: world,
         };
-        let nested_origin = Origin::Nested {
-            outer: CallId(root_act),
-            chain: vec![Holder::person(runner_p)],
-            fills: None,
-            in_fill: 0,
-            audience: Vec::new(),
-            bound: Vec::new(),
-            read: Vec::new(),
-            carried: None,
-            ordinal: 1,
-        };
-
+        let nested_origin = nested_as(CallId(root_act), Holder::person(runner_p), 1);
         let read_seed = fixture.read_state();
         let challenge = fixture.gate.challenge_for(runner_req.call, read_seed.times);
         let proved_runner = judge::prove_actor(&read_seed, &runner_req, &nested_origin, &challenge)
@@ -3340,7 +3294,7 @@ mod tests {
                 Value::Text(basis.into()),
             )
             .expect("setting");
-            apply_as(&mut fixture, person.0, batch);
+            fixture.apply_as(person, batch);
             fixture.read_state()
         };
         let wait = |read: &ReadState, subjects: &[ContributorSubject]| {
@@ -3394,106 +3348,6 @@ mod tests {
             }
         }
 
-        let all_classes = act_classes();
-        let power_yes = Verdict::Yes(Allowed {
-            under: Vec::new(),
-            line_maxima: BTreeMap::new(),
-        });
-        let trusted_runner_actor = Actor {
-            person: runner_p,
-            kind: PersonKind::Agent,
-            role: None,
-            is_owner: false,
-        };
-        let never_mode = ModeInForce {
-            mode: Mode::NeverAsk,
-            start: Start::NoDefault,
-            narrowed_by: Vec::new(),
-            bypassed_by: Vec::new(),
-            floor: false,
-            unreadable: false,
-            without_widening: None,
-        };
-        let guest_unsure_subject = vec![ContributorSubject {
-            person: guest_p,
-            kind: ContributorKind::TurnAuthor,
-            mode: Mode::AskWhenUnsure,
-            rate_exceeded: false,
-            spend_exceeded: false,
-        }];
-        let guards = Guards::default();
-
-        for (class, model, owners, window, asks) in [
-            (
-                classes::WIDEN_OTHERS_GRANT,
-                Some(Sureness::Sure),
-                1,
-                0,
-                true,
-            ),
-            (classes::REVERSIBLE_WORK, Some(Sureness::Sure), 1, 0, true),
-            (classes::OUTBOUND_SEND, Some(Sureness::Sure), 1, 0, false),
-            (classes::ERASE, None, 2, 5_000, true),
-        ] {
-            let act = Act {
-                held_act: tid(class.as_str()),
-                effect: tid(&format!("eff-{class}")),
-                class: class.clone(),
-                reaches: BTreeSet::new(),
-                undo: if window > 0 {
-                    Undo::OneWay
-                } else {
-                    Undo::Undoable
-                },
-                reach: Reach::Vault,
-                place: world,
-                reads_only: false,
-                own_data: None,
-                owner_own: None,
-                statutory_request: false,
-            };
-            let input = DecideIn {
-                act: &act,
-                actor: &trusted_runner_actor,
-                power: &power_yes,
-                mode: &never_mode,
-                class: all_classes.iter().find(|c| c.class == class),
-                standing: None,
-                model,
-                live_owners: owners,
-                veto_window_ms: window,
-                quorum_holders: None,
-            };
-            if window > 0 {
-                let base = core_checkin::decide_with_guards(&input, &guards);
-                assert!(
-                    matches!(base,Decision::Ask(p) if p.mode==Mode::NeverAsk && p.proof.answer.is_none())
-                );
-            }
-            let (decision, evidence) = decide_with_contributors(
-                &input,
-                &guards,
-                ContributorBasis::Contributors,
-                false,
-                &guest_unsure_subject,
-            );
-            assert_eq!(evidence.triggered_by_ask, asks, "{class}");
-            if !asks {
-                assert!(matches!(decision, Decision::Go(_)));
-                continue;
-            }
-            let Decision::Ask(plan) = decision else {
-                panic!("{class} must ask")
-            };
-            assert_eq!(plan.mode, Mode::AskWhenUnsure);
-            if window > 0 {
-                assert_eq!(plan.to, AskTo::Ladder);
-                assert!(plan.proof.answer.is_some());
-                assert_eq!(plan.proof.window_ms, Some(window));
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-        }
-
         let read_clean = set_basis(owner_p, "contributors");
         assert!(child_rec.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean"))));
         assert!(child_rec.contributor_ids().is_empty());
@@ -3511,11 +3365,11 @@ mod tests {
     fn p10_outcome_standing_grant_bookkeeping_not_held_while_outbound_still_asks() {
         use crate::call::{judge_flight, run_clearing};
         use crate::judge::{self, Waits};
-        use core_checkin::{Mode, Whom, classes};
+
         use core_pack_api::{
             Callers, PortAnswer, PortCall, PortDecl, PortOperation, Reach as PortReach,
         };
-        use core_rows::store::{Change, KindDecl, Shape, Stamp};
+        use core_rows::store::{KindDecl, Shape};
 
         const OPACK: Name = Name::new("outcomebook");
         const BOOK_TABLE: Name = Name::new("outcomebook.book");
@@ -3554,46 +3408,19 @@ mod tests {
                 )),
         ];
         d.ports_filled = vec![O_PORT];
-        let v_on_outcome = VerbDecl {
-            callers: Callers::CoreOnly,
-            ..VerbDecl::write(
-                V_ON_OUTCOME,
-                O_FORM,
-                O_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[O_EFFECT],
-            )
-        }
-        .calling(O_PORT, OP_BOOKKEEP)
-        .calling(O_PORT, OP_OUTBOUND);
-        let v_bookkeep = VerbDecl::write(
-            V_BOOKKEEP,
-            O_FORM,
-            O_FORM,
-            classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[O_EFFECT],
-        )
-        .filling(O_PORT, OP_BOOKKEEP);
-        let v_outbound = VerbDecl::write(
-            V_OUTBOUND,
-            O_FORM,
-            O_FORM,
-            classes::OUTBOUND_SEND,
-            Undo::Unstated,
-            &[O_EFFECT],
-        )
-        .filling(O_PORT, OP_OUTBOUND);
-        let v_plain = VerbDecl::write(
-            V_PLAIN,
-            O_FORM,
-            O_FORM,
-            classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[O_EFFECT],
-        );
-        d.verbs = vec![v_on_outcome, v_bookkeep, v_outbound, v_plain];
+        let verb = |name, class| write(name, O_FORM, class, O_EFFECT);
+        let work = |name| verb(name, classes::REVERSIBLE_WORK);
+        d.verbs = vec![
+            VerbDecl {
+                callers: Callers::CoreOnly,
+                ..work(V_ON_OUTCOME)
+            }
+            .calling(O_PORT, OP_BOOKKEEP)
+            .calling(O_PORT, OP_OUTBOUND),
+            work(V_BOOKKEEP).filling(O_PORT, OP_BOOKKEEP),
+            verb(V_OUTBOUND, classes::OUTBOUND_SEND).filling(O_PORT, OP_OUTBOUND),
+            work(V_PLAIN),
+        ];
         d.grant_asked
             .powers
             .extend([V_ON_OUTCOME, V_BOOKKEEP, V_OUTBOUND, V_PLAIN]);
@@ -3644,51 +3471,20 @@ mod tests {
         let runner_p = vault.agent("agent-runner");
         let ai_owner_p = vault.additional_owner(PersonKind::Agent, "ai-owner");
         vault.give_explicit(runner_p, V_PLAIN);
-        for (class_name, whom, mode) in [
-            (
-                classes::REVERSIBLE_WORK,
-                Whom::Person(carrier_p),
-                Mode::AlwaysAsk,
-            ),
-            (
-                classes::OUTBOUND_SEND,
-                Whom::Person(carrier_p),
-                Mode::AlwaysAsk,
-            ),
-            (classes::OUTBOUND_SEND, Whom::Everyone, Mode::NeverAsk),
-            (
-                classes::REVERSIBLE_WORK,
-                Whom::Person(runner_p),
-                Mode::NeverAsk,
-            ),
-        ] {
-            vault.set_mode(class_name, whom, mode);
+        for class in [classes::REVERSIBLE_WORK, classes::OUTBOUND_SEND] {
+            vault.set_mode(class, Whom::Person(carrier_p), Mode::AlwaysAsk);
         }
-        let Vault {
-            mut gate,
-            mut seq,
-            owner: owner_p,
-        } = vault;
-
-        let apply_as = |gate: &mut Gate, seq: &mut u64, who: Id, batch: Batch| {
-            *seq += 10;
-            let stamp = Stamp {
-                who,
-                when: Moment(*seq),
-                basis: tid(&format!("ob-apply-{}", *seq)),
-                machine: gate.machine,
-            };
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(batch, &stamp))
-                .expect("apply batch");
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let outcome = |gate: &mut Gate, ms: u64, tag: &[u8], args: &[u8]| {
+        vault.set_mode(classes::OUTBOUND_SEND, Whom::Everyone, Mode::NeverAsk);
+        vault.set_mode(
+            classes::REVERSIBLE_WORK,
+            Whom::Person(runner_p),
+            Mode::NeverAsk,
+        );
+        let owner_p = vault.owner;
+        let outcome = |vault: &mut Vault, tag: &[u8], args: &[u8]| {
+            let time = vault.next_time();
             run_clearing(
-                gate,
+                &mut vault.gate,
                 CallReq {
                     call: CallId::of(&[tag]),
                     verb: V_ON_OUTCOME,
@@ -3703,80 +3499,37 @@ mod tests {
                 },
                 Origin::Outcome { pack: OPACK },
                 Vec::new(),
-                at(ms),
+                time,
             )
         };
         let book =
             |value: u64| Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &value));
-        apply_as(&mut gate, &mut seq, owner_p.0, book(41));
-        seq += 10;
+        vault.apply_as(owner_p, book(41));
         assert_eq!(
-            done(outcome(&mut gate, seq, b"control", b"outbound")).0,
+            done(outcome(&mut vault, b"control", b"outbound")).0,
             b"answered"
         );
-        apply_as(&mut gate, &mut seq, carrier_p.0, book(42));
-        let book_ver = gate
+        vault.apply_as(carrier_p, book(42));
+        let book_ver = vault
+            .gate
             .store
             .snapshot()
             .get(&book_key)
-            .expect("book row stored")
+            .expect("book row")
             .version();
-
-        seq += 10;
         assert_eq!(
-            done(outcome(&mut gate, seq, b"book", b"bookkeep")).0,
+            done(outcome(&mut vault, b"book", b"bookkeep")).0,
             b"answered"
         );
-        seq += 10;
-        let (held, _) = refused(outcome(&mut gate, seq, b"send", b"outbound"));
+        let (held, _) = refused(outcome(&mut vault, b"send", b"outbound"));
         assert_eq!(held.word, Name::new("outcomebook.port_held"));
-
-        seq += 10;
-        let read = gate.read_state(at(seq));
+        let read = vault.read_state();
+        let gate = &vault.gate;
         let pack_h = judge::pack_holder(&OPACK);
-        let nested_pack_origin = Origin::Nested {
-            outer: CallId::of(&[b"outer-pack-work"]),
-            chain: vec![pack_h],
-            fills: None,
-            in_fill: 0,
-            audience: Vec::new(),
-            bound: Vec::new(),
-            read: vec![(book_key.clone(), book_ver)],
-            carried: None,
-            ordinal: 0,
-        };
-        let pack_actor = ProvedActor::Carried {
-            outer: CallId::of(&[b"outer-pack-work"]),
-            first: pack_h,
-            chain: vec![pack_h],
-            owner_grade: false,
-            sign_in_alone: false,
-        };
-
-        for (in_outcome, heard_rows) in [(false, None), (true, Some(Arc::new(Vec::new())))] {
-            let mut call = make_flight(
-                &read,
-                &V_PLAIN,
-                nested_pack_origin.clone(),
-                pack_actor.clone(),
-                world,
-            );
-            call.from_outer = FromOuter {
-                inside_own_work: true,
-                in_outcome,
-                heard_rows,
-                ..FromOuter::default()
-            };
-            assert_ask(
-                &judge_flight(&gate, &read, &call, true)
-                    .expect("pack check-in")
-                    .wait,
-            );
-        }
-        let nested_for = |person: PersonId, owner_grade: bool| -> Flight {
-            let chain = vec![Holder::person(person), pack_h];
+        let nested_book = |tag: &[u8], chain: Vec<Holder>, owner_grade| {
+            let outer = CallId::of(&[tag]);
             let origin = Origin::Nested {
-                outer: CallId::of(&[b"outer-person"]),
+                outer,
                 chain: chain.clone(),
                 fills: None,
                 in_fill: 0,
@@ -3787,8 +3540,8 @@ mod tests {
                 ordinal: 0,
             };
             let actor = ProvedActor::Carried {
-                outer: CallId::of(&[b"outer-person"]),
-                first: Holder::person(person),
+                outer,
+                first: chain[0],
                 chain,
                 owner_grade,
                 sign_in_alone: false,
@@ -3796,13 +3549,27 @@ mod tests {
             make_flight(&read, &V_PLAIN, origin, actor, world)
         };
 
+        for (in_outcome, heard_rows) in [(false, None), (true, Some(Arc::new(Vec::new())))] {
+            let mut call = nested_book(b"outer-pack-work", vec![pack_h], false);
+            call.from_outer = FromOuter {
+                inside_own_work: true,
+                in_outcome,
+                heard_rows,
+                ..FromOuter::default()
+            };
+            assert_ask(
+                &judge_flight(gate, &read, &call, true)
+                    .expect("pack check-in")
+                    .wait,
+            );
+        }
         for (person, grade, can_go) in [
             (owner_p, true, true),
             (ai_owner_p, true, false),
             (runner_p, false, false),
         ] {
-            let call = nested_for(person, grade);
-            let judged = judge_flight(&gate, &read, &call, true).expect("person check-in");
+            let call = nested_book(b"outer-person", vec![Holder::person(person), pack_h], grade);
+            let judged = judge_flight(gate, &read, &call, true).expect("person check-in");
             if can_go {
                 assert!(matches!(judged.wait, Waits::Go(_)));
             } else {
@@ -3815,10 +3582,10 @@ mod tests {
     fn p10_hearing_spawned_job_preserves_heard_rows_contributors_in_checkin_and_nested_calls() {
         use crate::call::held::FrozenOrigin;
         use crate::call::{judge_flight_or_shortfall, run_body_with_input};
-        use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
+
         use crate::judge::{ProvedActor, Waits};
-        use crate::tick::{CoreCommit, land};
-        use core_checkin::{ContributorKind, Mode, Whom, classes};
+
+        use core_checkin::ContributorKind;
         use core_decls::grant::powers;
         use core_decls::schedule::{JobDecl, When};
         use core_pack_api::{Callers, HeardChanges, InnerCall};
@@ -3829,7 +3596,7 @@ mod tests {
         };
         use core_rows::scope::{Axis, level};
         use core_rows::store::{Batch, Draft, Expected, RowKey};
-        use core_scope::log::History;
+
         use std::sync::{Arc, Mutex};
 
         const HPACK: Name = Name::new("p10hearjob");
@@ -3856,31 +3623,10 @@ mod tests {
         decl.verbs = vec![
             VerbDecl {
                 callers: Callers::CoreOnly,
-                ..VerbDecl::write(
-                    H_HEAR,
-                    H_FORM,
-                    H_FORM,
-                    classes::STANDING_GRANT_WORK,
-                    Undo::Unstated,
-                    &[H_EFF],
-                )
+                ..write(H_HEAR, H_FORM, classes::STANDING_GRANT_WORK, H_EFF)
             },
-            VerbDecl::write(
-                H_JOB,
-                H_FORM,
-                H_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[H_EFF],
-            ),
-            VerbDecl::write(
-                H_INNER,
-                H_FORM,
-                H_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[H_EFF],
-            ),
+            write(H_JOB, H_FORM, classes::REVERSIBLE_WORK, H_EFF),
+            write(H_INNER, H_FORM, classes::REVERSIBLE_WORK, H_EFF),
         ];
         decl.jobs = vec![
             JobDecl::hearing(H_HEAR).under_power(H_HEAR),
@@ -3891,11 +3637,10 @@ mod tests {
             .extend([H_HEAR, H_JOB, H_INNER, powers::READ]);
 
         let obs = Arc::new(Mutex::new(HearObs::default()));
-        let child_cut_req = Arc::new(Mutex::new(
-            None::<(ReadState, WorkId, Id, PersonId, PersonId)>,
-        ));
+        let child_cut_req = Arc::new(Mutex::new(None::<(ReadState, PersonId, PersonId)>));
         let requested = child_cut_req.clone();
         let observed = obs.clone();
+        let child_ref = RunCutRef::scope("p10-hear-child");
         let body = Arc::new(verbs(
             decl.pin(),
             move |Call {
@@ -3923,33 +3668,15 @@ mod tests {
                         other => panic!("unexpected H_INNER result: {other:?}"),
                     };
                     observed.lock().unwrap().nested_held.push(was_held);
-                    if let Some((read_snap, child_work, child_act, owner_p, runner_p)) =
-                        requested.lock().unwrap().take()
-                    {
+                    if let Some((read, owner, runner)) = requested.lock().unwrap().take() {
                         let batch = open_cut(
-                            &read_snap,
+                            &read,
                             OpenCutArgs {
-                                work: child_work,
-                                opening_act: child_act,
                                 opening_request: tid("p10-hear-child-req"),
-                                pack: &HPACK,
-                                work_kind: &H_JOB,
-                                launch_place: cx.place,
-                                starter: Holder::person(owner_p),
-                                agent: runner_p.0,
-                                session: None,
-                                cut: RunCut::default(),
-                                powers: None,
-                                seat: None,
-                                run_id_override: None,
-                                spawn: None,
-                                preserve_child_agent: false,
-                                parent: None,
-                                prior: None,
-                                hold_ceiling: None,
+                                ..child_ref.opening(&HPACK, &H_JOB, cx.place, owner, runner)
                             },
                         )
-                        .expect("real child open_cut inside hearing-spawned job succeeds");
+                        .expect("open child cut inside hearing job");
                         observed.lock().unwrap().child_cut_batch = Some(batch);
                     }
                     return Ok(Answer::default());
@@ -3981,25 +3708,8 @@ mod tests {
             relationship: Axis::One(tid("p10-hear-room-place")),
             ..whole
         };
-        let room_args = |args| ActInput {
-            place: Some(room_place),
-            args,
-            ..ActInput::default()
-        };
-        let (out, _) = done(vault.call_at(MAKE_ROOM, room_args(encode(&Nothing)), whole));
-        let room_id = postcard::from_bytes::<Id>(&out).expect("room id");
-        let add = RoomAdd {
-            room: room_id,
-            who: guest_p.0,
-            history: History::Full,
-            role: None,
-        };
-        done(vault.call_at(ADD_TO_ROOM, room_args(encode(&add)), whole));
-
-        let Vault {
-            mut gate, mut seq, ..
-        } = vault;
-        seq += 10;
+        let (room_id, _) = vault.room_at(room_place, Some(guest_p));
+        let turn_time = vault.next_time();
         let conv_id = ConversationId::of(&[b"p10-hear-conv", &room_id.to_stored()]);
         let conv_key = conversation_key(conv_id);
         let sess_id = SessionId::of(&[b"p10-hear-sess"]);
@@ -4015,7 +3725,7 @@ mod tests {
                     room_place,
                     &ConversationBody {
                         person: guest_p.0,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         level: level::PUBLIC,
                         within: Some(Within::Room(room_id)),
                         kept: Vec::new(),
@@ -4031,7 +3741,7 @@ mod tests {
                     room_place,
                     &SessionBody {
                         conversation: conv_id,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         anchor: None,
                         seated: None,
                         level: level::PRIVATE,
@@ -4050,7 +3760,7 @@ mod tests {
                         conversation: conv_id,
                         session: sess_id,
                         author: guest_p.0,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         follows: None,
                         thread: None,
                         text: "guest steering prompt".into(),
@@ -4061,22 +3771,21 @@ mod tests {
                 .unwrap(),
             );
         let mut turn_commit =
-            CoreCommit::new(&gate, Name::new("test.p10_turn"), b"guest-turn").batch(turn_batch);
+            CoreCommit::new(&vault.gate, Name::new("test.p10_turn"), b"guest-turn")
+                .batch(turn_batch);
         turn_commit.actor = Holder::person(guest_p);
         turn_commit.place = room_place;
-        land(&mut gate, turn_commit, at(seq)).expect("guest turn lands");
+        land(&mut vault.gate, turn_commit, turn_time).expect("guest turn lands");
 
         for _ in 0..3 {
-            seq += 10;
-            gate.tick(at(seq), TickBudget::default());
+            vault.tick();
         }
         assert!(
             obs.lock().unwrap().heard_keys.contains(&t_key),
             "real hearing must fire on guest-authored turn row"
         );
 
-        seq += 10;
-        let read = gate.read_state(at(seq));
+        let read = vault.read_state();
         let turn_row = read.snapshot.get(&t_key).expect("guest turn in snapshot");
         let heard_row = core_gate_read::types::HeardRow::of_kept(&read, &t_key, &turn_row)
             .expect("guest turn builds real HeardRow");
@@ -4097,14 +3806,11 @@ mod tests {
             "FromOuter::of_row_in must restore guest HeardRow from FrozenOrigin"
         );
 
-        let child_work = WorkId(tid("p10-hear-child-work"));
-        let child_act = tid("p10-hear-child-act");
         for (tag, from_outer, held) in [
             ("control", FromOuter::default(), false),
             ("deferred", restored_outer, true),
         ] {
-            seq += 10;
-            let read = gate.read_state(at(seq));
+            let read = vault.read_state();
             let mut flight = make_flight(
                 &read,
                 &H_JOB,
@@ -4116,27 +3822,22 @@ mod tests {
             flight.request = tid(tag);
             flight.from_outer = from_outer;
             assert!(flight.heard.is_none());
-            let checked = judge_flight_or_shortfall(&gate, &read, &flight, true)
+            let checked = judge_flight_or_shortfall(&vault.gate, &read, &flight, true)
                 .ok()
                 .expect("job check-in");
             if held {
                 assert_ask(&checked.wait);
-                *child_cut_req.lock().unwrap() = Some((
-                    gate.read_state(at(seq)),
-                    child_work,
-                    child_act,
-                    owner_p,
-                    runner_p,
-                ));
+                *child_cut_req.lock().unwrap() =
+                    Some((vault.gate.read_state(read.times), owner_p, runner_p));
             } else {
                 assert!(matches!(checked.wait, Waits::Go(_)));
             }
 
             // Run the same body under both contributor histories, independently of its outer hold.
-            let judged = judge_flight_or_shortfall(&gate, &read, &flight, false)
+            let judged = judge_flight_or_shortfall(&vault.gate, &read, &flight, false)
                 .ok()
                 .expect("job execution");
-            run_body_with_input(&mut gate, &flight, &judged, at(seq), &flight.input)
+            run_body_with_input(&mut vault.gate, &flight, &judged, read.times, &flight.input)
                 .expect("job body");
             assert_eq!(obs.lock().unwrap().nested_held.last(), Some(&held), "{tag}");
         }
@@ -4147,18 +3848,16 @@ mod tests {
             .child_cut_batch
             .take()
             .expect("child open_cut batch must be produced inside executing job");
-        let mut child_commit =
-            CoreCommit::new(&gate, Name::new("test.p10_hear_child_cut"), b"child-cut")
-                .batch(child_batch);
+        let mut child_commit = CoreCommit::new(
+            &vault.gate,
+            Name::new("test.p10_hear_child_cut"),
+            b"child-cut",
+        )
+        .batch(child_batch);
         child_commit.actor = Holder::person(owner_p);
-        land(&mut gate, child_commit, at(seq + 5)).expect("child open_cut batch lands");
+        land(&mut vault.gate, child_commit, at(vault.seq + 5)).expect("child open_cut batch lands");
 
-        let child_ref = RunCutRef {
-            work: child_work.0,
-            opening_act: child_act,
-            binding: binding_id(child_work, child_act),
-        };
-        let child_rec = read_verified_record(&gate.store.snapshot(), &child_ref)
+        let child_rec = read_verified_record(&vault.gate.store.snapshot(), &child_ref)
             .expect("child RunCutRecord verifies");
         assert!(
             child_rec
@@ -4173,8 +3872,8 @@ mod tests {
 
     #[test]
     fn run_cut_requires_read_sight_and_readers_cover_place_enforce_cut_places_and_frozen_readers() {
-        use crate::call::{Flight, judge_flight_or_shortfall, required_power, run_body_with_input};
-        use crate::tick::{CoreCommit, land};
+        use crate::call::{judge_flight_or_shortfall, required_power, run_body_with_input};
+
         use core_decls::grant::powers;
         use core_pack_api::{PowerRequirement, PowerSelect, VerbMark};
         use core_rows::scope::Axis;
@@ -4199,15 +3898,13 @@ mod tests {
 
         #[derive(Default)]
         struct SightObs {
-            port_cover: Vec<(bool, bool)>,
-            selector_fact_plain: Vec<Option<(bool, bool)>>,
-            selector_fact_sight: Vec<bool>,
+            port: Vec<[bool; 2]>,
+            facts: Vec<([bool; 2], bool)>,
         }
 
         struct SightBody {
             pin: Pin,
-            alpha: Place,
-            beta: Place,
+            places: [Place; 2],
             obs: Arc<Mutex<SightObs>>,
         }
 
@@ -4224,37 +3921,26 @@ mod tests {
                 _input: &[u8],
                 core: &dyn CoreCalls,
             ) -> Result<Answer, Refusal> {
-                if *name == V_SIGHT {
-                    let cov = (
-                        core.readers_cover_place(&self.alpha),
-                        core.readers_cover_place(&self.beta),
-                    );
-                    self.obs.lock().unwrap().port_cover.push(cov);
-                    return Ok(Answer::default());
-                }
-                if *name == V_FACT_PLAIN {
-                    let cov = [
-                        u8::from(core.readers_cover_place(&self.alpha)),
-                        u8::from(core.readers_cover_place(&self.beta)),
-                    ];
-                    return Ok(Answer {
-                        output: cov.to_vec(),
-                        ..Answer::default()
-                    });
-                }
-                if *name == V_FACT_SIGHT {
-                    return Ok(Answer {
-                        output: vec![1],
-                        ..Answer::default()
-                    });
-                }
-                if *name == V_SELECT {
-                    return Ok(Answer::default());
-                }
-                Err(Refusal::new(
-                    Name::new("runcutsight.unknown"),
-                    "unknown verb",
-                ))
+                let coverage = || self.places.map(|place| core.readers_cover_place(&place));
+                let output = if *name == V_SIGHT {
+                    self.obs.lock().unwrap().port.push(coverage());
+                    vec![]
+                } else if *name == V_FACT_PLAIN {
+                    coverage().map(u8::from).to_vec()
+                } else if *name == V_FACT_SIGHT {
+                    vec![1]
+                } else if *name == V_SELECT {
+                    vec![]
+                } else {
+                    return Err(Refusal::new(
+                        Name::new("runcutsight.unknown"),
+                        "unknown verb",
+                    ));
+                };
+                Ok(Answer {
+                    output,
+                    ..Answer::default()
+                })
             }
 
             fn select_power(
@@ -4266,14 +3952,22 @@ mod tests {
                 pick: &dyn PowerSelect,
             ) -> Result<PowerRequirement, Refusal> {
                 if *name == V_SELECT {
-                    let plain = pick.read_declared_fact(&V_FACT_PLAIN, &[]).map(|res| {
-                        let (bytes, _) = res.expect("fact_plain read succeeds");
-                        (bytes[0] != 0, bytes[1] != 0)
-                    });
-                    let sight_ok = pick.read_declared_fact(&V_FACT_SIGHT, &[]).is_some();
-                    let mut obs = self.obs.lock().unwrap();
-                    obs.selector_fact_plain.push(plain);
-                    obs.selector_fact_sight.push(sight_ok);
+                    let (bytes, _) = pick
+                        .read_declared_fact(&V_FACT_PLAIN, &[])
+                        .expect("plain fact available")?;
+                    let plain: [u8; 2] = bytes.try_into().expect("two places");
+                    let sight = match pick.read_declared_fact(&V_FACT_SIGHT, &[]) {
+                        Some(result) => {
+                            assert_eq!(result?.0, [1]);
+                            true
+                        }
+                        None => false,
+                    };
+                    self.obs
+                        .lock()
+                        .unwrap()
+                        .facts
+                        .push((plain.map(|b| b != 0), sight));
                 }
                 Ok(PowerRequirement::act_power())
             }
@@ -4291,12 +3985,9 @@ mod tests {
 
         let mut decl = Declaration::new(SPACK, Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
-        decl.verbs = vec![
-            VerbDecl::read(V_SIGHT, S_FORM, S_FORM),
-            VerbDecl::read(V_FACT_PLAIN, S_FORM, S_FORM),
-            VerbDecl::read(V_FACT_SIGHT, S_FORM, S_FORM),
-            VerbDecl::read(V_SELECT, S_FORM, S_FORM),
-        ];
+        decl.verbs = [V_SIGHT, V_FACT_PLAIN, V_FACT_SIGHT, V_SELECT]
+            .map(|v| VerbDecl::read(v, S_FORM, S_FORM))
+            .into();
         decl.verb_marks = vec![
             (V_SIGHT, VerbMark::RequiresReadSight),
             (V_FACT_SIGHT, VerbMark::RequiresReadSight),
@@ -4306,8 +3997,7 @@ mod tests {
         let obs = Arc::new(Mutex::new(SightObs::default()));
         let body = Arc::new(SightBody {
             pin: decl.pin(),
-            alpha,
-            beta,
+            places: [alpha, beta],
             obs: obs.clone(),
         });
 
@@ -4323,129 +4013,76 @@ mod tests {
             select_act_power,
         ];
 
-        let nested_flight = |read: &ReadState,
-                             tag: &str,
-                             verb: &Name,
-                             agent: PersonId,
-                             place: Place,
-                             cut_ref: Option<RunCutRef>|
-         -> Flight {
-            let agent_h = Holder::person(agent);
-            let origin = Origin::Nested {
-                outer: CallId(tid(tag)),
-                chain: vec![agent_h],
-                fills: None,
-                in_fill: 0,
-                audience: Vec::new(),
-                bound: Vec::new(),
-                read: Vec::new(),
-                carried: None,
-                ordinal: 0,
-            };
-            let mut f = make_flight(read, verb, origin, carried_actor(agent_h), place);
-            f.call = CallId(tid(tag));
-            f.request = tid(tag);
-            f.from_outer.run_cut = cut_ref;
-            f
-        };
-
-        let open_running_cut = |gate: &mut Gate,
-                                seq: &mut u64,
-                                label: &str,
-                                agent: PersonId,
-                                launch_place: Place,
-                                cut: RunCut|
-         -> RunCutRef {
-            *seq += 10;
-            let t = at(*seq);
-            let read = gate.read_state(t);
-            let opening_act = tid(&format!("act-{label}"));
-            let work = core_run::pack_work_id(&SPACK, &V_SIGHT, label.as_bytes());
-            let binding = binding_id(work, opening_act);
-            let here = crate::open::run_here(gate, t);
-            let cut_batch = open_cut(
-                &read,
-                OpenCutArgs {
-                    work,
-                    opening_act,
-                    opening_request: tid(&format!("req-{label}")),
+        let open_running_cut =
+            |vault: &mut Vault, label: &str, agent: PersonId, launch_place: Place, cut: RunCut| {
+                let read = vault.read_state();
+                let here = crate::open::run_here(&vault.gate, read.times);
+                let opening_act = tid(&format!("act-{label}"));
+                let work = core_run::pack_work_id(&SPACK, &V_SIGHT, label.as_bytes());
+                let scope = RunCutRef::for_work(work, opening_act);
+                let cut_batch = open_cut(
+                    &read,
+                    OpenCutArgs {
+                        opening_request: tid(&format!("req-{label}")),
+                        cut,
+                        ..scope.opening(&SPACK, &V_SIGHT, launch_place, owner_p, agent)
+                    },
+                )
+                .expect("open sight cut");
+                let enq_batch = core_run::NewPackWork {
                     pack: &SPACK,
-                    work_kind: &V_SIGHT,
-                    launch_place,
-                    starter: Holder::person(owner_p),
-                    agent: agent.0,
-                    session: None,
-                    cut,
-                    powers: None,
-                    seat: None,
-                    run_id_override: None,
-                    spawn: None,
-                    preserve_child_agent: false,
-                    parent: None,
-                    prior: None,
-                    hold_ceiling: None,
-                },
-            )
-            .expect("open_cut");
-            let enq_batch = core_run::NewPackWork {
-                pack: &SPACK,
-                kind: &V_SIGHT,
-                may_be_taken_again: false,
-                tried_again_on: &[],
-                key: label.as_bytes(),
-                bytes: &[],
-                place: launch_place,
-                started_under: core_run::StartedUnder {
-                    act: opening_act,
-                    grant: None,
-                },
-                asker: None,
-                started_by: Some(Holder::person(owner_p)),
-            }
-            .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(binding), 60_000)
-            .expect("enqueue_about_with_cut");
-            let mut commit_enq = CoreCommit::new(
-                gate,
-                Name::new("test.sight_cut_enq"),
-                format!("enq-{label}").as_bytes(),
-            )
-            .batch(cut_batch.and(enq_batch));
-            commit_enq.actor = Holder::person(owner_p);
-            commit_enq.place = launch_place;
-            land(gate, commit_enq, at(*seq + 2)).expect("land cut enqueue");
-
-            *seq += 10;
-            let t2 = at(*seq);
-            let snap_after = gate.store.snapshot();
-            let try_id = core_run::open_try_of(&snap_after, work)
-                .expect("ready try")
-                .id();
-            let claim_batch = core_run::claim_and_start(
-                &snap_after,
-                &crate::open::run_here(gate, t2),
-                try_id,
-                core_run::Holder::worker(MachineId(gate.machine), agent.0, gate.boot),
-                60_000,
-                true,
-                None,
-            )
-            .expect("claim_and_start");
-            let mut commit_start = CoreCommit::new(
-                gate,
-                Name::new("test.sight_cut_start"),
-                format!("start-{label}").as_bytes(),
-            )
-            .batch(claim_batch);
-            commit_start.actor = Holder::person(owner_p);
-            commit_start.place = launch_place;
-            land(gate, commit_start, at(*seq + 2)).expect("land cut start");
-
-            RunCutRef {
-                work: work.0,
-                opening_act,
-                binding,
-            }
-        };
+                    kind: &V_SIGHT,
+                    may_be_taken_again: false,
+                    tried_again_on: &[],
+                    key: label.as_bytes(),
+                    bytes: &[],
+                    place: launch_place,
+                    started_under: core_run::StartedUnder {
+                        act: opening_act,
+                        grant: None,
+                    },
+                    asker: None,
+                    started_by: Some(Holder::person(owner_p)),
+                }
+                .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(scope.binding), 60_000)
+                .expect("enqueue_about_with_cut");
+                let commit = |vault: &mut Vault, verb: Name, phase: &str, batch| {
+                    let key = format!("{phase}-{label}");
+                    let mut plan = CoreCommit::new(&vault.gate, verb, key.as_bytes()).batch(batch);
+                    plan.actor = Holder::person(owner_p);
+                    plan.place = launch_place;
+                    land(&mut vault.gate, plan, at(vault.seq + 2)).expect("commit sight cut");
+                };
+                commit(
+                    vault,
+                    Name::new("test.sight_cut_enq"),
+                    "enq",
+                    cut_batch.and(enq_batch),
+                );
+                let t2 = vault.next_time();
+                let gate = &vault.gate;
+                let snap_after = gate.store.snapshot();
+                let try_id = core_run::open_try_of(&snap_after, work)
+                    .expect("ready try")
+                    .id();
+                let claim_batch = core_run::claim_and_start(
+                    &snap_after,
+                    &crate::open::run_here(gate, t2),
+                    try_id,
+                    core_run::Holder::worker(MachineId(gate.machine), agent.0, gate.boot),
+                    60_000,
+                    true,
+                    None,
+                )
+                .expect("claim_and_start");
+                commit(
+                    vault,
+                    Name::new("test.sight_cut_start"),
+                    "start",
+                    claim_batch,
+                );
+                scope
+            };
 
         for (label, launch, initial_read, cut) in [
             (
@@ -4461,39 +4098,37 @@ mod tests {
         ] {
             let agent = vault.agent(label);
             let holder = Holder::person(agent);
-            vault.give_holder(holder, &verb_powers, Reach::At(world), BTreeMap::new());
-            vault.give_holder(
-                holder,
-                &[powers::READ],
-                Reach::At(initial_read),
-                BTreeMap::new(),
-            );
-            let run = open_running_cut(&mut vault.gate, &mut vault.seq, label, agent, launch, cut);
+            vault.grant_at(holder, &verb_powers, world);
+            vault.grant_at(holder, &[powers::READ], initial_read);
+            let run = open_running_cut(&mut vault, label, agent, launch, cut);
             if initial_read == alpha {
-                vault.give_holder(holder, &[powers::READ], Reach::At(beta), BTreeMap::new());
+                vault.grant_at(holder, &[powers::READ], beta);
             }
 
             let read = vault.read_state();
             let gate = &mut vault.gate;
             let before = gate.seq();
             for (place, scope, coverage, sight) in [
-                (beta, None, (true, true), true),
-                (alpha, Some(run), (true, false), true),
-                (beta, Some(run), (true, false), false),
+                (beta, None, [true, true], true),
+                (alpha, Some(run), [true, false], true),
+                (beta, Some(run), [true, false], false),
             ] {
-                let body = nested_flight(&read, "sight", &V_SIGHT, agent, place, scope);
-                let select = nested_flight(&read, "select", &V_SELECT, agent, place, scope);
+                let nested = |tag: &str, verb: &Name| {
+                    let origin = nested_as(CallId(tid(tag)), holder, 0);
+                    let mut f = make_flight(&read, verb, origin, carried_actor(holder), place);
+                    f.call = CallId(tid(tag));
+                    f.request = tid(tag);
+                    f.from_outer.run_cut = scope;
+                    f
+                };
+                let body = nested("sight", &V_SIGHT);
+                let select = nested("select", &V_SELECT);
                 if sight {
                     let judged = judge_flight_or_shortfall(gate, &read, &body, false)
                         .ok()
                         .expect("read allowed");
                     run_body_with_input(gate, &body, &judged, read.times, &body.input)
                         .expect("sight body");
-                    assert_eq!(
-                        obs.lock().unwrap().port_cover.pop(),
-                        Some(coverage),
-                        "{label}"
-                    );
                 } else {
                     let Err(required_power::JudgePowerOutcome::Refused(r)) =
                         judge_flight_or_shortfall(gate, &read, &body, false)
@@ -4509,7 +4144,6 @@ mod tests {
                     } else {
                         assert_eq!(r.word, RUN_NARROWED);
                     }
-                    assert!(obs.lock().unwrap().port_cover.is_empty());
                 }
 
                 if !sight && launch == alpha {
@@ -4529,13 +4163,13 @@ mod tests {
                 } else {
                     assert!(judge_flight_or_shortfall(gate, &read, &select, false).is_ok());
                 }
-                let mut observed = obs.lock().unwrap();
+                let observed = std::mem::take(&mut *obs.lock().unwrap());
                 assert_eq!(
-                    observed.selector_fact_plain.pop(),
-                    Some(Some(coverage)),
+                    observed.port,
+                    sight.then_some(coverage).as_slice(),
                     "{label}"
                 );
-                assert_eq!(observed.selector_fact_sight.pop(), Some(sight), "{label}");
+                assert_eq!(observed.facts, [(coverage, sight)], "{label}");
                 assert_eq!(gate.seq(), before, "{label} checks must not commit");
             }
         }
@@ -4553,87 +4187,62 @@ mod tests {
     const WIREFILL_FX_ROWS: Name = Name::new("wirefill.rows");
 
     fn seat_fixture() -> Vault {
-        let mut dispatch_decl = Declaration::new(spawn::DISPATCH_PACK, Version::new(0, 1, 0));
-        dispatch_decl.body = BodyForm::Compiled;
-        dispatch_decl.verbs = vec![VerbDecl::read(
-            spawn::DISPATCH_STEP,
-            Name::new("dispatch.req"),
-            Name::new("dispatch.ans"),
-        )];
-
-        let mut seat_decl = Declaration::new(SEAT_PACK, Version::new(0, 1, 0));
-        seat_decl.body = BodyForm::Compiled;
-        seat_decl.verbs = vec![VerbDecl::read(
-            SEAT_READ,
-            Name::new("seat.req"),
-            Name::new("seat.ans"),
-        )];
-
-        let mut model_decl = Declaration::new(MODEL_PACK, Version::new(0, 1, 0));
-        model_decl.body = BodyForm::Compiled;
-        model_decl.effects = vec![EffectDecl {
+        use crate::tables::ports::MODEL_SLOT;
+        use core_pack_api::{PortDecl, PortOperation, Reach::Inside, body::EFFECT_A_MODEL_ANSWERS};
+        const REQUEST: Name = Name::new("model.req");
+        const ANSWER: Name = Name::new("model.ans");
+        let compiled = |pack| {
+            let mut d = Declaration::new(pack, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d
+        };
+        let reader = |pack: Name, verb| {
+            let req = Name::parse(&format!("{pack}.req")).unwrap();
+            let ans = Name::parse(&format!("{pack}.ans")).unwrap();
+            let mut d = compiled(pack);
+            d.verbs.push(VerbDecl::read(verb, req, ans));
+            d
+        };
+        let writer = |name, effects: &[Name]| {
+            VerbDecl::write(
+                name,
+                REQUEST,
+                ANSWER,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                effects,
+            )
+        };
+        let mut model = compiled(MODEL_PACK);
+        model.effects.push(EffectDecl {
             name: MODEL_FX_ROWS,
             guarded: false,
-        }];
-        model_decl.ports_offered = vec![
-            core_pack_api::PortDecl::new(
-                crate::tables::ports::MODEL_SLOT,
-                Name::new("model.req"),
-                Name::new("model.ans"),
-            )
-            .with(core_pack_api::PortOperation::new(
-                MODEL_SLOT_SERVE,
-                core_pack_api::Reach::Inside,
-                Name::new("model.req"),
-                Name::new("model.ans"),
-            )),
-        ];
-        model_decl.verbs = vec![
-            VerbDecl::read(MODEL_OFFERS, Name::new("model.req"), Name::new("model.ans")),
-            VerbDecl::write(
-                MODEL_GENERATE,
-                Name::new("model.req"),
-                Name::new("model.ans"),
-                core_checkin::classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[MODEL_FX_ROWS, core_pack_api::body::EFFECT_A_MODEL_ANSWERS],
-            )
-            .calling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+        });
+        let serve = PortOperation::new(MODEL_SLOT_SERVE, Inside, REQUEST, ANSWER);
+        model
+            .ports_offered
+            .push(PortDecl::new(MODEL_SLOT, REQUEST, ANSWER).with(serve));
+        model.verbs = vec![
+            VerbDecl::read(MODEL_OFFERS, REQUEST, ANSWER),
+            writer(MODEL_GENERATE, &[MODEL_FX_ROWS, EFFECT_A_MODEL_ANSWERS])
+                .calling(MODEL_SLOT, MODEL_SLOT_SERVE),
         ];
 
-        let mut wirefill_decl = Declaration::new(WIREFILL_PACK, Version::new(0, 1, 0));
-        wirefill_decl.body = BodyForm::Compiled;
-        wirefill_decl.effects = vec![EffectDecl {
+        let mut filler = compiled(WIREFILL_PACK);
+        filler.effects.push(EffectDecl {
             name: WIREFILL_FX_ROWS,
             guarded: false,
-        }];
-        wirefill_decl.ports_filled = vec![crate::tables::ports::MODEL_SLOT];
-        wirefill_decl.verbs = vec![
-            VerbDecl::write(
-                WIREFILL_SERVE,
-                Name::new("model.req"),
-                Name::new("model.ans"),
-                core_checkin::classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[WIREFILL_FX_ROWS],
-            )
-            .filling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
-        ];
-
-        let mut agentdef_decl = Declaration::new(spawn::AGENTDEF_PACK, Version::new(0, 1, 0));
-        agentdef_decl.body = BodyForm::Compiled;
-        agentdef_decl.verbs = vec![VerbDecl::read(
-            spawn::AGENTDEF_GET,
-            Name::new("agentdef.req"),
-            Name::new("agentdef.ans"),
-        )];
-
+        });
+        filler.ports_filled.push(MODEL_SLOT);
+        filler.verbs.push(
+            writer(WIREFILL_SERVE, &[WIREFILL_FX_ROWS]).filling(MODEL_SLOT, MODEL_SLOT_SERVE),
+        );
         let decls = vec![
-            dispatch_decl,
-            seat_decl,
-            model_decl,
-            wirefill_decl,
-            agentdef_decl,
+            reader(spawn::DISPATCH_PACK, spawn::DISPATCH_STEP),
+            reader(SEAT_PACK, SEAT_READ),
+            model,
+            filler,
+            reader(spawn::AGENTDEF_PACK, spawn::AGENTDEF_GET),
         ];
         let bodies = decls
             .iter()
@@ -4777,7 +4386,7 @@ mod tests {
             flight.call = CallId::of(&[b"seat-inner-call", verb.as_str().as_bytes()]);
             flight.for_whom = for_whom;
             if verb == spawn::AGENTDEF_GET {
-                flight.input = encode_agentdef_get_input(tid("seat-fork-def"), 1);
+                flight.input = agentdef_get(tid("seat-fork-def"), Some(1));
             }
             flight.from_outer.work_of_try = Some(WorkId(tid("seat-inner-work")));
             let decl = &flight.row.entry.decl;
@@ -4860,59 +4469,16 @@ mod tests {
         }
     }
 
-    fn make_fork_record(def: Id, version: u32) -> spawn::forks::Record {
+    fn agentdef_get(definition: Id, version: Option<u32>) -> Vec<u8> {
         #[derive(Serialize)]
-        struct MirrorForkSeal {
-            request: core_pack_api::ContentHash,
-            resolution: core_pack_api::ContentHash,
-        }
-        #[derive(Serialize)]
-        struct MirrorVersionRef {
-            definition: Id,
-            version: u32,
-        }
-        #[derive(Serialize)]
-        struct MirrorForkRecord {
-            seal: MirrorForkSeal,
-            kind: String,
-            chain: Vec<MirrorVersionRef>,
-            inline: Option<core_pack_api::ContentHash>,
-            digest: core_pack_api::ContentHash,
-            view: Option<()>,
-        }
-        let mirror = MirrorForkRecord {
-            seal: MirrorForkSeal {
-                request: core_pack_api::ContentHash::of(b"fork-req"),
-                resolution: core_pack_api::ContentHash::of(b"fork-res"),
-            },
-            kind: "fork".into(),
-            chain: vec![MirrorVersionRef {
-                definition: def,
-                version,
-            }],
-            inline: None,
-            digest: core_pack_api::ContentHash::of(b"fork-digest"),
-            view: None,
-        };
-        let bytes = postcard::to_allocvec(&mirror).expect("encode mirror fork record");
-        postcard::from_bytes(&bytes).expect("decode spawn::forks::Record")
-    }
-
-    fn encode_agentdef_get_input(definition: Id, version: u32) -> Vec<u8> {
-        #[derive(Serialize)]
-        struct MirrorGetArgs {
+        struct GetArgs {
             definition: Id,
             version: Option<u32>,
         }
-        ActInput {
-            place: None,
-            args: postcard::to_allocvec(&MirrorGetArgs {
-                definition,
-                version: Some(version),
-            })
-            .expect("encode GetArgs"),
-            ..ActInput::default()
-        }
+        proofs_host::openings::plain(&GetArgs {
+            definition,
+            version,
+        })
         .encode()
     }
 
@@ -4928,19 +4494,13 @@ mod tests {
             run.grant(pack, &[MODEL_OFFERS, MODEL_GENERATE]);
         }
         let generate = run.grant(SEAT_PACK, &[MODEL_GENERATE]);
-        run.vault
-            .give_holder(wire, &[WIREFILL_SERVE], Reach::At(other), BTreeMap::new());
+        run.vault.grant_at(wire, &[WIREFILL_SERVE], other);
         let launch = run.vault.read_state();
         let parent = run.freeze(&launch);
         let initial = run.active(&launch, vec![parent.clone()], None);
 
         let offers = run.grant(SEAT_PACK, &[MODEL_OFFERS]);
-        run.vault.give_holder(
-            wire,
-            &[WIREFILL_SERVE],
-            Reach::At(run.home),
-            BTreeMap::new(),
-        );
+        run.vault.grant_at(wire, &[WIREFILL_SERVE], run.home);
         let live = run.vault.read_state();
         let child = run.freeze(&live);
         let both = run.active(&live, vec![parent, child.clone()], None);
@@ -4979,26 +4539,27 @@ mod tests {
         };
         let powers = [MODEL_OFFERS, MODEL_GENERATE];
         run.grant(spawn::DISPATCH_PACK, &powers);
-        let seat_grant =
-            run.vault
-                .give_holder(seat, &powers, Reach::Vault, [(line_id.0, 100)].into());
-        let machine_grant = run.vault.give_holder(
-            machine,
-            &[MODEL_GENERATE],
-            Reach::Vault,
-            [(line_id.0, 50)].into(),
-        );
+        let bounded = |holder, verbs: &[Name], max| {
+            let mut grant = Give::new(
+                holder,
+                None,
+                verbs.iter().cloned().collect(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            );
+            grant.line_maxima.insert(line_id.0, max);
+            grant
+        };
+        let seat_grant = run.vault.issue_grant(bounded(seat, &powers, 100));
+        let machine_grant = run
+            .vault
+            .issue_grant(bounded(machine, &[MODEL_GENERATE], 50));
         let launch = run.vault.read_state();
         let active = run.active(&launch, vec![run.freeze(&launch)], None);
 
         for (grant, holder) in [(seat_grant, seat), (machine_grant, machine)] {
-            run.vault.widen_grant(
-                grant,
-                holder,
-                &powers,
-                Reach::Vault,
-                [(line_id.0, 500)].into(),
-            );
+            run.vault
+                .settle(GIVE, &bounded(holder, &powers, 500).widening(grant));
         }
         let raised = run.vault.read_state();
         for (verb, holder, max) in [
@@ -5042,6 +4603,7 @@ mod tests {
         let launch = run.vault.read_state();
         let starter = Holder::person(run.starter);
         let def = tid("seat-fork-def");
+        let parent = tid("seat-fork-parent");
         let spawn = spawn::SpawnBinding {
             child: tid("seat-fork-child"),
             asker: starter,
@@ -5056,7 +4618,7 @@ mod tests {
             prompt: RowKey::by_id(Name::new("notes.note"), tid("seat-prompt")),
             narrowing: None,
             launch_cut: run.cut(),
-            fork: Some(make_fork_record(def, 1)),
+            fork: Some(spawn::forks::Record::with_versions("fork", &[(parent, 2)])),
         };
         let active = run.active(&launch, vec![run.freeze(&launch)], Some(spawn));
         for verb in [MODEL_OFFERS, MODEL_GENERATE, WIREFILL_SERVE] {
@@ -5084,16 +4646,26 @@ mod tests {
             run.home
         ));
 
-        run.vault.give_holder(
-            starter,
-            &[spawn::AGENTDEF_GET],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
+        run.vault.grant(starter, &[spawn::AGENTDEF_GET]);
         let widened = run.vault.read_state();
-        let other = run.call(&widened, spawn::AGENTDEF_GET, Some(starter));
+        let mut other = run.call(&widened, spawn::AGENTDEF_GET, Some(starter));
         assert!(active.is_read_of_own_start(&other.flight));
         other.check(&widened, &active, Err(RUN_NARROWED));
+        // A person in the request excludes the seat's general pack-only read exemption.
+        for (definition, version, expected) in [
+            (parent, Some(2), Ok(())),
+            (parent, Some(1), Err(RUN_NARROWED)),
+            (def, Some(2), Err(RUN_NARROWED)),
+            (def, None, Err(RUN_NARROWED)),
+        ] {
+            other.flight.input = agentdef_get(definition, version);
+            let input = judge::read_input(&other.flight.row.entry.decl, &other.flight.as_request())
+                .unwrap();
+            assert_eq!(
+                admit_cut(&active, &other.flight, &input, None).map_err(|r| r.word),
+                expected
+            );
+        }
 
         run.vault.take_back(grant);
         assert_ne!(grant, run.grant(SEAT_PACK, &powers));

@@ -34,7 +34,7 @@ fn a_core_verb_answered_by_a_step_of_the_gates_has_a_whole_profile() {
     let stands = stands.expect("the thing stands");
     let origin = b"its origin";
     let put = put_record_frame("a record", origin);
-    done(gate.call(req("put", core_memory_put(), put, None), at(30)));
+    done(gate.call(req("put", PUT_RECORD, put, None), at(30)));
 
     let settle = SettleVersionsArgs {
         row: thing,
@@ -92,76 +92,54 @@ fn viewer_pack() -> Declaration {
     d
 }
 
-struct ViewerBody {
-    nested_calls: Arc<AtomicUsize>,
-}
-
-impl CompiledBody for ViewerBody {
-    fn pin(&self) -> Pin {
-        viewer_pack().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        match name.as_str() {
-            "viewer.outer" => {
-                let _prepare = core.guest_span(GuestPhase::Prepare);
-                let nested = core.read_as_viewer(&VIEWER_INNER, &ActInput::default().encode())?;
-                let blob = core.stage_blob(b"viewer-guest")?;
-                let start =
-                    RunnerStart::new(ContentHash(blob.0), nested.output, VIEWER_FENCE, Vec::new());
-                let step = {
-                    let _runner = core.guest_span(GuestPhase::Runner);
-                    let bytes = core
-                        .call_port(
-                            &PortCall::new(runner::PORT, runner::START),
-                            &start.encode(),
-                            None,
-                        )
-                        .answered()?;
-                    RunnerStep::read(&bytes).ok_or_else(|| {
-                        Refusal::new(Name::new("viewer.bad_step"), "unreadable runner step")
-                    })?
-                };
-                let RunnerStep::Done { output } = step else {
-                    return Err(Refusal::new(
-                        Name::new("viewer.bad_step"),
-                        "runner did not finish",
-                    ));
-                };
-                Ok(Answer {
-                    output,
-                    ..Answer::default()
-                })
-            }
-            "viewer.inner" => {
-                self.nested_calls.fetch_add(1, Ordering::Relaxed);
-                Ok(Answer {
-                    output: b"nested-viewer-answer".to_vec(),
-                    ..Answer::default()
-                })
-            }
-            _ => Err(Refusal::new(
-                Name::new("viewer.no_such_verb"),
-                "unknown viewer verb",
-            )),
+fn run_viewer(
+    nested_calls: &AtomicUsize,
+    Call {
+        verb: name, core, ..
+    }: Call<'_>,
+) -> Result<Answer, Refusal> {
+    match name.as_str() {
+        "viewer.outer" => {
+            let _prepare = core.guest_span(GuestPhase::Prepare);
+            let nested = core.read_as_viewer(&VIEWER_INNER, &ActInput::default().encode())?;
+            let blob = core.stage_blob(b"viewer-guest")?;
+            let start =
+                RunnerStart::new(ContentHash(blob.0), nested.output, VIEWER_FENCE, Vec::new());
+            let step = {
+                let _runner = core.guest_span(GuestPhase::Runner);
+                let bytes = core
+                    .call_port(
+                        &PortCall::new(runner::PORT, runner::START),
+                        &start.encode(),
+                        None,
+                    )
+                    .answered()?;
+                RunnerStep::read(&bytes).ok_or_else(|| {
+                    Refusal::new(Name::new("viewer.bad_step"), "unreadable runner step")
+                })?
+            };
+            let RunnerStep::Done { output } = step else {
+                return Err(Refusal::new(
+                    Name::new("viewer.bad_step"),
+                    "runner did not finish",
+                ));
+            };
+            Ok(Answer {
+                output,
+                ..Answer::default()
+            })
         }
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+        "viewer.inner" => {
+            nested_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Answer {
+                output: b"nested-viewer-answer".to_vec(),
+                ..Answer::default()
+            })
+        }
+        _ => Err(Refusal::new(
+            Name::new("viewer.no_such_verb"),
+            "unknown viewer verb",
+        )),
     }
 }
 
@@ -209,10 +187,10 @@ fn a_viewer_read_leaves_no_stored_receipt_and_profile_off_reads_no_clock() {
     let (store, writer) = Store::open(dir.path(), key, "viewer plain read").expect("store opens");
     let nested_calls = Arc::new(AtomicUsize::new(0));
     let runner_starts = Arc::new(AtomicUsize::new(0));
-    let body = Arc::new(ViewerBody {
-        nested_calls: Arc::clone(&nested_calls),
-    });
-    let mut gate = bench_on((store, writer), Some((viewer_pack(), body)));
+    let viewer = viewer_pack();
+    let count = nested_calls.clone();
+    let body = verbs(viewer.pin(), move |call| run_viewer(&count, call));
+    let mut gate = bench_on((store, writer), Some((viewer, Arc::new(body))));
     gate.ports.runner = Some(Box::new(ViewerRunner {
         steps: None,
         starts: Arc::clone(&runner_starts),
@@ -229,83 +207,32 @@ fn a_viewer_read_leaves_no_stored_receipt_and_profile_off_reads_no_clock() {
     let seq_before = gate.seq();
     let receipts_before = receipts(&gate).len();
 
-    // Profiling OFF: outer read + nested viewer read + guest_span execute cleanly, leave no stored
-    // receipt/commit, and read zero clocks.
+    let mut read = |tag, ms, count, line: Option<&StepHandle>| {
+        let request = req(tag, VIEWER_OUTER, ActInput::default().encode(), None);
+        let result = gate.call(request, at(ms));
+        if let Some(line) = line {
+            line.end();
+        }
+        let (answer, _) = done(result);
+        assert_eq!(answer, b"nested-viewer-answer");
+        assert_eq!(nested_calls.load(Ordering::Relaxed), count);
+        assert_eq!(runner_starts.load(Ordering::Relaxed), count);
+        assert_eq!(gate.seq(), seq_before);
+        assert_eq!(receipts(&gate).len(), receipts_before);
+    };
     assert!(observer.line_read_when_on().is_none());
-    let answer_off = done(gate.call(
-        req(
-            "viewer off",
-            VIEWER_OUTER,
-            ActInput::default().encode(),
-            None,
-        ),
-        at(40),
-    ));
-    assert_eq!(answer_off.0, b"nested-viewer-answer");
-    assert_eq!(nested_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(runner_starts.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        gate.seq(),
-        seq_before,
-        "nested viewer read writes no commit"
-    );
-    assert_eq!(
-        receipts(&gate).len(),
-        receipts_before,
-        "nested viewer read writes no stored receipt"
-    );
-    assert_eq!(
-        readings.load(Ordering::Relaxed),
-        0,
-        "step profile off reads zero clocks in guest_span"
-    );
+    read("viewer off", 40, 1, None);
+    assert_eq!(readings.load(Ordering::Relaxed), 0);
 
-    // Profiling ON: same call still writes no commit/receipt and records guest_span phases.
     observer.switch(true, None);
     let line = observer.line_read_when_on().expect("step profile is on");
     line.begin(Step::Parse);
     observer.arm(line.clone());
-    let answer_on = done(gate.call(
-        req(
-            "viewer on",
-            VIEWER_OUTER,
-            ActInput::default().encode(),
-            None,
-        ),
-        at(41),
-    ));
-    line.end();
-    assert_eq!(answer_on.0, b"nested-viewer-answer");
-    assert_eq!(nested_calls.load(Ordering::Relaxed), 2);
-    assert_eq!(runner_starts.load(Ordering::Relaxed), 2);
-    assert_eq!(
-        gate.seq(),
-        seq_before,
-        "profiled nested viewer read writes no commit"
-    );
-    assert_eq!(
-        receipts(&gate).len(),
-        receipts_before,
-        "profiled nested viewer read writes no stored receipt"
-    );
-    assert!(
-        readings.load(Ordering::Relaxed) > 0,
-        "step profile on reads the clock"
-    );
-    let guest = line
-        .guest_times()
-        .expect("armed line recorded guest phase times");
+    read("viewer on", 41, 2, Some(&line));
+    assert!(readings.load(Ordering::Relaxed) > 0);
+    let guest = line.guest_times().expect("recorded guest phase times");
     assert_eq!(guest.runs, 1);
-    assert!(
-        guest.of(GuestPhase::Prepare) > 0,
-        "core.guest_span(Prepare) recorded: {guest:?}"
-    );
-    assert!(
-        guest.of(GuestPhase::Runner) > 0,
-        "core.guest_span(Runner) recorded: {guest:?}"
-    );
-    assert!(
-        guest.of(GuestPhase::WasmRun) > 0,
-        "runner guest_span(WasmRun) recorded: {guest:?}"
-    );
+    for phase in [GuestPhase::Prepare, GuestPhase::Runner, GuestPhase::WasmRun] {
+        assert!(guest.of(phase) > 0, "missing guest phase in {guest:?}");
+    }
 }
