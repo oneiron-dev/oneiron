@@ -5404,6 +5404,7 @@ dependencies = [
  "pack-context-board",
  "pack-model-routing",
  "pack-recall-ranking",
+ "pack-talk",
  "postcard",
  "proofs-host",
  "proptest",
