@@ -172,6 +172,41 @@ fn string_len(input: &str) -> usize {
     input.len()
 }
 
+// Only called at a token boundary: primes in identifiers belong to `name_len`.
+fn char_len(input: &str) -> Option<usize> {
+    let mut chars = input[1..].chars();
+    match chars.next()? {
+        '\'' | '\n' | '\r' => return None,
+        '\\' => {
+            let digits = match chars.next()? {
+                '\'' | '"' | '\\' | 'n' | 'r' | 't' => 0,
+                'x' => 2,
+                'u' => 4,
+                _ => return None,
+            };
+            for _ in 0..digits {
+                if !chars.next()?.is_ascii_hexdigit() {
+                    return None;
+                }
+            }
+        }
+        _ => {}
+    }
+    (chars.next()? == '\'').then(|| input.len() - chars.as_str().len())
+}
+
+fn raw_string_len(input: &str) -> Option<usize> {
+    let rest = &input[1..];
+    let (hashes, quoted) = rest.split_at(rest.find(|c| c != '#')?);
+    let body = quoted.strip_prefix('"')?;
+    for (i, _) in body.match_indices('"') {
+        if let Some(tail) = body[i + 1..].strip_prefix(hashes) {
+            return Some(input.len() - tail.len());
+        }
+    }
+    Some(input.len())
+}
+
 /// Dots join components of a name, but the dot before `.{u}` isn't part of it.
 fn name_len(input: &str) -> usize {
     let mut quoted = false;
@@ -244,6 +279,23 @@ impl<'a> Tokens<'a> {
         }
     }
 
+    // Commit the lookahead only for `in` followed by a declaration on this line.
+    fn inline_header(&mut self, line: usize) -> Option<(&'a str, Option<&'a str>)> {
+        let mut look = self.clone();
+        while let Some(token) = look.next().filter(|t| t.line == line) {
+            if token.text != "in" {
+                continue;
+            }
+            let start = look.next().filter(|t| t.line == line)?;
+            let (head, doc) = look.header(start)?;
+            if look.line == line && KINDS.contains(&head) {
+                *self = look;
+                return Some((head, doc));
+            }
+        }
+        None
+    }
+
     fn header(&mut self, mut token: Token<'a>) -> Option<(&'a str, Option<&'a str>)> {
         let mut doc = None;
         loop {
@@ -265,6 +317,7 @@ impl<'a> Iterator for Tokens<'a> {
     type Item = Token<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let mut column = 0;
         loop {
             let rest = &self.source[self.byte..];
             let first = rest.chars().next()?;
@@ -276,6 +329,14 @@ impl<'a> Iterator for Tokens<'a> {
                 (block_len(rest), !rest.starts_with("/--"))
             } else if first == '"' {
                 (string_len(rest), false)
+            } else if first == '\''
+                && let Some(len) = char_len(rest)
+            {
+                (len, false)
+            } else if first == 'r'
+                && let Some(len) = raw_string_len(rest)
+            {
+                (len, false)
             } else if rest.starts_with("@[") {
                 (2, false)
             } else if first.is_alphanumeric() || matches!(first, '_' | '«') {
@@ -285,17 +346,16 @@ impl<'a> Iterator for Tokens<'a> {
             };
             let text = &rest[..len];
             if skip {
+                let start = self.byte;
                 self.advance(text);
+                // Only whitespace at a line start sets indentation. Newlines inside
+                // a block comment leave the column before the comment intact.
+                if first.is_whitespace() && self.line_start >= start {
+                    column = self.byte - self.line_start;
+                }
                 continue;
             }
             let first = self.line != self.last_token_line;
-            let prefix = &self.source[self.line_start..self.byte];
-            // Leading block comments are trivia, not extra indentation.
-            let column = if first {
-                prefix.len() - prefix.trim_start().len()
-            } else {
-                0
-            };
             let token = Token {
                 text,
                 byte: self.byte,
@@ -309,6 +369,19 @@ impl<'a> Iterator for Tokens<'a> {
         }
     }
 }
+
+const SCOPING_COMMANDS: &[&str] = &[
+    "open",
+    "set_option",
+    "variable",
+    "universe",
+    "universes",
+    "include",
+    "omit",
+    "attribute",
+    "scoped",
+    "local",
+];
 
 const KINDS: &[&str] = &[
     "theorem",
@@ -377,7 +450,10 @@ impl Scopes {
                 tokens = look;
             }
         }
-        let name = tokens.next()?.text;
+        let mut name = tokens.next()?.text;
+        if kind == "class" && name == "inductive" {
+            name = tokens.next()?.text;
+        }
         if kind == "example" || (kind == "instance" && matches!(name, ":" | "(" | "[" | "{" | "⦃"))
         {
             let key = format!("{}{kind}", self.prefix);
@@ -447,33 +523,44 @@ pub fn cut_lean_module(
         if !start.first || open.as_ref().is_some_and(|h| start.column > h.start.column) {
             continue;
         }
-        let Some((head, doc)) = tokens.header(start) else {
+        let scoped = SCOPING_COMMANDS.contains(&start.text);
+        let inline = if scoped {
+            tokens.inline_header(start.line)
+        } else {
+            None
+        };
+        let Some((head, doc)) = inline.or_else(|| tokens.header(start)) else {
             break end;
         };
         let kind = KINDS.iter().copied().find(|&k| k == head);
         if kind.is_none()
+            && !scoped
+            && !SCOPING_COMMANDS.contains(&head)
             && !matches!(
                 head,
                 "namespace"
                     | "section"
                     | "mutual"
                     | "end"
-                    | "open"
                     | "import"
                     | "export"
-                    | "variable"
-                    | "universe"
-                    | "universes"
-                    | "include"
-                    | "omit"
-                    | "set_option"
-                    | "attribute"
                     | "notation"
                     | "infix"
                     | "infixl"
                     | "infixr"
+                    | "prefix"
+                    | "postfix"
                     | "syntax"
                     | "macro"
+                    | "macro_rules"
+                    | "elab"
+                    | "elab_rules"
+                    | "alias"
+                    | "initialize"
+                    | "builtin_initialize"
+                    | "declare_syntax_cat"
+                    | "unif_hint"
+                    | "gen_injective_theorems"
                     | "#"
             )
         {

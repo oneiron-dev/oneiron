@@ -170,6 +170,145 @@ end A"#);
 }
 
 #[test]
+fn lean_character_literals_and_primes_preserve_both_declarations() {
+    let theorem = "theorem t : True := trivial";
+    for (name, definition) in [
+        ("isQuote", r#"def isQuote (c : Char) : Bool := c == '"'"#),
+        ("f'", "def f' := 1"),
+        (
+            "x''",
+            r#"def x'' := ['\"', '\\', '\'', '\n', '\x41', '\u03BB', 'λ']"#,
+        ),
+    ] {
+        let source = format!("{definition}\n{theorem}");
+        let parts = cut_lean_module("math", "Chars.lean", &source).unwrap();
+        assert_eq!(parts.len(), 2, "{definition}");
+        for (part, name, text, byte, line) in [
+            (&parts[0], name, definition, 0, 1),
+            (&parts[1], "t", theorem, definition.len() + 1, 2),
+        ] {
+            assert_eq!(part.qualified_name, name);
+            assert_eq!(part.source_slice, text);
+            assert_eq!((part.byte_start, part.byte_end), (byte, byte + text.len()));
+            assert_eq!((part.line_start, part.line_end), (line, line));
+            assert_eq!(
+                part.content_hash,
+                core_pack_api::ContentHash::of(text.as_bytes())
+            );
+            let mut framed = Vec::new();
+            for field in ["lean-decl:v1", "math", "Chars.lean", name, text] {
+                framed.extend_from_slice(&(field.len() as u64).to_be_bytes());
+                framed.extend_from_slice(field.as_bytes());
+            }
+            assert_eq!(part.decl_id, proofs_host::kit::sha256(&framed));
+        }
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn lean_raw_strings_hide_commands_until_the_matching_delimiter(n in 2usize..=32) {
+        let hashes = "#".repeat(n);
+        let short = "#".repeat(n - 1);
+        let raw = format!("def raw := r{hashes}\"a \"{short}\nend A\ndef hidden := 0\n\"{hashes}");
+        let source = format!(r##"namespace A
+def slash := r"\"
+def quote := r#"a " b"#
+{raw}
+def plain := "abc"
+theorem t : True := trivial
+end A
+def outside := r#"unfinished "
+def stillHidden := 1"##);
+        let parts = cut_lean_module("math", "Raw.lean", &source).unwrap();
+        let names: Vec<_> = parts.iter().map(|p| p.qualified_name.as_str()).collect();
+        proptest::prop_assert_eq!(
+            names,
+            ["A.slash", "A.quote", "A.raw", "A.plain", "A.t", "outside"]
+        );
+        proptest::prop_assert_eq!(&parts[0].source_slice, r#"def slash := r"\""#);
+        proptest::prop_assert_eq!(&parts[1].source_slice, r##"def quote := r#"a " b"#"##);
+        proptest::prop_assert_eq!(&parts[2].source_slice, &raw);
+        proptest::prop_assert_eq!((parts[2].line_start, parts[2].line_end), (4, 7));
+        proptest::prop_assert_eq!(parts[5].byte_end, source.len());
+    }
+}
+
+#[test]
+fn lean_class_inductive_uses_the_class_name_in_its_namespace() {
+    let source = "namespace A\nclass inductive Foo where\n  | mk\nend A";
+    let parts = cut_lean_module("math", "Class.lean", source).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].kind, "class");
+    assert_eq!(parts[0].qualified_name, "A.Foo");
+}
+
+#[test]
+fn lean_inline_scopes_start_a_new_declaration_at_the_command() {
+    let previous = "def before := 0";
+    for (command, name) in [
+        ("open Foo in theorem t : True := trivial", "t"),
+        ("set_option pp.all true in def f := 1", "f"),
+        ("variable (n : Nat) in theorem u : True := trivial", "u"),
+        ("attribute [simp] before in def g := 2", "g"),
+        ("universe u in def U := Type u", "U"),
+        ("universes u v in def V := Type v", "V"),
+        ("include h in theorem th : True := h", "th"),
+        ("omit h in @[simp] theorem ok : True := trivial", "ok"),
+        (r#"local notation "num" => 1 in def x := num"#, "x"),
+        (r#"scoped notation "num" => 2 in def y := num"#, "y"),
+    ] {
+        let source = format!("{previous}\n{command}");
+        let parts = cut_lean_module("math", "Scoped.lean", &source).unwrap();
+        assert_eq!(parts.len(), 2, "{command}");
+        assert_eq!(parts[0].source_slice, previous);
+        assert_eq!(parts[1].qualified_name, name);
+        assert_eq!(parts[1].source_slice, command);
+        assert_eq!(parts[1].byte_start, previous.len() + 1);
+    }
+}
+
+#[test]
+fn lean_multiline_comment_indentation_does_not_nest_the_following_declaration() {
+    let source = "def before := 0\n/- a\n   b -/ def x := 1";
+    let parts = cut_lean_module("math", "Comments.lean", source).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].source_slice, "def before := 0");
+    assert_eq!(parts[1].qualified_name, "x");
+    assert_eq!(parts[1].source_slice, "def x := 1");
+    assert_eq!(parts[1].line_start, 3);
+}
+
+#[test]
+fn lean_changing_a_following_command_preserves_the_theorem_span_and_id() {
+    let theorem = "theorem a : True := trivial";
+    let original = cut_lean_module("math", "Commands.lean", theorem).unwrap();
+    for command in [
+        r#"prefix:max "√" => f"#,
+        r#"postfix:max "!" => f"#,
+        "macro_rules | `($x) => pure x",
+        r#"elab "foo" : term => pure e"#,
+        "elab_rules : term | `(foo) => pure e",
+        "alias b := a",
+        "initialize n : Nat ← pure 1",
+        "builtin_initialize m : Nat ← pure 2",
+        "declare_syntax_cat foo",
+        "local attribute [simp] a",
+        r#"scoped notation "one" => 1"#,
+        "unif_hint (x : Nat) where x =?= x",
+        "gen_injective_theorems Foo",
+    ] {
+        let source = format!("{theorem}\n{command}");
+        let parts = cut_lean_module("math", "Commands.lean", &source).unwrap();
+        assert_eq!(parts.len(), 1, "{command}");
+        let a = &parts[0];
+        assert_eq!((a.byte_start, a.byte_end), (0, theorem.len()), "{command}");
+        assert_eq!((a.line_start, a.line_end), (1, 1));
+        assert_eq!(a.decl_id, original[0].decl_id, "{command}");
+    }
+}
+
+#[test]
 fn lean_mutual_blocks_do_not_close_the_enclosing_namespace() {
     let source = r#"namespace A
 namespace B
